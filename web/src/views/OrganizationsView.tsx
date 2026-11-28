@@ -2,6 +2,7 @@ import React, { Suspense, lazy, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { adminApi } from '../api/admin';
 import { useAuth } from '../context/AuthContext';
+import { usePermissions } from '../hooks/usePermissions';
 import { FormModal as BaseFormModal, INPUT_CLS, MONO_INPUT_CLS, BTN_PRIMARY } from '../components/common/Modal';
 import { Badge } from '../components/common/Badge';
 import { ErrorAlert } from '../components/common/ErrorAlert';
@@ -85,9 +86,10 @@ const SoftPolicyFields: React.FC<{
 const BASE_ROLES = ['developer', 'team_admin', 'org_admin', 'org_viewer', 'viewer', 'service_account'];
 
 export const OrganizationsView: React.FC = () => {
-  const { adminKey, authMode, operator, isUnlocked, activeOrgId, setActiveOrgId } = useAuth();
-  const isPlatformAdmin = authMode === 'master_key' || operator?.role === 'platform_admin';
+  const { adminKey, isUnlocked, sessionVersion, activeOrgId, setActiveOrgId } = useAuth();
+  const { isPlatformAdmin, canListOrgs, canManageOrgs, canWriteOrg, canWriteTeam, isReadOnly } = usePermissions();
   const roleOptions = isPlatformAdmin ? [...BASE_ROLES, 'platform_admin'] : BASE_ROLES;
+  const memberRoleOptions = canWriteOrg ? roleOptions : ['developer', 'service_account', 'team_admin'];
   const qc = useQueryClient();
   const [tab, setTab] = useState<'orgs' | 'teams' | 'projects' | 'users' | 'access' | 'jwt' | 'policies'>('orgs');
   const [modal, setModal] = useState<'org' | 'team' | 'user' | 'sub' | 'policy' | 'members' | null>(null);
@@ -111,14 +113,14 @@ export const OrganizationsView: React.FC = () => {
     <label className="flex items-center gap-2 text-xs text-brand-body"><input type="checkbox" checked={!!f[k]} onChange={(e) => set(k, e.target.checked)} />{label}</label>
   );
 
-  const orgsQ = useQuery({ queryKey: ['admin', 'orgs', adminKey], queryFn: () => adminApi.listOrgs(adminKey), enabled: isUnlocked });
-  const teamsQ = useQuery({ queryKey: ['admin', 'teams', adminKey, activeOrgId], queryFn: () => adminApi.listTeams(adminKey, activeOrgId), enabled: isUnlocked && !!activeOrgId });
-  const usersQ = useQuery({ queryKey: ['admin', 'users', adminKey, activeOrgId], queryFn: () => adminApi.listUsers(adminKey, activeOrgId), enabled: isUnlocked && !!activeOrgId });
-  const subsQ = useQuery({ queryKey: ['admin', 'org-subscriptions', adminKey, activeOrgId], queryFn: () => adminApi.getOrgSubscriptions(adminKey, activeOrgId), enabled: isUnlocked && !!activeOrgId && tab === 'policies' });
-  const polsQ = useQuery({ queryKey: ['admin', 'org-model-policies', adminKey, activeOrgId], queryFn: () => adminApi.getOrgModelPolicies(adminKey, activeOrgId), enabled: isUnlocked && !!activeOrgId && tab === 'policies' });
-  const membersQ = useQuery({ queryKey: ['admin', 'team-members', adminKey, f.membersTeamId], queryFn: () => adminApi.listTeamMembers(adminKey, f.membersTeamId, activeOrgId), enabled: isUnlocked && modal === 'members' && !!f.membersTeamId });
+  const orgsQ = useQuery({ queryKey: ['admin', 'orgs', sessionVersion], queryFn: () => adminApi.listOrgs(adminKey), enabled: isUnlocked && canListOrgs });
+  const teamsQ = useQuery({ queryKey: ['admin', 'teams', sessionVersion, activeOrgId], queryFn: () => adminApi.listTeams(adminKey, activeOrgId), enabled: isUnlocked && !!activeOrgId });
+  const usersQ = useQuery({ queryKey: ['admin', 'users', sessionVersion, activeOrgId], queryFn: () => adminApi.listUsers(adminKey, activeOrgId), enabled: isUnlocked && !!activeOrgId });
+  const subsQ = useQuery({ queryKey: ['admin', 'org-subscriptions', sessionVersion, activeOrgId], queryFn: () => adminApi.getOrgSubscriptions(adminKey, activeOrgId), enabled: isUnlocked && !!activeOrgId && tab === 'policies' });
+  const polsQ = useQuery({ queryKey: ['admin', 'org-model-policies', sessionVersion, activeOrgId], queryFn: () => adminApi.getOrgModelPolicies(adminKey, activeOrgId), enabled: isUnlocked && !!activeOrgId && tab === 'policies' });
+  const membersQ = useQuery({ queryKey: ['admin', 'team-members', sessionVersion, f.membersTeamId], queryFn: () => adminApi.listTeamMembers(adminKey, f.membersTeamId, activeOrgId), enabled: isUnlocked && modal === 'members' && !!f.membersTeamId });
 
-  const inv = (k: string) => qc.invalidateQueries({ queryKey: ['admin', k, adminKey] });
+  const inv = (k: string) => qc.invalidateQueries({ queryKey: ['admin', k, sessionVersion] });
   const saveMut = useMutation({
     mutationFn: ({ fn }: { k: string; fn: () => Promise<any>; pick?: boolean }) => fn(),
     onSuccess: (res, vars) => { inv(vars.k); setModal(null); if (vars.pick && res?.id && !f.editOrgId) setActiveOrgId(res.id); },
@@ -181,10 +183,10 @@ export const OrganizationsView: React.FC = () => {
           <p className="text-xs text-brand-muted mt-0.5">Org: <code className="text-accent-primary font-mono">{activeOrgId}</code></p>
         </div>
         <div className="flex gap-2">
-          {tab === 'orgs' && <button onClick={() => openM('org', { editOrgId: '', orgName: '', orgId: '', orgBudget: '', ...softInit(), selfServe: 'disabled', orgRpm: '', orgTpm: '', orgGuarantee: false, devSelfKeys: false, webhookUrl: '', expiryDays: '7, 1' })} className={`${BTN_PRIMARY} flex items-center gap-1`}><Plus className="w-3.5 h-3.5" />New Org</button>}
-          {tab === 'teams' && <button onClick={() => openM('team', { editTeamId: '', teamName: '', teamId: '', teamBudget: '', ...softInit(), teamRpm: '', teamTpm: '', teamConc: '', teamGuarantee: false, defMemBudget: '', defMemRpm: '', defMemTpm: '', defMemModels: '', teamModels: '', teamDeployments: '', teamMcp: INHERIT_ALLOW, teamMcpTools: INHERIT_ALLOW, teamA2a: INHERIT_ALLOW, teamApps: INHERIT_ALLOW, teamPerms: '', teamMinPrio: '', teamAllowedTags: '', active: true })} className={`${BTN_PRIMARY} flex items-center gap-1`}><Plus className="w-3.5 h-3.5" />New Team</button>}
-          {tab === 'users' && <button onClick={() => openM('user', { editUserId: '', email: '', userName: '', userId: '', userTeamId: '', oidcIssuer: '', oidcSubject: '', scimActive: true, userBudget: '', ...softInit(), role: 'developer', active: true })} className={`${BTN_PRIMARY} flex items-center gap-1`}><Plus className="w-3.5 h-3.5" />New User</button>}
-          {tab === 'policies' && <>
+          {tab === 'orgs' && canManageOrgs && <button onClick={() => openM('org', { editOrgId: '', orgName: '', orgId: '', orgBudget: '', ...softInit(), selfServe: 'disabled', orgRpm: '', orgTpm: '', orgGuarantee: false, devSelfKeys: false, webhookUrl: '', expiryDays: '7, 1' })} className={`${BTN_PRIMARY} flex items-center gap-1`}><Plus className="w-3.5 h-3.5" />New Org</button>}
+          {tab === 'teams' && canWriteOrg && <button onClick={() => openM('team', { editTeamId: '', teamName: '', teamId: '', teamBudget: '', ...softInit(), teamRpm: '', teamTpm: '', teamConc: '', teamGuarantee: false, defMemBudget: '', defMemRpm: '', defMemTpm: '', defMemModels: '', teamModels: '', teamDeployments: '', teamMcp: INHERIT_ALLOW, teamMcpTools: INHERIT_ALLOW, teamA2a: INHERIT_ALLOW, teamApps: INHERIT_ALLOW, teamPerms: '', teamMinPrio: '', teamAllowedTags: '', active: true })} className={`${BTN_PRIMARY} flex items-center gap-1`}><Plus className="w-3.5 h-3.5" />New Team</button>}
+          {tab === 'users' && canWriteOrg && <button onClick={() => openM('user', { editUserId: '', email: '', userName: '', userId: '', userTeamId: '', oidcIssuer: '', oidcSubject: '', scimActive: true, userBudget: '', ...softInit(), role: 'developer', active: true })} className={`${BTN_PRIMARY} flex items-center gap-1`}><Plus className="w-3.5 h-3.5" />New User</button>}
+          {tab === 'policies' && canWriteOrg && <>
             <button onClick={() => setModal('sub')} className="px-3 py-1.5 rounded-md border border-accent-primary/30 text-accent-primary text-xs font-semibold">+ Provider Sub</button>
             <button onClick={() => setModal('policy')} className={BTN_PRIMARY}>+ Model Policy</button>
           </>}
@@ -231,8 +233,8 @@ export const OrganizationsView: React.FC = () => {
             <thead className="bg-surface-elevated border-b border-border-subtle text-brand-muted font-mono uppercase text-[10px]">
               <tr>
                 {tab === 'orgs' && ['Name', 'ID', 'Budget', 'Spend', 'Reset', 'Status', 'Scope'].map((h) => <th key={h} className={cell}>{h}</th>)}
-                {tab === 'teams' && ['Team', 'ID', 'Budget', 'Spend', 'Status', 'Actions'].map((h) => <th key={h} className={cell}>{h}</th>)}
-                {tab === 'users' && ['Email', 'Name', 'Team', 'Budget', 'Role', 'Status', 'Actions'].map((h) => <th key={h} className={cell}>{h}</th>)}
+                {tab === 'teams' && (canWriteTeam ? ['Team', 'ID', 'Budget', 'Spend', 'Status', 'Actions'] : ['Team', 'ID', 'Budget', 'Spend', 'Status']).map((h) => <th key={h} className={cell}>{h}</th>)}
+                {tab === 'users' && (canWriteOrg ? ['Email', 'Name', 'Team', 'Budget', 'Role', 'Status', 'Actions'] : ['Email', 'Name', 'Team', 'Budget', 'Role', 'Status']).map((h) => <th key={h} className={cell}>{h}</th>)}
               </tr>
             </thead>
             <tbody className="divide-y divide-border-subtle">
@@ -247,7 +249,7 @@ export const OrganizationsView: React.FC = () => {
                   <td className={cell}>
                     <div className="flex items-center gap-2">
                       {activeOrgId === o.id ? <Badge variant="info">Selected</Badge> : <button onClick={() => setActiveOrgId(o.id)} className="text-accent-primary hover:underline font-mono">Switch</button>}
-                      <button onClick={() => openM('org', { editOrgId: o.id, orgName: o.name, orgBudget: microsToUsdInput(o.max_budget_micros), ...softInit(o), reset: o.budget_reset_period || 'monthly', selfServe: o.self_serve_budget_policy || 'disabled', orgRpm: o.rpm_limit ? String(o.rpm_limit) : '', orgTpm: o.tpm_limit ? String(o.tpm_limit) : '', orgGuarantee: !!o.enforce_guaranteed_throughput, devSelfKeys: !!o.developer_self_serve_keys, webhookUrl: o.lifecycle_webhook_url || '', expiryDays: (o.key_expiry_alert_days || [7, 1]).join(', '), active: o.is_active })} className={icoBtn} title="Edit"><Pencil className="w-3.5 h-3.5" /></button>
+                      {!isReadOnly && canWriteOrg && <button onClick={() => openM('org', { editOrgId: o.id, orgName: o.name, orgBudget: microsToUsdInput(o.max_budget_micros), ...softInit(o), reset: o.budget_reset_period || 'monthly', selfServe: o.self_serve_budget_policy || 'disabled', orgRpm: o.rpm_limit ? String(o.rpm_limit) : '', orgTpm: o.tpm_limit ? String(o.tpm_limit) : '', orgGuarantee: !!o.enforce_guaranteed_throughput, devSelfKeys: !!o.developer_self_serve_keys, webhookUrl: o.lifecycle_webhook_url || '', expiryDays: (o.key_expiry_alert_days || [7, 1]).join(', '), active: o.is_active })} className={icoBtn} title="Edit"><Pencil className="w-3.5 h-3.5" /></button>}
                     </div>
                   </td>
                 </tr>
@@ -259,11 +261,17 @@ export const OrganizationsView: React.FC = () => {
                   <td className={cell}>{renderBudgetCell(t)}</td>
                   <td className={`${cell} font-mono text-status-success`}>{formatUSD(t.spent_micros)}</td>
                   <td className={cell}><Badge variant={t.is_active ? 'success' : 'danger'}>{t.is_active ? 'Active' : 'Inactive'}</Badge></td>
-                  <td className={`${cell} flex items-center gap-1`}>
-                    <button onClick={() => openM('members', { membersTeamId: t.id, membersTeamName: t.name, addUserIds: '', rmUserIds: '', memRole: 'developer', memBudget: '', memRpm: '', memTpm: '', memModels: '' })} className="px-1.5 py-0.5 text-[10px] font-mono text-accent-primary hover:underline" title="Sync members">Members</button>
-                    <button onClick={() => openM('team', { editTeamId: t.id, teamName: t.name, teamBudget: microsToUsdInput(t.max_budget_micros), ...softInit(t), teamRpm: t.rpm_limit ? String(t.rpm_limit) : '', teamTpm: t.tpm_limit ? String(t.tpm_limit) : '', teamConc: t.max_concurrent_requests ? String(t.max_concurrent_requests) : '', teamGuarantee: !!t.enforce_guaranteed_throughput, defMemBudget: microsToUsdInput(t.default_member_max_budget_micros), defMemRpm: t.default_member_rpm_limit ? String(t.default_member_rpm_limit) : '', defMemTpm: t.default_member_tpm_limit ? String(t.default_member_tpm_limit) : '', defMemModels: (t.default_member_allowed_models || []).join(', '), teamModels: (t.allowed_models || []).join(', '), teamDeployments: (t.allowed_deployments || []).join(', '), teamMcp: initAllowState(t.allowed_mcp_servers), teamMcpTools: initAllowState(t.allowed_mcp_tools), teamA2a: initAllowState(t.allowed_a2a_agents), teamApps: initAllowState(t.allowed_client_apps), teamPerms: (t.team_member_permissions || []).join(', '), teamMinPrio: t.min_priority_rank ? String(t.min_priority_rank) : '', teamAllowedTags: (t.allowed_routing_tags || []).join(', '), active: t.is_active })} className={icoBtn} title="Edit"><Pencil className="w-3.5 h-3.5" /></button>
-                    <button onClick={() => { if (confirm(`Delete team "${t.name}"?`)) delMut.mutate({ kind: 'teams', id: t.id }); }} disabled={delMut.isPending} className={icoBtn} title="Delete"><Trash2 className="w-3.5 h-3.5" /></button>
-                  </td>
+                  {canWriteTeam && (
+                    <td className={`${cell} flex items-center gap-1`}>
+                      <button onClick={() => openM('members', { membersTeamId: t.id, membersTeamName: t.name, addUserIds: '', rmUserIds: '', memRole: 'developer', memBudget: '', memRpm: '', memTpm: '', memModels: '' })} className="px-1.5 py-0.5 text-[10px] font-mono text-accent-primary hover:underline" title="Sync members">Members</button>
+                      {canWriteOrg && (
+                        <>
+                          <button onClick={() => openM('team', { editTeamId: t.id, teamName: t.name, teamBudget: microsToUsdInput(t.max_budget_micros), ...softInit(t), teamRpm: t.rpm_limit ? String(t.rpm_limit) : '', teamTpm: t.tpm_limit ? String(t.tpm_limit) : '', teamConc: t.max_concurrent_requests ? String(t.max_concurrent_requests) : '', teamGuarantee: !!t.enforce_guaranteed_throughput, defMemBudget: microsToUsdInput(t.default_member_max_budget_micros), defMemRpm: t.default_member_rpm_limit ? String(t.default_member_rpm_limit) : '', defMemTpm: t.default_member_tpm_limit ? String(t.default_member_tpm_limit) : '', defMemModels: (t.default_member_allowed_models || []).join(', '), teamModels: (t.allowed_models || []).join(', '), teamDeployments: (t.allowed_deployments || []).join(', '), teamMcp: initAllowState(t.allowed_mcp_servers), teamMcpTools: initAllowState(t.allowed_mcp_tools), teamA2a: initAllowState(t.allowed_a2a_agents), teamApps: initAllowState(t.allowed_client_apps), teamPerms: (t.team_member_permissions || []).join(', '), teamMinPrio: t.min_priority_rank ? String(t.min_priority_rank) : '', teamAllowedTags: (t.allowed_routing_tags || []).join(', '), active: t.is_active })} className={icoBtn} title="Edit"><Pencil className="w-3.5 h-3.5" /></button>
+                          <button onClick={() => { if (confirm(`Delete team "${t.name}"?`)) delMut.mutate({ kind: 'teams', id: t.id }); }} disabled={delMut.isPending} className={icoBtn} title="Delete"><Trash2 className="w-3.5 h-3.5" /></button>
+                        </>
+                      )}
+                    </td>
+                  )}
                 </tr>
               ))}
               {tab === 'users' && users.map((u) => {
@@ -276,10 +284,12 @@ export const OrganizationsView: React.FC = () => {
                   <td className={cell}>{renderBudgetCell(u)}</td>
                   <td className={cell}><Badge variant="info">{u.role}</Badge></td>
                   <td className={cell}><Badge variant={u.is_active && u.scim_active !== false ? 'success' : 'danger'}>{!u.is_active ? 'Inactive' : u.scim_active === false ? 'SCIM Off' : 'Active'}</Badge></td>
-                  <td className={`${cell} flex items-center gap-1`}>
-                    <button onClick={() => openM('user', { editUserId: u.id, email: u.email, userName: u.name || '', userTeamId: u.team_id || '', oidcIssuer: u.oidc_issuer || '', oidcSubject: u.oidc_subject || '', scimActive: u.scim_active !== false, userBudget: microsToUsdInput(u.max_budget_micros), ...softInit(u), role: u.role, active: u.is_active })} disabled={locked} className={icoBtn} title="Edit"><Pencil className="w-3.5 h-3.5" /></button>
-                    <button onClick={() => { if (confirm(`Delete user "${u.email}"?`)) delMut.mutate({ kind: 'users', id: u.id }); }} disabled={delMut.isPending || locked} className={icoBtn} title="Delete"><Trash2 className="w-3.5 h-3.5" /></button>
-                  </td>
+                  {canWriteOrg && (
+                    <td className={`${cell} flex items-center gap-1`}>
+                      <button onClick={() => openM('user', { editUserId: u.id, email: u.email, userName: u.name || '', userTeamId: u.team_id || '', oidcIssuer: u.oidc_issuer || '', oidcSubject: u.oidc_subject || '', scimActive: u.scim_active !== false, userBudget: microsToUsdInput(u.max_budget_micros), ...softInit(u), role: u.role, active: u.is_active })} disabled={locked} className={icoBtn} title="Edit"><Pencil className="w-3.5 h-3.5" /></button>
+                      <button onClick={() => { if (confirm(`Delete user "${u.email}"?`)) delMut.mutate({ kind: 'users', id: u.id }); }} disabled={delMut.isPending || locked} className={icoBtn} title="Delete"><Trash2 className="w-3.5 h-3.5" /></button>
+                    </td>
+                  )}
                 </tr>
                 );
               })}
@@ -294,9 +304,13 @@ export const OrganizationsView: React.FC = () => {
             {subs.map((s) => (
               <div key={s.provider} className={rowCard}>
                 <span className="font-mono font-semibold text-brand-title uppercase">{s.provider}</span>
-                <button onClick={() => saveMut.mutate({ k: 'org-subscriptions', fn: () => adminApi.setOrgSubscription(adminKey, activeOrgId, { provider: s.provider, is_enabled: !s.is_enabled, auto_enable_new: s.auto_enable_new }) })}>
+                {canWriteOrg ? (
+                  <button onClick={() => saveMut.mutate({ k: 'org-subscriptions', fn: () => adminApi.setOrgSubscription(adminKey, activeOrgId, { provider: s.provider, is_enabled: !s.is_enabled, auto_enable_new: s.auto_enable_new }) })}>
+                    <Badge variant={s.is_enabled ? 'success' : 'danger'}>{s.is_enabled ? 'Enabled' : 'Disabled'}</Badge>
+                  </button>
+                ) : (
                   <Badge variant={s.is_enabled ? 'success' : 'danger'}>{s.is_enabled ? 'Enabled' : 'Disabled'}</Badge>
-                </button>
+                )}
               </div>
             ))}
           </div>
@@ -305,9 +319,13 @@ export const OrganizationsView: React.FC = () => {
             {pols.map((p) => (
               <div key={p.global_model_id} className={rowCard}>
                 <span className="font-mono text-brand-body truncate mr-2">{p.global_model_id}</span>
-                <button onClick={() => saveMut.mutate({ k: 'org-model-policies', fn: () => adminApi.setOrgModelPolicy(adminKey, activeOrgId, { global_model_id: p.global_model_id, is_enabled: !p.is_enabled }) })}>
+                {canWriteOrg ? (
+                  <button onClick={() => saveMut.mutate({ k: 'org-model-policies', fn: () => adminApi.setOrgModelPolicy(adminKey, activeOrgId, { global_model_id: p.global_model_id, is_enabled: !p.is_enabled }) })}>
+                    <Badge variant={p.is_enabled ? 'success' : 'danger'}>{p.is_enabled ? 'Allowed' : 'Blocked'}</Badge>
+                  </button>
+                ) : (
                   <Badge variant={p.is_enabled ? 'success' : 'danger'}>{p.is_enabled ? 'Allowed' : 'Blocked'}</Badge>
-                </button>
+                )}
               </div>
             ))}
           </div>
@@ -328,6 +346,7 @@ export const OrganizationsView: React.FC = () => {
             developer_self_serve_keys: !!f.devSelfKeys,
             lifecycle_webhook_url: (f.webhookUrl || '').trim(),
             key_expiry_alert_days: days,
+            ...(f.editOrgId ? { is_active: !!f.active } : {}),
             ...budgetPatch('orgBudget', !!f.editOrgId),
           };
           saveMut.mutate({ k: 'orgs', pick: true, fn: () => f.editOrgId ? adminApi.updateOrg(adminKey, f.editOrgId, body) : adminApi.createOrg(adminKey, body) });
@@ -349,6 +368,7 @@ export const OrganizationsView: React.FC = () => {
           {txt('orgTpm', 'TPM', 'number')}
           {chk('orgGuarantee', 'Guaranteed Throughput')}
           {chk('devSelfKeys', 'Self-Serve Keys')}
+          {f.editOrgId && chk('active', 'Active')}
           {txt('webhookUrl', 'Webhook URL')}
           {txt('expiryDays', 'Expiry Days')}
         </div>
@@ -440,7 +460,7 @@ export const OrganizationsView: React.FC = () => {
         {txt('addUserIds', 'Upsert User IDs (csv)')}
         <div className="grid grid-cols-4 gap-2">
           <select value={f.memRole || 'developer'} onChange={(e) => set('memRole', e.target.value)} className={INPUT_CLS}>
-            {roleOptions.map((r) => <option key={r} value={r}>{r}</option>)}
+            {memberRoleOptions.map((r) => <option key={r} value={r}>{r}</option>)}
           </select>
           {txt('memBudget', 'Cap USD', 'number')}
           {txt('memRpm', 'RPM', 'number')}
@@ -469,7 +489,21 @@ export const OrganizationsView: React.FC = () => {
               </button>
               <span className="flex items-center gap-2">
                 <span className="text-status-success">{formatUSD(m.spent_micros || 0)}</span>
-                <button type="button" onClick={() => adminApi.resetTeamMemberSpend(adminKey, f.membersTeamId, m.user_id).then(() => inv('team-members'))} className="text-accent-primary" title="Reset spend">$0</button>
+                {canWriteTeam && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      adminApi
+                        .resetTeamMemberSpend(adminKey, f.membersTeamId, m.user_id)
+                        .then(() => inv('team-members'))
+                        .catch((err: any) => setFormErr(err?.message || 'Failed to reset member spend'))
+                    }
+                    className="text-accent-primary"
+                    title="Reset spend"
+                  >
+                    $0
+                  </button>
+                )}
               </span>
             </div>
           ))}

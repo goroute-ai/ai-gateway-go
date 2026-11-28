@@ -546,6 +546,7 @@ func computeSemanticScopeHash(orgID, teamID, allowedModelScope string, req *doma
 	}
 	sp := scopePayload{
 		OrgID:           orgID,
+		TeamID:          teamID,
 		Model:           req.Model,
 		SystemMessages:  sysMsgs,
 		PriorTurns:      priorTurns,
@@ -561,7 +562,6 @@ func computeSemanticScopeHash(orgID, teamID, allowedModelScope string, req *doma
 		ExtraParams:     req.ExtraParams,
 	}
 	if isVirtualModelAlias(req.Model) {
-		sp.TeamID = teamID
 		sp.AllowedModelScope = allowedModelScope
 	}
 	h := sha256.New()

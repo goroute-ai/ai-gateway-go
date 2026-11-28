@@ -191,8 +191,17 @@ func TestE2E_Operator_OIDCPKCEBrowserAndCLIDeviceSSO(t *testing.T) {
 			t.Fatalf("expected tampered OIDC state to be rejected, got %d", rBad.StatusCode)
 		}
 
-		// Complete callback against sibling node2 to prove Redis-backed SSO state store works across nodes!
-		rCB, bCB := ssoCluster.doHTTP(ssoCluster.ts2, http.MethodGet, cbPath, nil, nil, nil, true)
+		stateCookie := findCookie(rStart, "goroute_sso_state")
+		if stateCookie == nil || stateCookie.Value == "" {
+			t.Fatalf("expected goroute_sso_state binding cookie from SSO login start")
+		}
+		// Negative check on missing browser-bound state cookie (Login CSRF defense).
+		if rNoCookie, _ := ssoCluster.doHTTP(ssoCluster.ts2, http.MethodGet, cbPath, nil, nil, nil, true); rNoCookie.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("expected 401 when goroute_sso_state cookie is missing, got %d", rNoCookie.StatusCode)
+		}
+
+		// Complete callback against sibling node2 to prove Redis-backed SSO state store + cookie binding works across nodes!
+		rCB, bCB := ssoCluster.doHTTP(ssoCluster.ts2, http.MethodGet, cbPath, nil, []*http.Cookie{stateCookie}, nil, true)
 		if rCB.StatusCode != http.StatusFound && rCB.StatusCode != http.StatusOK {
 			t.Fatalf("SSO callback on node2 failed (%d): %s", rCB.StatusCode, string(bCB))
 		}

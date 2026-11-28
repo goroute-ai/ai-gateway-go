@@ -2,6 +2,9 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -302,6 +305,45 @@ func (s *GatewayServer) handleAuthSSOProviders(w http.ResponseWriter, r *http.Re
 	})
 }
 
+const ssoStateCookieName = "goroute_sso_state"
+
+func ssoStateBindingDigest(state string) string {
+	sum := sha256.Sum256([]byte("goroute:sso_state:" + state))
+	return hex.EncodeToString(sum[:])
+}
+
+func (s *GatewayServer) isSecureSSORequest(r *http.Request) bool {
+	secure := r != nil && (r.TLS != nil || (isFromTrustedProxy(r.Context()) && strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https")))
+	if !secure && s != nil && s.cfg != nil && strings.HasPrefix(strings.ToLower(strings.TrimSpace(s.cfg.Server.PublicBaseURL)), "https://") {
+		secure = true
+	}
+	return secure
+}
+
+func (s *GatewayServer) setSSOStateCookie(w http.ResponseWriter, r *http.Request, state string) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     ssoStateCookieName,
+		Value:    ssoStateBindingDigest(state),
+		Path:     "/auth/sso",
+		MaxAge:   600,
+		HttpOnly: true,
+		Secure:   s.isSecureSSORequest(r),
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+func (s *GatewayServer) clearSSOStateCookie(w http.ResponseWriter, r *http.Request) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     ssoStateCookieName,
+		Value:    "",
+		Path:     "/auth/sso",
+		MaxAge:   -1,
+		HttpOnly: true,
+		Secure:   s.isSecureSSORequest(r),
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
 func (s *GatewayServer) handleAuthSSOLogin(w http.ResponseWriter, r *http.Request) {
 	if s.ssoMgr == nil || s.ssoStateStore == nil {
 		domain.WriteHTTPError(w, &domain.GatewayError{
@@ -375,6 +417,8 @@ func (s *GatewayServer) handleAuthSSOLogin(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	s.setSSOStateCookie(w, r, state)
+
 	if acceptsJSONResponse(r) {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"authorization_url": authURL,
@@ -427,6 +471,20 @@ func (s *GatewayServer) handleAuthSSOCallback(w http.ResponseWriter, r *http.Req
 		})
 		return
 	}
+
+	stateCookie, cookieErr := r.Cookie(ssoStateCookieName)
+	expectedBinding := ssoStateBindingDigest(state)
+	if cookieErr != nil || subtle.ConstantTimeCompare([]byte(strings.TrimSpace(stateCookie.Value)), []byte(expectedBinding)) != 1 {
+		writeSSOCallbackError(w, r, "", "invalid_sso_state_binding", &domain.GatewayError{
+			StatusCode:  http.StatusUnauthorized,
+			Type:        domain.ErrorTypeAuthentication,
+			Code:        "invalid_sso_state_binding",
+			Message:     "SSO callback is not bound to the browser session that initiated login",
+			AuthFailure: true,
+		})
+		return
+	}
+	s.clearSSOStateCookie(w, r)
 
 	authState, err := s.ssoStateStore.Consume(r.Context(), state)
 	if err != nil {

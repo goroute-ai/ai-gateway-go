@@ -51,10 +51,40 @@ type realtimeSession struct {
 	sessionCtx context.Context
 	conn       *websocket.Conn
 
-	mu      sync.Mutex
-	writeMu sync.Mutex
-	config  *domain.CanonicalRealtimeSessionConfig
-	history []domain.CanonicalMessage
+	mu           sync.Mutex
+	writeMu      sync.Mutex
+	config       *domain.CanonicalRealtimeSessionConfig
+	history      []domain.CanonicalMessage
+	historyBytes int
+}
+
+const (
+	maxRealtimeHistoryItems = 256
+	maxRealtimeHistoryBytes = 4 * 1024 * 1024 // 4 MiB cumulative conversation history cap
+	maxRealtimeRoutingTags  = 64
+)
+
+// appendHistoryBounded appends msg under rs.mu, rejecting single messages that exceed
+// maxRealtimeHistoryBytes and evicting oldest entries to keep session memory bounded.
+func (rs *realtimeSession) appendHistoryBounded(msg domain.CanonicalMessage) error {
+	msgBytes := len(msg.Role) + len(msg.Content)
+	if msgBytes > maxRealtimeHistoryBytes {
+		return fmt.Errorf("conversation item exceeds maximum realtime history budget (%d bytes)", maxRealtimeHistoryBytes)
+	}
+	rs.history = append(rs.history, msg)
+	rs.historyBytes += msgBytes
+	for len(rs.history) > maxRealtimeHistoryItems || (rs.historyBytes > maxRealtimeHistoryBytes && len(rs.history) > 1) {
+		evicted := rs.history[0]
+		rs.historyBytes -= len(evicted.Role) + len(evicted.Content)
+		rs.history[0] = domain.CanonicalMessage{}
+		rs.history = rs.history[1:]
+	}
+	if cap(rs.history) > maxRealtimeHistoryItems*2 && len(rs.history) <= maxRealtimeHistoryItems {
+		compacted := make([]domain.CanonicalMessage, len(rs.history), maxRealtimeHistoryItems)
+		copy(compacted, rs.history)
+		rs.history = compacted
+	}
+	return nil
 }
 
 func (rs *realtimeSession) sendEvent(ctx context.Context, ev map[string]any) error {
@@ -145,22 +175,27 @@ func (rs *realtimeSession) handleSessionUpdate(ev *realtimeClientEvent) {
 }
 
 func (rs *realtimeSession) handleConversationItemCreate(ev *realtimeClientEvent) {
+	var appendErr error
 	rs.mu.Lock()
 	if ev.Item != nil {
 		role := ev.Item.Role
 		if role == "" {
 			role = "user"
 		}
-		text := ""
+		var textBuilder strings.Builder
 		for _, c := range ev.Item.Content {
-			text += c.Text
+			textBuilder.WriteString(c.Text)
 		}
-		rs.history = append(rs.history, domain.CanonicalMessage{
+		appendErr = rs.appendHistoryBounded(domain.CanonicalMessage{
 			Role:    role,
-			Content: text,
+			Content: textBuilder.String(),
 		})
 	}
 	rs.mu.Unlock()
+	if appendErr != nil {
+		rs.sendTypedError("invalid_request_error", appendErr.Error())
+		return
+	}
 
 	itemID := "item_" + uuid.NewString()
 	if ev.Item != nil && ev.Item.ID != "" {
@@ -303,7 +338,7 @@ func (rs *realtimeSession) handleResponseCreate(ev *realtimeClientEvent) {
 	rs.emitResponseCompleted(respID, itemMsgID, replyContent)
 
 	rs.mu.Lock()
-	rs.history = append(rs.history, domain.CanonicalMessage{
+	_ = rs.appendHistoryBounded(domain.CanonicalMessage{
 		Role:    "assistant",
 		Content: replyContent,
 	})
@@ -710,13 +745,30 @@ func (s *GatewayServer) executeRealtimeTurn(
 	return resp, nil
 }
 
+func clampUniqueRoutingTags(tags []string) []string {
+	if len(tags) == 0 {
+		return nil
+	}
+	var out []string
+	for _, tag := range tags {
+		if len(out) >= maxRealtimeRoutingTags {
+			break
+		}
+		out = appendUniqueRoutingTag(out, tag)
+	}
+	return out
+}
+
 func mergeGoRouteExtensions(base, override *domain.GoRouteExtensions) *domain.GoRouteExtensions {
 	out := base.Clone()
+	if out != nil && len(out.Tags) > 0 {
+		out.Tags = clampUniqueRoutingTags(out.Tags)
+	}
 	if override == nil {
 		return out
 	}
 	if out == nil {
-		return override.Clone()
+		out = &domain.GoRouteExtensions{}
 	}
 	if override.TaskID != "" {
 		out.TaskID = override.TaskID
@@ -726,6 +778,9 @@ func mergeGoRouteExtensions(base, override *domain.GoRouteExtensions) *domain.Go
 	}
 	if len(override.Tags) > 0 {
 		for _, tag := range override.Tags {
+			if len(out.Tags) >= maxRealtimeRoutingTags {
+				break
+			}
 			out.Tags = appendUniqueRoutingTag(out.Tags, tag)
 		}
 	}

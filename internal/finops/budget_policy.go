@@ -72,7 +72,7 @@ func NewSoftBudgetNotifier(
 	return &SoftBudgetNotifier{
 		repo:        repo,
 		redis:       redisFabric,
-		httpClient:  network.NewHTTPClient(netPolicy),
+		httpClient:  network.NewNoRedirectHTTPClient(netPolicy),
 		webhookURL:  strings.TrimSpace(webhookURL),
 		cooldownSec: cooldownSec,
 		localDedup:  make(map[string]time.Time),

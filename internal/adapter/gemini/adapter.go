@@ -81,6 +81,29 @@ func (a *Adapter) SetSSRFPolicy(policy *network.Policy) {
 	a.ssrfPolicy = policy
 }
 
+// SetMediaPolicy configures the outbound network policy used to validate and fetch remote media URLs.
+// It also refreshes the internal media HTTP client so standalone callers immediately inherit
+// the updated policy's SafeResolver and tight media timeouts.
+func (a *Adapter) SetMediaPolicy(policy *network.Policy) {
+	a.mediaPolicy = policy
+	if policy != nil {
+		a.mediaClient = network.NewHTTPClientWithTimeouts(
+			policy,
+			mediaRequestTimeout,
+			mediaResponseHeaderTimeout,
+			mediaRequestTimeout,
+			nil,
+		)
+	} else {
+		a.mediaClient = nil
+	}
+}
+
+// SetMediaClient configures the SSRF-protected HTTP client used to fetch remote media URLs.
+func (a *Adapter) SetMediaClient(client *http.Client) {
+	a.mediaClient = client
+}
+
 // SetAllowCachedContentPassthrough controls whether caller-supplied ExtraParams["cached_content"]
 // is forwarded to Gemini. Defaults to false (fail-closed) to prevent cross-tenant cached context
 // IDOR when multiple callers share an upstream Gemini API key.

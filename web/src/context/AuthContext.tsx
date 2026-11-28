@@ -17,6 +17,7 @@ interface AuthContextType {
   deprecatedKeyRevokeAt: string | null;
   isBootstrapping: boolean;
   isUnlocked: boolean;
+  sessionVersion: number;
   lock: () => Promise<void>;
   logout: () => Promise<void>;
   activeOrgId: string;
@@ -40,6 +41,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const [isBootstrapping, setIsBootstrapping] = useState<boolean>(true);
   const [activeOrgId, setActiveOrgId] = useState<string>('org_default');
   const [capturedVirtualKey, setCapturedVirtualKey] = useState<string | null>(null);
+  const [sessionVersion, setSessionVersion] = useState<number>(0);
 
   const isUnlocked = authMode === 'session' || adminKey.trim().length > 0;
 
@@ -50,14 +52,22 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
   const applyOrgs = useCallback((list?: Array<{ id: string }>, preferred?: string) => {
     if (list && list.length > 0) {
-      if (preferred && list.some((o) => o.id === preferred)) setActiveOrgId(preferred);
-      else if (!list.some((o) => o.id === activeOrgId)) setActiveOrgId(list[0].id);
+      setActiveOrgId((prev) => {
+        if (preferred && list.some((o) => o.id === preferred)) return preferred;
+        if (list.some((o) => o.id === prev)) return prev;
+        return list[0].id;
+      });
     } else if (preferred) {
       setActiveOrgId(preferred);
     }
-  }, [activeOrgId]);
+  }, []);
 
-  const syncOrgSelection = useCallback(async (key: string, preferredOrgId?: string) => {
+  const syncOrgSelection = useCallback(async (key: string, preferredOrgId?: string, role?: string) => {
+    const canList = role === 'platform_admin' || role === 'org_admin' || role === 'org_viewer';
+    if (!canList) {
+      if (preferredOrgId) setActiveOrgId(preferredOrgId);
+      return;
+    }
     try {
       const orgs = await adminApi.listOrgs(key);
       applyOrgs(orgs?.data, preferredOrgId);
@@ -86,7 +96,8 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         setCurrentUser(me.user || null);
         setDeprecatedKeyRevokeAt(me.operator?.deprecated_key_revoke_at || null);
         setAuthMode(me.operator?.auth_method === 'session' ? 'session' : 'master_key');
-        await syncOrgSelection('', me.operator?.org_id);
+        setSessionVersion((v) => v + 1);
+        await syncOrgSelection('', me.operator?.org_id, me.operator?.role);
       } catch {
         if (!active) return;
         syncCsrf(null);
@@ -98,7 +109,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     return () => {
       active = false;
     };
-  }, [syncCsrf]);
+  }, [syncCsrf, syncOrgSelection]);
 
   const unlockWithKey = async (rawKey: string): Promise<void> => {
     const trimmed = rawKey.trim();
@@ -107,34 +118,32 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       throw new Error('Master Admin Key is required.');
     }
     try {
-      const orgs = await adminApi.listOrgs(trimmed);
-      let meOp: OperatorContext | null = null;
-      try {
-        const me = await authApi.getMe(trimmed);
-        meOp = me.operator || null;
-        setCurrentUser(me.user || null);
-        if (me.operator?.deprecated_key_revoke_at) {
-          setDeprecatedKeyRevokeAt(me.operator.deprecated_key_revoke_at);
-        }
-      } catch {
-        setCurrentUser(null);
+      // Authenticate via /auth/me first so scoped roles (including team_admin) are not
+      // locked out by GET /admin/v1/organizations (which requires org-level scope).
+      const me = await authApi.getMe(trimmed);
+      const meOp: OperatorContext = me.operator || {
+        actor_id: 'operator',
+        role: 'org_viewer',
+        auth_method: 'master_key',
+      };
+      setCurrentUser(me.user || null);
+      if (meOp.deprecated_key_revoke_at) {
+        setDeprecatedKeyRevokeAt(meOp.deprecated_key_revoke_at);
+      } else {
+        setDeprecatedKeyRevokeAt(null);
       }
       syncCsrf(null);
       setAdminKey(trimmed);
-      setOperator(
-        meOp || {
-          actor_id: 'master_admin',
-          role: 'platform_admin',
-          auth_method: 'master_key',
-        }
-      );
+      setOperator(meOp);
       setAuthMode('master_key');
+      setSessionVersion((v) => v + 1);
       queryClient.clear();
-      applyOrgs(orgs?.data, meOp?.org_id);
+      await syncOrgSelection(trimmed, meOp.org_id, meOp.role);
     } catch (err) {
       setAdminKey('');
       setAuthMode('none');
       setOperator(null);
+      setCurrentUser(null);
       queryClient.clear();
       throw err;
     }
@@ -157,9 +166,17 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     syncCsrf(null);
     setDeprecatedKeyRevokeAt(null);
     setCapturedVirtualKey(null);
+    setSessionVersion((v) => v + 1);
     queryClient.clear();
     if (endSessionURL) {
-      window.location.assign(endSessionURL);
+      try {
+        const parsed = new URL(endSessionURL);
+        if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+          window.location.assign(parsed.toString());
+        }
+      } catch {
+        // Ignore malformed or non-HTTP(S) end_session_url
+      }
     }
   };
 
@@ -176,6 +193,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         deprecatedKeyRevokeAt,
         isBootstrapping,
         isUnlocked,
+        sessionVersion,
         lock,
         logout: lock,
         activeOrgId,

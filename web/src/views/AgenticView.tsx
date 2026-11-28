@@ -2,6 +2,7 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { adminApi } from '../api/admin';
 import { useAuth } from '../context/AuthContext';
+import { usePermissions } from '../hooks/usePermissions';
 import { Badge } from '../components/common/Badge';
 import { Modal, FormModal, Field, INPUT_CLS, MONO_INPUT_CLS, BTN_PRIMARY, BTN_ELEV, CARD_CLS, EMPTY_CLS } from '../components/common/Modal';
 import { CodeBlock } from '../components/common/CodeBlock';
@@ -57,7 +58,8 @@ const SpecTransportFields: React.FC<{
 );
 
 export const AgenticView: React.FC = () => {
-  const { adminKey, isUnlocked, activeOrgId } = useAuth();
+  const { adminKey, isUnlocked, sessionVersion, activeOrgId } = useAuth();
+  const { isPlatformAdmin, canWriteOrg } = usePermissions();
   const queryClient = useQueryClient();
   const [activeTab, setActiveTab] = useState<'mcp' | 'a2a'>('mcp');
   const [selectedTool, setSelectedTool] = useState<MCPTool | null>(null);
@@ -119,15 +121,16 @@ export const AgenticView: React.FC = () => {
   const [agentAuthSecret, setAgentAuthSecret] = useState('');
   const [agentMaxIter, setAgentMaxIter] = useState('50');
   const [agentMaxBudgetMicros, setAgentMaxBudgetMicros] = useState('');
+  const [agentIsPublic, setAgentIsPublic] = useState(false);
 
-  // Fetch Active Gateway MCP API Specification & Official Releases
+  // Fetch Active Gateway MCP API Specification & Official Releases (platform_admin only)
   const {
     data: mcpSpecData,
     isLoading: isSpecLoading,
   } = useQuery<MCPRuntimeSpecState>({
-    queryKey: ['admin', 'mcp-spec', adminKey],
+    queryKey: ['admin', 'mcp-spec', sessionVersion],
     queryFn: () => adminApi.getMCPSpec(adminKey),
-    enabled: isUnlocked,
+    enabled: isUnlocked && isPlatformAdmin,
   });
 
   useEffect(() => {
@@ -163,7 +166,7 @@ export const AgenticView: React.FC = () => {
     error: mcpError,
     refetch: refetchMCP,
   } = useQuery({
-    queryKey: ['admin', 'mcp-servers', adminKey, activeOrgId],
+    queryKey: ['admin', 'mcp-servers', sessionVersion, activeOrgId],
     queryFn: () => adminApi.listMCPServers(adminKey, activeOrgId),
     enabled: isUnlocked,
   });
@@ -175,7 +178,7 @@ export const AgenticView: React.FC = () => {
     error: toolsetsError,
     refetch: refetchToolsets,
   } = useQuery({
-    queryKey: ['admin', 'mcp-toolsets', adminKey, activeOrgId],
+    queryKey: ['admin', 'mcp-toolsets', sessionVersion, activeOrgId],
     queryFn: () => adminApi.listMCPToolsets(adminKey, activeOrgId),
     enabled: isUnlocked && activeTab === 'mcp',
   });
@@ -188,7 +191,7 @@ export const AgenticView: React.FC = () => {
     error: toolsError,
     refetch: refetchTools,
   } = useQuery({
-    queryKey: ['admin', 'mcp-tools', adminKey, activeOrgId],
+    queryKey: ['admin', 'mcp-tools', sessionVersion, activeOrgId],
     queryFn: () => adminApi.listMCPTools(adminKey, activeOrgId),
     enabled: isUnlocked && activeTab === 'mcp',
   });
@@ -201,7 +204,7 @@ export const AgenticView: React.FC = () => {
     error: a2aError,
     refetch: refetchA2A,
   } = useQuery({
-    queryKey: ['admin', 'a2a-agents', adminKey, activeOrgId],
+    queryKey: ['admin', 'a2a-agents', sessionVersion, activeOrgId],
     queryFn: () => adminApi.listA2AAgents(adminKey, activeOrgId),
     enabled: isUnlocked,
   });
@@ -257,6 +260,7 @@ export const AgenticView: React.FC = () => {
       setAgentAuthSecret('');
       setAgentMaxIter('50');
       setAgentMaxBudgetMicros('');
+      setAgentIsPublic(false);
     },
   });
 
@@ -357,51 +361,56 @@ export const AgenticView: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-2">
-          {activeTab === 'mcp' ? (
-            <>
-              <button
-                onClick={() => setShowCredModal(true)}
-                className={BTN_ELEV}
-              >
-                <Plus className="w-3.5 h-3.5" />
-                Set User BYOK
-              </button>
-              <button
-                onClick={() => setShowToolsetModal(true)}
-                className={BTN_ELEV}
-              >
-                <Plus className="w-3.5 h-3.5" />
-                Create Toolset
-              </button>
-              <button
-                onClick={() => setShowServerModal(true)}
-                className={BTN_PRIMARY}
-              >
-                <span className="flex items-center gap-1.5">
+          {canWriteOrg && (
+            activeTab === 'mcp' ? (
+              <>
+                <button
+                  onClick={() => setShowCredModal(true)}
+                  className={BTN_ELEV}
+                >
                   <Plus className="w-3.5 h-3.5" />
-                  Register MCP Server
-                </span>
-              </button>
-            </>
-          ) : (
-            <>
-              <button
-                onClick={() => setShowPushModal(true)}
-                className={BTN_ELEV}
-              >
-                <Plus className="w-3.5 h-3.5" />
-                Push Webhook
-              </button>
-              <button
-                onClick={() => setShowAgentModal(true)}
-                className={BTN_PRIMARY}
-              >
-                <span className="flex items-center gap-1.5">
+                  Set User BYOK
+                </button>
+                <button
+                  onClick={() => setShowToolsetModal(true)}
+                  className={BTN_ELEV}
+                >
                   <Plus className="w-3.5 h-3.5" />
-                  Register A2A Agent
-                </span>
-              </button>
-            </>
+                  Create Toolset
+                </button>
+                <button
+                  onClick={() => setShowServerModal(true)}
+                  className={BTN_PRIMARY}
+                >
+                  <span className="flex items-center gap-1.5">
+                    <Plus className="w-3.5 h-3.5" />
+                    Register MCP Server
+                  </span>
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  onClick={() => setShowPushModal(true)}
+                  className={BTN_ELEV}
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Push Webhook
+                </button>
+                <button
+                  onClick={() => {
+                    setAgentIsPublic(false);
+                    setShowAgentModal(true);
+                  }}
+                  className={BTN_PRIMARY}
+                >
+                  <span className="flex items-center gap-1.5">
+                    <Plus className="w-3.5 h-3.5" />
+                    Register A2A Agent
+                  </span>
+                </button>
+              </>
+            )
           )}
           <button
             onClick={() => {
@@ -487,7 +496,8 @@ export const AgenticView: React.FC = () => {
       {/* Tab 1: MCP Server Registry & Tools */}
       {activeTab === 'mcp' && (
         <div className="space-y-6">
-          {/* Active Gateway MCP API Specification Selector */}
+          {/* Active Gateway MCP API Specification Selector (platform_admin only) */}
+          {isPlatformAdmin && (
           <div className={`${CARD_CLS} p-4 space-y-3`}>
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
@@ -575,6 +585,7 @@ export const AgenticView: React.FC = () => {
               })}
             </div>
           </div>
+          )}
 
           {/* MCP Servers Grid */}
           <div>
@@ -631,38 +642,40 @@ export const AgenticView: React.FC = () => {
                       </div>
                     </div>
 
-                    <div className="pt-3 border-t border-border-subtle flex flex-wrap justify-end gap-2">
-                      <button
-                        onClick={() => {
-                          setEditingServer(srv);
-                          setEditSrvProtocol(srv.protocol_version || '2026-07-28');
-                          setEditSrvTransport(srv.transport_type || 'streamable_http');
-                          setEditSrvActive(srv.is_active);
-                        }}
-                        className="flex items-center gap-1.5 px-2.5 py-1 bg-surface-elevated hover:bg-surface-hover border border-border-subtle text-brand-body hover:text-brand-title rounded text-xs font-mono transition"
-                      >
-                        <Settings className="w-3 h-3" />
-                        Edit Spec
-                      </button>
-                      <button
-                        onClick={() => {
-                          setCredServerId(srv.id);
-                          setShowCredModal(true);
-                        }}
-                        className="flex items-center gap-1.5 px-2.5 py-1 bg-surface-elevated hover:bg-surface-hover border border-border-subtle text-brand-body hover:text-brand-title rounded text-xs font-mono transition"
-                      >
-                        <Plus className="w-3 h-3" />
-                        Set BYOK
-                      </button>
-                      <button
-                        onClick={() => syncServerMutation.mutate(srv.id)}
-                        disabled={syncServerMutation.isPending}
-                        className="flex items-center gap-1.5 px-2.5 py-1 bg-surface-elevated hover:bg-surface-hover border border-border-subtle text-brand-body hover:text-brand-title rounded text-xs font-mono transition"
-                      >
-                        <RefreshCw className="w-3 h-3" />
-                        Sync Schema
-                      </button>
-                    </div>
+                    {canWriteOrg && (
+                      <div className="pt-3 border-t border-border-subtle flex flex-wrap justify-end gap-2">
+                        <button
+                          onClick={() => {
+                            setEditingServer(srv);
+                            setEditSrvProtocol(srv.protocol_version || '2026-07-28');
+                            setEditSrvTransport(srv.transport_type || 'streamable_http');
+                            setEditSrvActive(srv.is_active);
+                          }}
+                          className="flex items-center gap-1.5 px-2.5 py-1 bg-surface-elevated hover:bg-surface-hover border border-border-subtle text-brand-body hover:text-brand-title rounded text-xs font-mono transition"
+                        >
+                          <Settings className="w-3 h-3" />
+                          Edit Spec
+                        </button>
+                        <button
+                          onClick={() => {
+                            setCredServerId(srv.id);
+                            setShowCredModal(true);
+                          }}
+                          className="flex items-center gap-1.5 px-2.5 py-1 bg-surface-elevated hover:bg-surface-hover border border-border-subtle text-brand-body hover:text-brand-title rounded text-xs font-mono transition"
+                        >
+                          <Plus className="w-3 h-3" />
+                          Set BYOK
+                        </button>
+                        <button
+                          onClick={() => syncServerMutation.mutate(srv.id)}
+                          disabled={syncServerMutation.isPending}
+                          className="flex items-center gap-1.5 px-2.5 py-1 bg-surface-elevated hover:bg-surface-hover border border-border-subtle text-brand-body hover:text-brand-title rounded text-xs font-mono transition"
+                        >
+                          <RefreshCw className="w-3 h-3" />
+                          Sync Schema
+                        </button>
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>
@@ -765,20 +778,21 @@ export const AgenticView: React.FC = () => {
                     <th className="px-4 py-3">Agent Identity</th>
                     <th className="px-4 py-3">Mesh Slug</th>
                     <th className="px-4 py-3">Destination Endpoint</th>
+                    <th className="px-4 py-3">Discovery</th>
                     <th className="px-4 py-3">State</th>
-                    <th className="px-4 py-3 text-right">Emergency Kill-Switch</th>
+                    {canWriteOrg && <th className="px-4 py-3 text-right">Emergency Kill-Switch</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border-subtle">
                   {isA2ALoading ? (
                     <tr>
-                      <td colSpan={5} className="px-4 py-8 text-center text-brand-muted">
+                      <td colSpan={canWriteOrg ? 6 : 5} className="px-4 py-8 text-center text-brand-muted">
                         Loading registered A2A mesh agents...
                       </td>
                     </tr>
                   ) : filteredAgents.length === 0 ? (
                     <tr>
-                      <td colSpan={5} className="px-4 py-8 text-center text-brand-muted">
+                      <td colSpan={canWriteOrg ? 6 : 5} className="px-4 py-8 text-center text-brand-muted">
                         No A2A agents registered in this mesh.
                       </td>
                     </tr>
@@ -792,6 +806,13 @@ export const AgenticView: React.FC = () => {
                         <td className="px-4 py-3 text-brand-muted">{agent.slug}</td>
                         <td className="px-4 py-3 text-brand-body truncate max-w-[200px]" title={agent.endpoint_url}>
                           {agent.endpoint_url}
+                        </td>
+                        <td className="px-4 py-3">
+                          {agent.is_public ? (
+                            <Badge variant="warning">Public</Badge>
+                          ) : (
+                            <Badge variant="neutral">Private</Badge>
+                          )}
                         </td>
                         <td className="px-4 py-3">
                           {agent.is_killed ? (
@@ -810,23 +831,25 @@ export const AgenticView: React.FC = () => {
                             <Badge variant="neutral">INACTIVE</Badge>
                           )}
                         </td>
-                        <td className="px-4 py-3 text-right">
-                          <button
-                            onClick={() =>
-                              killSwitchMutation.mutate({
-                                agentId: agent.id,
-                                killed: !agent.is_killed,
-                              })
-                            }
-                            disabled={killSwitchMutation.isPending}
-                            className={`px-3 py-1 rounded text-xs font-mono font-medium border transition inline-flex items-center gap-1.5 hover:opacity-90 ${
-                              agent.is_killed ? 'status-success' : 'status-danger'
-                            }`}
-                          >
-                            <Zap className="w-3 h-3" />
-                            {agent.is_killed ? 'Revive Agent' : 'Kill Agent'}
-                          </button>
-                        </td>
+                        {canWriteOrg && (
+                          <td className="px-4 py-3 text-right">
+                            <button
+                              onClick={() =>
+                                killSwitchMutation.mutate({
+                                  agentId: agent.id,
+                                  killed: !agent.is_killed,
+                                })
+                              }
+                              disabled={killSwitchMutation.isPending}
+                              className={`px-3 py-1 rounded text-xs font-mono font-medium border transition inline-flex items-center gap-1.5 hover:opacity-90 ${
+                                agent.is_killed ? 'status-success' : 'status-danger'
+                              }`}
+                            >
+                              <Zap className="w-3 h-3" />
+                              {agent.is_killed ? 'Revive Agent' : 'Kill Agent'}
+                            </button>
+                          </td>
+                        )}
                       </tr>
                     ))
                   )}
@@ -1034,7 +1057,10 @@ export const AgenticView: React.FC = () => {
       {/* Register A2A Agent Modal */}
       <FormModal
         open={showAgentModal}
-        onClose={() => setShowAgentModal(false)}
+        onClose={() => {
+          setShowAgentModal(false);
+          setAgentIsPublic(false);
+        }}
         title="Register A2A Mesh Agent"
         description="Register an Agent-to-Agent protocol endpoint with task isolation, iteration caps, and budget controls."
         maxWidth="lg"
@@ -1053,6 +1079,7 @@ export const AgenticView: React.FC = () => {
             auth_secret: agentAuthType !== 'none' ? agentAuthSecret.trim() || undefined : undefined,
             max_task_iterations: !isNaN(maxIter) && maxIter > 0 ? maxIter : 50,
             max_task_budget_micros: !isNaN(maxBudget) && maxBudget > 0 ? maxBudget : undefined,
+            is_public: agentIsPublic,
           });
         }}
         pending={createAgentMutation.isPending || !agentName.trim() || !agentSlug.trim() || !agentEndpoint.trim()}
@@ -1084,6 +1111,10 @@ export const AgenticView: React.FC = () => {
           <Field label="Max Task Iterations"><input type="number" min={1} value={agentMaxIter} onChange={(e) => setAgentMaxIter(e.target.value)} className={MONO_INPUT_CLS} /></Field>
           <Field label="Max Task Budget (micros, optional)"><input type="number" min={0} value={agentMaxBudgetMicros} onChange={(e) => setAgentMaxBudgetMicros(e.target.value)} placeholder="1000000" className={MONO_INPUT_CLS} /></Field>
         </div>
+        <label className="flex items-center gap-2 text-xs text-brand-body cursor-pointer">
+          <input type="checkbox" checked={agentIsPublic} onChange={(e) => setAgentIsPublic(e.target.checked)} />
+          Expose publicly on unauthenticated <code className="font-mono text-[11px]">/.well-known/agent-card.json</code>
+        </label>
       </FormModal>
 
       {/* Set MCP User BYOK Credential Modal */}

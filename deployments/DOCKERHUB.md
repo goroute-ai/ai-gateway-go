@@ -2,7 +2,7 @@
 
 Ultra-fast, lightweight AI Gateway, MCP Virtual Hub, and Agent-to-Agent (A2A) Router in 100% Pure Go with an embedded Operator Web UI.
 
-GoRoute sits between your applications and major AI providers (OpenAI, Anthropic, Groq, OpenRouter, and Ollama), exposing one unified OpenAI-compatible API (`/v1/*`) with intelligent routing, circuit breakers, distributed Redis rate limits, single-backend response & semantic caching, pure OpenTelemetry OTLP/HTTP observability, integer micro-dollar FinOps, vendor-neutral OIDC SSO, 15 built-in guardrail drivers, and a zero-dependency React Operator Console embedded directly in the Go binary.
+GoRoute sits between your applications and major AI providers (OpenAI, Anthropic, Groq, OpenRouter, Ollama, and Google Gemini), exposing one unified OpenAI-compatible API (`/v1/*`) with intelligent routing, circuit breakers, distributed Redis rate limits, single-backend response & semantic caching, pure OpenTelemetry OTLP/HTTP observability, integer micro-dollar FinOps, vendor-neutral OIDC SSO, built-in and external security guardrails (prompt injection, PII/secret masking, toxicity packs, regex policies, `generic_http` webhooks, and OpenAI Moderation), and a zero-dependency React Operator Console embedded directly in the Go binary.
 
 - **GitHub Repository**: https://github.com/goroute-ai/ai-gateway-go
 - **Go SDK (`pkg/gateway`)**: https://pkg.go.dev/github.com/goroute-ai/ai-gateway-go/pkg/gateway

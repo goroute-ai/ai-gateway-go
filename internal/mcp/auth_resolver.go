@@ -20,6 +20,8 @@ import (
 	"io"
 	"math/big"
 	"net/http"
+	"net/url"
+	"path"
 	"strings"
 	"sync"
 	"time"
@@ -80,40 +82,80 @@ func (r *AuthResolver) ResolveStrategy(
 		}
 	}
 
-	// 3. Resolve BYOK credential if provided
-	if userCred != nil && userCred.EncryptedToken != "" && r.vault != nil {
-		// Decrypt user credential
+	// 3. Resolve BYOK credential if provided (fail closed on missing vault or decrypt failure)
+	if userCred != nil && userCred.EncryptedToken != "" {
+		if r.vault == nil {
+			return &failingStrategy{
+				authType: "byok",
+				err:      errors.New("mcp byok auth: vault not configured"),
+			}, extraHeaders
+		}
 		decrypted, err := r.vault.DecryptString(userCred.EncryptedToken, userCred.EncryptedDEK)
-		if err == nil && decrypted != "" {
+		if err != nil {
+			return &failingStrategy{
+				authType: "byok",
+				err:      fmt.Errorf("mcp byok auth: decrypt credential: %w", err),
+			}, extraHeaders
+		}
+		if decrypted != "" {
 			return upstream.NewStaticStrategy("Authorization", decrypted, extraHeaders), extraHeaders
 		}
+		return &failingStrategy{
+			authType: "byok",
+			err:      errors.New("mcp byok auth: decrypted credential is empty"),
+		}, extraHeaders
 	}
 
-	// 4. Resolve server-level authentication
-	var secret string
-	if server.EncryptedAuthSecret != "" && r.vault != nil {
-		decrypted, err := r.vault.DecryptString(server.EncryptedAuthSecret, server.EncryptedAuthDEK)
-		if err == nil {
-			secret = decrypted
+	// 4. Resolve server-level authentication (capture decrypt errors to fail closed below)
+	var (
+		secret           string
+		secretDecryptErr error
+	)
+	if server.EncryptedAuthSecret != "" {
+		if r.vault == nil {
+			secretDecryptErr = fmt.Errorf("mcp auth %q: vault not configured", server.AuthType)
+		} else {
+			decrypted, err := r.vault.DecryptString(server.EncryptedAuthSecret, server.EncryptedAuthDEK)
+			if err != nil {
+				secretDecryptErr = fmt.Errorf("mcp auth %q: decrypt server secret: %w", server.AuthType, err)
+			} else {
+				secret = decrypted
+			}
 		}
 	}
 
 	switch server.AuthType {
 	case "static":
+		if secretDecryptErr != nil {
+			return &failingStrategy{authType: "static", err: secretDecryptErr}, extraHeaders
+		}
 		return upstream.NewStaticStrategy("Authorization", secret, extraHeaders), extraHeaders
 	case "oauth2":
+		if secretDecryptErr != nil {
+			return &failingStrategy{authType: "oauth2", err: secretDecryptErr}, extraHeaders
+		}
+		if strings.TrimSpace(server.OAuth2Endpoint) == "" {
+			return &failingStrategy{
+				authType: "oauth2",
+				err:      errors.New("mcp oauth2 auth: oauth2_endpoint is required"),
+			}, extraHeaders
+		}
 		return upstream.NewOAuth2StrategyWithCache(server.OAuth2Endpoint, server.OAuth2ClientID, secret, server.OAuth2Scopes, r.netPolicy, r.tokenCache), extraHeaders
 	case "delegation":
 		return upstream.NewDelegationStrategy("Authorization", true), extraHeaders
 	case domain.MCPAuthVaultJWT:
-		signer, err := r.resolveVaultJWTSigner(server, secret)
-		if err == nil {
-			return signer, extraHeaders
+		if secretDecryptErr != nil {
+			return &failingStrategy{authType: domain.MCPAuthVaultJWT, err: secretDecryptErr}, extraHeaders
 		}
-		if strings.HasPrefix(strings.TrimSpace(secret), "{") {
+		signer, err := r.resolveVaultJWTSigner(server, secret)
+		if err != nil {
 			return &failingStrategy{authType: domain.MCPAuthVaultJWT, err: err}, extraHeaders
 		}
+		return signer, extraHeaders
 	case "aws_sigv4":
+		if secretDecryptErr != nil {
+			return &failingStrategy{authType: "aws_sigv4", err: secretDecryptErr}, extraHeaders
+		}
 		var sigCfg upstream.SigV4Config
 		if err := json.Unmarshal([]byte(secret), &sigCfg); err != nil {
 			parts := strings.Split(secret, ":")
@@ -134,11 +176,16 @@ func (r *AuthResolver) ResolveStrategy(
 				sigCfg.Service = "bedrock"
 			}
 		}
-		if s, err := upstream.NewSigV4Strategy(sigCfg); err == nil {
-			return s, extraHeaders
+		s, err := upstream.NewSigV4Strategy(sigCfg)
+		if err != nil {
+			return &failingStrategy{authType: "aws_sigv4", err: err}, extraHeaders
 		}
+		return s, extraHeaders
 	case "token_exchange", "rfc8693":
-		if s, err := upstream.NewTokenExchangeStrategy(upstream.TokenExchangeConfig{
+		if secretDecryptErr != nil {
+			return &failingStrategy{authType: server.AuthType, err: secretDecryptErr}, extraHeaders
+		}
+		s, err := upstream.NewTokenExchangeStrategy(upstream.TokenExchangeConfig{
 			TokenEndpoint: server.OAuth2Endpoint,
 			ClientID:      server.OAuth2ClientID,
 			ClientSecret:  secret,
@@ -146,13 +193,16 @@ func (r *AuthResolver) ResolveStrategy(
 			Scope:         strings.Join(server.OAuth2Scopes, " "),
 			NetPolicy:     r.netPolicy,
 			TokenCache:    r.tokenCache,
-		}); err == nil {
-			return s, extraHeaders
+		})
+		if err != nil {
+			return &failingStrategy{authType: server.AuthType, err: err}, extraHeaders
 		}
+		return s, extraHeaders
+	case "", "none":
+		return upstream.NewStaticStrategy("", "", extraHeaders), extraHeaders
+	default:
+		return &failingStrategy{authType: server.AuthType, err: fmt.Errorf("unsupported mcp auth_type %q", server.AuthType)}, extraHeaders
 	}
-
-	// Default: static strategy with whatever extra headers exist
-	return upstream.NewStaticStrategy("Authorization", secret, extraHeaders), extraHeaders
 }
 
 func (r *AuthResolver) resolveVaultJWTSigner(server *domain.MCPServer, secret string) (*MCPJWTSigner, error) {
@@ -352,7 +402,7 @@ func NewMCPJWTSigner(cfg MCPJWTSignerConfig) (*MCPJWTSigner, error) {
 	if cfg.HTTPClient != nil {
 		s.httpClient = cfg.HTTPClient
 	} else if strings.TrimSpace(cfg.VerificationJWKSURL) != "" {
-		s.httpClient = network.NewHTTPClient(cfg.NetPolicy)
+		s.httpClient = network.NewNoRedirectHTTPClient(cfg.NetPolicy)
 	}
 
 	return s, nil
@@ -561,12 +611,50 @@ func (s *MCPJWTSigner) validateAudience(audience string) error {
 	if len(s.cfg.TrustedAudiences) == 0 {
 		return nil
 	}
+	candURL, candIsURL := parseNormalizedAudienceURL(audience)
 	for _, ta := range s.cfg.TrustedAudiences {
-		if ta == "*" || ta == audience || (ta != "" && strings.HasPrefix(audience, ta)) {
+		if ta == "*" {
+			return nil
+		}
+		if ta == "" {
+			continue
+		}
+		taURL, taIsURL := parseNormalizedAudienceURL(ta)
+		if taIsURL && candIsURL {
+			if candURL.scheme == taURL.scheme && candURL.host == taURL.host {
+				if taURL.cleanPath == "/" || candURL.cleanPath == taURL.cleanPath || strings.HasPrefix(candURL.cleanPath, taURL.cleanPath+"/") {
+					return nil
+				}
+			}
+			continue
+		}
+		if audience == ta {
 			return nil
 		}
 	}
 	return fmt.Errorf("%w: %q (allowed: %v)", upstream.ErrUntrustedAudience, audience, s.cfg.TrustedAudiences)
+}
+
+type normalizedAudienceURL struct {
+	scheme    string
+	host      string
+	cleanPath string
+}
+
+func parseNormalizedAudienceURL(raw string) (normalizedAudienceURL, bool) {
+	if !strings.Contains(raw, "://") {
+		return normalizedAudienceURL{}, false
+	}
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Scheme == "" || u.Host == "" || u.User != nil {
+		return normalizedAudienceURL{}, false
+	}
+	cleanPath := path.Clean("/" + u.Path)
+	return normalizedAudienceURL{
+		scheme:    strings.ToLower(u.Scheme),
+		host:      strings.ToLower(u.Host),
+		cleanPath: cleanPath,
+	}, true
 }
 
 func (s *MCPJWTSigner) signClaims(claims map[string]any) (string, error) {

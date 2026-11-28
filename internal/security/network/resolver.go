@@ -43,7 +43,7 @@ func (r *SafeResolver) LookupAndValidate(ctx context.Context, host string) ([]ne
 	var validIPs []net.IP
 	var lastErr error
 	for _, ip := range addrs {
-		if err := r.Policy.ValidateIP(ip); err != nil {
+		if err := r.Policy.ValidateResolvedIP(host, ip); err != nil {
 			lastErr = err
 			continue
 		}

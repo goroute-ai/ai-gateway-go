@@ -2,6 +2,7 @@ package a2a
 
 import (
 	"bytes"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
@@ -15,9 +16,11 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/goroute-ai/ai-gateway-go/internal/a2a/pb"
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
+	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 	"google.golang.org/protobuf/encoding/protojson"
 )
@@ -189,7 +192,7 @@ func (v *UpstreamCardVerifier) VerifyAgentCard(card *pb.AgentCard, rawJWS string
 		if !ok {
 			return errors.New("a2a: key type mismatch for RS256")
 		}
-		if err := rsa.VerifyPKCS1v15(rsaKey, 0, h[:], sigBytes); err != nil {
+		if err := rsa.VerifyPKCS1v15(rsaKey, crypto.SHA256, h[:], sigBytes); err != nil {
 			return fmt.Errorf("a2a: RS256 signature verification failed: %w", err)
 		}
 	case "EdDSA":
@@ -209,6 +212,7 @@ func (v *UpstreamCardVerifier) VerifyAgentCard(card *pb.AgentCard, rawJWS string
 
 // GatewayCardSigner signs rewritten AgentCards using Gateway private keys (Vault/KMS).
 type GatewayCardSigner struct {
+	mu         sync.Mutex
 	keyID      string
 	alg        string
 	privateKey any // *ecdsa.PrivateKey, *rsa.PrivateKey, or ed25519.PrivateKey
@@ -314,18 +318,22 @@ func (s *GatewayCardSigner) RewriteAndSignAgentCard(
 }
 
 func (s *GatewayCardSigner) signDigest(sigInput string) ([]byte, error) {
+	s.mu.Lock()
 	if s.privateKey == nil {
 		// Generate ephemeral ECDSA P-256 key if none provided
 		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 		if err != nil {
+			s.mu.Unlock()
 			return nil, err
 		}
 		s.privateKey = key
 	}
+	privKey := s.privateKey
+	s.mu.Unlock()
 
 	h := sha256.Sum256([]byte(sigInput))
 
-	switch k := s.privateKey.(type) {
+	switch k := privKey.(type) {
 	case *ecdsa.PrivateKey:
 		return ecdsa.SignASN1(rand.Reader, k, h[:])
 	case ed25519.PrivateKey:
@@ -336,6 +344,8 @@ func (s *GatewayCardSigner) signDigest(sigInput string) ([]byte, error) {
 }
 
 // ServeWellKnownAgentCard serves `GET /.well-known/agent-card.json`.
+// For unauthenticated discovery, only the generic gateway hub card or agents explicitly
+// marked IsPublic=true are exposed (fail-closed across multi-tenant organizations).
 func ServeWellKnownAgentCard(
 	w http.ResponseWriter,
 	r *http.Request,
@@ -344,18 +354,12 @@ func ServeWellKnownAgentCard(
 	gatewayBaseURL string,
 	defaultAgentSlug string,
 ) {
-	agentSlug := r.URL.Query().Get("agent")
+	agentSlug := strings.TrimSpace(r.URL.Query().Get("agent"))
 	if agentSlug == "" {
-		agentSlug = r.URL.Query().Get("slug")
+		agentSlug = strings.TrimSpace(r.URL.Query().Get("slug"))
 	}
 	if agentSlug == "" {
-		agentSlug = defaultAgentSlug
-	}
-	if agentSlug == "" {
-		agents, _ := repo.ListA2AAgents(r.Context(), "")
-		if len(agents) > 0 {
-			agentSlug = agents[0].Slug
-		}
+		agentSlug = strings.TrimSpace(defaultAgentSlug)
 	}
 	if agentSlug == "" {
 		card := &pb.AgentCard{
@@ -380,8 +384,16 @@ func ServeWellKnownAgentCard(
 		return
 	}
 
-	agent, err := repo.GetA2AAgentBySlug(r.Context(), "", agentSlug)
-	if err != nil || agent == nil || !agent.IsActive {
+	var agent *domain.A2AAgent
+	if agents, listErr := repo.ListA2AAgents(r.Context(), ""); listErr == nil {
+		for _, candidate := range agents {
+			if candidate != nil && candidate.Slug == agentSlug && candidate.IsActive && candidate.IsPublic {
+				agent = candidate
+				break
+			}
+		}
+	}
+	if agent == nil {
 		http.Error(w, fmt.Sprintf("A2A Agent %q not found", agentSlug), http.StatusNotFound)
 		return
 	}

@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { adminApi } from '../../api/admin';
 import { useAuth } from '../../context/AuthContext';
+import { usePermissions } from '../../hooks/usePermissions';
 import { Badge } from '../../components/common/Badge';
 import { FormModal, Field, INPUT_CLS, MONO_INPUT_CLS, BTN_PRIMARY } from '../../components/common/Modal';
 import { TempBudgetModal } from '../../components/common/TempBudgetModal';
@@ -21,7 +22,8 @@ const thead = 'bg-surface-elevated/60 text-brand-muted uppercase text-[10px] bor
 const th = 'px-3 py-2';
 
 export const QuotasTab: React.FC = () => {
-  const { adminKey, isUnlocked, activeOrgId } = useAuth();
+  const { adminKey, isUnlocked, sessionVersion, activeOrgId } = useAuth();
+  const { canWriteOrg } = usePermissions();
   const qc = useQueryClient();
   const [scopeFilter, setScopeFilter] = useState('');
   const [modelFilter, setModelFilter] = useState('');
@@ -34,32 +36,32 @@ export const QuotasTab: React.FC = () => {
   const [boostKey, setBoostKey] = useState<VirtualKey | null>(null);
 
   const quotasQ = useQuery({
-    queryKey: ['admin', 'quotas', adminKey, activeOrgId, scopeFilter, modelFilter],
+    queryKey: ['admin', 'quotas', sessionVersion, activeOrgId, scopeFilter, modelFilter],
     queryFn: () => adminApi.listQuotas(adminKey, { org_id: activeOrgId || undefined, scope_type: scopeFilter || undefined, model_pattern: modelFilter.trim() || undefined }),
     enabled: isUnlocked,
   });
   const windowsQ = useQuery({
-    queryKey: ['admin', 'budget-windows', adminKey, activeOrgId],
+    queryKey: ['admin', 'budget-windows', sessionVersion, activeOrgId],
     queryFn: () => adminApi.listBudgetWindows(adminKey, { org_id: activeOrgId || undefined }),
     enabled: isUnlocked,
   });
   const keysQ = useQuery({
-    queryKey: ['admin', 'keys', adminKey, activeOrgId],
+    queryKey: ['admin', 'keys', sessionVersion, activeOrgId],
     queryFn: () => adminApi.listKeys(adminKey, activeOrgId),
     enabled: isUnlocked && !!activeOrgId,
   });
 
   const upsertQuotaMut = useMutation({
     mutationFn: (p: Partial<QuotaPolicy>) => adminApi.upsertQuota(adminKey, p),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ['admin', 'quotas', adminKey] }); setQuotaModal(false); },
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ['admin', 'quotas', sessionVersion] }); setQuotaModal(false); },
   });
   const deleteQuotaMut = useMutation({
     mutationFn: (id: string) => adminApi.deleteQuota(adminKey, id, activeOrgId || undefined),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['admin', 'quotas', adminKey] }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['admin', 'quotas', sessionVersion] }),
   });
   const upsertWindowMut = useMutation({
     mutationFn: (p: Partial<BudgetWindowLimit>) => adminApi.upsertBudgetWindow(adminKey, p),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ['admin', 'budget-windows', adminKey] }); setBwModal(false); },
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ['admin', 'budget-windows', sessionVersion] }); setBwModal(false); },
   });
 
   const openQuota = (p?: QuotaPolicy) => {
@@ -101,17 +103,17 @@ export const QuotasTab: React.FC = () => {
               {SCOPES.map((s) => <option key={s} value={s}>{s}</option>)}
             </select>
             <input value={modelFilter} onChange={(e) => setModelFilter(e.target.value)} placeholder="Model..." className="bg-surface-input border border-border-subtle text-brand-body text-xs rounded px-2 py-1 font-mono w-28" />
-            <button onClick={() => openQuota()} className={`${BTN_PRIMARY} flex items-center gap-1`}><Plus className="w-3.5 h-3.5" />Upsert Quota</button>
+            {canWriteOrg && <button onClick={() => openQuota()} className={`${BTN_PRIMARY} flex items-center gap-1`}><Plus className="w-3.5 h-3.5" />Upsert Quota</button>}
           </div>
         </div>
         {quotasQ.isError && <ErrorAlert error={quotasQ.error} title="Failed to load quotas" />}
         {deleteQuotaMut.isError && <ErrorAlert error={deleteQuotaMut.error} title="Failed to delete quota" />}
         <div className="overflow-x-auto">
           <table className={tbl}>
-            <thead className={thead}><tr>{['Scope', 'Model', 'RPM / TPM / RPD', 'ITPM / OTPM / TPD', 'Budget', 'Status', 'Actions'].map((h) => <th key={h} className={th}>{h}</th>)}</tr></thead>
+            <thead className={thead}><tr>{(canWriteOrg ? ['Scope', 'Model', 'RPM / TPM / RPD', 'ITPM / OTPM / TPD', 'Budget', 'Status', 'Actions'] : ['Scope', 'Model', 'RPM / TPM / RPD', 'ITPM / OTPM / TPD', 'Budget', 'Status']).map((h) => <th key={h} className={th}>{h}</th>)}</tr></thead>
             <tbody className="divide-y divide-border-subtle">
-              {quotasQ.isLoading ? <tr><td colSpan={7} className="px-3 py-5 text-center text-brand-muted">Loading...</td></tr>
-                : quotas.length === 0 ? <tr><td colSpan={7} className="px-3 py-5 text-center text-brand-muted">No quota policies.</td></tr>
+              {quotasQ.isLoading ? <tr><td colSpan={canWriteOrg ? 7 : 6} className="px-3 py-5 text-center text-brand-muted">Loading...</td></tr>
+                : quotas.length === 0 ? <tr><td colSpan={canWriteOrg ? 7 : 6} className="px-3 py-5 text-center text-brand-muted">No quota policies.</td></tr>
                 : quotas.map((q) => (
                   <tr key={q.id}>
                     <td className={th}><Badge variant="info" size="sm">{q.scope_type}</Badge><div className="text-brand-title">{q.scope_id}</div></td>
@@ -120,10 +122,12 @@ export const QuotasTab: React.FC = () => {
                     <td className={th}>I:{q.itpm_limit || '∞'} O:{q.otpm_limit || '∞'} D:{q.tpd_limit || '∞'}</td>
                     <td className={th}>{q.max_budget_micros > 0 ? `${formatUSD(q.spent_micros)}/${formatUSD(q.max_budget_micros)}` : '∞'}</td>
                     <td className={th}><Badge variant={q.is_active ? 'success' : 'danger'} size="sm">{q.is_active ? 'Active' : 'Off'}</Badge></td>
-                    <td className={`${th} space-x-1`}>
-                      <button onClick={() => openQuota(q)} className="p-1 text-brand-muted hover:text-brand-title"><Pencil className="w-3.5 h-3.5" /></button>
-                      <button onClick={() => { if (confirm('Delete quota policy?')) deleteQuotaMut.mutate(q.id); }} className="p-1 text-brand-muted hover:text-status-danger"><Trash2 className="w-3.5 h-3.5" /></button>
-                    </td>
+                    {canWriteOrg && (
+                      <td className={`${th} space-x-1`}>
+                        <button onClick={() => openQuota(q)} className="p-1 text-brand-muted hover:text-brand-title"><Pencil className="w-3.5 h-3.5" /></button>
+                        <button onClick={() => { if (confirm('Delete quota policy?')) deleteQuotaMut.mutate(q.id); }} className="p-1 text-brand-muted hover:text-status-danger"><Trash2 className="w-3.5 h-3.5" /></button>
+                      </td>
+                    )}
                   </tr>
                 ))}
             </tbody>
@@ -134,21 +138,21 @@ export const QuotasTab: React.FC = () => {
       <div className={card}>
         <div className="flex items-center justify-between">
           <h3 className="text-sm font-semibold text-brand-title flex items-center gap-2"><Clock className="w-4 h-4 text-accent-primary" />Multi-Window Budgets (Daily, Weekly, Monthly, Rolling 24h)</h3>
-          <button onClick={() => openWindow()} className={`${BTN_PRIMARY} flex items-center gap-1`}><Plus className="w-3.5 h-3.5" />Upsert Window</button>
+          {canWriteOrg && <button onClick={() => openWindow()} className={`${BTN_PRIMARY} flex items-center gap-1`}><Plus className="w-3.5 h-3.5" />Upsert Window</button>}
         </div>
         {windowsQ.isError && <ErrorAlert error={windowsQ.error} title="Failed to load windows" />}
         <div className="overflow-x-auto">
           <table className={tbl}>
-            <thead className={thead}><tr>{['Scope', 'Window', 'Spent / Cap', 'Reset At', 'Actions'].map((h) => <th key={h} className={th}>{h}</th>)}</tr></thead>
+            <thead className={thead}><tr>{(canWriteOrg ? ['Scope', 'Window', 'Spent / Cap', 'Reset At', 'Actions'] : ['Scope', 'Window', 'Spent / Cap', 'Reset At']).map((h) => <th key={h} className={th}>{h}</th>)}</tr></thead>
             <tbody className="divide-y divide-border-subtle">
-              {windows.length === 0 ? <tr><td colSpan={5} className="px-3 py-4 text-center text-brand-muted">No budget windows configured.</td></tr>
+              {windows.length === 0 ? <tr><td colSpan={canWriteOrg ? 5 : 4} className="px-3 py-4 text-center text-brand-muted">No budget windows configured.</td></tr>
                 : windows.map((w) => (
                   <tr key={w.id}>
                     <td className={th}><Badge variant="info" size="sm">{w.scope_type}</Badge> {w.scope_id}</td>
                     <td className={th}><Badge variant="primary" size="sm">{w.window_type}</Badge></td>
                     <td className={th}>{formatUSD(w.spent_micros)} / {formatUSD(w.max_budget_micros)}</td>
                     <td className={`${th} text-brand-muted`}>{w.window_reset_at ? new Date(w.window_reset_at).toLocaleString() : 'Rolling'}</td>
-                    <td className={th}><button onClick={() => openWindow(w)} className="p-1 text-brand-muted hover:text-brand-title"><Pencil className="w-3.5 h-3.5" /></button></td>
+                    {canWriteOrg && <td className={th}><button onClick={() => openWindow(w)} className="p-1 text-brand-muted hover:text-brand-title"><Pencil className="w-3.5 h-3.5" /></button></td>}
                   </tr>
                 ))}
             </tbody>
@@ -160,9 +164,9 @@ export const QuotasTab: React.FC = () => {
         <h3 className="text-sm font-semibold text-brand-title flex items-center gap-2"><Zap className="w-4 h-4 text-accent-primary" />Temporary Key Budget Boosts</h3>
         <div className="overflow-x-auto">
           <table className={tbl}>
-            <thead className={thead}><tr>{['Key', 'Base Cap', 'Active Boost', 'Action'].map((h) => <th key={h} className={th}>{h}</th>)}</tr></thead>
+            <thead className={thead}><tr>{(canWriteOrg ? ['Key', 'Base Cap', 'Active Boost', 'Action'] : ['Key', 'Base Cap', 'Active Boost']).map((h) => <th key={h} className={th}>{h}</th>)}</tr></thead>
             <tbody className="divide-y divide-border-subtle">
-              {keys.length === 0 ? <tr><td colSpan={4} className="px-3 py-4 text-center text-brand-muted">No active keys in {activeOrgId}.</td></tr>
+              {keys.length === 0 ? <tr><td colSpan={canWriteOrg ? 4 : 3} className="px-3 py-4 text-center text-brand-muted">No active keys in {activeOrgId}.</td></tr>
                 : keys.map((k) => {
                   const active = !!k.temp_budget_increase_micros && k.temp_budget_increase_micros > 0 && !!k.temp_budget_expires_at && new Date(k.temp_budget_expires_at).getTime() > Date.now();
                   return (
@@ -170,7 +174,7 @@ export const QuotasTab: React.FC = () => {
                       <td className={th}>{k.name} ({k.key_prefix})</td>
                       <td className={th}>{k.max_budget_micros ? formatUSD(k.max_budget_micros) : 'Unlimited'}</td>
                       <td className={th}>{active ? <Badge variant="success" size="sm">+{formatUSD(k.temp_budget_increase_micros)} until {new Date(k.temp_budget_expires_at!).toLocaleString()}</Badge> : 'None'}</td>
-                      <td className={th}><button onClick={() => setBoostKey(k)} className="px-2 py-1 rounded bg-surface-elevated border border-border-subtle text-accent-primary text-[11px]">Set Boost</button></td>
+                      {canWriteOrg && <td className={th}><button onClick={() => setBoostKey(k)} className="px-2 py-1 rounded bg-surface-elevated border border-border-subtle text-accent-primary text-[11px]">Set Boost</button></td>}
                     </tr>
                   );
                 })}

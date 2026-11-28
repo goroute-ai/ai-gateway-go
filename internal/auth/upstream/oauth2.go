@@ -40,7 +40,7 @@ func NewOAuth2Strategy(endpoint, clientID, clientSecret string, scopes []string,
 
 // NewOAuth2StrategyWithCache creates a new OAuth2Strategy backed by an optional DistributedTokenCache.
 func NewOAuth2StrategyWithCache(endpoint, clientID, clientSecret string, scopes []string, netPolicy *network.Policy, cache *DistributedTokenCache) *OAuth2Strategy {
-	client := network.NewHTTPClient(netPolicy)
+	client := network.NewNoRedirectHTTPClient(netPolicy)
 	if cache == nil {
 		cache = NewDistributedTokenCache(nil, DistributedTokenCacheConfig{})
 	}
@@ -120,7 +120,7 @@ func (s *OAuth2Strategy) getToken(ctx context.Context, authCtx *UpstreamAuthCont
 
 		client := s.httpClient
 		if client == nil {
-			client = network.NewHTTPClient(nil)
+			client = network.NewNoRedirectHTTPClient(nil)
 		}
 		resp, err := client.Do(req)
 		if err != nil {

@@ -164,6 +164,9 @@ func TestServer_SSOHardening_PublicBaseURL_ViewerCLIBlock_RateLimit_CORS_AndRevo
 	_ = vIDPResp.Body.Close()
 	vCBURL, _ := url.Parse(vIDPResp.Header.Get("Location"))
 	vCBReq := httptest.NewRequest(http.MethodGet, vCBURL.RequestURI(), nil)
+	if sc := findCookie(viewerLoginRes, "goroute_sso_state"); sc != nil {
+		vCBReq.AddCookie(sc)
+	}
 	vCBRec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(vCBRec, vCBReq)
 	if vCBRec.Code != http.StatusForbidden {
@@ -201,6 +204,9 @@ func TestServer_SSOHardening_PublicBaseURL_ViewerCLIBlock_RateLimit_CORS_AndRevo
 	_ = idpResp.Body.Close()
 	cbURL, _ := url.Parse(idpResp.Header.Get("Location"))
 	cbReq := httptest.NewRequest(http.MethodGet, cbURL.RequestURI(), nil)
+	if sc := findCookie(loginRec, "goroute_sso_state"); sc != nil {
+		cbReq.AddCookie(sc)
+	}
 	cbRec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(cbRec, cbReq)
 	if cbRec.Code != http.StatusForbidden {

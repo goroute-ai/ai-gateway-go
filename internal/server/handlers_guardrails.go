@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -208,7 +209,7 @@ func (s *GatewayServer) seedGuardrailsFromConfig(ctx context.Context) error {
 			TimeoutMs:        defCfg.TimeoutMs,
 			FailOpen:         defCfg.FailOpen,
 			Precedence:       defCfg.Precedence,
-			Config:           cloneAnyMap(defCfg.Config),
+			Config:           resolveSeededGuardrailConfig(defCfg.Config),
 			EncryptedSecrets: encSecrets,
 			EncryptedDEK:     encDEK,
 			CreatedAt:        now,
@@ -254,6 +255,45 @@ func deterministicSeedID(prefix string, parts ...string) string {
 	return prefix + "_" + hex.EncodeToString(h.Sum(nil))[:16]
 }
 
+func resolveEnvAnyValue(v any) any {
+	switch tv := v.(type) {
+	case string:
+		return config.ResolveEnvValue(tv)
+	case map[string]string:
+		out := make(map[string]string, len(tv))
+		for k, sv := range tv {
+			out[k] = config.ResolveEnvValue(sv)
+		}
+		return out
+	case map[string]any:
+		out := make(map[string]any, len(tv))
+		for k, mv := range tv {
+			out[k] = resolveEnvAnyValue(mv)
+		}
+		return out
+	default:
+		return v
+	}
+}
+
+// resolveSeededGuardrailConfig expands environment variable references strictly for
+// operator-authored startup YAML guardrail definitions. Runtime API writes never call this.
+func resolveSeededGuardrailConfig(src map[string]any) map[string]any {
+	if src == nil {
+		return nil
+	}
+	out := make(map[string]any, len(src))
+	for k, v := range src {
+		lower := strings.ToLower(strings.TrimSpace(k))
+		if lower == "headers" || isGuardrailSecretKey(lower) {
+			out[k] = resolveEnvAnyValue(v)
+			continue
+		}
+		out[k] = v
+	}
+	return out
+}
+
 func (s *GatewayServer) encryptGuardrailSecretsMap(secrets map[string]any, resolveEnv bool) (string, string, error) {
 	if len(secrets) == 0 {
 		return "", "", nil
@@ -264,10 +304,8 @@ func (s *GatewayServer) encryptGuardrailSecretsMap(secrets map[string]any, resol
 	resolved := make(map[string]any, len(secrets))
 	for k, v := range secrets {
 		if resolveEnv {
-			if strVal, ok := v.(string); ok {
-				resolved[k] = config.ResolveEnvValue(strVal)
-				continue
-			}
+			resolved[k] = resolveEnvAnyValue(v)
+			continue
 		}
 		resolved[k] = v
 	}
@@ -278,15 +316,290 @@ func (s *GatewayServer) encryptGuardrailSecretsMap(secrets map[string]any, resol
 	return s.vault.EncryptString(string(rawJSON))
 }
 
-func cloneAnyMap(src map[string]any) map[string]any {
-	if src == nil {
+func isGuardrailSecretKey(lowerKey string) bool {
+	switch lowerKey {
+	case "api_key", "api-key", "openai_api_key", "bearer_token", "token", "secret", "auth_secret", "auth_token", "authorization", "proxy-authorization", "cookie", "x-api-key", "x-goog-api-key", "x-auth-token", "x-vault-token":
+		return true
+	default:
+		return false
+	}
+}
+
+func isGuardrailURLKey(lowerKey string) bool {
+	switch lowerKey {
+	case "url", "endpoint", "base_url", "api_base":
+		return true
+	default:
+		return false
+	}
+}
+
+const maxGuardrailConfigDepth = 12
+
+func (s *GatewayServer) validateGuardrailOutboundURL(op *domain.OperatorContext, fieldLabel, rawURL string) *domain.GatewayError {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
 		return nil
 	}
-	out := make(map[string]any, len(src))
-	for k, v := range src {
-		out[k] = v
+	parsed, err := url.Parse(trimmed)
+	if err != nil || parsed.Host == "" {
+		return &domain.GatewayError{
+			StatusCode: http.StatusBadRequest,
+			Type:       domain.ErrorTypeInvalidRequest,
+			Code:       "invalid_guardrail_url",
+			Message:    fmt.Sprintf("guardrail %s must be a valid URL with host", fieldLabel),
+		}
 	}
-	return out
+	if s.netPolicy != nil {
+		if err := s.netPolicy.ValidateURL(parsed); err != nil {
+			return &domain.GatewayError{
+				StatusCode: http.StatusBadRequest,
+				Type:       domain.ErrorTypeInvalidRequest,
+				Code:       "guardrail_url_ssrf_blocked",
+				Message:    fmt.Sprintf("guardrail %s rejected by outbound network security policy: %v", fieldLabel, err),
+			}
+		}
+	}
+	if gwErr := s.authorizeCustomBaseURL(op, parsed.String()); gwErr != nil {
+		return gwErr
+	}
+	return nil
+}
+
+func sanitizeGuardrailConfigForResponse(cfg map[string]any) map[string]any {
+	if cfg == nil {
+		return nil
+	}
+	res, _ := sanitizeGuardrailValue(cfg, 0).(map[string]any)
+	return res
+}
+
+func sanitizeGuardrailValue(v any, depth int) any {
+	if depth > maxGuardrailConfigDepth {
+		return "[REDACTED]"
+	}
+	switch val := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(val))
+		for k, elem := range val {
+			lower := strings.ToLower(strings.TrimSpace(k))
+			if isGuardrailSecretKey(lower) {
+				out[k] = "[REDACTED]"
+				continue
+			}
+			if lower == "headers" {
+				out[k] = redactGuardrailHeadersValue(elem)
+				continue
+			}
+			out[k] = sanitizeGuardrailValue(elem, depth+1)
+		}
+		return out
+	case map[string]string:
+		out := make(map[string]string, len(val))
+		for k, elem := range val {
+			lower := strings.ToLower(strings.TrimSpace(k))
+			if isGuardrailSecretKey(lower) {
+				out[k] = "[REDACTED]"
+				continue
+			}
+			out[k] = elem
+		}
+		return out
+	case []any:
+		out := make([]any, len(val))
+		for i, elem := range val {
+			out[i] = sanitizeGuardrailValue(elem, depth+1)
+		}
+		return out
+	default:
+		return v
+	}
+}
+
+func redactGuardrailHeadersValue(v any) any {
+	switch hm := v.(type) {
+	case map[string]any:
+		redacted := make(map[string]any, len(hm))
+		for hk := range hm {
+			redacted[hk] = "[REDACTED]"
+		}
+		return redacted
+	case map[string]string:
+		redacted := make(map[string]string, len(hm))
+		for hk := range hm {
+			redacted[hk] = "[REDACTED]"
+		}
+		return redacted
+	default:
+		return "[REDACTED]"
+	}
+}
+
+func (s *GatewayServer) validateGuardrailDefinitionConfig(op *domain.OperatorContext, cfg map[string]any) *domain.GatewayError {
+	return s.validateGuardrailDefinitionConfigDepth(op, cfg, 0)
+}
+
+func (s *GatewayServer) validateGuardrailConfigValueDepth(op *domain.OperatorContext, v any, depth int) *domain.GatewayError {
+	if depth > maxGuardrailConfigDepth {
+		return &domain.GatewayError{
+			StatusCode: http.StatusBadRequest,
+			Type:       domain.ErrorTypeInvalidRequest,
+			Code:       "invalid_guardrail_config",
+			Message:    "guardrail config nesting exceeds maximum allowed depth",
+		}
+	}
+	switch nested := v.(type) {
+	case map[string]any:
+		return s.validateGuardrailDefinitionConfigDepth(op, nested, depth)
+	case map[string]string:
+		converted := make(map[string]any, len(nested))
+		for k, sv := range nested {
+			converted[k] = sv
+		}
+		return s.validateGuardrailDefinitionConfigDepth(op, converted, depth)
+	case []any:
+		for _, elem := range nested {
+			if gwErr := s.validateGuardrailConfigValueDepth(op, elem, depth+1); gwErr != nil {
+				return gwErr
+			}
+		}
+	}
+	return nil
+}
+
+func (s *GatewayServer) validateGuardrailDefinitionConfigDepth(op *domain.OperatorContext, cfg map[string]any, depth int) *domain.GatewayError {
+	if len(cfg) == 0 {
+		return nil
+	}
+	if depth > maxGuardrailConfigDepth {
+		return &domain.GatewayError{
+			StatusCode: http.StatusBadRequest,
+			Type:       domain.ErrorTypeInvalidRequest,
+			Code:       "invalid_guardrail_config",
+			Message:    "guardrail config nesting exceeds maximum allowed depth",
+		}
+	}
+	for k, v := range cfg {
+		lower := strings.ToLower(strings.TrimSpace(k))
+		if isGuardrailSecretKey(lower) {
+			return &domain.GatewayError{
+				StatusCode: http.StatusBadRequest,
+				Type:       domain.ErrorTypeInvalidRequest,
+				Code:       "secret_in_config_forbidden",
+				Message:    fmt.Sprintf("guardrail config key %q contains a secret and must be stored in the encrypted secrets field instead", k),
+			}
+		}
+		if lower == "headers" {
+			hdrs := make(map[string]string)
+			switch hm := v.(type) {
+			case map[string]any:
+				for hk, hv := range hm {
+					hl := strings.ToLower(strings.TrimSpace(hk))
+					if isGuardrailSecretKey(hl) {
+						return &domain.GatewayError{
+							StatusCode: http.StatusBadRequest,
+							Type:       domain.ErrorTypeInvalidRequest,
+							Code:       "secret_in_config_forbidden",
+							Message:    fmt.Sprintf("guardrail config header %q must be stored in the encrypted secrets.headers field instead", hk),
+						}
+					}
+					if sv, ok := hv.(string); ok {
+						hdrs[hk] = sv
+					}
+				}
+			case map[string]string:
+				for hk, hv := range hm {
+					hl := strings.ToLower(strings.TrimSpace(hk))
+					if isGuardrailSecretKey(hl) {
+						return &domain.GatewayError{
+							StatusCode: http.StatusBadRequest,
+							Type:       domain.ErrorTypeInvalidRequest,
+							Code:       "secret_in_config_forbidden",
+							Message:    fmt.Sprintf("guardrail config header %q must be stored in the encrypted secrets.headers field instead", hk),
+						}
+					}
+					hdrs[hk] = hv
+				}
+			}
+			if gwErr := validateCredentialHeaders(hdrs); gwErr != nil {
+				return gwErr
+			}
+			continue
+		}
+		if isGuardrailURLKey(lower) {
+			if rawURL, ok := v.(string); ok {
+				if gwErr := s.validateGuardrailOutboundURL(op, fmt.Sprintf("config %q", k), rawURL); gwErr != nil {
+					return gwErr
+				}
+			}
+			continue
+		}
+		if gwErr := s.validateGuardrailConfigValueDepth(op, v, depth+1); gwErr != nil {
+			return gwErr
+		}
+	}
+	return nil
+}
+
+func (s *GatewayServer) validateGuardrailDefinitionSecrets(op *domain.OperatorContext, secrets map[string]any) *domain.GatewayError {
+	return s.validateGuardrailDefinitionSecretsDepth(op, secrets, 0)
+}
+
+func (s *GatewayServer) validateGuardrailSecretsValueDepth(op *domain.OperatorContext, v any, depth int) *domain.GatewayError {
+	if depth > maxGuardrailConfigDepth {
+		return &domain.GatewayError{
+			StatusCode: http.StatusBadRequest,
+			Type:       domain.ErrorTypeInvalidRequest,
+			Code:       "invalid_guardrail_secrets",
+			Message:    "guardrail secrets nesting exceeds maximum allowed depth",
+		}
+	}
+	switch nested := v.(type) {
+	case map[string]any:
+		return s.validateGuardrailDefinitionSecretsDepth(op, nested, depth)
+	case map[string]string:
+		converted := make(map[string]any, len(nested))
+		for k, sv := range nested {
+			converted[k] = sv
+		}
+		return s.validateGuardrailDefinitionSecretsDepth(op, converted, depth)
+	case []any:
+		for _, elem := range nested {
+			if gwErr := s.validateGuardrailSecretsValueDepth(op, elem, depth+1); gwErr != nil {
+				return gwErr
+			}
+		}
+	}
+	return nil
+}
+
+func (s *GatewayServer) validateGuardrailDefinitionSecretsDepth(op *domain.OperatorContext, secrets map[string]any, depth int) *domain.GatewayError {
+	if len(secrets) == 0 {
+		return nil
+	}
+	if depth > maxGuardrailConfigDepth {
+		return &domain.GatewayError{
+			StatusCode: http.StatusBadRequest,
+			Type:       domain.ErrorTypeInvalidRequest,
+			Code:       "invalid_guardrail_secrets",
+			Message:    "guardrail secrets nesting exceeds maximum allowed depth",
+		}
+	}
+	for k, v := range secrets {
+		lower := strings.ToLower(strings.TrimSpace(k))
+		if isGuardrailURLKey(lower) {
+			if rawURL, ok := v.(string); ok {
+				if gwErr := s.validateGuardrailOutboundURL(op, fmt.Sprintf("secrets %q", k), rawURL); gwErr != nil {
+					return gwErr
+				}
+			}
+			continue
+		}
+		if gwErr := s.validateGuardrailSecretsValueDepth(op, v, depth+1); gwErr != nil {
+			return gwErr
+		}
+	}
+	return nil
 }
 
 // --- DTOs & Secret Redaction ---
@@ -318,7 +631,7 @@ func toGuardrailDefinitionDTO(def *domain.GuardrailDefinition) guardrailDefiniti
 		TimeoutMs:  def.TimeoutMs,
 		FailOpen:   def.FailOpen,
 		Precedence: def.Precedence,
-		Config:     def.Config,
+		Config:     sanitizeGuardrailConfigForResponse(def.Config),
 		HasSecrets: strings.TrimSpace(def.EncryptedSecrets) != "",
 		CreatedAt:  def.CreatedAt,
 		UpdatedAt:  def.UpdatedAt,
@@ -352,7 +665,8 @@ func (s *GatewayServer) validateGuardrailProvider(provider string) error {
 
 func (s *GatewayServer) handleAdminCreateGuardrailDefinition(w http.ResponseWriter, r *http.Request) {
 	orgID := chi.URLParam(r, "orgID")
-	if _, ok := s.authorizeAdmin(w, r, orgID, true); !ok {
+	op, ok := s.authorizeAdmin(w, r, orgID, true)
+	if !ok {
 		return
 	}
 	var req guardrailDefinitionWriteRequest
@@ -368,6 +682,14 @@ func (s *GatewayServer) handleAdminCreateGuardrailDefinition(w http.ResponseWrit
 	}
 	if err := s.validateGuardrailProvider(req.Provider); err != nil {
 		domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusBadRequest, Type: domain.ErrorTypeInvalidRequest, Message: err.Error()})
+		return
+	}
+	if gwErr := s.validateGuardrailDefinitionConfig(op, req.Config); gwErr != nil {
+		domain.WriteHTTPError(w, gwErr)
+		return
+	}
+	if gwErr := s.validateGuardrailDefinitionSecrets(op, req.Secrets); gwErr != nil {
+		domain.WriteHTTPError(w, gwErr)
 		return
 	}
 	for _, h := range req.EventHooks {
@@ -391,7 +713,7 @@ func (s *GatewayServer) handleAdminCreateGuardrailDefinition(w http.ResponseWrit
 	}
 
 	def := &domain.GuardrailDefinition{
-		ID:               strings.TrimSpace(req.ID),
+		ID:               "gr_" + uuid.NewString(),
 		OrgID:            orgID,
 		Name:             req.Name,
 		Provider:         req.Provider,
@@ -403,9 +725,6 @@ func (s *GatewayServer) handleAdminCreateGuardrailDefinition(w http.ResponseWrit
 		Config:           req.Config,
 		EncryptedSecrets: encSecrets,
 		EncryptedDEK:     encDEK,
-	}
-	if def.ID == "" {
-		def.ID = "gr_" + uuid.NewString()
 	}
 	if err := s.repo.CreateGuardrailDefinition(r.Context(), def); err != nil {
 		domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusBadRequest, Type: domain.ErrorTypeInvalidRequest, Message: err.Error()})
@@ -465,7 +784,8 @@ func (s *GatewayServer) handleAdminUpdateGuardrailDefinition(w http.ResponseWrit
 		domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: status, Type: domain.ErrorTypeInvalidRequest, Message: err.Error()})
 		return
 	}
-	if _, ok := s.authorizeAdmin(w, r, existing.OrgID, true); !ok {
+	op, ok := s.authorizeAdmin(w, r, existing.OrgID, true)
+	if !ok {
 		return
 	}
 	var req guardrailDefinitionWriteRequest
@@ -483,6 +803,14 @@ func (s *GatewayServer) handleAdminUpdateGuardrailDefinition(w http.ResponseWrit
 	}
 	if err := s.validateGuardrailProvider(provider); err != nil {
 		domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusBadRequest, Type: domain.ErrorTypeInvalidRequest, Message: err.Error()})
+		return
+	}
+	if gwErr := s.validateGuardrailDefinitionConfig(op, req.Config); gwErr != nil {
+		domain.WriteHTTPError(w, gwErr)
+		return
+	}
+	if gwErr := s.validateGuardrailDefinitionSecrets(op, req.Secrets); gwErr != nil {
+		domain.WriteHTTPError(w, gwErr)
 		return
 	}
 	hooks := req.EventHooks
@@ -604,13 +932,14 @@ func (s *GatewayServer) handleAdminSimulateGuardrails(w http.ResponseWriter, r *
 	var evalErr error
 	redactedText := req.Prompt
 
+	simCtx := guardrails.WithUncachedPatternCompilation(r.Context())
 	if isOutput {
 		probe := &domain.CanonicalChatResponse{
 			Choices: []domain.CanonicalChoice{
 				{Message: domain.CanonicalMessage{Role: "assistant", Content: req.Prompt}},
 			},
 		}
-		outcome, evalErr = s.guardrails.EvaluateOutputWithPolicy(r.Context(), pol, probe)
+		outcome, evalErr = s.guardrails.EvaluateOutputWithPolicy(simCtx, pol, probe)
 		if len(probe.Choices) > 0 {
 			redactedText = probe.Choices[0].Message.Content
 		}
@@ -620,7 +949,7 @@ func (s *GatewayServer) handleAdminSimulateGuardrails(w http.ResponseWriter, r *
 				{Role: "user", Content: req.Prompt},
 			},
 		}
-		outcome, evalErr = s.guardrails.EvaluateInputWithPolicy(r.Context(), pol, probe)
+		outcome, evalErr = s.guardrails.EvaluateInputWithPolicy(simCtx, pol, probe)
 		if len(probe.Messages) > 0 {
 			redactedText = probe.Messages[0].Content
 		}

@@ -4,7 +4,7 @@ info:
   version: 0.2.0
   description: >
     Production-grade OpenAI-compatible Unified AI Gateway API supporting verified spec-first model providers
-    (OpenAI, Anthropic Claude, Groq, OpenRouter, and Ollama) with intelligent routing, load balancing, retries/fallbacks,
+    (OpenAI, Anthropic Claude, Groq, OpenRouter, Ollama, and Google Gemini) with intelligent routing, load balancing, retries/fallbacks,
     virtual keys, Redis Lua rate limiting, FinOps spend tracking, MCP 2026-07-28 tools, and Linux Foundation A2A v1.0.
 servers:
   - url: http://localhost:8080

@@ -632,3 +632,37 @@ func TestGeminiAdapter_SecurityRemediationSuite(t *testing.T) {
 		t.Fatalf("S2-03: expected upstream error secret to be scrubbed, got %v", parsedErr)
 	}
 }
+
+func TestAdapter_SetMediaPolicyRefreshesMediaClient(t *testing.T) {
+	adp := NewAdapter(nil)
+	initialClient := adp.mediaClient
+	if initialClient == nil {
+		t.Fatalf("expected NewAdapter to initialize default mediaClient")
+	}
+
+	customPolicy, err := network.NewPolicy(config.OutboundSSRFConfig{
+		AllowPrivateNetworks: false,
+		AllowInsecureHTTP:    false,
+		AllowedSchemes:       []string{"https"},
+		BlockedIPs:           []string{"203.0.113.99"},
+	})
+	if err != nil {
+		t.Fatalf("NewPolicy: %v", err)
+	}
+
+	adp.SetMediaPolicy(customPolicy)
+	if adp.mediaPolicy != customPolicy {
+		t.Fatalf("expected mediaPolicy to be updated")
+	}
+	if adp.mediaClient == nil || adp.mediaClient == initialClient {
+		t.Fatalf("expected SetMediaPolicy to rebuild mediaClient with the new policy")
+	}
+
+	adp.SetMediaPolicy(nil)
+	if adp.mediaClient != nil {
+		t.Fatalf("expected SetMediaPolicy(nil) to clear cached mediaClient")
+	}
+	if adp.effectiveMediaClient() == nil {
+		t.Fatalf("expected effectiveMediaClient to fall back to default client when mediaClient is nil")
+	}
+}

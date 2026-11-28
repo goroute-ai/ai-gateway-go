@@ -76,7 +76,7 @@ func NewAuditSIEMSink(cfg AuditSIEMSinkConfig, netPolicy *network.Policy) *Audit
 		queueSize = 4096
 	}
 
-	client := network.NewHTTPClient(netPolicy)
+	client := network.NewNoRedirectHTTPClient(netPolicy)
 	client.Timeout = timeout
 
 	sink := &AuditSIEMSink{

@@ -43,6 +43,7 @@ type A2AAgent struct {
 	MaxTaskBudgetMicros int64     `json:"max_task_budget_micros"`
 	IsActive            bool      `json:"is_active"`
 	IsKilled            bool      `json:"is_killed"` // Immediate kill-switch override
+	IsPublic            bool      `json:"is_public"` // Explicit opt-in for unauthenticated /.well-known/agent-card.json discovery
 	CreatedAt           time.Time `json:"created_at"`
 	UpdatedAt           time.Time `json:"updated_at"`
 }

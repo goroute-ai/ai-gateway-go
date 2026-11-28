@@ -116,7 +116,7 @@ func NewKeyExpiryAlertManager(repo storage.Repository, redisFabric *storage.Redi
 	}
 	httpClient := cfg.HTTPClient
 	if httpClient == nil {
-		httpClient = network.NewHTTPClient(cfg.NetworkPolicy)
+		httpClient = network.NewNoRedirectHTTPClient(cfg.NetworkPolicy)
 	}
 	return &KeyExpiryAlertManager{
 		repo:         repo,

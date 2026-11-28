@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { adminApi } from '../../api/admin';
 import { useAuth } from '../../context/AuthContext';
+import { usePermissions } from '../../hooks/usePermissions';
 import { FormModal, INPUT_CLS, MONO_INPUT_CLS, BTN_PRIMARY } from '../../components/common/Modal';
 import { Badge } from '../../components/common/Badge';
 import { ErrorAlert } from '../../components/common/ErrorAlert';
@@ -13,7 +14,8 @@ import { Plus, Trash2, Users } from 'lucide-react';
 const cell = 'px-4 py-2.5';
 
 export const AccessGroupsTab: React.FC = () => {
-  const { adminKey, isUnlocked, activeOrgId } = useAuth();
+  const { adminKey, isUnlocked, sessionVersion, activeOrgId } = useAuth();
+  const { canWriteOrg } = usePermissions();
   const qc = useQueryClient();
   const [modal, setModal] = useState<'group' | 'member' | 'rule' | null>(null);
   const [targetGroup, setTargetGroup] = useState<AccessGroup | null>(null);
@@ -33,18 +35,18 @@ export const AccessGroupsTab: React.FC = () => {
   });
 
   const groupsQ = useQuery({
-    queryKey: ['admin', 'access-groups', adminKey, activeOrgId],
+    queryKey: ['admin', 'access-groups', sessionVersion, activeOrgId],
     queryFn: () => adminApi.listAccessGroups(adminKey, activeOrgId),
     enabled: isUnlocked && !!activeOrgId,
   });
   const rulesQ = useQuery({
-    queryKey: ['admin', 'access-rules', adminKey, activeOrgId],
+    queryKey: ['admin', 'access-rules', sessionVersion, activeOrgId],
     queryFn: () => adminApi.listAccessGroupRules(adminKey, activeOrgId),
     enabled: isUnlocked && !!activeOrgId,
   });
 
-  const invG = () => qc.invalidateQueries({ queryKey: ['admin', 'access-groups', adminKey] });
-  const invR = () => qc.invalidateQueries({ queryKey: ['admin', 'access-rules', adminKey] });
+  const invG = () => qc.invalidateQueries({ queryKey: ['admin', 'access-groups', sessionVersion] });
+  const invR = () => qc.invalidateQueries({ queryKey: ['admin', 'access-rules', sessionVersion] });
 
   const saveGroupMut = useMutation({
     mutationFn: () =>
@@ -105,19 +107,21 @@ export const AccessGroupsTab: React.FC = () => {
             <h2 className="text-sm font-semibold text-brand-title">Unified Access Groups</h2>
             <p className="text-xs text-brand-muted">Reusable permission &amp; quota pools granting models, MCP servers, MCP tools, and A2A agents.</p>
           </div>
-          <button onClick={() => { setGf({ name: '', desc: '', budget: '', rpm: '', tpm: '', mcp: '', mcpTools: '', a2a: '' }); setModal('group'); }} className={`${BTN_PRIMARY} flex items-center gap-1`}>
-            <Plus className="w-3.5 h-3.5" />New Access Group
-          </button>
+          {canWriteOrg && (
+            <button onClick={() => { setGf({ name: '', desc: '', budget: '', rpm: '', tpm: '', mcp: '', mcpTools: '', a2a: '' }); setModal('group'); }} className={`${BTN_PRIMARY} flex items-center gap-1`}>
+              <Plus className="w-3.5 h-3.5" />New Access Group
+            </button>
+          )}
         </div>
         {(groupsQ.error || delGroupMut.error) && <ErrorAlert error={groupsQ.error || delGroupMut.error} title="Access Groups error" />}
         <div className="bg-surface-base border border-border-subtle rounded-xl overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead className="bg-surface-elevated border-b border-border-subtle text-brand-muted font-mono uppercase text-[10px]">
-              <tr>{['Group', 'Budget', 'MCP / A2A Grants', 'Members', 'Actions'].map((h) => <th key={h} className={cell}>{h}</th>)}</tr>
+              <tr>{(canWriteOrg ? ['Group', 'Budget', 'MCP / A2A Grants', 'Members', 'Actions'] : ['Group', 'Budget', 'MCP / A2A Grants', 'Members']).map((h) => <th key={h} className={cell}>{h}</th>)}</tr>
             </thead>
             <tbody className="divide-y divide-border-subtle">
               {groups.length === 0 ? (
-                <tr><td colSpan={5} className="px-4 py-6 text-center text-brand-muted">No access groups yet.</td></tr>
+                <tr><td colSpan={canWriteOrg ? 5 : 4} className="px-4 py-6 text-center text-brand-muted">No access groups yet.</td></tr>
               ) : groups.map((g) => (
                 <tr key={g.id}>
                   <td className={cell}>
@@ -132,10 +136,12 @@ export const AccessGroupsTab: React.FC = () => {
                     {!g.allowed_mcp_servers?.length && !g.allowed_mcp_tools?.length && !g.allowed_a2a_agents?.length && <span className="text-brand-muted">Models only</span>}
                   </td>
                   <td className={cell}><Badge variant="info">{g.members?.length || 0}</Badge></td>
-                  <td className={`${cell} flex items-center gap-1`}>
-                    <button onClick={() => { setTargetGroup(g); setModal('member'); }} className="px-1.5 py-0.5 text-[10px] font-mono text-accent-primary flex items-center gap-1"><Users className="w-3 h-3" />Members</button>
-                    <button onClick={() => { if (confirm(`Delete group "${g.name}"?`)) delGroupMut.mutate(g.id); }} className="p-1 text-brand-muted"><Trash2 className="w-3.5 h-3.5" /></button>
-                  </td>
+                  {canWriteOrg && (
+                    <td className={`${cell} flex items-center gap-1`}>
+                      <button onClick={() => { setTargetGroup(g); setModal('member'); }} className="px-1.5 py-0.5 text-[10px] font-mono text-accent-primary flex items-center gap-1"><Users className="w-3 h-3" />Members</button>
+                      <button onClick={() => { if (confirm(`Delete group "${g.name}"?`)) delGroupMut.mutate(g.id); }} className="p-1 text-brand-muted"><Trash2 className="w-3.5 h-3.5" /></button>
+                    </td>
+                  )}
                 </tr>
               ))}
             </tbody>
@@ -149,19 +155,21 @@ export const AccessGroupsTab: React.FC = () => {
             <h2 className="text-sm font-semibold text-brand-title">Dynamic Access Group Rules</h2>
             <p className="text-xs text-brand-muted">Attribute-based rules (e.g. <code className="font-mono">jwt_claims.groups</code>, <code className="font-mono">user_role</code>, <code className="font-mono">email</code>) granting models, MCP, A2A, or group membership.</p>
           </div>
-          <button onClick={() => { setRf({ name: '', attribute: 'jwt_claims.groups', operator: 'contains', value: '', models: '', mcp: '', mcpTools: '', a2a: '', groupId: '', priority: '10' }); setModal('rule'); }} className={`${BTN_PRIMARY} flex items-center gap-1`}>
-            <Plus className="w-3.5 h-3.5" />New Rule
-          </button>
+          {canWriteOrg && (
+            <button onClick={() => { setRf({ name: '', attribute: 'jwt_claims.groups', operator: 'contains', value: '', models: '', mcp: '', mcpTools: '', a2a: '', groupId: '', priority: '10' }); setModal('rule'); }} className={`${BTN_PRIMARY} flex items-center gap-1`}>
+              <Plus className="w-3.5 h-3.5" />New Rule
+            </button>
+          )}
         </div>
         {(rulesQ.error || delRuleMut.error) && <ErrorAlert error={rulesQ.error || delRuleMut.error} title="Access Rules error" />}
         <div className="bg-surface-base border border-border-subtle rounded-xl overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead className="bg-surface-elevated border-b border-border-subtle text-brand-muted font-mono uppercase text-[10px]">
-              <tr>{['Rule', 'Condition', 'Grants', 'Priority', 'Actions'].map((h) => <th key={h} className={cell}>{h}</th>)}</tr>
+              <tr>{(canWriteOrg ? ['Rule', 'Condition', 'Grants', 'Priority', 'Actions'] : ['Rule', 'Condition', 'Grants', 'Priority']).map((h) => <th key={h} className={cell}>{h}</th>)}</tr>
             </thead>
             <tbody className="divide-y divide-border-subtle">
               {rules.length === 0 ? (
-                <tr><td colSpan={5} className="px-4 py-6 text-center text-brand-muted">No dynamic access rules configured.</td></tr>
+                <tr><td colSpan={canWriteOrg ? 5 : 4} className="px-4 py-6 text-center text-brand-muted">No dynamic access rules configured.</td></tr>
               ) : rules.map((r) => (
                 <tr key={r.id}>
                   <td className={`${cell} font-medium text-brand-title`}>{r.name}</td>
@@ -174,7 +182,9 @@ export const AccessGroupsTab: React.FC = () => {
                     {r.access_group_id ? <div>group: {r.access_group_id}</div> : null}
                   </td>
                   <td className={`${cell} font-mono`}>{r.priority}</td>
-                  <td className={cell}><button onClick={() => { if (confirm(`Delete rule "${r.name}"?`)) delRuleMut.mutate(r.id); }} className="p-1 text-brand-muted"><Trash2 className="w-3.5 h-3.5" /></button></td>
+                  {canWriteOrg && (
+                    <td className={cell}><button onClick={() => { if (confirm(`Delete rule "${r.name}"?`)) delRuleMut.mutate(r.id); }} className="p-1 text-brand-muted"><Trash2 className="w-3.5 h-3.5" /></button></td>
+                  )}
                 </tr>
               ))}
             </tbody>

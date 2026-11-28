@@ -560,7 +560,7 @@ func TestPostgres_MigrationLifecycle_0001_to_0042(t *testing.T) {
 		}
 	}
 
-	// Exercise reverse down migrations from latest (0044) down through 0022.
+	// Exercise reverse down migrations from latest (0045) down through 0022.
 	entries, err := os.ReadDir(migrationsDir)
 	if err != nil {
 		t.Fatalf("read migrations dir: %v", err)
@@ -573,8 +573,16 @@ func TestPostgres_MigrationLifecycle_0001_to_0042(t *testing.T) {
 		}
 	}
 	sort.Sort(sort.Reverse(sort.StringSlice(waveDowns)))
-	if len(waveDowns) != 23 {
-		t.Fatalf("expected 23 down migrations for 0022..0044, got %d: %v", len(waveDowns), waveDowns)
+	if len(waveDowns) != 24 {
+		t.Fatalf("expected 24 down migrations for 0022..0045, got %d: %v", len(waveDowns), waveDowns)
+	}
+	var a2aIsPublicExists bool
+	if err := pool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM information_schema.columns
+			WHERE table_schema = 'public' AND table_name = 'a2a_agents' AND column_name = 'is_public'
+		)`).Scan(&a2aIsPublicExists); err != nil || !a2aIsPublicExists {
+		t.Fatalf("expected a2a_agents.is_public column after 0045.up.sql (exists=%v, err=%v)", a2aIsPublicExists, err)
 	}
 	var ollamaSeedCount int
 	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM global_models WHERE id IN ('ollama/qwen2.5:0.5b', 'ollama/all-minilm:latest') AND input_cost_micros_per_1m = 0 AND pricing_status = 'verified'`).Scan(&ollamaSeedCount); err != nil || ollamaSeedCount != 2 {
@@ -609,12 +617,20 @@ func TestPostgres_MigrationLifecycle_0001_to_0042(t *testing.T) {
 		}
 	}
 
-	// Reapply 0022..0044 cleanly and verify idempotency.
+	// Reapply 0022..0045 cleanly and verify idempotency.
 	if err := RunMigrationsDir(ctx, pool, migrationsDir); err != nil {
-		t.Fatalf("RunMigrationsDir reapply 0022..0044 failed: %v", err)
+		t.Fatalf("RunMigrationsDir reapply 0022..0045 failed: %v", err)
 	}
 	if err := RunMigrationsDir(ctx, pool, migrationsDir); err != nil {
 		t.Fatalf("RunMigrationsDir second idempotent reapply failed: %v", err)
+	}
+	var a2aIsPublicRestored bool
+	if err := pool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM information_schema.columns
+			WHERE table_schema = 'public' AND table_name = 'a2a_agents' AND column_name = 'is_public'
+		)`).Scan(&a2aIsPublicRestored); err != nil || !a2aIsPublicRestored {
+		t.Fatalf("expected a2a_agents.is_public restored after 0045 reapply (exists=%v, err=%v)", a2aIsPublicRestored, err)
 	}
 	var jwtMapExists bool
 	if err := pool.QueryRow(ctx, `

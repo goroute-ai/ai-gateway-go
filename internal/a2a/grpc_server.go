@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 
 	"github.com/goroute-ai/ai-gateway-go/internal/a2a/pb"
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
+	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
+	"github.com/goroute-ai/ai-gateway-go/internal/security/network"
 	"github.com/redis/go-redis/v9"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -80,9 +83,9 @@ func (s *GRPCServer) resolveAgentSlug(ctx context.Context, idCtx *domain.Identit
 	}
 	if taskID != "" && s.router != nil && s.router.repo != nil {
 		task, err := s.router.repo.GetA2ATask(ctx, taskID)
-		if err == nil && task != nil {
+		if err == nil && task != nil && idCtx != nil && task.OrgID == idCtx.OrgID {
 			agent, err := s.router.repo.GetA2AAgent(ctx, task.AgentID)
-			if err == nil && agent != nil {
+			if err == nil && agent != nil && agent.OrgID == idCtx.OrgID {
 				return agent.Slug, nil
 			}
 		}
@@ -352,6 +355,23 @@ func (s *GRPCServer) CreateTaskPushNotificationConfig(ctx context.Context, req *
 		return nil, status.Error(codes.InvalidArgument, "task_id and url are required")
 	}
 
+	parsedPushURL, parseErr := url.Parse(strings.TrimSpace(req.Url))
+	if parseErr != nil || parsedPushURL.Host == "" {
+		return nil, status.Error(codes.InvalidArgument, "url must be a valid https URL with host")
+	}
+	pushPolicy, polErr := network.NewPolicy(config.OutboundSSRFConfig{
+		AllowPrivateNetworks: false,
+		AllowLoopbackHTTP:    false,
+		AllowInsecureHTTP:    false,
+		AllowedSchemes:       []string{"https"},
+	})
+	if polErr != nil {
+		return nil, status.Error(codes.Internal, "failed to initialize push webhook security policy")
+	}
+	if err := pushPolicy.ValidateURL(parsedPushURL); err != nil {
+		return nil, status.Error(codes.InvalidArgument, "push notification url rejected by security policy: "+err.Error())
+	}
+
 	agentSlug, err := s.resolveAgentSlug(ctx, idCtx, "", req.TaskId)
 	if err != nil {
 		return nil, err
@@ -365,7 +385,7 @@ func (s *GRPCServer) CreateTaskPushNotificationConfig(ctx context.Context, req *
 	cfg := &domain.A2APushNotificationConfig{
 		ID:        req.Id,
 		TaskID:    req.TaskId,
-		TargetURL: req.Url,
+		TargetURL: parsedPushURL.String(),
 	}
 	if cfg.ID == "" {
 		cfg.ID = "push_" + req.TaskId
@@ -375,6 +395,7 @@ func (s *GRPCServer) CreateTaskPushNotificationConfig(ctx context.Context, req *
 	}
 
 	req.Id = cfg.ID
+	req.Url = cfg.TargetURL
 	return req, nil
 }
 

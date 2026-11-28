@@ -158,7 +158,7 @@ func (s *RouterService) SendMessage(
 	// 4. Resolve or create task
 	if req.Message.TaskId != "" {
 		existingTask, err := s.repo.GetA2ATask(ctx, req.Message.TaskId)
-		if err != nil || existingTask == nil {
+		if err != nil || existingTask == nil || existingTask.AgentID != agent.ID {
 			return nil, &A2AError{
 				Code:    CodeTaskNotFound,
 				Message: fmt.Sprintf("Task %q not found", req.Message.TaskId),
@@ -331,7 +331,7 @@ func (s *RouterService) GetTask(
 	}
 
 	task, err := s.repo.GetA2ATask(ctx, taskID)
-	if err != nil || task == nil {
+	if err != nil || task == nil || task.AgentID != agent.ID {
 		return nil, &A2AError{Code: CodeTaskNotFound, Message: fmt.Sprintf("Task %q not found", taskID)}
 	}
 
@@ -411,7 +411,7 @@ func (s *RouterService) CancelTask(
 	}
 
 	task, err := s.repo.GetA2ATask(ctx, taskID)
-	if err != nil || task == nil {
+	if err != nil || task == nil || task.AgentID != agent.ID {
 		return nil, &A2AError{Code: CodeTaskNotFound, Message: fmt.Sprintf("Task %q not found", taskID)}
 	}
 

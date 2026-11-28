@@ -3,6 +3,7 @@ package server
 import (
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -10,6 +11,36 @@ import (
 	"github.com/google/uuid"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 )
+
+func (s *GatewayServer) validateAdminOutboundURL(op *domain.OperatorContext, fieldName, rawURL string) (string, *domain.GatewayError) {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return "", nil
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || parsed.Host == "" {
+		return "", &domain.GatewayError{
+			StatusCode: http.StatusBadRequest,
+			Type:       domain.ErrorTypeInvalidRequest,
+			Code:       "invalid_url",
+			Message:    fmt.Sprintf("%s must be a valid URL with host", fieldName),
+		}
+	}
+	if s.netPolicy != nil {
+		if err := s.netPolicy.ValidateURL(parsed); err != nil {
+			return "", &domain.GatewayError{
+				StatusCode: http.StatusBadRequest,
+				Type:       domain.ErrorTypeInvalidRequest,
+				Code:       "ssrf_url_blocked",
+				Message:    fmt.Sprintf("%s rejected by outbound network security policy: %v", fieldName, err),
+			}
+		}
+	}
+	if gwErr := s.authorizeCustomBaseURL(op, parsed.String()); gwErr != nil {
+		return "", gwErr
+	}
+	return parsed.String(), nil
+}
 
 // handleAdminCreateA2AAgent registers a new A2A agent definition.
 func (s *GatewayServer) handleAdminCreateA2AAgent(w http.ResponseWriter, r *http.Request) {
@@ -25,6 +56,7 @@ func (s *GatewayServer) handleAdminCreateA2AAgent(w http.ResponseWriter, r *http
 		AuthSecret          string `json:"auth_secret,omitempty"`
 		MaxTaskIterations   int    `json:"max_task_iterations,omitempty"`
 		MaxTaskBudgetMicros int64  `json:"max_task_budget_micros,omitempty"`
+		IsPublic            bool   `json:"is_public,omitempty"`
 	}
 
 	if err := decodeAdminJSON(w, r, &input); err != nil {
@@ -53,7 +85,18 @@ func (s *GatewayServer) handleAdminCreateA2AAgent(w http.ResponseWriter, r *http
 	if input.OrgID == "" {
 		input.OrgID = s.cfg.Auth.DefaultOrgID
 	}
-	if _, ok := s.authorizeAdmin(w, r, input.OrgID, true); !ok {
+	op, ok := s.authorizeAdmin(w, r, input.OrgID, true)
+	if !ok {
+		return
+	}
+	cleanEndpointURL, gwErr := s.validateAdminOutboundURL(op, "endpoint_url", input.EndpointURL)
+	if gwErr != nil {
+		domain.WriteHTTPError(w, gwErr)
+		return
+	}
+	cleanAgentCardURL, gwErr := s.validateAdminOutboundURL(op, "agent_card_url", input.AgentCardURL)
+	if gwErr != nil {
+		domain.WriteHTTPError(w, gwErr)
 		return
 	}
 	if input.TaskVisibilityMode == "" {
@@ -68,8 +111,8 @@ func (s *GatewayServer) handleAdminCreateA2AAgent(w http.ResponseWriter, r *http
 		OrgID:               input.OrgID,
 		Name:                input.Name,
 		Slug:                input.Slug,
-		EndpointURL:         input.EndpointURL,
-		AgentCardURL:        input.AgentCardURL,
+		EndpointURL:         cleanEndpointURL,
+		AgentCardURL:        cleanAgentCardURL,
 		AgentCardJSON:       input.AgentCardJSON,
 		TaskVisibilityMode:  input.TaskVisibilityMode,
 		AuthType:            input.AuthType,
@@ -77,6 +120,7 @@ func (s *GatewayServer) handleAdminCreateA2AAgent(w http.ResponseWriter, r *http
 		MaxTaskBudgetMicros: input.MaxTaskBudgetMicros,
 		IsActive:            true,
 		IsKilled:            false,
+		IsPublic:            input.IsPublic,
 		CreatedAt:           time.Now().UTC(),
 		UpdatedAt:           time.Now().UTC(),
 	}
@@ -264,7 +308,13 @@ func (s *GatewayServer) handleAdminSetA2APushConfig(w http.ResponseWriter, r *ht
 	if targetOrgID == "" {
 		targetOrgID = s.cfg.Auth.DefaultOrgID
 	}
-	if _, ok := s.authorizeAdmin(w, r, targetOrgID, true); !ok {
+	op, ok := s.authorizeAdmin(w, r, targetOrgID, true)
+	if !ok {
+		return
+	}
+	cleanTargetURL, gwErr := s.validateAdminOutboundURL(op, "target_url", input.TargetURL)
+	if gwErr != nil {
+		domain.WriteHTTPError(w, gwErr)
 		return
 	}
 
@@ -286,7 +336,7 @@ func (s *GatewayServer) handleAdminSetA2APushConfig(w http.ResponseWriter, r *ht
 	cfg := &domain.A2APushNotificationConfig{
 		ID:        "push_cfg_" + uuid.NewString(),
 		TaskID:    input.TaskID,
-		TargetURL: input.TargetURL,
+		TargetURL: cleanTargetURL,
 		AuthToken: encryptedAuthToken,
 		CreatedAt: time.Now().UTC(),
 	}

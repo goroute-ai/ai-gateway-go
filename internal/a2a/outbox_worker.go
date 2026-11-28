@@ -40,7 +40,7 @@ func NewOutboxWorker(
 		interval = 200 * time.Millisecond
 	}
 
-	client := network.NewHTTPClient(netPolicy)
+	client := network.NewNoRedirectHTTPClient(netPolicy)
 	client.Timeout = 10 * time.Second
 
 	return &OutboxWorker{

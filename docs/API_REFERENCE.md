@@ -58,7 +58,7 @@ Every response from GoRoute AI Gateway includes tracing, attribution, and lifecy
 | `X-Gateway-Stream-Continued` | Indicates whether mid-stream SSE continuation seamlessly stitched output | `true` or `false` |
 | `X-Gateway-Cache` | Cache evaluation result | `HIT` or `MISS` |
 | `X-Gateway-Cache-Type` | Cache match kind on hits | `exact` or `semantic` |
-| `X-Gateway-Cache-Similarity` | Cosine similarity score on semantic cache hits (also accepted as a per-request threshold override header) | `0.9642` |
+| `X-Gateway-Cache-Similarity` | Cosine similarity score on semantic cache hits (accepted as a per-request threshold override that may only tighten matching `>=` the configured `cache.semantic.similarity_threshold` floor; semantic scope binds `OrgID` + `TeamID`) | `0.9642` |
 | `X-Gateway-Guardrail-Action` | Guardrail action applied during request/stream processing | `none`, `redact`, `block` |
 | `X-Gateway-Pricing-Status` | Billing pricing verification status (`verified` vs `unverified`) | `verified` |
 | `X-Gateway-Key-Deprecated` | Emitted as `true` when authenticating with a rotated key still inside its grace period | `true` |
@@ -73,8 +73,8 @@ When CORS is configured (`server.cors_allowed_origins`), `Access-Control-Expose-
    - `GET /auth/me` *(authenticated)*: Returns current principal identity, role, organization/team scope, and CSRF token.
 2. **Browser OIDC SSO**:
    - `GET /auth/sso/providers`: Lists configured OIDC SSO providers.
-   - `GET /auth/sso/{provider}/login`: Generates PKCE `S256` + `state` + `nonce` and redirects (or returns JSON when `?format=json`).
-   - `GET /auth/sso/{provider}/callback`: Validates `state`, `nonce`, asymmetric signature, `at_hash`, optional `/userinfo` `sub` match, email domain allowlist, and issuer binding `(org_id, oidc_issuer, oidc_subject)`, then mints a `goroute_session` cookie.
+   - `GET /auth/sso/{provider}/login`: Generates PKCE `S256` + `state` + `nonce`, sets a browser-bound `HttpOnly; SameSite=Lax` `goroute_sso_state` cookie to prevent login CSRF, and redirects (or returns JSON when `?format=json`).
+   - `GET /auth/sso/{provider}/callback`: Verifies the `goroute_sso_state` browser cookie against `state` in constant time, validates `nonce`, asymmetric signature, `at_hash`, optional `/userinfo` `sub` match, email domain allowlist, and issuer binding `(org_id, oidc_issuer, oidc_subject)`, then mints a `goroute_session` cookie.
 3. **CLI Device Login Flow**:
    - `POST /auth/cli/start`: Starts a CLI login session and returns `login_id` + verification URL.
    - `GET /auth/cli/poll/{login_id}`: Polls login status and retrieves a single-use CLI credential once completed.
@@ -92,7 +92,7 @@ Enterprise identity providers synchronize users and groups over bearer-authentic
 ### 2.1 Chat Completions
 `POST /v1/chat/completions`
 
-Standardized endpoint supporting OpenAI, Anthropic Claude, Groq, OpenRouter, and Google Gemini models in synchronous JSON or real-time Server-Sent Events (SSE) streaming mode.
+Standardized endpoint supporting OpenAI, Anthropic Claude, Groq, OpenRouter, Ollama, and Google Gemini models in synchronous JSON or real-time Server-Sent Events (SSE) streaming mode.
 
 Chat request bodies are limited to 10 MiB; larger requests return `413 request_body_too_large`. The default outbound client allows two minutes for upstream response headers, applies a two-minute total deadline to non-streaming calls, and cancels a response body after two minutes without upstream data. Streaming calls have no total upstream deadline while chunks continue to arrive. These provider timeouts are configurable under `providers`; the HTTP server's configured write timeout still bounds the client connection.
 
@@ -413,7 +413,7 @@ Stateless translation bridge conforming to the OpenAI Responses API schema (`inp
 ### 2.15 OpenAI Realtime WebSocket Protocol
 `GET /v1/realtime`, `GET /realtime`, `GET /openai/v1/realtime`
 
-Full-duplex bidirectional WebSocket session handler supporting real-time speech and text streaming over WebSockets. Authenticates via standard Bearer or `x-api-key` headers. Browser WebSocket clients can use `Sec-WebSocket-Protocol` (`openai-insecure-api-key.<key>`) or query parameters (`?api_key=` or `?token=`) on a valid WebSocket upgrade to a realtime route. Query and subprotocol credentials are ignored on ordinary HTTP routes. Prefer headers where the client supports them because URLs can be recorded by proxies and browser history.
+Full-duplex bidirectional WebSocket session handler supporting real-time speech and text streaming over WebSockets. Authenticates via standard Bearer or `x-api-key` headers. Browser WebSocket clients can use `Sec-WebSocket-Protocol` (`openai-insecure-api-key.<key>`) or query parameters (`?api_key=` or `?token=`) on a valid WebSocket upgrade to a realtime route. Query and subprotocol credentials are ignored on ordinary HTTP routes. Prefer headers where the client supports them because URLs can be recorded by proxies and browser history. Realtime sessions enforce bounded in-memory conversation state (`256` items / `4 MiB` total payload, returning a structured `conversation_limit_exceeded` error when exceeded) and cap per-request routing tags (`64`).
 
 ---
 
@@ -608,7 +608,7 @@ GoRoute AI Gateway implements the Linux Foundation **Agent-to-Agent (A2A v1.0)**
 ### 4.1 Cryptographic Agent Card Discovery
 `GET /.well-known/agent-card.json`
 
-Serves canonical agent card formatted with **RFC 8785 JSON Canonicalization Scheme (JCS)** and signed with **RFC 7515 JWS (`ES256`)**.
+Serves canonical agent card formatted with **RFC 8785 JSON Canonicalization Scheme (JCS)** and signed with **RFC 7515 JWS (`ES256`)**. Unauthenticated discovery is **fail-closed** (`migrations/0045_a2a_agent_is_public`): only agents explicitly opted in with `is_public: true` are surfaced in `supportedInterfaces` (otherwise a generic hub card is served without leaking private tenant slugs). On authenticated `/a2a/v1/agents/{agentSlug}/tasks/{taskID}` routes (`GET`, `cancel`, `subscribe`, and push-notification config endpoints), the gateway enforces strict `task.AgentID == agent.ID` ownership isolation (returning `404` on cross-agent task access).
 
 ```json
 {

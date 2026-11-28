@@ -247,8 +247,23 @@ func NewHTTPClientWithOptions(policy *Policy, options HTTPClientOptions, stats *
 	return client
 }
 
+// NoRedirectCheckRedirect disables HTTP redirects entirely (suitable for non-interactive
+// webhooks, outbox push notifications, SIEM sinks, and token exchange clients).
+func NoRedirectCheckRedirect(_ *http.Request, _ []*http.Request) error {
+	return http.ErrUseLastResponse
+}
+
+// NewNoRedirectHTTPClient returns an SSRF-protected HTTP client that rejects all 3xx redirects.
+// Use for non-interactive server-to-server calls (webhooks, SIEM sinks, OAuth2 token exchange,
+// external authorizers) where redirect-following could leak credentials or bypass endpoint policy.
+func NewNoRedirectHTTPClient(policy *Policy) *http.Client {
+	c := NewHTTPClient(policy)
+	c.CheckRedirect = NoRedirectCheckRedirect
+	return c
+}
+
 // WrapCheckRedirect returns an http.Client CheckRedirect callback that enforces
-// policy.MaxRedirects, policy.ValidateURL on every redirect hop, cross-origin API key
+// policy.MaxRedirects, policy.ValidateURL on every redirect hop, cross-origin credential
 // header stripping, and any caller-provided next redirect hook.
 func WrapCheckRedirect(policy *Policy, next func(*http.Request, []*http.Request) error) func(*http.Request, []*http.Request) error {
 	if policy == nil {
@@ -262,10 +277,17 @@ func WrapCheckRedirect(policy *Policy, next func(*http.Request, []*http.Request)
 			return fmt.Errorf("network: redirect target forbidden: %w", err)
 		}
 		if len(via) > 0 && (!sameOrigin(via[len(via)-1].URL, req.URL) || !sameOrigin(via[0].URL, req.URL)) {
-			req.Header.Del("x-api-key")
-			req.Header.Del("api-key")
-			req.Header.Del("x-goog-api-key")
-			req.Header.Del("proxy-authorization")
+			req.Header.Del("Authorization")
+			req.Header.Del("Cookie")
+			req.Header.Del("Proxy-Authorization")
+			req.Header.Del("X-Api-Key")
+			req.Header.Del("Api-Key")
+			req.Header.Del("X-Goog-Api-Key")
+			req.Header.Del("X-Auth-Token")
+			req.Header.Del("X-Vault-Token")
+			req.Header.Del("X-GoRoute-Signature-256")
+			req.Header.Del("OpenAI-Organization")
+			req.Header.Del("OpenAI-Project")
 		}
 		if next != nil {
 			return next(req, via)

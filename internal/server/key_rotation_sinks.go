@@ -21,9 +21,7 @@ func validateStrictRotationHTTPSURL(raw, errPrefix string) (string, error) {
 }
 
 func newRotationHTTPClient(policy *network.Policy) *http.Client {
-	client := network.NewHTTPClient(policy)
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return client
+	return network.NewNoRedirectHTTPClient(policy)
 }
 
 func newKeyRotationSecretSink(cfg config.AuthConfig, policy *network.Policy) (auth.KeySecretSink, error) {

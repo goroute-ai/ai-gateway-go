@@ -318,7 +318,7 @@ func (r *StreamRedactor) evaluateSegment(segment string) string {
 	segOutcome := &CheckOutcome{}
 	text := segment
 
-	if err := evaluateLocalOutputField(pol, r.loggingOnly, &text, segOutcome); err != nil {
+	if err := evaluateLocalOutputField(pol, r.loggingOnly, true, &text, segOutcome); err != nil {
 		r.mergeOutcome(segOutcome)
 		if !r.loggingOnly {
 			r.blocked = true

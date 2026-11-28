@@ -207,7 +207,7 @@ func NewExternalAuthorizer(cfg ExternalAuthorizerConfig, netPolicy *network.Poli
 		timeout = 5 * time.Second
 	}
 
-	client := network.NewHTTPClient(netPolicy)
+	client := network.NewNoRedirectHTTPClient(netPolicy)
 	client.Timeout = timeout
 
 	if failMode == "open" {

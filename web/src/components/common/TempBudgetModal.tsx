@@ -11,7 +11,7 @@ export const TempBudgetModal: React.FC<{
   target: VirtualKey | null;
   onClose: () => void;
 }> = ({ target, onClose }) => {
-  const { adminKey, activeOrgId } = useAuth();
+  const { adminKey, activeOrgId, sessionVersion } = useAuth();
   const qc = useQueryClient();
   const [usd, setUsd] = useState('');
   const [mode, setMode] = useState<'ttl' | 'date'>('ttl');
@@ -22,7 +22,7 @@ export const TempBudgetModal: React.FC<{
     mutationFn: (body: Parameters<typeof adminApi.setKeyTempBudget>[2]) =>
       adminApi.setKeyTempBudget(adminKey, target!.id, body),
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['admin', 'keys', adminKey] });
+      qc.invalidateQueries({ queryKey: ['admin', 'keys', sessionVersion] });
       onClose();
     },
   });

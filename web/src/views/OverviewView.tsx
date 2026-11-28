@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { adminApi } from '../api/admin';
 import { useAuth } from '../context/AuthContext';
+import { usePermissions } from '../hooks/usePermissions';
 import { Badge } from '../components/common/Badge';
 import { Modal, INPUT_CLS, BTN_CANCEL, BTN_ACC, THEAD_CLS } from '../components/common/Modal';
 import { ErrorAlert, isPlatformAdminForbidden, ScopedRoleNotice } from '../components/common/ErrorAlert';
@@ -20,8 +21,8 @@ export const OverviewView: React.FC<{
   onNavigateToPlayground: () => void;
   onNavigateToConfig?: () => void;
 }> = ({ onNavigateToPlayground, onNavigateToConfig }) => {
-  const { adminKey, isUnlocked, activeOrgId, operator } = useAuth();
-  const isPlatformAdmin = operator?.role === 'platform_admin';
+  const { adminKey, isUnlocked, sessionVersion, activeOrgId } = useAuth();
+  const { isPlatformAdmin, canWriteOrg } = usePermissions();
   const queryClient = useQueryClient();
   const [showPurgeModal, setShowPurgeModal] = useState(false);
   const [purgeScope, setPurgeScope] = useState<'org' | 'global'>('org');
@@ -36,7 +37,7 @@ export const OverviewView: React.FC<{
     error: telemetryError,
     refetch: refetchTelemetry,
   } = useQuery({
-    queryKey: ['admin', 'telemetry', adminKey],
+    queryKey: ['admin', 'telemetry', sessionVersion],
     queryFn: () => adminApi.getTelemetryMetrics(adminKey),
     enabled: isUnlocked,
     refetchInterval: 10000,
@@ -50,7 +51,7 @@ export const OverviewView: React.FC<{
     error: healthError,
     refetch: refetchHealth,
   } = useQuery({
-    queryKey: ['admin', 'health', adminKey],
+    queryKey: ['admin', 'health', sessionVersion],
     queryFn: () => adminApi.listDeploymentHealth(adminKey),
     enabled: isUnlocked,
     refetchInterval: 15000,
@@ -60,7 +61,7 @@ export const OverviewView: React.FC<{
   const probeMutation = useMutation({
     mutationFn: () => adminApi.probeHealth(adminKey),
     onSuccess: (data) => {
-      queryClient.setQueryData(['admin', 'health', adminKey], data);
+      queryClient.setQueryData(['admin', 'health', sessionVersion], data);
     },
   });
 
@@ -69,7 +70,7 @@ export const OverviewView: React.FC<{
     mutationFn: (data: { org_id?: string; model?: string }) => adminApi.invalidateCache(adminKey, data),
     onSuccess: (res) => {
       setPurgeResult(res);
-      queryClient.invalidateQueries({ queryKey: ['admin', 'telemetry', adminKey] });
+      queryClient.invalidateQueries({ queryKey: ['admin', 'telemetry', sessionVersion] });
     },
   });
 
@@ -115,26 +116,30 @@ export const OverviewView: React.FC<{
             <span>Refresh</span>
           </button>
 
-          <button
-            onClick={() => probeMutation.mutate()}
-            disabled={probeMutation.isPending}
-            className={BTN_ACC}
-          >
-            <Zap className={`w-3.5 h-3.5 ${probeMutation.isPending ? 'animate-spin' : ''}`} />
-            <span>{probeMutation.isPending ? 'Probing...' : 'Probe Upstreams'}</span>
-          </button>
+          {isPlatformAdmin && (
+            <button
+              onClick={() => probeMutation.mutate()}
+              disabled={probeMutation.isPending}
+              className={BTN_ACC}
+            >
+              <Zap className={`w-3.5 h-3.5 ${probeMutation.isPending ? 'animate-spin' : ''}`} />
+              <span>{probeMutation.isPending ? 'Probing...' : 'Probe Upstreams'}</span>
+            </button>
+          )}
 
-          <button
-            onClick={() => {
-              setPurgeResult(null);
-              setPurgeScope('org');
-              setShowPurgeModal(true);
-            }}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border-subtle hover:border-status-danger/40 bg-surface-elevated hover:bg-status-danger/10 text-xs font-medium text-brand-body hover:text-status-danger transition-colors"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-            <span>Purge Cache</span>
-          </button>
+          {canWriteOrg && (
+            <button
+              onClick={() => {
+                setPurgeResult(null);
+                setPurgeScope('org');
+                setShowPurgeModal(true);
+              }}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border-subtle hover:border-status-danger/40 bg-surface-elevated hover:bg-status-danger/10 text-xs font-medium text-brand-body hover:text-status-danger transition-colors"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Purge Cache</span>
+            </button>
+          )}
 
           <button
             onClick={onNavigateToPlayground}

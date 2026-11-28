@@ -217,6 +217,14 @@ func TestStreamSubscriber_ClosesOnTerminalTaskState(t *testing.T) {
 	ctx := context.Background()
 	repo := storage.NewMemoryRepository()
 
+	require.NoError(t, repo.CreateA2AAgent(ctx, &domain.A2AAgent{
+		ID:       "agent_1",
+		OrgID:    "org_sse",
+		Slug:     "a",
+		Name:     "Agent A",
+		IsActive: true,
+	}))
+
 	task := &domain.A2ATask{
 		ID:           "task_term_sse",
 		AgentID:      "agent_1",

@@ -98,9 +98,9 @@ func TestGenericHTTPDriver_RichPayloadAndHeaderSanitization(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, domain.GuardrailDecisionAllow, res.Decision)
 
-	// Outbound headers
+	// Outbound headers: runtime driver must NOT expand process env vars (prevents tenant env exfiltration)
 	assert.Equal(t, "Bearer vault-secret-token", gotHeaders.Get("Authorization"))
-	assert.Equal(t, "env-header-secret", gotHeaders.Get("X-Custom-Key"))
+	assert.Equal(t, "os.environ/TEST_GENERIC_WEBHOOK_KEY", gotHeaders.Get("X-Custom-Key"))
 	assert.Equal(t, "call-123", gotHeaders.Get("X-GoRoute-Call-ID"))
 	assert.Equal(t, "trace-456", gotHeaders.Get("X-GoRoute-Trace-ID"))
 

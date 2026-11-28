@@ -209,21 +209,30 @@ func (m *MRTRManager) VerifyAndConsumeToken(
 	ttl := time.Duration(ttlMs) * time.Millisecond
 
 	isReplay := false
+	usedRedis := false
 	if m.redis != nil {
 		res, err := m.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
 			return rdb.SetNX(ctx, "gw:mcp:mrtr:jti:"+claims.JTI, "used", ttl).Result()
 		})
 		if err == nil {
+			usedRedis = true
 			if ok, _ := res.(bool); !ok {
 				isReplay = true
 			}
 		}
-	} else {
+	}
+	if !usedRedis {
+		nowTime := time.Now()
 		m.memMu.Lock()
-		if exp, exists := m.memUsedJTIs[claims.JTI]; exists && time.Now().Before(exp) {
+		for k, exp := range m.memUsedJTIs {
+			if !nowTime.Before(exp) {
+				delete(m.memUsedJTIs, k)
+			}
+		}
+		if exp, exists := m.memUsedJTIs[claims.JTI]; exists && nowTime.Before(exp) {
 			isReplay = true
 		} else {
-			m.memUsedJTIs[claims.JTI] = time.Now().Add(ttl)
+			m.memUsedJTIs[claims.JTI] = nowTime.Add(ttl)
 		}
 		m.memMu.Unlock()
 	}

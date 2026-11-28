@@ -154,6 +154,9 @@ func (r *MemoryRepository) CreateGuardrailDefinition(ctx context.Context, def *d
 	if def.ID == "" {
 		def.ID = uuid.NewString()
 	}
+	if _, exists := r.guardrailDefs[def.ID]; exists {
+		return fmt.Errorf("guardrail definition %q already exists", def.ID)
+	}
 	now := time.Now().UTC()
 	if def.CreatedAt.IsZero() {
 		def.CreatedAt = now

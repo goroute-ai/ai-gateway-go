@@ -490,7 +490,7 @@ func NewKeyRotationManager(authSvc *Service, repo storage.Repository, redisFabri
 	}
 	httpClient := cfg.HTTPClient
 	if httpClient == nil {
-		httpClient = network.NewHTTPClient(cfg.NetworkPolicy)
+		httpClient = network.NewNoRedirectHTTPClient(cfg.NetworkPolicy)
 	}
 	return &KeyRotationManager{
 		deliver:      cfg.Deliver,

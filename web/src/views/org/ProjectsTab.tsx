@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { adminApi } from '../../api/admin';
 import { useAuth } from '../../context/AuthContext';
+import { usePermissions } from '../../hooks/usePermissions';
 import { FormModal, INPUT_CLS, MONO_INPUT_CLS, BTN_PRIMARY } from '../../components/common/Modal';
 import { Badge } from '../../components/common/Badge';
 import { ErrorAlert } from '../../components/common/ErrorAlert';
@@ -19,7 +20,8 @@ import { Plus, Pencil, Trash2 } from 'lucide-react';
 const cell = 'px-4 py-2.5';
 
 export const ProjectsTab: React.FC<{ teams: Team[] }> = ({ teams }) => {
-  const { adminKey, isUnlocked, activeOrgId } = useAuth();
+  const { adminKey, isUnlocked, sessionVersion, activeOrgId } = useAuth();
+  const { canWriteTeam } = usePermissions();
   const qc = useQueryClient();
   const [open, setOpen] = useState(false);
   const [editId, setEditId] = useState('');
@@ -43,12 +45,12 @@ export const ProjectsTab: React.FC<{ teams: Team[] }> = ({ teams }) => {
   const set = (k: string, v: any) => setF((p) => ({ ...p, [k]: v }));
 
   const q = useQuery({
-    queryKey: ['admin', 'projects', adminKey, activeOrgId],
+    queryKey: ['admin', 'projects', sessionVersion, activeOrgId],
     queryFn: () => adminApi.listProjects(adminKey, activeOrgId),
     enabled: isUnlocked && !!activeOrgId,
   });
 
-  const inv = () => qc.invalidateQueries({ queryKey: ['admin', 'projects', adminKey] });
+  const inv = () => qc.invalidateQueries({ queryKey: ['admin', 'projects', sessionVersion] });
   const saveMut = useMutation({
     mutationFn: (body: Partial<Project>) =>
       editId ? adminApi.updateProject(adminKey, editId, body) : adminApi.createProject(adminKey, body),
@@ -112,23 +114,25 @@ export const ProjectsTab: React.FC<{ teams: Team[] }> = ({ teams }) => {
     <div className="space-y-3">
       <div className="flex justify-between items-center">
         <p className="text-xs text-brand-muted">Team-scoped workload boundaries with isolated budgets, models, deployments, MCP, and A2A access.</p>
-        <button onClick={openNew} className={`${BTN_PRIMARY} flex items-center gap-1`}>
-          <Plus className="w-3.5 h-3.5" />New Project
-        </button>
+        {canWriteTeam && (
+          <button onClick={openNew} className={`${BTN_PRIMARY} flex items-center gap-1`}>
+            <Plus className="w-3.5 h-3.5" />New Project
+          </button>
+        )}
       </div>
       {(q.error || delMut.error) && <ErrorAlert error={q.error || delMut.error} title="Projects error" />}
       <div className="bg-surface-base border border-border-subtle rounded-xl overflow-x-auto">
         <table className="w-full text-left text-xs">
           <thead className="bg-surface-elevated border-b border-border-subtle text-brand-muted font-mono uppercase text-[10px]">
             <tr>
-              {['Project', 'Team', 'Budget', 'RPM / TPM', 'Models / Tags', 'Status', 'Actions'].map((h) => (
+              {(canWriteTeam ? ['Project', 'Team', 'Budget', 'RPM / TPM', 'Models / Tags', 'Status', 'Actions'] : ['Project', 'Team', 'Budget', 'RPM / TPM', 'Models / Tags', 'Status']).map((h) => (
                 <th key={h} className={cell}>{h}</th>
               ))}
             </tr>
           </thead>
           <tbody className="divide-y divide-border-subtle">
             {projects.length === 0 ? (
-              <tr><td colSpan={7} className="px-4 py-8 text-center text-brand-muted">No projects configured for {activeOrgId}.</td></tr>
+              <tr><td colSpan={canWriteTeam ? 7 : 6} className="px-4 py-8 text-center text-brand-muted">No projects configured for {activeOrgId}.</td></tr>
             ) : (
               projects.map((p) => (
                 <tr key={p.id}>
@@ -147,10 +151,12 @@ export const ProjectsTab: React.FC<{ teams: Team[] }> = ({ teams }) => {
                     {p.allowed_routing_tags?.length ? <div className="text-accent-primary">tags: {p.allowed_routing_tags.join(', ')}</div> : null}
                   </td>
                   <td className={cell}><Badge variant={p.is_active ? 'success' : 'danger'}>{p.is_active ? 'Active' : 'Inactive'}</Badge></td>
-                  <td className={`${cell} flex items-center gap-1`}>
-                    <button onClick={() => openEdit(p)} className="p-1 text-brand-muted" title="Edit"><Pencil className="w-3.5 h-3.5" /></button>
-                    <button onClick={() => { if (confirm(`Delete project "${p.name}"?`)) delMut.mutate(p.id); }} className="p-1 text-brand-muted" title="Delete"><Trash2 className="w-3.5 h-3.5" /></button>
-                  </td>
+                  {canWriteTeam && (
+                    <td className={`${cell} flex items-center gap-1`}>
+                      <button onClick={() => openEdit(p)} className="p-1 text-brand-muted" title="Edit"><Pencil className="w-3.5 h-3.5" /></button>
+                      <button onClick={() => { if (confirm(`Delete project "${p.name}"?`)) delMut.mutate(p.id); }} className="p-1 text-brand-muted" title="Delete"><Trash2 className="w-3.5 h-3.5" /></button>
+                    </td>
+                  )}
                 </tr>
               ))
             )}
