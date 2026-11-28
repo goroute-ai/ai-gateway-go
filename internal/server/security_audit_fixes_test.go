@@ -20,8 +20,8 @@ func TestSecurityAuditFixes_MCPStaticHeaders_GuardrailsConfigAndID_HeadersAndCon
 	ctx := context.Background()
 	repo := storage.NewMemoryRepository()
 	cfg := config.Default()
-	cfg.Auth.MasterAdminKey = "sk-master-security-audit-0123456789"
-	cfg.Auth.MasterEncryptionKey = "0123456789abcdef0123456789abcdef"
+	cfg.Auth.MasterAdminKey = "sk-master-security-audit-" + strings.Repeat("0", 10)
+	cfg.Auth.MasterEncryptionKey = strings.Repeat("01", 32)
 	cfg.Security.Network.OutboundSSRF.AllowLoopbackHTTP = true
 	cfg.Storage.RedisAddr = "redis://default:super-secret-redis-pass@127.0.0.1:6379/0"
 	cfg.Cache.RedisAddrs = []string{"redis://user:cluster-pass@10.0.0.2:6379"}
