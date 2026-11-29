@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -19,9 +20,21 @@ import (
 // Each credential record receives its own randomly generated 256-bit Data Encryption Key (DEK),
 // and the DEK is encrypted using the Gateway's 256-bit Master Key Encryption Key (KEK).
 type Vault struct {
-	mu           sync.RWMutex
-	kek          []byte
-	previousKEKs [][]byte
+	mu               sync.RWMutex
+	kek              []byte
+	previousKEKs     [][]byte
+	onDecryptFailure func()
+}
+
+// SetDecryptFailureHook registers an optional observability callback invoked
+// whenever Vault fails to decrypt a DEK with the active or previous KEKs.
+func (v *Vault) SetDecryptFailureHook(fn func()) {
+	if v == nil {
+		return
+	}
+	v.mu.Lock()
+	v.onDecryptFailure = fn
+	v.mu.Unlock()
 }
 
 func deriveKEK(rawKey string) ([]byte, error) {
@@ -66,6 +79,9 @@ func (v *Vault) decryptDEKLocked(nonce, encDEK []byte) ([]byte, error) {
 	if dek, err := aesGCMDecrypt(v.kek, nonce, encDEK); err == nil {
 		return dek, nil
 	} else if len(v.previousKEKs) == 0 {
+		if v.onDecryptFailure != nil {
+			v.onDecryptFailure()
+		}
 		return nil, err
 	}
 	for i := len(v.previousKEKs) - 1; i >= 0; i-- {
@@ -73,7 +89,91 @@ func (v *Vault) decryptDEKLocked(nonce, encDEK []byte) ([]byte, error) {
 			return dek, nil
 		}
 	}
+	if v.onDecryptFailure != nil {
+		v.onDecryptFailure()
+	}
 	return nil, fmt.Errorf("decrypt DEK with current or previous KEKs failed")
+}
+
+// KEKProvider abstracts local environment or external KMS key sources for Vault operations.
+type KEKProvider interface {
+	Fingerprint() string
+	KnownFingerprints() []string
+	PromoteByFingerprint(fp string) bool
+}
+
+var _ KEKProvider = (*Vault)(nil)
+
+// KeyFingerprint returns a non-secret 16-byte hex SHA-256 prefix identifying a derived KEK.
+func KeyFingerprint(kek []byte) string {
+	if len(kek) == 0 {
+		return ""
+	}
+	sum := sha256.Sum256(kek)
+	return hex.EncodeToString(sum[:16])
+}
+
+// Fingerprint returns the non-secret SHA-256 fingerprint prefix of the active primary KEK.
+func (v *Vault) Fingerprint() string {
+	if v == nil {
+		return ""
+	}
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	return KeyFingerprint(v.kek)
+}
+
+// KnownFingerprints returns deduplicated fingerprints for the primary and all staged previous KEKs.
+func (v *Vault) KnownFingerprints() []string {
+	if v == nil {
+		return nil
+	}
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	seen := make(map[string]struct{}, 1+len(v.previousKEKs))
+	out := make([]string, 0, 1+len(v.previousKEKs))
+	if fp := KeyFingerprint(v.kek); fp != "" {
+		seen[fp] = struct{}{}
+		out = append(out, fp)
+	}
+	for _, pk := range v.previousKEKs {
+		fp := KeyFingerprint(pk)
+		if fp == "" {
+			continue
+		}
+		if _, dup := seen[fp]; dup {
+			continue
+		}
+		seen[fp] = struct{}{}
+		out = append(out, fp)
+	}
+	return out
+}
+
+// PromoteByFingerprint promotes a staged previous KEK matching fp to primary,
+// retaining the prior primary KEK for in-flight decryption. Returns true if fp
+// is already primary or was promoted from staged keys; false if fp is unknown.
+func (v *Vault) PromoteByFingerprint(fp string) bool {
+	if v == nil || strings.TrimSpace(fp) == "" {
+		return false
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if KeyFingerprint(v.kek) == fp {
+		return true
+	}
+	for i, prev := range slices.Backward(v.previousKEKs) {
+		if KeyFingerprint(prev) == fp {
+			target := append([]byte(nil), prev...)
+			v.previousKEKs = append(v.previousKEKs[:i], v.previousKEKs[i+1:]...)
+			if len(v.kek) > 0 {
+				v.previousKEKs = append(v.previousKEKs, append([]byte(nil), v.kek...))
+			}
+			v.kek = target
+			return true
+		}
+	}
+	return false
 }
 
 // PromoteKEK atomically swaps in newVault's KEK as primary while keeping prior KEKs for in-flight decrypts.

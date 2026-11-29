@@ -71,13 +71,8 @@ func (s *GatewayServer) handleAdminUpsertQuotaPolicy(w http.ResponseWriter, r *h
 		WindowTTLSec              int                      `json:"window_ttl_sec,omitempty"`
 		IsActive                  *bool                    `json:"is_active,omitempty"`
 	}
-	if err := decodeAdminJSON(w, r, &req); err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
-			StatusCode: http.StatusBadRequest,
-			Type:       domain.ErrorTypeInvalidRequest,
-			Code:       "invalid_json_body",
-			Message:    err.Error(),
-		})
+	if gwErr := decodeAdminJSONStrict(w, r, &req); gwErr != nil {
+		domain.WriteHTTPError(w, gwErr)
 		return
 	}
 
@@ -301,13 +296,8 @@ func (s *GatewayServer) handleAdminUpsertBudgetWindow(w http.ResponseWriter, r *
 		MaxBudgetMicros int64                   `json:"max_budget_micros"`
 		WindowResetAt   *time.Time              `json:"window_reset_at,omitempty"`
 	}
-	if err := decodeAdminJSON(w, r, &req); err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
-			StatusCode: http.StatusBadRequest,
-			Type:       domain.ErrorTypeInvalidRequest,
-			Code:       "invalid_json_body",
-			Message:    err.Error(),
-		})
+	if gwErr := decodeAdminJSONStrict(w, r, &req); gwErr != nil {
+		domain.WriteHTTPError(w, gwErr)
 		return
 	}
 
@@ -474,15 +464,14 @@ func (s *GatewayServer) handleAdminSetKeyTempBudget(w http.ResponseWriter, r *ht
 		TempBudgetExpiresAt      *time.Time `json:"temp_budget_expires_at,omitempty"`
 		ExpiresAt                *time.Time `json:"expires_at,omitempty"`
 		TTLSeconds               *int64     `json:"ttl_seconds,omitempty"`
+		DurationSeconds          *int64     `json:"duration_seconds,omitempty"`
 	}
-	if err := decodeAdminJSON(w, r, &req); err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
-			StatusCode: http.StatusBadRequest,
-			Type:       domain.ErrorTypeInvalidRequest,
-			Code:       "invalid_json_body",
-			Message:    err.Error(),
-		})
+	if gwErr := decodeAdminJSONStrict(w, r, &req); gwErr != nil {
+		domain.WriteHTTPError(w, gwErr)
 		return
+	}
+	if req.TTLSeconds == nil && req.DurationSeconds != nil {
+		req.TTLSeconds = req.DurationSeconds
 	}
 	if !verifyExplicitOrgMatch(w, r, existing.OrgID, req.OrgID) {
 		return

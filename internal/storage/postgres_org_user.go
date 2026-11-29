@@ -59,7 +59,7 @@ func (p *PostgresRepository) CreateOrganization(ctx context.Context, org *domain
 		INSERT INTO organizations (id, name, slug, max_budget_micros, temp_budget_increase_micros, temp_budget_expires_at, self_serve_budget_policy, soft_budget_micros, throttle_on_budget_exceeded, budget_fallbacks, spent_micros, budget_reset_period, budget_reset_at, rpm_limit, tpm_limit, max_concurrent_requests, batch_enqueued_token_limit, max_iterations, max_budget_per_session_micros, enforce_guaranteed_throughput, developer_self_serve_keys, key_expiry_alert_days, lifecycle_webhook_url, is_active)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)`
 	if _, err := p.pool.Exec(ctx, q, org.ID, org.Name, org.Slug, org.MaxBudgetMicros, org.TempBudgetIncreaseMicros, org.TempBudgetExpiresAt, string(org.SelfServeBudgetPolicy), org.SoftBudgetMicros, org.ThrottleOnBudgetExceeded, marshalBudgetFallbacks(org.BudgetFallbacks), org.SpentMicros, string(org.BudgetResetPeriod), org.BudgetResetAt, org.RPMLimit, org.TPMLimit, org.MaxConcurrentRequests, org.BatchEnqueuedTokenLimit, org.MaxIterations, org.MaxBudgetPerSessionMicros, org.EnforceGuaranteedThroughput, org.DeveloperSelfServeKeys, intsToInt32(alertDays), org.LifecycleWebhookURL, org.IsActive); err != nil {
-		return err
+		return mapUniqueViolation(err, fmt.Sprintf("organization slug %q", org.Slug))
 	}
 	return p.mem.CreateOrganization(ctx, org)
 }

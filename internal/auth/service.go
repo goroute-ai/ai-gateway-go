@@ -1737,7 +1737,7 @@ func (s *Service) AuthenticateOperatorWithSource(ctx context.Context, cred Extra
 				Message:    "Invalid or expired JWT: " + err.Error(),
 			}
 		}
-		user, err := s.resolveOIDCUserForClaims(ctx, claims, "unknown_operator")
+		user, err := s.resolveOrProvisionOperatorUser(ctx, claims)
 		if err != nil {
 			return nil, err
 		}
@@ -2152,6 +2152,125 @@ func (s *Service) IsMasterCredential(rawToken string) bool {
 		return true
 	}
 	return false
+}
+
+func (s *Service) resolveOrProvisionOperatorUser(ctx context.Context, claims *JWTClaims) (*domain.User, error) {
+	user, err := s.resolveOIDCUserForClaims(ctx, claims, "unknown_operator")
+	if err == nil && user != nil {
+		return user, nil
+	}
+	var gwErr *domain.GatewayError
+	if !errors.As(err, &gwErr) || gwErr.Code != "unknown_operator" {
+		return nil, err
+	}
+	if s.jwtVerifier == nil || claims == nil || strings.TrimSpace(claims.Subject) == "" {
+		return nil, err
+	}
+	effectiveIssuer := strings.TrimSpace(claims.Issuer)
+	ov := s.jwtVerifier.VerifierForIssuer(effectiveIssuer)
+	if ov == nil || !ov.AutoRegister() {
+		return nil, err
+	}
+	if effectiveIssuer == "" {
+		effectiveIssuer = strings.TrimSpace(ov.Issuer())
+	}
+	orgID := strings.TrimSpace(claims.OrgID)
+	if orgID == "" {
+		orgID = strings.TrimSpace(ov.DefaultOrgID())
+	}
+	if orgID == "" {
+		return nil, err
+	}
+
+	resolvedRole := ResolveMappedRole(
+		claims.Role,
+		claims.Groups,
+		ov.GroupRoleMappings(),
+		ov.RoleMappingStrategy(),
+		ov.DefaultRole(),
+		ov.AllowPrivilegedRoleClaims(),
+	)
+	if _, opOK := s.MapDomainRoleToOperatorRole(resolvedRole); !opOK {
+		return nil, err
+	}
+
+	teamID := ResolveMappedTeamID(claims.TeamIDs, claims.Groups, ov.GroupTeamMappings(), ov.DefaultTeamID())
+	if teamID != "" {
+		if team, teamErr := s.repo.GetTeam(ctx, teamID); teamErr != nil || team == nil || team.OrgID != orgID {
+			teamID = ""
+		}
+	}
+
+	email := strings.TrimSpace(claims.Email)
+	if email == "" {
+		subj := claims.Subject
+		if effectiveIssuer != "" {
+			subj = effectiveIssuer + "\x00" + subj
+		}
+		email = synthesizeOIDCEmail(orgID, subj)
+	}
+
+	jitUser := &domain.User{
+		OrgID:             orgID,
+		TeamID:            teamID,
+		Email:             email,
+		Name:              firstNonEmpty(extractRawDisplayName(claims.RawClaims, claims.Email, claims.Subject), email, claims.Subject),
+		Role:              resolvedRole,
+		OIDCIssuer:        effectiveIssuer,
+		OIDCSubject:       claims.Subject,
+		BudgetResetPeriod: domain.BudgetResetMonthly,
+		IsActive:          true,
+		SCIMActive:        true,
+	}
+
+	var provisioned *domain.User
+	if oidcRepo, ok := s.repo.(storage.OIDCUserRepository); ok && oidcRepo != nil {
+		createdUser, created, jitErr := oidcRepo.GetOrCreateUserByOIDCSubject(ctx, jitUser)
+		if jitErr != nil {
+			if errors.Is(jitErr, storage.ErrConflict) {
+				return nil, &domain.GatewayError{
+					StatusCode: http.StatusForbidden,
+					Type:       domain.ErrorTypePermission,
+					Code:       "user_provisioning_conflict",
+					Message:    jitErr.Error(),
+				}
+			}
+			return nil, &domain.GatewayError{
+				StatusCode: http.StatusServiceUnavailable,
+				Type:       domain.ErrorTypeServer,
+				Code:       "user_provisioning_unavailable",
+				Message:    "Unable to provision JIT operator: " + jitErr.Error(),
+				Retryable:  true,
+			}
+		}
+		provisioned = createdUser
+		if created && provisioned != nil {
+			_ = s.repo.RecordAuditLog(ctx, &domain.AuditLog{
+				OrgID:      provisioned.OrgID,
+				ActorID:    provisioned.ID,
+				Action:     "auth.oidc.jit_provisioned",
+				Resource:   "user",
+				ResourceID: provisioned.ID,
+				Details: map[string]any{
+					"issuer":  effectiveIssuer,
+					"role":    string(provisioned.Role),
+					"surface": "control_plane_jwt",
+				},
+			})
+		}
+	} else {
+		if createErr := s.repo.CreateUser(ctx, jitUser); createErr != nil {
+			return nil, &domain.GatewayError{
+				StatusCode: http.StatusServiceUnavailable,
+				Type:       domain.ErrorTypeServer,
+				Code:       "user_provisioning_unavailable",
+				Message:    "Unable to provision JIT operator: " + createErr.Error(),
+				Retryable:  true,
+			}
+		}
+		provisioned = jitUser
+	}
+	return provisioned, nil
 }
 
 func (s *Service) resolveOIDCUserForClaims(ctx context.Context, claims *JWTClaims, notFoundCode string) (*domain.User, error) {

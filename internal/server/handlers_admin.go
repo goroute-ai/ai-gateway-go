@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"slices"
@@ -267,8 +268,12 @@ func (s *GatewayServer) audit(ctx context.Context, orgID, action, resource, reso
 const maxAdminRequestBodyBytes = 2 << 20 // 2 MiB
 
 func decodeAdminJSON(w http.ResponseWriter, r *http.Request, dst any) error {
-	r.Body = http.MaxBytesReader(w, r.Body, maxAdminRequestBodyBytes)
-	return json.NewDecoder(r.Body).Decode(dst)
+	mode := adminStrictJSONModeFromContext(r.Context())
+	//nolint:revive // avoid returning typed-nil *domain.GatewayError as non-nil error interface
+	if gwErr := decodeAdminJSONWithMode(w, r, dst, mode); gwErr != nil {
+		return gwErr
+	}
+	return nil
 }
 
 func (s *GatewayServer) handleAdminCreateOrg(w http.ResponseWriter, r *http.Request) {
@@ -301,6 +306,9 @@ func (s *GatewayServer) handleAdminCreateOrg(w http.ResponseWriter, r *http.Requ
 		org.BudgetResetPeriod = domain.BudgetResetMonthly
 	}
 	if err := s.repo.CreateOrganization(r.Context(), &org); err != nil {
+		if writeConflictIfAny(w, err, "organization_already_exists", fmt.Sprintf("Organization with slug %q already exists", org.Slug)) {
+			return
+		}
 		domain.WriteHTTPError(w, err)
 		return
 	}
@@ -1848,7 +1856,7 @@ func (s *GatewayServer) handleAdminListCatalogue(w http.ResponseWriter, r *http.
 		domain.WriteHTTPError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"data": models})
+	writeJSON(w, http.StatusOK, map[string]any{"data": emptySliceIfNil(models)})
 }
 
 func (s *GatewayServer) handleAdminTriggerDiscoverySync(w http.ResponseWriter, r *http.Request) {
@@ -1860,6 +1868,7 @@ func (s *GatewayServer) handleAdminTriggerDiscoverySync(w http.ResponseWriter, r
 		domain.WriteHTTPError(w, err)
 		return
 	}
+	s.invalidateRoutingCaches(r.Context(), storage.InvalidationEvent{EntityType: "global_model", EntityID: "sync"})
 	s.audit(r.Context(), "", "catalogue.discovery.synced", "catalogue", "global", map[string]any{
 		"report": report,
 	})
@@ -1870,6 +1879,21 @@ func (s *GatewayServer) handleAdminImportCatalogue(w http.ResponseWriter, r *htt
 	if _, ok := s.authorizeAdmin(w, r, "", true); !ok {
 		return
 	}
+	if r.Body != nil {
+		raw, err := io.ReadAll(io.LimitReader(r.Body, 4096))
+		if err == nil {
+			trimmed := strings.TrimSpace(string(raw))
+			if trimmed != "" && trimmed != "{}" {
+				domain.WriteHTTPError(w, &domain.GatewayError{
+					StatusCode: http.StatusBadRequest,
+					Type:       domain.ErrorTypeInvalidRequest,
+					Code:       "import_body_not_supported",
+					Message:    "POST /admin/v1/catalogue/import refreshes the built-in provider registry and does not accept a custom model payload; use POST /admin/v1/catalogue/models to create custom models",
+				})
+				return
+			}
+		}
+	}
 	targetProv := domain.ProviderType(strings.ToLower(strings.TrimSpace(r.URL.Query().Get("provider"))))
 	var models []*domain.GlobalModel
 	if targetProv != "" {
@@ -1878,21 +1902,461 @@ func (s *GatewayServer) handleAdminImportCatalogue(w http.ResponseWriter, r *htt
 		models = catalog.All()
 	}
 
-	imported := 0
-	for _, m := range models {
-		if err := s.repo.UpsertGlobalModel(r.Context(), m); err == nil {
-			imported++
+	existingList, _ := s.repo.ListGlobalModels(r.Context())
+	existingMap := make(map[string]*domain.GlobalModel, len(existingList))
+	for _, em := range existingList {
+		if em != nil {
+			existingMap[em.ID] = em
 		}
 	}
 
+	imported := 0
+	preservedVerified := 0
+	for _, m := range models {
+		merged, preserved := catalog.MergeForUpsert(existingMap[m.ID], m)
+		if preserved {
+			preservedVerified++
+		}
+		if err := s.repo.UpsertGlobalModel(r.Context(), merged); err == nil {
+			imported++
+			existingMap[merged.ID] = merged
+		}
+	}
+
+	s.invalidateRoutingCaches(r.Context(), storage.InvalidationEvent{EntityType: "global_model", EntityID: "import"})
 	s.audit(r.Context(), "", "catalogue.import.completed", "catalogue", "global", map[string]any{
-		"imported": imported,
-		"provider": string(targetProv),
+		"imported":           imported,
+		"preserved_verified": preservedVerified,
+		"provider":           string(targetProv),
 	})
 	writeJSON(w, http.StatusOK, map[string]any{
-		"imported": imported,
-		"provider": string(targetProv),
-		"total":    catalog.Count(),
+		"imported":           imported,
+		"preserved_verified": preservedVerified,
+		"provider":           string(targetProv),
+		"total":              catalog.Count(),
+	})
+}
+
+type adminCatalogueModelRequest struct {
+	ID                           string                      `json:"id,omitempty"`
+	Provider                     domain.ProviderType         `json:"provider"`
+	ModelName                    string                      `json:"model_name"`
+	DisplayName                  string                      `json:"display_name,omitempty"`
+	MaxInputTokens               int                         `json:"max_input_tokens,omitempty"`
+	MaxOutputTokens              int                         `json:"max_output_tokens,omitempty"`
+	InputCostMicrosPer1M         int64                       `json:"input_cost_micros_per_1m"`
+	OutputCostMicrosPer1M        int64                       `json:"output_cost_micros_per_1m"`
+	CachedInputCostMicrosPer1M   int64                       `json:"cached_input_cost_micros_per_1m,omitempty"`
+	ReasoningCostMicrosPer1M     int64                       `json:"reasoning_cost_micros_per_1m,omitempty"`
+	ImageCostMicrosBase          int64                       `json:"image_cost_micros_base,omitempty"`
+	ImageCostMicrosHD            int64                       `json:"image_cost_micros_hd,omitempty"`
+	AudioSTTCostMicrosPerSecond  int64                       `json:"audio_stt_cost_micros_per_second,omitempty"`
+	AudioTTSCostMicrosPer1KChars int64                       `json:"audio_tts_cost_micros_per_1k_chars,omitempty"`
+	PricingStatus                domain.PricingStatus        `json:"pricing_status,omitempty"`
+	PricingProvenanceSource      string                      `json:"pricing_provenance_source,omitempty"`
+	PricingEffectiveDate         string                      `json:"pricing_effective_date,omitempty"`
+	LifecycleStatus              domain.ModelLifecycleStatus `json:"lifecycle_status,omitempty"`
+	SupportedOperations          []domain.OperationType      `json:"supported_operations,omitempty"`
+	SupportsStreaming            *bool                       `json:"supports_streaming,omitempty"`
+	SupportsTools                *bool                       `json:"supports_tools,omitempty"`
+	SupportsVision               *bool                       `json:"supports_vision,omitempty"`
+	SupportsReasoning            *bool                       `json:"supports_reasoning,omitempty"`
+	SupportsEmbeddings           *bool                       `json:"supports_embeddings,omitempty"`
+}
+
+func validateCatalogueModelPricing(
+	status domain.PricingStatus,
+	provenance string,
+	rates ...int64,
+) *domain.GatewayError {
+	for _, r := range rates {
+		if r < 0 {
+			return &domain.GatewayError{
+				StatusCode: http.StatusBadRequest,
+				Type:       domain.ErrorTypeInvalidRequest,
+				Code:       "invalid_pricing_rate",
+				Message:    "Pricing cost micro-dollar fields must be non-negative",
+			}
+		}
+	}
+	if (status == domain.PricingStatusVerified || status == domain.PricingStatusCustom) && strings.TrimSpace(provenance) == "" {
+		return &domain.GatewayError{
+			StatusCode: http.StatusBadRequest,
+			Type:       domain.ErrorTypeInvalidRequest,
+			Code:       "missing_pricing_provenance",
+			Message:    "pricing_provenance_source is required when pricing_status is verified or custom",
+		}
+	}
+	return nil
+}
+
+func (s *GatewayServer) handleAdminCreateCatalogueModel(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.authorizeAdmin(w, r, "", true); !ok {
+		return
+	}
+	var req adminCatalogueModelRequest
+	if gwErr := decodeAdminJSONStrict(w, r, &req); gwErr != nil {
+		domain.WriteHTTPError(w, gwErr)
+		return
+	}
+	req.Provider = domain.ProviderType(strings.ToLower(strings.TrimSpace(string(req.Provider))))
+	req.ModelName = strings.TrimSpace(req.ModelName)
+	req.ID = strings.TrimSpace(req.ID)
+	if req.Provider == "" || req.ModelName == "" {
+		domain.WriteHTTPError(w, &domain.GatewayError{
+			StatusCode: http.StatusBadRequest,
+			Type:       domain.ErrorTypeInvalidRequest,
+			Code:       "missing_required_fields",
+			Message:    "provider and model_name are required",
+		})
+		return
+	}
+	if req.ID == "" {
+		req.ID = string(req.Provider) + "/" + req.ModelName
+	}
+	if req.PricingStatus == "" {
+		if strings.TrimSpace(req.PricingProvenanceSource) != "" {
+			req.PricingStatus = domain.PricingStatusCustom
+		} else {
+			req.PricingStatus = domain.PricingStatusUnknown
+		}
+	}
+	if gwErr := validateCatalogueModelPricing(
+		req.PricingStatus, req.PricingProvenanceSource,
+		req.InputCostMicrosPer1M, req.OutputCostMicrosPer1M,
+		req.CachedInputCostMicrosPer1M, req.ReasoningCostMicrosPer1M,
+		req.ImageCostMicrosBase, req.ImageCostMicrosHD,
+		req.AudioSTTCostMicrosPerSecond, req.AudioTTSCostMicrosPer1KChars,
+	); gwErr != nil {
+		domain.WriteHTTPError(w, gwErr)
+		return
+	}
+	if existing, _ := s.repo.GetGlobalModel(r.Context(), req.ID); existing != nil {
+		domain.WriteHTTPError(w, &domain.GatewayError{
+			StatusCode: http.StatusConflict,
+			Type:       domain.ErrorTypeInvalidRequest,
+			Code:       "model_already_exists",
+			Message:    fmt.Sprintf("Global model %q already exists; use PUT /admin/v1/catalogue/models/{id} to update it", req.ID),
+		})
+		return
+	}
+
+	now := s.nowUTC()
+	ops := req.SupportedOperations
+	if len(ops) == 0 {
+		ops = []domain.OperationType{domain.OperationChat}
+	}
+	lifecycle := req.LifecycleStatus
+	if lifecycle == "" {
+		lifecycle = domain.ModelStatusActive
+	}
+	displayName := strings.TrimSpace(req.DisplayName)
+	if displayName == "" {
+		displayName = req.ModelName
+	}
+	maxIn := req.MaxInputTokens
+	if maxIn <= 0 {
+		maxIn = 128000
+	}
+	maxOut := req.MaxOutputTokens
+	if maxOut <= 0 {
+		maxOut = 16384
+	}
+	effDate := strings.TrimSpace(req.PricingEffectiveDate)
+	if effDate == "" && (req.PricingStatus == domain.PricingStatusVerified || req.PricingStatus == domain.PricingStatusCustom) {
+		effDate = now.Format("2006-01-02")
+	}
+	gm := &domain.GlobalModel{
+		ID:                           req.ID,
+		Provider:                     req.Provider,
+		ModelName:                    req.ModelName,
+		DisplayName:                  displayName,
+		MaxInputTokens:               maxIn,
+		MaxOutputTokens:              maxOut,
+		InputCostMicrosPer1M:         req.InputCostMicrosPer1M,
+		OutputCostMicrosPer1M:        req.OutputCostMicrosPer1M,
+		CachedInputCostMicrosPer1M:   req.CachedInputCostMicrosPer1M,
+		ReasoningCostMicrosPer1M:     req.ReasoningCostMicrosPer1M,
+		ImageCostMicrosBase:          req.ImageCostMicrosBase,
+		ImageCostMicrosHD:            req.ImageCostMicrosHD,
+		AudioSTTCostMicrosPerSecond:  req.AudioSTTCostMicrosPerSecond,
+		AudioTTSCostMicrosPer1KChars: req.AudioTTSCostMicrosPer1KChars,
+		PricingVersion:               1,
+		PricingStatus:                req.PricingStatus,
+		PricingProvenanceSource:      strings.TrimSpace(req.PricingProvenanceSource),
+		PricingEffectiveDate:         effDate,
+		SupportsInference:            lifecycle != domain.ModelStatusDeprecated,
+		LifecycleStatus:              lifecycle,
+		SupportedOperations:          ops,
+		SupportsStreaming:            req.SupportsStreaming == nil || *req.SupportsStreaming,
+		SupportsTools:                req.SupportsTools != nil && *req.SupportsTools,
+		SupportsVision:               req.SupportsVision != nil && *req.SupportsVision,
+		SupportsReasoning:            req.SupportsReasoning != nil && *req.SupportsReasoning,
+		SupportsEmbeddings:           req.SupportsEmbeddings != nil && *req.SupportsEmbeddings,
+		DiscoveredAt:                 now,
+		UpdatedAt:                    now,
+	}
+	changedBy := "admin"
+	if op := auth.OperatorFromContext(r.Context()); op != nil && strings.TrimSpace(op.ActorID) != "" {
+		changedBy = op.ActorID
+	}
+	if catRepo, ok := s.repo.(storage.CatalogueModelRepository); ok && catRepo != nil {
+		saved, err := catRepo.CreateCatalogueModel(r.Context(), gm, changedBy)
+		if err != nil {
+			if writeConflictIfAny(w, err, "model_already_exists", fmt.Sprintf("Global model (%s, %s) already exists; use PUT /admin/v1/catalogue/models/{id} to update it", gm.Provider, gm.ModelName)) {
+				return
+			}
+			domain.WriteHTTPError(w, err)
+			return
+		}
+		gm = saved
+	} else if err := s.repo.UpsertGlobalModel(r.Context(), gm); err != nil {
+		if writeConflictIfAny(w, err, "model_already_exists", fmt.Sprintf("Global model (%s, %s) already exists; use PUT /admin/v1/catalogue/models/{id} to update it", gm.Provider, gm.ModelName)) {
+			return
+		}
+		domain.WriteHTTPError(w, err)
+		return
+	}
+	s.invalidateRoutingCaches(r.Context(), storage.InvalidationEvent{EntityType: "global_model", EntityID: gm.ID})
+	s.auditWithDiff(r.Context(), "", "catalogue.model.created", "global_model", gm.ID, map[string]any{
+		"provider":       gm.Provider,
+		"model_name":     gm.ModelName,
+		"pricing_status": gm.PricingStatus,
+	}, nil, gm)
+	writeJSON(w, http.StatusCreated, gm)
+}
+
+func resolveCatalogueModelIDParam(r *http.Request) string {
+	raw := chi.URLParam(r, "id")
+	if raw == "" {
+		raw = r.URL.Query().Get("id")
+	}
+	if decoded, err := url.PathUnescape(raw); err == nil {
+		raw = decoded
+	}
+	return strings.TrimSpace(raw)
+}
+
+func (s *GatewayServer) handleAdminUpdateCatalogueModel(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.authorizeAdmin(w, r, "", true); !ok {
+		return
+	}
+	modelID := resolveCatalogueModelIDParam(r)
+	if modelID == "" {
+		domain.WriteHTTPError(w, &domain.GatewayError{
+			StatusCode: http.StatusBadRequest,
+			Type:       domain.ErrorTypeInvalidRequest,
+			Code:       "missing_model_id",
+			Message:    "Global model ID is required",
+		})
+		return
+	}
+	existing, err := s.repo.GetGlobalModel(r.Context(), modelID)
+	if err != nil || existing == nil {
+		domain.WriteHTTPError(w, &domain.GatewayError{
+			StatusCode: http.StatusNotFound,
+			Type:       domain.ErrorTypeInvalidRequest,
+			Code:       "model_not_found",
+			Message:    fmt.Sprintf("Global model %q not found", modelID),
+		})
+		return
+	}
+	var req adminCatalogueModelRequest
+	if gwErr := decodeAdminJSONStrict(w, r, &req); gwErr != nil {
+		domain.WriteHTTPError(w, gwErr)
+		return
+	}
+
+	before := *existing
+	updated := *existing
+	if req.DisplayName != "" {
+		updated.DisplayName = strings.TrimSpace(req.DisplayName)
+	}
+	if req.MaxInputTokens > 0 {
+		updated.MaxInputTokens = req.MaxInputTokens
+	}
+	if req.MaxOutputTokens > 0 {
+		updated.MaxOutputTokens = req.MaxOutputTokens
+	}
+	if req.PricingStatus != "" {
+		updated.PricingStatus = req.PricingStatus
+	}
+	if req.PricingProvenanceSource != "" {
+		updated.PricingProvenanceSource = strings.TrimSpace(req.PricingProvenanceSource)
+	}
+	if req.PricingEffectiveDate != "" {
+		updated.PricingEffectiveDate = strings.TrimSpace(req.PricingEffectiveDate)
+	}
+	if req.LifecycleStatus != "" {
+		updated.LifecycleStatus = req.LifecycleStatus
+		updated.SupportsInference = req.LifecycleStatus != domain.ModelStatusDeprecated
+	}
+	if len(req.SupportedOperations) > 0 {
+		updated.SupportedOperations = req.SupportedOperations
+	}
+	if req.SupportsStreaming != nil {
+		updated.SupportsStreaming = *req.SupportsStreaming
+	}
+	if req.SupportsTools != nil {
+		updated.SupportsTools = *req.SupportsTools
+	}
+	if req.SupportsVision != nil {
+		updated.SupportsVision = *req.SupportsVision
+	}
+	if req.SupportsReasoning != nil {
+		updated.SupportsReasoning = *req.SupportsReasoning
+	}
+	if req.SupportsEmbeddings != nil {
+		updated.SupportsEmbeddings = *req.SupportsEmbeddings
+	}
+	updated.InputCostMicrosPer1M = req.InputCostMicrosPer1M
+	updated.OutputCostMicrosPer1M = req.OutputCostMicrosPer1M
+	updated.CachedInputCostMicrosPer1M = req.CachedInputCostMicrosPer1M
+	updated.ReasoningCostMicrosPer1M = req.ReasoningCostMicrosPer1M
+	updated.ImageCostMicrosBase = req.ImageCostMicrosBase
+	updated.ImageCostMicrosHD = req.ImageCostMicrosHD
+	updated.AudioSTTCostMicrosPerSecond = req.AudioSTTCostMicrosPerSecond
+	updated.AudioTTSCostMicrosPer1KChars = req.AudioTTSCostMicrosPer1KChars
+
+	if gwErr := validateCatalogueModelPricing(
+		updated.PricingStatus, updated.PricingProvenanceSource,
+		updated.InputCostMicrosPer1M, updated.OutputCostMicrosPer1M,
+		updated.CachedInputCostMicrosPer1M, updated.ReasoningCostMicrosPer1M,
+		updated.ImageCostMicrosBase, updated.ImageCostMicrosHD,
+		updated.AudioSTTCostMicrosPerSecond, updated.AudioTTSCostMicrosPer1KChars,
+	); gwErr != nil {
+		domain.WriteHTTPError(w, gwErr)
+		return
+	}
+	updated.UpdatedAt = s.nowUTC()
+	changedBy := "admin"
+	if op := auth.OperatorFromContext(r.Context()); op != nil && strings.TrimSpace(op.ActorID) != "" {
+		changedBy = op.ActorID
+	}
+	if catRepo, ok := s.repo.(storage.CatalogueModelRepository); ok && catRepo != nil {
+		saved, err := catRepo.UpdateCatalogueModel(r.Context(), &updated, changedBy)
+		if err != nil {
+			if writeConflictIfAny(w, err, "model_already_exists", fmt.Sprintf("Global model (%s, %s) already exists", updated.Provider, updated.ModelName)) {
+				return
+			}
+			domain.WriteHTTPError(w, err)
+			return
+		}
+		updated = *saved
+	} else {
+		if domain.PricingChanged(&before, &updated) {
+			updated.PricingVersion++
+		}
+		if err := s.repo.UpsertGlobalModel(r.Context(), &updated); err != nil {
+			if writeConflictIfAny(w, err, "model_already_exists", fmt.Sprintf("Global model (%s, %s) already exists", updated.Provider, updated.ModelName)) {
+				return
+			}
+			domain.WriteHTTPError(w, err)
+			return
+		}
+	}
+	s.invalidateRoutingCaches(r.Context(), storage.InvalidationEvent{EntityType: "global_model", EntityID: updated.ID})
+	s.auditWithDiff(r.Context(), "", "catalogue.model.updated", "global_model", updated.ID, map[string]any{
+		"pricing_status":  updated.PricingStatus,
+		"pricing_version": updated.PricingVersion,
+	}, &before, &updated)
+	writeJSON(w, http.StatusOK, &updated)
+}
+
+func (s *GatewayServer) handleAdminDeleteCatalogueModel(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.authorizeAdmin(w, r, "", true); !ok {
+		return
+	}
+	modelID := resolveCatalogueModelIDParam(r)
+	if modelID == "" {
+		domain.WriteHTTPError(w, &domain.GatewayError{
+			StatusCode: http.StatusBadRequest,
+			Type:       domain.ErrorTypeInvalidRequest,
+			Code:       "missing_model_id",
+			Message:    "Global model ID is required",
+		})
+		return
+	}
+	existing, err := s.repo.GetGlobalModel(r.Context(), modelID)
+	if err != nil || existing == nil {
+		domain.WriteHTTPError(w, &domain.GatewayError{
+			StatusCode: http.StatusNotFound,
+			Type:       domain.ErrorTypeInvalidRequest,
+			Code:       "model_not_found",
+			Message:    fmt.Sprintf("Global model %q not found", modelID),
+		})
+		return
+	}
+	before := *existing
+	deprecated := *existing
+	deprecated.LifecycleStatus = domain.ModelStatusDeprecated
+	deprecated.SupportsInference = false
+	deprecated.UpdatedAt = s.nowUTC()
+	if err := s.repo.UpsertGlobalModel(r.Context(), &deprecated); err != nil {
+		domain.WriteHTTPError(w, err)
+		return
+	}
+	s.invalidateRoutingCaches(r.Context(), storage.InvalidationEvent{EntityType: "global_model", EntityID: deprecated.ID})
+	s.auditWithDiff(r.Context(), "", "catalogue.model.deprecated", "global_model", deprecated.ID, map[string]any{
+		"lifecycle_status": deprecated.LifecycleStatus,
+	}, &before, &deprecated)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": "deprecated",
+		"id":     deprecated.ID,
+		"model":  &deprecated,
+	})
+}
+
+func (s *GatewayServer) handleAdminListStaleCatalogueModels(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.authorizeAdmin(w, r, "", false); !ok {
+		return
+	}
+	days := 90
+	if rawDays := strings.TrimSpace(r.URL.Query().Get("days")); rawDays != "" {
+		parsed, err := strconv.Atoi(rawDays)
+		if err != nil || parsed < 1 {
+			domain.WriteHTTPError(w, &domain.GatewayError{
+				StatusCode: http.StatusBadRequest,
+				Type:       domain.ErrorTypeInvalidRequest,
+				Code:       "invalid_days_parameter",
+				Message:    "days query parameter must be an integer >= 1",
+			})
+			return
+		}
+		days = parsed
+	}
+	models, err := s.repo.ListGlobalModels(r.Context())
+	if err != nil {
+		domain.WriteHTTPError(w, err)
+		return
+	}
+	cutoff := s.nowUTC().Add(-time.Duration(days) * 24 * time.Hour)
+	stale := make([]*domain.GlobalModel, 0)
+	for _, m := range models {
+		if m == nil || m.LifecycleStatus == domain.ModelStatusDeprecated {
+			continue
+		}
+		status := domain.ResolvePricingStatus(m)
+		if status == domain.PricingStatusUnknown || status == domain.PricingStatusUnrecorded {
+			stale = append(stale, m)
+			continue
+		}
+		if eff := strings.TrimSpace(m.PricingEffectiveDate); eff != "" {
+			if t, parseErr := time.Parse("2006-01-02", eff); parseErr == nil {
+				if t.Before(cutoff) {
+					stale = append(stale, m)
+				}
+				continue
+			}
+		}
+		if !m.UpdatedAt.IsZero() && m.UpdatedAt.Before(cutoff) {
+			stale = append(stale, m)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"threshold_days": days,
+		"count":          len(stale),
+		"data":           stale,
 	})
 }
 
@@ -1938,6 +2402,7 @@ func (s *GatewayServer) handleAdminUpdateModelPricing(w http.ResponseWriter, r *
 		domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: 404, Type: domain.ErrorTypeNotFound, Message: err.Error()})
 		return
 	}
+	s.invalidateRoutingCaches(r.Context(), storage.InvalidationEvent{EntityType: "global_model", EntityID: gm.ID})
 	hist, _ := s.repo.ListModelPricingHistory(r.Context(), req.GlobalModelID)
 	s.auditWithDiff(r.Context(), "", "catalogue.pricing.updated", "global_model", gm.ID, map[string]any{
 		"model_name":               gm.ModelName,
@@ -2001,7 +2466,10 @@ func (s *GatewayServer) handleAdminInvalidateCache(w http.ResponseWriter, r *htt
 		OrgID string `json:"org_id,omitempty"`
 		Model string `json:"model,omitempty"`
 	}
-	_ = decodeAdminJSON(w, r, &req)
+	if gwErr := decodeAdminJSONOptional(w, r, &req); gwErr != nil {
+		domain.WriteHTTPError(w, gwErr)
+		return
+	}
 	req.OrgID = resolveScopedOrgID(r, req.OrgID)
 	if _, ok := s.authorizeAdmin(w, r, req.OrgID, true); !ok {
 		return
@@ -2091,9 +2559,13 @@ func summarizeSpendEventsForTeam(events []domain.SpendEvent, teamID string) *sto
 		sum.TotalRequests++
 		sum.TotalTokens += int64(ev.Usage.TotalTokens)
 		sum.TotalCostMicros += ev.CostMicros
-		if ev.PricingStatus == domain.PricingStatusUnknown || ev.PricingStatus == domain.PricingStatusUnrecorded {
+		if reason := storage.ClassifyUnpricedReason(ev.PricingStatus); reason != "" {
 			sum.UnpricedRequests++
 			sum.UnpricedTokens += int64(ev.Usage.TotalTokens)
+			if sum.UnpricedByReason == nil {
+				sum.UnpricedByReason = make(map[string]int64)
+			}
+			sum.UnpricedByReason[reason]++
 		}
 		sum.SpendByProvider[string(ev.Provider)] += ev.CostMicros
 		sum.SpendByModel[ev.ResolvedModel] += ev.CostMicros
@@ -2384,9 +2856,11 @@ func sanitizeRuntimeConfig(cfg *config.Config) map[string]any {
 			"write_timeout":                  cfg.Server.WriteTimeout.String(),
 			"idle_timeout":                   cfg.Server.IdleTimeout.String(),
 			"shutdown_timeout":               cfg.Server.ShutdownTimeout.String(),
+			"drain_delay":                    cfg.Server.DrainDelay.String(),
 			"cors_allowed_origins":           cfg.Server.CORSAllowedOrigins,
 			"cors_allow_credentials":         cfg.Server.CORSAllowCredentials,
 			"enable_hsts":                    cfg.Server.EnableHSTS,
+			"file_storage_dir":               cfg.Server.FileStorageDir,
 			"max_file_storage_bytes_per_org": cfg.Server.MaxFileStorageBytesPerOrg,
 			"max_concurrent_file_uploads":    cfg.Server.MaxConcurrentFileUploads,
 		},

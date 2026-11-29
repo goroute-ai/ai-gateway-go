@@ -27,6 +27,13 @@ func (r *MemoryRepository) CreateOrganization(ctx context.Context, org *domain.O
 	if org.ID == "" {
 		org.ID = uuid.NewString()
 	}
+	if slug := strings.TrimSpace(org.Slug); slug != "" {
+		for _, other := range r.orgs {
+			if other.ID != org.ID && strings.EqualFold(strings.TrimSpace(other.Slug), slug) {
+				return fmt.Errorf("organization slug %q already exists: %w", slug, ErrConflict)
+			}
+		}
+	}
 	now := time.Now().UTC()
 	org.BudgetResetPeriod, org.BudgetResetAt = resolveBudgetResetSchedule(org.BudgetResetPeriod, org.BudgetResetAt, now)
 	org.CreatedAt = now
