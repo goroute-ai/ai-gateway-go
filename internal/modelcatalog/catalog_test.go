@@ -76,7 +76,7 @@ func TestCatalog_LookupKnownModels(t *testing.T) {
 			expectMinOut:   100_000,
 		},
 		{
-			globalID:       "groq/openai/gpt-oss-20b",
+			globalID:       "groq/llama-3.3-70b-versatile",
 			expectProvider: domain.ProviderGroq,
 			expectMinIn:    10_000,
 			expectMinOut:   10_000,
@@ -98,11 +98,11 @@ func TestCatalog_LookupKnownModels(t *testing.T) {
 		if m.OutputCostMicrosPer1M < tc.expectMinOut {
 			t.Errorf("[%s] expected output cost >= %d, got %d", tc.globalID, tc.expectMinOut, m.OutputCostMicrosPer1M)
 		}
-		if m.PricingStatus != domain.PricingStatusUnknown {
-			t.Errorf("[%s] expected un-audited catalog model to have PricingStatusUnknown, got %q", tc.globalID, m.PricingStatus)
+		if m.PricingStatus != domain.PricingStatusVerified {
+			t.Errorf("[%s] expected curated override catalog model to have PricingStatusVerified, got %q", tc.globalID, m.PricingStatus)
 		}
-		if m.PricingProvenanceSource != "upstream-model-catalog-v1.1" {
-			t.Errorf("[%s] expected provenance 'upstream-model-catalog-v1.1', got %q", tc.globalID, m.PricingProvenanceSource)
+		if m.PricingProvenanceSource == "" || m.PricingEffectiveDate == "" {
+			t.Errorf("[%s] expected non-empty provenance and effective date, got provenance=%q date=%q", tc.globalID, m.PricingProvenanceSource, m.PricingEffectiveDate)
 		}
 		if m.LifecycleStatus != domain.ModelStatusActive {
 			t.Errorf("[%s] expected LifecycleStatusActive for visibility, got %q", tc.globalID, m.LifecycleStatus)
@@ -110,6 +110,44 @@ func TestCatalog_LookupKnownModels(t *testing.T) {
 		caps := m.ResolveCapabilities()
 		if caps.Streaming != domain.CapabilitySupported {
 			t.Errorf("[%s] expected Streaming=supported, got %s", tc.globalID, caps.Streaming)
+		}
+	}
+
+	// Non-overridden upstream catalog entries must remain PricingStatusUnknown (no silent auto-verification).
+	if rawModel, ok := catalog.Lookup("openai/gpt-4o"); !ok || rawModel == nil {
+		t.Fatal("expected openai/gpt-4o in catalog")
+	} else if rawModel.PricingStatus != domain.PricingStatusUnknown {
+		t.Fatalf("expected non-overridden openai/gpt-4o to remain PricingStatusUnknown, got %q", rawModel.PricingStatus)
+	}
+}
+
+func TestCatalog_VerifiedOverridesMetadata(t *testing.T) {
+	overrides, err := catalog.VerifiedOverrides()
+	if err != nil {
+		t.Fatalf("VerifiedOverrides: %v", err)
+	}
+	if len(overrides) < 10 {
+		t.Fatalf("expected curated verified overrides across providers, got %d", len(overrides))
+	}
+	seenProviders := make(map[domain.ProviderType]bool)
+	for _, ov := range overrides {
+		if ov.ID == "" || ov.ModelName == "" || !catalog.IsCallableProvider(ov.Provider) {
+			t.Fatalf("invalid override identity: %+v", ov)
+		}
+		if len(ov.SourceURL) < 9 || ov.SourceURL[:8] != "https://" {
+			t.Fatalf("override %s must specify https:// source_url, got %q", ov.ID, ov.SourceURL)
+		}
+		if len(ov.EffectiveDate) != 10 {
+			t.Fatalf("override %s must specify YYYY-MM-DD effective_date, got %q", ov.ID, ov.EffectiveDate)
+		}
+		if ov.InputCostMicrosPer1M < 0 || ov.OutputCostMicrosPer1M < 0 {
+			t.Fatalf("override %s has negative pricing", ov.ID)
+		}
+		seenProviders[ov.Provider] = true
+	}
+	for _, p := range domain.AllProviders() {
+		if !seenProviders[p] {
+			t.Errorf("expected curated verified override baseline for provider %q", p)
 		}
 	}
 }

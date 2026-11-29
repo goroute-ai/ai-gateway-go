@@ -105,3 +105,98 @@ func TestSettlementCalculatorsSaturateOnOverflow(t *testing.T) {
 		t.Fatalf("TTS cost = %d, want saturated MaxInt64", got)
 	}
 }
+
+func TestEstimateTokenCostUpperBound_AttestedZeroRatesAndSafety(t *testing.T) {
+	tests := []struct {
+		name      string
+		gm        *domain.GlobalModel
+		inTok     int
+		outTok    int
+		wantCost  int64
+		wantValid bool
+	}{
+		{
+			name: "verified_attested_zero_ollama_chat",
+			gm: &domain.GlobalModel{
+				PricingStatus:           domain.PricingStatusVerified,
+				PricingProvenanceSource: "self-hosted-ollama-default",
+				InputCostMicrosPer1M:    0,
+				OutputCostMicrosPer1M:   0,
+			},
+			inTok: 120, outTok: 256,
+			wantCost: 0, wantValid: true,
+		},
+		{
+			name: "custom_attested_zero_embedding",
+			gm: &domain.GlobalModel{
+				PricingStatus:           domain.PricingStatusCustom,
+				PricingProvenanceSource: "internal-free-tier",
+				InputCostMicrosPer1M:    0,
+				OutputCostMicrosPer1M:   0,
+			},
+			inTok: 500, outTok: 0,
+			wantCost: 0, wantValid: true,
+		},
+		{
+			name: "verified_zero_without_provenance_fails_closed",
+			gm: &domain.GlobalModel{
+				PricingStatus:        domain.PricingStatusVerified,
+				InputCostMicrosPer1M: 0,
+			},
+			inTok: 100, outTok: 50,
+			wantCost: 0, wantValid: false,
+		},
+		{
+			name: "unknown_with_provenance_still_fails_closed",
+			gm: &domain.GlobalModel{
+				PricingStatus:           domain.PricingStatusUnknown,
+				PricingProvenanceSource: "self-hosted-ollama-default",
+				InputCostMicrosPer1M:    0,
+				OutputCostMicrosPer1M:   0,
+			},
+			inTok: 100, outTok: 50,
+			wantCost: 0, wantValid: false,
+		},
+		{
+			name: "negative_rate_rejected",
+			gm: &domain.GlobalModel{
+				PricingStatus:           domain.PricingStatusVerified,
+				PricingProvenanceSource: "bad-data",
+				InputCostMicrosPer1M:    -1,
+				OutputCostMicrosPer1M:   100,
+			},
+			inTok: 10, outTok: 10,
+			wantCost: 0, wantValid: false,
+		},
+		{
+			name: "overflow_rejected",
+			gm: &domain.GlobalModel{
+				PricingStatus:           domain.PricingStatusVerified,
+				PricingProvenanceSource: "paid",
+				InputCostMicrosPer1M:    maxInt64,
+				OutputCostMicrosPer1M:   100,
+			},
+			inTok: 2, outTok: 1,
+			wantCost: 0, wantValid: false,
+		},
+		{
+			name: "attested_mixed_zero_input_paid_output_no_div_zero",
+			gm: &domain.GlobalModel{
+				PricingStatus:           domain.PricingStatusVerified,
+				PricingProvenanceSource: "promo-input-free",
+				InputCostMicrosPer1M:    0,
+				OutputCostMicrosPer1M:   1_000_000,
+			},
+			inTok: 1000, outTok: 10,
+			wantCost: 10, wantValid: true,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := EstimateTokenCostUpperBound(tc.gm, tc.inTok, tc.outTok)
+			if ok != tc.wantValid || got != tc.wantCost {
+				t.Fatalf("EstimateTokenCostUpperBound = (%d, %v), want (%d, %v)", got, ok, tc.wantCost, tc.wantValid)
+			}
+		})
+	}
+}

@@ -95,6 +95,7 @@ async function run() {
   const consoleErrors = [];
   const cspViolations = [];
   let allowExpected403 = false;
+  let allowExpected409 = false;
   await page.exposeFunction('__recordCSPViolation', (detail) => {
     cspViolations.push(detail);
   });
@@ -110,8 +111,13 @@ async function run() {
     if (msg.type() === 'error') {
       const text = msg.text();
       // Expected initial/post-logout unauthenticated /auth/me check returns 401;
-      // Check 7 intentionally checks org_admin access denial on /admin/v1/config (403).
-      if (!text.includes('401') && !(allowExpected403 && text.includes('403'))) {
+      // Check 7 intentionally checks org_admin access denial on /admin/v1/config (403);
+      // Check 5a-custom intentionally tests duplicate catalogue model creation (409).
+      if (
+        !text.includes('401') &&
+        !(allowExpected403 && text.includes('403')) &&
+        !(allowExpected409 && text.includes('409'))
+      ) {
         consoleErrors.push(text);
       }
     }
@@ -164,6 +170,7 @@ async function run() {
     }
 
     await page.locator('button[title*="Click to sign out"]').waitFor({ state: 'visible' });
+    await page.locator('aside').getByText('GoRoute v0.3.1', { exact: true }).waitFor({ state: 'visible' });
 
     // Check 3: Cookie persistence across reload & HttpOnly isolation
     const exposedCookies = await page.evaluate(() => document.cookie);
@@ -175,6 +182,7 @@ async function run() {
 
     await page.reload({ waitUntil: 'networkidle' });
     await page.locator('button[title*="Click to sign out"]').waitFor({ state: 'visible' });
+    await page.locator('aside').getByText('GoRoute v0.3.1', { exact: true }).waitFor({ state: 'visible' });
     const loginHeadingCountAfterReload = await page.getByRole('heading', { name: 'Control Plane Sign In' }).count();
     assert.equal(loginHeadingCountAfterReload, 0, 'reload with HttpOnly cookie must keep session authenticated');
 
@@ -434,6 +442,19 @@ async function run() {
     await page.getByText('gemini-2.5-flash', { exact: false }).first().waitFor({ state: 'visible' });
     await page.getByText('gemini-embedding-001', { exact: false }).first().waitFor({ state: 'visible' });
 
+    // Check 5a-custom: Custom & Stale Catalogue tab (create custom model + duplicate 409 error inline)
+    await page.getByRole('button', { name: 'Custom & Stale', exact: true }).click();
+    await page.getByText('Register Custom Private Model').waitFor({ state: 'visible' });
+    const customModelName = `ui-e2e-custom-${suffix}`;
+    await page.getByLabel('Custom Model Name').fill(customModelName);
+    await page.getByRole('button', { name: 'Create Custom Model' }).click();
+    await page.locator('tbody tr', { hasText: `openai/${customModelName}` }).first().waitFor({ state: 'visible' });
+    allowExpected409 = true;
+    await page.getByLabel('Custom Model Name').fill(customModelName);
+    await page.getByRole('button', { name: 'Create Custom Model' }).click();
+    await page.getByText('Failed to create custom catalogue model').waitFor({ state: 'visible' });
+    allowExpected409 = false;
+
     await page.locator('aside button', { hasText: 'Credentials Vault' }).click();
     await page.getByRole('button', { name: 'Add Provider Credential' }).click();
     const addCredModal = modalByTitle(page, 'Add Upstream Provider Credential');
@@ -468,13 +489,21 @@ async function run() {
     assert.equal(await editDefModal.locator('input[placeholder="https://guardrails.internal.corp/v1/evaluate"]').inputValue(), 'https://guardrails.example.com/v1/evaluate');
     await editDefModal.getByRole('button', { name: 'Cancel' }).click();
 
-    // Check 5b: ConfigView Rotate KEK visibility & execution for platform_admin
+    // Check 5b: ConfigView Rotate KEK dry-run staging check & execution for platform_admin
     await page.locator('aside button', { hasText: 'Gateway Config' }).click();
     await page.getByRole('heading', { name: 'Gateway Configuration' }).waitFor({ state: 'visible' });
     await page.getByRole('button', { name: 'Rotate KEK' }).waitFor({ state: 'visible' });
     await page.getByRole('button', { name: 'Rotate KEK' }).click();
-    await page.locator('input[placeholder="New master KEK (>=32 chars)"]').fill(`rotated-ui-e2e-master-kek-${suffix}-0123456789`);
-    await page.getByRole('button', { name: 'Confirm', exact: true }).click();
+    await page.locator('input[placeholder="New master KEK (>=32 chars or 64-hex)"]').fill(`rotated-ui-e2e-master-kek-${suffix}-0123456789`);
+    assert.equal(
+      await page.getByRole('button', { name: 'Confirm Rotate', exact: true }).isDisabled(),
+      true,
+      'Confirm Rotate must remain disabled until dry-run staging verification passes or force_unstaged is checked'
+    );
+    await page.getByRole('button', { name: 'Check Staging (Dry Run)', exact: true }).click();
+    await page.getByText('VERIFIED', { exact: true }).waitFor({ state: 'visible' });
+    await page.getByText('ALL REPLICAS STAGED', { exact: true }).waitFor({ state: 'visible' });
+    await page.getByRole('button', { name: 'Confirm Rotate', exact: true }).click();
     await page.getByText(/Database DEKs rotated atomically/i).waitFor({ state: 'visible' });
 
     // Check 5c: Agentic Hub -> MCP Multi-Release Specification Selector & Server Spec Auto-Transport
@@ -529,6 +558,7 @@ async function run() {
     await page.getByRole('button', { name: 'JSON (Cacheable)' }).click();
     await page.getByRole('button', { name: 'Cache Controls' }).click();
     await page.getByLabel('Cache Mode').waitFor({ state: 'visible' });
+    await page.getByLabel('MCP Tool Execution').waitFor({ state: 'visible' });
     await page.getByLabel('Seed').fill('42');
     await page.getByLabel('Semantic Similarity').fill('0.90');
 
@@ -567,6 +597,7 @@ async function run() {
     allowExpected403 = true;
     await page.getByRole('button', { name: /Continue with Org Admin OIDC/i }).click();
     await page.locator('button[title*="Click to sign out"]').waitFor({ state: 'visible' });
+    await page.locator('aside').getByText('GoRoute v0.3.1', { exact: true }).waitFor({ state: 'visible' });
 
     await page.locator('aside button', { hasText: 'Gateway Config' }).click();
     await page.getByRole('heading', { name: 'Gateway Configuration' }).waitFor({ state: 'visible' });
@@ -591,6 +622,7 @@ async function run() {
     await keyInput.fill(ADMIN_KEY);
     await page.getByRole('button', { name: /Unlock Break-Glass Session/i }).click();
     await page.locator('button[title*="Click to sign out"]').waitFor({ state: 'visible' });
+    await page.locator('aside').getByText('GoRoute v0.3.1', { exact: true }).waitFor({ state: 'visible' });
     await page.locator('aside button', { hasText: 'Gateway Config' }).click();
     await page.getByRole('button', { name: 'Rotate KEK' }).waitFor({ state: 'visible' });
 

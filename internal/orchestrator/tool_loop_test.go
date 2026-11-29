@@ -462,12 +462,22 @@ func TestToolLoopOrchestrator_LookaheadStreaming(t *testing.T) {
 	}
 
 	var chunks []*domain.CanonicalStreamChunk
+	var preChunkTools []string
+	var preChunkRounds int
+	var hookCalledBeforeFirstChunk bool
 	usage, _, err := orch.ExecuteStreamLoop(ctx, idCtx, chatReq, func(chunk *domain.CanonicalStreamChunk) error {
 		chunks = append(chunks, chunk)
 		return nil
-	}, nil)
+	}, nil, func(tools []string, rounds int) {
+		hookCalledBeforeFirstChunk = len(chunks) == 0
+		preChunkTools = append([]string(nil), tools...)
+		preChunkRounds = rounds
+	})
 
 	require.NoError(t, err)
+	assert.True(t, hookCalledBeforeFirstChunk, "onToolsExecuted must fire before first chunk")
+	assert.Equal(t, []string{"calculator"}, preChunkTools)
+	assert.Equal(t, 2, preChunkRounds)
 	assert.Equal(t, 45, usage.TotalTokens)
 
 	// Verify streaming lookahead buffering:
