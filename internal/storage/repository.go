@@ -152,6 +152,12 @@ type KEKRotationRepository interface {
 	RotateKEKsTransactionally(ctx context.Context, rewrap func(batch KEKRotationBatch) (KEKRotationBatch, error)) (KEKRotationSummary, error)
 }
 
+// KEKStateRepository persists the authoritative non-secret active KEK fingerprint across replicas.
+type KEKStateRepository interface {
+	GetKEKState(ctx context.Context) (*domain.KEKState, error)
+	UpsertKEKState(ctx context.Context, activeFingerprint, rotatedBy string) (*domain.KEKState, error)
+}
+
 // TeamMembershipBulkSyncRepository transactionally upserts and removes team memberships in one operation.
 type TeamMembershipBulkSyncRepository interface {
 	BulkSyncTeamMemberships(ctx context.Context, orgID, teamID string, upserts []*domain.TeamMembership, removeUserIDs []string) (upserted []*domain.TeamMembership, removed int, err error)
@@ -216,11 +222,25 @@ type SpendSummary struct {
 	TotalCostUSD      float64          `json:"total_cost_usd"`
 	UnpricedRequests  int64            `json:"unpriced_requests"`
 	UnpricedTokens    int64            `json:"unpriced_tokens"`
+	UnpricedByReason  map[string]int64 `json:"unpriced_by_reason,omitempty"`
 	SpendByProvider   map[string]int64 `json:"spend_by_provider"`
 	SpendByModel      map[string]int64 `json:"spend_by_model"`
 	SpendByTeam       map[string]int64 `json:"spend_by_team"`
 	SpendByUser       map[string]int64 `json:"spend_by_user"`
 	SpendByVirtualKey map[string]int64 `json:"spend_by_virtual_key"`
+}
+
+// ClassifyUnpricedReason maps an unpriced PricingStatus to a diagnostic reason key.
+// Returns an empty string when the event has verified or custom pricing.
+func ClassifyUnpricedReason(status domain.PricingStatus) string {
+	switch status {
+	case domain.PricingStatusUnknown:
+		return "unverified_pricing"
+	case domain.PricingStatusUnrecorded:
+		return "no_catalog_match"
+	default:
+		return ""
+	}
 }
 
 // GuardrailRegistryRepository defines persistence operations for named external guardrail

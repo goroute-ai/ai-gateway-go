@@ -507,10 +507,26 @@ func (p *PostgresRepository) GetSpendSummary(ctx context.Context, orgID string) 
 
 	qTotals := `SELECT COUNT(*), COALESCE(SUM(total_tokens), 0), COALESCE(SUM(cost_micros), 0),
 		COUNT(*) FILTER (WHERE pricing_status IN ('unknown', 'unrecorded')),
-		COALESCE(SUM(total_tokens) FILTER (WHERE pricing_status IN ('unknown', 'unrecorded')), 0)
+		COALESCE(SUM(total_tokens) FILTER (WHERE pricing_status IN ('unknown', 'unrecorded')), 0),
+		COUNT(*) FILTER (WHERE pricing_status = 'unknown'),
+		COUNT(*) FILTER (WHERE pricing_status = 'unrecorded')
 		FROM spend_logs ` + whereClause
-	if err := p.pool.QueryRow(ctx, qTotals, args...).Scan(&sum.TotalRequests, &sum.TotalTokens, &sum.TotalCostMicros, &sum.UnpricedRequests, &sum.UnpricedTokens); err != nil {
+	var unpricedUnknown, unpricedUnrecorded int64
+	if err := p.pool.QueryRow(ctx, qTotals, args...).Scan(
+		&sum.TotalRequests, &sum.TotalTokens, &sum.TotalCostMicros,
+		&sum.UnpricedRequests, &sum.UnpricedTokens,
+		&unpricedUnknown, &unpricedUnrecorded,
+	); err != nil {
 		return p.mem.GetSpendSummary(ctx, orgID)
+	}
+	if unpricedUnknown > 0 || unpricedUnrecorded > 0 {
+		sum.UnpricedByReason = make(map[string]int64)
+		if unpricedUnknown > 0 {
+			sum.UnpricedByReason["unverified_pricing"] = unpricedUnknown
+		}
+		if unpricedUnrecorded > 0 {
+			sum.UnpricedByReason["no_catalog_match"] = unpricedUnrecorded
+		}
 	}
 	sum.TotalCostUSD = float64(sum.TotalCostMicros) / 1_000_000.0
 
@@ -644,10 +660,26 @@ func (p *PostgresRepository) GetTeamSpendSummary(ctx context.Context, orgID, tea
 
 	qTotals := `SELECT COUNT(*), COALESCE(SUM(total_tokens), 0), COALESCE(SUM(cost_micros), 0),
 		COUNT(*) FILTER (WHERE pricing_status IN ('unknown', 'unrecorded')),
-		COALESCE(SUM(total_tokens) FILTER (WHERE pricing_status IN ('unknown', 'unrecorded')), 0)
+		COALESCE(SUM(total_tokens) FILTER (WHERE pricing_status IN ('unknown', 'unrecorded')), 0),
+		COUNT(*) FILTER (WHERE pricing_status = 'unknown'),
+		COUNT(*) FILTER (WHERE pricing_status = 'unrecorded')
 		FROM spend_logs ` + whereClause
-	if err := p.pool.QueryRow(ctx, qTotals, args...).Scan(&sum.TotalRequests, &sum.TotalTokens, &sum.TotalCostMicros, &sum.UnpricedRequests, &sum.UnpricedTokens); err != nil {
+	var unpricedUnknown, unpricedUnrecorded int64
+	if err := p.pool.QueryRow(ctx, qTotals, args...).Scan(
+		&sum.TotalRequests, &sum.TotalTokens, &sum.TotalCostMicros,
+		&sum.UnpricedRequests, &sum.UnpricedTokens,
+		&unpricedUnknown, &unpricedUnrecorded,
+	); err != nil {
 		return p.mem.GetTeamSpendSummary(ctx, orgID, teamID)
+	}
+	if unpricedUnknown > 0 || unpricedUnrecorded > 0 {
+		sum.UnpricedByReason = make(map[string]int64)
+		if unpricedUnknown > 0 {
+			sum.UnpricedByReason["unverified_pricing"] = unpricedUnknown
+		}
+		if unpricedUnrecorded > 0 {
+			sum.UnpricedByReason["no_catalog_match"] = unpricedUnrecorded
+		}
 	}
 	sum.TotalCostUSD = float64(sum.TotalCostMicros) / 1_000_000.0
 

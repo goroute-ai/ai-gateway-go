@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"encoding/json"
 	"strings"
 	"time"
 )
@@ -166,17 +167,40 @@ func (gm *GlobalModel) SupportsOperation(op OperationType) bool {
 
 // ModelPricingHistory tracks versioned pricing changes for a GlobalModel over time.
 type ModelPricingHistory struct {
-	ID                         string        `json:"id"`
-	GlobalModelID              string        `json:"global_model_id"`
-	PricingVersion             int           `json:"pricing_version"`
-	InputCostMicrosPer1M       int64         `json:"input_cost_micros_per_1m"`
-	OutputCostMicrosPer1M      int64         `json:"output_cost_micros_per_1m"`
-	CachedInputCostMicrosPer1M int64         `json:"cached_input_cost_micros_per_1m"`
-	ReasoningCostMicrosPer1M   int64         `json:"reasoning_cost_micros_per_1m"`
-	PricingStatus              PricingStatus `json:"pricing_status,omitempty"`
-	PricingProvenanceSource    string        `json:"pricing_provenance_source,omitempty"`
-	ChangedBy                  string        `json:"changed_by"`
-	EffectiveFrom              time.Time     `json:"effective_from"`
+	ID                           string        `json:"id"`
+	GlobalModelID                string        `json:"global_model_id"`
+	PricingVersion               int           `json:"pricing_version"`
+	InputCostMicrosPer1M         int64         `json:"input_cost_micros_per_1m"`
+	OutputCostMicrosPer1M        int64         `json:"output_cost_micros_per_1m"`
+	CachedInputCostMicrosPer1M   int64         `json:"cached_input_cost_micros_per_1m"`
+	ReasoningCostMicrosPer1M     int64         `json:"reasoning_cost_micros_per_1m"`
+	ImageCostMicrosBase          int64         `json:"image_cost_micros_base"`
+	ImageCostMicrosHD            int64         `json:"image_cost_micros_hd"`
+	AudioSTTCostMicrosPerSecond  int64         `json:"audio_stt_cost_micros_per_second"`
+	AudioTTSCostMicrosPer1KChars int64         `json:"audio_tts_cost_micros_per_1k_chars"`
+	PricingStatus                PricingStatus `json:"pricing_status,omitempty"`
+	PricingProvenanceSource      string        `json:"pricing_provenance_source,omitempty"`
+	ChangedBy                    string        `json:"changed_by"`
+	EffectiveFrom                time.Time     `json:"effective_from"`
+}
+
+// PricingChanged reports whether any priced field, pricing status, or provenance
+// differs between before and after.
+func PricingChanged(before, after *GlobalModel) bool {
+	if before == nil || after == nil {
+		return before != after
+	}
+	return before.InputCostMicrosPer1M != after.InputCostMicrosPer1M ||
+		before.OutputCostMicrosPer1M != after.OutputCostMicrosPer1M ||
+		before.CachedInputCostMicrosPer1M != after.CachedInputCostMicrosPer1M ||
+		before.CacheWriteCostMicrosPer1M != after.CacheWriteCostMicrosPer1M ||
+		before.ReasoningCostMicrosPer1M != after.ReasoningCostMicrosPer1M ||
+		before.ImageCostMicrosBase != after.ImageCostMicrosBase ||
+		before.ImageCostMicrosHD != after.ImageCostMicrosHD ||
+		before.AudioSTTCostMicrosPerSecond != after.AudioSTTCostMicrosPerSecond ||
+		before.AudioTTSCostMicrosPer1KChars != after.AudioTTSCostMicrosPer1KChars ||
+		before.PricingStatus != after.PricingStatus ||
+		strings.TrimSpace(before.PricingProvenanceSource) != strings.TrimSpace(after.PricingProvenanceSource)
 }
 
 // ResolveCapabilities returns the tri-state capability set for this model.
@@ -354,6 +378,24 @@ func (p *GuardrailPolicy) EffectiveMode() GuardrailMode {
 type FallbackTarget struct {
 	GroupAliasOrID string         `json:"target" yaml:"target"`
 	Overrides      map[string]any `json:"overrides,omitempty" yaml:"overrides,omitempty"`
+}
+
+// UnmarshalJSON accepts either a plain string alias ("gpt-4o-mini") or an object
+// ({"target": "gpt-4o-mini", "overrides": {...}}) for ergonomic fallback configuration.
+func (f *FallbackTarget) UnmarshalJSON(data []byte) error {
+	var plain string
+	if err := json.Unmarshal(data, &plain); err == nil {
+		f.GroupAliasOrID = plain
+		f.Overrides = nil
+		return nil
+	}
+	type alias FallbackTarget
+	var obj alias
+	if err := json.Unmarshal(data, &obj); err != nil {
+		return err
+	}
+	*f = FallbackTarget(obj)
+	return nil
 }
 
 // RetryPolicy configures per-error-class retry budgets for routing and failover.

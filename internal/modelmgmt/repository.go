@@ -128,6 +128,11 @@ func EnrichDiscoveredModel(dm domain.DiscoveredModel, autoApprove bool) *domain.
 		gm.InputCostMicrosPer1M = 0
 		gm.OutputCostMicrosPer1M = 0
 		gm.CachedInputCostMicrosPer1M = 0
+		gm.PricingStatus = domain.PricingStatusVerified
+		gm.PricingProvenanceSource = "self-hosted-ollama-default"
+		if !gm.SupportsEmbeddings {
+			gm.SupportedOperations = []domain.OperationType{domain.OperationChat, domain.OperationCompletion}
+		}
 	case domain.ProviderGemini:
 		if !gm.SupportsEmbeddings {
 			gm.MaxInputTokens = 1048576

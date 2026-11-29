@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"math"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
+	catalog "github.com/goroute-ai/ai-gateway-go/internal/modelcatalog"
 )
 
 type seedModelEntry struct {
@@ -71,7 +73,17 @@ func (e *seedModelEntry) UnmarshalJSON(b []byte) error {
 func main() {
 	sourcePath := flag.String("source", "model_prices_and_context_window.json", "Path to source model definitions JSON")
 	outPath := flag.String("out", "internal/modelcatalog/catalog.json.gz", "Path to output catalog.json.gz")
+	checkMode := flag.Bool("check", false, "Validate embedded catalog and verified_overrides.json integrity without writing files")
 	flag.Parse()
+
+	if *checkMode {
+		if err := runCatalogCheck(); err != nil {
+			fmt.Fprintf(os.Stderr, "catalog-sync -check failed: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Printf("catalog-sync -check PASS: %d callable models loaded and verified overrides valid.\n", catalog.Count())
+		return
+	}
 
 	data, err := os.ReadFile(*sourcePath)
 	if err != nil {
@@ -454,4 +466,46 @@ func parseImagePriceVariant(rawKey string, provider domain.ProviderType) (modelN
 		quality = "standard"
 	}
 	return strings.Join(modelParts, "/"), quality + "_" + size, true
+}
+
+func runCatalogCheck() error {
+	overrides, err := catalog.VerifiedOverrides()
+	if err != nil {
+		return err
+	}
+	if len(overrides) == 0 {
+		return errors.New("verified_overrides.json has no entries")
+	}
+	seenProviders := make(map[domain.ProviderType]bool)
+	for _, ov := range overrides {
+		if ov.ID == "" || ov.ModelName == "" {
+			return fmt.Errorf("override missing id or model_name: %+v", ov)
+		}
+		if !catalog.IsCallableProvider(ov.Provider) {
+			return fmt.Errorf("override %s references unsupported provider %q", ov.ID, ov.Provider)
+		}
+		if !strings.HasPrefix(ov.SourceURL, "https://") {
+			return fmt.Errorf("override %s missing https:// source_url (%q)", ov.ID, ov.SourceURL)
+		}
+		if _, err := time.Parse("2006-01-02", ov.EffectiveDate); err != nil {
+			return fmt.Errorf("override %s has invalid effective_date %q: %w", ov.ID, ov.EffectiveDate, err)
+		}
+		if ov.InputCostMicrosPer1M < 0 || ov.OutputCostMicrosPer1M < 0 {
+			return fmt.Errorf("override %s has negative micro-dollar rate", ov.ID)
+		}
+		gm, ok := catalog.Lookup(ov.ID)
+		if !ok || gm == nil {
+			return fmt.Errorf("override %s not found in loaded catalog", ov.ID)
+		}
+		if gm.PricingStatus != domain.PricingStatusVerified {
+			return fmt.Errorf("override %s expected verified status, got %q", ov.ID, gm.PricingStatus)
+		}
+		seenProviders[ov.Provider] = true
+	}
+	for _, p := range domain.AllProviders() {
+		if !seenProviders[p] {
+			return fmt.Errorf("missing verified override baseline for provider %q", p)
+		}
+	}
+	return nil
 }

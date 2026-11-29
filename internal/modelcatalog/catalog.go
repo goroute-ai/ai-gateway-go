@@ -16,6 +16,42 @@ import (
 //go:embed catalog.json.gz
 var defaultCatalogGz []byte
 
+//go:embed verified_overrides.json
+var verifiedOverridesJSON []byte
+
+// VerifiedOverride represents an audited pricing & capability override entry
+// backed by an authoritative vendor source URL and effective date.
+type VerifiedOverride struct {
+	ID                         string                 `json:"id"`
+	Provider                   domain.ProviderType    `json:"provider"`
+	ModelName                  string                 `json:"model_name"`
+	DisplayName                string                 `json:"display_name"`
+	MaxInputTokens             int                    `json:"max_input_tokens"`
+	MaxOutputTokens            int                    `json:"max_output_tokens"`
+	InputCostMicrosPer1M       int64                  `json:"input_cost_micros_per_1m"`
+	OutputCostMicrosPer1M      int64                  `json:"output_cost_micros_per_1m"`
+	CachedInputCostMicrosPer1M int64                  `json:"cached_input_cost_micros_per_1m,omitempty"`
+	CacheWriteCostMicrosPer1M  int64                  `json:"cache_write_cost_micros_per_1m,omitempty"`
+	ReasoningCostMicrosPer1M   int64                  `json:"reasoning_cost_micros_per_1m,omitempty"`
+	SupportedOperations        []domain.OperationType `json:"supported_operations"`
+	SupportsStreaming          bool                   `json:"supports_streaming"`
+	SupportsTools              bool                   `json:"supports_tools"`
+	SupportsVision             bool                   `json:"supports_vision"`
+	SupportsReasoning          bool                   `json:"supports_reasoning"`
+	SupportsEmbeddings         bool                   `json:"supports_embeddings"`
+	SourceURL                  string                 `json:"source_url"`
+	EffectiveDate              string                 `json:"effective_date"`
+}
+
+// VerifiedOverrides returns the parsed curated override entries embedded in the binary.
+func VerifiedOverrides() ([]VerifiedOverride, error) {
+	var overrides []VerifiedOverride
+	if err := json.Unmarshal(verifiedOverridesJSON, &overrides); err != nil {
+		return nil, fmt.Errorf("parse verified_overrides.json: %w", err)
+	}
+	return overrides, nil
+}
+
 // QualityTier constants categorize model capability and cost tiers for pre-routing.
 const (
 	QualityTierUnknown   = 0
@@ -52,6 +88,7 @@ func initCatalog() {
 	if err := json.NewDecoder(gr).Decode(&rawMap); err != nil {
 		return
 	}
+	applyVerifiedOverrides(rawMap)
 
 	catalogList = make([]*domain.GlobalModel, 0, len(rawMap))
 	for id, m := range rawMap {
@@ -79,6 +116,79 @@ func initCatalog() {
 		}
 
 		catalogList = append(catalogList, m)
+	}
+}
+
+func applyVerifiedOverrides(rawMap map[string]*domain.GlobalModel) {
+	overrides, err := VerifiedOverrides()
+	if err != nil {
+		return
+	}
+	for _, ov := range overrides {
+		if ov.ID == "" || ov.SourceURL == "" || ov.EffectiveDate == "" || !IsCallableProvider(ov.Provider) {
+			continue
+		}
+		gm, exists := rawMap[ov.ID]
+		if !exists || gm == nil {
+			gm = &domain.GlobalModel{
+				ID:                ov.ID,
+				Provider:          ov.Provider,
+				ModelName:         ov.ModelName,
+				DisplayName:       ov.DisplayName,
+				LifecycleStatus:   domain.ModelStatusActive,
+				SupportsInference: true,
+				PricingVersion:    1,
+			}
+			rawMap[ov.ID] = gm
+		}
+		if ov.DisplayName != "" {
+			gm.DisplayName = ov.DisplayName
+		}
+		if ov.MaxInputTokens > 0 {
+			gm.MaxInputTokens = ov.MaxInputTokens
+		}
+		if ov.MaxOutputTokens >= 0 {
+			gm.MaxOutputTokens = ov.MaxOutputTokens
+		}
+		gm.InputCostMicrosPer1M = ov.InputCostMicrosPer1M
+		gm.OutputCostMicrosPer1M = ov.OutputCostMicrosPer1M
+		gm.CachedInputCostMicrosPer1M = ov.CachedInputCostMicrosPer1M
+		gm.CacheWriteCostMicrosPer1M = ov.CacheWriteCostMicrosPer1M
+		gm.ReasoningCostMicrosPer1M = ov.ReasoningCostMicrosPer1M
+		gm.PricingStatus = domain.PricingStatusVerified
+		gm.PricingProvenanceSource = ov.SourceURL
+		gm.PricingEffectiveDate = ov.EffectiveDate
+		if len(ov.SupportedOperations) > 0 {
+			gm.SupportedOperations = unionOperations(gm.SupportedOperations, ov.SupportedOperations)
+		}
+		gm.SupportsStreaming = ov.SupportsStreaming
+		gm.SupportsTools = ov.SupportsTools
+		gm.SupportsVision = ov.SupportsVision
+		gm.SupportsReasoning = ov.SupportsReasoning
+		gm.SupportsEmbeddings = ov.SupportsEmbeddings
+		caps := gm.ResolveCapabilities()
+		if ov.SupportsStreaming {
+			caps.Streaming = domain.CapabilitySupported
+		}
+		if ov.SupportsTools {
+			caps.Tools = domain.CapabilitySupported
+		}
+		if ov.SupportsVision {
+			caps.Vision = domain.CapabilitySupported
+		}
+		if ov.SupportsReasoning {
+			caps.Reasoning = domain.CapabilitySupported
+		}
+		if ov.SupportsEmbeddings {
+			caps.Embeddings = domain.CapabilitySupported
+		}
+		for _, op := range ov.SupportedOperations {
+			if op == domain.OperationModeration {
+				caps.Moderation = domain.CapabilitySupported
+				gm.SupportsInference = false
+			}
+		}
+		gm.Capabilities = caps
 	}
 }
 
