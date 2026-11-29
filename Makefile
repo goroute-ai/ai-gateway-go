@@ -1,6 +1,6 @@
 .PHONY: all build fmt vet lint deadcode test test-unit test-guardrails test-e2e test-live-up test-live-down test-keycloak-up test-keycloak-down test-postgres test-e2e-strict test-ui-e2e test-prod-docker test-cache-prod-docker test-obs-prod-docker test-security specgen catalog-sync run docker-build docker-up docker-down clean release-assets release-check ui-install ui-build ui-check-dist ui-dev
 
-VERSION ?= v0.3.0
+VERSION ?= v0.3.1
 COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo dev)
 DATE    ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 
@@ -232,6 +232,7 @@ release-assets:
 release-check: vet specgen ui-check-dist test-unit test-guardrails test-e2e
 	@test -z "$$(gofmt -l .)" || (echo "❌ Unformatted Go files detected; run 'make fmt' or 'gofmt -w ...'" && exit 1)
 	@test -z "$$(go mod tidy -diff)" || (echo "❌ go.mod/go.sum out of sync; run 'go mod tidy'" && exit 1)
+	go run ./cmd/catalog-sync -check
 	@cd web && npx tsc --noEmit && node scripts/check-budget.mjs
 	go test -race -count=1 ./cmd/...
 	@echo "======================================================================"

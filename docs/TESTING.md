@@ -27,8 +27,11 @@ go vet ./...
 go build -o /dev/null ./cmd/gateway
 
 # OpenAPI 3.1/3.0, Multi-Release MCP YAML Schema (`cmd/mcpgen`) & A2A v1.0 Protobuf parity
-# Enforces /v1, /admin/v1, and /auth parity (127 total OpenAPI paths)
+# Enforces /v1, /admin/v1, and /auth parity (122 total OpenAPI paths)
 make specgen && git diff --exit-code -- internal/openapi/ internal/mcp/spec/
+
+# Embedded model catalogue & curated verified_overrides.json integrity check
+go run ./cmd/catalog-sync -check
 
 # Embedded Operator Web UI asset sync & 700 KB raw / 185 KB gzipped bundle budget
 # (Works both on fresh checkouts without web/dist and after `make ui-build`)
@@ -55,7 +58,7 @@ go test -race -count=1 ./internal/... ./pkg/... ./cmd/... ./tests/guardrails/...
 # 1. Start isolated Postgres 16 (localhost:15432) and Redis 8 (localhost:16379)
 make test-live-up
 
-# 2. Verify forward/reverse migrations 0001..0045, preflight checks, and Pg repositories
+# 2. Verify forward/reverse migrations 0001..0048, preflight checks, and Pg repositories
 make test-postgres
 
 # 3. Run full dual-node cluster E2E suite under -race:

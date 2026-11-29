@@ -2,8 +2,8 @@ apiVersion: v2
 name: goroute
 description: Production Helm chart for GoRoute AI Gateway
 type: application
-version: 0.3.0
-appVersion: "0.3.0"
+version: 0.3.1
+appVersion: "0.3.1"
 home: https://github.com/goroute-ai/ai-gateway-go
 icon: https://raw.githubusercontent.com/goroute-ai/ai-gateway-go/main/assets/logo-dark.png
 sources:
@@ -28,16 +28,14 @@ annotations:
       url: https://hub.docker.com/r/qaadir/ai-gateway
   artifacthub.io/images: |
     - name: ai-gateway
-      image: ghcr.io/goroute-ai/ai-gateway-go:0.3.0
+      image: ghcr.io/goroute-ai/ai-gateway-go:0.3.1
   artifacthub.io/changes: |
     - kind: added
-      description: First-class OpenAPI-first Google Gemini provider (6th provider alongside OpenAI, Anthropic, Groq, OpenRouter, and Ollama) with migration 0043_seed_gemini_models, thinking/reasoning accounting, function calling, multimodal media SSRF isolation, and batch embeddings.
-    - kind: changed
-      description: Simplified Guardrails core surface (migration 0044_simplify_guardrails) around built-in Engine (blocked_patterns), generic_http webhooks, and openai_moderation with consolidated Operator Web UI GuardrailsView.
+      description: True upstream A2A v1.0 SSE streaming (X-A2A-Stream-Mode upstream|emulated), client/server MCP tool execution modes, multimodal OpenAI moderations, custom catalogue model CRUD & staleness APIs, configurable HA pre-drain (server.drain_delay), and Helm shared RWX filesStorage PVC support (server.file_storage_dir).
     - kind: security
-      description: Comprehensive security hardening (SEC-01..SEC-17, migration 0045_a2a_agent_is_public): fail-closed opt-in A2A discovery & cross-agent task isolation, HttpOnly+Secure+SameSite=Lax OIDC SSO state cookie, no-redirect outbound HTTP clients, nested guardrail secret/URL validation & regex bounds, semantic cache TeamID scoping & floor clamping, and bounded /v1/realtime sessions.
+      description: Fail-closed multi-replica KEK rotation coordinator (migration 0047_kek_state, ?dry_run=true, 503 kek_staging_unverifiable on Redis outage, graceful Stop heartbeat deregistration), strict admin JSON decoding with typo suggestions and recursive nested warnings, and first-time control-plane OIDC JIT provisioning.
     - kind: fixed
-      description: Fail-closed 15-view Operator Web UI RBAC (usePermissions), zero raw adminKey in React Query cache keys, org-switch stability, and team_admin/org_viewer scope parity.
+      description: Attested $0 pricing and budget admission across chat/batches (finops.attested_zero_cost_admission), non-destructive catalogue merge, alias-scoped budget bounds, atomic modality pricing audit history (migrations 0046 & 0048), PostgreSQL 23505->409 Conflict parity, audio/moderation resolved_model accounting, virtual_keys.created_at scan parity, and Operator Web UI v0.3.1 parity.
 dependencies:
   - name: postgresql
     version: "16.x.x"

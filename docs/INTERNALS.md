@@ -501,7 +501,7 @@ Validates request structures before consuming upstream quota:
 ## 11. Storage Architecture: PostgreSQL Schema & Redis Keyspace Matrix
 
 ### 11.1 PostgreSQL Relational Hierarchy & Production Durability
-All entity operations across migrations `0001` through `0045` (`organizations`, `teams`, `team_memberships`, `projects`, `users`, `operator_sessions` — with legacy `user_credentials` dropped in `0039`, `0040` OIDC session metadata, `0041` authorization parity, `0042` Ollama catalogue seeding, `0043` Gemini catalogue seeding, `0044` guardrails simplification, and `0045` opt-in `a2a_agents.is_public` discovery — `virtual_keys`, `virtual_key_deprecated_hashes`, `jwt_key_mappings`, `access_group_rules`, `quota_policies`, `budget_window_limits`, `end_users`, `tags`, `model_access_groups`, `model_access_group_members`, `deployment_ptu_shares`, `priority_classes`, `spend_summaries`, `spend_logs`, `spend_event_outbox`, `budget_resets`, `guardrail_policies`, `guardrail_definitions`, and `audit_logs`) execute parameterized SQL queries against PostgreSQL using connection pooling via `jackc/pgx/v5`. Rollback of `0034` (`0034_auth_quota_reconciliation.down.sql`) acquires `LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE` and blocks downgrades if duplicate nonempty `(org_id, oidc_subject)` bindings exist. High-throughput spend flushes execute via `pgx.Batch`, with comprehensive error checking per queued statement to guarantee that constraint violations and connection failures are captured and surfaced rather than silently dropped.
+All entity operations across migrations `0001` through `0048` (`organizations`, `teams`, `team_memberships`, `projects`, `users`, `operator_sessions` — with legacy `user_credentials` dropped in `0039`, `0040` OIDC session metadata, `0041` authorization parity, `0042` Ollama catalogue seeding, `0043` Gemini catalogue seeding, `0044` guardrails simplification, `0045` opt-in `a2a_agents.is_public` discovery, `0046` OpenAI moderation seeding, `0047` multi-replica `kek_state` singleton, and `0048` modality pricing columns on `model_pricing_history` — `virtual_keys`, `virtual_key_deprecated_hashes`, `jwt_key_mappings`, `access_group_rules`, `quota_policies`, `budget_window_limits`, `end_users`, `tags`, `model_access_groups`, `model_access_group_members`, `deployment_ptu_shares`, `priority_classes`, `spend_summaries`, `spend_logs`, `spend_event_outbox`, `budget_resets`, `guardrail_policies`, `guardrail_definitions`, `kek_state`, and `audit_logs`) execute parameterized SQL queries against PostgreSQL using connection pooling via `jackc/pgx/v5`. Rollback of `0034` (`0034_auth_quota_reconciliation.down.sql`) acquires `LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE` and blocks downgrades if duplicate nonempty `(org_id, oidc_subject)` bindings exist. High-throughput spend flushes execute via `pgx.Batch`, with comprehensive error checking per queued statement to guarantee that constraint violations and connection failures are captured and surfaced rather than silently dropped.
 
 ```
 [organizations] (+ soft_budget/throttle/reset/windows, 0022-0034)
@@ -520,13 +520,15 @@ All entity operations across migrations `0001` through `0045` (`organizations`, 
    |-- [provider_credentials] (AES-256-GCM encrypted)
    |-- [model_groups] (+ specialized_fallbacks & retry/cooldown policies, 0020)
          |-- [model_deployments] (+ tags/budgets, 0021) ---> [deployment_ptu_shares] (0032)
-               |-- references [global_models] (+ quality_tier, 0021) ---> [model_pricing_history]
+               |-- references [global_models] (+ quality_tier, 0021; moderation seed, 0046) ---> [model_pricing_history] (+ modality rates, 0048)
+[kek_state] (singleton multi-replica KEK fingerprint & version, 0047)
 ```
 
 ### 11.2 Redis Keyspace & TTL Matrix
 
 | Key Pattern | Type | TTL | Purpose |
 | :--- | :--- | :--- | :--- |
+| `goroute:kek:heartbeats` | `HASH` (JSON per replica) | Pruned after `30s` / `HDEL` on Stop | Multi-replica KEK fingerprint heartbeats for fail-closed staging verification (`KEKCoordinator`). |
 | `gw:auth:key:v2:{sha256}` | `STRING` (JSON) | `300s` | Cached `VirtualKeyContext` (Key, Team, Org quotas & permissions). |
 | `gw:auth:{org_epoch,team_epoch}:{id}` | `STRING` (Int64) | Persistent | Tenant/team auth cache invalidation epochs. |
 | `gw:auth:session:{active,revoked}:{jti}` | `STRING` | Session TTL | Signed `goroute_session` active & revocation tracking. |

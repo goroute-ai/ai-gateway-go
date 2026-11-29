@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Enterprise AI Gateway Unified API
-  version: 0.3.0
+  version: 0.3.1
   description: >
     Production-grade OpenAI-compatible Unified AI Gateway API supporting verified spec-first model providers
     (OpenAI, Anthropic Claude, Groq, OpenRouter, Ollama, and Google Gemini) with intelligent routing, load balancing, retries/fallbacks,
@@ -403,6 +403,10 @@ components:
           type: string
         drop_unsupported_params:
           type: boolean
+        tool_execution:
+          type: string
+          enum: [server, client]
+          description: Controls whether MCP tool calls execute server-side ("server", default) or return raw tool_calls to the client ("client")
     EmbeddingResponse:
       type: object
       required:
@@ -440,11 +444,28 @@ components:
         model:
           type: string
         input:
-          anyOf:
+          oneOf:
             - type: string
             - type: array
               items:
                 type: string
+            - type: array
+              maxItems: 16
+              items:
+                type: object
+                required: [type]
+                properties:
+                  type:
+                    type: string
+                    enum: [text, image_url]
+                  text:
+                    type: string
+                  image_url:
+                    type: object
+                    required: [url]
+                    properties:
+                      url:
+                        type: string
         goroute_extensions:
           $ref: '#/components/schemas/GoRouteExtensions'
     ModerationResponse:
@@ -5368,7 +5389,7 @@ paths:
   /admin/v1/catalogue/import:
     post:
       operationId: importCatalogue
-      summary: Import model catalogue entries from provider registries
+      summary: Import model catalogue entries from provider registries (non-destructive merge; does not accept a custom model body)
       parameters:
         - name: provider
           in: query
@@ -5383,6 +5404,110 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
+        '400':
+          description: Custom JSON payload supplied; use POST /admin/v1/catalogue/models instead
+  /admin/v1/catalogue/models:
+    post:
+      operationId: createCatalogueModel
+      summary: Register a custom or private global catalogue model (platform_admin only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AdminCatalogueModel'
+      responses:
+        '201':
+          description: Created global catalogue model
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminCatalogueModel'
+        '400':
+          description: Invalid model payload or missing pricing provenance
+        '409':
+          description: Global model ID already exists
+  /admin/v1/catalogue/models/{id}:
+    put:
+      operationId: updateCatalogueModel
+      summary: Update a global catalogue model (platform_admin only)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: URL-encoded global model ID (e.g. openai%2Fmy-fine-tune)
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AdminCatalogueModel'
+      responses:
+        '200':
+          description: Updated global catalogue model
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminCatalogueModel'
+        '404':
+          description: Global model not found
+    delete:
+      operationId: deleteCatalogueModel
+      summary: Soft-deprecate a global catalogue model (platform_admin only)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: URL-encoded global model ID
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Soft-deprecated global catalogue model
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                  id:
+                    type: string
+                  model:
+                    $ref: '#/components/schemas/AdminCatalogueModel'
+        '404':
+          description: Global model not found
+  /admin/v1/catalogue/stale:
+    get:
+      operationId: listStaleCatalogueModels
+      summary: List active catalogue models with stale or unverified pricing (informational)
+      parameters:
+        - name: days
+          in: query
+          required: false
+          description: Age threshold in days (default 90)
+          schema:
+            type: integer
+            minimum: 1
+            default: 90
+      responses:
+        '200':
+          description: Stale catalogue models
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  threshold_days:
+                    type: integer
+                  count:
+                    type: integer
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/AdminCatalogueModel'
   /admin/v1/catalogue/pricing:
     post:
       operationId: updateModelPricing
@@ -7246,6 +7371,14 @@ paths:
     post:
       operationId: rotateMasterKEK
       summary: Zero-downtime envelope DEK re-wrapping under a new master KEK (platform_admin only)
+      parameters:
+        - name: dry_run
+          in: query
+          required: false
+          description: When true, verifies staging across live replicas without mutating KEK or DEKs
+          schema:
+            type: boolean
+            default: false
       requestBody:
         required: true
         content:
@@ -7256,18 +7389,51 @@ paths:
               properties:
                 new_master_key:
                   type: string
+                force_unstaged:
+                  type: boolean
       responses:
         '200':
-          description: Master KEK rotation summary
+          description: Master KEK rotation or dry-run staging summary
           content:
             application/json:
               schema:
                 type: object
-                required: [status, rewrapped]
+                additionalProperties: true
                 properties:
                   status:
                     type: string
+                  dry_run:
+                    type: boolean
+                  all_staged:
+                    type: boolean
+                  staging:
+                    type: object
+                    properties:
+                      candidate_fingerprint:
+                        type: string
+                      live_replicas:
+                        type: array
+                        items:
+                          type: string
+                      staged_replicas:
+                        type: array
+                        items:
+                          type: string
+                      missing_replicas:
+                        type: array
+                        items:
+                          type: string
+                      all_staged:
+                        type: boolean
+                      verified:
+                        type: boolean
+                      check_error:
+                        type: string
                   multi_pod_notice:
                     type: string
                   rewrapped:
                     $ref: '#/components/schemas/KEKRotationSummary'
+        '409':
+          description: Target KEK is not staged on all live replicas (kek_not_staged)
+        '503':
+          description: Unable to verify replica KEK staging state from Redis (kek_staging_unverifiable)
