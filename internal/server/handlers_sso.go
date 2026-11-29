@@ -312,34 +312,26 @@ func ssoStateBindingDigest(state string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func (s *GatewayServer) isSecureSSORequest(r *http.Request) bool {
-	secure := r != nil && (r.TLS != nil || (isFromTrustedProxy(r.Context()) && strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https")))
-	if !secure && s != nil && s.cfg != nil && strings.HasPrefix(strings.ToLower(strings.TrimSpace(s.cfg.Server.PublicBaseURL)), "https://") {
-		secure = true
-	}
-	return secure
-}
-
-func (s *GatewayServer) setSSOStateCookie(w http.ResponseWriter, r *http.Request, state string) {
+func setSSOStateCookie(w http.ResponseWriter, state string) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     ssoStateCookieName,
 		Value:    ssoStateBindingDigest(state),
 		Path:     "/auth/sso",
 		MaxAge:   600,
 		HttpOnly: true,
-		Secure:   s.isSecureSSORequest(r),
+		Secure:   true,
 		SameSite: http.SameSiteLaxMode,
 	})
 }
 
-func (s *GatewayServer) clearSSOStateCookie(w http.ResponseWriter, r *http.Request) {
+func clearSSOStateCookie(w http.ResponseWriter) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     ssoStateCookieName,
 		Value:    "",
 		Path:     "/auth/sso",
 		MaxAge:   -1,
 		HttpOnly: true,
-		Secure:   s.isSecureSSORequest(r),
+		Secure:   true,
 		SameSite: http.SameSiteLaxMode,
 	})
 }
@@ -417,7 +409,7 @@ func (s *GatewayServer) handleAuthSSOLogin(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	s.setSSOStateCookie(w, r, state)
+	setSSOStateCookie(w, state)
 
 	if acceptsJSONResponse(r) {
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -484,7 +476,7 @@ func (s *GatewayServer) handleAuthSSOCallback(w http.ResponseWriter, r *http.Req
 		})
 		return
 	}
-	s.clearSSOStateCookie(w, r)
+	clearSSOStateCookie(w)
 
 	authState, err := s.ssoStateStore.Consume(r.Context(), state)
 	if err != nil {
