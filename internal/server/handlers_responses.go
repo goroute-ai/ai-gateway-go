@@ -283,24 +283,31 @@ func (s *GatewayServer) handleResponsesSync(
 	if s.affinityStore != nil && respID != "" && depID != "" {
 		s.affinityStore.PinAsync(idCtx.OrgID, router.ResponseAffinityKey(idCtx.OrgID, respID), depID, s.affinityStore.DefaultTTL())
 	}
+	var provenance string
+	if gm != nil {
+		provenance = gm.PricingProvenanceSource
+	}
+	pricingStatus := domain.ResolvePricingStatus(gm)
 	if !s.persistSpendEvent(w, r, domain.SpendEvent{
-		ID:             "sp_" + uuid.NewString(),
-		RequestID:      respID,
-		OrgID:          idCtx.OrgID,
-		TeamID:         idCtx.TeamID,
-		UserID:         idCtx.UserID,
-		VirtualKeyID:   idCtx.VirtualKeyID,
-		Endpoint:       "/v1/responses",
-		Modality:       domain.ModalityResponse,
-		RequestedModel: req.Model,
-		ResolvedModel:  resp.Model,
-		Provider:       resp.Provider,
-		DeploymentID:   depID,
-		PricingVersion: pricingVer,
-		Usage:          resp.Usage,
-		CostMicros:     costMicros,
-		StatusCode:     http.StatusOK,
-		CreatedAt:      time.Now().UTC(),
+		ID:                      "sp_" + uuid.NewString(),
+		RequestID:               respID,
+		OrgID:                   idCtx.OrgID,
+		TeamID:                  idCtx.TeamID,
+		UserID:                  idCtx.UserID,
+		VirtualKeyID:            idCtx.VirtualKeyID,
+		Endpoint:                "/v1/responses",
+		Modality:                domain.ModalityResponse,
+		RequestedModel:          req.Model,
+		ResolvedModel:           resp.Model,
+		Provider:                resp.Provider,
+		DeploymentID:            depID,
+		PricingVersion:          pricingVer,
+		PricingStatus:           pricingStatus,
+		PricingProvenanceSource: provenance,
+		Usage:                   resp.Usage,
+		CostMicros:              costMicros,
+		StatusCode:              http.StatusOK,
+		CreatedAt:               time.Now().UTC(),
 	}) {
 		return
 	}
@@ -308,6 +315,7 @@ func (s *GatewayServer) handleResponsesSync(
 	if resp.Provider != "" {
 		w.Header().Set("X-Gateway-Provider", string(resp.Provider))
 	}
+	w.Header().Set("X-Gateway-Pricing-Status", string(pricingStatus))
 	if resp.Model != "" {
 		w.Header().Set("X-Gateway-Model", resp.Model)
 	}
@@ -608,27 +616,33 @@ func (s *GatewayServer) handleResponsesStream(
 		CostMicros:       costMicros,
 		CacheHit:         false,
 	})
+	var streamProvenance string
+	if gm != nil {
+		streamProvenance = gm.PricingProvenanceSource
+	}
 	if s.spendWorker != nil {
 		if err := s.spendWorker.Record(r.Context(), enrichSpendEventFromContext(r.Context(), domain.SpendEvent{
-			ID:             "sp_" + uuid.NewString(),
-			RequestID:      respID,
-			OrgID:          idCtx.OrgID,
-			TeamID:         idCtx.TeamID,
-			UserID:         idCtx.UserID,
-			VirtualKeyID:   idCtx.VirtualKeyID,
-			Endpoint:       "/v1/responses",
-			Modality:       domain.ModalityResponse,
-			RequestedModel: req.Model,
-			ResolvedModel:  resolved,
-			Provider:       provider,
-			DeploymentID:   depID,
-			PricingVersion: pricingVer,
-			Usage:          streamUsage,
-			CostMicros:     costMicros,
-			StatusCode:     http.StatusOK,
-			CacheHit:       false,
-			IsStream:       true,
-			CreatedAt:      time.Now().UTC(),
+			ID:                      "sp_" + uuid.NewString(),
+			RequestID:               respID,
+			OrgID:                   idCtx.OrgID,
+			TeamID:                  idCtx.TeamID,
+			UserID:                  idCtx.UserID,
+			VirtualKeyID:            idCtx.VirtualKeyID,
+			Endpoint:                "/v1/responses",
+			Modality:                domain.ModalityResponse,
+			RequestedModel:          req.Model,
+			ResolvedModel:           resolved,
+			Provider:                provider,
+			DeploymentID:            depID,
+			PricingVersion:          pricingVer,
+			PricingStatus:           domain.ResolvePricingStatus(gm),
+			PricingProvenanceSource: streamProvenance,
+			Usage:                   streamUsage,
+			CostMicros:              costMicros,
+			StatusCode:              http.StatusOK,
+			CacheHit:                false,
+			IsStream:                true,
+			CreatedAt:               time.Now().UTC(),
 		})); err != nil {
 			failure := map[string]any{"error": map[string]any{"code": "spend_persistence_unavailable", "message": "unable to persist request accounting"}}
 			failedBytes, _ := json.Marshal(failure)

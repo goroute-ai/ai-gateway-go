@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sync"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/goroute-ai/ai-gateway-go/internal/a2a"
@@ -103,6 +105,16 @@ func (s *GatewayServer) handleA2AAgentMessage(w http.ResponseWriter, r *http.Req
 
 	// 1. JSON-RPC 2.0 Dispatch
 	if a2a.IsJSONRPC(bodyBytes) {
+		var rpcPeek struct {
+			ID     any             `json:"id"`
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+		}
+		if err := json.Unmarshal(bodyBytes, &rpcPeek); err == nil && (rpcPeek.Method == "message/stream" || rpcPeek.Method == "SendStreamingMessage") {
+			s.handleA2AJSONRPCStream(w, r, idCtx, agentSlug, rpcPeek.ID, rpcPeek.Params)
+			return
+		}
+
 		resp, err := s.a2aRouter.DispatchJSONRPC(r.Context(), idCtx, agentSlug, bodyBytes)
 		if err != nil {
 			writeJSONRPC(w, http.StatusOK, &mcp.JSONRPCResponse{
@@ -121,6 +133,50 @@ func (s *GatewayServer) handleA2AAgentMessage(w http.ResponseWriter, r *http.Req
 	}
 
 	// 2. HTTP+JSON REST SendMessage
+	s.dispatchA2ASendMessageHTTP(w, r, idCtx, agentSlug, bodyBytes)
+}
+
+// handleA2ASendMessageHTTP serves canonical A2A v1.0 HTTP+JSON `POST /a2a/v1/agents/{agentSlug}/message:send`.
+func (s *GatewayServer) handleA2ASendMessageHTTP(w http.ResponseWriter, r *http.Request) {
+	reqID := gatewayRequestID(r)
+	w.Header().Set("X-Gateway-Request-Id", reqID)
+
+	agentSlug := chi.URLParam(r, "agentSlug")
+	if agentSlug == "" {
+		domain.WriteHTTPError(w, &domain.GatewayError{
+			StatusCode: http.StatusBadRequest,
+			Type:       domain.ErrorTypeInvalidRequest,
+			Code:       "missing_agent_slug",
+			Message:    "agentSlug is required in URL path",
+		})
+		return
+	}
+
+	idCtx := auth.IdentityFromContext(r.Context())
+	if !s.authorizeA2AEndpoint(w, r, idCtx, agentSlug, agentSlug, false) {
+		return
+	}
+
+	bodyBytes, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 10*1024*1024))
+	if err != nil {
+		domain.WriteHTTPError(w, &domain.GatewayError{
+			StatusCode: http.StatusRequestEntityTooLarge,
+			Type:       domain.ErrorTypeInvalidRequest,
+			Code:       "payload_too_large",
+			Message:    err.Error(),
+		})
+		return
+	}
+
+	logger.SetInferenceMeta(r.Context(), logger.InferenceMeta{
+		Provider: "a2a",
+		Model:    agentSlug,
+	})
+
+	s.dispatchA2ASendMessageHTTP(w, r, idCtx, agentSlug, bodyBytes)
+}
+
+func (s *GatewayServer) dispatchA2ASendMessageHTTP(w http.ResponseWriter, r *http.Request, idCtx *domain.IdentityContext, agentSlug string, bodyBytes []byte) {
 	var sendReq pb.SendMessageRequest
 	if err := a2a.StrictProtoJSONUnmarshaler.Unmarshal(bodyBytes, &sendReq); err != nil {
 		domain.WriteHTTPError(w, &domain.GatewayError{
@@ -152,6 +208,245 @@ func (s *GatewayServer) handleA2AAgentMessage(w http.ResponseWriter, r *http.Req
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(respJSON)
+}
+
+// handleA2AStreamMessageHTTP serves canonical A2A v1.0 HTTP+JSON SSE `POST /a2a/v1/agents/{agentSlug}/message:stream`.
+func (s *GatewayServer) handleA2AStreamMessageHTTP(w http.ResponseWriter, r *http.Request) {
+	reqID := gatewayRequestID(r)
+	w.Header().Set("X-Gateway-Request-Id", reqID)
+
+	agentSlug := chi.URLParam(r, "agentSlug")
+	if agentSlug == "" {
+		domain.WriteHTTPError(w, &domain.GatewayError{
+			StatusCode: http.StatusBadRequest,
+			Type:       domain.ErrorTypeInvalidRequest,
+			Code:       "missing_agent_slug",
+			Message:    "agentSlug is required in URL path",
+		})
+		return
+	}
+
+	idCtx := auth.IdentityFromContext(r.Context())
+	if !s.authorizeA2AEndpoint(w, r, idCtx, agentSlug, agentSlug, false) {
+		return
+	}
+
+	bodyBytes, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 10*1024*1024))
+	if err != nil {
+		domain.WriteHTTPError(w, &domain.GatewayError{
+			StatusCode: http.StatusRequestEntityTooLarge,
+			Type:       domain.ErrorTypeInvalidRequest,
+			Code:       "payload_too_large",
+			Message:    err.Error(),
+		})
+		return
+	}
+
+	logger.SetInferenceMeta(r.Context(), logger.InferenceMeta{
+		Provider: "a2a",
+		Model:    agentSlug,
+	})
+
+	var sendReq pb.SendMessageRequest
+	if err := a2a.StrictProtoJSONUnmarshaler.Unmarshal(bodyBytes, &sendReq); err != nil {
+		domain.WriteHTTPError(w, &domain.GatewayError{
+			StatusCode: http.StatusBadRequest,
+			Type:       domain.ErrorTypeInvalidRequest,
+			Code:       "invalid_protojson",
+			Message:    fmt.Sprintf("Strict protobuf validation error: %v", err),
+		})
+		return
+	}
+
+	sse := newA2ASSEWriter(w, false, nil)
+	defer sse.Stop()
+
+	_, err = s.a2aRouter.SendStreamingMessage(r.Context(), idCtx, agentSlug, &sendReq, a2a.StreamOptions{
+		OnMode: func(mode string) {
+			sse.Start(mode)
+		},
+	}, func(ev *pb.StreamResponse) error {
+		return sse.WriteFrame(ev)
+	})
+	if err != nil && !sse.Started() {
+		s.writeA2AError(w, err)
+		return
+	}
+}
+
+func (s *GatewayServer) handleA2AJSONRPCStream(
+	w http.ResponseWriter,
+	r *http.Request,
+	idCtx *domain.IdentityContext,
+	agentSlug string,
+	rpcID any,
+	params json.RawMessage,
+) {
+	var sendReq pb.SendMessageRequest
+	if err := a2a.StrictProtoJSONUnmarshaler.Unmarshal(params, &sendReq); err != nil {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(&a2a.JSONRPCResponse{
+			JSONRPC: "2.0",
+			ID:      rpcID,
+			Error: &a2a.JSONRPCError{
+				Code:    -32600,
+				Message: fmt.Sprintf("Strict protobuf validation error: %v", err),
+			},
+		})
+		return
+	}
+
+	sse := newA2ASSEWriter(w, true, rpcID)
+	defer sse.Stop()
+
+	_, err := s.a2aRouter.SendStreamingMessage(r.Context(), idCtx, agentSlug, &sendReq, a2a.StreamOptions{
+		OnMode: func(mode string) {
+			sse.Start(mode)
+		},
+	}, func(ev *pb.StreamResponse) error {
+		return sse.WriteFrame(ev)
+	})
+	if err != nil && !sse.Started() {
+		code := -32603
+		msg := err.Error()
+		var data map[string]any
+		if a2aErr, ok := errors.AsType[*a2a.A2AError](err); ok {
+			code = a2aErr.Code
+			msg = a2aErr.Message
+			data = a2aErr.Data
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(&a2a.JSONRPCResponse{
+			JSONRPC: "2.0",
+			ID:      rpcID,
+			Error: &a2a.JSONRPCError{
+				Code:    code,
+				Message: msg,
+				Data:    data,
+			},
+		})
+		return
+	}
+}
+
+const a2aSSEKeepaliveInterval = 15 * time.Second
+
+type a2aSSEWriter struct {
+	mu          sync.Mutex
+	w           http.ResponseWriter
+	flusher     http.Flusher
+	wrapJSONRPC bool
+	rpcID       any
+	started     bool
+	stopped     bool
+	stopCh      chan struct{}
+}
+
+func newA2ASSEWriter(w http.ResponseWriter, wrapJSONRPC bool, rpcID any) *a2aSSEWriter {
+	flusher, _ := w.(http.Flusher)
+	return &a2aSSEWriter{
+		w:           w,
+		flusher:     flusher,
+		wrapJSONRPC: wrapJSONRPC,
+		rpcID:       rpcID,
+		stopCh:      make(chan struct{}),
+	}
+}
+
+func (a *a2aSSEWriter) Started() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.started
+}
+
+func (a *a2aSSEWriter) Start(mode string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.started {
+		return
+	}
+	a.w.Header().Set("Content-Type", "text/event-stream")
+	a.w.Header().Set("Cache-Control", "no-cache")
+	a.w.Header().Set("Connection", "keep-alive")
+	a.w.Header().Set("X-Accel-Buffering", "no")
+	if mode != "" {
+		a.w.Header().Set("X-A2A-Stream-Mode", mode)
+	}
+	a.w.WriteHeader(http.StatusOK)
+	if a.flusher != nil {
+		a.flusher.Flush()
+	}
+	a.started = true
+
+	go func() {
+		ticker := time.NewTicker(a2aSSEKeepaliveInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-a.stopCh:
+				return
+			case <-ticker.C:
+				a.mu.Lock()
+				if !a.stopped && a.started {
+					_, _ = fmt.Fprint(a.w, ": keepalive\n\n")
+					if a.flusher != nil {
+						a.flusher.Flush()
+					}
+				}
+				a.mu.Unlock()
+			}
+		}
+	}()
+}
+
+func (a *a2aSSEWriter) WriteFrame(ev *pb.StreamResponse) error {
+	if ev == nil {
+		return nil
+	}
+	raw, err := a2a.ProtoJSONMarshaler.Marshal(ev)
+	if err != nil {
+		return err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.started {
+		a.w.Header().Set("Content-Type", "text/event-stream")
+		a.w.Header().Set("Cache-Control", "no-cache")
+		a.w.Header().Set("Connection", "keep-alive")
+		a.w.Header().Set("X-Accel-Buffering", "no")
+		a.w.WriteHeader(http.StatusOK)
+		a.started = true
+	}
+	if a.wrapJSONRPC {
+		var resultObj map[string]any
+		if err := json.Unmarshal(raw, &resultObj); err == nil {
+			envelope := &a2a.JSONRPCResponse{
+				JSONRPC: "2.0",
+				ID:      a.rpcID,
+				Result:  resultObj,
+			}
+			if envBytes, err := json.Marshal(envelope); err == nil {
+				_, _ = fmt.Fprintf(a.w, "data: %s\n\n", envBytes)
+			}
+		}
+	} else {
+		_, _ = fmt.Fprintf(a.w, "data: %s\n\n", raw)
+	}
+	if a.flusher != nil {
+		a.flusher.Flush()
+	}
+	return nil
+}
+
+func (a *a2aSSEWriter) Stop() {
+	a.mu.Lock()
+	if !a.stopped {
+		a.stopped = true
+		close(a.stopCh)
+	}
+	a.mu.Unlock()
 }
 
 // handleA2AGetTask serves `GET /a2a/v1/agents/{agentSlug}/tasks/{taskID}`.

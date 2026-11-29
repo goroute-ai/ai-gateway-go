@@ -637,17 +637,19 @@ func (h *Hub) recordMCPToolSpend(
 		vkID = idCtx.VirtualKeyID
 	}
 	if err := h.spendRecorder.Record(ctx, domain.SpendEvent{
-		ID:             "spend_" + uuid.NewString(),
-		RequestID:      reqID,
-		Protocol:       "mcp",
-		ProtocolTarget: fmt.Sprintf("mcp:%s/%s", server.Slug, tool.Name),
-		OrgID:          orgID,
-		TeamID:         teamID,
-		UserID:         userID,
-		VirtualKeyID:   vkID,
-		Endpoint:       "/mcp",
-		CostMicros:     tool.CostPerCallMicros,
-		CreatedAt:      time.Now().UTC(),
+		ID:                      "spend_" + uuid.NewString(),
+		RequestID:               reqID,
+		Protocol:                "mcp",
+		ProtocolTarget:          fmt.Sprintf("mcp:%s/%s", server.Slug, tool.Name),
+		OrgID:                   orgID,
+		TeamID:                  teamID,
+		UserID:                  userID,
+		VirtualKeyID:            vkID,
+		Endpoint:                "/mcp",
+		PricingStatus:           domain.PricingStatusCustom,
+		PricingProvenanceSource: "mcp-tool-cost",
+		CostMicros:              tool.CostPerCallMicros,
+		CreatedAt:               time.Now().UTC(),
 	}); err != nil {
 		return fmt.Errorf("persist MCP spend event: %w", err)
 	}

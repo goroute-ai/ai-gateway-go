@@ -24,6 +24,8 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/observability"
 	"github.com/goroute-ai/ai-gateway-go/internal/ratelimit"
 	"github.com/goroute-ai/ai-gateway-go/internal/router"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 )
 
 func admissionFailureObservation(err error) observability.RequestObservation {
@@ -245,6 +247,10 @@ func (s *GatewayServer) handleChatCompletions(w http.ResponseWriter, r *http.Req
 
 	idCtx, chatReq, estTokens, ok := s.decodeAndValidateChatRequest(w, r, reqID)
 	if !ok {
+		return
+	}
+	if _, err := s.resolveToolExecutionMode(r, chatReq); err != nil {
+		domain.WriteHTTPError(w, err)
 		return
 	}
 
@@ -596,8 +602,12 @@ func (s *GatewayServer) handleChatCompletionsStream(
 
 	upstreamCtx := attachStreamDroppedParamsObserver(r.Context(), w, sseWriter.Started)
 	upstreamCtx = quotaSettlement.trackDispatch(upstreamCtx)
-	if s.orchestrator != nil && len(chatReq.Tools) > 0 {
-		usage, meta, err = s.orchestrator.ExecuteStreamLoop(upstreamCtx, idCtx, chatReq, writeChunk, onSelected)
+	toolExecMode, _ := s.resolveToolExecutionMode(r, chatReq)
+	onToolsExecuted := func(tools []string, rounds int) {
+		setPreStreamMCPHeaders(w, tools, rounds, sseWriter.Started())
+	}
+	if s.orchestrator != nil && len(chatReq.Tools) > 0 && toolExecMode == "server" {
+		usage, meta, err = s.orchestrator.ExecuteStreamLoop(upstreamCtx, idCtx, chatReq, writeChunk, onSelected, onToolsExecuted)
 	} else {
 		usage, meta, err = s.reliability.ExecuteStream(upstreamCtx, idCtx, chatReq, writeChunk, onSelected)
 	}
@@ -617,6 +627,12 @@ func (s *GatewayServer) handleChatCompletionsStream(
 		streamTTFT = time.Duration(meta.TTFTMs) * time.Millisecond
 	}
 	s.collector.RecordStream(time.Since(streamStarted), streamTTFT, err != nil)
+	if meta != nil && len(meta.MCPToolsExecuted) > 0 {
+		trace.SpanFromContext(r.Context()).SetAttributes(
+			attribute.String("gateway.mcp.tools_executed", strings.Join(meta.MCPToolsExecuted, ",")),
+			attribute.Int("gateway.mcp.rounds", meta.MCPRounds),
+		)
+	}
 	s.emitRoutingTelemetryAndDebugHeaders(w, r, meta)
 	if err != nil {
 		s.handleChatStreamError(w, sseWriter, chatReq.Model, meta, err, streamGuardrailBlocked, guardrailRedacted, legacyStreamBlocked)
@@ -836,7 +852,8 @@ func (s *GatewayServer) handleChatCompletionsSync(
 	var err error
 
 	upstreamCtx := quotaSettlement.trackDispatch(r.Context())
-	if s.orchestrator != nil && len(chatReq.Tools) > 0 {
+	toolExecMode, _ := s.resolveToolExecutionMode(r, chatReq)
+	if s.orchestrator != nil && len(chatReq.Tools) > 0 && toolExecMode == "server" {
 		resp, meta, err = s.orchestrator.ExecuteLoop(upstreamCtx, idCtx, chatReq)
 	} else {
 		resp, meta, err = s.reliability.ExecuteChat(upstreamCtx, idCtx, chatReq)
@@ -944,6 +961,15 @@ func (s *GatewayServer) handleChatCompletionsSync(
 	w.Header().Set("X-Gateway-Cost-Micros", strconv.FormatInt(costMicros, 10))
 	w.Header().Set("X-Gateway-Pricing-Version", strconv.Itoa(pricingVer))
 	w.Header().Set("X-Gateway-Pricing-Status", string(pricingStatus))
+	if meta != nil && len(meta.MCPToolsExecuted) > 0 {
+		toolsCSV := strings.Join(meta.MCPToolsExecuted, ",")
+		w.Header().Set("X-Gateway-MCP-Tools-Executed", toolsCSV)
+		w.Header().Set("X-Gateway-MCP-Rounds", strconv.Itoa(meta.MCPRounds))
+		trace.SpanFromContext(r.Context()).SetAttributes(
+			attribute.String("gateway.mcp.tools_executed", toolsCSV),
+			attribute.Int("gateway.mcp.rounds", meta.MCPRounds),
+		)
+	}
 	s.emitRoutingTelemetryAndDebugHeaders(w, r, meta)
 	w.Header().Set("Content-Type", "application/json")
 	var provenance string
@@ -1732,6 +1758,16 @@ func setPreStreamSelectedHeaders(w http.ResponseWriter, dep *domain.Deployment, 
 	}
 }
 
+func setPreStreamMCPHeaders(w http.ResponseWriter, tools []string, rounds int, sseStarted bool) {
+	if w == nil || sseStarted || len(tools) == 0 {
+		return
+	}
+	w.Header().Set("X-Gateway-MCP-Tools-Executed", strings.Join(tools, ","))
+	if rounds > 0 {
+		w.Header().Set("X-Gateway-MCP-Rounds", strconv.Itoa(rounds))
+	}
+}
+
 func attachStreamDroppedParamsObserver(ctx context.Context, w http.ResponseWriter, sseStarted func() bool) context.Context {
 	if w == nil {
 		return ctx
@@ -1746,4 +1782,65 @@ func attachStreamDroppedParamsObserver(ctx context.Context, w http.ResponseWrite
 			w.Header().Del("X-Gateway-Dropped-Params")
 		}
 	})
+}
+
+// resolveToolExecutionMode determines whether MCP tool calls in chat completions
+// should be auto-executed server-side ("server") or returned verbatim to the
+// caller ("client"). Precedence:
+//  1. X-Gateway-Tool-Execution header ("server" | "client")
+//  2. X-Gateway-MCP-Auto-Execute header ("true"/"1" -> "server", "false"/"0" -> "client")
+//  3. goroute_extensions.tool_execution ("server" | "client")
+//  4. cfg.MCP.ToolExecutionDefault (defaults to "server")
+func (s *GatewayServer) resolveToolExecutionMode(r *http.Request, chatReq *domain.CanonicalChatRequest) (string, error) {
+	normalizeMode := func(raw, source string) (string, error) {
+		v := strings.ToLower(strings.TrimSpace(raw))
+		switch v {
+		case "server", "client":
+			return v, nil
+		default:
+			return "", &domain.GatewayError{
+				StatusCode: http.StatusBadRequest,
+				Type:       domain.ErrorTypeInvalidRequest,
+				Code:       "invalid_tool_execution_mode",
+				Message:    fmt.Sprintf("Invalid %s value %q: expected \"server\" or \"client\"", source, raw),
+			}
+		}
+	}
+
+	if r != nil {
+		if hdr := strings.TrimSpace(r.Header.Get("X-Gateway-Tool-Execution")); hdr != "" {
+			return normalizeMode(hdr, "X-Gateway-Tool-Execution")
+		}
+		if autoExec := strings.TrimSpace(r.Header.Get("X-Gateway-MCP-Auto-Execute")); autoExec != "" {
+			switch strings.ToLower(autoExec) {
+			case "true", "1":
+				return "server", nil
+			case "false", "0":
+				return "client", nil
+			default:
+				return "", &domain.GatewayError{
+					StatusCode: http.StatusBadRequest,
+					Type:       domain.ErrorTypeInvalidRequest,
+					Code:       "invalid_tool_execution_mode",
+					Message:    fmt.Sprintf("Invalid X-Gateway-MCP-Auto-Execute value %q: expected \"true\" or \"false\"", autoExec),
+				}
+			}
+		}
+	}
+
+	if chatReq != nil && chatReq.GoRouteExtensions != nil {
+		if ext := strings.TrimSpace(chatReq.GoRouteExtensions.ToolExecution); ext != "" {
+			return normalizeMode(ext, "goroute_extensions.tool_execution")
+		}
+	}
+
+	if s != nil && s.cfg != nil {
+		if def := strings.TrimSpace(s.cfg.MCP.ToolExecutionDefault); def != "" {
+			mode, err := normalizeMode(def, "mcp.tool_execution_default")
+			if err == nil {
+				return mode, nil
+			}
+		}
+	}
+	return "server", nil
 }

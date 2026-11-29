@@ -207,6 +207,41 @@ func (s *GRPCServer) CancelTask(ctx context.Context, req *pb.CancelTaskRequest) 
 	return task, nil
 }
 
+// SendStreamingMessage implements lf.a2a.v1.A2AService.SendStreamingMessage server streaming.
+// It delegates to RouterService.SendStreamingMessage, streaming upstream agent frames
+// incrementally when capabilities.streaming is advertised and falling back to unary
+// emulation otherwise.
+func (s *GRPCServer) SendStreamingMessage(req *pb.SendMessageRequest, stream grpc.ServerStreamingServer[pb.StreamResponse]) error {
+	ctx := stream.Context()
+	idCtx, agentSlug, err := s.authenticate(ctx)
+	if err != nil {
+		return err
+	}
+	if req == nil || req.Message == nil {
+		return status.Error(codes.InvalidArgument, "message is required")
+	}
+	if agentSlug == "" && req.Message.Metadata != nil {
+		if v, ok := req.Message.Metadata.Fields["agent_slug"]; ok {
+			agentSlug = v.GetStringValue()
+		}
+	}
+	if agentSlug == "" {
+		return status.Error(codes.InvalidArgument, "missing agent slug (specify via x-a2a-agent-slug metadata or message.metadata.agent_slug)")
+	}
+	if s.rbac != nil {
+		if err := s.rbac.AuthorizeA2AAgent(idCtx, agentSlug); err != nil {
+			return status.Error(codes.PermissionDenied, "unauthorized access to agent "+agentSlug)
+		}
+	}
+	_, err = s.router.SendStreamingMessage(ctx, idCtx, agentSlug, req, StreamOptions{}, func(ev *pb.StreamResponse) error {
+		return stream.Send(ev)
+	})
+	if err != nil {
+		return mapA2AErrorToGRPC(err)
+	}
+	return nil
+}
+
 // SubscribeToTask implements lf.a2a.v1.A2AService.SubscribeToTask server streaming.
 func (s *GRPCServer) SubscribeToTask(req *pb.SubscribeToTaskRequest, stream grpc.ServerStreamingServer[pb.StreamResponse]) error {
 	ctx := stream.Context()
@@ -466,4 +501,24 @@ func (s *GRPCServer) DeleteTaskPushNotificationConfig(ctx context.Context, req *
 	}
 
 	return &emptypb.Empty{}, nil
+}
+
+func mapA2AErrorToGRPC(err error) error {
+	if a2aErr, ok := errors.AsType[*A2AError](err); ok {
+		switch a2aErr.Code {
+		case CodeTaskNotFound:
+			return status.Error(codes.NotFound, a2aErr.Message)
+		case CodeAgentKilled:
+			return status.Error(codes.Unavailable, a2aErr.Message)
+		case CodeBudgetExceeded:
+			return status.Error(codes.ResourceExhausted, a2aErr.Message)
+		case CodeTaskAlreadyCompleted:
+			return status.Error(codes.FailedPrecondition, a2aErr.Message)
+		case CodeInvalidTaskPayload, CodeTaskStateTransitionInvalid:
+			return status.Error(codes.InvalidArgument, a2aErr.Message)
+		default:
+			return status.Error(codes.InvalidArgument, a2aErr.Message)
+		}
+	}
+	return status.Error(codes.Internal, "a2a send failed: "+err.Error())
 }

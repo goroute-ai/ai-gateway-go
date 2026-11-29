@@ -475,9 +475,28 @@ func (a *Adapter) Moderate(ctx context.Context, dep *domain.Deployment, req *dom
 	}
 	model := resolveModel(dep, req.ResolvedModel, req.Model)
 
+	var inputPayload any = req.Input
+	if len(req.Parts) > 0 {
+		wireParts := make([]map[string]any, 0, len(req.Parts))
+		for _, p := range req.Parts {
+			switch p.Type {
+			case "text":
+				wireParts = append(wireParts, map[string]any{
+					"type": "text",
+					"text": p.Text,
+				})
+			case "image_url":
+				wireParts = append(wireParts, map[string]any{
+					"type":      "image_url",
+					"image_url": map[string]any{"url": p.ImageURL},
+				})
+			}
+		}
+		inputPayload = wireParts
+	}
 	bodyMap := map[string]any{
 		"model": model,
-		"input": req.Input,
+		"input": inputPayload,
 	}
 	bodyBytes, err := json.Marshal(bodyMap)
 	if err != nil {

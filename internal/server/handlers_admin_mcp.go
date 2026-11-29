@@ -180,11 +180,14 @@ func (s *GatewayServer) handleAdminCreateMCPServer(w http.ResponseWriter, r *htt
 	}
 
 	if err := s.repo.CreateMCPServer(r.Context(), server); err != nil {
+		if writeConflictIfAny(w, err, "mcp_server_already_exists", fmt.Sprintf("MCP server with slug %q already exists in organization", server.Slug)) {
+			return
+		}
 		domain.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusInternalServerError,
 			Type:       domain.ErrorTypeServer,
 			Code:       "storage_error",
-			Message:    "Failed to store MCP server: " + err.Error(),
+			Message:    "Failed to store MCP server",
 		})
 		return
 	}
@@ -800,16 +803,15 @@ func (s *GatewayServer) handleAdminUpdateMCPSpec(w http.ResponseWriter, r *http.
 
 	var input struct {
 		ProtocolVersion        string `json:"protocol_version"`
+		ActiveProtocolVersion  string `json:"active_protocol_version,omitempty"`
 		StrictSchemaValidation *bool  `json:"strict_schema_validation,omitempty"`
 	}
-	if err := decodeAdminJSON(w, r, &input); err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
-			StatusCode: http.StatusBadRequest,
-			Type:       domain.ErrorTypeInvalidRequest,
-			Code:       "invalid_json",
-			Message:    "Invalid request payload: " + err.Error(),
-		})
+	if gwErr := decodeAdminJSONStrict(w, r, &input); gwErr != nil {
+		domain.WriteHTTPError(w, gwErr)
 		return
+	}
+	if strings.TrimSpace(input.ProtocolVersion) == "" && strings.TrimSpace(input.ActiveProtocolVersion) != "" {
+		input.ProtocolVersion = input.ActiveProtocolVersion
 	}
 
 	targetVersion := strings.TrimSpace(input.ProtocolVersion)
@@ -1025,11 +1027,14 @@ func (s *GatewayServer) handleAdminUpdateMCPServer(w http.ResponseWriter, r *htt
 	}
 
 	if err := s.repo.UpdateMCPServer(r.Context(), existing); err != nil {
+		if writeConflictIfAny(w, err, "mcp_server_already_exists", fmt.Sprintf("MCP server with slug %q already exists in organization", existing.Slug)) {
+			return
+		}
 		domain.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusInternalServerError,
 			Type:       domain.ErrorTypeServer,
 			Code:       "storage_error",
-			Message:    "Failed to update MCP server: " + err.Error(),
+			Message:    "Failed to update MCP server",
 		})
 		return
 	}

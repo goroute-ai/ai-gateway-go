@@ -68,6 +68,7 @@ type GoRouteExtensions struct {
 	HedgeAfterMs          int      `json:"hedge_after_ms,omitempty"`
 	RoutingStrategy       string   `json:"routing_strategy,omitempty"`
 	DropUnsupportedParams *bool    `json:"drop_unsupported_params,omitempty"`
+	ToolExecution         string   `json:"tool_execution,omitempty"` // "server" (default) or "client"
 }
 
 // Clone returns a deep copy of e, or nil if e is nil.
@@ -394,13 +395,22 @@ type SpendEvent struct {
 
 // --- MODERATION ---
 
+// ModerationContentPart represents one multimodal content item in an OpenAI
+// omni-moderation request (`type: "text"` or `type: "image_url"`).
+type ModerationContentPart struct {
+	Type     string `json:"type"`
+	Text     string `json:"text,omitempty"`
+	ImageURL string `json:"image_url,omitempty"`
+}
+
 // CanonicalModerationRequest is the provider-agnostic content moderation request.
 type CanonicalModerationRequest struct {
-	RequestID         string             `json:"request_id,omitempty"`
-	Model             string             `json:"model"`
-	ResolvedModel     string             `json:"resolved_model,omitempty"`
-	Input             []string           `json:"input"`
-	GoRouteExtensions *GoRouteExtensions `json:"goroute_extensions,omitempty"`
+	RequestID         string                  `json:"request_id,omitempty"`
+	Model             string                  `json:"model"`
+	ResolvedModel     string                  `json:"resolved_model,omitempty"`
+	Input             []string                `json:"input"`
+	Parts             []ModerationContentPart `json:"parts,omitempty"`
+	GoRouteExtensions *GoRouteExtensions      `json:"goroute_extensions,omitempty"`
 }
 
 // ModerationResultItem holds classification flags and category confidence scores for one input.

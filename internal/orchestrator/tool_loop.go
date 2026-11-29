@@ -101,6 +101,7 @@ func (o *ToolLoopOrchestrator) ExecuteLoop(
 
 	round := 0
 	totalToolCalls := 0
+	var executedTools []string
 	selfCorrectionAttempts := make(map[string]int)
 	accumulatedUsage := domain.TokenUsage{}
 	var lastMeta *router.ExecutionMeta
@@ -137,6 +138,10 @@ func (o *ToolLoopOrchestrator) ExecuteLoop(
 			}
 			resp.Metadata["goroute.orchestrator/loop_rounds"] = fmt.Sprint(round)
 			resp.Metadata["goroute.orchestrator/total_tool_calls"] = fmt.Sprint(totalToolCalls)
+			if meta != nil && len(executedTools) > 0 {
+				meta.MCPToolsExecuted = append([]string(nil), executedTools...)
+				meta.MCPRounds = round
+			}
 			return resp, meta, nil
 		}
 
@@ -170,6 +175,7 @@ func (o *ToolLoopOrchestrator) ExecuteLoop(
 			toolName := tc.Function.Name
 			cleanName := strings.TrimPrefix(toolName, "mcp__")
 			cleanName = strings.TrimPrefix(cleanName, "mcp_")
+			executedTools = append(executedTools, cleanName)
 
 			// Validate JSON arguments
 			var argsMap map[string]any
@@ -250,6 +256,10 @@ func (o *ToolLoopOrchestrator) ExecuteLoop(
 			resp.Choices[0].Message.ToolCalls = clientSideCalls
 			resp.Choices[0].FinishReason = "tool_calls"
 			resp.Usage = accumulatedUsage
+			if meta != nil && len(executedTools) > 0 {
+				meta.MCPToolsExecuted = append([]string(nil), executedTools...)
+				meta.MCPRounds = round
+			}
 			return resp, meta, nil
 		}
 	}
@@ -263,17 +273,24 @@ func (o *ToolLoopOrchestrator) ExecuteLoop(
 		lastResp.Metadata["goroute.orchestrator/total_tool_calls"] = fmt.Sprint(totalToolCalls)
 		lastResp.Metadata["goroute.orchestrator/budget_exhausted"] = "true"
 	}
+	if lastMeta != nil && len(executedTools) > 0 {
+		lastMeta.MCPToolsExecuted = append([]string(nil), executedTools...)
+		lastMeta.MCPRounds = round
+	}
 	return lastResp, lastMeta, nil
 }
 
 // ExecuteStreamLoop executes the server-side tool orchestration loop with lookahead buffering for streaming.
 // Intermediate tool turns are withheld from the client SSE stream; only the final completion is streamed.
+// onToolsExecuted (when non-nil) is invoked after the tool loop finishes and BEFORE the first onChunk call
+// so HTTP response headers can be set prior to flushing SSE headers on the wire.
 func (o *ToolLoopOrchestrator) ExecuteStreamLoop(
 	ctx context.Context,
 	idCtx *domain.IdentityContext,
 	req *domain.CanonicalChatRequest,
 	onChunk adapter.StreamChunkHandler,
 	onSelected func(dep *domain.Deployment),
+	onToolsExecuted func(tools []string, rounds int),
 ) (*domain.TokenUsage, *router.ExecutionMeta, error) {
 	resp, meta, err := o.ExecuteLoop(ctx, idCtx, req)
 	if err != nil {
@@ -281,6 +298,9 @@ func (o *ToolLoopOrchestrator) ExecuteStreamLoop(
 	}
 	if meta != nil && meta.WinningDeployment != nil && onSelected != nil {
 		onSelected(meta.WinningDeployment)
+	}
+	if onToolsExecuted != nil && meta != nil && len(meta.MCPToolsExecuted) > 0 {
+		onToolsExecuted(meta.MCPToolsExecuted, meta.MCPRounds)
 	}
 	if resp == nil || len(resp.Choices) == 0 {
 		return &domain.TokenUsage{}, meta, nil

@@ -24,17 +24,19 @@ import (
 // RouterService orchestrates A2A protocol message routing, state machine validation,
 // durable event sequencing, and push notification outbox management.
 type RouterService struct {
-	repo        storage.Repository
-	vault       *auth.Vault
-	rbac        *auth.RBACEngine
-	netPolicy   *network.Policy
-	httpClient  *http.Client
-	redisFabric *storage.RedisFabric
-	signer      *GatewayCardSigner
-	verifier    *UpstreamCardVerifier
-	guardrails  *guardrails.Engine
-	pipeline    *guardrails.Pipeline
-	instruments *observability.Instruments
+	repo           storage.Repository
+	vault          *auth.Vault
+	rbac           *auth.RBACEngine
+	netPolicy      *network.Policy
+	httpClient     *http.Client
+	streamClient   *http.Client
+	redisFabric    *storage.RedisFabric
+	signer         *GatewayCardSigner
+	verifier       *UpstreamCardVerifier
+	guardrails     *guardrails.Engine
+	pipeline       *guardrails.Pipeline
+	instruments    *observability.Instruments
+	streamDefaults StreamOptions
 }
 
 // SetInstruments attaches OpenTelemetry metric instruments to the A2A RouterService.
@@ -56,16 +58,19 @@ func NewRouterService(
 ) *RouterService {
 	client := network.NewHTTPClient(netPolicy)
 	client.Timeout = 60 * time.Second
+	streamClient := network.NewHTTPClient(netPolicy)
+	streamClient.Timeout = 0 // bounded per-stream by maxDuration + idle timeout
 
 	return &RouterService{
-		repo:        repo,
-		vault:       vault,
-		rbac:        rbac,
-		netPolicy:   netPolicy,
-		httpClient:  client,
-		redisFabric: redisFabric,
-		signer:      signer,
-		verifier:    verifier,
+		repo:         repo,
+		vault:        vault,
+		rbac:         rbac,
+		netPolicy:    netPolicy,
+		httpClient:   client,
+		streamClient: streamClient,
+		redisFabric:  redisFabric,
+		signer:       signer,
+		verifier:     verifier,
 	}
 }
 
@@ -86,14 +91,23 @@ func (s *RouterService) SetGuardrailPipeline(p *guardrails.Pipeline) {
 	}
 }
 
-// SendMessage routes a message to an A2A agent, enforcing kill-switches, RBAC,
-// state transitions, and monotonic durable event sequencing.
-func (s *RouterService) SendMessage(
+type a2aDispatchState struct {
+	agent *domain.A2AAgent
+	task  *domain.A2ATask
+	orgID string
+	prc   guardrails.PipelineRequestContext
+}
+
+// dispatchPrepare enforces RBAC, kill-switch, inbound guardrails, task resolution,
+// budget/iteration caps, and initial durable event persistence for both unary and
+// streaming A2A sends.
+func (s *RouterService) dispatchPrepare(
 	ctx context.Context,
 	idCtx *domain.IdentityContext,
 	agentSlug string,
 	req *pb.SendMessageRequest,
-) (*pb.SendMessageResponse, error) {
+	operation string,
+) (*a2aDispatchState, error) {
 	if idCtx == nil {
 		return nil, &A2AError{
 			Code:    CodeTaskNotFound,
@@ -112,7 +126,7 @@ func (s *RouterService) SendMessage(
 	if s.rbac != nil {
 		if err := s.rbac.AuthorizeA2AAgent(idCtx, agentSlug); err != nil {
 			s.recordAudit(ctx, idCtx, "a2a.rbac.denied", "a2a_agent", agentSlug, map[string]any{
-				"operation": "message/send",
+				"operation": operation,
 				"reason":    err.Error(),
 			})
 			return nil, &A2AError{
@@ -122,10 +136,7 @@ func (s *RouterService) SendMessage(
 		}
 	}
 
-	orgID := ""
-	if idCtx != nil {
-		orgID = idCtx.OrgID
-	}
+	orgID := idCtx.OrgID
 
 	// 2. Retrieve agent
 	agent, err := s.repo.GetA2AAgentBySlug(ctx, orgID, agentSlug)
@@ -229,52 +240,24 @@ func (s *RouterService) SendMessage(
 	task.UpdatedAt = now
 	_ = s.repo.UpdateA2ATaskState(ctx, task.ID, task.State, task.OutputMessageJSON, task.TotalCostMicros)
 
-	// 6. Upstream agent invocation
-	upstreamResp, err := s.invokeUpstreamAgent(ctx, agent, req)
-	if err != nil {
-		// Mark task failed
-		task.State = domain.A2ATaskStateFailed
-		task.UpdatedAt = time.Now().UTC()
-		_ = s.repo.UpdateA2ATaskState(ctx, task.ID, task.State, task.OutputMessageJSON, task.TotalCostMicros)
-		return nil, err
-	}
+	return &a2aDispatchState{
+		agent: agent,
+		task:  task,
+		orgID: orgID,
+		prc:   prc,
+	}, nil
+}
 
-	task.TotalCostMicros += extractA2AInvocationCostMicros(upstreamResp)
-
-	// 6b. Outbound Guardrails Sanitization on text parts
-	if (s.pipeline != nil || s.guardrails != nil) && upstreamResp != nil {
-		if err := s.sanitizeOutboundResponse(ctx, prc, orgID, upstreamResp); err != nil {
-			task.State = domain.A2ATaskStateFailed
-			task.UpdatedAt = time.Now().UTC()
-			_ = s.repo.UpdateA2ATaskState(ctx, task.ID, task.State, task.OutputMessageJSON, task.TotalCostMicros)
-			return nil, err
-		}
-	}
-
-	// 7. Record upstream response event & update task state
-	if upstreamResp.GetTask() != nil {
-		upTask := upstreamResp.GetTask()
-		upTask.Id = task.ID
-		if upTask.ContextId == "" && req.Message != nil {
-			upTask.ContextId = req.Message.ContextId
-		}
-		task.State = TaskStateToString(upTask.Status.State)
-		if upTask.Status.State == pb.TaskState_TASK_STATE_COMPLETED {
-			cTime := time.Now().UTC()
-			task.CompletedAt = &cTime
-		}
-	} else if upstreamResp.GetMessage() != nil {
-		outMsgJSON, _ := protojson.Marshal(upstreamResp.GetMessage())
-		task.OutputMessageJSON = string(outMsgJSON)
-		task.State = domain.A2ATaskStateCompleted
-		cTime := time.Now().UTC()
-		task.CompletedAt = &cTime
-	}
-
+func (s *RouterService) finalizeTaskAndAudit(
+	ctx context.Context,
+	idCtx *domain.IdentityContext,
+	agentSlug string,
+	task *domain.A2ATask,
+) {
 	task.UpdatedAt = time.Now().UTC()
 	_ = s.repo.UpdateA2ATaskState(ctx, task.ID, task.State, task.OutputMessageJSON, task.TotalCostMicros)
 
-	// 8. Queue outbox notifications if registered
+	// Queue outbox notifications if registered
 	cfg, _ := s.repo.GetA2APushNotificationConfig(ctx, task.ID)
 	if cfg != nil && cfg.TargetURL != "" {
 		outboxPayload, _ := json.Marshal(map[string]any{
@@ -300,8 +283,78 @@ func (s *RouterService) SendMessage(
 		"agent_slug": agentSlug,
 		"state":      task.State,
 	})
+}
 
+func (s *RouterService) dispatchFinalizeUnary(
+	ctx context.Context,
+	idCtx *domain.IdentityContext,
+	agentSlug string,
+	st *a2aDispatchState,
+	req *pb.SendMessageRequest,
+	upstreamResp *pb.SendMessageResponse,
+) (*pb.SendMessageResponse, error) {
+	task := st.task
+	task.TotalCostMicros += extractA2AInvocationCostMicros(upstreamResp)
+
+	// 6b. Outbound Guardrails Sanitization on text parts
+	if (s.pipeline != nil || s.guardrails != nil) && upstreamResp != nil {
+		if err := s.sanitizeOutboundResponse(ctx, st.prc, st.orgID, upstreamResp); err != nil {
+			task.State = domain.A2ATaskStateFailed
+			task.UpdatedAt = time.Now().UTC()
+			_ = s.repo.UpdateA2ATaskState(ctx, task.ID, task.State, task.OutputMessageJSON, task.TotalCostMicros)
+			return nil, err
+		}
+	}
+
+	// 7. Record upstream response event & update task state
+	if upstreamResp.GetTask() != nil {
+		upTask := upstreamResp.GetTask()
+		upTask.Id = task.ID
+		if upTask.ContextId == "" && req.Message != nil {
+			upTask.ContextId = req.Message.ContextId
+		}
+		if upTask.Status != nil {
+			task.State = TaskStateToString(upTask.Status.State)
+			if upTask.Status.State == pb.TaskState_TASK_STATE_COMPLETED {
+				cTime := time.Now().UTC()
+				task.CompletedAt = &cTime
+			}
+		}
+	} else if upstreamResp.GetMessage() != nil {
+		outMsgJSON, _ := protojson.Marshal(upstreamResp.GetMessage())
+		task.OutputMessageJSON = string(outMsgJSON)
+		task.State = domain.A2ATaskStateCompleted
+		cTime := time.Now().UTC()
+		task.CompletedAt = &cTime
+	}
+
+	s.finalizeTaskAndAudit(ctx, idCtx, agentSlug, task)
 	return upstreamResp, nil
+}
+
+// SendMessage routes a message to an A2A agent, enforcing kill-switches, RBAC,
+// state transitions, and monotonic durable event sequencing.
+func (s *RouterService) SendMessage(
+	ctx context.Context,
+	idCtx *domain.IdentityContext,
+	agentSlug string,
+	req *pb.SendMessageRequest,
+) (*pb.SendMessageResponse, error) {
+	st, err := s.dispatchPrepare(ctx, idCtx, agentSlug, req, "message/send")
+	if err != nil {
+		return nil, err
+	}
+
+	// 6. Upstream agent invocation
+	upstreamResp, err := s.invokeUpstreamAgent(ctx, st.agent, req)
+	if err != nil {
+		st.task.State = domain.A2ATaskStateFailed
+		st.task.UpdatedAt = time.Now().UTC()
+		_ = s.repo.UpdateA2ATaskState(ctx, st.task.ID, st.task.State, st.task.OutputMessageJSON, st.task.TotalCostMicros)
+		return nil, err
+	}
+
+	return s.dispatchFinalizeUnary(ctx, idCtx, agentSlug, st, req, upstreamResp)
 }
 
 // GetTask returns a task by ID, enforcing visibility isolation.
@@ -467,7 +520,7 @@ func (s *RouterService) DispatchJSONRPC(
 	}
 
 	switch rpcReq.Method {
-	case "tasks/send":
+	case "message/send", "SendMessage", "tasks/send":
 		var sendReq pb.SendMessageRequest
 		if err := StrictProtoJSONUnmarshaler.Unmarshal(rpcReq.Params, &sendReq); err != nil {
 			return &JSONRPCResponse{

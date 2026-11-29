@@ -142,11 +142,14 @@ func (s *GatewayServer) handleAdminCreateA2AAgent(w http.ResponseWriter, r *http
 	}
 
 	if err := s.repo.CreateA2AAgent(r.Context(), agent); err != nil {
+		if writeConflictIfAny(w, err, "a2a_agent_already_exists", fmt.Sprintf("A2A agent with slug %q already exists in organization", agent.Slug)) {
+			return
+		}
 		domain.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusInternalServerError,
 			Type:       domain.ErrorTypeServer,
 			Code:       "storage_error",
-			Message:    err.Error(),
+			Message:    "Failed to store A2A agent",
 		})
 		return
 	}
@@ -216,15 +219,27 @@ func (s *GatewayServer) handleAdminGetA2AAgent(w http.ResponseWriter, r *http.Re
 func (s *GatewayServer) handleAdminSetA2AKillSwitch(w http.ResponseWriter, r *http.Request) {
 	agentID := chi.URLParam(r, "id")
 	var input struct {
-		Killed bool `json:"killed"`
+		Killed   *bool  `json:"killed,omitempty"`
+		IsKilled *bool  `json:"is_killed,omitempty"`
+		Reason   string `json:"reason,omitempty"`
 	}
 
-	if err := decodeAdminJSON(w, r, &input); err != nil {
+	if gwErr := decodeAdminJSONStrict(w, r, &input); gwErr != nil {
+		domain.WriteHTTPError(w, gwErr)
+		return
+	}
+	var killed bool
+	switch {
+	case input.Killed != nil:
+		killed = *input.Killed
+	case input.IsKilled != nil:
+		killed = *input.IsKilled
+	default:
 		domain.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
-			Code:       "invalid_json",
-			Message:    err.Error(),
+			Code:       "missing_killed_flag",
+			Message:    "killed (boolean) is required",
 		})
 		return
 	}
@@ -244,7 +259,7 @@ func (s *GatewayServer) handleAdminSetA2AKillSwitch(w http.ResponseWriter, r *ht
 	}
 
 	before := *agent
-	if err := s.repo.SetA2AAgentKillSwitch(r.Context(), agentID, input.Killed); err != nil {
+	if err := s.repo.SetA2AAgentKillSwitch(r.Context(), agentID, killed); err != nil {
 		domain.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusInternalServerError,
 			Type:       domain.ErrorTypeServer,
@@ -254,16 +269,17 @@ func (s *GatewayServer) handleAdminSetA2AKillSwitch(w http.ResponseWriter, r *ht
 		return
 	}
 	after := before
-	after.IsKilled = input.Killed
+	after.IsKilled = killed
 	s.auditWithDiff(r.Context(), agent.OrgID, "a2a_agent.kill_switch_updated", "a2a_agent", agentID, map[string]any{
 		"slug":   agent.Slug,
-		"killed": input.Killed,
+		"killed": killed,
+		"reason": input.Reason,
 	}, &before, &after)
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":   "updated",
 		"agent_id": agentID,
-		"killed":   input.Killed,
+		"killed":   killed,
 	})
 }
 

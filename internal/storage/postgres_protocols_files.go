@@ -36,7 +36,7 @@ func (p *PostgresRepository) CreateMCPServer(ctx context.Context, server *domain
 		headersJSON, server.OAuth2Endpoint, server.OAuth2ClientID, server.OAuth2Scopes,
 		server.PinnedToolHash, server.RPMLimit, server.IsActive,
 	); err != nil {
-		return err
+		return mapUniqueViolation(err, fmt.Sprintf("mcp server slug %q", server.Slug))
 	}
 	return p.mem.CreateMCPServer(ctx, server)
 }
@@ -60,7 +60,7 @@ func (p *PostgresRepository) UpdateMCPServer(ctx context.Context, server *domain
 		headersJSON, server.OAuth2Endpoint, server.OAuth2ClientID, server.OAuth2Scopes,
 		server.PinnedToolHash, server.RPMLimit, server.IsActive,
 	).Scan(&newVersion); err != nil {
-		return err
+		return mapUniqueViolation(err, fmt.Sprintf("mcp server slug %q", server.Slug))
 	}
 	server.ConfigVersion = newVersion
 	if err := p.mem.UpdateMCPServer(ctx, server); err != nil {
@@ -375,6 +375,9 @@ func (p *PostgresRepository) CreateA2AAgent(ctx context.Context, agent *domain.A
 	if agent.ID == "" {
 		agent.ID = uuid.NewString()
 	}
+	if p.pool == nil {
+		return p.mem.CreateA2AAgent(ctx, agent)
+	}
 	const q = `
 		INSERT INTO a2a_agents (
 			id, org_id, name, slug, endpoint_url, agent_card_url, agent_card_json,
@@ -386,12 +389,15 @@ func (p *PostgresRepository) CreateA2AAgent(ctx context.Context, agent *domain.A
 		agent.TaskVisibilityMode, agent.AuthType, agent.EncryptedAuthSecret, agent.EncryptedAuthDEK,
 		agent.MaxTaskIterations, agent.MaxTaskBudgetMicros, agent.IsActive, agent.IsKilled, agent.IsPublic,
 	); err != nil {
-		return err
+		return mapUniqueViolation(err, fmt.Sprintf("a2a agent slug %q", agent.Slug))
 	}
 	return p.mem.CreateA2AAgent(ctx, agent)
 }
 
 func (p *PostgresRepository) UpdateA2AAgent(ctx context.Context, agent *domain.A2AAgent) error {
+	if p.pool == nil {
+		return p.mem.UpdateA2AAgent(ctx, agent)
+	}
 	const q = `
 		UPDATE a2a_agents SET
 			name = $2, slug = $3, endpoint_url = $4, agent_card_url = $5, agent_card_json = $6,
@@ -404,7 +410,7 @@ func (p *PostgresRepository) UpdateA2AAgent(ctx context.Context, agent *domain.A
 		agent.TaskVisibilityMode, agent.AuthType, agent.EncryptedAuthSecret, agent.EncryptedAuthDEK,
 		agent.MaxTaskIterations, agent.MaxTaskBudgetMicros, agent.IsActive, agent.IsKilled, agent.IsPublic,
 	); err != nil {
-		return err
+		return mapUniqueViolation(err, fmt.Sprintf("a2a agent slug %q", agent.Slug))
 	}
 	if err := p.mem.UpdateA2AAgent(ctx, agent); err != nil {
 		_ = p.mem.CreateA2AAgent(ctx, agent)
