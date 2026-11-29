@@ -1,4 +1,5 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, Suspense, lazy } from 'react';
+const CatalogueTab = lazy(() => import('./models/CatalogueTab'));
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { adminApi } from '../api/admin';
 import { useAuth } from '../context/AuthContext';
@@ -24,7 +25,7 @@ export const ModelsView: React.FC = () => {
   const { isPlatformAdmin, canManageCatalogue, canWriteOrg } = usePermissions();
   const queryClient = useQueryClient();
 
-  const [activeTab, setActiveTab] = useState<'catalogue' | 'groups'>('catalogue');
+  const [activeTab, setActiveTab] = useState<'catalogue' | 'groups' | 'custom'>('catalogue');
   const [searchQuery, setSearchQuery] = useState('');
   const [providerFilter, setProviderFilter] = useState('');
 
@@ -460,7 +461,25 @@ export const ModelsView: React.FC = () => {
           <Layers className="w-3.5 h-3.5" />
           <span>Routing Topologies & Groups ({groupsData?.data?.length ?? 0})</span>
         </button>
+
+        <button
+          onClick={() => setActiveTab('custom')}
+          className={`flex items-center gap-2 px-4 py-2 text-xs font-medium border-b-2 transition-all ${
+            activeTab === 'custom'
+              ? 'border-accent-primary text-accent-primary bg-accent-soft'
+              : 'border-transparent text-brand-muted hover:text-brand-title'
+          }`}
+        >
+          <Clock className="w-3.5 h-3.5" />
+          <span>Custom &amp; Stale</span>
+        </button>
       </div>
+
+      {activeTab === 'custom' && (
+        <Suspense fallback={<div className="p-4 text-xs text-brand-muted font-mono">Loading custom catalogue manager...</div>}>
+          <CatalogueTab models={catalogueData?.data || []} />
+        </Suspense>
+      )}
 
       {/* Error Alerts */}
       {isCatError && !isPlatformAdminForbidden(catError) && (

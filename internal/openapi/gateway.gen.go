@@ -1190,6 +1190,24 @@ func (e FileListResponseObject) Valid() bool {
 	}
 }
 
+// Defines values for GoRouteExtensionsToolExecution.
+const (
+	Client GoRouteExtensionsToolExecution = "client"
+	Server GoRouteExtensionsToolExecution = "server"
+)
+
+// Valid indicates whether the value is a known member of the GoRouteExtensionsToolExecution enum.
+func (e GoRouteExtensionsToolExecution) Valid() bool {
+	switch e {
+	case Client:
+		return true
+	case Server:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for GuardrailDefinitionEventHooks.
 const (
 	GuardrailDefinitionEventHooksLoggingOnly GuardrailDefinitionEventHooks = "logging_only"
@@ -1481,6 +1499,24 @@ const (
 func (e ModelsListResponseObject) Valid() bool {
 	switch e {
 	case ModelsListResponseObjectList:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ModerationRequestInput2Type.
+const (
+	ModerationRequestInput2TypeImageUrl ModerationRequestInput2Type = "image_url"
+	ModerationRequestInput2TypeText     ModerationRequestInput2Type = "text"
+)
+
+// Valid indicates whether the value is a known member of the ModerationRequestInput2Type enum.
+func (e ModerationRequestInput2Type) Valid() bool {
+	switch e {
+	case ModerationRequestInput2TypeImageUrl:
+		return true
+	case ModerationRequestInput2TypeText:
 		return true
 	default:
 		return false
@@ -3131,7 +3167,13 @@ type GoRouteExtensions struct {
 	SessionId             *string   `json:"session_id,omitempty"`
 	Tags                  *[]string `json:"tags,omitempty"`
 	TaskId                *string   `json:"task_id,omitempty"`
+
+	// ToolExecution Controls whether MCP tool calls execute server-side ("server", default) or return raw tool_calls to the client ("client")
+	ToolExecution *GoRouteExtensionsToolExecution `json:"tool_execution,omitempty"`
 }
+
+// GoRouteExtensionsToolExecution Controls whether MCP tool calls execute server-side ("server", default) or return raw tool_calls to the client ("client")
+type GoRouteExtensionsToolExecution string
 
 // GuardrailDefinition defines model for GuardrailDefinition.
 type GuardrailDefinition struct {
@@ -3349,6 +3391,18 @@ type ModerationRequestInput0 = string
 
 // ModerationRequestInput1 defines model for ModerationRequest.Input.1.
 type ModerationRequestInput1 = []string
+
+// ModerationRequestInput2 defines model for ModerationRequest.Input.2.
+type ModerationRequestInput2 = []struct {
+	ImageUrl *struct {
+		Url string `json:"url"`
+	} `json:"image_url,omitempty"`
+	Text *string                     `json:"text,omitempty"`
+	Type ModerationRequestInput2Type `json:"type"`
+}
+
+// ModerationRequestInput2Type defines model for ModerationRequest.Input.2.Type.
+type ModerationRequestInput2Type string
 
 // ModerationRequest_Input defines model for ModerationRequest.Input.
 type ModerationRequest_Input struct {
@@ -3707,6 +3761,12 @@ type ListModelPricingHistoryParams struct {
 	GlobalModelId string `form:"global_model_id" json:"global_model_id"`
 }
 
+// ListStaleCatalogueModelsParams defines parameters for ListStaleCatalogueModels.
+type ListStaleCatalogueModelsParams struct {
+	// Days Age threshold in days (default 90)
+	Days *int `form:"days,omitempty" json:"days,omitempty"`
+}
+
 // ListCredentialsParams defines parameters for ListCredentials.
 type ListCredentialsParams struct {
 	OrgId *string `form:"org_id,omitempty" json:"org_id,omitempty"`
@@ -3940,7 +4000,33 @@ type ListQuotaPoliciesParams struct {
 
 // RotateMasterKEKJSONBody defines parameters for RotateMasterKEK.
 type RotateMasterKEKJSONBody struct {
-	NewMasterKey string `json:"new_master_key"`
+	ForceUnstaged *bool  `json:"force_unstaged,omitempty"`
+	NewMasterKey  string `json:"new_master_key"`
+}
+
+// RotateMasterKEKParams defines parameters for RotateMasterKEK.
+type RotateMasterKEKParams struct {
+	// DryRun When true, verifies staging across live replicas without mutating KEK or DEKs
+	DryRun *bool `form:"dry_run,omitempty" json:"dry_run,omitempty"`
+}
+
+// RotateMasterKEK200JSONResponseBody defines parameters for RotateMasterKEK.
+type RotateMasterKEK200JSONResponseBody struct {
+	AllStaged      *bool               `json:"all_staged,omitempty"`
+	DryRun         *bool               `json:"dry_run,omitempty"`
+	MultiPodNotice *string             `json:"multi_pod_notice,omitempty"`
+	Rewrapped      *KEKRotationSummary `json:"rewrapped,omitempty"`
+	Staging        *struct {
+		AllStaged            *bool     `json:"all_staged,omitempty"`
+		CandidateFingerprint *string   `json:"candidate_fingerprint,omitempty"`
+		CheckError           *string   `json:"check_error,omitempty"`
+		LiveReplicas         *[]string `json:"live_replicas,omitempty"`
+		MissingReplicas      *[]string `json:"missing_replicas,omitempty"`
+		StagedReplicas       *[]string `json:"staged_replicas,omitempty"`
+		Verified             *bool     `json:"verified,omitempty"`
+	} `json:"staging,omitempty"`
+	Status               *string                `json:"status,omitempty"`
+	AdditionalProperties map[string]interface{} `json:"-"`
 }
 
 // ListSpendLogsParams defines parameters for ListSpendLogs.
@@ -4094,6 +4180,12 @@ type UpsertBudgetWindowJSONRequestBody = AdminBudgetWindowUpsertRequest
 
 // InvalidateCacheJSONRequestBody defines body for InvalidateCache for application/json ContentType.
 type InvalidateCacheJSONRequestBody = AdminCacheInvalidateRequest
+
+// CreateCatalogueModelJSONRequestBody defines body for CreateCatalogueModel for application/json ContentType.
+type CreateCatalogueModelJSONRequestBody = AdminCatalogueModel
+
+// UpdateCatalogueModelJSONRequestBody defines body for UpdateCatalogueModel for application/json ContentType.
+type UpdateCatalogueModelJSONRequestBody = AdminCatalogueModel
 
 // UpdateModelPricingJSONRequestBody defines body for UpdateModelPricing for application/json ContentType.
 type UpdateModelPricingJSONRequestBody = AdminPricingUpdateRequest
@@ -4873,6 +4965,149 @@ func (a GetObservabilityMetrics200JSONResponseBody) MarshalJSON() ([]byte, error
 	return json.Marshal(object)
 }
 
+// Getter for additional properties for RotateMasterKEK200JSONResponseBody. Returns the specified
+// element and whether it was found
+func (a RotateMasterKEK200JSONResponseBody) Get(fieldName string) (value interface{}, found bool) {
+	if a.AdditionalProperties != nil {
+		value, found = a.AdditionalProperties[fieldName]
+	}
+	return
+}
+
+// Setter for additional properties for RotateMasterKEK200JSONResponseBody
+func (a *RotateMasterKEK200JSONResponseBody) Set(fieldName string, value interface{}) {
+	if a.AdditionalProperties == nil {
+		a.AdditionalProperties = make(map[string]interface{})
+	}
+	a.AdditionalProperties[fieldName] = value
+}
+
+// Override default JSON handling for RotateMasterKEK200JSONResponseBody to handle AdditionalProperties
+func (a *RotateMasterKEK200JSONResponseBody) UnmarshalJSON(b []byte) error {
+	object := make(map[string]json.RawMessage)
+	err := json.Unmarshal(b, &object)
+	if err != nil {
+		return err
+	}
+
+	if raw, found := object["all_staged"]; found {
+		err = json.Unmarshal(raw, &a.AllStaged)
+		if err != nil {
+			return fmt.Errorf("error reading 'all_staged': %w", err)
+		}
+		delete(object, "all_staged")
+	}
+
+	if raw, found := object["dry_run"]; found {
+		err = json.Unmarshal(raw, &a.DryRun)
+		if err != nil {
+			return fmt.Errorf("error reading 'dry_run': %w", err)
+		}
+		delete(object, "dry_run")
+	}
+
+	if raw, found := object["multi_pod_notice"]; found {
+		err = json.Unmarshal(raw, &a.MultiPodNotice)
+		if err != nil {
+			return fmt.Errorf("error reading 'multi_pod_notice': %w", err)
+		}
+		delete(object, "multi_pod_notice")
+	}
+
+	if raw, found := object["rewrapped"]; found {
+		err = json.Unmarshal(raw, &a.Rewrapped)
+		if err != nil {
+			return fmt.Errorf("error reading 'rewrapped': %w", err)
+		}
+		delete(object, "rewrapped")
+	}
+
+	if raw, found := object["staging"]; found {
+		err = json.Unmarshal(raw, &a.Staging)
+		if err != nil {
+			return fmt.Errorf("error reading 'staging': %w", err)
+		}
+		delete(object, "staging")
+	}
+
+	if raw, found := object["status"]; found {
+		err = json.Unmarshal(raw, &a.Status)
+		if err != nil {
+			return fmt.Errorf("error reading 'status': %w", err)
+		}
+		delete(object, "status")
+	}
+
+	if len(object) != 0 {
+		a.AdditionalProperties = make(map[string]interface{})
+		for fieldName, fieldBuf := range object {
+			var fieldVal interface{}
+			err := json.Unmarshal(fieldBuf, &fieldVal)
+			if err != nil {
+				return fmt.Errorf("error unmarshaling field %s: %w", fieldName, err)
+			}
+			a.AdditionalProperties[fieldName] = fieldVal
+		}
+	}
+	return nil
+}
+
+// Override default JSON handling for RotateMasterKEK200JSONResponseBody to handle AdditionalProperties
+func (a RotateMasterKEK200JSONResponseBody) MarshalJSON() ([]byte, error) {
+	var err error
+	object := make(map[string]json.RawMessage)
+
+	if a.AllStaged != nil {
+		object["all_staged"], err = json.Marshal(a.AllStaged)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'all_staged': %w", err)
+		}
+	}
+
+	if a.DryRun != nil {
+		object["dry_run"], err = json.Marshal(a.DryRun)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'dry_run': %w", err)
+		}
+	}
+
+	if a.MultiPodNotice != nil {
+		object["multi_pod_notice"], err = json.Marshal(a.MultiPodNotice)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'multi_pod_notice': %w", err)
+		}
+	}
+
+	if a.Rewrapped != nil {
+		object["rewrapped"], err = json.Marshal(a.Rewrapped)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'rewrapped': %w", err)
+		}
+	}
+
+	if a.Staging != nil {
+		object["staging"], err = json.Marshal(a.Staging)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'staging': %w", err)
+		}
+	}
+
+	if a.Status != nil {
+		object["status"], err = json.Marshal(a.Status)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'status': %w", err)
+		}
+	}
+
+	for fieldName, field := range a.AdditionalProperties {
+		object[fieldName], err = json.Marshal(field)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling '%s': %w", fieldName, err)
+		}
+	}
+	return json.Marshal(object)
+}
+
 // AsAnthropicCountTokensRequestSystem0 returns the union data inside the AnthropicCountTokensRequest_System as a AnthropicCountTokensRequestSystem0
 func (t AnthropicCountTokensRequest_System) AsAnthropicCountTokensRequestSystem0() (AnthropicCountTokensRequestSystem0, error) {
 	var body AnthropicCountTokensRequestSystem0
@@ -5297,6 +5532,32 @@ func (t *ModerationRequest_Input) MergeModerationRequestInput1(v ModerationReque
 	return err
 }
 
+// AsModerationRequestInput2 returns the union data inside the ModerationRequest_Input as a ModerationRequestInput2
+func (t ModerationRequest_Input) AsModerationRequestInput2() (ModerationRequestInput2, error) {
+	var body ModerationRequestInput2
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromModerationRequestInput2 overwrites any union data inside the ModerationRequest_Input as the provided ModerationRequestInput2
+func (t *ModerationRequest_Input) FromModerationRequestInput2(v ModerationRequestInput2) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeModerationRequestInput2 performs a merge with any union data inside the ModerationRequest_Input, using the provided ModerationRequestInput2
+func (t *ModerationRequest_Input) MergeModerationRequestInput2(v ModerationRequestInput2) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
 func (t ModerationRequest_Input) MarshalJSON() ([]byte, error) {
 	b, err := t.union.MarshalJSON()
 	return b, err
@@ -5708,15 +5969,27 @@ type ServerInterface interface {
 	// ListCatalogue List global model catalogue entries
 	// (GET /admin/v1/catalogue)
 	ListCatalogue(w http.ResponseWriter, r *http.Request)
-	// ImportCatalogue Import model catalogue entries from provider registries
+	// ImportCatalogue Import model catalogue entries from provider registries (non-destructive merge; does not accept a custom model body)
 	// (POST /admin/v1/catalogue/import)
 	ImportCatalogue(w http.ResponseWriter, r *http.Request, params ImportCatalogueParams)
+	// CreateCatalogueModel Register a custom or private global catalogue model (platform_admin only)
+	// (POST /admin/v1/catalogue/models)
+	CreateCatalogueModel(w http.ResponseWriter, r *http.Request)
+	// DeleteCatalogueModel Soft-deprecate a global catalogue model (platform_admin only)
+	// (DELETE /admin/v1/catalogue/models/{id})
+	DeleteCatalogueModel(w http.ResponseWriter, r *http.Request, id string)
+	// UpdateCatalogueModel Update a global catalogue model (platform_admin only)
+	// (PUT /admin/v1/catalogue/models/{id})
+	UpdateCatalogueModel(w http.ResponseWriter, r *http.Request, id string)
 	// ListModelPricingHistory List pricing history for a global catalogue model
 	// (GET /admin/v1/catalogue/pricing)
 	ListModelPricingHistory(w http.ResponseWriter, r *http.Request, params ListModelPricingHistoryParams)
 	// UpdateModelPricing Update pricing for a global catalogue model and record pricing history
 	// (POST /admin/v1/catalogue/pricing)
 	UpdateModelPricing(w http.ResponseWriter, r *http.Request)
+	// ListStaleCatalogueModels List active catalogue models with stale or unverified pricing (informational)
+	// (GET /admin/v1/catalogue/stale)
+	ListStaleCatalogueModels(w http.ResponseWriter, r *http.Request, params ListStaleCatalogueModelsParams)
 	// TriggerDiscoverySync Trigger provider model discovery synchronization
 	// (POST /admin/v1/catalogue/sync)
 	TriggerDiscoverySync(w http.ResponseWriter, r *http.Request)
@@ -5974,7 +6247,7 @@ type ServerInterface interface {
 	DeleteQuotaPolicy(w http.ResponseWriter, r *http.Request, policyID string)
 	// RotateMasterKEK Zero-downtime envelope DEK re-wrapping under a new master KEK (platform_admin only)
 	// (POST /admin/v1/security/rotate-kek)
-	RotateMasterKEK(w http.ResponseWriter, r *http.Request)
+	RotateMasterKEK(w http.ResponseWriter, r *http.Request, params RotateMasterKEKParams)
 	// ListSpendLogs List spend log records for an organization
 	// (GET /admin/v1/spend/logs)
 	ListSpendLogs(w http.ResponseWriter, r *http.Request, params ListSpendLogsParams)
@@ -6958,6 +7231,72 @@ func (siw *ServerInterfaceWrapper) ImportCatalogue(w http.ResponseWriter, r *htt
 	handler.ServeHTTP(w, r)
 }
 
+// CreateCatalogueModel operation middleware
+func (siw *ServerInterfaceWrapper) CreateCatalogueModel(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CreateCatalogueModel(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// DeleteCatalogueModel operation middleware
+func (siw *ServerInterfaceWrapper) DeleteCatalogueModel(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", r.PathValue("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.DeleteCatalogueModel(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// UpdateCatalogueModel operation middleware
+func (siw *ServerInterfaceWrapper) UpdateCatalogueModel(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", r.PathValue("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.UpdateCatalogueModel(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // ListModelPricingHistory operation middleware
 func (siw *ServerInterfaceWrapper) ListModelPricingHistory(w http.ResponseWriter, r *http.Request) {
 
@@ -6996,6 +7335,39 @@ func (siw *ServerInterfaceWrapper) UpdateModelPricing(w http.ResponseWriter, r *
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.UpdateModelPricing(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ListStaleCatalogueModels operation middleware
+func (siw *ServerInterfaceWrapper) ListStaleCatalogueModels(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListStaleCatalogueModelsParams
+
+	// ------------- Optional query parameter "days" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "days", r.URL.Query(), &params.Days, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "days"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "days", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListStaleCatalogueModels(w, r, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -9409,8 +9781,27 @@ func (siw *ServerInterfaceWrapper) DeleteQuotaPolicy(w http.ResponseWriter, r *h
 // RotateMasterKEK operation middleware
 func (siw *ServerInterfaceWrapper) RotateMasterKEK(w http.ResponseWriter, r *http.Request) {
 
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params RotateMasterKEKParams
+
+	// ------------- Optional query parameter "dry_run" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "dry_run", r.URL.Query(), &params.DryRun, runtime.BindQueryParameterOptions{Type: "boolean", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "dry_run"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "dry_run", Err: err})
+		}
+		return
+	}
+
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.RotateMasterKEK(w, r)
+		siw.Handler.RotateMasterKEK(w, r, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -11051,6 +11442,10 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/admin/v1/catalogue", wrapper.ListCatalogue)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/admin/v1/catalogue/sync", wrapper.TriggerDiscoverySync)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/admin/v1/catalogue/import", wrapper.ImportCatalogue)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/admin/v1/catalogue/models", wrapper.CreateCatalogueModel)
+	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/admin/v1/catalogue/models/{id}", wrapper.DeleteCatalogueModel)
+	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/admin/v1/catalogue/models/{id}", wrapper.UpdateCatalogueModel)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/admin/v1/catalogue/stale", wrapper.ListStaleCatalogueModels)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/admin/v1/catalogue/pricing", wrapper.ListModelPricingHistory)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/admin/v1/catalogue/pricing", wrapper.UpdateModelPricing)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/admin/v1/observability/metrics", wrapper.GetObservabilityMetrics)
@@ -11753,6 +12148,117 @@ func (response ImportCatalogue200JSONResponse) VisitImportCatalogueResponse(w ht
 	return err
 }
 
+type ImportCatalogue400Response struct {
+}
+
+func (response ImportCatalogue400Response) VisitImportCatalogueResponse(w http.ResponseWriter) error {
+	w.WriteHeader(400)
+	return nil
+}
+
+type CreateCatalogueModelRequestObject struct {
+	Body *CreateCatalogueModelJSONRequestBody
+}
+
+type CreateCatalogueModelResponseObject interface {
+	VisitCreateCatalogueModelResponse(w http.ResponseWriter) error
+}
+
+type CreateCatalogueModel201JSONResponse AdminCatalogueModel
+
+func (response CreateCatalogueModel201JSONResponse) VisitCreateCatalogueModelResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(201)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateCatalogueModel400Response struct {
+}
+
+func (response CreateCatalogueModel400Response) VisitCreateCatalogueModelResponse(w http.ResponseWriter) error {
+	w.WriteHeader(400)
+	return nil
+}
+
+type CreateCatalogueModel409Response struct {
+}
+
+func (response CreateCatalogueModel409Response) VisitCreateCatalogueModelResponse(w http.ResponseWriter) error {
+	w.WriteHeader(409)
+	return nil
+}
+
+type DeleteCatalogueModelRequestObject struct {
+	Id string `json:"id"`
+}
+
+type DeleteCatalogueModelResponseObject interface {
+	VisitDeleteCatalogueModelResponse(w http.ResponseWriter) error
+}
+
+type DeleteCatalogueModel200JSONResponse struct {
+	Id     *string              `json:"id,omitempty"`
+	Model  *AdminCatalogueModel `json:"model,omitempty"`
+	Status *string              `json:"status,omitempty"`
+}
+
+func (response DeleteCatalogueModel200JSONResponse) VisitDeleteCatalogueModelResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteCatalogueModel404Response struct {
+}
+
+func (response DeleteCatalogueModel404Response) VisitDeleteCatalogueModelResponse(w http.ResponseWriter) error {
+	w.WriteHeader(404)
+	return nil
+}
+
+type UpdateCatalogueModelRequestObject struct {
+	Id   string `json:"id"`
+	Body *UpdateCatalogueModelJSONRequestBody
+}
+
+type UpdateCatalogueModelResponseObject interface {
+	VisitUpdateCatalogueModelResponse(w http.ResponseWriter) error
+}
+
+type UpdateCatalogueModel200JSONResponse AdminCatalogueModel
+
+func (response UpdateCatalogueModel200JSONResponse) VisitUpdateCatalogueModelResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateCatalogueModel404Response struct {
+}
+
+func (response UpdateCatalogueModel404Response) VisitUpdateCatalogueModelResponse(w http.ResponseWriter) error {
+	w.WriteHeader(404)
+	return nil
+}
+
 type ListModelPricingHistoryRequestObject struct {
 	Params ListModelPricingHistoryParams
 }
@@ -11791,6 +12297,32 @@ type UpdateModelPricing200JSONResponse struct {
 }
 
 func (response UpdateModelPricing200JSONResponse) VisitUpdateModelPricingResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListStaleCatalogueModelsRequestObject struct {
+	Params ListStaleCatalogueModelsParams
+}
+
+type ListStaleCatalogueModelsResponseObject interface {
+	VisitListStaleCatalogueModelsResponse(w http.ResponseWriter) error
+}
+
+type ListStaleCatalogueModels200JSONResponse struct {
+	Count         *int                   `json:"count,omitempty"`
+	Data          *[]AdminCatalogueModel `json:"data,omitempty"`
+	ThresholdDays *int                   `json:"threshold_days,omitempty"`
+}
+
+func (response ListStaleCatalogueModels200JSONResponse) VisitListStaleCatalogueModelsResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := json.NewEncoder(&buf).Encode(response); err != nil {
@@ -14108,18 +14640,15 @@ func (response DeleteQuotaPolicy404Response) VisitDeleteQuotaPolicyResponse(w ht
 }
 
 type RotateMasterKEKRequestObject struct {
-	Body *RotateMasterKEKJSONRequestBody
+	Params RotateMasterKEKParams
+	Body   *RotateMasterKEKJSONRequestBody
 }
 
 type RotateMasterKEKResponseObject interface {
 	VisitRotateMasterKEKResponse(w http.ResponseWriter) error
 }
 
-type RotateMasterKEK200JSONResponse struct {
-	MultiPodNotice *string            `json:"multi_pod_notice,omitempty"`
-	Rewrapped      KEKRotationSummary `json:"rewrapped"`
-	Status         string             `json:"status"`
-}
+type RotateMasterKEK200JSONResponse = RotateMasterKEK200JSONResponseBody
 
 func (response RotateMasterKEK200JSONResponse) VisitRotateMasterKEKResponse(w http.ResponseWriter) error {
 
@@ -14131,6 +14660,22 @@ func (response RotateMasterKEK200JSONResponse) VisitRotateMasterKEKResponse(w ht
 	w.WriteHeader(200)
 	_, err := buf.WriteTo(w)
 	return err
+}
+
+type RotateMasterKEK409Response struct {
+}
+
+func (response RotateMasterKEK409Response) VisitRotateMasterKEKResponse(w http.ResponseWriter) error {
+	w.WriteHeader(409)
+	return nil
+}
+
+type RotateMasterKEK503Response struct {
+}
+
+func (response RotateMasterKEK503Response) VisitRotateMasterKEKResponse(w http.ResponseWriter) error {
+	w.WriteHeader(503)
+	return nil
 }
 
 type ListSpendLogsRequestObject struct {
@@ -16033,15 +16578,27 @@ type StrictServerInterface interface {
 	// ListCatalogue List global model catalogue entries
 	// (GET /admin/v1/catalogue)
 	ListCatalogue(ctx context.Context, request ListCatalogueRequestObject) (ListCatalogueResponseObject, error)
-	// ImportCatalogue Import model catalogue entries from provider registries
+	// ImportCatalogue Import model catalogue entries from provider registries (non-destructive merge; does not accept a custom model body)
 	// (POST /admin/v1/catalogue/import)
 	ImportCatalogue(ctx context.Context, request ImportCatalogueRequestObject) (ImportCatalogueResponseObject, error)
+	// CreateCatalogueModel Register a custom or private global catalogue model (platform_admin only)
+	// (POST /admin/v1/catalogue/models)
+	CreateCatalogueModel(ctx context.Context, request CreateCatalogueModelRequestObject) (CreateCatalogueModelResponseObject, error)
+	// DeleteCatalogueModel Soft-deprecate a global catalogue model (platform_admin only)
+	// (DELETE /admin/v1/catalogue/models/{id})
+	DeleteCatalogueModel(ctx context.Context, request DeleteCatalogueModelRequestObject) (DeleteCatalogueModelResponseObject, error)
+	// UpdateCatalogueModel Update a global catalogue model (platform_admin only)
+	// (PUT /admin/v1/catalogue/models/{id})
+	UpdateCatalogueModel(ctx context.Context, request UpdateCatalogueModelRequestObject) (UpdateCatalogueModelResponseObject, error)
 	// ListModelPricingHistory List pricing history for a global catalogue model
 	// (GET /admin/v1/catalogue/pricing)
 	ListModelPricingHistory(ctx context.Context, request ListModelPricingHistoryRequestObject) (ListModelPricingHistoryResponseObject, error)
 	// UpdateModelPricing Update pricing for a global catalogue model and record pricing history
 	// (POST /admin/v1/catalogue/pricing)
 	UpdateModelPricing(ctx context.Context, request UpdateModelPricingRequestObject) (UpdateModelPricingResponseObject, error)
+	// ListStaleCatalogueModels List active catalogue models with stale or unverified pricing (informational)
+	// (GET /admin/v1/catalogue/stale)
+	ListStaleCatalogueModels(ctx context.Context, request ListStaleCatalogueModelsRequestObject) (ListStaleCatalogueModelsResponseObject, error)
 	// TriggerDiscoverySync Trigger provider model discovery synchronization
 	// (POST /admin/v1/catalogue/sync)
 	TriggerDiscoverySync(ctx context.Context, request TriggerDiscoverySyncRequestObject) (TriggerDiscoverySyncResponseObject, error)
@@ -17154,6 +17711,96 @@ func (sh *strictHandler) ImportCatalogue(w http.ResponseWriter, r *http.Request,
 	}
 }
 
+// CreateCatalogueModel operation middleware
+func (sh *strictHandler) CreateCatalogueModel(w http.ResponseWriter, r *http.Request) {
+	var request CreateCatalogueModelRequestObject
+
+	var body CreateCatalogueModelJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.CreateCatalogueModel(ctx, request.(CreateCatalogueModelRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "CreateCatalogueModel")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(CreateCatalogueModelResponseObject); ok {
+		if err := validResponse.VisitCreateCatalogueModelResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// DeleteCatalogueModel operation middleware
+func (sh *strictHandler) DeleteCatalogueModel(w http.ResponseWriter, r *http.Request, id string) {
+	var request DeleteCatalogueModelRequestObject
+
+	request.Id = id
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.DeleteCatalogueModel(ctx, request.(DeleteCatalogueModelRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "DeleteCatalogueModel")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(DeleteCatalogueModelResponseObject); ok {
+		if err := validResponse.VisitDeleteCatalogueModelResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// UpdateCatalogueModel operation middleware
+func (sh *strictHandler) UpdateCatalogueModel(w http.ResponseWriter, r *http.Request, id string) {
+	var request UpdateCatalogueModelRequestObject
+
+	request.Id = id
+
+	var body UpdateCatalogueModelJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.UpdateCatalogueModel(ctx, request.(UpdateCatalogueModelRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "UpdateCatalogueModel")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(UpdateCatalogueModelResponseObject); ok {
+		if err := validResponse.VisitUpdateCatalogueModelResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // ListModelPricingHistory operation middleware
 func (sh *strictHandler) ListModelPricingHistory(w http.ResponseWriter, r *http.Request, params ListModelPricingHistoryParams) {
 	var request ListModelPricingHistoryRequestObject
@@ -17204,6 +17851,32 @@ func (sh *strictHandler) UpdateModelPricing(w http.ResponseWriter, r *http.Reque
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(UpdateModelPricingResponseObject); ok {
 		if err := validResponse.VisitUpdateModelPricingResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListStaleCatalogueModels operation middleware
+func (sh *strictHandler) ListStaleCatalogueModels(w http.ResponseWriter, r *http.Request, params ListStaleCatalogueModelsParams) {
+	var request ListStaleCatalogueModelsRequestObject
+
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.ListStaleCatalogueModels(ctx, request.(ListStaleCatalogueModelsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListStaleCatalogueModels")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListStaleCatalogueModelsResponseObject); ok {
+		if err := validResponse.VisitListStaleCatalogueModelsResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {
@@ -19647,8 +20320,10 @@ func (sh *strictHandler) DeleteQuotaPolicy(w http.ResponseWriter, r *http.Reques
 }
 
 // RotateMasterKEK operation middleware
-func (sh *strictHandler) RotateMasterKEK(w http.ResponseWriter, r *http.Request) {
+func (sh *strictHandler) RotateMasterKEK(w http.ResponseWriter, r *http.Request, params RotateMasterKEKParams) {
 	var request RotateMasterKEKRequestObject
+
+	request.Params = params
 
 	var body RotateMasterKEKJSONRequestBody
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {

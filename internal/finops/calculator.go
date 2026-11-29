@@ -30,15 +30,77 @@ func ceilDivPositive(numerator, denominator int64) int64 {
 	return q
 }
 
+// IsAttestedZeroCost reports whether every priced dimension on gm is exactly zero
+// and pricing is verified or custom with a non-empty provenance source. Only
+// attested all-zero-rate models may be admitted budget-neutrally.
+func IsAttestedZeroCost(gm *domain.GlobalModel) bool {
+	if gm == nil {
+		return false
+	}
+	status := domain.ResolvePricingStatus(gm)
+	if status != domain.PricingStatusVerified && status != domain.PricingStatusCustom {
+		return false
+	}
+	if strings.TrimSpace(gm.PricingProvenanceSource) == "" {
+		return false
+	}
+	if gm.InputCostMicrosPer1M != 0 ||
+		gm.OutputCostMicrosPer1M != 0 ||
+		gm.CachedInputCostMicrosPer1M != 0 ||
+		gm.CacheWriteCostMicrosPer1M != 0 ||
+		gm.ReasoningCostMicrosPer1M != 0 ||
+		gm.ImageCostMicrosBase != 0 ||
+		gm.ImageCostMicrosHD != 0 ||
+		gm.AudioSTTCostMicrosPerSecond != 0 ||
+		gm.AudioTTSCostMicrosPer1KChars != 0 {
+		return false
+	}
+	for _, v := range gm.ModalityPricingJSON {
+		if !isZeroModalityPricingValue(v) {
+			return false
+		}
+	}
+	return true
+}
+
+func isZeroModalityPricingValue(v any) bool {
+	switch x := v.(type) {
+	case nil:
+		return true
+	case int:
+		return x == 0
+	case int64:
+		return x == 0
+	case float64:
+		return x == 0
+	case map[string]any:
+		for _, inner := range x {
+			if !isZeroModalityPricingValue(inner) {
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
+}
+
 // EstimateTokenCostUpperBound prices a token request using the higher input,
 // cached-input, output, and reasoning rates. It returns false when pricing is
-// unverified or a requested token dimension cannot be priced safely.
+// unverified, negative, overflows int64, or has an unattested zero rate for a
+// requested token dimension. Verified or custom zero-cost models (such as
+// self-hosted Ollama or free-tier endpoints) return (0, true) when attested
+// with a non-empty pricing provenance source.
 func EstimateTokenCostUpperBound(gm *domain.GlobalModel, inputTokens, outputTokens int) (int64, bool) {
 	status := domain.ResolvePricingStatus(gm)
 	if gm == nil || status == domain.PricingStatusUnknown || status == domain.PricingStatusUnrecorded {
 		return 0, false
 	}
 	if inputTokens < 0 || outputTokens < 0 {
+		return 0, false
+	}
+	if gm.InputCostMicrosPer1M < 0 || gm.CachedInputCostMicrosPer1M < 0 || gm.CacheWriteCostMicrosPer1M < 0 ||
+		gm.OutputCostMicrosPer1M < 0 || gm.ReasoningCostMicrosPer1M < 0 {
 		return 0, false
 	}
 	inputRate := gm.InputCostMicrosPer1M
@@ -52,18 +114,29 @@ func EstimateTokenCostUpperBound(gm *domain.GlobalModel, inputTokens, outputToke
 	if gm.ReasoningCostMicrosPer1M > outputRate {
 		outputRate = gm.ReasoningCostMicrosPer1M
 	}
-	if inputTokens > 0 && inputRate <= 0 || outputTokens > 0 && outputRate <= 0 {
+	zeroAttested := strings.TrimSpace(gm.PricingProvenanceSource) != ""
+	if (inputTokens > 0 && inputRate == 0 || outputTokens > 0 && outputRate == 0) && !zeroAttested {
 		return 0, false
 	}
-	// Bound overflow before multiplying; rates and token counts are non-negative.
-	if inputTokens > 0 && int64(inputTokens) > (int64(^uint64(0)>>1)-999_999)/inputRate {
-		return 0, false
+	// Bound overflow before multiplying; guard denominators against zero rates.
+	var inputNumerator int64
+	if inputTokens > 0 && inputRate > 0 {
+		if int64(inputTokens) > (maxInt64-999_999)/inputRate {
+			return 0, false
+		}
+		inputNumerator = int64(inputTokens) * inputRate
 	}
-	inputNumerator := int64(inputTokens) * inputRate
-	if outputTokens > 0 && int64(outputTokens) > (int64(^uint64(0)>>1)-inputNumerator-999_999)/outputRate {
-		return 0, false
+	var outputNumerator int64
+	if outputTokens > 0 && outputRate > 0 {
+		if int64(outputTokens) > (maxInt64-inputNumerator-999_999)/outputRate {
+			return 0, false
+		}
+		outputNumerator = int64(outputTokens) * outputRate
 	}
-	numerator := inputNumerator + int64(outputTokens)*outputRate
+	numerator := inputNumerator + outputNumerator
+	if numerator == 0 {
+		return 0, true
+	}
 	return (numerator + 999_999) / 1_000_000, true
 }
 

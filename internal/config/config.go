@@ -72,32 +72,36 @@ type InboundCallerConfig struct {
 // MCPConfig defines parameters for Model Context Protocol across all UI-selectable releases.
 type MCPConfig struct {
 	Enabled                   bool          `yaml:"enabled"`
-	DefaultProtocolVersion    string        `yaml:"default_protocol_version"`    // default "2026-07-28"
-	StrictSchemaValidation    bool          `yaml:"strict_schema_validation"`    // validate incoming JSON-RPC payloads against active schema.yaml
-	AllowStdioServers         bool          `yaml:"allow_stdio_servers"`         // default false; stdio disabled unless explicitly enabled
-	AllowedStdioBinaries      []string      `yaml:"allowed_stdio_binaries"`      // canonical path allowlist
-	EnableSessionCompat2025   bool          `yaml:"enable_session_compat_2025"`  // enables stateful Streamable HTTP upstream sessions (2025-*)
-	SessionTTL2025            time.Duration `yaml:"session_ttl_2025"`            // session TTL for stateful Streamable HTTP (default 15m)
-	CacheKeySecret            string        `yaml:"cache_key_secret"`            // for HMAC-SHA256 cache keys (defaults to Auth.MasterEncryptionKey)
-	MaxPayloadBytes           int64         `yaml:"max_payload_bytes"`           // default 10MB
-	DefaultTimeout            time.Duration `yaml:"default_timeout"`             // default 30s
-	SubscriptionsListenActive bool          `yaml:"subscriptions_listen_active"` // default true
+	DefaultProtocolVersion    string        `yaml:"default_protocol_version"`         // default "2026-07-28"
+	StrictSchemaValidation    bool          `yaml:"strict_schema_validation"`         // validate incoming JSON-RPC payloads against active schema.yaml
+	AllowStdioServers         bool          `yaml:"allow_stdio_servers"`              // default false; stdio disabled unless explicitly enabled
+	AllowedStdioBinaries      []string      `yaml:"allowed_stdio_binaries"`           // canonical path allowlist
+	EnableSessionCompat2025   bool          `yaml:"enable_session_compat_2025"`       // enables stateful Streamable HTTP upstream sessions (2025-*)
+	SessionTTL2025            time.Duration `yaml:"session_ttl_2025"`                 // session TTL for stateful Streamable HTTP (default 15m)
+	CacheKeySecret            string        `yaml:"cache_key_secret"`                 // for HMAC-SHA256 cache keys (defaults to Auth.MasterEncryptionKey)
+	MaxPayloadBytes           int64         `yaml:"max_payload_bytes"`                // default 10MB
+	DefaultTimeout            time.Duration `yaml:"default_timeout"`                  // default 30s
+	SubscriptionsListenActive bool          `yaml:"subscriptions_listen_active"`      // default true
+	ToolExecutionDefault      string        `yaml:"tool_execution_default,omitempty"` // "server" (default) or "client"
 }
 
 // A2AConfig defines parameters for Agent-to-Agent Protocol (v1.0).
 type A2AConfig struct {
 	Enabled                   bool              `yaml:"enabled"`
-	EnableJSONRPC             bool              `yaml:"enable_jsonrpc"`               // default true
-	EnableHTTPJSON            bool              `yaml:"enable_http_json"`             // default true
-	EnableSubscribePostCompat bool              `yaml:"enable_subscribe_post_compat"` // default false (canonical is GET :subscribe)
-	AllowLegacyCardDiscovery  bool              `yaml:"allow_legacy_card_discovery"`  // default false
-	MaxTaskLifespan           time.Duration     `yaml:"max_task_lifespan"`            // default 24h
-	StreamBufferCapacity      int               `yaml:"stream_buffer_capacity"`       // default 256
-	StreamPublishInterval     time.Duration     `yaml:"stream_publish_interval"`      // default 50ms
-	MaxPushRetries            int               `yaml:"max_push_retries"`             // default 5
-	SigningKeyID              string            `yaml:"signing_key_id"`               // Gateway JWS signer kid
-	AllowedSigningAlgs        []string          `yaml:"allowed_signing_algs"`         // ["ES256", "RS256", "EdDSA"]
-	TrustedCardJWKS           map[string]string `yaml:"trusted_card_jwks"`            // upstream agent slug -> jwks URL
+	EnableJSONRPC             bool              `yaml:"enable_jsonrpc"`                       // default true
+	EnableHTTPJSON            bool              `yaml:"enable_http_json"`                     // default true
+	EnableSubscribePostCompat bool              `yaml:"enable_subscribe_post_compat"`         // default false (canonical is GET :subscribe)
+	AllowLegacyCardDiscovery  bool              `yaml:"allow_legacy_card_discovery"`          // default false
+	MaxTaskLifespan           time.Duration     `yaml:"max_task_lifespan"`                    // default 24h
+	StreamBufferCapacity      int               `yaml:"stream_buffer_capacity"`               // default 256
+	StreamPublishInterval     time.Duration     `yaml:"stream_publish_interval"`              // default 50ms
+	StreamIdleTimeout         time.Duration     `yaml:"stream_idle_timeout,omitempty"`        // default 120s
+	StreamMaxDuration         time.Duration     `yaml:"stream_max_duration,omitempty"`        // default 15m
+	StreamOutboundGuardrails  string            `yaml:"stream_outbound_guardrails,omitempty"` // "incremental" (default) or "buffered"
+	MaxPushRetries            int               `yaml:"max_push_retries"`                     // default 5
+	SigningKeyID              string            `yaml:"signing_key_id"`                       // Gateway JWS signer kid
+	AllowedSigningAlgs        []string          `yaml:"allowed_signing_algs"`                 // ["ES256", "RS256", "EdDSA"]
+	TrustedCardJWKS           map[string]string `yaml:"trusted_card_jwks"`                    // upstream agent slug -> jwks URL
 }
 
 // LogConfig defines parameters for structured application and access logging.
@@ -312,11 +316,14 @@ type ServerConfig struct {
 	WriteTimeout              time.Duration `yaml:"write_timeout"`
 	IdleTimeout               time.Duration `yaml:"idle_timeout"`
 	ShutdownTimeout           time.Duration `yaml:"shutdown_timeout"`
+	DrainDelay                time.Duration `yaml:"drain_delay"` // Pre-shutdown /readyz=503 grace window for LB deregistration (default 0s)
 	CORSAllowedOrigins        []string      `yaml:"cors_allowed_origins"`
 	CORSAllowCredentials      bool          `yaml:"cors_allow_credentials"`
 	EnableHSTS                bool          `yaml:"enable_hsts"`
+	FileStorageDir            string        `yaml:"file_storage_dir,omitempty"`     // Directory for /v1/files & /v1/batches (mount shared RWX volume in HA)
 	MaxFileStorageBytesPerOrg int64         `yaml:"max_file_storage_bytes_per_org"` // 0 = unlimited
 	MaxConcurrentFileUploads  int           `yaml:"max_concurrent_file_uploads"`    // 0 = unlimited
+	AdminStrictJSON           string        `yaml:"admin_strict_json,omitempty"`    // "off", "warn" (default), "enforce"
 }
 
 // RDSIAMConfig configures AWS RDS IAM database authentication (ambient cloud IAM remains opt-in).
@@ -623,6 +630,7 @@ type FinOpsConfig struct {
 	SoftBudgetWebhookURL      string        `yaml:"soft_budget_webhook_url,omitempty"`
 	SoftBudgetCooldownSec     int           `yaml:"soft_budget_cooldown_sec,omitempty"`
 	BudgetExceededThrottlePct float64       `yaml:"budget_exceeded_throttle_pct,omitempty"`
+	AttestedZeroCostAdmission string        `yaml:"attested_zero_cost_admission,omitempty"` // "allow" (default) or "deny"
 }
 
 // DiscoveryConfig configures background model lifecycle and pricing discovery polling.
@@ -763,6 +771,7 @@ func Default() *Config {
 			WorkerCount:               2,
 			SoftBudgetCooldownSec:     3600,
 			BudgetExceededThrottlePct: 0.10,
+			AttestedZeroCostAdmission: "allow",
 		},
 		Discovery: DiscoveryConfig{
 			Enabled:      true,
@@ -825,6 +834,9 @@ func Default() *Config {
 			MaxTaskLifespan:           24 * time.Hour,
 			StreamBufferCapacity:      256,
 			StreamPublishInterval:     50 * time.Millisecond,
+			StreamIdleTimeout:         120 * time.Second,
+			StreamMaxDuration:         15 * time.Minute,
+			StreamOutboundGuardrails:  "incremental",
 			MaxPushRetries:            5,
 			SigningKeyID:              "gw-a2a-signer-v1",
 			AllowedSigningAlgs:        []string{"ES256", "RS256", "EdDSA"},
@@ -1011,6 +1023,8 @@ func (c *Config) applyServerAndStorageEnvOverrides() {
 		}
 	}
 	envBool("GATEWAY_ENABLE_HSTS", &c.Server.EnableHSTS)
+	envDuration("GATEWAY_SERVER_DRAIN_DELAY", &c.Server.DrainDelay)
+	envTrimStr("GATEWAY_FILE_STORAGE_DIR", &c.Server.FileStorageDir)
 	envInt64("GATEWAY_MAX_FILE_STORAGE_BYTES_PER_ORG", &c.Server.MaxFileStorageBytesPerOrg)
 	envInt("GATEWAY_MAX_CONCURRENT_FILE_UPLOADS", &c.Server.MaxConcurrentFileUploads)
 
@@ -1219,6 +1233,7 @@ func (c *Config) applyFinOpsAndProtocolEnvOverrides() {
 	envTrimStr("GATEWAY_FINOPS_SOFT_BUDGET_WEBHOOK_URL", &c.FinOps.SoftBudgetWebhookURL)
 	envInt("GATEWAY_FINOPS_SOFT_BUDGET_COOLDOWN_SEC", &c.FinOps.SoftBudgetCooldownSec)
 	envFloat("GATEWAY_FINOPS_BUDGET_EXCEEDED_THROTTLE_PCT", &c.FinOps.BudgetExceededThrottlePct)
+	envTrimStr("GATEWAY_FINOPS_ATTESTED_ZERO_COST_ADMISSION", &c.FinOps.AttestedZeroCostAdmission)
 	envBool("GATEWAY_SECURITY_SSRF_ALLOW_PRIVATE", &c.Security.Network.OutboundSSRF.AllowPrivateNetworks)
 	if v := os.Getenv("GATEWAY_SECURITY_SSRF_ALLOWED_PRIVATE_CIDRS"); v != "" {
 		if cidrs := splitTrimCSV(v); len(cidrs) > 0 {
@@ -1232,6 +1247,9 @@ func (c *Config) applyFinOpsAndProtocolEnvOverrides() {
 	envBool("GATEWAY_MCP_ALLOW_STDIO", &c.MCP.AllowStdioServers)
 	envBool("GATEWAY_A2A_ENABLED", &c.A2A.Enabled)
 	envStr("GATEWAY_A2A_SIGNING_KEY_ID", &c.A2A.SigningKeyID)
+	envDuration("GATEWAY_A2A_STREAM_IDLE_TIMEOUT", &c.A2A.StreamIdleTimeout)
+	envDuration("GATEWAY_A2A_STREAM_MAX_DURATION", &c.A2A.StreamMaxDuration)
+	envTrimStr("GATEWAY_A2A_STREAM_OUTBOUND_GUARDRAILS", &c.A2A.StreamOutboundGuardrails)
 }
 
 // Validate normalizes defaults and checks all configuration invariants across
@@ -1449,6 +1467,16 @@ func (c *Config) validateFinOpsAndTracing() error {
 	if c.FinOps.BudgetExceededThrottlePct == 0 {
 		c.FinOps.BudgetExceededThrottlePct = 0.10
 	}
+	zeroCostMode := strings.ToLower(strings.TrimSpace(c.FinOps.AttestedZeroCostAdmission))
+	if zeroCostMode == "" {
+		zeroCostMode = "allow"
+	}
+	switch zeroCostMode {
+	case "allow", "deny":
+		c.FinOps.AttestedZeroCostAdmission = zeroCostMode
+	default:
+		return fmt.Errorf("invalid finops.attested_zero_cost_admission %q: must be allow or deny", c.FinOps.AttestedZeroCostAdmission)
+	}
 
 	// Merge silent deprecated `tracing:` YAML alias into `otel:` when `otel:` fields are unset.
 	if c.Tracing.Enabled && !c.OTel.Enabled {
@@ -1523,6 +1551,12 @@ func (c *Config) validateFinOpsAndTracing() error {
 func (c *Config) validateServer() error {
 	if c.Server.Port <= 0 || c.Server.Port > 65535 {
 		return fmt.Errorf("invalid server.port: %d", c.Server.Port)
+	}
+	if c.Server.DrainDelay < 0 {
+		return fmt.Errorf("invalid server.drain_delay %s: must be non-negative", c.Server.DrainDelay)
+	}
+	if c.Server.DrainDelay > 60*time.Second {
+		return fmt.Errorf("invalid server.drain_delay %s: must be <= 60s", c.Server.DrainDelay)
 	}
 	if rawBase := strings.TrimSpace(c.Server.PublicBaseURL); rawBase != "" {
 		u, err := url.Parse(rawBase)
@@ -1967,6 +2001,28 @@ func (c *Config) validateMCPAndA2A() error {
 		}
 		if c.A2A.StreamPublishInterval <= 0 {
 			c.A2A.StreamPublishInterval = 50 * time.Millisecond
+		}
+		if c.A2A.StreamIdleTimeout < 0 {
+			return fmt.Errorf("invalid a2a.stream_idle_timeout: %s", c.A2A.StreamIdleTimeout)
+		}
+		if c.A2A.StreamIdleTimeout == 0 {
+			c.A2A.StreamIdleTimeout = 120 * time.Second
+		}
+		if c.A2A.StreamMaxDuration < 0 {
+			return fmt.Errorf("invalid a2a.stream_max_duration: %s", c.A2A.StreamMaxDuration)
+		}
+		if c.A2A.StreamMaxDuration == 0 {
+			c.A2A.StreamMaxDuration = 15 * time.Minute
+		}
+		gMode := strings.ToLower(strings.TrimSpace(c.A2A.StreamOutboundGuardrails))
+		if gMode == "" {
+			gMode = "incremental"
+		}
+		switch gMode {
+		case "incremental", "buffered":
+			c.A2A.StreamOutboundGuardrails = gMode
+		default:
+			return fmt.Errorf("invalid a2a.stream_outbound_guardrails %q: must be incremental or buffered", c.A2A.StreamOutboundGuardrails)
 		}
 	}
 	return nil

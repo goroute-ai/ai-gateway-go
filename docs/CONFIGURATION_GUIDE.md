@@ -607,12 +607,15 @@ Validates parameters (`temperature` in `[0, 2]`, `top_p` in `[0, 1]`), model cap
 | `server.cors_allowed_origins` | `GATEWAY_CORS_ALLOWED_ORIGINS` | `[]` | Allowed CORS origins (empty disables CORS headers; wildcard `*`, `"null"`, and non-HTTPS origins are rejected in production). |
 | `server.cors_allow_credentials` | — | `false` | Allows `Access-Control-Allow-Credentials: true` (rejected if origins include `*`). |
 | `server.enable_hsts` | — | `false` | Emits `Strict-Transport-Security` header on HTTP responses. |
+| `server.admin_strict_json` | `GATEWAY_ADMIN_STRICT_JSON` | `"warn"` | Controls unknown JSON field handling on `/admin/v1/*`: `"warn"` (adds `X-Gateway-Warning: unknown_field:<name>`), `"enforce"` (`400 unknown_field`), or `"off"`. Safety-critical routes (`kill-switch`, `rotate-kek`, `temp-budget`, `mcp/spec`, `budget-windows`, `keys/{id}/block`, `catalogue/models`) always enforce strict decoding. |
+| `server.file_storage_dir` | `GATEWAY_FILE_STORAGE_DIR` (legacy: `GOROUTE_FILES_DIR`) | `os.TempDir()/goroute-files` | Directory for `/v1/files` and `/v1/batches` payloads (`0700` dir / `0600` file permissions). Mount a shared RWX volume across replicas in HA deployments. |
 | `server.max_file_storage_bytes_per_org` | `GATEWAY_MAX_FILE_STORAGE_BYTES_PER_ORG` | `5368709120` | Per-organization file storage quota in bytes (`5 GiB` default; `0` = unlimited). |
 | `server.max_concurrent_file_uploads` | `GATEWAY_MAX_CONCURRENT_FILE_UPLOADS` | `8` | Maximum concurrent `/v1/files` uploads (`0` = unlimited). |
 | `server.read_timeout` | — | `30s` | Maximum duration for reading the entire request. |
 | `server.write_timeout` | — | `300s` | Maximum duration before timing out writes of the response (sized for reasoning streams). |
 | `server.idle_timeout` | — | `120s` | Maximum amount of time to wait for the next request when keep-alives are enabled. |
 | `server.shutdown_timeout` | — | `15s` | Graceful shutdown timeout before closing active connections. |
+| `server.drain_delay` | `GATEWAY_SERVER_DRAIN_DELAY` | `0s` | Pre-shutdown readiness drain window (`0s`–`60s`): on `SIGINT`/`SIGTERM`, `/readyz` immediately returns `503 server_draining` while continuing to serve in-flight traffic for `drain_delay` so load balancers stop routing before listeners close. |
 | `providers.request_timeout` | — | `2m` | Total deadline for non-streaming upstream provider requests. |
 | `providers.response_header_timeout` | — | `2m` | Maximum wait for upstream response headers, including model prefill/TTFT. |
 | `providers.stream_idle_timeout` | — | `2m` | Maximum gap between upstream response-body chunks, including streams. |
@@ -726,6 +729,7 @@ Validates parameters (`temperature` in `[0, 2]`, `top_p` in `[0, 1]`), model cap
 | `finops.soft_budget_webhook_url` | `GATEWAY_FINOPS_SOFT_BUDGET_WEBHOOK_URL` | `""` | Webhook URL notified when soft budget thresholds are crossed. |
 | `finops.soft_budget_cooldown_sec` | `GATEWAY_FINOPS_SOFT_BUDGET_COOLDOWN_SEC` | `0` (`3600` in example) | Cooldown window in seconds between duplicate soft-budget alerts. |
 | `finops.budget_exceeded_throttle_pct` | `GATEWAY_FINOPS_BUDGET_EXCEEDED_THROTTLE_PCT` | `0` (`0.10` in example) | Throttle probability fraction when soft budget throttling applies. |
+| `finops.attested_zero_cost_admission` | `GATEWAY_FINOPS_ATTESTED_ZERO_COST_ADMISSION` | `"allow"` | Controls whether attested `$0` models (all cost rates `0` with non-empty `pricing_provenance_source`) bypass exhausted monetary budgets (`"allow"`) while preserving RPM/TPM/concurrency limits, or are rejected alongside paid models (`"deny"`). |
 | `discovery.enabled` | — | `true` | Enables background upstream model catalogue discovery. |
 | `discovery.sync_interval` | — | `6h` | Polling interval for model catalogue synchronization worker. |
 | `discovery.auto_approve` | — | `false` | When true, auto-enables newly discovered upstream models. |
@@ -746,6 +750,7 @@ Validates parameters (`temperature` in `[0, 2]`, `top_p` in `[0, 1]`), model cap
 | `cache.semantic.max_input_chars` | `GATEWAY_CACHE_SEMANTIC_MAX_INPUT_CHARS` | `8000` | Maximum extracted prompt characters eligible for semantic embedding. |
 | `guardrails.definitions[]` | — | `[]` | Declarative external guardrail definitions (`generic_http`, `openai_moderation`) seeded on startup (encrypts `secrets` via Vault). |
 | `mcp.enabled` | `GATEWAY_MCP_ENABLED` | `true` | Enables Model Context Protocol (MCP) data plane & control plane. |
+| `mcp.tool_execution_default` | `GATEWAY_MCP_TOOL_EXECUTION_DEFAULT` | `"server"` | Default chat-completion MCP tool execution mode (`"server"` auto-executes via `ToolLoopOrchestrator`; `"client"` returns raw `tool_calls` untouched unless overridden per request by `X-Gateway-Tool-Execution` or `goroute_extensions.tool_execution`). |
 | `mcp.default_protocol_version` | — | `"2026-07-28"` | Default active Gateway MCP specification (`2024-11-05`, `2025-03-26`, `2025-06-18`, `2025-11-25`, or `2026-07-28`; overridable at runtime via `PUT /admin/v1/mcp/spec` / Web UI). |
 | `mcp.strict_schema_validation` | — | `false` | Validates incoming `/mcp` JSON-RPC payloads against the active release's embedded `schema.yaml` via `jsonschema/v6`. |
 | `mcp.allow_stdio_servers` | `GATEWAY_MCP_ALLOW_STDIO` | `false` | Enables local stdio subprocess MCP transport (requires explicit opt-in). |
@@ -764,6 +769,9 @@ Validates parameters (`temperature` in `[0, 2]`, `top_p` in `[0, 1]`), model cap
 | `a2a.max_task_lifespan` | — | `24h` | Maximum durability lifespan for active A2A task records. |
 | `a2a.stream_buffer_capacity` | — | `256` | Per-task SSE event streaming buffer capacity. |
 | `a2a.stream_publish_interval` | — | `50ms` | Interval for background task stream publication daemon. |
+| `a2a.stream_idle_timeout` | `GATEWAY_A2A_STREAM_IDLE_TIMEOUT` | `120s` | Maximum silence between upstream A2A SSE frames before aborting the stream. |
+| `a2a.stream_max_duration` | `GATEWAY_A2A_STREAM_MAX_DURATION` | `15m` | Hard wall-clock duration cap for a single upstream A2A streaming session. |
+| `a2a.stream_outbound_guardrails` | `GATEWAY_A2A_STREAM_OUTBOUND_GUARDRAILS` | `"incremental"` | Outbound guardrail evaluation strategy for A2A upstream SSE frames (`"incremental"` per-frame sanitization or `"buffered"` end-of-stream check). |
 | `a2a.max_push_retries` | — | `5` | Maximum retry attempts for transactional outbox webhooks before DLQ. |
 | `a2a.signing_key_id` | `GATEWAY_A2A_SIGNING_KEY_ID` | `"gw-a2a-signer-v1"` | Key ID for RFC 8785 JCS / JWS Agent Card signing. |
 | `a2a.allowed_signing_algs` | — | `["ES256", "RS256", "EdDSA"]` | Allowed cryptographic signature algorithms for inbound Agent Cards. |
@@ -802,7 +810,7 @@ Validates parameters (`temperature` in `[0, 2]`, `top_p` in `[0, 1]`), model cap
 | `model_list[].model_params.otpm` | — | `0` | Per-deployment Output Tokens Per Minute capacity limit (persisted as `otpm_capacity` in Admin API / OpenAPI / database). |
 | `model_list[].model_params.max_parallel_requests` | — | `0` | Distributed per-deployment concurrent in-flight request limit (`0` = unlimited). |
 | `model_list[].model_params.headers` | — | `{}` | Custom HTTP headers forwarded to the upstream model provider. |
-| `files.storage_dir` | `GOROUTE_FILES_DIR` | `os.TempDir()/goroute-files` | Local disk directory for stateful tenant files and batch JSONL files (enforces `0700` directory mode and `0600` file mode). |
+| `server.file_storage_dir` (alias note) | `GATEWAY_FILE_STORAGE_DIR` / `GOROUTE_FILES_DIR` | `os.TempDir()/goroute-files` | Stateful tenant file and batch JSONL storage directory (see `server.file_storage_dir` above; mount a shared RWX PVC across replicas in HA). |
 | `otel.enabled` | `GATEWAY_OTEL_ENABLED` | `false` | Master switch for OpenTelemetry OTLP/HTTP telemetry export (traces & metrics default on when enabled; logs opt-in). |
 | `otel.service_name` | `GATEWAY_OTEL_SERVICE_NAME` / `OTEL_SERVICE_NAME` | `"ai-gateway-go"` | OTel `service.name` resource attribute. |
 | `otel.service_version` | `GATEWAY_OTEL_SERVICE_VERSION` / `OTEL_SERVICE_VERSION` | build version | OTel `service.version` resource attribute (defaults to binary version). |

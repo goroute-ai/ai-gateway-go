@@ -560,7 +560,7 @@ func TestPostgres_MigrationLifecycle_0001_to_0042(t *testing.T) {
 		}
 	}
 
-	// Exercise reverse down migrations from latest (0045) down through 0022.
+	// Exercise reverse down migrations from latest (0048) down through 0022.
 	entries, err := os.ReadDir(migrationsDir)
 	if err != nil {
 		t.Fatalf("read migrations dir: %v", err)
@@ -573,8 +573,20 @@ func TestPostgres_MigrationLifecycle_0001_to_0042(t *testing.T) {
 		}
 	}
 	sort.Sort(sort.Reverse(sort.StringSlice(waveDowns)))
-	if len(waveDowns) != 24 {
-		t.Fatalf("expected 24 down migrations for 0022..0045, got %d: %v", len(waveDowns), waveDowns)
+	if len(waveDowns) != 27 {
+		t.Fatalf("expected 27 down migrations for 0022..0048, got %d: %v", len(waveDowns), waveDowns)
+	}
+	var modSeedCount int
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM global_models WHERE id IN ('openai/omni-moderation-latest', 'openai/text-moderation-latest') AND input_cost_micros_per_1m = 0 AND pricing_status = 'verified'`).Scan(&modSeedCount); err != nil || modSeedCount != 2 {
+		t.Fatalf("expected 2 seeded moderation models after 0046.up.sql (count=%d, err=%v)", modSeedCount, err)
+	}
+	var kekStateExists bool
+	if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'kek_state')`).Scan(&kekStateExists); err != nil || !kekStateExists {
+		t.Fatalf("expected kek_state table after 0047.up.sql (exists=%v, err=%v)", kekStateExists, err)
+	}
+	var histModCols int
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'model_pricing_history' AND column_name IN ('image_cost_micros_base','image_cost_micros_hd','audio_stt_cost_micros_per_second','audio_tts_cost_micros_per_1k_chars')`).Scan(&histModCols); err != nil || histModCols != 4 {
+		t.Fatalf("expected 4 modality pricing columns on model_pricing_history after 0048.up.sql (count=%d, err=%v)", histModCols, err)
 	}
 	var a2aIsPublicExists bool
 	if err := pool.QueryRow(ctx, `
@@ -698,6 +710,9 @@ func TestPostgres_MigrationLifecycle_0001_to_0042(t *testing.T) {
 	liveVK, err := pgRepo.GetVirtualKeyByID(ctx, "vk_live_staged_1")
 	if err != nil || liveVK.StagedKeyDEK != "live-new-staged-dek" {
 		t.Fatalf("expected live staged_key_dek updated, got vk=%+v err=%v", liveVK, err)
+	}
+	if liveVK.CreatedAt.IsZero() {
+		t.Fatalf("expected non-zero CreatedAt from Postgres GetVirtualKeyByID, got %v", liveVK.CreatedAt)
 	}
 
 	// Verify 0036 production routing hardening columns & reversible rollback/reapply.

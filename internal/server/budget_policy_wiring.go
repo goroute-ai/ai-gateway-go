@@ -250,6 +250,16 @@ func (s *GatewayServer) acquireQuotaUsingEstimator(ctx context.Context, id *doma
 		if err != nil {
 			return nil, nil, requestBudgetEstimateError(err)
 		}
+		if reserve == 0 && s.zeroCostAdmissionAllowed() {
+			// Budget-neutral admission for attested all-zero-rate models: strip monetary
+			// budget ceilings while continuing to enforce RPM, TPM, concurrency, and RBAC.
+			effID = finops.WithoutBudgetLimits(effID)
+			extDescriptors = finops.WithoutDescriptorBudgets(extDescriptors)
+			legacyHasBudget = false
+			needsBudget = false
+		}
+	}
+	if needsBudget {
 		if qState := requestQuotaStateFromContext(ctx); qState != nil {
 			if qState.SettlementID == "" || qState.SettlementRequestID != requestID {
 				qState.SettlementID = uuid.NewString()
@@ -434,6 +444,9 @@ func requestBudgetEstimateError(err error) error {
 	if errors.Is(err, errBudgetPricingUnverified) {
 		return &domain.GatewayError{StatusCode: http.StatusForbidden, Type: domain.ErrorTypeBudgetExceeded, Code: "pricing_unknown_budget_restricted", Message: "Budgeted requests require known model pricing"}
 	}
+	if errors.Is(err, errModalityPricingMissing) {
+		return &domain.GatewayError{StatusCode: http.StatusServiceUnavailable, Type: domain.ErrorTypeBudgetExceeded, Code: "modality_pricing_missing", Message: err.Error()}
+	}
 	return &domain.GatewayError{StatusCode: http.StatusServiceUnavailable, Type: domain.ErrorTypeBudgetExceeded, Code: "budget_estimate_unavailable", Message: "A safe upper-bound cost could not be calculated before dispatch"}
 }
 
@@ -490,10 +503,13 @@ func (s *GatewayServer) acquireModalityQuotaWithThrottle(ctx context.Context, id
 		}
 		reserve, ok := estimator(gm)
 		if !ok {
-			return 0, errors.New("modality cost estimate unavailable")
+			return 0, fmt.Errorf("%w: model %q lacks verified modality pricing (configure via POST /admin/v1/catalogue/pricing)", errModalityPricingMissing, model)
 		}
-		// A free, verified modality still needs a positive reservation to exercise
-		// the budget admission path. Reconciliation records the actual zero cost.
+		if reserve == 0 && finops.IsAttestedZeroCost(gm) && s.zeroCostAdmissionAllowed() {
+			return 0, nil
+		}
+		// Non-zero-rate modalities (or zero-cost when attested_zero_cost_admission=deny)
+		// reserve at least 1 micro-dollar to exercise the budget admission path.
 		return max(1, reserve), nil
 	}
 	release, meta, throttled, err := s.acquireQuotaWithThrottleUsingEstimator(ctx, id, model, rateTokens, 0, requestID, estimate)

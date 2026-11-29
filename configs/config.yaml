@@ -49,6 +49,7 @@ finops:
   batch_size: 250
   flush_interval: 500ms
   worker_count: 2
+  attested_zero_cost_admission: "allow"
 
 discovery:
   enabled: true
@@ -93,6 +94,9 @@ a2a:
   max_task_lifespan: 24h
   stream_buffer_capacity: 256
   stream_publish_interval: 50ms
+  stream_idle_timeout: 120s
+  stream_max_duration: 15m
+  stream_outbound_guardrails: "incremental"
   max_push_retries: 5
   signing_key_id: "gw-a2a-signer-v1"
   allowed_signing_algs:

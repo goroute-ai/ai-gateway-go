@@ -584,28 +584,34 @@ func (s *GatewayServer) streamAnthropicMessages(
 		CacheHit:         false,
 	})
 
+	var msgProvenance string
+	if gm != nil {
+		msgProvenance = gm.PricingProvenanceSource
+	}
 	if s.spendWorker != nil {
 		if err := s.spendWorker.Record(r.Context(), enrichSpendEventFromContext(r.Context(), domain.SpendEvent{
-			RequestID:      reqID,
-			TraceID:        traceID,
-			OrgID:          idCtx.OrgID,
-			TeamID:         idCtx.TeamID,
-			UserID:         idCtx.UserID,
-			VirtualKeyID:   idCtx.VirtualKeyID,
-			Endpoint:       r.URL.Path,
-			RequestedModel: chatReq.Model,
-			ResolvedModel:  resolvedModel,
-			Provider:       provider,
-			DeploymentID:   depID,
-			PricingVersion: pricingVer,
-			Usage:          finalUsage,
-			CostMicros:     costMicros,
-			LatencyMs:      latMs,
-			StatusCode:     http.StatusOK,
-			CacheHit:       false,
-			IsStream:       true,
-			Modality:       domain.ModalityChat,
-			CreatedAt:      time.Now().UTC(),
+			RequestID:               reqID,
+			TraceID:                 traceID,
+			OrgID:                   idCtx.OrgID,
+			TeamID:                  idCtx.TeamID,
+			UserID:                  idCtx.UserID,
+			VirtualKeyID:            idCtx.VirtualKeyID,
+			Endpoint:                r.URL.Path,
+			RequestedModel:          chatReq.Model,
+			ResolvedModel:           resolvedModel,
+			Provider:                provider,
+			DeploymentID:            depID,
+			PricingVersion:          pricingVer,
+			PricingStatus:           domain.ResolvePricingStatus(gm),
+			PricingProvenanceSource: msgProvenance,
+			Usage:                   finalUsage,
+			CostMicros:              costMicros,
+			LatencyMs:               latMs,
+			StatusCode:              http.StatusOK,
+			CacheHit:                false,
+			IsStream:                true,
+			Modality:                domain.ModalityChat,
+			CreatedAt:               time.Now().UTC(),
 		})); err != nil {
 			fmt.Fprintf(w, "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"server_error\",\"message\":\"unable to persist request accounting\"}}\n\n")
 			flusher.Flush()

@@ -10,17 +10,19 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/logger"
+	catalog "github.com/goroute-ai/ai-gateway-go/internal/modelcatalog"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 	"github.com/redis/go-redis/v9"
 )
 
 // SyncReport summarizes an Automated Model Discovery run.
 type SyncReport struct {
-	TotalDiscovered int       `json:"total_discovered"`
-	NewModels       []string  `json:"new_models"`
-	UpdatedModels   []string  `json:"updated_models"`
-	Errors          []string  `json:"errors,omitempty"`
-	SyncedAt        time.Time `json:"synced_at"`
+	TotalDiscovered        int       `json:"total_discovered"`
+	NewModels              []string  `json:"new_models"`
+	UpdatedModels          []string  `json:"updated_models"`
+	PreservedVerifiedCount int       `json:"preserved_verified_count"`
+	Errors                 []string  `json:"errors,omitempty"`
+	SyncedAt               time.Time `json:"synced_at"`
 }
 
 // DiscoveryWorker periodically polls upstream provider `/models` endpoints, normalizes metadata,
@@ -158,15 +160,11 @@ func (w *DiscoveryWorker) SyncNow(ctx context.Context) (*SyncReport, error) {
 			report.TotalDiscovered++
 			enriched := EnrichDiscoveredModel(dm, w.autoApprove)
 			if prev, exists := existingMap[enriched.ID]; exists {
-				// Preserve existing pricing if already customized
-				if prev.InputCostMicrosPer1M > 0 {
-					enriched.InputCostMicrosPer1M = prev.InputCostMicrosPer1M
+				var preserved bool
+				enriched, preserved = catalog.MergeForUpsert(prev, enriched)
+				if preserved {
+					report.PreservedVerifiedCount++
 				}
-				if prev.OutputCostMicrosPer1M > 0 {
-					enriched.OutputCostMicrosPer1M = prev.OutputCostMicrosPer1M
-				}
-				enriched.LifecycleStatus = prev.LifecycleStatus
-				enriched.DiscoveredAt = prev.DiscoveredAt
 				report.UpdatedModels = append(report.UpdatedModels, enriched.ID)
 			} else {
 				report.NewModels = append(report.NewModels, enriched.ID)

@@ -231,16 +231,19 @@ func TestLiveStack_ModalityCompatAndOperationEnforcement(t *testing.T) {
 		t.Fatalf("expected 403 for unverified-chat with active budget, got %d: %s", resp.StatusCode, string(raw))
 	}
 
+	// Moderations are supported for budgeted callers; using a
+	// chat-only model (gpt-4o-mini) on /v1/moderations fails with 400 unsupported_operation
+	// rather than a blanket 503 budget_estimate_unavailable.
 	var errBody map[string]any
 	resp, raw = h.doJSON(http.MethodPost, "/v1/moderations", apiHeaders, map[string]any{
 		"model": "gpt-4o-mini",
 		"input": "hello",
 	}, &errBody)
-	if resp.StatusCode != http.StatusServiceUnavailable {
-		t.Fatalf("expected 503 budget_estimate_unavailable for /v1/moderations, got %d: %s", resp.StatusCode, string(raw))
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 unsupported_operation for chat-only model on /v1/moderations, got %d: %s", resp.StatusCode, string(raw))
 	}
-	if errObj, _ := errBody["error"].(map[string]any); errObj == nil || errObj["code"] != "budget_estimate_unavailable" {
+	if errObj, _ := errBody["error"].(map[string]any); errObj == nil || errObj["code"] != "unsupported_operation" {
 		encoded, _ := json.Marshal(errBody)
-		t.Fatalf("expected budget_estimate_unavailable code, got %s", string(encoded))
+		t.Fatalf("expected unsupported_operation code, got %s", string(encoded))
 	}
 }

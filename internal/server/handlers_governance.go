@@ -623,8 +623,9 @@ func (s *GatewayServer) handleAdminBlockKey(w http.ResponseWriter, r *http.Reque
 	var req struct {
 		Reason string `json:"reason,omitempty"`
 	}
-	if r.Body != nil && r.ContentLength != 0 {
-		_ = decodeAdminJSON(w, r, &req)
+	if gwErr := decodeAdminJSONStrictOptional(w, r, &req); gwErr != nil {
+		domain.WriteHTTPError(w, gwErr)
+		return
 	}
 	actorID := "master_admin"
 	if op != nil && op.ActorID != "" {
@@ -1074,16 +1075,79 @@ func (s *GatewayServer) handleAdminRotateKEK(w http.ResponseWriter, r *http.Requ
 	}
 
 	var req struct {
-		NewMasterKey string `json:"new_master_key"`
+		NewMasterKey  string `json:"new_master_key"`
+		ForceUnstaged bool   `json:"force_unstaged,omitempty"`
 	}
-	if err := decodeAdminJSON(w, r, &req); err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusBadRequest, Type: domain.ErrorTypeInvalidRequest, Message: err.Error()})
+	if gwErr := decodeAdminJSONStrict(w, r, &req); gwErr != nil {
+		if gwErr.Code == "empty_request_body" {
+			gwErr.Message = "new_master_key (>= 32 chars or 64-hex) is required"
+		}
+		domain.WriteHTTPError(w, gwErr)
+		return
+	}
+	if strings.TrimSpace(req.NewMasterKey) == "" {
+		domain.WriteHTTPError(w, &domain.GatewayError{
+			StatusCode: http.StatusBadRequest,
+			Type:       domain.ErrorTypeInvalidRequest,
+			Code:       "invalid_master_key",
+			Message:    "new_master_key (>= 32 chars or 64-hex) is required",
+		})
 		return
 	}
 	newVault, err := auth.NewVault(req.NewMasterKey)
 	if err != nil {
 		domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusBadRequest, Type: domain.ErrorTypeInvalidRequest, Code: "invalid_master_key", Message: err.Error()})
 		return
+	}
+
+	candidateFP := newVault.Fingerprint()
+	dryRun := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("dry_run")), "true") || strings.TrimSpace(r.URL.Query().Get("dry_run")) == "1"
+	var stagingReport auth.KEKStagingReport
+	if s.kekCoordinator != nil {
+		stagingReport = s.kekCoordinator.CheckStaging(r.Context(), candidateFP)
+	} else {
+		stagingReport = auth.KEKStagingReport{
+			CandidateFingerprint: candidateFP,
+			LiveReplicas:         []string{"local"},
+			StagedReplicas:       []string{"local"},
+			MissingReplicas:      []string{},
+			AllStaged:            true,
+			Verified:             true,
+		}
+	}
+	if dryRun {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"dry_run": true,
+			"staging": stagingReport,
+		})
+		return
+	}
+	if !stagingReport.Verified && !req.ForceUnstaged {
+		domain.WriteHTTPError(w, &domain.GatewayError{
+			StatusCode:    http.StatusServiceUnavailable,
+			Type:          domain.ErrorTypeServer,
+			Code:          "kek_staging_unverifiable",
+			Message:       "Unable to verify replica KEK staging state from Redis; retry once Redis is reachable or pass force_unstaged=true",
+			RetryAfterSec: 5,
+		})
+		return
+	}
+	if !stagingReport.AllStaged && !req.ForceUnstaged {
+		domain.WriteHTTPError(w, &domain.GatewayError{
+			StatusCode: http.StatusConflict,
+			Type:       domain.ErrorTypeInvalidRequest,
+			Code:       "kek_not_staged",
+			Message:    fmt.Sprintf("new KEK fingerprint %s is not staged on live replicas %v; stage in previous_master_encryption_keys first or pass force_unstaged=true", candidateFP, stagingReport.MissingReplicas),
+		})
+		return
+	}
+	if req.ForceUnstaged && (!stagingReport.Verified || !stagingReport.AllStaged) {
+		s.audit(r.Context(), "", "security.kek.rotate.forced", "vault_kek", candidateFP, map[string]any{
+			"verified":         stagingReport.Verified,
+			"all_staged":       stagingReport.AllStaged,
+			"missing_replicas": stagingReport.MissingReplicas,
+			"check_error":      stagingReport.CheckError,
+		})
 	}
 
 	var rotSummary storage.KEKRotationSummary
@@ -1261,17 +1325,32 @@ func (s *GatewayServer) handleAdminRotateKEK(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	actorID := "platform_admin"
+	if op != nil && op.ActorID != "" {
+		actorID = op.ActorID
+	}
+	kekState, _ := auth.RecordAuthoritativeKEKState(r.Context(), s.repo, candidateFP, actorID)
+
 	podID := ""
 	if s.keyRotation != nil {
 		podID = s.keyRotation.PodID()
 	}
+	if s.kekCoordinator != nil {
+		s.kekCoordinator.HandleRotationEvent(r.Context(), candidateFP)
+	}
 	if s.redisFabric != nil {
+		// Broadcast ONLY the non-secret SHA-256 fingerprint — never raw key bytes.
 		s.redisFabric.PublishInvalidation(r.Context(), storage.InvalidationEvent{
-			Type:     "vault_kek_rotated",
-			EntityID: podID,
+			Type:       "vault_kek_rotated",
+			EntityType: "vault",
+			EntityID:   candidateFP,
 		})
 	}
 
+	kekVersion := 1
+	if kekState != nil && kekState.Version > 0 {
+		kekVersion = kekState.Version
+	}
 	summary := map[string]any{
 		"credentials_rewrapped":         rotSummary.CredentialsRewrapped,
 		"mcp_servers_rewrapped":         rotSummary.MCPServersRewrapped,
@@ -1279,12 +1358,18 @@ func (s *GatewayServer) handleAdminRotateKEK(w http.ResponseWriter, r *http.Requ
 		"guardrails_rewrapped":          rotSummary.GuardrailsRewrapped,
 		"staged_virtual_keys_rewrapped": rotSummary.StagedVirtualKeysRewrapped,
 		"source_pod":                    podID,
+		"active_fingerprint":            candidateFP,
+		"kek_version":                   kekVersion,
+		"force_unstaged":                req.ForceUnstaged,
 	}
 	s.auditWithDiff(r.Context(), "", "security.kek_rotated", "vault", "master_kek", summary, nil, summary)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status":           "rotated",
-		"rewrapped":        summary,
-		"multi_pod_notice": "Database DEKs rotated atomically and promoted locally; update master_encryption_key across peer gateway instances before restarting them.",
+		"status":             "rotated",
+		"active_fingerprint": candidateFP,
+		"kek_version":        kekVersion,
+		"staging":            stagingReport,
+		"rewrapped":          summary,
+		"multi_pod_notice":   "Database DEKs rotated atomically and active KEK fingerprint broadcast to peers; unstaged peers drain via /readyz until updated.",
 	})
 }
 
@@ -1579,12 +1664,18 @@ func (s *GatewayServer) handleSelfRotateKey(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	var req struct {
-		GracePeriodSec int64 `json:"grace_period_sec,omitempty"`
+		GracePeriodSec     int64  `json:"grace_period_sec,omitempty"`
+		GracePeriodSeconds *int64 `json:"grace_period_seconds,omitempty"`
 	}
-	if r.Body != nil && r.ContentLength != 0 {
-		_ = decodeAdminJSON(w, r, &req)
+	if gwErr := decodeAdminJSONStrictOptional(w, r, &req); gwErr != nil {
+		domain.WriteHTTPError(w, gwErr)
+		return
 	}
-	grace := time.Duration(req.GracePeriodSec) * time.Second
+	graceSec := req.GracePeriodSec
+	if req.GracePeriodSeconds != nil {
+		graceSec = *req.GracePeriodSeconds
+	}
+	grace := time.Duration(graceSec) * time.Second
 	if grace < 0 {
 		grace = 0
 	}

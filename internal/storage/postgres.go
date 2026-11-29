@@ -226,10 +226,22 @@ type PostgresRepository struct {
 	mem                      *MemoryRepository
 	lookupMu                 sync.Mutex
 	lookupCalls              map[string]*postgresLookupCall
+	pricingSummaryMu         sync.Mutex
+	pricingSummaryCache      GlobalModelPricingSummary
+	pricingSummaryAt         time.Time
+	pricingSummaryRebuilds   atomic.Uint64
 	subscriptionQueries      atomic.Uint64
 	emptySubscriptionQueries atomic.Uint64
 	guardrailQueries         atomic.Uint64
 	missingGuardrailQueries  atomic.Uint64
+}
+
+const postgresPricingSummaryTTL = 2 * time.Second
+
+func (p *PostgresRepository) invalidatePricingSummaryCache() {
+	p.pricingSummaryMu.Lock()
+	p.pricingSummaryAt = time.Time{}
+	p.pricingSummaryMu.Unlock()
 }
 
 // HasPostgresPool reports whether the repository is backed by a live PostgreSQL connection pool.
@@ -341,25 +353,56 @@ func (p *PostgresRepository) UpsertGlobalModel(ctx context.Context, m *domain.Gl
 			supports_vision = EXCLUDED.supports_vision,
 			supports_reasoning = EXCLUDED.supports_reasoning,
 			supports_embeddings = EXCLUDED.supports_embeddings,
-			input_cost_micros_per_1m = EXCLUDED.input_cost_micros_per_1m,
-			output_cost_micros_per_1m = EXCLUDED.output_cost_micros_per_1m,
-			cached_input_cost_micros_per_1m = EXCLUDED.cached_input_cost_micros_per_1m,
-			cache_write_cost_micros_per_1m = EXCLUDED.cache_write_cost_micros_per_1m,
-			reasoning_cost_micros_per_1m = EXCLUDED.reasoning_cost_micros_per_1m,
-			image_cost_micros_base = EXCLUDED.image_cost_micros_base,
-			image_cost_micros_hd = EXCLUDED.image_cost_micros_hd,
-			audio_stt_cost_micros_per_second = EXCLUDED.audio_stt_cost_micros_per_second,
-			audio_tts_cost_micros_per_1k_chars = EXCLUDED.audio_tts_cost_micros_per_1k_chars,
-			modality_pricing_json = EXCLUDED.modality_pricing_json,
-			pricing_version = EXCLUDED.pricing_version,
-			pricing_status = EXCLUDED.pricing_status,
-			pricing_provenance_source = EXCLUDED.pricing_provenance_source,
-			pricing_effective_date = EXCLUDED.pricing_effective_date,
+			input_cost_micros_per_1m = CASE
+				WHEN global_models.pricing_status IN ('verified','custom') AND EXCLUDED.pricing_status NOT IN ('verified','custom')
+				THEN global_models.input_cost_micros_per_1m ELSE EXCLUDED.input_cost_micros_per_1m END,
+			output_cost_micros_per_1m = CASE
+				WHEN global_models.pricing_status IN ('verified','custom') AND EXCLUDED.pricing_status NOT IN ('verified','custom')
+				THEN global_models.output_cost_micros_per_1m ELSE EXCLUDED.output_cost_micros_per_1m END,
+			cached_input_cost_micros_per_1m = CASE
+				WHEN global_models.pricing_status IN ('verified','custom') AND EXCLUDED.pricing_status NOT IN ('verified','custom')
+				THEN global_models.cached_input_cost_micros_per_1m ELSE EXCLUDED.cached_input_cost_micros_per_1m END,
+			cache_write_cost_micros_per_1m = CASE
+				WHEN global_models.pricing_status IN ('verified','custom') AND EXCLUDED.pricing_status NOT IN ('verified','custom')
+				THEN global_models.cache_write_cost_micros_per_1m ELSE EXCLUDED.cache_write_cost_micros_per_1m END,
+			reasoning_cost_micros_per_1m = CASE
+				WHEN global_models.pricing_status IN ('verified','custom') AND EXCLUDED.pricing_status NOT IN ('verified','custom')
+				THEN global_models.reasoning_cost_micros_per_1m ELSE EXCLUDED.reasoning_cost_micros_per_1m END,
+			image_cost_micros_base = CASE
+				WHEN global_models.pricing_status IN ('verified','custom') AND EXCLUDED.pricing_status NOT IN ('verified','custom')
+				THEN global_models.image_cost_micros_base ELSE EXCLUDED.image_cost_micros_base END,
+			image_cost_micros_hd = CASE
+				WHEN global_models.pricing_status IN ('verified','custom') AND EXCLUDED.pricing_status NOT IN ('verified','custom')
+				THEN global_models.image_cost_micros_hd ELSE EXCLUDED.image_cost_micros_hd END,
+			audio_stt_cost_micros_per_second = CASE
+				WHEN global_models.pricing_status IN ('verified','custom') AND EXCLUDED.pricing_status NOT IN ('verified','custom')
+				THEN global_models.audio_stt_cost_micros_per_second ELSE EXCLUDED.audio_stt_cost_micros_per_second END,
+			audio_tts_cost_micros_per_1k_chars = CASE
+				WHEN global_models.pricing_status IN ('verified','custom') AND EXCLUDED.pricing_status NOT IN ('verified','custom')
+				THEN global_models.audio_tts_cost_micros_per_1k_chars ELSE EXCLUDED.audio_tts_cost_micros_per_1k_chars END,
+			modality_pricing_json = CASE
+				WHEN global_models.pricing_status IN ('verified','custom') AND EXCLUDED.pricing_status NOT IN ('verified','custom')
+				THEN global_models.modality_pricing_json ELSE EXCLUDED.modality_pricing_json END,
+			pricing_version = CASE
+				WHEN global_models.pricing_status IN ('verified','custom') AND EXCLUDED.pricing_status NOT IN ('verified','custom')
+				THEN global_models.pricing_version ELSE EXCLUDED.pricing_version END,
+			pricing_status = CASE
+				WHEN global_models.pricing_status IN ('verified','custom') AND EXCLUDED.pricing_status NOT IN ('verified','custom')
+				THEN global_models.pricing_status ELSE EXCLUDED.pricing_status END,
+			pricing_provenance_source = CASE
+				WHEN global_models.pricing_status IN ('verified','custom') AND EXCLUDED.pricing_status NOT IN ('verified','custom')
+				THEN global_models.pricing_provenance_source ELSE EXCLUDED.pricing_provenance_source END,
+			pricing_effective_date = CASE
+				WHEN global_models.pricing_status IN ('verified','custom') AND EXCLUDED.pricing_status NOT IN ('verified','custom')
+				THEN global_models.pricing_effective_date ELSE EXCLUDED.pricing_effective_date END,
 			quality_tier = EXCLUDED.quality_tier,
 			lifecycle_status = EXCLUDED.lifecycle_status,
 			deprecation_date = EXCLUDED.deprecation_date,
 			capabilities = EXCLUDED.capabilities,
-			supported_operations = EXCLUDED.supported_operations,
+			supported_operations = CASE
+				WHEN global_models.pricing_status IN ('verified','custom') AND EXCLUDED.pricing_status NOT IN ('verified','custom')
+					AND jsonb_array_length(COALESCE(global_models.supported_operations, '[]'::jsonb)) > 0
+				THEN global_models.supported_operations ELSE EXCLUDED.supported_operations END,
 			supports_inference = EXCLUDED.supports_inference,
 			updated_at = NOW()`
 	pv := m.PricingVersion
@@ -378,7 +421,230 @@ func (p *PostgresRepository) UpsertGlobalModel(ctx context.Context, m *domain.Gl
 		m.PricingEffectiveDate, m.QualityTier, string(m.LifecycleStatus), m.DeprecationDate, capsJSON, opsJSON,
 		m.SupportsInference,
 	)
+	if err != nil {
+		return mapUniqueViolation(err, fmt.Sprintf("global model (%s, %s)", m.Provider, m.ModelName))
+	}
+	p.invalidatePricingSummaryCache()
+	return nil
+}
+
+// CatalogueModelRepository provides atomic catalogue model creation and update
+// operations that persist versioned model_pricing_history rows alongside global_models.
+type CatalogueModelRepository interface {
+	CreateCatalogueModel(ctx context.Context, gm *domain.GlobalModel, changedBy string) (*domain.GlobalModel, error)
+	UpdateCatalogueModel(ctx context.Context, gm *domain.GlobalModel, changedBy string) (*domain.GlobalModel, error)
+}
+
+func insertPricingHistoryTx(ctx context.Context, tx pgx.Tx, gm *domain.GlobalModel, changedBy string) error {
+	if changedBy == "" {
+		changedBy = "admin"
+	}
+	_, err := tx.Exec(ctx, `
+		INSERT INTO model_pricing_history (
+			id, global_model_id, pricing_version,
+			input_cost_micros_per_1m, output_cost_micros_per_1m,
+			cached_input_cost_micros_per_1m, reasoning_cost_micros_per_1m,
+			image_cost_micros_base, image_cost_micros_hd,
+			audio_stt_cost_micros_per_second, audio_tts_cost_micros_per_1k_chars,
+			pricing_status, pricing_provenance_source, changed_by, effective_from
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,NOW())`,
+		uuid.NewString(), gm.ID, gm.PricingVersion,
+		gm.InputCostMicrosPer1M, gm.OutputCostMicrosPer1M,
+		gm.CachedInputCostMicrosPer1M, gm.ReasoningCostMicrosPer1M,
+		gm.ImageCostMicrosBase, gm.ImageCostMicrosHD,
+		gm.AudioSTTCostMicrosPerSecond, gm.AudioTTSCostMicrosPer1KChars,
+		string(gm.PricingStatus), gm.PricingProvenanceSource, changedBy,
+	)
 	return err
+}
+
+// CreateCatalogueModel atomically inserts a new GlobalModel and, for attested
+// verified/custom pricing, records version 1 in model_pricing_history.
+func (p *PostgresRepository) CreateCatalogueModel(ctx context.Context, m *domain.GlobalModel, changedBy string) (*domain.GlobalModel, error) {
+	if p.pool == nil {
+		return p.mem.CreateCatalogueModel(ctx, m, changedBy)
+	}
+	if m == nil {
+		return nil, errors.New("global model is required")
+	}
+	cp := *m
+	if cp.ID == "" {
+		cp.ID = fmt.Sprintf("%s/%s", cp.Provider, cp.ModelName)
+	}
+	if cp.PricingVersion <= 0 {
+		cp.PricingVersion = 1
+	}
+	cp.PricingStatus = domain.ResolvePricingStatus(&cp)
+	capsJSON, _ := json.Marshal(cp.Capabilities)
+	if len(capsJSON) == 0 || string(capsJSON) == "null" {
+		capsJSON = []byte("{}")
+	}
+	opsJSON, _ := json.Marshal(cp.SupportedOperations)
+	if len(opsJSON) == 0 || string(opsJSON) == "null" {
+		opsJSON = []byte("[]")
+	}
+	modPricingJSON, _ := json.Marshal(cp.ModalityPricingJSON)
+	if len(modPricingJSON) == 0 || string(modPricingJSON) == "null" {
+		modPricingJSON = []byte("{}")
+	}
+
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin create catalogue model tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	const q = `
+		INSERT INTO global_models (
+			id, provider, model_name, display_name, max_input_tokens, max_output_tokens,
+			supports_streaming, supports_tools, supports_vision, supports_reasoning, supports_embeddings,
+			input_cost_micros_per_1m, output_cost_micros_per_1m, cached_input_cost_micros_per_1m,
+			cache_write_cost_micros_per_1m, reasoning_cost_micros_per_1m,
+			image_cost_micros_base, image_cost_micros_hd,
+			audio_stt_cost_micros_per_second, audio_tts_cost_micros_per_1k_chars, modality_pricing_json,
+			pricing_version, pricing_status, pricing_provenance_source,
+			pricing_effective_date, quality_tier, lifecycle_status, deprecation_date, capabilities, supported_operations,
+			supports_inference, discovered_at, updated_at
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,NOW(),NOW())`
+	if _, err := tx.Exec(ctx, q,
+		cp.ID, string(cp.Provider), cp.ModelName, cp.DisplayName, cp.MaxInputTokens, cp.MaxOutputTokens,
+		cp.SupportsStreaming, cp.SupportsTools, cp.SupportsVision, cp.SupportsReasoning, cp.SupportsEmbeddings,
+		cp.InputCostMicrosPer1M, cp.OutputCostMicrosPer1M, cp.CachedInputCostMicrosPer1M,
+		cp.CacheWriteCostMicrosPer1M, cp.ReasoningCostMicrosPer1M,
+		cp.ImageCostMicrosBase, cp.ImageCostMicrosHD,
+		cp.AudioSTTCostMicrosPerSecond, cp.AudioTTSCostMicrosPer1KChars, modPricingJSON,
+		cp.PricingVersion, string(cp.PricingStatus), cp.PricingProvenanceSource,
+		cp.PricingEffectiveDate, cp.QualityTier, string(cp.LifecycleStatus), cp.DeprecationDate, capsJSON, opsJSON,
+		cp.SupportsInference,
+	); err != nil {
+		return nil, mapUniqueViolation(err, fmt.Sprintf("global model (%s, %s)", cp.Provider, cp.ModelName))
+	}
+
+	if cp.PricingStatus == domain.PricingStatusVerified || cp.PricingStatus == domain.PricingStatusCustom {
+		if err := insertPricingHistoryTx(ctx, tx, &cp, changedBy); err != nil {
+			return nil, fmt.Errorf("insert model_pricing_history v1 %s: %w", cp.ID, err)
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("commit create catalogue model tx %s: %w", cp.ID, err)
+	}
+	_, _ = p.mem.CreateCatalogueModel(ctx, &cp, changedBy)
+	p.invalidatePricingSummaryCache()
+	return &cp, nil
+}
+
+// UpdateCatalogueModel atomically updates an existing GlobalModel, increments
+// PricingVersion and writes a model_pricing_history row whenever any priced field,
+// status, or provenance changed, and maps unique constraint violations to ErrConflict.
+func (p *PostgresRepository) UpdateCatalogueModel(ctx context.Context, m *domain.GlobalModel, changedBy string) (*domain.GlobalModel, error) {
+	if p.pool == nil {
+		return p.mem.UpdateCatalogueModel(ctx, m, changedBy)
+	}
+	if m == nil || strings.TrimSpace(m.ID) == "" {
+		return nil, errors.New("global model id is required")
+	}
+	before, err := p.GetGlobalModel(ctx, m.ID)
+	if err != nil || before == nil {
+		return nil, ErrNotFound
+	}
+	next := *m
+	next.PricingStatus = domain.ResolvePricingStatus(&next)
+	pricingChanged := domain.PricingChanged(before, &next)
+	if next.PricingVersion <= 0 {
+		next.PricingVersion = before.PricingVersion
+		if next.PricingVersion <= 0 {
+			next.PricingVersion = 1
+		}
+	}
+	if pricingChanged {
+		next.PricingVersion = before.PricingVersion + 1
+		if next.PricingVersion <= 0 {
+			next.PricingVersion = 1
+		}
+	}
+
+	capsJSON, _ := json.Marshal(next.Capabilities)
+	if len(capsJSON) == 0 || string(capsJSON) == "null" {
+		capsJSON = []byte("{}")
+	}
+	opsJSON, _ := json.Marshal(next.SupportedOperations)
+	if len(opsJSON) == 0 || string(opsJSON) == "null" {
+		opsJSON = []byte("[]")
+	}
+	modPricingJSON, _ := json.Marshal(next.ModalityPricingJSON)
+	if len(modPricingJSON) == 0 || string(modPricingJSON) == "null" {
+		modPricingJSON = []byte("{}")
+	}
+
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin update catalogue model tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	const q = `
+		UPDATE global_models SET
+			provider = $2,
+			model_name = $3,
+			display_name = $4,
+			max_input_tokens = $5,
+			max_output_tokens = $6,
+			supports_streaming = $7,
+			supports_tools = $8,
+			supports_vision = $9,
+			supports_reasoning = $10,
+			supports_embeddings = $11,
+			input_cost_micros_per_1m = $12,
+			output_cost_micros_per_1m = $13,
+			cached_input_cost_micros_per_1m = $14,
+			cache_write_cost_micros_per_1m = $15,
+			reasoning_cost_micros_per_1m = $16,
+			image_cost_micros_base = $17,
+			image_cost_micros_hd = $18,
+			audio_stt_cost_micros_per_second = $19,
+			audio_tts_cost_micros_per_1k_chars = $20,
+			modality_pricing_json = $21,
+			pricing_version = $22,
+			pricing_status = $23,
+			pricing_provenance_source = $24,
+			pricing_effective_date = $25,
+			quality_tier = $26,
+			lifecycle_status = $27,
+			deprecation_date = $28,
+			capabilities = $29,
+			supported_operations = $30,
+			supports_inference = $31,
+			updated_at = NOW()
+		WHERE id = $1`
+	tag, err := tx.Exec(ctx, q,
+		next.ID, string(next.Provider), next.ModelName, next.DisplayName, next.MaxInputTokens, next.MaxOutputTokens,
+		next.SupportsStreaming, next.SupportsTools, next.SupportsVision, next.SupportsReasoning, next.SupportsEmbeddings,
+		next.InputCostMicrosPer1M, next.OutputCostMicrosPer1M, next.CachedInputCostMicrosPer1M,
+		next.CacheWriteCostMicrosPer1M, next.ReasoningCostMicrosPer1M,
+		next.ImageCostMicrosBase, next.ImageCostMicrosHD,
+		next.AudioSTTCostMicrosPerSecond, next.AudioTTSCostMicrosPer1KChars, modPricingJSON,
+		next.PricingVersion, string(next.PricingStatus), next.PricingProvenanceSource,
+		next.PricingEffectiveDate, next.QualityTier, string(next.LifecycleStatus), next.DeprecationDate, capsJSON, opsJSON,
+		next.SupportsInference,
+	)
+	if err != nil {
+		return nil, mapUniqueViolation(err, fmt.Sprintf("global model (%s, %s)", next.Provider, next.ModelName))
+	}
+	if tag.RowsAffected() == 0 {
+		return nil, ErrNotFound
+	}
+	if pricingChanged {
+		if err := insertPricingHistoryTx(ctx, tx, &next, changedBy); err != nil {
+			return nil, fmt.Errorf("insert model_pricing_history %s: %w", next.ID, err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("commit update catalogue model tx %s: %w", next.ID, err)
+	}
+	_, _ = p.mem.UpdateCatalogueModel(ctx, &next, changedBy)
+	p.invalidatePricingSummaryCache()
+	return &next, nil
 }
 
 const globalModelSelectCols = `id, provider, model_name, display_name, max_input_tokens, max_output_tokens, supports_streaming, supports_tools, supports_vision, supports_reasoning, supports_embeddings, input_cost_micros_per_1m, output_cost_micros_per_1m, cached_input_cost_micros_per_1m, cache_write_cost_micros_per_1m, reasoning_cost_micros_per_1m, image_cost_micros_base, image_cost_micros_hd, audio_stt_cost_micros_per_second, audio_tts_cost_micros_per_1k_chars, COALESCE(modality_pricing_json, '{}'::jsonb), pricing_version, COALESCE(pricing_status, 'unknown'), COALESCE(pricing_provenance_source, ''), COALESCE(pricing_effective_date, ''), COALESCE(quality_tier, 0), lifecycle_status, deprecation_date, COALESCE(capabilities, '{}'::jsonb), COALESCE(supported_operations, '[]'::jsonb), supports_inference`
@@ -511,24 +777,109 @@ func (p *PostgresRepository) GlobalModelCatalogSize() int {
 }
 
 func (p *PostgresRepository) GetGlobalModelPricingSummary(ctx context.Context) (GlobalModelPricingSummary, error) {
-	return p.mem.GetGlobalModelPricingSummary(ctx)
+	if p.pool == nil {
+		return p.mem.GetGlobalModelPricingSummary(ctx)
+	}
+	p.pricingSummaryMu.Lock()
+	if !p.pricingSummaryAt.IsZero() && time.Since(p.pricingSummaryAt) < postgresPricingSummaryTTL {
+		cached := p.pricingSummaryCache
+		cached.Rebuilt = false
+		p.pricingSummaryMu.Unlock()
+		return cached, nil
+	}
+	p.pricingSummaryMu.Unlock()
+
+	const q = `
+		SELECT
+			COUNT(*)::int,
+			COUNT(*) FILTER (WHERE pricing_status IN ('verified','custom'))::int,
+			COALESCE(MAX(input_cost_micros_per_1m) FILTER (WHERE pricing_status IN ('verified','custom')), 0),
+			COALESCE(MAX(cached_input_cost_micros_per_1m) FILTER (WHERE pricing_status IN ('verified','custom')), 0),
+			COALESCE(MAX(cache_write_cost_micros_per_1m) FILTER (WHERE pricing_status IN ('verified','custom')), 0),
+			COALESCE(MAX(output_cost_micros_per_1m) FILTER (WHERE pricing_status IN ('verified','custom')), 0),
+			COALESCE(MAX(reasoning_cost_micros_per_1m) FILTER (WHERE pricing_status IN ('verified','custom')), 0),
+			COALESCE(MAX(max_output_tokens) FILTER (WHERE pricing_status IN ('verified','custom')), 0)
+		FROM global_models`
+
+	var summary GlobalModelPricingSummary
+	if err := p.pool.QueryRow(ctx, q).Scan(
+		&summary.CatalogSize,
+		&summary.PricedModelCount,
+		&summary.InputCostMicrosPer1M,
+		&summary.CachedInputCostMicrosPer1M,
+		&summary.CacheWriteCostMicrosPer1M,
+		&summary.OutputCostMicrosPer1M,
+		&summary.ReasoningCostMicrosPer1M,
+		&summary.MaxOutputTokens,
+	); err != nil {
+		return GlobalModelPricingSummary{}, fmt.Errorf("query global model pricing summary: %w", err)
+	}
+	summary.HasPricedModels = summary.PricedModelCount > 0
+	summary.Rebuilt = true
+
+	p.pricingSummaryMu.Lock()
+	p.pricingSummaryCache = summary
+	p.pricingSummaryAt = time.Now()
+	p.pricingSummaryMu.Unlock()
+	p.pricingSummaryRebuilds.Add(1)
+	return summary, nil
 }
 
 func (p *PostgresRepository) PricingSummaryRebuilds() uint64 {
-	return p.mem.PricingSummaryRebuilds()
+	if p.pool == nil {
+		return p.mem.PricingSummaryRebuilds()
+	}
+	return p.pricingSummaryRebuilds.Load()
 }
 
 func (p *PostgresRepository) UpdateModelPricing(ctx context.Context, modelID string, inputMicros, outputMicros, cachedMicros, reasoningMicros int64, status domain.PricingStatus, provenance, effectiveDate, changedBy string) (*domain.GlobalModel, error) {
-	if p.pool != nil {
-		if _, err := p.GetGlobalModel(ctx, modelID); err != nil {
-			_, _ = p.ListGlobalModelsByName(ctx, "", modelID)
-		}
+	if p.pool == nil {
+		return p.mem.UpdateModelPricing(ctx, modelID, inputMicros, outputMicros, cachedMicros, reasoningMicros, status, provenance, effectiveDate, changedBy)
 	}
-	gm, err := p.mem.UpdateModelPricing(ctx, modelID, inputMicros, outputMicros, cachedMicros, reasoningMicros, status, provenance, effectiveDate, changedBy)
+	existing, err := p.GetGlobalModel(ctx, modelID)
 	if err != nil {
-		return nil, err
+		matches, listErr := p.ListGlobalModelsByName(ctx, "", modelID)
+		if listErr != nil || len(matches) == 0 {
+			return nil, ErrNotFound
+		}
+		existing = matches[0]
 	}
-	_, _ = p.pool.Exec(ctx, `
+
+	next := *existing
+	next.PricingVersion++
+	if next.PricingVersion <= 0 {
+		next.PricingVersion = 1
+	}
+	next.InputCostMicrosPer1M = inputMicros
+	next.OutputCostMicrosPer1M = outputMicros
+	if cachedMicros >= 0 {
+		next.CachedInputCostMicrosPer1M = cachedMicros
+	}
+	if reasoningMicros >= 0 {
+		next.ReasoningCostMicrosPer1M = reasoningMicros
+	}
+	if status != "" {
+		next.PricingStatus = status
+	} else {
+		next.PricingStatus = domain.PricingStatusVerified
+	}
+	if provenance != "" {
+		next.PricingProvenanceSource = provenance
+	}
+	if effectiveDate != "" {
+		next.PricingEffectiveDate = effectiveDate
+	}
+	if changedBy == "" {
+		changedBy = "admin"
+	}
+
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin pricing update tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	tag, err := tx.Exec(ctx, `
 		UPDATE global_models SET
 			pricing_version = $2,
 			input_cost_micros_per_1m = $3,
@@ -540,23 +891,124 @@ func (p *PostgresRepository) UpdateModelPricing(ctx context.Context, modelID str
 			pricing_effective_date = $9,
 			updated_at = NOW()
 		WHERE id = $1`,
-		gm.ID, gm.PricingVersion, gm.InputCostMicrosPer1M, gm.OutputCostMicrosPer1M, gm.CachedInputCostMicrosPer1M, gm.ReasoningCostMicrosPer1M,
-		string(gm.PricingStatus), gm.PricingProvenanceSource, gm.PricingEffectiveDate,
+		next.ID, next.PricingVersion, next.InputCostMicrosPer1M, next.OutputCostMicrosPer1M, next.CachedInputCostMicrosPer1M, next.ReasoningCostMicrosPer1M,
+		string(next.PricingStatus), next.PricingProvenanceSource, next.PricingEffectiveDate,
 	)
-	histID := uuid.NewString()
-	_, _ = p.pool.Exec(ctx, `
-		INSERT INTO model_pricing_history (
-			id, global_model_id, pricing_version, input_cost_micros_per_1m, output_cost_micros_per_1m,
-			cached_input_cost_micros_per_1m, reasoning_cost_micros_per_1m, pricing_status, pricing_provenance_source, changed_by, effective_from
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,NOW())`,
-		histID, gm.ID, gm.PricingVersion, gm.InputCostMicrosPer1M, gm.OutputCostMicrosPer1M,
-		gm.CachedInputCostMicrosPer1M, gm.ReasoningCostMicrosPer1M, string(gm.PricingStatus), gm.PricingProvenanceSource, changedBy,
-	)
+	if err != nil {
+		return nil, fmt.Errorf("update global_models pricing %s: %w", next.ID, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return nil, ErrNotFound
+	}
+
+	if err := insertPricingHistoryTx(ctx, tx, &next, changedBy); err != nil {
+		return nil, fmt.Errorf("insert model_pricing_history %s: %w", next.ID, err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("commit pricing update tx %s: %w", next.ID, err)
+	}
+
+	// Synchronize in-memory projection only after PostgreSQL commit succeeds.
+	gm, memErr := p.mem.UpdateModelPricing(ctx, next.ID, inputMicros, outputMicros, cachedMicros, reasoningMicros, next.PricingStatus, next.PricingProvenanceSource, next.PricingEffectiveDate, changedBy)
+	if memErr != nil {
+		_ = p.mem.UpsertGlobalModel(ctx, &next)
+		gm = &next
+	}
+	p.invalidatePricingSummaryCache()
 	return gm, nil
 }
 
 func (p *PostgresRepository) ListModelPricingHistory(ctx context.Context, modelID string) ([]*domain.ModelPricingHistory, error) {
-	return p.mem.ListModelPricingHistory(ctx, modelID)
+	if p.pool == nil {
+		return p.mem.ListModelPricingHistory(ctx, modelID)
+	}
+	const q = `
+		SELECT h.id, h.global_model_id, h.pricing_version,
+		       h.input_cost_micros_per_1m, h.output_cost_micros_per_1m,
+		       h.cached_input_cost_micros_per_1m, h.reasoning_cost_micros_per_1m,
+		       COALESCE(h.image_cost_micros_base, 0), COALESCE(h.image_cost_micros_hd, 0),
+		       COALESCE(h.audio_stt_cost_micros_per_second, 0), COALESCE(h.audio_tts_cost_micros_per_1k_chars, 0),
+		       COALESCE(h.pricing_status, 'unknown'), COALESCE(h.pricing_provenance_source, ''),
+		       h.changed_by, h.effective_from
+		FROM model_pricing_history h
+		LEFT JOIN global_models gm ON gm.id = h.global_model_id
+		WHERE h.global_model_id = $1 OR gm.model_name = $1
+		ORDER BY h.pricing_version DESC, h.effective_from DESC
+		LIMIT 100`
+	rows, err := p.pool.Query(ctx, q, modelID)
+	if err != nil {
+		return nil, fmt.Errorf("query model_pricing_history %s: %w", modelID, err)
+	}
+	defer rows.Close()
+	out := make([]*domain.ModelPricingHistory, 0)
+	for rows.Next() {
+		var h domain.ModelPricingHistory
+		var status string
+		if err := rows.Scan(
+			&h.ID, &h.GlobalModelID, &h.PricingVersion,
+			&h.InputCostMicrosPer1M, &h.OutputCostMicrosPer1M,
+			&h.CachedInputCostMicrosPer1M, &h.ReasoningCostMicrosPer1M,
+			&h.ImageCostMicrosBase, &h.ImageCostMicrosHD,
+			&h.AudioSTTCostMicrosPerSecond, &h.AudioTTSCostMicrosPer1KChars,
+			&status, &h.PricingProvenanceSource,
+			&h.ChangedBy, &h.EffectiveFrom,
+		); err != nil {
+			return nil, fmt.Errorf("scan model_pricing_history: %w", err)
+		}
+		h.PricingStatus = domain.PricingStatus(status)
+		out = append(out, &h)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate model_pricing_history: %w", err)
+	}
+	return out, nil
+}
+
+// GetKEKState loads the authoritative active Vault KEK fingerprint from PostgreSQL.
+func (p *PostgresRepository) GetKEKState(ctx context.Context) (*domain.KEKState, error) {
+	if p.pool == nil {
+		return p.mem.GetKEKState(ctx)
+	}
+	var st domain.KEKState
+	err := p.pool.QueryRow(ctx, `
+		SELECT active_fingerprint, version, rotated_at, rotated_by
+		FROM kek_state
+		WHERE id = 1`).Scan(&st.ActiveFingerprint, &st.Version, &st.RotatedAt, &st.RotatedBy)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("query kek_state: %w", err)
+	}
+	return &st, nil
+}
+
+// UpsertKEKState records the newly active Vault KEK fingerprint in PostgreSQL atomically.
+func (p *PostgresRepository) UpsertKEKState(ctx context.Context, activeFingerprint, rotatedBy string) (*domain.KEKState, error) {
+	if p.pool == nil {
+		return p.mem.UpsertKEKState(ctx, activeFingerprint, rotatedBy)
+	}
+	if rotatedBy == "" {
+		rotatedBy = "system"
+	}
+	var st domain.KEKState
+	err := p.pool.QueryRow(ctx, `
+		INSERT INTO kek_state (id, active_fingerprint, version, rotated_at, rotated_by)
+		VALUES (1, $1, 1, NOW(), $2)
+		ON CONFLICT (id) DO UPDATE SET
+			active_fingerprint = EXCLUDED.active_fingerprint,
+			version = kek_state.version + 1,
+			rotated_at = NOW(),
+			rotated_by = EXCLUDED.rotated_by
+		RETURNING active_fingerprint, version, rotated_at, rotated_by`,
+		activeFingerprint, rotatedBy,
+	).Scan(&st.ActiveFingerprint, &st.Version, &st.RotatedAt, &st.RotatedBy)
+	if err != nil {
+		return nil, fmt.Errorf("upsert kek_state: %w", err)
+	}
+	_, _ = p.mem.UpsertKEKState(ctx, activeFingerprint, rotatedBy)
+	return &st, nil
 }
 
 func marshalBudgetFallbacks(fallbacks map[string][]string) []byte {

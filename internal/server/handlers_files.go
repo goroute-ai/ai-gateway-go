@@ -85,8 +85,17 @@ func (s *GatewayServer) releaseOrgUploadBytes(orgID string, reserved int64) {
 	}
 }
 
-func getStorageDir() string {
-	dir := os.Getenv("GOROUTE_FILES_DIR")
+func (s *GatewayServer) fileStorageDir() string {
+	var dir string
+	if s != nil && s.cfg != nil {
+		dir = strings.TrimSpace(s.cfg.Server.FileStorageDir)
+	}
+	if dir == "" {
+		dir = strings.TrimSpace(os.Getenv("GATEWAY_FILE_STORAGE_DIR"))
+	}
+	if dir == "" {
+		dir = strings.TrimSpace(os.Getenv("GOROUTE_FILES_DIR"))
+	}
 	if dir == "" {
 		dir = filepath.Join(os.TempDir(), "goroute-files")
 	}
@@ -214,7 +223,7 @@ func (s *GatewayServer) handleUploadFile(w http.ResponseWriter, r *http.Request)
 	}
 
 	fileID := "file-" + uuid.NewString()
-	storagePath := filepath.Join(getStorageDir(), fileID)
+	storagePath := filepath.Join(s.fileStorageDir(), fileID)
 
 	dst, err := os.OpenFile(storagePath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
 	if err != nil {

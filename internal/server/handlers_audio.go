@@ -93,9 +93,6 @@ func (s *GatewayServer) processAudioSTT(w http.ResponseWriter, r *http.Request, 
 		domain.WriteHTTPError(w, err)
 		return
 	}
-	if rejectBudgetedUnsupported(w, idCtx, s.budgetStats) {
-		return
-	}
 
 	// 2. Retryable Disk Spooling
 	tmpFile, err := os.CreateTemp("", "gw-audio-*.tmp")
@@ -142,7 +139,9 @@ func (s *GatewayServer) processAudioSTT(w http.ResponseWriter, r *http.Request, 
 	estTokens := ratelimit.EstimateAudioUploadTokens(model, header.Size, sttPrompt)
 	quotaCtx, _ := withRequestQuotaState(r.Context(), r, idCtx, "", nil, sttExt)
 	r = r.WithContext(quotaCtx)
-	releaseQuota, err := s.acquireModalityBudgetWithHeaders(w, r.Context(), idCtx, model, estTokens, reqID, nil)
+	releaseQuota, err := s.acquireModalityBudgetWithHeaders(w, r.Context(), idCtx, model, estTokens, reqID, func(gm *domain.GlobalModel) (int64, bool) {
+		return finops.EstimateAudioSTTCostUpperBound(gm, header.Size)
+	})
 	if err != nil {
 		s.collector.Record(admissionFailureObservation(err))
 		domain.WriteHTTPError(w, err)
@@ -237,8 +236,15 @@ func (s *GatewayServer) processAudioSTT(w http.ResponseWriter, r *http.Request, 
 	s.emitRoutingTelemetryAndDebugHeaders(w, r, meta)
 
 	var provenance string
+	resolvedModel := strings.TrimSpace(sttReq.ResolvedModel)
 	if gm != nil {
 		provenance = gm.PricingProvenanceSource
+		if resolvedModel == "" && strings.TrimSpace(gm.ModelName) != "" {
+			resolvedModel = gm.ModelName
+		}
+	}
+	if resolvedModel == "" {
+		resolvedModel = model
 	}
 
 	if !s.persistSpendEvent(w, r, domain.SpendEvent{
@@ -250,7 +256,7 @@ func (s *GatewayServer) processAudioSTT(w http.ResponseWriter, r *http.Request, 
 		VirtualKeyID:            idCtx.VirtualKeyID,
 		Endpoint:                r.URL.Path,
 		RequestedModel:          model,
-		ResolvedModel:           sttReq.ResolvedModel,
+		ResolvedModel:           resolvedModel,
 		Provider:                meta.WinningDeployment.GlobalModel.Provider,
 		DeploymentID:            depID,
 		PricingVersion:          pricingVer,
@@ -443,6 +449,13 @@ func (s *GatewayServer) handleAudioSpeech(w http.ResponseWriter, r *http.Request
 	}
 
 	if s.spendWorker != nil {
+		resolvedModel := strings.TrimSpace(raw.ResolvedModel)
+		if resolvedModel == "" && gm != nil && strings.TrimSpace(gm.ModelName) != "" {
+			resolvedModel = gm.ModelName
+		}
+		if resolvedModel == "" {
+			resolvedModel = raw.Model
+		}
 		if spendErr := s.spendWorker.Record(r.Context(), enrichSpendEventFromContext(r.Context(), domain.SpendEvent{
 			RequestID:               reqID,
 			TraceID:                 traceID,
@@ -452,7 +465,7 @@ func (s *GatewayServer) handleAudioSpeech(w http.ResponseWriter, r *http.Request
 			VirtualKeyID:            idCtx.VirtualKeyID,
 			Endpoint:                r.URL.Path,
 			RequestedModel:          raw.Model,
-			ResolvedModel:           raw.ResolvedModel,
+			ResolvedModel:           resolvedModel,
 			Provider:                provider,
 			DeploymentID:            depID,
 			PricingVersion:          pricingVer,

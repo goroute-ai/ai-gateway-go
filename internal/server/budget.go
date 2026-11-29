@@ -24,18 +24,42 @@ const (
 	defaultReservationLeaseRenewInterval = 15 * time.Minute
 	defaultReservationLeaseTTLSec        = 3600
 	defaultLeaseRenewCallTimeout         = 5 * time.Second
+	aliasBudgetCacheTTL                  = 2 * time.Second
+	maxAliasFallbackDepth                = 3
 )
+
+type aliasBudgetCacheEntry struct {
+	rev           uint64
+	expiresAt     time.Time
+	model         *domain.GlobalModel
+	sawUnverified bool
+	found         bool
+}
 
 type budgetLookupStats struct {
 	indexedLookups     atomic.Uint64
 	catalogScans       atomic.Uint64
 	budgetedChecks     atomic.Uint64
 	pricingSummaries   atomic.Uint64
+	aliasResolutions   atomic.Uint64
+	aliasCacheHits     atomic.Uint64
 	leaseRenewals      atomic.Uint64
 	leaseRenewInterval time.Duration
 }
 
-var errBudgetPricingUnverified = errors.New("budget model pricing is unverified")
+var (
+	errBudgetPricingUnverified = errors.New("budget model pricing is unverified")
+	errModalityPricingMissing  = errors.New("modality pricing is missing")
+)
+
+func (s *GatewayServer) clearAliasBudgetCache() {
+	if s == nil {
+		return
+	}
+	s.aliasBudgetMu.Lock()
+	clear(s.aliasBudgetCache)
+	s.aliasBudgetMu.Unlock()
+}
 
 func rejectBudgetedUnsupported(w http.ResponseWriter, id *domain.IdentityContext, stats ...*budgetLookupStats) bool {
 	if !identityHasBudget(id) {
@@ -68,37 +92,221 @@ func (s *GatewayServer) budgetModelCandidates(ctx context.Context, provider doma
 	return s.repo.ListGlobalModels(ctx)
 }
 
-// tokenBudgetUpperBound requires an unambiguous catalog model and prices the
-// input plus the full caller/model output allowance at conservative rates.
-// Aliases, unknown pricing, and unbounded outputs fail closed.
+func (s *GatewayServer) zeroCostAdmissionAllowed() bool {
+	if s == nil || s.cfg == nil {
+		return true
+	}
+	return !strings.EqualFold(strings.TrimSpace(s.cfg.FinOps.AttestedZeroCostAdmission), "deny")
+}
+
+func mergeMaxTokenModel(dst **domain.GlobalModel, gm *domain.GlobalModel) {
+	if gm == nil {
+		return
+	}
+	if *dst == nil {
+		*dst = &domain.GlobalModel{PricingStatus: domain.PricingStatusVerified}
+	}
+	quoted := *dst
+	if gm.InputCostMicrosPer1M > quoted.InputCostMicrosPer1M {
+		quoted.InputCostMicrosPer1M = gm.InputCostMicrosPer1M
+	}
+	if gm.CachedInputCostMicrosPer1M > quoted.CachedInputCostMicrosPer1M {
+		quoted.CachedInputCostMicrosPer1M = gm.CachedInputCostMicrosPer1M
+	}
+	if gm.CacheWriteCostMicrosPer1M > quoted.CacheWriteCostMicrosPer1M {
+		quoted.CacheWriteCostMicrosPer1M = gm.CacheWriteCostMicrosPer1M
+	}
+	if gm.OutputCostMicrosPer1M > quoted.OutputCostMicrosPer1M {
+		quoted.OutputCostMicrosPer1M = gm.OutputCostMicrosPer1M
+	}
+	if gm.ReasoningCostMicrosPer1M > quoted.ReasoningCostMicrosPer1M {
+		quoted.ReasoningCostMicrosPer1M = gm.ReasoningCostMicrosPer1M
+	}
+	if gm.ImageCostMicrosBase > quoted.ImageCostMicrosBase {
+		quoted.ImageCostMicrosBase = gm.ImageCostMicrosBase
+	}
+	if gm.ImageCostMicrosHD > quoted.ImageCostMicrosHD {
+		quoted.ImageCostMicrosHD = gm.ImageCostMicrosHD
+	}
+	if gm.AudioSTTCostMicrosPerSecond > quoted.AudioSTTCostMicrosPerSecond {
+		quoted.AudioSTTCostMicrosPerSecond = gm.AudioSTTCostMicrosPerSecond
+	}
+	if gm.AudioTTSCostMicrosPer1KChars > quoted.AudioTTSCostMicrosPer1KChars {
+		quoted.AudioTTSCostMicrosPer1KChars = gm.AudioTTSCostMicrosPer1KChars
+	}
+	mergeModalityPricing(quoted, gm.ModalityPricingJSON)
+	if gm.MaxOutputTokens > quoted.MaxOutputTokens {
+		quoted.MaxOutputTokens = gm.MaxOutputTokens
+	}
+	if quoted.PricingProvenanceSource == "" && strings.TrimSpace(gm.PricingProvenanceSource) != "" {
+		quoted.PricingProvenanceSource = gm.PricingProvenanceSource
+	}
+}
+
+func (s *GatewayServer) currentRoutingRevision() uint64 {
+	if s == nil || s.repo == nil {
+		return 0
+	}
+	if rp, ok := s.repo.(storage.RoutingRevisionProvider); ok {
+		return rp.RoutingRevision()
+	}
+	return 0
+}
+
+func (s *GatewayServer) resolveAliasBudgetModel(ctx context.Context, orgID, alias string) (*domain.GlobalModel, bool, bool) {
+	if s == nil || s.repo == nil || orgID == "" || alias == "" {
+		return nil, false, false
+	}
+	rev := s.currentRoutingRevision()
+	now := s.nowUTC()
+	cacheKey := orgID + "\x00" + alias
+
+	s.aliasBudgetMu.RLock()
+	if entry, ok := s.aliasBudgetCache[cacheKey]; ok && entry.rev == rev && now.Before(entry.expiresAt) {
+		s.aliasBudgetMu.RUnlock()
+		if s.budgetStats != nil {
+			s.budgetStats.aliasCacheHits.Add(1)
+		}
+		if entry.model == nil {
+			return nil, entry.sawUnverified, entry.found
+		}
+		cp := *entry.model
+		return &cp, entry.sawUnverified, entry.found
+	}
+	s.aliasBudgetMu.RUnlock()
+
+	if s.budgetStats != nil {
+		s.budgetStats.aliasResolutions.Add(1)
+	}
+
+	var seedGroups []*domain.ModelGroup
+	if alias == "auto" {
+		for _, tierAlias := range []string{"fast", "reasoning", "coding"} {
+			if mg, err := s.repo.GetModelGroupByAlias(ctx, orgID, tierAlias); err == nil && mg != nil && mg.IsActive {
+				seedGroups = append(seedGroups, mg)
+			}
+		}
+	} else if mg, err := s.repo.GetModelGroupByAlias(ctx, orgID, alias); err == nil && mg != nil {
+		seedGroups = append(seedGroups, mg)
+	}
+
+	if len(seedGroups) == 0 {
+		return nil, false, false
+	}
+
+	type queueItem struct {
+		group *domain.ModelGroup
+		depth int
+	}
+	visited := make(map[string]struct{}, len(seedGroups))
+	queue := make([]queueItem, 0, len(seedGroups))
+	for _, g := range seedGroups {
+		if g == nil || g.ID == "" {
+			continue
+		}
+		if _, seen := visited[g.ID]; seen {
+			continue
+		}
+		visited[g.ID] = struct{}{}
+		queue = append(queue, queueItem{group: g, depth: 0})
+	}
+
+	var match *domain.GlobalModel
+	var sawUnverified bool
+
+	enqueueTarget := func(target string, nextDepth int) {
+		target = strings.TrimSpace(target)
+		if target == "" || nextDepth > maxAliasFallbackDepth {
+			return
+		}
+		fbGroup, err := s.repo.GetModelGroupByID(ctx, target)
+		if err != nil || fbGroup == nil || fbGroup.OrgID != orgID {
+			fbGroup, err = s.repo.GetModelGroupByAlias(ctx, orgID, target)
+		}
+		if err != nil || fbGroup == nil || fbGroup.ID == "" {
+			return
+		}
+		if _, seen := visited[fbGroup.ID]; seen {
+			return
+		}
+		visited[fbGroup.ID] = struct{}{}
+		queue = append(queue, queueItem{group: fbGroup, depth: nextDepth})
+	}
+
+	for len(queue) > 0 {
+		item := queue[0]
+		queue = queue[1:]
+
+		deps, err := s.repo.ListDeploymentsByGroup(ctx, item.group.ID)
+		if err == nil {
+			for _, dep := range deps {
+				if dep == nil || dep.Status == domain.DeploymentStatusDisabled {
+					continue
+				}
+				gm := dep.GlobalModel
+				if gm == nil && dep.GlobalModelID != "" {
+					gm, _ = s.repo.GetGlobalModel(ctx, dep.GlobalModelID)
+				}
+				if gm == nil {
+					continue
+				}
+				status := domain.ResolvePricingStatus(gm)
+				if status == domain.PricingStatusVerified || status == domain.PricingStatusCustom {
+					mergeMaxTokenModel(&match, gm)
+				} else {
+					sawUnverified = true
+				}
+			}
+		}
+
+		if item.depth < maxAliasFallbackDepth {
+			nextDepth := item.depth + 1
+			for _, id := range item.group.FallbackGroupIDs {
+				enqueueTarget(id, nextDepth)
+			}
+			for _, ft := range item.group.FallbackTargets {
+				enqueueTarget(ft.GroupAliasOrID, nextDepth)
+			}
+			for _, ft := range item.group.ContextWindowFallbacks {
+				enqueueTarget(ft.GroupAliasOrID, nextDepth)
+			}
+			for _, ft := range item.group.ContentPolicyFallbacks {
+				enqueueTarget(ft.GroupAliasOrID, nextDepth)
+			}
+			for _, ft := range item.group.SaturationFallbacks {
+				enqueueTarget(ft.GroupAliasOrID, nextDepth)
+			}
+		}
+	}
+
+	var stored *domain.GlobalModel
+	if match != nil {
+		cp := *match
+		stored = &cp
+	}
+	s.aliasBudgetMu.Lock()
+	if s.aliasBudgetCache == nil {
+		s.aliasBudgetCache = make(map[string]aliasBudgetCacheEntry)
+	}
+	s.aliasBudgetCache[cacheKey] = aliasBudgetCacheEntry{
+		rev:           rev,
+		expiresAt:     now.Add(aliasBudgetCacheTTL),
+		model:         stored,
+		sawUnverified: sawUnverified,
+		found:         true,
+	}
+	s.aliasBudgetMu.Unlock()
+	return match, sawUnverified, true
+}
+
+// tokenBudgetUpperBound requires an unambiguous catalog model or org model-group
+// alias and prices the input plus the full caller/model output allowance at
+// conservative rates. Unknown pricing and unbounded outputs fail closed.
 func (s *GatewayServer) tokenBudgetUpperBound(ctx context.Context, orgID, model string, inputTokens, requestedOutput int) (int64, error) {
 	var match *domain.GlobalModel
 	var catalogMax *domain.GlobalModel
 	var sawUnverifiedMatch bool
-	maxModel := func(dst **domain.GlobalModel, gm *domain.GlobalModel) {
-		if *dst == nil {
-			*dst = &domain.GlobalModel{PricingStatus: domain.PricingStatusVerified}
-		}
-		quoted := *dst
-		if gm.InputCostMicrosPer1M > quoted.InputCostMicrosPer1M {
-			quoted.InputCostMicrosPer1M = gm.InputCostMicrosPer1M
-		}
-		if gm.CachedInputCostMicrosPer1M > quoted.CachedInputCostMicrosPer1M {
-			quoted.CachedInputCostMicrosPer1M = gm.CachedInputCostMicrosPer1M
-		}
-		if gm.CacheWriteCostMicrosPer1M > quoted.CacheWriteCostMicrosPer1M {
-			quoted.CacheWriteCostMicrosPer1M = gm.CacheWriteCostMicrosPer1M
-		}
-		if gm.OutputCostMicrosPer1M > quoted.OutputCostMicrosPer1M {
-			quoted.OutputCostMicrosPer1M = gm.OutputCostMicrosPer1M
-		}
-		if gm.ReasoningCostMicrosPer1M > quoted.ReasoningCostMicrosPer1M {
-			quoted.ReasoningCostMicrosPer1M = gm.ReasoningCostMicrosPer1M
-		}
-		if gm.MaxOutputTokens > quoted.MaxOutputTokens {
-			quoted.MaxOutputTokens = gm.MaxOutputTokens
-		}
-	}
+
 	_, bareModel, canonicalID := config.ParseProviderModel(model)
 	models, err := s.budgetModelCandidates(ctx, "", model)
 	if err != nil {
@@ -114,59 +322,67 @@ func (s *GatewayServer) tokenBudgetUpperBound(ctx context.Context, orgID, model 
 			sawUnverifiedMatch = true
 		}
 		if isMatch && (status == domain.PricingStatusVerified || status == domain.PricingStatusCustom) {
-			maxModel(&match, gm)
+			mergeMaxTokenModel(&match, gm)
 		}
 	}
 	if match == nil {
 		if sawUnverifiedMatch {
 			return 0, errBudgetPricingUnverified
 		}
-		// Model-group aliases such as "auto" can route to any catalog model.
-		// The maximum published text-token rates across the full catalog safely
-		// bounds every known-priced deployment reachable through that alias.
-		_, aliasErr := s.repo.GetModelGroupByAlias(ctx, orgID, model)
-		if model != "auto" && aliasErr != nil {
-			return 0, fmt.Errorf("no catalog pricing for model %q", model)
-		}
-		if summaryLookup, ok := s.repo.(storage.GlobalModelPricingSummaryLookup); ok {
-			summary, summaryErr := summaryLookup.GetGlobalModelPricingSummary(ctx)
-			if summaryErr != nil {
-				return 0, summaryErr
+		// Resolve org-scoped ModelGroup aliases (and "auto" tiers) from their actual
+		// non-disabled deployments and transitive fallback targets before falling back
+		// to catalogMax.
+		aliasMatch, aliasUnverified, aliasFound := s.resolveAliasBudgetModel(ctx, orgID, model)
+		switch {
+		case aliasMatch != nil:
+			match = aliasMatch
+		case aliasUnverified:
+			return 0, errBudgetPricingUnverified
+		default:
+			if model != "auto" && !aliasFound {
+				return 0, fmt.Errorf("no catalog pricing for model %q", model)
 			}
-			if s.budgetStats != nil {
-				s.budgetStats.pricingSummaries.Add(1)
-				if summary.Rebuilt {
+			if summaryLookup, ok := s.repo.(storage.GlobalModelPricingSummaryLookup); ok {
+				summary, summaryErr := summaryLookup.GetGlobalModelPricingSummary(ctx)
+				if summaryErr != nil {
+					return 0, summaryErr
+				}
+				if s.budgetStats != nil {
+					s.budgetStats.pricingSummaries.Add(1)
+					if summary.Rebuilt {
+						s.budgetStats.catalogScans.Add(1)
+					}
+				}
+				if summary.HasPricedModels {
+					catalogMax = &domain.GlobalModel{
+						PricingStatus:              domain.PricingStatusVerified,
+						PricingProvenanceSource:    "catalog-summary",
+						InputCostMicrosPer1M:       summary.InputCostMicrosPer1M,
+						CachedInputCostMicrosPer1M: summary.CachedInputCostMicrosPer1M,
+						CacheWriteCostMicrosPer1M:  summary.CacheWriteCostMicrosPer1M,
+						OutputCostMicrosPer1M:      summary.OutputCostMicrosPer1M,
+						ReasoningCostMicrosPer1M:   summary.ReasoningCostMicrosPer1M,
+						MaxOutputTokens:            summary.MaxOutputTokens,
+					}
+				}
+			} else {
+				if s.budgetStats != nil {
 					s.budgetStats.catalogScans.Add(1)
 				}
-			}
-			if summary.HasPricedModels {
-				catalogMax = &domain.GlobalModel{
-					PricingStatus:              domain.PricingStatusVerified,
-					InputCostMicrosPer1M:       summary.InputCostMicrosPer1M,
-					CachedInputCostMicrosPer1M: summary.CachedInputCostMicrosPer1M,
-					CacheWriteCostMicrosPer1M:  summary.CacheWriteCostMicrosPer1M,
-					OutputCostMicrosPer1M:      summary.OutputCostMicrosPer1M,
-					ReasoningCostMicrosPer1M:   summary.ReasoningCostMicrosPer1M,
-					MaxOutputTokens:            summary.MaxOutputTokens,
+				allModels, listErr := s.repo.ListGlobalModels(ctx)
+				if listErr != nil {
+					return 0, listErr
+				}
+				for _, gm := range allModels {
+					if gm != nil && (domain.ResolvePricingStatus(gm) == domain.PricingStatusVerified || domain.ResolvePricingStatus(gm) == domain.PricingStatusCustom) {
+						mergeMaxTokenModel(&catalogMax, gm)
+					}
 				}
 			}
-		} else {
-			if s.budgetStats != nil {
-				s.budgetStats.catalogScans.Add(1)
+			match = catalogMax
+			if match == nil {
+				return 0, errors.New("no known catalog pricing")
 			}
-			allModels, listErr := s.repo.ListGlobalModels(ctx)
-			if listErr != nil {
-				return 0, listErr
-			}
-			for _, gm := range allModels {
-				if gm != nil && (domain.ResolvePricingStatus(gm) == domain.PricingStatusVerified || domain.ResolvePricingStatus(gm) == domain.PricingStatusCustom) {
-					maxModel(&catalogMax, gm)
-				}
-			}
-		}
-		match = catalogMax
-		if match == nil {
-			return 0, fmt.Errorf("no known catalog pricing")
 		}
 	}
 	maxOutput := requestedOutput
@@ -183,7 +399,12 @@ func (s *GatewayServer) tokenBudgetUpperBound(ctx context.Context, orgID, model 
 	if !ok {
 		return 0, fmt.Errorf("model %q has unknown or incomplete pricing", model)
 	}
-	return bound, nil
+	if bound == 0 && finops.IsAttestedZeroCost(match) && s.zeroCostAdmissionAllowed() {
+		return 0, nil
+	}
+	// Non-zero-rate models (or zero-cost models when attested_zero_cost_admission=deny)
+	// reserve at least 1 micro-dollar to exercise the budget admission path.
+	return max(1, bound), nil
 }
 
 func (s *GatewayServer) reservationLeaseRenewInterval() time.Duration {

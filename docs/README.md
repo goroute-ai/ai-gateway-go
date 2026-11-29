@@ -33,13 +33,13 @@ docs/
 ## Core Guides & Specifications
 
 1. **[Codebase Map (`CODEBASE_MAP.md`)](./CODEBASE_MAP.md)**  
-   *Implementation paths, tests, SQL migrations (`0001`–`0045`), change workflows, and authoritative source locations.*
+   *Implementation paths, tests, SQL migrations (`0001`–`0048`), change workflows, and authoritative source locations.*
 
 2. **[Authorization & Access Control Guide (`AUTHORIZATION_AND_ACCESS_CONTROL.md`)](./AUTHORIZATION_AND_ACCESS_CONTROL.md)**  
    *Single authoritative reference for all 19 enterprise authorization & governance capabilities, 7-role RBAC hierarchy, tri-state allowlist truth table (`null` vs `[]` vs `[...]`), Unified Access Groups & dynamic ABAC rules, OIDC/JWT/SSO role mapping, `ExternalAuthorizer` (Webhook/OPA) & SDK hooks, multi-window micro-dollar budgets, Redis Lua rate/concurrency limits, full audit action catalog (including MCP/A2A mutations), and Dockerized production testing runbooks.*
 
 3. **[API Reference (`API_REFERENCE.md`)](./API_REFERENCE.md)**  
-   *Authoritative endpoint and protocol guide for data plane, auth/SSO, SCIM v2, admin control plane, and web interfaces (`119` OpenAPI paths: `26` `/v1`, `81` `/admin/v1`, `8` `/auth`, and `4` provider aliases):*
+   *Authoritative endpoint and protocol guide for data plane, auth/SSO, SCIM v2, admin control plane, and web interfaces (`122` OpenAPI paths: `26` `/v1`, `84` `/admin/v1`, `8` `/auth`, and `4` provider aliases):*
    - Unified Multi-Modal Data Plane (`26` `/v1` OpenAPI paths, self-service key APIs, virtual router aliases `auto` / `router/semantic` / `router/quality` / `router/adaptive`, routing hints & telemetry headers, chat, embeddings, audio, images, files, batches, responses, and realtime).
    - Embedded Operator Web UI (`GET /ui/*`) with streaming SSE & cacheable JSON chat playground, cache controls & rich Response Cache telemetry, OIDC SSO / break-glass master key login, virtual key rotation & temp budgets, multi-window quotas, KEK rotation, and Agentic Hub Gateway MCP spec switcher.
    - Model Context Protocol (Spec-Generated Multi-Release `2024-11-05`–`2026-07-28` Virtual Hub, Scoped Servers, and Curated Toolsets).
@@ -65,7 +65,7 @@ docs/
    - Low-level design of embedded assets, zero-node container build, and bundle budget constraints.
    - Centralized outbound SSRF protection network engine and connect-time IP pinning.
    - 6-stage routing pipeline and Reliability Manager (`CLOSED` $\rightarrow$ `OPEN` $\rightarrow$ `HALF_OPEN`, priority tier step-downs, specialized fallback chains, and mid-stream recovery).
-   - Horizontal pod scalability, PostgreSQL schema (`migrations/0001`–`0045`), single-backend response & Redis 8 semantic vector caching (`local` | `redis` | `redis-semantic`), and Redis cluster keyspace.
+   - Horizontal pod scalability, PostgreSQL schema (`migrations/0001`–`0048`), single-backend response & Redis 8 semantic vector caching (`local` | `redis` | `redis-semantic`), and Redis cluster keyspace.
 
 6. **[Configuration & Developer Guide (`CONFIGURATION_GUIDE.md`)](./CONFIGURATION_GUIDE.md)**  
    *Step-by-step setup and operations guide:*
@@ -75,7 +75,7 @@ docs/
    - Complete configuration parameters table with default values and security notes.
 
 7. **[Upgrade & Rollback Guide (`UPGRADING.md`)](./UPGRADING.md)**  
-   *Upgrade guidance for `v0.3.0`+, migrations `0001`–`0045`, `0034` rollback duplicate-subject preflight checks, and `rolling_24h` cold recovery boundaries.*
+   *Upgrade guidance for `v0.3.1`+, migrations `0001`–`0048`, multi-replica KEK rotation (`stage -> dry-run -> rotate -> retire`), `0034` rollback duplicate-subject preflight checks, and `rolling_24h` cold recovery boundaries.*
 
 8. **[Testing & Verification Guide (`TESTING.md`)](./TESTING.md)**  
    *Complete 3-tier testing workflow covering static/contract parity, unit/race checks, live PostgreSQL 16 & Redis 8 E2E suites, Playwright headless Chromium Web UI tests, and production Docker OIDC, Caching & OTLP Observability HA suites.*

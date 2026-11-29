@@ -401,6 +401,7 @@ func TestPreRouterQualityTierSelectionAndCacheAwareMode(t *testing.T) {
 		MaxInputTokens:        1000000,
 		InputCostMicrosPer1M:  300_000,
 		OutputCostMicrosPer1M: 2_500_000, // total 2.8M -> Tier 2 inferred
+		PricingStatus:         domain.PricingStatusVerified,
 		LifecycleStatus:       domain.ModelStatusActive,
 	}
 	frontierCheapModel := &domain.GlobalModel{

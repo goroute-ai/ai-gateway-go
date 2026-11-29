@@ -17,9 +17,9 @@ Read [references/subsystem-map.md](./references/subsystem-map.md) for the exact 
 ## Step 2: Check the Authoritative Source of Truth
 
 1. **Runtime behavior**: Read the package implementation and its colocated `*_test.go` files first; treat prose docs as orientation, not proof.
-2. **HTTP contracts**: Inspect `docs/openapi/gateway.openapi.yaml` (`119` paths) and `cmd/specgen/routes.go`.
+2. **HTTP contracts**: Inspect `docs/openapi/gateway.openapi.yaml` (`122` paths) and `cmd/specgen/routes.go`.
 3. **Configuration keys & defaults**: Inspect `internal/config/config.go` and `configs/config.example.yaml`.
-4. **Database schema**: Inspect ordered SQL migrations in `migrations/` (`0001`–`0045`) alongside `internal/storage/repository.go`.
+4. **Database schema**: Inspect ordered SQL migrations in `migrations/` (`0001`–`0048`) alongside `internal/storage/repository.go`.
 5. **Web UI**: Inspect `web/src/views/` and `web/src/api/` (never edit `internal/ui/dist/`).
 
 ## Step 3: Trace End-to-End Request Paths

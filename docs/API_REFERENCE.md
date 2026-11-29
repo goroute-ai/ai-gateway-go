@@ -1,8 +1,8 @@
 # GoRoute AI Gateway — Complete API Reference
 
-> **Version**: `v0.3.0`\
+> **Version**: `v0.3.1`\
 > **Base URL (Local)**: `http://localhost:8080`  
-> **OpenAPI Contracts**: [docs/openapi/gateway.openapi.yaml](./openapi/gateway.openapi.yaml) (`119` OpenAPI paths), [docs/openapi/mcp.openapi.yaml](./openapi/mcp.openapi.yaml), [docs/openapi/a2a.openapi.yaml](./openapi/a2a.openapi.yaml)\
+> **OpenAPI Contracts**: [docs/openapi/gateway.openapi.yaml](./openapi/gateway.openapi.yaml) (`122` OpenAPI paths), [docs/openapi/mcp.openapi.yaml](./openapi/mcp.openapi.yaml), [docs/openapi/a2a.openapi.yaml](./openapi/a2a.openapi.yaml)\
 > **Provisioning**: SCIM 2.0 `/scim/v2/*` (`12` endpoints across `/scim/v2/Users` and `/scim/v2/Groups`)
 
 ---
@@ -860,10 +860,14 @@ Admin APIs authenticate via `Authorization: Bearer <MASTER_ADMIN_KEY>`, an organ
 - `POST /admin/v1/priority-classes`, `GET /admin/v1/priority-classes`: Configure team/key QoS scheduling weights (`weight`, `priority_rank`, `max_borrow_multiple`).
 
 ### 5.7 Model Catalogue & Pricing Provenance
-- `GET /admin/v1/catalogue?provider={provider}&search={query}`: Queries the global model catalogue.
-- `POST /admin/v1/catalogue/sync`: Polls active upstream provider credentials for new models.
-- `POST /admin/v1/catalogue/import?provider={provider}`: Imports metadata from the embedded OpenAPI-verified catalogue dataset.
-- `POST /admin/v1/catalogue/pricing`: Updates model pricing rates and promotes pricing status to `"verified"`.
+- `GET /admin/v1/catalogue?provider={provider}&search={query}`: Queries the global model catalogue (returns `{"data": [...]}`).
+- `POST /admin/v1/catalogue/sync`: Polls active upstream provider credentials for new models using non-destructive merge (`preserved_verified` protects operator-attested `verified`/`custom` pricing, capabilities, and `supported_operations`).
+- `POST /admin/v1/catalogue/import?provider={provider}`: Non-destructively imports metadata from the embedded catalogue dataset (including curated `verified_overrides.json`). Supplying a non-empty JSON body returns `400 import_body_not_supported`; use `POST /admin/v1/catalogue/models` to register custom models.
+- `POST /admin/v1/catalogue/models`: Creates a custom or private `GlobalModel` (`platform_admin` only; `201 Created`; requires `pricing_provenance_source` for `verified`/`custom` status).
+- `PUT /admin/v1/catalogue/models/{id}`: Updates an existing global catalogue model (`platform_admin` only; URL-encode slashes in `{id}`, e.g. `openai%2Fmy-custom-ft`; bumps `pricing_version` on rate/status change).
+- `DELETE /admin/v1/catalogue/models/{id}`: Soft-deprecates a global catalogue model (`platform_admin` only; sets `lifecycle_status: "deprecated"`, `supports_inference: false`).
+- `GET /admin/v1/catalogue/stale?days=90`: Read-only informational listing of active models whose pricing is unverified or older than `days` days.
+- `POST /admin/v1/catalogue/pricing`: Atomically updates model pricing rates in PostgreSQL and records pricing history, promoting status to `"verified"` or `"custom"`.
   ```json
   {
     "global_model_id": "openai/gpt-4o-mini",
@@ -876,7 +880,11 @@ Admin APIs authenticate via `Authorization: Bearer <MASTER_ADMIN_KEY>`, an organ
     "pricing_effective_date": "2026-11-01"
   }
   ```
-- `GET /admin/v1/catalogue/pricing?global_model_id={modelID}`: Retrieves immutable pricing revision audit history.
+- `GET /admin/v1/catalogue/pricing?global_model_id={modelID}`: Retrieves immutable PostgreSQL-backed pricing revision audit history.
+- **Tool Execution Mode & A2A v1.0 Canonical Routes (`v0.3.1`)**:
+  - `POST /v1/chat/completions` accepts `X-Gateway-Tool-Execution: client|server`, `X-Gateway-MCP-Auto-Execute: true|false`, or `goroute_extensions.tool_execution` (returning `400 invalid_tool_execution_mode` on invalid values). `client` returns raw `tool_calls` untouched; `server` emits `X-Gateway-MCP-Tools-Executed` and `X-Gateway-MCP-Rounds`.
+  - A2A v1.0 exposes canonical HTTP+JSON `POST /a2a/v1/agents/{agentSlug}/message:send` and SSE `POST /a2a/v1/agents/{agentSlug}/message:stream`, JSON-RPC `message/send`, `SendMessage`, `tasks/send`, `message/stream`, `SendStreamingMessage`, and gRPC `SendStreamingMessage`.
+  - `POST /admin/v1/security/rotate-kek?dry_run=true` verifies multi-replica staging across active pods; live rotation fails closed with `409 kek_not_staged` unless all live replicas have staged the target KEK (or `force_unstaged: true` is audited).
 
 ### 5.8 Organization Subscriptions & Model Policies
 - `GET /admin/v1/organizations/{orgID}/subscriptions`: Lists Layer 2 provider subscription statuses.

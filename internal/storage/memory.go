@@ -2,7 +2,9 @@ package storage
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -84,6 +86,7 @@ type MemoryRepository struct {
 	files             map[string]*domain.CanonicalFile
 	batches           map[string]*domain.CanonicalBatch
 	operatorSessions  map[string]*domain.OperatorSession
+	kekState          *domain.KEKState
 }
 
 // RoutingRevision returns the monotonically increasing routing topology revision for MemoryRepository.
@@ -357,6 +360,12 @@ func (r *MemoryRepository) UpsertGlobalModel(ctx context.Context, m *domain.Glob
 	if m.ID == "" {
 		m.ID = fmt.Sprintf("%s/%s", m.Provider, m.ModelName)
 	}
+	// Enforce parity with Postgres UNIQUE (provider, model_name) constraint.
+	for _, other := range r.globalModels {
+		if other.ID != m.ID && other.Provider == m.Provider && other.ModelName == m.ModelName {
+			return fmt.Errorf("global model (%s, %s) already exists under id %q: %w", m.Provider, m.ModelName, other.ID, ErrConflict)
+		}
+	}
 	if m.PricingVersion <= 0 {
 		if prev, ok := r.globalModels[m.ID]; ok && prev.PricingVersion > 0 {
 			m.PricingVersion = prev.PricingVersion
@@ -374,6 +383,30 @@ func (r *MemoryRepository) UpsertGlobalModel(ctx context.Context, m *domain.Glob
 	}
 	cp := cloneGlobalModel(m)
 	cp.PricingStatus = domain.ResolvePricingStatus(m)
+	if prev := r.globalModels[cp.ID]; prev != nil {
+		prevStatus := domain.ResolvePricingStatus(prev)
+		prevAttested := prevStatus == domain.PricingStatusVerified || prevStatus == domain.PricingStatusCustom
+		nextAttested := cp.PricingStatus == domain.PricingStatusVerified || cp.PricingStatus == domain.PricingStatusCustom
+		if prevAttested && !nextAttested {
+			cp.InputCostMicrosPer1M = prev.InputCostMicrosPer1M
+			cp.OutputCostMicrosPer1M = prev.OutputCostMicrosPer1M
+			cp.CachedInputCostMicrosPer1M = prev.CachedInputCostMicrosPer1M
+			cp.CacheWriteCostMicrosPer1M = prev.CacheWriteCostMicrosPer1M
+			cp.ReasoningCostMicrosPer1M = prev.ReasoningCostMicrosPer1M
+			cp.ImageCostMicrosBase = prev.ImageCostMicrosBase
+			cp.ImageCostMicrosHD = prev.ImageCostMicrosHD
+			cp.AudioSTTCostMicrosPerSecond = prev.AudioSTTCostMicrosPerSecond
+			cp.AudioTTSCostMicrosPer1KChars = prev.AudioTTSCostMicrosPer1KChars
+			if prev.ModalityPricingJSON != nil {
+				cp.ModalityPricingJSON = make(map[string]any, len(prev.ModalityPricingJSON))
+				maps.Copy(cp.ModalityPricingJSON, prev.ModalityPricingJSON)
+			}
+			cp.PricingVersion = prev.PricingVersion
+			cp.PricingStatus = prevStatus
+			cp.PricingProvenanceSource = prev.PricingProvenanceSource
+			cp.PricingEffectiveDate = prev.PricingEffectiveDate
+		}
+	}
 	r.globalModels[cp.ID] = cp
 	r.addGlobalModelNameIndex(cp)
 	r.globalModelRevision++
@@ -471,20 +504,146 @@ func (r *MemoryRepository) UpdateModelPricing(ctx context.Context, modelID strin
 		changedBy = "admin"
 	}
 	r.pricingHistory[gm.ID] = append(r.pricingHistory[gm.ID], &domain.ModelPricingHistory{
-		ID:                         uuid.NewString(),
-		GlobalModelID:              gm.ID,
-		PricingVersion:             gm.PricingVersion,
-		InputCostMicrosPer1M:       gm.InputCostMicrosPer1M,
-		OutputCostMicrosPer1M:      gm.OutputCostMicrosPer1M,
-		CachedInputCostMicrosPer1M: gm.CachedInputCostMicrosPer1M,
-		ReasoningCostMicrosPer1M:   gm.ReasoningCostMicrosPer1M,
-		PricingStatus:              gm.PricingStatus,
-		PricingProvenanceSource:    gm.PricingProvenanceSource,
-		ChangedBy:                  changedBy,
-		EffectiveFrom:              now,
+		ID:                           uuid.NewString(),
+		GlobalModelID:                gm.ID,
+		PricingVersion:               gm.PricingVersion,
+		InputCostMicrosPer1M:         gm.InputCostMicrosPer1M,
+		OutputCostMicrosPer1M:        gm.OutputCostMicrosPer1M,
+		CachedInputCostMicrosPer1M:   gm.CachedInputCostMicrosPer1M,
+		ReasoningCostMicrosPer1M:     gm.ReasoningCostMicrosPer1M,
+		ImageCostMicrosBase:          gm.ImageCostMicrosBase,
+		ImageCostMicrosHD:            gm.ImageCostMicrosHD,
+		AudioSTTCostMicrosPerSecond:  gm.AudioSTTCostMicrosPerSecond,
+		AudioTTSCostMicrosPer1KChars: gm.AudioTTSCostMicrosPer1KChars,
+		PricingStatus:                gm.PricingStatus,
+		PricingProvenanceSource:      gm.PricingProvenanceSource,
+		ChangedBy:                    changedBy,
+		EffectiveFrom:                now,
 	})
 	cp := *gm
 	return &cp, nil
+}
+
+// CreateCatalogueModel creates a new GlobalModel enforcing ID and (provider, model_name)
+// uniqueness and recording a v1 model_pricing_history row for verified/custom models.
+func (r *MemoryRepository) CreateCatalogueModel(_ context.Context, m *domain.GlobalModel, changedBy string) (*domain.GlobalModel, error) {
+	if m == nil {
+		return nil, errors.New("global model is required")
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	cp := cloneGlobalModel(m)
+	if cp.ID == "" {
+		cp.ID = fmt.Sprintf("%s/%s", cp.Provider, cp.ModelName)
+	}
+	if _, exists := r.globalModels[cp.ID]; exists {
+		return nil, fmt.Errorf("global model %q already exists: %w", cp.ID, ErrConflict)
+	}
+	for _, other := range r.globalModels {
+		if other.Provider == cp.Provider && other.ModelName == cp.ModelName {
+			return nil, fmt.Errorf("global model (%s, %s) already exists under id %q: %w", cp.Provider, cp.ModelName, other.ID, ErrConflict)
+		}
+	}
+	if cp.PricingVersion <= 0 {
+		cp.PricingVersion = 1
+	}
+	cp.PricingStatus = domain.ResolvePricingStatus(cp)
+	now := time.Now().UTC()
+	if cp.DiscoveredAt.IsZero() {
+		cp.DiscoveredAt = now
+	}
+	cp.UpdatedAt = now
+	r.globalModels[cp.ID] = cp
+	r.addGlobalModelNameIndex(cp)
+	r.globalModelRevision++
+	if cp.PricingStatus == domain.PricingStatusVerified || cp.PricingStatus == domain.PricingStatusCustom {
+		if changedBy == "" {
+			changedBy = "admin"
+		}
+		r.pricingHistory[cp.ID] = append(r.pricingHistory[cp.ID], &domain.ModelPricingHistory{
+			ID:                           uuid.NewString(),
+			GlobalModelID:                cp.ID,
+			PricingVersion:               cp.PricingVersion,
+			InputCostMicrosPer1M:         cp.InputCostMicrosPer1M,
+			OutputCostMicrosPer1M:        cp.OutputCostMicrosPer1M,
+			CachedInputCostMicrosPer1M:   cp.CachedInputCostMicrosPer1M,
+			ReasoningCostMicrosPer1M:     cp.ReasoningCostMicrosPer1M,
+			ImageCostMicrosBase:          cp.ImageCostMicrosBase,
+			ImageCostMicrosHD:            cp.ImageCostMicrosHD,
+			AudioSTTCostMicrosPerSecond:  cp.AudioSTTCostMicrosPerSecond,
+			AudioTTSCostMicrosPer1KChars: cp.AudioTTSCostMicrosPer1KChars,
+			PricingStatus:                cp.PricingStatus,
+			PricingProvenanceSource:      cp.PricingProvenanceSource,
+			ChangedBy:                    changedBy,
+			EffectiveFrom:                now,
+		})
+	}
+	return cloneGlobalModel(cp), nil
+}
+
+// UpdateCatalogueModel updates an existing GlobalModel, increments PricingVersion
+// and appends a model_pricing_history row whenever any priced field, status, or
+// provenance changed, enforcing (provider, model_name) uniqueness.
+func (r *MemoryRepository) UpdateCatalogueModel(_ context.Context, m *domain.GlobalModel, changedBy string) (*domain.GlobalModel, error) {
+	if m == nil || strings.TrimSpace(m.ID) == "" {
+		return nil, errors.New("global model id is required")
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	before, ok := r.globalModels[m.ID]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	for _, other := range r.globalModels {
+		if other.ID != m.ID && other.Provider == m.Provider && other.ModelName == m.ModelName {
+			return nil, fmt.Errorf("global model (%s, %s) already exists under id %q: %w", m.Provider, m.ModelName, other.ID, ErrConflict)
+		}
+	}
+	next := cloneGlobalModel(m)
+	next.PricingStatus = domain.ResolvePricingStatus(next)
+	pricingChanged := domain.PricingChanged(before, next)
+	if pricingChanged {
+		next.PricingVersion = before.PricingVersion + 1
+		if next.PricingVersion <= 0 {
+			next.PricingVersion = 1
+		}
+	} else if next.PricingVersion <= 0 {
+		next.PricingVersion = before.PricingVersion
+		if next.PricingVersion <= 0 {
+			next.PricingVersion = 1
+		}
+	}
+	now := time.Now().UTC()
+	next.UpdatedAt = now
+	if before.ModelName != next.ModelName || before.Provider != next.Provider {
+		r.removeGlobalModelNameIndex(before)
+	}
+	r.globalModels[next.ID] = next
+	r.addGlobalModelNameIndex(next)
+	r.globalModelRevision++
+	if pricingChanged {
+		if changedBy == "" {
+			changedBy = "admin"
+		}
+		r.pricingHistory[next.ID] = append(r.pricingHistory[next.ID], &domain.ModelPricingHistory{
+			ID:                           uuid.NewString(),
+			GlobalModelID:                next.ID,
+			PricingVersion:               next.PricingVersion,
+			InputCostMicrosPer1M:         next.InputCostMicrosPer1M,
+			OutputCostMicrosPer1M:        next.OutputCostMicrosPer1M,
+			CachedInputCostMicrosPer1M:   next.CachedInputCostMicrosPer1M,
+			ReasoningCostMicrosPer1M:     next.ReasoningCostMicrosPer1M,
+			ImageCostMicrosBase:          next.ImageCostMicrosBase,
+			ImageCostMicrosHD:            next.ImageCostMicrosHD,
+			AudioSTTCostMicrosPerSecond:  next.AudioSTTCostMicrosPerSecond,
+			AudioTTSCostMicrosPer1KChars: next.AudioTTSCostMicrosPer1KChars,
+			PricingStatus:                next.PricingStatus,
+			PricingProvenanceSource:      next.PricingProvenanceSource,
+			ChangedBy:                    changedBy,
+			EffectiveFrom:                now,
+		})
+	}
+	return cloneGlobalModel(next), nil
 }
 
 func (r *MemoryRepository) ListModelPricingHistory(ctx context.Context, modelID string) ([]*domain.ModelPricingHistory, error) {
@@ -722,4 +881,36 @@ func cloneOrganization(org *domain.Organization) *domain.Organization {
 		}
 	}
 	return &cp
+}
+
+// GetKEKState returns the authoritative active Vault KEK fingerprint state, or ErrNotFound if unset.
+func (r *MemoryRepository) GetKEKState(_ context.Context) (*domain.KEKState, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if r.kekState == nil {
+		return nil, ErrNotFound
+	}
+	cp := *r.kekState
+	return &cp, nil
+}
+
+// UpsertKEKState records the newly active Vault KEK fingerprint and increments its version.
+func (r *MemoryRepository) UpsertKEKState(_ context.Context, activeFingerprint, rotatedBy string) (*domain.KEKState, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	nextVer := 1
+	if r.kekState != nil && r.kekState.Version > 0 {
+		nextVer = r.kekState.Version + 1
+	}
+	if rotatedBy == "" {
+		rotatedBy = "system"
+	}
+	r.kekState = &domain.KEKState{
+		ActiveFingerprint: activeFingerprint,
+		Version:           nextVer,
+		RotatedAt:         time.Now().UTC(),
+		RotatedBy:         rotatedBy,
+	}
+	cp := *r.kekState
+	return &cp, nil
 }

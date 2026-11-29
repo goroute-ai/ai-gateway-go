@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -19,6 +20,13 @@ func (r *MemoryRepository) CreateMCPServer(ctx context.Context, server *domain.M
 	defer r.mu.Unlock()
 	if server.ID == "" {
 		server.ID = uuid.NewString()
+	}
+	if slug := strings.TrimSpace(server.Slug); slug != "" {
+		for _, other := range r.mcpServers {
+			if other.ID != server.ID && other.OrgID == server.OrgID && strings.EqualFold(strings.TrimSpace(other.Slug), slug) {
+				return fmt.Errorf("mcp server slug %q already exists: %w", slug, ErrConflict)
+			}
+		}
 	}
 	if server.CreatedAt.IsZero() {
 		server.CreatedAt = time.Now().UTC()
@@ -38,6 +46,13 @@ func (r *MemoryRepository) UpdateMCPServer(ctx context.Context, server *domain.M
 	existing, ok := r.mcpServers[server.ID]
 	if !ok {
 		return fmt.Errorf("mcp server %s not found", server.ID)
+	}
+	if slug := strings.TrimSpace(server.Slug); slug != "" {
+		for _, other := range r.mcpServers {
+			if other.ID != server.ID && other.OrgID == server.OrgID && strings.EqualFold(strings.TrimSpace(other.Slug), slug) {
+				return fmt.Errorf("mcp server slug %q already exists: %w", slug, ErrConflict)
+			}
+		}
 	}
 	server.ConfigVersion = existing.ConfigVersion + 1
 	server.UpdatedAt = time.Now().UTC()
@@ -245,6 +260,13 @@ func (r *MemoryRepository) CreateA2AAgent(ctx context.Context, agent *domain.A2A
 	if agent.ID == "" {
 		agent.ID = uuid.NewString()
 	}
+	if slug := strings.TrimSpace(agent.Slug); slug != "" {
+		for _, other := range r.a2aAgents {
+			if other.ID != agent.ID && other.OrgID == agent.OrgID && strings.EqualFold(strings.TrimSpace(other.Slug), slug) {
+				return fmt.Errorf("a2a agent slug %q already exists: %w", slug, ErrConflict)
+			}
+		}
+	}
 	if agent.TaskVisibilityMode == "" {
 		agent.TaskVisibilityMode = domain.TaskVisibilityKeyStrict
 	}
@@ -265,6 +287,13 @@ func (r *MemoryRepository) UpdateA2AAgent(ctx context.Context, agent *domain.A2A
 	defer r.mu.Unlock()
 	if _, ok := r.a2aAgents[agent.ID]; !ok {
 		return fmt.Errorf("a2a agent %s not found", agent.ID)
+	}
+	if slug := strings.TrimSpace(agent.Slug); slug != "" {
+		for _, other := range r.a2aAgents {
+			if other.ID != agent.ID && other.OrgID == agent.OrgID && strings.EqualFold(strings.TrimSpace(other.Slug), slug) {
+				return fmt.Errorf("a2a agent slug %q already exists: %w", slug, ErrConflict)
+			}
+		}
 	}
 	agent.UpdatedAt = time.Now().UTC()
 	cp := *agent

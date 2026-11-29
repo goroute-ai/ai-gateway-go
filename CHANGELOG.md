@@ -11,6 +11,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.3.1] - 2026-11-29
+
+> **Upgrade & Migration Notes (from `v0.3.0`)**:
+> - **Database Migrations `0046`–`0048`**: Run `ai-gateway -migrate-only` (or allow startup auto-migration) before rolling new replicas. `0046_seed_openai_moderation_models` idempotently seeds `openai/omni-moderation-latest` and `openai/text-moderation-latest` at attested `0 µ$` pricing; `0047_kek_state` adds the authoritative `kek_state` singleton table for multi-replica KEK rotation coordination; `0048_model_pricing_history_modality` adds modality cost columns (`image_cost_micros_base`, `image_cost_micros_hd`, `audio_stt_cost_micros_per_second`, `audio_tts_cost_micros_per_1k_chars`) to `model_pricing_history`.
+> - **Fail-Closed Multi-Replica KEK Rotation (`stage → dry-run → rotate → retire`)**: `POST /admin/v1/security/rotate-kek` performs a live staging pre-flight across all active replicas, returning `503 kek_staging_unverifiable` when Redis heartbeats cannot be verified and `409 kek_not_staged` when peers have not staged the new KEK (unless `force_unstaged: true` is explicitly passed and recorded under `security.kek.rotate.forced`), and supports `?dry_run=true`.
+> - **Strict Admin JSON Decoding**: Safety-critical admin endpoints (`POST /admin/v1/a2a/agents/{id}/kill-switch`, `POST /admin/v1/quotas/temp-budget`, `PUT /admin/v1/mcp/spec`, `POST/PUT /admin/v1/catalogue/models*`, `POST /admin/v1/keys/{id}/rotate`, `POST /admin/v1/keys/{id}/block`) reject unknown JSON fields with `400 unknown_field` and typo suggestions (`server.admin_strict_json`: `"enforce"` | `"warn"` | `"off"`), with recursive nested unknown-field detection in `"warn"` mode.
+
+### Production Reliability, HA Hardening & Protocol Parity (Migrations `0046`–`0048`)
+
+#### Fixed
+- **Attested Zero-Cost Pricing & Non-Destructive Catalogue Merge**:
+  - `finops.EstimateTokenCostUpperBound` now allows attested `$0` rates (`pricing_provenance_source != ""`) while rejecting negative rates and guarding divide-by-zero; unknown/unrecorded models remain fail-closed.
+  - Added shared `modelcatalog.MergeForUpsert` and defense-in-depth `UpsertGlobalModel` SQL/memory guards so `POST /admin/v1/catalogue/import` and `DiscoveryWorker.SyncNow` never overwrite operator-verified/custom pricing, capabilities, or `supported_operations` (and Ollama discovery defaults to verified `$0` with `[chat, completion]` operations).
+  - Embedded curated `verified_overrides.json` with `https://` provenance URLs and effective dates, added `cmd/catalog-sync -check`, and exposed read-only `GET /admin/v1/catalogue/stale?days=N`.
+- **Alias-Scoped Budget Bounds, Postgres Pricing Parity & Moderation/Audio Budgets**:
+  - `resolveAliasBudgetModel` traverses a model group's active deployments and transitive fallbacks (cycle-safe, depth 3, 2 s TTL cache invalidated on routing changes) instead of falling back to global `catalogMax`, unblocking `$0` local fallback aliases under tight budgets.
+  - Implemented real SQL queries for `PostgresRepository.GetGlobalModelPricingSummary` (2 s cached) and `ListModelPricingHistory`, and made `UpdateModelPricing` an atomic `pgx` transaction returning all DB errors before updating the memory cache.
+  - Added `finops.EstimateModerationCostUpperBound` and `EstimateAudioSTTCostUpperBound`, removed blanket `rejectBudgetedUnsupported` from moderation and audio STT, and seeded OpenAI moderation models in migration `0046`.
+- **Multi-Replica KEK Coordination, Control-Plane OIDC JIT & Admin API Safety**:
+  - Added `auth.KEKProvider`, `KEKCoordinator` (fingerprint-only Redis heartbeats, pub/sub promotion, 5 s Postgres `kek_state` fallback poll, `/readyz` `503 kek_not_staged` when degraded), `?dry_run=true`, and `409 kek_not_staged` pre-flight on `POST /admin/v1/security/rotate-kek`.
+  - Fixed first-time control-plane OIDC JWT authentication (`AuthenticateOperator`) to JIT-provision eligible operators when `auto_register: true` without requiring a prior data-plane warmup request.
+  - Added strict JSON decoding with typo suggestions, ergonomic field aliases (`killed`/`is_killed`, `ttl_seconds`/`duration_seconds`, `protocol_version`/`active_protocol_version`), polymorphic `FallbackTarget` unmarshaling (string or object), and non-nil `[]` + `X-Gateway-MCP-Scope-Hint` on `/mcp-rest/tools/list`.
+- **Agentic Protocol Parity**:
+  - Added `X-Gateway-Tool-Execution: client|server`, `X-Gateway-MCP-Auto-Execute`, `goroute_extensions.tool_execution`, `mcp.tool_execution_default`, and `X-Gateway-MCP-Tools-Executed` / `X-Gateway-MCP-Rounds` headers so callers can opt out of server-side MCP execution and receive raw `tool_calls`.
+  - Added canonical A2A v1.0 HTTP routes `POST /a2a/v1/agents/{agentSlug}/message:send` and `POST .../message:stream` (SSE), JSON-RPC aliases (`message/send`, `SendMessage`, `tasks/send`, `message/stream`, `SendStreamingMessage`), and gRPC `SendStreamingMessage`.
+- **Custom Catalogue CRUD & Unpriced Spend Telemetry**:
+  - Added `POST /admin/v1/catalogue/models`, `PUT /admin/v1/catalogue/models/{id}`, and `DELETE /admin/v1/catalogue/models/{id}` (soft-deprecate) with transactional `model_pricing_history` recording for all token and modality rates (`0048_model_pricing_history_modality`), and rejected non-empty bodies on `POST /admin/v1/catalogue/import` with `400 import_body_not_supported`.
+  - Standardized PostgreSQL `23505` unique-constraint mapping (`internal/storage/pg_errors.go`, `internal/server/http_conflict.go`) with Memory-repo parity so duplicate slugs/tuples on organizations, MCP servers, A2A agents, and catalogue models always return clean `409 Conflict` without leaking raw `SQLSTATE` errors.
+  - Fixed missing `PricingStatus` and `PricingProvenanceSource` propagation on `/v1/responses` (sync & stream), streaming `/v1/messages`, `/v1/batches`, and MCP tool spend events, and added `unpriced_by_reason` to `SpendSummary`.
+- **Security, Streaming & Operator UI Parity**:
+  - **Fail-Closed KEK Staging Verification**: `KEKCoordinator.CheckStaging` now sets `verified: false` / `all_staged: false` (`check_error: "replica_heartbeats_unavailable"`) when Redis `HGetAll` fails, returning `503 kek_staging_unverifiable` unless `force_unstaged: true` (audited as `security.kek.rotate.forced`).
+  - **Attested Zero-Cost Admission**: Added `finops.attested_zero_cost_admission` (`"allow"` default | `"deny"`) so attested `$0` local/free models remain reachable via budget fallbacks or direct calls even when a caller's monetary budget is exhausted, while continuing to enforce RPM/TPM/concurrency quotas.
+  - **Strict Optional Admin Decoders & Recursive Unknown-Field Warnings**: Added `decodeAdminJSONStrictOptional` on key rotation/block and cache invalidation routes (preserving empty-body ergonomics while rejecting typos with `400 unknown_field`), and replaced flat unknown-field detection with recursive `collectUnknownJSONPaths` (supporting nested structs, slices, and maps).
+  - **Pre-Stream MCP Wire Headers & Multimodal Moderations**: Wired `onToolsExecuted` in `ToolLoopOrchestrator.ExecuteStreamLoop` to emit `X-Gateway-MCP-Tools-Executed` and `X-Gateway-MCP-Rounds` before flushing SSE status/body; added OpenAI multimodal moderation `input` (`text` + `image_url` with `https://` / `data:image/*` validation and accurate modality settlement).
+  - **True Upstream A2A v1.0 SSE Streaming**: Added `RouterService.SendStreamingMessage` (`internal/a2a/streaming.go`) for incremental SSRF-guarded upstream SSE forwarding with `a2a.stream_idle_timeout`, `a2a.stream_max_duration`, `a2a.stream_outbound_guardrails` (`incremental|buffered`), `X-A2A-Stream-Mode: upstream|emulated`, 15 s heartbeats, and automatic emulated fallback across HTTP SSE, JSON-RPC, and gRPC.
+  - **Operator Web UI `v0.3.1` Parity**: Wired `web/package.json` (`0.3.1`) into `Sidebar.tsx` via Vite `__APP_VERSION__` (and default binary version `v0.3.1`), added KEK dry-run staging pre-flight UI (`ConfigView`), lazy `Custom & Stale` catalogue tab (`ModelsView`), `unpriced_by_reason` breakdown (`FinOpsView`), and `X-Gateway-Tool-Execution` selector + MCP header inspector (`PlaygroundView`).
+- **HA Operations, Accounting & Shared Storage**:
+  - Extended attested `$0` admission (`finops.attested_zero_cost_admission`) to `POST /v1/batches` and per-item `acquireBatchItemQuota` so `$0` local/free batches admit cleanly under tight/exhausted monetary budgets while preserving RPM/TPM/concurrency and `batch_enqueued_token_limit`.
+  - Fixed empty `SpendEvent.ResolvedModel` (`spend_by_model[""]`) on `/v1/audio/transcriptions`, `/v1/audio/speech`, and `/v1/moderations` by resolving from the winning deployment's `GlobalModel.ModelName` before falling back to the requested alias.
+  - Updated `KEKCoordinator.Stop` to stop the heartbeat loop cleanly and deregister the replica's Redis heartbeat field on graceful shutdown so post-restart KEK dry-runs immediately report accurate live replica counts.
+  - Added configurable `server.drain_delay` (`GATEWAY_SERVER_DRAIN_DELAY`, `0s`–`60s`, default `5s` in Helm chart) and `SetDraining(true)` → `/readyz` `503 server_draining` pre-shutdown drain window in `cmd/gateway/main.go`.
+  - Added `created_at` to PostgreSQL `virtualKeySelectCols` / `virtualKeySelectColsAliased` and row scanners (`internal/storage/postgres_keys_access.go`) so `/v1/key/info` and `/admin/v1/keys` return accurate non-zero timestamps.
+  - Added first-class `server.file_storage_dir` (`GATEWAY_FILE_STORAGE_DIR`, backwards-compatible with `GOROUTE_FILES_DIR`) and optional Helm `filesStorage` RWX PVC mount for cross-replica `/v1/files` and `/v1/batches` availability.
+
+---
+
 ## [0.3.0] - 2026-11-29
 
 > **Upgrade & Breaking Changes (from `v0.2.0`)**:

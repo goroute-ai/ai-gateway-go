@@ -23,7 +23,7 @@ func TestScanVirtualKey_AndDeprecatedKeyFields(t *testing.T) {
 		int64(10_000_000), int64(2_000_000), &expAt, int64(5_000_000), true, []byte(`{"gpt-4.1":["gpt-4.1-mini"]}`),
 		int64(1000), "monthly", nil,
 		60, 10000, 15, 10, int64(50000), 8, int64(250_000), &expAt, true,
-		int64(86400), &rotAt, "staged-hash", "sk-gw-staged", "enc-raw", "enc-dek", &now, nil, 2, nil, "", []int32{7}, "llm_api", "proj-1", false, 3, []string{"gpu", "region:us*"}, []string{"prod"}, []byte(`{"env":"prod"}`),
+		int64(86400), &rotAt, "staged-hash", "sk-gw-staged", "enc-raw", "enc-dek", &now, nil, 2, nil, "", []int32{7}, "llm_api", "proj-1", false, 3, []string{"gpu", "region:us*"}, []string{"prod"}, []byte(`{"env":"prod"}`), now,
 	}
 
 	vk, err := scanVirtualKey(&fakeTeamScanner{values: baseValues})
@@ -48,13 +48,16 @@ func TestScanVirtualKey_AndDeprecatedKeyFields(t *testing.T) {
 	if vk.StagedKeyHash != "staged-hash" || vk.StagedKeyPrefix != "sk-gw-staged" || vk.StagedEncryptedRawKey != "enc-raw" || vk.StagedKeyDEK != "enc-dek" || vk.StagedCreatedAt == nil {
 		t.Fatalf("expected staged rotation fields scanned cleanly, got %+v", vk)
 	}
+	if !vk.CreatedAt.Equal(now) {
+		t.Fatalf("CreatedAt = %v, want %v", vk.CreatedAt, now)
+	}
 
 	depValues := append(append([]any(nil), baseValues...), revokeAt)
 	depVK, gotRevokeAt, err := scanDeprecatedVirtualKey(&fakeTeamScanner{values: depValues})
 	if err != nil {
 		t.Fatalf("scanDeprecatedVirtualKey: %v", err)
 	}
-	if depVK.ID != "vk-1" || depVK.KeyType != domain.KeyTypeLLMAPI {
+	if depVK.ID != "vk-1" || depVK.KeyType != domain.KeyTypeLLMAPI || !depVK.CreatedAt.Equal(now) {
 		t.Fatalf("unexpected deprecated virtual key: %+v", depVK)
 	}
 	if !gotRevokeAt.Equal(revokeAt) {

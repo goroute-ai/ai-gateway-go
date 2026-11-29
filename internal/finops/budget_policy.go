@@ -457,6 +457,45 @@ func ApplyBudgetThrottle(idCtx *domain.IdentityContext, throttlePct float64) (*d
 	return &eff, true
 }
 
+// WithoutBudgetLimits returns a shallow copy of idCtx with all legacy and
+// scoped monetary budget ceilings cleared while preserving RPM, TPM,
+// concurrency, RBAC, and identity metadata. Used for budget-neutral admission
+// of attested all-zero-rate models.
+func WithoutBudgetLimits(idCtx *domain.IdentityContext) *domain.IdentityContext {
+	if idCtx == nil {
+		return nil
+	}
+	cp := *idCtx
+	cp.KeyMaxBudgetMicros = 0
+	cp.TeamMaxBudgetMicros = 0
+	cp.UserMaxBudgetMicros = 0
+	cp.OrgMaxBudgetMicros = 0
+	cp.ProjectMaxBudgetMicros = 0
+	cp.TeamMemberMaxBudgetMicros = 0
+	return &cp
+}
+
+// WithoutDescriptorBudgets returns a copy of descriptors with MaxBudgetMicros
+// cleared on every entry, keeping only descriptors that still enforce at least
+// one non-budget quota dimension (RPM, RPD, TPM, ITPM, OTPM, TPD, concurrency,
+// or iterations).
+func WithoutDescriptorBudgets(descriptors []domain.RateLimitDescriptor) []domain.RateLimitDescriptor {
+	if len(descriptors) == 0 {
+		return nil
+	}
+	out := make([]domain.RateLimitDescriptor, 0, len(descriptors))
+	for _, d := range descriptors {
+		d.MaxBudgetMicros = 0
+		if d.HasLimits() {
+			out = append(out, d)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 // BudgetCheckFunc checks whether candidateModel is within budget for the current request.
 // Returning nil means candidateModel can be admitted.
 type BudgetCheckFunc func(ctx context.Context, candidateModel string) error

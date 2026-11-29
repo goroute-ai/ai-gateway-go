@@ -64,6 +64,8 @@ type ExecutionMeta struct {
 	RoutingMicros     int64
 	DroppedParams     []string
 	FallbackErrors    []string
+	MCPToolsExecuted  []string
+	MCPRounds         int
 }
 
 // ReliabilityManager orchestrates Stage 1 Routing, Stage 2 Load Balancing,

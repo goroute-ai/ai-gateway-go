@@ -1,9 +1,34 @@
 # GoRoute AI Gateway — Upgrade & Rollback Guide
 
-This guide covers safe zero-downtime upgrades, schema migration lifecycle (`0001`–`0045`), and rollback precautions for GoRoute AI Gateway **`v0.3.0`+**.
+This guide covers safe zero-downtime upgrades, schema migration lifecycle (`0001`–`0048`), and rollback precautions for GoRoute AI Gateway **`v0.3.1`+**.
 
 > [!IMPORTANT]
 > Always back up your PostgreSQL database before running schema migrations, and upgrade gateway replicas in lockstep with schema migrations.
+
+---
+
+## Upgrading from `v0.3.0` to `v0.3.1`
+
+1. **Apply Migrations `0046`–`0048`**:
+   - Run `ai-gateway -migrate-only` (or allow startup auto-migration) before rolling new replicas.
+   - `0046_seed_openai_moderation_models` idempotently seeds `openai/omni-moderation-latest` and `openai/text-moderation-latest` at attested `$0` pricing (`ON CONFLICT (id) DO NOTHING`).
+   - `0047_kek_state` creates the authoritative `kek_state` singleton table (`id = 1`) tracking the active master KEK SHA-256 fingerprint and rotation version across replicas.
+   - `0048_model_pricing_history_modality` adds `image_cost_micros_base`, `image_cost_micros_hd`, `audio_stt_cost_micros_per_second`, and `audio_tts_cost_micros_per_1k_chars` to `model_pricing_history` so custom catalogue creates and modality-only updates persist full pricing audit trails.
+2. **Multi-Replica KEK Rotation Runbook (`stage → dry-run → rotate → retire`)**:
+   - **Stage**: Add the new 64-hex master KEK to `auth.previous_master_encryption_keys` (`GATEWAY_PREVIOUS_MASTER_ENCRYPTION_KEYS`) on every replica and roll pods so each replica registers the staged fingerprint heartbeat.
+   - **Dry-Run**: Call `POST /admin/v1/security/rotate-kek?dry_run=true` with `{"new_master_key":"<64-hex>"}` and verify `verified: true` and `all_staged: true`.
+   - **Rotate**: Call `POST /admin/v1/security/rotate-kek` with `{"new_master_key":"<64-hex>"}`. If Redis heartbeats are unreachable, the gateway fails closed with `503 kek_staging_unverifiable`; if any live replica has not staged the key, it fails closed with `409 kek_not_staged` (unless `force_unstaged: true` is explicitly passed and audited under `security.kek.rotate.forced`). Replicas without the promoted key report `503 kek_not_staged` on `/readyz`.
+   - **Retire**: Move the new KEK to `GATEWAY_MASTER_ENCRYPTION_KEY`, keep the old key in `GATEWAY_PREVIOUS_MASTER_ENCRYPTION_KEYS` for one rollout, then remove the old key.
+3. **Strict Admin JSON, Attested `$0` Admission & A2A Streaming Defaults**:
+   - Safety-critical admin mutation routes (including key rotation/block and catalogue CRUD) reject unknown JSON keys with `400 unknown_field` (configurable via `server.admin_strict_json`: `"enforce"` | `"warn"` | `"off"`), with recursive nested path detection in `"warn"` mode.
+   - `finops.attested_zero_cost_admission` defaults to `"allow"` so attested `$0` local/free models remain reachable via `budget_fallbacks` or direct calls even when monetary budgets are exhausted while preserving RPM/TPM/concurrency quotas (set `"deny"` to block `$0` models once monetary budget is exhausted).
+   - Chat completions default to `mcp.tool_execution_default: "server"` for backwards compatibility; callers that handle tool execution locally can send `X-Gateway-Tool-Execution: client`, `X-Gateway-MCP-Auto-Execute: false`, or `goroute_extensions.tool_execution: "client"`.
+   - A2A agents advertising `capabilities.streaming: true` in `agent_card_json` now stream incrementally (`X-A2A-Stream-Mode: upstream`) governed by `a2a.stream_idle_timeout` (`120s`), `a2a.stream_max_duration` (`15m`), and `a2a.stream_outbound_guardrails` (`incremental|buffered`); non-streaming agents fall back automatically (`X-A2A-Stream-Mode: emulated`).
+4. **HA Rolling-Restart Drain, Shared File Storage & Accounting Fixes**:
+   - Configure `server.drain_delay` (`GATEWAY_SERVER_DRAIN_DELAY`, default `5s` in the Helm chart) so `/readyz` flips to `503 server_draining` immediately on `SIGTERM` before HTTP/gRPC listeners close, enabling zero-dropped-request rolling restarts behind active health-checked load balancers.
+   - Replicas now deregister their KEK heartbeat from Redis on graceful shutdown (`KEKCoordinator.Stop`), eliminating stale replica counts during KEK dry-runs immediately after pod restarts.
+   - Multi-replica deployments using `/v1/files` and `/v1/batches` should mount a shared RWX volume and configure `server.file_storage_dir` (`GATEWAY_FILE_STORAGE_DIR`; Helm `filesStorage.enabled: true` + `filesStorage.existingClaim`).
+   - Attested `$0` batch inputs now bypass monetary budget exhaustion when `finops.attested_zero_cost_admission: "allow"`, audio/moderation spend events populate `resolved_model` from the winning deployment's canonical model name, and PostgreSQL virtual key reads populate `created_at` consistently across `/v1/key/info` and `/admin/v1/keys`.
 
 ---
 
@@ -45,7 +70,7 @@ This guide covers safe zero-downtime upgrades, schema migration lifecycle (`0001
 
 `v0.1.0` established the baseline (`0001`–`0041`) with OpenAPI-first provider consolidation (`0037_prune_unsupported_providers`), the UI-selectable 5-release MCP YAML schema engine (`0038_mcp_runtime_spec`), vendor-neutral OIDC-only federation (`0039`–`0040`), 19-feature action-based authorization parity (`0041_authorization_parity`), production routing hardening (`0036`), rolling KEK decryption (`auth.previous_master_encryption_keys`), and transactional secret sinks (`webhook`, `vault_kv2`). Run `ai-gateway -migrate-only` (or wait for startup migration completion) before rolling new replicas. Before restarting replicas that use AWS RDS IAM, check that the PostgreSQL DSN verifies the server certificate; image, speech, and individual batch requests enforce applicable descriptor limits before provider dispatch. See the [API reference](./API_REFERENCE.md#budgeted-caller-modality-coverage) for endpoint behavior.
 
-## 1. Summary of Security & Behavior Invariants (`v0.3.0`)
+## 1. Summary of Security & Behavior Invariants (`v0.3.1`)
 
 1. **Ambient Cloud IAM Is Disabled by Default (`auth.allow_ambient_cloud_iam: false`)**:
    - AWS RDS IAM no longer consumes ambient host/pod metadata credentials automatically unless `auth.allow_ambient_cloud_iam: true` is explicitly configured (or explicit static credentials are supplied).
@@ -77,7 +102,7 @@ This guide covers safe zero-downtime upgrades, schema migration lifecycle (`0001
 
 ---
 
-## 2. Database Migrations (`0022`–`0045`)
+## 2. Database Migrations (`0022`–`0048`)
 
 Run migrations with the `-migrate-only` flag before rolling gateway pods:
 
@@ -111,6 +136,9 @@ ai-gateway -config /etc/goroute/config.yaml -migrate-only
 | `0043_seed_gemini_models` | Idempotently seeds verified baseline Google Gemini models (`gemini/gemini-2.5-flash`, `gemini/gemini-2.5-pro`, `gemini/gemini-2.5-flash-lite`, `gemini/gemini-embedding-001`) with exact integer micro-dollar pricing; rollback deletes seeded rows only when unreferenced by `model_deployments` or `org_model_policies`. |
 | `0044_simplify_guardrails` | Consolidates guardrails to the built-in organization policy (`guardrail_policies` with `blocked_patterns`) and external definitions (`guardrail_definitions` with `enabled` migrated from `status`). Drops `guardrail_bindings`, `tool_policies`, `daily_guardrail_metrics`, `daily_guardrail_usage_units`, `spend_log_guardrails`, and `sensitive_route_target`. |
 | `0045_a2a_agent_is_public` | Adds `is_public BOOLEAN NOT NULL DEFAULT FALSE` to `a2a_agents` so unauthenticated `GET /.well-known/agent-card.json` discovery is fail-closed across multi-tenant organizations unless an agent explicitly opts in. |
+| `0046_seed_openai_moderation_models` | Idempotently seeds `openai/omni-moderation-latest` and `openai/text-moderation-latest` at attested `0 µ$` pricing (`ON CONFLICT (id) DO NOTHING`). |
+| `0047_kek_state` | Creates singleton `kek_state` table (`id = 1`) persisting the authoritative master KEK SHA-256 fingerprint and rotation version across multi-replica pods. |
+| `0048_model_pricing_history_modality` | Adds modality cost columns (`image_cost_micros_base`, `image_cost_micros_hd`, `audio_stt_cost_micros_per_second`, `audio_tts_cost_micros_per_1k_chars`) to `model_pricing_history`. |
 
 > [!IMPORTANT]
 > **Security Hardening Default Changes (`0045`):**

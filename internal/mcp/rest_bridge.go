@@ -59,6 +59,12 @@ func (b *RESTBridge) HandleListTools(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if tools == nil {
+		tools = []domain.MCPTool{}
+	}
+	if len(tools) == 0 && idCtx.VirtualKeyID != "" && len(idCtx.KeyAllowedMCPServers) == 0 && len(idCtx.KeyAllowedMCPTools) == 0 {
+		w.Header().Set("X-Gateway-MCP-Scope-Hint", "no_tools_allowed_for_key")
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_ = json.NewEncoder(w).Encode(map[string]any{
