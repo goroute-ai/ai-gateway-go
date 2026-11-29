@@ -66,6 +66,7 @@ export const PlaygroundView: React.FC = () => {
   // Cache Controls (v0.1 non-streaming response cache)
   const [isCacheOpen, setIsCacheOpen] = useState<boolean>(false);
   const [cacheMode, setCacheMode] = useState<'default' | 'enabled' | 'bypass'>('default');
+  const [toolExecMode, setToolExecMode] = useState<'default' | 'client' | 'server'>('default');
   const [seedInput, setSeedInput] = useState<string>('');
   const [similarityOverride, setSimilarityOverride] = useState<string>('');
 
@@ -167,6 +168,7 @@ export const PlaygroundView: React.FC = () => {
     const hdrs: Record<string, string> = {};
     if (cacheMode === 'enabled') hdrs['X-Gateway-Cache-Control'] = 'enabled';
     else if (cacheMode === 'bypass') hdrs['Cache-Control'] = 'no-cache';
+    if (toolExecMode !== 'default') hdrs['X-Gateway-Tool-Execution'] = toolExecMode;
     const sim = parseFloat(similarityOverride.trim());
     if (similarityOverride.trim() !== '' && !isNaN(sim) && sim > 0 && sim <= 1) {
       hdrs['X-Gateway-Cache-Similarity'] = similarityOverride.trim();
@@ -842,6 +844,19 @@ ${goHdrs}  resp, err := http.DefaultClient.Do(req); if err != nil { panic(err) }
                       <option value="bypass">Bypass (Cache-Control: no-cache)</option>
                     </select>
                   </div>
+                  <div>
+                    <label className="block text-[10px] text-brand-muted mb-0.5">MCP Tool Execution</label>
+                    <select
+                      aria-label="MCP Tool Execution"
+                      value={toolExecMode}
+                      onChange={(e) => setToolExecMode(e.target.value as 'default' | 'client' | 'server')}
+                      className={cc}
+                    >
+                      <option value="default">Gateway Default</option>
+                      <option value="client">Client-Managed (X-Gateway-Tool-Execution: client)</option>
+                      <option value="server">Server-Side ReAct (X-Gateway-Tool-Execution: server)</option>
+                    </select>
+                  </div>
                   <div className="grid grid-cols-2 gap-1.5">
                     <div>
                       <label className="block text-[10px] text-brand-muted mb-0.5">Seed</label>
@@ -947,6 +962,8 @@ ${goHdrs}  resp, err := http.DefaultClient.Do(req); if err != nil { panic(err) }
                 lastRequestMetrics.headers?.streamContinued && ['Stream Continued:', lastRequestMetrics.headers.streamContinued, lastRequestMetrics.headers.streamContinued === 'true' ? 'text-status-warning font-bold' : 'text-brand-muted'],
                 lastRequestMetrics.headers?.routingMicros !== undefined && !isNaN(lastRequestMetrics.headers.routingMicros) && ['Routing Overhead:', `${lastRequestMetrics.headers.routingMicros} µs`, 'text-brand-body'],
                 lastRequestMetrics.headers?.tierStepdowns !== undefined && !isNaN(lastRequestMetrics.headers.tierStepdowns) && ['Tier Stepdowns:', String(lastRequestMetrics.headers.tierStepdowns), 'text-brand-body'],
+                lastRequestMetrics.headers?.mcpToolsExecuted && ['MCP Tools Executed:', lastRequestMetrics.headers.mcpToolsExecuted, 'text-accent-primary font-semibold truncate max-w-[150px]'],
+                lastRequestMetrics.headers?.mcpRounds !== undefined && !isNaN(lastRequestMetrics.headers.mcpRounds) && ['MCP Rounds:', String(lastRequestMetrics.headers.mcpRounds), 'text-brand-body'],
                 ['Total Latency:', `${lastRequestMetrics.latencyMs} ms`, 'text-brand-body font-bold'],
                 lastRequestMetrics.ttftMs && ['Time-To-First-Token:', `${lastRequestMetrics.ttftMs} ms`, 'text-status-success font-bold'],
                 lastRequestMetrics.usage && ['Tokens (P/C/Tot):', `${lastRequestMetrics.usage.prompt_tokens}/${lastRequestMetrics.usage.completion_tokens}/${lastRequestMetrics.usage.total_tokens}`, 'text-brand-body'],

@@ -35,6 +35,8 @@ export interface ChatStreamHeaders {
   routingMicros?: number;
   streamContinued?: string;
   tierStepdowns?: number;
+  mcpToolsExecuted?: string;
+  mcpRounds?: number;
 }
 
 export interface ChatCompletionResult {
@@ -50,6 +52,7 @@ function extractGatewayHeaders(response: Response): ChatStreamHeaders {
   const rawEst = response.headers.get('x-gateway-token-estimate');
   const rawRoutingMicros = response.headers.get('x-gateway-routing-micros');
   const rawStepdowns = response.headers.get('x-gateway-tier-stepdowns');
+  const rawMcpRounds = response.headers.get('x-gateway-mcp-rounds');
   return {
     requestId: response.headers.get('x-gateway-request-id') || undefined,
     traceId: response.headers.get('x-trace-id') || undefined,
@@ -58,6 +61,8 @@ function extractGatewayHeaders(response: Response): ChatStreamHeaders {
     model: response.headers.get('x-gateway-model') || undefined,
     cache: response.headers.get('x-gateway-cache') || undefined,
     cacheType: response.headers.get('x-gateway-cache-type') || undefined,
+    mcpToolsExecuted: response.headers.get('x-gateway-mcp-tools-executed') || undefined,
+    mcpRounds: rawMcpRounds ? Number(rawMcpRounds) : undefined,
     cacheSimilarity: response.headers.get('x-gateway-cache-similarity') || undefined,
     costMicros: rawCost ? parseInt(rawCost, 10) : undefined,
     tokenEstimate: rawEst ? parseInt(rawEst, 10) : undefined,

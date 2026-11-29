@@ -215,6 +215,15 @@ export const FinOpsView: React.FC = () => {
             <p className="mt-1 text-xs opacity-85">
               {summary.unpriced_requests.toLocaleString()} requests covering {summary.unpriced_tokens.toLocaleString()} tokens are excluded from the cost total. Review model pricing before using this total for billing.
             </p>
+            {summary.unpriced_by_reason && Object.keys(summary.unpriced_by_reason).length > 0 && (
+              <div className="mt-2 flex flex-wrap gap-1.5 font-mono text-[11px]">
+                {Object.entries(summary.unpriced_by_reason).map(([reason, count]) => (
+                  <span key={reason} className="px-2 py-0.5 rounded bg-surface-elevated border border-border-subtle">
+                    {reason}: {count.toLocaleString()}
+                  </span>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       )}

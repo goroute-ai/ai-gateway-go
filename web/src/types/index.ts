@@ -537,6 +537,25 @@ export interface TelemetrySnapshot {
   guardrail_metrics?: GuardrailMetricSummary[];
 }
 
+export interface KEKStagingReport {
+  candidate_fingerprint: string;
+  live_replicas: string[];
+  staged_replicas: string[];
+  missing_replicas: string[];
+  all_staged: boolean;
+  verified: boolean;
+  check_error?: string;
+}
+
+export interface KEKRotateResponse {
+  status?: string;
+  dry_run?: boolean;
+  all_staged?: boolean;
+  staging?: KEKStagingReport;
+  rewrapped?: Record<string, any>;
+  multi_pod_notice?: string;
+}
+
 export interface SpendSummary {
   total_requests: number;
   total_tokens: number;
@@ -544,6 +563,7 @@ export interface SpendSummary {
   total_cost_usd: number;
   unpriced_requests: number;
   unpriced_tokens: number;
+  unpriced_by_reason?: Record<string, number>;
   spend_by_provider?: Record<string, number>;
   spend_by_model?: Record<string, number>;
   spend_by_team?: Record<string, number>;

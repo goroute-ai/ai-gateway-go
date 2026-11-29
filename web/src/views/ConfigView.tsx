@@ -139,15 +139,47 @@ export const ConfigView: React.FC = () => {
 
   const [kekOpen, setKekOpen] = useState(false);
   const [newKek, setNewKek] = useState('');
+  const [forceUnstaged, setForceUnstaged] = useState(false);
+  const [stagingReport, setStagingReport] = useState<{
+    candidate_fingerprint: string;
+    live_replicas: string[];
+    staged_replicas: string[];
+    missing_replicas: string[];
+    all_staged: boolean;
+    verified: boolean;
+    check_error?: string;
+  } | null>(null);
   const [kekBusy, setKekBusy] = useState(false);
   const [kekErr, setKekErr] = useState<unknown>(null);
   const [kekMsg, setKekMsg] = useState<string | null>(null);
+
+  const runDryRun = async () => {
+    if (newKek.trim().length < 32) return;
+    setKekBusy(true); setKekErr(null); setKekMsg(null);
+    try {
+      const r = await adminApi.rotateMasterKEK(adminKey, newKek.trim(), { dryRun: true });
+      setStagingReport(r.staging ?? null);
+    } catch (err) {
+      setKekErr(err);
+      setStagingReport(null);
+    } finally {
+      setKekBusy(false);
+    }
+  };
+
+  const canConfirmRotate = Boolean(
+    newKek.trim().length >= 32 &&
+      (forceUnstaged || (stagingReport && stagingReport.verified && stagingReport.all_staged))
+  );
+
   const submitKek = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canConfirmRotate) return;
     setKekBusy(true); setKekErr(null);
     try {
-      const r = await adminApi.rotateMasterKEK(adminKey, newKek.trim());
-      setNewKek(''); setKekOpen(false); setKekMsg(r.multi_pod_notice || 'Rotated.');
+      const r = await adminApi.rotateMasterKEK(adminKey, newKek.trim(), { forceUnstaged });
+      setNewKek(''); setForceUnstaged(false); setStagingReport(null); setKekOpen(false);
+      setKekMsg(r.multi_pod_notice || 'Master KEK rotated successfully.');
     } catch (err) { setKekErr(err); } finally { setKekBusy(false); }
   };
 
@@ -174,9 +206,59 @@ export const ConfigView: React.FC = () => {
       </div>
 
       {canRotateKEK && kekOpen && (
-        <form onSubmit={submitKek} className="flex flex-col sm:flex-row gap-2 p-3 rounded-lg bg-surface-base border border-border text-xs">
-          <input type="password" minLength={32} required value={newKek} onChange={(e) => setNewKek(e.target.value)} placeholder="New master KEK (>=32 chars)" className="flex-1 px-2 py-1 rounded bg-surface-elevated border border-border font-mono text-brand-title" />
-          <button type="submit" disabled={kekBusy} className="px-3 py-1 rounded bg-accent-primary text-white font-semibold">{kekBusy ? 'Rotating...' : 'Confirm'}</button>
+        <form onSubmit={submitKek} className="space-y-3 p-3.5 rounded-lg bg-surface-base border border-border text-xs">
+          <div className="flex flex-col sm:flex-row gap-2">
+            <input
+              type="password"
+              minLength={32}
+              required
+              value={newKek}
+              onChange={(e) => { setNewKek(e.target.value); setStagingReport(null); }}
+              placeholder="New master KEK (>=32 chars or 64-hex)"
+              className="flex-1 px-2.5 py-1.5 rounded bg-surface-elevated border border-border font-mono text-brand-title"
+            />
+            <button
+              type="button"
+              onClick={runDryRun}
+              disabled={kekBusy || newKek.trim().length < 32}
+              className="px-3 py-1.5 rounded bg-surface-elevated border border-border text-brand-title font-semibold hover:bg-surface-hover disabled:opacity-50"
+            >
+              Check Staging (Dry Run)
+            </button>
+            <button
+              type="submit"
+              disabled={kekBusy || !canConfirmRotate}
+              className="px-3 py-1.5 rounded bg-accent-primary text-white font-semibold disabled:opacity-50"
+            >
+              {kekBusy ? 'Rotating...' : 'Confirm Rotate'}
+            </button>
+          </div>
+          {stagingReport && (
+            <div className="p-2.5 rounded bg-surface-elevated border border-border-subtle font-mono text-[11px] space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className={stagingReport.verified ? 'text-status-success font-bold' : 'text-status-error font-bold'}>
+                  {stagingReport.verified ? 'VERIFIED' : 'UNVERIFIED'}
+                </span>
+                <span className={stagingReport.all_staged ? 'text-status-success font-bold' : 'text-status-warning font-bold'}>
+                  {stagingReport.all_staged ? 'ALL REPLICAS STAGED' : `MISSING: ${(stagingReport.missing_replicas || []).join(', ') || 'unknown'}`}
+                </span>
+                <span className="text-brand-muted">
+                  Live: {(stagingReport.live_replicas || []).length} · Staged: {(stagingReport.staged_replicas || []).length}
+                </span>
+              </div>
+              {stagingReport.check_error && (
+                <div className="text-status-error">Check error: {stagingReport.check_error}</div>
+              )}
+            </div>
+          )}
+          <label className="flex items-center gap-2 text-[11px] text-brand-muted cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={forceUnstaged}
+              onChange={(e) => setForceUnstaged(e.target.checked)}
+            />
+            <span>Force unstaged rotation (bypass replica staging check — audited)</span>
+          </label>
         </form>
       )}
       {!!kekErr && <ErrorAlert error={kekErr} title="KEK rotation failed" />}

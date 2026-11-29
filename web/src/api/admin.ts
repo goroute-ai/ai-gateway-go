@@ -89,8 +89,37 @@ export const adminApi = {
     apiFetch<{ upserted: number; removed: number }>(`/admin/v1/teams/${enc(teamId)}/members/bulk`, { method: 'POST', body: JSON.stringify(data) }, key),
   resetTeamMemberSpend: (key: string, teamId: string, userId: string) =>
     apiFetch<{ status: string }>(`/admin/v1/teams/${enc(teamId)}/members/${enc(userId)}/reset-spend`, { method: 'POST' }, key),
-  rotateMasterKEK: (key: string, newMasterKey: string) =>
-    apiFetch<{ status: string; rewrapped: Record<string, any>; multi_pod_notice?: string }>('/admin/v1/security/rotate-kek', { method: 'POST', body: JSON.stringify({ new_master_key: newMasterKey }) }, key),
+  rotateMasterKEK: (
+    key: string,
+    newMasterKey: string,
+    opts?: { dryRun?: boolean; forceUnstaged?: boolean }
+  ) =>
+    apiFetch<{
+      status?: string;
+      dry_run?: boolean;
+      all_staged?: boolean;
+      staging?: {
+        candidate_fingerprint: string;
+        live_replicas: string[];
+        staged_replicas: string[];
+        missing_replicas: string[];
+        all_staged: boolean;
+        verified: boolean;
+        check_error?: string;
+      };
+      rewrapped?: Record<string, any>;
+      multi_pod_notice?: string;
+    }>(
+      `/admin/v1/security/rotate-kek${opts?.dryRun ? '?dry_run=true' : ''}`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          new_master_key: newMasterKey,
+          ...(opts?.forceUnstaged ? { force_unstaged: true } : {}),
+        }),
+      },
+      key
+    ),
   listUsers: (key: string, orgId?: string) =>
     apiFetch<{ data: User[] }>(`/admin/v1/users${qs({ org_id: orgId })}`, {}, key),
   createUser: (key: string, data: Partial<User>) =>
@@ -213,6 +242,18 @@ export const adminApi = {
   listPricingHistory: (key: string, globalModelId?: string) =>
     apiFetch<{ data: PricingHistoryEntry[] }>(
       `/admin/v1/catalogue/pricing${qs({ global_model_id: globalModelId })}`,
+      {},
+      key
+    ),
+  createCatalogueModel: (key: string, data: Record<string, any>) =>
+    apiFetch<GlobalModel>('/admin/v1/catalogue/models', { method: 'POST', body: JSON.stringify(data) }, key),
+  updateCatalogueModel: (key: string, id: string, data: Record<string, any>) =>
+    apiFetch<GlobalModel>(`/admin/v1/catalogue/models/${enc(id)}`, { method: 'PUT', body: JSON.stringify(data) }, key),
+  deprecateCatalogueModel: (key: string, id: string) =>
+    apiFetch<{ status: string; id: string }>(`/admin/v1/catalogue/models/${enc(id)}`, { method: 'DELETE' }, key),
+  listStaleCatalogue: (key: string, days = 30) =>
+    apiFetch<{ data: GlobalModel[]; days: number; count: number }>(
+      `/admin/v1/catalogue/stale${qs({ days })}`,
       {},
       key
     ),
