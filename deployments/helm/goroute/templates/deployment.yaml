@@ -58,6 +58,10 @@ spec:
             - name: {{ $key }}
               value: {{ $val | quote }}
             {{- end }}
+            {{- if .Values.filesStorage.enabled }}
+            - name: GATEWAY_FILE_STORAGE_DIR
+              value: {{ .Values.filesStorage.mountPath | default "/var/lib/goroute/files" | quote }}
+            {{- end }}
           envFrom:
             - secretRef:
                 name: {{ include "goroute.secretName" . }}
@@ -70,6 +74,10 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            {{- if .Values.filesStorage.enabled }}
+            - name: files-storage
+              mountPath: {{ .Values.filesStorage.mountPath | default "/var/lib/goroute/files" }}
+            {{- end }}
             {{- if .Values.config }}
             - name: gateway-config
               mountPath: /etc/goroute
@@ -78,6 +86,11 @@ spec:
       volumes:
         - name: tmp
           emptyDir: {}
+        {{- if .Values.filesStorage.enabled }}
+        - name: files-storage
+          persistentVolumeClaim:
+            claimName: {{ required "filesStorage.existingClaim is required when filesStorage.enabled=true" .Values.filesStorage.existingClaim }}
+        {{- end }}
         {{- if .Values.config }}
         - name: gateway-config
           configMap:

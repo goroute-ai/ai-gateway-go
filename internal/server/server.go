@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -66,6 +67,7 @@ type GatewayServer struct {
 	authResolver       *auth.AuthResolver
 	keyRotation        *auth.KeyRotationManager
 	keyExpiryAlerts    *auth.KeyExpiryAlertManager
+	kekCoordinator     *auth.KEKCoordinator
 	rbac               *auth.RBACEngine
 	limiter            *ratelimit.Limiter
 	respCache          *cache.ResponseCache
@@ -84,6 +86,8 @@ type GatewayServer struct {
 	telemetry          *observability.TelemetryRuntime
 	outboundMetrics    *network.HTTPClientMetrics
 	budgetStats        *budgetLookupStats
+	aliasBudgetMu      sync.RWMutex
+	aliasBudgetCache   map[string]aliasBudgetCacheEntry
 	tracer             trace.Tracer
 	healthMon          *health.Monitor
 	validator          *validation.Validator
@@ -103,8 +107,24 @@ type GatewayServer struct {
 	uploadSem          chan struct{}
 	uploadInFlightMu   sync.Mutex
 	uploadInFlight     map[string]int64
+	draining           atomic.Bool
 	nowMu              sync.RWMutex
 	nowFunc            func() time.Time
+}
+
+// SetDraining toggles the server's graceful drain state. When true, GET /readyz
+// immediately returns 503 Service Unavailable so upstream load balancers stop
+// routing new traffic before the HTTP listener closes.
+func (s *GatewayServer) SetDraining(draining bool) {
+	if s == nil {
+		return
+	}
+	s.draining.Store(draining)
+}
+
+// IsDraining reports whether the server is currently draining traffic prior to shutdown.
+func (s *GatewayServer) IsDraining() bool {
+	return s != nil && s.draining.Load()
 }
 
 func (s *GatewayServer) nowUTC() time.Time {
@@ -124,6 +144,7 @@ func (s *GatewayServer) invalidateLocalRoutingCaches(ev storage.InvalidationEven
 	if s == nil {
 		return
 	}
+	s.clearAliasBudgetCache()
 	if s.intelligentRouter != nil {
 		s.intelligentRouter.InvalidateCache(ev)
 	}
@@ -132,6 +153,9 @@ func (s *GatewayServer) invalidateLocalRoutingCaches(ev storage.InvalidationEven
 	}
 	if ev.EntityType == "response_cache" && s.respCache != nil && s.respCache.Type() == config.CacheTypeLocal {
 		_, _, _ = s.respCache.Invalidate(context.Background(), ev.OrgID, ev.EntityID)
+	}
+	if ev.Type == "vault_kek_rotated" && s.kekCoordinator != nil && strings.TrimSpace(ev.EntityID) != "" {
+		s.kekCoordinator.HandleRotationEvent(context.Background(), ev.EntityID)
 	}
 	if ev.EntityType == "mcp_spec" && s.mcpHub != nil {
 		if settingsRepo, ok := s.repo.(storage.MCPRuntimeSettingsRepository); ok && settingsRepo != nil {
@@ -218,6 +242,12 @@ func New(cfg *config.Config, repo storage.Repository, redisFabric *storage.Redis
 	collector := observability.NewCollector()
 	collector.SetInstruments(telemetryRuntime.Instruments())
 	collector.SetOTelStatusProvider(telemetryRuntime.Status)
+	if authDeps.vault != nil {
+		inst := telemetryRuntime.Instruments()
+		authDeps.vault.SetDecryptFailureHook(func() {
+			inst.RecordVaultDecryptFailure(context.Background())
+		})
+	}
 	if redisFabric != nil {
 		collector.SetRedisCBStateProvider(redisFabric.CBStateCode)
 	}
@@ -320,6 +350,12 @@ func New(cfg *config.Config, repo storage.Repository, redisFabric *storage.Redis
 		uploadSem:          uploadSem,
 		uploadInFlight:     make(map[string]int64),
 	}
+	podID := ""
+	if authDeps.keyRotation != nil {
+		podID = authDeps.keyRotation.PodID()
+	}
+	kekCoord := auth.NewKEKCoordinator(podID, authDeps.vault, repo, redisFabric)
+	s.kekCoordinator = kekCoord
 	routingDeps.relMgr.SetDeploymentSlotTTL(cfg.RateLimit.ConcurrencyTTLSec)
 	routingDeps.relMgr.SetFallbackQuotaChecker(s.checkFallbackModelQuota)
 	authDeps.authSvc.AddInvalidationHandler(func(ev storage.InvalidationEvent) {
@@ -1028,6 +1064,11 @@ func buildMCPAndA2ASubsystem(
 	a2aSigner := a2a.NewGatewayCardSigner(cfg.A2A.SigningKeyID, "ES256", nil, vault)
 	a2aVerifier := a2a.NewUpstreamCardVerifier(nil)
 	a2aRouter := a2a.NewRouterService(repo, vault, rbac, netPolicy, redisFabric, a2aSigner, a2aVerifier)
+	a2aRouter.SetStreamDefaults(a2a.StreamOptions{
+		IdleTimeout:        cfg.A2A.StreamIdleTimeout,
+		MaxDuration:        cfg.A2A.StreamMaxDuration,
+		OutboundGuardrails: cfg.A2A.StreamOutboundGuardrails,
+	})
 	a2aRouter.SetGuardrails(guardrailsEng)
 	a2aStreamSub := a2a.NewStreamSubscriber(repo, redisFabric)
 	a2aPublisher := a2a.NewStreamPublisher(repo, redisFabric, cfg.A2A.StreamPublishInterval)
@@ -1086,6 +1127,13 @@ func (s *GatewayServer) registerHealthAndMetricsRoutes(r chi.Router) {
 		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "service": "ai-gateway-go"})
 	})
 	r.Get("/readyz", func(w http.ResponseWriter, r *http.Request) {
+		if s.IsDraining() {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+				"status": "draining",
+				"code":   "server_draining",
+			})
+			return
+		}
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 		defer cancel()
 
@@ -1106,6 +1154,14 @@ func (s *GatewayServer) registerHealthAndMetricsRoutes(r chi.Router) {
 				})
 				return
 			}
+		}
+		if s.kekCoordinator != nil && s.kekCoordinator.IsDegraded() {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+				"status": "unready",
+				"code":   "kek_not_staged",
+				"error":  "active Vault KEK fingerprint is not staged on this replica; update master_encryption_key or previous_master_encryption_keys and restart",
+			})
+			return
 		}
 		resp := map[string]any{"status": "ready"}
 		if s.ownedCacheRedis != nil && s.ownedCacheRedis.Client() != nil {
@@ -1329,6 +1385,8 @@ func (s *GatewayServer) registerA2AAndSCIMRoutes(r chi.Router) {
 			a2aRouter.Use(auth.DataPlaneMiddleware(s.authSvc, s.rbac))
 			a2aRouter.Use(observabilityIdentityMiddleware)
 			a2aRouter.Post("/", s.handleA2AAgentMessage)
+			a2aRouter.Post("/message:send", s.handleA2ASendMessageHTTP)
+			a2aRouter.Post("/message:stream", s.handleA2AStreamMessageHTTP)
 			a2aRouter.Get("/tasks", s.handleA2AListTasks)
 			a2aRouter.Get("/tasks/{taskID}", s.handleA2AGetTask)
 			a2aRouter.Post("/tasks/{taskID}:cancel", s.handleA2ACancelTask)
@@ -1360,6 +1418,7 @@ func (s *GatewayServer) registerAdminRoutes(r chi.Router) {
 	r.Route("/admin/v1", func(adm chi.Router) {
 		adm.Use(auth.AdminControlPlaneMiddleware(s.authSvc))
 		adm.Use(observabilityIdentityMiddleware)
+		adm.Use(adminStrictJSONModeMiddleware(s.cfg.Server.AdminStrictJSON))
 
 		// Organizations, 4-Layer Policies & Security Guardrails
 		adm.Post("/organizations", s.handleAdminCreateOrg)
@@ -1446,6 +1505,10 @@ func (s *GatewayServer) registerAdminRoutes(r chi.Router) {
 		adm.Get("/catalogue", s.handleAdminListCatalogue)
 		adm.Post("/catalogue/sync", s.handleAdminTriggerDiscoverySync)
 		adm.Post("/catalogue/import", s.handleAdminImportCatalogue)
+		adm.Post("/catalogue/models", s.handleAdminCreateCatalogueModel)
+		adm.Put("/catalogue/models/{id}", s.handleAdminUpdateCatalogueModel)
+		adm.Delete("/catalogue/models/{id}", s.handleAdminDeleteCatalogueModel)
+		adm.Get("/catalogue/stale", s.handleAdminListStaleCatalogueModels)
 		adm.Post("/catalogue/pricing", s.handleAdminUpdateModelPricing)
 		adm.Get("/catalogue/pricing", s.handleAdminListModelPricingHistory)
 
@@ -1706,6 +1769,9 @@ func (s *GatewayServer) StartWorkers(ctx context.Context) {
 	if s.keyExpiryAlerts != nil {
 		s.keyExpiryAlerts.Start(ctx)
 	}
+	if s.kekCoordinator != nil {
+		s.kekCoordinator.Start(ctx)
+	}
 	s.spendWorker.Start(ctx)
 	if s.cfg.Health.IsProbeEnabled() {
 		s.healthMon.Start(ctx)
@@ -1782,6 +1848,9 @@ func (s *GatewayServer) Shutdown(ctx context.Context) {
 	}
 	if s.keyExpiryAlerts != nil {
 		s.keyExpiryAlerts.Stop()
+	}
+	if s.kekCoordinator != nil {
+		s.kekCoordinator.Stop()
 	}
 	s.authSvc.StopInvalidationListener()
 	if s.a2aPublisher != nil {

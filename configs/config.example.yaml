@@ -18,9 +18,11 @@ server:
   write_timeout: 300s
   idle_timeout: 120s
   shutdown_timeout: 15s
+  drain_delay: 0s            # Pre-shutdown /readyz draining window (e.g. 5s in HA Kubernetes/Docker; env: GATEWAY_SERVER_DRAIN_DELAY)
   cors_allowed_origins: []   # Keep [] for same-origin BFF UI; production rejects "*", "null", and http:// origins (override: GATEWAY_CORS_ALLOWED_ORIGINS)
   cors_allow_credentials: false
   enable_hsts: false
+  file_storage_dir: ""       # Shared directory for /v1/files and /v1/batches payloads (env: GATEWAY_FILE_STORAGE_DIR; mount shared RWX PVC in HA)
   max_file_storage_bytes_per_org: 5368709120 # Max per-org file storage quota in bytes (default 5 GiB; 0 = unlimited)
   max_concurrent_file_uploads: 8             # Max concurrent /v1/files uploads per instance (default 8; 0 = unlimited)
 
@@ -306,6 +308,7 @@ finops:
   soft_budget_webhook_url: ""
   soft_budget_cooldown_sec: 3600
   budget_exceeded_throttle_pct: 0.10
+  attested_zero_cost_admission: "allow" # "allow" (default: admit attested $0 models even when monetary budget is exhausted while keeping RPM/TPM/concurrency active) or "deny"
 
 discovery:
   enabled: true
@@ -399,6 +402,9 @@ a2a:
   max_task_lifespan: 24h
   stream_buffer_capacity: 256
   stream_publish_interval: 50ms
+  stream_idle_timeout: 120s
+  stream_max_duration: 15m
+  stream_outbound_guardrails: "incremental" # "incremental" (default) or "buffered"
   max_push_retries: 5
   signing_key_id: "gw-a2a-signer-v1"
   allowed_signing_algs:

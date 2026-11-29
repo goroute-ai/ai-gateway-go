@@ -118,14 +118,28 @@ func (s *GatewayServer) handleCreateBatch(w http.ResponseWriter, r *http.Request
 	var releaseBudget func(actualTokens int, overrideCostMicros int64)
 	var batchRLMeta *domain.RateLimitHeaderMetadata
 	if identityHasBudget(idCtx) && s.limiter != nil {
-		rawRelease, meta, err := s.limiter.AcquireWithBudgetAndMeta(r.Context(), idCtx, 1, est.reservedCostMicros, batchID)
-		if err != nil {
-			_ = s.limiter.ReleaseBatchEnqueuedTokens(context.Background(), idCtx, batchID)
-			domain.WriteHTTPError(w, err)
-			return
+		if est.reservedCostMicros == 0 && est.allAttestedZeroCost && s.zeroCostAdmissionAllowed() {
+			// Attested $0 batch items remain budget-neutral while still preserving
+			// RPM/TPM/concurrency and batch_enqueued_token_limit checks.
+			effID := finops.WithoutBudgetLimits(idCtx)
+			rawRel, meta, err := s.limiter.AcquireWithMeta(r.Context(), effID, 1)
+			if err != nil {
+				_ = s.limiter.ReleaseBatchEnqueuedTokens(context.Background(), idCtx, batchID)
+				domain.WriteHTTPError(w, err)
+				return
+			}
+			batchRLMeta = meta
+			rawRel(1)
+		} else {
+			rawRelease, meta, err := s.limiter.AcquireWithBudgetAndMeta(r.Context(), idCtx, 1, est.reservedCostMicros, batchID)
+			if err != nil {
+				_ = s.limiter.ReleaseBatchEnqueuedTokens(context.Background(), idCtx, batchID)
+				domain.WriteHTTPError(w, err)
+				return
+			}
+			batchRLMeta = meta
+			releaseBudget = s.wrapBudgetRelease(context.Background(), idCtx, batchID, rawRelease)
 		}
-		batchRLMeta = meta
-		releaseBudget = s.wrapBudgetRelease(context.Background(), idCtx, batchID, rawRelease)
 	} else if s.limiter != nil {
 		rawRel, meta, err := s.limiter.AcquireWithMeta(r.Context(), idCtx, 1)
 		if err != nil {
@@ -306,9 +320,10 @@ func (s *GatewayServer) handleCancelBatch(w http.ResponseWriter, r *http.Request
 }
 
 type batchInputEstimate struct {
-	validRequests      int
-	estimatedTokens    int64
-	reservedCostMicros int64
+	validRequests       int
+	estimatedTokens     int64
+	reservedCostMicros  int64
+	allAttestedZeroCost bool
 }
 
 func (s *GatewayServer) resolveModelMaxOutputTokens(ctx context.Context, orgID, model string) int {
@@ -356,6 +371,7 @@ func (s *GatewayServer) estimateBatchInput(ctx context.Context, idCtx *domain.Id
 	var est batchInputEstimate
 	modelMaxOutCache := make(map[string]int)
 	budgeted := identityHasBudget(idCtx)
+	allAttestedZero := true
 
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
@@ -451,6 +467,9 @@ func (s *GatewayServer) estimateBatchInput(ctx context.Context, idCtx *domain.Id
 					Message:    "Batch upper-bound budget estimate exceeds supported range",
 				}
 			}
+			if lineCost > 0 || !s.zeroCostAdmissionAllowed() {
+				allAttestedZero = false
+			}
 			est.reservedCostMicros += lineCost
 		}
 	}
@@ -471,6 +490,7 @@ func (s *GatewayServer) estimateBatchInput(ctx context.Context, idCtx *domain.Id
 			Message:    "Batch input file contains no valid JSONL requests",
 		}
 	}
+	est.allAttestedZeroCost = budgeted && est.validRequests > 0 && est.reservedCostMicros == 0 && allAttestedZero
 	return est, nil
 }
 
@@ -505,6 +525,12 @@ func (s *GatewayServer) acquireBatchItemQuota(ctx context.Context, id *domain.Id
 		reserve, err = s.tokenBudgetUpperBound(ctx, id.OrgID, req.Model, max(estInput, len(body)), requestedOutput)
 		if err != nil {
 			return nil, requestBudgetEstimateError(err)
+		}
+		if reserve == 0 && s.zeroCostAdmissionAllowed() {
+			desc = finops.WithoutDescriptorBudgets(desc)
+			if len(desc) == 0 {
+				return func(int, int, int64) {}, nil
+			}
 		}
 	}
 	release, err := s.reserveExtendedQuota(ctx, id.OrgID, requestID, estInput, estOutput, reserve, desc)
@@ -753,24 +779,31 @@ func (s *GatewayServer) processBatchAsync(
 				}
 			}
 			if s.spendWorker != nil {
+				var batchProvenance string
+				if gm != nil {
+					batchProvenance = gm.PricingProvenanceSource
+				}
 				spendPersistErr = s.spendWorker.Record(itemCtx, enrichSpendEventFromContext(itemCtx, domain.SpendEvent{
-					ID:             "sp_" + uuid.NewString(),
-					RequestID:      spendRequestID,
-					OrgID:          idCtx.OrgID,
-					TeamID:         idCtx.TeamID,
-					ProjectID:      idCtx.ProjectID,
-					UserID:         idCtx.UserID,
-					VirtualKeyID:   idCtx.VirtualKeyID,
-					Endpoint:       "/v1/batches",
-					Modality:       domain.ModalityBatch,
-					RequestedModel: origItemModel,
-					ResolvedModel:  resp.Model,
-					DeploymentID:   depID,
-					PricingVersion: pricingVer,
-					Usage:          resp.Usage,
-					CostMicros:     costMicros,
-					StatusCode:     status,
-					CreatedAt:      time.Now().UTC(),
+					ID:                      "sp_" + uuid.NewString(),
+					RequestID:               spendRequestID,
+					OrgID:                   idCtx.OrgID,
+					TeamID:                  idCtx.TeamID,
+					ProjectID:               idCtx.ProjectID,
+					UserID:                  idCtx.UserID,
+					VirtualKeyID:            idCtx.VirtualKeyID,
+					Endpoint:                "/v1/batches",
+					Modality:                domain.ModalityBatch,
+					RequestedModel:          origItemModel,
+					ResolvedModel:           resp.Model,
+					Provider:                resp.Provider,
+					DeploymentID:            depID,
+					PricingVersion:          pricingVer,
+					PricingStatus:           domain.ResolvePricingStatus(gm),
+					PricingProvenanceSource: batchProvenance,
+					Usage:                   resp.Usage,
+					CostMicros:              costMicros,
+					StatusCode:              status,
+					CreatedAt:               time.Now().UTC(),
 				}))
 				if spendPersistErr != nil {
 					counts.Failed++
@@ -831,7 +864,7 @@ func (s *GatewayServer) processBatchAsync(
 	outSHA := hex.EncodeToString(outHasher.Sum(nil))
 
 	outID := "file-" + uuid.NewString()
-	outPath := filepath.Join(getStorageDir(), outID)
+	outPath := filepath.Join(s.fileStorageDir(), outID)
 	if err := os.WriteFile(outPath, outBytes, 0600); err != nil {
 		finishedAt := time.Now().UTC()
 		_ = s.repo.UpdateBatchStatus(ctx, batch.ID, "failed", "", counts, &finishedAt)

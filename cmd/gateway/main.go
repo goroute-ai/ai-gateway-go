@@ -25,7 +25,7 @@ import (
 )
 
 var (
-	version = "v0.3.0"
+	version = "v0.3.1"
 	commit  = "dev"
 	date    = "2026-11-29T00:00:00Z"
 )
@@ -169,7 +169,7 @@ func main() {
 		}()
 	}
 
-	sigCh := make(chan os.Signal, 1)
+	sigCh := make(chan os.Signal, 2)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 
 	select {
@@ -177,9 +177,23 @@ func main() {
 		logger.Error("Gateway server runtime error", slog.String("error", err.Error()))
 		os.Exit(1)
 	case sig := <-sigCh:
-		logger.Info("Received OS termination signal; gracefully draining connections and flushing spend logs...",
+		logger.Info("Received OS termination signal; marking /readyz unready and gracefully draining connections...",
 			slog.String("signal", sig.String()),
+			slog.Duration("drain_delay", cfg.Server.DrainDelay),
 		)
+	}
+
+	gw.SetDraining(true)
+	if cfg.Server.DrainDelay > 0 {
+		timer := time.NewTimer(cfg.Server.DrainDelay)
+		select {
+		case <-timer.C:
+		case sig2 := <-sigCh:
+			timer.Stop()
+			logger.Warn("Received second termination signal during drain_delay; proceeding immediately to shutdown",
+				slog.String("signal", sig2.String()),
+			)
+		}
 	}
 
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), cfg.Server.ShutdownTimeout)

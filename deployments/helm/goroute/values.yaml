@@ -53,6 +53,13 @@ env:
   GATEWAY_ENV: "production"
   GATEWAY_STORAGE_MODE: "postgres"
   GATEWAY_REDIS_ADDR: "redis:6379"
+  GATEWAY_SERVER_DRAIN_DELAY: "5s"
+
+# Optional shared RWX PVC mount for /v1/files and /v1/batches across HA replicas.
+filesStorage:
+  enabled: false
+  existingClaim: ""
+  mountPath: "/var/lib/goroute/files"
 
 # Optional inline config.yaml mounted at /etc/goroute/config.yaml via ConfigMap.
 # Use os.environ/VAR references for OIDC client secrets and supply values via secrets.extraSecrets or secrets.existingSecret.
