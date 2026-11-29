@@ -16,8 +16,8 @@ export const initAllowState = (v?: string[] | null): AllowState =>
       ? { mode: 'deny', text: '' }
       : { mode: 'allowlist', text: v.join(', ') };
 
-export const encodeAllowState = (s: AllowState, isEdit: boolean): string[] | null | undefined =>
-  s.mode === 'inherit' ? (isEdit ? null : undefined) : s.mode === 'deny' ? [] : parseCSVList(s.text);
+export const encodeAllowState = (s: AllowState, _isEdit?: boolean): string[] | null =>
+  s.mode === 'inherit' ? null : s.mode === 'deny' ? [] : parseCSVList(s.text);
 
 export const Allowlist3StateField: React.FC<{
   label: string;

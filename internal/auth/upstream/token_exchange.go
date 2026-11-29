@@ -75,7 +75,7 @@ func NewTokenExchangeStrategy(cfg TokenExchangeConfig) (*TokenExchangeStrategy, 
 		}
 	}
 
-	client := network.NewHTTPClient(cfg.NetPolicy)
+	client := network.NewNoRedirectHTTPClient(cfg.NetPolicy)
 	client.Timeout = 15 * time.Second
 
 	cache := cfg.TokenCache

@@ -60,7 +60,7 @@ func redactAuditMap(m map[string]any) map[string]any {
 			m[k] = "[REDACTED]"
 			continue
 		}
-		if lower == "headers" {
+		if lower == "headers" || lower == "static_headers" {
 			if sub, ok := v.(map[string]any); ok {
 				redacted := make(map[string]any, len(sub))
 				for hk := range sub {
@@ -121,7 +121,7 @@ func (s *GatewayServer) auditWithDiff(
 	}
 }
 
-func (s *GatewayServer) validateLifecycleWebhookURL(raw string) (string, error) {
+func (s *GatewayServer) validateLifecycleWebhookURL(ctx context.Context, raw string) (string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return "", nil
@@ -151,6 +151,9 @@ func (s *GatewayServer) validateLifecycleWebhookURL(raw string) (string, error) 
 			Code:       "invalid_webhook_scheme",
 			Message:    "lifecycle_webhook_url must use https",
 		}
+	}
+	if gwErr := s.authorizeCustomBaseURL(auth.OperatorFromContext(ctx), parsed.String()); gwErr != nil {
+		return "", gwErr
 	}
 	return parsed.String(), nil
 }
@@ -537,7 +540,7 @@ func (s *GatewayServer) handleAdminUpdateOrg(w http.ResponseWriter, r *http.Requ
 		updated.KeyExpiryAlertDays = cleaned
 	}
 	if req.LifecycleWebhookURL != nil {
-		cleanURL, wErr := s.validateLifecycleWebhookURL(*req.LifecycleWebhookURL)
+		cleanURL, wErr := s.validateLifecycleWebhookURL(r.Context(), *req.LifecycleWebhookURL)
 		if wErr != nil {
 			domain.WriteHTTPError(w, wErr)
 			return

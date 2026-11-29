@@ -115,6 +115,14 @@ func TestStreamSubscriberSubscribeFirstAndDeduplication(t *testing.T) {
 	ctx := context.Background()
 	taskID := "task_stream_001"
 
+	require.NoError(t, repo.CreateA2AAgent(ctx, &domain.A2AAgent{
+		ID:       "agent_test",
+		OrgID:    "org_default",
+		Slug:     "agent-test",
+		Name:     "Agent Test",
+		IsActive: true,
+	}))
+
 	// Create task
 	task := &domain.A2ATask{
 		ID:               taskID,

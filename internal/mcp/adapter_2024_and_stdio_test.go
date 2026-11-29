@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -123,9 +124,14 @@ func TestHTTPSSEServer2024Transport(t *testing.T) {
 func TestStdioTransport_ProcessSandboxing(t *testing.T) {
 	ctx := context.Background()
 
-	// 1. Approved binary: cat with valid JSON-RPC echo
+	catPath, err := exec.LookPath("cat")
+	if err != nil {
+		t.Skipf("cat binary not found in PATH: %v", err)
+	}
+
+	// 1. Approved binary: canonical absolute path to cat with valid JSON-RPC echo
 	policy := mcp.StdioSecurityPolicy{
-		AllowedBinaries: []string{"cat"},
+		AllowedBinaries: []string{catPath},
 		DefaultTimeout:  5 * time.Second,
 	}
 	transport := mcp.NewStdioTransport(policy)
@@ -136,7 +142,7 @@ func TestStdioTransport_ProcessSandboxing(t *testing.T) {
 		Name:          "Local Echo Stdio Server",
 		Slug:          "local-echo",
 		TransportType: "stdio",
-		EndpointURL:   "stdio://cat",
+		EndpointURL:   "stdio://" + catPath,
 		IsActive:      true,
 	}
 

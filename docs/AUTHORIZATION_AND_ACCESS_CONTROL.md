@@ -35,6 +35,8 @@ GoRoute enforces a 7-role RBAC hierarchy across Control Plane and Data Plane ope
 | 20 | `service_account` | Denied (`/admin/v1/*` → `403`) | Machine-to-machine data plane within assigned scopes |
 | 10 | `viewer` | Denied by default (`/admin/v1/*` → `403`, least privilege; set `auth.allow_viewer_control_plane_read: true` only for legacy migration to `org_viewer` read-only) | Read/inference within assigned scopes |
 
+> **Operator Web UI RBAC & Protocol Isolation**: All 15 views of the embedded Operator Web UI (`web/src/hooks/usePermissions.ts`) enforce fail-closed role gating aligned with backend middleware—filtering navigation items, rendering read-only views for `org_viewer`, and scoping `team_admin` views (Users, Virtual Keys, Teams/Projects, Guardrails, Overview) to permitted endpoints without triggering `403` errors. Browser OIDC SSO binds login state to an `HttpOnly; SameSite=Lax` `goroute_sso_state` cookie verified in constant time on `/callback`, and A2A `/.well-known/agent-card.json` discovery is fail-closed (`is_public: true` opt-in via migration `0045`) with strict `task.AgentID == agent.ID` task ownership isolation.
+
 ---
 
 ## 3. Tri-State Allowlist Semantics (`null` vs `[]` vs `[...]`)

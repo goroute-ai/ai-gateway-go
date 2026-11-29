@@ -89,18 +89,50 @@ func parseCommandLine(cmdStr string) []string {
 	return args
 }
 
-// isBinaryAllowed checks if the binary name or path is in the approved allowlist.
-func (t *StdioTransport) isBinaryAllowed(binaryPath string) bool {
+// resolveAllowedBinary verifies that the canonical resolved binary path is in the approved
+// allowlist and returns that canonical path so callers execute the exact verified file.
+// Bare basenames, relative paths, and wildcards ("*") are rejected to prevent PATH/directory spoofing.
+func (t *StdioTransport) resolveAllowedBinary(binaryPath string) (string, bool) {
 	if len(t.policy.AllowedBinaries) == 0 {
-		return false
+		return "", false
 	}
-	base := filepath.Base(binaryPath)
+	cleanTarget, err := canonicalExecutablePath(binaryPath)
+	if err != nil {
+		return "", false
+	}
 	for _, allowed := range t.policy.AllowedBinaries {
-		if allowed == "*" || allowed == binaryPath || allowed == base {
-			return true
+		trimmed := strings.TrimSpace(allowed)
+		if trimmed == "" || trimmed == "*" || !filepath.IsAbs(trimmed) {
+			continue
+		}
+		cleanAllowed, err := canonicalExecutablePath(trimmed)
+		if err != nil {
+			continue
+		}
+		if cleanAllowed == cleanTarget {
+			return cleanTarget, true
 		}
 	}
-	return false
+	return "", false
+}
+
+// isBinaryAllowed checks if the canonical resolved binary path is in the approved allowlist.
+// Bare basenames, relative paths, and wildcards ("*") are rejected to prevent PATH/directory spoofing.
+func (t *StdioTransport) isBinaryAllowed(binaryPath string) bool {
+	_, ok := t.resolveAllowedBinary(binaryPath)
+	return ok
+}
+
+func canonicalExecutablePath(path string) (string, error) {
+	trimmed := strings.TrimSpace(path)
+	if trimmed == "" || !filepath.IsAbs(trimmed) {
+		return "", errors.New("binary path must be absolute")
+	}
+	cleaned := filepath.Clean(trimmed)
+	if resolved, err := filepath.EvalSymlinks(cleaned); err == nil {
+		return filepath.Clean(resolved), nil
+	}
+	return cleaned, nil
 }
 
 // RoundTrip dispatches a single JSON-RPC request to the stdio subprocess and reads the response.
@@ -123,14 +155,15 @@ func (t *StdioTransport) RoundTrip(
 	}
 
 	binaryPath := args[0]
-	if !t.isBinaryAllowed(binaryPath) {
+	resolvedBinary, ok := t.resolveAllowedBinary(binaryPath)
+	if !ok {
 		return nil, nil, fmt.Errorf("%w: %q", ErrBinaryNotAllowed, binaryPath)
 	}
 
 	execCtx, cancel := context.WithTimeout(ctx, t.policy.DefaultTimeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(execCtx, args[0], args[1:]...)
+	cmd := exec.CommandContext(execCtx, resolvedBinary, args[1:]...)
 
 	// Scrub environment variables: strictly isolate process from gateway master keys and secrets
 	cmd.Env = []string{

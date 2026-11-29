@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { adminApi } from '../api/admin';
 import { useAuth } from '../context/AuthContext';
+import { usePermissions } from '../hooks/usePermissions';
 import { Badge } from '../components/common/Badge';
 import { ErrorAlert } from '../components/common/ErrorAlert';
 import {
@@ -220,7 +221,8 @@ const emptyWebhookForm = (): WebhookFormState => ({
 });
 
 export const GuardrailsView: React.FC = () => {
-  const { adminKey, isUnlocked, activeOrgId } = useAuth();
+  const { adminKey, isUnlocked, sessionVersion, activeOrgId } = useAuth();
+  const { canWriteOrg } = usePermissions();
   const orgId = activeOrgId || 'org_default';
   const queryClient = useQueryClient();
 
@@ -242,7 +244,7 @@ export const GuardrailsView: React.FC = () => {
   const [savedNotice, setSavedNotice] = useState(false);
 
   const policyQuery = useQuery({
-    queryKey: ['guardrail-policy', orgId],
+    queryKey: ['guardrail-policy', sessionVersion, orgId],
     queryFn: () => adminApi.getGuardrailPolicy(adminKey, orgId),
     enabled: isUnlocked,
   });
@@ -257,7 +259,7 @@ export const GuardrailsView: React.FC = () => {
     mutationFn: (next: GuardrailPolicy) => adminApi.setGuardrailPolicy(adminKey, orgId, next),
     onSuccess: (updated) => {
       setPolicy(normalizePolicy(updated));
-      queryClient.setQueryData(['guardrail-policy', orgId], updated);
+      queryClient.setQueryData(['guardrail-policy', sessionVersion, orgId], updated);
       setSavedNotice(true);
       window.setTimeout(() => setSavedNotice(false), 2500);
     },
@@ -265,7 +267,7 @@ export const GuardrailsView: React.FC = () => {
 
   // --- 2. External Guardrail Definitions (Webhooks / Moderation) ---
   const defsQuery = useQuery({
-    queryKey: ['guardrail-definitions', orgId],
+    queryKey: ['guardrail-definitions', sessionVersion, orgId],
     queryFn: () => adminApi.listGuardrailDefinitions(adminKey, orgId),
     enabled: isUnlocked,
   });
@@ -332,7 +334,7 @@ export const GuardrailsView: React.FC = () => {
       return adminApi.createGuardrailDefinition(adminKey, orgId, payload);
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['guardrail-definitions', orgId] });
+      queryClient.invalidateQueries({ queryKey: ['guardrail-definitions', sessionVersion, orgId] });
       setModalOpen(false);
     },
     onError: (err: any) => {
@@ -353,14 +355,14 @@ export const GuardrailsView: React.FC = () => {
         config: def.config,
       }),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['guardrail-definitions', orgId] });
+      queryClient.invalidateQueries({ queryKey: ['guardrail-definitions', sessionVersion, orgId] });
     },
   });
 
   const deleteDefMut = useMutation({
     mutationFn: (id: string) => adminApi.deleteGuardrailDefinition(adminKey, id),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['guardrail-definitions', orgId] });
+      queryClient.invalidateQueries({ queryKey: ['guardrail-definitions', sessionVersion, orgId] });
     },
   });
 
@@ -416,14 +418,16 @@ export const GuardrailsView: React.FC = () => {
               </span>
             </Badge>
           )}
-          <button
-            type="button"
-            onClick={() => savePolicyMut.mutate(policy)}
-            disabled={savePolicyMut.isPending}
-            className={BTN_PRIMARY}
-          >
-            {savePolicyMut.isPending ? 'Saving...' : 'Save Organization Policy'}
-          </button>
+          {canWriteOrg && (
+            <button
+              type="button"
+              onClick={() => savePolicyMut.mutate(policy)}
+              disabled={savePolicyMut.isPending}
+              className={BTN_PRIMARY}
+            >
+              {savePolicyMut.isPending ? 'Saving...' : 'Save Organization Policy'}
+            </button>
+          )}
         </div>
       </div>
 
@@ -431,7 +435,7 @@ export const GuardrailsView: React.FC = () => {
       {savePolicyMut.error && <ErrorAlert error={savePolicyMut.error} />}
 
       {/* Card 1: Built-in Organization Security Policy */}
-      <div className={`${CARD_CLS} p-5 space-y-4`}>
+      <fieldset disabled={!canWriteOrg} className={`${CARD_CLS} p-5 space-y-4 disabled:opacity-90`}>
         <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-border-subtle">
           <div>
             <h2 className="text-sm font-semibold text-brand-title">Built-In Organization Policy</h2>
@@ -590,7 +594,7 @@ export const GuardrailsView: React.FC = () => {
             />
           </div>
         </div>
-      </div>
+      </fieldset>
 
       {/* Card 2: External Guardrail Webhooks & Moderation Providers */}
       <div className={`${CARD_CLS} overflow-hidden`}>
@@ -604,9 +608,11 @@ export const GuardrailsView: React.FC = () => {
               Connect custom HTTP guardrail microservices (<code className="font-mono">generic_http</code>) or OpenAI Moderation (<code className="font-mono">openai_moderation</code>) over SSRF-enforced egress with Vault-encrypted secrets.
             </p>
           </div>
-          <button type="button" onClick={openCreateModal} className={BTN_ACC}>
-            <Plus className="w-3.5 h-3.5" /> New Guardrail
-          </button>
+          {canWriteOrg && (
+            <button type="button" onClick={openCreateModal} className={BTN_ACC}>
+              <Plus className="w-3.5 h-3.5" /> New Guardrail
+            </button>
+          )}
         </div>
 
         {defsQuery.error && (
@@ -625,13 +631,13 @@ export const GuardrailsView: React.FC = () => {
                 <th className="py-2.5 px-4">Fail Mode</th>
                 <th className="py-2.5 px-4">Secrets</th>
                 <th className="py-2.5 px-4">Status</th>
-                <th className="py-2.5 px-4 text-right">Actions</th>
+                {canWriteOrg && <th className="py-2.5 px-4 text-right">Actions</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-border-subtle">
               {defs.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className={EMPTY_CLS}>
+                  <td colSpan={canWriteOrg ? 7 : 6} className={EMPTY_CLS}>
                     No external guardrails configured. Built-in organization policy runs locally with zero external calls.
                   </td>
                 </tr>
@@ -669,37 +675,45 @@ export const GuardrailsView: React.FC = () => {
                       )}
                     </td>
                     <td className="py-2.5 px-4">
-                      <button
-                        type="button"
-                        onClick={() => toggleDefMut.mutate(def)}
-                        className="focus:outline-none"
-                        title="Toggle enabled"
-                      >
+                      {canWriteOrg ? (
+                        <button
+                          type="button"
+                          onClick={() => toggleDefMut.mutate(def)}
+                          className="focus:outline-none"
+                          title="Toggle enabled"
+                        >
+                          <Badge variant={def.enabled ? 'success' : 'neutral'}>
+                            {def.enabled ? 'enabled' : 'disabled'}
+                          </Badge>
+                        </button>
+                      ) : (
                         <Badge variant={def.enabled ? 'success' : 'neutral'}>
                           {def.enabled ? 'enabled' : 'disabled'}
                         </Badge>
-                      </button>
+                      )}
                     </td>
-                    <td className="py-2.5 px-4 text-right">
-                      <div className="inline-flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => openEditModal(def)}
-                          className="p-1.5 rounded hover:bg-surface-elevated text-brand-muted hover:text-brand-title"
-                          title="Edit Guardrail"
-                        >
-                          <Pencil className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => deleteDefMut.mutate(def.id)}
-                          className="p-1.5 rounded hover:bg-status-danger/10 text-brand-muted hover:text-status-danger"
-                          title="Delete Guardrail"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </td>
+                    {canWriteOrg && (
+                      <td className="py-2.5 px-4 text-right">
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => openEditModal(def)}
+                            className="p-1.5 rounded hover:bg-surface-elevated text-brand-muted hover:text-brand-title"
+                            title="Edit Guardrail"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => deleteDefMut.mutate(def.id)}
+                            className="p-1.5 rounded hover:bg-status-danger/10 text-brand-muted hover:text-status-danger"
+                            title="Delete Guardrail"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                    )}
                   </tr>
                 ))
               )}

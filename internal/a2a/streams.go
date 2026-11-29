@@ -36,6 +36,29 @@ func (s *StreamSubscriber) SubscribeTaskStream(
 	taskID string,
 	visibilityMode string,
 ) {
+	if s.repo == nil || idCtx == nil || strings.TrimSpace(agentSlug) == "" {
+		http.Error(w, fmt.Sprintf("Task %q not found", taskID), http.StatusNotFound)
+		return
+	}
+	ag, err := s.repo.GetA2AAgentBySlug(r.Context(), idCtx.OrgID, agentSlug)
+	if err != nil || ag == nil || ag.ID == "" {
+		http.Error(w, fmt.Sprintf("Task %q not found", taskID), http.StatusNotFound)
+		return
+	}
+	s.SubscribeTaskStreamForAgent(w, r, idCtx, ag.ID, agentSlug, taskID, visibilityMode)
+}
+
+// SubscribeTaskStreamForAgent handles `GET /a2a/v1/agents/{agentSlug}/tasks/{taskID}:subscribe`
+// while strictly enforcing that expectedAgentID is non-empty and matches task.AgentID.
+func (s *StreamSubscriber) SubscribeTaskStreamForAgent(
+	w http.ResponseWriter,
+	r *http.Request,
+	idCtx *domain.IdentityContext,
+	expectedAgentID string,
+	agentSlug string,
+	taskID string,
+	visibilityMode string,
+) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		http.Error(w, "Streaming unsupported", http.StatusInternalServerError)
@@ -44,9 +67,14 @@ func (s *StreamSubscriber) SubscribeTaskStream(
 
 	ctx := r.Context()
 
-	// Verify task existence and visibility
+	if strings.TrimSpace(expectedAgentID) == "" || s.repo == nil {
+		http.Error(w, fmt.Sprintf("Task %q not found", taskID), http.StatusNotFound)
+		return
+	}
+
+	// Verify task existence, agent ownership, and visibility
 	task, err := s.repo.GetA2ATask(ctx, taskID)
-	if err != nil || task == nil {
+	if err != nil || task == nil || task.AgentID != expectedAgentID {
 		http.Error(w, fmt.Sprintf("Task %q not found", taskID), http.StatusNotFound)
 		return
 	}

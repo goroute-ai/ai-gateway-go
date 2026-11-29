@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { adminApi } from '../../api/admin';
 import { useAuth } from '../../context/AuthContext';
+import { usePermissions } from '../../hooks/usePermissions';
 import { FormModal, INPUT_CLS, MONO_INPUT_CLS, BTN_PRIMARY } from '../../components/common/Modal';
 import { ErrorAlert } from '../../components/common/ErrorAlert';
 import { Plus, Trash2 } from 'lucide-react';
@@ -9,23 +10,24 @@ import { Plus, Trash2 } from 'lucide-react';
 const cell = 'px-4 py-2.5';
 
 export const JWTMappingsTab: React.FC = () => {
-  const { adminKey, isUnlocked, activeOrgId } = useAuth();
+  const { adminKey, isUnlocked, sessionVersion, activeOrgId } = useAuth();
+  const { canWriteOrg } = usePermissions();
   const qc = useQueryClient();
   const [open, setOpen] = useState(false);
   const [f, setF] = useState({ issuer: '', claim_name: 'groups', claim_value: '', virtual_key_id: '' });
 
   const q = useQuery({
-    queryKey: ['admin', 'jwt-mappings', adminKey, activeOrgId],
+    queryKey: ['admin', 'jwt-mappings', sessionVersion, activeOrgId],
     queryFn: () => adminApi.listJWTMappings(adminKey, activeOrgId),
     enabled: isUnlocked && !!activeOrgId,
   });
   const keysQ = useQuery({
-    queryKey: ['admin', 'keys', adminKey, activeOrgId],
+    queryKey: ['admin', 'keys', sessionVersion, activeOrgId],
     queryFn: () => adminApi.listKeys(adminKey, { org_id: activeOrgId }),
     enabled: isUnlocked && !!activeOrgId,
   });
 
-  const inv = () => qc.invalidateQueries({ queryKey: ['admin', 'jwt-mappings', adminKey] });
+  const inv = () => qc.invalidateQueries({ queryKey: ['admin', 'jwt-mappings', sessionVersion] });
   const createMut = useMutation({
     mutationFn: () => adminApi.createJWTMapping(adminKey, { org_id: activeOrgId, ...f }),
     onSuccess: () => { inv(); setOpen(false); },
@@ -42,28 +44,32 @@ export const JWTMappingsTab: React.FC = () => {
     <div className="space-y-3">
       <div className="flex justify-between items-center">
         <p className="text-xs text-brand-muted">Map verified OIDC/JWT <code className="font-mono">(issuer, claim_name, claim_value)</code> tuples directly to scoped Virtual Keys.</p>
-        <button onClick={() => { setF({ issuer: '', claim_name: 'groups', claim_value: '', virtual_key_id: keys[0]?.id || '' }); setOpen(true); }} className={`${BTN_PRIMARY} flex items-center gap-1`}>
-          <Plus className="w-3.5 h-3.5" />New JWT Mapping
-        </button>
+        {canWriteOrg && (
+          <button onClick={() => { setF({ issuer: '', claim_name: 'groups', claim_value: '', virtual_key_id: keys[0]?.id || '' }); setOpen(true); }} className={`${BTN_PRIMARY} flex items-center gap-1`}>
+            <Plus className="w-3.5 h-3.5" />New JWT Mapping
+          </button>
+        )}
       </div>
       {(q.error || delMut.error) && <ErrorAlert error={q.error || delMut.error} title="JWT Mappings error" />}
       <div className="bg-surface-base border border-border-subtle rounded-xl overflow-x-auto">
         <table className="w-full text-left text-xs">
           <thead className="bg-surface-elevated border-b border-border-subtle text-brand-muted font-mono uppercase text-[10px]">
-            <tr>{['Issuer', 'Claim', 'Value', 'Virtual Key ID', 'Actions'].map((h) => <th key={h} className={cell}>{h}</th>)}</tr>
+            <tr>{(canWriteOrg ? ['Issuer', 'Claim', 'Value', 'Virtual Key ID', 'Actions'] : ['Issuer', 'Claim', 'Value', 'Virtual Key ID']).map((h) => <th key={h} className={cell}>{h}</th>)}</tr>
           </thead>
           <tbody className="divide-y divide-border-subtle">
             {mappings.length === 0 ? (
-              <tr><td colSpan={5} className="px-4 py-8 text-center text-brand-muted">No JWT key mappings configured for {activeOrgId}.</td></tr>
+              <tr><td colSpan={canWriteOrg ? 5 : 4} className="px-4 py-8 text-center text-brand-muted">No JWT key mappings configured for {activeOrgId}.</td></tr>
             ) : mappings.map((m) => (
               <tr key={m.id}>
                 <td className={`${cell} font-mono text-brand-title`}>{m.issuer}</td>
                 <td className={`${cell} font-mono text-accent-primary`}>{m.claim_name}</td>
                 <td className={`${cell} font-mono`}>{m.claim_value}</td>
                 <td className={`${cell} font-mono text-brand-muted`}>{m.virtual_key_id}</td>
-                <td className={cell}>
-                  <button onClick={() => { if (confirm('Delete JWT mapping?')) delMut.mutate(m.id); }} className="p-1 text-brand-muted" title="Delete"><Trash2 className="w-3.5 h-3.5" /></button>
-                </td>
+                {canWriteOrg && (
+                  <td className={cell}>
+                    <button onClick={() => { if (confirm('Delete JWT mapping?')) delMut.mutate(m.id); }} className="p-1 text-brand-muted" title="Delete"><Trash2 className="w-3.5 h-3.5" /></button>
+                  </td>
+                )}
               </tr>
             ))}
           </tbody>

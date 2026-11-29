@@ -17,6 +17,7 @@ func SecurityHeadersMiddleware(enableHSTS bool) func(http.Handler) http.Handler 
 			h.Set("X-Frame-Options", "DENY")
 			h.Set("X-Content-Type-Options", "nosniff")
 			h.Set("Referrer-Policy", "no-referrer")
+			h.Set("Permissions-Policy", "geolocation=(), microphone=(), camera=()")
 
 			if enableHSTS {
 				h.Set("Strict-Transport-Security", "max-age=63072000; includeSubDomains")
@@ -41,7 +42,10 @@ func isNoStorePath(path string) bool {
 	return path == "/auth" ||
 		strings.HasPrefix(path, "/auth/") ||
 		path == "/admin/v1" ||
-		strings.HasPrefix(path, "/admin/v1/")
+		strings.HasPrefix(path, "/admin/v1/") ||
+		path == "/v1/self" ||
+		strings.HasPrefix(path, "/v1/self/") ||
+		path == "/v1/key/info"
 }
 
 func isCSPProtectedPath(path string) bool {

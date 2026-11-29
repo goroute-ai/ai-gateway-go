@@ -70,7 +70,7 @@ const SpendBreakdownCard: React.FC<{
 };
 
 export const FinOpsView: React.FC = () => {
-  const { adminKey, isUnlocked, activeOrgId } = useAuth();
+  const { adminKey, isUnlocked, sessionVersion, activeOrgId } = useAuth();
   const [activeTab, setActiveTab] = useState<'spend' | 'quotas' | 'audit'>('spend');
   const [selectedSpendEvent, setSelectedSpendEvent] = useState<SpendEvent | null>(null);
   const [selectedAuditLog, setSelectedAuditLog] = useState<AuditLog | null>(null);
@@ -90,7 +90,7 @@ export const FinOpsView: React.FC = () => {
     error: summaryError,
     refetch: refetchSummary,
   } = useQuery({
-    queryKey: ['admin', 'spend-summary', adminKey, activeOrgId],
+    queryKey: ['admin', 'spend-summary', sessionVersion, activeOrgId],
     queryFn: () => adminApi.getSpendSummary(adminKey, activeOrgId || undefined),
     enabled: isUnlocked,
     refetchInterval: 15000,
@@ -104,7 +104,7 @@ export const FinOpsView: React.FC = () => {
     error: logsError,
     refetch: refetchLogs,
   } = useQuery({
-    queryKey: ['admin', 'spend-logs', adminKey, activeOrgId, logLimit],
+    queryKey: ['admin', 'spend-logs', sessionVersion, activeOrgId, logLimit],
     queryFn: () => adminApi.listSpendLogs(adminKey, activeOrgId || undefined, logLimit),
     enabled: isUnlocked && activeTab === 'spend',
     refetchInterval: 10000,
@@ -118,7 +118,7 @@ export const FinOpsView: React.FC = () => {
     error: auditError,
     refetch: refetchAudit,
   } = useQuery({
-    queryKey: ['admin', 'audit-logs', adminKey, activeOrgId, logLimit, auditActor, auditAction, auditResource, auditCursor],
+    queryKey: ['admin', 'audit-logs', sessionVersion, activeOrgId, logLimit, auditActor, auditAction, auditResource, auditCursor],
     queryFn: () =>
       adminApi.listAuditLogs(adminKey, {
         org_id: activeOrgId || undefined,

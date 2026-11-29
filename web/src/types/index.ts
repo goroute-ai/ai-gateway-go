@@ -780,6 +780,7 @@ export interface A2AAgent {
   max_task_budget_micros?: number;
   is_active: boolean;
   is_killed: boolean;
+  is_public?: boolean;
   created_at: string;
 }
 

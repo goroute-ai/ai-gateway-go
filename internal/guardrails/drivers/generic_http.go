@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/guardrails"
 	"github.com/goroute-ai/ai-gateway-go/internal/security/network"
@@ -134,7 +133,7 @@ func NewGenericHTTPDriver(cfg guardrails.DriverConfig, httpClient *http.Client) 
 	}
 
 	if httpClient == nil {
-		httpClient = network.NewHTTPClient(nil)
+		httpClient = network.NewNoRedirectHTTPClient(nil)
 	}
 
 	var guardrailName, guardrailID string
@@ -478,7 +477,7 @@ func resolveConfiguredHeaders(cfgMap, secrets map[string]any) map[string]string 
 			stringFromMap(cfgMap, "token"),
 		)
 		if token != "" {
-			resolved := config.ResolveEnvValue(token)
+			resolved := strings.TrimSpace(token)
 			if resolved != "" {
 				if strings.HasPrefix(strings.ToLower(resolved), "bearer ") {
 					out["Authorization"] = resolved
@@ -496,14 +495,14 @@ func copyHeaderMap(dst map[string]string, raw any) {
 	case map[string]string:
 		for k, v := range h {
 			if strings.TrimSpace(k) != "" {
-				dst[k] = config.ResolveEnvValue(v)
+				dst[k] = v
 			}
 		}
 	case map[string]any:
 		for k, v := range h {
 			if strings.TrimSpace(k) != "" {
 				if sv, ok := v.(string); ok {
-					dst[k] = config.ResolveEnvValue(sv)
+					dst[k] = sv
 				}
 			}
 		}

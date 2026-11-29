@@ -158,7 +158,7 @@ export const adminApi = {
   rotateCredential: (
     key: string,
     credId: string,
-    data: { api_key: string; base_url?: string; expires_at?: string; headers?: Record<string, string> }
+    data: { api_key: string; base_url?: string; expires_at?: string }
   ) =>
     apiFetch<ProviderCredential>(`/admin/v1/credentials/${enc(credId)}/rotate`, { method: 'POST', body: JSON.stringify(data) }, key),
   validateCredential: (key: string, credId: string) =>
@@ -430,6 +430,7 @@ export const adminApi = {
       auth_secret?: string;
       max_task_iterations?: number;
       max_task_budget_micros?: number;
+      is_public?: boolean;
     }
   ) =>
     apiFetch<{ status: string; agent: A2AAgent }>(

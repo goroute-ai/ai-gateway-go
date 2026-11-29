@@ -128,10 +128,10 @@ const ConfigSectionCard: React.FC<{ title: string; data: any }> = ({ title, data
 const btn = 'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface-elevated border border-border text-xs font-mono text-brand-title';
 
 export const ConfigView: React.FC = () => {
-  const { adminKey, isUnlocked, operator } = useAuth();
+  const { adminKey, isUnlocked, sessionVersion, operator } = useAuth();
   const canRotateKEK = operator?.role === 'platform_admin';
   const { data: config, isLoading, isFetching, isError, error, refetch } = useQuery<GatewayConfig>({
-    queryKey: ['admin', 'config', adminKey],
+    queryKey: ['admin', 'config', sessionVersion],
     queryFn: () => adminApi.getConfig(adminKey),
     enabled: isUnlocked,
     staleTime: 30000,

@@ -189,6 +189,36 @@ func isLoopbackHostnameOrIP(hostname string) bool {
 	return false
 }
 
+// ValidateResolvedIP tests whether an IP address resolved for hostname is permitted
+// under the policy. When AllowLoopbackHTTP is enabled without AllowPrivateNetworks,
+// loopback IPs are only permitted when hostname itself is a loopback host/IP, preventing
+// arbitrary external domains from DNS-resolving to 127.0.0.1/::1.
+func (p *Policy) ValidateResolvedIP(hostname string, ip net.IP) error {
+	if ip == nil {
+		return errors.New("network: nil IP")
+	}
+	cleanIP := ip
+	if unmapped := ip.To4(); unmapped != nil {
+		cleanIP = unmapped
+	}
+	normHost := strings.TrimRight(strings.ToLower(strings.TrimSpace(hostname)), ".")
+	if p.AllowLoopbackHTTP && !p.allowCloudMetadata && !p.AllowPrivateNetworks && cleanIP.IsLoopback() {
+		if !isLoopbackHostnameOrIP(normHost) && !p.isAllowedPrivateCIDR(cleanIP) {
+			return fmt.Errorf("%w: non-loopback hostname %q resolved to loopback address %s", ErrPrivateNetworkBlocked, hostname, cleanIP.String())
+		}
+	}
+	return p.ValidateIP(ip)
+}
+
+func (p *Policy) isAllowedPrivateCIDR(cleanIP net.IP) bool {
+	for _, allowedCIDR := range p.AllowedPrivateCIDRs {
+		if allowedCIDR.Contains(cleanIP) {
+			return true
+		}
+	}
+	return false
+}
+
 // ValidateIP tests whether an IP address is permitted under the policy.
 func (p *Policy) ValidateIP(ip net.IP) error {
 	if ip == nil {

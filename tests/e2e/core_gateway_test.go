@@ -380,6 +380,7 @@ func TestLiveStack_A2AProtocolLiveOutboxAndStreaming(t *testing.T) {
 		"endpoint_url":         mockAgentSrv.URL + "/tasks",
 		"visibility_mode":      "org_admin",
 		"is_active":            true,
+		"is_public":            true,
 		"cost_per_task_micros": 200,
 	}, &agentResp)
 	if resp.StatusCode != http.StatusCreated {

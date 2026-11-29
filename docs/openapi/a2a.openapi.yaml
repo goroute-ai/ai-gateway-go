@@ -159,6 +159,7 @@ paths:
                 auth_type: {type: string, enum: [none, static, vault_jwt]}
                 max_task_iterations: {type: integer}
                 max_task_budget_micros: {type: integer}
+                is_public: {type: boolean, default: false}
       responses:
         '201':
           description: A2A Agent created

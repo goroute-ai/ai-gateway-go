@@ -268,6 +268,14 @@ func (t *HTTPSSEServer2024Transport) getOrCreateSession(
 							continue
 						}
 					}
+					if baseParsed, baseErr := url.Parse(sseURL); baseErr != nil || !isSameOriginURL(baseParsed, parsedEP) {
+						select {
+						case endpointErrCh <- errors.New("mcp 2024 sse: endpoint url must match server origin"):
+						default:
+						}
+						currentEvent = ""
+						continue
+					}
 
 					sess.mu.Lock()
 					sess.postEndpoint = endpointURL
@@ -324,4 +332,31 @@ func (t *HTTPSSEServer2024Transport) Close() error {
 	}
 	t.sessions = make(map[string]*sseSession)
 	return nil
+}
+
+func isSameOriginURL(a, b *url.URL) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	if !strings.EqualFold(a.Scheme, b.Scheme) {
+		return false
+	}
+	if !strings.EqualFold(a.Hostname(), b.Hostname()) {
+		return false
+	}
+	return effectiveURLPort(a) == effectiveURLPort(b)
+}
+
+func effectiveURLPort(u *url.URL) string {
+	if port := u.Port(); port != "" {
+		return port
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https":
+		return "443"
+	case "http":
+		return "80"
+	default:
+		return ""
+	}
 }

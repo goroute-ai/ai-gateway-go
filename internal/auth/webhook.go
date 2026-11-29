@@ -38,7 +38,7 @@ func dispatchLifecycleWebhook(
 		return err
 	}
 	if client == nil {
-		client = network.NewHTTPClient(netPolicy)
+		client = network.NewNoRedirectHTTPClient(netPolicy)
 	}
 	reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()

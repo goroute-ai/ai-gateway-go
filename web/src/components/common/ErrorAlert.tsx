@@ -11,7 +11,9 @@ export const isPlatformAdminForbidden = (err: unknown): boolean => {
   const e = err as { status?: number; code?: string; message?: string } | null;
   return (
     e?.status === 403 &&
-    (e?.code === 'platform_admin_required' || /platform[ _]admin/i.test(e?.message || ''))
+    (e?.code === 'platform_admin_required' ||
+      e?.code === 'insufficient_permissions' ||
+      /platform[ _]admin|insufficient[ _]permissions/i.test(e?.message || ''))
   );
 };
 
@@ -22,9 +24,9 @@ export const ScopedRoleNotice: React.FC<{ subject?: string }> = ({ subject = 'th
   >
     <AlertTriangle className="w-4 h-4 text-status-warning shrink-0 mt-0.5" />
     <div>
-      <p className="font-semibold text-status-warning">Platform Admin Only — Scoped Operator View</p>
+      <p className="font-semibold text-status-warning">Restricted — Scoped Operator View</p>
       <p className="opacity-85 text-[11px] mt-0.5">
-        Your active key is scoped to an organization, so global {subject} is restricted. Use a platform_admin key to inspect cross-tenant resources.
+        Your active operator role is scoped and does not include access to global {subject}. Sign in with a higher-privileged operator role to inspect cross-tenant resources.
       </p>
     </div>
   </div>

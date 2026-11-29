@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"regexp"
+	"regexp/syntax"
 	"strings"
 	"sync"
 
@@ -33,20 +34,100 @@ var (
 		"you are now dan",
 	}
 
-	compiledPatternCache sync.Map // string -> *regexp.Regexp
+	maxBlockedPatterns             = 64
+	maxBlockedPatternLength        = 512
+	maxBlockedPatternInstructions  = 4096
+	maxCompiledPatternCacheEntries = 1024
+
+	compiledPatternCache = &boundedPatternCache{
+		entries: make(map[string]*regexp.Regexp),
+	}
 )
 
-// ValidateBlockedPatterns verifies that every configured regex pattern compiles cleanly.
+type boundedPatternCache struct {
+	mu      sync.RWMutex
+	entries map[string]*regexp.Regexp
+	order   []string
+}
+
+func (c *boundedPatternCache) load(pat string) (*regexp.Regexp, bool) {
+	c.mu.RLock()
+	re, ok := c.entries[pat]
+	c.mu.RUnlock()
+	return re, ok
+}
+
+type uncachedPatternsCtxKey struct{}
+
+// WithUncachedPatternCompilation returns a derived context that compiles custom
+// blocked_patterns on demand without inserting into or evicting from the shared regex cache.
+// Use for ephemeral dry-run simulations so untrusted patterns cannot thrash production cache entries.
+func WithUncachedPatternCompilation(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, uncachedPatternsCtxKey{}, true)
+}
+
+func useUncachedPatterns(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(uncachedPatternsCtxKey{}).(bool)
+	return v
+}
+
+func (c *boundedPatternCache) store(pat string, re *regexp.Regexp) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, exists := c.entries[pat]; exists {
+		return
+	}
+	if len(c.entries) >= maxCompiledPatternCacheEntries && len(c.order) > 0 {
+		evict := c.order[0]
+		c.order[0] = ""
+		c.order = c.order[1:]
+		delete(c.entries, evict)
+	}
+	if cap(c.order) > maxCompiledPatternCacheEntries*2 && len(c.order) <= maxCompiledPatternCacheEntries {
+		compacted := make([]string, len(c.order), maxCompiledPatternCacheEntries)
+		copy(compacted, c.order)
+		c.order = compacted
+	}
+	c.entries[pat] = re
+	c.order = append(c.order, pat)
+}
+
+func compileValidatedPattern(pat string) (*regexp.Regexp, error) {
+	if len(pat) > maxBlockedPatternLength {
+		return nil, fmt.Errorf("blocked pattern exceeds maximum length of %d characters", maxBlockedPatternLength)
+	}
+	parsed, err := syntax.Parse(pat, syntax.Perl)
+	if err != nil {
+		return nil, err
+	}
+	prog, err := syntax.Compile(parsed.Simplify())
+	if err != nil {
+		return nil, err
+	}
+	if len(prog.Inst) > maxBlockedPatternInstructions {
+		return nil, fmt.Errorf("blocked pattern exceeds maximum NFA complexity (%d > %d instructions)", len(prog.Inst), maxBlockedPatternInstructions)
+	}
+	return regexp.Compile(pat)
+}
+
+// ValidateBlockedPatterns verifies that every configured regex pattern compiles cleanly
+// within bounded count, length, and NFA complexity limits without polluting the shared cache.
 func ValidateBlockedPatterns(patterns []string) error {
+	if len(patterns) > maxBlockedPatterns {
+		return fmt.Errorf("blocked_patterns exceeds maximum count of %d patterns", maxBlockedPatterns)
+	}
 	for _, raw := range patterns {
 		pat := strings.TrimSpace(raw)
 		if pat == "" {
 			continue
 		}
-		if len(pat) > 512 {
-			return fmt.Errorf("blocked pattern exceeds maximum length of 512 characters")
-		}
-		if _, err := compileCachedPattern(pat); err != nil {
+		if _, err := compileValidatedPattern(pat); err != nil {
 			return fmt.Errorf("invalid blocked pattern %q: %w", pat, err)
 		}
 	}
@@ -54,14 +135,14 @@ func ValidateBlockedPatterns(patterns []string) error {
 }
 
 func compileCachedPattern(pat string) (*regexp.Regexp, error) {
-	if cached, ok := compiledPatternCache.Load(pat); ok {
-		return cached.(*regexp.Regexp), nil
+	if cached, ok := compiledPatternCache.load(pat); ok {
+		return cached, nil
 	}
-	re, err := regexp.Compile(pat)
+	re, err := compileValidatedPattern(pat)
 	if err != nil {
 		return nil, err
 	}
-	compiledPatternCache.Store(pat, re)
+	compiledPatternCache.store(pat, re)
 	return re, nil
 }
 
@@ -177,13 +258,21 @@ func checkPromptInjection(pol *domain.GuardrailPolicy, loggingOnly bool, text st
 	return nil
 }
 
-func checkBlockedPatterns(pol *domain.GuardrailPolicy, loggingOnly bool, text string, isOutput bool, outcome *CheckOutcome) error {
+func checkBlockedPatterns(pol *domain.GuardrailPolicy, loggingOnly, useCache bool, text string, isOutput bool, outcome *CheckOutcome) error {
 	for _, raw := range pol.BlockedPatterns {
 		pat := strings.TrimSpace(raw)
 		if pat == "" {
 			continue
 		}
-		re, err := compileCachedPattern(pat)
+		var (
+			re  *regexp.Regexp
+			err error
+		)
+		if useCache {
+			re, err = compileCachedPattern(pat)
+		} else {
+			re, err = compileValidatedPattern(pat)
+		}
 		if err != nil {
 			continue
 		}
@@ -233,7 +322,7 @@ func redactPII(text string) (string, bool) {
 	return text, text != orig
 }
 
-func evaluateLocalInputField(pol *domain.GuardrailPolicy, loggingOnly bool, field *string, outcome *CheckOutcome) error {
+func evaluateLocalInputField(pol *domain.GuardrailPolicy, loggingOnly, useCache bool, field *string, outcome *CheckOutcome) error {
 	if *field == "" {
 		return nil
 	}
@@ -264,7 +353,7 @@ func evaluateLocalInputField(pol *domain.GuardrailPolicy, loggingOnly bool, fiel
 	}
 
 	// 3. Custom Blocked Regex Patterns
-	if err := checkBlockedPatterns(pol, loggingOnly, *field, false, outcome); err != nil {
+	if err := checkBlockedPatterns(pol, loggingOnly, useCache, *field, false, outcome); err != nil {
 		return err
 	}
 
@@ -337,6 +426,7 @@ func (e *Engine) EvaluateInputWithPolicy(ctx context.Context, pol *domain.Guardr
 		return outcome, nil
 	}
 	loggingOnly := pol.EffectiveMode() == domain.GuardrailModeLoggingOnly
+	useCache := !useUncachedPatterns(ctx)
 
 	for mi := range req.Messages {
 		msg := &req.Messages[mi]
@@ -355,7 +445,7 @@ func (e *Engine) EvaluateInputWithPolicy(ctx context.Context, pol *domain.Guardr
 				}
 				continue
 			}
-			if err := evaluateLocalInputField(pol, loggingOnly, field, outcome); err != nil {
+			if err := evaluateLocalInputField(pol, loggingOnly, useCache, field, outcome); err != nil {
 				return outcome, err
 			}
 		}
@@ -375,7 +465,7 @@ func (e *Engine) EvaluateInputWithPolicy(ctx context.Context, pol *domain.Guardr
 	return outcome, nil
 }
 
-func evaluateLocalOutputField(pol *domain.GuardrailPolicy, loggingOnly bool, field *string, outcome *CheckOutcome) error {
+func evaluateLocalOutputField(pol *domain.GuardrailPolicy, loggingOnly, useCache bool, field *string, outcome *CheckOutcome) error {
 	if *field == "" {
 		return nil
 	}
@@ -401,7 +491,7 @@ func evaluateLocalOutputField(pol *domain.GuardrailPolicy, loggingOnly bool, fie
 	}
 
 	// 2. Custom Blocked Regex Patterns
-	if err := checkBlockedPatterns(pol, loggingOnly, *field, true, outcome); err != nil {
+	if err := checkBlockedPatterns(pol, loggingOnly, useCache, *field, true, outcome); err != nil {
 		return err
 	}
 
@@ -481,11 +571,12 @@ func (e *Engine) EvaluateOutputWithPolicy(ctx context.Context, pol *domain.Guard
 		return outcome, nil
 	}
 	loggingOnly := pol.EffectiveMode() == domain.GuardrailModeLoggingOnly
+	useCache := !useUncachedPatterns(ctx)
 
 	for i := range resp.Choices {
 		msg := &resp.Choices[i].Message
 		for _, field := range messageTextFields(msg) {
-			if err := evaluateLocalOutputField(pol, loggingOnly, field, outcome); err != nil {
+			if err := evaluateLocalOutputField(pol, loggingOnly, useCache, field, outcome); err != nil {
 				return outcome, err
 			}
 		}

@@ -1,6 +1,6 @@
 # GoRoute AI Gateway — Upgrade & Rollback Guide
 
-This guide covers safe zero-downtime upgrades, schema migration lifecycle (`0001`–`0044`), and rollback precautions for GoRoute AI Gateway **`v0.2.0`+**.
+This guide covers safe zero-downtime upgrades, schema migration lifecycle (`0001`–`0045`), and rollback precautions for GoRoute AI Gateway **`v0.2.0`+**.
 
 > [!IMPORTANT]
 > Always back up your PostgreSQL database before running schema migrations, and upgrade gateway replicas in lockstep with schema migrations.
@@ -57,7 +57,7 @@ This guide covers safe zero-downtime upgrades, schema migration lifecycle (`0001
 
 ---
 
-## 2. Database Migrations (`0022`–`0042`)
+## 2. Database Migrations (`0022`–`0045`)
 
 Run migrations with the `-migrate-only` flag before rolling gateway pods:
 
@@ -90,6 +90,14 @@ ai-gateway -config /etc/goroute/config.yaml -migrate-only
 | `0042_seed_ollama_models` | Idempotently seeds baseline self-hosted Ollama models (`ollama/qwen2.5:0.5b`, `ollama/all-minilm:latest`) at `0 µ$` default cost (`pricing_status = 'verified'`). Rollback safely deletes seeded rows only when unreferenced by `model_deployments` and `org_model_policies`. |
 | `0043_seed_gemini_models` | Idempotently seeds verified baseline Google Gemini models (`gemini/gemini-2.5-flash`, `gemini/gemini-2.5-pro`, `gemini/gemini-2.5-flash-lite`, `gemini/gemini-embedding-001`) with exact integer micro-dollar pricing; rollback deletes seeded rows only when unreferenced by `model_deployments` or `org_model_policies`. |
 | `0044_simplify_guardrails` | Consolidates guardrails to the built-in organization policy (`guardrail_policies` with `blocked_patterns`) and external definitions (`guardrail_definitions` with `enabled` migrated from `status`). Drops `guardrail_bindings`, `tool_policies`, `daily_guardrail_metrics`, `daily_guardrail_usage_units`, `spend_log_guardrails`, and `sensitive_route_target`. |
+| `0045_a2a_agent_is_public` | Adds `is_public BOOLEAN NOT NULL DEFAULT FALSE` to `a2a_agents` so unauthenticated `GET /.well-known/agent-card.json` discovery is fail-closed across multi-tenant organizations unless an agent explicitly opts in. |
+
+> [!IMPORTANT]
+> **Security Hardening Default Changes (`0045`):**
+> - `GET /.well-known/agent-card.json` serves only the generic gateway hub card unless a requested A2A agent explicitly sets `is_public: true`.
+> - `X-Gateway-Cache-Similarity` can only tighten matching above the configured `cache.semantic.similarity_threshold` floor, and semantic cache partitioning binds `TeamID` alongside `OrgID`.
+> - Runtime `generic_http` guardrail headers/tokens no longer expand host environment variables from DB-persisted config (startup YAML seeding continues expanding env references).
+> - OIDC SSO callbacks require the `HttpOnly` browser-bound `goroute_sso_state` cookie issued by `/auth/sso/{provider}/login`.
 
 All columns added in `0036_production_routing_hardening` are nullable or defaulted idempotently (`ADD COLUMN IF NOT EXISTS`) with safe zero/false defaults:
 - `allow_strategy_override: false` and `debug_routing_headers: false` ensure untrusted request strategy overrides and diagnostic fallback error headers remain off unless explicitly opted in.

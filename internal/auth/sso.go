@@ -302,7 +302,7 @@ type SSOProviderManager struct {
 
 // NewSSOProviderManager constructs an SSOProviderManager backed by an SSRF-enforcing HTTP client.
 func NewSSOProviderManager(configs []SSOProviderConfig, netPolicy *network.Policy) (*SSOProviderManager, error) {
-	httpClient := network.NewHTTPClient(netPolicy)
+	httpClient := network.NewNoRedirectHTTPClient(netPolicy)
 	httpClient.Timeout = 15 * time.Second
 
 	mgr := &SSOProviderManager{

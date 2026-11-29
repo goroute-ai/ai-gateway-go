@@ -1,6 +1,7 @@
 import React from 'react';
 import { Lock, Building2, Key, Sun, Moon, ShieldCheck } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { usePermissions } from '../../hooks/usePermissions';
 import { useTheme } from '../../context/ThemeContext';
 import { useQuery } from '@tanstack/react-query';
 import { adminApi } from '../../api/admin';
@@ -16,16 +17,18 @@ export const Header: React.FC<HeaderProps> = ({ currentView }) => {
     operator,
     currentUser,
     isUnlocked,
+    sessionVersion,
     logout,
     activeOrgId,
     setActiveOrgId,
   } = useAuth();
+  const { canListOrgs } = usePermissions();
   const { theme, toggleTheme } = useTheme();
 
   const { data: orgsData } = useQuery({
-    queryKey: ['admin', 'orgs', adminKey, authMode],
+    queryKey: ['admin', 'orgs', sessionVersion, authMode],
     queryFn: () => adminApi.listOrgs(adminKey),
-    enabled: isUnlocked,
+    enabled: isUnlocked && canListOrgs,
     staleTime: 60000,
   });
 
@@ -66,23 +69,29 @@ export const Header: React.FC<HeaderProps> = ({ currentView }) => {
           {isUnlocked && (
             <div className="flex items-center gap-1.5 bg-surface-elevated border border-border rounded-md px-2.5 py-1 text-xs">
               <Building2 className="w-3.5 h-3.5 text-brand-muted" />
-              <select
-                value={activeOrgId}
-                onChange={(e) => setActiveOrgId(e.target.value)}
-                className="bg-transparent text-brand-title focus:outline-none cursor-pointer text-xs font-medium"
-              >
-                {orgsData?.data && orgsData.data.length > 0 ? (
-                  orgsData.data.map((org) => (
-                    <option key={org.id} value={org.id} className="bg-surface-elevated text-brand-title">
-                      {org.name} ({org.id})
+              {canListOrgs ? (
+                <select
+                  value={activeOrgId}
+                  onChange={(e) => setActiveOrgId(e.target.value)}
+                  className="bg-transparent text-brand-title focus:outline-none cursor-pointer text-xs font-medium"
+                >
+                  {orgsData?.data && orgsData.data.length > 0 ? (
+                    orgsData.data.map((org) => (
+                      <option key={org.id} value={org.id} className="bg-surface-elevated text-brand-title">
+                        {org.name} ({org.id})
+                      </option>
+                    ))
+                  ) : (
+                    <option value={activeOrgId} className="bg-surface-elevated text-brand-title">
+                      {activeOrgId}
                     </option>
-                  ))
-                ) : (
-                  <option value="org_default" className="bg-surface-elevated text-brand-title">
-                    org_default
-                  </option>
-                )}
-              </select>
+                  )}
+                </select>
+              ) : (
+                <span className="text-brand-title text-xs font-medium font-mono" title="Scoped organization">
+                  {activeOrgId}
+                </span>
+              )}
             </div>
           )}
 

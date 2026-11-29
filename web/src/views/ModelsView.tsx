@@ -2,6 +2,7 @@ import React, { useState, useMemo } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { adminApi } from '../api/admin';
 import { useAuth } from '../context/AuthContext';
+import { usePermissions } from '../hooks/usePermissions';
 import { Modal, FormModal, Field, INPUT_CLS, MONO_INPUT_CLS, BTN_ACC, THEAD_CLS } from '../components/common/Modal';
 import { Badge } from '../components/common/Badge';
 import { ErrorAlert, isPlatformAdminForbidden, ScopedRoleNotice } from '../components/common/ErrorAlert';
@@ -19,7 +20,8 @@ import {
 } from 'lucide-react';
 
 export const ModelsView: React.FC = () => {
-  const { adminKey, isUnlocked, activeOrgId } = useAuth();
+  const { adminKey, isUnlocked, sessionVersion, activeOrgId } = useAuth();
+  const { isPlatformAdmin, canManageCatalogue, canWriteOrg } = usePermissions();
   const queryClient = useQueryClient();
 
   const [activeTab, setActiveTab] = useState<'catalogue' | 'groups'>('catalogue');
@@ -32,6 +34,7 @@ export const ModelsView: React.FC = () => {
   const [inputCostUSD, setInputCostUSD] = useState('');
   const [outputCostUSD, setOutputCostUSD] = useState('');
   const [cachedInputUSD, setCachedInputUSD] = useState('');
+  const [reasoningCostUSD, setReasoningCostUSD] = useState('');
 
   // Create / Edit Model Group modal
   const [showCreateGroupModal, setShowCreateGroupModal] = useState(false);
@@ -77,7 +80,7 @@ export const ModelsView: React.FC = () => {
     error: catError,
     refetch: refetchCat,
   } = useQuery({
-    queryKey: ['admin', 'catalogue', adminKey],
+    queryKey: ['admin', 'catalogue', sessionVersion],
     queryFn: () => adminApi.listCatalogue(adminKey),
     enabled: isUnlocked,
     retry: (count, err) => !isPlatformAdminForbidden(err) && count < 2,
@@ -90,7 +93,7 @@ export const ModelsView: React.FC = () => {
     isError: isHistError,
     error: histError,
   } = useQuery({
-    queryKey: ['admin', 'pricing-history', adminKey, historyModel?.id],
+    queryKey: ['admin', 'pricing-history', sessionVersion, historyModel?.id],
     queryFn: () => adminApi.listPricingHistory(adminKey, historyModel!.id),
     enabled: isUnlocked && !!historyModel,
   });
@@ -103,25 +106,40 @@ export const ModelsView: React.FC = () => {
     error: groupsError,
     refetch: refetchGroups,
   } = useQuery({
-    queryKey: ['admin', 'model-groups', adminKey, activeOrgId],
+    queryKey: ['admin', 'model-groups', sessionVersion, activeOrgId],
     queryFn: () => adminApi.listModelGroups(adminKey, activeOrgId),
     enabled: isUnlocked,
   });
 
-  // 3. Fetch All Deployments
+  // 3. Fetch Deployments (platform_admin lists all; org-scoped roles query per visible model_group_id)
+  const visibleGroupIds = useMemo(
+    () => (groupsData?.data || []).map((g) => g.id).sort(),
+    [groupsData?.data]
+  );
   const {
     data: deploymentsData,
     isError: isDepsError,
     error: depsError,
     refetch: refetchDeps,
   } = useQuery({
-    queryKey: ['admin', 'deployments', adminKey],
-    queryFn: () => adminApi.listDeployments(adminKey),
-    enabled: isUnlocked,
+    queryKey: ['admin', 'deployments', sessionVersion, isPlatformAdmin ? 'all' : visibleGroupIds.join(',')],
+    queryFn: async () => {
+      if (isPlatformAdmin) {
+        return adminApi.listDeployments(adminKey);
+      }
+      if (visibleGroupIds.length === 0) {
+        return { data: [] as Deployment[] };
+      }
+      const perGroup = await Promise.all(
+        visibleGroupIds.map((gid) => adminApi.listDeployments(adminKey, gid))
+      );
+      return { data: perGroup.flatMap((res) => res.data || []) };
+    },
+    enabled: isUnlocked && (isPlatformAdmin || groupsData !== undefined),
   });
 
   const { data: credsData } = useQuery({
-    queryKey: ['admin', 'credentials', adminKey, activeOrgId],
+    queryKey: ['admin', 'credentials', sessionVersion, activeOrgId],
     queryFn: () => adminApi.listCredentials(adminKey, activeOrgId),
     enabled: isUnlocked && !!activeOrgId,
   });
@@ -130,7 +148,7 @@ export const ModelsView: React.FC = () => {
   const syncMutation = useMutation({
     mutationFn: () => adminApi.syncDiscovery(adminKey),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['admin', 'catalogue', adminKey] });
+      queryClient.invalidateQueries({ queryKey: ['admin', 'catalogue', sessionVersion] });
     },
   });
 
@@ -138,7 +156,7 @@ export const ModelsView: React.FC = () => {
   const importMutation = useMutation({
     mutationFn: (prov?: string) => adminApi.importCatalogue(adminKey, prov),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['admin', 'catalogue', adminKey] });
+      queryClient.invalidateQueries({ queryKey: ['admin', 'catalogue', sessionVersion] });
     },
   });
 
@@ -146,7 +164,8 @@ export const ModelsView: React.FC = () => {
   const pricingMutation = useMutation({
     mutationFn: (data: any) => adminApi.updatePricing(adminKey, data),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['admin', 'catalogue', adminKey] });
+      queryClient.invalidateQueries({ queryKey: ['admin', 'catalogue', sessionVersion] });
+      queryClient.invalidateQueries({ queryKey: ['admin', 'pricing-history', sessionVersion] });
       setSelectedModel(null);
     },
   });
@@ -231,7 +250,7 @@ export const ModelsView: React.FC = () => {
     mutationFn: ({ id, data }: { id?: string | null; data: Partial<ModelGroup> }) =>
       id ? adminApi.updateModelGroup(adminKey, id, data) : adminApi.createModelGroup(adminKey, data),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['admin', 'model-groups', adminKey] });
+      queryClient.invalidateQueries({ queryKey: ['admin', 'model-groups', sessionVersion] });
       resetGroupForm();
     },
   });
@@ -239,15 +258,15 @@ export const ModelsView: React.FC = () => {
   const deleteGroupMutation = useMutation({
     mutationFn: (id: string) => adminApi.deleteModelGroup(adminKey, id),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['admin', 'model-groups', adminKey] });
-      queryClient.invalidateQueries({ queryKey: ['admin', 'deployments', adminKey] });
+      queryClient.invalidateQueries({ queryKey: ['admin', 'model-groups', sessionVersion] });
+      queryClient.invalidateQueries({ queryKey: ['admin', 'deployments', sessionVersion] });
     },
   });
 
   const createDeploymentMutation = useMutation({
     mutationFn: (data: Partial<Deployment>) => adminApi.createDeployment(adminKey, data),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['admin', 'deployments', adminKey] });
+      queryClient.invalidateQueries({ queryKey: ['admin', 'deployments', sessionVersion] });
       resetDeployForm();
     },
   });
@@ -256,7 +275,7 @@ export const ModelsView: React.FC = () => {
     mutationFn: ({ id, data }: { id: string; data: Partial<Deployment> }) =>
       adminApi.patchDeployment(adminKey, id, data),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['admin', 'deployments', adminKey] });
+      queryClient.invalidateQueries({ queryKey: ['admin', 'deployments', sessionVersion] });
       resetDeployForm();
     },
   });
@@ -264,7 +283,7 @@ export const ModelsView: React.FC = () => {
   const deleteDeploymentMutation = useMutation({
     mutationFn: (id: string) => adminApi.deleteDeployment(adminKey, id),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['admin', 'deployments', adminKey] });
+      queryClient.invalidateQueries({ queryKey: ['admin', 'deployments', sessionVersion] });
     },
   });
 
@@ -296,6 +315,7 @@ export const ModelsView: React.FC = () => {
     setInputCostUSD((m.input_cost_micros_per_1m / 1_000_000).toString());
     setOutputCostUSD((m.output_cost_micros_per_1m / 1_000_000).toString());
     setCachedInputUSD((m.cached_input_cost_micros_per_1m / 1_000_000).toString());
+    setReasoningCostUSD(((m.reasoning_cost_micros_per_1m ?? 0) / 1_000_000).toString());
   };
 
   const handleSavePricing = () => {
@@ -304,12 +324,14 @@ export const ModelsView: React.FC = () => {
     const inMicros = Math.round(parseFloat(inputCostUSD || '0') * 1_000_000);
     const outMicros = Math.round(parseFloat(outputCostUSD || '0') * 1_000_000);
     const cachedMicros = Math.round(parseFloat(cachedInputUSD || '0') * 1_000_000);
+    const reasoningMicros = Math.round(parseFloat(reasoningCostUSD || '0') * 1_000_000);
 
     pricingMutation.mutate({
       global_model_id: selectedModel.id,
       input_cost_micros_per_1m: inMicros,
       output_cost_micros_per_1m: outMicros,
       cached_input_cost_micros_per_1m: cachedMicros,
+      reasoning_cost_micros_per_1m: reasoningMicros,
       pricing_status: 'verified',
       pricing_provenance_source: 'ui-admin-audit',
       pricing_effective_date: new Date().toISOString(),
@@ -379,32 +401,36 @@ export const ModelsView: React.FC = () => {
 
         <div className="flex items-center gap-2">
           {activeTab === 'catalogue' ? (
-            <>
-              <button
-                onClick={() => importMutation.mutate()}
-                disabled={importMutation.isPending}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border-subtle hover:border-border-strong bg-surface-elevated text-xs font-medium text-brand-body hover:text-brand-title transition-colors disabled:opacity-50"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${importMutation.isPending ? 'animate-spin' : ''}`} />
-                <span>Import All Models</span>
-              </button>
-              <button
-                onClick={() => syncMutation.mutate()}
-                disabled={syncMutation.isPending}
-                className={BTN_ACC}
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${syncMutation.isPending ? 'animate-spin' : ''}`} />
-                <span>Sync Discovery</span>
-              </button>
-            </>
+            canManageCatalogue && (
+              <>
+                <button
+                  onClick={() => importMutation.mutate()}
+                  disabled={importMutation.isPending}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border-subtle hover:border-border-strong bg-surface-elevated text-xs font-medium text-brand-body hover:text-brand-title transition-colors disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${importMutation.isPending ? 'animate-spin' : ''}`} />
+                  <span>Import All Models</span>
+                </button>
+                <button
+                  onClick={() => syncMutation.mutate()}
+                  disabled={syncMutation.isPending}
+                  className={BTN_ACC}
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${syncMutation.isPending ? 'animate-spin' : ''}`} />
+                  <span>Sync Discovery</span>
+                </button>
+              </>
+            )
           ) : (
-            <button
-              onClick={() => { resetGroupForm(); setShowCreateGroupModal(true); }}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent-primary hover:bg-accent-dark text-xs font-semibold text-accent-contrast transition-colors"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>New Model Group</span>
-            </button>
+            canWriteOrg && (
+              <button
+                onClick={() => { resetGroupForm(); setShowCreateGroupModal(true); }}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent-primary hover:bg-accent-dark text-xs font-semibold text-accent-contrast transition-colors"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>New Model Group</span>
+              </button>
+            )
           )}
         </div>
       </div>
@@ -548,6 +574,9 @@ export const ModelsView: React.FC = () => {
                             </div>
                             <div className="text-[10px] text-brand-muted">
                               Cache: ${(m.cached_input_cost_micros_per_1m / 1_000_000).toFixed(4)}
+                              {(m.reasoning_cost_micros_per_1m ?? 0) > 0 && (
+                                <> · Reason: ${((m.reasoning_cost_micros_per_1m ?? 0) / 1_000_000).toFixed(4)}</>
+                              )}
                             </div>
                           </td>
                           <td className="px-6 py-3">
@@ -589,13 +618,15 @@ export const ModelsView: React.FC = () => {
                               >
                                 <Clock className="w-3.5 h-3.5" />
                               </button>
-                              <button
-                                onClick={() => handleOpenPricingModal(m)}
-                                className="text-brand-muted hover:text-accent-primary p-1.5 rounded hover:bg-surface-elevated transition-colors"
-                                title="Update model pricing rates"
-                              >
-                                <DollarSign className="w-3.5 h-3.5" />
-                              </button>
+                              {canManageCatalogue && (
+                                <button
+                                  onClick={() => handleOpenPricingModal(m)}
+                                  className="text-brand-muted hover:text-accent-primary p-1.5 rounded hover:bg-surface-elevated transition-colors"
+                                  title="Update model pricing rates"
+                                >
+                                  <DollarSign className="w-3.5 h-3.5" />
+                                </button>
+                              )}
                             </div>
                           </td>
                         </tr>
@@ -645,16 +676,20 @@ export const ModelsView: React.FC = () => {
                         <Badge size="sm">{g.routing_strategy}</Badge>
                       </div>
                       <div className="flex items-center gap-1.5">
-                        <button onClick={() => openEditGroup(g)} className="p-1 text-brand-muted hover:text-brand-title" title="Edit Model Group">
-                          <Pencil className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          onClick={() => { if (confirm(`Delete model group "${g.alias}"?`)) deleteGroupMutation.mutate(g.id); }}
-                          className="p-1 text-brand-muted hover:text-status-danger"
-                          title="Delete Model Group"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        {canWriteOrg && (
+                          <>
+                            <button onClick={() => openEditGroup(g)} className="p-1 text-brand-muted hover:text-brand-title" title="Edit Model Group">
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              onClick={() => { if (confirm(`Delete model group "${g.alias}"?`)) deleteGroupMutation.mutate(g.id); }}
+                              className="p-1 text-brand-muted hover:text-status-danger"
+                              title="Delete Model Group"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </>
+                        )}
                         <span className="text-[10px] font-mono text-brand-muted">ID: {g.id}</span>
                       </div>
                     </div>
@@ -695,13 +730,15 @@ export const ModelsView: React.FC = () => {
                         <div className="text-[10px] uppercase font-semibold text-brand-muted tracking-wider">
                           Configured Deployments ({deps.length})
                         </div>
-                        <button
-                          onClick={() => { resetDeployForm(); setDeployGroupId(g.id); }}
-                          className="flex items-center gap-1 text-[11px] font-mono text-accent-primary hover:underline"
-                        >
-                          <Plus className="w-3 h-3" />
-                          Add Deployment
-                        </button>
+                        {canWriteOrg && (
+                          <button
+                            onClick={() => { resetDeployForm(); setDeployGroupId(g.id); }}
+                            className="flex items-center gap-1 text-[11px] font-mono text-accent-primary hover:underline"
+                          >
+                            <Plus className="w-3 h-3" />
+                            Add Deployment
+                          </button>
+                        )}
                       </div>
                       {deps.length > 0 ? (
                         deps.map((d) => (
@@ -717,23 +754,27 @@ export const ModelsView: React.FC = () => {
                                 <span>W:{d.weight}</span>
                                 {d.max_parallel_requests ? <span>Par:{d.max_parallel_requests}</span> : null}
                                 <span className={d.status === 'active' ? 'text-status-success' : 'text-status-warning'}>{d.status}</span>
-                                <button
-                                  onClick={() => patchDeploymentMutation.mutate({ id: d.id, data: { status: d.status === 'disabled' ? 'active' : 'disabled' } })}
-                                  className="p-0.5 text-brand-muted hover:text-brand-title"
-                                  title={d.status === 'disabled' ? 'Activate Deployment' : 'Drain Deployment'}
-                                >
-                                  <Power className="w-3 h-3" />
-                                </button>
-                                <button onClick={() => openEditDeploy(d)} className="p-0.5 text-brand-muted hover:text-brand-title" title="Edit Deployment">
-                                  <Pencil className="w-3 h-3" />
-                                </button>
-                                <button
-                                  onClick={() => { if (confirm(`Delete deployment "${d.deployment_name || d.global_model_id}"?`)) deleteDeploymentMutation.mutate(d.id); }}
-                                  className="p-0.5 text-brand-muted hover:text-status-danger"
-                                  title="Delete Deployment"
-                                >
-                                  <Trash2 className="w-3 h-3" />
-                                </button>
+                                {canWriteOrg && (
+                                  <>
+                                    <button
+                                      onClick={() => patchDeploymentMutation.mutate({ id: d.id, data: { status: d.status === 'disabled' ? 'active' : 'disabled' } })}
+                                      className="p-0.5 text-brand-muted hover:text-brand-title"
+                                      title={d.status === 'disabled' ? 'Activate Deployment' : 'Drain Deployment'}
+                                    >
+                                      <Power className="w-3 h-3" />
+                                    </button>
+                                    <button onClick={() => openEditDeploy(d)} className="p-0.5 text-brand-muted hover:text-brand-title" title="Edit Deployment">
+                                      <Pencil className="w-3 h-3" />
+                                    </button>
+                                    <button
+                                      onClick={() => { if (confirm(`Delete deployment "${d.deployment_name || d.global_model_id}"?`)) deleteDeploymentMutation.mutate(d.id); }}
+                                      className="p-0.5 text-brand-muted hover:text-status-danger"
+                                      title="Delete Deployment"
+                                    >
+                                      <Trash2 className="w-3 h-3" />
+                                    </button>
+                                  </>
+                                )}
                               </div>
                             </div>
                             {(d.tags?.length || (d.max_budget_micros && d.max_budget_micros > 0) || d.itpm_capacity || d.otpm_capacity) ? (
@@ -787,7 +828,10 @@ export const ModelsView: React.FC = () => {
           <Field label="Input USD / 1M"><input type="number" step="0.0001" required value={inputCostUSD} onChange={(e) => setInputCostUSD(e.target.value)} className={MONO_INPUT_CLS} /></Field>
           <Field label="Output USD / 1M"><input type="number" step="0.0001" required value={outputCostUSD} onChange={(e) => setOutputCostUSD(e.target.value)} className={MONO_INPUT_CLS} /></Field>
         </div>
-        <Field label="Cached Input USD / 1M"><input type="number" step="0.0001" value={cachedInputUSD} onChange={(e) => setCachedInputUSD(e.target.value)} className={MONO_INPUT_CLS} /></Field>
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Cached Input USD / 1M"><input type="number" step="0.0001" value={cachedInputUSD} onChange={(e) => setCachedInputUSD(e.target.value)} className={MONO_INPUT_CLS} /></Field>
+          <Field label="Reasoning USD / 1M"><input type="number" step="0.0001" value={reasoningCostUSD} onChange={(e) => setReasoningCostUSD(e.target.value)} className={MONO_INPUT_CLS} /></Field>
+        </div>
       </FormModal>
 
       {/* Pricing History Modal */}
@@ -809,7 +853,7 @@ export const ModelsView: React.FC = () => {
                 <thead className="bg-surface-elevated/60 text-brand-muted uppercase text-[10px] border-b border-border-subtle">
                   <tr>
                     <th className="px-3 py-2">Ver</th>
-                    <th className="px-3 py-2">In / Out / Cached (1M)</th>
+                    <th className="px-3 py-2">In / Out / Cached / Reason (1M)</th>
                     <th className="px-3 py-2">Status</th>
                     <th className="px-3 py-2">Changed By</th>
                     <th className="px-3 py-2">Effective</th>
@@ -820,7 +864,7 @@ export const ModelsView: React.FC = () => {
                     <tr key={h.id}>
                       <td className="px-3 py-2 text-accent-primary">v{h.pricing_version}</td>
                       <td className="px-3 py-2 text-brand-body">
-                        ${(h.input_cost_micros_per_1m / 1e6).toFixed(4)} / ${(h.output_cost_micros_per_1m / 1e6).toFixed(4)} / ${(h.cached_input_cost_micros_per_1m / 1e6).toFixed(4)}
+                        ${(h.input_cost_micros_per_1m / 1e6).toFixed(4)} / ${(h.output_cost_micros_per_1m / 1e6).toFixed(4)} / ${(h.cached_input_cost_micros_per_1m / 1e6).toFixed(4)} / ${((h.reasoning_cost_micros_per_1m ?? 0) / 1e6).toFixed(4)}
                       </td>
                       <td className="px-3 py-2 text-brand-body">{h.pricing_status || '-'}</td>
                       <td className="px-3 py-2 text-brand-muted">{h.changed_by}</td>

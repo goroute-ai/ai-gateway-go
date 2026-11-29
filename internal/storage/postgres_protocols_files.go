@@ -379,12 +379,12 @@ func (p *PostgresRepository) CreateA2AAgent(ctx context.Context, agent *domain.A
 		INSERT INTO a2a_agents (
 			id, org_id, name, slug, endpoint_url, agent_card_url, agent_card_json,
 			task_visibility_mode, auth_type, encrypted_auth_secret, encrypted_auth_dek,
-			max_task_iterations, max_task_budget_micros, is_active, is_killed
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`
+			max_task_iterations, max_task_budget_micros, is_active, is_killed, is_public
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`
 	if _, err := p.pool.Exec(ctx, q,
 		agent.ID, agent.OrgID, agent.Name, agent.Slug, agent.EndpointURL, agent.AgentCardURL, agent.AgentCardJSON,
 		agent.TaskVisibilityMode, agent.AuthType, agent.EncryptedAuthSecret, agent.EncryptedAuthDEK,
-		agent.MaxTaskIterations, agent.MaxTaskBudgetMicros, agent.IsActive, agent.IsKilled,
+		agent.MaxTaskIterations, agent.MaxTaskBudgetMicros, agent.IsActive, agent.IsKilled, agent.IsPublic,
 	); err != nil {
 		return err
 	}
@@ -397,12 +397,12 @@ func (p *PostgresRepository) UpdateA2AAgent(ctx context.Context, agent *domain.A
 			name = $2, slug = $3, endpoint_url = $4, agent_card_url = $5, agent_card_json = $6,
 			task_visibility_mode = $7, auth_type = $8, encrypted_auth_secret = $9, encrypted_auth_dek = $10,
 			max_task_iterations = $11, max_task_budget_micros = $12, is_active = $13, is_killed = $14,
-			updated_at = NOW()
+			is_public = $15, updated_at = NOW()
 		WHERE id = $1`
 	if _, err := p.pool.Exec(ctx, q,
 		agent.ID, agent.Name, agent.Slug, agent.EndpointURL, agent.AgentCardURL, agent.AgentCardJSON,
 		agent.TaskVisibilityMode, agent.AuthType, agent.EncryptedAuthSecret, agent.EncryptedAuthDEK,
-		agent.MaxTaskIterations, agent.MaxTaskBudgetMicros, agent.IsActive, agent.IsKilled,
+		agent.MaxTaskIterations, agent.MaxTaskBudgetMicros, agent.IsActive, agent.IsKilled, agent.IsPublic,
 	); err != nil {
 		return err
 	}
@@ -419,14 +419,14 @@ func (p *PostgresRepository) GetA2AAgent(ctx context.Context, id string) (*domai
 	const q = `
 		SELECT id, org_id, name, slug, endpoint_url, agent_card_url, agent_card_json,
 		       task_visibility_mode, auth_type, encrypted_auth_secret, encrypted_auth_dek,
-		       max_task_iterations, max_task_budget_micros, is_active, is_killed,
+		       max_task_iterations, max_task_budget_micros, is_active, is_killed, is_public,
 		       created_at, updated_at
 		FROM a2a_agents WHERE id = $1`
 	var a domain.A2AAgent
 	if err := p.pool.QueryRow(ctx, q, id).Scan(
 		&a.ID, &a.OrgID, &a.Name, &a.Slug, &a.EndpointURL, &a.AgentCardURL, &a.AgentCardJSON,
 		&a.TaskVisibilityMode, &a.AuthType, &a.EncryptedAuthSecret, &a.EncryptedAuthDEK,
-		&a.MaxTaskIterations, &a.MaxTaskBudgetMicros, &a.IsActive, &a.IsKilled,
+		&a.MaxTaskIterations, &a.MaxTaskBudgetMicros, &a.IsActive, &a.IsKilled, &a.IsPublic,
 		&a.CreatedAt, &a.UpdatedAt,
 	); err != nil {
 		return nil, fmt.Errorf("a2a agent %s not found: %w", id, err)
@@ -442,14 +442,14 @@ func (p *PostgresRepository) GetA2AAgentBySlug(ctx context.Context, orgID, slug 
 	const q = `
 		SELECT id, org_id, name, slug, endpoint_url, agent_card_url, agent_card_json,
 		       task_visibility_mode, auth_type, encrypted_auth_secret, encrypted_auth_dek,
-		       max_task_iterations, max_task_budget_micros, is_active, is_killed,
+		       max_task_iterations, max_task_budget_micros, is_active, is_killed, is_public,
 		       created_at, updated_at
 		FROM a2a_agents WHERE (org_id = $1 OR $1 = '') AND slug = $2 LIMIT 1`
 	var a domain.A2AAgent
 	if err := p.pool.QueryRow(ctx, q, orgID, slug).Scan(
 		&a.ID, &a.OrgID, &a.Name, &a.Slug, &a.EndpointURL, &a.AgentCardURL, &a.AgentCardJSON,
 		&a.TaskVisibilityMode, &a.AuthType, &a.EncryptedAuthSecret, &a.EncryptedAuthDEK,
-		&a.MaxTaskIterations, &a.MaxTaskBudgetMicros, &a.IsActive, &a.IsKilled,
+		&a.MaxTaskIterations, &a.MaxTaskBudgetMicros, &a.IsActive, &a.IsKilled, &a.IsPublic,
 		&a.CreatedAt, &a.UpdatedAt,
 	); err != nil {
 		return nil, fmt.Errorf("a2a agent %q not found: %w", slug, err)
@@ -462,7 +462,7 @@ func (p *PostgresRepository) ListA2AAgents(ctx context.Context, orgID string) ([
 	const q = `
 		SELECT id, org_id, name, slug, endpoint_url, agent_card_url, agent_card_json,
 		       task_visibility_mode, auth_type, encrypted_auth_secret, encrypted_auth_dek,
-		       max_task_iterations, max_task_budget_micros, is_active, is_killed,
+		       max_task_iterations, max_task_budget_micros, is_active, is_killed, is_public,
 		       created_at, updated_at
 		FROM a2a_agents WHERE org_id = $1 OR $1 = '' ORDER BY name ASC`
 	rows, err := p.pool.Query(ctx, q, orgID)
@@ -477,7 +477,7 @@ func (p *PostgresRepository) ListA2AAgents(ctx context.Context, orgID string) ([
 		if err := rows.Scan(
 			&a.ID, &a.OrgID, &a.Name, &a.Slug, &a.EndpointURL, &a.AgentCardURL, &a.AgentCardJSON,
 			&a.TaskVisibilityMode, &a.AuthType, &a.EncryptedAuthSecret, &a.EncryptedAuthDEK,
-			&a.MaxTaskIterations, &a.MaxTaskBudgetMicros, &a.IsActive, &a.IsKilled,
+			&a.MaxTaskIterations, &a.MaxTaskBudgetMicros, &a.IsActive, &a.IsKilled, &a.IsPublic,
 			&a.CreatedAt, &a.UpdatedAt,
 		); err == nil {
 			out = append(out, &a)

@@ -43,6 +43,7 @@ make security-scan
 ## Tier 1 — Unit Race Suites & Live PostgreSQL + Redis E2E
 
 ### In-Memory & Package Suites (`-race`)
+Runs all unit, contract, and security regression suites (including `internal/server/security_audit_fixes_test.go`, `internal/server/handlers_realtime_security_test.go`, `internal/security/network/`, `internal/guardrails/`, and `internal/cache/`):
 ```bash
 go test -race -count=1 ./internal/... ./pkg/... ./cmd/... ./tests/guardrails/...
 ```
@@ -54,7 +55,7 @@ go test -race -count=1 ./internal/... ./pkg/... ./cmd/... ./tests/guardrails/...
 # 1. Start isolated Postgres 16 (localhost:15432) and Redis 8 (localhost:16379)
 make test-live-up
 
-# 2. Verify forward/reverse migrations 0001..0042, preflight checks, and Pg repositories
+# 2. Verify forward/reverse migrations 0001..0045, preflight checks, and Pg repositories
 make test-postgres
 
 # 3. Run full dual-node cluster E2E suite under -race:

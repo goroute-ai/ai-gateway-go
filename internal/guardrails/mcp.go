@@ -200,7 +200,7 @@ func (e *Engine) EvaluateMCPToolResult(
 	resultStr := string(resultBytes)
 	loggingOnly := pol.EffectiveMode() == domain.GuardrailModeLoggingOnly
 
-	if err := evaluateLocalOutputField(pol, loggingOnly, &resultStr, outcome); err != nil {
+	if err := evaluateLocalOutputField(pol, loggingOnly, !useUncachedPatterns(ctx), &resultStr, outcome); err != nil {
 		return outcome, nil, err
 	}
 

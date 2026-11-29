@@ -361,7 +361,9 @@ func (b *RedisSemanticBackend) SearchSemantic(ctx context.Context, q SemanticLoo
 	}
 
 	threshold := b.cfg.SimilarityThreshold
-	if q.ThresholdOverride > 0 && q.ThresholdOverride <= 1.0 {
+	// Only permit caller overrides that tighten (increase) similarity strictness;
+	// never allow lowering below the operator-configured server floor.
+	if q.ThresholdOverride > threshold && q.ThresholdOverride <= 1.0 {
 		threshold = q.ThresholdOverride
 	}
 

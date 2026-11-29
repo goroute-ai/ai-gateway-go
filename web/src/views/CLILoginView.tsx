@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { authApi } from '../api/admin';
 import { useAuth } from '../context/AuthContext';
+import { usePermissions } from '../hooks/usePermissions';
 import { ErrorAlert } from '../components/common/ErrorAlert';
 import { MONO_INPUT_CLS, BTN_PRIMARY } from '../components/common/Modal';
 import { AlertTriangle, Key, RefreshCw, ShieldCheck } from 'lucide-react';
@@ -28,12 +29,11 @@ export const CLILoginView: React.FC<{ onDone: () => void }> = ({ onDone }) => {
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<{ org_id: string; key_prefix: string } | null>(null);
 
-  const isPlatformAdmin = operator?.role === 'platform_admin';
-  const isViewer = operator?.role === 'org_viewer';
+  const { isPlatformAdmin, canWriteOrg, isReadOnly } = usePermissions();
 
   const onApprove = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!loginId || busy || isViewer) return;
+    if (!loginId || busy || isReadOnly) return;
     setError(null);
     setBusy(true);
     try {
@@ -106,11 +106,11 @@ export const CLILoginView: React.FC<{ onDone: () => void }> = ({ onDone }) => {
           </div>
           <button type="button" onClick={onDone} className={`${BTN_PRIMARY} w-full py-2 text-xs`}>Continue to Control Plane</button>
         </div>
-      ) : isViewer ? (
+      ) : isReadOnly ? (
         <div className="space-y-4">
           <div className="p-4 rounded-lg border status-warning text-xs flex items-start gap-2">
             <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-            <span>Read-only <code className="font-mono">org_viewer</code> operators cannot approve CLI key issuance.</span>
+            <span>Read-only operators cannot approve CLI key issuance.</span>
           </div>
           <button type="button" onClick={onDone} className={`${BTN_PRIMARY} w-full py-2 text-xs`}>Return to Control Plane</button>
         </div>
@@ -122,7 +122,7 @@ export const CLILoginView: React.FC<{ onDone: () => void }> = ({ onDone }) => {
           </div>
           <div>
             <label className={LBL}>Team (Optional)</label>
-            <input type="text" value={teamId} onChange={(e) => setTeamId(e.target.value)} placeholder="Optional team ID" className={MONO_INPUT_CLS} />
+            <input type="text" value={teamId} onChange={(e) => setTeamId(e.target.value)} readOnly={!canWriteOrg && Boolean(operator?.team_id)} placeholder="Optional team ID" className={MONO_INPUT_CLS} />
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div>

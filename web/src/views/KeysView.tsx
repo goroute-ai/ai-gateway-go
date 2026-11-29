@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { adminApi } from '../api/admin';
 import { useAuth } from '../context/AuthContext';
+import { usePermissions } from '../hooks/usePermissions';
 import { Modal, FormModal, Field, INPUT_CLS, MONO_INPUT_CLS, BTN_PRIMARY, THEAD_CLS } from '../components/common/Modal';
 import { CodeBlock } from '../components/common/CodeBlock';
 import { TempBudgetModal } from '../components/common/TempBudgetModal';
@@ -44,7 +45,13 @@ const fmtDuration = (sec?: number) => {
 };
 
 export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onNavigateToPlayground }) => {
-  const { adminKey, isUnlocked, activeOrgId, setCapturedVirtualKey } = useAuth();
+  const { adminKey, isUnlocked, sessionVersion, activeOrgId, operator, setCapturedVirtualKey } = useAuth();
+  const { isPlatformAdmin, canWriteOrg, canWriteTeam } = usePermissions();
+  const roleOptions = useMemo(() => {
+    if (isPlatformAdmin) return ROLES;
+    if (canWriteOrg) return ROLES.filter((r) => r !== 'platform_admin');
+    return ROLES.filter((r) => r === 'developer' || r === 'service_account' || r === 'team_admin');
+  }, [isPlatformAdmin, canWriteOrg]);
   const qc = useQueryClient();
 
   const [showIssueModal, setShowIssueModal] = useState(false);
@@ -77,7 +84,7 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
   );
 
   const { data: keysData, isLoading, isError, error, refetch } = useQuery({
-    queryKey: ['admin', 'keys', adminKey, activeOrgId, statusFilter, searchQuery],
+    queryKey: ['admin', 'keys', sessionVersion, activeOrgId, statusFilter, searchQuery],
     queryFn: () => adminApi.listKeys(adminKey, {
       org_id: activeOrgId,
       ...(statusFilter ? { status: statusFilter } : {}),
@@ -86,22 +93,22 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
     enabled: isUnlocked,
   });
   const { data: teamsData } = useQuery({
-    queryKey: ['admin', 'teams', adminKey, activeOrgId],
+    queryKey: ['admin', 'teams', sessionVersion, activeOrgId],
     queryFn: () => adminApi.listTeams(adminKey, activeOrgId),
     enabled: isUnlocked && !!activeOrgId,
   });
   const { data: projectsData } = useQuery({
-    queryKey: ['admin', 'projects', adminKey, activeOrgId],
+    queryKey: ['admin', 'projects', sessionVersion, activeOrgId],
     queryFn: () => adminApi.listProjects(adminKey, activeOrgId),
     enabled: isUnlocked && !!activeOrgId,
   });
   const { data: usersData } = useQuery({
-    queryKey: ['admin', 'users', adminKey, activeOrgId],
+    queryKey: ['admin', 'users', sessionVersion, activeOrgId],
     queryFn: () => adminApi.listUsers(adminKey, activeOrgId),
     enabled: isUnlocked && !!activeOrgId,
   });
   const { data: auditData } = useQuery({
-    queryKey: ['admin', 'audit-logs', adminKey, activeOrgId, 'keys-grace'],
+    queryKey: ['admin', 'audit-logs', sessionVersion, activeOrgId, 'keys-grace'],
     queryFn: () => adminApi.listAuditLogs(adminKey, activeOrgId || undefined, 100),
     enabled: isUnlocked && !!activeOrgId,
     staleTime: 15000,
@@ -137,7 +144,7 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
     mutationFn: (data: Partial<VirtualKey>) =>
       editingKeyId ? adminApi.updateKey(adminKey, editingKeyId, data) : adminApi.issueKey(adminKey, data),
     onSuccess: (resKey) => {
-      qc.invalidateQueries({ queryKey: ['admin', 'keys', adminKey] });
+      qc.invalidateQueries({ queryKey: ['admin', 'keys', sessionVersion] });
       setShowIssueModal(false);
       setEditingKeyId(null);
       if (resKey.raw_key) {
@@ -149,7 +156,7 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
     },
   });
 
-  const invKeys = () => qc.invalidateQueries({ queryKey: ['admin', 'keys', adminKey] });
+  const invKeys = () => qc.invalidateQueries({ queryKey: ['admin', 'keys', sessionVersion] });
   const actionMut = useMutation({
     mutationFn: (fn: () => Promise<unknown>) => fn(),
     onSuccess: () => { setSelectedIds([]); invKeys(); },
@@ -158,7 +165,7 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
   const runRotate = (keyId: string, graceSec: number) =>
     actionMut.mutate(async () => {
       const rotatedKey = await adminApi.rotateKey(adminKey, keyId, { org_id: activeOrgId, grace_period_seconds: graceSec });
-      qc.invalidateQueries({ queryKey: ['admin', 'audit-logs', adminKey] });
+      qc.invalidateQueries({ queryKey: ['admin', 'audit-logs', sessionVersion] });
       const graceUntil = graceSec > 0 ? new Date(Date.now() + graceSec * 1000).toISOString() : null;
       setLocalGraceByKeyId((p) => { const n = { ...p }; if (graceUntil) n[keyId] = graceUntil; else delete n[keyId]; return n; });
       setRotateTarget(null);
@@ -170,7 +177,11 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
       return rotatedKey;
     });
 
-  const resetForm = () => { setFormError(null); setKf(INIT_KF); };
+  const resetForm = () => {
+    setFormError(null);
+    const defaultTeamId = !canWriteOrg ? (operator?.team_id || teamsData?.data?.[0]?.id || '') : '';
+    setKf({ ...INIT_KF, teamId: defaultTeamId });
+  };
 
   const openEditModal = (k: VirtualKey) => {
     issueMutation.reset();
@@ -260,9 +271,11 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
         </div>
         <div className="flex items-center gap-2">
           <button onClick={() => refetch()} className="px-3 py-1.5 rounded-lg border border-border-subtle bg-surface-elevated text-xs text-brand-body">Refresh</button>
-          <button onClick={() => { issueMutation.reset(); setEditingKeyId(null); resetForm(); setShowIssueModal(true); }} className={`${BTN_PRIMARY} flex items-center gap-1.5`}>
-            <Plus className="w-3.5 h-3.5" /><span>Issue Key</span>
-          </button>
+          {canWriteTeam && (
+            <button onClick={() => { issueMutation.reset(); setEditingKeyId(null); resetForm(); setShowIssueModal(true); }} className={`${BTN_PRIMARY} flex items-center gap-1.5`}>
+              <Plus className="w-3.5 h-3.5" /><span>Issue Key</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -276,7 +289,7 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
             {[['', 'All'], ['active', 'Active'], ['revoked', 'Blocked'], ['expired', 'Expired']].map(([v, l]) => <option key={v} value={v}>{l}</option>)}
           </select>
         </div>
-        {selectedIds.length > 0 && (
+        {canWriteTeam && selectedIds.length > 0 && (
           <div className="flex items-center gap-2">
             <span className="text-brand-muted font-mono">{selectedIds.length}</span>
             {([['Block', false, 'text-status-danger'], ['Unblock', true, 'text-status-success']] as const).map(([lbl, act, cls]) => (
@@ -291,22 +304,24 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
         <table className="w-full text-left text-xs">
           <thead className={THEAD_CLS}>
             <tr>
-              <th className="px-3 py-3 w-8">
-                <input
-                  type="checkbox"
-                  checked={!!keysData?.data?.length && selectedIds.length === keysData.data.length}
-                  onChange={(e) => setSelectedIds(e.target.checked ? (keysData?.data || []).map((k) => k.id) : [])}
-                />
-              </th>
+              {canWriteTeam && (
+                <th className="px-3 py-3 w-8">
+                  <input
+                    type="checkbox"
+                    checked={!!keysData?.data?.length && selectedIds.length === keysData.data.length}
+                    onChange={(e) => setSelectedIds(e.target.checked ? (keysData?.data || []).map((k) => k.id) : [])}
+                  />
+                </th>
+              )}
               {['Key', 'Prefix', 'Budget', 'Limits', 'Models', 'Status'].map((h) => (
                 <th key={h} className={td}>{h}</th>
               ))}
-              <th className={`${td} text-right`}>Actions</th>
+              {canWriteTeam && <th className={`${td} text-right`}>Actions</th>}
             </tr>
           </thead>
           <tbody className="divide-y divide-border-subtle/40">
             {isLoading ? (
-              <tr><td colSpan={8} className="px-6 py-8 text-center text-brand-muted">Loading...</td></tr>
+              <tr><td colSpan={canWriteTeam ? 8 : 6} className="px-6 py-8 text-center text-brand-muted">Loading...</td></tr>
             ) : keysData?.data?.length ? keysData.data.map((k) => {
               const isRevoked = !k.is_active;
               const graceIso = k.deprecated_key_revoke_at || graceRevokeByKeyId[k.id];
@@ -315,13 +330,15 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
               const isChecked = selectedIds.includes(k.id);
               return (
                 <tr key={k.id} className="hover:bg-surface-hover/30 transition-colors">
-                  <td className="px-3 py-3">
-                    <input
-                      type="checkbox"
-                      checked={isChecked}
-                      onChange={(e) => setSelectedIds((p) => e.target.checked ? [...p, k.id] : p.filter((x) => x !== k.id))}
-                    />
-                  </td>
+                  {canWriteTeam && (
+                    <td className="px-3 py-3">
+                      <input
+                        type="checkbox"
+                        checked={isChecked}
+                        onChange={(e) => setSelectedIds((p) => e.target.checked ? [...p, k.id] : p.filter((x) => x !== k.id))}
+                      />
+                    </td>
+                  )}
                   <td className={`${td} font-medium text-brand-title`}>
                     <div className="flex items-center gap-2 flex-wrap">
                       <Key className="w-3.5 h-3.5 text-accent-primary shrink-0" />
@@ -368,25 +385,29 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
                       </div>
                     )}
                   </td>
-                  <td className={`${td} text-right`}>
-                    <div className="inline-flex items-center gap-1">
-                      {!isRevoked ? (
-                        <>
-                          <button onClick={() => openEditModal(k)} className="text-brand-muted p-1" title="Edit"><Pencil className="w-3.5 h-3.5" /></button>
-                          <button onClick={() => setBoostTarget(k)} className="text-brand-muted p-1" title="Temp budget"><Zap className="w-3.5 h-3.5" /></button>
-                          <button onClick={() => { actionMut.reset(); setRotateTarget(k); setGracePeriodSec('3600'); }} className="text-brand-muted p-1" title="Rotate"><RotateCw className="w-3.5 h-3.5" /></button>
-                          <button onClick={() => { if (confirm(`Reset spend for "${k.name}"?`)) actionMut.mutate(() => adminApi.resetKeySpend(adminKey, k.id)); }} className="text-brand-muted px-1 font-mono text-[10px]" title="Reset spend">$0</button>
-                          <button onClick={() => { if (confirm(`Block "${k.name}"?`)) actionMut.mutate(async () => { const r = await adminApi.blockKey(adminKey, k.id, 'revoked'); setLocalGraceByKeyId((p) => { const n = { ...p }; delete n[k.id]; return n; }); return r; }); }} disabled={actionMut.isPending} className="text-status-danger px-1 text-[10px]" title="Block">Block</button>
-                        </>
-                      ) : (
-                        <button onClick={() => actionMut.mutate(() => adminApi.unblockKey(adminKey, k.id))} disabled={actionMut.isPending} className="text-status-success px-1 text-[10px]">Unblock</button>
-                      )}
-                    </div>
-                  </td>
+                  {canWriteTeam && (
+                    <td className={`${td} text-right`}>
+                      <div className="inline-flex items-center gap-1">
+                        {!isRevoked ? (
+                          <>
+                            <button onClick={() => openEditModal(k)} className="text-brand-muted p-1" title="Edit"><Pencil className="w-3.5 h-3.5" /></button>
+                            {canWriteOrg && (
+                              <button onClick={() => setBoostTarget(k)} className="text-brand-muted p-1" title="Temp budget"><Zap className="w-3.5 h-3.5" /></button>
+                            )}
+                            <button onClick={() => { actionMut.reset(); setRotateTarget(k); setGracePeriodSec('3600'); }} className="text-brand-muted p-1" title="Rotate"><RotateCw className="w-3.5 h-3.5" /></button>
+                            <button onClick={() => { if (confirm(`Reset spend for "${k.name}"?`)) actionMut.mutate(() => adminApi.resetKeySpend(adminKey, k.id)); }} className="text-brand-muted px-1 font-mono text-[10px]" title="Reset spend">$0</button>
+                            <button onClick={() => { if (confirm(`Block "${k.name}"?`)) actionMut.mutate(async () => { const r = await adminApi.blockKey(adminKey, k.id, 'revoked'); setLocalGraceByKeyId((p) => { const n = { ...p }; delete n[k.id]; return n; }); return r; }); }} disabled={actionMut.isPending} className="text-status-danger px-1 text-[10px]" title="Block">Block</button>
+                          </>
+                        ) : (
+                          <button onClick={() => actionMut.mutate(() => adminApi.unblockKey(adminKey, k.id))} disabled={actionMut.isPending} className="text-status-success px-1 text-[10px]">Unblock</button>
+                        )}
+                      </div>
+                    </td>
+                  )}
                 </tr>
               );
             }) : (
-              <tr><td colSpan={8} className="px-6 py-8 text-center text-brand-muted">None for {activeOrgId}.</td></tr>
+              <tr><td colSpan={canWriteTeam ? 8 : 6} className="px-6 py-8 text-center text-brand-muted">None for {activeOrgId}.</td></tr>
             )}
           </tbody>
         </table>
@@ -408,13 +429,18 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
           <Field label="Key Type"><select value={kf.keyType} onChange={(e) => setK('keyType', e.target.value as KeyType)} className={INPUT_CLS}>{KEY_TYPES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></Field>
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-          <Field label="Team"><select value={kf.teamId} onChange={(e) => setK('teamId', e.target.value)} className={INPUT_CLS}><option value="">Org-wide</option>{(teamsData?.data || []).map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</select></Field>
+          <Field label="Team">
+            <select value={kf.teamId} onChange={(e) => setK('teamId', e.target.value)} className={INPUT_CLS}>
+              {canWriteOrg && <option value="">Org-wide</option>}
+              {(teamsData?.data || []).map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+            </select>
+          </Field>
           <Field label="Project"><select value={kf.projectId} onChange={(e) => setK('projectId', e.target.value)} className={INPUT_CLS}><option value="">None</option>{(projectsData?.data || []).filter((p) => !kf.teamId || p.team_id === kf.teamId).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></Field>
           <Field label="User"><select value={kf.userId} onChange={(e) => setK('userId', e.target.value)} className={INPUT_CLS}><option value="">Unassigned</option>{(usersData?.data || []).map((u) => <option key={u.id} value={u.id}>{u.email}</option>)}</select></Field>
           {inp('Expires At', 'expiresAt', 'datetime-local')}
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <Field label="Role"><select value={kf.role} onChange={(e) => setK('role', e.target.value as Role)} className={INPUT_CLS}>{ROLES.map((r) => <option key={r} value={r}>{r}</option>)}</select></Field>
+          <Field label="Role"><select value={kf.role} onChange={(e) => setK('role', e.target.value as Role)} className={INPUT_CLS}>{roleOptions.map((r) => <option key={r} value={r}>{r}</option>)}</select></Field>
           <Field label="Rotation (sec)">
             <div className="flex gap-1.5">
               <input type="number" min="0" value={kf.rotationIntervalSec} onChange={(e) => setK('rotationIntervalSec', e.target.value)} className={MONO_INPUT_CLS} />
@@ -438,7 +464,9 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
           {inp('Session Cap ($)', 'sessionBudgetUSD', 'number', '5.00')}
           {inp('Max Iters', 'maxIterations', 'number')}
           {inp('Batch Tok Limit', 'batchTokenLimit', 'number')}
-          <label className="flex items-end pb-2 gap-1.5 text-xs"><input type="checkbox" checked={kf.canImpersonate} onChange={(e) => setK('canImpersonate', e.target.checked)} />Can Impersonate</label>
+          {isPlatformAdmin && (
+            <label className="flex items-end pb-2 gap-1.5 text-xs"><input type="checkbox" checked={kf.canImpersonate} onChange={(e) => setK('canImpersonate', e.target.checked)} />Can Impersonate</label>
+          )}
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
           {inp('Models', 'allowedModels', 'text', 'fast, openai/gpt-4o')}

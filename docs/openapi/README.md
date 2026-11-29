@@ -17,30 +17,32 @@ The gateway is moving toward an **OpenAPI-first** workflow. The gateway contract
 | **OpenRouter** | [`openrouter.openapi.yaml`](./openrouter.openapi.yaml) | OpenAPI 3.0.3 | OpenRouter Unified Inference REST Spec | `POST /api/v1/chat/completions`, `GET /api/v1/models` |
 | **Ollama** | [`ollama.openapi.yaml`](./ollama.openapi.yaml) | OpenAPI 3.0.3 | Ollama Local & Cloud Inference REST Spec | `POST /v1/chat/completions`, `POST /v1/completions`, `POST /v1/embeddings`, `GET /api/tags`, `GET /v1/models` |
 | **Google Gemini** | [`gemini.openapi.yaml`](./gemini.openapi.yaml) | OpenAPI 3.0.3 | Official Google Discovery (`generativelanguage.googleapis.com/$discovery/OPENAPI3_0?version=v1beta`) | `POST /v1beta/models/{model}:generateContent`, `:streamGenerateContent?alt=sse`, `:embedContent`, `:batchEmbedContents`, `:countTokens`, `GET /v1beta/models` |
+| **MCP Protocol** | [`mcp.openapi.yaml`](./mcp.openapi.yaml) | OpenAPI 3.1.0 | GoRoute MCP Virtual Hub & Scoped Server Contract (`2024-11-05`–`2026-07-28`) | `POST /mcp`, `/mcp/servers/{slug}`, `/mcp/toolsets/{slug}`, `GET/PUT /admin/v1/mcp/spec` |
+| **A2A Protocol** | [`a2a.openapi.yaml`](./a2a.openapi.yaml) | OpenAPI 3.1.0 | Linux Foundation A2A v1.0 HTTP+JSON & SSE Contract | `GET /.well-known/agent-card.json` (`is_public` opt-in), `POST /a2a/v1/agents/{slug}`, `GET .../tasks/{taskID}:subscribe` |
 
 ---
 
 ## How the Gateway Uses These Specifications
 
 ```
-                       ┌───────────────────────────────┐
-                       │     Client Application        │
-                       └──────────────┬────────────────┘
-                                      │
-                      (Standard OpenAI Wire Format)
-                                      ▼
-                       ┌───────────────────────────────┐
-                       │  gateway.openapi.yaml (Hub)   │
-                       │    CanonicalChatRequest       │
-                       └──────────────┬────────────────┘
-                                      │
-        ┌───────────────┬──────────────┴───────────┬───────────────┬────────────────┐
-        ▼               ▼                          ▼               ▼                ▼
-┌──────────────┐ ┌──────────────┐ ┌──────────────┐ ┌───────────────┐ ┌───────────────┐
-│ openai.yaml  │ │anthropic.yaml│ │  groq.yaml   │ │openrouter.yaml│ │  ollama.yaml  │
-│ChatCompletion│ │MessageRequest│ │ChatCompletion│ │ChatCompletion │ │/v1/*+/api/tags│
-│(Bearer auth) │ │ (x-api-key)  │ │(Bearer auth) │ │(Bearer+Ref)   │ │(Opt Bearer)   │
-└──────────────┘ └──────────────┘ └──────────────┘ └───────────────┘ └───────────────┘
+                             ┌───────────────────────────────┐
+                             │     Client Application        │
+                             └──────────────┬────────────────┘
+                                            │
+                            (Standard OpenAI Wire Format)
+                                            ▼
+                             ┌───────────────────────────────┐
+                             │  gateway.openapi.yaml (Hub)   │
+                             │    CanonicalChatRequest       │
+                             └──────────────┬────────────────┘
+                                            │
+      ┌──────────────┬──────────────┬───────┴──────┬───────────────┬───────────────┐
+      ▼              ▼              ▼              ▼               ▼               ▼
+┌────────────┐ ┌────────────┐ ┌────────────┐ ┌─────────────┐ ┌─────────────┐ ┌─────────────┐
+│openai.yaml │ │anthropic   │ │ groq.yaml  │ │openrouter   │ │ ollama.yaml │ │ gemini.yaml │
+│/v1/chat/*  │ │/v1/messages│ │/openai/v1/*│ │/api/v1/*    │ │/v1/*+/tags  │ │/v1beta/*    │
+│(Bearer)    │ │(x-api-key) │ │(Bearer)    │ │(Bearer+Ref) │ │(Opt Bearer) │ │(x-goog-key) │
+└────────────┘ └────────────┘ └────────────┘ └─────────────┘ └─────────────┘ └─────────────┘
 ```
 
 1. **Reproducible Gateway Generation**: `gateway.gen.go` is generated from `gateway.openapi.yaml` with `oapi-codegen` v2.8.0 using [`gateway.codegen.yaml`](./gateway.codegen.yaml), alongside provider DTO packages generated from `openai.codegen.yaml`, `anthropic.codegen.yaml`, `groq.codegen.yaml`, `openrouter.codegen.yaml`, `ollama.codegen.yaml`, and `gemini.codegen.yaml`. CI regenerates via `make specgen` and fails if committed output is stale.

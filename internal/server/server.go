@@ -449,10 +449,11 @@ func buildOutboundClients(cfg *config.Config, netPolicy *network.Policy, httpCli
 	if err != nil {
 		return nil, nil, nil, nil, fmt.Errorf("invalid outbound media security policy: %w", err)
 	}
-	return adapterClient, network.NewHTTPClient(mediaPolicy), mediaPolicy, outboundMetrics, nil
+	mediaClient := network.NewHTTPClientWithTimeouts(mediaPolicy, 15*time.Second, 10*time.Second, 15*time.Second, nil)
+	return adapterClient, mediaClient, mediaPolicy, outboundMetrics, nil
 }
 
-func buildAdapterRegistry(_ *config.Config, netPolicy *network.Policy, adapterClient, _ *http.Client, _ *network.Policy) (*adapter.Registry, error) {
+func buildAdapterRegistry(_ *config.Config, netPolicy *network.Policy, adapterClient, mediaClient *http.Client, mediaPolicy *network.Policy) (*adapter.Registry, error) {
 	openaiAdp := openai.NewAdapter(adapterClient)
 	openaiAdp.SetSSRFPolicy(netPolicy)
 	anthropicAdp := anthropic.NewAdapter(adapterClient)
@@ -465,6 +466,12 @@ func buildAdapterRegistry(_ *config.Config, netPolicy *network.Policy, adapterCl
 	ollamaAdp.SetSSRFPolicy(netPolicy)
 	geminiAdp := gemini.NewAdapter(adapterClient)
 	geminiAdp.SetSSRFPolicy(netPolicy)
+	if mediaPolicy != nil {
+		geminiAdp.SetMediaPolicy(mediaPolicy)
+	}
+	if mediaClient != nil {
+		geminiAdp.SetMediaClient(mediaClient)
+	}
 
 	reg := adapter.NewRegistry()
 	reg.Register(openaiAdp)
@@ -517,6 +524,9 @@ func buildAuthSubsystem(cfg *config.Config, repo storage.Repository, redisFabric
 	ssoMgr, err := auth.NewSSOProviderManager(buildSSOProviderConfigs(cfg.Auth.SSOProviders), netPolicy)
 	if err != nil {
 		return nil, fmt.Errorf("invalid sso_providers config: %w", err)
+	}
+	if len(cfg.Auth.SSOProviders) > 0 && strings.TrimSpace(cfg.Server.PublicBaseURL) == "" {
+		slog.Warn("sso_providers configured without server.public_base_url; redirect_uri will derive from request Host header — set server.public_base_url in production")
 	}
 	ssoStateStore := auth.NewSSOStateStore(redisFabric)
 	cliLoginStore := auth.NewCLILoginStore(redisFabric, vault)
@@ -1021,7 +1031,17 @@ func buildMCPAndA2ASubsystem(
 	a2aRouter.SetGuardrails(guardrailsEng)
 	a2aStreamSub := a2a.NewStreamSubscriber(repo, redisFabric)
 	a2aPublisher := a2a.NewStreamPublisher(repo, redisFabric, cfg.A2A.StreamPublishInterval)
-	a2aOutboxWorker := a2a.NewOutboxWorker(repo, netPolicy, cfg.A2A.MaxPushRetries, 200*time.Millisecond)
+	a2aPushPolicy, _ := network.NewPolicy(config.OutboundSSRFConfig{
+		AllowPrivateNetworks: false,
+		AllowLoopbackHTTP:    false,
+		AllowInsecureHTTP:    false,
+		AllowedSchemes:       []string{"https"},
+		BlockedIPs:           append([]string(nil), cfg.Security.Network.OutboundSSRF.BlockedIPs...),
+		DialTimeout:          cfg.Security.Network.OutboundSSRF.DialTimeout,
+		MaxRedirects:         0,
+		EgressProxyURL:       cfg.Security.Network.OutboundSSRF.EgressProxyURL,
+	})
+	a2aOutboxWorker := a2a.NewOutboxWorker(repo, a2aPushPolicy, cfg.A2A.MaxPushRetries, 200*time.Millisecond)
 	a2aBridge := a2a.NewOpenAIBridge(a2aRouter, a2aStreamSub, repo, rbac)
 	toolOrchestrator := orchestrator.NewToolLoopOrchestrator(relMgr, mcpHub, orchestrator.DefaultBudgetPolicy())
 

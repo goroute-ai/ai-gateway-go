@@ -232,7 +232,7 @@ func (s *GatewayServer) handleA2ASubscribeTask(w http.ResponseWriter, r *http.Re
 	}
 
 	if s.a2aStreamSub != nil {
-		s.a2aStreamSub.SubscribeTaskStream(w, r, idCtx, agentSlug, taskID, agent.TaskVisibilityMode)
+		s.a2aStreamSub.SubscribeTaskStreamForAgent(w, r, idCtx, agent.ID, agentSlug, taskID, agent.TaskVisibilityMode)
 		return
 	}
 

@@ -129,7 +129,7 @@ type OAuthIntrospector struct {
 func NewOAuthIntrospector(cfg IntrospectionConfig) *OAuthIntrospector {
 	client := cfg.HTTPClient
 	if client == nil {
-		client = network.NewHTTPClient(cfg.NetworkPolicy)
+		client = network.NewNoRedirectHTTPClient(cfg.NetworkPolicy)
 	}
 
 	mode := strings.ToLower(strings.TrimSpace(cfg.Mode))

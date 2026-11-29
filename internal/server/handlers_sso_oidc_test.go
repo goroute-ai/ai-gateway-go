@@ -362,7 +362,17 @@ func TestAuthSSO_OIDCCallback_PKCE_JITProvision_Session_And_SecurityChecks(t *te
 	_ = json.Unmarshal(loginRec.Body.Bytes(), &startResp)
 
 	code, state := runMockIdPAuthorize(t, startResp.AuthorizationURL)
-	cbRec := doJSONReq(t, srv.Handler(), http.MethodGet, "/auth/sso/oidc/callback?code="+url.QueryEscape(code)+"&state="+url.QueryEscape(state), nil, nil)
+	stateCookie := findCookie(loginRec, "goroute_sso_state")
+	if stateCookie == nil {
+		t.Fatalf("expected goroute_sso_state binding cookie on SSO login")
+	}
+	// Login CSRF defense: callback without browser-bound state cookie must be rejected with 401.
+	csrfRec := doJSONReq(t, srv.Handler(), http.MethodGet, "/auth/sso/oidc/callback?code="+url.QueryEscape(code)+"&state="+url.QueryEscape(state), nil, nil)
+	if csrfRec.Code != http.StatusUnauthorized || !strings.Contains(csrfRec.Body.String(), "invalid_sso_state_binding") {
+		t.Fatalf("expected 401 invalid_sso_state_binding without state cookie, got %d (%s)", csrfRec.Code, csrfRec.Body.String())
+	}
+
+	cbRec := doJSONReq(t, srv.Handler(), http.MethodGet, "/auth/sso/oidc/callback?code="+url.QueryEscape(code)+"&state="+url.QueryEscape(state), nil, nil, stateCookie)
 	if cbRec.Code != http.StatusOK {
 		t.Fatalf("callback status = %d, body = %s", cbRec.Code, cbRec.Body.String())
 	}
@@ -403,7 +413,7 @@ func TestAuthSSO_OIDCCallback_PKCE_JITProvision_Session_And_SecurityChecks(t *te
 	}
 
 	// 2. State replay rejection: replaying the same (code, state) must fail with 401.
-	replayRec := doJSONReq(t, srv.Handler(), http.MethodGet, "/auth/sso/oidc/callback?code="+url.QueryEscape(code)+"&state="+url.QueryEscape(state), nil, nil)
+	replayRec := doJSONReq(t, srv.Handler(), http.MethodGet, "/auth/sso/oidc/callback?code="+url.QueryEscape(code)+"&state="+url.QueryEscape(state), nil, nil, stateCookie)
 	if replayRec.Code != http.StatusUnauthorized {
 		t.Fatalf("state replay status = %d, want 401 (%s)", replayRec.Code, replayRec.Body.String())
 	}
@@ -417,7 +427,7 @@ func TestAuthSSO_OIDCCallback_PKCE_JITProvision_Session_And_SecurityChecks(t *te
 	idp.setOverrides("wrong-nonce-value", "")
 	badNonceCode, badNonceState := runMockIdPAuthorize(t, startNonce.AuthorizationURL)
 	idp.setOverrides("", "")
-	badNonceCB := doJSONReq(t, srv.Handler(), http.MethodGet, "/auth/sso/oidc/callback?code="+url.QueryEscape(badNonceCode)+"&state="+url.QueryEscape(badNonceState), nil, nil)
+	badNonceCB := doJSONReq(t, srv.Handler(), http.MethodGet, "/auth/sso/oidc/callback?code="+url.QueryEscape(badNonceCode)+"&state="+url.QueryEscape(badNonceState), nil, nil, findCookie(loginNonceRec, "goroute_sso_state"))
 	if badNonceCB.Code != http.StatusUnauthorized || !strings.Contains(badNonceCB.Body.String(), "invalid_sso_nonce") {
 		t.Fatalf("expected 401 invalid_sso_nonce, got %d (%s)", badNonceCB.Code, badNonceCB.Body.String())
 	}
@@ -430,7 +440,7 @@ func TestAuthSSO_OIDCCallback_PKCE_JITProvision_Session_And_SecurityChecks(t *te
 	}
 	_ = json.Unmarshal(loginDomainRec.Body.Bytes(), &startDomain)
 	badDomainCode, badDomainState := runMockIdPAuthorize(t, startDomain.AuthorizationURL)
-	badDomainCB := doJSONReq(t, srv.Handler(), http.MethodGet, "/auth/sso/oidc/callback?code="+url.QueryEscape(badDomainCode)+"&state="+url.QueryEscape(badDomainState), nil, nil)
+	badDomainCB := doJSONReq(t, srv.Handler(), http.MethodGet, "/auth/sso/oidc/callback?code="+url.QueryEscape(badDomainCode)+"&state="+url.QueryEscape(badDomainState), nil, nil, findCookie(loginDomainRec, "goroute_sso_state"))
 	if badDomainCB.Code != http.StatusForbidden || !strings.Contains(badDomainCB.Body.String(), "email_domain_not_allowed") {
 		t.Fatalf("expected 403 email_domain_not_allowed, got %d (%s)", badDomainCB.Code, badDomainCB.Body.String())
 	}
@@ -502,7 +512,7 @@ func TestAuthSSO_CLIFlow_StartCompletePoll_RateLimitAndSingleUse(t *testing.T) {
 	}
 	_ = json.Unmarshal(ssoLoginRec.Body.Bytes(), &ssoStart)
 	code, state := runMockIdPAuthorize(t, ssoStart.AuthorizationURL)
-	cbRec := doJSONReq(t, srv.Handler(), http.MethodGet, "/auth/sso/oidc/callback?code="+url.QueryEscape(code)+"&state="+url.QueryEscape(state), nil, nil)
+	cbRec := doJSONReq(t, srv.Handler(), http.MethodGet, "/auth/sso/oidc/callback?code="+url.QueryEscape(code)+"&state="+url.QueryEscape(state), nil, nil, findCookie(ssoLoginRec, "goroute_sso_state"))
 	if cbRec.Code != http.StatusOK {
 		t.Fatalf("SSO callback status = %d, body = %s", cbRec.Code, cbRec.Body.String())
 	}
@@ -613,7 +623,7 @@ func TestAuthSSO_LinkedCLILoginViaSSOCallback(t *testing.T) {
 	_ = json.Unmarshal(loginRec.Body.Bytes(), &loginResp)
 
 	code, state := runMockIdPAuthorize(t, loginResp.AuthorizationURL)
-	cbRec := doJSONReq(t, srv.Handler(), http.MethodGet, "/auth/sso/oidc/callback?code="+url.QueryEscape(code)+"&state="+url.QueryEscape(state), nil, nil)
+	cbRec := doJSONReq(t, srv.Handler(), http.MethodGet, "/auth/sso/oidc/callback?code="+url.QueryEscape(code)+"&state="+url.QueryEscape(state), nil, nil, findCookie(loginRec, "goroute_sso_state"))
 	if cbRec.Code != http.StatusOK || !strings.Contains(cbRec.Body.String(), `"cli_status":"completed"`) {
 		t.Fatalf("expected linked CLI completion on callback, got %d (%s)", cbRec.Code, cbRec.Body.String())
 	}
@@ -719,7 +729,7 @@ func TestAuthSSO_MultiIssuerCollisionLegacyFallbackAndNoEmailLinking(t *testing.
 		}
 		_ = json.Unmarshal(loginRec.Body.Bytes(), &loginResp)
 		code, state := runMockIdPAuthorize(t, loginResp.AuthorizationURL)
-		return doJSONReq(t, targetSrv.Handler(), http.MethodGet, "/auth/sso/"+prov+"/callback?code="+url.QueryEscape(code)+"&state="+url.QueryEscape(state), nil, nil)
+		return doJSONReq(t, targetSrv.Handler(), http.MethodGet, "/auth/sso/"+prov+"/callback?code="+url.QueryEscape(code)+"&state="+url.QueryEscape(state), nil, nil, findCookie(loginRec, "goroute_sso_state"))
 	}
 
 	// 1. Colliding sub across two issuers resolves strictly to each issuer's bound user.

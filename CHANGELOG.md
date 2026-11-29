@@ -9,6 +9,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Comprehensive Security Hardening & Operator Web UI Role-Aware Wiring (Migration `0045`)
+
+#### Security
+- **A2A Discovery Opt-In & Cross-Agent Task Isolation (`migrations/0045_a2a_agent_is_public.{up,down}.sql`, `internal/a2a/`, `internal/server/handlers_a2a.go`)**:
+  - Added `a2a_agents.is_public BOOLEAN NOT NULL DEFAULT FALSE` (PostgreSQL + Memory parity) so unauthenticated `GET /.well-known/agent-card.json` serves only the generic gateway hub card unless a requested agent explicitly opts in (`is_public: true`), and protected `GatewayCardSigner` lazy key generation with a mutex to prevent concurrent data races.
+  - Enforced strict `task.AgentID == agent.ID` ownership checks across `RouterService`, `StreamSubscriber` (failing closed with `404` on unknown agent slugs or empty `expectedAgentID`), `GRPCServer`, and `OpenAIBridge`.
+- **OIDC SSO State Binding & Outbound Egress Hardening (`internal/server/handlers_sso.go`, `internal/security/network/`, `internal/auth/`, `internal/guardrails/drivers/`)**:
+  - Bound browser OIDC login state to an `HttpOnly; SameSite=Lax` cookie (`goroute_sso_state`, cleared only after constant-time binding verification with matching `Secure` flag) and added a startup warning if `server.public_base_url` is unset when SSO is enabled.
+  - Added `Policy.ValidateResolvedIP` to block non-loopback hostnames from DNS-resolving to loopback addresses when `allow_loopback_http` is enabled.
+  - Added `network.NewNoRedirectHTTPClient` (`http.ErrUseLastResponse`) across all non-interactive outbound HTTP clients (Audit SIEM webhook, key rotation/expiry/lifecycle webhooks, external authorizer, OAuth2 token introspection, OIDC back-channel token exchange, guardrail webhook drivers, OAuth2/RFC8693 token exchange, soft budget notifier, Vault JWT JWKS, and A2A outbox), expanded cross-origin redirect stripping in `WrapCheckRedirect` to 11 sensitive headers, and propagated operator `BlockedIPs` + tight media timeouts (`15s`/`10s`) into Gemini's remote `mediaPolicy`/`mediaClient` (with `SetMediaPolicy` refreshing `mediaClient`).
+- **Guardrails, MCP, Semantic Cache & Realtime Hardening (`internal/guardrails/`, `internal/mcp/`, `internal/cache/`, `internal/server/`)**:
+  - Removed runtime `os.environ/` (`ResolveEnvValue`) expansion from `generic_http.go` (preserving startup YAML seeding), enforced server-generated `gr_*` IDs (with Memory duplicate-ID rejection), recursively rejected cleartext secrets (`api_key`, `bearer_token`, `cookie`, `x-auth-token`, `x-vault-token`, `proxy-authorization`, etc.) and validated outbound URLs (`url`, `endpoint`, `base_url`, `api_base`) across arbitrarily nested `config` and `secrets` objects/slices (with matching recursive `GET` response redaction), and bounded custom regex patterns (`64` count, `512` chars, `4096` NFA instructions, `1024`-entry bounded cache) with uncached dry-run simulation (`WithUncachedPatternCompilation`).
+  - Made `mcp.AuthResolver.ResolveStrategy` strictly fail-closed via `&failingStrategy` on all `vault == nil`, BYOK/server `DecryptString` failures, missing `OAuth2Endpoint`, and malformed configs; validated and redacted `MCPServer.StaticHeaders` across API responses and audit logs; closed the two-step `stdio` → `streamable_http` MCP SSRF bypass (and rejected `stdio://` on non-`stdio` transports); enforced same-origin `event: endpoint` on MCP 2024 SSE; normalized `..` traversal and rejected userinfo in `MCPJWTSigner.validateAudience`; executed canonical resolved paths in `StdioTransport`; fixed RS256 `crypto.SHA256` card verification; and added in-memory anti-replay fallback for `MRTRManager`.
+  - Clamped `X-Gateway-Cache-Similarity` to the configured `cache.semantic.similarity_threshold` floor and bound `TeamID` into semantic cache scope keys.
+  - Bounded `/v1/realtime` session history to `256` messages / `4 MiB` (with evicted slot zeroing) and capped `GoRouteExtensions.Tags` at `64`; added `Cache-Control: no-store` on `/v1/self/*` & `/v1/key/info`, `Permissions-Policy` header, and `/admin/v1/config` Redis URL credential redaction.
+
+#### Fixed
+- **Operator Web UI Role-Aware RBAC, Break-Glass Login & Cache-Key Wiring (`web/src/`, `internal/ui/dist/`)**:
+  - Migrated all React Query `queryKey` and `invalidateQueries` tuples across all views from raw `adminKey` to `sessionVersion`, eliminating raw credentials from query keys and fixing stale deployment, key-boost, and audit-log refreshes; added `http:`/`https:` validation on RP-Initiated Logout `end_session_url`.
+  - Added fail-closed `usePermissions()` gating across all 15 Operator UI views (`org_viewer` strictly read-only while keeping Guardrails dry-run Simulator and Playground active; `team_admin` scoped to team-level key/member/project operations with no privileged role/Temp Budget/Org-wide 403 triggers).
+  - Fixed Break-Glass login to authenticate via `GET /auth/me` first, fixed `AuthContext` `applyOrgs` so switching organizations never re-triggers mount bootstrap `/auth/me`, fixed `Allowlist3State` to emit JSON `null` for `inherit` on both create and edit, fixed `ModelsView` per-group deployment fetching and `reasoning_cost_micros_per_1m` display/history/invalidation, added A2A `is_public` toggle (with clean modal reset) and `Public`/`Private` discovery badge in `AgenticView`, and removed ignored `headers` from `rotateCredential`.
+
 ### Guardrails Core Surface Simplification (Migration `0044`)
 
 #### Changed

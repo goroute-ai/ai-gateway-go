@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { adminApi } from '../api/admin';
 import { useAuth } from '../context/AuthContext';
+import { usePermissions } from '../hooks/usePermissions';
 import { Modal, FormModal, Field, INPUT_CLS, MONO_INPUT_CLS, BTN_PRIMARY, BTN_CANCEL, BTN_ACC } from '../components/common/Modal';
 import { Badge } from '../components/common/Badge';
 import { ErrorAlert } from '../components/common/ErrorAlert';
@@ -17,7 +18,8 @@ import {
 } from 'lucide-react';
 
 export const CredentialsView: React.FC = () => {
-  const { adminKey, isUnlocked, activeOrgId } = useAuth();
+  const { adminKey, isUnlocked, sessionVersion, activeOrgId } = useAuth();
+  const { canWriteOrg } = usePermissions();
   const queryClient = useQueryClient();
 
   const [showAddModal, setShowAddModal] = useState(false);
@@ -48,7 +50,7 @@ export const CredentialsView: React.FC = () => {
     error,
     refetch,
   } = useQuery({
-    queryKey: ['admin', 'credentials', adminKey, activeOrgId],
+    queryKey: ['admin', 'credentials', sessionVersion, activeOrgId],
     queryFn: () => adminApi.listCredentials(adminKey, activeOrgId),
     enabled: isUnlocked,
   });
@@ -57,7 +59,7 @@ export const CredentialsView: React.FC = () => {
   const addMutation = useMutation({
     mutationFn: (data: any) => adminApi.createCredential(adminKey, data),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['admin', 'credentials', adminKey] });
+      queryClient.invalidateQueries({ queryKey: ['admin', 'credentials', sessionVersion] });
       setShowAddModal(false);
       resetForm();
     },
@@ -68,7 +70,7 @@ export const CredentialsView: React.FC = () => {
     mutationFn: (credId: string) => adminApi.validateCredential(adminKey, credId),
     onSuccess: (res, credId) => {
       setValidationResults((prev) => ({ ...prev, [credId]: res }));
-      queryClient.invalidateQueries({ queryKey: ['admin', 'credentials', adminKey] });
+      queryClient.invalidateQueries({ queryKey: ['admin', 'credentials', sessionVersion] });
     },
   });
 
@@ -77,7 +79,7 @@ export const CredentialsView: React.FC = () => {
     mutationFn: ({ credId, data }: { credId: string; data: any }) =>
       adminApi.rotateCredential(adminKey, credId, data),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['admin', 'credentials', adminKey] });
+      queryClient.invalidateQueries({ queryKey: ['admin', 'credentials', sessionVersion] });
       setRotateCred(null);
       setRotateApiKey('');
       setRotateBaseURL('');
@@ -193,17 +195,19 @@ export const CredentialsView: React.FC = () => {
           >
             Refresh
           </button>
-          <button
-            onClick={() => {
-              addMutation.reset();
-              resetForm();
-              setShowAddModal(true);
-            }}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent-primary hover:bg-accent-dark text-xs font-semibold text-accent-contrast transition-colors"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Add Provider Credential</span>
-          </button>
+          {canWriteOrg && (
+            <button
+              onClick={() => {
+                addMutation.reset();
+                resetForm();
+                setShowAddModal(true);
+              }}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent-primary hover:bg-accent-dark text-xs font-semibold text-accent-contrast transition-colors"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Add Provider Credential</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -237,30 +241,32 @@ export const CredentialsView: React.FC = () => {
                   <h3 className="text-sm font-semibold text-brand-title mt-1.5">{c.name}</h3>
                 </div>
 
-                <div className="flex items-center gap-1">
-                  <button
-                    onClick={() => {
-                      setRotateCred(c);
-                      setRotateApiKey('');
-                      setRotateBaseURL(c.base_url || '');
-                      setRotateExpiresAt('');
-                    }}
-                    className="flex items-center gap-1 text-[11px] text-brand-muted hover:text-status-warning p-1 rounded hover:bg-surface-elevated transition-colors"
-                    title="Rotate API key"
-                  >
-                    <Key className="w-3.5 h-3.5" />
-                    <span>Rotate</span>
-                  </button>
-                  <button
-                    onClick={() => validateMutation.mutate(c.id)}
-                    disabled={validateMutation.isPending}
-                    className="flex items-center gap-1 text-[11px] text-brand-muted hover:text-accent-primary p-1 rounded hover:bg-surface-elevated transition-colors"
-                    title="Validate connection against upstream provider API"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${validateMutation.isPending ? 'animate-spin' : ''}`} />
-                    <span>Test</span>
-                  </button>
-                </div>
+                {canWriteOrg && (
+                  <div className="flex items-center gap-1">
+                    <button
+                      onClick={() => {
+                        setRotateCred(c);
+                        setRotateApiKey('');
+                        setRotateBaseURL(c.base_url || '');
+                        setRotateExpiresAt('');
+                      }}
+                      className="flex items-center gap-1 text-[11px] text-brand-muted hover:text-status-warning p-1 rounded hover:bg-surface-elevated transition-colors"
+                      title="Rotate API key"
+                    >
+                      <Key className="w-3.5 h-3.5" />
+                      <span>Rotate</span>
+                    </button>
+                    <button
+                      onClick={() => validateMutation.mutate(c.id)}
+                      disabled={validateMutation.isPending}
+                      className="flex items-center gap-1 text-[11px] text-brand-muted hover:text-accent-primary p-1 rounded hover:bg-surface-elevated transition-colors"
+                      title="Validate connection against upstream provider API"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${validateMutation.isPending ? 'animate-spin' : ''}`} />
+                      <span>Test</span>
+                    </button>
+                  </div>
+                )}
               </div>
 
               {/* Generic Masked State */}

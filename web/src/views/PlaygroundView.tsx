@@ -43,7 +43,7 @@ const generateId = (): string => {
 const escapeShellSingle = (val: string): string => `'${val.replace(/'/g, `'\\''`)}'`;
 
 export const PlaygroundView: React.FC = () => {
-  const { adminKey, isUnlocked, activeOrgId, lastIssuedKey } = useAuth();
+  const { adminKey, isUnlocked, sessionVersion, activeOrgId, lastIssuedKey } = useAuth();
 
   // Authentication State
   const [virtualKey, setVirtualKey] = useState<string>('');
@@ -106,13 +106,13 @@ export const PlaygroundView: React.FC = () => {
 
   // Fetch dynamic aliases & catalogue models when admin key is unlocked
   const { data: modelGroupsData } = useQuery({
-    queryKey: ['admin', 'model-groups', adminKey, activeOrgId],
+    queryKey: ['admin', 'model-groups', sessionVersion, activeOrgId],
     queryFn: () => adminApi.listModelGroups(adminKey, activeOrgId),
     enabled: isUnlocked,
   });
 
   const { data: catalogueData } = useQuery({
-    queryKey: ['admin', 'catalogue', adminKey],
+    queryKey: ['admin', 'catalogue', sessionVersion],
     queryFn: async () => {
       try {
         return await adminApi.listCatalogue(adminKey);

@@ -19,6 +19,17 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 )
 
+func sanitizeMCPServerForResponse(srv *domain.MCPServer) *domain.MCPServer {
+	if srv == nil {
+		return nil
+	}
+	cp := *srv
+	if len(srv.StaticHeaders) > 0 {
+		cp.StaticHeaders = redactHeaders(srv.StaticHeaders)
+	}
+	return &cp
+}
+
 // handleAdminCreateMCPServer registers a new upstream MCP server.
 func (s *GatewayServer) handleAdminCreateMCPServer(w http.ResponseWriter, r *http.Request) {
 	var input struct {
@@ -96,7 +107,28 @@ func (s *GatewayServer) handleAdminCreateMCPServer(w http.ResponseWriter, r *htt
 	if input.OrgID == "" {
 		input.OrgID = s.cfg.Auth.DefaultOrgID
 	}
-	if _, ok := s.authorizeAdmin(w, r, input.OrgID, true); !ok {
+	op, ok := s.authorizeAdmin(w, r, input.OrgID, true)
+	if !ok {
+		return
+	}
+	if len(input.StaticHeaders) > 0 {
+		if gwErr := validateCredentialHeaders(input.StaticHeaders); gwErr != nil {
+			domain.WriteHTTPError(w, gwErr)
+			return
+		}
+	}
+	cleanEndpointURL := strings.TrimSpace(input.EndpointURL)
+	if input.TransportType != domain.MCPTransportStdio {
+		var gwErr *domain.GatewayError
+		cleanEndpointURL, gwErr = s.validateAdminOutboundURL(op, "endpoint_url", cleanEndpointURL)
+		if gwErr != nil {
+			domain.WriteHTTPError(w, gwErr)
+			return
+		}
+	}
+	cleanOAuth2Endpoint, gwErr := s.validateAdminOutboundURL(op, "oauth2_endpoint", input.OAuth2Endpoint)
+	if gwErr != nil {
+		domain.WriteHTTPError(w, gwErr)
 		return
 	}
 
@@ -117,11 +149,11 @@ func (s *GatewayServer) handleAdminCreateMCPServer(w http.ResponseWriter, r *htt
 		Slug:            input.Slug,
 		ProtocolVersion: input.ProtocolVersion,
 		TransportType:   input.TransportType,
-		EndpointURL:     input.EndpointURL,
+		EndpointURL:     cleanEndpointURL,
 		ConfigVersion:   1,
 		AuthType:        input.AuthType,
 		StaticHeaders:   input.StaticHeaders,
-		OAuth2Endpoint:  input.OAuth2Endpoint,
+		OAuth2Endpoint:  cleanOAuth2Endpoint,
 		OAuth2ClientID:  input.OAuth2ClientID,
 		OAuth2Scopes:    input.OAuth2Scopes,
 		PinnedToolHash:  input.PinnedToolHash,
@@ -167,7 +199,7 @@ func (s *GatewayServer) handleAdminCreateMCPServer(w http.ResponseWriter, r *htt
 
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"status": "created",
-		"server": server,
+		"server": sanitizeMCPServerForResponse(server),
 	})
 }
 
@@ -192,8 +224,12 @@ func (s *GatewayServer) handleAdminListMCPServers(w http.ResponseWriter, r *http
 		return
 	}
 
+	safeServers := make([]*domain.MCPServer, len(servers))
+	for i, srv := range servers {
+		safeServers[i] = sanitizeMCPServerForResponse(srv)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"servers": servers,
+		"servers": safeServers,
 	})
 }
 
@@ -867,7 +903,8 @@ func (s *GatewayServer) handleAdminUpdateMCPServer(w http.ResponseWriter, r *htt
 		})
 		return
 	}
-	if _, ok := s.authorizeAdmin(w, r, existing.OrgID, true); !ok {
+	op, ok := s.authorizeAdmin(w, r, existing.OrgID, true)
+	if !ok {
 		return
 	}
 	before := *existing
@@ -926,10 +963,32 @@ func (s *GatewayServer) handleAdminUpdateMCPServer(w http.ResponseWriter, r *htt
 	if input.EndpointURL != nil && strings.TrimSpace(*input.EndpointURL) != "" {
 		existing.EndpointURL = strings.TrimSpace(*input.EndpointURL)
 	}
+	// Always validate the effective post-mutation EndpointURL for non-stdio transports so a two-step
+	// create(stdio) -> update(transport_type=streamable_http) or stdio:// prefix cannot bypass SSRF checks.
+	if existing.TransportType != domain.MCPTransportStdio {
+		cleanEP, gwErr := s.validateAdminOutboundURL(op, "endpoint_url", existing.EndpointURL)
+		if gwErr != nil {
+			domain.WriteHTTPError(w, gwErr)
+			return
+		}
+		existing.EndpointURL = cleanEP
+	}
+	if strings.TrimSpace(existing.OAuth2Endpoint) != "" {
+		cleanOAuthEP, gwErr := s.validateAdminOutboundURL(op, "oauth2_endpoint", existing.OAuth2Endpoint)
+		if gwErr != nil {
+			domain.WriteHTTPError(w, gwErr)
+			return
+		}
+		existing.OAuth2Endpoint = cleanOAuthEP
+	}
 	if input.AuthType != nil {
 		existing.AuthType = strings.TrimSpace(*input.AuthType)
 	}
 	if input.StaticHeaders != nil {
+		if gwErr := validateCredentialHeaders(input.StaticHeaders); gwErr != nil {
+			domain.WriteHTTPError(w, gwErr)
+			return
+		}
 		existing.StaticHeaders = input.StaticHeaders
 	}
 	if input.PinnedToolHash != nil {
@@ -984,6 +1043,6 @@ func (s *GatewayServer) handleAdminUpdateMCPServer(w http.ResponseWriter, r *htt
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status": "updated",
-		"server": existing,
+		"server": sanitizeMCPServerForResponse(existing),
 	})
 }

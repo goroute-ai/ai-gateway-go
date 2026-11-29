@@ -73,7 +73,7 @@ func NewRegistry(opts ...RegistryOption) *Registry {
 		}
 	}
 	if r.httpClient == nil {
-		r.httpClient = network.NewHTTPClient(r.networkPolicy)
+		r.httpClient = network.NewNoRedirectHTTPClient(r.networkPolicy)
 	}
 
 	r.Register(ProviderGenericHTTP, func(cfg guardrails.DriverConfig, httpClient *http.Client) (guardrails.Driver, error) {
@@ -158,7 +158,7 @@ func resolveHTTPClient(httpClient *http.Client) *http.Client {
 	if httpClient != nil {
 		return httpClient
 	}
-	return network.NewHTTPClient(nil)
+	return network.NewNoRedirectHTTPClient(nil)
 }
 
 func resolveSecretOrConfig(cfg guardrails.DriverConfig, keys ...string) string {

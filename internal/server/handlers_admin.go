@@ -289,7 +289,7 @@ func (s *GatewayServer) handleAdminCreateOrg(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	if org.LifecycleWebhookURL != "" {
-		cleanWebhook, wErr := s.validateLifecycleWebhookURL(org.LifecycleWebhookURL)
+		cleanWebhook, wErr := s.validateLifecycleWebhookURL(r.Context(), org.LifecycleWebhookURL)
 		if wErr != nil {
 			domain.WriteHTTPError(w, wErr)
 			return
@@ -2257,6 +2257,17 @@ func redactURLPassword(raw string) string {
 	return u.String()
 }
 
+func redactURLPasswordSlice(raw []string) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make([]string, len(raw))
+	for i, s := range raw {
+		out[i] = redactURLPassword(s)
+	}
+	return out
+}
+
 func redactHeaders(headers map[string]string) map[string]string {
 	if len(headers) == 0 {
 		return nil
@@ -2440,8 +2451,8 @@ func sanitizeRuntimeConfig(cfg *config.Config) map[string]any {
 		"storage": map[string]any{
 			"mode":              cfg.Storage.Mode,
 			"postgres_dsn":      redactURLPassword(cfg.Storage.PostgresDSN),
-			"redis_addr":        cfg.Storage.RedisAddr,
-			"redis_addrs":       cfg.Storage.RedisAddrs,
+			"redis_addr":        redactURLPassword(cfg.Storage.RedisAddr),
+			"redis_addrs":       redactURLPasswordSlice(cfg.Storage.RedisAddrs),
 			"redis_master_name": cfg.Storage.RedisMasterName,
 			"redis_pass":        redactSecret(cfg.Storage.RedisPass),
 			"redis_db":          cfg.Storage.RedisDB,
@@ -2614,8 +2625,8 @@ func sanitizeRuntimeConfig(cfg *config.Config) map[string]any {
 			"max_entries":         cfg.Cache.MaxEntries,
 			"max_item_bytes":      cfg.Cache.MaxItemBytes,
 			"excluded_call_types": cfg.Cache.ExcludedCallTypes,
-			"redis_addr":          cfg.Cache.RedisAddr,
-			"redis_addrs":         cfg.Cache.RedisAddrs,
+			"redis_addr":          redactURLPassword(cfg.Cache.RedisAddr),
+			"redis_addrs":         redactURLPasswordSlice(cfg.Cache.RedisAddrs),
 			"redis_master_name":   cfg.Cache.RedisMasterName,
 			"redis_pass":          redactSecret(cfg.Cache.RedisPass),
 			"redis_db":            cfg.Cache.RedisDB,
