@@ -1,9 +1,29 @@
 # GoRoute AI Gateway — Upgrade & Rollback Guide
 
-This guide covers safe zero-downtime upgrades, schema migration lifecycle (`0001`–`0045`), and rollback precautions for GoRoute AI Gateway **`v0.2.0`+**.
+This guide covers safe zero-downtime upgrades, schema migration lifecycle (`0001`–`0045`), and rollback precautions for GoRoute AI Gateway **`v0.3.0`+**.
 
 > [!IMPORTANT]
 > Always back up your PostgreSQL database before running schema migrations, and upgrade gateway replicas in lockstep with schema migrations.
+
+---
+
+## Upgrading from `v0.2.0` to `v0.3.0`
+
+1. **Apply Migrations `0043`–`0045`**:
+   - Run `ai-gateway -migrate-only` (or wait for startup auto-migration) before rolling new replicas.
+   - `0043_seed_gemini_models` idempotently seeds baseline Google Gemini chat and embedding models (`gemini-2.5-flash`, `gemini-2.5-pro`, `gemini-2.5-flash-lite`, `gemini-embedding-001`) with verified micro-dollar pricing (`ON CONFLICT (id) DO NOTHING`).
+   - `0044_simplify_guardrails` adds `guardrail_policies.blocked_patterns` and `guardrail_definitions.enabled`, and drops deprecated tables (`guardrail_bindings`, `tool_policies`, `daily_guardrail_metrics`, `daily_guardrail_usage_units`, `spend_log_guardrails`) and `sensitive_route_target` columns (reversible via `0044_simplify_guardrails.down.sql`).
+   - `0045_a2a_agent_is_public` adds `a2a_agents.is_public BOOLEAN NOT NULL DEFAULT FALSE`.
+2. **Migrate Legacy External Guardrail Drivers (`0044`)**:
+   - The 13 legacy/third-party guardrail drivers (`code_execution`, `content_filter`, `custom_code`, `decision_model`, `guardrails_ai`, `lakera_v2`, `llm_judge`, `mcp_security`, `pangea`, `presidio`, `tool_permission`, `tool_policy`, `router_lb`, `scanner`) have been removed. Migrate external guardrail integrations to `generic_http` webhooks or `openai_moderation`, and use `guardrail_policies.blocked_patterns` for built-in regex blocking.
+   - Runtime `os.environ/` expansion in `generic_http` guardrail configs has been removed (startup YAML seeding still expands `os.environ/` into Vault-encrypted `secrets`), and nested cleartext credential keys in guardrail `config` are rejected.
+3. **Opt In Public A2A Agents (`0045`)**:
+   - Unauthenticated `GET /.well-known/agent-card.json` is now fail-closed and serves only the generic hub card by default. If you rely on unauthenticated public discovery for specific A2A agents, set `is_public: true` on those agents via `POST`/`PUT /admin/v1/a2a/agents` or the `AgenticView` UI.
+   - Task operations under `/a2a/v1/agents/{agentSlug}/tasks/{taskID}` now strictly enforce `task.AgentID == agent.ID` (`404` on cross-agent access).
+4. **Verify Browser OIDC SSO & Outbound Webhook Redirects**:
+   - Browser OIDC login binds state to an `HttpOnly; Secure; SameSite=Lax` `goroute_sso_state` cookie verified in constant time on `/callback` (configure `server.public_base_url` with `https://` in production; `http://localhost` continues to work in modern browsers).
+   - Non-interactive outbound webhooks (SIEM, key rotation, external authorizer, guardrail drivers, A2A outbox, OIDC/OAuth2 back-channel) no longer follow HTTP `3xx` redirects (`http.ErrUseLastResponse`); ensure configured webhook URLs point directly to their canonical endpoints.
+   - Semantic cache keys now partition by `TeamID` in addition to `OrgID`, and caller `X-Gateway-Cache-Similarity` overrides cannot relax matching below `cache.semantic.similarity_threshold`.
 
 ---
 
@@ -25,7 +45,7 @@ This guide covers safe zero-downtime upgrades, schema migration lifecycle (`0001
 
 `v0.1.0` established the baseline (`0001`–`0041`) with OpenAPI-first provider consolidation (`0037_prune_unsupported_providers`), the UI-selectable 5-release MCP YAML schema engine (`0038_mcp_runtime_spec`), vendor-neutral OIDC-only federation (`0039`–`0040`), 19-feature action-based authorization parity (`0041_authorization_parity`), production routing hardening (`0036`), rolling KEK decryption (`auth.previous_master_encryption_keys`), and transactional secret sinks (`webhook`, `vault_kv2`). Run `ai-gateway -migrate-only` (or wait for startup migration completion) before rolling new replicas. Before restarting replicas that use AWS RDS IAM, check that the PostgreSQL DSN verifies the server certificate; image, speech, and individual batch requests enforce applicable descriptor limits before provider dispatch. See the [API reference](./API_REFERENCE.md#budgeted-caller-modality-coverage) for endpoint behavior.
 
-## 1. Summary of Security & Behavior Invariants (`v0.2.0`)
+## 1. Summary of Security & Behavior Invariants (`v0.3.0`)
 
 1. **Ambient Cloud IAM Is Disabled by Default (`auth.allow_ambient_cloud_iam: false`)**:
    - AWS RDS IAM no longer consumes ambient host/pod metadata credentials automatically unless `auth.allow_ambient_cloud_iam: true` is explicitly configured (or explicit static credentials are supplied).

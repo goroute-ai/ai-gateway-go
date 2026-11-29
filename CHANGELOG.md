@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+---
+
+## [0.3.0] - 2026-11-29
+
+> **Upgrade & Breaking Changes (from `v0.2.0`)**:
+> - **Database Migrations `0043`–`0045`**: Run `ai-gateway -migrate-only` (or allow startup auto-migration) before rolling new replicas. `0043_seed_gemini_models` seeds baseline Google Gemini models with verified micro-dollar pricing; `0044_simplify_guardrails` consolidates guardrails (`guardrail_policies.blocked_patterns`, `guardrail_definitions.enabled`) and drops 5 deprecated guardrail tables; `0045_a2a_agent_is_public` adds `a2a_agents.is_public BOOLEAN NOT NULL DEFAULT FALSE`.
+> - **Guardrails Core Surface Simplification (`0044`)**: 13 legacy/third-party guardrail drivers (`code_execution`, `content_filter`, `custom_code`, `decision_model`, `guardrails_ai`, `lakera_v2`, `llm_judge`, `mcp_security`, `pangea`, `presidio`, `tool_permission`, `tool_policy`, `router_lb`, `scanner`) and legacy binding/tool-policy/usage tables have been **removed** (reversible down migration included). Standardize external hooks on `generic_http` webhooks or `openai_moderation`.
+> - **Fail-Closed A2A Discovery & Task Isolation (`0045`)**: Unauthenticated `GET /.well-known/agent-card.json` now serves only the generic hub card unless an agent explicitly opts in (`is_public: true`), and task routes enforce strict `task.AgentID == agent.ID` isolation (`404` on cross-agent access).
+> - **OIDC SSO, Outbound Egress & Semantic Cache Hardening**: Browser OIDC login binds state to an `HttpOnly; Secure; SameSite=Lax` `goroute_sso_state` cookie, non-interactive outbound webhooks disable HTTP redirects (`http.ErrUseLastResponse`), runtime `os.environ/` expansion in `generic_http` guardrail configs is removed, and semantic cache keys bind `TeamID` while clamping `X-Gateway-Cache-Similarity` to the configured floor.
+
 ### Comprehensive Security Hardening & Operator Web UI Role-Aware Wiring (Migration `0045`)
 
 #### Security
@@ -16,7 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Added `a2a_agents.is_public BOOLEAN NOT NULL DEFAULT FALSE` (PostgreSQL + Memory parity) so unauthenticated `GET /.well-known/agent-card.json` serves only the generic gateway hub card unless a requested agent explicitly opts in (`is_public: true`), and protected `GatewayCardSigner` lazy key generation with a mutex to prevent concurrent data races.
   - Enforced strict `task.AgentID == agent.ID` ownership checks across `RouterService`, `StreamSubscriber` (failing closed with `404` on unknown agent slugs or empty `expectedAgentID`), `GRPCServer`, and `OpenAIBridge`.
 - **OIDC SSO State Binding & Outbound Egress Hardening (`internal/server/handlers_sso.go`, `internal/security/network/`, `internal/auth/`, `internal/guardrails/drivers/`)**:
-  - Bound browser OIDC login state to an `HttpOnly; SameSite=Lax` cookie (`goroute_sso_state`, cleared only after constant-time binding verification with matching `Secure` flag) and added a startup warning if `server.public_base_url` is unset when SSO is enabled.
+  - Bound browser OIDC login state to an `HttpOnly; Secure; SameSite=Lax` cookie (`goroute_sso_state`, cleared only after constant-time binding verification) and added a startup warning if `server.public_base_url` is unset when SSO is enabled.
   - Added `Policy.ValidateResolvedIP` to block non-loopback hostnames from DNS-resolving to loopback addresses when `allow_loopback_http` is enabled.
   - Added `network.NewNoRedirectHTTPClient` (`http.ErrUseLastResponse`) across all non-interactive outbound HTTP clients (Audit SIEM webhook, key rotation/expiry/lifecycle webhooks, external authorizer, OAuth2 token introspection, OIDC back-channel token exchange, guardrail webhook drivers, OAuth2/RFC8693 token exchange, soft budget notifier, Vault JWT JWKS, and A2A outbox), expanded cross-origin redirect stripping in `WrapCheckRedirect` to 11 sensitive headers, and propagated operator `BlockedIPs` + tight media timeouts (`15s`/`10s`) into Gemini's remote `mediaPolicy`/`mediaClient` (with `SetMediaPolicy` refreshing `mediaClient`).
 - **Guardrails, MCP, Semantic Cache & Realtime Hardening (`internal/guardrails/`, `internal/mcp/`, `internal/cache/`, `internal/server/`)**:
