@@ -1225,3 +1225,39 @@ cache:
 		t.Fatalf("unexpected env-overridden cache config: %+v", envCfg.Cache)
 	}
 }
+
+func TestRateLimitFallbackToLocalOnOutageEnvOverrides(t *testing.T) {
+	// Default remains fail-closed (false).
+	defCfg, err := config.LoadWithDefaultEnvironment("", "development")
+	if err != nil {
+		t.Fatalf("load default config: %v", err)
+	}
+	if defCfg.RateLimit.FallbackToLocalOnOutage {
+		t.Fatal("expected FallbackToLocalOnOutage default to be false (fail-closed)")
+	}
+
+	// Alias env var works.
+	t.Run("alias env var", func(t *testing.T) {
+		t.Setenv("GATEWAY_RATELIMIT_FALLBACK_TO_LOCAL_ON_OUTAGE", "true")
+		cfg, err := config.LoadWithDefaultEnvironment("", "development")
+		if err != nil {
+			t.Fatalf("load config with alias env var: %v", err)
+		}
+		if !cfg.RateLimit.FallbackToLocalOnOutage {
+			t.Fatal("expected GATEWAY_RATELIMIT_FALLBACK_TO_LOCAL_ON_OUTAGE=true to enable local fallback")
+		}
+	})
+
+	// Canonical env var takes precedence over alias.
+	t.Run("canonical env var precedence", func(t *testing.T) {
+		t.Setenv("GATEWAY_RATELIMIT_FALLBACK_TO_LOCAL_ON_OUTAGE", "true")
+		t.Setenv("GATEWAY_RATE_LIMIT_FALLBACK_TO_LOCAL_ON_OUTAGE", "false")
+		cfg, err := config.LoadWithDefaultEnvironment("", "development")
+		if err != nil {
+			t.Fatalf("load config with canonical env var: %v", err)
+		}
+		if cfg.RateLimit.FallbackToLocalOnOutage {
+			t.Fatal("expected canonical GATEWAY_RATE_LIMIT_FALLBACK_TO_LOCAL_ON_OUTAGE=false to win over alias")
+		}
+	})
+}
