@@ -146,7 +146,7 @@ func (d *OpenAIModerationDriver) Evaluate(ctx context.Context, input *domain.Gua
 
 	var payloadInput any
 	if len(images) > 0 {
-		items := make([]openAIModerationInputItem, 0, len(texts)+len(images))
+		var items []openAIModerationInputItem
 		for _, t := range texts {
 			if strings.TrimSpace(t) != "" {
 				items = append(items, openAIModerationInputItem{
