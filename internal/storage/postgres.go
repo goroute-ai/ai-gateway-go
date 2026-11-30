@@ -182,8 +182,9 @@ func applyMigrationSQL(ctx context.Context, conn *pgxpool.Conn, filename string,
 }
 
 func applyMigrationFile(ctx context.Context, conn *pgxpool.Conn, migrationFilePath string) error {
-	filename := filepath.Base(migrationFilePath)
-	sqlBytes, err := os.ReadFile(migrationFilePath)
+	cleanPath := filepath.Clean(migrationFilePath)
+	filename := filepath.Base(cleanPath)
+	sqlBytes, err := fs.ReadFile(os.DirFS(filepath.Dir(cleanPath)), filename)
 	if err != nil {
 		return fmt.Errorf("read migration file %s: %w", migrationFilePath, err)
 	}
