@@ -6,9 +6,11 @@
 // standalone GoRoute proxy container.
 //
 // Key Features:
-//   - Unified OpenAI-compatible interface across OpenAI, Anthropic, Groq, and OpenRouter.
-//   - In-process or remote Chat completion and zero-buffer Server-Sent Events (SSE) token streaming.
-//   - Declarative model aliasing (e.g. "fast", "reasoning", "auto") with automated heuristic complexity classification.
+//   - Unified OpenAI-compatible interface across OpenAI, Anthropic, Google Gemini, Groq, OpenRouter, and Ollama.
+//   - In-process or remote Chat completion and Server-Sent Events (SSE) token streaming with pre-stream routing telemetry and mid-stream error propagation.
+//   - Declarative model aliasing (e.g. "fast", "reasoning", "auto", "router/*") with automated heuristic/custom pre-routing and resolved-target RBAC enforcement.
+//   - Least-privilege client scoping via Client.WithKey (clearing inherited admin keys), ephemeral default embedded MasterAdminKey generation, and native WithRedis / WithPostgres storage options.
+//   - Unified GuardrailScanner pipeline applying globally across tenants by default (with optional WithGuardrailOrgID scoping) across sync chat, SSE streaming, and MCP tool calls.
 //   - Enterprise resilience: automatic retries, cross-provider fallbacks, and 3-state circuit breakers.
 //   - Model Context Protocol (MCP 2024-11-05 through 2026-07-28 spec-generated releases) tool invocation, schema validation, and toolset execution.
 //   - Linux Foundation Agent-to-Agent (A2A v1.0) task dispatch, timeline streaming, and emergency kill-switch controls.
