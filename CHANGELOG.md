@@ -11,6 +11,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.3.3] - 2026-11-30
+
+> **Upgrade & SDK Migration Notes**:
+> - **No New Database Migrations**: Schema migrations remain at `0001`–`0048`. All `migrations/*.up.sql` files are now embedded via `migrations.UpFS` so embedded `gateway.WithPostgres(dsn)` and `ai-gateway` auto-migrate reliably from any working directory.
+> - **Multi-Tenant Cache Isolation**: Exact-match cache keys now unconditionally include `TeamID` and effective model allowlists (`allowedModelScope`), and custom non-`router/` Stage 1 Pre-Router aliases are recognized as virtual aliases in both exact and semantic cache scopes.
+> - **Breaking Pre-1.0 Go SDK (`pkg/gateway`) Consolidation**: Every `internal/` type leak has been removed from `pkg/gateway`'s exported surface and replaced with pure public SDK types (enforced by an AST guard). See [the `v0.3.2` → `v0.3.3` upgrade guide](docs/UPGRADING.md#upgrading-from-v032-to-v033) for the exact before/after migration table.
+
+### Security
+- **Multi-Tenant Exact & Semantic Cache Isolation**:
+  - Included `TeamID` unconditionally in `ResponseCache.ComputeKeyWithScope` so two teams inside the same organization never share cached responses on direct model aliases or identical prompts.
+  - Bound caller `allowedModelScope` in both `ComputeKeyWithScope` and `computeSemanticScopeHash` across `/v1/chat/completions`, `/v1/messages`, and `/v1/responses`.
+  - Added `GatewayServer.chatCacheModelScope` backed by `PreRouterRegistry.IsVirtualAlias` so custom virtual aliases registered via `WithPreRouterAlias` (without a `"router/"` prefix) receive allowlist-scoped cache keys.
+- **Structure-Preserving Layer 0 MCP JSON Leaf Redaction & Guardrail Header Precedence**:
+  - Refactored `guardrails.Engine.EvaluateMCPToolCall` and `EvaluateMCPToolResult` to evaluate and redact JSON string leaves via `extractEditableJSONStringLeavesStrict` / `applyLeafUpdates` instead of running raw-JSON substring replacement, preventing PEM multiline keys, escaped quotes, and unquoted JSON numeric fields (such as Luhn-matching credit-card numbers) from corrupting JSON syntax.
+  - Added severity-ordered `X-Gateway-Guardrail-Action` header resolution (`block` > `redact` > `audit`) so downstream Layer 0/Layer 1 stages cannot overwrite a stricter earlier action, and added `X-Gateway-Output-Redacted` to `Access-Control-Expose-Headers`.
+
+### Fixed
+- **Google Gemini `thinking_budget: 0`, `json.Number`, & Thinking-Level Guards**:
+  - Fixed `buildGeminiGenerationConfig` to set `includeThoughts: false` when `thinking_budget == 0`, skip conflicting `thinking_budget` overrides on Gemini 3.x/4.x models using `thinkingLevel`, and handle `json.Number` values in `asInt32` and `asFloat64` when `extra_body` is decoded via `UseNumber()`.
+- **Cross-Provider `reasoning_effort: "none"` Parity**:
+  - Added `domain.IsReasoningEffortDisabled` / `domain.HasActiveReasoningEffort` so `reasoning_effort: "none"` does not force reasoning-only deployment filtering in Stage 1/2 routers or reject non-reasoning models in validation.
+  - Standardized `reasoning_effort: "none"` translation across Gemini (`thinkingBudget: 0` on 2.5 Flash, `128` on 2.5 Pro, `MINIMAL` on 3.x/4.x, `includeThoughts: false`), OpenAI (`"none"` on GPT-5/GPT-6, omitted on non-reasoning models), Anthropic (suppresses extended thinking), OpenRouter (`reasoning.exclude: true`), Groq (`"none"` only on reasoning families), and Ollama (`"none"`).
+- **Embedded PostgreSQL Migrations (`migrations.UpFS`)**:
+  - Added `migrations/embed.go` (`//go:embed *.up.sql`) and `storage.RunMigrationsFS` / `storage.RunMigrationsDirOrFS`, wired into both `gateway.WithPostgres(dsn)` (failing fast on error) and `cmd/gateway/main.go`.
+- **Batch-Aware Deterministic Demo Embedding Mocks**:
+  - Updated `WithDemoMocksIfEnvMissing()` OpenAI-compatible (`/embeddings`) and Gemini (`:embedContent` and `:batchEmbedContents`) demo mocks to decode single and batch inputs, respect requested `dimensions`/`outputDimensionality`, and return reproducible SHA-256-derived L2-normalized unit vectors.
+
+### Added
+- **Opt-In Local Quota Outage Fallback Configuration**:
+  - Added `GATEWAY_RATE_LIMIT_FALLBACK_TO_LOCAL_ON_OUTAGE` (with `GATEWAY_RATELIMIT_FALLBACK_TO_LOCAL_ON_OUTAGE` alias) env parsing and embedded SDK `gateway.WithLocalQuotaFallback(bool)` (rejected in `WithRemote` mode) while keeping fail-closed `503` as the default.
+- **SDK Provider Extra Params, Thinking Budget & Response Telemetry**:
+  - Added `ChatRequest.ExtraParams`, `gateway.WithExtraParams(map[string]any)`, and `gateway.WithThinkingBudget(int)` request options.
+  - Exposed `CacheType`, `CacheSimilarity`, `GuardrailAction`, `GuardrailRedacted`, and `PricingStatus` on `gateway.ChatResult` populated from `X-Gateway-*` response headers.
+- **Typed SDK Admin CRUD Control-Plane Coverage**:
+  - Added 14 pure public control-plane methods on `*gateway.Client`: `CreateOrganization`, `ListOrganizations`, `CreateTeam`, `ListTeams`, `CreateUser`, `ListUsers`, `UpsertQuotaPolicy`, `ListQuotaPolicies`, `DeleteQuotaPolicy`, `SetOrgGuardrailPolicy`, `GetOrgGuardrailPolicy`, `UpsertEndUser`, `ListEndUsers`, and `DeleteEndUser`.
+
+### Changed (Breaking — Pre-1.0 Go SDK `pkg/gateway`)
+- Eliminated all `internal/` package references from `pkg/gateway`'s exported Go API, replacing them with pure public types (`Identity`, `AuthError`, `NewAuthError`, `KeyRotatedSecretEvent`, `KeySecretSink`, `AuthzAction`, `OperatorIdentity`, `AuthzRequest`, `AuthzDecision`, `CustomAuthorizer`, `RequestOption func(*ChatRequest)`, `ChatResponse`, `ChatChoice`, `Tool`, `ToolFunction`, `ResponseFormat`, `CompletionRequest`, `CompletionResponse`, `MCPResponse`, `MCPRPCError`, `A2APart`, `A2AMessage`, `A2ATaskStatus`, `A2AArtifact`, `A2ATask`, `A2AMessageRequest`, `A2AMessageResponse`) and removing legacy `internal/`-typed duplicate methods. Added an AST-based zero-`internal/`-leak guard test in `pkg/gateway/public_api_surface_test.go`.
+
+---
+
 ## [0.3.2] - 2026-11-30
 
 > **Upgrade & Security Hardening Notes**:

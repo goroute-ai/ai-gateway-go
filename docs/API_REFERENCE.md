@@ -58,14 +58,15 @@ Every response from GoRoute AI Gateway includes tracing, attribution, and lifecy
 | `X-Gateway-Stream-Continued` | Indicates whether mid-stream SSE continuation seamlessly stitched output | `true` or `false` |
 | `X-Gateway-Cache` | Cache evaluation result | `HIT` or `MISS` |
 | `X-Gateway-Cache-Type` | Cache match kind on hits | `exact` or `semantic` |
-| `X-Gateway-Cache-Similarity` | Cosine similarity score on semantic cache hits (accepted as a per-request threshold override that may only tighten matching `>=` the configured `cache.semantic.similarity_threshold` floor; semantic scope binds `OrgID` + `TeamID`) | `0.9642` |
-| `X-Gateway-Guardrail-Action` | Guardrail action applied during request/stream processing | `none`, `redact`, `block` |
+| `X-Gateway-Cache-Similarity` | Cosine similarity score on semantic cache hits (accepted as a per-request threshold override that may only tighten matching `>=` the configured `cache.semantic.similarity_threshold` floor; exact and semantic cache scopes bind `OrgID`, `TeamID`, and effective model allowlists) | `0.9642` |
+| `X-Gateway-Guardrail-Action` | Highest-severity guardrail action applied across input and output stages (`block` > `redact` > `audit`) | `none`, `audit`, `redact`, `block` |
+| `X-Gateway-Output-Redacted` | Indicates response output text was redacted by Layer 0 or Layer 1 guardrails | `true` |
 | `X-Gateway-Pricing-Status` | Billing pricing verification status (`verified` vs `unverified`) | `verified` |
 | `X-Gateway-Key-Deprecated` | Emitted as `true` when authenticating with a rotated key still inside its grace period | `true` |
 | `X-Gateway-Key-Revoke-At` | RFC 3339 expiration timestamp of a deprecated key grace window | `2026-11-20T12:00:00Z` |
 | `Retry-After` | Cooldown period sent on HTTP 429 rate limit | `45` (seconds) |
 
-When CORS is configured (`server.cors_allowed_origins`), `Access-Control-Expose-Headers` exposes `X-Gateway-Request-Id`, `X-Gateway-Provider`, `X-Gateway-Model`, `X-Gateway-Cost-Micros`, `X-Gateway-Cache`, `X-Gateway-Cache-Type`, `X-Gateway-Cache-Similarity`, `X-Gateway-Guardrail-Action`, `X-Gateway-Pricing-Status`, `X-Gateway-Latency-Ms`, `X-Gateway-Route-Reason`, `X-Gateway-Fallback-Attempted`, `X-Gateway-Routing-Micros`, `X-Gateway-Stream-Continued`, `X-Gateway-Tier-Stepdowns`, `X-Gateway-Key-Deprecated`, `X-Gateway-Key-Revoke-At`, `X-Gateway-Budget-Throttled`, `X-Gateway-Budget-Fallback`, and `X-Gateway-Original-Model` to browser clients.
+When CORS is configured (`server.cors_allowed_origins`), `Access-Control-Expose-Headers` exposes `X-Gateway-Request-Id`, `X-Gateway-Provider`, `X-Gateway-Model`, `X-Gateway-Cost-Micros`, `X-Gateway-Cache`, `X-Gateway-Cache-Type`, `X-Gateway-Cache-Similarity`, `X-Gateway-Guardrail-Action`, `X-Gateway-Output-Redacted`, `X-Gateway-Pricing-Status`, `X-Gateway-Latency-Ms`, `X-Gateway-Route-Reason`, `X-Gateway-Fallback-Attempted`, `X-Gateway-Routing-Micros`, `X-Gateway-Stream-Continued`, `X-Gateway-Tier-Stepdowns`, `X-Gateway-Key-Deprecated`, `X-Gateway-Key-Revoke-At`, `X-Gateway-Budget-Throttled`, `X-Gateway-Budget-Fallback`, and `X-Gateway-Original-Model` to browser clients.
 
 ### 1.4 Operator OIDC Sessions & CLI SSO (`/auth/*`)
 1. **Session Lifecycle**:

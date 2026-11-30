@@ -1,9 +1,43 @@
 # GoRoute AI Gateway — Upgrade & Rollback Guide
 
-This guide covers safe zero-downtime upgrades, schema migration lifecycle (`0001`–`0048`), and rollback precautions for GoRoute AI Gateway **`v0.3.2`+**.
+This guide covers safe zero-downtime upgrades, schema migration lifecycle (`0001`–`0048`), and rollback precautions for GoRoute AI Gateway **`v0.3.3`+**.
 
 > [!IMPORTANT]
 > Always back up your PostgreSQL database before running schema migrations, and upgrade gateway replicas in lockstep with schema migrations.
+
+---
+
+## Upgrading from `v0.3.2` to `v0.3.3`
+
+1. **No New Database Migrations (Embedded SQL Fallback)**:
+   - Schema migrations remain at `0001`–`0048`.
+   - `migrations/embed.go` now embeds all `migrations/*.up.sql` files into `migrations.UpFS`. Both `gateway.WithPostgres(dsn)` and the standalone `ai-gateway` binary (`-migrate-only` and startup) automatically fall back to `migrations.UpFS` when no on-disk `migrations/` directory exists, and fail fast if migrations cannot be applied.
+2. **Exact-Match & Semantic Cache Multi-Tenant Isolation**:
+   - Exact-match response cache keys now unconditionally include `TeamID` (closing cross-team cache sharing on direct model aliases) and bind the caller's effective model allowlist (`allowedModelScope`) in both exact and semantic cache scopes across `/v1/chat/completions`, `/v1/messages`, and `/v1/responses`.
+   - Custom Stage 1 Pre-Router aliases registered via `WithPreRouterAlias` (even without the `"router/"` prefix) are now automatically recognized as virtual aliases so model-allowlist scopes are included in cache keys.
+   - Expect a one-time cold cache warmup for team-scoped exact-match entries after upgrading from `v0.3.2`.
+3. **Cross-Provider `reasoning_effort: "none"` & Gemini `thinking_budget: 0`**:
+   - Setting `reasoning_effort: "none"` disables reasoning without requiring a reasoning-capable deployment in router filtering or validation across Gemini (maps to `thinkingBudget: 0` on 2.5 Flash, `128` on 2.5 Pro, `MINIMAL` on 3.x/4.x, `includeThoughts: false`), OpenAI (forwards `"none"` on GPT-5/GPT-6, omits on non-reasoning models), Anthropic (suppresses extended thinking), OpenRouter (`reasoning.exclude: true`), Groq (forwards `"none"` only on reasoning families), and Ollama (`"none"`).
+   - Passing `thinking_budget: 0` on Gemini 2.5 Flash now sets `includeThoughts: false` and honors `json.Number` payloads from `extra_body`; on Gemini 3.x/4.x models using `thinkingLevel`, conflicting `thinking_budget` values are ignored.
+4. **Go SDK (`pkg/gateway`) Pre-1.0 Pure Public API Consolidation (Breaking)**:
+   - All exported `pkg/gateway` signatures that previously leaked `internal/` types (`internal/domain`, `internal/auth`, `internal/authz`, `internal/mcp`, `internal/a2a/pb`) have been replaced with self-contained public types, enforced by an AST regression guard. External Go modules can now import every SDK feature cleanly.
+
+   | `v0.3.2` (Removed / Changed) | `v0.3.3` Replacement |
+   | --- | --- |
+   | `AuthDecision.Identity` (`*domain.IdentityContext`) | `AuthDecision.Identity` (`*gateway.Identity`) |
+   | `*domain.GatewayError` from `CustomAuthenticator` | `gateway.NewAuthError(statusCode, code, message)` (`*gateway.AuthError`) |
+   | `KeyRotatedSecretEvent` / `KeySecretSink` (`internal/auth`) | Pure `gateway.KeyRotatedSecretEvent` / `gateway.KeySecretSink` |
+   | `AuthzAction` / `AuthzRequest` / `AuthzDecision` / `CustomAuthorizer` (`internal/authz`) | Pure `gateway.AuthzAction` / `gateway.AuthzRequest` / `gateway.AuthzDecision` / `gateway.CustomAuthorizer` |
+   | `RequestOption func(*domain.CanonicalChatRequest)` | `RequestOption func(*gateway.ChatRequest)` |
+   | `ChatResult.Usage` (`domain.TokenUsage`), `ChatResult.Raw` (`domain.CanonicalChatResponse`) | `ChatResult.Usage` (`gateway.UsageInfo`), `ChatResult.Raw` (`gateway.ChatResponse`) |
+   | `CallMCP` / `CallMCPTool` -> `*mcp.JSONRPCResponse` | `CallMCP` / `CallMCPTool` -> `*gateway.MCPResponse` (with `*gateway.MCPRPCError`) |
+   | `SendA2AMessage` / `GetA2ATask` / `CancelA2ATask` (`*pb.*`) | `SendA2AMessage(..., gateway.A2AMessageRequest) (*gateway.A2AMessageResponse, error)`, `GetA2ATask` / `CancelA2ATask` -> `*gateway.A2ATask` |
+   | `Completions` / `StreamCompletions` (`domain.CanonicalCompletionRequest`) | `CreateCompletion` / `StreamCompletion` (`gateway.CompletionRequest` -> `*gateway.CompletionResponse`) |
+   | `ChatMessages` (`domain.CanonicalChatRequest`) | `ChatWithMessages` (`gateway.ChatRequest`) |
+   | `IssueVirtualKey` (`domain.VirtualKey`) | `CreateVirtualKey` (`gateway.VirtualKeyRequest` -> `*gateway.VirtualKeyInfo`) |
+   | `SpendSummary` (`*domain.SpendSummary`) | `GetSpendSummary` (`*gateway.SpendSummaryResponse`) |
+   | `RegisterMCPServer` / `RegisterA2AAgent` (`domain.*`) | `AddMCPServer` / `AddA2AAgent` (`gateway.MCPServerConfig` / `gateway.A2AAgentConfig`) |
+   | `Embeddings` / `Moderations` / `Responses` / `StreamResponses` / `AudioTranscription` / `AudioSpeech` / `Images` | `CreateEmbedding` / `CreateModeration` / `CreateResponse` / `StreamResponse` / `TranscribeAudio` / `CreateSpeech` / `CreateImage` |
 
 ---
 
