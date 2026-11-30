@@ -6,8 +6,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
+	"github.com/goroute-ai/ai-gateway-go/internal/a2a/pb"
 	"github.com/goroute-ai/ai-gateway-go/pkg/gateway"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -130,4 +132,41 @@ func TestStreamChatReturnsMidStreamSSEError(t *testing.T) {
 	require.NotNil(t, res)
 	assert.Equal(t, "partial ", res.Content)
 	assert.Equal(t, []string{"partial "}, chunks)
+}
+
+func TestSDKPathParametersAreEscaped(t *testing.T) {
+	t.Parallel()
+
+	var mu sync.Mutex
+	var rawPaths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		rawPaths = append(rawPaths, r.RequestURI)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		fmt.Fprint(w, `{}`)
+	}))
+	defer srv.Close()
+
+	client := gateway.NewClient(srv.URL, "sk-gw-test")
+	ctx := t.Context()
+
+	require.NoError(t, client.RevokeVirtualKey(ctx, "../other/key?x=1"))
+	_, _ = client.SendA2AMessage(ctx, "agent/../../admin", &pb.SendMessageRequest{})
+	_, _ = client.GetA2ATask(ctx, "agent/slug", "task/123?raw=1")
+	_, _ = client.CancelA2ATask(ctx, "agent/slug", "task/123")
+	require.NoError(t, client.SetA2AAgentKillSwitch(ctx, "../agent/id", true))
+	_, err := client.SyncMCPTools(ctx, "srv/id?force=true")
+	require.NoError(t, err)
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Len(t, rawPaths, 6)
+	assert.Equal(t, "/admin/v1/keys/..%2Fother%2Fkey%3Fx=1/revoke", rawPaths[0])
+	assert.Equal(t, "/a2a/v1/agents/agent%2F..%2F..%2Fadmin", rawPaths[1])
+	assert.Equal(t, "/a2a/v1/agents/agent%2Fslug/tasks/task%2F123%3Fraw=1", rawPaths[2])
+	assert.Equal(t, "/a2a/v1/agents/agent%2Fslug/tasks/task%2F123:cancel", rawPaths[3])
+	assert.Equal(t, "/admin/v1/a2a/agents/..%2Fagent%2Fid/kill-switch", rawPaths[4])
+	assert.Equal(t, "/admin/v1/mcp/servers/srv%2Fid%3Fforce=true/sync", rawPaths[5])
 }

@@ -1071,7 +1071,7 @@ func (c *Client) IssueVirtualKey(ctx context.Context, req domain.VirtualKey) (*d
 
 // RevokeVirtualKey immediately revokes a Virtual API Key across L1/L2 caches and storage via `POST /admin/v1/keys/{id}/revoke`.
 func (c *Client) RevokeVirtualKey(ctx context.Context, keyID string) error {
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/admin/v1/keys/"+keyID+"/revoke", nil)
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/admin/v1/keys/"+url.PathEscape(keyID)+"/revoke", nil)
 	if err != nil {
 		return err
 	}
@@ -1220,8 +1220,8 @@ func (c *Client) SendA2AMessage(ctx context.Context, agentSlug string, req *pb.S
 		return nil, fmt.Errorf("marshal a2a message request: %w", err)
 	}
 
-	url := fmt.Sprintf("%s/a2a/v1/agents/%s", c.baseURL, agentSlug)
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(reqJSON))
+	endpointURL := fmt.Sprintf("%s/a2a/v1/agents/%s", c.baseURL, url.PathEscape(agentSlug))
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpointURL, bytes.NewReader(reqJSON))
 	if err != nil {
 		return nil, err
 	}
@@ -1254,8 +1254,8 @@ func (c *Client) SendA2AMessage(ctx context.Context, agentSlug string, req *pb.S
 
 // GetA2ATask retrieves an A2A task by ID from the gateway.
 func (c *Client) GetA2ATask(ctx context.Context, agentSlug, taskID string) (*pb.Task, error) {
-	url := fmt.Sprintf("%s/a2a/v1/agents/%s/tasks/%s", c.baseURL, agentSlug, taskID)
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	endpointURL := fmt.Sprintf("%s/a2a/v1/agents/%s/tasks/%s", c.baseURL, url.PathEscape(agentSlug), url.PathEscape(taskID))
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, endpointURL, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -1287,8 +1287,8 @@ func (c *Client) GetA2ATask(ctx context.Context, agentSlug, taskID string) (*pb.
 
 // CancelA2ATask cancels an active A2A task.
 func (c *Client) CancelA2ATask(ctx context.Context, agentSlug, taskID string) (*pb.Task, error) {
-	url := fmt.Sprintf("%s/a2a/v1/agents/%s/tasks/%s:cancel", c.baseURL, agentSlug, taskID)
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, nil)
+	endpointURL := fmt.Sprintf("%s/a2a/v1/agents/%s/tasks/%s:cancel", c.baseURL, url.PathEscape(agentSlug), url.PathEscape(taskID))
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpointURL, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -1320,9 +1320,9 @@ func (c *Client) CancelA2ATask(ctx context.Context, agentSlug, taskID string) (*
 
 // SetA2AAgentKillSwitch toggles an emergency kill-switch for an A2A agent via admin API.
 func (c *Client) SetA2AAgentKillSwitch(ctx context.Context, agentID string, killed bool) error {
-	url := fmt.Sprintf("%s/admin/v1/a2a/agents/%s/kill-switch", c.baseURL, agentID)
+	endpointURL := fmt.Sprintf("%s/admin/v1/a2a/agents/%s/kill-switch", c.baseURL, url.PathEscape(agentID))
 	payload, _ := json.Marshal(map[string]any{"killed": killed})
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpointURL, bytes.NewReader(payload))
 	if err != nil {
 		return err
 	}
@@ -1399,7 +1399,7 @@ func (c *Client) RegisterMCPServer(ctx context.Context, srv domain.MCPServer) (s
 
 // SyncMCPTools triggers a discovery sync for an MCP server via POST /admin/v1/mcp/servers/{serverID}/sync.
 func (c *Client) SyncMCPTools(ctx context.Context, serverID string) (int, error) {
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, fmt.Sprintf("%s/admin/v1/mcp/servers/%s/sync", c.baseURL, serverID), nil)
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, fmt.Sprintf("%s/admin/v1/mcp/servers/%s/sync", c.baseURL, url.PathEscape(serverID)), nil)
 	if err != nil {
 		return 0, err
 	}
