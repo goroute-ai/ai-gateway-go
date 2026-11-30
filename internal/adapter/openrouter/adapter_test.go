@@ -117,3 +117,58 @@ func TestOpenRouterAdapter_ChatReasoningStreamAndModels(t *testing.T) {
 		t.Fatal("expected PrefillSupportChecker implementation")
 	}
 }
+
+func TestOpenRouter_DisabledReasoningEffortSetsEnabledFalse(t *testing.T) {
+	ctx := context.Background()
+	var capturedChat map[string]any
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&capturedChat)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"chatcmpl-or-none","model":"google/gemini-2.5-flash","choices":[{"index":0,"message":{"role":"assistant","content":"OK"},"finish_reason":"stop"}],"usage":{"prompt_tokens":4,"completion_tokens":2,"total_tokens":6}}`))
+	}))
+	defer srv.Close()
+
+	adp := openrouter.NewAdapter(srv.Client())
+	policy, err := network.NewPolicy(config.OutboundSSRFConfig{AllowPrivateNetworks: true, AllowInsecureHTTP: true})
+	if err != nil {
+		t.Fatalf("NewPolicy: %v", err)
+	}
+	adp.SetSSRFPolicy(policy)
+
+	dep := &domain.Deployment{
+		ID: "dep-openrouter-none",
+		Credential: &domain.ProviderCredential{
+			Provider:        domain.ProviderOpenRouter,
+			BaseURL:         srv.URL,
+			DecryptedAPIKey: "sk-or-test",
+		},
+		GlobalModel: &domain.GlobalModel{ModelName: "google/gemini-2.5-flash"},
+	}
+
+	for _, effort := range []string{"none", "off", "disabled"} {
+		capturedChat = nil
+		_, err := adp.ChatCompletion(ctx, dep, &domain.CanonicalChatRequest{
+			Model:           "google/gemini-2.5-flash",
+			Messages:        []domain.CanonicalMessage{{Role: "user", Content: "hi"}},
+			ReasoningEffort: effort,
+		})
+		if err != nil {
+			t.Fatalf("effort=%s: ChatCompletion: %v", effort, err)
+		}
+		reasoningCfg, ok := capturedChat["reasoning"].(map[string]any)
+		if !ok {
+			t.Fatalf("effort=%s: expected reasoning object in payload, got %#v", effort, capturedChat["reasoning"])
+		}
+		enabled, hasEnabled := reasoningCfg["enabled"].(bool)
+		if !hasEnabled || enabled {
+			t.Fatalf("effort=%s: expected reasoning.enabled=false, got %#v", effort, reasoningCfg)
+		}
+		if _, hasExclude := reasoningCfg["exclude"]; hasExclude {
+			t.Fatalf("effort=%s: expected reasoning.exclude omitted, got %#v", effort, reasoningCfg)
+		}
+		if _, hasEffort := reasoningCfg["effort"]; hasEffort {
+			t.Fatalf("effort=%s: expected reasoning.effort omitted, got %#v", effort, reasoningCfg)
+		}
+	}
+}
