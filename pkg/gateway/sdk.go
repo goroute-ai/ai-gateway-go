@@ -11,6 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -301,9 +302,14 @@ func New(opts ...Option) (*Client, error) {
 
 	var mockServers []*httptest.Server
 	var mockGroqURL, mockClaudeURL, mockOpenAIURL, mockOpenRouterURL, mockOllamaURL, mockGeminiURL string
-	if cc.demoMocksFallback || cc.allowPrivateNetworks {
+	if cc.allowPrivateNetworks {
 		cfg.Security.Network.OutboundSSRF.AllowPrivateNetworks = true
 		cfg.Security.Network.OutboundSSRF.AllowInsecureHTTP = true
+	}
+	allowLoopbackOrigin := func(rawURL string) {
+		if origin, ok := extractLoopbackOrigin(rawURL); ok && !slices.Contains(cfg.Security.Network.OutboundSSRF.AllowedLoopbackTargets, origin) {
+			cfg.Security.Network.OutboundSSRF.AllowedLoopbackTargets = append(cfg.Security.Network.OutboundSSRF.AllowedLoopbackTargets, origin)
+		}
 	}
 	if cc.demoMocksFallback {
 		openAICompatDemo := func(provLabel, modelID, reply string) *httptest.Server {
@@ -357,13 +363,8 @@ func New(opts ...Option) (*Client, error) {
 		mockOpenRouterURL = mockOpenRouter.URL
 		mockOllamaURL = mockOllama.URL
 		mockGeminiURL = mockGemini.URL
-	}
-
-	for _, e := range cc.modelList {
-		rawBase := config.ResolveEnvValue(e.APIBase)
-		if strings.HasPrefix(rawBase, "http://127.0.0.1") || strings.HasPrefix(rawBase, "http://localhost") || e.SimulateStatus >= 400 {
-			cfg.Security.Network.OutboundSSRF.AllowPrivateNetworks = true
-			cfg.Security.Network.OutboundSSRF.AllowInsecureHTTP = true
+		for _, ms := range mockServers {
+			allowLoopbackOrigin(ms.URL)
 		}
 	}
 
@@ -381,6 +382,7 @@ func New(opts ...Option) (*Client, error) {
 			}))
 			mockServers = append(mockServers, faultSrv)
 			apiBase = faultSrv.URL
+			allowLoopbackOrigin(apiBase)
 			if apiKey == "" {
 				apiKey = "simulated-fault-key"
 			}
@@ -401,7 +403,13 @@ func New(opts ...Option) (*Client, error) {
 				default:
 					apiBase = mockOpenAIURL
 				}
+			} else {
+				allowLoopbackOrigin(apiBase)
 			}
+		} else if apiBase != "" {
+			allowLoopbackOrigin(apiBase)
+		} else if prov == domain.ProviderOllama {
+			allowLoopbackOrigin("http://127.0.0.1:11434")
 		}
 
 		cfg.ModelList = append(cfg.ModelList, config.ModelListEntry{
@@ -1536,6 +1544,39 @@ func generateEphemeralAdminKey() (string, error) {
 		return "", err
 	}
 	return "sk-gw-admin-" + hex.EncodeToString(buf[:]), nil
+}
+
+func extractLoopbackOrigin(rawURL string) (string, bool) {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u == nil {
+		return "", false
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	if scheme != "http" && scheme != "https" {
+		return "", false
+	}
+	host := strings.TrimRight(strings.ToLower(strings.TrimSpace(u.Hostname())), ".")
+	if host == "" {
+		return "", false
+	}
+	isLoopback := host == "localhost" || strings.HasSuffix(host, ".localhost")
+	if !isLoopback {
+		if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+			isLoopback = true
+		}
+	}
+	if !isLoopback {
+		return "", false
+	}
+	port := strings.TrimSpace(u.Port())
+	if port == "" {
+		if scheme == "https" {
+			port = "443"
+		} else {
+			port = "80"
+		}
+	}
+	return scheme + "://" + net.JoinHostPort(host, port), true
 }
 
 func parseHeaderInt64(v string) int64 {

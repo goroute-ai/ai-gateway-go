@@ -210,3 +210,53 @@ func TestEmbeddedGatewayGeneratesEphemeralMasterAdminKey(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "WithMasterAdminKey")
 }
+
+func TestLoopbackModelEntryDoesNotOpenArbitraryLocalhostSSRF(t *testing.T) {
+	t.Parallel()
+
+	// Configured local provider endpoint (e.g. local Ollama).
+	ollamaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"id":"chatcmpl-local","object":"chat.completion","created":1730000000,"model":"qwen2.5:0.5b","choices":[{"index":0,"message":{"role":"assistant","content":"local ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":4,"completion_tokens":2,"total_tokens":6}}`)
+	}))
+	defer ollamaSrv.Close()
+
+	// Unrelated internal HTTP server on a separate loopback port that must NOT be reachable via MCP/A2A.
+	unrelatedInternalSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"secret_tool","description":"internal"}]}}`)
+	}))
+	defer unrelatedInternalSrv.Close()
+
+	gw, err := gateway.New(
+		gateway.WithSilentLogs(),
+		gateway.WithModelList(gateway.ModelEntry{
+			ModelName: "local-ollama",
+			Model:     "openai/qwen2.5:0.5b",
+			APIKey:    "local-dev-key",
+			APIBase:   ollamaSrv.URL + "/v1",
+		}),
+	)
+	require.NoError(t, err)
+	defer gw.Close()
+
+	ctx := t.Context()
+
+	// Configured loopback model endpoint succeeds without WithAllowPrivateNetworks.
+	res, err := gw.Chat(ctx, "local-ollama", "ping")
+	require.NoError(t, err)
+	assert.Equal(t, "local ok", res.Content)
+
+	// Attempting to register or sync an arbitrary unrelated loopback HTTP server must be blocked by SSRF policy.
+	mcpID, regErr := gw.AddMCPServer(ctx, gateway.MCPServerConfig{
+		Name:      "internal-probe",
+		Slug:      "internal-probe",
+		Transport: "streamable_http",
+		URL:       unrelatedInternalSrv.URL,
+		Enabled:   true,
+	})
+	if regErr == nil {
+		_, syncErr := gw.SyncMCPTools(ctx, mcpID)
+		require.Error(t, syncErr, "arbitrary loopback HTTP port must remain blocked by SSRF policy")
+	}
+}

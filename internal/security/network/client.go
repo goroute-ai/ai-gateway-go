@@ -112,12 +112,23 @@ type streamingRequestContextKey struct{}
 
 type requireLoopbackDialContextKey struct{}
 
+type allowedLoopbackPortContextKey struct{}
+
 func withRequireLoopbackDial(ctx context.Context) context.Context {
 	return context.WithValue(ctx, requireLoopbackDialContextKey{}, true)
 }
 
 func requiresLoopbackDial(ctx context.Context) bool {
 	v, _ := ctx.Value(requireLoopbackDialContextKey{}).(bool)
+	return v
+}
+
+func withAllowedLoopbackPort(ctx context.Context, port string) context.Context {
+	return context.WithValue(ctx, allowedLoopbackPortContextKey{}, port)
+}
+
+func allowedLoopbackPort(ctx context.Context) string {
+	v, _ := ctx.Value(allowedLoopbackPortContextKey{}).(string)
 	return v
 }
 
@@ -161,12 +172,13 @@ func NewHTTPClientWithOptions(policy *Policy, options HTTPClientOptions, stats *
 		Timeout:   policy.DialTimeout,
 		KeepAlive: 30 * time.Second,
 		Control: func(network, address string, c syscall.RawConn) error {
-			host, _, err := net.SplitHostPort(address)
+			host, port, err := net.SplitHostPort(address)
 			if err != nil {
 				host = address
+				port = ""
 			}
 			if ip := net.ParseIP(host); ip != nil {
-				return policy.ValidateIP(ip)
+				return policy.ValidateIPPort(ip, port)
 			}
 			return nil
 		},
@@ -188,8 +200,11 @@ func NewHTTPClientWithOptions(policy *Policy, options HTTPClientOptions, stats *
 			if err != nil {
 				return nil, fmt.Errorf("network: split addr %q: %w", addr, err)
 			}
+			if pinnedPort := allowedLoopbackPort(ctx); pinnedPort != "" && port != pinnedPort {
+				return nil, fmt.Errorf("%w: target port %q does not match allowlisted loopback target port %q", ErrPrivateNetworkBlocked, port, pinnedPort)
+			}
 
-			validIPs, err := resolver.LookupAndValidate(ctx, host)
+			validIPs, err := resolver.LookupAndValidateAddress(ctx, host, port)
 			if err != nil {
 				return nil, err
 			}
@@ -350,6 +365,11 @@ func (rt idleTimeoutRoundTripper) RoundTrip(req *http.Request) (*http.Response, 
 	ctx := req.Context()
 	if rt.policy != nil && rt.policy.RequiresLoopbackDial(req.URL) {
 		ctx = withRequireLoopbackDial(ctx)
+	}
+	if rt.policy != nil {
+		if pinnedPort, ok := rt.policy.AllowedLoopbackTargetPort(req.URL); ok {
+			ctx = withAllowedLoopbackPort(ctx, pinnedPort)
+		}
 	}
 	var cancel context.CancelFunc
 	if !streaming && rt.requestTimeout > 0 {
