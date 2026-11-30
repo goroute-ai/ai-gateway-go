@@ -127,40 +127,73 @@ func TestOpenAI_DisabledReasoningEffortByModelFamily(t *testing.T) {
 	adp := openai.NewAdapter(srv.Client())
 	adp.SetSSRFPolicy(loopbackTestPolicy(t))
 
-	// Non-reasoning model omits reasoning_effort when set to "none"/"off".
-	captured = nil
-	_, err := adp.ChatCompletion(context.Background(), &domain.Deployment{
-		ID:          "dep-4o",
-		GlobalModel: &domain.GlobalModel{ID: "openai/gpt-4o-mini", Provider: domain.ProviderOpenAI, ModelName: "gpt-4o-mini"},
-		Credential:  &domain.ProviderCredential{BaseURL: srv.URL, DecryptedAPIKey: "sk-test"},
-	}, &domain.CanonicalChatRequest{
-		Model:           "gpt-4o-mini",
-		ReasoningEffort: "none",
-		Messages:        []domain.CanonicalMessage{{Role: "user", Content: "hi"}},
-	})
-	if err != nil {
-		t.Fatalf("gpt-4o-mini failed: %v", err)
-	}
-	if _, exists := captured["reasoning_effort"]; exists {
-		t.Fatalf("expected reasoning_effort omitted for gpt-4o-mini with none, got %v", captured["reasoning_effort"])
+	temp := 0.2
+	tests := []struct {
+		model        string
+		effort       string
+		wantEffort   string
+		wantTempKept bool
+		wantRole     string
+	}{
+		{model: "gpt-4o-mini", effort: "none", wantEffort: "", wantTempKept: true, wantRole: "system"},
+		{model: "gpt-4.1-mini", effort: "off", wantEffort: "", wantTempKept: true, wantRole: "system"},
+		{model: "gpt-5-chat-latest", effort: "none", wantEffort: "", wantTempKept: true, wantRole: "system"},
+		{model: "gpt-5", effort: "none", wantEffort: "minimal", wantTempKept: false, wantRole: "developer"},
+		{model: "gpt-5-2025-08-07", effort: "disabled", wantEffort: "minimal", wantTempKept: false, wantRole: "developer"},
+		{model: "gpt-5-mini", effort: "off", wantEffort: "minimal", wantTempKept: false, wantRole: "developer"},
+		{model: "gpt-5-nano", effort: "none", wantEffort: "minimal", wantTempKept: false, wantRole: "developer"},
+		{model: "gpt-5.1", effort: "none", wantEffort: "none", wantTempKept: false, wantRole: "developer"},
+		{model: "gpt-5.2-2026-01-15", effort: "off", wantEffort: "none", wantTempKept: false, wantRole: "developer"},
+		{model: "gpt-6", effort: "disabled", wantEffort: "none", wantTempKept: false, wantRole: "developer"},
+		{model: "gpt-5.1-codex", effort: "none", wantEffort: "low", wantTempKept: false, wantRole: "developer"},
+		{model: "gpt-5-pro", effort: "none", wantEffort: "", wantTempKept: false, wantRole: "developer"},
+		{model: "o1", effort: "none", wantEffort: "low", wantTempKept: false, wantRole: "developer"},
+		{model: "o1-mini", effort: "none", wantEffort: "", wantTempKept: false, wantRole: "developer"},
+		{model: "o1-preview", effort: "off", wantEffort: "", wantTempKept: false, wantRole: "developer"},
+		{model: "o3-mini", effort: "none", wantEffort: "low", wantTempKept: false, wantRole: "developer"},
+		{model: "o4-mini", effort: "disabled", wantEffort: "low", wantTempKept: false, wantRole: "developer"},
 	}
 
-	// GPT-5 normalizes "off" to "none".
-	captured = nil
-	_, err = adp.ChatCompletion(context.Background(), &domain.Deployment{
-		ID:          "dep-5",
-		GlobalModel: &domain.GlobalModel{ID: "openai/gpt-5-mini", Provider: domain.ProviderOpenAI, ModelName: "gpt-5-mini"},
-		Credential:  &domain.ProviderCredential{BaseURL: srv.URL, DecryptedAPIKey: "sk-test"},
-	}, &domain.CanonicalChatRequest{
-		Model:           "gpt-5-mini",
-		ReasoningEffort: "off",
-		Messages:        []domain.CanonicalMessage{{Role: "user", Content: "hi"}},
-	})
-	if err != nil {
-		t.Fatalf("gpt-5-mini failed: %v", err)
-	}
-	if captured["reasoning_effort"] != "none" {
-		t.Fatalf("expected reasoning_effort=none for gpt-5-mini with off, got %v", captured["reasoning_effort"])
+	for _, tc := range tests {
+		t.Run(tc.model+"_"+tc.effort, func(t *testing.T) {
+			captured = nil
+			_, err := adp.ChatCompletion(context.Background(), &domain.Deployment{
+				ID:          "dep-" + tc.model,
+				GlobalModel: &domain.GlobalModel{ID: "openai/" + tc.model, Provider: domain.ProviderOpenAI, ModelName: tc.model},
+				Credential:  &domain.ProviderCredential{BaseURL: srv.URL, DecryptedAPIKey: "sk-test"},
+			}, &domain.CanonicalChatRequest{
+				Model:           tc.model,
+				ReasoningEffort: tc.effort,
+				Temperature:     &temp,
+				Messages: []domain.CanonicalMessage{
+					{Role: "system", Content: "be concise"},
+					{Role: "user", Content: "hi"},
+				},
+			})
+			if err != nil {
+				t.Fatalf("%s failed: %v", tc.model, err)
+			}
+			gotEffort, hasEffort := captured["reasoning_effort"]
+			if tc.wantEffort == "" {
+				if hasEffort {
+					t.Fatalf("model=%s effort=%s: expected reasoning_effort omitted, got %v", tc.model, tc.effort, gotEffort)
+				}
+			} else if gotEffort != tc.wantEffort {
+				t.Fatalf("model=%s effort=%s: expected reasoning_effort=%q, got %v", tc.model, tc.effort, tc.wantEffort, gotEffort)
+			}
+			_, hasTemp := captured["temperature"]
+			if hasTemp != tc.wantTempKept {
+				t.Fatalf("model=%s: expected temperature present=%v, got %v", tc.model, tc.wantTempKept, hasTemp)
+			}
+			msgs, _ := captured["messages"].([]any)
+			if len(msgs) == 0 {
+				t.Fatalf("model=%s: missing messages", tc.model)
+			}
+			firstMsg, _ := msgs[0].(map[string]any)
+			if firstMsg["role"] != tc.wantRole {
+				t.Fatalf("model=%s: expected first message role=%q, got %v", tc.model, tc.wantRole, firstMsg["role"])
+			}
+		})
 	}
 }
 

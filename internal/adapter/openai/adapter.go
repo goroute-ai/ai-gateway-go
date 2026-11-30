@@ -72,7 +72,10 @@ func resolveModel(dep *domain.Deployment, resolved, requested string) string {
 }
 
 func isReasoningModel(model string) bool {
-	m := strings.ToLower(model)
+	m := strings.ToLower(strings.TrimSpace(model))
+	if strings.Contains(m, "-chat") {
+		return false
+	}
 	return strings.HasPrefix(m, "o1") ||
 		strings.HasPrefix(m, "o3") ||
 		strings.HasPrefix(m, "o4") ||
@@ -80,17 +83,54 @@ func isReasoningModel(model string) bool {
 		strings.HasPrefix(m, "gpt-6")
 }
 
-func supportsOpenAINoneReasoningEffort(model string) bool {
+func isGPT5Point1OrNewer(m string) bool {
+	if !strings.HasPrefix(m, "gpt-5.") {
+		return false
+	}
+	rest := m[len("gpt-5."):]
+	end := 0
+	for end < len(rest) && rest[end] >= '0' && rest[end] <= '9' {
+		end++
+	}
+	if end == 0 {
+		return false
+	}
+	minor, err := strconv.Atoi(rest[:end])
+	return err == nil && minor >= 1
+}
+
+// openAIDisabledReasoningEffort maps a disabled reasoning effort ("none"/"off"/"disabled")
+// to the lowest wire value accepted by OpenAI for each model family:
+//   - gpt-5.1+, gpt-6+ (non-codex, non-pro, non-chat): "none"
+//   - base gpt-5, gpt-5-mini, gpt-5-nano (non-pro, non-chat): "minimal"
+//   - gpt-5.*-codex, o1 (full), o3*, o4*: "low"
+//   - o1-mini, o1-preview, gpt-5*-pro, gpt-5*-chat*, non-reasoning models: "" (omitted)
+func openAIDisabledReasoningEffort(model string) string {
 	m := strings.ToLower(strings.TrimSpace(model))
-	return strings.HasPrefix(m, "gpt-5") || strings.HasPrefix(m, "gpt-6")
+	if !isReasoningModel(m) {
+		return ""
+	}
+	if strings.HasPrefix(m, "o1-mini") || strings.HasPrefix(m, "o1-preview") || strings.Contains(m, "-pro") {
+		return ""
+	}
+	if strings.Contains(m, "-codex") {
+		return "low"
+	}
+	if strings.HasPrefix(m, "o1") || strings.HasPrefix(m, "o3") || strings.HasPrefix(m, "o4") {
+		return "low"
+	}
+	if strings.HasPrefix(m, "gpt-6") || isGPT5Point1OrNewer(m) {
+		return "none"
+	}
+	if strings.HasPrefix(m, "gpt-5") {
+		return "minimal"
+	}
+	return ""
 }
 
 func mapOpenAIReasoningEffort(model, effort string) string {
 	if domain.IsReasoningEffortDisabled(effort) {
-		if supportsOpenAINoneReasoningEffort(model) {
-			return "none"
-		}
-		return ""
+		return openAIDisabledReasoningEffort(model)
 	}
 	switch strings.ToLower(strings.TrimSpace(effort)) {
 	case "max":
