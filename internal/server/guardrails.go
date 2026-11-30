@@ -150,32 +150,17 @@ func sanitizeGuardrailHeaders(r *http.Request) map[string]string {
 	return out
 }
 
-func guardrailActionSeverity(action string) int {
-	switch strings.ToLower(strings.TrimSpace(action)) {
-	case string(domain.GuardrailActionBlock):
-		return 3
-	case string(domain.GuardrailActionRedact):
-		return 2
-	case string(domain.GuardrailActionAudit):
-		return 1
-	default:
-		return 0
-	}
-}
-
 // setGuardrailActionHeader writes X-Gateway-Guardrail-Action while preserving higher-severity
 // actions (block > redact > audit) across input and output guardrail stages.
 func setGuardrailActionHeader(w http.ResponseWriter, action domain.GuardrailAction) {
 	if w == nil || action == "" {
 		return
 	}
-	next := string(action)
-	if existing := strings.TrimSpace(w.Header().Get("X-Gateway-Guardrail-Action")); existing != "" {
-		if guardrailActionSeverity(existing) > guardrailActionSeverity(next) {
-			return
-		}
+	existing := domain.GuardrailAction(strings.TrimSpace(w.Header().Get("X-Gateway-Guardrail-Action")))
+	promoted := domain.PromoteGuardrailAction(existing, action)
+	if promoted != "" {
+		w.Header().Set("X-Gateway-Guardrail-Action", string(promoted))
 	}
-	w.Header().Set("X-Gateway-Guardrail-Action", next)
 }
 
 func (s *GatewayServer) evaluateChatInputGuardrails(

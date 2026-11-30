@@ -414,8 +414,8 @@ func mergePipelineOutcomes(dst, src *PipelineOutcome) {
 	if src.Redacted {
 		dst.Redacted = true
 	}
-	if src.AppliedAction != "" && (dst.AppliedAction == "" || src.AppliedAction == domain.GuardrailActionBlock) {
-		dst.AppliedAction = src.AppliedAction
+	if src.AppliedAction != "" {
+		dst.AppliedAction = domain.PromoteGuardrailAction(dst.AppliedAction, src.AppliedAction)
 	}
 	if len(src.Violations) > 0 {
 		dst.Violations = append(dst.Violations, src.Violations...)

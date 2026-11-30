@@ -260,7 +260,7 @@ func (p *Pipeline) EvaluatePreCall(ctx context.Context, prc PipelineRequestConte
 		case domain.GuardrailDecisionModify:
 			if applyMutationsToChatRequest(req, res) {
 				outcome.Redacted = true
-				outcome.AppliedAction = domain.GuardrailActionRedact
+				outcome.AppliedAction = domain.PromoteGuardrailAction(outcome.AppliedAction, domain.GuardrailActionRedact)
 			}
 		}
 	}
@@ -323,7 +323,7 @@ func (p *Pipeline) EvaluatePostCall(ctx context.Context, prc PipelineRequestCont
 		case domain.GuardrailDecisionModify:
 			if applyMutationsToChatResponse(resp, res) {
 				outcome.Redacted = true
-				outcome.AppliedAction = domain.GuardrailActionRedact
+				outcome.AppliedAction = domain.PromoteGuardrailAction(outcome.AppliedAction, domain.GuardrailActionRedact)
 			}
 		}
 	}
@@ -353,7 +353,7 @@ func (p *Pipeline) EvaluateTexts(ctx context.Context, prc PipelineRequestContext
 				if redacted {
 					outTexts[i] = sanitized
 					outcome.Redacted = true
-					outcome.AppliedAction = domain.GuardrailActionRedact
+					outcome.AppliedAction = domain.PromoteGuardrailAction(outcome.AppliedAction, domain.GuardrailActionRedact)
 				}
 			}
 		} else {
@@ -468,7 +468,7 @@ func (p *Pipeline) evaluateResolvedDriversOnTexts(
 					if outTexts[i] != res.ModifiedTexts[i] {
 						outTexts[i] = res.ModifiedTexts[i]
 						outcome.Redacted = true
-						outcome.AppliedAction = domain.GuardrailActionRedact
+						outcome.AppliedAction = domain.PromoteGuardrailAction(outcome.AppliedAction, domain.GuardrailActionRedact)
 					}
 				}
 			}
@@ -695,7 +695,7 @@ func mergeLegacyOutcome(dst *PipelineOutcome, legacy *CheckOutcome) {
 		dst.Redacted = true
 	}
 	if legacy.AppliedAction != "" {
-		dst.AppliedAction = legacy.AppliedAction
+		dst.AppliedAction = domain.PromoteGuardrailAction(dst.AppliedAction, legacy.AppliedAction)
 	}
 	if len(legacy.Violations) > 0 {
 		dst.Violations = append(dst.Violations, legacy.Violations...)
@@ -727,8 +727,8 @@ func mergeDriverResult(dst *PipelineOutcome, res *domain.GuardrailEvalResult, sh
 		}
 	}
 	if shadow {
-		if len(res.Violations) > 0 && dst.AppliedAction == "" {
-			dst.AppliedAction = domain.GuardrailActionAudit
+		if len(res.Violations) > 0 {
+			dst.AppliedAction = domain.PromoteGuardrailAction(dst.AppliedAction, domain.GuardrailActionAudit)
 		}
 		return
 	}
@@ -736,19 +736,17 @@ func mergeDriverResult(dst *PipelineOutcome, res *domain.GuardrailEvalResult, sh
 	case domain.GuardrailDecisionBlock:
 		dst.Result.Decision = domain.GuardrailDecisionBlock
 		dst.Result.ErrorMessage = res.ErrorMessage
-		dst.AppliedAction = domain.GuardrailActionBlock
+		dst.AppliedAction = domain.PromoteGuardrailAction(dst.AppliedAction, domain.GuardrailActionBlock)
 	case domain.GuardrailDecisionModify:
 		if dst.Result.Decision != domain.GuardrailDecisionBlock {
 			dst.Result.Decision = domain.GuardrailDecisionModify
 		}
-		dst.AppliedAction = domain.GuardrailActionRedact
+		dst.AppliedAction = domain.PromoteGuardrailAction(dst.AppliedAction, domain.GuardrailActionRedact)
 	case domain.GuardrailDecisionFlag:
 		if dst.Result.Decision == domain.GuardrailDecisionAllow {
 			dst.Result.Decision = domain.GuardrailDecisionFlag
 		}
-		if dst.AppliedAction == "" {
-			dst.AppliedAction = domain.GuardrailActionAudit
-		}
+		dst.AppliedAction = domain.PromoteGuardrailAction(dst.AppliedAction, domain.GuardrailActionAudit)
 	}
 }
 

@@ -412,14 +412,14 @@ func evaluateToxicity(pol *domain.GuardrailPolicy, loggingOnly bool, text *strin
 	}
 
 	if loggingOnly {
-		outcome.AppliedAction = domain.GuardrailActionAudit
+		promoteOutcomeAction(outcome, domain.GuardrailActionAudit)
 		if score := computeToxicityRiskScore(matches, *text, false); score > outcome.RiskScore {
 			outcome.RiskScore = score
 		}
 		return nil
 	}
 
-	outcome.AppliedAction = action
+	promoteOutcomeAction(outcome, action)
 	if action == domain.GuardrailActionBlock {
 		outcome.RiskScore = 10.0
 		if isOutput {
