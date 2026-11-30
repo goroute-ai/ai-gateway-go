@@ -6,8 +6,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"sort"
 	"strings"
@@ -344,12 +346,8 @@ func applyRedactedArgumentMap(arguments map[string]any, cloned *any) bool {
 	if !ok {
 		return false
 	}
-	for k := range arguments {
-		delete(arguments, k)
-	}
-	for k, v := range redactedMap {
-		arguments[k] = v
-	}
+	clear(arguments)
+	maps.Copy(arguments, redactedMap)
 	return true
 }
 
@@ -410,7 +408,7 @@ func cloneJSONValueForLeafEditStrict(val any) (any, error) {
 		return nil, err
 	}
 	if err := dec.Decode(&struct{}{}); err != io.EOF {
-		return nil, fmt.Errorf("unexpected trailing JSON token")
+		return nil, errors.New("unexpected trailing JSON token")
 	}
 	return out, nil
 }
@@ -419,19 +417,23 @@ func cloneJSONValueForLeafEditStrict(val any) (any, error) {
 // remains a valid JSON number literal, or into a safe JSON string (e.g. "[REDACTED_CARD]")
 // when replaced with redaction text so output always marshals to valid JSON.
 func coerceRedactedJSONNumber(next string) any {
-	if strings.TrimSpace(next) == next && next != "" {
-		dec := json.NewDecoder(strings.NewReader(next))
-		dec.UseNumber()
-		var parsed any
-		if err := dec.Decode(&parsed); err == nil {
-			if num, ok := parsed.(json.Number); ok {
-				if err := dec.Decode(&struct{}{}); err == io.EOF {
-					return num
-				}
-			}
-		}
+	if next == "" || strings.TrimSpace(next) != next {
+		return next
 	}
-	return next
+	dec := json.NewDecoder(strings.NewReader(next))
+	dec.UseNumber()
+	var parsed any
+	if err := dec.Decode(&parsed); err != nil {
+		return next
+	}
+	num, ok := parsed.(json.Number)
+	if !ok {
+		return next
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		return next
+	}
+	return num
 }
 
 func collectJSONScalarLeaves(val any, texts *[]string, setters *[]func(string)) {
