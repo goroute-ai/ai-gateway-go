@@ -632,6 +632,26 @@ func populateChatResultFromHeaders(res *ChatResult, hdr http.Header) {
 	if v := strings.TrimSpace(hdr.Get("X-Gateway-Cache")); v != "" {
 		res.CacheStatus = v
 	}
+	if v := strings.TrimSpace(hdr.Get("X-Gateway-Cache-Type")); v != "" {
+		res.CacheType = v
+	}
+	if v := strings.TrimSpace(hdr.Get("X-Gateway-Cache-Similarity")); v != "" {
+		if f, err := strconv.ParseFloat(v, 64); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) && f > 0 && f <= 1.0 {
+			res.CacheSimilarity = f
+		}
+	}
+	if v := strings.TrimSpace(hdr.Get("X-Gateway-Guardrail-Action")); v != "" {
+		res.GuardrailAction = v
+		if strings.EqualFold(v, "redact") {
+			res.GuardrailRedacted = true
+		}
+	}
+	if strings.EqualFold(strings.TrimSpace(hdr.Get("X-Gateway-Output-Redacted")), "true") {
+		res.GuardrailRedacted = true
+	}
+	if v := strings.TrimSpace(hdr.Get("X-Gateway-Pricing-Status")); v != "" {
+		res.PricingStatus = v
+	}
 	if v := strings.TrimSpace(hdr.Get("X-Gateway-Route-Reason")); v != "" {
 		res.RouteReason = v
 	}
