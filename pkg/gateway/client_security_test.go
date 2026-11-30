@@ -260,3 +260,50 @@ func TestLoopbackModelEntryDoesNotOpenArbitraryLocalhostSSRF(t *testing.T) {
 		require.Error(t, syncErr, "arbitrary loopback HTTP port must remain blocked by SSRF policy")
 	}
 }
+
+func TestPreRouterTargetGroupEnforcesAllowedModelsRBAC(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	gw, err := gateway.New(
+		gateway.WithSilentLogs(),
+		gateway.WithDemoMocksIfEnvMissing(),
+		gateway.WithModelList(
+			gateway.ModelEntry{ModelName: "cheap-tier", Model: "openai/gpt-4.1-mini"},
+			gateway.ModelEntry{ModelName: "expensive-tier", Model: "anthropic/claude-sonnet-4-20250514"},
+		),
+		gateway.WithPreRouter("smart-route", gateway.PreRouterFunc(func(_ context.Context, _ string, req gateway.ChatRequest) (string, string, float64, error) {
+			for _, m := range req.Messages {
+				if strings.Contains(strings.ToLower(m.Content), "escalate") {
+					return "expensive-tier", "rule:escalate", 0.9, nil
+				}
+			}
+			return "cheap-tier", "rule:cheap", 0.1, nil
+		})),
+	)
+	require.NoError(t, err)
+	defer gw.Close()
+
+	vk, err := gw.CreateVirtualKey(ctx, gateway.VirtualKeyRequest{
+		Name:          "restricted-prerouter-key",
+		Role:          "developer",
+		AllowedModels: []string{"router/smart-route", "cheap-tier"},
+	})
+	require.NoError(t, err)
+
+	scoped := gw.WithKey(vk.Key)
+
+	// Allowed resolved target group succeeds.
+	okRes, err := scoped.Chat(ctx, "router/smart-route", "simple hello")
+	require.NoError(t, err)
+	assert.NotEmpty(t, okRes.Content)
+
+	// Unauthorized resolved target group must fail closed with HTTP 403 for both sync and streaming requests.
+	_, err = scoped.Chat(ctx, "router/smart-route", "please escalate this prompt")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "403")
+
+	_, err = scoped.StreamChat(ctx, "router/smart-route", "please escalate this stream", nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "403")
+}
