@@ -96,6 +96,7 @@ func TestCORSMiddleware(t *testing.T) {
 			"X-Gateway-Cost-Micros",
 			"X-Gateway-Cache",
 			"X-Gateway-Guardrail-Action",
+			"X-Gateway-Output-Redacted",
 			"X-Gateway-Pricing-Status",
 			"X-Trace-Id",
 			"traceparent",

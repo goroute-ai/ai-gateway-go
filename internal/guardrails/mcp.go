@@ -105,7 +105,8 @@ func (e *Engine) ScanMCPToolDiscovery(tool *domain.MCPTool) error {
 	return nil
 }
 
-// EvaluateMCPToolCall inspects tool invocation arguments against organization guardrails.
+// EvaluateMCPToolCall inspects tool invocation arguments against organization guardrails
+// by walking JSON string leaves so redactions never corrupt JSON syntax, numbers, or keys.
 func (e *Engine) EvaluateMCPToolCall(
 	ctx context.Context,
 	orgID string,
@@ -121,11 +122,11 @@ func (e *Engine) EvaluateMCPToolCall(
 	if err != nil {
 		return nil, policyUnavailableError()
 	}
-	if pol == nil {
+	if pol == nil || len(arguments) == 0 {
 		return outcome, nil
 	}
 
-	argsBytes, err := json.Marshal(arguments)
+	cloned, texts, setters, err := extractEditableJSONStringLeavesStrict(arguments)
 	if err != nil {
 		return nil, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
@@ -134,21 +135,22 @@ func (e *Engine) EvaluateMCPToolCall(
 			Message:    fmt.Sprintf("Failed to serialize arguments for tool %q for guardrail evaluation", toolName),
 		}
 	}
-
-	probe := &domain.CanonicalChatRequest{
-		Messages: []domain.CanonicalMessage{{
-			Role:    "user",
-			Content: string(argsBytes),
-		}},
-	}
-	outcome, err = e.EvaluateInputWithPolicy(ctx, pol, probe)
-	if err != nil {
-		return outcome, err
+	if len(texts) == 0 {
+		return outcome, nil
 	}
 
-	if outcome != nil && outcome.Redacted && arguments != nil {
-		var redactedMap map[string]any
-		if err := json.Unmarshal([]byte(probe.Messages[0].Content), &redactedMap); err != nil {
+	loggingOnly := pol.EffectiveMode() == domain.GuardrailModeLoggingOnly
+	useCache := !useUncachedPatterns(ctx)
+	for i := range texts {
+		if err := evaluateLocalInputField(pol, loggingOnly, useCache, &texts[i], outcome); err != nil {
+			return outcome, err
+		}
+	}
+
+	if outcome.Redacted && cloned != nil {
+		applyLeafUpdates(setters, texts)
+		redactedMap, ok := (*cloned).(map[string]any)
+		if !ok {
 			return outcome, &domain.GatewayError{
 				StatusCode: http.StatusBadRequest,
 				Type:       domain.ErrorTypeInvalidRequest,
@@ -167,7 +169,8 @@ func (e *Engine) EvaluateMCPToolCall(
 	return outcome, nil
 }
 
-// EvaluateMCPToolResult inspects and optionally redacts sensitive tool execution results.
+// EvaluateMCPToolResult inspects and optionally redacts sensitive tool execution results
+// by walking JSON string leaves so redactions preserve JSON structure, numbers, and keys.
 func (e *Engine) EvaluateMCPToolResult(
 	ctx context.Context,
 	orgID string,
@@ -189,7 +192,7 @@ func (e *Engine) EvaluateMCPToolResult(
 		return outcome, result, nil
 	}
 
-	resultBytes, err := json.Marshal(result)
+	cloned, texts, setters, err := extractEditableJSONStringLeavesStrict(result)
 	if err != nil {
 		return nil, nil, &domain.GatewayError{
 			StatusCode: http.StatusBadGateway,
@@ -198,24 +201,21 @@ func (e *Engine) EvaluateMCPToolResult(
 			Message:    "Failed to serialize tool result for guardrail evaluation",
 		}
 	}
-	resultStr := string(resultBytes)
-	loggingOnly := pol.EffectiveMode() == domain.GuardrailModeLoggingOnly
-
-	if err := evaluateLocalOutputField(pol, loggingOnly, !useUncachedPatterns(ctx), &resultStr, outcome); err != nil {
-		return outcome, nil, err
+	if len(texts) == 0 {
+		return outcome, result, nil
 	}
 
-	if outcome.Redacted {
-		var unmarshaled any
-		if err := json.Unmarshal([]byte(resultStr), &unmarshaled); err != nil {
-			return outcome, nil, &domain.GatewayError{
-				StatusCode: http.StatusBadGateway,
-				Type:       domain.ErrorTypeServer,
-				Code:       "guardrail_redaction_failed",
-				Message:    "Failed to reconstruct tool result after guardrail redaction",
-			}
+	loggingOnly := pol.EffectiveMode() == domain.GuardrailModeLoggingOnly
+	useCache := !useUncachedPatterns(ctx)
+	for i := range texts {
+		if err := evaluateLocalOutputField(pol, loggingOnly, useCache, &texts[i], outcome); err != nil {
+			return outcome, nil, err
 		}
-		return outcome, unmarshaled, nil
+	}
+
+	if outcome.Redacted && cloned != nil {
+		applyLeafUpdates(setters, texts)
+		return outcome, *cloned, nil
 	}
 
 	return outcome, result, nil
@@ -328,9 +328,17 @@ func (p *Pipeline) EvaluateMCPToolResult(
 }
 
 func extractEditableJSONStringLeaves(current any) (*any, []string, []func(string)) {
-	cloned, ok := cloneJSONValueForLeafEdit(current)
-	if !ok {
+	root, texts, setters, err := extractEditableJSONStringLeavesStrict(current)
+	if err != nil {
 		return nil, nil, nil
+	}
+	return root, texts, setters
+}
+
+func extractEditableJSONStringLeavesStrict(current any) (*any, []string, []func(string), error) {
+	cloned, err := cloneJSONValueForLeafEditStrict(current)
+	if err != nil {
+		return nil, nil, nil, err
 	}
 	root := cloned
 	var texts []string
@@ -340,10 +348,10 @@ func extractEditableJSONStringLeaves(current any) (*any, []string, []func(string
 			texts = append(texts, strVal)
 			setters = append(setters, func(next string) { root = next })
 		}
-		return &root, texts, setters
+		return &root, texts, setters, nil
 	}
 	collectJSONStringLeaves(root, &texts, &setters)
-	return &root, texts, setters
+	return &root, texts, setters, nil
 }
 
 func applyLeafUpdates(setters []func(string), updated []string) {
@@ -352,29 +360,16 @@ func applyLeafUpdates(setters []func(string), updated []string) {
 	}
 }
 
-func cloneJSONValueForLeafEdit(val any) (any, bool) {
-	switch v := val.(type) {
-	case string, map[string]any, []any, []string:
-		b, err := json.Marshal(v)
-		if err != nil {
-			return nil, false
-		}
-		var out any
-		if err := json.Unmarshal(b, &out); err != nil {
-			return nil, false
-		}
-		return out, true
-	default:
-		b, err := json.Marshal(v)
-		if err != nil {
-			return nil, false
-		}
-		var out any
-		if err := json.Unmarshal(b, &out); err != nil {
-			return nil, false
-		}
-		return out, true
+func cloneJSONValueForLeafEditStrict(val any) (any, error) {
+	b, err := json.Marshal(val)
+	if err != nil {
+		return nil, err
 	}
+	var out any
+	if err := json.Unmarshal(b, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func collectJSONStringLeaves(val any, texts *[]string, setters *[]func(string)) {
