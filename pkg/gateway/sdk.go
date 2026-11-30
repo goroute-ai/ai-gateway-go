@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/goroute-ai/ai-gateway-go/internal/a2a"
@@ -243,7 +244,7 @@ func WithGuardrailScanner(name string, scanner GuardrailScanner, opts ...Guardra
 //     `WithConfigFile(...)`, and/or standard environment variables (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `OLLAMA_HOST`/`OLLAMA_API_KEY`, `GEMINI_API_KEY`, `GOOGLE_API_KEY`).
 func New(opts ...Option) (*Client, error) {
 	cc := &clientConfig{
-		httpClient: http.DefaultClient,
+		httpClient: defaultSDKHTTPClient,
 	}
 	for _, opt := range opts {
 		opt(cc)
@@ -684,7 +685,7 @@ func NewClient(baseURL, apiKey string) *Client {
 		baseURL:    strings.TrimRight(strings.TrimSpace(baseURL), "/"),
 		apiKey:     cleanKey,
 		masterKey:  cleanKey,
-		httpClient: http.DefaultClient,
+		httpClient: defaultSDKHTTPClient,
 	}
 }
 
@@ -1567,6 +1568,29 @@ func (c *Client) adminKey() string {
 		return c.masterKey
 	}
 	return c.apiKey
+}
+
+var defaultSDKHTTPClient = newDefaultSDKHTTPClient()
+
+func newDefaultSDKHTTPClient() *http.Client {
+	var transport *http.Transport
+	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
+		transport = base.Clone()
+	} else {
+		transport = &http.Transport{}
+	}
+	transport.DialContext = (&net.Dialer{
+		Timeout:   10 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}).DialContext
+	transport.TLSHandshakeTimeout = 10 * time.Second
+	transport.ResponseHeaderTimeout = 60 * time.Second
+	transport.ExpectContinueTimeout = 1 * time.Second
+	transport.IdleConnTimeout = 90 * time.Second
+	return &http.Client{
+		Transport: transport,
+		Timeout:   0,
+	}
 }
 
 func generateEphemeralAdminKey() (string, error) {
