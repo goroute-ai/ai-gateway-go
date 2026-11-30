@@ -335,6 +335,32 @@ const (
 	GuardrailActionAudit  GuardrailAction = "audit"
 )
 
+// Severity returns the enforcement precedence rank of a guardrail action
+// (block=3 > redact=2 > audit=1 > unknown/empty=0).
+func (a GuardrailAction) Severity() int {
+	switch strings.ToLower(strings.TrimSpace(string(a))) {
+	case string(GuardrailActionBlock):
+		return 3
+	case string(GuardrailActionRedact):
+		return 2
+	case string(GuardrailActionAudit):
+		return 1
+	default:
+		return 0
+	}
+}
+
+// PromoteGuardrailAction returns the higher-severity action between current and next.
+func PromoteGuardrailAction(current, next GuardrailAction) GuardrailAction {
+	if strings.TrimSpace(string(next)) == "" {
+		return current
+	}
+	if strings.TrimSpace(string(current)) == "" || next.Severity() > current.Severity() {
+		return next
+	}
+	return current
+}
+
 // GuardrailMode controls whether a guardrail policy enforces actions or only logs violations.
 type GuardrailMode string
 

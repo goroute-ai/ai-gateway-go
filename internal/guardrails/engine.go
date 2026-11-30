@@ -154,6 +154,13 @@ type CheckOutcome struct {
 	RiskScore     float64
 }
 
+func promoteOutcomeAction(outcome *CheckOutcome, action domain.GuardrailAction) {
+	if outcome == nil {
+		return
+	}
+	outcome.AppliedAction = domain.PromoteGuardrailAction(outcome.AppliedAction, action)
+}
+
 // Engine evaluates input prompts and output completions against an Organization's GuardrailPolicy.
 type Engine struct {
 	repo storage.Repository
@@ -241,10 +248,10 @@ func checkPromptInjection(pol *domain.GuardrailPolicy, loggingOnly bool, text st
 				action = domain.GuardrailActionBlock
 			}
 			if loggingOnly {
-				outcome.AppliedAction = domain.GuardrailActionAudit
+				promoteOutcomeAction(outcome, domain.GuardrailActionAudit)
 				continue
 			}
-			outcome.AppliedAction = action
+			promoteOutcomeAction(outcome, action)
 			if action == domain.GuardrailActionBlock {
 				return &domain.GatewayError{
 					StatusCode: http.StatusBadRequest,
@@ -279,10 +286,10 @@ func checkBlockedPatterns(pol *domain.GuardrailPolicy, loggingOnly, useCache boo
 		if re.MatchString(text) {
 			outcome.Violations = append(outcome.Violations, "blocked_pattern:"+pat)
 			if loggingOnly {
-				outcome.AppliedAction = domain.GuardrailActionAudit
+				promoteOutcomeAction(outcome, domain.GuardrailActionAudit)
 				continue
 			}
-			outcome.AppliedAction = domain.GuardrailActionBlock
+			promoteOutcomeAction(outcome, domain.GuardrailActionBlock)
 			if isOutput {
 				return &domain.GatewayError{
 					StatusCode: http.StatusBadGateway,
@@ -339,10 +346,10 @@ func evaluateLocalInputField(pol *domain.GuardrailPolicy, loggingOnly, useCache 
 		if kwTrim != "" && strings.Contains(lower, strings.ToLower(kwTrim)) {
 			outcome.Violations = append(outcome.Violations, "blocked_keyword:"+kwTrim)
 			if loggingOnly {
-				outcome.AppliedAction = domain.GuardrailActionAudit
+				promoteOutcomeAction(outcome, domain.GuardrailActionAudit)
 				continue
 			}
-			outcome.AppliedAction = domain.GuardrailActionBlock
+			promoteOutcomeAction(outcome, domain.GuardrailActionBlock)
 			return &domain.GatewayError{
 				StatusCode: http.StatusBadRequest,
 				Type:       domain.ErrorTypeInvalidRequest,
@@ -370,9 +377,9 @@ func evaluateLocalInputField(pol *domain.GuardrailPolicy, loggingOnly, useCache 
 			action = domain.GuardrailActionRedact
 		}
 		if loggingOnly {
-			outcome.AppliedAction = domain.GuardrailActionAudit
+			promoteOutcomeAction(outcome, domain.GuardrailActionAudit)
 		} else {
-			outcome.AppliedAction = action
+			promoteOutcomeAction(outcome, action)
 			if action == domain.GuardrailActionBlock {
 				return &domain.GatewayError{
 					StatusCode: http.StatusBadRequest,
@@ -396,9 +403,9 @@ func evaluateLocalInputField(pol *domain.GuardrailPolicy, loggingOnly, useCache 
 			action = domain.GuardrailActionRedact
 		}
 		if loggingOnly {
-			outcome.AppliedAction = domain.GuardrailActionAudit
+			promoteOutcomeAction(outcome, domain.GuardrailActionAudit)
 		} else {
-			outcome.AppliedAction = action
+			promoteOutcomeAction(outcome, action)
 			if action == domain.GuardrailActionBlock {
 				return &domain.GatewayError{
 					StatusCode: http.StatusBadRequest,
@@ -477,10 +484,10 @@ func evaluateLocalOutputField(pol *domain.GuardrailPolicy, loggingOnly, useCache
 		if kwTrim != "" && strings.Contains(lower, strings.ToLower(kwTrim)) {
 			outcome.Violations = append(outcome.Violations, "blocked_keyword:"+kwTrim)
 			if loggingOnly {
-				outcome.AppliedAction = domain.GuardrailActionAudit
+				promoteOutcomeAction(outcome, domain.GuardrailActionAudit)
 				continue
 			}
-			outcome.AppliedAction = domain.GuardrailActionBlock
+			promoteOutcomeAction(outcome, domain.GuardrailActionBlock)
 			return &domain.GatewayError{
 				StatusCode: http.StatusBadGateway,
 				Type:       domain.ErrorTypeServer,
@@ -511,9 +518,9 @@ func evaluateLocalOutputField(pol *domain.GuardrailPolicy, loggingOnly, useCache
 			action = domain.GuardrailActionRedact
 		}
 		if loggingOnly {
-			outcome.AppliedAction = domain.GuardrailActionAudit
+			promoteOutcomeAction(outcome, domain.GuardrailActionAudit)
 		} else {
-			outcome.AppliedAction = action
+			promoteOutcomeAction(outcome, action)
 			if action == domain.GuardrailActionBlock {
 				return &domain.GatewayError{
 					StatusCode: http.StatusBadGateway,
@@ -540,9 +547,9 @@ func evaluateLocalOutputField(pol *domain.GuardrailPolicy, loggingOnly, useCache
 			action = domain.GuardrailActionRedact
 		}
 		if loggingOnly {
-			outcome.AppliedAction = domain.GuardrailActionAudit
+			promoteOutcomeAction(outcome, domain.GuardrailActionAudit)
 		} else {
-			outcome.AppliedAction = action
+			promoteOutcomeAction(outcome, action)
 			if action == domain.GuardrailActionBlock {
 				return &domain.GatewayError{
 					StatusCode: http.StatusBadGateway,

@@ -343,7 +343,7 @@ func (r *StreamRedactor) mergeOutcome(sub *CheckOutcome) {
 	}
 	r.outcome.Violations = append(r.outcome.Violations, sub.Violations...)
 	if sub.AppliedAction != "" {
-		r.outcome.AppliedAction = sub.AppliedAction
+		r.outcome.AppliedAction = domain.PromoteGuardrailAction(r.outcome.AppliedAction, sub.AppliedAction)
 	}
 	if sub.Redacted && !r.loggingOnly {
 		r.outcome.Redacted = true
