@@ -462,3 +462,215 @@ func TestWithGuardrailScanner_MultiTenantGlobalAndScopedOrg(t *testing.T) {
 	assert.Equal(t, int32(2), globalCalls.Load())
 	assert.Equal(t, int32(1), defaultOrgOnlyCalls.Load())
 }
+
+func newChunkedStreamOpenAIServer(t *testing.T, chunks []string) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		flusher, _ := w.(http.Flusher)
+		for i, text := range chunks {
+			delta := map[string]any{"content": text}
+			if i == 0 {
+				delta["role"] = "assistant"
+			}
+			frame := map[string]any{
+				"id":      "chatcmpl-chunked",
+				"object":  "chat.completion.chunk",
+				"created": time.Now().Unix(),
+				"model":   "test-model",
+				"choices": []map[string]any{
+					{"index": 0, "delta": delta},
+				},
+			}
+			b, _ := json.Marshal(frame)
+			_, _ = w.Write([]byte("data: " + string(b) + "\n\n"))
+			if flusher != nil {
+				flusher.Flush()
+			}
+		}
+		doneFrame := map[string]any{
+			"id":      "chatcmpl-chunked",
+			"object":  "chat.completion.chunk",
+			"created": time.Now().Unix(),
+			"model":   "test-model",
+			"choices": []map[string]any{
+				{"index": 0, "delta": map[string]any{}, "finish_reason": "stop"},
+			},
+			"usage": map[string]any{"prompt_tokens": 5, "completion_tokens": 12, "total_tokens": 17},
+		}
+		b, _ := json.Marshal(doneFrame)
+		_, _ = w.Write([]byte("data: " + string(b) + "\n\n"))
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestWithGuardrailScanner_StreamPostCallBlockRedactAndAudit(t *testing.T) {
+	t.Parallel()
+
+	t.Run("clean_stream_triggers_post_call_audit", func(t *testing.T) {
+		t.Parallel()
+		srv := newChunkedStreamOpenAIServer(t, []string{"Hello ", "safe ", "world."})
+
+		var postCalls atomic.Int32
+		scanner := gateway.GuardrailScannerFunc(func(_ context.Context, req gateway.GuardrailScanRequest) (gateway.GuardrailScanResult, error) {
+			if req.Hook == gateway.GuardrailHookPostCall {
+				postCalls.Add(1)
+			}
+			return gateway.GuardrailScanResult{Decision: gateway.GuardrailDecisionAllow}, nil
+		})
+
+		client, err := gateway.New(
+			gateway.WithSilentLogs(),
+			gateway.WithModelList(gateway.ModelEntry{
+				ModelName: "test-model",
+				Model:     "openai/gpt-4o-mini",
+				APIKey:    "sk-test",
+				APIBase:   srv.URL + "/v1",
+			}),
+			gateway.WithGuardrailScanner("stream-audit", scanner,
+				gateway.WithGuardrailHooks(gateway.GuardrailHookPostCall),
+			),
+		)
+		require.NoError(t, err)
+		defer client.Close()
+
+		res, err := client.StreamChat(t.Context(), "test-model", "hi", nil)
+		require.NoError(t, err)
+		assert.Equal(t, "Hello safe world.", res.Content)
+		assert.GreaterOrEqual(t, postCalls.Load(), int32(1))
+	})
+
+	t.Run("mid_stream_split_secret_blocked_without_leak", func(t *testing.T) {
+		t.Parallel()
+		prefix := strings.Repeat("safe output sentence. ", 15) // > 256 bytes so first window flushes
+		srv := newChunkedStreamOpenAIServer(t, []string{prefix, "leak ", "TOP_SEC", "RET_VALUE_999", " tail"})
+
+		scanner := gateway.GuardrailScannerFunc(func(_ context.Context, req gateway.GuardrailScanRequest) (gateway.GuardrailScanResult, error) {
+			for _, txt := range req.Texts {
+				if strings.Contains(txt, "TOP_SECRET_VALUE_999") {
+					return gateway.GuardrailScanResult{
+						Decision:   gateway.GuardrailDecisionBlock,
+						Violations: []string{"dlp.secret"},
+						Reason:     "secret detected in streamed output",
+					}, nil
+				}
+			}
+			return gateway.GuardrailScanResult{Decision: gateway.GuardrailDecisionAllow}, nil
+		})
+
+		client, err := gateway.New(
+			gateway.WithSilentLogs(),
+			gateway.WithModelList(gateway.ModelEntry{
+				ModelName: "test-model",
+				Model:     "openai/gpt-4o-mini",
+				APIKey:    "sk-test",
+				APIBase:   srv.URL + "/v1",
+			}),
+			gateway.WithGuardrailScanner("stream-dlp-block", scanner,
+				gateway.WithGuardrailHooks(gateway.GuardrailHookPostCall),
+			),
+		)
+		require.NoError(t, err)
+		defer client.Close()
+
+		var received strings.Builder
+		res, err := client.StreamChat(t.Context(), "test-model", "tell me", func(delta string) error {
+			received.WriteString(delta)
+			return nil
+		})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "secret detected in streamed output")
+		assert.NotContains(t, received.String(), "TOP_SECRET_VALUE_999")
+		if res != nil {
+			assert.NotContains(t, res.Content, "TOP_SECRET_VALUE_999")
+		}
+	})
+
+	t.Run("stream_post_call_modify_redacts_before_emit", func(t *testing.T) {
+		t.Parallel()
+		srv := newChunkedStreamOpenAIServer(t, []string{"Token is ", "TOK_", "SENSITIVE_42", "."})
+
+		scanner := gateway.GuardrailScannerFunc(func(_ context.Context, req gateway.GuardrailScanRequest) (gateway.GuardrailScanResult, error) {
+			modified := make([]string, len(req.Texts))
+			changed := false
+			for i, txt := range req.Texts {
+				repl := strings.ReplaceAll(txt, "TOK_SENSITIVE_42", "[REDACTED]")
+				if repl != txt {
+					changed = true
+				}
+				modified[i] = repl
+			}
+			if changed {
+				return gateway.GuardrailScanResult{
+					Decision:      gateway.GuardrailDecisionModify,
+					ModifiedTexts: modified,
+					Violations:    []string{"dlp.token"},
+				}, nil
+			}
+			return gateway.GuardrailScanResult{Decision: gateway.GuardrailDecisionAllow}, nil
+		})
+
+		client, err := gateway.New(
+			gateway.WithSilentLogs(),
+			gateway.WithModelList(gateway.ModelEntry{
+				ModelName: "test-model",
+				Model:     "openai/gpt-4o-mini",
+				APIKey:    "sk-test",
+				APIBase:   srv.URL + "/v1",
+			}),
+			gateway.WithGuardrailScanner("stream-redactor", scanner,
+				gateway.WithGuardrailHooks(gateway.GuardrailHookPostCall),
+			),
+		)
+		require.NoError(t, err)
+		defer client.Close()
+
+		res, err := client.StreamChat(t.Context(), "test-model", "show token", nil)
+		require.NoError(t, err)
+		assert.Equal(t, "Token is [REDACTED].", res.Content)
+	})
+
+	t.Run("logging_only_shadow_runs_on_stream_without_blocking", func(t *testing.T) {
+		t.Parallel()
+		srv := newChunkedStreamOpenAIServer(t, []string{"Shadow ", "flagged ", "content"})
+
+		var shadowCalls atomic.Int32
+		scanner := gateway.GuardrailScannerFunc(func(_ context.Context, req gateway.GuardrailScanRequest) (gateway.GuardrailScanResult, error) {
+			if req.Hook == gateway.GuardrailHookPostCall {
+				shadowCalls.Add(1)
+				return gateway.GuardrailScanResult{
+					Decision:   gateway.GuardrailDecisionBlock,
+					Violations: []string{"shadow.notice"},
+					Reason:     "shadow only",
+				}, nil
+			}
+			return gateway.GuardrailScanResult{Decision: gateway.GuardrailDecisionAllow}, nil
+		})
+
+		client, err := gateway.New(
+			gateway.WithSilentLogs(),
+			gateway.WithModelList(gateway.ModelEntry{
+				ModelName: "test-model",
+				Model:     "openai/gpt-4o-mini",
+				APIKey:    "sk-test",
+				APIBase:   srv.URL + "/v1",
+			}),
+			gateway.WithGuardrailScanner("stream-shadow", scanner,
+				gateway.WithGuardrailHooks(gateway.GuardrailHookLoggingOnly),
+			),
+		)
+		require.NoError(t, err)
+		defer client.Close()
+
+		res, err := client.StreamChat(t.Context(), "test-model", "hello", nil)
+		require.NoError(t, err)
+		assert.Equal(t, "Shadow flagged content", res.Content)
+		assert.GreaterOrEqual(t, shadowCalls.Load(), int32(1))
+	})
+}

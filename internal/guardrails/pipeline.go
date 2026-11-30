@@ -435,6 +435,84 @@ func (p *Pipeline) EvaluateTexts(ctx context.Context, prc PipelineRequestContext
 	return outTexts, outcome, nil
 }
 
+// HasEnforcingDriver reports whether any resolved guardrail runs in enforcing
+// (non-logging_only) mode for the given hook.
+func HasEnforcingDriver(resolved []ResolvedGuardrail, hook domain.GuardrailHook) bool {
+	for _, rg := range resolved {
+		if rg.Definition != nil && !isLoggingOnlyDefinition(rg.Definition, hook) {
+			return true
+		}
+	}
+	return false
+}
+
+// EvaluatePostCallDrivers evaluates pre-resolved Layer 1 post_call drivers against texts
+// without re-running the Layer 0 built-in Engine (used by streaming guardrail sessions
+// where StreamRedactor already enforces Layer 0 policies).
+func (p *Pipeline) EvaluatePostCallDrivers(
+	ctx context.Context,
+	prc PipelineRequestContext,
+	resolved []ResolvedGuardrail,
+	texts []string,
+) ([]string, *PipelineOutcome, error) {
+	outTexts := slices.Clone(texts)
+	outcome := &PipelineOutcome{
+		Result: &domain.GuardrailEvalResult{Decision: domain.GuardrailDecisionAllow},
+	}
+	if p == nil || len(resolved) == 0 || len(outTexts) == 0 {
+		return outTexts, outcome, nil
+	}
+	for _, rg := range resolved {
+		evalIn := &domain.GuardrailEvalInput{
+			Direction:      domain.GuardrailDirectionOutput,
+			Hook:           domain.GuardrailHookPostCall,
+			RequestID:      prc.RequestID,
+			TraceID:        prc.TraceID,
+			OrgID:          prc.OrgID,
+			TeamID:         prc.TeamID,
+			VirtualKeyID:   prc.VirtualKeyID,
+			EndUserID:      prc.EndUserID,
+			Model:          prc.Model,
+			Tags:           slices.Clone(prc.Tags),
+			Texts:          slices.Clone(outTexts),
+			RequestHeaders: cloneStringMap(prc.RequestHeaders),
+			Metadata:       cloneConfigMap(prc.Metadata),
+		}
+		res, evalErr := p.evaluateResolvedDriver(ctx, prc, domain.GuardrailHookPostCall, rg, evalIn)
+		if evalErr != nil {
+			outcome.Result.Decision = domain.GuardrailDecisionBlock
+			outcome.Result.ErrorMessage = evalErr.Error()
+			return outTexts, outcome, evalErr
+		}
+		if res == nil {
+			continue
+		}
+		shadow := isLoggingOnlyDefinition(rg.Definition, domain.GuardrailHookPostCall)
+		mergeDriverResult(outcome, res, shadow)
+		if p.auditHook != nil && len(res.Violations) > 0 {
+			p.auditHook(ctx, domain.GuardrailHookPostCall, prc, res)
+		}
+		if shadow {
+			continue
+		}
+		switch res.Decision {
+		case domain.GuardrailDecisionBlock:
+			return outTexts, outcome, newBlockedGatewayError(domain.GuardrailHookPostCall, rg.Definition.Name, res)
+		case domain.GuardrailDecisionModify:
+			if len(res.ModifiedTexts) > 0 {
+				for i := 0; i < len(outTexts) && i < len(res.ModifiedTexts); i++ {
+					if outTexts[i] != res.ModifiedTexts[i] {
+						outTexts[i] = res.ModifiedTexts[i]
+						outcome.Redacted = true
+						outcome.AppliedAction = domain.GuardrailActionRedact
+					}
+				}
+			}
+		}
+	}
+	return outTexts, outcome, nil
+}
+
 // EvaluateDriver executes a single ResolvedGuardrail against evalIn (used by admin simulator and pipeline).
 func (p *Pipeline) EvaluateDriver(
 	ctx context.Context,
