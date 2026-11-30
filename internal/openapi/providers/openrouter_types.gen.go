@@ -109,6 +109,7 @@ type OpenRouterPromptTokensDetails struct {
 // OpenRouterReasoningConfig defines model for OpenRouterReasoningConfig.
 type OpenRouterReasoningConfig struct {
 	Effort    *string `json:"effort,omitempty"`
+	Enabled   *bool   `json:"enabled,omitempty"`
 	Exclude   *bool   `json:"exclude,omitempty"`
 	MaxTokens *int    `json:"max_tokens,omitempty"`
 }
