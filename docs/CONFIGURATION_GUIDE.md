@@ -329,14 +329,14 @@ router:
 ### Go SDK: Issuing, Scoping & Revoking Virtual Keys
 ```go
 // 1. Issue a Virtual Key restricted to "fast" with 60 RPM limit using exported public types
-vk, err := gw.IssueVirtualKey(ctx, gateway.VirtualKeyRequest{
+vk, err := gw.CreateVirtualKey(ctx, gateway.VirtualKeyRequest{
     Name:          "checkout-service",
     AllowedModels: []string{"fast"},
     RPMLimit:      60,
 })
 
 // 2. Authenticate requests using the scoped Virtual Key
-scopedClient := gw.WithKey(vk.RawKey)
+scopedClient := gw.WithKey(vk.Key)
 res, err := scopedClient.Chat(ctx, "fast", "Allowed request")       // 200 OK
 _, err = scopedClient.Chat(ctx, "reasoning", "Restricted request") // HTTP 403 Forbidden
 
@@ -445,7 +445,7 @@ $$\text{CostMicros} = \left\lfloor \frac{\text{picos} + 500,000}{1,000,000} \rig
 res, _ := gw.Chat(ctx, "fast", "Track my token cost.")
 fmt.Printf("Cost: %d micro-USD\n", res.CostMicros)
 
-summary, _ := gw.SpendSummary(ctx)
+summary, _ := gw.GetSpendSummary(ctx)
 fmt.Printf("Total Spend: %d micro-USD ($%.6f)\n", summary.TotalCostMicros, summary.TotalCostUSD)
 ```
 
