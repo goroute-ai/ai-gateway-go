@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -20,6 +19,7 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/security/network"
 	"github.com/goroute-ai/ai-gateway-go/internal/server"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
+	"github.com/goroute-ai/ai-gateway-go/migrations"
 	"github.com/redis/go-redis/v9"
 	"google.golang.org/grpc"
 )
@@ -88,13 +88,9 @@ func main() {
 			os.Exit(1)
 		}
 		defer pool.Close()
-		if err := storage.RunMigrationsDir(ctx, pool, "migrations"); err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				logger.Warn("Database migration notice", slog.String("error", err.Error()))
-			} else {
-				logger.Error("Failed to run PostgreSQL migrations", slog.String("error", err.Error()))
-				os.Exit(1)
-			}
+		if err := storage.RunMigrationsDirOrFS(ctx, pool, "migrations", migrations.UpFS); err != nil {
+			logger.Error("Failed to run PostgreSQL migrations", slog.String("error", err.Error()))
+			os.Exit(1)
 		}
 		pgRepo, err := storage.NewPostgresRepository(ctx, pool)
 		if err != nil {
@@ -249,7 +245,7 @@ func runMigrationsOnly(ctx context.Context, dsn, migrationsDir string, options s
 		return fmt.Errorf("connect to PostgreSQL: %w", err)
 	}
 	defer pool.Close()
-	if err := storage.RunMigrationsDir(ctx, pool, migrationsDir); err != nil {
+	if err := storage.RunMigrationsDirOrFS(ctx, pool, migrationsDir, migrations.UpFS); err != nil {
 		return fmt.Errorf("run migrations: %w", err)
 	}
 	return nil

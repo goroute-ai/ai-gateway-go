@@ -32,6 +32,7 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/mcp"
 	"github.com/goroute-ai/ai-gateway-go/internal/server"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
+	"github.com/goroute-ai/ai-gateway-go/migrations"
 	"github.com/redis/go-redis/v9"
 	"gopkg.in/yaml.v3"
 )
@@ -556,8 +557,9 @@ func New(opts ...Option) (*Client, error) {
 			return nil, fmt.Errorf("connect postgres: %w", poolErr)
 		}
 		closeFns = append(closeFns, pool.Close)
-		if migErr := storage.RunMigrationsDir(context.Background(), pool, "migrations"); migErr != nil {
-			slog.Warn("embedded sdk migration notice", slog.String("error", migErr.Error()))
+		if migErr := storage.RunMigrationsDirOrFS(context.Background(), pool, "migrations", migrations.UpFS); migErr != nil {
+			cleanupOnErr()
+			return nil, fmt.Errorf("run postgres migrations: %w", migErr)
 		}
 		pgRepo, repoErr := storage.NewPostgresRepository(context.Background(), pool)
 		if repoErr != nil {
