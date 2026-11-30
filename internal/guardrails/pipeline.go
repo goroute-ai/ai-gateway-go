@@ -455,6 +455,16 @@ func (p *Pipeline) EvaluatePostCallDrivers(
 	resolved []ResolvedGuardrail,
 	texts []string,
 ) ([]string, *PipelineOutcome, error) {
+	return p.evaluateResolvedDriversOnTexts(ctx, prc, domain.GuardrailHookPostCall, resolved, texts)
+}
+
+func (p *Pipeline) evaluateResolvedDriversOnTexts(
+	ctx context.Context,
+	prc PipelineRequestContext,
+	hook domain.GuardrailHook,
+	resolved []ResolvedGuardrail,
+	texts []string,
+) ([]string, *PipelineOutcome, error) {
 	outTexts := slices.Clone(texts)
 	outcome := &PipelineOutcome{
 		Result: &domain.GuardrailEvalResult{Decision: domain.GuardrailDecisionAllow},
@@ -462,10 +472,14 @@ func (p *Pipeline) EvaluatePostCallDrivers(
 	if p == nil || len(resolved) == 0 || len(outTexts) == 0 {
 		return outTexts, outcome, nil
 	}
+	direction := domain.GuardrailDirectionInput
+	if hook == domain.GuardrailHookPostCall {
+		direction = domain.GuardrailDirectionOutput
+	}
 	for _, rg := range resolved {
 		evalIn := &domain.GuardrailEvalInput{
-			Direction:      domain.GuardrailDirectionOutput,
-			Hook:           domain.GuardrailHookPostCall,
+			Direction:      direction,
+			Hook:           hook,
 			RequestID:      prc.RequestID,
 			TraceID:        prc.TraceID,
 			OrgID:          prc.OrgID,
@@ -478,7 +492,7 @@ func (p *Pipeline) EvaluatePostCallDrivers(
 			RequestHeaders: cloneStringMap(prc.RequestHeaders),
 			Metadata:       cloneConfigMap(prc.Metadata),
 		}
-		res, evalErr := p.evaluateResolvedDriver(ctx, prc, domain.GuardrailHookPostCall, rg, evalIn)
+		res, evalErr := p.evaluateResolvedDriver(ctx, prc, hook, rg, evalIn)
 		if evalErr != nil {
 			outcome.Result.Decision = domain.GuardrailDecisionBlock
 			outcome.Result.ErrorMessage = evalErr.Error()
@@ -487,17 +501,17 @@ func (p *Pipeline) EvaluatePostCallDrivers(
 		if res == nil {
 			continue
 		}
-		shadow := isLoggingOnlyDefinition(rg.Definition, domain.GuardrailHookPostCall)
+		shadow := isLoggingOnlyDefinition(rg.Definition, hook)
 		mergeDriverResult(outcome, res, shadow)
 		if p.auditHook != nil && len(res.Violations) > 0 {
-			p.auditHook(ctx, domain.GuardrailHookPostCall, prc, res)
+			p.auditHook(ctx, hook, prc, res)
 		}
 		if shadow {
 			continue
 		}
 		switch res.Decision {
 		case domain.GuardrailDecisionBlock:
-			return outTexts, outcome, newBlockedGatewayError(domain.GuardrailHookPostCall, rg.Definition.Name, res)
+			return outTexts, outcome, newBlockedGatewayError(hook, rg.Definition.Name, res)
 		case domain.GuardrailDecisionModify:
 			if len(res.ModifiedTexts) > 0 {
 				for i := 0; i < len(outTexts) && i < len(res.ModifiedTexts); i++ {

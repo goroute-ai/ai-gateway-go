@@ -42,6 +42,7 @@ type Hub struct {
 	mrtr             *MRTRManager
 	subs             *SubscriptionManager
 	guardrails       *guardrails.Engine
+	pipeline         *guardrails.Pipeline
 	limiter          *ratelimit.Limiter
 	spendRecorder    SpendRecorder
 	progressive      *ProgressiveDiscoveryManager
@@ -64,6 +65,25 @@ func (h *Hub) SetSubscriptions(s *SubscriptionManager) { h.subs = s }
 
 // SetGuardrails attaches the built-in guardrail Engine to the MCP Hub.
 func (h *Hub) SetGuardrails(g *guardrails.Engine) { h.guardrails = g }
+
+// SetGuardrailPipeline attaches the unified guardrail Pipeline (Layer 0 + Layer 1 drivers) to the MCP Hub.
+func (h *Hub) SetGuardrailPipeline(p *guardrails.Pipeline) {
+	if h == nil {
+		return
+	}
+	h.pipeline = p
+	if h.guardrails == nil && p != nil && p.Engine() != nil {
+		h.guardrails = p.Engine()
+	}
+}
+
+// GuardrailPipeline returns the attached unified guardrail Pipeline, if any.
+func (h *Hub) GuardrailPipeline() *guardrails.Pipeline {
+	if h == nil {
+		return nil
+	}
+	return h.pipeline
+}
 
 // SetLimiter attaches the rate and budget Limiter to the MCP Hub.
 func (h *Hub) SetLimiter(l *ratelimit.Limiter) { h.limiter = l }
@@ -298,7 +318,7 @@ func (h *Hub) CallTool(ctx context.Context, idCtx *domain.IdentityContext, input
 	}
 	defer releaseMCPQuota(0, 0, 0)
 
-	if err := h.evaluatePreMCPGuardrails(ctx, orgID, input.ToolName, input.Arguments); err != nil {
+	if err := h.evaluatePreMCPGuardrails(ctx, idCtx, orgID, input.ToolName, input.Arguments); err != nil {
 		return nil, fmt.Errorf("guardrail blocked tool call: %w", err)
 	}
 
@@ -354,7 +374,7 @@ func (h *Hub) CallTool(ctx context.Context, idCtx *domain.IdentityContext, input
 		h.instruments.RecordMCPRequest(spanCtx, "tools/call", "ok")
 	}
 
-	if err := h.evaluatePostMCPGuardrails(ctx, orgID, resp); err != nil {
+	if err := h.evaluatePostMCPGuardrails(ctx, idCtx, orgID, input.ToolName, resp); err != nil {
 		return nil, fmt.Errorf("guardrail result inspection failed: %w", err)
 	}
 
@@ -547,11 +567,35 @@ func (h *Hub) verifyToolPinning(server *domain.MCPServer, tool *domain.MCPTool, 
 	return nil
 }
 
+func buildMCPGuardrailContext(idCtx *domain.IdentityContext, orgID, methodOrTool string) guardrails.PipelineRequestContext {
+	prc := guardrails.PipelineRequestContext{
+		OrgID: orgID,
+		Model: "mcp:" + methodOrTool,
+	}
+	if idCtx != nil {
+		if prc.OrgID == "" {
+			prc.OrgID = idCtx.OrgID
+		}
+		prc.TeamID = idCtx.TeamID
+		prc.VirtualKeyID = idCtx.VirtualKeyID
+		prc.EndUserID = idCtx.UserID
+	}
+	return prc
+}
+
 func (h *Hub) evaluatePreMCPGuardrails(
 	ctx context.Context,
+	idCtx *domain.IdentityContext,
 	orgID, methodOrTool string,
 	args map[string]any,
 ) error {
+	if h.pipeline != nil {
+		prc := buildMCPGuardrailContext(idCtx, orgID, methodOrTool)
+		if _, err := h.pipeline.EvaluateMCPToolCall(ctx, prc, methodOrTool, args); err != nil {
+			return err
+		}
+		return nil
+	}
 	if h.guardrails != nil {
 		if _, err := h.guardrails.EvaluateMCPToolCall(ctx, orgID, methodOrTool, args); err != nil {
 			return err
@@ -562,10 +606,20 @@ func (h *Hub) evaluatePreMCPGuardrails(
 
 func (h *Hub) evaluatePostMCPGuardrails(
 	ctx context.Context,
-	orgID string,
+	idCtx *domain.IdentityContext,
+	orgID, methodOrTool string,
 	resp *JSONRPCResponse,
 ) error {
 	if resp == nil || resp.Result == nil {
+		return nil
+	}
+	if h.pipeline != nil {
+		prc := buildMCPGuardrailContext(idCtx, orgID, methodOrTool)
+		_, redactedResult, err := h.pipeline.EvaluateMCPToolResult(ctx, prc, methodOrTool, resp.Result)
+		if err != nil {
+			return err
+		}
+		resp.Result = redactedResult
 		return nil
 	}
 	if h.guardrails != nil {
@@ -963,12 +1017,12 @@ func (h *Hub) dispatchScopedRequest(
 	}
 
 	isGuardedMethod := jsonReq.Method == "resources/read" || jsonReq.Method == "prompts/get"
-	if isGuardedMethod && h.guardrails != nil {
+	if isGuardedMethod && (h.guardrails != nil || h.pipeline != nil) {
 		var paramsMap map[string]any
 		if len(jsonReq.Params) > 0 {
 			_ = json.Unmarshal(jsonReq.Params, &paramsMap)
 		}
-		if err := h.evaluatePreMCPGuardrails(ctx, orgID, jsonReq.Method, paramsMap); err != nil {
+		if err := h.evaluatePreMCPGuardrails(ctx, idCtx, orgID, jsonReq.Method, paramsMap); err != nil {
 			return scopedJSONRPCError(jsonReq.ID, fmt.Sprintf("guardrail blocked %s: %v", jsonReq.Method, err)), nil, nil
 		}
 	}
@@ -990,7 +1044,7 @@ func (h *Hub) dispatchScopedRequest(
 	}
 
 	if isGuardedMethod && resp.Result != nil {
-		if err := h.evaluatePostMCPGuardrails(ctx, orgID, resp); err != nil {
+		if err := h.evaluatePostMCPGuardrails(ctx, idCtx, orgID, jsonReq.Method, resp); err != nil {
 			return scopedJSONRPCError(jsonReq.ID, fmt.Sprintf("guardrail result inspection failed: %v", err)), respHeaders, nil
 		}
 	}
