@@ -237,6 +237,12 @@ func New(opts ...Option) (*Client, error) {
 		if mode != CustomAuthModeOff {
 			return nil, fmt.Errorf("WithCustomAuthenticator requires an embedded gateway")
 		}
+		if cc.customAuthorizer != nil {
+			return nil, fmt.Errorf("WithCustomAuthorizer requires an embedded gateway and cannot be combined with WithRemote")
+		}
+		if cc.keyRotationSecretSink != nil {
+			return nil, fmt.Errorf("WithKeyRotationSecretSink requires an embedded gateway and cannot be combined with WithRemote")
+		}
 		if len(cc.guardrailScanners) > 0 {
 			return nil, fmt.Errorf("WithGuardrailScanner requires an embedded gateway and cannot be combined with WithRemote")
 		}

@@ -74,3 +74,31 @@ func TestWithKeyDropsMasterAdminKey(t *testing.T) {
 	_, err = gw.SpendSummary(context.Background())
 	require.NoError(t, err)
 }
+
+func TestWithRemoteRejectsEmbeddedOnlyOptions(t *testing.T) {
+	t.Parallel()
+
+	authorizer := gateway.CustomAuthorizerFunc(func(_ context.Context, _ *gateway.AuthzRequest) (*gateway.AuthzDecision, error) {
+		return &gateway.AuthzDecision{Allow: true}, nil
+	})
+	_, err := gateway.New(
+		gateway.WithSilentLogs(),
+		gateway.WithRemote("http://127.0.0.1:8080", "sk-gw-remote-test"),
+		gateway.WithCustomAuthorizer(authorizer),
+	)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "WithCustomAuthorizer")
+	assert.Contains(t, err.Error(), "WithRemote")
+
+	sink := gateway.KeySecretSinkFunc(func(_ context.Context, _ gateway.KeyRotatedSecretEvent) error {
+		return nil
+	})
+	_, err = gateway.New(
+		gateway.WithSilentLogs(),
+		gateway.WithRemote("http://127.0.0.1:8080", "sk-gw-remote-test"),
+		gateway.WithKeyRotationSecretSink(sink),
+	)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "WithKeyRotationSecretSink")
+	assert.Contains(t, err.Error(), "WithRemote")
+}
