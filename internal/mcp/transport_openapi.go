@@ -337,7 +337,7 @@ func (t *OpenAPITransport) RoundTrip(
 
 	case "tools/call":
 		var params map[string]any
-		_ = json.Unmarshal(jsonRPCReq.Params, &params)
+		_ = decodeJSONWithNumbers(jsonRPCReq.Params, &params)
 
 		toolName, _ := params["name"].(string)
 		args, _ := params["arguments"].(map[string]any)

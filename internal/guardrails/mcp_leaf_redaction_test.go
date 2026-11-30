@@ -53,9 +53,11 @@ func TestEngineEvaluateMCPToolResult_LeafEditingPreservesJSONStructure(t *testin
 	require.True(t, ok)
 	assert.Equal(t, "-----BEGIN PRIVATE KEY-----", nested["header"])
 
-	// 2. Unquoted Luhn-valid numeric JSON values must stay numeric while string leaves redact cards.
+	// 2. Unquoted Luhn-valid numeric PAN is redacted to a valid JSON string while unmatched
+	// 64-bit integers (>2^53) stay exact json.Number literals without float64 rounding.
 	numericAndString := map[string]any{
-		"account_num": float64(4532015112830366),
+		"account_num": json.Number("4532015112830366"),
+		"order_id":    json.Number("1234567890123456789"),
 		"note":        "card 4532-0151-1283-0366 belongs to alice@example.com",
 	}
 	outcome, redacted, err = eng.EvaluateMCPToolResult(ctx, "org_mcp", numericAndString)
@@ -63,8 +65,13 @@ func TestEngineEvaluateMCPToolResult_LeafEditingPreservesJSONStructure(t *testin
 	require.True(t, outcome.Redacted)
 	m, ok = redacted.(map[string]any)
 	require.True(t, ok)
-	assert.Equal(t, float64(4532015112830366), m["account_num"], "numeric JSON field must remain intact")
+	assert.Equal(t, "[REDACTED_CARD]", m["account_num"], "Luhn-valid numeric PAN must be redacted into a valid JSON string")
+	assert.Equal(t, json.Number("1234567890123456789"), m["order_id"], "unmatched 64-bit integer must preserve exact json.Number precision")
 	assert.Equal(t, "card [REDACTED_CARD] belongs to [REDACTED_EMAIL]", m["note"])
+	rawNumeric, marshalErr := json.Marshal(redacted)
+	require.NoError(t, marshalErr)
+	assert.True(t, json.Valid(rawNumeric))
+	assert.Contains(t, string(rawNumeric), `"order_id":1234567890123456789`)
 
 	// 3. Object keys containing emails must not collide when redacting values.
 	emailKeys := map[string]any{
@@ -107,7 +114,8 @@ func TestEngineEvaluateMCPToolCall_LeafEditingAndUnserializableRejection(t *test
 	eng := newTestMCPLeafEngine(t, pol)
 
 	args := map[string]any{
-		"record_id": float64(4532015112830366),
+		"record_id":   json.Number("1234567890123456789"),
+		"account_num": json.Number("4532015112830366"),
 		"nested": map[string]any{
 			"header": "-----BEGIN RSA PRIVATE KEY-----",
 		},
@@ -117,7 +125,8 @@ func TestEngineEvaluateMCPToolCall_LeafEditingAndUnserializableRejection(t *test
 	outcome, err := eng.EvaluateMCPToolCall(ctx, "org_mcp", "lookup_ticket", args)
 	require.NoError(t, err)
 	require.True(t, outcome.Redacted)
-	assert.Equal(t, float64(4532015112830366), args["record_id"])
+	assert.Equal(t, json.Number("1234567890123456789"), args["record_id"])
+	assert.Equal(t, "[REDACTED_CARD]", args["account_num"])
 	items, ok := args["items"].([]any)
 	require.True(t, ok)
 	assert.Equal(t, "email [REDACTED_EMAIL]", items[0])
@@ -139,4 +148,54 @@ func TestEngineEvaluateMCPToolCall_LeafEditingAndUnserializableRejection(t *test
 	require.Error(t, err)
 	require.ErrorAs(t, err, &gwErr)
 	assert.Equal(t, "guardrail_invalid_payload", gwErr.Code)
+}
+
+func TestEngineEvaluateMCP_NumericPIIBlockAndAuditModes(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Block mode must reject unquoted Luhn-valid numeric PAN in both tool call and result.
+	blockPol := &domain.GuardrailPolicy{
+		OrgID:              "org_mcp_block",
+		Mode:               domain.GuardrailModeEnforce,
+		EnablePIIDetection: true,
+		PIIAction:          domain.GuardrailActionBlock,
+	}
+	blockEng := newTestMCPLeafEngine(t, blockPol)
+
+	_, err := blockEng.EvaluateMCPToolCall(ctx, "org_mcp_block", "charge", map[string]any{
+		"account_num": json.Number("4532015112830366"),
+	})
+	require.Error(t, err)
+	var gwErr *domain.GatewayError
+	require.ErrorAs(t, err, &gwErr)
+	assert.Equal(t, "guardrail_pii_detected", gwErr.Code)
+
+	_, out, err := blockEng.EvaluateMCPToolResult(ctx, "org_mcp_block", map[string]any{
+		"structuredContent": map[string]any{"account_num": json.Number("4532015112830366")},
+	})
+	require.Error(t, err)
+	assert.Nil(t, out)
+	require.ErrorAs(t, err, &gwErr)
+	assert.Equal(t, "guardrail_output_pii_detected", gwErr.Code)
+
+	// 2. Audit mode must record violations without mutating numeric values.
+	auditPol := &domain.GuardrailPolicy{
+		OrgID:              "org_mcp_audit",
+		Mode:               domain.GuardrailModeEnforce,
+		EnablePIIDetection: true,
+		PIIAction:          domain.GuardrailActionAudit,
+		RedactOutputPII:    false,
+	}
+	auditEng := newTestMCPLeafEngine(t, auditPol)
+
+	auditOut, auditRes, err := auditEng.EvaluateMCPToolResult(ctx, "org_mcp_audit", map[string]any{
+		"account_num": json.Number("4532015112830366"),
+	})
+	require.NoError(t, err)
+	assert.False(t, auditOut.Redacted)
+	assert.Equal(t, domain.GuardrailActionAudit, auditOut.AppliedAction)
+	assert.Contains(t, auditOut.Violations, "pii_detected")
+	resMap, ok := auditRes.(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, json.Number("4532015112830366"), resMap["account_num"])
 }

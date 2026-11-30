@@ -1,11 +1,13 @@
 package guardrails
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"sort"
 	"strings"
@@ -106,7 +108,8 @@ func (e *Engine) ScanMCPToolDiscovery(tool *domain.MCPTool) error {
 }
 
 // EvaluateMCPToolCall inspects tool invocation arguments against organization guardrails
-// by walking JSON string leaves so redactions never corrupt JSON syntax, numbers, or keys.
+// by walking JSON scalar leaves (strings and exact json.Number literals) so redactions never
+// corrupt JSON syntax, object keys, or unmatched 64-bit integers.
 func (e *Engine) EvaluateMCPToolCall(
 	ctx context.Context,
 	orgID string,
@@ -126,7 +129,7 @@ func (e *Engine) EvaluateMCPToolCall(
 		return outcome, nil
 	}
 
-	cloned, texts, setters, err := extractEditableJSONStringLeavesStrict(arguments)
+	cloned, texts, setters, err := extractEditableJSONScalarLeavesStrict(arguments)
 	if err != nil {
 		return nil, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
@@ -149,8 +152,7 @@ func (e *Engine) EvaluateMCPToolCall(
 
 	if outcome.Redacted && cloned != nil {
 		applyLeafUpdates(setters, texts)
-		redactedMap, ok := (*cloned).(map[string]any)
-		if !ok {
+		if !applyRedactedArgumentMap(arguments, cloned) {
 			return outcome, &domain.GatewayError{
 				StatusCode: http.StatusBadRequest,
 				Type:       domain.ErrorTypeInvalidRequest,
@@ -158,19 +160,14 @@ func (e *Engine) EvaluateMCPToolCall(
 				Message:    fmt.Sprintf("Failed to apply guardrail redaction to arguments for tool %q", toolName),
 			}
 		}
-		for k := range arguments {
-			delete(arguments, k)
-		}
-		for k, v := range redactedMap {
-			arguments[k] = v
-		}
 	}
 
 	return outcome, nil
 }
 
 // EvaluateMCPToolResult inspects and optionally redacts sensitive tool execution results
-// by walking JSON string leaves so redactions preserve JSON structure, numbers, and keys.
+// by walking JSON scalar leaves (strings and exact json.Number literals) so redactions
+// preserve JSON structure, object keys, and unmatched 64-bit integers.
 func (e *Engine) EvaluateMCPToolResult(
 	ctx context.Context,
 	orgID string,
@@ -192,7 +189,7 @@ func (e *Engine) EvaluateMCPToolResult(
 		return outcome, result, nil
 	}
 
-	cloned, texts, setters, err := extractEditableJSONStringLeavesStrict(result)
+	cloned, texts, setters, err := extractEditableJSONScalarLeavesStrict(result)
 	if err != nil {
 		return nil, nil, &domain.GatewayError{
 			StatusCode: http.StatusBadGateway,
@@ -222,7 +219,7 @@ func (e *Engine) EvaluateMCPToolResult(
 }
 
 // EvaluateMCPToolCall runs both the Layer 0 built-in Engine and Layer 1 pre_call guardrail
-// drivers against MCP tool invocation arguments, applying in-place string-leaf redactions
+// drivers against MCP tool invocation arguments, applying in-place scalar-leaf redactions
 // when drivers return Modify.
 func (p *Pipeline) EvaluateMCPToolCall(
 	ctx context.Context,
@@ -253,9 +250,15 @@ func (p *Pipeline) EvaluateMCPToolCall(
 		return outcome, nil
 	}
 
-	var texts []string
-	var setters []func(string)
-	collectJSONStringLeaves(arguments, &texts, &setters)
+	cloned, texts, setters, err := extractEditableJSONScalarLeavesStrict(arguments)
+	if err != nil {
+		return outcome, &domain.GatewayError{
+			StatusCode: http.StatusBadRequest,
+			Type:       domain.ErrorTypeInvalidRequest,
+			Code:       "guardrail_invalid_payload",
+			Message:    fmt.Sprintf("Failed to serialize arguments for tool %q for guardrail evaluation", toolName),
+		}
+	}
 	if len(texts) == 0 {
 		return outcome, nil
 	}
@@ -267,9 +270,15 @@ func (p *Pipeline) EvaluateMCPToolCall(
 	if drvErr != nil {
 		return outcome, drvErr
 	}
-	if drvOut != nil && drvOut.Redacted {
-		for i := 0; i < len(setters) && i < len(updated); i++ {
-			setters[i](updated[i])
+	if drvOut != nil && drvOut.Redacted && cloned != nil {
+		applyLeafUpdates(setters, updated)
+		if !applyRedactedArgumentMap(arguments, cloned) {
+			return outcome, &domain.GatewayError{
+				StatusCode: http.StatusBadRequest,
+				Type:       domain.ErrorTypeInvalidRequest,
+				Code:       "guardrail_redaction_failed",
+				Message:    fmt.Sprintf("Failed to apply guardrail redaction to arguments for tool %q", toolName),
+			}
 		}
 	}
 	return outcome, nil
@@ -308,7 +317,7 @@ func (p *Pipeline) EvaluateMCPToolResult(
 		return outcome, current, nil
 	}
 
-	cloned, texts, setters := extractEditableJSONStringLeaves(current)
+	cloned, texts, setters := extractEditableJSONScalarLeaves(current)
 	if len(texts) == 0 {
 		return outcome, current, nil
 	}
@@ -320,22 +329,39 @@ func (p *Pipeline) EvaluateMCPToolResult(
 	if drvErr != nil {
 		return outcome, nil, drvErr
 	}
-	if drvOut != nil && drvOut.Redacted {
+	if drvOut != nil && drvOut.Redacted && cloned != nil {
 		applyLeafUpdates(setters, updated)
 		return outcome, *cloned, nil
 	}
 	return outcome, current, nil
 }
 
-func extractEditableJSONStringLeaves(current any) (*any, []string, []func(string)) {
-	root, texts, setters, err := extractEditableJSONStringLeavesStrict(current)
+func applyRedactedArgumentMap(arguments map[string]any, cloned *any) bool {
+	if cloned == nil {
+		return false
+	}
+	redactedMap, ok := (*cloned).(map[string]any)
+	if !ok {
+		return false
+	}
+	for k := range arguments {
+		delete(arguments, k)
+	}
+	for k, v := range redactedMap {
+		arguments[k] = v
+	}
+	return true
+}
+
+func extractEditableJSONScalarLeaves(current any) (*any, []string, []func(string)) {
+	root, texts, setters, err := extractEditableJSONScalarLeavesStrict(current)
 	if err != nil {
 		return nil, nil, nil
 	}
 	return root, texts, setters
 }
 
-func extractEditableJSONStringLeavesStrict(current any) (*any, []string, []func(string), error) {
+func extractEditableJSONScalarLeavesStrict(current any) (*any, []string, []func(string), error) {
 	cloned, err := cloneJSONValueForLeafEditStrict(current)
 	if err != nil {
 		return nil, nil, nil, err
@@ -343,14 +369,26 @@ func extractEditableJSONStringLeavesStrict(current any) (*any, []string, []func(
 	root := cloned
 	var texts []string
 	var setters []func(string)
-	if strVal, isStr := root.(string); isStr {
-		if strVal != "" {
-			texts = append(texts, strVal)
+	switch val := root.(type) {
+	case string:
+		if val != "" {
+			texts = append(texts, val)
 			setters = append(setters, func(next string) { root = next })
 		}
 		return &root, texts, setters, nil
+	case json.Number:
+		orig := val.String()
+		if orig != "" {
+			texts = append(texts, orig)
+			setters = append(setters, func(next string) {
+				if next != orig {
+					root = coerceRedactedJSONNumber(next)
+				}
+			})
+		}
+		return &root, texts, setters, nil
 	}
-	collectJSONStringLeaves(root, &texts, &setters)
+	collectJSONScalarLeaves(root, &texts, &setters)
 	return &root, texts, setters, nil
 }
 
@@ -365,14 +403,38 @@ func cloneJSONValueForLeafEditStrict(val any) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.UseNumber()
 	var out any
-	if err := json.Unmarshal(b, &out); err != nil {
+	if err := dec.Decode(&out); err != nil {
 		return nil, err
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		return nil, fmt.Errorf("unexpected trailing JSON token")
 	}
 	return out, nil
 }
 
-func collectJSONStringLeaves(val any, texts *[]string, setters *[]func(string)) {
+// coerceRedactedJSONNumber converts a modified numeric leaf back into a json.Number if it
+// remains a valid JSON number literal, or into a safe JSON string (e.g. "[REDACTED_CARD]")
+// when replaced with redaction text so output always marshals to valid JSON.
+func coerceRedactedJSONNumber(next string) any {
+	if strings.TrimSpace(next) == next && next != "" {
+		dec := json.NewDecoder(strings.NewReader(next))
+		dec.UseNumber()
+		var parsed any
+		if err := dec.Decode(&parsed); err == nil {
+			if num, ok := parsed.(json.Number); ok {
+				if err := dec.Decode(&struct{}{}); err == io.EOF {
+					return num
+				}
+			}
+		}
+	}
+	return next
+}
+
+func collectJSONScalarLeaves(val any, texts *[]string, setters *[]func(string)) {
 	switch v := val.(type) {
 	case map[string]any:
 		keys := make([]string, 0, len(v))
@@ -382,27 +444,49 @@ func collectJSONStringLeaves(val any, texts *[]string, setters *[]func(string)) 
 		sort.Strings(keys)
 		for _, k := range keys {
 			item := v[k]
-			if s, ok := item.(string); ok {
-				if s != "" {
-					key := k
-					*texts = append(*texts, s)
+			key := k
+			switch leaf := item.(type) {
+			case string:
+				if leaf != "" {
+					*texts = append(*texts, leaf)
 					*setters = append(*setters, func(next string) { v[key] = next })
 				}
-				continue
+			case json.Number:
+				orig := leaf.String()
+				if orig != "" {
+					*texts = append(*texts, orig)
+					*setters = append(*setters, func(next string) {
+						if next != orig {
+							v[key] = coerceRedactedJSONNumber(next)
+						}
+					})
+				}
+			default:
+				collectJSONScalarLeaves(item, texts, setters)
 			}
-			collectJSONStringLeaves(item, texts, setters)
 		}
 	case []any:
 		for i, item := range v {
-			if s, ok := item.(string); ok {
-				if s != "" {
-					idx := i
-					*texts = append(*texts, s)
+			idx := i
+			switch leaf := item.(type) {
+			case string:
+				if leaf != "" {
+					*texts = append(*texts, leaf)
 					*setters = append(*setters, func(next string) { v[idx] = next })
 				}
-				continue
+			case json.Number:
+				orig := leaf.String()
+				if orig != "" {
+					*texts = append(*texts, orig)
+					*setters = append(*setters, func(next string) {
+						if next != orig {
+							v[idx] = coerceRedactedJSONNumber(next)
+						}
+					})
+				}
+			default:
+				collectJSONScalarLeaves(item, texts, setters)
 			}
-			collectJSONStringLeaves(item, texts, setters)
 		}
 	}
 }

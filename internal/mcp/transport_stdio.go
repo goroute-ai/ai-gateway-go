@@ -3,7 +3,6 @@ package mcp
 import (
 	"bufio"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -246,7 +245,7 @@ func (t *StdioTransport) RoundTrip(
 	}
 
 	var jsonRPCResp JSONRPCResponse
-	if err := json.Unmarshal([]byte(responseLine), &jsonRPCResp); err != nil {
+	if err := decodeJSONWithNumbers([]byte(responseLine), &jsonRPCResp); err != nil {
 		return nil, nil, fmt.Errorf("mcp stdio: decode json-rpc response: %w (raw: %s)", err, responseLine)
 	}
 

@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -318,7 +319,8 @@ func (h *Hub) CallTool(ctx context.Context, idCtx *domain.IdentityContext, input
 	}
 	defer releaseMCPQuota(0, 0, 0)
 
-	if err := h.evaluatePreMCPGuardrails(ctx, idCtx, orgID, input.ToolName, input.Arguments); err != nil {
+	preGuardrailOut, err := h.evaluatePreMCPGuardrails(ctx, idCtx, orgID, input.ToolName, input.Arguments)
+	if err != nil {
 		return nil, fmt.Errorf("guardrail blocked tool call: %w", err)
 	}
 
@@ -374,7 +376,8 @@ func (h *Hub) CallTool(ctx context.Context, idCtx *domain.IdentityContext, input
 		h.instruments.RecordMCPRequest(spanCtx, "tools/call", "ok")
 	}
 
-	if err := h.evaluatePostMCPGuardrails(ctx, idCtx, orgID, input.ToolName, resp); err != nil {
+	postGuardrailOut, err := h.evaluatePostMCPGuardrails(ctx, idCtx, orgID, input.ToolName, resp)
+	if err != nil {
 		return nil, fmt.Errorf("guardrail result inspection failed: %w", err)
 	}
 
@@ -385,6 +388,15 @@ func (h *Hub) CallTool(ctx context.Context, idCtx *domain.IdentityContext, input
 	callResp, err := extractCallToolResponse(resp.Result)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse upstream tool result: %w", err)
+	}
+	if preGuardrailOut != nil {
+		callResp.GuardrailAction = domain.PromoteGuardrailAction(callResp.GuardrailAction, preGuardrailOut.AppliedAction)
+	}
+	if postGuardrailOut != nil {
+		callResp.GuardrailAction = domain.PromoteGuardrailAction(callResp.GuardrailAction, postGuardrailOut.AppliedAction)
+		if postGuardrailOut.Redacted {
+			callResp.GuardrailOutputRedacted = true
+		}
 	}
 	h.recordAudit(ctx, idCtx, "mcp.tool.call", "mcp_tool", targetServer.Slug+"/"+input.ToolName, map[string]any{
 		"server_slug": targetServer.Slug,
@@ -588,20 +600,21 @@ func (h *Hub) evaluatePreMCPGuardrails(
 	idCtx *domain.IdentityContext,
 	orgID, methodOrTool string,
 	args map[string]any,
-) error {
+) (*guardrails.PipelineOutcome, error) {
+	var (
+		outcome *guardrails.PipelineOutcome
+		err     error
+	)
 	if h.pipeline != nil {
 		prc := buildMCPGuardrailContext(idCtx, orgID, methodOrTool)
-		if _, err := h.pipeline.EvaluateMCPToolCall(ctx, prc, methodOrTool, args); err != nil {
-			return err
-		}
-		return nil
+		outcome, err = h.pipeline.EvaluateMCPToolCall(ctx, prc, methodOrTool, args)
+	} else if h.guardrails != nil {
+		var legacyOut *guardrails.CheckOutcome
+		legacyOut, err = h.guardrails.EvaluateMCPToolCall(ctx, orgID, methodOrTool, args)
+		outcome = pipelineOutcomeFromCheck(legacyOut)
 	}
-	if h.guardrails != nil {
-		if _, err := h.guardrails.EvaluateMCPToolCall(ctx, orgID, methodOrTool, args); err != nil {
-			return err
-		}
-	}
-	return nil
+	h.recordMCPGuardrailAudit(ctx, idCtx, "mcp_tool_call", methodOrTool, outcome, err)
+	return outcome, err
 }
 
 func (h *Hub) evaluatePostMCPGuardrails(
@@ -609,25 +622,143 @@ func (h *Hub) evaluatePostMCPGuardrails(
 	idCtx *domain.IdentityContext,
 	orgID, methodOrTool string,
 	resp *JSONRPCResponse,
-) error {
+) (*guardrails.PipelineOutcome, error) {
 	if resp == nil || resp.Result == nil {
-		return nil
+		return nil, nil
 	}
+	var (
+		outcome        *guardrails.PipelineOutcome
+		redactedResult any
+		err            error
+	)
 	if h.pipeline != nil {
 		prc := buildMCPGuardrailContext(idCtx, orgID, methodOrTool)
-		_, redactedResult, err := h.pipeline.EvaluateMCPToolResult(ctx, prc, methodOrTool, resp.Result)
-		if err != nil {
-			return err
-		}
+		outcome, redactedResult, err = h.pipeline.EvaluateMCPToolResult(ctx, prc, methodOrTool, resp.Result)
+	} else if h.guardrails != nil {
+		var legacyOut *guardrails.CheckOutcome
+		legacyOut, redactedResult, err = h.guardrails.EvaluateMCPToolResult(ctx, orgID, resp.Result)
+		outcome = pipelineOutcomeFromCheck(legacyOut)
+	}
+	h.recordMCPGuardrailAudit(ctx, idCtx, "mcp_tool_result", methodOrTool, outcome, err)
+	if err != nil {
+		return outcome, err
+	}
+	if h.pipeline != nil || h.guardrails != nil {
 		resp.Result = redactedResult
+	}
+	return outcome, nil
+}
+
+func pipelineOutcomeFromCheck(legacy *guardrails.CheckOutcome) *guardrails.PipelineOutcome {
+	if legacy == nil {
 		return nil
 	}
-	if h.guardrails != nil {
-		_, redactedResult, err := h.guardrails.EvaluateMCPToolResult(ctx, orgID, resp.Result)
-		if err != nil {
-			return err
+	return &guardrails.PipelineOutcome{
+		LegacyOutcome: legacy,
+		Redacted:      legacy.Redacted,
+		AppliedAction: legacy.AppliedAction,
+		Violations:    append([]string(nil), legacy.Violations...),
+	}
+}
+
+func (h *Hub) recordMCPGuardrailAudit(
+	ctx context.Context,
+	idCtx *domain.IdentityContext,
+	resource, resourceID string,
+	outcome *guardrails.PipelineOutcome,
+	evalErr error,
+) {
+	if h == nil || h.repo == nil {
+		return
+	}
+	triggered := evalErr != nil || (outcome != nil && (outcome.Redacted || len(outcome.Violations) > 0 || outcome.AppliedAction != ""))
+	if !triggered {
+		return
+	}
+	var (
+		action     domain.GuardrailAction
+		redacted   bool
+		violations []string
+	)
+	if outcome != nil {
+		action = outcome.AppliedAction
+		redacted = outcome.Redacted
+		violations = outcome.Violations
+	}
+	if action == "" && evalErr != nil {
+		action = domain.GuardrailActionBlock
+	}
+	h.recordAudit(ctx, idCtx, "guardrail.triggered", resource, resourceID, map[string]any{
+		"action":     action,
+		"violations": violations,
+		"redacted":   redacted,
+	})
+}
+
+func decodeJSONWithNumbers(raw []byte, dst any) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	return dec.Decode(dst)
+}
+
+func applyMCPGuardrailHeaders(hdr http.Header, action domain.GuardrailAction, outputRedacted bool) http.Header {
+	if action == "" && !outputRedacted {
+		return hdr
+	}
+	if hdr == nil {
+		hdr = make(http.Header)
+	}
+	if action != "" {
+		existing := domain.GuardrailAction(strings.TrimSpace(hdr.Get("X-Gateway-Guardrail-Action")))
+		promoted := domain.PromoteGuardrailAction(existing, action)
+		if promoted != "" {
+			hdr.Set("X-Gateway-Guardrail-Action", string(promoted))
 		}
-		resp.Result = redactedResult
+	}
+	if outputRedacted {
+		hdr.Set("X-Gateway-Output-Redacted", "true")
+	}
+	return hdr
+}
+
+func mergeMCPResponseHeaders(dst, src http.Header) http.Header {
+	if len(src) == 0 {
+		return dst
+	}
+	if dst == nil {
+		dst = make(http.Header)
+	}
+	for k, vals := range src {
+		if strings.EqualFold(k, "X-Gateway-Guardrail-Action") {
+			for _, v := range vals {
+				dst = applyMCPGuardrailHeaders(dst, domain.GuardrailAction(strings.TrimSpace(v)), false)
+			}
+			continue
+		}
+		if strings.EqualFold(k, "X-Gateway-Output-Redacted") {
+			for _, v := range vals {
+				if strings.EqualFold(strings.TrimSpace(v), "true") {
+					dst = applyMCPGuardrailHeaders(dst, "", true)
+				}
+			}
+			continue
+		}
+		if dst.Get(k) == "" {
+			for _, v := range vals {
+				dst.Add(k, v)
+			}
+		}
+	}
+	return dst
+}
+
+func guardrailBlockHeadersForError(err error) http.Header {
+	if err == nil {
+		return nil
+	}
+	var gwErr *domain.GatewayError
+	if errors.As(err, &gwErr) && strings.HasPrefix(gwErr.Code, "guardrail_") {
+		return applyMCPGuardrailHeaders(nil, domain.GuardrailActionBlock, false)
 	}
 	return nil
 }
@@ -791,9 +922,7 @@ func (h *Hub) DispatchHTTP(
 		if err != nil {
 			return nil, err
 		}
-		if combinedHeaders == nil && len(extraHdrs) > 0 {
-			combinedHeaders = extraHdrs
-		}
+		combinedHeaders = mergeMCPResponseHeaders(combinedHeaders, extraHdrs)
 		if !msg.IsNotification && resp != nil {
 			batchOut = append(batchOut, resp)
 		}
@@ -1017,13 +1146,20 @@ func (h *Hub) dispatchScopedRequest(
 	}
 
 	isGuardedMethod := jsonReq.Method == "resources/read" || jsonReq.Method == "prompts/get"
+	var (
+		preAction domain.GuardrailAction
+	)
 	if isGuardedMethod && (h.guardrails != nil || h.pipeline != nil) {
 		var paramsMap map[string]any
 		if len(jsonReq.Params) > 0 {
-			_ = json.Unmarshal(jsonReq.Params, &paramsMap)
+			_ = decodeJSONWithNumbers(jsonReq.Params, &paramsMap)
 		}
-		if err := h.evaluatePreMCPGuardrails(ctx, idCtx, orgID, jsonReq.Method, paramsMap); err != nil {
-			return scopedJSONRPCError(jsonReq.ID, fmt.Sprintf("guardrail blocked %s: %v", jsonReq.Method, err)), nil, nil
+		preOut, err := h.evaluatePreMCPGuardrails(ctx, idCtx, orgID, jsonReq.Method, paramsMap)
+		if err != nil {
+			return scopedJSONRPCError(jsonReq.ID, fmt.Sprintf("guardrail blocked %s: %v", jsonReq.Method, err)), applyMCPGuardrailHeaders(nil, domain.GuardrailActionBlock, false), nil
+		}
+		if preOut != nil {
+			preAction = preOut.AppliedAction
 		}
 	}
 
@@ -1043,9 +1179,14 @@ func (h *Hub) dispatchScopedRequest(
 		return nil, respHeaders, nil
 	}
 
+	respHeaders = applyMCPGuardrailHeaders(respHeaders, preAction, false)
 	if isGuardedMethod && resp.Result != nil {
-		if err := h.evaluatePostMCPGuardrails(ctx, idCtx, orgID, jsonReq.Method, resp); err != nil {
-			return scopedJSONRPCError(jsonReq.ID, fmt.Sprintf("guardrail result inspection failed: %v", err)), respHeaders, nil
+		postOut, err := h.evaluatePostMCPGuardrails(ctx, idCtx, orgID, jsonReq.Method, resp)
+		if err != nil {
+			return scopedJSONRPCError(jsonReq.ID, fmt.Sprintf("guardrail result inspection failed: %v", err)), applyMCPGuardrailHeaders(respHeaders, domain.GuardrailActionBlock, false), nil
+		}
+		if postOut != nil {
+			respHeaders = applyMCPGuardrailHeaders(respHeaders, postOut.AppliedAction, postOut.Redacted)
 		}
 	}
 
@@ -1086,7 +1227,7 @@ func (h *Hub) dispatchScopedToolsCall(
 		Arguments map[string]any `json:"arguments"`
 	}
 	if len(jsonReq.Params) > 0 {
-		_ = json.Unmarshal(jsonReq.Params, &toolCallParams)
+		_ = decodeJSONWithNumbers(jsonReq.Params, &toolCallParams)
 	}
 
 	callerMeta := make(map[string]string, len(reqHeaders))
@@ -1104,14 +1245,14 @@ func (h *Hub) dispatchScopedToolsCall(
 		CallerMetadata:  callerMeta,
 	})
 	if err != nil {
-		return scopedJSONRPCError(jsonReq.ID, err.Error()), nil, nil
+		return scopedJSONRPCError(jsonReq.ID, err.Error()), guardrailBlockHeadersForError(err), nil
 	}
 
 	return &JSONRPCResponse{
 		JSONRPC: "2.0",
 		ID:      jsonReq.ID,
 		Result:  buildCallToolResultMap(callResp, profile),
-	}, nil, nil
+	}, applyMCPGuardrailHeaders(nil, callResp.GuardrailAction, callResp.GuardrailOutputRedacted), nil
 }
 
 func (h *Hub) verifyCachedListPinning(ctx context.Context, server *domain.MCPServer, jsonReq *JSONRPCRequest) *JSONRPCResponse {
@@ -1254,7 +1395,7 @@ func (h *Hub) dispatchToolsetRequest(
 			Name      string         `json:"name"`
 			Arguments map[string]any `json:"arguments"`
 		}
-		_ = json.Unmarshal(jsonReq.Params, &params)
+		_ = decodeJSONWithNumbers(jsonReq.Params, &params)
 		if params.Name == "" {
 			return &JSONRPCResponse{
 				JSONRPC: "2.0",
@@ -1312,14 +1453,14 @@ func (h *Hub) dispatchToolsetRequest(
 					Code:    CodeInvalidRequest,
 					Message: err.Error(),
 				},
-			}, nil, nil
+			}, guardrailBlockHeadersForError(err), nil
 		}
 
 		return &JSONRPCResponse{
 			JSONRPC: "2.0",
 			ID:      jsonReq.ID,
 			Result:  buildCallToolResultMap(callResp, profile),
-		}, nil, nil
+		}, applyMCPGuardrailHeaders(nil, callResp.GuardrailAction, callResp.GuardrailOutputRedacted), nil
 
 	default:
 		return &JSONRPCResponse{
@@ -1405,7 +1546,7 @@ func (h *Hub) handleVirtualToolsCall(
 		Name      string         `json:"name"`
 		Arguments map[string]any `json:"arguments"`
 	}
-	_ = json.Unmarshal(req.Params, &params)
+	_ = decodeJSONWithNumbers(req.Params, &params)
 	if params.Name == "" {
 		return &JSONRPCResponse{
 			JSONRPC: "2.0",
@@ -1447,14 +1588,14 @@ func (h *Hub) handleVirtualToolsCall(
 				Code:    code,
 				Message: err.Error(),
 			},
-		}, nil, nil
+		}, guardrailBlockHeadersForError(err), nil
 	}
 
 	return &JSONRPCResponse{
 		JSONRPC: "2.0",
 		ID:      req.ID,
 		Result:  buildCallToolResultMap(callResp, profile),
-	}, nil, nil
+	}, applyMCPGuardrailHeaders(nil, callResp.GuardrailAction, callResp.GuardrailOutputRedacted), nil
 }
 
 func buildCallToolResultMap(callResp *CallToolResponse, profile SpecProfile) map[string]any {

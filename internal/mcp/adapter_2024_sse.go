@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -69,7 +68,7 @@ func (t *HTTPSSEServer2024Transport) RoundTrip(
 	}
 
 	var jsonRPCReq JSONRPCRequest
-	if err := json.Unmarshal(reqBytes, &jsonRPCReq); err != nil {
+	if err := decodeJSONWithNumbers(reqBytes, &jsonRPCReq); err != nil {
 		return nil, nil, fmt.Errorf("mcp 2024 sse: parse request: %w", err)
 	}
 
@@ -117,7 +116,7 @@ func (t *HTTPSSEServer2024Transport) RoundTrip(
 	postBody, _ := io.ReadAll(io.LimitReader(postResp.Body, 5*1024*1024))
 	if len(postBody) > 0 {
 		var syncResp JSONRPCResponse
-		if err := json.Unmarshal(postBody, &syncResp); err == nil && (syncResp.Result != nil || syncResp.Error != nil) {
+		if err := decodeJSONWithNumbers(postBody, &syncResp); err == nil && (syncResp.Result != nil || syncResp.Error != nil) {
 			return &syncResp, postResp.Header, nil
 		}
 	}
@@ -287,7 +286,7 @@ func (t *HTTPSSEServer2024Transport) getOrCreateSession(
 				} else if payload != "" {
 					// Check if this is a JSON-RPC response
 					var rpcResp JSONRPCResponse
-					if err := json.Unmarshal([]byte(payload), &rpcResp); err == nil && rpcResp.ID != nil {
+					if err := decodeJSONWithNumbers([]byte(payload), &rpcResp); err == nil && rpcResp.ID != nil {
 						sess.mu.Lock()
 						if ch, ok := sess.responseChans[rpcResp.ID]; ok {
 							select {
