@@ -27,9 +27,15 @@ func NewSafeResolver(policy *Policy) *SafeResolver {
 
 // LookupAndValidate resolves a hostname and returns only permitted IP addresses.
 func (r *SafeResolver) LookupAndValidate(ctx context.Context, host string) ([]net.IP, error) {
+	return r.LookupAndValidateAddress(ctx, host, "")
+}
+
+// LookupAndValidateAddress resolves a hostname for a target TCP port and returns
+// only IP addresses permitted by the outbound security policy.
+func (r *SafeResolver) LookupAndValidateAddress(ctx context.Context, host, port string) ([]net.IP, error) {
 	// If host is already an IP literal
 	if ip := net.ParseIP(host); ip != nil {
-		if err := r.Policy.ValidateIP(ip); err != nil {
+		if err := r.Policy.ValidateIPPort(ip, port); err != nil {
 			return nil, err
 		}
 		return []net.IP{ip}, nil
@@ -43,7 +49,7 @@ func (r *SafeResolver) LookupAndValidate(ctx context.Context, host string) ([]ne
 	var validIPs []net.IP
 	var lastErr error
 	for _, ip := range addrs {
-		if err := r.Policy.ValidateResolvedIP(host, ip); err != nil {
+		if err := r.Policy.ValidateResolvedHostPort(host, port, ip); err != nil {
 			lastErr = err
 			continue
 		}

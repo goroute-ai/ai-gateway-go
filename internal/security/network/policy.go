@@ -67,6 +67,9 @@ type Policy struct {
 	MaxRedirects         int
 	EgressProxyURL       string
 
+	allowedLoopbackOrigins map[string]struct{}
+	allowedLoopbackPorts   map[string]struct{}
+
 	// allowCloudMetadata is unexported and may ONLY be enabled via NewAmbientIAMPolicy
 	// when the caller has explicitly opted into AllowAmbientCloudIAM == true.
 	allowCloudMetadata bool
@@ -114,7 +117,90 @@ func NewPolicy(cfg config.OutboundSSRFConfig) (*Policy, error) {
 		}
 	}
 
+	if len(cfg.AllowedLoopbackTargets) > 0 {
+		p.allowedLoopbackOrigins = make(map[string]struct{}, len(cfg.AllowedLoopbackTargets))
+		p.allowedLoopbackPorts = make(map[string]struct{}, len(cfg.AllowedLoopbackTargets))
+		for _, rawTarget := range cfg.AllowedLoopbackTargets {
+			origin, port, err := normalizeLoopbackTarget(rawTarget)
+			if err != nil {
+				return nil, fmt.Errorf("parse allowed loopback target %q: %w", rawTarget, err)
+			}
+			p.allowedLoopbackOrigins[origin] = struct{}{}
+			p.allowedLoopbackPorts[port] = struct{}{}
+		}
+	}
+
 	return p, nil
+}
+
+func normalizeLoopbackTarget(raw string) (origin string, port string, err error) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u == nil {
+		return "", "", errors.New("invalid URL")
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	if scheme != "http" && scheme != "https" {
+		return "", "", fmt.Errorf("unsupported scheme %q (must be http or https)", u.Scheme)
+	}
+	hostname := strings.TrimRight(strings.ToLower(strings.TrimSpace(u.Hostname())), ".")
+	if hostname == "" || !isLoopbackHostnameOrIP(hostname) {
+		return "", "", fmt.Errorf("host %q is not a loopback address", u.Hostname())
+	}
+	port = strings.TrimSpace(u.Port())
+	if port == "" {
+		if scheme == "https" {
+			port = "443"
+		} else {
+			port = "80"
+		}
+	}
+	return scheme + "://" + net.JoinHostPort(hostname, port), port, nil
+}
+
+func canonicalURLOriginPort(u *url.URL) (origin string, port string, ok bool) {
+	if u == nil {
+		return "", "", false
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	hostname := strings.TrimRight(strings.ToLower(strings.TrimSpace(u.Hostname())), ".")
+	if scheme == "" || hostname == "" {
+		return "", "", false
+	}
+	port = strings.TrimSpace(u.Port())
+	if port == "" {
+		switch scheme {
+		case "https":
+			port = "443"
+		case "http":
+			port = "80"
+		default:
+			return "", "", false
+		}
+	}
+	return scheme + "://" + net.JoinHostPort(hostname, port), port, true
+}
+
+func (p *Policy) isAllowedLoopbackTargetURL(u *url.URL) (string, bool) {
+	if p == nil || len(p.allowedLoopbackOrigins) == 0 || u == nil {
+		return "", false
+	}
+	origin, port, ok := canonicalURLOriginPort(u)
+	if !ok {
+		return "", false
+	}
+	if _, exists := p.allowedLoopbackOrigins[origin]; exists {
+		return port, true
+	}
+	return "", false
+}
+
+// AllowedLoopbackTargetPort returns the explicitly allowlisted loopback TCP port
+// for u when u is authorized solely via AllowedLoopbackTargets.
+func (p *Policy) AllowedLoopbackTargetPort(u *url.URL) (string, bool) {
+	if p == nil || p.AllowPrivateNetworks || p.AllowLoopbackHTTP {
+		return "", false
+	}
+	return p.isAllowedLoopbackTargetURL(u)
 }
 
 // ValidateURL checks URL scheme, host, and port invariants.
@@ -128,20 +214,19 @@ func (p *Policy) ValidateURL(u *url.URL) error {
 	}
 
 	isLoopbackHost := isLoopbackHostnameOrIP(hostname)
+	allowedLoopbackPort, isAllowedLoopbackTarget := p.isAllowedLoopbackTargetURL(u)
 	scheme := strings.ToLower(u.Scheme)
+	allowLoopbackScheme := isAllowedLoopbackTarget || (p.AllowLoopbackHTTP && scheme == "http" && isLoopbackHost)
 	if len(p.AllowedSchemes) > 0 {
-		if !p.AllowedSchemes[scheme] {
-			if !(p.AllowLoopbackHTTP && scheme == "http" && isLoopbackHost) {
-				return fmt.Errorf("%w: scheme %q not allowed", ErrBlockedScheme, scheme)
-			}
+		if !p.AllowedSchemes[scheme] && !allowLoopbackScheme {
+			return fmt.Errorf("%w: scheme %q not allowed", ErrBlockedScheme, scheme)
 		}
 	} else if scheme != "https" && scheme != "http" {
 		return fmt.Errorf("%w: scheme %q not allowed", ErrBlockedScheme, scheme)
 	}
-	if scheme == "http" && !p.AllowInsecureHTTP {
-		if !(p.AllowLoopbackHTTP && isLoopbackHost) {
-			return ErrInsecureHTTPBlocked
-		}
+	allowLoopbackPlainHTTP := isAllowedLoopbackTarget || (p.AllowLoopbackHTTP && isLoopbackHost)
+	if scheme == "http" && !p.AllowInsecureHTTP && !allowLoopbackPlainHTTP {
+		return ErrInsecureHTTPBlocked
 	}
 
 	// Strictly block known cloud metadata hostnames unless explicitly opted into ambient cloud IAM
@@ -153,11 +238,14 @@ func (p *Policy) ValidateURL(u *url.URL) error {
 
 	// If hostname is an IP literal, validate immediately
 	if ip := net.ParseIP(hostname); ip != nil {
+		if isAllowedLoopbackTarget {
+			return p.ValidateIPPort(ip, allowedLoopbackPort)
+		}
 		return p.ValidateIP(ip)
 	}
 
 	if !p.AllowPrivateNetworks && len(p.AllowedPrivateCIDRs) == 0 {
-		if (p.allowCloudMetadata || p.AllowLoopbackHTTP) && (hostname == "localhost" || strings.HasSuffix(hostname, ".localhost")) {
+		if (p.allowCloudMetadata || p.AllowLoopbackHTTP || isAllowedLoopbackTarget) && (hostname == "localhost" || strings.HasSuffix(hostname, ".localhost")) {
 			return nil
 		}
 		if hostname == "localhost" || strings.HasSuffix(hostname, ".localhost") || strings.HasSuffix(hostname, ".local") {
@@ -169,14 +257,21 @@ func (p *Policy) ValidateURL(u *url.URL) error {
 }
 
 // RequiresLoopbackDial reports whether u was permitted over plaintext HTTP solely
-// because AllowLoopbackHTTP is enabled (AllowInsecureHTTP is false). Callers must
-// verify that every resolved dial target IP is strictly loopback to prevent DNS-based
-// plaintext HTTP downgrades (e.g. evil.localhost resolving to a public IP).
+// because AllowLoopbackHTTP or AllowedLoopbackTargets is enabled (AllowInsecureHTTP is false).
+// Callers must verify that every resolved dial target IP is strictly loopback to prevent
+// DNS-based plaintext HTTP downgrades (e.g. evil.localhost resolving to a public IP).
 func (p *Policy) RequiresLoopbackDial(u *url.URL) bool {
 	if p == nil || u == nil {
 		return false
 	}
-	return strings.EqualFold(u.Scheme, "http") && !p.AllowInsecureHTTP && p.AllowLoopbackHTTP
+	if !strings.EqualFold(u.Scheme, "http") || p.AllowInsecureHTTP {
+		return false
+	}
+	if p.AllowLoopbackHTTP {
+		return true
+	}
+	_, allowedTarget := p.isAllowedLoopbackTargetURL(u)
+	return allowedTarget
 }
 
 func isLoopbackHostnameOrIP(hostname string) bool {
@@ -217,6 +312,51 @@ func (p *Policy) isAllowedPrivateCIDR(cleanIP net.IP) bool {
 		}
 	}
 	return false
+}
+
+// ValidateResolvedHostPort verifies whether an IP address resolved for hostname and port
+// is permitted under the policy, enforcing loopback hostname binding for scoped loopback targets.
+func (p *Policy) ValidateResolvedHostPort(hostname, port string, ip net.IP) error {
+	if ip == nil {
+		return errors.New("network: nil IP")
+	}
+	cleanIP := ip
+	if unmapped := ip.To4(); unmapped != nil {
+		cleanIP = unmapped
+	}
+	normHost := strings.TrimRight(strings.ToLower(strings.TrimSpace(hostname)), ".")
+	if (p.AllowLoopbackHTTP || len(p.allowedLoopbackPorts) > 0) && !p.allowCloudMetadata && !p.AllowPrivateNetworks && cleanIP.IsLoopback() {
+		if !isLoopbackHostnameOrIP(normHost) && !p.isAllowedPrivateCIDR(cleanIP) {
+			return fmt.Errorf("%w: non-loopback hostname %q resolved to loopback address %s", ErrPrivateNetworkBlocked, hostname, cleanIP.String())
+		}
+	}
+	return p.ValidateIPPort(ip, port)
+}
+
+// ValidateIPPort tests whether an IP address and optional TCP port are permitted under the policy.
+func (p *Policy) ValidateIPPort(ip net.IP, port string) error {
+	if ip == nil {
+		return errors.New("network: nil IP")
+	}
+	cleanIP := ip
+	if unmapped := ip.To4(); unmapped != nil {
+		cleanIP = unmapped
+	}
+	if port != "" && cleanIP.IsLoopback() && len(p.allowedLoopbackPorts) > 0 {
+		if _, ok := p.allowedLoopbackPorts[strings.TrimSpace(port)]; ok {
+			for _, blocked := range p.BlockedIPs {
+				target := blocked
+				if unmapped := blocked.To4(); unmapped != nil {
+					target = unmapped
+				}
+				if cleanIP.Equal(target) {
+					return ErrBlockedIP
+				}
+			}
+			return nil
+		}
+	}
+	return p.ValidateIP(ip)
 }
 
 // ValidateIP tests whether an IP address is permitted under the policy.

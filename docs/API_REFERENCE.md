@@ -1,6 +1,6 @@
 # GoRoute AI Gateway — Complete API Reference
 
-> **Version**: `v0.3.1`\
+> **Version**: `v0.3.2`\
 > **Base URL (Local)**: `http://localhost:8080`  
 > **OpenAPI Contracts**: [docs/openapi/gateway.openapi.yaml](./openapi/gateway.openapi.yaml) (`122` OpenAPI paths), [docs/openapi/mcp.openapi.yaml](./openapi/mcp.openapi.yaml), [docs/openapi/a2a.openapi.yaml](./openapi/a2a.openapi.yaml)\
 > **Provisioning**: SCIM 2.0 `/scim/v2/*` (`12` endpoints across `/scim/v2/Users` and `/scim/v2/Groups`)
@@ -881,9 +881,10 @@ Admin APIs authenticate via `Authorization: Bearer <MASTER_ADMIN_KEY>`, an organ
   }
   ```
 - `GET /admin/v1/catalogue/pricing?global_model_id={modelID}`: Retrieves immutable PostgreSQL-backed pricing revision audit history.
-- **Tool Execution Mode & A2A v1.0 Canonical Routes (`v0.3.1`)**:
+- **Tool Execution Mode, Pre-Stream Telemetry & A2A v1.0 Canonical Routes**:
   - `POST /v1/chat/completions` accepts `X-Gateway-Tool-Execution: client|server`, `X-Gateway-MCP-Auto-Execute: true|false`, or `goroute_extensions.tool_execution` (returning `400 invalid_tool_execution_mode` on invalid values). `client` returns raw `tool_calls` untouched; `server` emits `X-Gateway-MCP-Tools-Executed` and `X-Gateway-MCP-Rounds`.
-  - A2A v1.0 exposes canonical HTTP+JSON `POST /a2a/v1/agents/{agentSlug}/message:send` and SSE `POST /a2a/v1/agents/{agentSlug}/message:stream`, JSON-RPC `message/send`, `SendMessage`, `tasks/send`, `message/stream`, `SendStreamingMessage`, and gRPC `SendStreamingMessage`.
+  - Streaming `/v1/chat/completions` and `/v1/completions` emit pre-stream routing telemetry headers (`X-Gateway-Route-Reason`, `X-Gateway-Routing-Micros`, `X-Gateway-Deployment-Id`, `X-Gateway-Provider`, `X-Gateway-Model`, and pre-stream retry/fallback/debug headers) prior to flushing HTTP `200` SSE headers, and enforce Layer 1 `post_call` guardrails before emitting `finish_reason` chunks.
+  - A2A v1.0 exposes canonical HTTP+JSON `POST /a2a/v1/agents/{agentSlug}/message:send` and SSE `POST /a2a/v1/agents/{agentSlug}/message:stream`, JSON-RPC `message/send`, `SendMessage`, `tasks/send`, `message/stream`, `SendStreamingMessage`, and gRPC `SendStreamingMessage`. Both direct A2A invocation routes and the OpenAI compatibility bridge (`model: "a2a/{slug}"`) enforce `AuthzActionA2AInvoke` RBAC/`CustomAuthorizer` and Virtual Key RPM/TPM/concurrency admission.
   - `POST /admin/v1/security/rotate-kek?dry_run=true` verifies multi-replica staging across active pods; live rotation fails closed with `409 kek_not_staged` unless all live replicas have staged the target KEK (or `force_unstaged: true` is audited).
 
 ### 5.8 Organization Subscriptions & Model Policies

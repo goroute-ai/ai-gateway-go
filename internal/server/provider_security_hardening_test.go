@@ -115,7 +115,7 @@ func TestGeminiEmbeddings_ZeroUsageFallbackBillingAndBodyLimits(t *testing.T) {
 		IsActive:         true,
 	}))
 
-	// SEC-04: Oversized embedding body (> 10 MiB) rejected with 413 request_body_too_large
+	// Oversized embedding body (> 10 MiB) rejected with 413 request_body_too_large.
 	hugeBody := `{"model":"gemini/gemini-embedding-001","input":"` + strings.Repeat("a", (10<<20)+1024) + `"}`
 	bigReq := httptest.NewRequest(http.MethodPost, "/v1/embeddings", strings.NewReader(hugeBody))
 	bigReq.Header.Set("Authorization", "Bearer "+rawVK)
@@ -123,7 +123,7 @@ func TestGeminiEmbeddings_ZeroUsageFallbackBillingAndBodyLimits(t *testing.T) {
 	gw.Handler().ServeHTTP(bigRec, bigReq)
 	assert.Equal(t, http.StatusRequestEntityTooLarge, bigRec.Code, bigRec.Body.String())
 
-	// SEC-04: Batch > 2048 items rejected with 400 invalid_embedding_batch_size
+	// Batch > 2048 items rejected with 400 invalid_embedding_batch_size.
 	hugeBatch := make([]string, 2049)
 	for i := range hugeBatch {
 		hugeBatch[i] = "x"
@@ -139,7 +139,7 @@ func TestGeminiEmbeddings_ZeroUsageFallbackBillingAndBodyLimits(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, batchRec.Code, batchRec.Body.String())
 	assert.Contains(t, batchRec.Body.String(), "invalid_embedding_batch_size")
 
-	// SEC-02: Valid Gemini embedding call with zero upstream usage falls back to estTokens and bills > 0 micro-dollars
+	// Valid Gemini embedding call with zero upstream usage falls back to estTokens and bills > 0 micro-dollars.
 	embPayload, _ := json.Marshal(map[string]any{
 		"model": "gemini/gemini-embedding-001",
 		"input": strings.Repeat("hello world embedding billing verification ", 12),
@@ -152,12 +152,12 @@ func TestGeminiEmbeddings_ZeroUsageFallbackBillingAndBodyLimits(t *testing.T) {
 
 	costMicros, err := strconv.ParseInt(embRec.Header().Get("X-Gateway-Cost-Micros"), 10, 64)
 	require.NoError(t, err)
-	assert.Greater(t, costMicros, int64(0), "SEC-02: Gemini embedding must record non-zero micro-dollar cost via estTokens fallback")
+	assert.Greater(t, costMicros, int64(0), "Gemini embedding must record non-zero micro-dollar cost via estTokens fallback")
 
 	var embResp domain.CanonicalEmbeddingResponse
 	require.NoError(t, json.Unmarshal(embRec.Body.Bytes(), &embResp))
-	assert.Greater(t, embResp.Usage.PromptTokens, 0, "SEC-02: response usage.prompt_tokens must reflect estimated tokens")
-	assert.Greater(t, embResp.Usage.TotalTokens, 0, "SEC-02: response usage.total_tokens must reflect estimated tokens")
+	assert.Greater(t, embResp.Usage.PromptTokens, 0, "response usage.prompt_tokens must reflect estimated tokens")
+	assert.Greater(t, embResp.Usage.TotalTokens, 0, "response usage.total_tokens must reflect estimated tokens")
 
 	// Second call with a distinct input (avoids response cache) must now be blocked by the exhausted hard budget.
 	embPayload2, _ := json.Marshal(map[string]any{
@@ -168,7 +168,7 @@ func TestGeminiEmbeddings_ZeroUsageFallbackBillingAndBodyLimits(t *testing.T) {
 	embReq2.Header.Set("Authorization", "Bearer "+rawVK)
 	embRec2 := httptest.NewRecorder()
 	gw.Handler().ServeHTTP(embRec2, embReq2)
-	assert.Equal(t, http.StatusTooManyRequests, embRec2.Code, "SEC-02: second call must fail closed once estimated embedding spend exhausts hard budget: %s", embRec2.Body.String())
+	assert.Equal(t, http.StatusTooManyRequests, embRec2.Code, "second call must fail closed once estimated embedding spend exhausts hard budget: %s", embRec2.Body.String())
 }
 
 func TestAdminCredentials_LoopbackRBAC_HeaderValidation_AndRedaction(t *testing.T) {
@@ -207,7 +207,7 @@ func TestAdminCredentials_LoopbackRBAC_HeaderValidation_AndRedaction(t *testing.
 	gw, err := server.New(cfg, repo, nil, nil)
 	require.NoError(t, err)
 
-	// SEC-05: org_admin MUST be rejected with 403 platform_admin_required when AllowLoopbackHTTP=true
+	// org_admin MUST be rejected with 403 platform_admin_required when AllowLoopbackHTTP=true.
 	loopbackCredBody := `{"org_id":"org-cred-sec","provider":"gemini","name":"loopback-attempt","base_url":"http://127.0.0.1:9999","api_key":"synthetic-key"}`
 	req := httptest.NewRequest(http.MethodPost, "/admin/v1/credentials", strings.NewReader(loopbackCredBody))
 	req.Header.Set("Authorization", "Bearer "+orgAdminKey)
@@ -216,8 +216,8 @@ func TestAdminCredentials_LoopbackRBAC_HeaderValidation_AndRedaction(t *testing.
 	assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
 	assert.Contains(t, rec.Body.String(), "platform_admin_required")
 
-	// SEC-05: platform_admin (MasterAdminKey) IS allowed to create loopback custom BaseURL when AllowLoopbackHTTP=true
-	// SEC-08 & S2-02: Reserved/hop-by-hop/auth/CRLF headers are rejected with 400 invalid_credential_header
+	// platform_admin (MasterAdminKey) IS allowed to create loopback custom BaseURL when AllowLoopbackHTTP=true.
+	// Reserved/hop-by-hop/auth/CRLF headers are rejected with 400 invalid_credential_header.
 	for _, badHeaders := range []map[string]string{
 		{"Host": "evil.example.com"},
 		{"Transfer-Encoding": "chunked"},
@@ -243,7 +243,7 @@ func TestAdminCredentials_LoopbackRBAC_HeaderValidation_AndRedaction(t *testing.
 		assert.Contains(t, hRec.Body.String(), "invalid_credential_header")
 	}
 
-	// SEC-08: Valid custom header is stored in repo, REDACTED in POST response, GET list (org_viewer), and audit log diffs
+	// Valid custom header is stored in repo and redacted in POST response, GET list (org_viewer), and audit log diffs.
 	secretHeaderVal := "super-secret-proxy-token-98765"
 	validPayload, _ := json.Marshal(map[string]any{
 		"org_id":   org.ID,
@@ -258,30 +258,30 @@ func TestAdminCredentials_LoopbackRBAC_HeaderValidation_AndRedaction(t *testing.
 	createRec := httptest.NewRecorder()
 	gw.Handler().ServeHTTP(createRec, createReq)
 	require.Equal(t, http.StatusCreated, createRec.Code, createRec.Body.String())
-	assert.NotContains(t, createRec.Body.String(), secretHeaderVal, "SEC-08: POST response must redact custom header values")
+	assert.NotContains(t, createRec.Body.String(), secretHeaderVal, "POST response must redact custom header values")
 	assert.Contains(t, createRec.Body.String(), "[REDACTED]")
 
-	// GET /admin/v1/credentials as org_viewer must NOT leak secretHeaderVal
+	// GET /admin/v1/credentials as org_viewer must NOT leak secretHeaderVal.
 	listReq := httptest.NewRequest(http.MethodGet, "/admin/v1/credentials?org_id="+org.ID, nil)
 	listReq.Header.Set("Authorization", "Bearer "+orgViewerKey)
 	listRec := httptest.NewRecorder()
 	gw.Handler().ServeHTTP(listRec, listReq)
 	require.Equal(t, http.StatusOK, listRec.Code, listRec.Body.String())
-	assert.NotContains(t, listRec.Body.String(), secretHeaderVal, "SEC-08: org_viewer GET /credentials must redact custom header values")
+	assert.NotContains(t, listRec.Body.String(), secretHeaderVal, "org_viewer GET /credentials must redact custom header values")
 	assert.Contains(t, listRec.Body.String(), "[REDACTED]")
 
-	// Stored credential in repository retains real header value for upstream dispatch
+	// Stored credential in repository retains real header value for upstream dispatch.
 	storedCreds, err := repo.ListProviderCredentials(ctx, org.ID)
 	require.NoError(t, err)
 	require.Len(t, storedCreds, 1)
 	assert.Equal(t, secretHeaderVal, storedCreds[0].Headers["X-Corp-Proxy-Token"])
 
-	// Audit log snapshot must also redact headers values
+	// Audit log snapshot must also redact header values.
 	auditLogs, err := repo.ListAuditLogs(ctx, org.ID, 20)
 	require.NoError(t, err)
 	require.NotEmpty(t, auditLogs)
 	auditJSON, _ := json.Marshal(auditLogs)
-	assert.NotContains(t, string(auditJSON), secretHeaderVal, "SEC-08: audit log snapshot must redact custom header values")
+	assert.NotContains(t, string(auditJSON), secretHeaderVal, "audit log snapshot must redact custom header values")
 }
 
 func TestDataPlaneEndpoints_BoundedBodiesAndStrictInputTypes(t *testing.T) {
@@ -308,14 +308,14 @@ func TestDataPlaneEndpoints_BoundedBodiesAndStrictInputTypes(t *testing.T) {
 	gw, err := server.New(cfg, repo, nil, nil)
 	require.NoError(t, err)
 
-	// S2-01: Oversized bodies rejected with 413 across remaining JSON data-plane endpoints
+	// Oversized bodies rejected with 413 across remaining JSON data-plane endpoints.
 	oversized2MiB := `{"model":"gpt-4o-mini","input":"` + strings.Repeat("a", (2<<20)+1024) + `"}`
 	for _, ep := range []string{"/v1/moderations", "/v1/batches", "/v1/audio/speech", "/v1/images/generations"} {
 		req := httptest.NewRequest(http.MethodPost, ep, strings.NewReader(oversized2MiB))
 		req.Header.Set("Authorization", "Bearer "+rawVK)
 		rec := httptest.NewRecorder()
 		gw.Handler().ServeHTTP(rec, req)
-		assert.Equal(t, http.StatusRequestEntityTooLarge, rec.Code, "S2-01: %s must enforce 2 MiB body cap: %s", ep, rec.Body.String())
+		assert.Equal(t, http.StatusRequestEntityTooLarge, rec.Code, "%s must enforce 2 MiB body cap: %s", ep, rec.Body.String())
 	}
 
 	oversized10MiB := `{"model":"gpt-4o-mini","prompt":"` + strings.Repeat("a", (10<<20)+1024) + `"}`
@@ -324,15 +324,15 @@ func TestDataPlaneEndpoints_BoundedBodiesAndStrictInputTypes(t *testing.T) {
 		req.Header.Set("Authorization", "Bearer "+rawVK)
 		rec := httptest.NewRecorder()
 		gw.Handler().ServeHTTP(rec, req)
-		assert.Equal(t, http.StatusRequestEntityTooLarge, rec.Code, "S2-01: %s must enforce 10 MiB body cap: %s", ep, rec.Body.String())
+		assert.Equal(t, http.StatusRequestEntityTooLarge, rec.Code, "%s must enforce 10 MiB body cap: %s", ep, rec.Body.String())
 	}
 
-	// S2-04: Non-string array elements rejected with 400 on /v1/embeddings and /v1/moderations
+	// Non-string array elements rejected with 400 on /v1/embeddings and /v1/moderations.
 	for _, ep := range []string{"/v1/embeddings", "/v1/moderations"} {
 		req := httptest.NewRequest(http.MethodPost, ep, strings.NewReader(`{"model":"gemini/gemini-embedding-001","input":["ok",{"nested":true}]}`))
 		req.Header.Set("Authorization", "Bearer "+rawVK)
 		rec := httptest.NewRecorder()
 		gw.Handler().ServeHTTP(rec, req)
-		assert.Equal(t, http.StatusBadRequest, rec.Code, "S2-04: %s must reject non-string input items: %s", ep, rec.Body.String())
+		assert.Equal(t, http.StatusBadRequest, rec.Code, "%s must reject non-string input items: %s", ep, rec.Body.String())
 	}
 }

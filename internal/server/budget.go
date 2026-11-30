@@ -153,6 +153,47 @@ func (s *GatewayServer) currentRoutingRevision() uint64 {
 	return 0
 }
 
+func (s *GatewayServer) isVirtualPreRouterAlias(model string) bool {
+	trimmed := strings.TrimSpace(model)
+	if strings.EqualFold(trimmed, router.VirtualAliasAuto) {
+		return true
+	}
+	if s == nil || s.intelligentRouter == nil {
+		return false
+	}
+	reg := s.intelligentRouter.PreRouters()
+	return reg != nil && reg.IsVirtualAlias(trimmed)
+}
+
+func (s *GatewayServer) seedAliasBudgetGroups(ctx context.Context, orgID, alias string) []*domain.ModelGroup {
+	if strings.EqualFold(strings.TrimSpace(alias), router.VirtualAliasAuto) {
+		var groups []*domain.ModelGroup
+		for _, tierAlias := range []string{"fast", "reasoning", "coding"} {
+			if mg, err := s.repo.GetModelGroupByAlias(ctx, orgID, tierAlias); err == nil && mg != nil && mg.IsActive {
+				groups = append(groups, mg)
+			}
+		}
+		return groups
+	}
+	if s.isVirtualPreRouterAlias(alias) {
+		all, err := s.repo.ListModelGroups(ctx, orgID)
+		if err != nil {
+			return nil
+		}
+		var active []*domain.ModelGroup
+		for _, mg := range all {
+			if mg != nil && mg.IsActive {
+				active = append(active, mg)
+			}
+		}
+		return active
+	}
+	if mg, err := s.repo.GetModelGroupByAlias(ctx, orgID, alias); err == nil && mg != nil {
+		return []*domain.ModelGroup{mg}
+	}
+	return nil
+}
+
 func (s *GatewayServer) resolveAliasBudgetModel(ctx context.Context, orgID, alias string) (*domain.GlobalModel, bool, bool) {
 	if s == nil || s.repo == nil || orgID == "" || alias == "" {
 		return nil, false, false
@@ -179,17 +220,7 @@ func (s *GatewayServer) resolveAliasBudgetModel(ctx context.Context, orgID, alia
 		s.budgetStats.aliasResolutions.Add(1)
 	}
 
-	var seedGroups []*domain.ModelGroup
-	if alias == "auto" {
-		for _, tierAlias := range []string{"fast", "reasoning", "coding"} {
-			if mg, err := s.repo.GetModelGroupByAlias(ctx, orgID, tierAlias); err == nil && mg != nil && mg.IsActive {
-				seedGroups = append(seedGroups, mg)
-			}
-		}
-	} else if mg, err := s.repo.GetModelGroupByAlias(ctx, orgID, alias); err == nil && mg != nil {
-		seedGroups = append(seedGroups, mg)
-	}
-
+	seedGroups := s.seedAliasBudgetGroups(ctx, orgID, alias)
 	if len(seedGroups) == 0 {
 		return nil, false, false
 	}
@@ -339,7 +370,7 @@ func (s *GatewayServer) tokenBudgetUpperBound(ctx context.Context, orgID, model 
 		case aliasUnverified:
 			return 0, errBudgetPricingUnverified
 		default:
-			if model != "auto" && !aliasFound {
+			if !s.isVirtualPreRouterAlias(model) && !aliasFound {
 				return 0, fmt.Errorf("no catalog pricing for model %q", model)
 			}
 			if summaryLookup, ok := s.repo.(storage.GlobalModelPricingSummaryLookup); ok {

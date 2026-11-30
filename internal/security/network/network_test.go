@@ -202,7 +202,7 @@ func TestPolicyAllowLoopbackHTTP(t *testing.T) {
 		t.Fatal("expected RequiresLoopbackDial=false for https:// URL")
 	}
 
-	// SEC-04: Cloud metadata IPs (AWS IMDS, IPv6 IMDS, ECS task metadata, Alibaba IMDS)
+	// Cloud metadata IPs (AWS IMDS, IPv6 IMDS, ECS task metadata, Alibaba IMDS)
 	// remain unconditionally blocked even if broad link-local / CGNAT CIDRs are passed to AllowedPrivateCIDRs.
 	pWithCIDRs, err := network.NewPolicy(config.OutboundSSRFConfig{
 		AllowPrivateNetworks: false,

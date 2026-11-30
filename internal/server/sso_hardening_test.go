@@ -269,7 +269,7 @@ func TestServer_SSOHardening_PublicBaseURL_ViewerCLIBlock_RateLimit_CORS_AndRevo
 		t.Fatal("expected public_base_url in /admin/v1/config")
 	}
 
-	// 8. SEC-02: Sanitized browser redirect vs JSON on OIDC callback errors (never reflecting error_description)
+	// 8. Sanitized browser redirect vs JSON on OIDC callback errors (never reflecting error_description).
 	htmlCbReq := httptest.NewRequest(http.MethodGet, "/auth/sso/keycloak/callback?error=access_denied&error_description=%3Cscript%3Ealert(1)%3C/script%3E", nil)
 	htmlCbReq.Header.Set("Accept", "text/html,application/xhtml+xml")
 	htmlCbRec := httptest.NewRecorder()
@@ -300,7 +300,7 @@ func TestServer_SSOHardening_PublicBaseURL_ViewerCLIBlock_RateLimit_CORS_AndRevo
 		t.Fatalf("JSON callback error must not reflect untrusted error_description: %s", jsonCbRec.Body.String())
 	}
 
-	// 9. SEC-03: org_admin cannot mutate, delete, rotate, revoke, or block existing platform_admin users or keys
+	// 9. Privilege ceiling: org_admin cannot mutate, delete, rotate, revoke, or block existing platform_admin users or keys.
 	platUser := &domain.User{
 		ID:          "user-plat-target",
 		OrgID:       "org_a",

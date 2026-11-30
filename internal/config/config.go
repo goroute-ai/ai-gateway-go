@@ -51,15 +51,16 @@ type NetworkSecurityConfig struct {
 
 // OutboundSSRFConfig defines egress SSRF prevention policies.
 type OutboundSSRFConfig struct {
-	AllowPrivateNetworks bool          `yaml:"allow_private_networks"` // default false (or true in local test/dev)
-	AllowedPrivateCIDRs  []string      `yaml:"allowed_private_cidrs"`  // e.g. ["10.0.0.0/8"]
-	AllowInsecureHTTP    bool          `yaml:"allow_insecure_http"`    // default false (forces https:// upstream unless true)
-	AllowLoopbackHTTP    bool          `yaml:"allow_loopback_http"`    // default false (permits http:// strictly to 127.0.0.0/8, ::1, localhost)
-	AllowedSchemes       []string      `yaml:"allowed_schemes"`        // e.g. ["https", "http"]
-	BlockedIPs           []string      `yaml:"blocked_ips"`            // e.g. ["169.254.169.254"]
-	DialTimeout          time.Duration `yaml:"dial_timeout"`
-	MaxRedirects         int           `yaml:"max_redirects"`
-	EgressProxyURL       string        `yaml:"egress_proxy_url" json:"egress_proxy_url"`
+	AllowPrivateNetworks   bool          `yaml:"allow_private_networks"`   // default false (or true in local test/dev)
+	AllowedPrivateCIDRs    []string      `yaml:"allowed_private_cidrs"`    // e.g. ["10.0.0.0/8"]
+	AllowInsecureHTTP      bool          `yaml:"allow_insecure_http"`      // default false (forces https:// upstream unless true)
+	AllowLoopbackHTTP      bool          `yaml:"allow_loopback_http"`      // default false (permits http:// strictly to 127.0.0.0/8, ::1, localhost)
+	AllowedLoopbackTargets []string      `yaml:"allowed_loopback_targets"` // optional exact loopback origins (e.g. ["http://127.0.0.1:11434"])
+	AllowedSchemes         []string      `yaml:"allowed_schemes"`          // e.g. ["https", "http"]
+	BlockedIPs             []string      `yaml:"blocked_ips"`              // e.g. ["169.254.169.254"]
+	DialTimeout            time.Duration `yaml:"dial_timeout"`
+	MaxRedirects           int           `yaml:"max_redirects"`
+	EgressProxyURL         string        `yaml:"egress_proxy_url" json:"egress_proxy_url"`
 }
 
 // InboundCallerConfig defines ingress network policies for incoming requests.
@@ -1038,17 +1039,26 @@ func (c *Config) applyServerAndStorageEnvOverrides() {
 
 	if v := os.Getenv("GATEWAY_STORAGE_MODE"); v != "" {
 		c.Storage.Mode = v
-	} else if os.Getenv("GATEWAY_POSTGRES_DSN") != "" {
+	} else if os.Getenv("GATEWAY_POSTGRES_DSN") != "" || os.Getenv("GATEWAY_STORAGE_POSTGRES_DSN") != "" {
 		c.Storage.Mode = "postgres"
 	}
+	envStr("GATEWAY_STORAGE_POSTGRES_DSN", &c.Storage.PostgresDSN)
 	envStr("GATEWAY_POSTGRES_DSN", &c.Storage.PostgresDSN)
+	envStr("GATEWAY_STORAGE_REDIS_ADDR", &c.Storage.RedisAddr)
 	envStr("GATEWAY_REDIS_ADDR", &c.Storage.RedisAddr)
+	if v := os.Getenv("GATEWAY_STORAGE_REDIS_ADDRS"); v != "" {
+		if addrs := splitTrimCSV(v); len(addrs) > 0 {
+			c.Storage.RedisAddrs = addrs
+		}
+	}
 	if v := os.Getenv("GATEWAY_REDIS_ADDRS"); v != "" {
 		if addrs := splitTrimCSV(v); len(addrs) > 0 {
 			c.Storage.RedisAddrs = addrs
 		}
 	}
+	envStr("GATEWAY_STORAGE_REDIS_MASTER_NAME", &c.Storage.RedisMasterName)
 	envStr("GATEWAY_REDIS_MASTER_NAME", &c.Storage.RedisMasterName)
+	envStr("GATEWAY_STORAGE_REDIS_PASS", &c.Storage.RedisPass)
 	envStr("GATEWAY_REDIS_PASS", &c.Storage.RedisPass)
 }
 
@@ -1892,6 +1902,9 @@ func (c *Config) validateNetworkSecurity() error {
 		ssrf := c.Security.Network.OutboundSSRF
 		if ssrf.AllowLoopbackHTTP {
 			return fmt.Errorf("security violation: security.network.outbound_ssrf.allow_loopback_http cannot be true in %q environment", env)
+		}
+		if len(ssrf.AllowedLoopbackTargets) > 0 {
+			return fmt.Errorf("security violation: security.network.outbound_ssrf.allowed_loopback_targets cannot be set in %q environment", env)
 		}
 		if ssrf.AllowInsecureHTTP {
 			return fmt.Errorf("security violation: security.network.outbound_ssrf.allow_insecure_http cannot be true in %q environment", env)

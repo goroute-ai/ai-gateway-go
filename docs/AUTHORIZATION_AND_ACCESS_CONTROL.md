@@ -28,7 +28,7 @@ GoRoute enforces a 7-role RBAC hierarchy across Control Plane and Data Plane ope
 | Privilege Rank | GoRoute Role | Control Plane Scope (`/admin/v1/*`) | Data Plane Scope (`/v1/*`, `/mcp*`, `/a2a/*`) |
 | :---: | :--- | :--- | :--- |
 | 70 | `platform_admin` | Full global & cross-org read/write, `/admin/v1/config`, KEK rotation, global models | Allowed (subject to key/policy scopes) |
-| 60 | `org_admin` | Full read/write strictly inside own `org_id`; **cannot** mutate/rotate `platform_admin` users or keys (`SEC-03`) | Allowed within own `org_id` |
+| 60 | `org_admin` | Full read/write strictly inside own `org_id`; **cannot** mutate/rotate `platform_admin` users or keys | Allowed within own `org_id` |
 | 50 | `team_admin` | Scoped CRUD on own `team_id` (keys, projects, members); **cannot** cross teams, grant `can_impersonate`, wildcard `/admin`/`/scim` endpoints, or privileged roles | Allowed within own `team_id` |
 | 40 | `org_viewer` | Read-only (`GET`) strictly inside own `org_id`; all writes return `403 read_only_role` | Allowed within own `org_id` |
 | 30 | `developer` | Denied (`/admin/v1/*` → `403`); may use governed self-service `/v1/self/keys` | Allowed within assigned scopes |
@@ -91,7 +91,9 @@ For MCP servers, MCP tools, MCP toolsets, A2A agents, and client applications, G
   - 3-state `allowed_a2a_agents` across `Key → Project → Team` + Unified Access Group / Dynamic Rule grants (`403 a2a_agent_restricted`, auditing `a2a.rbac.denied`).
   - **Task Visibility Isolation (`task_visibility_mode`)**: `key_strict` (default), `user_strict`, `team`, or `org_admin` — enforced on `GET /tasks/{taskID}`, `GET /tasks`, `POST /tasks/{taskID}:cancel`, and `GET /tasks/{taskID}:subscribe` (non-owners receive `404` to prevent task ID enumeration).
   - **Emergency Kill-Switch (`POST /admin/v1/a2a/agents/{id}/kill-switch`)**: Immediately rejects invocations with `503 agent_killed` and records `a2a_agent.kill_switch_updated`.
-  - **Uniform Endpoint Enforcement**: `handleA2AAgentMessage`, `handleA2AGetTask`, `handleA2AListTasks`, `handleA2ACancelTask`, and `handleA2ASubscribeTask` all enforce identity, A2A RBAC, and `CustomAuthorizer`.
+  - **Uniform Endpoint Enforcement**: `handleA2AAgentMessage`, `handleA2ASendMessageHTTP`, `handleA2AStreamMessageHTTP`, `handleA2AGetTask`, `handleA2AListTasks`, `handleA2ACancelTask`, `handleA2ASubscribeTask`, and the OpenAI compatibility bridge (`POST /v1/chat/completions` with `model: "a2a/{slug}"`) all enforce identity, A2A RBAC, `CustomAuthorizer` (`AuthzActionA2AInvoke`), and Virtual Key RPM/TPM/concurrency admission.
+  - **Stage 1 Pre-Router Target Re-Authorization**: Requests targeting `auto` or registered `router/<name>` virtual aliases re-authorize the resolved concrete `ModelGroup` alias against caller `allowed_models` allowlists, `CustomAuthorizer` (`AuthzActionInference`), and model quotas at hop depth `0` (sync and streaming) before dispatch, failing closed without traversing fallback chains of unauthorized groups. Cross-provider fallback hops enforce the same RBAC, `CustomAuthorizer`, and quota checks.
+  - **Embedded SDK Least-Privilege Isolation**: `Client.WithKey(virtualKey)` clears any inherited `masterKey` so derived clients cannot invoke `/admin/v1/*` APIs; embedded `gateway.New()` generates an ephemeral 256-bit `MasterAdminKey` by default unless configured explicitly via `WithMasterAdminKey`, `GATEWAY_MASTER_ADMIN_KEY`, or `WithConfigFile`.
 
 ### 4.6 Virtual Key Permissions
 - **Implementation**: `internal/auth/service.go`, `internal/auth/rotation.go`, `internal/auth/middleware.go`, `internal/auth/impersonation.go`.
@@ -127,7 +129,7 @@ For MCP servers, MCP tools, MCP toolsets, A2A agents, and client applications, G
 ### 4.10 Role-Based Access Control (RBAC)
 - **Implementation**: `internal/domain/identity.go`, `internal/auth/rbac.go`, `internal/server/handlers_admin.go`.
 - **Security Invariants**:
-  - **SEC-03 Privilege Ceiling**: `org_admin` cannot create, update, rotate, or revoke any `platform_admin` user or key (`403 platform_admin_required`).
+  - **Platform Admin Privilege Ceiling**: `org_admin` cannot create, update, rotate, or revoke any `platform_admin` user or key (`403 platform_admin_required`).
   - **Read-Only Viewer**: `org_viewer` can perform `GET` queries inside its own org and receives `403 read_only_role` on any mutation.
   - **Privilege Escalation Prevention**: Operators can never grant roles higher than their own boundary.
 

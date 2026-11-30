@@ -30,6 +30,8 @@ var openAIOnlyExtraParams = []string{
 
 type droppedParamsObserverKey struct{}
 
+type routeMetaObserverKey struct{}
+
 // WithDroppedParamsObserver attaches a callback invoked once a target deployment's
 // unsupported parameters are stripped prior to upstream dispatch.
 func WithDroppedParamsObserver(ctx context.Context, fn func([]string)) context.Context {
@@ -45,6 +47,24 @@ func notifyDroppedParams(ctx context.Context, params []string) {
 	}
 	if fn, ok := ctx.Value(droppedParamsObserverKey{}).(func([]string)); ok && fn != nil {
 		fn(params)
+	}
+}
+
+// WithRouteMetaObserver attaches a callback invoked with routing decision metadata
+// prior to emitting the first SSE chunk so HTTP response headers can be written pre-flush.
+func WithRouteMetaObserver(ctx context.Context, fn func(*ExecutionMeta)) context.Context {
+	if ctx == nil || fn == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, routeMetaObserverKey{}, fn)
+}
+
+func notifyRouteMeta(ctx context.Context, meta *ExecutionMeta) {
+	if ctx == nil || meta == nil {
+		return
+	}
+	if fn, ok := ctx.Value(routeMetaObserverKey{}).(func(*ExecutionMeta)); ok && fn != nil {
+		fn(meta)
 	}
 }
 

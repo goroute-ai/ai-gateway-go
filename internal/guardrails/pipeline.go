@@ -90,6 +90,7 @@ type Pipeline struct {
 	mu              sync.RWMutex
 	factories       map[string]DriverFactory
 	lookup          DriverLookup
+	globalDefs      []*domain.GuardrailDefinition
 	secretDecryptor SecretDecryptor
 	auditHook       AuditHook
 }
@@ -141,15 +142,72 @@ func (p *Pipeline) SetDriverLookup(lookup DriverLookup) {
 	p.mu.Unlock()
 }
 
+// RegisterGlobalDefinition registers an in-process GuardrailDefinition on the pipeline.
+// When def.OrgID is empty or "*", the definition applies to all organizations; otherwise it
+// applies exclusively to the specified organization.
+func (p *Pipeline) RegisterGlobalDefinition(def *domain.GuardrailDefinition) {
+	if p == nil || def == nil || strings.TrimSpace(def.ID) == "" {
+		return
+	}
+	cp := *def
+	cp.EventHooks = slices.Clone(def.EventHooks)
+	cp.Config = cloneConfigMap(def.Config)
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for i, existing := range p.globalDefs {
+		if existing != nil && existing.ID == cp.ID {
+			p.globalDefs[i] = &cp
+			return
+		}
+	}
+	p.globalDefs = append(p.globalDefs, &cp)
+}
+
 // ResolveForHook resolves enabled external/SDK guardrails matching hook ordered by precedence.
 func (p *Pipeline) ResolveForHook(ctx context.Context, prc PipelineRequestContext, hook domain.GuardrailHook) ([]ResolvedGuardrail, error) {
-	if p == nil || p.repo == nil || prc.OrgID == "" {
+	if p == nil {
 		return nil, nil
 	}
-	return ResolveEffectiveGuardrails(ctx, p.repo, ResolveContext{
+	var defs []*domain.GuardrailDefinition
+	if p.repo != nil && prc.OrgID != "" {
+		repoDefs, err := p.repo.ListGuardrailDefinitions(ctx, prc.OrgID, true)
+		if err != nil {
+			return nil, err
+		}
+		defs = append(defs, repoDefs...)
+	}
+
+	p.mu.RLock()
+	globalSnapshot := slices.Clone(p.globalDefs)
+	p.mu.RUnlock()
+
+	if len(globalSnapshot) > 0 {
+		seen := make(map[string]struct{}, len(defs))
+		for _, d := range defs {
+			if d != nil {
+				seen[d.ID] = struct{}{}
+			}
+		}
+		for _, gd := range globalSnapshot {
+			if gd == nil || !gd.Enabled {
+				continue
+			}
+			if _, exists := seen[gd.ID]; exists {
+				continue
+			}
+			orgScope := strings.TrimSpace(gd.OrgID)
+			if orgScope == "" || orgScope == "*" || (prc.OrgID != "" && orgScope == prc.OrgID) {
+				defs = append(defs, gd)
+				seen[gd.ID] = struct{}{}
+			}
+		}
+	}
+
+	return Resolve(defs, ResolveContext{
 		OrgID: prc.OrgID,
 		Hook:  hook,
-	})
+	}), nil
 }
 
 // EvaluatePreCall evaluates the organization's built-in policy followed by enabled pre_call drivers.
@@ -321,6 +379,48 @@ func (p *Pipeline) EvaluateTexts(ctx context.Context, prc PipelineRequestContext
 	resolved, err := p.ResolveForHook(ctx, prc, hook)
 	if err != nil {
 		return outTexts, outcome, guardrailUnavailableError("failed to resolve active guardrails")
+	}
+	drvTexts, drvOut, drvErr := p.evaluateResolvedDriversOnTexts(ctx, prc, hook, resolved, outTexts)
+	mergePipelineOutcomes(outcome, drvOut)
+	return drvTexts, outcome, drvErr
+}
+
+// HasEnforcingDriver reports whether any resolved guardrail runs in enforcing
+// (non-logging_only) mode for the given hook.
+func HasEnforcingDriver(resolved []ResolvedGuardrail, hook domain.GuardrailHook) bool {
+	for _, rg := range resolved {
+		if rg.Definition != nil && !isLoggingOnlyDefinition(rg.Definition, hook) {
+			return true
+		}
+	}
+	return false
+}
+
+// EvaluatePostCallDrivers evaluates pre-resolved Layer 1 post_call drivers against texts
+// without re-running the Layer 0 built-in Engine (used by streaming guardrail sessions
+// where StreamRedactor already enforces Layer 0 policies).
+func (p *Pipeline) EvaluatePostCallDrivers(
+	ctx context.Context,
+	prc PipelineRequestContext,
+	resolved []ResolvedGuardrail,
+	texts []string,
+) ([]string, *PipelineOutcome, error) {
+	return p.evaluateResolvedDriversOnTexts(ctx, prc, domain.GuardrailHookPostCall, resolved, texts)
+}
+
+func (p *Pipeline) evaluateResolvedDriversOnTexts(
+	ctx context.Context,
+	prc PipelineRequestContext,
+	hook domain.GuardrailHook,
+	resolved []ResolvedGuardrail,
+	texts []string,
+) ([]string, *PipelineOutcome, error) {
+	outTexts := slices.Clone(texts)
+	outcome := &PipelineOutcome{
+		Result: &domain.GuardrailEvalResult{Decision: domain.GuardrailDecisionAllow},
+	}
+	if p == nil || len(resolved) == 0 || len(outTexts) == 0 {
+		return outTexts, outcome, nil
 	}
 	direction := domain.GuardrailDirectionInput
 	if hook == domain.GuardrailHookPostCall {

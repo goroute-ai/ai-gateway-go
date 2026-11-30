@@ -1046,7 +1046,7 @@ auth:
 		t.Fatal("expected Validate to reject literal os.environ/ session_secret")
 	}
 
-	// SEC-04: Production allowed_private_cidrs rejects broad, loopback, link-local, and metadata CIDRs
+	// Production allowed_private_cidrs rejects broad, loopback, link-local, and metadata CIDRs.
 	for _, badCIDR := range []string{
 		"0.0.0.0/0",
 		"10.0.0.0/4",
@@ -1082,7 +1082,7 @@ auth:
 		}
 	}
 
-	// SEC-05: Production cors_allowed_origins rejects "null", "*", http://, and origins with paths/queries
+	// Production cors_allowed_origins rejects "null", "*", http://, and origins with paths/queries.
 	for _, badOrigin := range []string{
 		"null",
 		"NULL",

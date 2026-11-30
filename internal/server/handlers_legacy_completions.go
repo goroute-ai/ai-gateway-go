@@ -331,6 +331,7 @@ func (s *GatewayServer) handleLegacyCompletionsStream(
 		setPreStreamSelectedHeaders(w, dep, sseWriter.Started())
 	}
 	upstreamCtx := attachStreamDroppedParamsObserver(r.Context(), w, sseWriter.Started)
+	upstreamCtx = s.attachStreamRouteMetaObserver(upstreamCtx, w, r, sseWriter.Started)
 	ch, meta, err := s.reliability.ExecuteCompletionStreamWithCallback(upstreamCtx, idCtx, req, onSelected)
 	s.emitRoutingTelemetryAndDebugHeaders(w, r, meta)
 	if err != nil {
@@ -424,10 +425,17 @@ func writeFilteredLegacyStreamChunk(
 				return nil, false, false, nil
 			}
 		}
+		if flushErr := flushStreamGuardrailBeforeFinish(ctx, streamSession, sseWriter, &c, ""); flushErr != nil {
+			if streamSession.Blocked() {
+				return nil, true, streamSession.Redacted(), nil
+			}
+			return nil, false, false, flushErr
+		}
 	}
 	if err := sseWriter.WriteChunk(&c); err != nil {
 		return nil, false, false, err
 	}
+	streamSession.MarkSSEStarted()
 	return &c, false, false, nil
 }
 

@@ -4,11 +4,15 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -16,7 +20,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
+	"github.com/coder/websocket"
 	"github.com/google/uuid"
 	"github.com/goroute-ai/ai-gateway-go/internal/a2a"
 	"github.com/goroute-ai/ai-gateway-go/internal/a2a/pb"
@@ -28,7 +34,6 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 	"github.com/redis/go-redis/v9"
 	"gopkg.in/yaml.v3"
-	"nhooyr.io/websocket"
 )
 
 // ModelEntry defines a declarative model mapping item for in-code or YAML router setup.
@@ -106,8 +111,11 @@ type clientConfig struct {
 	customAuthenticator   CustomAuthenticator
 	customAuthorizer      CustomAuthorizer
 	configPath            string
+	redisAddr             string
+	postgresDSN           string
 	remoteURL             string
 	apiKey                string
+	masterAdminKey        string
 	modelList             []ModelEntry
 	httpClient            *http.Client
 	demoMocksFallback     bool
@@ -127,6 +135,13 @@ type clientConfig struct {
 func WithKeyRotationSecretSink(sink KeySecretSink) Option {
 	return func(c *clientConfig) {
 		c.keyRotationSecretSink = sink
+	}
+}
+
+// WithMasterAdminKey sets an explicit Master Admin Key for an embedded gateway instead of generating an ephemeral key.
+func WithMasterAdminKey(key string) Option {
+	return func(c *clientConfig) {
+		c.masterAdminKey = strings.TrimSpace(key)
 	}
 }
 
@@ -155,6 +170,21 @@ func WithLogLevel(level string) Option {
 func WithConfigFile(path string) Option {
 	return func(c *clientConfig) {
 		c.configPath = path
+	}
+}
+
+// WithRedis configures a Redis address or URL (e.g. "127.0.0.1:6379" or "redis://...")
+// for distributed rate limits, budgets, and response caching in embedded mode.
+func WithRedis(addr string) Option {
+	return func(c *clientConfig) {
+		c.redisAddr = strings.TrimSpace(addr)
+	}
+}
+
+// WithPostgres configures a PostgreSQL DSN for persistent storage in embedded mode.
+func WithPostgres(dsn string) Option {
+	return func(c *clientConfig) {
+		c.postgresDSN = strings.TrimSpace(dsn)
 	}
 }
 
@@ -215,7 +245,7 @@ func WithGuardrailScanner(name string, scanner GuardrailScanner, opts ...Guardra
 //     `WithConfigFile(...)`, and/or standard environment variables (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `OLLAMA_HOST`/`OLLAMA_API_KEY`, `GEMINI_API_KEY`, `GOOGLE_API_KEY`).
 func New(opts ...Option) (*Client, error) {
 	cc := &clientConfig{
-		httpClient: http.DefaultClient,
+		httpClient: defaultSDKHTTPClient,
 	}
 	for _, opt := range opts {
 		opt(cc)
@@ -236,6 +266,21 @@ func New(opts ...Option) (*Client, error) {
 	if cc.remoteURL != "" {
 		if mode != CustomAuthModeOff {
 			return nil, fmt.Errorf("WithCustomAuthenticator requires an embedded gateway")
+		}
+		if cc.customAuthorizer != nil {
+			return nil, errors.New("WithCustomAuthorizer requires an embedded gateway and cannot be combined with WithRemote")
+		}
+		if cc.keyRotationSecretSink != nil {
+			return nil, errors.New("WithKeyRotationSecretSink requires an embedded gateway and cannot be combined with WithRemote")
+		}
+		if cc.masterAdminKey != "" {
+			return nil, errors.New("WithMasterAdminKey requires an embedded gateway and cannot be combined with WithRemote")
+		}
+		if cc.redisAddr != "" {
+			return nil, errors.New("WithRedis requires an embedded gateway and cannot be combined with WithRemote")
+		}
+		if cc.postgresDSN != "" {
+			return nil, errors.New("WithPostgres requires an embedded gateway and cannot be combined with WithRemote")
 		}
 		if len(cc.guardrailScanners) > 0 {
 			return nil, fmt.Errorf("WithGuardrailScanner requires an embedded gateway and cannot be combined with WithRemote")
@@ -263,6 +308,17 @@ func New(opts ...Option) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
+	const defaultDevMasterAdminKey = "sk-gw-master-admin-default-key-change-me"
+	if cc.masterAdminKey != "" {
+		cfg.Auth.MasterAdminKey = cc.masterAdminKey
+	} else if strings.TrimSpace(os.Getenv("GATEWAY_MASTER_ADMIN_KEY")) == "" &&
+		(strings.TrimSpace(cfg.Auth.MasterAdminKey) == "" || cfg.Auth.MasterAdminKey == defaultDevMasterAdminKey) {
+		ephemeralKey, genErr := generateEphemeralAdminKey()
+		if genErr != nil {
+			return nil, fmt.Errorf("generate embedded master admin key: %w", genErr)
+		}
+		cfg.Auth.MasterAdminKey = ephemeralKey
+	}
 	for _, mut := range cc.routerMutations {
 		if mut != nil {
 			mut(&cfg.Router)
@@ -271,9 +327,14 @@ func New(opts ...Option) (*Client, error) {
 
 	var mockServers []*httptest.Server
 	var mockGroqURL, mockClaudeURL, mockOpenAIURL, mockOpenRouterURL, mockOllamaURL, mockGeminiURL string
-	if cc.demoMocksFallback || cc.allowPrivateNetworks {
+	if cc.allowPrivateNetworks {
 		cfg.Security.Network.OutboundSSRF.AllowPrivateNetworks = true
 		cfg.Security.Network.OutboundSSRF.AllowInsecureHTTP = true
+	}
+	allowLoopbackOrigin := func(rawURL string) {
+		if origin, ok := extractLoopbackOrigin(rawURL); ok && !slices.Contains(cfg.Security.Network.OutboundSSRF.AllowedLoopbackTargets, origin) {
+			cfg.Security.Network.OutboundSSRF.AllowedLoopbackTargets = append(cfg.Security.Network.OutboundSSRF.AllowedLoopbackTargets, origin)
+		}
 	}
 	if cc.demoMocksFallback {
 		openAICompatDemo := func(provLabel, modelID, reply string) *httptest.Server {
@@ -299,6 +360,21 @@ func New(opts ...Option) (*Client, error) {
 			}))
 		}
 		mockClaude := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var reqBody struct {
+				Stream bool `json:"stream"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&reqBody)
+			if reqBody.Stream {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = fmt.Fprint(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_demo\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-4-20250514\",\"content\":[],\"usage\":{\"input_tokens\":28,\"output_tokens\":0}}}\n\n")
+				_, _ = fmt.Fprint(w, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n")
+				_, _ = fmt.Fprint(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"GoRoute AI Gateway \"}}\n\n")
+				_, _ = fmt.Fprint(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"streams Anthropic SSE tokens.\"}}\n\n")
+				_, _ = fmt.Fprint(w, "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n")
+				_, _ = fmt.Fprint(w, "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":16}}\n\n")
+				_, _ = fmt.Fprint(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+				return
+			}
 			w.Header().Set("Content-Type", "application/json")
 			fmt.Fprint(w, `{"id":"msg_demo","type":"message","role":"assistant","model":"claude-sonnet-4-20250514","content":[{"type":"text","text":"Raft guarantees election safety via monotonic term numbers and majority quorum intersection."}],"stop_reason":"end_turn","usage":{"input_tokens":28,"output_tokens":36}}`)
 		}))
@@ -327,13 +403,8 @@ func New(opts ...Option) (*Client, error) {
 		mockOpenRouterURL = mockOpenRouter.URL
 		mockOllamaURL = mockOllama.URL
 		mockGeminiURL = mockGemini.URL
-	}
-
-	for _, e := range cc.modelList {
-		rawBase := config.ResolveEnvValue(e.APIBase)
-		if strings.HasPrefix(rawBase, "http://127.0.0.1") || strings.HasPrefix(rawBase, "http://localhost") || e.SimulateStatus >= 400 {
-			cfg.Security.Network.OutboundSSRF.AllowPrivateNetworks = true
-			cfg.Security.Network.OutboundSSRF.AllowInsecureHTTP = true
+		for _, ms := range mockServers {
+			allowLoopbackOrigin(ms.URL)
 		}
 	}
 
@@ -351,6 +422,7 @@ func New(opts ...Option) (*Client, error) {
 			}))
 			mockServers = append(mockServers, faultSrv)
 			apiBase = faultSrv.URL
+			allowLoopbackOrigin(apiBase)
 			if apiKey == "" {
 				apiKey = "simulated-fault-key"
 			}
@@ -371,7 +443,13 @@ func New(opts ...Option) (*Client, error) {
 				default:
 					apiBase = mockOpenAIURL
 				}
+			} else {
+				allowLoopbackOrigin(apiBase)
 			}
+		} else if apiBase != "" {
+			allowLoopbackOrigin(apiBase)
+		} else if prov == domain.ProviderOllama {
+			allowLoopbackOrigin("http://127.0.0.1:11434")
 		}
 
 		cfg.ModelList = append(cfg.ModelList, config.ModelListEntry{
@@ -463,7 +541,15 @@ func New(opts ...Option) (*Client, error) {
 		}
 	}
 
-	if cc.configPath != "" && cfg.Storage.Mode == "postgres" && strings.TrimSpace(cfg.Storage.PostgresDSN) != "" {
+	if cc.postgresDSN != "" {
+		cfg.Storage.PostgresDSN = config.ResolveEnvValue(cc.postgresDSN)
+		cfg.Storage.Mode = "postgres"
+	}
+	if cc.redisAddr != "" {
+		cfg.Storage.RedisAddr = config.ResolveEnvValue(cc.redisAddr)
+	}
+
+	if cfg.Storage.Mode == "postgres" && strings.TrimSpace(cfg.Storage.PostgresDSN) != "" {
 		pool, poolErr := storage.NewPostgresPool(context.Background(), cfg.Storage.PostgresDSN)
 		if poolErr != nil {
 			cleanupOnErr()
@@ -483,34 +569,17 @@ func New(opts ...Option) (*Client, error) {
 		repo = storage.NewMemoryRepository()
 	}
 
-	explicitRedisConfigured := rawCfgFile.Storage.RedisAddr != "" || len(rawCfgFile.Storage.RedisAddrs) > 0 || rawCfgFile.Redis.URL != "" || rawCfgFile.Redis.Addr != "" || len(rawCfgFile.Redis.Addrs) > 0
-	if cc.configPath != "" && (explicitRedisConfigured || len(cfg.Storage.RedisAddrs) > 0 || (strings.TrimSpace(cfg.Storage.RedisAddr) != "" && (cfg.Storage.Mode == "postgres" || cfg.Storage.RedisAddr != "localhost:6379"))) {
-		rawAddr := strings.TrimSpace(cfg.Storage.RedisAddr)
-		if len(cfg.Storage.RedisAddrs) == 0 && (strings.HasPrefix(rawAddr, "redis://") || strings.HasPrefix(rawAddr, "rediss://")) {
-			opt, parseErr := redis.ParseURL(rawAddr)
-			if parseErr != nil {
-				cleanupOnErr()
-				return nil, fmt.Errorf("parse redis url: %w", parseErr)
-			}
-			redisFabric = storage.NewRedisFabricWithOptions(&redis.UniversalOptions{
-				Addrs:      []string{opt.Addr},
-				Username:   opt.Username,
-				Password:   opt.Password,
-				DB:         opt.DB,
-				TLSConfig:  opt.TLSConfig,
-				MasterName: cfg.Storage.RedisMasterName,
-			})
-		} else {
-			addrs := cfg.Storage.RedisAddrs
-			if len(addrs) == 0 {
-				addrs = []string{rawAddr}
-			}
-			redisFabric = storage.NewRedisFabricWithOptions(&redis.UniversalOptions{
-				Addrs:      addrs,
-				MasterName: cfg.Storage.RedisMasterName,
-				Password:   cfg.Storage.RedisPass,
-				DB:         cfg.Storage.RedisDB,
-			})
+	envRedisConfigured := strings.TrimSpace(os.Getenv("GATEWAY_REDIS_ADDR")) != "" ||
+		strings.TrimSpace(os.Getenv("GATEWAY_STORAGE_REDIS_ADDR")) != "" ||
+		strings.TrimSpace(os.Getenv("GATEWAY_REDIS_ADDRS")) != "" ||
+		strings.TrimSpace(os.Getenv("GATEWAY_STORAGE_REDIS_ADDRS")) != ""
+	explicitRedisConfigured := cc.redisAddr != "" || envRedisConfigured || rawCfgFile.Storage.RedisAddr != "" || len(rawCfgFile.Storage.RedisAddrs) > 0 || rawCfgFile.Redis.URL != "" || rawCfgFile.Redis.Addr != "" || len(rawCfgFile.Redis.Addrs) > 0
+	if shouldInitEmbeddedRedis(cfg.Storage, explicitRedisConfigured) {
+		var redisErr error
+		redisFabric, redisErr = initEmbeddedRedisFabric(cfg.Storage)
+		if redisErr != nil {
+			cleanupOnErr()
+			return nil, redisErr
 		}
 		if redisFabric != nil && redisFabric.Client() != nil {
 			rdb := redisFabric.Client()
@@ -524,12 +593,8 @@ func New(opts ...Option) (*Client, error) {
 		return nil, err
 	}
 	if len(cc.guardrailScanners) > 0 {
-		orgID := strings.TrimSpace(cfg.Auth.DefaultOrgID)
-		if orgID == "" {
-			orgID = "org_default"
-		}
 		for idx, entry := range cc.guardrailScanners {
-			if regErr := registerSDKGuardrailScanner(context.Background(), gw, repo, orgID, idx, entry); regErr != nil {
+			if regErr := registerSDKGuardrailScanner(gw, idx, entry); regErr != nil {
 				gw.Shutdown(context.Background())
 				cleanupOnErr()
 				return nil, regErr
@@ -615,17 +680,17 @@ func NewClient(baseURL, apiKey string) *Client {
 		baseURL:    strings.TrimRight(strings.TrimSpace(baseURL), "/"),
 		apiKey:     cleanKey,
 		masterKey:  cleanKey,
-		httpClient: http.DefaultClient,
+		httpClient: defaultSDKHTTPClient,
 	}
 }
 
-// WithKey returns a shallow copy of Client authenticated with the given Virtual API Key (`sk-gw-...`),
-// preserving any embedded gateway server, repository, and Redis handles.
+// WithKey returns a shallow copy of Client authenticated solely with the given Virtual API Key (`sk-gw-...`).
+// It intentionally clears any inherited master admin key so derived clients operate with least privilege.
 func (c *Client) WithKey(virtualKey string) *Client {
 	return &Client{
 		baseURL:     c.baseURL,
 		apiKey:      strings.TrimSpace(virtualKey),
-		masterKey:   c.masterKey,
+		masterKey:   "",
 		httpClient:  c.httpClient,
 		embeddedGW:  c.embeddedGW,
 		embeddedTS:  c.embeddedTS,
@@ -635,6 +700,33 @@ func (c *Client) WithKey(virtualKey string) *Client {
 		closeFns:    c.closeFns,
 		borrowed:    true,
 	}
+}
+
+// WithAdminKey returns a shallow copy of Client explicitly authenticated with the provided admin credential
+// for both data-plane and control-plane requests. Callers should reserve this helper for privileged administrative flows.
+func (c *Client) WithAdminKey(adminKey string) *Client {
+	cleanKey := strings.TrimSpace(adminKey)
+	return &Client{
+		baseURL:     c.baseURL,
+		apiKey:      cleanKey,
+		masterKey:   cleanKey,
+		httpClient:  c.httpClient,
+		embeddedGW:  c.embeddedGW,
+		embeddedTS:  c.embeddedTS,
+		repo:        c.repo,
+		redisFabric: c.redisFabric,
+		mockServers: c.mockServers,
+		closeFns:    c.closeFns,
+		borrowed:    true,
+	}
+}
+
+// AdminKey returns the administrative key configured on this client, or an empty string for scoped WithKey clients.
+func (c *Client) AdminKey() string {
+	if c == nil {
+		return ""
+	}
+	return c.masterKey
 }
 
 // Close cleanly shuts down the embedded gateway server and workers (no-op for remote or borrowed clients).
@@ -861,10 +953,23 @@ func (c *Client) StreamChat(ctx context.Context, model, userPrompt string, onDel
 		if payload == "[DONE]" {
 			break
 		}
-		var chunk domain.CanonicalStreamChunk
-		if err := json.Unmarshal([]byte(payload), &chunk); err != nil {
+		var frame struct {
+			domain.CanonicalStreamChunk
+			Error json.RawMessage `json:"error"`
+		}
+		if err := json.Unmarshal([]byte(payload), &frame); err != nil {
 			continue
 		}
+		if errCode, errMsg, hasErr := parseStreamSSEErrorFrame(frame.Error); hasErr {
+			partial := &ChatResult{
+				Content: fullText.String(),
+				Model:   lastModel,
+				Usage:   usage,
+			}
+			populateChatResultFromHeaders(partial, resp.Header)
+			return partial, fmt.Errorf("gateway stream error (%s): %s", errCode, errMsg)
+		}
+		chunk := frame.CanonicalStreamChunk
 		if chunk.Model != "" {
 			lastModel = chunk.Model
 		}
@@ -1008,7 +1113,7 @@ func (c *Client) IssueVirtualKey(ctx context.Context, req domain.VirtualKey) (*d
 
 // RevokeVirtualKey immediately revokes a Virtual API Key across L1/L2 caches and storage via `POST /admin/v1/keys/{id}/revoke`.
 func (c *Client) RevokeVirtualKey(ctx context.Context, keyID string) error {
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/admin/v1/keys/"+keyID+"/revoke", nil)
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/admin/v1/keys/"+url.PathEscape(keyID)+"/revoke", nil)
 	if err != nil {
 		return err
 	}
@@ -1072,15 +1177,20 @@ func (c *Client) CallMCP(ctx context.Context, route string, reqBody []byte, head
 	}
 
 	token := c.apiKey
-	if token == "" {
+	if token == "" && !c.borrowed {
 		token = c.masterKey
 	}
-	httpReq.Header.Set("Authorization", "Bearer "+token)
+	if token != "" {
+		httpReq.Header.Set("Authorization", "Bearer "+token)
+	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "application/json")
 
-	for k, v := range headers {
-		httpReq.Header[k] = v
+	for k, vals := range headers {
+		httpReq.Header.Del(k)
+		for _, v := range vals {
+			httpReq.Header.Add(k, v)
+		}
 	}
 
 	resp, err := c.httpClient.Do(httpReq)
@@ -1092,6 +1202,9 @@ func (c *Client) CallMCP(ctx context.Context, route string, reqBody []byte, head
 	respBody, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, err
+	}
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		return nil, fmt.Errorf("mcp request error (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
 	}
 
 	var rpcResp mcp.JSONRPCResponse
@@ -1155,8 +1268,8 @@ func (c *Client) SendA2AMessage(ctx context.Context, agentSlug string, req *pb.S
 		return nil, fmt.Errorf("marshal a2a message request: %w", err)
 	}
 
-	url := fmt.Sprintf("%s/a2a/v1/agents/%s", c.baseURL, agentSlug)
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(reqJSON))
+	endpointURL := fmt.Sprintf("%s/a2a/v1/agents/%s", c.baseURL, url.PathEscape(agentSlug))
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpointURL, bytes.NewReader(reqJSON))
 	if err != nil {
 		return nil, err
 	}
@@ -1189,8 +1302,8 @@ func (c *Client) SendA2AMessage(ctx context.Context, agentSlug string, req *pb.S
 
 // GetA2ATask retrieves an A2A task by ID from the gateway.
 func (c *Client) GetA2ATask(ctx context.Context, agentSlug, taskID string) (*pb.Task, error) {
-	url := fmt.Sprintf("%s/a2a/v1/agents/%s/tasks/%s", c.baseURL, agentSlug, taskID)
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	endpointURL := fmt.Sprintf("%s/a2a/v1/agents/%s/tasks/%s", c.baseURL, url.PathEscape(agentSlug), url.PathEscape(taskID))
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, endpointURL, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -1222,8 +1335,8 @@ func (c *Client) GetA2ATask(ctx context.Context, agentSlug, taskID string) (*pb.
 
 // CancelA2ATask cancels an active A2A task.
 func (c *Client) CancelA2ATask(ctx context.Context, agentSlug, taskID string) (*pb.Task, error) {
-	url := fmt.Sprintf("%s/a2a/v1/agents/%s/tasks/%s:cancel", c.baseURL, agentSlug, taskID)
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, nil)
+	endpointURL := fmt.Sprintf("%s/a2a/v1/agents/%s/tasks/%s:cancel", c.baseURL, url.PathEscape(agentSlug), url.PathEscape(taskID))
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpointURL, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -1255,9 +1368,9 @@ func (c *Client) CancelA2ATask(ctx context.Context, agentSlug, taskID string) (*
 
 // SetA2AAgentKillSwitch toggles an emergency kill-switch for an A2A agent via admin API.
 func (c *Client) SetA2AAgentKillSwitch(ctx context.Context, agentID string, killed bool) error {
-	url := fmt.Sprintf("%s/admin/v1/a2a/agents/%s/kill-switch", c.baseURL, agentID)
+	endpointURL := fmt.Sprintf("%s/admin/v1/a2a/agents/%s/kill-switch", c.baseURL, url.PathEscape(agentID))
 	payload, _ := json.Marshal(map[string]any{"killed": killed})
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpointURL, bytes.NewReader(payload))
 	if err != nil {
 		return err
 	}
@@ -1334,7 +1447,7 @@ func (c *Client) RegisterMCPServer(ctx context.Context, srv domain.MCPServer) (s
 
 // SyncMCPTools triggers a discovery sync for an MCP server via POST /admin/v1/mcp/servers/{serverID}/sync.
 func (c *Client) SyncMCPTools(ctx context.Context, serverID string) (int, error) {
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, fmt.Sprintf("%s/admin/v1/mcp/servers/%s/sync", c.baseURL, serverID), nil)
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, fmt.Sprintf("%s/admin/v1/mcp/servers/%s/sync", c.baseURL, url.PathEscape(serverID)), nil)
 	if err != nil {
 		return 0, err
 	}
@@ -1365,11 +1478,21 @@ func (c *Client) SyncMCPTools(ctx context.Context, serverID string) (int, error)
 
 // AddA2AAgent registers an upstream A2A agent using pure public SDK types.
 func (c *Client) AddA2AAgent(ctx context.Context, agent A2AAgentConfig) (string, error) {
+	status := strings.ToLower(strings.TrimSpace(agent.Status))
+	isActive := status != "inactive" && status != "disabled"
 	a2aAgent := domain.A2AAgent{
 		Name:        agent.Name,
 		Slug:        agent.Slug,
 		EndpointURL: agent.EndpointURL,
-		IsActive:    true,
+		IsActive:    isActive,
+	}
+	if desc := strings.TrimSpace(agent.Description); desc != "" {
+		if cardBytes, err := json.Marshal(map[string]any{
+			"name":        agent.Name,
+			"description": desc,
+		}); err == nil {
+			a2aAgent.AgentCardJSON = string(cardBytes)
+		}
 	}
 	return c.RegisterA2AAgent(ctx, a2aAgent)
 }
@@ -1427,8 +1550,16 @@ func (c *Client) GetWellKnownAgentCard(ctx context.Context) (map[string]any, err
 	}
 	defer resp.Body.Close()
 
+	respBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		return nil, fmt.Errorf("agent card error (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
+	}
+
 	var card map[string]any
-	if err := json.NewDecoder(resp.Body).Decode(&card); err != nil {
+	if err := json.Unmarshal(respBody, &card); err != nil {
 		return nil, err
 	}
 	return card, nil
@@ -1439,6 +1570,131 @@ func (c *Client) adminKey() string {
 		return c.masterKey
 	}
 	return c.apiKey
+}
+
+var defaultSDKHTTPClient = newDefaultSDKHTTPClient()
+
+func newDefaultSDKHTTPClient() *http.Client {
+	var transport *http.Transport
+	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
+		transport = base.Clone()
+	} else {
+		transport = &http.Transport{}
+	}
+	transport.DialContext = (&net.Dialer{
+		Timeout:   10 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}).DialContext
+	transport.TLSHandshakeTimeout = 10 * time.Second
+	transport.ResponseHeaderTimeout = 60 * time.Second
+	transport.ExpectContinueTimeout = 1 * time.Second
+	transport.IdleConnTimeout = 90 * time.Second
+	return &http.Client{
+		Transport: transport,
+		Timeout:   0,
+	}
+}
+
+func generateEphemeralAdminKey() (string, error) {
+	var buf [32]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return "", err
+	}
+	return "sk-gw-admin-" + hex.EncodeToString(buf[:]), nil
+}
+
+func shouldInitEmbeddedRedis(sc config.StorageConfig, explicit bool) bool {
+	if explicit || len(sc.RedisAddrs) > 0 {
+		return true
+	}
+	addr := strings.TrimSpace(sc.RedisAddr)
+	return addr != "" && addr != "localhost:6379"
+}
+
+func initEmbeddedRedisFabric(sc config.StorageConfig) (*storage.RedisFabric, error) {
+	rawAddr := strings.TrimSpace(sc.RedisAddr)
+	if len(sc.RedisAddrs) == 0 && (strings.HasPrefix(rawAddr, "redis://") || strings.HasPrefix(rawAddr, "rediss://")) {
+		opt, parseErr := redis.ParseURL(rawAddr)
+		if parseErr != nil {
+			return nil, fmt.Errorf("parse redis url: %w", parseErr)
+		}
+		return storage.NewRedisFabricWithOptions(&redis.UniversalOptions{
+			Addrs:      []string{opt.Addr},
+			Username:   opt.Username,
+			Password:   opt.Password,
+			DB:         opt.DB,
+			TLSConfig:  opt.TLSConfig,
+			MasterName: sc.RedisMasterName,
+		}), nil
+	}
+	addrs := sc.RedisAddrs
+	if len(addrs) == 0 {
+		addrs = []string{rawAddr}
+	}
+	return storage.NewRedisFabricWithOptions(&redis.UniversalOptions{
+		Addrs:      addrs,
+		MasterName: sc.RedisMasterName,
+		Password:   sc.RedisPass,
+		DB:         sc.RedisDB,
+	}), nil
+}
+
+func parseStreamSSEErrorFrame(raw json.RawMessage) (code string, msg string, ok bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return "", "", false
+	}
+	code = "stream_error"
+	msg = string(trimmed)
+	var errObj struct {
+		Message string `json:"message"`
+		Type    string `json:"type"`
+		Code    string `json:"code"`
+	}
+	if unmarshalErr := json.Unmarshal(trimmed, &errObj); unmarshalErr == nil && (errObj.Message != "" || errObj.Code != "" || errObj.Type != "") {
+		if errObj.Code != "" {
+			code = errObj.Code
+		} else if errObj.Type != "" {
+			code = errObj.Type
+		}
+		if errObj.Message != "" {
+			msg = errObj.Message
+		}
+	}
+	return code, msg, true
+}
+
+func extractLoopbackOrigin(rawURL string) (string, bool) {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u == nil {
+		return "", false
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	if scheme != "http" && scheme != "https" {
+		return "", false
+	}
+	host := strings.TrimRight(strings.ToLower(strings.TrimSpace(u.Hostname())), ".")
+	if host == "" {
+		return "", false
+	}
+	isLoopback := host == "localhost" || strings.HasSuffix(host, ".localhost")
+	if !isLoopback {
+		if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+			isLoopback = true
+		}
+	}
+	if !isLoopback {
+		return "", false
+	}
+	port := strings.TrimSpace(u.Port())
+	if port == "" {
+		if scheme == "https" {
+			port = "443"
+		} else {
+			port = "80"
+		}
+	}
+	return scheme + "://" + net.JoinHostPort(host, port), true
 }
 
 func parseHeaderInt64(v string) int64 {

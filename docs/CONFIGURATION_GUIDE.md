@@ -95,7 +95,7 @@ go get github.com/goroute-ai/ai-gateway-go/pkg/gateway
 ```
 
 ```go
-// Embedded gateway with silent stdout logging, v0.3.0 routing/rotation, and custom auth options
+// Embedded gateway with silent stdout logging, routing/failover, and scoped storage options
 gw, err := gateway.New(
     gateway.WithModelList(
         gateway.ModelEntry{
@@ -116,6 +116,9 @@ gw, err := gateway.New(
     gateway.WithHedgeConfig(150, 2),
     gateway.WithSilentLogs(), // Suppresses internal gateway logger
 )
+// Use gw.WithKey(virtualKey) to derive a least-privilege client (clears inherited admin key),
+// gw.AdminKey() to inspect the ephemeral 256-bit embedded MasterAdminKey, or WithMasterAdminKey /
+// WithPostgres / WithRedis / WithGuardrailOrgID for explicit production wiring.
 ```
 
 For embedded Go applications integrating bespoke corporate identity headers or mTLS claims, attach `gateway.WithCustomAuthenticator`:
@@ -143,7 +146,7 @@ GoRoute AI Gateway embeds an operator web application directly into the binary. 
 ### Accessing the Web UI
 1. Launch GoRoute AI Gateway (`ai-gateway --config configs/config.yaml` or `docker compose up`).
 2. Navigate to **`http://localhost:8080/ui/`** (or deep-link directly to `/ui/playground`, `/ui/organizations`, `/ui/models`, etc.) in any modern web browser.
-3. When prompted, enter your Master Admin Key (configured via `auth.master_admin_key` or `GATEWAY_MASTER_ADMIN_KEY`; the development default is `sk-gw-master-admin-default-key-change-me`) or sign in via OIDC SSO. The UI validates the key against `GET /auth/me` before unlocking so scoped roles (`team_admin`, `org_viewer`) authenticate cleanly without triggering `403`s.
+3. When prompted, enter your Master Admin Key (configured via `auth.master_admin_key` or `GATEWAY_MASTER_ADMIN_KEY`; standalone development binaries default to `sk-gw-master-admin-default-key-change-me`, while embedded `pkg/gateway.New()` generates an ephemeral 256-bit `sk-gw-admin-<hex>` key accessible via `gw.AdminKey()`) or sign in via OIDC SSO. The UI validates the key against `GET /auth/me` before unlocking so scoped roles (`team_admin`, `org_viewer`) authenticate cleanly without triggering `403`s.
 
 ### Operator Console Features
 - **Streaming Chat Playground**: Test prompts against any configured alias (`fast`, `reasoning`) or model with real-time SSE token streaming or cacheable JSON mode, temperature/token dials, latency, micro-dollar cost, and guardrail action telemetry.
@@ -625,13 +628,13 @@ Validates parameters (`temperature` in `[0, 2]`, `top_p` in `[0, 1]`), model cap
 | `logging.format` | `GATEWAY_LOG_FORMAT` | `"text"` | Log encoding: `"json"` (cloud structured) or `"text"` (human readable). Auto-switches to `"json"` if `ENV=production`. |
 | `logging.add_source` | `GATEWAY_LOG_ADD_SOURCE` | `false` | When true, annotates log records with caller `file:line`. |
 | `storage.mode` | `GATEWAY_STORAGE_MODE` | `"memory"` | Storage backend: `"memory"` (zero external dependencies) or `"postgres"`. |
-| `storage.postgres_dsn` | `GATEWAY_POSTGRES_DSN` | `postgres://...` | PostgreSQL connection string (auto-switches storage mode to `"postgres"` when present). |
+| `storage.postgres_dsn` | `GATEWAY_POSTGRES_DSN` (alias `GATEWAY_STORAGE_POSTGRES_DSN`) | `postgres://...` | PostgreSQL connection string (auto-switches storage mode to `"postgres"` when present). |
 | `storage.rds_iam.enabled` | — | `false` | Enables dynamic AWS RDS IAM token generation for new PostgreSQL connections and migrations (`sslmode=verify-full`). |
 | `storage.rds_iam.region` / `role_arn` / `web_identity_token_file` | — | `""` | Explicit RDS IAM region and credentials/IRSA fields. |
-| `storage.redis_addr` | `GATEWAY_REDIS_ADDR` | `"localhost:6379"` | Standalone Redis host:port for L2 auth caching, Lua rate limiting, and response caching. |
-| `storage.redis_addrs` | `GATEWAY_REDIS_ADDRS` | `[]` | Comma-separated Redis Cluster or Sentinel seed nodes (takes precedence over `redis_addr`). |
-| `storage.redis_master_name` | `GATEWAY_REDIS_MASTER_NAME` | `""` | Redis Sentinel master name when using Sentinel topology. |
-| `storage.redis_pass` | `GATEWAY_REDIS_PASS` | `""` | Optional Redis authentication password. |
+| `storage.redis_addr` | `GATEWAY_REDIS_ADDR` (alias `GATEWAY_STORAGE_REDIS_ADDR`) | `"localhost:6379"` | Standalone Redis host:port for L2 auth caching, Lua rate limiting, and response caching. |
+| `storage.redis_addrs` | `GATEWAY_REDIS_ADDRS` (alias `GATEWAY_STORAGE_REDIS_ADDRS`) | `[]` | Comma-separated Redis Cluster or Sentinel seed nodes (takes precedence over `redis_addr`). |
+| `storage.redis_master_name` | `GATEWAY_REDIS_MASTER_NAME` (alias `GATEWAY_STORAGE_REDIS_MASTER_NAME`) | `""` | Redis Sentinel master name when using Sentinel topology. |
+| `storage.redis_pass` | `GATEWAY_REDIS_PASS` (alias `GATEWAY_STORAGE_REDIS_PASS`) | `""` | Optional Redis authentication password. |
 | `storage.redis_db` | — | `0` | Redis logical database index. |
 | `auth.master_admin_key` | `GATEWAY_MASTER_ADMIN_KEY` | `sk-gw-master-...` | Control plane bearer token (min 12 chars; must be changed in `production`). |
 | `auth.master_encryption_key` | `GATEWAY_MASTER_ENCRYPTION_KEY` | 64-char hex | 32-byte AES-256-GCM Master Key Encryption Key (must be changed in `production`). |
@@ -662,6 +665,7 @@ Validates parameters (`temperature` in `[0, 2]`, `top_p` in `[0, 1]`), model cap
 | `auth.l1_cache_ttl` | — | `15s` | In-memory L1 cache TTL for virtual key identity and permissions. |
 | `auth.l2_cache_ttl` | — | `5m` | Redis L2 cache TTL for virtual key identity and permissions. |
 | `security.network.outbound_ssrf.allow_loopback_http` | `GATEWAY_ALLOW_LOOPBACK_HTTP` | `false` | Permits plain `http://` strictly to loopback addresses (`127.0.0.1`, `::1`, `localhost`) for local OIDC IdPs like Keycloak dev while blocking private networks. When `allow_loopback_http`, `allow_insecure_http`, `allow_private_networks`, or `allowed_private_cidrs` is enabled, custom credential `base_url` overrides require `platform_admin`. |
+| `security.network.outbound_ssrf.allowed_loopback_targets` | — | `[]` | Exact loopback origin allowlist (`scheme://loopback-host:port`, e.g. `["http://127.0.0.1:11434"]`) enforced at both URL validation and dial IP+port pinning. Used by embedded SDK mode to scope localhost model entries and demo mocks without exposing unrelated loopback ports or RFC 1918 networks; rejected in non-development environments. |
 | `router.default_fast_alias` | — | `"fast"` | Default model group aliased to low-latency models. |
 | `router.default_reasoning_alias` | — | `"reasoning"` | Default model group aliased to high-reasoning frontier models. |
 | `router.default_coding_alias` | — | `"coding"` | Default model group aliased to code generation models. |

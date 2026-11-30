@@ -368,6 +368,26 @@ func (rm *ReliabilityManager) executeChatHedgeRace(
 	}
 }
 
+func requiresPrimaryTargetAuthz(decision *RouteDecision, group *domain.ModelGroup) bool {
+	if decision == nil || group == nil {
+		return false
+	}
+	if decision.Reason == "dynamic_catalogue_model" {
+		return false
+	}
+	if decision.PreRouterName != "" {
+		return true
+	}
+	reqModel := strings.TrimSpace(decision.RequestedModel)
+	if reqModel == "" {
+		return true
+	}
+	if len(ParseCommaSeparatedModels(reqModel)) >= 2 {
+		return false
+	}
+	return !strings.EqualFold(strings.TrimSpace(group.Alias), reqModel)
+}
+
 func (rm *ReliabilityManager) executeChatGroupHop(
 	ctx context.Context,
 	idCtx *domain.IdentityContext,
@@ -387,6 +407,20 @@ func (rm *ReliabilityManager) executeChatGroupHop(
 	hopReq := req
 	if len(current.overrides) > 0 {
 		hopReq = applyFallbackOverrides(req, current.overrides)
+	}
+	if current.depth == 0 && requiresPrimaryTargetAuthz(decision, group) {
+		if hopErr := rm.authorizeFallbackHop(ctx, idCtx, group.Alias, estTokens); hopErr != nil {
+			*lastErr = hopErr
+			logger.WarnContext(ctx, "Pre-router target model blocked by authorization or quota policy",
+				slog.String("component", "router"),
+				slog.String("requested_model", decision.RequestedModel),
+				slog.String("target_alias", group.Alias),
+				slog.String("prerouter", decision.PreRouterName),
+				slog.String("error", hopErr.Error()),
+			)
+			rm.recordBanditOutcome(orgID, decision, false, time.Since(start).Milliseconds())
+			return groupHopOutcome[*domain.CanonicalChatResponse]{handled: true, meta: meta, err: hopErr}
+		}
 	}
 	if current.depth > 0 {
 		if hopErr := rm.authorizeFallbackHop(ctx, idCtx, group.Alias, estTokens); hopErr != nil {
@@ -934,9 +968,14 @@ func (rm *ReliabilityManager) executeStreamHedgeRace(
 	wrappedOnSelected := func(dep *domain.Deployment) {
 		if dep != nil {
 			raceMetaMu.Lock()
-			dropped := droppedByDep[dep.ID]
+			dropped := slices.Clone(droppedByDep[dep.ID])
+			snap := *meta
+			snap.WinningDeployment = dep
+			snap.DroppedParams = dropped
+			snap.FallbackErrors = slices.Clone(meta.FallbackErrors)
 			raceMetaMu.Unlock()
 			notifyDroppedParams(ctx, dropped)
+			notifyRouteMeta(ctx, &snap)
 		}
 		if onSelected != nil {
 			onSelected(dep)
@@ -1095,6 +1134,19 @@ func (rm *ReliabilityManager) executeStreamGroupHop(
 	hopBaseReq := req
 	if len(current.overrides) > 0 {
 		hopBaseReq = applyFallbackOverrides(req, current.overrides)
+	}
+	if current.depth == 0 && requiresPrimaryTargetAuthz(decision, group) {
+		if hopErr := rm.authorizeFallbackHop(ctx, idCtx, group.Alias, ratelimit.EstimateRequestTokens(hopBaseReq)); hopErr != nil {
+			state.lastErr = hopErr
+			logger.WarnContext(ctx, "Streaming pre-router target model blocked by authorization or quota policy",
+				slog.String("component", "router"),
+				slog.String("requested_model", decision.RequestedModel),
+				slog.String("target_alias", group.Alias),
+				slog.String("prerouter", decision.PreRouterName),
+				slog.String("error", hopErr.Error()),
+			)
+			return rm.streamErrorOutcome(state, meta, orgID, decision, start, hopErr)
+		}
 	}
 	if current.depth > 0 {
 		if hopErr := rm.authorizeFallbackHop(ctx, idCtx, group.Alias, ratelimit.EstimateRequestTokens(hopBaseReq)); hopErr != nil {
@@ -1410,6 +1462,11 @@ func (rm *ReliabilityManager) executeStreamTierSequential(
 
 		if !state.firstChunkSentToClient {
 			notifyDroppedParams(ctx, dropped)
+			snap := *meta
+			snap.WinningDeployment = dep
+			snap.DroppedParams = slices.Clone(dropped)
+			snap.FallbackErrors = slices.Clone(meta.FallbackErrors)
+			notifyRouteMeta(ctx, &snap)
 			if onSelected != nil {
 				onSelected(dep)
 			}

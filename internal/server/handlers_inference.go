@@ -264,7 +264,7 @@ func (s *GatewayServer) handleChatCompletions(w http.ResponseWriter, r *http.Req
 	// A2A OpenAI Compatibility Bridge: route model "a2a/{slug}" directly to the
 	// A2A bridge after RBAC, request validation, and input guardrails pass.
 	if strings.HasPrefix(chatReq.Model, "a2a/") {
-		s.dispatchA2ACompatChat(w, r, idCtx, chatReq)
+		s.dispatchA2ACompatChat(w, r, idCtx, chatReq, reqID, estTokens)
 		return
 	}
 
@@ -365,8 +365,23 @@ func (s *GatewayServer) decodeAndValidateChatRequest(w http.ResponseWriter, r *h
 	return idCtx, &chatReq, estTokens, true
 }
 
-func (s *GatewayServer) dispatchA2ACompatChat(w http.ResponseWriter, r *http.Request, idCtx *domain.IdentityContext, chatReq *domain.CanonicalChatRequest) {
+func (s *GatewayServer) dispatchA2ACompatChat(
+	w http.ResponseWriter,
+	r *http.Request,
+	idCtx *domain.IdentityContext,
+	chatReq *domain.CanonicalChatRequest,
+	reqID string,
+	estTokens int,
+) {
 	agentSlug := strings.TrimPrefix(chatReq.Model, "a2a/")
+	if !s.authorizeA2AEndpoint(w, r, idCtx, agentSlug, agentSlug, true) {
+		return
+	}
+	r, releaseQuota, ok := s.acquireA2AQuota(w, r, idCtx, agentSlug, reqID, estTokens, chatReq.User, chatReq.Metadata, chatReq.GoRouteExtensions)
+	if !ok {
+		return
+	}
+	defer releaseQuota()
 	if s.a2aBridge != nil {
 		s.a2aBridge.HandleChatCompletion(w, r, idCtx, agentSlug, chatReq)
 		return
@@ -583,6 +598,9 @@ func (s *GatewayServer) handleChatCompletionsStream(
 					return nil
 				}
 			}
+			if err := flushStreamGuardrailBeforeFinish(r.Context(), streamSession, sseWriter, &c, "assistant"); err != nil {
+				return err
+			}
 		}
 		if err := sseWriter.WriteChunk(&c); err != nil {
 			return err
@@ -601,6 +619,7 @@ func (s *GatewayServer) handleChatCompletionsStream(
 	}
 
 	upstreamCtx := attachStreamDroppedParamsObserver(r.Context(), w, sseWriter.Started)
+	upstreamCtx = s.attachStreamRouteMetaObserver(upstreamCtx, w, r, sseWriter.Started)
 	upstreamCtx = quotaSettlement.trackDispatch(upstreamCtx)
 	toolExecMode, _ := s.resolveToolExecutionMode(r, chatReq)
 	onToolsExecuted := func(tools []string, rounds int) {
@@ -1781,6 +1800,18 @@ func attachStreamDroppedParamsObserver(ctx context.Context, w http.ResponseWrite
 		} else {
 			w.Header().Del("X-Gateway-Dropped-Params")
 		}
+	})
+}
+
+func (s *GatewayServer) attachStreamRouteMetaObserver(ctx context.Context, w http.ResponseWriter, r *http.Request, sseStarted func() bool) context.Context {
+	if w == nil {
+		return ctx
+	}
+	return router.WithRouteMetaObserver(ctx, func(meta *router.ExecutionMeta) {
+		if sseStarted != nil && sseStarted() {
+			return
+		}
+		s.emitRoutingTelemetryAndDebugHeaders(w, r, meta)
 	})
 }
 

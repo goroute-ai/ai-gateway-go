@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -65,6 +66,46 @@ func (s *GatewayServer) authorizeA2AEndpoint(
 	return true
 }
 
+func (s *GatewayServer) acquireA2AQuota(
+	w http.ResponseWriter,
+	r *http.Request,
+	idCtx *domain.IdentityContext,
+	agentSlug, reqID string,
+	estTokens int,
+	endUser string,
+	metadata map[string]string,
+	ext *domain.GoRouteExtensions,
+) (*http.Request, func(), bool) {
+	if s == nil || s.limiter == nil || idCtx == nil {
+		return r, func() {}, true
+	}
+	model := "a2a/" + agentSlug
+	qCtx, _ := withRequestQuotaState(r.Context(), r, idCtx, endUser, metadata, ext)
+	r = r.WithContext(qCtx)
+	if estTokens < 1 {
+		estTokens = 1
+	}
+	releaseQuota, rlMeta, throttled, qErr := s.acquireQuotaWithThrottleUsingEstimator(
+		r.Context(),
+		idCtx,
+		model,
+		estTokens,
+		0,
+		reqID,
+		func(context.Context, string) (int64, error) { return 0, nil },
+	)
+	if qErr != nil {
+		s.collector.Record(admissionFailureObservation(qErr))
+		domain.WriteHTTPError(w, qErr)
+		return r, nil, false
+	}
+	applyBudgetPolicyHeaders(w, model, budgetPolicyAcquisition{
+		RateLimitMeta: rlMeta,
+		Throttled:     throttled,
+	})
+	return r, func() { releaseQuota(estTokens, 0, 0) }, true
+}
+
 // handleA2AAgentMessage serves `POST /a2a/v1/agents/{agentSlug}`
 // (supporting both JSON-RPC 2.0 and HTTP+JSON SendMessage).
 func (s *GatewayServer) handleA2AAgentMessage(w http.ResponseWriter, r *http.Request) {
@@ -102,6 +143,12 @@ func (s *GatewayServer) handleA2AAgentMessage(w http.ResponseWriter, r *http.Req
 		Provider: "a2a",
 		Model:    agentSlug,
 	})
+
+	r, releaseQuota, ok := s.acquireA2AQuota(w, r, idCtx, agentSlug, reqID, max(1, len(bodyBytes)/4), "", nil, nil)
+	if !ok {
+		return
+	}
+	defer releaseQuota()
 
 	// 1. JSON-RPC 2.0 Dispatch
 	if a2a.IsJSONRPC(bodyBytes) {
@@ -172,6 +219,12 @@ func (s *GatewayServer) handleA2ASendMessageHTTP(w http.ResponseWriter, r *http.
 		Provider: "a2a",
 		Model:    agentSlug,
 	})
+
+	r, releaseQuota, ok := s.acquireA2AQuota(w, r, idCtx, agentSlug, reqID, max(1, len(bodyBytes)/4), "", nil, nil)
+	if !ok {
+		return
+	}
+	defer releaseQuota()
 
 	s.dispatchA2ASendMessageHTTP(w, r, idCtx, agentSlug, bodyBytes)
 }
@@ -246,6 +299,12 @@ func (s *GatewayServer) handleA2AStreamMessageHTTP(w http.ResponseWriter, r *htt
 		Provider: "a2a",
 		Model:    agentSlug,
 	})
+
+	r, releaseQuota, ok := s.acquireA2AQuota(w, r, idCtx, agentSlug, reqID, max(1, len(bodyBytes)/4), "", nil, nil)
+	if !ok {
+		return
+	}
+	defer releaseQuota()
 
 	var sendReq pb.SendMessageRequest
 	if err := a2a.StrictProtoJSONUnmarshaler.Unmarshal(bodyBytes, &sendReq); err != nil {

@@ -55,3 +55,19 @@ func ExampleGuardrailScannerFunc() {
 	fmt.Println(err == nil, res.Decision, res.Violations[0])
 	// Output: true block blocked_keyword
 }
+
+func ExampleClient_WithKey() {
+	gw, err := gateway.New(
+		gateway.WithSilentLogs(),
+		gateway.WithDemoMocksIfEnvMissing(),
+	)
+	if err != nil {
+		fmt.Println("error:", err)
+		return
+	}
+	defer gw.Close()
+
+	scoped := gw.WithKey("sk-gw-scoped-virtual-key")
+	fmt.Println(gw.AdminKey() != "", scoped.AdminKey() == "")
+	// Output: true true
+}

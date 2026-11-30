@@ -377,10 +377,8 @@ func TestGeminiAdapter_SecurityAndErrorHandling(t *testing.T) {
 	var _ adapter.PrefillSupportChecker = adp
 }
 
-func TestGeminiAdapter_SecurityRemediationSuite(t *testing.T) {
-	ctx := context.Background()
-
-	// SEC-10: Reject colon (AIP-136 custom method injection) and overly long / malformed model IDs
+func TestGeminiAdapter_ModelNameValidation(t *testing.T) {
+	// Reject colon (AIP-136 custom method injection) and overly long / malformed model IDs.
 	badModels := []string{
 		"gemini-2.5-flash:countTokens",
 		"gemini/gemini-2.5-flash:batchGenerateContent",
@@ -390,14 +388,18 @@ func TestGeminiAdapter_SecurityRemediationSuite(t *testing.T) {
 	}
 	for _, m := range badModels {
 		if _, err := normalizeGeminiModel(m); err == nil {
-			t.Fatalf("SEC-10: expected normalizeGeminiModel(%q) to fail", m)
+			t.Fatalf("model validation: expected normalizeGeminiModel(%q) to fail", m)
 		}
 	}
 	if got, err := normalizeGeminiModel("gemini/gemini-2.5-flash-preview.05_20"); err != nil || got != "gemini-2.5-flash-preview.05_20" {
-		t.Fatalf("SEC-10: valid model rejected: got=%q err=%v", got, err)
+		t.Fatalf("model validation: valid model rejected: got=%q err=%v", got, err)
 	}
+}
 
-	// SEC-06: cached_content and safety_settings are blocked by default; opt-in validates cached_content format
+func TestGeminiAdapter_SensitiveParamGuards(t *testing.T) {
+	ctx := context.Background()
+
+	// cached_content and safety_settings are blocked by default; opt-in validates cached_content format.
 	adp := NewAdapter(nil)
 	reqWithSensitiveExtra := &domain.CanonicalChatRequest{
 		Model:    "gemini-2.5-flash",
@@ -414,19 +416,19 @@ func TestGeminiAdapter_SecurityRemediationSuite(t *testing.T) {
 		t.Fatalf("buildGeminiGenerateContentRequest failed: %v", err)
 	}
 	if payload.CachedContent != nil {
-		t.Fatalf("SEC-06: cached_content must be blocked by default, got %q", *payload.CachedContent)
+		t.Fatalf("opt-in fields: cached_content must be blocked by default, got %q", *payload.CachedContent)
 	}
 	if payload.SafetySettings != nil {
-		t.Fatalf("SEC-06: safety_settings must be blocked by default, got %+v", *payload.SafetySettings)
+		t.Fatalf("opt-in fields: safety_settings must be blocked by default, got %+v", *payload.SafetySettings)
 	}
 	if payload.GenerationConfig != nil && payload.GenerationConfig.ThinkingConfig != nil {
-		t.Fatalf("SEC-06: negative thinking_budget must not be forwarded, got %+v", payload.GenerationConfig.ThinkingConfig)
+		t.Fatalf("opt-in fields: negative thinking_budget must not be forwarded, got %+v", payload.GenerationConfig.ThinkingConfig)
 	}
 	if payload.GenerationConfig != nil && payload.GenerationConfig.TopK != nil {
-		t.Fatalf("SEC-11: negative top_k must not be forwarded, got %v", *payload.GenerationConfig.TopK)
+		t.Fatalf("numeric safety: negative top_k must not be forwarded, got %v", *payload.GenerationConfig.TopK)
 	}
 
-	// Opt-in cached_content rejects invalid resource names and accepts valid cachedContents/<id>
+	// Opt-in cached_content rejects invalid resource names and accepts valid cachedContents/<id>.
 	adp.SetAllowCachedContentPassthrough(true)
 	adp.SetAllowSafetySettingsOverride(true)
 	if _, err := adp.buildGeminiGenerateContentRequest(ctx, "gemini-2.5-flash", &domain.CanonicalChatRequest{
@@ -434,7 +436,7 @@ func TestGeminiAdapter_SecurityRemediationSuite(t *testing.T) {
 		Messages:    []domain.CanonicalMessage{{Role: "user", Content: "hi"}},
 		ExtraParams: map[string]any{"cached_content": "../projects/other/cachedContents/evil"},
 	}); err == nil {
-		t.Fatal("SEC-06: expected invalid cached_content pattern to be rejected when opted in")
+		t.Fatal("opt-in fields: expected invalid cached_content pattern to be rejected when opted in")
 	}
 	optedInPayload, err := adp.buildGeminiGenerateContentRequest(ctx, "gemini-2.5-flash", &domain.CanonicalChatRequest{
 		Model:    "gemini-2.5-flash",
@@ -446,24 +448,29 @@ func TestGeminiAdapter_SecurityRemediationSuite(t *testing.T) {
 		},
 	})
 	if err != nil {
-		t.Fatalf("SEC-06: valid opted-in request failed: %v", err)
+		t.Fatalf("opt-in fields: valid opted-in request failed: %v", err)
 	}
 	if optedInPayload.CachedContent == nil || *optedInPayload.CachedContent != "cachedContents/abc_123-xyz" {
-		t.Fatalf("SEC-06: expected opted-in cached_content preserved, got %+v", optedInPayload.CachedContent)
+		t.Fatalf("opt-in fields: expected opted-in cached_content preserved, got %+v", optedInPayload.CachedContent)
 	}
 	if optedInPayload.SafetySettings == nil || len(*optedInPayload.SafetySettings) != 1 {
-		t.Fatalf("SEC-06: expected opted-in safety_settings preserved, got %+v", optedInPayload.SafetySettings)
+		t.Fatalf("opt-in fields: expected opted-in safety_settings preserved, got %+v", optedInPayload.SafetySettings)
 	}
 	if optedInPayload.GenerationConfig != nil && optedInPayload.GenerationConfig.ThinkingConfig != nil {
-		t.Fatalf("SEC-06: oversized thinking_budget (>24576) must not be forwarded")
+		t.Fatalf("opt-in fields: oversized thinking_budget (>24576) must not be forwarded")
 	}
+}
 
-	// SEC-11: int32 overflow safety & negative usage clamping
+func TestGeminiAdapter_NumericAndEmbeddingBounds(t *testing.T) {
+	ctx := context.Background()
+	adp := NewAdapter(nil)
+
+	// int32 overflow safety and negative usage clamping.
 	if _, ok := asInt32(int64(1 << 40)); ok {
-		t.Fatal("SEC-11: expected int64 overflow to be rejected by asInt32")
+		t.Fatal("numeric safety: expected int64 overflow to be rejected by asInt32")
 	}
 	if _, ok := asInt32(float64(1.5)); ok {
-		t.Fatal("SEC-11: expected non-integer float64 to be rejected by asInt32")
+		t.Fatal("numeric safety: expected non-integer float64 to be rejected by asInt32")
 	}
 	negPrompt := int32(-10)
 	negCand := int32(-5)
@@ -478,21 +485,21 @@ func TestGeminiAdapter_SecurityRemediationSuite(t *testing.T) {
 		TotalTokenCount:         &negTotal,
 	})
 	if clamped.PromptTokens != 0 || clamped.CompletionTokens != 0 || clamped.ReasoningTokens != 0 || clamped.CachedPromptTokens != 0 || clamped.TotalTokens != 0 {
-		t.Fatalf("SEC-11: expected all negative usage fields clamped to 0, got %+v", clamped)
+		t.Fatalf("numeric safety: expected all negative usage fields clamped to 0, got %+v", clamped)
 	}
 
-	// SEC-04 & SEC-11: Batch embedding >100 items and invalid dimensions rejected
+	// Batch embedding >100 items and invalid dimensions rejected.
 	tooManyInputs := make([]string, maxGeminiBatchEmbedItems+1)
 	for i := range tooManyInputs {
 		tooManyInputs[i] = "x"
 	}
 	var gwErr *domain.GatewayError
-	_, err = adp.Embeddings(ctx, &domain.Deployment{
+	_, err := adp.Embeddings(ctx, &domain.Deployment{
 		Credential:  &domain.ProviderCredential{DecryptedAPIKey: "k"},
 		GlobalModel: &domain.GlobalModel{ModelName: "gemini-embedding-001"},
 	}, &domain.CanonicalEmbeddingRequest{Model: "gemini-embedding-001", Input: tooManyInputs})
 	if !errors.As(err, &gwErr) || gwErr.Code != "invalid_embedding_batch_size" {
-		t.Fatalf("SEC-04: expected invalid_embedding_batch_size, got %v", err)
+		t.Fatalf("embedding bounds: expected invalid_embedding_batch_size, got %v", err)
 	}
 	badDims := 999999
 	_, err = adp.Embeddings(ctx, &domain.Deployment{
@@ -500,11 +507,17 @@ func TestGeminiAdapter_SecurityRemediationSuite(t *testing.T) {
 		GlobalModel: &domain.GlobalModel{ModelName: "gemini-embedding-001"},
 	}, &domain.CanonicalEmbeddingRequest{Model: "gemini-embedding-001", Input: []string{"ok"}, Dimensions: &badDims})
 	if !errors.As(err, &gwErr) || gwErr.Code != "invalid_embedding_dimensions" {
-		t.Fatalf("SEC-11: expected invalid_embedding_dimensions, got %v", err)
+		t.Fatalf("embedding bounds: expected invalid_embedding_dimensions, got %v", err)
 	}
+}
 
-	// SEC-07: Inline data URI MIME validation & remote media fan-out cap (>8 parts)
-	_, err = adp.buildGeminiGenerateContentRequest(ctx, "gemini-2.5-flash", &domain.CanonicalChatRequest{
+func TestGeminiAdapter_MediaAndHeaderGuards(t *testing.T) {
+	ctx := context.Background()
+	adp := NewAdapter(nil)
+	var gwErr *domain.GatewayError
+
+	// Inline data URI MIME validation and remote media fan-out cap (>8 parts).
+	_, err := adp.buildGeminiGenerateContentRequest(ctx, "gemini-2.5-flash", &domain.CanonicalChatRequest{
 		Model: "gemini-2.5-flash",
 		Messages: []domain.CanonicalMessage{{
 			Role: "user",
@@ -514,7 +527,7 @@ func TestGeminiAdapter_SecurityRemediationSuite(t *testing.T) {
 		}},
 	})
 	if !errors.As(err, &gwErr) || gwErr.Code != "invalid_media_url" {
-		t.Fatalf("SEC-07: expected disallowed inline data URI MIME to fail, got %v", err)
+		t.Fatalf("media limits: expected disallowed inline data URI MIME to fail, got %v", err)
 	}
 
 	mediaSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -537,10 +550,10 @@ func TestGeminiAdapter_SecurityRemediationSuite(t *testing.T) {
 		Messages: []domain.CanonicalMessage{{Role: "user", Parts: manyParts}},
 	})
 	if !errors.As(err, &gwErr) || gwErr.Code != "invalid_media_url" || !strings.Contains(gwErr.Message, "maximum of") {
-		t.Fatalf("SEC-07: expected remote media fan-out cap error, got %v", err)
+		t.Fatalf("media limits: expected remote media fan-out cap error, got %v", err)
 	}
 
-	// SEC-08: Reserved/hop-by-hop/trace/auth-override headers ignored in applyGeminiHeaders
+	// Reserved/hop-by-hop/trace/auth-override headers ignored in applyGeminiHeaders.
 	httpReq, _ := http.NewRequest(http.MethodPost, "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent", nil)
 	err = applyGeminiHeaders(httpReq, &domain.ProviderCredential{
 		DecryptedAPIKey: "real-key",
@@ -562,21 +575,26 @@ func TestGeminiAdapter_SecurityRemediationSuite(t *testing.T) {
 		httpReq.Header.Get("Transfer-Encoding") != "" ||
 		httpReq.Header.Get("Host") != "" ||
 		httpReq.Header.Get("X-Good-Header") != "allowed" {
-		t.Fatalf("SEC-08: reserved header guard failed: %+v", httpReq.Header)
+		t.Fatalf("header guard: reserved header guard failed: %+v", httpReq.Header)
 	}
+}
 
-	// SEC-12: Transport errors are sanitized (no raw upstream URL/IP reflected) and ListModels wraps in GatewayError
+func TestGeminiAdapter_ErrorSanitizationAndSSELimits(t *testing.T) {
+	ctx := context.Background()
+	var gwErr *domain.GatewayError
+
+	// Transport errors are sanitized (no raw upstream URL/IP reflected) and ListModels wraps in GatewayError.
 	closedSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 	closedURL := closedSrv.URL
 	closedSrv.Close()
 	netAdp := NewAdapter(closedSrv.Client())
 	netAdp.SetSSRFPolicy(testLoopbackPolicy(t))
-	_, err = netAdp.ListModels(ctx, &domain.ProviderCredential{BaseURL: closedURL, DecryptedAPIKey: "k"})
+	_, err := netAdp.ListModels(ctx, &domain.ProviderCredential{BaseURL: closedURL, DecryptedAPIKey: "k"})
 	if !errors.As(err, &gwErr) || gwErr.Code != "upstream_network_error" || strings.Contains(gwErr.Message, "127.0.0.1") {
-		t.Fatalf("SEC-12: expected sanitized GatewayError from ListModels without IP leak, got %v", err)
+		t.Fatalf("error sanitization: expected sanitized GatewayError from ListModels without IP leak, got %v", err)
 	}
 
-	// SEC-13: Repeated consecutive malformed SSE frames abort stream with invalid_upstream_stream
+	// Repeated consecutive malformed SSE frames abort stream with invalid_upstream_stream.
 	malformedSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		for i := 0; i < maxMalformedSSEFrames; i++ {
@@ -595,10 +613,10 @@ func TestGeminiAdapter_SecurityRemediationSuite(t *testing.T) {
 		Messages: []domain.CanonicalMessage{{Role: "user", Content: "hi"}},
 	}, func(chunk *domain.CanonicalStreamChunk) error { return nil })
 	if !errors.As(err, &gwErr) || gwErr.Code != "invalid_upstream_stream" {
-		t.Fatalf("SEC-13: expected invalid_upstream_stream on repeated malformed SSE frames, got %v", err)
+		t.Fatalf("malformed SSE: expected invalid_upstream_stream on repeated malformed SSE frames, got %v", err)
 	}
 
-	// S2-03: Oversized multi-line SSE event wraps sse.ErrEventTooLarge into structured GatewayError
+	// Oversized multi-line SSE event wraps sse.ErrEventTooLarge into structured GatewayError.
 	hugeSSESrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		chunk := strings.Repeat("a", 1024*1024)
@@ -618,10 +636,10 @@ func TestGeminiAdapter_SecurityRemediationSuite(t *testing.T) {
 		Messages: []domain.CanonicalMessage{{Role: "user", Content: "hi"}},
 	}, func(chunk *domain.CanonicalStreamChunk) error { return nil })
 	if !errors.As(err, &gwErr) || gwErr.Code != "upstream_stream_too_large" {
-		t.Fatalf("S2-03: expected upstream_stream_too_large, got %v", err)
+		t.Fatalf("SSE limits: expected upstream_stream_too_large, got %v", err)
 	}
 
-	// S2-03: parseGeminiUpstreamError scrubs echoed secrets from upstream error payloads
+	// parseGeminiUpstreamError scrubs echoed secrets from upstream error payloads.
 	secretErrResp := &http.Response{
 		StatusCode: http.StatusBadRequest,
 		Header:     make(http.Header),
@@ -629,7 +647,7 @@ func TestGeminiAdapter_SecurityRemediationSuite(t *testing.T) {
 	}
 	parsedErr := parseGeminiUpstreamError(secretErrResp)
 	if strings.Contains(parsedErr.Error(), "exampleSyntheticKeyValue123456") || !strings.Contains(parsedErr.Error(), "AIza[REDACTED]") {
-		t.Fatalf("S2-03: expected upstream error secret to be scrubbed, got %v", parsedErr)
+		t.Fatalf("error scrubbing: expected upstream error secret to be scrubbed, got %v", parsedErr)
 	}
 }
 

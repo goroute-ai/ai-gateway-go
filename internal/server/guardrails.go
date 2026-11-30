@@ -8,8 +8,10 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"unicode/utf8"
 	"weak"
 
+	"github.com/goroute-ai/ai-gateway-go/internal/adapter/sse"
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/guardrails"
@@ -260,11 +262,24 @@ func (s *GatewayServer) evaluateChatOutputGuardrails(
 	return redacted, nil
 }
 
+const (
+	streamPipelineEvalWindowBytes = 256
+	streamPipelineOverlapBytes    = 128
+	streamPipelineMaxBufBytes     = 4096
+)
+
 type streamGuardrailSession struct {
-	redactor   *guardrails.StreamRedactor
-	sseStarted bool
-	redacted   bool
-	blocked    bool
+	server           *GatewayServer
+	redactor         *guardrails.StreamRedactor
+	pipeline         *guardrails.Pipeline
+	prc              guardrails.PipelineRequestContext
+	postDrivers      []guardrails.ResolvedGuardrail
+	enforcingDrivers bool
+	pending          string
+	evaluatedAny     bool
+	sseStarted       bool
+	redacted         bool
+	blocked          bool
 }
 
 func (s *GatewayServer) newStreamGuardrailSession(
@@ -279,8 +294,22 @@ func (s *GatewayServer) newStreamGuardrailSession(
 		}
 		redactor = s.guardrails.NewStreamRedactor(policy)
 	}
+	pipeline := s.GuardrailPipeline()
+	var postDrivers []guardrails.ResolvedGuardrail
+	if pipeline != nil {
+		var err error
+		postDrivers, err = pipeline.ResolveForHook(ctx, prc, domain.GuardrailHookPostCall)
+		if err != nil {
+			return nil, err
+		}
+	}
 	return &streamGuardrailSession{
-		redactor: redactor,
+		server:           s,
+		redactor:         redactor,
+		pipeline:         pipeline,
+		prc:              prc,
+		postDrivers:      postDrivers,
+		enforcingDrivers: guardrails.HasEnforcingDriver(postDrivers, domain.GuardrailHookPostCall),
 	}, nil
 }
 
@@ -294,31 +323,19 @@ func (ss *streamGuardrailSession) SSEStarted() bool {
 	return ss != nil && ss.sseStarted
 }
 
-func (ss *streamGuardrailSession) ProcessText(_ context.Context, text string) (string, error) {
-	if ss == nil || ss.redactor == nil {
+func (ss *streamGuardrailSession) ProcessText(ctx context.Context, text string) (string, error) {
+	if ss == nil {
 		return text, nil
 	}
-	if ss.redactor.Blocked() {
-		ss.blocked = true
+	if ss.blocked {
 		return "", guardrailStreamBlockedError()
 	}
-	text = ss.redactor.Process(text)
-	if ss.redactor.Redacted() {
-		ss.redacted = true
-	}
-	if ss.redactor.Blocked() {
-		ss.blocked = true
-		return "", guardrailStreamBlockedError()
-	}
-	return text, nil
-}
-
-func (ss *streamGuardrailSession) Flush(_ context.Context, streamErr error) (string, error) {
-	if ss == nil || ss.redactor == nil {
-		return "", streamErr
-	}
-	if streamErr == nil {
-		rem := ss.redactor.Flush()
+	if ss.redactor != nil {
+		if ss.redactor.Blocked() {
+			ss.blocked = true
+			return "", guardrailStreamBlockedError()
+		}
+		text = ss.redactor.Process(text)
 		if ss.redactor.Redacted() {
 			ss.redacted = true
 		}
@@ -326,16 +343,204 @@ func (ss *streamGuardrailSession) Flush(_ context.Context, streamErr error) (str
 			ss.blocked = true
 			return "", guardrailStreamBlockedError()
 		}
-		return rem, nil
 	}
-	if ss.redactor.Blocked() {
-		_ = ss.redactor.Flush()
-		ss.blocked = true
+	if len(ss.postDrivers) == 0 || ss.pipeline == nil || text == "" {
+		return text, nil
 	}
+	ss.pending += text
+	if !ss.enforcingDrivers {
+		if len(ss.pending) >= streamPipelineEvalWindowBytes {
+			window := ss.pending
+			ss.pending = ""
+			_, _ = ss.evaluatePipelineSegment(ctx, window)
+		}
+		return text, nil
+	}
+	if len(ss.pending) < streamPipelineEvalWindowBytes {
+		return "", nil
+	}
+	evaluated, err := ss.evaluatePipelineSegment(ctx, ss.pending)
+	if err != nil {
+		ss.pending = ""
+		return "", err
+	}
+	emitEnd := computeStreamPipelineEmitEnd(evaluated, streamPipelineOverlapBytes, streamPipelineMaxBufBytes)
+	if emitEnd <= 0 {
+		ss.pending = evaluated
+		return "", nil
+	}
+	emit := evaluated[:emitEnd]
+	ss.pending = evaluated[emitEnd:]
+	return emit, nil
+}
+
+func (ss *streamGuardrailSession) flushLayer0Redactor(streamErr error) (string, error) {
+	if ss.redactor == nil {
+		return "", streamErr
+	}
+	if streamErr != nil {
+		if ss.redactor.Blocked() {
+			_ = ss.redactor.Flush()
+			ss.blocked = true
+		}
+		if ss.redactor.Redacted() {
+			ss.redacted = true
+		}
+		return "", streamErr
+	}
+	rem := ss.redactor.Flush()
 	if ss.redactor.Redacted() {
 		ss.redacted = true
 	}
-	return "", streamErr
+	if ss.redactor.Blocked() {
+		ss.blocked = true
+		return "", guardrailStreamBlockedError()
+	}
+	return rem, nil
+}
+
+func (ss *streamGuardrailSession) Flush(ctx context.Context, streamErr error) (string, error) {
+	if ss == nil {
+		return "", streamErr
+	}
+	layer0Rem, l0Err := ss.flushLayer0Redactor(streamErr)
+	if l0Err != nil {
+		ss.pending = ""
+		return "", l0Err
+	}
+	if len(ss.postDrivers) == 0 || ss.pipeline == nil {
+		return layer0Rem, nil
+	}
+	if layer0Rem != "" {
+		ss.pending += layer0Rem
+	}
+	if ss.pending == "" && ss.evaluatedAny {
+		return layer0Rem, nil
+	}
+	remaining := ss.pending
+	ss.pending = ""
+	if remaining == "" {
+		return "", nil
+	}
+	evaluated, err := ss.evaluatePipelineSegment(ctx, remaining)
+	if err != nil {
+		return "", err
+	}
+	if !ss.enforcingDrivers {
+		return layer0Rem, nil
+	}
+	return evaluated, nil
+}
+
+func (ss *streamGuardrailSession) evaluatePipelineSegment(ctx context.Context, segment string) (string, error) {
+	ss.evaluatedAny = true
+	texts, out, err := ss.pipeline.EvaluatePostCallDrivers(ctx, ss.prc, ss.postDrivers, []string{segment})
+	if out != nil && out.Redacted {
+		ss.redacted = true
+	}
+	if err != nil {
+		ss.blocked = true
+	}
+	if ss.server != nil && ss.server.repo != nil && ss.prc.OrgID != "" && (err != nil || (out != nil && len(out.Violations) > 0)) {
+		action := domain.GuardrailAction("")
+		var violations []string
+		if out != nil {
+			action = out.AppliedAction
+			violations = out.Violations
+		}
+		if action == "" && err != nil {
+			action = domain.GuardrailActionBlock
+		}
+		_ = ss.server.repo.RecordAuditLog(ctx, &domain.AuditLog{
+			OrgID:      ss.prc.OrgID,
+			ActorID:    ss.prc.VirtualKeyID,
+			Action:     "guardrail.triggered",
+			Resource:   "stream_completion",
+			ResourceID: ss.prc.RequestID,
+			Details: map[string]any{
+				"hook":       domain.GuardrailHookPostCall,
+				"action":     action,
+				"violations": violations,
+				"redacted":   ss.redacted,
+				"trace_id":   ss.prc.TraceID,
+			},
+		})
+	}
+	if err != nil {
+		return "", err
+	}
+	if len(texts) > 0 {
+		return texts[0], nil
+	}
+	return segment, nil
+}
+
+func computeStreamPipelineEmitEnd(buf string, overlapBytes, maxBufBytes int) int {
+	if len(buf) <= overlapBytes {
+		return 0
+	}
+	emitEnd := len(buf) - overlapBytes
+	for emitEnd > 0 && !utf8.RuneStart(buf[emitEnd]) {
+		emitEnd--
+	}
+	if len(buf) < maxBufBytes {
+		for emitEnd > 0 && isStreamTokenByte(buf[emitEnd-1]) && isStreamTokenByte(buf[emitEnd]) {
+			emitEnd--
+		}
+	}
+	return emitEnd
+}
+
+func isStreamTokenByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-'
+}
+
+// flushStreamGuardrailBeforeFinish evaluates and flushes any buffered stream
+// guardrail tail before a chunk containing a non-nil FinishReason is written on
+// the wire. This ensures flushed content always precedes finish_reason and that
+// a block detected on flush suppresses finish_reason entirely.
+func flushStreamGuardrailBeforeFinish(
+	ctx context.Context,
+	streamSession *streamGuardrailSession,
+	sseWriter *sse.Writer,
+	c *domain.CanonicalStreamChunk,
+	defaultRole string,
+) error {
+	if c == nil || len(c.Choices) == 0 || c.Choices[0].FinishReason == nil {
+		return nil
+	}
+	rem, flushErr := streamSession.Flush(ctx, nil)
+	if flushErr != nil {
+		return flushErr
+	}
+	if rem == "" {
+		return nil
+	}
+	delta := &c.Choices[0].Delta
+	role := delta.Role
+	if role == "" {
+		role = defaultRole
+	}
+	preFinish := domain.CanonicalStreamChunk{
+		ID:      c.ID,
+		Object:  c.Object,
+		Created: c.Created,
+		Model:   c.Model,
+		Choices: []domain.CanonicalStreamChoice{{
+			Index: c.Choices[0].Index,
+			Delta: domain.CanonicalStreamDelta{
+				Role:    role,
+				Content: delta.Content + rem,
+			},
+		}},
+	}
+	if err := sseWriter.WriteChunk(&preFinish); err != nil {
+		return err
+	}
+	streamSession.MarkSSEStarted()
+	delta.Content = ""
+	delta.Role = ""
+	return nil
 }
 
 func (ss *streamGuardrailSession) Redacted() bool {

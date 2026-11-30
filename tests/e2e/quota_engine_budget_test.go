@@ -16,11 +16,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/finops"
 	"github.com/redis/go-redis/v9"
-	"nhooyr.io/websocket"
 )
 
 func TestE2E_Quota_UserBudgetGateLeaseRenewalAndCancelSettlement(t *testing.T) {

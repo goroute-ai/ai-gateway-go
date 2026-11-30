@@ -371,6 +371,7 @@ func New(cfg *config.Config, repo storage.Repository, redisFabric *storage.Redis
 	}
 	pipeline := s.GuardrailPipeline()
 	protoDeps.a2aRouter.SetGuardrailPipeline(pipeline)
+	protoDeps.mcpHub.SetGuardrailPipeline(pipeline)
 	if cfg.Auth.ExternalAuthorizer.Enabled {
 		extAuthz, extErr := auth.NewExternalAuthorizer(auth.ExternalAuthorizerConfig{
 			Mode:       cfg.Auth.ExternalAuthorizer.Mode,

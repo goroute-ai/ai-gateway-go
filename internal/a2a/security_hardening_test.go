@@ -89,7 +89,7 @@ func TestRouterService_BlocksCrossAgentTaskAccessBypass(t *testing.T) {
 		t.Fatalf("expected 404 on cross-agent SubscribeTaskStreamForAgent, got %d", rec.Code)
 	}
 
-	// SEC-02 fail-closed: empty expectedAgentID or unknown agent slug MUST return 404 even for task owner
+	// Fail closed: empty expectedAgentID or unknown agent slug MUST return 404 even for task owner.
 	owner := &domain.IdentityContext{
 		OrgID:        "org_1",
 		TeamID:       "team_1",
