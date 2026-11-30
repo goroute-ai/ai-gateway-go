@@ -59,8 +59,8 @@ Every response from GoRoute AI Gateway includes tracing, attribution, and lifecy
 | `X-Gateway-Cache` | Cache evaluation result | `HIT` or `MISS` |
 | `X-Gateway-Cache-Type` | Cache match kind on hits | `exact` or `semantic` |
 | `X-Gateway-Cache-Similarity` | Cosine similarity score on semantic cache hits (accepted as a per-request threshold override that may only tighten matching `>=` the configured `cache.semantic.similarity_threshold` floor; exact and semantic cache scopes bind `OrgID`, `TeamID`, and effective model allowlists) | `0.9642` |
-| `X-Gateway-Guardrail-Action` | Highest-severity guardrail action applied across input and output stages (`block` > `redact` > `audit`) | `none`, `audit`, `redact`, `block` |
-| `X-Gateway-Output-Redacted` | Indicates response output text was redacted by Layer 0 or Layer 1 guardrails | `true` |
+| `X-Gateway-Guardrail-Action` | Highest-severity guardrail action applied across input and output stages (`block` > `redact` > `audit`) on `/v1/*` inference and `/mcp*` Hub routes (including JSON-RPC batch promotion) | `none`, `audit`, `redact`, `block` |
+| `X-Gateway-Output-Redacted` | Indicates response or MCP tool output was redacted by built-in or external guardrails | `true` |
 | `X-Gateway-Pricing-Status` | Billing pricing verification status (`verified` vs `unverified`) | `verified` |
 | `X-Gateway-Key-Deprecated` | Emitted as `true` when authenticating with a rotated key still inside its grace period | `true` |
 | `X-Gateway-Key-Revoke-At` | RFC 3339 expiration timestamp of a deprecated key grace window | `2026-11-20T12:00:00Z` |
@@ -182,12 +182,12 @@ data: [DONE]
 
 #### Extended Reasoning & Parameter Normalization
 GoRoute transparently normalizes requests targeting frontier reasoning models:
-- **Reasoning Effort**: When `reasoning_effort` (`"low"`, `"medium"`, `"high"`) is provided:
-  - **OpenAI Reasoning (`o1`, `o3`, `o3-mini`)**: Converts `role: "system"` to `role: "developer"`, translates `max_tokens` to `max_completion_tokens`, and omits unsupported parameters (`temperature`, `top_p`).
+- **Reasoning Effort**: When `reasoning_effort` (`"none"`, `"off"`, `"disabled"`, `"minimal"`, `"low"`, `"medium"`, `"high"`, `"xhigh"`, `"max"`) is provided:
+  - **OpenAI Reasoning (`o1`, `o3*`, `o4*`, `gpt-5*`, `gpt-6*`)**: Converts `role: "system"` to `role: "developer"`, translates `max_tokens` to `max_completion_tokens`, and omits unsupported parameters (`temperature`, `top_p`), while excluding non-reasoning `-chat` variants (such as `gpt-5-chat-latest`). Disabled effort (`"none"`/`"off"`/`"disabled"`) maps per model family: `"none"` on `gpt-5.1`+/`gpt-6`, `"minimal"` on base `gpt-5`/`gpt-5-mini`/`gpt-5-nano`, `"low"` on `o1`/`o3*`/`o4*` and `gpt-5.*-codex`, and omitted on non-reasoning models, `o1-mini`/`o1-preview`, and fixed-high `gpt-5*-pro`.
   - **Anthropic Claude**: Enables extended thinking with token budgets (`1024`, `4096`, `16384`) and automatically omits `temperature` and `top_p` as mandated by Anthropic.
-  - **OpenRouter**: Maps `reasoning_effort` to OpenRouter's `reasoning` parameter object (`openrouter_reasoning`).
+  - **OpenRouter**: Maps enabled `reasoning_effort` to OpenRouter's `reasoning.effort` parameter and maps disabled effort (`"none"`/`"off"`/`"disabled"`) to `reasoning: {"enabled": false}` so upstream reasoning models stop generating and billing reasoning tokens.
   - **Ollama**: Forwards `reasoning_effort` to Ollama's `/v1/chat/completions` thinking controls and extracts `reasoning` / `reasoning_content` deltas and responses.
-  - **Google Gemini**: Maps `reasoning_effort` to `generationConfig.thinkingConfig` (`includeThoughts: true`, `thinkingLevel: MINIMAL|LOW|MEDIUM|HIGH`) and reports `thoughtsTokenCount` in `usage.completion_tokens_details.reasoning_tokens` while including thinking tokens in `completion_tokens` for exact micro-dollar billing.
+  - **Google Gemini**: Maps `reasoning_effort` to `generationConfig.thinkingConfig` (`thinkingBudget` on Gemini 2.5 models, `thinkingLevel: MINIMAL|LOW|MEDIUM|HIGH` on Gemini 3.x/4.x models), omits `thinkingConfig` cleanly on non-thinking models (`gemini-2.0-*`, `gemini-1.5-*`), clamps disabled effort or explicit `thinking_budget < 128` on mandatory-thinking `gemini-2.5-pro` to Google's `128`-token floor (`includeThoughts: false` for `0`), and reports `thoughtsTokenCount` in `usage.completion_tokens_details.reasoning_tokens` while including thinking tokens in `completion_tokens` for exact micro-dollar billing.
 - **Anthropic Role Alternation on Tools**: When returning multiple parallel tool outputs (`role: "tool"`), GoRoute automatically consolidates consecutive tool results into a single `user` message with multiple `tool_result` content blocks to satisfy Anthropic's strict alternating turn protocol.
 
 #### Upstream Error Handling & Safety Filters
@@ -420,7 +420,7 @@ Full-duplex bidirectional WebSocket session handler supporting real-time speech 
 
 ## 3. Model Context Protocol (MCP) APIs
 
-GoRoute AI Gateway exposes a spec-generated, UI-selectable MCP engine supporting all 5 official releases (**`2024-11-05`**, **`2025-03-26`**, **`2025-06-18`**, **`2025-11-25`**, and **`2026-07-28`** default, including `server/discover` and `subscriptions/listen`), switchable at runtime via `PUT /admin/v1/mcp/spec`.
+GoRoute AI Gateway exposes a spec-generated, UI-selectable MCP engine supporting all 5 official releases (**`2024-11-05`**, **`2025-03-26`**, **`2025-06-18`**, **`2025-11-25`**, and **`2026-07-28`** default, including `server/discover` and `subscriptions/listen`), switchable at runtime via `PUT /admin/v1/mcp/spec`. All MCP Hub routes preserve exact `json.Number` precision end-to-end across transports, enforce scalar-leaf DLP guardrails across both strings and unquoted JSON numbers, record `guardrail.triggered` audit logs, and emit `X-Gateway-Guardrail-Action` / `X-Gateway-Output-Redacted` headers (promoting highest severity across JSON-RPC batches).
 
 ### 3.1 Virtual Hub Multi-Server Aggregator
 `POST /mcp`

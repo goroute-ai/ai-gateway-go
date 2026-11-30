@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func newTestMCPLeafEngine(t *testing.T, pol *domain.GuardrailPolicy) *Engine {
+func newTestGuardrailEngine(t *testing.T, pol *domain.GuardrailPolicy) *Engine {
 	t.Helper()
 	repo := storage.NewMemoryRepository()
 	if pol != nil {
@@ -32,7 +32,7 @@ func TestEngineEvaluateMCPToolResult_LeafEditingPreservesJSONStructure(t *testin
 		PIIAction:             domain.GuardrailActionRedact,
 		RedactOutputPII:       true,
 	}
-	eng := newTestMCPLeafEngine(t, pol)
+	eng := newTestGuardrailEngine(t, pol)
 
 	// 1. Multiline PEM delimiters split across distinct sibling fields must not merge or break JSON.
 	splitPEM := map[string]any{
@@ -112,7 +112,7 @@ func TestEngineEvaluateMCPToolCall_LeafEditingAndUnserializableRejection(t *test
 		EnablePIIDetection:    true,
 		PIIAction:             domain.GuardrailActionRedact,
 	}
-	eng := newTestMCPLeafEngine(t, pol)
+	eng := newTestGuardrailEngine(t, pol)
 
 	args := map[string]any{
 		"record_id":   json.Number("1234567890123456789"),
@@ -151,7 +151,7 @@ func TestEngineEvaluateMCPToolCall_LeafEditingAndUnserializableRejection(t *test
 	assert.Equal(t, "guardrail_invalid_payload", gwErr.Code)
 }
 
-func TestEngineEvaluateMCP_NumericPIIBlockAndAuditModes(t *testing.T) {
+func TestEngineEvaluateMCP_NumericLeafBlockAndAuditModes(t *testing.T) {
 	ctx := context.Background()
 
 	// 1. Block mode must reject unquoted Luhn-valid numeric PAN in both tool call and result.
@@ -161,7 +161,7 @@ func TestEngineEvaluateMCP_NumericPIIBlockAndAuditModes(t *testing.T) {
 		EnablePIIDetection: true,
 		PIIAction:          domain.GuardrailActionBlock,
 	}
-	blockEng := newTestMCPLeafEngine(t, blockPol)
+	blockEng := newTestGuardrailEngine(t, blockPol)
 
 	_, err := blockEng.EvaluateMCPToolCall(ctx, "org_mcp_block", "charge", map[string]any{
 		"account_num": json.Number("4532015112830366"),
@@ -187,7 +187,7 @@ func TestEngineEvaluateMCP_NumericPIIBlockAndAuditModes(t *testing.T) {
 		PIIAction:          domain.GuardrailActionAudit,
 		RedactOutputPII:    false,
 	}
-	auditEng := newTestMCPLeafEngine(t, auditPol)
+	auditEng := newTestGuardrailEngine(t, auditPol)
 
 	auditOut, auditRes, err := auditEng.EvaluateMCPToolResult(ctx, "org_mcp_audit", map[string]any{
 		"account_num": json.Number("4532015112830366"),
@@ -201,19 +201,19 @@ func TestEngineEvaluateMCP_NumericPIIBlockAndAuditModes(t *testing.T) {
 	assert.Equal(t, json.Number("4532015112830366"), resMap["account_num"])
 }
 
-type mcpTestDriver struct {
+type stubGuardrailDriver struct {
 	name  string
 	hooks []domain.GuardrailHook
 	fn    func(ctx context.Context, input *domain.GuardrailEvalInput) (*domain.GuardrailEvalResult, error)
 }
 
-func (d *mcpTestDriver) Name() string                           { return d.name }
-func (d *mcpTestDriver) SupportedHooks() []domain.GuardrailHook { return d.hooks }
-func (d *mcpTestDriver) Evaluate(ctx context.Context, input *domain.GuardrailEvalInput) (*domain.GuardrailEvalResult, error) {
+func (d *stubGuardrailDriver) Name() string                           { return d.name }
+func (d *stubGuardrailDriver) SupportedHooks() []domain.GuardrailHook { return d.hooks }
+func (d *stubGuardrailDriver) Evaluate(ctx context.Context, input *domain.GuardrailEvalInput) (*domain.GuardrailEvalResult, error) {
 	return d.fn(ctx, input)
 }
 
-func newTestMCPPipelineWithDriver(
+func newTestPipelineWithDriver(
 	t *testing.T,
 	orgID string,
 	pol *domain.GuardrailPolicy,
@@ -227,18 +227,18 @@ func newTestMCPPipelineWithDriver(
 		require.NoError(t, repo.SetGuardrailPolicy(ctx, pol))
 	}
 	require.NoError(t, repo.CreateGuardrailDefinition(ctx, &domain.GuardrailDefinition{
-		ID:         "drv-mcp-num",
+		ID:         "drv-mcp-stub",
 		OrgID:      orgID,
-		Name:       "numeric-leaf-guard",
-		Provider:   "numeric_leaf_stub",
+		Name:       "scalar-leaf-guard",
+		Provider:   "stub_guardrail_driver",
 		EventHooks: hooks,
 		Precedence: 1,
 		Enabled:    true,
 	}))
 	p := NewPipeline(NewEngine(repo), repo)
-	p.RegisterDriver("numeric_leaf_stub", func(_ context.Context, cfg DriverConfig) (Driver, error) {
-		return &mcpTestDriver{
-			name:  "numeric_leaf_stub",
+	p.RegisterDriver("stub_guardrail_driver", func(_ context.Context, cfg DriverConfig) (Driver, error) {
+		return &stubGuardrailDriver{
+			name:  "stub_guardrail_driver",
 			hooks: cfg.Definition.EventHooks,
 			fn:    fn,
 		}, nil
@@ -246,11 +246,11 @@ func newTestMCPPipelineWithDriver(
 	return p
 }
 
-func TestPipelineEvaluateMCP_Layer1NumericLeafModifyFlagBlock(t *testing.T) {
+func TestPipelineEvaluateMCP_ExternalDriverNumericLeafActions(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("modify_tool_call_and_result", func(t *testing.T) {
-		p := newTestMCPPipelineWithDriver(t, "org_l1_mod", nil,
+		p := newTestPipelineWithDriver(t, "org_mcp_driver_modify", nil,
 			[]domain.GuardrailHook{domain.GuardrailHookPreCall, domain.GuardrailHookPostCall},
 			func(_ context.Context, input *domain.GuardrailEvalInput) (*domain.GuardrailEvalResult, error) {
 				modified := append([]string(nil), input.Texts...)
@@ -276,7 +276,7 @@ func TestPipelineEvaluateMCP_Layer1NumericLeafModifyFlagBlock(t *testing.T) {
 			},
 		)
 
-		prc := PipelineRequestContext{OrgID: "org_l1_mod"}
+		prc := PipelineRequestContext{OrgID: "org_mcp_driver_modify"}
 		args := map[string]any{
 			"account_num": json.Number("4532015112830366"),
 			"retry_code":  json.Number("9999"),
@@ -315,7 +315,7 @@ func TestPipelineEvaluateMCP_Layer1NumericLeafModifyFlagBlock(t *testing.T) {
 	})
 
 	t.Run("flag_preserves_numeric_leaf", func(t *testing.T) {
-		p := newTestMCPPipelineWithDriver(t, "org_l1_flag", nil,
+		p := newTestPipelineWithDriver(t, "org_mcp_driver_flag", nil,
 			[]domain.GuardrailHook{domain.GuardrailHookPostCall},
 			func(_ context.Context, input *domain.GuardrailEvalInput) (*domain.GuardrailEvalResult, error) {
 				if slices.Contains(input.Texts, "4532015112830366") {
@@ -329,7 +329,7 @@ func TestPipelineEvaluateMCP_Layer1NumericLeafModifyFlagBlock(t *testing.T) {
 		)
 
 		payload := map[string]any{"account_num": json.Number("4532015112830366")}
-		out, res, err := p.EvaluateMCPToolResult(ctx, PipelineRequestContext{OrgID: "org_l1_flag"}, "lookup", payload)
+		out, res, err := p.EvaluateMCPToolResult(ctx, PipelineRequestContext{OrgID: "org_mcp_driver_flag"}, "lookup", payload)
 		require.NoError(t, err)
 		assert.False(t, out.Redacted)
 		assert.Equal(t, domain.GuardrailActionAudit, out.AppliedAction)
@@ -340,7 +340,7 @@ func TestPipelineEvaluateMCP_Layer1NumericLeafModifyFlagBlock(t *testing.T) {
 	})
 
 	t.Run("block_tool_call_and_result", func(t *testing.T) {
-		p := newTestMCPPipelineWithDriver(t, "org_l1_block", nil,
+		p := newTestPipelineWithDriver(t, "org_mcp_driver_block", nil,
 			[]domain.GuardrailHook{domain.GuardrailHookPreCall, domain.GuardrailHookPostCall},
 			func(_ context.Context, input *domain.GuardrailEvalInput) (*domain.GuardrailEvalResult, error) {
 				if slices.Contains(input.Texts, "4532015112830366") {
@@ -354,7 +354,7 @@ func TestPipelineEvaluateMCP_Layer1NumericLeafModifyFlagBlock(t *testing.T) {
 			},
 		)
 
-		prc := PipelineRequestContext{OrgID: "org_l1_block"}
+		prc := PipelineRequestContext{OrgID: "org_mcp_driver_block"}
 		preOut, err := p.EvaluateMCPToolCall(ctx, prc, "charge_card", map[string]any{
 			"account_num": json.Number("4532015112830366"),
 		})
@@ -374,15 +374,15 @@ func TestPipelineEvaluateMCP_Layer1NumericLeafModifyFlagBlock(t *testing.T) {
 		assert.Equal(t, "guardrail_output_blocked", gwErr.Code)
 	})
 
-	t.Run("layer0_audit_promoted_to_layer1_redact", func(t *testing.T) {
+	t.Run("builtin_audit_promoted_to_driver_redact", func(t *testing.T) {
 		pol := &domain.GuardrailPolicy{
-			OrgID:              "org_l0_l1_prec",
+			OrgID:              "org_mcp_precedence",
 			Mode:               domain.GuardrailModeEnforce,
 			EnablePIIDetection: true,
 			PIIAction:          domain.GuardrailActionAudit,
 			RedactOutputPII:    false,
 		}
-		p := newTestMCPPipelineWithDriver(t, "org_l0_l1_prec", pol,
+		p := newTestPipelineWithDriver(t, "org_mcp_precedence", pol,
 			[]domain.GuardrailHook{domain.GuardrailHookPostCall},
 			func(_ context.Context, input *domain.GuardrailEvalInput) (*domain.GuardrailEvalResult, error) {
 				modified := append([]string(nil), input.Texts...)
@@ -404,7 +404,7 @@ func TestPipelineEvaluateMCP_Layer1NumericLeafModifyFlagBlock(t *testing.T) {
 			},
 		)
 
-		out, res, err := p.EvaluateMCPToolResult(ctx, PipelineRequestContext{OrgID: "org_l0_l1_prec"}, "lookup", map[string]any{
+		out, res, err := p.EvaluateMCPToolResult(ctx, PipelineRequestContext{OrgID: "org_mcp_precedence"}, "lookup", map[string]any{
 			"contact": "alice@example.com",
 			"pin":     json.Number("8888"),
 		})

@@ -649,6 +649,7 @@ func (h *Hub) evaluatePostMCPGuardrails(
 	return outcome, nil
 }
 
+// pipelineOutcomeFromCheck wraps a built-in Engine CheckOutcome as a PipelineOutcome.
 func pipelineOutcomeFromCheck(legacy *guardrails.CheckOutcome) *guardrails.PipelineOutcome {
 	if legacy == nil {
 		return nil
@@ -661,6 +662,8 @@ func pipelineOutcomeFromCheck(legacy *guardrails.CheckOutcome) *guardrails.Pipel
 	}
 }
 
+// recordMCPGuardrailAudit persists a guardrail.triggered audit log entry whenever an MCP
+// guardrail check flags, redacts, or blocks a request or result.
 func (h *Hub) recordMCPGuardrailAudit(
 	ctx context.Context,
 	idCtx *domain.IdentityContext,
@@ -695,12 +698,15 @@ func (h *Hub) recordMCPGuardrailAudit(
 	})
 }
 
+// decodeJSONWithNumbers unmarshals JSON while preserving numeric literals as json.Number.
 func decodeJSONWithNumbers(raw []byte, dst any) error {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
 	return dec.Decode(dst)
 }
 
+// applyMCPGuardrailHeaders sets X-Gateway-Guardrail-Action (promoting by severity) and
+// X-Gateway-Output-Redacted on an HTTP header map.
 func applyMCPGuardrailHeaders(hdr http.Header, action domain.GuardrailAction, outputRedacted bool) http.Header {
 	if action == "" && !outputRedacted {
 		return hdr
@@ -721,6 +727,8 @@ func applyMCPGuardrailHeaders(hdr http.Header, action domain.GuardrailAction, ou
 	return hdr
 }
 
+// mergeMCPResponseHeaders merges per-item MCP HTTP headers across batch items while
+// promoting guardrail action severity and preserving output-redacted flags.
 func mergeMCPResponseHeaders(dst, src http.Header) http.Header {
 	if len(src) == 0 {
 		return dst
@@ -752,6 +760,7 @@ func mergeMCPResponseHeaders(dst, src http.Header) http.Header {
 	return dst
 }
 
+// guardrailBlockHeadersForError returns block guardrail headers when err is a guardrail GatewayError.
 func guardrailBlockHeadersForError(err error) http.Header {
 	if err == nil {
 		return nil

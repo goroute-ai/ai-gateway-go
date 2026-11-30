@@ -19,7 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func setupGuardrailTelemetryHub(t *testing.T, pol *domain.GuardrailPolicy, upstreamHandler http.HandlerFunc) (*Hub, *storage.MemoryRepository, *domain.IdentityContext, func()) {
+func newTestGuardrailHub(t *testing.T, pol *domain.GuardrailPolicy, upstreamHandler http.HandlerFunc) (*Hub, *storage.MemoryRepository, *domain.IdentityContext, func()) {
 	t.Helper()
 	ctx := context.Background()
 	repo := storage.NewMemoryRepository()
@@ -62,7 +62,7 @@ func setupGuardrailTelemetryHub(t *testing.T, pol *domain.GuardrailPolicy, upstr
 	return hub, repo, idCtx, upstream.Close
 }
 
-func TestHub_MCPGuardrailTelemetryAndInt64Precision(t *testing.T) {
+func TestHub_GuardrailTelemetryAndNumericPrecision(t *testing.T) {
 	ctx := context.Background()
 	pol := &domain.GuardrailPolicy{
 		OrgID:                 "org-mcp-gr",
@@ -75,7 +75,7 @@ func TestHub_MCPGuardrailTelemetryAndInt64Precision(t *testing.T) {
 	}
 
 	var receivedBody string
-	hub, repo, idCtx, cleanup := setupGuardrailTelemetryHub(t, pol, func(w http.ResponseWriter, r *http.Request) {
+	hub, repo, idCtx, cleanup := newTestGuardrailHub(t, pol, func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		receivedBody = string(b)
 		w.Header().Set("Content-Type", "application/json")
@@ -120,7 +120,7 @@ func TestHub_MCPGuardrailTelemetryAndInt64Precision(t *testing.T) {
 	assert.GreaterOrEqual(t, triggeredCount, 2, "expected guardrail.triggered audit logs for MCP pre and post redaction")
 }
 
-func TestHub_MCPGuardrailBlockEmitsHeaderAndAuditLog(t *testing.T) {
+func TestHub_GuardrailBlockEmitsHeaderAndAuditLog(t *testing.T) {
 	ctx := context.Background()
 	pol := &domain.GuardrailPolicy{
 		OrgID:              "org-mcp-block",
@@ -129,7 +129,7 @@ func TestHub_MCPGuardrailBlockEmitsHeaderAndAuditLog(t *testing.T) {
 		PIIAction:          domain.GuardrailActionBlock,
 	}
 
-	hub, repo, idCtx, cleanup := setupGuardrailTelemetryHub(t, pol, func(w http.ResponseWriter, r *http.Request) {
+	hub, repo, idCtx, cleanup := newTestGuardrailHub(t, pol, func(w http.ResponseWriter, r *http.Request) {
 		t.Fatal("upstream must not be invoked when pre-call MCP guardrail blocks")
 	})
 	defer cleanup()
@@ -157,7 +157,7 @@ func TestHub_MCPGuardrailBlockEmitsHeaderAndAuditLog(t *testing.T) {
 	assert.True(t, foundBlockAudit, "expected guardrail.triggered audit log on MCP numeric PII block")
 }
 
-func TestHub_MCPBatchGuardrailHeaderPromotion(t *testing.T) {
+func TestHub_BatchGuardrailHeaderPromotion(t *testing.T) {
 	ctx := context.Background()
 	pol := &domain.GuardrailPolicy{
 		OrgID:                 "org-mcp-batch",
@@ -171,7 +171,7 @@ func TestHub_MCPBatchGuardrailHeaderPromotion(t *testing.T) {
 		RedactOutputPII:       false,
 	}
 
-	hub, _, idCtx, cleanup := setupGuardrailTelemetryHub(t, pol, func(w http.ResponseWriter, r *http.Request) {
+	hub, _, idCtx, cleanup := newTestGuardrailHub(t, pol, func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		w.Header().Set("Content-Type", "application/json")
 		if bytes.Contains(b, []byte(`"mode":"secret"`)) {

@@ -154,6 +154,7 @@ type CheckOutcome struct {
 	RiskScore     float64
 }
 
+// promoteOutcomeAction records action on outcome without downgrading a higher-severity action.
 func promoteOutcomeAction(outcome *CheckOutcome, action domain.GuardrailAction) {
 	if outcome == nil {
 		return

@@ -12,7 +12,7 @@ This guide covers safe zero-downtime upgrades, schema migration lifecycle (`47` 
 1. **No New Database Migrations**:
    - Schema migrations remain at `47` ordered `*.up.sql` files numbered `0001`–`0048` (prefix `0009` is historically unused, so `SELECT COUNT(*) FROM schema_migrations` returns `47` with `MAX(filename) = 0048_model_pricing_history_modality.up.sql`).
 2. **MCP Scalar Leaf DLP, `json.Number` Precision & Guardrail Telemetry Parity**:
-   - MCP tool call/result guardrails (Layer 0 `Engine` and Layer 1 `Pipeline`) and all MCP transport decoders now use `dec.UseNumber()` so 64-bit integers (`> 2^53`, such as Snowflake or transaction IDs) never lose precision through `float64` rounding.
+   - MCP tool call/result guardrails (built-in `Engine` and external driver `Pipeline`) and all MCP transport decoders now use `dec.UseNumber()` so 64-bit integers (`> 2^53`, such as Snowflake or transaction IDs) never lose precision through `float64` rounding.
    - Unquoted JSON numeric leaves (such as Luhn-valid 16-digit PANs or numeric `blocked_patterns`) are now scanned across `block`, `audit`, and `redact` modes. In `redact` mode, matched numeric leaves are replaced with valid redacted JSON strings (e.g., `"[REDACTED_CARD]"`), while unmatched numbers remain exact JSON numeric literals.
    - MCP Hub routes (`/mcp`, `/mcp/{slug}`, `/mcp/toolsets/{slug}`) now record `guardrail.triggered` audit logs and emit `X-Gateway-Guardrail-Action` / `X-Gateway-Output-Redacted` HTTP headers matching `/v1/chat/completions`.
 3. **Canonical Guardrail Action Precedence (`block > redact > audit`)**:
