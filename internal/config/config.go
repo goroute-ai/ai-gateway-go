@@ -1039,17 +1039,26 @@ func (c *Config) applyServerAndStorageEnvOverrides() {
 
 	if v := os.Getenv("GATEWAY_STORAGE_MODE"); v != "" {
 		c.Storage.Mode = v
-	} else if os.Getenv("GATEWAY_POSTGRES_DSN") != "" {
+	} else if os.Getenv("GATEWAY_POSTGRES_DSN") != "" || os.Getenv("GATEWAY_STORAGE_POSTGRES_DSN") != "" {
 		c.Storage.Mode = "postgres"
 	}
+	envStr("GATEWAY_STORAGE_POSTGRES_DSN", &c.Storage.PostgresDSN)
 	envStr("GATEWAY_POSTGRES_DSN", &c.Storage.PostgresDSN)
+	envStr("GATEWAY_STORAGE_REDIS_ADDR", &c.Storage.RedisAddr)
 	envStr("GATEWAY_REDIS_ADDR", &c.Storage.RedisAddr)
+	if v := os.Getenv("GATEWAY_STORAGE_REDIS_ADDRS"); v != "" {
+		if addrs := splitTrimCSV(v); len(addrs) > 0 {
+			c.Storage.RedisAddrs = addrs
+		}
+	}
 	if v := os.Getenv("GATEWAY_REDIS_ADDRS"); v != "" {
 		if addrs := splitTrimCSV(v); len(addrs) > 0 {
 			c.Storage.RedisAddrs = addrs
 		}
 	}
+	envStr("GATEWAY_STORAGE_REDIS_MASTER_NAME", &c.Storage.RedisMasterName)
 	envStr("GATEWAY_REDIS_MASTER_NAME", &c.Storage.RedisMasterName)
+	envStr("GATEWAY_STORAGE_REDIS_PASS", &c.Storage.RedisPass)
 	envStr("GATEWAY_REDIS_PASS", &c.Storage.RedisPass)
 }
 

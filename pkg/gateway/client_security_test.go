@@ -462,3 +462,70 @@ func TestStreamChatPopulatesPreStreamRoutingHeaders(t *testing.T) {
 	assert.Greater(t, res.RoutingMicros, int64(0))
 	assert.NotEmpty(t, res.WinningDeployment)
 }
+
+func TestWithRedisAndStorageEnvWithoutConfigFile(t *testing.T) {
+	mr := miniredis.RunT(t)
+
+	// 1. Native WithRedis option initializes distributed Redis quotas/budgets without WithConfigFile.
+	gwOption, err := gateway.New(
+		gateway.WithSilentLogs(),
+		gateway.WithRedis(mr.Addr()),
+		gateway.WithDemoMocksIfEnvMissing(),
+		gateway.WithModelList(gateway.ModelEntry{
+			ModelName: "fast",
+			Model:     "openai/gpt-4.1-mini",
+		}),
+	)
+	require.NoError(t, err)
+	defer gwOption.Close()
+
+	vk, err := gwOption.CreateVirtualKey(t.Context(), gateway.VirtualKeyRequest{
+		Name:            "redis-option-budget-key",
+		Role:            "developer",
+		MaxBudgetMicros: 5_000_000,
+	})
+	require.NoError(t, err)
+	res, err := gwOption.WithKey(vk.Key).Chat(t.Context(), "fast", "hello", gateway.WithMaxTokens(32))
+	require.NoError(t, err)
+	assert.NotEmpty(t, res.Content)
+
+	// 2. Environment variable GATEWAY_STORAGE_REDIS_ADDR initializes Redis without WithConfigFile.
+	t.Setenv("GATEWAY_STORAGE_REDIS_ADDR", mr.Addr())
+	gwEnv, err := gateway.New(
+		gateway.WithSilentLogs(),
+		gateway.WithDemoMocksIfEnvMissing(),
+		gateway.WithModelList(gateway.ModelEntry{
+			ModelName: "fast",
+			Model:     "openai/gpt-4.1-mini",
+		}),
+	)
+	require.NoError(t, err)
+	defer gwEnv.Close()
+
+	vk2, err := gwEnv.CreateVirtualKey(t.Context(), gateway.VirtualKeyRequest{
+		Name:            "redis-env-budget-key",
+		Role:            "developer",
+		MaxBudgetMicros: 5_000_000,
+	})
+	require.NoError(t, err)
+	res2, err := gwEnv.WithKey(vk2.Key).Chat(t.Context(), "fast", "hello env", gateway.WithMaxTokens(32))
+	require.NoError(t, err)
+	assert.NotEmpty(t, res2.Content)
+
+	// 3. WithRedis and WithPostgres are rejected in WithRemote mode.
+	_, err = gateway.New(
+		gateway.WithSilentLogs(),
+		gateway.WithRemote("http://127.0.0.1:8080", "sk-gw-test"),
+		gateway.WithRedis(mr.Addr()),
+	)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "WithRedis")
+
+	_, err = gateway.New(
+		gateway.WithSilentLogs(),
+		gateway.WithRemote("http://127.0.0.1:8080", "sk-gw-test"),
+		gateway.WithPostgres("postgres://user:pass@127.0.0.1:5432/db"),
+	)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "WithPostgres")
+}

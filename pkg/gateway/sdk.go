@@ -109,6 +109,8 @@ type clientConfig struct {
 	customAuthenticator   CustomAuthenticator
 	customAuthorizer      CustomAuthorizer
 	configPath            string
+	redisAddr             string
+	postgresDSN           string
 	remoteURL             string
 	apiKey                string
 	masterAdminKey        string
@@ -166,6 +168,21 @@ func WithLogLevel(level string) Option {
 func WithConfigFile(path string) Option {
 	return func(c *clientConfig) {
 		c.configPath = path
+	}
+}
+
+// WithRedis configures a Redis address or URL (e.g. "127.0.0.1:6379" or "redis://...")
+// for distributed rate limits, budgets, and response caching in embedded mode.
+func WithRedis(addr string) Option {
+	return func(c *clientConfig) {
+		c.redisAddr = strings.TrimSpace(addr)
+	}
+}
+
+// WithPostgres configures a PostgreSQL DSN for persistent storage in embedded mode.
+func WithPostgres(dsn string) Option {
+	return func(c *clientConfig) {
+		c.postgresDSN = strings.TrimSpace(dsn)
 	}
 }
 
@@ -256,6 +273,12 @@ func New(opts ...Option) (*Client, error) {
 		}
 		if cc.masterAdminKey != "" {
 			return nil, fmt.Errorf("WithMasterAdminKey requires an embedded gateway and cannot be combined with WithRemote")
+		}
+		if cc.redisAddr != "" {
+			return nil, fmt.Errorf("WithRedis requires an embedded gateway and cannot be combined with WithRemote")
+		}
+		if cc.postgresDSN != "" {
+			return nil, fmt.Errorf("WithPostgres requires an embedded gateway and cannot be combined with WithRemote")
 		}
 		if len(cc.guardrailScanners) > 0 {
 			return nil, fmt.Errorf("WithGuardrailScanner requires an embedded gateway and cannot be combined with WithRemote")
@@ -501,7 +524,15 @@ func New(opts ...Option) (*Client, error) {
 		}
 	}
 
-	if cc.configPath != "" && cfg.Storage.Mode == "postgres" && strings.TrimSpace(cfg.Storage.PostgresDSN) != "" {
+	if cc.postgresDSN != "" {
+		cfg.Storage.PostgresDSN = config.ResolveEnvValue(cc.postgresDSN)
+		cfg.Storage.Mode = "postgres"
+	}
+	if cc.redisAddr != "" {
+		cfg.Storage.RedisAddr = config.ResolveEnvValue(cc.redisAddr)
+	}
+
+	if cfg.Storage.Mode == "postgres" && strings.TrimSpace(cfg.Storage.PostgresDSN) != "" {
 		pool, poolErr := storage.NewPostgresPool(context.Background(), cfg.Storage.PostgresDSN)
 		if poolErr != nil {
 			cleanupOnErr()
@@ -521,8 +552,12 @@ func New(opts ...Option) (*Client, error) {
 		repo = storage.NewMemoryRepository()
 	}
 
-	explicitRedisConfigured := rawCfgFile.Storage.RedisAddr != "" || len(rawCfgFile.Storage.RedisAddrs) > 0 || rawCfgFile.Redis.URL != "" || rawCfgFile.Redis.Addr != "" || len(rawCfgFile.Redis.Addrs) > 0
-	if cc.configPath != "" && (explicitRedisConfigured || len(cfg.Storage.RedisAddrs) > 0 || (strings.TrimSpace(cfg.Storage.RedisAddr) != "" && (cfg.Storage.Mode == "postgres" || cfg.Storage.RedisAddr != "localhost:6379"))) {
+	envRedisConfigured := strings.TrimSpace(os.Getenv("GATEWAY_REDIS_ADDR")) != "" ||
+		strings.TrimSpace(os.Getenv("GATEWAY_STORAGE_REDIS_ADDR")) != "" ||
+		strings.TrimSpace(os.Getenv("GATEWAY_REDIS_ADDRS")) != "" ||
+		strings.TrimSpace(os.Getenv("GATEWAY_STORAGE_REDIS_ADDRS")) != ""
+	explicitRedisConfigured := cc.redisAddr != "" || envRedisConfigured || rawCfgFile.Storage.RedisAddr != "" || len(rawCfgFile.Storage.RedisAddrs) > 0 || rawCfgFile.Redis.URL != "" || rawCfgFile.Redis.Addr != "" || len(rawCfgFile.Redis.Addrs) > 0
+	if explicitRedisConfigured || len(cfg.Storage.RedisAddrs) > 0 || (strings.TrimSpace(cfg.Storage.RedisAddr) != "" && cfg.Storage.RedisAddr != "localhost:6379") {
 		rawAddr := strings.TrimSpace(cfg.Storage.RedisAddr)
 		if len(cfg.Storage.RedisAddrs) == 0 && (strings.HasPrefix(rawAddr, "redis://") || strings.HasPrefix(rawAddr, "rediss://")) {
 			opt, parseErr := redis.ParseURL(rawAddr)
