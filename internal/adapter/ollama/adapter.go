@@ -284,6 +284,9 @@ func toOllamaChatRequest(model string, req *domain.CanonicalChatRequest, stream 
 	}
 	if req.ReasoningEffort != "" {
 		effort := req.ReasoningEffort
+		if domain.IsReasoningEffortDisabled(effort) {
+			effort = "none"
+		}
 		out.ReasoningEffort = &effort
 	}
 	if req.User != "" {

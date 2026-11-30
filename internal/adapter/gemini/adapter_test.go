@@ -745,3 +745,31 @@ func TestBuildGeminiGenerationConfig_ZeroThinkingBudgetJSONNumbersAndThinkingLev
 		t.Fatalf("expected FrequencyPenalty=0.5, got %v", numCfg.FrequencyPenalty)
 	}
 }
+
+func TestBuildGeminiGenerationConfig_DisabledReasoningEffort(t *testing.T) {
+	for _, effort := range []string{"none", "off", "disabled"} {
+		flashCfg := buildGeminiGenerationConfig("gemini-2.5-flash", &domain.CanonicalChatRequest{ReasoningEffort: effort})
+		if flashCfg == nil || flashCfg.ThinkingConfig == nil || flashCfg.ThinkingConfig.ThinkingBudget == nil || *flashCfg.ThinkingConfig.ThinkingBudget != 0 {
+			t.Fatalf("effort=%q on gemini-2.5-flash: expected ThinkingBudget=0, got %+v", effort, flashCfg)
+		}
+		if flashCfg.ThinkingConfig.IncludeThoughts == nil || *flashCfg.ThinkingConfig.IncludeThoughts {
+			t.Fatalf("effort=%q on gemini-2.5-flash: expected IncludeThoughts=false, got %+v", effort, flashCfg.ThinkingConfig)
+		}
+
+		proCfg := buildGeminiGenerationConfig("gemini-2.5-pro", &domain.CanonicalChatRequest{ReasoningEffort: effort})
+		if proCfg == nil || proCfg.ThinkingConfig == nil || proCfg.ThinkingConfig.ThinkingBudget == nil || *proCfg.ThinkingConfig.ThinkingBudget != 128 {
+			t.Fatalf("effort=%q on gemini-2.5-pro: expected minimum ThinkingBudget=128, got %+v", effort, proCfg)
+		}
+		if proCfg.ThinkingConfig.IncludeThoughts == nil || *proCfg.ThinkingConfig.IncludeThoughts {
+			t.Fatalf("effort=%q on gemini-2.5-pro: expected IncludeThoughts=false, got %+v", effort, proCfg.ThinkingConfig)
+		}
+
+		gem3Cfg := buildGeminiGenerationConfig("gemini-3-flash-preview", &domain.CanonicalChatRequest{ReasoningEffort: effort})
+		if gem3Cfg == nil || gem3Cfg.ThinkingConfig == nil || gem3Cfg.ThinkingConfig.ThinkingLevel == nil || *gem3Cfg.ThinkingConfig.ThinkingLevel != "MINIMAL" {
+			t.Fatalf("effort=%q on gemini-3-flash-preview: expected ThinkingLevel=MINIMAL, got %+v", effort, gem3Cfg)
+		}
+		if gem3Cfg.ThinkingConfig.IncludeThoughts == nil || *gem3Cfg.ThinkingConfig.IncludeThoughts {
+			t.Fatalf("effort=%q on gemini-3-flash-preview: expected IncludeThoughts=false, got %+v", effort, gem3Cfg.ThinkingConfig)
+		}
+	}
+}

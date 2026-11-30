@@ -142,4 +142,19 @@ func TestValidator_CompatibilityModes(t *testing.T) {
 		}
 		assert.NoError(t, val.ValidateChatRequest(ctx, orgID, req, 32))
 	})
+
+	t.Run("disabled reasoning_effort allowed on non-reasoning model", func(t *testing.T) {
+		repo := storage.NewMemoryRepository()
+		seedCompatGroup(t, repo, orgID, "restricted", false, []*domain.GlobalModel{partialModel}, nil)
+
+		val := NewValidator(repo)
+		for _, effort := range []string{"none", "off", "disabled"} {
+			req := &domain.CanonicalChatRequest{
+				Model:           "restricted",
+				Messages:        []domain.CanonicalMessage{{Role: "user", Content: "hi"}},
+				ReasoningEffort: effort,
+			}
+			assert.NoError(t, val.ValidateChatRequest(ctx, orgID, req, 32))
+		}
+	})
 }

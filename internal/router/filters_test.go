@@ -385,6 +385,24 @@ func TestDeploymentFilter_CapabilitiesAndContextWindow(t *testing.T) {
 		})
 	}
 
+	t.Run("disabled reasoning_effort does not prune non-reasoning deployments or escalate pre-router", func(t *testing.T) {
+		for _, effort := range []string{"none", "off", "disabled"} {
+			req := &domain.CanonicalChatRequest{
+				ReasoningEffort: effort,
+				Messages:        []domain.CanonicalMessage{{Role: "user", Content: "hello"}},
+			}
+			res, err := p.FilterEligibleDeployments(ctx, "org-1", "alias", req, []*domain.Deployment{dNoReasoning}, 100)
+			if err != nil {
+				t.Fatalf("effort=%q unexpected filter error: %v", effort, err)
+			}
+			assertDeploymentIDs(t, res, "d-no-reason")
+			target, _, _ := ClassifyPromptComplexity(config.Default().Router, req)
+			if target == config.Default().Router.DefaultReasoningAlias {
+				t.Fatalf("effort=%q must not escalate simple prompt to reasoning alias %q", effort, target)
+			}
+		}
+	})
+
 	t.Run("context window prunes smaller models when larger model fits", func(t *testing.T) {
 		res, err := p.FilterEligibleDeployments(ctx, "org-1", "alias", &domain.CanonicalChatRequest{}, []*domain.Deployment{dUnknown, dFull}, 20000)
 		if err != nil {

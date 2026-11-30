@@ -85,7 +85,7 @@ func ClassifyTaskBucket(req *domain.CanonicalChatRequest, longContextTokens int)
 			return TaskBucketToolUse
 		}
 	}
-	if strings.TrimSpace(req.ReasoningEffort) != "" {
+	if domain.HasActiveReasoningEffort(req.ReasoningEffort) {
 		return TaskBucketReasoning
 	}
 

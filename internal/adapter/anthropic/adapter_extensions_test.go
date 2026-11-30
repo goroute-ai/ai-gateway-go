@@ -259,3 +259,43 @@ func TestAnthropic_LegacyThinkingBudgetAndStreamReverseMap(t *testing.T) {
 		t.Fatalf("expected enabled thinking with budget_tokens=4096, got %#v", thinking)
 	}
 }
+
+func TestAnthropic_DisabledReasoningEffortOmitsThinkingAndPreservesTemperature(t *testing.T) {
+	var captured map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&captured)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"msg_none","type":"message","role":"assistant","model":"claude-haiku-4-5-20251001","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":5,"output_tokens":2}}`))
+	}))
+	defer srv.Close()
+
+	adp := anthropic.NewAdapter(srv.Client())
+	adp.SetSSRFPolicy(loopbackTestPolicy(t))
+	temp := 0.3
+	maxTok := 128
+	dep := &domain.Deployment{
+		ID:          "dep-ant-none",
+		GlobalModel: &domain.GlobalModel{ID: "anthropic/claude-haiku-4-5-20251001", Provider: domain.ProviderAnthropic, ModelName: "claude-haiku-4-5-20251001"},
+		Credential:  &domain.ProviderCredential{BaseURL: srv.URL, DecryptedAPIKey: "sk-ant-test"},
+	}
+
+	for _, effort := range []string{"none", "off"} {
+		captured = nil
+		_, err := adp.ChatCompletion(context.Background(), dep, &domain.CanonicalChatRequest{
+			Model:           "claude-haiku-4-5-20251001",
+			MaxTokens:       &maxTok,
+			Temperature:     &temp,
+			ReasoningEffort: effort,
+			Messages:        []domain.CanonicalMessage{{Role: "user", Content: "hi"}},
+		})
+		if err != nil {
+			t.Fatalf("effort=%q failed unexpectedly with small max_tokens: %v", effort, err)
+		}
+		if _, hasThinking := captured["thinking"]; hasThinking {
+			t.Fatalf("effort=%q must not emit thinking block: %+v", effort, captured)
+		}
+		if gotTemp, ok := captured["temperature"].(float64); !ok || gotTemp != 0.3 {
+			t.Fatalf("effort=%q must preserve temperature=0.3, got %v", effort, captured["temperature"])
+		}
+	}
+}

@@ -705,7 +705,7 @@ func (ir *IntelligentRouter) pickWildcardProviderModel(
 func (ir *IntelligentRouter) classifyPrompt(req *domain.CanonicalChatRequest) (targetAlias string, score float64, reason string) {
 	// Tier 1: Deterministic Rules
 	estTokens := ratelimit.EstimateRequestTokens(req)
-	if estTokens >= ir.cfg.LongContextTokens || req.ReasoningEffort != "" {
+	if estTokens >= ir.cfg.LongContextTokens || domain.HasActiveReasoningEffort(req.ReasoningEffort) {
 		return ir.cfg.DefaultReasoningAlias, 0.95, "rule:long_context_or_explicit_reasoning"
 	}
 

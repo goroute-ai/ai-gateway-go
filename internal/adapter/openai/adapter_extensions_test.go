@@ -115,6 +115,55 @@ func TestOpenAI_TranscribeAudio_IsTranslation(t *testing.T) {
 	}
 }
 
+func TestOpenAI_DisabledReasoningEffortByModelFamily(t *testing.T) {
+	var captured map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&captured)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"chatcmpl-1","object":"chat.completion","model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":4,"completion_tokens":2,"total_tokens":6}}`))
+	}))
+	defer srv.Close()
+
+	adp := openai.NewAdapter(srv.Client())
+	adp.SetSSRFPolicy(loopbackTestPolicy(t))
+
+	// Non-reasoning model omits reasoning_effort when set to "none"/"off".
+	captured = nil
+	_, err := adp.ChatCompletion(context.Background(), &domain.Deployment{
+		ID:          "dep-4o",
+		GlobalModel: &domain.GlobalModel{ID: "openai/gpt-4o-mini", Provider: domain.ProviderOpenAI, ModelName: "gpt-4o-mini"},
+		Credential:  &domain.ProviderCredential{BaseURL: srv.URL, DecryptedAPIKey: "sk-test"},
+	}, &domain.CanonicalChatRequest{
+		Model:           "gpt-4o-mini",
+		ReasoningEffort: "none",
+		Messages:        []domain.CanonicalMessage{{Role: "user", Content: "hi"}},
+	})
+	if err != nil {
+		t.Fatalf("gpt-4o-mini failed: %v", err)
+	}
+	if _, exists := captured["reasoning_effort"]; exists {
+		t.Fatalf("expected reasoning_effort omitted for gpt-4o-mini with none, got %v", captured["reasoning_effort"])
+	}
+
+	// GPT-5 normalizes "off" to "none".
+	captured = nil
+	_, err = adp.ChatCompletion(context.Background(), &domain.Deployment{
+		ID:          "dep-5",
+		GlobalModel: &domain.GlobalModel{ID: "openai/gpt-5-mini", Provider: domain.ProviderOpenAI, ModelName: "gpt-5-mini"},
+		Credential:  &domain.ProviderCredential{BaseURL: srv.URL, DecryptedAPIKey: "sk-test"},
+	}, &domain.CanonicalChatRequest{
+		Model:           "gpt-5-mini",
+		ReasoningEffort: "off",
+		Messages:        []domain.CanonicalMessage{{Role: "user", Content: "hi"}},
+	})
+	if err != nil {
+		t.Fatalf("gpt-5-mini failed: %v", err)
+	}
+	if captured["reasoning_effort"] != "none" {
+		t.Fatalf("expected reasoning_effort=none for gpt-5-mini with off, got %v", captured["reasoning_effort"])
+	}
+}
+
 func TestOpenAI_StreamTextCompletion(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/completions" {

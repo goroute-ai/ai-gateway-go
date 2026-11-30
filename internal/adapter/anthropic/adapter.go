@@ -113,7 +113,7 @@ func isAdaptiveThinkingModel(model string) bool {
 }
 
 func validateThinkingOutputLimit(model string, req *domain.CanonicalChatRequest) error {
-	if req == nil || req.ReasoningEffort == "" || req.MaxTokens == nil || isAdaptiveThinkingModel(model) {
+	if req == nil || !domain.HasActiveReasoningEffort(req.ReasoningEffort) || req.MaxTokens == nil || isAdaptiveThinkingModel(model) {
 		return nil
 	}
 	if *req.MaxTokens <= 1024 {
@@ -417,7 +417,7 @@ func toAnthropicRequestWithMap(model string, req *domain.CanonicalChatRequest, s
 		}
 	}
 
-	if req.ReasoningEffort != "" {
+	if domain.HasActiveReasoningEffort(req.ReasoningEffort) {
 		if isAdaptiveThinkingModel(model) {
 			antReq.Thinking = &providers.AnthropicThinking{Type: "adaptive"}
 			antReq.OutputConfig = &providers.AnthropicOutputConfig{Effort: mapAnthropicEffort(req.ReasoningEffort)}
