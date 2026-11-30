@@ -26,7 +26,7 @@ Use [the codebase map](docs/CODEBASE_MAP.md) to find implementation, tests, and 
 
 `make release-check` runs `gofmt -w` through its `fmt` prerequisite, then vet, generation, unit tests, and E2E tests. It modifies files and requires PostgreSQL and Redis; inspect its prerequisites before running it on an existing worktree. `make ui-build` writes generated files under `internal/ui/dist/`.
 
-## Release Invariants (v0.3.3)
+## Release Invariants (v0.3.4)
 
 - Route provider and tool egress through `internal/security/network`; validate custom `BaseURL` inputs via `adapter.ValidateAndResolveBaseURL`, isolate untrusted user media fetches behind `DefaultPublicMediaPolicy` (`mediaPolicy`/`mediaClient`), scope embedded localhost models/mocks strictly via `allowed_loopback_targets` (rejected in non-dev environments), and keep private-network preflight probes restricted to `platform_admin`.
 - Preserve tenant identity, `(org_id, oidc_issuer, oidc_subject)` federated binding (`0034`, including the transaction-locked duplicate-subject rollback preflight), single-transaction SCIM group updates, `team_member_permissions` and `self_serve_budget_policy` enforcement, `team_admin` hierarchy boundaries (`0035`), tri-state JSON allowlist semantics (`null` = Inherit vs `[]` = Deny All via `optionalStringSlice` and explicit JSON tags without `,omitempty` on `IdentityContext`, `Team`, and `VirtualKey`), and fail-closed authorization across Stage 1 `PreRouter` resolved targets (`AllowedModels` + `CustomAuthorizer` at depth `0` and fallback hops), `DeploymentFilterChain`, operator roles, virtual keys, `CustomAuthenticator`, MCP tools, and A2A agents (including `a2a/{slug}` OpenAI bridge RBAC + RPM/TPM/concurrency admission).
