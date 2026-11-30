@@ -306,7 +306,7 @@ func parseMCPHTTPResponse(resp *http.Response) (*JSONRPCResponse, *JSONRPCError)
 	}
 
 	var jsonResp JSONRPCResponse
-	if err := json.Unmarshal(respBody, &jsonResp); err != nil {
+	if err := decodeJSONWithNumbers(respBody, &jsonResp); err != nil {
 		return nil, &JSONRPCError{
 			Code:    CodeParseError,
 			Message: fmt.Sprintf("invalid json-rpc response from upstream: %v", err),
@@ -327,7 +327,7 @@ func extractFinalJSONRPCFromSSE(raw []byte) (*JSONRPCResponse, error) {
 			return
 		}
 		var rpcResp JSONRPCResponse
-		if err := json.Unmarshal([]byte(payload), &rpcResp); err == nil && (rpcResp.ID != nil || rpcResp.Result != nil || rpcResp.Error != nil) {
+		if err := decodeJSONWithNumbers([]byte(payload), &rpcResp); err == nil && (rpcResp.ID != nil || rpcResp.Result != nil || rpcResp.Error != nil) {
 			cp := rpcResp
 			lastResp = &cp
 		}

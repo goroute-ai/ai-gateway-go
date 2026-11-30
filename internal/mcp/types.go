@@ -44,11 +44,13 @@ type CallMetadata struct {
 
 // CallToolResponse represents the unified application-level result of a tool execution.
 type CallToolResponse struct {
-	Content           []ToolContent  `json:"content"`
-	IsError           bool           `json:"is_error,omitempty"`
-	StructuredContent any            `json:"structured_content,omitempty"`
-	ResultType        string         `json:"result_type,omitempty"`
-	Meta              map[string]any `json:"_meta,omitempty"`
+	Content                 []ToolContent          `json:"content"`
+	IsError                 bool                   `json:"is_error,omitempty"`
+	StructuredContent       any                    `json:"structured_content,omitempty"`
+	ResultType              string                 `json:"result_type,omitempty"`
+	Meta                    map[string]any         `json:"_meta,omitempty"`
+	GuardrailAction         domain.GuardrailAction `json:"-"`
+	GuardrailOutputRedacted bool                   `json:"-"`
 }
 
 // AmbiguousToolError is returned when a tool call does not specify server_slug
