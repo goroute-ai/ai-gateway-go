@@ -752,3 +752,237 @@ type DeploymentPatchRequest struct {
 	BudgetResetPeriod   *string   `json:"budget_reset_period,omitempty"`
 	Status              *string   `json:"status,omitempty"`
 }
+
+// OrganizationCreateRequest configures a new organization created via `POST /admin/v1/organizations`.
+type OrganizationCreateRequest struct {
+	Name                        string            `json:"name"`
+	Slug                        string            `json:"slug"`
+	MaxBudgetMicros             int64             `json:"max_budget_micros,omitempty"`
+	SoftBudgetMicros            int64             `json:"soft_budget_micros,omitempty"`
+	ThrottleOnBudgetExceeded    bool              `json:"throttle_on_budget_exceeded,omitempty"`
+	BudgetResetPeriod           string            `json:"budget_reset_period,omitempty"`
+	RPMLimit                    int               `json:"rpm_limit,omitempty"`
+	TPMLimit                    int               `json:"tpm_limit,omitempty"`
+	MaxConcurrentRequests       int               `json:"max_concurrent_requests,omitempty"`
+	BatchEnqueuedTokenLimit     int64             `json:"batch_enqueued_token_limit,omitempty"`
+	MaxIterations               int               `json:"max_iterations,omitempty"`
+	MaxBudgetPerSessionMicros   int64             `json:"max_budget_per_session_micros,omitempty"`
+	EnforceGuaranteedThroughput bool              `json:"enforce_guaranteed_throughput,omitempty"`
+	DeveloperSelfServeKeys      bool              `json:"developer_self_serve_keys,omitempty"`
+	KeyExpiryAlertDays          []int             `json:"key_expiry_alert_days,omitempty"`
+	LifecycleWebhookURL         string            `json:"lifecycle_webhook_url,omitempty"`
+	Metadata                    map[string]string `json:"metadata,omitempty"`
+}
+
+// OrganizationConfig represents a gateway organization returned by `/admin/v1/organizations`.
+type OrganizationConfig struct {
+	ID                          string            `json:"id"`
+	Name                        string            `json:"name"`
+	Slug                        string            `json:"slug"`
+	MaxBudgetMicros             int64             `json:"max_budget_micros"`
+	SoftBudgetMicros            int64             `json:"soft_budget_micros"`
+	ThrottleOnBudgetExceeded    bool              `json:"throttle_on_budget_exceeded"`
+	SpentMicros                 int64             `json:"spent_micros"`
+	BudgetResetPeriod           string            `json:"budget_reset_period"`
+	BudgetResetAt               *time.Time        `json:"budget_reset_at,omitempty"`
+	RPMLimit                    int               `json:"rpm_limit"`
+	TPMLimit                    int               `json:"tpm_limit"`
+	MaxConcurrentRequests       int               `json:"max_concurrent_requests"`
+	BatchEnqueuedTokenLimit     int64             `json:"batch_enqueued_token_limit,omitempty"`
+	MaxIterations               int               `json:"max_iterations,omitempty"`
+	MaxBudgetPerSessionMicros   int64             `json:"max_budget_per_session_micros,omitempty"`
+	EnforceGuaranteedThroughput bool              `json:"enforce_guaranteed_throughput,omitempty"`
+	DeveloperSelfServeKeys      bool              `json:"developer_self_serve_keys,omitempty"`
+	KeyExpiryAlertDays          []int             `json:"key_expiry_alert_days,omitempty"`
+	LifecycleWebhookURL         string            `json:"lifecycle_webhook_url,omitempty"`
+	IsActive                    bool              `json:"is_active"`
+	Metadata                    map[string]string `json:"metadata,omitempty"`
+	CreatedAt                   time.Time         `json:"created_at"`
+	UpdatedAt                   time.Time         `json:"updated_at"`
+}
+
+// TeamCreateRequest configures a new organization team created via `POST /admin/v1/teams`.
+// Allowlist slices use tri-state semantics: nil inherits parent scope, []string{} denies all.
+type TeamCreateRequest struct {
+	OrgID                    string   `json:"org_id,omitempty"`
+	Name                     string   `json:"name"`
+	MaxBudgetMicros          int64    `json:"max_budget_micros,omitempty"`
+	SoftBudgetMicros         int64    `json:"soft_budget_micros,omitempty"`
+	ThrottleOnBudgetExceeded bool     `json:"throttle_on_budget_exceeded,omitempty"`
+	BudgetResetPeriod        string   `json:"budget_reset_period,omitempty"`
+	RPMLimit                 int      `json:"rpm_limit,omitempty"`
+	TPMLimit                 int      `json:"tpm_limit,omitempty"`
+	MaxConcurrentRequests    int      `json:"max_concurrent_requests,omitempty"`
+	AllowedModels            []string `json:"allowed_models,omitempty"`
+	AllowedMCPServers        []string `json:"allowed_mcp_servers"`
+	AllowedA2AAgents         []string `json:"allowed_a2a_agents"`
+	AllowedClientApps        []string `json:"allowed_client_apps"`
+	MinPriorityRank          int      `json:"min_priority_rank,omitempty"`
+	AllowedRoutingTags       []string `json:"allowed_routing_tags,omitempty"`
+}
+
+// UserCreateRequest configures a new gateway user created via `POST /admin/v1/users`.
+type UserCreateRequest struct {
+	OrgID                 string `json:"org_id,omitempty"`
+	TeamID                string `json:"team_id,omitempty"`
+	Email                 string `json:"email"`
+	Name                  string `json:"name"`
+	Role                  string `json:"role,omitempty"`
+	OIDCSubject           string `json:"oidc_subject,omitempty"`
+	MaxBudgetMicros       int64  `json:"max_budget_micros,omitempty"`
+	SoftBudgetMicros      int64  `json:"soft_budget_micros,omitempty"`
+	BudgetResetPeriod     string `json:"budget_reset_period,omitempty"`
+	RPMLimit              int    `json:"rpm_limit,omitempty"`
+	TPMLimit              int    `json:"tpm_limit,omitempty"`
+	MaxConcurrentRequests int    `json:"max_concurrent_requests,omitempty"`
+}
+
+// QuotaPolicyRequest configures a durable quota policy upserted via `PUT /admin/v1/quotas`.
+type QuotaPolicyRequest struct {
+	ID                        string     `json:"id,omitempty"`
+	OrgID                     string     `json:"org_id,omitempty"`
+	ScopeType                 string     `json:"scope_type"`
+	ScopeID                   string     `json:"scope_id"`
+	ModelPattern              string     `json:"model_pattern,omitempty"`
+	RPMLimit                  int        `json:"rpm_limit,omitempty"`
+	RPDLimit                  int64      `json:"rpd_limit,omitempty"`
+	TPMLimit                  int        `json:"tpm_limit,omitempty"`
+	ITPMLimit                 int        `json:"itpm_limit,omitempty"`
+	OTPMLimit                 int        `json:"otpm_limit,omitempty"`
+	TPDLimit                  int64      `json:"tpd_limit,omitempty"`
+	MaxConcurrent             int        `json:"max_concurrent,omitempty"`
+	MaxBudgetMicros           int64      `json:"max_budget_micros,omitempty"`
+	MaxBudgetPerSessionMicros int64      `json:"max_budget_per_session_micros,omitempty"`
+	BudgetResetPeriod         string     `json:"budget_reset_period,omitempty"`
+	BudgetResetAt             *time.Time `json:"budget_reset_at,omitempty"`
+	MaxIterations             int        `json:"max_iterations,omitempty"`
+	WindowTTLSec              int        `json:"window_ttl_sec,omitempty"`
+	IsActive                  *bool      `json:"is_active,omitempty"`
+}
+
+// QuotaPolicyConfig represents a persisted quota policy returned by `/admin/v1/quotas`.
+type QuotaPolicyConfig struct {
+	ID                string     `json:"id"`
+	OrgID             string     `json:"org_id"`
+	ScopeType         string     `json:"scope_type"`
+	ScopeID           string     `json:"scope_id"`
+	ModelPattern      string     `json:"model_pattern"`
+	RPMLimit          int        `json:"rpm_limit"`
+	RPDLimit          int64      `json:"rpd_limit,omitempty"`
+	TPMLimit          int        `json:"tpm_limit"`
+	ITPMLimit         int        `json:"itpm_limit"`
+	OTPMLimit         int        `json:"otpm_limit"`
+	TPDLimit          int64      `json:"tpd_limit"`
+	MaxConcurrent     int        `json:"max_concurrent"`
+	MaxBudgetMicros   int64      `json:"max_budget_micros"`
+	SpentMicros       int64      `json:"spent_micros"`
+	BudgetResetPeriod string     `json:"budget_reset_period"`
+	BudgetResetAt     *time.Time `json:"budget_reset_at,omitempty"`
+	MaxIterations     int        `json:"max_iterations"`
+	WindowTTLSec      int        `json:"window_ttl_sec"`
+	IsActive          bool       `json:"is_active"`
+	CreatedAt         time.Time  `json:"created_at"`
+	UpdatedAt         time.Time  `json:"updated_at"`
+}
+
+// QuotaPolicyFilter specifies optional query filters for `GET /admin/v1/quotas`.
+type QuotaPolicyFilter struct {
+	OrgID        string
+	ScopeType    string
+	ScopeID      string
+	ModelPattern string
+	ActiveOnly   bool
+}
+
+// OrgGuardrailPolicyRequest configures built-in Layer 0 security guardrails via `POST /admin/v1/organizations/{orgID}/guardrails`.
+type OrgGuardrailPolicyRequest struct {
+	Mode                     string   `json:"mode,omitempty"`
+	ScanAllRoles             *bool    `json:"scan_all_roles,omitempty"`
+	EnablePromptInjection    bool     `json:"enable_prompt_injection"`
+	PromptInjectionAction    string   `json:"prompt_injection_action,omitempty"`
+	EnablePIIDetection       bool     `json:"enable_pii_detection"`
+	PIIAction                string   `json:"pii_action,omitempty"`
+	EnableSecretDetection    bool     `json:"enable_secret_detection"`
+	SecretAction             string   `json:"secret_action,omitempty"`
+	BlockedKeywords          []string `json:"blocked_keywords,omitempty"`
+	BlockedPatterns          []string `json:"blocked_patterns,omitempty"`
+	RedactOutputPII          bool     `json:"redact_output_pii"`
+	EnableToxicityFilter     bool     `json:"enable_toxicity_filter,omitempty"`
+	ToxicityAction           string   `json:"toxicity_action,omitempty"`
+	ToxicityThreshold        string   `json:"toxicity_threshold,omitempty"`
+	EnabledContentCategories []string `json:"enabled_content_categories,omitempty"`
+	ContentExceptions        []string `json:"content_exceptions,omitempty"`
+}
+
+// OrgGuardrailPolicyConfig represents an organization's Layer 0 guardrail policy returned by `/admin/v1/organizations/{orgID}/guardrails`.
+type OrgGuardrailPolicyConfig struct {
+	OrgID                    string    `json:"org_id"`
+	Mode                     string    `json:"mode,omitempty"`
+	ScanAllRoles             bool      `json:"scan_all_roles"`
+	EnablePromptInjection    bool      `json:"enable_prompt_injection"`
+	PromptInjectionAction    string    `json:"prompt_injection_action"`
+	EnablePIIDetection       bool      `json:"enable_pii_detection"`
+	PIIAction                string    `json:"pii_action"`
+	EnableSecretDetection    bool      `json:"enable_secret_detection"`
+	SecretAction             string    `json:"secret_action"`
+	BlockedKeywords          []string  `json:"blocked_keywords,omitempty"`
+	BlockedPatterns          []string  `json:"blocked_patterns,omitempty"`
+	RedactOutputPII          bool      `json:"redact_output_pii"`
+	EnableToxicityFilter     bool      `json:"enable_toxicity_filter,omitempty"`
+	ToxicityAction           string    `json:"toxicity_action,omitempty"`
+	ToxicityThreshold        string    `json:"toxicity_threshold,omitempty"`
+	EnabledContentCategories []string  `json:"enabled_content_categories,omitempty"`
+	ContentExceptions        []string  `json:"content_exceptions,omitempty"`
+	UpdatedAt                time.Time `json:"updated_at"`
+}
+
+// EndUserUpsertRequest configures an end user budget and rate-limit record via `PUT /admin/v1/end-users`.
+type EndUserUpsertRequest struct {
+	ID                string            `json:"id,omitempty"`
+	OrgID             string            `json:"org_id,omitempty"`
+	EndUserID         string            `json:"end_user_id"`
+	Alias             string            `json:"alias,omitempty"`
+	MaxBudgetMicros   int64             `json:"max_budget_micros,omitempty"`
+	BudgetResetPeriod string            `json:"budget_reset_period,omitempty"`
+	BudgetResetAt     *time.Time        `json:"budget_reset_at,omitempty"`
+	RPMLimit          int               `json:"rpm_limit,omitempty"`
+	TPMLimit          int               `json:"tpm_limit,omitempty"`
+	ITPMLimit         int               `json:"itpm_limit,omitempty"`
+	OTPMLimit         int               `json:"otpm_limit,omitempty"`
+	TPDLimit          int64             `json:"tpd_limit,omitempty"`
+	MaxConcurrent     int               `json:"max_concurrent,omitempty"`
+	AllowedModels     []string          `json:"allowed_models,omitempty"`
+	IsActive          *bool             `json:"is_active,omitempty"`
+	IsBlocked         *bool             `json:"is_blocked,omitempty"`
+	Metadata          map[string]string `json:"metadata,omitempty"`
+}
+
+// EndUserConfig represents an end user record returned by `/admin/v1/end-users`.
+type EndUserConfig struct {
+	ID                string            `json:"id"`
+	OrgID             string            `json:"org_id"`
+	EndUserID         string            `json:"end_user_id"`
+	Alias             string            `json:"alias,omitempty"`
+	MaxBudgetMicros   int64             `json:"max_budget_micros"`
+	SpentMicros       int64             `json:"spent_micros"`
+	BudgetResetPeriod string            `json:"budget_reset_period"`
+	BudgetResetAt     *time.Time        `json:"budget_reset_at,omitempty"`
+	RPMLimit          int               `json:"rpm_limit"`
+	TPMLimit          int               `json:"tpm_limit"`
+	ITPMLimit         int               `json:"itpm_limit"`
+	OTPMLimit         int               `json:"otpm_limit"`
+	TPDLimit          int64             `json:"tpd_limit"`
+	MaxConcurrent     int               `json:"max_concurrent"`
+	AllowedModels     []string          `json:"allowed_models,omitempty"`
+	IsActive          bool              `json:"is_active"`
+	Metadata          map[string]string `json:"metadata,omitempty"`
+	CreatedAt         time.Time         `json:"created_at"`
+	UpdatedAt         time.Time         `json:"updated_at"`
+}
+
+// EndUserFilter specifies optional query filters for `GET /admin/v1/end-users`.
+type EndUserFilter struct {
+	OrgID      string
+	EndUserID  string
+	ActiveOnly bool
+}
