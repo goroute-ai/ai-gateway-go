@@ -616,6 +616,7 @@ func (s *GatewayServer) handleChatCompletionsStream(
 	}
 
 	upstreamCtx := attachStreamDroppedParamsObserver(r.Context(), w, sseWriter.Started)
+	upstreamCtx = s.attachStreamRouteMetaObserver(upstreamCtx, w, r, sseWriter.Started)
 	upstreamCtx = quotaSettlement.trackDispatch(upstreamCtx)
 	toolExecMode, _ := s.resolveToolExecutionMode(r, chatReq)
 	onToolsExecuted := func(tools []string, rounds int) {
@@ -1796,6 +1797,18 @@ func attachStreamDroppedParamsObserver(ctx context.Context, w http.ResponseWrite
 		} else {
 			w.Header().Del("X-Gateway-Dropped-Params")
 		}
+	})
+}
+
+func (s *GatewayServer) attachStreamRouteMetaObserver(ctx context.Context, w http.ResponseWriter, r *http.Request, sseStarted func() bool) context.Context {
+	if w == nil {
+		return ctx
+	}
+	return router.WithRouteMetaObserver(ctx, func(meta *router.ExecutionMeta) {
+		if sseStarted != nil && sseStarted() {
+			return
+		}
+		s.emitRoutingTelemetryAndDebugHeaders(w, r, meta)
 	})
 }
 

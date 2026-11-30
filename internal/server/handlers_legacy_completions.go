@@ -331,6 +331,7 @@ func (s *GatewayServer) handleLegacyCompletionsStream(
 		setPreStreamSelectedHeaders(w, dep, sseWriter.Started())
 	}
 	upstreamCtx := attachStreamDroppedParamsObserver(r.Context(), w, sseWriter.Started)
+	upstreamCtx = s.attachStreamRouteMetaObserver(upstreamCtx, w, r, sseWriter.Started)
 	ch, meta, err := s.reliability.ExecuteCompletionStreamWithCallback(upstreamCtx, idCtx, req, onSelected)
 	s.emitRoutingTelemetryAndDebugHeaders(w, r, meta)
 	if err != nil {

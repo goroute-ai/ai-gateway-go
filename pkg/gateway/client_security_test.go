@@ -434,3 +434,31 @@ func TestPreRouterVirtualAliasBudgetAdmission(t *testing.T) {
 	require.Error(t, err)
 	assert.True(t, strings.Contains(err.Error(), "503") || strings.Contains(err.Error(), "404") || strings.Contains(err.Error(), "403"), "unexpected error: %v", err)
 }
+
+func TestStreamChatPopulatesPreStreamRoutingHeaders(t *testing.T) {
+	t.Parallel()
+
+	gw, err := gateway.New(
+		gateway.WithSilentLogs(),
+		gateway.WithDemoMocksIfEnvMissing(),
+		gateway.WithModelList(
+			gateway.ModelEntry{ModelName: "fast-tier", Model: "openai/gpt-4.1-mini"},
+		),
+		gateway.WithPreRouter("stream-route", gateway.PreRouterFunc(func(_ context.Context, _ string, _ gateway.ChatRequest) (string, string, float64, error) {
+			return "fast-tier", "rule:stream-triage", 0.25, nil
+		})),
+	)
+	require.NoError(t, err)
+	defer gw.Close()
+
+	var chunks []string
+	res, err := gw.StreamChat(t.Context(), "router/stream-route", "stream this", func(delta string) error {
+		chunks = append(chunks, delta)
+		return nil
+	})
+	require.NoError(t, err)
+	assert.NotEmpty(t, chunks)
+	assert.Equal(t, "rule:stream-triage", res.RouteReason)
+	assert.Greater(t, res.RoutingMicros, int64(0))
+	assert.NotEmpty(t, res.WinningDeployment)
+}

@@ -968,9 +968,14 @@ func (rm *ReliabilityManager) executeStreamHedgeRace(
 	wrappedOnSelected := func(dep *domain.Deployment) {
 		if dep != nil {
 			raceMetaMu.Lock()
-			dropped := droppedByDep[dep.ID]
+			dropped := slices.Clone(droppedByDep[dep.ID])
+			snap := *meta
+			snap.WinningDeployment = dep
+			snap.DroppedParams = dropped
+			snap.FallbackErrors = slices.Clone(meta.FallbackErrors)
 			raceMetaMu.Unlock()
 			notifyDroppedParams(ctx, dropped)
+			notifyRouteMeta(ctx, &snap)
 		}
 		if onSelected != nil {
 			onSelected(dep)
@@ -1457,6 +1462,11 @@ func (rm *ReliabilityManager) executeStreamTierSequential(
 
 		if !state.firstChunkSentToClient {
 			notifyDroppedParams(ctx, dropped)
+			snap := *meta
+			snap.WinningDeployment = dep
+			snap.DroppedParams = slices.Clone(dropped)
+			snap.FallbackErrors = slices.Clone(meta.FallbackErrors)
+			notifyRouteMeta(ctx, &snap)
 			if onSelected != nil {
 				onSelected(dep)
 			}

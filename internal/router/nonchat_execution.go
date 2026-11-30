@@ -283,6 +283,9 @@ func executeNonChat[T any](
 				depStart := time.Now()
 				rm.loadBalancer.OnRequestStartWithTokens(dep.ID, spec.EstInputTokens, spec.EstOutputTokens)
 				if spec.OnSelected != nil {
+					snap := *meta
+					snap.WinningDeployment = dep
+					notifyRouteMeta(ctx, &snap)
 					spec.OnSelected(dep)
 				}
 
