@@ -16,7 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestSecurityAuditFixes_MCPStaticHeaders_GuardrailsConfigAndID_HeadersAndConfigRedaction(t *testing.T) {
+func TestAdminSecurityHardening_MCPHeadersGuardrailsAndRedaction(t *testing.T) {
 	ctx := context.Background()
 	repo := storage.NewMemoryRepository()
 	cfg := config.Default()
@@ -54,7 +54,7 @@ func TestSecurityAuditFixes_MCPStaticHeaders_GuardrailsConfigAndID_HeadersAndCon
 	})
 	require.NoError(t, err)
 
-	// 1. SEC-06: org_admin blocked from registering custom URLs when AllowLoopbackHTTP is active
+	// 1. org_admin blocked from registering custom loopback URLs when AllowLoopbackHTTP is active.
 	recMCPSSRF := doAdminJSONRequest(t, srv.Handler(), http.MethodPost, "/admin/v1/mcp/servers", orgAAdmin.RawKey, map[string]any{
 		"org_id":       "org_a",
 		"name":         "Local Probe",
@@ -79,7 +79,7 @@ func TestSecurityAuditFixes_MCPStaticHeaders_GuardrailsConfigAndID_HeadersAndCon
 	})
 	assert.Equal(t, http.StatusForbidden, recGrSSRF.Code, recGrSSRF.Body.String())
 
-	// 2. SEC-07: MCPServer.StaticHeaders rejects reserved headers, redacts in API responses & audit logs
+	// 2. MCPServer.StaticHeaders rejects reserved headers and redacts values in API responses and audit logs.
 	recBadHdr := doAdminJSONRequest(t, srv.Handler(), http.MethodPost, "/admin/v1/mcp/servers", cfg.Auth.MasterAdminKey, map[string]any{
 		"org_id":         "org_a",
 		"name":           "Bad Hdr",
@@ -115,7 +115,7 @@ func TestSecurityAuditFixes_MCPStaticHeaders_GuardrailsConfigAndID_HeadersAndCon
 		assert.NotContains(t, string(raw), "plain-mcp-secret-value", "audit log leaked static_headers")
 	}
 
-	// 3. SEC-08 & SEC-12: Guardrail definition rejects secrets in config & ignores caller-supplied ID
+	// 3. Guardrail definitions reject plaintext secrets in config and ignore caller-supplied IDs.
 	recSecCfg := doAdminJSONRequest(t, srv.Handler(), http.MethodPost, "/admin/v1/organizations/org_a/guardrail-definitions", cfg.Auth.MasterAdminKey, map[string]any{
 		"name":     "secret-in-cfg",
 		"provider": "generic_http",
@@ -152,7 +152,7 @@ func TestSecurityAuditFixes_MCPStaticHeaders_GuardrailsConfigAndID_HeadersAndCon
 	assert.Equal(t, "org_a", origDef.OrgID)
 	assert.Equal(t, "org-a-guard", origDef.Name)
 
-	// 4. SEC-16 & SEC-17 #4, #6: no-store on /v1/key/info, Permissions-Policy, Redis password redaction
+	// 4. Security headers (Cache-Control: no-store, Permissions-Policy) and Redis URL password redaction.
 	reqKeyInfo := httptest.NewRequest(http.MethodGet, "/v1/key/info", nil)
 	reqKeyInfo.Header.Set("Authorization", "Bearer "+orgAAdmin.RawKey)
 	recKeyInfo := httptest.NewRecorder()
@@ -165,7 +165,7 @@ func TestSecurityAuditFixes_MCPStaticHeaders_GuardrailsConfigAndID_HeadersAndCon
 	assert.NotContains(t, recCfg.Body.String(), "super-secret-redis-pass")
 	assert.NotContains(t, recCfg.Body.String(), "cluster-pass")
 
-	// 5. SEC-06 follow-up: guardrail api_base, secrets.url, nested config URLs, and MCP two-step stdio -> streamable_http bypass
+	// 5. Guardrail api_base, secrets.url, nested config URLs, and two-step MCP stdio -> streamable_http bypass prevention.
 	recGrAPIBase := doAdminJSONRequest(t, srv.Handler(), http.MethodPost, "/admin/v1/organizations/org_a/guardrail-definitions", orgAAdmin.RawKey, map[string]any{
 		"name":     "local-api-base",
 		"provider": "generic_http",
@@ -230,7 +230,7 @@ func TestSecurityAuditFixes_MCPStaticHeaders_GuardrailsConfigAndID_HeadersAndCon
 	})
 	assert.Equal(t, http.StatusForbidden, recStdioFlip.Code, recStdioFlip.Body.String())
 
-	// 6. Round-2 SEC-12 & SEC-06 closures: nested [][]any secret rejection, GET response redaction, and stdio:// prefix rejection on non-stdio MCP
+	// 6. Nested [][]any secret rejection, GET response redaction, and stdio:// prefix rejection on non-stdio MCP transports.
 	recNestedSliceSecret := doAdminJSONRequest(t, srv.Handler(), http.MethodPost, "/admin/v1/organizations/org_a/guardrail-definitions", cfg.Auth.MasterAdminKey, map[string]any{
 		"name":     "nested-slice-secret",
 		"provider": "generic_http",

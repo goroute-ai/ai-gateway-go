@@ -740,7 +740,7 @@ func TestProdDocker_Suite4_SecurityAttackMatrix(t *testing.T) {
 	}
 }
 
-func TestProdDocker_Suite5_RBAC_Ownership_AndSec03(t *testing.T) {
+func TestProdDocker_Suite5_RBAC_Ownership_AndPrivilegeCeiling(t *testing.T) {
 	client := newProdTLSClient(t, false)
 	resetFixtureAuthzPolicy(t, client)
 
@@ -779,18 +779,18 @@ func TestProdDocker_Suite5_RBAC_Ownership_AndSec03(t *testing.T) {
 		"org_id": org.ID, "name": "team-admin-mgmt", "user_id": teamAdmUser.ID, "role": "team_admin", "key_type": "management", "allowed_endpoints": []string{"*"},
 	}, &teamAdmKey, http.StatusCreated)
 
-	// SEC-03: org_admin cannot mutate, rotate, or revoke platform_admin user or platform_admin virtual key
+	// Privilege ceiling: org_admin cannot mutate, rotate, or revoke platform_admin user or platform_admin virtual key.
 	mutUserResp, _ := doReq(t, client, http.MethodPut, prodPod1Base+"/admin/v1/users/"+platUser.ID, map[string]any{
 		"name": "Hijacked",
 	}, map[string]string{"Authorization": "Bearer " + orgAdmKey.RawKey})
 	if mutUserResp.StatusCode != http.StatusForbidden {
-		t.Fatalf("SEC-03 violation: org_admin modified platform_admin user, got %d", mutUserResp.StatusCode)
+		t.Fatalf("privilege ceiling violation: org_admin modified platform_admin user, got %d", mutUserResp.StatusCode)
 	}
 	rotKeyResp, _ := doReq(t, client, http.MethodPost, prodPod2Base+"/admin/v1/keys/"+platKey.ID+"/rotate", map[string]any{}, map[string]string{
 		"Authorization": "Bearer " + orgAdmKey.RawKey,
 	})
 	if rotKeyResp.StatusCode != http.StatusForbidden {
-		t.Fatalf("SEC-03 violation: org_admin rotated platform_admin key, got %d", rotKeyResp.StatusCode)
+		t.Fatalf("privilege ceiling violation: org_admin rotated platform_admin key, got %d", rotKeyResp.StatusCode)
 	}
 	// org_admin can list users in own org but cannot manage another org
 	crossOrgResp, _ := doReq(t, client, http.MethodGet, prodLBBase+"/admin/v1/users?org_id=org_default", nil, map[string]string{
