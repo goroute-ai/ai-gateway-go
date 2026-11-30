@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"mime/multipart"
 	"net"
 	"net/http"
@@ -808,10 +809,39 @@ func WithMaxTokens(maxTokens int) RequestOption {
 	}
 }
 
-// WithReasoningEffort sets the reasoning effort ("low", "medium", "high").
+// WithReasoningEffort sets the reasoning effort ("none", "minimal", "low", "medium", "high", "xhigh", "max").
 func WithReasoningEffort(effort string) RequestOption {
 	return func(r *domain.CanonicalChatRequest) {
 		r.ReasoningEffort = effort
+	}
+}
+
+// WithExtraParams merges provider-specific extra parameters (such as "thinking_budget",
+// "top_k", or "seed") into the chat request's ExtraParams map.
+func WithExtraParams(params map[string]any) RequestOption {
+	cloned := maps.Clone(params)
+	return func(r *domain.CanonicalChatRequest) {
+		if len(cloned) == 0 {
+			return
+		}
+		if r.ExtraParams == nil {
+			r.ExtraParams = make(map[string]any, len(cloned))
+		}
+		maps.Copy(r.ExtraParams, cloned)
+	}
+}
+
+// WithThinkingBudget sets ExtraParams["thinking_budget"] for models that support explicit
+// thinking token budgets (use 0 to disable thinking on models such as Gemini 2.5 Flash).
+func WithThinkingBudget(tokens int) RequestOption {
+	return func(r *domain.CanonicalChatRequest) {
+		if tokens < 0 {
+			return
+		}
+		if r.ExtraParams == nil {
+			r.ExtraParams = make(map[string]any, 1)
+		}
+		r.ExtraParams["thinking_budget"] = tokens
 	}
 }
 
@@ -841,6 +871,7 @@ func (c *Client) ChatWithMessages(ctx context.Context, req ChatRequest, opts ...
 		Stream:            req.Stream,
 		ReasoningEffort:   req.ReasoningEffort,
 		User:              req.User,
+		ExtraParams:       maps.Clone(req.ExtraParams),
 		Messages:          make([]domain.CanonicalMessage, 0, len(req.Messages)),
 		GoRouteExtensions: toDomainGoRouteExtensions(req.RoutingHints),
 	}
