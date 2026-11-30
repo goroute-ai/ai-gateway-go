@@ -1,9 +1,26 @@
 # GoRoute AI Gateway — Upgrade & Rollback Guide
 
-This guide covers safe zero-downtime upgrades, schema migration lifecycle (`0001`–`0048`), and rollback precautions for GoRoute AI Gateway **`v0.3.1`+**.
+This guide covers safe zero-downtime upgrades, schema migration lifecycle (`0001`–`0048`), and rollback precautions for GoRoute AI Gateway **`v0.3.2`+**.
 
 > [!IMPORTANT]
 > Always back up your PostgreSQL database before running schema migrations, and upgrade gateway replicas in lockstep with schema migrations.
+
+---
+
+## Upgrading from `v0.3.1` to `v0.3.2`
+
+1. **No New Database Migrations**:
+   - Schema migrations remain at `0001`–`0048`. If upgrading directly from `v0.3.0`, follow the `v0.3.0` to `v0.3.1` migration runbook below (`0046`–`0048`) first.
+2. **Embedded Go SDK (`pkg/gateway`) Security Hardening Changes**:
+   - **`Client.WithKey(virtualKey)` Privilege Isolation**: Derived clients created with `WithKey` clear any inherited `masterKey` and receive `403` on `/admin/v1/*` routes. Use `Client.WithAdminKey(adminKey)` only when intentionally creating a privileged admin client, and `Client.AdminKey()` to read the root client's admin credential.
+   - **Ephemeral Default Embedded `MasterAdminKey`**: Embedded `gateway.New()` generates a 256-bit `crypto/rand` ephemeral key (`sk-gw-admin-<hex>`) by default instead of activating `"sk-gw-master-admin-default-key-change-me"`. Retrieve it via `gw.AdminKey()`, or pin an explicit key with `WithMasterAdminKey(...)`, `GATEWAY_MASTER_ADMIN_KEY`, or `WithConfigFile(...)`.
+   - **Scoped Loopback SSRF Targets**: Localhost `ModelEntry` targets, fault simulators, and `WithDemoMocksIfEnvMissing()` now allowlist only their exact `scheme://loopback-host:port` origin via `security.network.outbound_ssrf.allowed_loopback_targets` instead of enabling global private-network or plaintext HTTP access. Local integration tests calling arbitrary unregistered localhost MCP/A2A ports must opt in explicitly via `WithAllowPrivateNetworks()`.
+   - **Fail-Closed `WithRemote` Option Validation**: Combining `WithRemote` with embedded-only options (`WithCustomAuthorizer`, `WithKeyRotationSecretSink`, `WithMasterAdminKey`, `WithRedis`, or `WithPostgres`) now fails fast at initialization instead of silently ignoring options.
+   - **Global-by-Default SDK Guardrails**: `WithGuardrailScanner` applies across all organizations by default (`OrgID: "*"`) without touching PostgreSQL `guardrail_definitions` foreign keys; pass `WithGuardrailOrgID(orgID)` when restricting a scanner to a single tenant.
+3. **Pre-Router Authorization, A2A Bridge Quotas & Streaming Guardrail Parity**:
+   - Requests targeting `auto` or registered `router/<name>` virtual aliases re-authorize the resolved concrete `ModelGroup` against both `AllowedModels` RBAC and `CustomAuthorizer` at hop depth `0` (sync and streaming) before dispatch, and custom `router/<name>` aliases are recognized in budget upper-bound estimation.
+   - OpenAI-to-A2A bridge calls (`POST /v1/chat/completions` with `model: "a2a/{slug}"`) now enforce `AuthzActionA2AInvoke` RBAC/`CustomAuthorizer` and Virtual Key RPM/TPM/concurrency quotas (`403`/`429`).
+   - Layer 1 `post_call` guardrails run on SSE streams via bounded sliding-window + pre-`finish_reason` flush evaluation; `Client.StreamChat` now parses and returns mid-stream SSE error frames alongside partial results.
 
 ---
 
@@ -70,7 +87,7 @@ This guide covers safe zero-downtime upgrades, schema migration lifecycle (`0001
 
 `v0.1.0` established the baseline (`0001`–`0041`) with OpenAPI-first provider consolidation (`0037_prune_unsupported_providers`), the UI-selectable 5-release MCP YAML schema engine (`0038_mcp_runtime_spec`), vendor-neutral OIDC-only federation (`0039`–`0040`), 19-feature action-based authorization parity (`0041_authorization_parity`), production routing hardening (`0036`), rolling KEK decryption (`auth.previous_master_encryption_keys`), and transactional secret sinks (`webhook`, `vault_kv2`). Run `ai-gateway -migrate-only` (or wait for startup migration completion) before rolling new replicas. Before restarting replicas that use AWS RDS IAM, check that the PostgreSQL DSN verifies the server certificate; image, speech, and individual batch requests enforce applicable descriptor limits before provider dispatch. See the [API reference](./API_REFERENCE.md#budgeted-caller-modality-coverage) for endpoint behavior.
 
-## 1. Summary of Security & Behavior Invariants (`v0.3.1`)
+## 1. Summary of Security & Behavior Invariants (`v0.3.2`)
 
 1. **Ambient Cloud IAM Is Disabled by Default (`auth.allow_ambient_cloud_iam: false`)**:
    - AWS RDS IAM no longer consumes ambient host/pod metadata credentials automatically unless `auth.allow_ambient_cloud_iam: true` is explicitly configured (or explicit static credentials are supplied).

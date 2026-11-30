@@ -13,7 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.3.2] - 2026-11-30
 
-> **Security Hardening & Behavioral Notes (from `v0.3.1`)**:
+> **Upgrade & Security Hardening Notes**:
+> - **Upgrading from `v0.3.0`?** Because `v0.3.1` was superseded before tagging, upgrading directly from `v0.3.0` to `v0.3.2` also includes all `v0.3.1` changes below—run `ai-gateway -migrate-only` (or allow startup auto-migration) to apply migrations `0046`–`0048` (`0046_seed_openai_moderation_models`, `0047_kek_state`, `0048_model_pricing_history_modality`). Upgrading from `v0.3.1` requires **no new database migrations**.
 > - **Scoped SDK Client Privilege Isolation**: `Client.WithKey(virtualKey)` clears any inherited `masterKey` so derived clients operate with least privilege (`403` on Admin APIs). Use `Client.WithAdminKey(adminKey)` when intentionally creating an admin-scoped borrowed client, and `Client.AdminKey()` to inspect the root client's admin credential.
 > - **Ephemeral Embedded `MasterAdminKey`**: Embedded `gateway.New()` generates a 256-bit `crypto/rand` ephemeral admin key (`sk-gw-admin-<hex>`) by default instead of activating the well-known development default key. Pass `WithMasterAdminKey(...)`, `GATEWAY_MASTER_ADMIN_KEY`, or `WithConfigFile(...)` to pin a fixed admin key.
 > - **Scoped Loopback SSRF Targets**: Localhost `ModelEntry` targets, fault simulators, and `WithDemoMocksIfEnvMissing()` now allowlist only their exact loopback `scheme://host:port` origins via `security.network.outbound_ssrf.allowed_loopback_targets` instead of enabling global private-network or plaintext HTTP egress. Explicit opt-in remains available via `WithAllowPrivateNetworks()`.
@@ -26,14 +27,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Cleared `masterKey` inside `Client.WithKey(virtualKey)` and removed `masterKey` fallback on borrowed clients in `CallMCP`; added explicit `Client.WithAdminKey(adminKey)` and `Client.AdminKey()`.
   - Auto-generated a 256-bit `crypto/rand` ephemeral `MasterAdminKey` in embedded `gateway.New()` when no admin key is explicitly configured, and added `WithMasterAdminKey(key)`.
   - Escaped dynamic URL path parameters with `url.PathEscape` across `RevokeVirtualKey`, `SendA2AMessage`, `GetA2ATask`, `CancelA2ATask`, `SetA2AAgentKillSwitch`, and `SyncMCPTools`.
-- **Stage 1 Pre-Router RBAC & A2A Authorization/Rate-Limit Parity**:
+- **Stage 1 Pre-Router RBAC, CustomAuthorizer & A2A Authorization/Rate-Limit Parity**:
   - Re-authorized resolved Stage 1 Pre-Router and smart-alias target `ModelGroup` aliases at hop depth `0` in both synchronous (`executeChatGroupHop`) and streaming (`executeStreamGroupHop`) paths, failing closed immediately without traversing fallbacks of an unauthorized group.
+  - Enforced `CustomAuthorizer` (`AuthzActionInference`) inside `checkFallbackModelQuota` across Stage 1 Pre-Router and cross-provider fallback hops so external OPA/Webhook policies denying a resolved target model cannot be bypassed.
   - Enforced `authorizeA2AEndpoint` (`RBAC.AuthorizeA2AAgent` + `CustomAuthorizer` `AuthzActionA2AInvoke`) inside `dispatchA2ACompatChat` (`model: "a2a/{slug}"`) and enforced Virtual Key RPM/TPM/concurrency admission across both the OpenAI-to-A2A bridge and direct A2A invocation handlers while preserving compatibility with budgeted keys.
 - **Unified Guardrail Pipeline Coverage (Streaming, Multi-Tenant & MCP)**:
-  - Executed Layer 1 `GuardrailPipeline` `post_call` drivers across all SSE streaming endpoints via bounded sliding-window and final-flush evaluation inside `streamGuardrailSession` (emitting structured `guardrail_output_blocked` SSE error frames on mid-stream block and applying `Modify` redactions prior to wire emission; zero extra overhead when no `post_call` drivers are active).
+  - Executed Layer 1 `GuardrailPipeline` `post_call` drivers across all SSE streaming endpoints via bounded sliding-window and final-flush evaluation inside `streamGuardrailSession` (emitting structured `guardrail_output_blocked` SSE error frames on mid-stream block, applying `Modify` redactions prior to wire emission, and flushing buffered short-stream tails strictly before `finish_reason` chunks so blocked responses never emit `finish_reason: "stop"`).
   - Updated `Client.StreamChat` to parse and return mid-stream SSE `error` frames together with partial results instead of silently swallowing them.
   - Added `Pipeline.RegisterGlobalDefinition` so SDK `WithGuardrailScanner` applies globally across all organizations by default without PostgreSQL foreign-key conflicts, plus `WithGuardrailOrgID(orgID)` for single-tenant scoping.
   - Wired `GuardrailPipeline` into `mcp.Hub` (`EvaluateMCPToolCall` / `EvaluateMCPToolResult`) with batched string-leaf evaluation so Layer 1 scanners enforce `Block` and structure-preserving `Modify` redactions on MCP tool arguments and results.
+  - Eliminated unchecked `len(texts)+len(images)` slice-capacity pre-allocation in `OpenAIModerationDriver.Evaluate`.
 - **Scoped Loopback SSRF & Remote Option Validation**:
   - Added `security.network.outbound_ssrf.allowed_loopback_targets` (`scheme://loopback-host:port`) enforced in `network.Policy.ValidateURL`, `SafeResolver.LookupAndValidateAddress`, `DialContext`, and `dialer.Control`, scoping embedded localhost providers and demo mocks strictly to their configured origins and ports.
   - Rejected embedded-only options (`WithCustomAuthorizer`, `WithKeyRotationSecretSink`, `WithMasterAdminKey`, `WithRedis`, `WithPostgres`) when combined with `WithRemote`.

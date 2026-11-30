@@ -95,7 +95,7 @@ go get github.com/goroute-ai/ai-gateway-go/pkg/gateway
 ```
 
 ```go
-// Embedded gateway with silent stdout logging, v0.3.0 routing/rotation, and custom auth options
+// Embedded gateway with silent stdout logging, routing/failover, and scoped storage options
 gw, err := gateway.New(
     gateway.WithModelList(
         gateway.ModelEntry{
@@ -116,6 +116,9 @@ gw, err := gateway.New(
     gateway.WithHedgeConfig(150, 2),
     gateway.WithSilentLogs(), // Suppresses internal gateway logger
 )
+// Use gw.WithKey(virtualKey) to derive a least-privilege client (clears inherited admin key),
+// gw.AdminKey() to inspect the ephemeral 256-bit embedded MasterAdminKey, or WithMasterAdminKey /
+// WithPostgres / WithRedis / WithGuardrailOrgID for explicit production wiring.
 ```
 
 For embedded Go applications integrating bespoke corporate identity headers or mTLS claims, attach `gateway.WithCustomAuthenticator`:
@@ -143,7 +146,7 @@ GoRoute AI Gateway embeds an operator web application directly into the binary. 
 ### Accessing the Web UI
 1. Launch GoRoute AI Gateway (`ai-gateway --config configs/config.yaml` or `docker compose up`).
 2. Navigate to **`http://localhost:8080/ui/`** (or deep-link directly to `/ui/playground`, `/ui/organizations`, `/ui/models`, etc.) in any modern web browser.
-3. When prompted, enter your Master Admin Key (configured via `auth.master_admin_key` or `GATEWAY_MASTER_ADMIN_KEY`; the development default is `sk-gw-master-admin-default-key-change-me`) or sign in via OIDC SSO. The UI validates the key against `GET /auth/me` before unlocking so scoped roles (`team_admin`, `org_viewer`) authenticate cleanly without triggering `403`s.
+3. When prompted, enter your Master Admin Key (configured via `auth.master_admin_key` or `GATEWAY_MASTER_ADMIN_KEY`; standalone development binaries default to `sk-gw-master-admin-default-key-change-me`, while embedded `pkg/gateway.New()` generates an ephemeral 256-bit `sk-gw-admin-<hex>` key accessible via `gw.AdminKey()`) or sign in via OIDC SSO. The UI validates the key against `GET /auth/me` before unlocking so scoped roles (`team_admin`, `org_viewer`) authenticate cleanly without triggering `403`s.
 
 ### Operator Console Features
 - **Streaming Chat Playground**: Test prompts against any configured alias (`fast`, `reasoning`) or model with real-time SSE token streaming or cacheable JSON mode, temperature/token dials, latency, micro-dollar cost, and guardrail action telemetry.
