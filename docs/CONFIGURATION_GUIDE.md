@@ -88,7 +88,7 @@ model_list:
 ```
 
 ### Option C: Embedded Go SDK (`pkg/gateway`)
-Import `github.com/goroute-ai/ai-gateway-go/pkg/gateway` directly in your Go application. The SDK provides self-contained public mirror types (`gateway.ChatRequest`, `gateway.Message`, `gateway.RoutingHints`, `gateway.RouterOptions`, `gateway.FallbackTarget`, `gateway.VirtualKeyRequest`, `gateway.VirtualKeyInfo`, `gateway.MCPServerConfig`, `gateway.A2AAgentConfig`) so callers do not need to import gateway internals:
+Import `github.com/goroute-ai/ai-gateway-go/pkg/gateway` directly in your Go application. The SDK exposes a 100% self-contained public API with zero `internal/` type leaks (`gateway.ChatRequest`, `gateway.ChatResponse`, `gateway.Message`, `gateway.RoutingHints`, `gateway.RouterOptions`, `gateway.FallbackTarget`, `gateway.Identity`, `gateway.AuthError`, `gateway.AuthzRequest`, `gateway.VirtualKeyRequest`, `gateway.VirtualKeyInfo`, `gateway.OrganizationCreateRequest`, `gateway.TeamCreateRequest`, `gateway.UserCreateRequest`, `gateway.QuotaPolicyRequest`, `gateway.OrgGuardrailPolicyRequest`, `gateway.EndUserUpsertRequest`, `gateway.MCPServerConfig`, `gateway.MCPResponse`, `gateway.A2AAgentConfig`, `gateway.A2AMessageRequest`) and automatically applies embedded PostgreSQL migrations (`migrations.UpFS`) when `gateway.WithPostgres(dsn)` is enabled from any working directory:
 
 ```bash
 go get github.com/goroute-ai/ai-gateway-go/pkg/gateway
@@ -719,7 +719,7 @@ Validates parameters (`temperature` in `[0, 2]`, `top_p` in `[0, 1]`), model cap
 | `router.allow_strategy_override` | — | `false` | Allows callers to override `routing_strategy` per request via `X-Gateway-Routing-Strategy` or `goroute_extensions.routing_strategy`. |
 | `router.debug_routing_headers` | — | `false` | Emits redacted `X-Gateway-Fallback-Errors` diagnostic header when requests also send `X-Gateway-Debug-Routing: true`. |
 | `rate_limit.enabled` | — | `true` | Enables distributed sliding-window rate limiting via Redis Lua. |
-| `rate_limit.fallback_to_local_on_outage` | — | `false` | Opt-in in-memory fallback when Redis is unreachable (`false` fails closed with `503`). |
+| `rate_limit.fallback_to_local_on_outage` | `GATEWAY_RATE_LIMIT_FALLBACK_TO_LOCAL_ON_OUTAGE` (alias: `GATEWAY_RATELIMIT_FALLBACK_TO_LOCAL_ON_OUTAGE`; SDK: `gateway.WithLocalQuotaFallback(true)`) | `false` | Opt-in in-memory fallback when Redis is unreachable (`false` fails closed with `503`). |
 | `rate_limit.window_seconds` | — | `60` | Fixed window duration in seconds for RPM/TPM calculation. |
 | `rate_limit.concurrency_ttl_sec` | — | `300` | Lease duration in seconds for concurrent in-flight request locks and distributed `max_parallel_requests` deployment slot leases (`SetDeploymentSlotTTL`). |
 | `rate_limit.default_estimated_tpm` | — | `128` | Pre-flight token heuristic estimate when prompt tokens are unmeasured. |

@@ -3,17 +3,20 @@
 //
 // The package supports both in-process embedded routing (running within your Go service
 // without an external HTTP daemon) and remote HTTP client modes communicating with a
-// standalone GoRoute proxy container.
+// standalone GoRoute proxy container. Its entire exported API uses self-contained public
+// Go types with zero internal package leaks, allowing external Go modules to import
+// github.com/goroute-ai/ai-gateway-go/pkg/gateway cleanly.
 //
 // Key Features:
-//   - Unified OpenAI-compatible interface across OpenAI, Anthropic, Google Gemini, Groq, OpenRouter, and Ollama.
-//   - In-process or remote Chat completion and Server-Sent Events (SSE) token streaming with pre-stream routing telemetry and mid-stream error propagation.
-//   - Declarative model aliasing (e.g. "fast", "reasoning", "auto", "router/*") with automated heuristic/custom pre-routing and resolved-target RBAC enforcement.
-//   - Least-privilege client scoping via Client.WithKey (clearing inherited admin keys), ephemeral default embedded MasterAdminKey generation, and native WithRedis / WithPostgres storage options.
-//   - Unified GuardrailScanner pipeline applying globally across tenants by default (with optional WithGuardrailOrgID scoping) across sync chat, SSE streaming, and MCP tool calls.
+//   - Unified OpenAI-compatible interface across OpenAI, Anthropic, Google Gemini, Groq, OpenRouter, and Ollama, including consistent reasoning_effort ("none"-"max") and provider extra parameter forwarding (WithExtraParams, WithThinkingBudget).
+//   - In-process or remote Chat completion and Server-Sent Events (SSE) token streaming with pre-stream routing telemetry, cache/guardrail/pricing telemetry on ChatResult, and mid-stream error propagation.
+//   - Declarative model aliasing (e.g. "fast", "reasoning", "auto", "router/*", custom WithPreRouterAlias) with automated heuristic/custom pre-routing, resolved-target RBAC enforcement, and team-scoped exact/semantic caching.
+//   - Least-privilege client scoping via Client.WithKey (clearing inherited admin keys), ephemeral default embedded MasterAdminKey generation, pure public CustomAuthenticator / CustomAuthorizer hooks, and native WithRedis / WithPostgres (with embedded SQL migrations) / WithLocalQuotaFallback options.
+//   - Typed control-plane CRUD methods for organizations, teams, users, virtual keys, durable quota policies, Layer 0 org guardrails, end users, model groups, and deployments.
+//   - Unified GuardrailScanner pipeline applying globally across tenants by default (with optional WithGuardrailOrgID scoping) across sync chat, SSE streaming, and structure-preserving JSON leaf redaction on MCP tool calls and results.
 //   - Enterprise resilience: automatic retries, cross-provider fallbacks, and 3-state circuit breakers.
 //   - Model Context Protocol (MCP 2024-11-05 through 2026-07-28 spec-generated releases) tool invocation, schema validation, and toolset execution.
-//   - Linux Foundation Agent-to-Agent (A2A v1.0) task dispatch, timeline streaming, and emergency kill-switch controls.
+//   - Linux Foundation Agent-to-Agent (A2A v1.0) task dispatch, timeline streaming, and emergency kill-switch controls via pure public A2A types.
 //
 // Basic In-Process Embedded Example:
 //
@@ -42,7 +45,7 @@
 //		}
 //		defer gw.Close()
 //
-//		res, err := gw.Chat(ctx, "fast", "Explain Pure Go in one sentence.")
+//		res, err := gw.Chat(ctx, "fast", "Explain Pure Go in one sentence.", gateway.WithReasoningEffort("none"))
 //		if err != nil {
 //			log.Fatal(err)
 //		}

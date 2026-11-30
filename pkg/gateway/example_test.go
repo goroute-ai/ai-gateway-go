@@ -71,3 +71,41 @@ func ExampleClient_WithKey() {
 	fmt.Println(gw.AdminKey() != "", scoped.AdminKey() == "")
 	// Output: true true
 }
+
+func ExampleWithThinkingBudget() {
+	req := &gateway.ChatRequest{Model: "gemini-2.5-flash"}
+	gateway.WithThinkingBudget(0)(req)
+	gateway.WithExtraParams(map[string]any{"seed": 42})(req)
+	fmt.Println(req.ExtraParams["thinking_budget"], req.ExtraParams["seed"])
+	// Output: 0 42
+}
+
+func ExampleNewAuthError() {
+	err := gateway.NewAuthError(http.StatusForbidden, "tenant_suspended", "Tenant access suspended")
+	fmt.Println(err.StatusCode, err.Code)
+	// Output: 403 tenant_suspended
+}
+
+func ExampleClient_SetOrgGuardrailPolicy() {
+	gw, err := gateway.New(
+		gateway.WithSilentLogs(),
+		gateway.WithDemoMocksIfEnvMissing(),
+	)
+	if err != nil {
+		fmt.Println("error:", err)
+		return
+	}
+	defer gw.Close()
+
+	pol, err := gw.SetOrgGuardrailPolicy(context.Background(), "org_default", gateway.OrgGuardrailPolicyRequest{
+		EnablePIIDetection: true,
+		PIIAction:          "redact",
+		RedactOutputPII:    true,
+	})
+	if err != nil {
+		fmt.Println("error:", err)
+		return
+	}
+	fmt.Println(pol.EnablePIIDetection, pol.PIIAction, pol.RedactOutputPII)
+	// Output: true redact true
+}
