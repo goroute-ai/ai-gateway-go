@@ -58,7 +58,7 @@ go test -race -count=1 ./internal/... ./pkg/... ./cmd/... ./tests/guardrails/...
 # 1. Start isolated Postgres 16 (localhost:15432) and Redis 8 (localhost:16379)
 make test-live-up
 
-# 2. Verify forward/reverse migrations 0001..0048, preflight checks, and Pg repositories
+# 2. Verify all 47 forward/reverse migrations (0001..0048; prefix 0009 unused), preflight checks, and Pg repositories
 make test-postgres
 
 # 3. Run full dual-node cluster E2E suite under -race:

@@ -11,6 +11,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.3.4] - 2026-11-30
+
+> **Upgrade Notes**:
+> - **No New Database Migrations**: Schema migrations remain at `47` ordered `*.up.sql` files numbered `0001`–`0048` (`0009` unused).
+> - **Fail-Closed MCP Numeric DLP**: Unquoted JSON numeric PII (such as Luhn-valid payment card numbers) in MCP tool calls and results is now scanned across `block`, `audit`, and `redact` modes (coerced to valid redacted JSON strings when redacted), while unmatched 64-bit integers (`> 2^53`) preserve exact `json.Number` precision end-to-end.
+
+### Security
+- **Canonical Guardrail Action Severity Precedence (`block > redact > audit`)**:
+  - Added `domain.GuardrailAction.Severity()` and `domain.PromoteGuardrailAction` and enforced them across `Engine`, toxicity checks, `StreamRedactor`, `Pipeline`, MCP outcome merging, and HTTP response headers (`setGuardrailActionHeader`), preventing lower-severity `audit` matches from downgrading earlier `redact` actions or clearing `ChatResult.GuardrailRedacted`.
+- **Precision-Preserving MCP Scalar Leaf DLP & Guardrail Telemetry Parity**:
+  - Updated `cloneJSONValueForLeafEditStrict` (`internal/guardrails/mcp.go`) and JSON-RPC decoding across MCP Hub and all transport drivers (`transport_stateful_streamable.go`, `adapter_2024_sse.go`, `transport_stdio.go`, `transport_openapi.go`) to use `dec.UseNumber()`, eliminating silent `float64` rounding of 64-bit integer IDs (`> 2^53`).
+  - Extended Layer 0 and Layer 1 MCP scalar leaf traversal to scan `json.Number` leaves alongside `string` leaves so unquoted numeric PII and custom numeric `blocked_patterns` are caught in `block`, `audit`, and `redact` modes (replacing matched numeric leaves with valid JSON redacted strings while keeping unmatched numbers exact).
+  - Wired `guardrail.triggered` audit logging and `X-Gateway-Guardrail-Action` / `X-Gateway-Output-Redacted` response header propagation (for single and batch JSON-RPC calls) across virtual (`/mcp`), scoped (`/mcp/{slug}`), and toolset (`/mcp/toolsets/{slug}`) MCP Hub routes.
+
+### Fixed
+- **OpenRouter `reasoning.enabled: false` Contract & Adapter**:
+  - Added `enabled: boolean` to `OpenRouterReasoningConfig` in `docs/openapi/openrouter.openapi.yaml`, regenerated `internal/openapi/providers/openrouter_types.gen.go` via `make specgen`, and emitted `reasoning: {"enabled": false}` instead of `{"exclude": true}` when `reasoning_effort` is disabled so reasoning models actually stop generating and billing reasoning tokens.
+- **OpenAI Model-Aware Disabled `reasoning_effort` Mapping**:
+  - Excluded non-reasoning `-chat` variants (such as `gpt-5-chat-latest`) from `isReasoningModel` and mapped disabled `reasoning_effort` accurately by model family: `"none"` on `gpt-5.1`+ / `gpt-6`, `"minimal"` on base `gpt-5` / `gpt-5-mini` / `gpt-5-nano`, `"low"` on `o1`/`o3*`/`o4*` and `gpt-5.*-codex`, and omitted on non-reasoning models, `o1-mini`/`o1-preview`, and fixed-high `gpt-5*-pro`.
+- **Google Gemini Non-Thinking Guard & `gemini-2.5-pro` Budget Floor**:
+  - Added `supportsGeminiThinkingConfig` so non-thinking Gemini models (`gemini-2.0-*`, `gemini-1.5-*`) omit `thinkingConfig` cleanly on disabled `reasoning_effort` or `thinking_budget` overrides instead of failing with HTTP 400.
+  - Clamped explicit `thinking_budget` values below `128` on mandatory-thinking `gemini-2.5-pro` to `128` while preserving `includeThoughts: false` when `thinking_budget == 0`, matching `reasoning_effort: "none"`.
+
+### Documentation
+- Added Gemini 2.5 small-`max_tokens` dynamic-thinking guidance (`WithThinkingBudget(0)` / `WithReasoningEffort("none")`) and MCP scalar leaf DLP / telemetry documentation to `docs/CONFIGURATION_GUIDE.md`.
+- Clarified the `47`-file migration count (`0001`–`0048`, excluding unused `0009`) in `docs/UPGRADING.md` and `docs/TESTING.md`.
+
+---
+
 ## [0.3.3] - 2026-11-30
 
 > **Upgrade & SDK Migration Notes**:

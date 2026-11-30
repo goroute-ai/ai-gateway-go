@@ -1,9 +1,26 @@
 # GoRoute AI Gateway — Upgrade & Rollback Guide
 
-This guide covers safe zero-downtime upgrades, schema migration lifecycle (`0001`–`0048`), and rollback precautions for GoRoute AI Gateway **`v0.3.3`+**.
+This guide covers safe zero-downtime upgrades, schema migration lifecycle (`47` ordered files numbered `0001`–`0048`; prefix `0009` unused), and rollback precautions for GoRoute AI Gateway **`v0.3.4`+**.
 
 > [!IMPORTANT]
 > Always back up your PostgreSQL database before running schema migrations, and upgrade gateway replicas in lockstep with schema migrations.
+
+---
+
+## Upgrading from `v0.3.3` to `v0.3.4`
+
+1. **No New Database Migrations**:
+   - Schema migrations remain at `47` ordered `*.up.sql` files numbered `0001`–`0048` (prefix `0009` is historically unused, so `SELECT COUNT(*) FROM schema_migrations` returns `47` with `MAX(filename) = 0048_model_pricing_history_modality.up.sql`).
+2. **MCP Scalar Leaf DLP, `json.Number` Precision & Guardrail Telemetry Parity**:
+   - MCP tool call/result guardrails (Layer 0 `Engine` and Layer 1 `Pipeline`) and all MCP transport decoders now use `dec.UseNumber()` so 64-bit integers (`> 2^53`, such as Snowflake or transaction IDs) never lose precision through `float64` rounding.
+   - Unquoted JSON numeric leaves (such as Luhn-valid 16-digit PANs or numeric `blocked_patterns`) are now scanned across `block`, `audit`, and `redact` modes. In `redact` mode, matched numeric leaves are replaced with valid redacted JSON strings (e.g., `"[REDACTED_CARD]"`), while unmatched numbers remain exact JSON numeric literals.
+   - MCP Hub routes (`/mcp`, `/mcp/{slug}`, `/mcp/toolsets/{slug}`) now record `guardrail.triggered` audit logs and emit `X-Gateway-Guardrail-Action` / `X-Gateway-Output-Redacted` HTTP headers matching `/v1/chat/completions`.
+3. **Canonical Guardrail Action Precedence (`block > redact > audit`)**:
+   - Enforced uniformly via `domain.PromoteGuardrailAction` across `Engine`, toxicity checks, `StreamRedactor`, `Pipeline`, MCP merges, and HTTP headers so a lower-severity `audit` match can never downgrade an earlier `redact` action within the same request or stream.
+4. **Cross-Provider `reasoning_effort: "none"` Hardening**:
+   - **OpenRouter**: Sends `reasoning: {"enabled": false}` instead of `{"exclude": true}` when reasoning is disabled so upstream reasoning models stop generating and billing reasoning tokens.
+   - **OpenAI**: Excludes `-chat` variants (such as `gpt-5-chat-latest`) from reasoning-model handling and maps disabled reasoning effort per model generation (`"none"` on `gpt-5.1`+ / `gpt-6`, `"minimal"` on base `gpt-5`/`gpt-5-mini`/`gpt-5-nano`, `"low"` on `o1`/`o3*`/`o4*` and `gpt-5.*-codex`, omitted on non-reasoning models, `o1-mini`/`o1-preview`, and fixed-high `gpt-5*-pro`).
+   - **Google Gemini**: Omits `thinkingConfig` cleanly on non-thinking models (`gemini-2.0-*`, `gemini-1.5-*`) instead of triggering upstream HTTP 400 errors, and clamps explicit `WithThinkingBudget(0)` on mandatory-thinking `gemini-2.5-pro` to Google's `128`-token floor (`includeThoughts: false`).
 
 ---
 
@@ -122,7 +139,7 @@ This guide covers safe zero-downtime upgrades, schema migration lifecycle (`0001
 
 `v0.1.0` established the baseline (`0001`–`0041`) with OpenAPI-first provider consolidation (`0037_prune_unsupported_providers`), the UI-selectable 5-release MCP YAML schema engine (`0038_mcp_runtime_spec`), vendor-neutral OIDC-only federation (`0039`–`0040`), 19-feature action-based authorization parity (`0041_authorization_parity`), production routing hardening (`0036`), rolling KEK decryption (`auth.previous_master_encryption_keys`), and transactional secret sinks (`webhook`, `vault_kv2`). Run `ai-gateway -migrate-only` (or wait for startup migration completion) before rolling new replicas. Before restarting replicas that use AWS RDS IAM, check that the PostgreSQL DSN verifies the server certificate; image, speech, and individual batch requests enforce applicable descriptor limits before provider dispatch. See the [API reference](./API_REFERENCE.md#budgeted-caller-modality-coverage) for endpoint behavior.
 
-## 1. Summary of Security & Behavior Invariants (`v0.3.3`)
+## 1. Summary of Security & Behavior Invariants (`v0.3.4`)
 
 1. **Ambient Cloud IAM Is Disabled by Default (`auth.allow_ambient_cloud_iam: false`)**:
    - AWS RDS IAM no longer consumes ambient host/pod metadata credentials automatically unless `auth.allow_ambient_cloud_iam: true` is explicitly configured (or explicit static credentials are supplied).
