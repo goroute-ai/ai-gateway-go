@@ -562,12 +562,8 @@ func New(opts ...Option) (*Client, error) {
 		return nil, err
 	}
 	if len(cc.guardrailScanners) > 0 {
-		orgID := strings.TrimSpace(cfg.Auth.DefaultOrgID)
-		if orgID == "" {
-			orgID = "org_default"
-		}
 		for idx, entry := range cc.guardrailScanners {
-			if regErr := registerSDKGuardrailScanner(context.Background(), gw, repo, orgID, idx, entry); regErr != nil {
+			if regErr := registerSDKGuardrailScanner(gw, idx, entry); regErr != nil {
 				gw.Shutdown(context.Background())
 				cleanupOnErr()
 				return nil, regErr

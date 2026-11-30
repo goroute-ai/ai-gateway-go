@@ -1,12 +1,14 @@
 package gateway_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -373,4 +375,90 @@ func TestWithGuardrailScanner_PrecedenceOrder(t *testing.T) {
 	mu.Lock()
 	assert.Equal(t, []string{"first", "second"}, order)
 	mu.Unlock()
+}
+
+func TestWithGuardrailScanner_MultiTenantGlobalAndScopedOrg(t *testing.T) {
+	t.Parallel()
+
+	srv, _, _ := newMockOpenAIServer(t, "safe reply")
+
+	var globalCalls atomic.Int32
+	var defaultOrgOnlyCalls atomic.Int32
+
+	globalScanner := gateway.GuardrailScannerFunc(func(_ context.Context, req gateway.GuardrailScanRequest) (gateway.GuardrailScanResult, error) {
+		globalCalls.Add(1)
+		if req.Direction == "input" && len(req.Texts) > 0 && strings.Contains(req.Texts[0], "blocked-global") {
+			return gateway.GuardrailScanResult{
+				Decision:   gateway.GuardrailDecisionBlock,
+				Violations: []string{"global.blocked"},
+				Reason:     "blocked across all organizations",
+			}, nil
+		}
+		return gateway.GuardrailScanResult{Decision: gateway.GuardrailDecisionAllow}, nil
+	})
+	scopedScanner := gateway.GuardrailScannerFunc(func(_ context.Context, _ gateway.GuardrailScanRequest) (gateway.GuardrailScanResult, error) {
+		defaultOrgOnlyCalls.Add(1)
+		return gateway.GuardrailScanResult{Decision: gateway.GuardrailDecisionAllow}, nil
+	})
+
+	client, err := gateway.New(
+		gateway.WithSilentLogs(),
+		gateway.WithModelList(gateway.ModelEntry{
+			ModelName: "test-model",
+			Model:     "openai/gpt-4o-mini",
+			APIKey:    "sk-test",
+			APIBase:   srv.URL + "/v1",
+		}),
+		gateway.WithGuardrailScanner("global-guard", globalScanner,
+			gateway.WithGuardrailHooks(gateway.GuardrailHookPreCall),
+		),
+		gateway.WithGuardrailScanner("default-org-guard", scopedScanner,
+			gateway.WithGuardrailHooks(gateway.GuardrailHookPreCall),
+			gateway.WithGuardrailOrgID("org_default"),
+		),
+	)
+	require.NoError(t, err)
+	defer client.Close()
+
+	ctx := t.Context()
+
+	// Create a second tenant organization via Admin API.
+	orgBody, _ := json.Marshal(map[string]any{"name": "Tenant B", "slug": "tenant-b"})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, client.BaseURL()+"/admin/v1/organizations", bytes.NewReader(orgBody))
+	require.NoError(t, err)
+	req.Header.Set("Authorization", "Bearer "+client.AdminKey())
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusCreated, resp.StatusCode)
+
+	var createdOrg struct {
+		ID string `json:"id"`
+	}
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&createdOrg))
+	require.NotEmpty(t, createdOrg.ID)
+
+	tenantBKey, err := client.CreateVirtualKey(ctx, gateway.VirtualKeyRequest{
+		Name:  "tenant-b-key",
+		OrgID: createdOrg.ID,
+		Role:  "developer",
+	})
+	require.NoError(t, err)
+	tenantBClient := client.WithKey(tenantBKey.Key)
+
+	// Non-default tenant MUST invoke the global scanner (blocking forbidden input before routing),
+	// and MUST NOT invoke the org_default-scoped scanner.
+	_, err = tenantBClient.Chat(ctx, "test-model", "blocked-global payload")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "400")
+	assert.Contains(t, err.Error(), "blocked across all organizations")
+	assert.Equal(t, int32(1), globalCalls.Load())
+	assert.Equal(t, int32(0), defaultOrgOnlyCalls.Load())
+
+	// Default org invokes both global and org_default-scoped scanners.
+	_, err = client.Chat(ctx, "test-model", "hello default org")
+	require.NoError(t, err)
+	assert.Equal(t, int32(2), globalCalls.Load())
+	assert.Equal(t, int32(1), defaultOrgOnlyCalls.Load())
 }

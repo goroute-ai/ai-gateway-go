@@ -11,7 +11,6 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/guardrails"
 	"github.com/goroute-ai/ai-gateway-go/internal/server"
-	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 )
 
 // GuardrailDecision identifies the outcome returned by a custom SDK GuardrailScanner.
@@ -76,6 +75,7 @@ type sdkGuardrailConfig struct {
 	failOpen   bool
 	hooks      []GuardrailHook
 	precedence int
+	orgID      string
 }
 
 // GuardrailOption customizes how an SDK-registered GuardrailScanner executes in the pipeline.
@@ -112,6 +112,14 @@ func WithGuardrailHooks(hooks ...GuardrailHook) GuardrailOption {
 func WithGuardrailPrecedence(precedence int) GuardrailOption {
 	return func(c *sdkGuardrailConfig) {
 		c.precedence = precedence
+	}
+}
+
+// WithGuardrailOrgID scopes an SDK GuardrailScanner to a single organization.
+// When omitted, SDK scanners apply globally across all organizations in the embedded gateway.
+func WithGuardrailOrgID(orgID string) GuardrailOption {
+	return func(c *sdkGuardrailConfig) {
+		c.orgID = strings.TrimSpace(orgID)
 	}
 }
 
@@ -153,10 +161,7 @@ func (d *sdkGuardrailDriver) Evaluate(ctx context.Context, input *domain.Guardra
 }
 
 func registerSDKGuardrailScanner(
-	ctx context.Context,
 	gw *server.GatewayServer,
-	repo storage.Repository,
-	orgID string,
 	idx int,
 	entry guardrailScannerEntry,
 ) error {
@@ -214,9 +219,13 @@ func registerSDKGuardrailScanner(
 		}, nil
 	})
 
+	targetOrgID := "*"
+	if gcfg.orgID != "" {
+		targetOrgID = gcfg.orgID
+	}
 	def := &domain.GuardrailDefinition{
 		ID:         defID,
-		OrgID:      orgID,
+		OrgID:      targetOrgID,
 		Name:       cleanName,
 		Provider:   provider,
 		EventHooks: domHooks,
@@ -225,10 +234,8 @@ func registerSDKGuardrailScanner(
 		FailOpen:   gcfg.failOpen,
 		Precedence: gcfg.precedence,
 	}
-	if _, err := repo.GetGuardrailDefinition(ctx, defID); err == nil {
-		return repo.UpdateGuardrailDefinition(ctx, def)
-	}
-	return repo.CreateGuardrailDefinition(ctx, def)
+	pipeline.RegisterGlobalDefinition(def)
+	return nil
 }
 
 func toSDKGuardrailRequest(input *domain.GuardrailEvalInput) GuardrailScanRequest {
