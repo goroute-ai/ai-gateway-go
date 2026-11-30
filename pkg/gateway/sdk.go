@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -267,19 +268,19 @@ func New(opts ...Option) (*Client, error) {
 			return nil, fmt.Errorf("WithCustomAuthenticator requires an embedded gateway")
 		}
 		if cc.customAuthorizer != nil {
-			return nil, fmt.Errorf("WithCustomAuthorizer requires an embedded gateway and cannot be combined with WithRemote")
+			return nil, errors.New("WithCustomAuthorizer requires an embedded gateway and cannot be combined with WithRemote")
 		}
 		if cc.keyRotationSecretSink != nil {
-			return nil, fmt.Errorf("WithKeyRotationSecretSink requires an embedded gateway and cannot be combined with WithRemote")
+			return nil, errors.New("WithKeyRotationSecretSink requires an embedded gateway and cannot be combined with WithRemote")
 		}
 		if cc.masterAdminKey != "" {
-			return nil, fmt.Errorf("WithMasterAdminKey requires an embedded gateway and cannot be combined with WithRemote")
+			return nil, errors.New("WithMasterAdminKey requires an embedded gateway and cannot be combined with WithRemote")
 		}
 		if cc.redisAddr != "" {
-			return nil, fmt.Errorf("WithRedis requires an embedded gateway and cannot be combined with WithRemote")
+			return nil, errors.New("WithRedis requires an embedded gateway and cannot be combined with WithRemote")
 		}
 		if cc.postgresDSN != "" {
-			return nil, fmt.Errorf("WithPostgres requires an embedded gateway and cannot be combined with WithRemote")
+			return nil, errors.New("WithPostgres requires an embedded gateway and cannot be combined with WithRemote")
 		}
 		if len(cc.guardrailScanners) > 0 {
 			return nil, fmt.Errorf("WithGuardrailScanner requires an embedded gateway and cannot be combined with WithRemote")
@@ -365,13 +366,13 @@ func New(opts ...Option) (*Client, error) {
 			_ = json.NewDecoder(r.Body).Decode(&reqBody)
 			if reqBody.Stream {
 				w.Header().Set("Content-Type", "text/event-stream")
-				fmt.Fprint(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_demo\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-4-20250514\",\"content\":[],\"usage\":{\"input_tokens\":28,\"output_tokens\":0}}}\n\n")
-				fmt.Fprint(w, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n")
-				fmt.Fprint(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"GoRoute AI Gateway \"}}\n\n")
-				fmt.Fprint(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"streams Anthropic SSE tokens.\"}}\n\n")
-				fmt.Fprint(w, "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n")
-				fmt.Fprint(w, "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":16}}\n\n")
-				fmt.Fprint(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+				_, _ = fmt.Fprint(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_demo\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-4-20250514\",\"content\":[],\"usage\":{\"input_tokens\":28,\"output_tokens\":0}}}\n\n")
+				_, _ = fmt.Fprint(w, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n")
+				_, _ = fmt.Fprint(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"GoRoute AI Gateway \"}}\n\n")
+				_, _ = fmt.Fprint(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"streams Anthropic SSE tokens.\"}}\n\n")
+				_, _ = fmt.Fprint(w, "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n")
+				_, _ = fmt.Fprint(w, "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":16}}\n\n")
+				_, _ = fmt.Fprint(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
 				return
 			}
 			w.Header().Set("Content-Type", "application/json")
@@ -573,33 +574,12 @@ func New(opts ...Option) (*Client, error) {
 		strings.TrimSpace(os.Getenv("GATEWAY_REDIS_ADDRS")) != "" ||
 		strings.TrimSpace(os.Getenv("GATEWAY_STORAGE_REDIS_ADDRS")) != ""
 	explicitRedisConfigured := cc.redisAddr != "" || envRedisConfigured || rawCfgFile.Storage.RedisAddr != "" || len(rawCfgFile.Storage.RedisAddrs) > 0 || rawCfgFile.Redis.URL != "" || rawCfgFile.Redis.Addr != "" || len(rawCfgFile.Redis.Addrs) > 0
-	if explicitRedisConfigured || len(cfg.Storage.RedisAddrs) > 0 || (strings.TrimSpace(cfg.Storage.RedisAddr) != "" && cfg.Storage.RedisAddr != "localhost:6379") {
-		rawAddr := strings.TrimSpace(cfg.Storage.RedisAddr)
-		if len(cfg.Storage.RedisAddrs) == 0 && (strings.HasPrefix(rawAddr, "redis://") || strings.HasPrefix(rawAddr, "rediss://")) {
-			opt, parseErr := redis.ParseURL(rawAddr)
-			if parseErr != nil {
-				cleanupOnErr()
-				return nil, fmt.Errorf("parse redis url: %w", parseErr)
-			}
-			redisFabric = storage.NewRedisFabricWithOptions(&redis.UniversalOptions{
-				Addrs:      []string{opt.Addr},
-				Username:   opt.Username,
-				Password:   opt.Password,
-				DB:         opt.DB,
-				TLSConfig:  opt.TLSConfig,
-				MasterName: cfg.Storage.RedisMasterName,
-			})
-		} else {
-			addrs := cfg.Storage.RedisAddrs
-			if len(addrs) == 0 {
-				addrs = []string{rawAddr}
-			}
-			redisFabric = storage.NewRedisFabricWithOptions(&redis.UniversalOptions{
-				Addrs:      addrs,
-				MasterName: cfg.Storage.RedisMasterName,
-				Password:   cfg.Storage.RedisPass,
-				DB:         cfg.Storage.RedisDB,
-			})
+	if shouldInitEmbeddedRedis(cfg.Storage, explicitRedisConfigured) {
+		var redisErr error
+		redisFabric, redisErr = initEmbeddedRedisFabric(cfg.Storage)
+		if redisErr != nil {
+			cleanupOnErr()
+			return nil, redisErr
 		}
 		if redisFabric != nil && redisFabric.Client() != nil {
 			rdb := redisFabric.Client()
@@ -980,24 +960,7 @@ func (c *Client) StreamChat(ctx context.Context, model, userPrompt string, onDel
 		if err := json.Unmarshal([]byte(payload), &frame); err != nil {
 			continue
 		}
-		if len(frame.Error) > 0 && string(bytes.TrimSpace(frame.Error)) != "null" {
-			errCode := "stream_error"
-			errMsg := strings.TrimSpace(string(frame.Error))
-			var errObj struct {
-				Message string `json:"message"`
-				Type    string `json:"type"`
-				Code    string `json:"code"`
-			}
-			if unmarshalErr := json.Unmarshal(frame.Error, &errObj); unmarshalErr == nil && (errObj.Message != "" || errObj.Code != "" || errObj.Type != "") {
-				if errObj.Code != "" {
-					errCode = errObj.Code
-				} else if errObj.Type != "" {
-					errCode = errObj.Type
-				}
-				if errObj.Message != "" {
-					errMsg = errObj.Message
-				}
-			}
+		if errCode, errMsg, hasErr := parseStreamSSEErrorFrame(frame.Error); hasErr {
 			partial := &ChatResult{
 				Content: fullText.String(),
 				Model:   lastModel,
@@ -1638,6 +1601,67 @@ func generateEphemeralAdminKey() (string, error) {
 		return "", err
 	}
 	return "sk-gw-admin-" + hex.EncodeToString(buf[:]), nil
+}
+
+func shouldInitEmbeddedRedis(sc config.StorageConfig, explicit bool) bool {
+	if explicit || len(sc.RedisAddrs) > 0 {
+		return true
+	}
+	addr := strings.TrimSpace(sc.RedisAddr)
+	return addr != "" && addr != "localhost:6379"
+}
+
+func initEmbeddedRedisFabric(sc config.StorageConfig) (*storage.RedisFabric, error) {
+	rawAddr := strings.TrimSpace(sc.RedisAddr)
+	if len(sc.RedisAddrs) == 0 && (strings.HasPrefix(rawAddr, "redis://") || strings.HasPrefix(rawAddr, "rediss://")) {
+		opt, parseErr := redis.ParseURL(rawAddr)
+		if parseErr != nil {
+			return nil, fmt.Errorf("parse redis url: %w", parseErr)
+		}
+		return storage.NewRedisFabricWithOptions(&redis.UniversalOptions{
+			Addrs:      []string{opt.Addr},
+			Username:   opt.Username,
+			Password:   opt.Password,
+			DB:         opt.DB,
+			TLSConfig:  opt.TLSConfig,
+			MasterName: sc.RedisMasterName,
+		}), nil
+	}
+	addrs := sc.RedisAddrs
+	if len(addrs) == 0 {
+		addrs = []string{rawAddr}
+	}
+	return storage.NewRedisFabricWithOptions(&redis.UniversalOptions{
+		Addrs:      addrs,
+		MasterName: sc.RedisMasterName,
+		Password:   sc.RedisPass,
+		DB:         sc.RedisDB,
+	}), nil
+}
+
+func parseStreamSSEErrorFrame(raw json.RawMessage) (code string, msg string, ok bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return "", "", false
+	}
+	code = "stream_error"
+	msg = string(trimmed)
+	var errObj struct {
+		Message string `json:"message"`
+		Type    string `json:"type"`
+		Code    string `json:"code"`
+	}
+	if unmarshalErr := json.Unmarshal(trimmed, &errObj); unmarshalErr == nil && (errObj.Message != "" || errObj.Code != "" || errObj.Type != "") {
+		if errObj.Code != "" {
+			code = errObj.Code
+		} else if errObj.Type != "" {
+			code = errObj.Type
+		}
+		if errObj.Message != "" {
+			msg = errObj.Message
+		}
+	}
+	return code, msg, true
 }
 
 func extractLoopbackOrigin(rawURL string) (string, bool) {

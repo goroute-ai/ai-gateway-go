@@ -216,19 +216,17 @@ func (p *Policy) ValidateURL(u *url.URL) error {
 	isLoopbackHost := isLoopbackHostnameOrIP(hostname)
 	allowedLoopbackPort, isAllowedLoopbackTarget := p.isAllowedLoopbackTargetURL(u)
 	scheme := strings.ToLower(u.Scheme)
+	allowLoopbackScheme := isAllowedLoopbackTarget || (p.AllowLoopbackHTTP && scheme == "http" && isLoopbackHost)
 	if len(p.AllowedSchemes) > 0 {
-		if !p.AllowedSchemes[scheme] {
-			if !((p.AllowLoopbackHTTP && scheme == "http" && isLoopbackHost) || isAllowedLoopbackTarget) {
-				return fmt.Errorf("%w: scheme %q not allowed", ErrBlockedScheme, scheme)
-			}
+		if !p.AllowedSchemes[scheme] && !allowLoopbackScheme {
+			return fmt.Errorf("%w: scheme %q not allowed", ErrBlockedScheme, scheme)
 		}
 	} else if scheme != "https" && scheme != "http" {
 		return fmt.Errorf("%w: scheme %q not allowed", ErrBlockedScheme, scheme)
 	}
-	if scheme == "http" && !p.AllowInsecureHTTP {
-		if !((p.AllowLoopbackHTTP && isLoopbackHost) || isAllowedLoopbackTarget) {
-			return ErrInsecureHTTPBlocked
-		}
+	allowLoopbackPlainHTTP := isAllowedLoopbackTarget || (p.AllowLoopbackHTTP && isLoopbackHost)
+	if scheme == "http" && !p.AllowInsecureHTTP && !allowLoopbackPlainHTTP {
+		return ErrInsecureHTTPBlocked
 	}
 
 	// Strictly block known cloud metadata hostnames unless explicitly opted into ambient cloud IAM

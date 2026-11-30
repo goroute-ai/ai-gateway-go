@@ -308,20 +308,7 @@ func (p *Pipeline) EvaluateMCPToolResult(
 		return outcome, current, nil
 	}
 
-	cloned, ok := cloneJSONValueForLeafEdit(current)
-	if !ok {
-		return outcome, current, nil
-	}
-	var texts []string
-	var setters []func(string)
-	if strVal, isStr := cloned.(string); isStr {
-		if strVal != "" {
-			texts = append(texts, strVal)
-			setters = append(setters, func(next string) { cloned = next })
-		}
-	} else {
-		collectJSONStringLeaves(cloned, &texts, &setters)
-	}
+	cloned, texts, setters := extractEditableJSONStringLeaves(current)
 	if len(texts) == 0 {
 		return outcome, current, nil
 	}
@@ -334,12 +321,35 @@ func (p *Pipeline) EvaluateMCPToolResult(
 		return outcome, nil, drvErr
 	}
 	if drvOut != nil && drvOut.Redacted {
-		for i := 0; i < len(setters) && i < len(updated); i++ {
-			setters[i](updated[i])
-		}
-		return outcome, cloned, nil
+		applyLeafUpdates(setters, updated)
+		return outcome, *cloned, nil
 	}
 	return outcome, current, nil
+}
+
+func extractEditableJSONStringLeaves(current any) (*any, []string, []func(string)) {
+	cloned, ok := cloneJSONValueForLeafEdit(current)
+	if !ok {
+		return nil, nil, nil
+	}
+	root := cloned
+	var texts []string
+	var setters []func(string)
+	if strVal, isStr := root.(string); isStr {
+		if strVal != "" {
+			texts = append(texts, strVal)
+			setters = append(setters, func(next string) { root = next })
+		}
+		return &root, texts, setters
+	}
+	collectJSONStringLeaves(root, &texts, &setters)
+	return &root, texts, setters
+}
+
+func applyLeafUpdates(setters []func(string), updated []string) {
+	for i := 0; i < len(setters) && i < len(updated); i++ {
+		setters[i](updated[i])
+	}
 }
 
 func cloneJSONValueForLeafEdit(val any) (any, bool) {

@@ -373,35 +373,39 @@ func (ss *streamGuardrailSession) ProcessText(ctx context.Context, text string) 
 	return emit, nil
 }
 
+func (ss *streamGuardrailSession) flushLayer0Redactor(streamErr error) (string, error) {
+	if ss.redactor == nil {
+		return "", streamErr
+	}
+	if streamErr != nil {
+		if ss.redactor.Blocked() {
+			_ = ss.redactor.Flush()
+			ss.blocked = true
+		}
+		if ss.redactor.Redacted() {
+			ss.redacted = true
+		}
+		return "", streamErr
+	}
+	rem := ss.redactor.Flush()
+	if ss.redactor.Redacted() {
+		ss.redacted = true
+	}
+	if ss.redactor.Blocked() {
+		ss.blocked = true
+		return "", guardrailStreamBlockedError()
+	}
+	return rem, nil
+}
+
 func (ss *streamGuardrailSession) Flush(ctx context.Context, streamErr error) (string, error) {
 	if ss == nil {
 		return "", streamErr
 	}
-	var layer0Rem string
-	if ss.redactor != nil {
-		if streamErr == nil {
-			layer0Rem = ss.redactor.Flush()
-			if ss.redactor.Redacted() {
-				ss.redacted = true
-			}
-			if ss.redactor.Blocked() {
-				ss.blocked = true
-				return "", guardrailStreamBlockedError()
-			}
-		} else {
-			if ss.redactor.Blocked() {
-				_ = ss.redactor.Flush()
-				ss.blocked = true
-			}
-			if ss.redactor.Redacted() {
-				ss.redacted = true
-			}
-			return "", streamErr
-		}
-	}
-	if streamErr != nil {
+	layer0Rem, l0Err := ss.flushLayer0Redactor(streamErr)
+	if l0Err != nil {
 		ss.pending = ""
-		return "", streamErr
+		return "", l0Err
 	}
 	if len(ss.postDrivers) == 0 || ss.pipeline == nil {
 		return layer0Rem, nil

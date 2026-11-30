@@ -380,59 +380,9 @@ func (p *Pipeline) EvaluateTexts(ctx context.Context, prc PipelineRequestContext
 	if err != nil {
 		return outTexts, outcome, guardrailUnavailableError("failed to resolve active guardrails")
 	}
-	direction := domain.GuardrailDirectionInput
-	if hook == domain.GuardrailHookPostCall {
-		direction = domain.GuardrailDirectionOutput
-	}
-	for _, rg := range resolved {
-		evalIn := &domain.GuardrailEvalInput{
-			Direction:      direction,
-			Hook:           hook,
-			RequestID:      prc.RequestID,
-			TraceID:        prc.TraceID,
-			OrgID:          prc.OrgID,
-			TeamID:         prc.TeamID,
-			VirtualKeyID:   prc.VirtualKeyID,
-			EndUserID:      prc.EndUserID,
-			Model:          prc.Model,
-			Tags:           slices.Clone(prc.Tags),
-			Texts:          slices.Clone(outTexts),
-			RequestHeaders: cloneStringMap(prc.RequestHeaders),
-			Metadata:       cloneConfigMap(prc.Metadata),
-		}
-		res, evalErr := p.evaluateResolvedDriver(ctx, prc, hook, rg, evalIn)
-		if evalErr != nil {
-			outcome.Result.Decision = domain.GuardrailDecisionBlock
-			outcome.Result.ErrorMessage = evalErr.Error()
-			return outTexts, outcome, evalErr
-		}
-		if res == nil {
-			continue
-		}
-		shadow := isLoggingOnlyDefinition(rg.Definition, hook)
-		mergeDriverResult(outcome, res, shadow)
-		if p.auditHook != nil && len(res.Violations) > 0 {
-			p.auditHook(ctx, hook, prc, res)
-		}
-		if shadow {
-			continue
-		}
-		switch res.Decision {
-		case domain.GuardrailDecisionBlock:
-			return outTexts, outcome, newBlockedGatewayError(hook, rg.Definition.Name, res)
-		case domain.GuardrailDecisionModify:
-			if len(res.ModifiedTexts) > 0 {
-				for i := 0; i < len(outTexts) && i < len(res.ModifiedTexts); i++ {
-					if outTexts[i] != res.ModifiedTexts[i] {
-						outTexts[i] = res.ModifiedTexts[i]
-						outcome.Redacted = true
-						outcome.AppliedAction = domain.GuardrailActionRedact
-					}
-				}
-			}
-		}
-	}
-	return outTexts, outcome, nil
+	drvTexts, drvOut, drvErr := p.evaluateResolvedDriversOnTexts(ctx, prc, hook, resolved, outTexts)
+	mergePipelineOutcomes(outcome, drvOut)
+	return drvTexts, outcome, drvErr
 }
 
 // HasEnforcingDriver reports whether any resolved guardrail runs in enforcing

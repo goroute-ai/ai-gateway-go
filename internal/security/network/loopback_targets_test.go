@@ -46,7 +46,10 @@ func TestPolicyAllowedLoopbackTargetsScopedToExactOriginAndPort(t *testing.T) {
 	// Different loopback port must be rejected even though another loopback target is allowlisted.
 	reqBlockedPort, err := http.NewRequestWithContext(t.Context(), http.MethodGet, blockedSrv.URL+"/mcp", nil)
 	require.NoError(t, err)
-	_, err = client.Do(reqBlockedPort)
+	blockedResp, err := client.Do(reqBlockedPort)
+	if blockedResp != nil {
+		_ = blockedResp.Body.Close()
+	}
 	require.Error(t, err)
 
 	// Private RFC 1918 and external plaintext HTTP URLs must remain blocked.
