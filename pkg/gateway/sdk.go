@@ -80,6 +80,11 @@ type ChatResult struct {
 	RetryCount        int                          `json:"retry_count,omitempty"`
 	DroppedParams     []string                     `json:"dropped_params,omitempty"`
 	CacheStatus       string                       `json:"cache_status,omitempty"`
+	CacheType         string                       `json:"cache_type,omitempty"`
+	CacheSimilarity   float64                      `json:"cache_similarity,omitempty"`
+	GuardrailAction   string                       `json:"guardrail_action,omitempty"`
+	GuardrailRedacted bool                         `json:"guardrail_redacted,omitempty"`
+	PricingStatus     string                       `json:"pricing_status,omitempty"`
 	RouteReason       string                       `json:"route_reason,omitempty"`
 	FallbackAttempted bool                         `json:"fallback_attempted,omitempty"`
 	FallbackReason    string                       `json:"fallback_reason,omitempty"`
