@@ -42,16 +42,17 @@ type RoutingHints struct {
 
 // ChatRequest specifies input parameters for a multi-turn or customized chat completion.
 type ChatRequest struct {
-	Model           string        `json:"model"`
-	Messages        []Message     `json:"messages"`
-	Temperature     *float64      `json:"temperature,omitempty"`
-	TopP            *float64      `json:"top_p,omitempty"`
-	MaxTokens       *int          `json:"max_tokens,omitempty"`
-	Stop            []string      `json:"stop,omitempty"`
-	Stream          bool          `json:"stream,omitempty"`
-	ReasoningEffort string        `json:"reasoning_effort,omitempty"` // "low", "medium", "high"
-	User            string        `json:"user,omitempty"`
-	RoutingHints    *RoutingHints `json:"routing_hints,omitempty"`
+	Model           string         `json:"model"`
+	Messages        []Message      `json:"messages"`
+	Temperature     *float64       `json:"temperature,omitempty"`
+	TopP            *float64       `json:"top_p,omitempty"`
+	MaxTokens       *int           `json:"max_tokens,omitempty"`
+	Stop            []string       `json:"stop,omitempty"`
+	Stream          bool           `json:"stream,omitempty"`
+	ReasoningEffort string         `json:"reasoning_effort,omitempty"` // "none", "minimal", "low", "medium", "high", "xhigh", "max"
+	User            string         `json:"user,omitempty"`
+	ExtraParams     map[string]any `json:"extra_params,omitempty"`
+	RoutingHints    *RoutingHints  `json:"routing_hints,omitempty"`
 }
 
 // VirtualKeyRequest specifies parameters for issuing a new Gateway Virtual API Key.
