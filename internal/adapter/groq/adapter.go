@@ -250,9 +250,8 @@ func toGroqChatRequest(model string, req *domain.CanonicalChatRequest, stream bo
 	}
 	if req.ReasoningEffort != "" {
 		if domain.IsReasoningEffortDisabled(req.ReasoningEffort) {
-			if isGroqReasoningModel(model) {
-				none := "none"
-				out.ReasoningEffort = &none
+			if effort := groqDisabledReasoningEffort(model); effort != "" {
+				out.ReasoningEffort = &effort
 			}
 		} else {
 			effort := req.ReasoningEffort
@@ -266,12 +265,21 @@ func toGroqChatRequest(model string, req *domain.CanonicalChatRequest, stream bo
 	return out
 }
 
-func isGroqReasoningModel(model string) bool {
+// groqDisabledReasoningEffort maps a disabled reasoning effort ("none"/"off"/"disabled")
+// to the minimum supported Groq wire value per model family:
+//   - openai/gpt-oss-* models only accept "low", "medium", or "high" (floor at "low")
+//   - qwen / qwq / deepseek reasoning models accept "none"
+//   - non-reasoning models omit reasoning_effort entirely
+func groqDisabledReasoningEffort(model string) string {
 	m := strings.ToLower(strings.TrimSpace(model))
-	return strings.Contains(m, "qwen") ||
-		strings.Contains(m, "deepseek") ||
-		strings.Contains(m, "gpt-oss") ||
-		strings.Contains(m, "qwq")
+	switch {
+	case strings.Contains(m, "gpt-oss"):
+		return "low"
+	case strings.Contains(m, "qwen"), strings.Contains(m, "deepseek"), strings.Contains(m, "qwq"):
+		return "none"
+	default:
+		return ""
+	}
 }
 
 func marshalGroqPayload(base any, extra map[string]any) ([]byte, error) {
