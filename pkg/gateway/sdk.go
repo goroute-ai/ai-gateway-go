@@ -356,8 +356,7 @@ func New(opts ...Option) (*Client, error) {
 		openAICompatDemo := func(provLabel, modelID, reply string) *httptest.Server {
 			return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if strings.HasSuffix(r.URL.Path, "/embeddings") {
-					w.Header().Set("Content-Type", "application/json")
-					fmt.Fprint(w, `{"object":"list","data":[{"object":"embedding","index":0,"embedding":[0.023,-0.041,0.088,0.114]}],"model":"text-embedding-3-small","usage":{"prompt_tokens":8,"total_tokens":8}}`)
+					serveOpenAIDemoEmbeddings(w, r, modelID)
 					return
 				}
 				var reqBody struct {
@@ -396,8 +395,11 @@ func New(opts ...Option) (*Client, error) {
 		}))
 		mockGemini := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if strings.HasSuffix(r.URL.Path, ":embedContent") {
-				w.Header().Set("Content-Type", "application/json")
-				fmt.Fprint(w, `{"embedding":{"values":[0.023,-0.041,0.088,0.114]}}`)
+				serveGeminiDemoEmbedContent(w, r)
+				return
+			}
+			if strings.HasSuffix(r.URL.Path, ":batchEmbedContents") {
+				serveGeminiDemoBatchEmbedContents(w, r)
 				return
 			}
 			if strings.HasSuffix(r.URL.Path, ":streamGenerateContent") {
