@@ -767,3 +767,27 @@ func TestBuildGeminiGenerationConfig_DisabledReasoningEffort(t *testing.T) {
 		assertGeminiThinkingLevel(t, "gemini-3-flash-preview effort="+effort, gem3Cfg, "MINIMAL", false)
 	}
 }
+
+func TestBuildGeminiGenerationConfig_NonThinkingModelsAndProFloor(t *testing.T) {
+	for _, model := range []string{"gemini-2.0-flash", "gemini-2.0-flash-lite", "gemini-1.5-pro"} {
+		if cfg := buildGeminiGenerationConfig(model, &domain.CanonicalChatRequest{ReasoningEffort: "none"}); cfg != nil && cfg.ThinkingConfig != nil {
+			t.Fatalf("model=%s: expected nil ThinkingConfig on reasoning_effort=none, got %+v", model, cfg.ThinkingConfig)
+		}
+		if cfg := buildGeminiGenerationConfig(model, &domain.CanonicalChatRequest{ExtraParams: map[string]any{"thinking_budget": 0}}); cfg != nil && cfg.ThinkingConfig != nil {
+			t.Fatalf("model=%s: expected nil ThinkingConfig on thinking_budget=0, got %+v", model, cfg.ThinkingConfig)
+		}
+	}
+
+	expCfg := buildGeminiGenerationConfig("gemini-2.0-flash-thinking-exp", &domain.CanonicalChatRequest{ReasoningEffort: "none"})
+	assertGeminiThinkingBudget(t, "gemini-2.0-flash-thinking-exp effort=none", expCfg, 0, false)
+
+	proZeroCfg := buildGeminiGenerationConfig("gemini-2.5-pro", &domain.CanonicalChatRequest{
+		ExtraParams: map[string]any{"thinking_budget": 0},
+	})
+	assertGeminiThinkingBudget(t, "gemini-2.5-pro thinking_budget=0", proZeroCfg, 128, false)
+
+	proSmallCfg := buildGeminiGenerationConfig("gemini-2.5-pro", &domain.CanonicalChatRequest{
+		ExtraParams: map[string]any{"thinking_budget": 64},
+	})
+	assertGeminiThinkingBudget(t, "gemini-2.5-pro thinking_budget=64", proSmallCfg, 128, true)
+}

@@ -34,6 +34,7 @@ const (
 	maxListModelPages                        = 10
 	maxGeminiBatchEmbedItems                 = 100
 	maxGeminiEmbeddingDimensions             = 16384
+	minGeminiMandatoryThinkingBudget   int32 = 128
 	maxGeminiThinkingBudget            int32 = 24576
 	maxGeminiModelIDLen                      = 128
 	maxMalformedSSEFrames                    = 5
@@ -1217,40 +1218,8 @@ func buildGeminiGenerationConfig(model string, req *domain.CanonicalChatRequest)
 	}
 
 	if effort := strings.ToLower(strings.TrimSpace(req.ReasoningEffort)); effort != "" {
-		if domain.IsReasoningEffortDisabled(effort) {
-			include := false
-			if usesGeminiThinkingLevel(model) {
-				level := providers.MINIMAL
-				cfg.ThinkingConfig = &providers.GeminiThinkingConfig{
-					IncludeThoughts: &include,
-					ThinkingLevel:   &level,
-				}
-			} else {
-				var budget int32
-				if isGeminiMandatoryThinkingModel(model) {
-					budget = 128
-				}
-				cfg.ThinkingConfig = &providers.GeminiThinkingConfig{
-					IncludeThoughts: &include,
-					ThinkingBudget:  &budget,
-				}
-			}
-			hasField = true
-		} else {
-			include := true
-			if usesGeminiThinkingLevel(model) {
-				level := mapGeminiThinkingLevel(effort)
-				cfg.ThinkingConfig = &providers.GeminiThinkingConfig{
-					IncludeThoughts: &include,
-					ThinkingLevel:   &level,
-				}
-			} else {
-				budget := mapGeminiThinkingBudget(effort)
-				cfg.ThinkingConfig = &providers.GeminiThinkingConfig{
-					IncludeThoughts: &include,
-					ThinkingBudget:  &budget,
-				}
-			}
+		if tc := buildGeminiThinkingConfigFromEffort(model, effort); tc != nil {
+			cfg.ThinkingConfig = tc
 			hasField = true
 		}
 	}
@@ -1272,12 +1241,16 @@ func buildGeminiGenerationConfig(model string, req *domain.CanonicalChatRequest)
 			cfg.FrequencyPenalty = &v
 			hasField = true
 		}
-		if !usesGeminiThinkingLevel(model) {
+		if supportsGeminiThinkingConfig(model) && !usesGeminiThinkingLevel(model) {
 			if v, ok := asInt32(req.ExtraParams["thinking_budget"]); ok && v >= 0 && v <= maxGeminiThinkingBudget {
 				include := v > 0
+				budget := v
+				if isGeminiMandatoryThinkingModel(model) && budget < minGeminiMandatoryThinkingBudget {
+					budget = minGeminiMandatoryThinkingBudget
+				}
 				cfg.ThinkingConfig = &providers.GeminiThinkingConfig{
 					IncludeThoughts: &include,
-					ThinkingBudget:  &v,
+					ThinkingBudget:  &budget,
 				}
 				hasField = true
 			}
@@ -1288,6 +1261,52 @@ func buildGeminiGenerationConfig(model string, req *domain.CanonicalChatRequest)
 		return nil
 	}
 	return cfg
+}
+
+func buildGeminiThinkingConfigFromEffort(model, effort string) *providers.GeminiThinkingConfig {
+	if domain.IsReasoningEffortDisabled(effort) {
+		if !supportsGeminiThinkingConfig(model) {
+			return nil
+		}
+		include := false
+		if usesGeminiThinkingLevel(model) {
+			level := providers.MINIMAL
+			return &providers.GeminiThinkingConfig{
+				IncludeThoughts: &include,
+				ThinkingLevel:   &level,
+			}
+		}
+		var budget int32
+		if isGeminiMandatoryThinkingModel(model) {
+			budget = minGeminiMandatoryThinkingBudget
+		}
+		return &providers.GeminiThinkingConfig{
+			IncludeThoughts: &include,
+			ThinkingBudget:  &budget,
+		}
+	}
+	include := true
+	if usesGeminiThinkingLevel(model) {
+		level := mapGeminiThinkingLevel(effort)
+		return &providers.GeminiThinkingConfig{
+			IncludeThoughts: &include,
+			ThinkingLevel:   &level,
+		}
+	}
+	budget := mapGeminiThinkingBudget(effort)
+	return &providers.GeminiThinkingConfig{
+		IncludeThoughts: &include,
+		ThinkingBudget:  &budget,
+	}
+}
+
+// supportsGeminiThinkingConfig reports whether model accepts Gemini v1beta thinkingConfig.
+// Standard Gemini 1.5 and 2.0 non-thinking models reject thinkingConfig with HTTP 400.
+func supportsGeminiThinkingConfig(model string) bool {
+	lower := strings.ToLower(strings.TrimSpace(model))
+	return strings.HasPrefix(lower, "gemini-2.5") ||
+		usesGeminiThinkingLevel(lower) ||
+		strings.Contains(lower, "-thinking")
 }
 
 // usesGeminiThinkingLevel reports whether model uses Gemini 3.x thinkingLevel

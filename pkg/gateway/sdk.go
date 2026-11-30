@@ -822,7 +822,9 @@ func WithExtraParams(params map[string]any) RequestOption {
 }
 
 // WithThinkingBudget sets ExtraParams["thinking_budget"] for models that support explicit
-// thinking token budgets (use 0 to disable thinking on models such as Gemini 2.5 Flash).
+// thinking token budgets (use 0 to disable thinking on Gemini 2.5 Flash; mandatory-thinking
+// Gemini 2.5 Pro clamps values below 128 to 128, Gemini 3.x/4.x thinkingLevel models ignore
+// thinking_budget, and non-thinking Gemini models omit thinkingConfig).
 func WithThinkingBudget(tokens int) RequestOption {
 	return func(r *ChatRequest) {
 		if tokens < 0 {
