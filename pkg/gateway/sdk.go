@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -108,6 +110,7 @@ type clientConfig struct {
 	configPath            string
 	remoteURL             string
 	apiKey                string
+	masterAdminKey        string
 	modelList             []ModelEntry
 	httpClient            *http.Client
 	demoMocksFallback     bool
@@ -127,6 +130,13 @@ type clientConfig struct {
 func WithKeyRotationSecretSink(sink KeySecretSink) Option {
 	return func(c *clientConfig) {
 		c.keyRotationSecretSink = sink
+	}
+}
+
+// WithMasterAdminKey sets an explicit Master Admin Key for an embedded gateway instead of generating an ephemeral key.
+func WithMasterAdminKey(key string) Option {
+	return func(c *clientConfig) {
+		c.masterAdminKey = strings.TrimSpace(key)
 	}
 }
 
@@ -243,6 +253,9 @@ func New(opts ...Option) (*Client, error) {
 		if cc.keyRotationSecretSink != nil {
 			return nil, fmt.Errorf("WithKeyRotationSecretSink requires an embedded gateway and cannot be combined with WithRemote")
 		}
+		if cc.masterAdminKey != "" {
+			return nil, fmt.Errorf("WithMasterAdminKey requires an embedded gateway and cannot be combined with WithRemote")
+		}
 		if len(cc.guardrailScanners) > 0 {
 			return nil, fmt.Errorf("WithGuardrailScanner requires an embedded gateway and cannot be combined with WithRemote")
 		}
@@ -268,6 +281,17 @@ func New(opts ...Option) (*Client, error) {
 	}
 	if err != nil {
 		return nil, err
+	}
+	const defaultDevMasterAdminKey = "sk-gw-master-admin-default-key-change-me"
+	if cc.masterAdminKey != "" {
+		cfg.Auth.MasterAdminKey = cc.masterAdminKey
+	} else if strings.TrimSpace(os.Getenv("GATEWAY_MASTER_ADMIN_KEY")) == "" &&
+		(strings.TrimSpace(cfg.Auth.MasterAdminKey) == "" || cfg.Auth.MasterAdminKey == defaultDevMasterAdminKey) {
+		ephemeralKey, genErr := generateEphemeralAdminKey()
+		if genErr != nil {
+			return nil, fmt.Errorf("generate embedded master admin key: %w", genErr)
+		}
+		cfg.Auth.MasterAdminKey = ephemeralKey
 	}
 	for _, mut := range cc.routerMutations {
 		if mut != nil {
@@ -1504,6 +1528,14 @@ func (c *Client) adminKey() string {
 		return c.masterKey
 	}
 	return c.apiKey
+}
+
+func generateEphemeralAdminKey() (string, error) {
+	var buf [32]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return "", err
+	}
+	return "sk-gw-admin-" + hex.EncodeToString(buf[:]), nil
 }
 
 func parseHeaderInt64(v string) int64 {

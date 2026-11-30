@@ -170,3 +170,43 @@ func TestSDKPathParametersAreEscaped(t *testing.T) {
 	assert.Equal(t, "/admin/v1/a2a/agents/..%2Fagent%2Fid/kill-switch", rawPaths[4])
 	assert.Equal(t, "/admin/v1/mcp/servers/srv%2Fid%3Fforce=true/sync", rawPaths[5])
 }
+
+func TestEmbeddedGatewayGeneratesEphemeralMasterAdminKey(t *testing.T) {
+	t.Setenv("GATEWAY_MASTER_ADMIN_KEY", "")
+
+	gw1, err := gateway.New(gateway.WithSilentLogs())
+	require.NoError(t, err)
+	defer gw1.Close()
+
+	gw2, err := gateway.New(gateway.WithSilentLogs())
+	require.NoError(t, err)
+	defer gw2.Close()
+
+	const wellKnownDefault = "sk-gw-master-admin-default-key-change-me"
+	assert.True(t, strings.HasPrefix(gw1.AdminKey(), "sk-gw-admin-"))
+	assert.GreaterOrEqual(t, len(gw1.AdminKey()), len("sk-gw-admin-")+64)
+	assert.NotEqual(t, wellKnownDefault, gw1.AdminKey())
+	assert.NotEqual(t, gw1.AdminKey(), gw2.AdminKey())
+
+	// The well-known development default key must be rejected by embedded Admin APIs.
+	defaultKeyClient := gateway.NewClient(gw1.BaseURL(), wellKnownDefault)
+	_, err = defaultKeyClient.SpendSummary(t.Context())
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "401")
+
+	// Explicit WithMasterAdminKey overrides ephemeral generation.
+	explicitKey := "sk-gw-explicit-" + strings.Repeat("a", 24)
+	gw3, err := gateway.New(gateway.WithSilentLogs(), gateway.WithMasterAdminKey(explicitKey))
+	require.NoError(t, err)
+	defer gw3.Close()
+	assert.Equal(t, explicitKey, gw3.AdminKey())
+
+	// WithMasterAdminKey must be rejected in WithRemote mode.
+	_, err = gateway.New(
+		gateway.WithSilentLogs(),
+		gateway.WithRemote("http://127.0.0.1:8080", "sk-gw-test"),
+		gateway.WithMasterAdminKey(explicitKey),
+	)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "WithMasterAdminKey")
+}
