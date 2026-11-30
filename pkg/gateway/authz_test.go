@@ -10,7 +10,6 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/pkg/gateway"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -45,20 +44,15 @@ func TestSDKWithCustomAuthenticatorAndCustomAuthorizer(t *testing.T) {
 		}),
 		gateway.WithCustomAuthenticator(gateway.CustomAuthModeOn, gateway.CustomAuthenticatorFunc(func(_ context.Context, r *http.Request) (*gateway.AuthDecision, error) {
 			if r.Header.Get("X-Custom-Token") != "valid-enterprise-token" {
-				return nil, &domain.GatewayError{
-					StatusCode: http.StatusUnauthorized,
-					Type:       domain.ErrorTypeAuthentication,
-					Code:       "invalid_custom_token",
-					Message:    "Custom token invalid",
-				}
+				return nil, gateway.NewAuthError(http.StatusUnauthorized, "invalid_custom_token", "Custom token invalid")
 			}
 			return &gateway.AuthDecision{
-				Identity: &domain.IdentityContext{
+				Identity: &gateway.Identity{
 					OrgID:            "org_default",
 					UserID:           "usr_custom_1",
 					KeyPrefix:        "custom-token",
 					AllowedEndpoints: []string{"*"},
-					KeyAllowedModels: []string{"*"},
+					AllowedModels:    []string{"*"},
 				},
 				RunPostChecks: true,
 			}, nil

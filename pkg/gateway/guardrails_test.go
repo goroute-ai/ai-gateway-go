@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/pkg/gateway"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -364,9 +363,9 @@ func TestWithGuardrailScanner_PrecedenceOrder(t *testing.T) {
 	require.NoError(t, err)
 	defer client.Close()
 
-	_, err = client.ChatMessages(context.Background(), domain.CanonicalChatRequest{
+	_, err = client.ChatWithMessages(context.Background(), gateway.ChatRequest{
 		Model: "test-model",
-		Messages: []domain.CanonicalMessage{
+		Messages: []gateway.Message{
 			{Role: "user", Content: "check weather"},
 		},
 	})

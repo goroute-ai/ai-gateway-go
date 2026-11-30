@@ -320,34 +320,34 @@ func WithSessionAffinity(ttl time.Duration, repinOnFailover bool) Option {
 // WithRoutingHints attaches per-request routing hints (region, tags, session affinity,
 // preferred deployment, priority, and hedging) mapped to `goroute_extensions`.
 func WithRoutingHints(hints RoutingHints) RequestOption {
-	return func(r *domain.CanonicalChatRequest) {
-		if r.GoRouteExtensions == nil {
-			r.GoRouteExtensions = &domain.GoRouteExtensions{}
+	return func(r *ChatRequest) {
+		if r.RoutingHints == nil {
+			r.RoutingHints = &RoutingHints{}
 		}
 		if v := strings.TrimSpace(hints.AllowedRegion); v != "" {
-			r.GoRouteExtensions.AllowedRegion = v
+			r.RoutingHints.AllowedRegion = v
 		}
 		if len(hints.Tags) > 0 {
-			r.GoRouteExtensions.Tags = append(r.GoRouteExtensions.Tags, hints.Tags...)
+			r.RoutingHints.Tags = append(r.RoutingHints.Tags, hints.Tags...)
 		}
 		if v := strings.TrimSpace(hints.SessionID); v != "" {
-			r.GoRouteExtensions.SessionID = v
+			r.RoutingHints.SessionID = v
 		}
 		if v := strings.TrimSpace(hints.PreferredDeploymentID); v != "" {
-			r.GoRouteExtensions.PreferredDeploymentID = v
+			r.RoutingHints.PreferredDeploymentID = v
 		}
 		if hints.Priority != 0 {
-			r.GoRouteExtensions.Priority = hints.Priority
+			r.RoutingHints.Priority = hints.Priority
 		}
 		if hints.HedgeAfterMs > 0 {
-			r.GoRouteExtensions.HedgeAfterMs = hints.HedgeAfterMs
+			r.RoutingHints.HedgeAfterMs = hints.HedgeAfterMs
 		}
 		if v := strings.TrimSpace(hints.RoutingStrategy); v != "" {
-			r.GoRouteExtensions.RoutingStrategy = v
+			r.RoutingHints.RoutingStrategy = v
 		}
 		if hints.DropUnsupportedParams != nil {
 			drop := *hints.DropUnsupportedParams
-			r.GoRouteExtensions.DropUnsupportedParams = &drop
+			r.RoutingHints.DropUnsupportedParams = &drop
 		}
 	}
 }
@@ -537,6 +537,7 @@ func toSDKChatRequest(req *domain.CanonicalChatRequest) ChatRequest {
 	}
 	out := ChatRequest{
 		Model:           req.Model,
+		ToolChoice:      req.ToolChoice,
 		Temperature:     req.Temperature,
 		TopP:            req.TopP,
 		MaxTokens:       req.MaxTokens,
@@ -544,14 +545,34 @@ func toSDKChatRequest(req *domain.CanonicalChatRequest) ChatRequest {
 		Stream:          req.Stream,
 		ReasoningEffort: req.ReasoningEffort,
 		User:            req.User,
+		Metadata:        maps.Clone(req.Metadata),
+		ExtraParams:     maps.Clone(req.ExtraParams),
 		Messages:        make([]Message, 0, len(req.Messages)),
+	}
+	if req.ResponseFormat != nil {
+		out.ResponseFormat = &ResponseFormat{
+			Type:       req.ResponseFormat.Type,
+			JSONSchema: maps.Clone(req.ResponseFormat.JSONSchema),
+		}
+	}
+	for _, t := range req.Tools {
+		out.Tools = append(out.Tools, Tool{
+			Type: t.Type,
+			Function: ToolFunction{
+				Name:        t.Function.Name,
+				Description: t.Function.Description,
+				Parameters:  maps.Clone(t.Function.Parameters),
+				Strict:      t.Function.Strict,
+			},
+		})
 	}
 	for _, m := range req.Messages {
 		sm := Message{
-			Role:       m.Role,
-			Content:    m.Content,
-			Name:       m.Name,
-			ToolCallID: m.ToolCallID,
+			Role:             m.Role,
+			Content:          m.Content,
+			ReasoningContent: m.ReasoningContent,
+			Name:             m.Name,
+			ToolCallID:       m.ToolCallID,
 		}
 		for _, tc := range m.ToolCalls {
 			sm.ToolCalls = append(sm.ToolCalls, ToolCall{

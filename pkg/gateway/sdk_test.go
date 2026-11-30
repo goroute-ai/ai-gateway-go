@@ -13,7 +13,6 @@ import (
 	"testing"
 
 	"github.com/alicebob/miniredis/v2"
-	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/pkg/gateway"
 )
 
@@ -146,15 +145,15 @@ func TestSDKHelpersAndFailover(t *testing.T) {
 		t.Fatalf("ListModels failed: err=%v models=%v", err, models)
 	}
 
-	// 3. Test IssueVirtualKey + WithKey + RevokeVirtualKey
-	vk, err := gw.IssueVirtualKey(ctx, domain.VirtualKey{
+	// 3. Test CreateVirtualKey + WithKey + RevokeVirtualKey
+	vk, err := gw.CreateVirtualKey(ctx, gateway.VirtualKeyRequest{
 		Name:          "test-scoped-key",
 		AllowedModels: []string{"backup-claude"},
 	})
-	if err != nil || vk.RawKey == "" {
-		t.Fatalf("IssueVirtualKey failed: %v", err)
+	if err != nil || vk.Key == "" {
+		t.Fatalf("CreateVirtualKey failed: %v", err)
 	}
-	scopedClient := gw.WithKey(vk.RawKey)
+	scopedClient := gw.WithKey(vk.Key)
 	if _, err := scopedClient.Chat(ctx, "backup-claude", "Hello"); err != nil {
 		t.Fatalf("scopedClient.Chat on allowed model failed: %v", err)
 	}
@@ -165,10 +164,10 @@ func TestSDKHelpersAndFailover(t *testing.T) {
 		t.Fatalf("expected revoked key to fail")
 	}
 
-	// 4. Test SpendSummary
-	summary, err := gw.SpendSummary(ctx)
+	// 4. Test GetSpendSummary
+	summary, err := gw.GetSpendSummary(ctx)
 	if err != nil || summary.TotalRequests < 2 {
-		t.Fatalf("SpendSummary failed: err=%v summary=%+v", err, summary)
+		t.Fatalf("GetSpendSummary failed: err=%v summary=%+v", err, summary)
 	}
 }
 
@@ -270,24 +269,24 @@ func TestSDKDataPlaneParityMethods(t *testing.T) {
 	}
 	defer client.Close()
 
-	cmpl, err := client.Completions(ctx, domain.CanonicalCompletionRequest{Model: "gpt-3.5-turbo-instruct", Prompt: domain.CompletionPrompt{Strings: []string{"hi"}}})
+	cmpl, err := client.CreateCompletion(ctx, gateway.CompletionRequest{Model: "gpt-3.5-turbo-instruct", Prompt: "hi"})
 	if err != nil || len(cmpl.Choices) != 1 || cmpl.Choices[0].Text != "completed text" {
-		t.Fatalf("Completions failed: res=%+v err=%v", cmpl, err)
+		t.Fatalf("CreateCompletion failed: res=%+v err=%v", cmpl, err)
 	}
 
-	emb, err := client.Embeddings(ctx, domain.CanonicalEmbeddingRequest{Model: "text-embedding-3-small", Input: []string{"hello"}})
+	emb, err := client.CreateEmbedding(ctx, gateway.EmbeddingRequest{Model: "text-embedding-3-small", Input: []string{"hello"}})
 	if err != nil || len(emb.Data) != 1 {
-		t.Fatalf("Embeddings failed: res=%+v err=%v", emb, err)
+		t.Fatalf("CreateEmbedding failed: res=%+v err=%v", emb, err)
 	}
 
-	mod, err := client.Moderations(ctx, domain.CanonicalModerationRequest{Model: "omni-moderation-latest", Input: []string{"safe"}})
+	mod, err := client.CreateModeration(ctx, gateway.ModerationRequest{Model: "omni-moderation-latest", Input: []string{"safe"}})
 	if err != nil || len(mod.Results) != 1 {
-		t.Fatalf("Moderations failed: res=%+v err=%v", mod, err)
+		t.Fatalf("CreateModeration failed: res=%+v err=%v", mod, err)
 	}
 
-	respOut, err := client.Responses(ctx, domain.CanonicalResponseRequest{Model: "gpt-4o", Input: json.RawMessage(`"hi"`)})
+	respOut, err := client.CreateResponse(ctx, gateway.ResponseRequest{Model: "gpt-4o", Input: "hi"})
 	if err != nil || respOut.ID != "resp_1" {
-		t.Fatalf("Responses failed: res=%+v err=%v", respOut, err)
+		t.Fatalf("CreateResponse failed: res=%+v err=%v", respOut, err)
 	}
 
 	msgOut, err := client.Messages(ctx, map[string]any{"model": "claude-sonnet-4-20250514", "max_tokens": 16})
@@ -295,23 +294,23 @@ func TestSDKDataPlaneParityMethods(t *testing.T) {
 		t.Fatalf("Messages failed: res=%+v err=%v", msgOut, err)
 	}
 
-	sttOut, err := client.AudioTranscription(ctx, gateway.AudioTranscriptionRequest{
+	sttOut, err := client.TranscribeAudio(ctx, gateway.AudioTranscriptionRequest{
 		Model:    "whisper-1",
 		FileName: "sample.wav",
 		Audio:    bytes.NewReader([]byte("RIFF-WAV")),
 	})
 	if err != nil || sttOut.Text != "hello audio" {
-		t.Fatalf("AudioTranscription failed: res=%+v err=%v", sttOut, err)
+		t.Fatalf("TranscribeAudio failed: res=%+v err=%v", sttOut, err)
 	}
 
-	ttsBytes, err := client.AudioSpeech(ctx, domain.CanonicalAudioSpeechRequest{Model: "tts-1", Input: "hi", Voice: "alloy"})
+	ttsBytes, err := client.CreateSpeech(ctx, gateway.SpeechRequest{Model: "tts-1", Input: "hi", Voice: "alloy"})
 	if err != nil || string(ttsBytes) != "ID3-AUDIO-BYTES" {
-		t.Fatalf("AudioSpeech failed: bytes=%q err=%v", string(ttsBytes), err)
+		t.Fatalf("CreateSpeech failed: bytes=%q err=%v", string(ttsBytes), err)
 	}
 
-	imgOut, err := client.Images(ctx, domain.CanonicalImageRequest{Model: "dall-e-3", Prompt: "a cat"})
+	imgOut, err := client.CreateImage(ctx, gateway.ImageGenerationRequest{Model: "dall-e-3", Prompt: "a cat"})
 	if err != nil || len(imgOut.Data) != 1 {
-		t.Fatalf("Images failed: res=%+v err=%v", imgOut, err)
+		t.Fatalf("CreateImage failed: res=%+v err=%v", imgOut, err)
 	}
 }
 
@@ -428,47 +427,47 @@ redis:
 	}
 	defer gw.Close()
 
-	vk, err := gw.IssueVirtualKey(ctx, domain.VirtualKey{
+	vk, err := gw.CreateVirtualKey(ctx, gateway.VirtualKeyRequest{
 		Name:          "stream-parity-key",
 		AllowedModels: []string{"fast", "instruct"},
 	})
 	if err != nil {
-		t.Fatalf("IssueVirtualKey: %v", err)
+		t.Fatalf("CreateVirtualKey: %v", err)
 	}
 
-	scoped := gw.WithKey(vk.RawKey)
+	scoped := gw.WithKey(vk.Key)
 	defer scoped.Close()
 
-	// 1. StreamCompletions
+	// 1. StreamCompletion
 	var cmplDeltas []string
-	cmplOut, err := scoped.StreamCompletions(ctx, domain.CanonicalCompletionRequest{
+	cmplOut, err := scoped.StreamCompletion(ctx, gateway.CompletionRequest{
 		Model:  "instruct",
-		Prompt: domain.CompletionPrompt{Strings: []string{"Say hi"}},
+		Prompt: "Say hi",
 	}, func(delta string) error {
 		cmplDeltas = append(cmplDeltas, delta)
 		return nil
 	})
 	if err != nil {
-		t.Fatalf("StreamCompletions failed: %v", err)
+		t.Fatalf("StreamCompletion failed: %v", err)
 	}
 	if len(cmplOut.Choices) != 1 || cmplOut.Choices[0].Text != "Stream parity ok" || len(cmplDeltas) != 2 {
-		t.Fatalf("unexpected StreamCompletions result: %+v deltas=%v", cmplOut, cmplDeltas)
+		t.Fatalf("unexpected StreamCompletion result: %+v deltas=%v", cmplOut, cmplDeltas)
 	}
 
-	// 2. StreamResponses
+	// 2. StreamResponse
 	var respDeltas []string
-	respOut, err := scoped.StreamResponses(ctx, domain.CanonicalResponseRequest{
+	respOut, err := scoped.StreamResponse(ctx, gateway.ResponseRequest{
 		Model: "fast",
-		Input: json.RawMessage(`"Say hi"`),
+		Input: "Say hi",
 	}, func(delta string) error {
 		respDeltas = append(respDeltas, delta)
 		return nil
 	})
 	if err != nil {
-		t.Fatalf("StreamResponses failed: %v", err)
+		t.Fatalf("StreamResponse failed: %v", err)
 	}
 	if respOut == nil || respOut.Status != "completed" || strings.Join(respDeltas, "") != "Stream parity ok" {
-		t.Fatalf("unexpected StreamResponses result: %+v deltas=%v", respOut, respDeltas)
+		t.Fatalf("unexpected StreamResponse result: %+v deltas=%v", respOut, respDeltas)
 	}
 
 	// 3. StreamMessages
@@ -509,15 +508,15 @@ func TestWithKeyCloseDoesNotShutDownParent(t *testing.T) {
 	}
 	defer parent.Close()
 
-	vk, err := parent.IssueVirtualKey(ctx, domain.VirtualKey{
+	vk, err := parent.CreateVirtualKey(ctx, gateway.VirtualKeyRequest{
 		Name:          "scoped-borrowed-key",
 		AllowedModels: []string{"fast"},
 	})
-	if err != nil || vk.RawKey == "" {
-		t.Fatalf("IssueVirtualKey failed: %v", err)
+	if err != nil || vk.Key == "" {
+		t.Fatalf("CreateVirtualKey failed: %v", err)
 	}
 
-	child := parent.WithKey(vk.RawKey)
+	child := parent.WithKey(vk.Key)
 	if _, err := child.Chat(ctx, "fast", "Hello from child before Close"); err != nil {
 		t.Fatalf("child.Chat failed before Close: %v", err)
 	}
@@ -586,16 +585,16 @@ auth:
 	defer gw.Close()
 
 	// Issue a virtual key with wildcard endpoint access for data-plane tests
-	dpKey, err := gw.IssueVirtualKey(ctx, domain.VirtualKey{
+	dpKey, err := gw.CreateVirtualKey(ctx, gateway.VirtualKeyRequest{
 		Name:             "sdk-dp-wildcard",
 		OrgID:            "org_default",
 		AllowedModels:    []string{"*"},
 		AllowedEndpoints: []string{"*"},
 	})
-	if err != nil || dpKey.RawKey == "" {
-		t.Fatalf("IssueVirtualKey(dpKey) failed: %v", err)
+	if err != nil || dpKey.Key == "" {
+		t.Fatalf("CreateVirtualKey(dpKey) failed: %v", err)
 	}
-	dpClient := gw.WithKey(dpKey.RawKey)
+	dpClient := gw.WithKey(dpKey.Key)
 
 	// 1. Files round-trip
 	batchPayload := []byte(`{"custom_id":"req-1","method":"POST","url":"/v1/chat/completions","body":{"model":"gpt-4o-mini","messages":[{"role":"user","content":"hi"}]}}` + "\n")
@@ -797,7 +796,7 @@ auth:
 		t.Fatalf("expected user id, got %+v", userCreated)
 	}
 
-	vk, err := gw.IssueVirtualKey(ctx, domain.VirtualKey{
+	vk, err := gw.CreateVirtualKey(ctx, gateway.VirtualKeyRequest{
 		Name:             "lifecycle-key",
 		OrgID:            "org_default",
 		TeamID:           teamID,
@@ -805,8 +804,8 @@ auth:
 		AllowedModels:    []string{"gpt-4o-mini"},
 		AllowedEndpoints: []string{"/v1/chat/completions"},
 	})
-	if err != nil || vk.RawKey == "" {
-		t.Fatalf("IssueVirtualKey failed: %v", err)
+	if err != nil || vk.Key == "" {
+		t.Fatalf("CreateVirtualKey failed: %v", err)
 	}
 
 	// UpdateTeam
@@ -833,10 +832,10 @@ auth:
 
 	// RotateVirtualKey: new key works, old key fails
 	rotated, err := gw.RotateVirtualKey(ctx, vk.ID)
-	if err != nil || rotated.RawKey == "" || rotated.RawKey == vk.RawKey {
+	if err != nil || rotated.RawKey == "" || rotated.RawKey == vk.Key {
 		t.Fatalf("RotateVirtualKey failed: rotated=%+v err=%v", rotated, err)
 	}
-	if _, err := gw.WithKey(vk.RawKey).Chat(ctx, "gpt-4o-mini", "old key"); err == nil {
+	if _, err := gw.WithKey(vk.Key).Chat(ctx, "gpt-4o-mini", "old key"); err == nil {
 		t.Fatal("expected old rotated key to fail")
 	}
 	if _, err := gw.WithKey(rotated.RawKey).Chat(ctx, "gpt-4o-mini", "new key"); err != nil {
@@ -900,17 +899,17 @@ func TestSDK_RealtimeSession(t *testing.T) {
 	}
 	defer gw.Close()
 
-	vk, err := gw.IssueVirtualKey(ctx, domain.VirtualKey{
+	vk, err := gw.CreateVirtualKey(ctx, gateway.VirtualKeyRequest{
 		Name:             "realtime-sdk-key",
 		OrgID:            "org_default",
 		AllowedModels:    []string{"*"},
 		AllowedEndpoints: []string{"*"},
 	})
 	if err != nil {
-		t.Fatalf("IssueVirtualKey: %v", err)
+		t.Fatalf("CreateVirtualKey: %v", err)
 	}
 
-	sess, err := gw.WithKey(vk.RawKey).ConnectRealtime(ctx, "gpt-4o-realtime-preview")
+	sess, err := gw.WithKey(vk.Key).ConnectRealtime(ctx, "gpt-4o-realtime-preview")
 	if err != nil {
 		t.Fatalf("ConnectRealtime failed: %v", err)
 	}
@@ -1011,16 +1010,16 @@ func TestSDK_PureSDKModalityAndFinOpsWrappers(t *testing.T) {
 	}
 	defer gw.Close()
 
-	vk, err := gw.IssueVirtualKey(ctx, domain.VirtualKey{
+	vk, err := gw.CreateVirtualKey(ctx, gateway.VirtualKeyRequest{
 		Name:             "pure-sdk-key",
 		OrgID:            "org_default",
 		AllowedModels:    []string{"*"},
 		AllowedEndpoints: []string{"*"},
 	})
 	if err != nil {
-		t.Fatalf("IssueVirtualKey: %v", err)
+		t.Fatalf("CreateVirtualKey: %v", err)
 	}
-	client := gw.WithKey(vk.RawKey)
+	client := gw.WithKey(vk.Key)
 
 	emb, err := client.CreateEmbedding(ctx, gateway.EmbeddingRequest{
 		Model: "text-embedding-3-small",

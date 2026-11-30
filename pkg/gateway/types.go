@@ -5,13 +5,14 @@ import (
 	"time"
 )
 
-// Message represents a single chat turn in a ChatRequest.
+// Message represents a single chat turn in a ChatRequest or ChatResponse.
 type Message struct {
-	Role       string     `json:"role"` // "system", "user", "assistant", "tool"
-	Content    string     `json:"content"`
-	Name       string     `json:"name,omitempty"`
-	ToolCallID string     `json:"tool_call_id,omitempty"`
-	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
+	Role             string     `json:"role"` // "system", "user", "assistant", "tool"
+	Content          string     `json:"content"`
+	ReasoningContent string     `json:"reasoning_content,omitempty"`
+	Name             string     `json:"name,omitempty"`
+	ToolCallID       string     `json:"tool_call_id,omitempty"`
+	ToolCalls        []ToolCall `json:"tool_calls,omitempty"`
 }
 
 // ToolCall represents a tool invocation requested by the model.
@@ -25,6 +26,99 @@ type ToolCall struct {
 type FunctionCall struct {
 	Name      string `json:"name"`
 	Arguments string `json:"arguments"`
+}
+
+// ToolFunction describes a callable function tool definition in a ChatRequest.
+type ToolFunction struct {
+	Name        string         `json:"name"`
+	Description string         `json:"description,omitempty"`
+	Parameters  map[string]any `json:"parameters,omitempty"`
+	Strict      bool           `json:"strict,omitempty"`
+}
+
+// Tool represents a callable tool exposed to the model in a ChatRequest.
+type Tool struct {
+	Type     string       `json:"type"` // "function"
+	Function ToolFunction `json:"function"`
+}
+
+// ResponseFormat constrains the structured output format returned by the model.
+type ResponseFormat struct {
+	Type       string         `json:"type"` // "text", "json_object", "json_schema"
+	JSONSchema map[string]any `json:"json_schema,omitempty"`
+}
+
+// ChatChoice represents a single completion candidate returned by `/v1/chat/completions`.
+type ChatChoice struct {
+	Index        int     `json:"index"`
+	Message      Message `json:"message"`
+	FinishReason string  `json:"finish_reason,omitempty"`
+}
+
+// ChatResponse holds the raw decoded response envelope from `/v1/chat/completions`.
+type ChatResponse struct {
+	ID       string            `json:"id"`
+	Object   string            `json:"object,omitempty"`
+	Created  int64             `json:"created,omitempty"`
+	Model    string            `json:"model"`
+	Provider string            `json:"provider,omitempty"`
+	Choices  []ChatChoice      `json:"choices"`
+	Usage    UsageInfo         `json:"usage"`
+	Metadata map[string]string `json:"metadata,omitempty"`
+}
+
+// MCPRPCError represents an error object inside an MCP JSON-RPC 2.0 response.
+type MCPRPCError struct {
+	Code    int            `json:"code"`
+	Message string         `json:"message"`
+	Data    map[string]any `json:"data,omitempty"`
+}
+
+// Error formats MCPRPCError as a standard Go error string.
+func (e *MCPRPCError) Error() string {
+	if e == nil {
+		return ""
+	}
+	return "MCP JSON-RPC error: " + e.Message
+}
+
+// MCPResponse represents a JSON-RPC 2.0 response returned by `/mcp` endpoints.
+type MCPResponse struct {
+	JSONRPC string       `json:"jsonrpc"`
+	ID      any          `json:"id,omitempty"`
+	Result  any          `json:"result,omitempty"`
+	Error   *MCPRPCError `json:"error,omitempty"`
+}
+
+// CompletionRequest configures a legacy text completion via `POST /v1/completions`.
+type CompletionRequest struct {
+	Model        string        `json:"model"`
+	Prompt       any           `json:"prompt"` // string or []string
+	MaxTokens    *int          `json:"max_tokens,omitempty"`
+	Temperature  *float64      `json:"temperature,omitempty"`
+	TopP         *float64      `json:"top_p,omitempty"`
+	Stop         []string      `json:"stop,omitempty"`
+	Stream       bool          `json:"stream,omitempty"`
+	User         string        `json:"user,omitempty"`
+	RoutingHints *RoutingHints `json:"goroute_extensions,omitempty"`
+}
+
+// CompletionChoice represents one generated text choice from `/v1/completions`.
+type CompletionChoice struct {
+	Index        int    `json:"index"`
+	Text         string `json:"text"`
+	FinishReason string `json:"finish_reason,omitempty"`
+}
+
+// CompletionResponse holds the response from `POST /v1/completions`.
+type CompletionResponse struct {
+	ID       string             `json:"id"`
+	Object   string             `json:"object,omitempty"`
+	Created  int64              `json:"created,omitempty"`
+	Model    string             `json:"model"`
+	Provider string             `json:"provider,omitempty"`
+	Choices  []CompletionChoice `json:"choices"`
+	Usage    UsageInfo          `json:"usage"`
 }
 
 // RoutingHints specifies per-request routing constraints and preferences mapped to
@@ -42,32 +136,47 @@ type RoutingHints struct {
 
 // ChatRequest specifies input parameters for a multi-turn or customized chat completion.
 type ChatRequest struct {
-	Model           string         `json:"model"`
-	Messages        []Message      `json:"messages"`
-	Temperature     *float64       `json:"temperature,omitempty"`
-	TopP            *float64       `json:"top_p,omitempty"`
-	MaxTokens       *int           `json:"max_tokens,omitempty"`
-	Stop            []string       `json:"stop,omitempty"`
-	Stream          bool           `json:"stream,omitempty"`
-	ReasoningEffort string         `json:"reasoning_effort,omitempty"` // "none", "minimal", "low", "medium", "high", "xhigh", "max"
-	User            string         `json:"user,omitempty"`
-	ExtraParams     map[string]any `json:"extra_params,omitempty"`
-	RoutingHints    *RoutingHints  `json:"routing_hints,omitempty"`
+	Model           string            `json:"model"`
+	Messages        []Message         `json:"messages"`
+	Tools           []Tool            `json:"tools,omitempty"`
+	ToolChoice      any               `json:"tool_choice,omitempty"`
+	Temperature     *float64          `json:"temperature,omitempty"`
+	TopP            *float64          `json:"top_p,omitempty"`
+	MaxTokens       *int              `json:"max_tokens,omitempty"`
+	Stop            []string          `json:"stop,omitempty"`
+	Stream          bool              `json:"stream,omitempty"`
+	ResponseFormat  *ResponseFormat   `json:"response_format,omitempty"`
+	ReasoningEffort string            `json:"reasoning_effort,omitempty"` // "none", "minimal", "low", "medium", "high", "xhigh", "max"
+	User            string            `json:"user,omitempty"`
+	Metadata        map[string]string `json:"metadata,omitempty"`
+	ExtraParams     map[string]any    `json:"extra_params,omitempty"`
+	RoutingHints    *RoutingHints     `json:"routing_hints,omitempty"`
 }
 
 // VirtualKeyRequest specifies parameters for issuing a new Gateway Virtual API Key.
+// Allowlist slices use tri-state semantics: nil inherits parent scope, []string{} denies all.
 type VirtualKeyRequest struct {
-	Name               string   `json:"name"`
-	OrgID              string   `json:"org_id,omitempty"`
-	TeamID             string   `json:"team_id,omitempty"`
-	UserID             string   `json:"user_id,omitempty"`
-	Role               string   `json:"role,omitempty"` // "org_admin", "team_admin", "developer", "service_account"
-	MaxBudgetMicros    int64    `json:"max_budget_micros,omitempty"`
-	RPMLimit           int      `json:"rpm_limit,omitempty"`
-	TPMLimit           int      `json:"tpm_limit,omitempty"`
-	AllowedModels      []string `json:"allowed_models,omitempty"`
-	MinPriorityRank    int      `json:"min_priority_rank,omitempty"`
-	AllowedRoutingTags []string `json:"allowed_routing_tags,omitempty"`
+	Name                  string            `json:"name"`
+	OrgID                 string            `json:"org_id,omitempty"`
+	TeamID                string            `json:"team_id,omitempty"`
+	ProjectID             string            `json:"project_id,omitempty"`
+	UserID                string            `json:"user_id,omitempty"`
+	Role                  string            `json:"role,omitempty"` // "org_admin", "team_admin", "developer", "service_account"
+	MaxBudgetMicros       int64             `json:"max_budget_micros,omitempty"`
+	BudgetResetPeriod     string            `json:"budget_reset_period,omitempty"`
+	RPMLimit              int               `json:"rpm_limit,omitempty"`
+	TPMLimit              int               `json:"tpm_limit,omitempty"`
+	MaxConcurrentRequests int               `json:"max_concurrent_requests,omitempty"`
+	AllowedModels         []string          `json:"allowed_models,omitempty"`
+	AllowedEndpoints      []string          `json:"allowed_endpoints,omitempty"`
+	AllowedMCPServers     []string          `json:"allowed_mcp_servers"`
+	AllowedMCPTools       []string          `json:"allowed_mcp_tools"`
+	AllowedMCPToolsets    []string          `json:"allowed_mcp_toolsets"`
+	AllowedA2AAgents      []string          `json:"allowed_a2a_agents"`
+	AllowedClientApps     []string          `json:"allowed_client_apps"`
+	MinPriorityRank       int               `json:"min_priority_rank,omitempty"`
+	AllowedRoutingTags    []string          `json:"allowed_routing_tags,omitempty"`
+	Metadata              map[string]string `json:"metadata,omitempty"`
 }
 
 // VirtualKeyInfo holds information about an issued virtual API key.
@@ -78,10 +187,14 @@ type VirtualKeyInfo struct {
 	Name               string   `json:"name"`
 	Role               string   `json:"role"`
 	OrgID              string   `json:"org_id"`
+	TeamID             string   `json:"team_id,omitempty"`
+	ProjectID          string   `json:"project_id,omitempty"`
+	UserID             string   `json:"user_id,omitempty"`
 	MaxBudgetMicros    int64    `json:"max_budget_micros"`
 	RPMLimit           int      `json:"rpm_limit"`
 	TPMLimit           int      `json:"tpm_limit"`
 	AllowedModels      []string `json:"allowed_models"`
+	AllowedEndpoints   []string `json:"allowed_endpoints,omitempty"`
 	MinPriorityRank    int      `json:"min_priority_rank,omitempty"`
 	AllowedRoutingTags []string `json:"allowed_routing_tags,omitempty"`
 	IsActive           bool     `json:"is_active"`
