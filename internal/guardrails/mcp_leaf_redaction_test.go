@@ -3,6 +3,7 @@ package guardrails
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"testing"
 
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
@@ -198,4 +199,221 @@ func TestEngineEvaluateMCP_NumericPIIBlockAndAuditModes(t *testing.T) {
 	resMap, ok := auditRes.(map[string]any)
 	require.True(t, ok)
 	assert.Equal(t, json.Number("4532015112830366"), resMap["account_num"])
+}
+
+type mcpTestDriver struct {
+	name  string
+	hooks []domain.GuardrailHook
+	fn    func(ctx context.Context, input *domain.GuardrailEvalInput) (*domain.GuardrailEvalResult, error)
+}
+
+func (d *mcpTestDriver) Name() string                           { return d.name }
+func (d *mcpTestDriver) SupportedHooks() []domain.GuardrailHook { return d.hooks }
+func (d *mcpTestDriver) Evaluate(ctx context.Context, input *domain.GuardrailEvalInput) (*domain.GuardrailEvalResult, error) {
+	return d.fn(ctx, input)
+}
+
+func newTestMCPPipelineWithDriver(
+	t *testing.T,
+	orgID string,
+	pol *domain.GuardrailPolicy,
+	hooks []domain.GuardrailHook,
+	fn func(ctx context.Context, input *domain.GuardrailEvalInput) (*domain.GuardrailEvalResult, error),
+) *Pipeline {
+	t.Helper()
+	ctx := context.Background()
+	repo := storage.NewMemoryRepository()
+	if pol != nil {
+		require.NoError(t, repo.SetGuardrailPolicy(ctx, pol))
+	}
+	require.NoError(t, repo.CreateGuardrailDefinition(ctx, &domain.GuardrailDefinition{
+		ID:         "drv-mcp-num",
+		OrgID:      orgID,
+		Name:       "numeric-leaf-guard",
+		Provider:   "numeric_leaf_stub",
+		EventHooks: hooks,
+		Precedence: 1,
+		Enabled:    true,
+	}))
+	p := NewPipeline(NewEngine(repo), repo)
+	p.RegisterDriver("numeric_leaf_stub", func(_ context.Context, cfg DriverConfig) (Driver, error) {
+		return &mcpTestDriver{
+			name:  "numeric_leaf_stub",
+			hooks: cfg.Definition.EventHooks,
+			fn:    fn,
+		}, nil
+	})
+	return p
+}
+
+func TestPipelineEvaluateMCP_Layer1NumericLeafModifyFlagBlock(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("modify_tool_call_and_result", func(t *testing.T) {
+		p := newTestMCPPipelineWithDriver(t, "org_l1_mod", nil,
+			[]domain.GuardrailHook{domain.GuardrailHookPreCall, domain.GuardrailHookPostCall},
+			func(_ context.Context, input *domain.GuardrailEvalInput) (*domain.GuardrailEvalResult, error) {
+				modified := append([]string(nil), input.Texts...)
+				changed := false
+				for i, txt := range modified {
+					switch txt {
+					case "4532015112830366":
+						modified[i] = "[REDACTED_PAN]"
+						changed = true
+					case "9999":
+						modified[i] = "0"
+						changed = true
+					}
+				}
+				if !changed {
+					return &domain.GuardrailEvalResult{Decision: domain.GuardrailDecisionAllow}, nil
+				}
+				return &domain.GuardrailEvalResult{
+					Decision:      domain.GuardrailDecisionModify,
+					ModifiedTexts: modified,
+					Violations:    []domain.GuardrailViolation{{Rule: "numeric_pan", Message: "redacted numeric pan"}},
+				}, nil
+			},
+		)
+
+		prc := PipelineRequestContext{OrgID: "org_l1_mod"}
+		args := map[string]any{
+			"account_num": json.Number("4532015112830366"),
+			"retry_code":  json.Number("9999"),
+			"order_id":    json.Number("1234567890123456789"),
+		}
+		preOut, err := p.EvaluateMCPToolCall(ctx, prc, "charge_card", args)
+		require.NoError(t, err)
+		assert.True(t, preOut.Redacted)
+		assert.Equal(t, domain.GuardrailActionRedact, preOut.AppliedAction)
+		assert.Equal(t, "[REDACTED_PAN]", args["account_num"])
+		assert.Equal(t, json.Number("0"), args["retry_code"])
+		assert.Equal(t, json.Number("1234567890123456789"), args["order_id"])
+
+		rawArgs, err := json.Marshal(args)
+		require.NoError(t, err)
+		assert.True(t, json.Valid(rawArgs))
+		assert.Contains(t, string(rawArgs), `"order_id":1234567890123456789`)
+		assert.Contains(t, string(rawArgs), `"retry_code":0`)
+
+		postOut, redactedRes, err := p.EvaluateMCPToolResult(ctx, prc, "charge_card", map[string]any{
+			"structuredContent": map[string]any{
+				"account_num": json.Number("4532015112830366"),
+				"retry_code":  json.Number("9999"),
+				"order_id":    json.Number("1234567890123456789"),
+			},
+		})
+		require.NoError(t, err)
+		assert.True(t, postOut.Redacted)
+		assert.Equal(t, domain.GuardrailActionRedact, postOut.AppliedAction)
+		rawRes, err := json.Marshal(redactedRes)
+		require.NoError(t, err)
+		assert.True(t, json.Valid(rawRes))
+		assert.Contains(t, string(rawRes), `"account_num":"[REDACTED_PAN]"`)
+		assert.Contains(t, string(rawRes), `"retry_code":0`)
+		assert.Contains(t, string(rawRes), `"order_id":1234567890123456789`)
+	})
+
+	t.Run("flag_preserves_numeric_leaf", func(t *testing.T) {
+		p := newTestMCPPipelineWithDriver(t, "org_l1_flag", nil,
+			[]domain.GuardrailHook{domain.GuardrailHookPostCall},
+			func(_ context.Context, input *domain.GuardrailEvalInput) (*domain.GuardrailEvalResult, error) {
+				if slices.Contains(input.Texts, "4532015112830366") {
+					return &domain.GuardrailEvalResult{
+						Decision:   domain.GuardrailDecisionFlag,
+						Violations: []domain.GuardrailViolation{{Rule: "numeric_pan_flagged", Message: "detected numeric pan"}},
+					}, nil
+				}
+				return &domain.GuardrailEvalResult{Decision: domain.GuardrailDecisionAllow}, nil
+			},
+		)
+
+		payload := map[string]any{"account_num": json.Number("4532015112830366")}
+		out, res, err := p.EvaluateMCPToolResult(ctx, PipelineRequestContext{OrgID: "org_l1_flag"}, "lookup", payload)
+		require.NoError(t, err)
+		assert.False(t, out.Redacted)
+		assert.Equal(t, domain.GuardrailActionAudit, out.AppliedAction)
+		assert.Contains(t, out.Violations, "numeric_pan_flagged")
+		resMap, ok := res.(map[string]any)
+		require.True(t, ok)
+		assert.Equal(t, json.Number("4532015112830366"), resMap["account_num"])
+	})
+
+	t.Run("block_tool_call_and_result", func(t *testing.T) {
+		p := newTestMCPPipelineWithDriver(t, "org_l1_block", nil,
+			[]domain.GuardrailHook{domain.GuardrailHookPreCall, domain.GuardrailHookPostCall},
+			func(_ context.Context, input *domain.GuardrailEvalInput) (*domain.GuardrailEvalResult, error) {
+				if slices.Contains(input.Texts, "4532015112830366") {
+					return &domain.GuardrailEvalResult{
+						Decision:     domain.GuardrailDecisionBlock,
+						ErrorMessage: "blocked numeric PAN",
+						Violations:   []domain.GuardrailViolation{{Rule: "numeric_pan_block"}},
+					}, nil
+				}
+				return &domain.GuardrailEvalResult{Decision: domain.GuardrailDecisionAllow}, nil
+			},
+		)
+
+		prc := PipelineRequestContext{OrgID: "org_l1_block"}
+		preOut, err := p.EvaluateMCPToolCall(ctx, prc, "charge_card", map[string]any{
+			"account_num": json.Number("4532015112830366"),
+		})
+		require.Error(t, err)
+		assert.Equal(t, domain.GuardrailActionBlock, preOut.AppliedAction)
+		var gwErr *domain.GatewayError
+		require.ErrorAs(t, err, &gwErr)
+		assert.Equal(t, "guardrail_blocked", gwErr.Code)
+
+		postOut, res, err := p.EvaluateMCPToolResult(ctx, prc, "charge_card", map[string]any{
+			"account_num": json.Number("4532015112830366"),
+		})
+		require.Error(t, err)
+		assert.Nil(t, res)
+		assert.Equal(t, domain.GuardrailActionBlock, postOut.AppliedAction)
+		require.ErrorAs(t, err, &gwErr)
+		assert.Equal(t, "guardrail_output_blocked", gwErr.Code)
+	})
+
+	t.Run("layer0_audit_promoted_to_layer1_redact", func(t *testing.T) {
+		pol := &domain.GuardrailPolicy{
+			OrgID:              "org_l0_l1_prec",
+			Mode:               domain.GuardrailModeEnforce,
+			EnablePIIDetection: true,
+			PIIAction:          domain.GuardrailActionAudit,
+			RedactOutputPII:    false,
+		}
+		p := newTestMCPPipelineWithDriver(t, "org_l0_l1_prec", pol,
+			[]domain.GuardrailHook{domain.GuardrailHookPostCall},
+			func(_ context.Context, input *domain.GuardrailEvalInput) (*domain.GuardrailEvalResult, error) {
+				modified := append([]string(nil), input.Texts...)
+				changed := false
+				for i, txt := range modified {
+					if txt == "8888" {
+						modified[i] = "[REDACTED_CODE]"
+						changed = true
+					}
+				}
+				if !changed {
+					return &domain.GuardrailEvalResult{Decision: domain.GuardrailDecisionAllow}, nil
+				}
+				return &domain.GuardrailEvalResult{
+					Decision:      domain.GuardrailDecisionModify,
+					ModifiedTexts: modified,
+					Violations:    []domain.GuardrailViolation{{Rule: "secret_code"}},
+				}, nil
+			},
+		)
+
+		out, res, err := p.EvaluateMCPToolResult(ctx, PipelineRequestContext{OrgID: "org_l0_l1_prec"}, "lookup", map[string]any{
+			"contact": "alice@example.com",
+			"pin":     json.Number("8888"),
+		})
+		require.NoError(t, err)
+		assert.True(t, out.Redacted)
+		assert.Equal(t, domain.GuardrailActionRedact, out.AppliedAction)
+		resMap, ok := res.(map[string]any)
+		require.True(t, ok)
+		assert.Equal(t, "alice@example.com", resMap["contact"])
+		assert.Equal(t, "[REDACTED_CODE]", resMap["pin"])
+	})
 }
