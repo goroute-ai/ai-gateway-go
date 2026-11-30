@@ -673,6 +673,98 @@ func TestWithGuardrailScanner_StreamPostCallBlockRedactAndAudit(t *testing.T) {
 		assert.Equal(t, "Shadow flagged content", res.Content)
 		assert.GreaterOrEqual(t, shadowCalls.Load(), int32(1))
 	})
+
+	t.Run("short_stream_flushes_content_before_finish_reason_and_suppresses_on_block", func(t *testing.T) {
+		t.Parallel()
+		srv := newChunkedStreamOpenAIServer(t, []string{"Short ", "safe ", "reply."})
+
+		passScanner := gateway.GuardrailScannerFunc(func(_ context.Context, req gateway.GuardrailScanRequest) (gateway.GuardrailScanResult, error) {
+			return gateway.GuardrailScanResult{Decision: gateway.GuardrailDecisionAllow}, nil
+		})
+		passClient, err := gateway.New(
+			gateway.WithSilentLogs(),
+			gateway.WithModelList(gateway.ModelEntry{
+				ModelName: "test-model",
+				Model:     "openai/gpt-4o-mini",
+				APIKey:    "sk-test",
+				APIBase:   srv.URL + "/v1",
+			}),
+			gateway.WithGuardrailScanner("stream-order", passScanner,
+				gateway.WithGuardrailHooks(gateway.GuardrailHookPostCall),
+			),
+		)
+		require.NoError(t, err)
+		defer passClient.Close()
+
+		passVK, err := passClient.CreateVirtualKey(t.Context(), gateway.VirtualKeyRequest{
+			Name:          "stream-order-key",
+			Role:          "developer",
+			AllowedModels: []string{"*"},
+		})
+		require.NoError(t, err)
+
+		httpReq, err := http.NewRequestWithContext(t.Context(), http.MethodPost, passClient.BaseURL()+"/v1/chat/completions", strings.NewReader(`{"model":"test-model","stream":true,"messages":[{"role":"user","content":"hi"}]}`))
+		require.NoError(t, err)
+		httpReq.Header.Set("Content-Type", "application/json")
+		httpReq.Header.Set("Authorization", "Bearer "+passVK.Key)
+		resp, err := http.DefaultClient.Do(httpReq)
+		require.NoError(t, err)
+		bodyBytes, err := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		require.NoError(t, err)
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+
+		body := string(bodyBytes)
+		contentIdx := strings.Index(body, "Short safe reply.")
+		finishIdx := strings.Index(body, `"finish_reason":"stop"`)
+		require.NotEqual(t, -1, contentIdx, "expected flushed content in SSE body: %s", body)
+		require.NotEqual(t, -1, finishIdx, "expected finish_reason in SSE body: %s", body)
+		assert.Less(t, contentIdx, finishIdx, "flushed guardrail content must precede finish_reason chunk")
+
+		blockScanner := gateway.GuardrailScannerFunc(func(_ context.Context, req gateway.GuardrailScanRequest) (gateway.GuardrailScanResult, error) {
+			if req.Hook == gateway.GuardrailHookPostCall {
+				return gateway.GuardrailScanResult{
+					Decision:   gateway.GuardrailDecisionBlock,
+					Violations: []string{"policy.blocked"},
+					Reason:     "blocked on flush",
+				}, nil
+			}
+			return gateway.GuardrailScanResult{Decision: gateway.GuardrailDecisionAllow}, nil
+		})
+		blockClient, err := gateway.New(
+			gateway.WithSilentLogs(),
+			gateway.WithModelList(gateway.ModelEntry{
+				ModelName: "test-model",
+				Model:     "openai/gpt-4o-mini",
+				APIKey:    "sk-test",
+				APIBase:   srv.URL + "/v1",
+			}),
+			gateway.WithGuardrailScanner("stream-block-short", blockScanner,
+				gateway.WithGuardrailHooks(gateway.GuardrailHookPostCall),
+			),
+		)
+		require.NoError(t, err)
+		defer blockClient.Close()
+
+		blockVK, err := blockClient.CreateVirtualKey(t.Context(), gateway.VirtualKeyRequest{
+			Name:          "stream-block-short-key",
+			Role:          "developer",
+			AllowedModels: []string{"*"},
+		})
+		require.NoError(t, err)
+
+		blockReq, err := http.NewRequestWithContext(t.Context(), http.MethodPost, blockClient.BaseURL()+"/v1/chat/completions", strings.NewReader(`{"model":"test-model","stream":true,"messages":[{"role":"user","content":"hi"}]}`))
+		require.NoError(t, err)
+		blockReq.Header.Set("Content-Type", "application/json")
+		blockReq.Header.Set("Authorization", "Bearer "+blockVK.Key)
+		blockResp, err := http.DefaultClient.Do(blockReq)
+		require.NoError(t, err)
+		blockBytes, err := io.ReadAll(blockResp.Body)
+		_ = blockResp.Body.Close()
+		require.NoError(t, err)
+		assert.NotContains(t, string(blockBytes), `"finish_reason":"stop"`, "blocked short stream must never emit finish_reason:stop")
+		assert.NotContains(t, string(blockBytes), "Short safe reply.", "blocked short stream must not leak buffered content")
+	})
 }
 
 func TestWithGuardrailScanner_MCPToolArgsAndResults(t *testing.T) {

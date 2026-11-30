@@ -312,6 +312,59 @@ func TestPreRouterTargetGroupEnforcesAllowedModelsRBAC(t *testing.T) {
 	assert.Contains(t, err.Error(), "403")
 }
 
+func TestPreRouterTargetGroupEnforcesCustomAuthorizer(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	gw, err := gateway.New(
+		gateway.WithSilentLogs(),
+		gateway.WithDemoMocksIfEnvMissing(),
+		gateway.WithModelList(
+			gateway.ModelEntry{ModelName: "cheap-tier", Model: "openai/gpt-4.1-mini"},
+			gateway.ModelEntry{ModelName: "restricted-tier", Model: "anthropic/claude-sonnet-4-20250514"},
+		),
+		gateway.WithPreRouter("policy-route", gateway.PreRouterFunc(func(_ context.Context, _ string, req gateway.ChatRequest) (string, string, float64, error) {
+			for _, m := range req.Messages {
+				if strings.Contains(strings.ToLower(m.Content), "restricted") {
+					return "restricted-tier", "rule:restricted", 0.9, nil
+				}
+			}
+			return "cheap-tier", "rule:cheap", 0.1, nil
+		})),
+		gateway.WithCustomAuthorizer(gateway.CustomAuthorizerFunc(func(_ context.Context, req *gateway.AuthzRequest) (*gateway.AuthzDecision, error) {
+			if req.Action == gateway.AuthzActionInference && req.Model == "restricted-tier" {
+				return &gateway.AuthzDecision{Allow: false, Reason: "external policy denies restricted-tier", ErrorCode: "policy_denied"}, nil
+			}
+			return &gateway.AuthzDecision{Allow: true}, nil
+		})),
+	)
+	require.NoError(t, err)
+	defer gw.Close()
+
+	vk, err := gw.CreateVirtualKey(ctx, gateway.VirtualKeyRequest{
+		Name:          "authz-prerouter-key",
+		Role:          "developer",
+		AllowedModels: []string{"*"},
+	})
+	require.NoError(t, err)
+	scoped := gw.WithKey(vk.Key)
+
+	// Allowed target passes CustomAuthorizer.
+	okRes, err := scoped.Chat(ctx, "router/policy-route", "normal query")
+	require.NoError(t, err)
+	assert.NotEmpty(t, okRes.Content)
+
+	// Target denied by CustomAuthorizer must fail closed with 403 even when AllowedModels is ["*"].
+	_, err = scoped.Chat(ctx, "router/policy-route", "route to restricted tier")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "403")
+	assert.Contains(t, err.Error(), "external policy denies restricted-tier")
+
+	_, err = scoped.StreamChat(ctx, "router/policy-route", "stream restricted tier", nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "403")
+}
+
 func TestA2AOpenAIBridgeEnforcesAuthzAndRateLimits(t *testing.T) {
 	t.Parallel()
 

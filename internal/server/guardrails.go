@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 	"weak"
 
+	"github.com/goroute-ai/ai-gateway-go/internal/adapter/sse"
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/guardrails"
@@ -492,6 +493,54 @@ func computeStreamPipelineEmitEnd(buf string, overlapBytes, maxBufBytes int) int
 
 func isStreamTokenByte(b byte) bool {
 	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-'
+}
+
+// flushStreamGuardrailBeforeFinish evaluates and flushes any buffered stream
+// guardrail tail before a chunk containing a non-nil FinishReason is written on
+// the wire. This ensures flushed content always precedes finish_reason and that
+// a block detected on flush suppresses finish_reason entirely.
+func flushStreamGuardrailBeforeFinish(
+	ctx context.Context,
+	streamSession *streamGuardrailSession,
+	sseWriter *sse.Writer,
+	c *domain.CanonicalStreamChunk,
+	defaultRole string,
+) error {
+	if c == nil || len(c.Choices) == 0 || c.Choices[0].FinishReason == nil {
+		return nil
+	}
+	rem, flushErr := streamSession.Flush(ctx, nil)
+	if flushErr != nil {
+		return flushErr
+	}
+	if rem == "" {
+		return nil
+	}
+	delta := &c.Choices[0].Delta
+	role := delta.Role
+	if role == "" {
+		role = defaultRole
+	}
+	preFinish := domain.CanonicalStreamChunk{
+		ID:      c.ID,
+		Object:  c.Object,
+		Created: c.Created,
+		Model:   c.Model,
+		Choices: []domain.CanonicalStreamChoice{{
+			Index: c.Choices[0].Index,
+			Delta: domain.CanonicalStreamDelta{
+				Role:    role,
+				Content: delta.Content + rem,
+			},
+		}},
+	}
+	if err := sseWriter.WriteChunk(&preFinish); err != nil {
+		return err
+	}
+	streamSession.MarkSSEStarted()
+	delta.Content = ""
+	delta.Role = ""
+	return nil
 }
 
 func (ss *streamGuardrailSession) Redacted() bool {

@@ -598,6 +598,9 @@ func (s *GatewayServer) handleChatCompletionsStream(
 					return nil
 				}
 			}
+			if err := flushStreamGuardrailBeforeFinish(r.Context(), streamSession, sseWriter, &c, "assistant"); err != nil {
+				return err
+			}
 		}
 		if err := sseWriter.WriteChunk(&c); err != nil {
 			return err

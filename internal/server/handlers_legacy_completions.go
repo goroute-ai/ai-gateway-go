@@ -425,10 +425,17 @@ func writeFilteredLegacyStreamChunk(
 				return nil, false, false, nil
 			}
 		}
+		if flushErr := flushStreamGuardrailBeforeFinish(ctx, streamSession, sseWriter, &c, ""); flushErr != nil {
+			if streamSession.Blocked() {
+				return nil, true, streamSession.Redacted(), nil
+			}
+			return nil, false, false, flushErr
+		}
 	}
 	if err := sseWriter.WriteChunk(&c); err != nil {
 		return nil, false, false, err
 	}
+	streamSession.MarkSSEStarted()
 	return &c, false, false, nil
 }
 

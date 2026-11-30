@@ -18,6 +18,8 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 )
 
+const authzResourceTypeModel = "model"
+
 func (s *GatewayServer) keyGovernanceRepo() (storage.KeyGovernanceRepository, bool) {
 	if s == nil || s.repo == nil {
 		return nil, false
@@ -257,6 +259,17 @@ func (s *GatewayServer) enforceGuaranteedThroughput(
 func (s *GatewayServer) checkFallbackModelQuota(ctx context.Context, idCtx *domain.IdentityContext, fallbackAlias string, estTokens int) error {
 	if s == nil || idCtx == nil || strings.TrimSpace(fallbackAlias) == "" {
 		return nil
+	}
+	if s.customAuthorizer != nil {
+		if err := s.evaluateCustomAuthorizer(ctx, &auth.AuthzRequest{
+			Identity:     idCtx,
+			Action:       auth.AuthzActionInference,
+			ResourceType: authzResourceTypeModel,
+			ResourceID:   fallbackAlias,
+			Model:        fallbackAlias,
+		}); err != nil {
+			return err
+		}
 	}
 	now := s.nowUTC()
 	effID := applyEffectiveTempBudgets(idCtx, now)
