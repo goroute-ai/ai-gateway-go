@@ -2,6 +2,9 @@ package gateway_test
 
 import (
 	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -101,4 +104,30 @@ func TestWithRemoteRejectsEmbeddedOnlyOptions(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "WithKeyRotationSecretSink")
 	assert.Contains(t, err.Error(), "WithRemote")
+}
+
+func TestStreamChatReturnsMidStreamSSEError(t *testing.T) {
+	t.Parallel()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		fmt.Fprint(w, "data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"model\":\"gpt-4.1-mini\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"partial \"}}]}\n\n")
+		fmt.Fprint(w, "data: {\"error\":{\"code\":\"guardrail_blocked\",\"type\":\"server_error\",\"message\":\"Stream output blocked by security guardrail policy\"}}\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	client := gateway.NewClient(srv.URL, "sk-gw-test")
+	var chunks []string
+	res, err := client.StreamChat(t.Context(), "gpt-4.1-mini", "hello", func(delta string) error {
+		chunks = append(chunks, delta)
+		return nil
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "guardrail_blocked")
+	assert.Contains(t, err.Error(), "Stream output blocked")
+	require.NotNil(t, res)
+	assert.Equal(t, "partial ", res.Content)
+	assert.Equal(t, []string{"partial "}, chunks)
 }

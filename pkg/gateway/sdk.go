@@ -894,10 +894,40 @@ func (c *Client) StreamChat(ctx context.Context, model, userPrompt string, onDel
 		if payload == "[DONE]" {
 			break
 		}
-		var chunk domain.CanonicalStreamChunk
-		if err := json.Unmarshal([]byte(payload), &chunk); err != nil {
+		var frame struct {
+			domain.CanonicalStreamChunk
+			Error json.RawMessage `json:"error"`
+		}
+		if err := json.Unmarshal([]byte(payload), &frame); err != nil {
 			continue
 		}
+		if len(frame.Error) > 0 && string(bytes.TrimSpace(frame.Error)) != "null" {
+			errCode := "stream_error"
+			errMsg := strings.TrimSpace(string(frame.Error))
+			var errObj struct {
+				Message string `json:"message"`
+				Type    string `json:"type"`
+				Code    string `json:"code"`
+			}
+			if unmarshalErr := json.Unmarshal(frame.Error, &errObj); unmarshalErr == nil && (errObj.Message != "" || errObj.Code != "" || errObj.Type != "") {
+				if errObj.Code != "" {
+					errCode = errObj.Code
+				} else if errObj.Type != "" {
+					errCode = errObj.Type
+				}
+				if errObj.Message != "" {
+					errMsg = errObj.Message
+				}
+			}
+			partial := &ChatResult{
+				Content: fullText.String(),
+				Model:   lastModel,
+				Usage:   usage,
+			}
+			populateChatResultFromHeaders(partial, resp.Header)
+			return partial, fmt.Errorf("gateway stream error (%s): %s", errCode, errMsg)
+		}
+		chunk := frame.CanonicalStreamChunk
 		if chunk.Model != "" {
 			lastModel = chunk.Model
 		}
