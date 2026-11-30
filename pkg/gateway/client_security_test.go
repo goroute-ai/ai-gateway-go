@@ -13,7 +13,6 @@ import (
 	"testing"
 
 	"github.com/alicebob/miniredis/v2"
-	"github.com/goroute-ai/ai-gateway-go/internal/a2a/pb"
 	"github.com/goroute-ai/ai-gateway-go/pkg/gateway"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -64,7 +63,7 @@ func TestWithKeyDropsMasterAdminKey(t *testing.T) {
 	require.Error(t, err)
 	assert.True(t, strings.Contains(err.Error(), "403") || strings.Contains(err.Error(), "401"), "unexpected error: %v", err)
 
-	_, err = scoped.SpendSummary(ctx)
+	_, err = scoped.GetSpendSummary(ctx)
 	require.Error(t, err)
 	assert.True(t, strings.Contains(err.Error(), "403") || strings.Contains(err.Error(), "401"), "unexpected error: %v", err)
 
@@ -76,11 +75,11 @@ func TestWithKeyDropsMasterAdminKey(t *testing.T) {
 	// WithAdminKey explicitly opts into admin credentials on a borrowed client.
 	adminDerived := gw.WithAdminKey(gw.AdminKey())
 	assert.Equal(t, gw.AdminKey(), adminDerived.AdminKey())
-	sum, err := adminDerived.SpendSummary(ctx)
+	sum, err := adminDerived.GetSpendSummary(ctx)
 	require.NoError(t, err)
 	assert.NotNil(t, sum)
 	adminDerived.Close() // borrowed close must remain a no-op
-	_, err = gw.SpendSummary(context.Background())
+	_, err = gw.GetSpendSummary(context.Background())
 	require.NoError(t, err)
 }
 
@@ -157,7 +156,7 @@ func TestSDKPathParametersAreEscaped(t *testing.T) {
 	ctx := t.Context()
 
 	require.NoError(t, client.RevokeVirtualKey(ctx, "../other/key?x=1"))
-	_, _ = client.SendA2AMessage(ctx, "agent/../../admin", &pb.SendMessageRequest{})
+	_, _ = client.SendA2AMessage(ctx, "agent/../../admin", gateway.A2AMessageRequest{})
 	_, _ = client.GetA2ATask(ctx, "agent/slug", "task/123?raw=1")
 	_, _ = client.CancelA2ATask(ctx, "agent/slug", "task/123")
 	require.NoError(t, client.SetA2AAgentKillSwitch(ctx, "../agent/id", true))
@@ -194,7 +193,7 @@ func TestEmbeddedGatewayGeneratesEphemeralMasterAdminKey(t *testing.T) {
 
 	// The well-known development default key must be rejected by embedded Admin APIs.
 	defaultKeyClient := gateway.NewClient(gw1.BaseURL(), wellKnownDefault)
-	_, err = defaultKeyClient.SpendSummary(t.Context())
+	_, err = defaultKeyClient.GetSpendSummary(t.Context())
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "401")
 

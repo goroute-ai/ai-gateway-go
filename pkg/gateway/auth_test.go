@@ -10,7 +10,6 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/pkg/gateway"
 )
 
@@ -55,7 +54,7 @@ func TestEvaluateCustomAuth_OffMode(t *testing.T) {
 	called := false
 	auth := gateway.CustomAuthenticatorFunc(func(ctx context.Context, r *http.Request) (*gateway.AuthDecision, error) {
 		called = true
-		return nil, &domain.GatewayError{StatusCode: http.StatusUnauthorized, Code: "should_not_run"}
+		return nil, gateway.NewAuthError(http.StatusUnauthorized, "should_not_run", "Should not run")
 	})
 
 	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
@@ -74,7 +73,7 @@ func TestEvaluateCustomAuth_OffMode(t *testing.T) {
 }
 
 func TestEvaluateCustomAuth_OnMode(t *testing.T) {
-	t.Run("direct IdentityContext with RunPostChecks", func(t *testing.T) {
+	t.Run("direct Identity with RunPostChecks", func(t *testing.T) {
 		type ctxKey string
 		const key ctxKey = "trace"
 		var seenTrace string
@@ -82,10 +81,10 @@ func TestEvaluateCustomAuth_OnMode(t *testing.T) {
 		auth := gateway.CustomAuthenticatorFunc(func(ctx context.Context, r *http.Request) (*gateway.AuthDecision, error) {
 			seenTrace, _ = ctx.Value(key).(string)
 			return &gateway.AuthDecision{
-				Identity: &domain.IdentityContext{
+				Identity: &gateway.Identity{
 					OrgID:  "org_1",
 					UserID: "usr_1",
-					Role:   domain.RoleDeveloper,
+					Role:   "developer",
 				},
 				RunPostChecks: true,
 			}, nil
@@ -126,8 +125,8 @@ func TestEvaluateCustomAuth_OnMode(t *testing.T) {
 	t.Run("nil authenticator fails closed", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
 		_, err := gateway.EvaluateCustomAuth(context.Background(), req, gateway.CustomAuthModeOn, nil)
-		var gwErr *domain.GatewayError
-		if !errors.As(err, &gwErr) || gwErr.StatusCode != http.StatusUnauthorized || gwErr.Code != "custom_auth_unavailable" {
+		var authErr *gateway.AuthError
+		if !errors.As(err, &authErr) || authErr.StatusCode != http.StatusUnauthorized || authErr.Code != "custom_auth_unavailable" {
 			t.Fatalf("expected 401 custom_auth_unavailable, got %v", err)
 		}
 	})
@@ -138,37 +137,32 @@ func TestEvaluateCustomAuth_OnMode(t *testing.T) {
 		})
 		req := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
 		_, err := gateway.EvaluateCustomAuth(context.Background(), req, gateway.CustomAuthModeOn, auth)
-		var gwErr *domain.GatewayError
-		if !errors.As(err, &gwErr) || gwErr.StatusCode != http.StatusUnauthorized || gwErr.Code != "custom_auth_rejected" {
+		var authErr *gateway.AuthError
+		if !errors.As(err, &authErr) || authErr.StatusCode != http.StatusUnauthorized || authErr.Code != "custom_auth_rejected" {
 			t.Fatalf("expected 401 custom_auth_rejected, got %v", err)
 		}
 	})
 
-	t.Run("non-GatewayError fails closed", func(t *testing.T) {
+	t.Run("non-AuthError fails closed", func(t *testing.T) {
 		auth := gateway.CustomAuthenticatorFunc(func(ctx context.Context, r *http.Request) (*gateway.AuthDecision, error) {
 			return nil, errors.New("upstream auth backend unreachable")
 		})
 		req := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
 		_, err := gateway.EvaluateCustomAuth(context.Background(), req, gateway.CustomAuthModeOn, auth)
-		var gwErr *domain.GatewayError
-		if !errors.As(err, &gwErr) || gwErr.StatusCode != http.StatusUnauthorized || gwErr.Code != "custom_auth_failed" {
+		var authErr *gateway.AuthError
+		if !errors.As(err, &authErr) || authErr.StatusCode != http.StatusUnauthorized || authErr.Code != "custom_auth_failed" {
 			t.Fatalf("expected 401 custom_auth_failed, got %v", err)
 		}
 	})
 
-	t.Run("GatewayError is preserved", func(t *testing.T) {
+	t.Run("AuthError is preserved", func(t *testing.T) {
 		auth := gateway.CustomAuthenticatorFunc(func(ctx context.Context, r *http.Request) (*gateway.AuthDecision, error) {
-			return nil, &domain.GatewayError{
-				StatusCode: http.StatusForbidden,
-				Type:       domain.ErrorTypePermission,
-				Code:       "tenant_suspended",
-				Message:    "Tenant access suspended",
-			}
+			return nil, gateway.NewAuthError(http.StatusForbidden, "tenant_suspended", "Tenant access suspended")
 		})
 		req := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
 		_, err := gateway.EvaluateCustomAuth(context.Background(), req, gateway.CustomAuthModeOn, auth)
-		var gwErr *domain.GatewayError
-		if !errors.As(err, &gwErr) || gwErr.StatusCode != http.StatusForbidden || gwErr.Code != "tenant_suspended" {
+		var authErr *gateway.AuthError
+		if !errors.As(err, &authErr) || authErr.StatusCode != http.StatusForbidden || authErr.Code != "tenant_suspended" {
 			t.Fatalf("expected 403 tenant_suspended, got %v", err)
 		}
 	})
@@ -179,19 +173,19 @@ func TestEvaluateCustomAuth_OnMode(t *testing.T) {
 		})
 		req := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
 		_, err := gateway.EvaluateCustomAuth(context.Background(), req, gateway.CustomAuthModeOn, emptyAuth)
-		var gwErr *domain.GatewayError
-		if !errors.As(err, &gwErr) || gwErr.Code != "invalid_custom_auth_decision" {
+		var authErr *gateway.AuthError
+		if !errors.As(err, &authErr) || authErr.Code != "invalid_custom_auth_decision" {
 			t.Fatalf("expected invalid_custom_auth_decision, got %v", err)
 		}
 
 		ambiguousAuth := gateway.CustomAuthenticatorFunc(func(ctx context.Context, r *http.Request) (*gateway.AuthDecision, error) {
 			return &gateway.AuthDecision{
-				Identity:   &domain.IdentityContext{OrgID: "org_1"},
+				Identity:   &gateway.Identity{OrgID: "org_1"},
 				VirtualKey: "sk-gw-123",
 			}, nil
 		})
 		_, err = gateway.EvaluateCustomAuth(context.Background(), req, gateway.CustomAuthModeOn, ambiguousAuth)
-		if !errors.As(err, &gwErr) || gwErr.Code != "ambiguous_custom_auth_decision" {
+		if !errors.As(err, &authErr) || authErr.Code != "ambiguous_custom_auth_decision" {
 			t.Fatalf("expected ambiguous_custom_auth_decision, got %v", err)
 		}
 	})
@@ -201,7 +195,7 @@ func TestEvaluateCustomAuth_AutoMode(t *testing.T) {
 	t.Run("succeeds when custom authenticator returns decision", func(t *testing.T) {
 		auth := gateway.CustomAuthenticatorFunc(func(ctx context.Context, r *http.Request) (*gateway.AuthDecision, error) {
 			return &gateway.AuthDecision{
-				Identity:      &domain.IdentityContext{OrgID: "org_auto", UserID: "usr_auto"},
+				Identity:      &gateway.Identity{OrgID: "org_auto", UserID: "usr_auto"},
 				RunPostChecks: true,
 			}, nil
 		})
@@ -236,33 +230,32 @@ func TestEvaluateCustomAuth_AutoMode(t *testing.T) {
 		}
 	})
 
-	t.Run("falls back to standard auth on non-GatewayError", func(t *testing.T) {
+	t.Run("falls back to standard auth on non-AuthError", func(t *testing.T) {
 		auth := gateway.CustomAuthenticatorFunc(func(ctx context.Context, r *http.Request) (*gateway.AuthDecision, error) {
 			return nil, errors.New("not a custom token")
 		})
 		req := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
 		decision, err := gateway.EvaluateCustomAuth(context.Background(), req, gateway.CustomAuthModeAuto, auth)
 		if err != nil || decision != nil {
-			t.Fatalf("expected (nil, nil) fallback on non-GatewayError, got (%+v, %v)", decision, err)
+			t.Fatalf("expected (nil, nil) fallback on non-AuthError, got (%+v, %v)", decision, err)
 		}
 	})
 
-	t.Run("fails closed on GatewayError", func(t *testing.T) {
+	t.Run("fails closed on AuthError", func(t *testing.T) {
 		auth := gateway.CustomAuthenticatorFunc(func(ctx context.Context, r *http.Request) (*gateway.AuthDecision, error) {
-			return nil, fmt.Errorf("auth failure: %w", &domain.GatewayError{
-				StatusCode: http.StatusUnauthorized,
-				Type:       domain.ErrorTypeAuthentication,
-				Code:       "invalid_custom_token",
-				Message:    "Custom token signature invalid",
-			})
+			return nil, fmt.Errorf("auth failure: %w", gateway.NewAuthError(
+				http.StatusUnauthorized,
+				"invalid_custom_token",
+				"Custom token signature invalid",
+			))
 		})
 		req := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
 		decision, err := gateway.EvaluateCustomAuth(context.Background(), req, gateway.CustomAuthModeAuto, auth)
 		if decision != nil {
-			t.Fatalf("expected nil decision on GatewayError, got %+v", decision)
+			t.Fatalf("expected nil decision on AuthError, got %+v", decision)
 		}
-		var gwErr *domain.GatewayError
-		if !errors.As(err, &gwErr) || gwErr.StatusCode != http.StatusUnauthorized || gwErr.Code != "invalid_custom_token" {
+		var authErr *gateway.AuthError
+		if !errors.As(err, &authErr) || authErr.StatusCode != http.StatusUnauthorized || authErr.Code != "invalid_custom_token" {
 			t.Fatalf("expected 401 invalid_custom_token, got %v", err)
 		}
 	})
@@ -273,8 +266,8 @@ func TestEvaluateCustomAuth_AutoMode(t *testing.T) {
 		})
 		req := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
 		_, err := gateway.EvaluateCustomAuth(context.Background(), req, gateway.CustomAuthModeAuto, auth)
-		var gwErr *domain.GatewayError
-		if !errors.As(err, &gwErr) || gwErr.Code != "invalid_custom_auth_decision" {
+		var authErr *gateway.AuthError
+		if !errors.As(err, &authErr) || authErr.Code != "invalid_custom_auth_decision" {
 			t.Fatalf("expected invalid_custom_auth_decision, got %v", err)
 		}
 	})
@@ -283,13 +276,13 @@ func TestEvaluateCustomAuth_AutoMode(t *testing.T) {
 func TestEvaluateCustomAuth_InvalidInputs(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
 	_, err := gateway.EvaluateCustomAuth(context.Background(), req, gateway.CustomAuthMode("unknown"), nil)
-	var gwErr *domain.GatewayError
-	if !errors.As(err, &gwErr) || gwErr.Code != "invalid_custom_auth_mode" {
+	var authErr *gateway.AuthError
+	if !errors.As(err, &authErr) || authErr.Code != "invalid_custom_auth_mode" {
 		t.Fatalf("expected invalid_custom_auth_mode, got %v", err)
 	}
 
 	_, err = gateway.EvaluateCustomAuth(context.Background(), nil, gateway.CustomAuthModeOn, nil)
-	if !errors.As(err, &gwErr) || gwErr.Code != "invalid_request" {
+	if !errors.As(err, &authErr) || authErr.Code != "invalid_request" {
 		t.Fatalf("expected invalid_request for nil http.Request, got %v", err)
 	}
 }
@@ -327,29 +320,29 @@ func TestWithCustomAuthenticator_EmbeddedHTTP(t *testing.T) {
 				switch r.Header.Get("X-Test-Scenario") {
 				case "post-checks-deny":
 					return &gateway.AuthDecision{
-						Identity: &domain.IdentityContext{
-							OrgID:            "org_default",
-							KeyPrefix:        "sk-cust-1",
-							Role:             domain.RoleDeveloper,
-							KeyAllowedModels: []string{"other-model"},
+						Identity: &gateway.Identity{
+							OrgID:         "org_default",
+							KeyPrefix:     "sk-cust-1",
+							Role:          "developer",
+							AllowedModels: []string{"other-model"},
 						},
 						RunPostChecks: true,
 					}, nil
 				case "skip-inline-checks":
 					return &gateway.AuthDecision{
-						Identity: &domain.IdentityContext{
-							OrgID:            "org_default",
-							KeyPrefix:        "sk-cust-2",
-							Role:             domain.RoleDeveloper,
-							KeyAllowedModels: []string{"other-model"},
+						Identity: &gateway.Identity{
+							OrgID:         "org_default",
+							KeyPrefix:     "sk-cust-2",
+							Role:          "developer",
+							AllowedModels: []string{"other-model"},
 						},
 						RunPostChecks: false,
 					}, nil
 				case "inactive-org":
 					return &gateway.AuthDecision{
-						Identity: &domain.IdentityContext{
+						Identity: &gateway.Identity{
 							OrgID: "missing_org",
-							Role:  domain.RoleDeveloper,
+							Role:  "developer",
 						},
 						RunPostChecks: true,
 					}, nil
@@ -383,14 +376,14 @@ func TestWithCustomAuthenticator_EmbeddedHTTP(t *testing.T) {
 			return resp
 		}
 
-		// RunPostChecks=true enforces KeyAllowedModels -> 403
+		// RunPostChecks=true enforces AllowedModels -> 403
 		r1 := reqPost("post-checks-deny")
 		r1.Body.Close()
 		if r1.StatusCode != http.StatusForbidden {
-			t.Fatalf("expected 403 when RunPostChecks enforces KeyAllowedModels, got %d", r1.StatusCode)
+			t.Fatalf("expected 403 when RunPostChecks enforces AllowedModels, got %d", r1.StatusCode)
 		}
 
-		// RunPostChecks=false ignores inline KeyAllowedModels -> 200
+		// RunPostChecks=false ignores inline AllowedModels -> 200
 		r2 := reqPost("skip-inline-checks")
 		b2, _ := io.ReadAll(r2.Body)
 		r2.Body.Close()
@@ -420,7 +413,7 @@ func TestWithCustomAuthenticator_EmbeddedHTTP(t *testing.T) {
 		}
 	})
 
-	t.Run("auto mode abstains to standard virtual key auth", func(t *testing.T) {
+	t.Run("auto mode abstains to standard virtual key auth and fails closed on AuthError", func(t *testing.T) {
 		gw, err := gateway.New(
 			gateway.WithSilentLogs(),
 			gateway.WithAllowPrivateNetworks(),
@@ -430,7 +423,10 @@ func TestWithCustomAuthenticator_EmbeddedHTTP(t *testing.T) {
 				APIKey:    "dummy-openai-key",
 				APIBase:   mockOpenAI.URL,
 			}),
-			gateway.WithCustomAuthenticator(gateway.CustomAuthModeAuto, gateway.CustomAuthenticatorFunc(func(context.Context, *http.Request) (*gateway.AuthDecision, error) {
+			gateway.WithCustomAuthenticator(gateway.CustomAuthModeAuto, gateway.CustomAuthenticatorFunc(func(_ context.Context, r *http.Request) (*gateway.AuthDecision, error) {
+				if r.Header.Get("X-Reject-Token") == "1" {
+					return nil, gateway.NewAuthError(http.StatusForbidden, "revoked_partner_token", "Partner token revoked")
+				}
 				return nil, nil
 			})),
 		)
@@ -438,25 +434,41 @@ func TestWithCustomAuthenticator_EmbeddedHTTP(t *testing.T) {
 			t.Fatalf("gateway.New failed: %v", err)
 		}
 		defer gw.Close()
+
 		res, err := gw.Chat(context.Background(), "fast", "hello")
 		if err != nil || res.Content != "custom-auth-ok" {
 			t.Fatalf("expected fallback to default virtual key to succeed, got res=%+v err=%v", res, err)
+		}
+
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, gw.BaseURL()+"/v1/chat/completions", bytes.NewBufferString(`{"model":"fast","messages":[{"role":"user","content":"hi"}]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Reject-Token", "1")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("expected 403 when CustomAuthModeAuto returns *AuthError, got %d", resp.StatusCode)
 		}
 	})
 }
 
 func issuedKeyRaw(t *testing.T, gw *gateway.Client) string {
 	t.Helper()
-	vk, err := gw.IssueVirtualKey(context.Background(), domain.VirtualKey{
+	vk, err := gw.CreateVirtualKey(context.Background(), gateway.VirtualKeyRequest{
 		OrgID:         "org_default",
 		Name:          "custom-auth-vk",
-		Role:          domain.RoleDeveloper,
+		Role:          "developer",
 		AllowedModels: []string{"fast"},
 	})
-	if err != nil || vk == nil || vk.RawKey == "" {
-		t.Fatalf("IssueVirtualKey failed: vk=%+v err=%v", vk, err)
+	if err != nil || vk == nil || vk.Key == "" {
+		t.Fatalf("CreateVirtualKey failed: vk=%+v err=%v", vk, err)
 	}
-	return vk.RawKey
+	return vk.Key
 }
 
 func TestWithKeyRotationSecretSink(t *testing.T) {

@@ -559,13 +559,13 @@ finops:
 			if r.Header.Get("X-Custom-Partner") == "partner-direct" {
 				return &gateway.AuthDecision{
 					RunPostChecks: true,
-					Identity: &domain.IdentityContext{
+					Identity: &gateway.Identity{
 						OrgID:            org.ID,
 						VirtualKeyID:     vk.ID,
 						KeyPrefix:        "custom",
-						Role:             domain.RoleDeveloper,
-						KeyAllowedModels: []string{allowedModel},
-						KeyRPMLimit:      2,
+						Role:             string(domain.RoleDeveloper),
+						AllowedModels:    []string{allowedModel},
+						RPMLimit:         2,
 						AllowedEndpoints: []string{"*"},
 					},
 				}, nil
