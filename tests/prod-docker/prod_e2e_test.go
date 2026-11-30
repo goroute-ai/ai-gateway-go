@@ -706,18 +706,25 @@ func TestProdDocker_Suite4_SecurityAttackMatrix(t *testing.T) {
 		if whResp.StatusCode == http.StatusOK {
 			t.Fatalf("webhook SSRF target %s unexpectedly allowed: %d %s", target, whResp.StatusCode, string(whBody))
 		}
-		var mcpSrv struct {
-			Server struct {
-				ID string `json:"id"`
-			} `json:"server"`
-		}
-		mustAdminJSON(t, client, http.MethodPost, prodLBBase+"/admin/v1/mcp/servers", map[string]any{
+		mcpResp, mcpBody := doReq(t, client, http.MethodPost, prodLBBase+"/admin/v1/mcp/servers", map[string]any{
 			"org_id": "org_default", "name": "ssrf-probe", "slug": fmt.Sprintf("ssrf-probe-%d", time.Now().UnixNano()),
 			"transport_type": "streamable_http", "endpoint_url": target, "auth_type": "none",
-		}, &mcpSrv, http.StatusCreated)
-		syncResp, syncBody := doReq(t, client, http.MethodPost, prodLBBase+"/admin/v1/mcp/servers/"+mcpSrv.Server.ID+"/sync", map[string]any{}, map[string]string{"Authorization": "Bearer " + prodMasterKey})
-		if syncResp.StatusCode == http.StatusOK {
-			t.Fatalf("MCP sync SSRF target %s unexpectedly allowed: %d %s", target, syncResp.StatusCode, string(syncBody))
+		}, map[string]string{"Authorization": "Bearer " + prodMasterKey})
+		if mcpResp.StatusCode == http.StatusCreated {
+			var mcpSrv struct {
+				Server struct {
+					ID string `json:"id"`
+				} `json:"server"`
+			}
+			if err := json.Unmarshal(mcpBody, &mcpSrv); err != nil {
+				t.Fatalf("decode created mcp server for SSRF sync check: %v", err)
+			}
+			syncResp, syncBody := doReq(t, client, http.MethodPost, prodLBBase+"/admin/v1/mcp/servers/"+mcpSrv.Server.ID+"/sync", map[string]any{}, map[string]string{"Authorization": "Bearer " + prodMasterKey})
+			if syncResp.StatusCode == http.StatusOK {
+				t.Fatalf("MCP sync SSRF target %s unexpectedly allowed: %d %s", target, syncResp.StatusCode, string(syncBody))
+			}
+		} else if mcpResp.StatusCode == http.StatusOK {
+			t.Fatalf("MCP server SSRF target %s unexpectedly allowed: %d %s", target, mcpResp.StatusCode, string(mcpBody))
 		}
 	}
 
@@ -1611,8 +1618,17 @@ func TestProdDocker_Suite99_MultiReplicaHA_ResilienceAndKEKRotation(t *testing.T
 	}()
 	beforeDEK := strings.TrimSpace(psqlExec(t, fmt.Sprintf("SELECT encrypted_dek FROM guardrail_definitions WHERE id='%s';", kekGuard.ID)))
 
+	// Unstaged KEK rotation must fail closed with 409 kek_not_staged across live replicas.
+	unstagedResp, unstagedBody := doReq(t, client, http.MethodPost, prodPod1Base+"/admin/v1/security/rotate-kek", map[string]any{
+		"new_master_key": "b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1",
+	}, map[string]string{"Authorization": "Bearer " + prodMasterKey})
+	if unstagedResp.StatusCode != http.StatusConflict {
+		t.Fatalf("expected 409 kek_not_staged for unstaged KEK rotation, got status=%d body=%s", unstagedResp.StatusCode, string(unstagedBody))
+	}
+
 	rotResp, rotBody := doReq(t, client, http.MethodPost, prodPod1Base+"/admin/v1/security/rotate-kek", map[string]any{
 		"new_master_key": "b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1",
+		"force_unstaged": true,
 	}, map[string]string{"Authorization": "Bearer " + prodMasterKey})
 	if rotResp.StatusCode != http.StatusOK {
 		t.Fatalf("live KEK rotation failed: status=%d body=%s", rotResp.StatusCode, string(rotBody))
