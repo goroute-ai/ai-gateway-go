@@ -529,3 +529,28 @@ func TestWithRedisAndStorageEnvWithoutConfigFile(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "WithPostgres")
 }
+
+func TestDemoMockClaudeStreamsAnthropicSSE(t *testing.T) {
+	t.Parallel()
+
+	gw, err := gateway.New(
+		gateway.WithSilentLogs(),
+		gateway.WithDemoMocksIfEnvMissing(),
+		gateway.WithModelList(gateway.ModelEntry{
+			ModelName: "claude-mock",
+			Model:     "anthropic/claude-sonnet-4-20250514",
+		}),
+	)
+	require.NoError(t, err)
+	defer gw.Close()
+
+	var chunks []string
+	res, err := gw.StreamChat(t.Context(), "claude-mock", "stream test", func(delta string) error {
+		chunks = append(chunks, delta)
+		return nil
+	})
+	require.NoError(t, err)
+	assert.GreaterOrEqual(t, len(chunks), 2)
+	assert.Equal(t, "GoRoute AI Gateway streams Anthropic SSE tokens.", res.Content)
+	assert.Greater(t, res.Usage.CompletionTokens, 0)
+}
