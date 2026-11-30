@@ -3,6 +3,7 @@ package gateway_test
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -553,4 +554,80 @@ func TestDemoMockClaudeStreamsAnthropicSSE(t *testing.T) {
 	assert.GreaterOrEqual(t, len(chunks), 2)
 	assert.Equal(t, "GoRoute AI Gateway streams Anthropic SSE tokens.", res.Content)
 	assert.Greater(t, res.Usage.CompletionTokens, 0)
+}
+
+func TestSDKAddA2AAgentDescriptionAndHTTPStatusChecks(t *testing.T) {
+	t.Parallel()
+
+	var mu sync.Mutex
+	var capturedA2ABody string
+	var capturedMCPHeader string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/admin/v1/a2a/agents":
+			b, _ := io.ReadAll(r.Body)
+			mu.Lock()
+			capturedA2ABody = string(b)
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusCreated)
+			fmt.Fprint(w, `{"agent":{"id":"agent-123"}}`)
+		case "/mcp":
+			mu.Lock()
+			capturedMCPHeader = r.Header.Get("X-Custom-Trace")
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			if r.Header.Get("X-Fail-Status") == "true" {
+				w.WriteHeader(http.StatusInternalServerError)
+				fmt.Fprint(w, `{"error":"internal server failure"}`)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			fmt.Fprint(w, `{"jsonrpc":"2.0","id":1,"result":{"ok":true}}`)
+		case "/.well-known/agent-card.json":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			fmt.Fprint(w, `{"error":"card unavailable"}`)
+		}
+	}))
+	defer srv.Close()
+
+	client := gateway.NewClient(srv.URL, "sk-gw-test")
+	ctx := t.Context()
+
+	// 1. AddA2AAgent preserves Description in agent_card_json.
+	id, err := client.AddA2AAgent(ctx, gateway.A2AAgentConfig{
+		Name:        "Compliance Specialist",
+		Slug:        "compliance-agent",
+		Description: "Validates incident change compliance",
+		EndpointURL: "https://agent.example.com",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "agent-123", id)
+	mu.Lock()
+	assert.Contains(t, capturedA2ABody, "agent_card_json")
+	assert.Contains(t, capturedA2ABody, "Validates incident change compliance")
+	mu.Unlock()
+
+	// 2. CallMCP canonicalizes custom headers and rejects non-2xx HTTP responses.
+	hdrs := http.Header{}
+	hdrs["x-custom-trace"] = []string{"trace-abc"}
+	rpcResp, err := client.CallMCP(ctx, "", []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`), hdrs)
+	require.NoError(t, err)
+	require.NotNil(t, rpcResp)
+	mu.Lock()
+	assert.Equal(t, "trace-abc", capturedMCPHeader)
+	mu.Unlock()
+
+	failHdrs := http.Header{}
+	failHdrs.Set("X-Fail-Status", "true")
+	_, err = client.CallMCP(ctx, "", []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`), failHdrs)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "HTTP 500")
+
+	// 3. GetWellKnownAgentCard rejects non-2xx HTTP responses.
+	_, err = client.GetWellKnownAgentCard(ctx)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "HTTP 503")
 }

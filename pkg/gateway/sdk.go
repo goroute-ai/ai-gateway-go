@@ -1223,8 +1223,11 @@ func (c *Client) CallMCP(ctx context.Context, route string, reqBody []byte, head
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "application/json")
 
-	for k, v := range headers {
-		httpReq.Header[k] = v
+	for k, vals := range headers {
+		httpReq.Header.Del(k)
+		for _, v := range vals {
+			httpReq.Header.Add(k, v)
+		}
 	}
 
 	resp, err := c.httpClient.Do(httpReq)
@@ -1236,6 +1239,9 @@ func (c *Client) CallMCP(ctx context.Context, route string, reqBody []byte, head
 	respBody, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, err
+	}
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		return nil, fmt.Errorf("mcp request error (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
 	}
 
 	var rpcResp mcp.JSONRPCResponse
@@ -1509,11 +1515,21 @@ func (c *Client) SyncMCPTools(ctx context.Context, serverID string) (int, error)
 
 // AddA2AAgent registers an upstream A2A agent using pure public SDK types.
 func (c *Client) AddA2AAgent(ctx context.Context, agent A2AAgentConfig) (string, error) {
+	status := strings.ToLower(strings.TrimSpace(agent.Status))
+	isActive := status != "inactive" && status != "disabled"
 	a2aAgent := domain.A2AAgent{
 		Name:        agent.Name,
 		Slug:        agent.Slug,
 		EndpointURL: agent.EndpointURL,
-		IsActive:    true,
+		IsActive:    isActive,
+	}
+	if desc := strings.TrimSpace(agent.Description); desc != "" {
+		if cardBytes, err := json.Marshal(map[string]any{
+			"name":        agent.Name,
+			"description": desc,
+		}); err == nil {
+			a2aAgent.AgentCardJSON = string(cardBytes)
+		}
 	}
 	return c.RegisterA2AAgent(ctx, a2aAgent)
 }
@@ -1571,8 +1587,16 @@ func (c *Client) GetWellKnownAgentCard(ctx context.Context) (map[string]any, err
 	}
 	defer resp.Body.Close()
 
+	respBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		return nil, fmt.Errorf("agent card error (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
+	}
+
 	var card map[string]any
-	if err := json.NewDecoder(resp.Body).Decode(&card); err != nil {
+	if err := json.Unmarshal(respBody, &card); err != nil {
 		return nil, err
 	}
 	return card, nil
