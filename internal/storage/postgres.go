@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -153,8 +154,7 @@ func withMigrationLock(ctx context.Context, pool *pgxpool.Pool, fn func(conn *pg
 	return fn(conn)
 }
 
-func applyMigrationFile(ctx context.Context, conn *pgxpool.Conn, migrationFilePath string) error {
-	filename := filepath.Base(migrationFilePath)
+func applyMigrationSQL(ctx context.Context, conn *pgxpool.Conn, filename string, sqlBytes []byte) error {
 	var applied bool
 	if err := conn.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE filename = $1)`, filename).Scan(&applied); err != nil {
 		return fmt.Errorf("check migration %s: %w", filename, err)
@@ -163,18 +163,13 @@ func applyMigrationFile(ctx context.Context, conn *pgxpool.Conn, migrationFilePa
 		return nil
 	}
 
-	sqlBytes, err := os.ReadFile(migrationFilePath)
-	if err != nil {
-		return fmt.Errorf("read migration file %s: %w", migrationFilePath, err)
-	}
-
 	tx, err := conn.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin migration tx %s: %w", filename, err)
 	}
 	if _, err := tx.Exec(ctx, string(sqlBytes)); err != nil {
 		_ = tx.Rollback(ctx)
-		return fmt.Errorf("execute migration %s: %w", migrationFilePath, err)
+		return fmt.Errorf("execute migration %s: %w", filename, err)
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO schema_migrations (filename) VALUES ($1)`, filename); err != nil {
 		_ = tx.Rollback(ctx)
@@ -184,6 +179,15 @@ func applyMigrationFile(ctx context.Context, conn *pgxpool.Conn, migrationFilePa
 		return fmt.Errorf("commit migration %s: %w", filename, err)
 	}
 	return nil
+}
+
+func applyMigrationFile(ctx context.Context, conn *pgxpool.Conn, migrationFilePath string) error {
+	filename := filepath.Base(migrationFilePath)
+	sqlBytes, err := os.ReadFile(migrationFilePath)
+	if err != nil {
+		return fmt.Errorf("read migration file %s: %w", migrationFilePath, err)
+	}
+	return applyMigrationSQL(ctx, conn, filename, sqlBytes)
 }
 
 // RunMigrations executes a single SQL schema migration file on the PostgreSQL pool
@@ -217,6 +221,56 @@ func RunMigrationsDir(ctx context.Context, pool *pgxpool.Pool, dir string) error
 		}
 		return nil
 	})
+}
+
+// RunMigrationsFS executes all unapplied *.up.sql migration files from fsys in alphabetical order
+// under a PostgreSQL advisory lock, recording each applied file in schema_migrations.
+func RunMigrationsFS(ctx context.Context, pool *pgxpool.Pool, fsys fs.FS) error {
+	if fsys == nil {
+		return errors.New("migrations filesystem is nil")
+	}
+	entries, err := fs.ReadDir(fsys, ".")
+	if err != nil {
+		return fmt.Errorf("read embedded migrations fs: %w", err)
+	}
+	var upFiles []string
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".up.sql") {
+			upFiles = append(upFiles, e.Name())
+		}
+	}
+	sort.Strings(upFiles)
+
+	return withMigrationLock(ctx, pool, func(conn *pgxpool.Conn) error {
+		for _, name := range upFiles {
+			sqlBytes, readErr := fs.ReadFile(fsys, name)
+			if readErr != nil {
+				return fmt.Errorf("read embedded migration %s: %w", name, readErr)
+			}
+			if err := applyMigrationSQL(ctx, conn, name, sqlBytes); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// RunMigrationsDirOrFS applies migrations from on-disk dir when present, falling back to
+// embedded fallback when dir does not exist on disk. All other errors fail closed.
+func RunMigrationsDirOrFS(ctx context.Context, pool *pgxpool.Pool, dir string, fallback fs.FS) error {
+	if strings.TrimSpace(dir) != "" {
+		info, err := os.Stat(dir)
+		if err == nil && info.IsDir() {
+			return RunMigrationsDir(ctx, pool, dir)
+		}
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("stat migrations dir %s: %w", dir, err)
+		}
+	}
+	if fallback == nil {
+		return fmt.Errorf("migrations dir %s not found: %w", dir, os.ErrNotExist)
+	}
+	return RunMigrationsFS(ctx, pool, fallback)
 }
 
 // PostgresRepository implements Repository backed by PostgreSQL 16+ with a synchronized write-through
