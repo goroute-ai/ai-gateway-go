@@ -71,6 +71,7 @@ func resolveModel(dep *domain.Deployment, resolved, requested string) string {
 	return requested
 }
 
+// isReasoningModel reports whether model belongs to an OpenAI reasoning model family.
 func isReasoningModel(model string) bool {
 	m := strings.ToLower(strings.TrimSpace(model))
 	if strings.Contains(m, "-chat") {
@@ -83,7 +84,8 @@ func isReasoningModel(model string) bool {
 		strings.HasPrefix(m, "gpt-6")
 }
 
-func isGPT5Point1OrNewer(m string) bool {
+// hasGPT5MinorAtLeast reports whether m is a gpt-5.<minor> model with minor >= minMinor.
+func hasGPT5MinorAtLeast(m string, minMinor int) bool {
 	if !strings.HasPrefix(m, "gpt-5.") {
 		return false
 	}
@@ -96,7 +98,7 @@ func isGPT5Point1OrNewer(m string) bool {
 		return false
 	}
 	minor, err := strconv.Atoi(rest[:end])
-	return err == nil && minor >= 1
+	return err == nil && minor >= minMinor
 }
 
 // openAIDisabledReasoningEffort maps a disabled reasoning effort ("none"/"off"/"disabled")
@@ -119,7 +121,7 @@ func openAIDisabledReasoningEffort(model string) string {
 	if strings.HasPrefix(m, "o1") || strings.HasPrefix(m, "o3") || strings.HasPrefix(m, "o4") {
 		return "low"
 	}
-	if strings.HasPrefix(m, "gpt-6") || isGPT5Point1OrNewer(m) {
+	if strings.HasPrefix(m, "gpt-6") || hasGPT5MinorAtLeast(m, 1) {
 		return "none"
 	}
 	if strings.HasPrefix(m, "gpt-5") {

@@ -118,7 +118,7 @@ func TestOpenRouterAdapter_ChatReasoningStreamAndModels(t *testing.T) {
 	}
 }
 
-func TestOpenRouter_DisabledReasoningEffortSetsEnabledFalse(t *testing.T) {
+func TestOpenRouterAdapter_DisabledReasoningEffort(t *testing.T) {
 	ctx := context.Background()
 	var capturedChat map[string]any
 

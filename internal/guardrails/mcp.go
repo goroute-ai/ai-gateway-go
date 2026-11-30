@@ -338,6 +338,7 @@ func (p *Pipeline) EvaluateMCPToolResult(
 	return outcome, current, nil
 }
 
+// applyRedactedArgumentMap replaces arguments in place with a redacted map clone.
 func applyRedactedArgumentMap(arguments map[string]any, cloned *any) bool {
 	if cloned == nil {
 		return false
@@ -351,6 +352,8 @@ func applyRedactedArgumentMap(arguments map[string]any, cloned *any) bool {
 	return true
 }
 
+// extractEditableJSONScalarLeaves clones current and returns editable scalar leaf setters,
+// ignoring unserializable inputs.
 func extractEditableJSONScalarLeaves(current any) (*any, []string, []func(string)) {
 	root, texts, setters, err := extractEditableJSONScalarLeavesStrict(current)
 	if err != nil {
@@ -359,6 +362,8 @@ func extractEditableJSONScalarLeaves(current any) (*any, []string, []func(string
 	return root, texts, setters
 }
 
+// extractEditableJSONScalarLeavesStrict clones current with json.Number precision and collects
+// all non-empty string and numeric leaves along with setters to apply redactions in place.
 func extractEditableJSONScalarLeavesStrict(current any) (*any, []string, []func(string), error) {
 	cloned, err := cloneJSONValueForLeafEditStrict(current)
 	if err != nil {

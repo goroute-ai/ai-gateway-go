@@ -44,7 +44,7 @@ func TestEngine_ActionPrecedencePreservesRedactOverLaterAudit(t *testing.T) {
 		PIIAction:             domain.GuardrailActionAudit,
 		RedactOutputPII:       false,
 	}
-	eng := newTestMCPLeafEngine(t, pol)
+	eng := newTestGuardrailEngine(t, pol)
 
 	// Input contains both a redacted secret and an audited email: redact must win over audit.
 	req := &domain.CanonicalChatRequest{

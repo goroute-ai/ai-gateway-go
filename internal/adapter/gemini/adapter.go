@@ -1263,6 +1263,8 @@ func buildGeminiGenerationConfig(model string, req *domain.CanonicalChatRequest)
 	return cfg
 }
 
+// buildGeminiThinkingConfigFromEffort maps canonical reasoning effort into a
+// Gemini v1beta thinkingConfig appropriate for the target model family.
 func buildGeminiThinkingConfigFromEffort(model, effort string) *providers.GeminiThinkingConfig {
 	if domain.IsReasoningEffortDisabled(effort) {
 		if !supportsGeminiThinkingConfig(model) {

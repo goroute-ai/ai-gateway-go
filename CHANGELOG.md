@@ -22,7 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Added `domain.GuardrailAction.Severity()` and `domain.PromoteGuardrailAction` and enforced them across `Engine`, toxicity checks, `StreamRedactor`, `Pipeline`, MCP outcome merging, and HTTP response headers (`setGuardrailActionHeader`), preventing lower-severity `audit` matches from downgrading earlier `redact` actions or clearing `ChatResult.GuardrailRedacted`.
 - **Precision-Preserving MCP Scalar Leaf DLP & Guardrail Telemetry Parity**:
   - Updated `cloneJSONValueForLeafEditStrict` (`internal/guardrails/mcp.go`) and JSON-RPC decoding across MCP Hub and all transport drivers (`transport_stateful_streamable.go`, `adapter_2024_sse.go`, `transport_stdio.go`, `transport_openapi.go`) to use `dec.UseNumber()`, eliminating silent `float64` rounding of 64-bit integer IDs (`> 2^53`).
-  - Extended Layer 0 and Layer 1 MCP scalar leaf traversal to scan `json.Number` leaves alongside `string` leaves so unquoted numeric PII and custom numeric `blocked_patterns` are caught in `block`, `audit`, and `redact` modes (replacing matched numeric leaves with valid JSON redacted strings while keeping unmatched numbers exact).
+  - Extended built-in `Engine` and external driver `Pipeline` MCP scalar leaf traversal to scan `json.Number` leaves alongside `string` leaves so unquoted numeric PII and custom numeric `blocked_patterns` are caught in `block`, `audit`, and `redact` modes (replacing matched numeric leaves with valid JSON redacted strings while keeping unmatched numbers exact).
   - Wired `guardrail.triggered` audit logging and `X-Gateway-Guardrail-Action` / `X-Gateway-Output-Redacted` response header propagation (for single and batch JSON-RPC calls) across virtual (`/mcp`), scoped (`/mcp/{slug}`), and toolset (`/mcp/toolsets/{slug}`) MCP Hub routes.
 
 ### Fixed
@@ -35,8 +35,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Clamped explicit `thinking_budget` values below `128` on mandatory-thinking `gemini-2.5-pro` to `128` while preserving `includeThoughts: false` when `thinking_budget == 0`, matching `reasoning_effort: "none"`.
 
 ### Documentation
-- Added Gemini 2.5 small-`max_tokens` dynamic-thinking guidance (`WithThinkingBudget(0)` / `WithReasoningEffort("none")`) and MCP scalar leaf DLP / telemetry documentation to `docs/CONFIGURATION_GUIDE.md`.
-- Clarified the `47`-file migration count (`0001`–`0048`, excluding unused `0009`) in `docs/UPGRADING.md` and `docs/TESTING.md`.
+- Added Gemini 2.5 small-`max_tokens` dynamic-thinking guidance (`WithThinkingBudget(0)` / `WithReasoningEffort("none")`) and MCP scalar leaf DLP / telemetry documentation across `docs/CONFIGURATION_GUIDE.md`, `docs/API_REFERENCE.md`, `docs/INTERNALS.md`, `docs/ARCHITECTURE.md`, `SECURITY.md`, and `CLAUDE.md`.
+- Clarified the `47`-file migration count (`0001`–`0048`, excluding unused `0009`) across `docs/UPGRADING.md`, `docs/TESTING.md`, `docs/CODEBASE_MAP.md`, and `docs/README.md`.
 
 ---
 

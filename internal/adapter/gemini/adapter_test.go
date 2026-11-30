@@ -768,7 +768,7 @@ func TestBuildGeminiGenerationConfig_DisabledReasoningEffort(t *testing.T) {
 	}
 }
 
-func TestBuildGeminiGenerationConfig_NonThinkingModelsAndProFloor(t *testing.T) {
+func TestBuildGeminiGenerationConfig_NonThinkingModelsAndBudgetFloor(t *testing.T) {
 	for _, model := range []string{"gemini-2.0-flash", "gemini-2.0-flash-lite", "gemini-1.5-pro"} {
 		if cfg := buildGeminiGenerationConfig(model, &domain.CanonicalChatRequest{ReasoningEffort: "none"}); cfg != nil && cfg.ThinkingConfig != nil {
 			t.Fatalf("model=%s: expected nil ThinkingConfig on reasoning_effort=none, got %+v", model, cfg.ThinkingConfig)
