@@ -67,6 +67,16 @@ func TestAdminCRUDOrganizationsTeamsUsersQuotasGuardrailsAndEndUsers(t *testing.
 	require.NoError(t, err)
 	assert.True(t, containsID(orgs, func(o gateway.OrganizationConfig) string { return o.ID }, org.ID))
 
+	updatedOrgName := "Acme Research Updated"
+	updatedBudget := int64(75_000_000)
+	updatedOrg, err := gw.UpdateOrganization(ctx, org.ID, gateway.OrganizationUpdateRequest{
+		Name:            &updatedOrgName,
+		MaxBudgetMicros: &updatedBudget,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, updatedOrgName, updatedOrg.Name)
+	assert.Equal(t, updatedBudget, updatedOrg.MaxBudgetMicros)
+
 	// 2. Teams: Create & List (including tri-state empty allowlist preservation)
 	team, err := gw.CreateTeam(ctx, gateway.TeamCreateRequest{
 		OrgID:             "org_default",
@@ -159,6 +169,11 @@ func TestAdminCRUDOrganizationsTeamsUsersQuotasGuardrailsAndEndUsers(t *testing.
 	require.Len(t, endUsers, 1)
 	assert.Equal(t, eu.ID, endUsers[0].ID)
 
+	gotEU, err := gw.GetEndUser(ctx, eu.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "customer-42", gotEU.EndUserID)
+	assert.Equal(t, int64(100_000), gotEU.TPDLimit)
+
 	require.NoError(t, gw.DeleteEndUser(ctx, eu.ID))
 	endUsersAfterDelete, err := gw.ListEndUsers(ctx, gateway.EndUserFilter{
 		OrgID:     "org_default",
@@ -203,6 +218,14 @@ func TestAdminCRUDOrganizationsTeamsUsersQuotasGuardrailsAndEndUsers(t *testing.
 	scoped := gw.WithKey(vk.Key)
 	assertAdminRejected(t, func() error {
 		_, err := scoped.CreateOrganization(ctx, gateway.OrganizationCreateRequest{Name: "Blocked", Slug: "blocked"})
+		return err
+	})
+	assertAdminRejected(t, func() error {
+		_, err := scoped.UpdateOrganization(ctx, org.ID, gateway.OrganizationUpdateRequest{Name: &updatedOrgName})
+		return err
+	})
+	assertAdminRejected(t, func() error {
+		_, err := scoped.GetEndUser(ctx, "customer-42")
 		return err
 	})
 	assertAdminRejected(t, func() error {
