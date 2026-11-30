@@ -390,3 +390,47 @@ func TestA2AOpenAIBridgeEnforcesAuthzAndRateLimits(t *testing.T) {
 	assert.Equal(t, "restricted-agent", seenA2AAuthz[0])
 	mu.Unlock()
 }
+
+func TestPreRouterVirtualAliasBudgetAdmission(t *testing.T) {
+	t.Parallel()
+
+	mr := miniredis.RunT(t)
+	cfgPath := filepath.Join(t.TempDir(), "prerouter-budget.yaml")
+	require.NoError(t, os.WriteFile(cfgPath, []byte("server:\n  environment: development\nstorage:\n  mode: memory\n  redis_addr: "+mr.Addr()+"\n"), 0o600))
+
+	gw, err := gateway.New(
+		gateway.WithSilentLogs(),
+		gateway.WithConfigFile(cfgPath),
+		gateway.WithDemoMocksIfEnvMissing(),
+		gateway.WithModelList(
+			gateway.ModelEntry{ModelName: "fast-tier", Model: "openai/gpt-4.1-mini"},
+			gateway.ModelEntry{ModelName: "reasoning-tier", Model: "anthropic/claude-sonnet-4-20250514"},
+		),
+		gateway.WithPreRouter("smart-budget", gateway.PreRouterFunc(func(_ context.Context, _ string, _ gateway.ChatRequest) (string, string, float64, error) {
+			return "fast-tier", "rule:fast", 0.1, nil
+		})),
+	)
+	require.NoError(t, err)
+	defer gw.Close()
+
+	ctx := t.Context()
+	vk, err := gw.CreateVirtualKey(ctx, gateway.VirtualKeyRequest{
+		Name:            "budgeted-prerouter-key",
+		Role:            "developer",
+		MaxBudgetMicros: 5_000_000, // $5.00
+		AllowedModels:   []string{"router/smart-budget", "fast-tier", "reasoning-tier", "unknown-unregistered-model"},
+	})
+	require.NoError(t, err)
+
+	scoped := gw.WithKey(vk.Key)
+
+	// Custom registered Pre-Router virtual alias must succeed under a budgeted Virtual Key.
+	res, err := scoped.Chat(ctx, "router/smart-budget", "triage this alert", gateway.WithMaxTokens(64))
+	require.NoError(t, err)
+	assert.NotEmpty(t, res.Content)
+
+	// Unregistered unknown model must remain fail-closed under a budgeted Virtual Key.
+	_, err = scoped.Chat(ctx, "unknown-unregistered-model", "should fail closed", gateway.WithMaxTokens(64))
+	require.Error(t, err)
+	assert.True(t, strings.Contains(err.Error(), "503") || strings.Contains(err.Error(), "404") || strings.Contains(err.Error(), "403"), "unexpected error: %v", err)
+}
