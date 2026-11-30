@@ -2,8 +2,8 @@ apiVersion: v2
 name: goroute
 description: Production Helm chart for GoRoute AI Gateway
 type: application
-version: 0.3.2
-appVersion: "0.3.2"
+version: 0.3.3
+appVersion: "0.3.3"
 home: https://github.com/goroute-ai/ai-gateway-go
 icon: https://raw.githubusercontent.com/goroute-ai/ai-gateway-go/main/assets/logo-dark.png
 sources:
@@ -28,7 +28,7 @@ annotations:
       url: https://hub.docker.com/r/qaadir/ai-gateway
   artifacthub.io/images: |
     - name: ai-gateway
-      image: ghcr.io/goroute-ai/ai-gateway-go:0.3.2
+      image: ghcr.io/goroute-ai/ai-gateway-go:0.3.3
   artifacthub.io/changes: |
     - kind: security
       description: Scoped Client.WithKey privilege isolation and ephemeral 256-bit embedded MasterAdminKey, scoped loopback SSRF allowlisting (security.network.outbound_ssrf.allowed_loopback_targets), Stage 1 Pre-Router RBAC and CustomAuthorizer enforcement across sync/streaming/fallback hops, A2A OpenAI bridge AuthzActionA2AInvoke and RPM/TPM/concurrency admission, global-by-default multi-tenant SDK guardrails, Layer 1 post_call guardrails across SSE streams (with flush-before-finish_reason ordering) and MCP Hub, and fail-closed WithRemote validation.
