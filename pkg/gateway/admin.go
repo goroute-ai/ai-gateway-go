@@ -41,6 +41,11 @@ func (c *Client) ListOrganizations(ctx context.Context) ([]OrganizationConfig, e
 	return adminListData[OrganizationConfig](ctx, c, "/admin/v1/organizations")
 }
 
+// UpdateOrganization updates an organization's settings via `PUT /admin/v1/organizations/{orgID}`.
+func (c *Client) UpdateOrganization(ctx context.Context, orgID string, req OrganizationUpdateRequest) (*OrganizationConfig, error) {
+	return doJSON[OrganizationConfig](c, ctx, http.MethodPut, "/admin/v1/organizations/"+url.PathEscape(orgID), c.adminKey(), req)
+}
+
 // CreateTeam creates a new team via `POST /admin/v1/teams`.
 func (c *Client) CreateTeam(ctx context.Context, req TeamCreateRequest) (*TeamConfig, error) {
 	return doJSON[TeamConfig](c, ctx, http.MethodPost, "/admin/v1/teams", c.adminKey(), req)
@@ -135,7 +140,14 @@ func (c *Client) ListEndUsers(ctx context.Context, filter EndUserFilter) ([]EndU
 	return adminListData[EndUserConfig](ctx, c, path)
 }
 
-// DeleteEndUser deletes an end user record by internal ID or external end_user_id via `DELETE /admin/v1/end-users/{id}`.
+// GetEndUser retrieves an end user record by internal ID (or external end_user_id for
+// org-scoped operators) via `GET /admin/v1/end-users/{id}`.
+func (c *Client) GetEndUser(ctx context.Context, idOrExternal string) (*EndUserConfig, error) {
+	return doJSON[EndUserConfig](c, ctx, http.MethodGet, "/admin/v1/end-users/"+url.PathEscape(idOrExternal), c.adminKey(), nil)
+}
+
+// DeleteEndUser deletes an end user record by internal ID (or external end_user_id for
+// org-scoped operators) via `DELETE /admin/v1/end-users/{id}`.
 func (c *Client) DeleteEndUser(ctx context.Context, idOrExternal string) error {
 	_, err := c.doRequest(ctx, http.MethodDelete, "/admin/v1/end-users/"+url.PathEscape(idOrExternal), c.adminKey(), "", nil)
 	return err

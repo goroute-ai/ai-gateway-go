@@ -38,6 +38,7 @@ This guide covers safe zero-downtime upgrades, schema migration lifecycle (`0001
    | `SpendSummary` (`*domain.SpendSummary`) | `GetSpendSummary` (`*gateway.SpendSummaryResponse`) |
    | `RegisterMCPServer` / `RegisterA2AAgent` (`domain.*`) | `AddMCPServer` / `AddA2AAgent` (`gateway.MCPServerConfig` / `gateway.A2AAgentConfig`) |
    | `Embeddings` / `Moderations` / `Responses` / `StreamResponses` / `AudioTranscription` / `AudioSpeech` / `Images` | `CreateEmbedding` / `CreateModeration` / `CreateResponse` / `StreamResponse` / `TranscribeAudio` / `CreateSpeech` / `CreateImage` |
+   | `SystemIdentity` (unused struct) | `gateway.Identity` |
 
 ---
 

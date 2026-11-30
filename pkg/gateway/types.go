@@ -219,14 +219,6 @@ type A2AAgentConfig struct {
 	Status      string `json:"status,omitempty"`
 }
 
-// SystemIdentity represents an authenticated system or service caller identity.
-type SystemIdentity struct {
-	OrgID  string `json:"org_id"`
-	UserID string `json:"user_id,omitempty"`
-	TeamID string `json:"team_id,omitempty"`
-	Role   string `json:"role,omitempty"`
-}
-
 // FileObject represents metadata for an uploaded file returned by `/v1/files`.
 type FileObject struct {
 	ID               string     `json:"id"`
@@ -799,6 +791,31 @@ type OrganizationConfig struct {
 	Metadata                    map[string]string `json:"metadata,omitempty"`
 	CreatedAt                   time.Time         `json:"created_at"`
 	UpdatedAt                   time.Time         `json:"updated_at"`
+}
+
+// OrganizationUpdateRequest specifies partial updates for `PUT /admin/v1/organizations/{orgID}`.
+type OrganizationUpdateRequest struct {
+	Name                        *string             `json:"name,omitempty"`
+	MaxBudgetMicros             *int64              `json:"max_budget_micros,omitempty"`
+	TempBudgetIncreaseMicros    *int64              `json:"temp_budget_increase_micros,omitempty"`
+	TempBudgetExpiresAt         *time.Time          `json:"temp_budget_expires_at,omitempty"`
+	SelfServeBudgetPolicy       *string             `json:"self_serve_budget_policy,omitempty"`
+	SoftBudgetMicros            *int64              `json:"soft_budget_micros,omitempty"`
+	ThrottleOnBudgetExceeded    *bool               `json:"throttle_on_budget_exceeded,omitempty"`
+	BudgetFallbacks             map[string][]string `json:"budget_fallbacks,omitempty"`
+	BudgetResetPeriod           *string             `json:"budget_reset_period,omitempty"`
+	RPMLimit                    *int                `json:"rpm_limit,omitempty"`
+	TPMLimit                    *int                `json:"tpm_limit,omitempty"`
+	MaxConcurrentRequests       *int                `json:"max_concurrent_requests,omitempty"`
+	BatchEnqueuedTokenLimit     *int64              `json:"batch_enqueued_token_limit,omitempty"`
+	MaxIterations               *int                `json:"max_iterations,omitempty"`
+	MaxBudgetPerSessionMicros   *int64              `json:"max_budget_per_session_micros,omitempty"`
+	EnforceGuaranteedThroughput *bool               `json:"enforce_guaranteed_throughput,omitempty"`
+	DeveloperSelfServeKeys      *bool               `json:"developer_self_serve_keys,omitempty"`
+	KeyExpiryAlertDays          []int               `json:"key_expiry_alert_days,omitempty"`
+	LifecycleWebhookURL         *string             `json:"lifecycle_webhook_url,omitempty"`
+	IsActive                    *bool               `json:"is_active,omitempty"`
+	Metadata                    map[string]string   `json:"metadata,omitempty"`
 }
 
 // TeamCreateRequest configures a new organization team created via `POST /admin/v1/teams`.
