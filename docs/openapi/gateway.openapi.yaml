@@ -37,6 +37,20 @@ components:
       description: "Cosine similarity score (0..1) emitted on `X-Gateway-Cache-Type: semantic` hits."
       schema:
         type: string
+    X-Gateway-Guardrail-Action:
+      description: "Highest-severity guardrail action applied across input and output evaluation stages (`block` > `redact` > `audit`)."
+      schema:
+        type: string
+        enum: [none, audit, redact, block]
+    X-Gateway-Output-Redacted:
+      description: "Emitted as `true` when Layer 0 or Layer 1 guardrails redacted model output text before returning the response."
+      schema:
+        type: string
+        enum: ["true"]
+    X-Gateway-Pricing-Status:
+      description: "Pricing verification status recorded for billing (`verified`, `custom`, or `unknown`)."
+      schema:
+        type: string
   schemas:
     KEKRotationSummary:
       type: object
@@ -3523,6 +3537,12 @@ paths:
               $ref: '#/components/headers/X-Gateway-Cache-Type'
             X-Gateway-Cache-Similarity:
               $ref: '#/components/headers/X-Gateway-Cache-Similarity'
+            X-Gateway-Guardrail-Action:
+              $ref: '#/components/headers/X-Gateway-Guardrail-Action'
+            X-Gateway-Output-Redacted:
+              $ref: '#/components/headers/X-Gateway-Output-Redacted'
+            X-Gateway-Pricing-Status:
+              $ref: '#/components/headers/X-Gateway-Pricing-Status'
           content:
             application/json:
               schema:
@@ -3622,6 +3642,12 @@ paths:
               $ref: '#/components/headers/X-Gateway-Cache-Type'
             X-Gateway-Cache-Similarity:
               $ref: '#/components/headers/X-Gateway-Cache-Similarity'
+            X-Gateway-Guardrail-Action:
+              $ref: '#/components/headers/X-Gateway-Guardrail-Action'
+            X-Gateway-Output-Redacted:
+              $ref: '#/components/headers/X-Gateway-Output-Redacted'
+            X-Gateway-Pricing-Status:
+              $ref: '#/components/headers/X-Gateway-Pricing-Status'
           content:
             application/json:
               schema:
@@ -3981,6 +4007,12 @@ paths:
               $ref: '#/components/headers/X-Gateway-Cache-Type'
             X-Gateway-Cache-Similarity:
               $ref: '#/components/headers/X-Gateway-Cache-Similarity'
+            X-Gateway-Guardrail-Action:
+              $ref: '#/components/headers/X-Gateway-Guardrail-Action'
+            X-Gateway-Output-Redacted:
+              $ref: '#/components/headers/X-Gateway-Output-Redacted'
+            X-Gateway-Pricing-Status:
+              $ref: '#/components/headers/X-Gateway-Pricing-Status'
           content:
             application/json:
               schema:
@@ -4013,6 +4045,12 @@ paths:
               $ref: '#/components/headers/X-Gateway-Cache-Type'
             X-Gateway-Cache-Similarity:
               $ref: '#/components/headers/X-Gateway-Cache-Similarity'
+            X-Gateway-Guardrail-Action:
+              $ref: '#/components/headers/X-Gateway-Guardrail-Action'
+            X-Gateway-Output-Redacted:
+              $ref: '#/components/headers/X-Gateway-Output-Redacted'
+            X-Gateway-Pricing-Status:
+              $ref: '#/components/headers/X-Gateway-Pricing-Status'
           content:
             application/json:
               schema:

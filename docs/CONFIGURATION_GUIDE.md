@@ -475,6 +475,7 @@ curl -X POST http://localhost:8080/admin/v1/catalogue/pricing \
   - `local` *(default)*: Process-local bounded LRU map (`max_entries`, `max_item_bytes`) with TTL expiration and multi-replica admin invalidation broadcast over Redis Pub/Sub.
   - `redis`: Direct Redis KV exact-match cache (`{namespace}:kv:{org_tag}:{sha256}`) using `GET` / `SET EX` and cursor `SCAN` + batched `MGET` + `UNLINK` invalidation.
   - `redis-semantic`: Redis 8+ RediSearch vector similarity search (`{namespace}:sem:{org_tag}:{sha256}`) using `FLOAT32` `COSINE` `HNSW` (or `FLAT`) KNN search with strict `TAG` tenant/model isolation, multimodal and tool-call bypass, multi-turn prior-turn hashing, `FT.INFO` vector dimension validation, atomic `MULTI`/`EXEC` `HSET`+`EXPIRE`, single-embed-per-miss reuse, internal `_internal/semantic_cache` spend logging, and automatic fail-open degradation.
+- **Multi-Tenant Isolation**: Both exact-match (`local`, `redis`) and semantic (`redis-semantic`) cache keys/scopes unconditionally partition by `OrgID`, `TeamID`, and effective caller model allowlists (`allowedModelScope`), including custom Stage 1 Pre-Router aliases registered via `WithPreRouterAlias` (even without a `router/` prefix).
 - **Eligibility**: Caches non-streaming requests where `temperature <= 0`, `seed != nil`, or `Cache-Control` / `X-Gateway-Cache-Control: enabled` is sent (unless `no-cache`, `no-store`, or `bypass` is sent). Embeddings caching is disabled by default (`excluded_call_types: ["embedding"]`) to prevent batched embeddings from evicting rate-limit and budget keys on shared Redis instances; set `excluded_call_types: []` (and optionally a dedicated `cache.redis_addr`) to opt in.
 - **Cache Hit Behavior**: Returns `X-Gateway-Cache: HIT`, `X-Gateway-Cache-Type: exact|semantic`, `X-Gateway-Cache-Similarity` (on semantic hits), and `X-Gateway-Cost-Micros: 0` without calling the upstream provider, and records a `$0` `cache_hit: true` audit event in `spend_logs`.
 
@@ -738,7 +739,7 @@ Validates parameters (`temperature` in `[0, 2]`, `top_p` in `[0, 1]`), model cap
 | `discovery.sync_interval` | — | `6h` | Polling interval for model catalogue synchronization worker. |
 | `discovery.auto_approve` | — | `false` | When true, auto-enables newly discovered upstream models. |
 | `cache.enabled` | `GATEWAY_CACHE_ENABLED` | `true` | Enables response caching. |
-| `cache.type` | `GATEWAY_CACHE_TYPE` | `"local"` | Single-backend cache type: `"local"`, `"redis"`, or `"redis-semantic"`. |
+| `cache.type` | `GATEWAY_CACHE_TYPE` | `"local"` | Single-backend cache type: `"local"`, `"redis"`, or `"redis-semantic"` (exact-match and semantic scopes both partition by `OrgID` + `TeamID` + effective allowed-model scope, including custom `WithPreRouterAlias` aliases). |
 | `cache.default_ttl` | `GATEWAY_CACHE_DEFAULT_TTL` | `1h` | Default TTL for cached responses. |
 | `cache.namespace` | `GATEWAY_CACHE_NAMESPACE` | `"gw:cache"` | Redis key prefix for KV (`:kv:`) and semantic (`:sem:`) entries. |
 | `cache.max_entries` | `GATEWAY_CACHE_MAX_ENTRIES` | `4096` | Maximum process-local LRU entries for `local` mode (`max_l1_entries` kept as silent deprecated YAML alias). |
@@ -746,7 +747,7 @@ Validates parameters (`temperature` in `[0, 2]`, `top_p` in `[0, 1]`), model cap
 | `cache.excluded_call_types` | `GATEWAY_CACHE_EXCLUDED_CALL_TYPES` | `["embedding"]` | Call types excluded from caching (`chat`, `completion`, `embedding`). Set `[]` to opt into embeddings caching. |
 | `cache.redis_addr` / `redis_addrs` / `redis_pass` / `redis_db` / `redis_tls` | `GATEWAY_CACHE_REDIS_*` | `""` / `false` (inherits `storage.redis_*`) | Optional dedicated Redis connection (with optional TLS 1.2+ via `redis_tls`) for response caching so cache eviction never impacts rate-limit/budget keys. |
 | `cache.semantic.embedding_model` | `GATEWAY_CACHE_SEMANTIC_EMBEDDING_MODEL` | `""` | Required when `cache.type=redis-semantic`; configured model alias used to embed prompts. |
-| `cache.semantic.similarity_threshold` | `GATEWAY_CACHE_SEMANTIC_SIMILARITY_THRESHOLD` | `0.90` | Minimum cosine similarity `(0, 1]` floor required for a semantic cache hit (`X-Gateway-Cache-Similarity` may only tighten `>=` this floor, never lower it; semantic scope partitions by `OrgID` + `TeamID`). |
+| `cache.semantic.similarity_threshold` | `GATEWAY_CACHE_SEMANTIC_SIMILARITY_THRESHOLD` | `0.90` | Minimum cosine similarity `(0, 1]` floor required for a semantic cache hit (`X-Gateway-Cache-Similarity` may only tighten `>=` this floor, never lower it; semantic scope partitions by `OrgID` + `TeamID` + effective allowed-model scope, including custom `WithPreRouterAlias` aliases). |
 | `cache.semantic.index_name` | `GATEWAY_CACHE_SEMANTIC_INDEX_NAME` | `"gw_semantic_cache_idx"` | RediSearch index name created lazily on Redis 8+. |
 | `cache.semantic.vector_algorithm` | `GATEWAY_CACHE_SEMANTIC_VECTOR_ALGORITHM` | `"HNSW"` | RediSearch vector index algorithm (`"HNSW"` or `"FLAT"`). |
 | `cache.semantic.embedding_timeout` | `GATEWAY_CACHE_SEMANTIC_EMBEDDING_TIMEOUT` | `2s` | Timeout for semantic embedding/search before failing open as a cache miss. |
