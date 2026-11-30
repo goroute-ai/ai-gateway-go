@@ -5,10 +5,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 
+	"github.com/alicebob/miniredis/v2"
 	"github.com/goroute-ai/ai-gateway-go/internal/a2a/pb"
 	"github.com/goroute-ai/ai-gateway-go/pkg/gateway"
 	"github.com/stretchr/testify/assert"
@@ -306,4 +309,84 @@ func TestPreRouterTargetGroupEnforcesAllowedModelsRBAC(t *testing.T) {
 	_, err = scoped.StreamChat(ctx, "router/smart-route", "please escalate this stream", nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "403")
+}
+
+func TestA2AOpenAIBridgeEnforcesAuthzAndRateLimits(t *testing.T) {
+	t.Parallel()
+
+	agentSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"message":{"messageId":"m-1","role":"ROLE_AGENT","parts":[{"text":"a2a-ok"}]}}`)
+	}))
+	defer agentSrv.Close()
+
+	var denyA2A bool
+	var mu sync.Mutex
+	var seenA2AAuthz []string
+
+	mr := miniredis.RunT(t)
+	cfgPath := filepath.Join(t.TempDir(), "a2a-redis.yaml")
+	require.NoError(t, os.WriteFile(cfgPath, []byte("server:\n  environment: development\nstorage:\n  mode: memory\n  redis_addr: "+mr.Addr()+"\n"), 0o600))
+
+	gw, err := gateway.New(
+		gateway.WithSilentLogs(),
+		gateway.WithConfigFile(cfgPath),
+		gateway.WithAllowPrivateNetworks(),
+		gateway.WithCustomAuthorizer(gateway.CustomAuthorizerFunc(func(_ context.Context, req *gateway.AuthzRequest) (*gateway.AuthzDecision, error) {
+			if req.Action == gateway.AuthzActionA2AInvoke {
+				mu.Lock()
+				seenA2AAuthz = append(seenA2AAuthz, req.A2AAgent)
+				shouldDeny := denyA2A
+				mu.Unlock()
+				if shouldDeny {
+					return &gateway.AuthzDecision{Allow: false, Reason: "a2a agent restricted", ErrorCode: "a2a_denied"}, nil
+				}
+			}
+			return &gateway.AuthzDecision{Allow: true}, nil
+		})),
+	)
+	require.NoError(t, err)
+	defer gw.Close()
+
+	ctx := t.Context()
+	_, err = gw.AddA2AAgent(ctx, gateway.A2AAgentConfig{
+		Name:        "Restricted Agent",
+		Slug:        "restricted-agent",
+		EndpointURL: agentSrv.URL,
+	})
+	require.NoError(t, err)
+
+	// 1. CustomAuthorizer AuthzActionA2AInvoke DENY must block model: "a2a/{slug}".
+	vkAllowed, err := gw.CreateVirtualKey(ctx, gateway.VirtualKeyRequest{
+		Name:            "a2a-budgeted-limited",
+		Role:            "developer",
+		RPMLimit:        1,
+		MaxBudgetMicros: 5_000_000,
+	})
+	require.NoError(t, err)
+	scoped := gw.WithKey(vkAllowed.Key)
+
+	mu.Lock()
+	denyA2A = true
+	mu.Unlock()
+	_, err = scoped.Chat(ctx, "a2a/restricted-agent", "invoke while denied")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "403")
+
+	// 2. When authorized, budgeted key succeeds on first request and hits HTTP 429 on second due to RPMLimit=1.
+	mu.Lock()
+	denyA2A = false
+	mu.Unlock()
+	res, err := scoped.Chat(ctx, "a2a/restricted-agent", "first allowed call")
+	require.NoError(t, err)
+	assert.Contains(t, res.Content, "a2a-ok")
+
+	_, err = scoped.Chat(ctx, "a2a/restricted-agent", "second call exceeds rpm")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "429")
+
+	mu.Lock()
+	assert.GreaterOrEqual(t, len(seenA2AAuthz), 2)
+	assert.Equal(t, "restricted-agent", seenA2AAuthz[0])
+	mu.Unlock()
 }
