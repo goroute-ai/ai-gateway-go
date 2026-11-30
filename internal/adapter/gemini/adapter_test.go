@@ -685,38 +685,52 @@ func TestAdapter_SetMediaPolicyRefreshesMediaClient(t *testing.T) {
 	}
 }
 
-func TestBuildGeminiGenerationConfig_ZeroThinkingBudgetJSONNumbersAndThinkingLevelGuard(t *testing.T) {
-	// 1. thinking_budget: 0 disables thoughts (IncludeThoughts=false, ThinkingBudget=0).
+func assertGeminiThinkingBudget(t *testing.T, label string, cfg *providers.GeminiGenerationConfig, wantBudget int32, wantInclude bool) {
+	t.Helper()
+	if cfg == nil || cfg.ThinkingConfig == nil {
+		t.Fatalf("%s: expected non-nil ThinkingConfig, got %+v", label, cfg)
+	}
+	if cfg.ThinkingConfig.ThinkingBudget == nil || *cfg.ThinkingConfig.ThinkingBudget != wantBudget {
+		t.Fatalf("%s: expected ThinkingBudget=%d, got %+v", label, wantBudget, cfg.ThinkingConfig)
+	}
+	if cfg.ThinkingConfig.IncludeThoughts == nil || *cfg.ThinkingConfig.IncludeThoughts != wantInclude {
+		t.Fatalf("%s: expected IncludeThoughts=%t, got %+v", label, wantInclude, cfg.ThinkingConfig)
+	}
+}
+
+func assertGeminiThinkingLevel(t *testing.T, label string, cfg *providers.GeminiGenerationConfig, wantLevel string, wantInclude bool) {
+	t.Helper()
+	if cfg == nil || cfg.ThinkingConfig == nil {
+		t.Fatalf("%s: expected non-nil ThinkingConfig, got %+v", label, cfg)
+	}
+	if cfg.ThinkingConfig.ThinkingLevel == nil || string(*cfg.ThinkingConfig.ThinkingLevel) != wantLevel {
+		t.Fatalf("%s: expected ThinkingLevel=%q, got %+v", label, wantLevel, cfg.ThinkingConfig)
+	}
+	if cfg.ThinkingConfig.IncludeThoughts == nil || *cfg.ThinkingConfig.IncludeThoughts != wantInclude {
+		t.Fatalf("%s: expected IncludeThoughts=%t, got %+v", label, wantInclude, cfg.ThinkingConfig)
+	}
+}
+
+func TestBuildGeminiGenerationConfig_ZeroThinkingBudgetAndThinkingLevelGuard(t *testing.T) {
 	zeroCfg := buildGeminiGenerationConfig("gemini-2.5-flash", &domain.CanonicalChatRequest{
 		ExtraParams: map[string]any{"thinking_budget": 0},
 	})
-	if zeroCfg == nil || zeroCfg.ThinkingConfig == nil {
-		t.Fatalf("expected non-nil ThinkingConfig for thinking_budget=0")
-	}
-	if zeroCfg.ThinkingConfig.ThinkingBudget == nil || *zeroCfg.ThinkingConfig.ThinkingBudget != 0 {
-		t.Fatalf("expected ThinkingBudget=0, got %+v", zeroCfg.ThinkingConfig)
-	}
-	if zeroCfg.ThinkingConfig.IncludeThoughts == nil || *zeroCfg.ThinkingConfig.IncludeThoughts {
-		t.Fatalf("expected IncludeThoughts=false for thinking_budget=0, got %+v", zeroCfg.ThinkingConfig)
-	}
+	assertGeminiThinkingBudget(t, "thinking_budget=0", zeroCfg, 0, false)
 
-	// 2. Positive thinking_budget retains IncludeThoughts=true.
 	posCfg := buildGeminiGenerationConfig("gemini-2.5-flash", &domain.CanonicalChatRequest{
 		ExtraParams: map[string]any{"thinking_budget": 1024},
 	})
-	if posCfg == nil || posCfg.ThinkingConfig == nil || posCfg.ThinkingConfig.IncludeThoughts == nil || !*posCfg.ThinkingConfig.IncludeThoughts {
-		t.Fatalf("expected IncludeThoughts=true for thinking_budget=1024, got %+v", posCfg)
-	}
+	assertGeminiThinkingBudget(t, "thinking_budget=1024", posCfg, 1024, true)
 
-	// 3. Gemini 3.x thinkingLevel models ignore thinking_budget instead of emitting an invalid upstream field.
 	gem3Cfg := buildGeminiGenerationConfig("gemini-3-flash-preview", &domain.CanonicalChatRequest{
 		ExtraParams: map[string]any{"thinking_budget": 0},
 	})
 	if gem3Cfg != nil && gem3Cfg.ThinkingConfig != nil {
 		t.Fatalf("expected gemini-3-flash-preview to ignore thinking_budget, got %+v", gem3Cfg.ThinkingConfig)
 	}
+}
 
-	// 4. json.Number values decoded from top-level HTTP fields or extra_body are parsed accurately.
+func TestBuildGeminiGenerationConfig_JSONNumberExtraParams(t *testing.T) {
 	numCfg := buildGeminiGenerationConfig("gemini-2.5-flash", &domain.CanonicalChatRequest{
 		ExtraParams: map[string]any{
 			"thinking_budget":   json.Number("0"),
@@ -726,12 +740,7 @@ func TestBuildGeminiGenerationConfig_ZeroThinkingBudgetJSONNumbersAndThinkingLev
 			"frequency_penalty": json.Number("0.5"),
 		},
 	})
-	if numCfg == nil {
-		t.Fatalf("expected non-nil GenerationConfig for json.Number extra params")
-	}
-	if numCfg.ThinkingConfig == nil || numCfg.ThinkingConfig.ThinkingBudget == nil || *numCfg.ThinkingConfig.ThinkingBudget != 0 || numCfg.ThinkingConfig.IncludeThoughts == nil || *numCfg.ThinkingConfig.IncludeThoughts {
-		t.Fatalf("unexpected ThinkingConfig for json.Number thinking_budget=0: %+v", numCfg.ThinkingConfig)
-	}
+	assertGeminiThinkingBudget(t, "json.Number thinking_budget=0", numCfg, 0, false)
 	if numCfg.TopK == nil || *numCfg.TopK != 32 {
 		t.Fatalf("expected TopK=32, got %v", numCfg.TopK)
 	}
@@ -749,27 +758,12 @@ func TestBuildGeminiGenerationConfig_ZeroThinkingBudgetJSONNumbersAndThinkingLev
 func TestBuildGeminiGenerationConfig_DisabledReasoningEffort(t *testing.T) {
 	for _, effort := range []string{"none", "off", "disabled"} {
 		flashCfg := buildGeminiGenerationConfig("gemini-2.5-flash", &domain.CanonicalChatRequest{ReasoningEffort: effort})
-		if flashCfg == nil || flashCfg.ThinkingConfig == nil || flashCfg.ThinkingConfig.ThinkingBudget == nil || *flashCfg.ThinkingConfig.ThinkingBudget != 0 {
-			t.Fatalf("effort=%q on gemini-2.5-flash: expected ThinkingBudget=0, got %+v", effort, flashCfg)
-		}
-		if flashCfg.ThinkingConfig.IncludeThoughts == nil || *flashCfg.ThinkingConfig.IncludeThoughts {
-			t.Fatalf("effort=%q on gemini-2.5-flash: expected IncludeThoughts=false, got %+v", effort, flashCfg.ThinkingConfig)
-		}
+		assertGeminiThinkingBudget(t, "gemini-2.5-flash effort="+effort, flashCfg, 0, false)
 
 		proCfg := buildGeminiGenerationConfig("gemini-2.5-pro", &domain.CanonicalChatRequest{ReasoningEffort: effort})
-		if proCfg == nil || proCfg.ThinkingConfig == nil || proCfg.ThinkingConfig.ThinkingBudget == nil || *proCfg.ThinkingConfig.ThinkingBudget != 128 {
-			t.Fatalf("effort=%q on gemini-2.5-pro: expected minimum ThinkingBudget=128, got %+v", effort, proCfg)
-		}
-		if proCfg.ThinkingConfig.IncludeThoughts == nil || *proCfg.ThinkingConfig.IncludeThoughts {
-			t.Fatalf("effort=%q on gemini-2.5-pro: expected IncludeThoughts=false, got %+v", effort, proCfg.ThinkingConfig)
-		}
+		assertGeminiThinkingBudget(t, "gemini-2.5-pro effort="+effort, proCfg, 128, false)
 
 		gem3Cfg := buildGeminiGenerationConfig("gemini-3-flash-preview", &domain.CanonicalChatRequest{ReasoningEffort: effort})
-		if gem3Cfg == nil || gem3Cfg.ThinkingConfig == nil || gem3Cfg.ThinkingConfig.ThinkingLevel == nil || *gem3Cfg.ThinkingConfig.ThinkingLevel != "MINIMAL" {
-			t.Fatalf("effort=%q on gemini-3-flash-preview: expected ThinkingLevel=MINIMAL, got %+v", effort, gem3Cfg)
-		}
-		if gem3Cfg.ThinkingConfig.IncludeThoughts == nil || *gem3Cfg.ThinkingConfig.IncludeThoughts {
-			t.Fatalf("effort=%q on gemini-3-flash-preview: expected IncludeThoughts=false, got %+v", effort, gem3Cfg.ThinkingConfig)
-		}
+		assertGeminiThinkingLevel(t, "gemini-3-flash-preview effort="+effort, gem3Cfg, "MINIMAL", false)
 	}
 }
