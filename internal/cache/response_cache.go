@@ -401,9 +401,9 @@ func (c *ResponseCache) ComputeKey(orgID string, req *domain.CanonicalChatReques
 	return c.ComputeKeyWithScope(orgID, "", "", req)
 }
 
-// ComputeKeyWithScope generates a collision-resistant SHA-256 cache key scoped to orgID,
-// and for all virtual router aliases ("auto" and "router/*"), also scoped to teamID and
-// allowedModelScope so distinct keys/teams never share aliased cache entries across allowlists.
+// ComputeKeyWithScope generates a collision-resistant SHA-256 cache key scoped to orgID and teamID,
+// and when allowedModelScope is provided (or for virtual router aliases), also scoped to
+// allowedModelScope so distinct keys and teams never share cache entries across isolation boundaries.
 func (c *ResponseCache) ComputeKeyWithScope(orgID, teamID, allowedModelScope string, req *domain.CanonicalChatRequest) string {
 	type keyPayload struct {
 		OrgID          string                       `json:"org_id"`
@@ -419,21 +419,24 @@ func (c *ResponseCache) ComputeKeyWithScope(orgID, teamID, allowedModelScope str
 	canonical.Stream = false
 	payload := keyPayload{
 		OrgID:   orgID,
+		TeamID:  teamID,
 		Request: &canonical,
 	}
-	if isVirtualModelAlias(req.Model) {
-		payload.TeamID = teamID
-		if allowedModelScope != "" {
-			payload.EffectiveModel = allowedModelScope
-		} else {
-			payload.EffectiveModel = req.ResolvedModel
-		}
+	if allowedModelScope != "" {
+		payload.EffectiveModel = allowedModelScope
+	} else if isVirtualModelAlias(req.Model) {
+		payload.EffectiveModel = req.ResolvedModel
 	}
 	h := sha256.New()
 	if err := json.NewEncoder(h).Encode(payload); err != nil {
 		return ""
 	}
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+// IsVirtualModelAlias reports whether model uses a built-in virtual router alias ("auto" or "router/*").
+func IsVirtualModelAlias(model string) bool {
+	return isVirtualModelAlias(model)
 }
 
 func isVirtualModelAlias(model string) bool {
@@ -545,24 +548,22 @@ func computeSemanticScopeHash(orgID, teamID, allowedModelScope string, req *doma
 		}
 	}
 	sp := scopePayload{
-		OrgID:           orgID,
-		TeamID:          teamID,
-		Model:           req.Model,
-		SystemMessages:  sysMsgs,
-		PriorTurns:      priorTurns,
-		Tools:           req.Tools,
-		ToolChoice:      req.ToolChoice,
-		ResponseFormat:  req.ResponseFormat,
-		ReasoningEffort: req.ReasoningEffort,
-		Temperature:     req.Temperature,
-		TopP:            req.TopP,
-		MaxTokens:       req.MaxTokens,
-		Stop:            req.Stop,
-		User:            req.User,
-		ExtraParams:     req.ExtraParams,
-	}
-	if isVirtualModelAlias(req.Model) {
-		sp.AllowedModelScope = allowedModelScope
+		OrgID:             orgID,
+		TeamID:            teamID,
+		AllowedModelScope: allowedModelScope,
+		Model:             req.Model,
+		SystemMessages:    sysMsgs,
+		PriorTurns:        priorTurns,
+		Tools:             req.Tools,
+		ToolChoice:        req.ToolChoice,
+		ResponseFormat:    req.ResponseFormat,
+		ReasoningEffort:   req.ReasoningEffort,
+		Temperature:       req.Temperature,
+		TopP:              req.TopP,
+		MaxTokens:         req.MaxTokens,
+		Stop:              req.Stop,
+		User:              req.User,
+		ExtraParams:       req.ExtraParams,
 	}
 	h := sha256.New()
 	if err := json.NewEncoder(h).Encode(sp); err != nil {

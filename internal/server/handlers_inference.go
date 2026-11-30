@@ -281,7 +281,7 @@ func (s *GatewayServer) handleChatCompletions(w http.ResponseWriter, r *http.Req
 	}
 
 	cacheSpanCtx, cacheSpan := observability.StartCacheLookupSpan(r.Context(), s.tracer, s.respCache.Type(), chatReq.Model)
-	cacheLookup := s.respCache.LookupChat(cacheSpanCtx, idCtx.OrgID, idCtx.TeamID, cacheAllowedModelScope(idCtx), chatReq, requestCacheOptions(r))
+	cacheLookup := s.respCache.LookupChat(cacheSpanCtx, idCtx.OrgID, idCtx.TeamID, s.chatCacheModelScope(idCtx, chatReq.Model), chatReq, requestCacheOptions(r))
 	observability.FinishCacheLookupSpan(cacheSpan, cacheLookup.Hit, cacheLookup.CacheType, cacheLookup.Similarity, nil)
 	if cacheLookup.Eligible {
 		if cacheLookup.Hit && cacheLookup.Response != nil {
@@ -1361,6 +1361,20 @@ func (s *GatewayServer) handleListModels(w http.ResponseWriter, r *http.Request)
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(list)
+}
+
+// chatCacheModelScope returns the caller's allowed-model scope when requestedModel
+// resolves through a virtual router alias (built-in "auto"/"router/*" or any custom
+// alias registered on the PreRouterRegistry), ensuring keys with distinct allowlists
+// never share cached entries on dynamically routed aliases.
+func (s *GatewayServer) chatCacheModelScope(idCtx *domain.IdentityContext, requestedModel string) string {
+	if s != nil && s.intelligentRouter != nil && s.intelligentRouter.PreRouters().IsVirtualAlias(requestedModel) {
+		return cacheAllowedModelScope(idCtx)
+	}
+	if cache.IsVirtualModelAlias(requestedModel) {
+		return cacheAllowedModelScope(idCtx)
+	}
+	return ""
 }
 
 // cacheAllowedModelScope returns a deterministic scope string representing the

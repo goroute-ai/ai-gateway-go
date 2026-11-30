@@ -192,7 +192,7 @@ func (s *GatewayServer) handleResponsesSync(
 	quotaSettlement *postDispatchSettlement,
 ) {
 	cacheSpanCtx, cacheSpan := observability.StartCacheLookupSpan(r.Context(), s.tracer, s.respCache.Type(), chatReq.Model)
-	cacheLookup := s.respCache.LookupChat(cacheSpanCtx, idCtx.OrgID, idCtx.TeamID, cacheAllowedModelScope(idCtx), chatReq, requestCacheOptions(r))
+	cacheLookup := s.respCache.LookupChat(cacheSpanCtx, idCtx.OrgID, idCtx.TeamID, s.chatCacheModelScope(idCtx, chatReq.Model), chatReq, requestCacheOptions(r))
 	observability.FinishCacheLookupSpan(cacheSpan, cacheLookup.Hit, cacheLookup.CacheType, cacheLookup.Similarity, nil)
 	if cacheLookup.Eligible {
 		if cacheLookup.Hit && cacheLookup.Response != nil {
