@@ -150,6 +150,34 @@ func sanitizeGuardrailHeaders(r *http.Request) map[string]string {
 	return out
 }
 
+func guardrailActionSeverity(action string) int {
+	switch strings.ToLower(strings.TrimSpace(action)) {
+	case string(domain.GuardrailActionBlock):
+		return 3
+	case string(domain.GuardrailActionRedact):
+		return 2
+	case string(domain.GuardrailActionAudit):
+		return 1
+	default:
+		return 0
+	}
+}
+
+// setGuardrailActionHeader writes X-Gateway-Guardrail-Action while preserving higher-severity
+// actions (block > redact > audit) across input and output guardrail stages.
+func setGuardrailActionHeader(w http.ResponseWriter, action domain.GuardrailAction) {
+	if w == nil || action == "" {
+		return
+	}
+	next := string(action)
+	if existing := strings.TrimSpace(w.Header().Get("X-Gateway-Guardrail-Action")); existing != "" {
+		if guardrailActionSeverity(existing) > guardrailActionSeverity(next) {
+			return
+		}
+	}
+	w.Header().Set("X-Gateway-Guardrail-Action", next)
+}
+
 func (s *GatewayServer) evaluateChatInputGuardrails(
 	ctx context.Context,
 	w http.ResponseWriter,
@@ -171,7 +199,7 @@ func (s *GatewayServer) evaluateChatInputGuardrails(
 			action = domain.GuardrailActionBlock
 		}
 		if w != nil && action != "" {
-			w.Header().Set("X-Gateway-Guardrail-Action", string(action))
+			setGuardrailActionHeader(w, action)
 		}
 		if s.repo != nil && prc.OrgID != "" {
 			_ = s.repo.RecordAuditLog(ctx, &domain.AuditLog{
@@ -226,7 +254,7 @@ func (s *GatewayServer) evaluateChatOutputGuardrails(
 				action = domain.GuardrailActionBlock
 			}
 			if w != nil && action != "" {
-				w.Header().Set("X-Gateway-Guardrail-Action", string(action))
+				setGuardrailActionHeader(w, action)
 			}
 			if s.repo != nil && prc.OrgID != "" && (err != nil || len(out.Violations) > 0) {
 				_ = s.repo.RecordAuditLog(ctx, &domain.AuditLog{
