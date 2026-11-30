@@ -619,13 +619,13 @@ func NewClient(baseURL, apiKey string) *Client {
 	}
 }
 
-// WithKey returns a shallow copy of Client authenticated with the given Virtual API Key (`sk-gw-...`),
-// preserving any embedded gateway server, repository, and Redis handles.
+// WithKey returns a shallow copy of Client authenticated solely with the given Virtual API Key (`sk-gw-...`).
+// It intentionally clears any inherited master admin key so derived clients operate with least privilege.
 func (c *Client) WithKey(virtualKey string) *Client {
 	return &Client{
 		baseURL:     c.baseURL,
 		apiKey:      strings.TrimSpace(virtualKey),
-		masterKey:   c.masterKey,
+		masterKey:   "",
 		httpClient:  c.httpClient,
 		embeddedGW:  c.embeddedGW,
 		embeddedTS:  c.embeddedTS,
@@ -635,6 +635,33 @@ func (c *Client) WithKey(virtualKey string) *Client {
 		closeFns:    c.closeFns,
 		borrowed:    true,
 	}
+}
+
+// WithAdminKey returns a shallow copy of Client explicitly authenticated with the provided admin credential
+// for both data-plane and control-plane requests. Callers should reserve this helper for privileged administrative flows.
+func (c *Client) WithAdminKey(adminKey string) *Client {
+	cleanKey := strings.TrimSpace(adminKey)
+	return &Client{
+		baseURL:     c.baseURL,
+		apiKey:      cleanKey,
+		masterKey:   cleanKey,
+		httpClient:  c.httpClient,
+		embeddedGW:  c.embeddedGW,
+		embeddedTS:  c.embeddedTS,
+		repo:        c.repo,
+		redisFabric: c.redisFabric,
+		mockServers: c.mockServers,
+		closeFns:    c.closeFns,
+		borrowed:    true,
+	}
+}
+
+// AdminKey returns the administrative key configured on this client, or an empty string for scoped WithKey clients.
+func (c *Client) AdminKey() string {
+	if c == nil {
+		return ""
+	}
+	return c.masterKey
 }
 
 // Close cleanly shuts down the embedded gateway server and workers (no-op for remote or borrowed clients).
@@ -1072,10 +1099,12 @@ func (c *Client) CallMCP(ctx context.Context, route string, reqBody []byte, head
 	}
 
 	token := c.apiKey
-	if token == "" {
+	if token == "" && !c.borrowed {
 		token = c.masterKey
 	}
-	httpReq.Header.Set("Authorization", "Bearer "+token)
+	if token != "" {
+		httpReq.Header.Set("Authorization", "Bearer "+token)
+	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "application/json")
 
