@@ -21,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/google/uuid"
 	"github.com/goroute-ai/ai-gateway-go/internal/a2a"
 	"github.com/goroute-ai/ai-gateway-go/internal/a2a/pb"
@@ -32,7 +33,6 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 	"github.com/redis/go-redis/v9"
 	"gopkg.in/yaml.v3"
-	"nhooyr.io/websocket"
 )
 
 // ModelEntry defines a declarative model mapping item for in-code or YAML router setup.
