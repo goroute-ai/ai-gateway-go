@@ -1251,13 +1251,15 @@ func buildGeminiGenerationConfig(model string, req *domain.CanonicalChatRequest)
 			cfg.FrequencyPenalty = &v
 			hasField = true
 		}
-		if v, ok := asInt32(req.ExtraParams["thinking_budget"]); ok && v >= 0 && v <= maxGeminiThinkingBudget {
-			include := true
-			cfg.ThinkingConfig = &providers.GeminiThinkingConfig{
-				IncludeThoughts: &include,
-				ThinkingBudget:  &v,
+		if !usesGeminiThinkingLevel(model) {
+			if v, ok := asInt32(req.ExtraParams["thinking_budget"]); ok && v >= 0 && v <= maxGeminiThinkingBudget {
+				include := v > 0
+				cfg.ThinkingConfig = &providers.GeminiThinkingConfig{
+					IncludeThoughts: &include,
+					ThinkingBudget:  &v,
+				}
+				hasField = true
 			}
-			hasField = true
 		}
 	}
 
@@ -1649,6 +1651,18 @@ func asInt32(v any) (int32, bool) {
 			return 0, false
 		}
 		return int32(n), true
+	case json.Number:
+		if i, err := n.Int64(); err == nil {
+			if i < math.MinInt32 || i > math.MaxInt32 {
+				return 0, false
+			}
+			return int32(i), true
+		}
+		f, err := n.Float64()
+		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) || f < float64(math.MinInt32) || f > float64(math.MaxInt32) || math.Trunc(f) != f {
+			return 0, false
+		}
+		return int32(f), true
 	default:
 		return 0, false
 	}
@@ -1671,6 +1685,12 @@ func asFloat64(v any) (float64, bool) {
 		return float64(n), true
 	case int64:
 		return float64(n), true
+	case json.Number:
+		f, err := n.Float64()
+		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+			return 0, false
+		}
+		return f, true
 	default:
 		return 0, false
 	}

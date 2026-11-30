@@ -684,3 +684,64 @@ func TestAdapter_SetMediaPolicyRefreshesMediaClient(t *testing.T) {
 		t.Fatalf("expected effectiveMediaClient to fall back to default client when mediaClient is nil")
 	}
 }
+
+func TestBuildGeminiGenerationConfig_ZeroThinkingBudgetJSONNumbersAndThinkingLevelGuard(t *testing.T) {
+	// 1. thinking_budget: 0 disables thoughts (IncludeThoughts=false, ThinkingBudget=0).
+	zeroCfg := buildGeminiGenerationConfig("gemini-2.5-flash", &domain.CanonicalChatRequest{
+		ExtraParams: map[string]any{"thinking_budget": 0},
+	})
+	if zeroCfg == nil || zeroCfg.ThinkingConfig == nil {
+		t.Fatalf("expected non-nil ThinkingConfig for thinking_budget=0")
+	}
+	if zeroCfg.ThinkingConfig.ThinkingBudget == nil || *zeroCfg.ThinkingConfig.ThinkingBudget != 0 {
+		t.Fatalf("expected ThinkingBudget=0, got %+v", zeroCfg.ThinkingConfig)
+	}
+	if zeroCfg.ThinkingConfig.IncludeThoughts == nil || *zeroCfg.ThinkingConfig.IncludeThoughts {
+		t.Fatalf("expected IncludeThoughts=false for thinking_budget=0, got %+v", zeroCfg.ThinkingConfig)
+	}
+
+	// 2. Positive thinking_budget retains IncludeThoughts=true.
+	posCfg := buildGeminiGenerationConfig("gemini-2.5-flash", &domain.CanonicalChatRequest{
+		ExtraParams: map[string]any{"thinking_budget": 1024},
+	})
+	if posCfg == nil || posCfg.ThinkingConfig == nil || posCfg.ThinkingConfig.IncludeThoughts == nil || !*posCfg.ThinkingConfig.IncludeThoughts {
+		t.Fatalf("expected IncludeThoughts=true for thinking_budget=1024, got %+v", posCfg)
+	}
+
+	// 3. Gemini 3.x thinkingLevel models ignore thinking_budget instead of emitting an invalid upstream field.
+	gem3Cfg := buildGeminiGenerationConfig("gemini-3-flash-preview", &domain.CanonicalChatRequest{
+		ExtraParams: map[string]any{"thinking_budget": 0},
+	})
+	if gem3Cfg != nil && gem3Cfg.ThinkingConfig != nil {
+		t.Fatalf("expected gemini-3-flash-preview to ignore thinking_budget, got %+v", gem3Cfg.ThinkingConfig)
+	}
+
+	// 4. json.Number values decoded from top-level HTTP fields or extra_body are parsed accurately.
+	numCfg := buildGeminiGenerationConfig("gemini-2.5-flash", &domain.CanonicalChatRequest{
+		ExtraParams: map[string]any{
+			"thinking_budget":   json.Number("0"),
+			"top_k":             json.Number("32"),
+			"seed":              json.Number("42"),
+			"presence_penalty":  json.Number("0.25"),
+			"frequency_penalty": json.Number("0.5"),
+		},
+	})
+	if numCfg == nil {
+		t.Fatalf("expected non-nil GenerationConfig for json.Number extra params")
+	}
+	if numCfg.ThinkingConfig == nil || numCfg.ThinkingConfig.ThinkingBudget == nil || *numCfg.ThinkingConfig.ThinkingBudget != 0 || numCfg.ThinkingConfig.IncludeThoughts == nil || *numCfg.ThinkingConfig.IncludeThoughts {
+		t.Fatalf("unexpected ThinkingConfig for json.Number thinking_budget=0: %+v", numCfg.ThinkingConfig)
+	}
+	if numCfg.TopK == nil || *numCfg.TopK != 32 {
+		t.Fatalf("expected TopK=32, got %v", numCfg.TopK)
+	}
+	if numCfg.Seed == nil || *numCfg.Seed != 42 {
+		t.Fatalf("expected Seed=42, got %v", numCfg.Seed)
+	}
+	if numCfg.PresencePenalty == nil || *numCfg.PresencePenalty != 0.25 {
+		t.Fatalf("expected PresencePenalty=0.25, got %v", numCfg.PresencePenalty)
+	}
+	if numCfg.FrequencyPenalty == nil || *numCfg.FrequencyPenalty != 0.5 {
+		t.Fatalf("expected FrequencyPenalty=0.5, got %v", numCfg.FrequencyPenalty)
+	}
+}
