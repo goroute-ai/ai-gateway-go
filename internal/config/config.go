@@ -945,6 +945,7 @@ func loadWithDefaultEnv(path, defaultEnv string) (*Config, error) {
 	cfg.applyAuthEnvOverrides()
 	cfg.applyRouterEnvOverrides()
 	cfg.applyCacheEnvOverrides()
+	cfg.applyRateLimitEnvOverrides()
 	cfg.applyFinOpsAndProtocolEnvOverrides()
 	cfg.resolveSecretEnvValues()
 
@@ -1236,6 +1237,11 @@ func (c *Config) applyCacheEnvOverrides() {
 	envDuration("GATEWAY_CACHE_SEMANTIC_EMBEDDING_TIMEOUT", &c.Cache.Semantic.EmbeddingTimeout)
 	envInt("GATEWAY_CACHE_SEMANTIC_MAX_MESSAGES", &c.Cache.Semantic.MaxMessages)
 	envInt("GATEWAY_CACHE_SEMANTIC_MAX_INPUT_CHARS", &c.Cache.Semantic.MaxInputChars)
+}
+
+func (c *Config) applyRateLimitEnvOverrides() {
+	envBool("GATEWAY_RATELIMIT_FALLBACK_TO_LOCAL_ON_OUTAGE", &c.RateLimit.FallbackToLocalOnOutage)
+	envBool("GATEWAY_RATE_LIMIT_FALLBACK_TO_LOCAL_ON_OUTAGE", &c.RateLimit.FallbackToLocalOnOutage)
 }
 
 func (c *Config) applyFinOpsAndProtocolEnvOverrides() {

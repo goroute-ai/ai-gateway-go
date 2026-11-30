@@ -114,6 +114,7 @@ type clientConfig struct {
 	configPath            string
 	redisAddr             string
 	postgresDSN           string
+	localQuotaFallback    *bool
 	remoteURL             string
 	apiKey                string
 	masterAdminKey        string
@@ -186,6 +187,14 @@ func WithRedis(addr string) Option {
 func WithPostgres(dsn string) Option {
 	return func(c *clientConfig) {
 		c.postgresDSN = strings.TrimSpace(dsn)
+	}
+}
+
+// WithLocalQuotaFallback controls whether an embedded gateway falls back to in-memory
+// rate-limit and quota enforcement when Redis is unavailable (default false = fail-closed HTTP 503).
+func WithLocalQuotaFallback(enabled bool) Option {
+	return func(c *clientConfig) {
+		c.localQuotaFallback = &enabled
 	}
 }
 
@@ -282,6 +291,9 @@ func New(opts ...Option) (*Client, error) {
 		}
 		if cc.postgresDSN != "" {
 			return nil, errors.New("WithPostgres requires an embedded gateway and cannot be combined with WithRemote")
+		}
+		if cc.localQuotaFallback != nil {
+			return nil, errors.New("WithLocalQuotaFallback requires an embedded gateway and cannot be combined with WithRemote")
 		}
 		if len(cc.guardrailScanners) > 0 {
 			return nil, fmt.Errorf("WithGuardrailScanner requires an embedded gateway and cannot be combined with WithRemote")
@@ -548,6 +560,9 @@ func New(opts ...Option) (*Client, error) {
 	}
 	if cc.redisAddr != "" {
 		cfg.Storage.RedisAddr = config.ResolveEnvValue(cc.redisAddr)
+	}
+	if cc.localQuotaFallback != nil {
+		cfg.RateLimit.FallbackToLocalOnOutage = *cc.localQuotaFallback
 	}
 
 	if cfg.Storage.Mode == "postgres" && strings.TrimSpace(cfg.Storage.PostgresDSN) != "" {

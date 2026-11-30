@@ -684,3 +684,69 @@ func TestSDKAddA2AAgentDescriptionAndHTTPStatusChecks(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "HTTP 503")
 }
+
+func TestWithLocalQuotaFallback_RemoteRejectionAndEmbeddedEnforcement(t *testing.T) {
+	t.Parallel()
+
+	// 1. WithLocalQuotaFallback cannot be combined with WithRemote.
+	_, err := gateway.New(
+		gateway.WithSilentLogs(),
+		gateway.WithRemote("http://127.0.0.1:8080", "sk-gw-remote-test"),
+		gateway.WithLocalQuotaFallback(true),
+	)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "WithLocalQuotaFallback")
+	assert.Contains(t, err.Error(), "WithRemote")
+
+	// 2. Default (fail-closed) without Redis rejects active RPM-limited key with HTTP 503.
+	ctx := t.Context()
+	gwStrict, err := gateway.New(
+		gateway.WithSilentLogs(),
+		gateway.WithDemoMocksIfEnvMissing(),
+		gateway.WithModelList(gateway.ModelEntry{
+			ModelName: "fast",
+			Model:     "openai/gpt-4.1-mini",
+			APIKey:    "os.environ/MISSING_TEST_OPENAI_KEY",
+		}),
+	)
+	require.NoError(t, err)
+	defer gwStrict.Close()
+
+	strictKey, err := gwStrict.CreateVirtualKey(ctx, gateway.VirtualKeyRequest{
+		Name:     "strict-rpm-key",
+		RPMLimit: 1,
+	})
+	require.NoError(t, err)
+	_, err = gwStrict.WithKey(strictKey.Key).Chat(ctx, "fast", "hello")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "HTTP 503")
+	assert.Contains(t, err.Error(), "rate_limiter_unavailable")
+
+	// 3. WithLocalQuotaFallback(true) enforces the RPM limit locally in-memory without Redis.
+	gwLocal, err := gateway.New(
+		gateway.WithSilentLogs(),
+		gateway.WithDemoMocksIfEnvMissing(),
+		gateway.WithLocalQuotaFallback(true),
+		gateway.WithModelList(gateway.ModelEntry{
+			ModelName: "fast",
+			Model:     "openai/gpt-4.1-mini",
+			APIKey:    "os.environ/MISSING_TEST_OPENAI_KEY",
+		}),
+	)
+	require.NoError(t, err)
+	defer gwLocal.Close()
+
+	localKey, err := gwLocal.CreateVirtualKey(ctx, gateway.VirtualKeyRequest{
+		Name:     "local-rpm-key",
+		RPMLimit: 1,
+	})
+	require.NoError(t, err)
+	scoped := gwLocal.WithKey(localKey.Key)
+	res, err := scoped.Chat(ctx, "fast", "first call allowed")
+	require.NoError(t, err)
+	assert.NotEmpty(t, res.Content)
+
+	_, err = scoped.Chat(ctx, "fast", "second call exceeds local rpm")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "HTTP 429")
+}
