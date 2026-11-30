@@ -179,8 +179,8 @@ For MCP servers, MCP tools, MCP toolsets, A2A agents, and client applications, G
   - Enforced across Inference (`inference:invoke`), MCP Tool Calls (`mcp:tool:call`), A2A Agent Invoke/Tasks/Cancel/Subscribe (`a2a:agent:invoke`), and Admin Control Plane (`admin:read`, `admin:write`).
   - Defaults to `fail_mode: "closed"` (returning `503 external_authorizer_unavailable` on outage) and routes strictly through `internal/security/network` SSRF protection.
 - **Embedded Go SDK Mode (`pkg/gateway`)**:
-  - `gateway.WithCustomAuthenticator(mode, authenticator)` (`CustomAuthModeOn`, `CustomAuthModeAuto`, `CustomAuthModeOff`) returns either a direct `IdentityContext` or a `VirtualKey` string.
-  - `gateway.WithCustomAuthorizer(authorizer)` chains after standard RBAC and any configured external authorizer, failing closed with `403` on denial and `503` on error.
+  - `gateway.WithCustomAuthenticator(mode, authenticator)` (`CustomAuthModeOn`, `CustomAuthModeAuto`, `CustomAuthModeOff`) returns either a pure public `*gateway.Identity` or a `VirtualKey` string, and uses `gateway.NewAuthError(statusCode, code, message)` (`*gateway.AuthError`) for explicit fail-closed rejections in `CustomAuthModeAuto`.
+  - `gateway.WithCustomAuthorizer(authorizer)` inspects pure public `*gateway.AuthzRequest` (carrying `*gateway.Identity` and `*gateway.OperatorIdentity`) and chains after standard RBAC and any configured external authorizer, failing closed with `403` on denial and `503` on error.
 
 ### 4.15 Budget-Based Access Control
 - **Implementation**: `internal/finops/calculator.go`, `internal/finops/budget_policy.go`, `internal/finops/spend_worker.go`, `internal/server/handlers_quotas.go`.

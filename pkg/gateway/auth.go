@@ -64,8 +64,14 @@ func wrapKeySecretSink(sink KeySecretSink) auth.KeySecretSink {
 
 // Identity carries the authenticated tenant, principal, allowlist, and rate-limit context
 // returned by a CustomAuthenticator or inspected by a CustomAuthorizer.
-// Allowlist slices use tri-state semantics: nil inherits parent scope, an empty non-nil slice
-// ([]string{}) denies all, and a non-empty slice allowlists matching entries.
+//
+// When AuthDecision.RunPostChecks is true, model, deployment, MCP, A2A, client-app, and
+// routing-tag allowlist slices use tri-state semantics: nil inherits parent scope, an empty
+// non-nil slice ([]string{}) denies all, and a non-empty slice allowlists matching entries.
+// AllowedEndpoints defaults to ["*"] when empty (nil or []string{}) to match standard
+// embedded identity resolution; supply explicit endpoint patterns (e.g. ["/v1/chat/completions"])
+// to restrict endpoints. When AuthDecision.RunPostChecks is false, inline allowlists and
+// rate/budget limits on Identity are skipped and AllowedEndpoints defaults to ["*"].
 type Identity struct {
 	VirtualKeyID          string   `json:"virtual_key_id,omitempty"`
 	KeyPrefix             string   `json:"key_prefix,omitempty"`

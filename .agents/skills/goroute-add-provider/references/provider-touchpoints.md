@@ -39,7 +39,7 @@ Use this reference alongside `SKILL.md` to ensure no subsystem is missed when ad
 | `migrations/NNNN_seed_<provider>_models.{up,down}.sql` | Optional: add paired idempotent migration (`ON CONFLICT DO NOTHING`) if seeding PostgreSQL `global_models`. **Never** edit existing migrations (e.g., `0037`). |
 | `internal/modelcatalog/catalog.json.gz` | Regenerate via `make catalog-sync` when an upstream catalog JSON includes `<provider>` models. |
 | `internal/modelcatalog/catalog_test.go` | Move `domain.Provider<Name>` into `callableProviders` (and remove from `uncallableProviders` if previously listed). |
-| `pkg/gateway/sdk.go` | Optional: add demo mock server + `switch prov` case in `demoMocksFallback` block. |
+| `pkg/gateway/sdk.go`, `pkg/gateway/demo_mocks.go` | Optional: add demo mock server + `switch prov` case in `demoMocksFallback` block (`sdk.go`) and deterministic batch embedding handlers (`demo_mocks.go`). |
 | `configs/config.example.yaml` | Add documented example deployment using `<provider>/<model>` notation. |
 
 ## 4. Operator Web UI (When Exposing in Control Plane UI)

@@ -15533,6 +15533,9 @@ type CreateOpenAIDirectResponse200ResponseHeaders struct {
 	XGatewayCache           *string
 	XGatewayCacheSimilarity *string
 	XGatewayCacheType       *string
+	XGatewayGuardrailAction *string
+	XGatewayOutputRedacted  *string
+	XGatewayPricingStatus   *string
 }
 
 type CreateOpenAIDirectResponse200JSONResponse struct {
@@ -15555,6 +15558,15 @@ func (response CreateOpenAIDirectResponse200JSONResponse) VisitCreateOpenAIDirec
 	}
 	if response.Headers.XGatewayCacheType != nil {
 		w.Header().Set("X-Gateway-Cache-Type", fmt.Sprint(*response.Headers.XGatewayCacheType))
+	}
+	if response.Headers.XGatewayGuardrailAction != nil {
+		w.Header().Set("X-Gateway-Guardrail-Action", fmt.Sprint(*response.Headers.XGatewayGuardrailAction))
+	}
+	if response.Headers.XGatewayOutputRedacted != nil {
+		w.Header().Set("X-Gateway-Output-Redacted", fmt.Sprint(*response.Headers.XGatewayOutputRedacted))
+	}
+	if response.Headers.XGatewayPricingStatus != nil {
+		w.Header().Set("X-Gateway-Pricing-Status", fmt.Sprint(*response.Headers.XGatewayPricingStatus))
 	}
 	w.WriteHeader(200)
 	_, err := buf.WriteTo(w)
@@ -15834,6 +15846,9 @@ type CreateChatCompletion200ResponseHeaders struct {
 	XGatewayCache           *string
 	XGatewayCacheSimilarity *string
 	XGatewayCacheType       *string
+	XGatewayGuardrailAction *string
+	XGatewayOutputRedacted  *string
+	XGatewayPricingStatus   *string
 }
 
 type CreateChatCompletion200JSONResponse struct {
@@ -15856,6 +15871,15 @@ func (response CreateChatCompletion200JSONResponse) VisitCreateChatCompletionRes
 	}
 	if response.Headers.XGatewayCacheType != nil {
 		w.Header().Set("X-Gateway-Cache-Type", fmt.Sprint(*response.Headers.XGatewayCacheType))
+	}
+	if response.Headers.XGatewayGuardrailAction != nil {
+		w.Header().Set("X-Gateway-Guardrail-Action", fmt.Sprint(*response.Headers.XGatewayGuardrailAction))
+	}
+	if response.Headers.XGatewayOutputRedacted != nil {
+		w.Header().Set("X-Gateway-Output-Redacted", fmt.Sprint(*response.Headers.XGatewayOutputRedacted))
+	}
+	if response.Headers.XGatewayPricingStatus != nil {
+		w.Header().Set("X-Gateway-Pricing-Status", fmt.Sprint(*response.Headers.XGatewayPricingStatus))
 	}
 	w.WriteHeader(200)
 	_, err := buf.WriteTo(w)
@@ -15882,6 +15906,15 @@ func (response CreateChatCompletion200TexteventStreamResponse) VisitCreateChatCo
 	}
 	if response.Headers.XGatewayCacheType != nil {
 		w.Header().Set("X-Gateway-Cache-Type", fmt.Sprint(*response.Headers.XGatewayCacheType))
+	}
+	if response.Headers.XGatewayGuardrailAction != nil {
+		w.Header().Set("X-Gateway-Guardrail-Action", fmt.Sprint(*response.Headers.XGatewayGuardrailAction))
+	}
+	if response.Headers.XGatewayOutputRedacted != nil {
+		w.Header().Set("X-Gateway-Output-Redacted", fmt.Sprint(*response.Headers.XGatewayOutputRedacted))
+	}
+	if response.Headers.XGatewayPricingStatus != nil {
+		w.Header().Set("X-Gateway-Pricing-Status", fmt.Sprint(*response.Headers.XGatewayPricingStatus))
 	}
 	w.WriteHeader(200)
 
@@ -16201,6 +16234,9 @@ type CreateAnthropicMessage200ResponseHeaders struct {
 	XGatewayCache           *string
 	XGatewayCacheSimilarity *string
 	XGatewayCacheType       *string
+	XGatewayGuardrailAction *string
+	XGatewayOutputRedacted  *string
+	XGatewayPricingStatus   *string
 }
 
 type CreateAnthropicMessage200JSONResponse struct {
@@ -16223,6 +16259,15 @@ func (response CreateAnthropicMessage200JSONResponse) VisitCreateAnthropicMessag
 	}
 	if response.Headers.XGatewayCacheType != nil {
 		w.Header().Set("X-Gateway-Cache-Type", fmt.Sprint(*response.Headers.XGatewayCacheType))
+	}
+	if response.Headers.XGatewayGuardrailAction != nil {
+		w.Header().Set("X-Gateway-Guardrail-Action", fmt.Sprint(*response.Headers.XGatewayGuardrailAction))
+	}
+	if response.Headers.XGatewayOutputRedacted != nil {
+		w.Header().Set("X-Gateway-Output-Redacted", fmt.Sprint(*response.Headers.XGatewayOutputRedacted))
+	}
+	if response.Headers.XGatewayPricingStatus != nil {
+		w.Header().Set("X-Gateway-Pricing-Status", fmt.Sprint(*response.Headers.XGatewayPricingStatus))
 	}
 	w.WriteHeader(200)
 	_, err := buf.WriteTo(w)
@@ -16249,6 +16294,15 @@ func (response CreateAnthropicMessage200TexteventStreamResponse) VisitCreateAnth
 	}
 	if response.Headers.XGatewayCacheType != nil {
 		w.Header().Set("X-Gateway-Cache-Type", fmt.Sprint(*response.Headers.XGatewayCacheType))
+	}
+	if response.Headers.XGatewayGuardrailAction != nil {
+		w.Header().Set("X-Gateway-Guardrail-Action", fmt.Sprint(*response.Headers.XGatewayGuardrailAction))
+	}
+	if response.Headers.XGatewayOutputRedacted != nil {
+		w.Header().Set("X-Gateway-Output-Redacted", fmt.Sprint(*response.Headers.XGatewayOutputRedacted))
+	}
+	if response.Headers.XGatewayPricingStatus != nil {
+		w.Header().Set("X-Gateway-Pricing-Status", fmt.Sprint(*response.Headers.XGatewayPricingStatus))
 	}
 	w.WriteHeader(200)
 
@@ -16374,6 +16428,9 @@ type CreateResponse200ResponseHeaders struct {
 	XGatewayCache           *string
 	XGatewayCacheSimilarity *string
 	XGatewayCacheType       *string
+	XGatewayGuardrailAction *string
+	XGatewayOutputRedacted  *string
+	XGatewayPricingStatus   *string
 }
 
 type CreateResponse200JSONResponse struct {
@@ -16396,6 +16453,15 @@ func (response CreateResponse200JSONResponse) VisitCreateResponseResponse(w http
 	}
 	if response.Headers.XGatewayCacheType != nil {
 		w.Header().Set("X-Gateway-Cache-Type", fmt.Sprint(*response.Headers.XGatewayCacheType))
+	}
+	if response.Headers.XGatewayGuardrailAction != nil {
+		w.Header().Set("X-Gateway-Guardrail-Action", fmt.Sprint(*response.Headers.XGatewayGuardrailAction))
+	}
+	if response.Headers.XGatewayOutputRedacted != nil {
+		w.Header().Set("X-Gateway-Output-Redacted", fmt.Sprint(*response.Headers.XGatewayOutputRedacted))
+	}
+	if response.Headers.XGatewayPricingStatus != nil {
+		w.Header().Set("X-Gateway-Pricing-Status", fmt.Sprint(*response.Headers.XGatewayPricingStatus))
 	}
 	w.WriteHeader(200)
 	_, err := buf.WriteTo(w)

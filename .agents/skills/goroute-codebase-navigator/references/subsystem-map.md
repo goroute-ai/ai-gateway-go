@@ -14,7 +14,7 @@
 | **Guardrails (Built-in + 2 Drivers)** | `internal/guardrails/` | `engine.go`, `pipeline.go`, `resolver.go`, `stream_filter.go`, `mcp.go`, `drivers/` | `internal/guardrails/.../*_test.go`, `tests/guardrails/` |
 | **5-Release MCP Hub** | `internal/mcp/` | `hub.go`, `spec_profile.go`, `spec/` (`v20241105`..`v20260728`), `transport_*.go` | `internal/mcp/.../*_test.go`, `docs/specs/mcp/` |
 | **A2A v1.0 & Orchestrator** | `internal/a2a/`, `internal/orchestrator/` | `internal/a2a/hub.go`, `router_service.go`, `streaming.go`, `card.go`, `pb/`, `internal/orchestrator/` | `internal/a2a/*_test.go`, `docs/specs/a2a/v1.0/` |
-| **Persistence & Migrations** | `internal/storage/`, `migrations/` | `repository.go`, `pg_errors.go`, `memory_*.go`, `postgres_*.go`, `redis.go`, `rds_iam.go`, `audit_cursor.go`, `migrations/0001..0048` | `internal/storage/*_test.go`, `make test-postgres` |
+| **Persistence & Migrations** | `internal/storage/`, `migrations/` | `repository.go`, `pg_errors.go`, `memory_*.go`, `postgres_*.go`, `redis.go`, `rds_iam.go`, `audit_cursor.go`, `migrations/embed.go`, `migrations/0001..0048` | `internal/storage/*_test.go`, `make test-postgres` |
 | **Config, Validation & Health** | `internal/config/`, `internal/validation/`, `internal/health/` | `internal/config/config.go`, `configs/config.example.yaml` | Package tests |
-| **Public Go SDK** | `pkg/gateway/` | `sdk.go`, `auth.go`, `authz.go`, `routing.go`, `guardrails.go`, `types.go`, `example_test.go` | `pkg/gateway/*_test.go` |
+| **Public Go SDK** | `pkg/gateway/` | `sdk.go`, `admin.go`, `a2a.go`, `auth.go`, `authz.go`, `routing.go`, `guardrails.go`, `types.go`, `demo_mocks.go`, `example_test.go` | `pkg/gateway/*_test.go` (`public_api_surface_test.go`, `admin_crud_test.go`) |
 | **Embedded Operator Web UI** | `web/`, `internal/ui/` | `web/src/views/`, `web/src/components/`, `web/scripts/check-budget.mjs`, `internal/ui/dist/` | `internal/ui/*_test.go`, `tests/ui-e2e/` |
