@@ -256,7 +256,7 @@ func ClassifyPromptComplexity(cfg config.RouterConfig, req *domain.CanonicalChat
 	}
 
 	estTokens := ratelimit.EstimateRequestTokens(req)
-	if estTokens >= cfg.LongContextTokens || strings.TrimSpace(req.ReasoningEffort) != "" {
+	if estTokens >= cfg.LongContextTokens || domain.HasActiveReasoningEffort(req.ReasoningEffort) {
 		return cfg.DefaultReasoningAlias, 0.95, "rule:long_context_or_explicit_reasoning"
 	}
 

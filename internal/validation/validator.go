@@ -193,7 +193,7 @@ func (v *Validator) ValidateChatRequest(ctx context.Context, orgID string, req *
 					Message:    fmt.Sprintf("Model %q does not support structured outputs (json_schema)", primaryName),
 				}
 			}
-			if req.ReasoningEffort != "" && !effectiveDrop && !canFallbackCaps && !anySupports(func(m *domain.GlobalModel) bool {
+			if domain.HasActiveReasoningEffort(req.ReasoningEffort) && !effectiveDrop && !canFallbackCaps && !anySupports(func(m *domain.GlobalModel) bool {
 				return m.ResolveCapabilities().Reasoning != domain.CapabilityUnsupported
 			}) {
 				return &domain.GatewayError{

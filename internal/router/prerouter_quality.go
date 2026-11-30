@@ -197,7 +197,7 @@ func DetermineRequiredQualityTier(cfg config.RouterConfig, req *domain.Canonical
 	text := extractCombinedUserTextLower(req)
 
 	// Tier 4 (Reasoning): explicit reasoning_effort, reasoning/proof keywords, long context, or very high complexity.
-	if strings.TrimSpace(req.ReasoningEffort) != "" ||
+	if domain.HasActiveReasoningEffort(req.ReasoningEffort) ||
 		estTokens >= cfg.LongContextTokens ||
 		containsAnyKeyword(text, "reasoning", "prove", "theorem", "step by step", "step-by-step", "mathematical", "root cause", "formal proof") ||
 		score >= 0.75 {

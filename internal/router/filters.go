@@ -733,7 +733,7 @@ func extractChatCapabilityNeeds(req *domain.CanonicalChatRequest) (stream, tools
 	stream = req.Stream
 	tools = len(req.Tools) > 0
 	jsonSchema = req.ResponseFormat != nil && strings.EqualFold(strings.TrimSpace(req.ResponseFormat.Type), "json_schema")
-	reasoning = strings.TrimSpace(req.ReasoningEffort) != ""
+	reasoning = domain.HasActiveReasoningEffort(req.ReasoningEffort)
 	for i := range req.Messages {
 		parts := req.Messages[i].Parts
 		for j := range parts {

@@ -249,14 +249,29 @@ func toGroqChatRequest(model string, req *domain.CanonicalChatRequest, stream bo
 		out.ResponseFormat = rf
 	}
 	if req.ReasoningEffort != "" {
-		effort := req.ReasoningEffort
-		out.ReasoningEffort = &effort
+		if domain.IsReasoningEffortDisabled(req.ReasoningEffort) {
+			if isGroqReasoningModel(model) {
+				none := "none"
+				out.ReasoningEffort = &none
+			}
+		} else {
+			effort := req.ReasoningEffort
+			out.ReasoningEffort = &effort
+		}
 	}
 	if req.User != "" {
 		user := req.User
 		out.User = &user
 	}
 	return out
+}
+
+func isGroqReasoningModel(model string) bool {
+	m := strings.ToLower(strings.TrimSpace(model))
+	return strings.Contains(m, "qwen") ||
+		strings.Contains(m, "deepseek") ||
+		strings.Contains(m, "gpt-oss") ||
+		strings.Contains(m, "qwq")
 }
 
 func marshalGroqPayload(base any, extra map[string]any) ([]byte, error) {

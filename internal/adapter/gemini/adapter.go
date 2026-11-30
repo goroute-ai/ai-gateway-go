@@ -1217,21 +1217,42 @@ func buildGeminiGenerationConfig(model string, req *domain.CanonicalChatRequest)
 	}
 
 	if effort := strings.ToLower(strings.TrimSpace(req.ReasoningEffort)); effort != "" {
-		include := true
-		if usesGeminiThinkingLevel(model) {
-			level := mapGeminiThinkingLevel(effort)
-			cfg.ThinkingConfig = &providers.GeminiThinkingConfig{
-				IncludeThoughts: &include,
-				ThinkingLevel:   &level,
+		if domain.IsReasoningEffortDisabled(effort) {
+			include := false
+			if usesGeminiThinkingLevel(model) {
+				level := providers.MINIMAL
+				cfg.ThinkingConfig = &providers.GeminiThinkingConfig{
+					IncludeThoughts: &include,
+					ThinkingLevel:   &level,
+				}
+			} else {
+				var budget int32
+				if isGeminiMandatoryThinkingModel(model) {
+					budget = 128
+				}
+				cfg.ThinkingConfig = &providers.GeminiThinkingConfig{
+					IncludeThoughts: &include,
+					ThinkingBudget:  &budget,
+				}
 			}
+			hasField = true
 		} else {
-			budget := mapGeminiThinkingBudget(effort)
-			cfg.ThinkingConfig = &providers.GeminiThinkingConfig{
-				IncludeThoughts: &include,
-				ThinkingBudget:  &budget,
+			include := true
+			if usesGeminiThinkingLevel(model) {
+				level := mapGeminiThinkingLevel(effort)
+				cfg.ThinkingConfig = &providers.GeminiThinkingConfig{
+					IncludeThoughts: &include,
+					ThinkingLevel:   &level,
+				}
+			} else {
+				budget := mapGeminiThinkingBudget(effort)
+				cfg.ThinkingConfig = &providers.GeminiThinkingConfig{
+					IncludeThoughts: &include,
+					ThinkingBudget:  &budget,
+				}
 			}
+			hasField = true
 		}
-		hasField = true
 	}
 
 	if len(req.ExtraParams) > 0 {
@@ -1277,9 +1298,16 @@ func usesGeminiThinkingLevel(model string) bool {
 	return strings.HasPrefix(lower, "gemini-3") || strings.HasPrefix(lower, "gemini-4")
 }
 
+// isGeminiMandatoryThinkingModel reports whether model enforces a non-zero
+// minimum thinking budget (Google's Gemini 2.5 Pro requires >= 128 tokens).
+func isGeminiMandatoryThinkingModel(model string) bool {
+	lower := strings.ToLower(strings.TrimSpace(model))
+	return strings.HasPrefix(lower, "gemini-2.5-pro")
+}
+
 func mapGeminiThinkingLevel(effort string) providers.GeminiThinkingConfigThinkingLevel {
 	switch effort {
-	case "minimal":
+	case "none", "off", "disabled", "minimal":
 		return providers.MINIMAL
 	case "low":
 		return providers.LOW
@@ -1292,6 +1320,8 @@ func mapGeminiThinkingLevel(effort string) providers.GeminiThinkingConfigThinkin
 
 func mapGeminiThinkingBudget(effort string) int32 {
 	switch effort {
+	case "none", "off", "disabled":
+		return 0
 	case "minimal":
 		return 512
 	case "low":

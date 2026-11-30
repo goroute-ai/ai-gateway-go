@@ -49,11 +49,28 @@ type CanonicalChatRequest struct {
 	Stream            bool               `json:"stream,omitempty"`
 	StreamOptions     *StreamOptions     `json:"stream_options,omitempty"`
 	ResponseFormat    *ResponseFormat    `json:"response_format,omitempty"`
-	ReasoningEffort   string             `json:"reasoning_effort,omitempty"` // "low", "medium", "high"
+	ReasoningEffort   string             `json:"reasoning_effort,omitempty"` // "none", "minimal", "low", "medium", "high", "xhigh", "max"
 	User              string             `json:"user,omitempty"`
 	Metadata          map[string]string  `json:"metadata,omitempty"`
 	ExtraParams       map[string]any     `json:"extra_params,omitempty"`
 	GoRouteExtensions *GoRouteExtensions `json:"goroute_extensions,omitempty"`
+}
+
+// IsReasoningEffortDisabled reports whether effort explicitly disables reasoning/thinking
+// ("none", "off", or "disabled", case-insensitive).
+func IsReasoningEffortDisabled(effort string) bool {
+	switch strings.ToLower(strings.TrimSpace(effort)) {
+	case "none", "off", "disabled":
+		return true
+	default:
+		return false
+	}
+}
+
+// HasActiveReasoningEffort reports whether effort requests active reasoning/thinking.
+func HasActiveReasoningEffort(effort string) bool {
+	trimmed := strings.TrimSpace(effort)
+	return trimmed != "" && !IsReasoningEffortDisabled(trimmed)
 }
 
 // GoRouteExtensions holds gateway-specific routing and state resumption extensions.

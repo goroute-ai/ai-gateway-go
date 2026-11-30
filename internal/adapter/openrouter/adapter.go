@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/goroute-ai/ai-gateway-go/internal/adapter"
@@ -204,7 +203,7 @@ func toOpenRouterRequest(model string, req *domain.CanonicalChatRequest, stream 
 	}
 	if req.ReasoningEffort != "" {
 		effort := req.ReasoningEffort
-		if strings.EqualFold(effort, "none") {
+		if domain.IsReasoningEffortDisabled(effort) {
 			exclude := true
 			out.Reasoning = &providers.OpenRouterReasoningConfig{Exclude: &exclude}
 		} else {

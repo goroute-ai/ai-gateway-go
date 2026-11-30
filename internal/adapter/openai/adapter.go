@@ -80,7 +80,18 @@ func isReasoningModel(model string) bool {
 		strings.HasPrefix(m, "gpt-6")
 }
 
-func mapOpenAIReasoningEffort(effort string) string {
+func supportsOpenAINoneReasoningEffort(model string) bool {
+	m := strings.ToLower(strings.TrimSpace(model))
+	return strings.HasPrefix(m, "gpt-5") || strings.HasPrefix(m, "gpt-6")
+}
+
+func mapOpenAIReasoningEffort(model, effort string) string {
+	if domain.IsReasoningEffortDisabled(effort) {
+		if supportsOpenAINoneReasoningEffort(model) {
+			return "none"
+		}
+		return ""
+	}
 	switch strings.ToLower(strings.TrimSpace(effort)) {
 	case "max":
 		return "xhigh"
@@ -148,7 +159,7 @@ func toOpenAIRequest(model string, req *domain.CanonicalChatRequest, stream bool
 		MaxTokens:       req.MaxTokens,
 		Stop:            req.Stop,
 		Stream:          stream,
-		ReasoningEffort: mapOpenAIReasoningEffort(req.ReasoningEffort),
+		ReasoningEffort: mapOpenAIReasoningEffort(model, req.ReasoningEffort),
 		User:            req.User,
 	}
 
