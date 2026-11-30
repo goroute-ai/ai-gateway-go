@@ -727,3 +727,64 @@ func TestRedisSemanticBackend_DimensionMismatchDetectionAndUTF8Truncation(t *tes
 	assert.Equal(t, "你好世界🚀", got)
 	assert.Equal(t, cjk, truncateUTF8(cjk, 100))
 }
+
+func TestRedisSemanticCache_TeamIsolationPreventsExactCrossTeamLeakAndSemanticStarvation(t *testing.T) {
+	fake := newFakeVectorRedisClient()
+	embedFn := func(_ context.Context, _, _, text string) ([]float32, error) {
+		switch {
+		case strings.Contains(strings.ToLower(text), "sla"), strings.Contains(strings.ToLower(text), "uptime"):
+			return []float32{0.99, 0.14, 0}, nil
+		default:
+			return []float32{0, 0, 1}, nil
+		}
+	}
+	semCfg := config.SemanticCacheConfig{
+		EmbeddingModel:      "text-embedding-3-small",
+		SimilarityThreshold: 0.90,
+		IndexName:           "gw_team_iso_idx",
+		VectorAlgorithm:     config.VectorAlgorithmHNSW,
+		EmbeddingTimeout:    time.Second,
+		MaxMessages:         4,
+	}
+	backend := newRedisSemanticBackendWithClient(nil, fake, "gw:cache", 1<<20, semCfg, embedFn)
+	rc := NewResponseCacheWithBackend(true, time.Hour, backend, []string{"embedding"}, 4)
+	ctx := context.Background()
+
+	qCold := &domain.CanonicalChatRequest{
+		Model:    "rag-fast",
+		Messages: []domain.CanonicalMessage{{Role: "user", Content: "What is our uptime SLA guarantee?"}},
+	}
+	qParaphrase := &domain.CanonicalChatRequest{
+		Model:    "rag-fast",
+		Messages: []domain.CanonicalMessage{{Role: "user", Content: "Tell me our SLA uptime commitment."}},
+	}
+
+	// Team A warms both exact KV and Team A's semantic vector scope on direct model alias "rag-fast".
+	missA := rc.LookupChat(ctx, "org_default", "team_a", "", qCold, RequestCacheOptions{})
+	require.False(t, missA.Hit)
+	rc.StoreChat(ctx, missA, "org_default", &domain.CanonicalChatResponse{
+		ID:       "resp-team-a",
+		Provider: domain.ProviderOpenAI,
+		Model:    "gpt-4o-mini",
+		Choices:  []domain.CanonicalChoice{{Index: 0, Message: domain.CanonicalMessage{Role: "assistant", Content: "Team A confidential SLA answer"}}},
+	})
+
+	// Team B sending the identical prompt MUST MISS (no cross-team exact-match leak).
+	missB := rc.LookupChat(ctx, "org_default", "team_b", "", qCold, RequestCacheOptions{})
+	require.False(t, missB.Hit, "team_b must not hit team_a exact cache entry on direct model alias")
+
+	// Team B stores its own completion, seeding Team B's semantic vector scope.
+	rc.StoreChat(ctx, missB, "org_default", &domain.CanonicalChatResponse{
+		ID:       "resp-team-b",
+		Provider: domain.ProviderOpenAI,
+		Model:    "gpt-4o-mini",
+		Choices:  []domain.CanonicalChoice{{Index: 0, Message: domain.CanonicalMessage{Role: "assistant", Content: "Team B SLA answer"}}},
+	})
+
+	// Team B's paraphrased query MUST HIT Team B's semantic cache (no semantic bucket starvation).
+	hitB := rc.LookupChat(ctx, "org_default", "team_b", "", qParaphrase, RequestCacheOptions{})
+	require.True(t, hitB.Hit, "team_b paraphrased query should hit team_b semantic scope")
+	assert.Equal(t, CacheHitTypeSemantic, hitB.CacheType)
+	require.NotNil(t, hitB.Response)
+	assert.Equal(t, "Team B SLA answer", hitB.Response.Choices[0].Message.Content)
+}

@@ -2,9 +2,56 @@ package cache
 
 import (
 	"testing"
+	"time"
 
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 )
+
+func TestComputeKeyWithScope_IsolatesTeamsOnDirectModels(t *testing.T) {
+	rc := NewLocalResponseCache(true, time.Hour, 64)
+	req := &domain.CanonicalChatRequest{
+		Model: "gpt-4o",
+		Messages: []domain.CanonicalMessage{
+			{Role: "user", Content: "summarize quarterly earnings"},
+		},
+	}
+
+	keyTeamA := rc.ComputeKeyWithScope("org_1", "team_alpha", "", req)
+	keyTeamB := rc.ComputeKeyWithScope("org_1", "team_beta", "", req)
+	keyNoTeam := rc.ComputeKeyWithScope("org_1", "", "", req)
+
+	if keyTeamA == "" || keyTeamB == "" || keyNoTeam == "" {
+		t.Fatalf("expected non-empty exact cache keys")
+	}
+	if keyTeamA == keyTeamB {
+		t.Fatalf("expected distinct exact cache keys for team_alpha vs team_beta on direct model gpt-4o")
+	}
+	if keyTeamA == keyNoTeam {
+		t.Fatalf("expected distinct exact cache keys for scoped team vs unscoped org on direct model gpt-4o")
+	}
+}
+
+func TestComputeKeyWithScope_IsolatesCustomVirtualAliasAllowedModelScope(t *testing.T) {
+	rc := NewLocalResponseCache(true, time.Hour, 64)
+	req := &domain.CanonicalChatRequest{
+		Model: "smart-rag",
+		Messages: []domain.CanonicalMessage{
+			{Role: "user", Content: "retrieve SLA details"},
+		},
+	}
+
+	keyFastOnly := rc.ComputeKeyWithScope("org_1", "team_alpha", "key:rag-fast", req)
+	keyAllModels := rc.ComputeKeyWithScope("org_1", "team_alpha", "key:rag-fast,rag-synthesis", req)
+	if keyFastOnly == keyAllModels {
+		t.Fatalf("expected custom virtual alias exact keys to isolate distinct allowedModelScope values")
+	}
+
+	semFastOnly := computeSemanticScopeHash("org_1", "team_alpha", "key:rag-fast", req, nil)
+	semAllModels := computeSemanticScopeHash("org_1", "team_alpha", "key:rag-fast,rag-synthesis", req, nil)
+	if semFastOnly == semAllModels {
+		t.Fatalf("expected custom virtual alias semantic scope hashes to isolate distinct allowedModelScope values")
+	}
+}
 
 func TestComputeSemanticScopeHash_IsolatesTeamsWithinSameOrg(t *testing.T) {
 	req := &domain.CanonicalChatRequest{
