@@ -737,16 +737,30 @@ func (c *Client) AdminKey() string {
 	return c.masterKey
 }
 
-// Close cleanly shuts down the embedded gateway server and workers (no-op for remote or borrowed clients).
+// Close cleanly shuts down the embedded gateway server and workers with a bounded internal timeout (no-op for remote or borrowed clients).
 func (c *Client) Close() {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	_ = c.CloseContext(ctx)
+}
+
+// CloseContext closes the embedded HTTP listener before stopping gateway workers and honors the caller's context.
+func (c *Client) CloseContext(ctx context.Context) error {
 	if c == nil || c.borrowed {
-		return
+		return nil
 	}
-	if c.embeddedGW != nil {
-		c.embeddedGW.Shutdown(context.Background())
+	if ctx == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
 	}
 	if c.embeddedTS != nil {
+		c.embeddedTS.CloseClientConnections()
 		c.embeddedTS.Close()
+	}
+	var shutdownErr error
+	if c.embeddedGW != nil {
+		shutdownErr = c.embeddedGW.Shutdown(ctx)
 	}
 	for _, fn := range c.closeFns {
 		fn()
@@ -754,6 +768,13 @@ func (c *Client) Close() {
 	for _, ms := range c.mockServers {
 		ms.Close()
 	}
+	if shutdownErr != nil {
+		return shutdownErr
+	}
+	if ctx != nil {
+		return ctx.Err()
+	}
+	return nil
 }
 
 // SetKeyRotationSecretSink updates the embedded gateway's KeySecretSink at runtime (no-op on remote clients).
@@ -2007,6 +2028,38 @@ type AudioTranscriptionRequest struct {
 	IsTranslation  bool
 }
 
+func multipartStream(fields [][2]string, fileField, fileName string, content io.Reader) (*io.PipeReader, string) {
+	reader, writer := io.Pipe()
+	mw := multipart.NewWriter(writer)
+	go func() {
+		fail := func(err error) {
+			_ = mw.Close()
+			_ = writer.CloseWithError(err)
+		}
+		for _, field := range fields {
+			if err := mw.WriteField(field[0], field[1]); err != nil {
+				fail(err)
+				return
+			}
+		}
+		part, err := mw.CreateFormFile(fileField, fileName)
+		if err != nil {
+			fail(err)
+			return
+		}
+		if _, err := io.Copy(part, content); err != nil {
+			fail(err)
+			return
+		}
+		if err := mw.Close(); err != nil {
+			_ = writer.CloseWithError(err)
+			return
+		}
+		_ = writer.Close()
+	}()
+	return reader, mw.FormDataContentType()
+}
+
 func (c *Client) postAudioTranscription(ctx context.Context, req AudioTranscriptionRequest) ([]byte, string, error) {
 	if req.Audio == nil {
 		return nil, "", fmt.Errorf("audio reader is required")
@@ -2016,39 +2069,31 @@ func (c *Client) postAudioTranscription(ctx context.Context, req AudioTranscript
 		fileName = "audio.wav"
 	}
 
-	var buf bytes.Buffer
-	mw := multipart.NewWriter(&buf)
-	part, err := mw.CreateFormFile("file", fileName)
-	if err != nil {
-		return nil, "", fmt.Errorf("create multipart file: %w", err)
-	}
-	if _, err := io.Copy(part, req.Audio); err != nil {
-		return nil, "", fmt.Errorf("copy audio payload: %w", err)
-	}
-	_ = mw.WriteField("model", req.Model)
+	fields := [][2]string{{"model", req.Model}}
 	if req.Language != "" {
-		_ = mw.WriteField("language", req.Language)
+		fields = append(fields, [2]string{"language", req.Language})
 	}
 	if req.Prompt != "" {
-		_ = mw.WriteField("prompt", req.Prompt)
+		fields = append(fields, [2]string{"prompt", req.Prompt})
 	}
 	if req.ResponseFormat != "" {
-		_ = mw.WriteField("response_format", req.ResponseFormat)
+		fields = append(fields, [2]string{"response_format", req.ResponseFormat})
 	}
-	if err := mw.Close(); err != nil {
-		return nil, "", fmt.Errorf("close multipart writer: %w", err)
-	}
+	body, contentType := multipartStream(fields, "file", fileName, req.Audio)
 
 	path := "/v1/audio/transcriptions"
 	if req.IsTranslation {
 		path = "/v1/audio/translations"
 	}
-	raw, err := c.doRawPost(ctx, path, mw.FormDataContentType(), &buf)
+	raw, err := c.doRawPost(ctx, path, contentType, body)
+	_ = body.CloseWithError(err)
 	if err != nil {
 		return nil, path, err
 	}
 	return raw, path, nil
 }
+
+const maxOrdinaryResponseBytes = 16 << 20
 
 func (c *Client) doRequest(ctx context.Context, method, path, authToken, contentType string, body io.Reader) ([]byte, error) {
 	httpReq, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, body)
@@ -2067,9 +2112,12 @@ func (c *Client) doRequest(ctx context.Context, method, path, authToken, content
 	}
 	defer resp.Body.Close()
 
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxOrdinaryResponseBytes+1))
 	if err != nil {
 		return nil, err
+	}
+	if len(respBody) > maxOrdinaryResponseBytes {
+		return nil, fmt.Errorf("gateway response exceeds %d bytes; use a streaming API for large content", maxOrdinaryResponseBytes)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("gateway error (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
@@ -2099,8 +2147,13 @@ func doJSON[Resp any](c *Client, ctx context.Context, method, path, authToken st
 	return &out, nil
 }
 
-// UploadFile uploads a multipart file via `POST /v1/files`.
+// UploadFile uploads a multipart file via `POST /v1/files` without buffering the whole file in memory.
 func (c *Client) UploadFile(ctx context.Context, req FileUploadRequest) (*FileObject, error) {
+	return c.UploadFileStream(ctx, req)
+}
+
+// UploadFileStream streams a multipart file upload from req.Content via io.Pipe.
+func (c *Client) UploadFileStream(ctx context.Context, req FileUploadRequest) (*FileObject, error) {
 	if req.Content == nil {
 		return nil, fmt.Errorf("file content reader is required")
 	}
@@ -2112,24 +2165,9 @@ func (c *Client) UploadFile(ctx context.Context, req FileUploadRequest) (*FileOb
 	if purpose == "" {
 		purpose = "assistants"
 	}
-
-	var buf bytes.Buffer
-	mw := multipart.NewWriter(&buf)
-	if err := mw.WriteField("purpose", purpose); err != nil {
-		return nil, fmt.Errorf("write purpose field: %w", err)
-	}
-	part, err := mw.CreateFormFile("file", fileName)
-	if err != nil {
-		return nil, fmt.Errorf("create multipart file: %w", err)
-	}
-	if _, err := io.Copy(part, req.Content); err != nil {
-		return nil, fmt.Errorf("copy file payload: %w", err)
-	}
-	if err := mw.Close(); err != nil {
-		return nil, fmt.Errorf("close multipart writer: %w", err)
-	}
-
-	raw, err := c.doRequest(ctx, http.MethodPost, "/v1/files", c.apiKey, mw.FormDataContentType(), &buf)
+	body, contentType := multipartStream([][2]string{{"purpose", purpose}}, "file", fileName, req.Content)
+	raw, err := c.doRequest(ctx, http.MethodPost, "/v1/files", c.apiKey, contentType, body)
+	_ = body.CloseWithError(err)
 	if err != nil {
 		return nil, err
 	}
@@ -2163,6 +2201,33 @@ func (c *Client) GetFile(ctx context.Context, fileID string) (*FileObject, error
 // GetFileContent downloads the raw bytes of an uploaded file via `GET /v1/files/{fileID}/content`.
 func (c *Client) GetFileContent(ctx context.Context, fileID string) ([]byte, error) {
 	return c.doRequest(ctx, http.MethodGet, "/v1/files/"+url.PathEscape(fileID)+"/content", c.apiKey, "", nil)
+}
+
+// DownloadFileTo streams an uploaded file directly to dst without buffering it in memory.
+func (c *Client) DownloadFileTo(ctx context.Context, fileID string, dst io.Writer) (int64, error) {
+	if dst == nil {
+		return 0, fmt.Errorf("download destination writer is required")
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/v1/files/"+url.PathEscape(fileID)+"/content", nil)
+	if err != nil {
+		return 0, err
+	}
+	if c.apiKey != "" {
+		httpReq.Header.Set("Authorization", "Bearer "+c.apiKey)
+	}
+	resp, err := c.httpClient.Do(httpReq)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		if readErr != nil {
+			return 0, readErr
+		}
+		return 0, fmt.Errorf("gateway error (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	return io.Copy(dst, resp.Body)
 }
 
 // DeleteFile deletes an uploaded file via `DELETE /v1/files/{fileID}`.

@@ -30,6 +30,10 @@ var (
 )
 
 func main() {
+	os.Exit(run())
+}
+
+func run() int {
 	configPath := flag.String("config", "", "Path to YAML configuration file")
 	showVersion := flag.Bool("version", false, "Print version information and exit")
 	healthcheck := flag.Bool("healthcheck", false, "Probe local /readyz endpoint and exit")
@@ -38,17 +42,17 @@ func main() {
 
 	if *showVersion {
 		fmt.Printf("GoRoute AI Gateway %s (commit: %s, built: %s)\n", version, commit, date)
-		os.Exit(0)
+		return 0
 	}
 
 	if *healthcheck {
-		os.Exit(runHealthcheck())
+		return runHealthcheck()
 	}
 
 	cfg, err := config.Load(*configPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[ai-gateway] failed to load config: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
 	if cfg.OTel.ServiceVersion == "" {
 		cfg.OTel.ServiceVersion = version
@@ -67,16 +71,16 @@ func main() {
 	poolOptions, err := postgresPoolOptions(cfg)
 	if err != nil {
 		logger.Error("Invalid PostgreSQL configuration", slog.String("error", err.Error()))
-		os.Exit(1)
+		return 1
 	}
 
 	if *migrateOnly {
 		if err := runMigrationsOnly(ctx, cfg.Storage.PostgresDSN, "migrations", poolOptions); err != nil {
 			logger.Error("Database migration failed", slog.String("error", err.Error()))
-			os.Exit(1)
+			return 1
 		}
 		logger.Info("Database migrations completed successfully")
-		os.Exit(0)
+		return 0
 	}
 
 	var repo storage.Repository
@@ -84,17 +88,17 @@ func main() {
 		pool, err := storage.NewPostgresPoolWithOptions(ctx, cfg.Storage.PostgresDSN, poolOptions)
 		if err != nil {
 			logger.Error("Failed to connect to PostgreSQL", slog.String("error", err.Error()))
-			os.Exit(1)
+			return 1
 		}
 		defer pool.Close()
 		if err := storage.RunMigrationsDirOrFS(ctx, pool, "migrations", migrations.UpFS); err != nil {
 			logger.Error("Failed to run PostgreSQL migrations", slog.String("error", err.Error()))
-			os.Exit(1)
+			return 1
 		}
 		pgRepo, err := storage.NewPostgresRepository(ctx, pool)
 		if err != nil {
 			logger.Error("Failed to initialize PostgresRepository", slog.String("error", err.Error()))
-			os.Exit(1)
+			return 1
 		}
 		repo = pgRepo
 	} else {
@@ -118,7 +122,7 @@ func main() {
 	gw, err := server.New(cfg, repo, redisFabric, nil)
 	if err != nil {
 		logger.Error("Failed to initialize server", slog.String("error", err.Error()))
-		os.Exit(1)
+		return 1
 	}
 	gw.StartWorkers(ctx)
 
@@ -152,12 +156,12 @@ func main() {
 		builtGRPC, buildErr := gw.BuildGRPCServer()
 		if buildErr != nil {
 			logger.Error("Failed to configure A2A gRPC server", slog.String("addr", grpcAddr), slog.String("error", buildErr.Error()))
-			os.Exit(1)
+			return 1
 		}
 		lis, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", grpcAddr)
 		if err != nil {
 			logger.Error("Failed to listen for A2A gRPC server", slog.String("addr", grpcAddr), slog.String("error", err.Error()))
-			os.Exit(1)
+			return 1
 		}
 		grpcSrv = builtGRPC
 		go func() {
@@ -174,11 +178,12 @@ func main() {
 	sigCh := make(chan os.Signal, 2)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 
-	select {
-	case err := <-errCh:
-		logger.Error("Gateway server runtime error", slog.String("error", err.Error()))
-		os.Exit(1)
-	case sig := <-sigCh:
+	exitCode := 0
+	runtimeErr, sig := waitForGatewayTermination(sigCh, errCh)
+	if runtimeErr != nil {
+		logger.Error("Gateway server runtime error; entering coordinated shutdown", slog.String("error", runtimeErr.Error()))
+		exitCode = 1
+	} else {
 		logger.Info("Received OS termination signal; marking /readyz unready and gracefully draining connections...",
 			slog.String("signal", sig.String()),
 			slog.Duration("drain_delay", cfg.Server.DrainDelay),
@@ -213,9 +218,27 @@ func main() {
 			grpcSrv.Stop()
 		}
 	}
-	_ = httpSrv.Shutdown(shutdownCtx)
-	gw.Shutdown(shutdownCtx)
-	logger.Info("GoRoute AI Gateway shutdown complete")
+	if err := httpSrv.Shutdown(shutdownCtx); err != nil {
+		logger.Error("HTTP shutdown did not complete cleanly", slog.String("error", err.Error()))
+		exitCode = 1
+	}
+	if err := gw.Shutdown(shutdownCtx); err != nil {
+		logger.Error("Gateway worker shutdown did not complete cleanly", slog.String("error", err.Error()))
+		exitCode = 1
+	}
+	if exitCode == 0 {
+		logger.Info("GoRoute AI Gateway shutdown complete")
+	}
+	return exitCode
+}
+
+func waitForGatewayTermination(sigCh <-chan os.Signal, errCh <-chan error) (error, os.Signal) {
+	select {
+	case err := <-errCh:
+		return err, nil
+	case sig := <-sigCh:
+		return nil, sig
+	}
 }
 
 func postgresPoolOptions(cfg *config.Config) (storage.PostgresPoolOptions, error) {
