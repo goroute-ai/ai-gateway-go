@@ -349,6 +349,7 @@ func TestSendStreamingMessage_OutboundGuardrailsAndGRPCBufconn(t *testing.T) {
 		OrgID:            "org-1",
 		KeyHash:          auth.HashKey(rawVK),
 		KeyPrefix:        "sk-gw-a2a-",
+		AllowedEndpoints: []string{"/a2a/*"},
 		AllowedA2AAgents: []string{"*"},
 		IsActive:         true,
 	})

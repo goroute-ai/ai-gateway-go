@@ -216,6 +216,7 @@ func TestGRPCServer_CreateTaskPushNotificationConfig_RejectsPrivateAndHTTPURLs(t
 	issued, err := authSvc.IssueVirtualKey(ctx, &domain.VirtualKey{
 		OrgID:            "org_grpc",
 		Name:             "key-grpc",
+		AllowedEndpoints: []string{"/a2a/*"},
 		AllowedA2AAgents: []string{"*"},
 	})
 	if err != nil {
