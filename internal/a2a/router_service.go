@@ -666,6 +666,10 @@ func (s *RouterService) invokeUpstreamAgent(
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "application/json")
+	if authErr := s.applyUpstreamAgentAuth(agent, agent.EndpointURL, httpReq); authErr != nil {
+		finishAgent(authErr, "a2a_auth_error")
+		return nil, authErr
+	}
 
 	// Inject W3C distributed tracing context
 	observability.InjectTraceHeaders(spanCtx, httpReq)

@@ -478,7 +478,7 @@ func (e *RBACEngine) AuthorizeMCPTool(idCtx *domain.IdentityContext, serverSlug,
 		}
 	}
 	qualified := strings.TrimSpace(toolName)
-	if slug := strings.TrimSpace(serverSlug); slug != "" && qualified != "" && !strings.Contains(qualified, ":") {
+	if slug := strings.TrimSpace(serverSlug); slug != "" && qualified != "" {
 		qualified = slug + ":" + qualified
 	}
 	matcher := func(pattern, _ string) bool {
@@ -540,24 +540,26 @@ func matchMCPToolPattern(pattern, serverSlug, toolName string) bool {
 	}
 	serverSlug = strings.TrimSpace(serverSlug)
 	toolName = strings.TrimSpace(toolName)
-	qualified := toolName
-	if serverSlug != "" && !strings.Contains(toolName, ":") {
-		qualified = serverSlug + ":" + toolName
-	}
-	if strings.Contains(p, ":") {
-		if p == qualified {
-			return true
+	if patServer, patTool, hasColon := strings.Cut(p, ":"); hasColon {
+		patServer = strings.TrimSpace(patServer)
+		patTool = strings.TrimSpace(patTool)
+		if patServer == "" || patTool == "" {
+			return false
 		}
-		if strings.HasSuffix(p, "*") && strings.HasPrefix(qualified, strings.TrimSuffix(p, "*")) {
-			return true
+		if patServer != "*" && patServer != serverSlug {
+			return false
 		}
-		return false
+		return matchMCPToolName(patTool, toolName)
 	}
-	if p == toolName {
+	return matchMCPToolName(p, toolName)
+}
+
+func matchMCPToolName(pattern, toolName string) bool {
+	if pattern == "*" || pattern == toolName {
 		return true
 	}
-	if strings.HasSuffix(p, "*") && strings.HasPrefix(toolName, strings.TrimSuffix(p, "*")) {
-		return true
+	if prefix, ok := strings.CutSuffix(pattern, "*"); ok {
+		return strings.HasPrefix(toolName, prefix)
 	}
 	return false
 }

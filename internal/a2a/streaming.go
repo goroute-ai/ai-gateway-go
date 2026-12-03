@@ -413,6 +413,10 @@ func (s *RouterService) invokeUpstreamAgentStream(
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "text/event-stream, application/json")
+	if authErr := s.applyUpstreamAgentAuth(agent, streamURL, httpReq); authErr != nil {
+		finishAgent(authErr, "a2a_auth_error")
+		return authErr
+	}
 	observability.InjectTraceHeaders(reqCtx, httpReq)
 
 	client := s.streamClient

@@ -9,6 +9,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/goroute-ai/ai-gateway-go/internal/a2a"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 )
 
@@ -105,6 +106,16 @@ func (s *GatewayServer) handleAdminCreateA2AAgent(w http.ResponseWriter, r *http
 	if input.MaxTaskIterations <= 0 {
 		input.MaxTaskIterations = 50
 	}
+	normalizedAuthType, authCfgErr := a2a.ValidateAgentAuthConfig(input.AuthType, input.AuthSecret)
+	if authCfgErr != nil {
+		domain.WriteHTTPError(w, &domain.GatewayError{
+			StatusCode: http.StatusBadRequest,
+			Type:       domain.ErrorTypeInvalidRequest,
+			Code:       "invalid_auth_config",
+			Message:    authCfgErr.Error(),
+		})
+		return
+	}
 
 	agent := &domain.A2AAgent{
 		ID:                  "agent_" + uuid.NewString(),
@@ -115,7 +126,7 @@ func (s *GatewayServer) handleAdminCreateA2AAgent(w http.ResponseWriter, r *http
 		AgentCardURL:        cleanAgentCardURL,
 		AgentCardJSON:       input.AgentCardJSON,
 		TaskVisibilityMode:  input.TaskVisibilityMode,
-		AuthType:            input.AuthType,
+		AuthType:            normalizedAuthType,
 		MaxTaskIterations:   input.MaxTaskIterations,
 		MaxTaskBudgetMicros: input.MaxTaskBudgetMicros,
 		IsActive:            true,
