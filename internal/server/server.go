@@ -364,6 +364,7 @@ func New(cfg *config.Config, repo storage.Repository, redisFabric *storage.Redis
 	s.kekCoordinator = kekCoord
 	routingDeps.relMgr.SetDeploymentSlotTTL(cfg.RateLimit.ConcurrencyTTLSec)
 	routingDeps.relMgr.SetFallbackQuotaChecker(s.checkFallbackModelQuota)
+	routingDeps.relMgr.SetLateHedgeUsageRecorder(s.recordLateHedgeUsage)
 	authDeps.authSvc.AddInvalidationHandler(func(ev storage.InvalidationEvent) {
 		s.invalidateLocalRoutingCaches(ev)
 	})
@@ -1879,6 +1880,9 @@ func (s *GatewayServer) Shutdown(ctx context.Context) {
 	}
 	if s.affinityStore != nil {
 		_ = s.affinityStore.Wait(ctx)
+	}
+	if s.reliability != nil {
+		_ = s.reliability.WaitHedgeDrains(ctx)
 	}
 	s.healthMon.Stop()
 	s.discovery.Stop()

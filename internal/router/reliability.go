@@ -52,20 +52,31 @@ type cooldownState struct {
 
 // ExecutionMeta captures telemetry about retries, fallbacks, TTFT, routing overhead, and the winning deployment.
 type ExecutionMeta struct {
-	RouteDecision     *RouteDecision
-	WinningDeployment *domain.Deployment
-	RetryCount        int
-	FallbackAttempted bool
-	TierStepdowns     int
-	FallbackReason    string
-	StreamContinued   bool
-	LatencyMs         int64
-	TTFTMs            int64
-	RoutingMicros     int64
-	DroppedParams     []string
-	FallbackErrors    []string
-	MCPToolsExecuted  []string
-	MCPRounds         int
+	RouteDecision              *RouteDecision
+	WinningDeployment          *domain.Deployment
+	RetryCount                 int
+	FallbackAttempted          bool
+	TierStepdowns              int
+	FallbackReason             string
+	StreamContinued            bool
+	LatencyMs                  int64
+	TTFTMs                     int64
+	RoutingMicros              int64
+	DroppedParams              []string
+	FallbackErrors             []string
+	MCPToolsExecuted           []string
+	MCPRounds                  int
+	AdditionalBillableAttempts []domain.BillableAttempt
+}
+
+// LateHedgeUsageEvent carries an immutable billable attempt that finished after
+// the winning hedged response or stream already returned to the caller.
+type LateHedgeUsageEvent struct {
+	Identity       *domain.IdentityContext
+	RequestID      string
+	RequestedModel string
+	IsStream       bool
+	Attempt        domain.BillableAttempt
 }
 
 // ReliabilityManager orchestrates Stage 1 Routing, Stage 2 Load Balancing,
@@ -99,6 +110,8 @@ type ReliabilityManager struct {
 	dynamic429           bool
 	fallbackQuotaChecker func(context.Context, *domain.IdentityContext, string, int) error
 	filterPipeline       atomic.Pointer[FilterPipeline]
+	lateHedgeRecorder    func(context.Context, LateHedgeUsageEvent)
+	hedgeDrainWG         sync.WaitGroup
 }
 
 // NewReliabilityManager constructs the Stage 2 execution orchestrator coordinating filtering,
@@ -1014,6 +1027,61 @@ func appendFallbackError(meta *ExecutionMeta, groupAlias, depID string, err erro
 		return
 	}
 	meta.FallbackErrors = append(meta.FallbackErrors, formatRedactedFallbackError(groupAlias, depID, err))
+}
+
+func appendFormattedFallbackErrors(meta *ExecutionMeta, formatted []string) {
+	if meta == nil {
+		return
+	}
+	for _, msg := range formatted {
+		if msg == "" || len(meta.FallbackErrors) >= maxRecordedFallbackErrors {
+			break
+		}
+		meta.FallbackErrors = append(meta.FallbackErrors, msg)
+	}
+}
+
+// SetLateHedgeUsageRecorder registers a callback invoked asynchronously whenever a losing
+// or canceled hedged attempt finishes after the winning attempt already returned with billable usage.
+func (rm *ReliabilityManager) SetLateHedgeUsageRecorder(fn func(context.Context, LateHedgeUsageEvent)) {
+	if rm == nil {
+		return
+	}
+	rm.collabMu.Lock()
+	rm.lateHedgeRecorder = fn
+	rm.collabMu.Unlock()
+}
+
+func (rm *ReliabilityManager) getLateHedgeUsageRecorder() func(context.Context, LateHedgeUsageEvent) {
+	if rm == nil {
+		return nil
+	}
+	rm.collabMu.RLock()
+	fn := rm.lateHedgeRecorder
+	rm.collabMu.RUnlock()
+	return fn
+}
+
+// WaitHedgeDrains waits until all background hedged-loser drain goroutines complete or ctx expires.
+func (rm *ReliabilityManager) WaitHedgeDrains(ctx context.Context) error {
+	if rm == nil {
+		return nil
+	}
+	done := make(chan struct{})
+	go func() {
+		rm.hedgeDrainWG.Wait()
+		close(done)
+	}()
+	if ctx == nil {
+		<-done
+		return nil
+	}
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func (rm *ReliabilityManager) classifyErr(err error) FailureCategory {

@@ -410,6 +410,26 @@ type SpendEvent struct {
 	CreatedAt               time.Time      `json:"created_at"`
 }
 
+// BillableAttempt captures immutable per-attempt usage and deployment identity
+// for losing or canceled hedged attempts that consumed billable upstream tokens.
+type BillableAttempt struct {
+	DeploymentID   string       `json:"deployment_id"`
+	DeploymentName string       `json:"deployment_name,omitempty"`
+	Provider       ProviderType `json:"provider"`
+	Model          string       `json:"model"`
+	GlobalModel    *GlobalModel `json:"-"`
+	Usage          TokenUsage   `json:"usage"`
+	LatencyMs      int64        `json:"latency_ms"`
+	Won            bool         `json:"won"`
+	Canceled       bool         `json:"canceled,omitempty"`
+	Error          string       `json:"error,omitempty"`
+}
+
+// HasUsage reports whether the attempt recorded any billable token usage.
+func (a BillableAttempt) HasUsage() bool {
+	return a.Usage.PromptTokens > 0 || a.Usage.CompletionTokens > 0 || a.Usage.TotalTokens > 0
+}
+
 // --- MODERATION ---
 
 // ModerationContentPart represents one multimodal content item in an OpenAI

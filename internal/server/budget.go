@@ -826,10 +826,14 @@ func (s *GatewayServer) settleQuotaOnReturn(p *postDispatchSettlement) {
 		orgID = p.idCtx.OrgID
 	}
 	inputCostMicros := s.estimateInputCostMicros(orgID, p.requestedModel, gm, p.estTokens)
+	extraAttempts := aggregateAdditionalBillableAttempts(p.meta)
 	if p.releaseUsage != nil {
-		p.releaseUsage(p.estTokens, 0, inputCostMicros)
+		p.releaseUsage(p.estTokens+extraAttempts.promptTokens, extraAttempts.completionTokens, inputCostMicros+extraAttempts.costMicros)
 	} else {
-		p.releaseQuota(p.estTokens, inputCostMicros)
+		p.releaseQuota(p.estTokens+extraAttempts.totalTokens, inputCostMicros+extraAttempts.costMicros)
+	}
+	if len(extraAttempts.items) > 0 {
+		_ = s.persistAdditionalBillableAttempts(p.reqCtx, p.idCtx, p.reqID, p.traceID, p.endpoint, p.modality, p.requestedModel, p.isStream, extraAttempts)
 	}
 
 	if s != nil && s.spendWorker != nil && p.idCtx != nil {

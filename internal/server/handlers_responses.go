@@ -255,12 +255,14 @@ func (s *GatewayServer) handleResponsesSync(
 		}
 	}
 	costMicros := finops.CalculateCostMicros(gm, resp.Usage)
+	extraAttempts := aggregateAdditionalBillableAttempts(meta)
+	totalCostMicros := costMicros + extraAttempts.costMicros
 
 	quotaSettlement.actualTokensReconciled = true
 	if quotaSettlement.releaseUsage != nil {
-		quotaSettlement.releaseUsage(resp.Usage.PromptTokens, resp.Usage.CompletionTokens, costMicros)
+		quotaSettlement.releaseUsage(resp.Usage.PromptTokens+extraAttempts.promptTokens, resp.Usage.CompletionTokens+extraAttempts.completionTokens, totalCostMicros)
 	} else {
-		quotaSettlement.releaseQuota(resp.Usage.TotalTokens, -2)
+		quotaSettlement.releaseQuota(resp.Usage.TotalTokens+extraAttempts.totalTokens, -2)
 	}
 	if _, sanitizeErr := s.evaluateChatOutputGuardrails(r.Context(), w, prc, resp, "responses"); sanitizeErr != nil {
 		domain.WriteHTTPError(w, sanitizeErr)
@@ -309,6 +311,10 @@ func (s *GatewayServer) handleResponsesSync(
 		StatusCode:              http.StatusOK,
 		CreatedAt:               time.Now().UTC(),
 	}) {
+		return
+	}
+	if err := s.persistAdditionalBillableAttempts(r.Context(), idCtx, respID, "", "/v1/responses", domain.ModalityResponse, req.Model, false, extraAttempts); err != nil {
+		domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusServiceUnavailable, Type: domain.ErrorTypeServer, Code: errCodeSpendPersistenceUnavailable, Message: errMsgSpendPersistenceUnavailable})
 		return
 	}
 
@@ -656,11 +662,13 @@ func (s *GatewayServer) handleResponsesStream(
 		}
 	}
 	costMicros := finops.CalculateCostMicros(gm, streamUsage)
+	extraAttempts := aggregateAdditionalBillableAttempts(meta)
+	totalCostMicros := costMicros + extraAttempts.costMicros
 	quotaSettlement.actualTokensReconciled = true
 	if quotaSettlement.releaseUsage != nil {
-		quotaSettlement.releaseUsage(streamUsage.PromptTokens, streamUsage.CompletionTokens, costMicros)
+		quotaSettlement.releaseUsage(streamUsage.PromptTokens+extraAttempts.promptTokens, streamUsage.CompletionTokens+extraAttempts.completionTokens, totalCostMicros)
 	} else {
-		quotaSettlement.releaseQuota(streamUsage.TotalTokens, -2)
+		quotaSettlement.releaseQuota(streamUsage.TotalTokens+extraAttempts.totalTokens, -2)
 	}
 	if s.affinityStore != nil && respID != "" && depID != "" {
 		s.affinityStore.PinAsync(idCtx.OrgID, router.ResponseAffinityKey(idCtx.OrgID, respID), depID, s.affinityStore.DefaultTTL())
@@ -708,6 +716,7 @@ func (s *GatewayServer) handleResponsesStream(
 			return
 		}
 	}
+	_ = s.persistAdditionalBillableAttempts(r.Context(), idCtx, respID, "", "/v1/responses", domain.ModalityResponse, req.Model, true, extraAttempts)
 
 	if !msgStarted && len(toolOrder) == 0 {
 		ensureMessageStarted()
