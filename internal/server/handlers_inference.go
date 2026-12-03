@@ -575,16 +575,24 @@ func (s *GatewayServer) handleChatCompletionsStream(
 	}
 	defer streamSession.Close()
 
+	w = newProgressDeadlineWriter(w, s.streamWriteTimeout())
 	sseWriter, err := sse.NewWriter(w)
 	if err != nil {
 		domain.WriteHTTPError(w, err)
 		return
 	}
+	accounting, accErr := s.requireStreamAccounting(r.Context(), idCtx, reqID, "/v1/chat/completions", origRequestedModel, estTokens)
+	if accErr != nil {
+		domain.WriteHTTPError(w, accErr)
+		return
+	}
+	quotaSettlement.streamAccounting = accounting
 
 	writeChunk := func(chunk *domain.CanonicalStreamChunk) error {
 		if chunk == nil {
 			return nil
 		}
+		quotaSettlement.recordOutputChunk(chunk)
 		c := cloneSingleStreamChunk(*chunk)
 		if len(c.Choices) > 0 {
 			hasSignal, procErr := streamSession.ProcessChunk(r.Context(), &c)
@@ -611,6 +619,7 @@ func (s *GatewayServer) handleChatCompletionsStream(
 
 	onSelected := func(dep *domain.Deployment) {
 		quotaSettlement.selectedDep = dep
+		accounting.Select(dep)
 		setPreStreamSelectedHeaders(w, dep, sseWriter.Started())
 	}
 
@@ -819,9 +828,13 @@ func (s *GatewayServer) finalizeChatStreamSuccess(
 			RetryCount:              meta.RetryCount,
 			CreatedAt:               time.Now().UTC(),
 		})); err != nil {
-			_ = sseWriter.WriteError(&domain.GatewayError{StatusCode: http.StatusServiceUnavailable, Type: domain.ErrorTypeServer, Code: "spend_persistence_unavailable", Message: "unable to persist request accounting"})
+			_ = sseWriter.WriteError(&domain.GatewayError{StatusCode: http.StatusServiceUnavailable, Type: domain.ErrorTypeServer, Code: errCodeSpendPersistenceUnavailable, Message: errMsgSpendPersistenceUnavailable})
 			return
 		}
+	}
+	if err := quotaSettlement.streamAccounting.Finish(&usageVal, meta, http.StatusOK, nil); err != nil {
+		_ = sseWriter.WriteError(&domain.GatewayError{StatusCode: http.StatusServiceUnavailable, Type: domain.ErrorTypeServer, Code: errCodeSpendPersistenceUnavailable, Message: errMsgSpendPersistenceUnavailable})
+		return
 	}
 	_ = s.persistAdditionalBillableAttempts(r.Context(), idCtx, reqID, traceID, "/v1/chat/completions", domain.ModalityChat, origRequestedModel, true, extraAttempts)
 	_ = sseWriter.WriteDone()

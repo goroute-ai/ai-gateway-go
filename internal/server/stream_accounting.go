@@ -1,0 +1,261 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/goroute-ai/ai-gateway-go/internal/domain"
+	"github.com/goroute-ai/ai-gateway-go/internal/finops"
+	"github.com/goroute-ai/ai-gateway-go/internal/logger"
+	"github.com/goroute-ai/ai-gateway-go/internal/observability"
+	"github.com/goroute-ai/ai-gateway-go/internal/router"
+	"github.com/goroute-ai/ai-gateway-go/internal/storage"
+)
+
+const streamAccountingOpTimeout = 2 * time.Second
+
+type streamAccountingTracker struct {
+	server    *GatewayServer
+	repo      storage.StreamAccountingRepository
+	session   *domain.StreamAccountingSession
+	mu        sync.Mutex
+	terminal  bool
+	updateErr error
+}
+
+func (s *GatewayServer) startStreamAccounting(ctx context.Context, idCtx *domain.IdentityContext, requestID, endpoint, model string, estTokens int) *streamAccountingTracker {
+	repo, ok := s.repo.(storage.StreamAccountingRepository)
+	if !ok || repo == nil {
+		return nil
+	}
+	session := &domain.StreamAccountingSession{
+		RequestID:         requestID,
+		Endpoint:          endpoint,
+		RequestedModel:    model,
+		Status:            domain.StreamAccountingStarted,
+		ReservationTokens: estTokens,
+	}
+	if idCtx != nil {
+		session.OrgID = idCtx.OrgID
+		session.TeamID = idCtx.TeamID
+		session.UserID = idCtx.UserID
+		session.VirtualKeyID = idCtx.VirtualKeyID
+	}
+	if session.RequestID == "" || session.OrgID == "" {
+		return nil
+	}
+	session.CostMicros = s.estimateInputCostMicros(session.OrgID, model, nil, estTokens)
+	opCtx, cancel := context.WithTimeout(ctx, streamAccountingOpTimeout)
+	defer cancel()
+	if err := repo.StartStreamAccounting(opCtx, session); err != nil {
+		logger.WarnContext(ctx, "failed to persist stream accounting start", "component", "finops", "request_id", requestID, "error", err)
+		return nil
+	}
+	return &streamAccountingTracker{server: s, repo: repo, session: session}
+}
+
+func (s *GatewayServer) streamAccountingRecoveryLoop(ctx context.Context) {
+	if _, ok := s.repo.(storage.StreamAccountingRepository); !ok {
+		return
+	}
+	s.recoverAbandonedStreamAccounting(ctx)
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			s.recoverAbandonedStreamAccounting(ctx)
+		}
+	}
+}
+
+func (s *GatewayServer) recoverAbandonedStreamAccounting(ctx context.Context) {
+	repo, ok := s.repo.(storage.StreamAccountingRepository)
+	if !ok || repo == nil {
+		return
+	}
+	opCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	sessions, err := repo.RecoverAbandonedStreamAccounting(opCtx, time.Now().UTC().Add(-5*time.Minute), 100)
+	if err != nil {
+		logger.WarnContext(ctx, "stream accounting abandonment recovery failed", "component", "finops", "error", err)
+		return
+	}
+	for _, session := range sessions {
+		if session == nil || s.spendWorker == nil {
+			continue
+		}
+		usage := domain.TokenUsage{PromptTokens: session.ReservationTokens, TotalTokens: session.ReservationTokens}
+		costMicros := session.CostMicros
+		if costMicros <= 0 && session.ReservationTokens > 0 {
+			costMicros = s.estimateInputCostMicros(session.OrgID, session.RequestedModel, nil, session.ReservationTokens)
+		}
+		event := domain.SpendEvent{
+			ID:             "stream-accounting-recovery:" + session.RequestID,
+			RequestID:      session.RequestID,
+			OrgID:          session.OrgID,
+			TeamID:         session.TeamID,
+			UserID:         session.UserID,
+			VirtualKeyID:   session.VirtualKeyID,
+			Endpoint:       session.Endpoint,
+			RequestedModel: session.RequestedModel,
+			Provider:       session.Provider,
+			DeploymentID:   session.WinningDeploymentID,
+			Usage:          usage,
+			CostMicros:     costMicros,
+			StatusCode:     http.StatusServiceUnavailable,
+			IsStream:       true,
+			ErrorMessage:   "stream_accounting_abandoned",
+			CreatedAt:      time.Now().UTC(),
+		}
+		if err := s.spendWorker.Record(opCtx, event); err != nil {
+			logger.ErrorContext(ctx, "failed to persist abandoned stream accounting event", "component", "finops", "request_id", session.RequestID, "error", err)
+			continue
+		}
+		if s.collector != nil {
+			s.collector.Record(observability.RequestObservation{
+				Provider:     string(session.Provider),
+				DeploymentID: session.WinningDeploymentID,
+				Model:        session.RequestedModel,
+				StatusCode:   http.StatusServiceUnavailable,
+				PromptTokens: usage.PromptTokens,
+				CostMicros:   costMicros,
+			})
+		}
+		logger.WarnContext(ctx, "recovered abandoned streaming request with conservative reservation accounting",
+			"component", "finops",
+			"request_id", session.RequestID,
+			"reservation_tokens", session.ReservationTokens,
+			"cost_micros", costMicros,
+		)
+	}
+}
+
+func streamAccountingStatusCode(ctx context.Context, err error) int {
+	if err == nil {
+		return http.StatusOK
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return 499
+	}
+	var gatewayErr *domain.GatewayError
+	if errors.As(err, &gatewayErr) && gatewayErr.StatusCode > 0 {
+		return gatewayErr.StatusCode
+	}
+	return http.StatusBadGateway
+}
+
+func (s *GatewayServer) requireStreamAccounting(ctx context.Context, idCtx *domain.IdentityContext, requestID, endpoint, model string, estTokens int) (*streamAccountingTracker, error) {
+	tracker := s.startStreamAccounting(ctx, idCtx, requestID, endpoint, model, estTokens)
+	if tracker == nil {
+		return nil, &domain.GatewayError{
+			StatusCode: http.StatusServiceUnavailable,
+			Type:       domain.ErrorTypeServer,
+			Code:       "stream_accounting_unavailable",
+			Message:    "Unable to persist streaming request start",
+		}
+	}
+	return tracker, nil
+}
+
+func (t *streamAccountingTracker) Select(dep *domain.Deployment) {
+	if t == nil || dep == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.terminal || t.updateErr != nil {
+		return
+	}
+	t.session.WinningDeploymentID = dep.ID
+	if !slices.Contains(t.session.CandidateDeploymentIDs, dep.ID) {
+		t.session.CandidateDeploymentIDs = append(t.session.CandidateDeploymentIDs, dep.ID)
+	}
+	if dep.GlobalModel != nil {
+		t.session.Provider = dep.GlobalModel.Provider
+		if t.server != nil && t.session.ReservationTokens > 0 {
+			if est := t.server.estimateInputCostMicros(t.session.OrgID, t.session.RequestedModel, dep.GlobalModel, t.session.ReservationTokens); est > 0 {
+				t.session.CostMicros = est
+			}
+		}
+	}
+	opCtx, cancel := context.WithTimeout(context.Background(), streamAccountingOpTimeout)
+	defer cancel()
+	if err := t.repo.UpdateStreamAccounting(opCtx, t.session); err != nil {
+		t.updateErr = err
+	}
+}
+
+func (t *streamAccountingTracker) Err() error {
+	if t == nil {
+		return nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.updateErr
+}
+
+func (t *streamAccountingTracker) applyFinalMetaAndCost(meta *router.ExecutionMeta) {
+	var primaryGM *domain.GlobalModel
+	if meta != nil && meta.WinningDeployment != nil {
+		t.session.WinningDeploymentID = meta.WinningDeployment.ID
+		if !slices.Contains(t.session.CandidateDeploymentIDs, meta.WinningDeployment.ID) {
+			t.session.CandidateDeploymentIDs = append(t.session.CandidateDeploymentIDs, meta.WinningDeployment.ID)
+		}
+		primaryGM = meta.WinningDeployment.GlobalModel
+		if primaryGM != nil {
+			t.session.Provider = primaryGM.Provider
+		}
+	}
+	primaryCost := finops.CalculateCostMicros(primaryGM, t.session.Usage)
+	if primaryCost == 0 && primaryGM == nil && t.server != nil && t.session.Usage.PromptTokens > 0 {
+		primaryCost = t.server.estimateInputCostMicros(t.session.OrgID, t.session.RequestedModel, nil, t.session.Usage.PromptTokens)
+	}
+	extra := aggregateAdditionalBillableAttempts(meta)
+	for _, item := range extra.items {
+		if item.attempt.DeploymentID != "" && !slices.Contains(t.session.CandidateDeploymentIDs, item.attempt.DeploymentID) {
+			t.session.CandidateDeploymentIDs = append(t.session.CandidateDeploymentIDs, item.attempt.DeploymentID)
+		}
+	}
+	t.session.Usage.PromptTokens += extra.promptTokens
+	t.session.Usage.CompletionTokens += extra.completionTokens
+	t.session.Usage.TotalTokens = t.session.Usage.PromptTokens + t.session.Usage.CompletionTokens
+	t.session.CostMicros = primaryCost + extra.costMicros
+}
+
+func (t *streamAccountingTracker) Finish(usage *domain.TokenUsage, meta *router.ExecutionMeta, statusCode int, streamErr error) error {
+	if t == nil {
+		return nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.terminal {
+		return t.updateErr
+	}
+	t.terminal = true
+	if t.updateErr != nil {
+		return t.updateErr
+	}
+	if usage != nil {
+		t.session.Usage = *usage
+	}
+	t.applyFinalMetaAndCost(meta)
+	t.session.Status = domain.StreamAccountingSettled
+	t.session.StatusCode = statusCode
+	if streamErr != nil {
+		t.session.ErrorCode = "stream_failed"
+		var gatewayErr *domain.GatewayError
+		if errors.As(streamErr, &gatewayErr) && gatewayErr.Code != "" {
+			t.session.ErrorCode = gatewayErr.Code
+		}
+	}
+	opCtx, cancel := context.WithTimeout(context.Background(), streamAccountingOpTimeout)
+	defer cancel()
+	return t.repo.SettleStreamAccounting(opCtx, t.session)
+}

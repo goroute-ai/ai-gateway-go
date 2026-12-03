@@ -1,6 +1,6 @@
 # GoRoute AI Gateway — Upgrade & Rollback Guide
 
-This guide covers safe zero-downtime upgrades, schema migration lifecycle (`48` ordered files numbered `0001`–`0049`; prefix `0009` unused), and rollback precautions for GoRoute AI Gateway **`v0.3.4`+**.
+This guide covers safe zero-downtime upgrades, schema migration lifecycle (`49` ordered files numbered `0001`–`0050`; prefix `0009` unused), and rollback precautions for GoRoute AI Gateway **`v0.3.4`+**.
 
 > [!IMPORTANT]
 > Always back up your PostgreSQL database before running schema migrations, and upgrade gateway replicas in lockstep with schema migrations.
@@ -18,6 +18,9 @@ This guide covers safe zero-downtime upgrades, schema migration lifecycle (`48` 
 3. **Durable Transactional Auth Invalidation Log (Migration `0049`)**:
    - Migration `0049_auth_invalidation_events.up.sql` adds `auth_invalidation_events` and per-replica `auth_invalidation_cursors`. Virtual key, organization, team, project, user, team membership, and operator session mutations now append invalidation events in the same PostgreSQL transaction.
    - Replicas replay events independently with reconnecting Redis Pub/Sub wakeups and bypass L1/L2 auth caches (reading directly from authoritative storage) whenever disconnected, catching up, or recovering from Redis errors or log retention gaps. L2 auth cache keys are now versioned under `gw:auth:key:v3:<cache_epoch>:<key_hash>` using single-key Redis Cluster–safe commands.
+4. **Durable Stream Accounting Sessions & Separated Stream Timeouts (Migration `0050`)**:
+   - Migration `0050_stream_accounting_sessions.up.sql` adds `stream_accounting_sessions` to persist `request_started` before streaming content and transition sessions to `request_settled` or recoverable `abandoned` on process crash/disconnect.
+   - Streaming HTTP/SSE and TTS requests now separate first-token/idle timeouts (`providers.stream_first_token_timeout`, `providers.stream_idle_timeout`) from optional total stream caps (`providers.stream_total_timeout`), and refresh inbound HTTP write deadlines on progress so healthy long-running streams are not truncated by `server.write_timeout`.
 
 ---
 

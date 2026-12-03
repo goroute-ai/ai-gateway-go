@@ -279,11 +279,13 @@ type ModelParams struct {
 
 // ProvidersConfig configures upstream HTTP client timeouts and connection pooling.
 type ProvidersConfig struct {
-	RequestTimeout        time.Duration `yaml:"request_timeout" json:"request_timeout"`
-	ResponseHeaderTimeout time.Duration `yaml:"response_header_timeout" json:"response_header_timeout"`
-	StreamIdleTimeout     time.Duration `yaml:"stream_idle_timeout" json:"stream_idle_timeout"`
-	MaxIdleConns          int           `yaml:"max_idle_conns" json:"max_idle_conns"`
-	MaxIdleConnsPerHost   int           `yaml:"max_idle_conns_per_host" json:"max_idle_conns_per_host"`
+	RequestTimeout          time.Duration `yaml:"request_timeout" json:"request_timeout"`
+	ResponseHeaderTimeout   time.Duration `yaml:"response_header_timeout" json:"response_header_timeout"`
+	StreamFirstTokenTimeout time.Duration `yaml:"stream_first_token_timeout" json:"stream_first_token_timeout"`
+	StreamIdleTimeout       time.Duration `yaml:"stream_idle_timeout" json:"stream_idle_timeout"`
+	StreamTotalTimeout      time.Duration `yaml:"stream_total_timeout" json:"stream_total_timeout"`
+	MaxIdleConns            int           `yaml:"max_idle_conns" json:"max_idle_conns"`
+	MaxIdleConnsPerHost     int           `yaml:"max_idle_conns_per_host" json:"max_idle_conns_per_host"`
 }
 
 // GuardrailsConfig configures declarative external guardrail definitions seeded on startup.
@@ -1156,6 +1158,10 @@ func (c *Config) applyObservabilityAndHealthEnvOverrides() {
 	envBoolPtr("GATEWAY_HEALTH_PROBE_ENABLED", &c.Health.ProbeEnabled)
 	envDuration("GATEWAY_HEALTH_PROBE_INTERVAL", &c.Health.ProbeInterval)
 	envDuration("GATEWAY_HEALTH_PROBE_TIMEOUT", &c.Health.ProbeTimeout)
+
+	// Upstream provider streaming timeout env overrides.
+	envDuration("GATEWAY_PROVIDERS_STREAM_FIRST_TOKEN_TIMEOUT", &c.Providers.StreamFirstTokenTimeout)
+	envDuration("GATEWAY_PROVIDERS_STREAM_TOTAL_TIMEOUT", &c.Providers.StreamTotalTimeout)
 }
 
 func (c *Config) applyAuthEnvOverrides() {
@@ -1569,6 +1575,12 @@ func (c *Config) validateFinOpsAndTracing() error {
 		if u.RawQuery != "" || u.ForceQuery {
 			return errors.New("audit.siem_webhook.url must not contain query parameters; configure audit.siem_webhook.auth_header or secret instead")
 		}
+	}
+	if c.Providers.StreamFirstTokenTimeout < 0 {
+		return fmt.Errorf("invalid providers.stream_first_token_timeout: %v", c.Providers.StreamFirstTokenTimeout)
+	}
+	if c.Providers.StreamTotalTimeout < 0 {
+		return fmt.Errorf("invalid providers.stream_total_timeout: %v", c.Providers.StreamTotalTimeout)
 	}
 	if c.Health.ProbeInterval < 0 {
 		return fmt.Errorf("invalid health.probe_interval: %v", c.Health.ProbeInterval)

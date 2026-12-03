@@ -402,6 +402,7 @@ func (s *GatewayServer) streamAnthropicMessages(
 	}
 	defer streamSession.Close()
 
+	w = newProgressDeadlineWriter(w, s.streamWriteTimeout())
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		domain.WriteAnthropicHTTPError(w, &domain.GatewayError{
@@ -412,6 +413,12 @@ func (s *GatewayServer) streamAnthropicMessages(
 		})
 		return
 	}
+	accounting, accErr := s.requireStreamAccounting(r.Context(), idCtx, reqID, r.URL.Path, chatReq.Model, estTokens)
+	if accErr != nil {
+		domain.WriteAnthropicHTTPError(w, accErr)
+		return
+	}
+	quotaSettlement.streamAccounting = accounting
 
 	startSSE := func() {
 		if streamSession.SSEStarted() {
@@ -456,6 +463,7 @@ func (s *GatewayServer) streamAnthropicMessages(
 		if chunk == nil {
 			return nil
 		}
+		quotaSettlement.recordOutputChunk(chunk)
 		c := cloneSingleStreamChunk(*chunk)
 		for i := range c.Choices {
 			ch := &c.Choices[i]
@@ -495,6 +503,7 @@ func (s *GatewayServer) streamAnthropicMessages(
 	usage, meta, err := s.reliability.ExecuteStream(upstreamCtx, idCtx, chatReq, onChunk, func(dep *domain.Deployment) {
 		winningDep = dep
 		quotaSettlement.selectedDep = dep
+		accounting.Select(dep)
 		setPreStreamSelectedHeaders(w, dep, streamSession.SSEStarted())
 	})
 	flushDeltas, flushErr := streamSession.FlushAll(r.Context(), err)
@@ -643,6 +652,11 @@ func (s *GatewayServer) streamAnthropicMessages(
 			flusher.Flush()
 			return
 		}
+	}
+	if err := accounting.Finish(&finalUsage, meta, http.StatusOK, nil); err != nil {
+		_, _ = fmt.Fprintf(w, "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"server_error\",\"message\":\"unable to persist request accounting\"}}\n\n")
+		flusher.Flush()
+		return
 	}
 	_ = s.persistAdditionalBillableAttempts(r.Context(), idCtx, reqID, traceID, r.URL.Path, domain.ModalityChat, chatReq.Model, true, extraAttempts)
 	fmt.Fprintf(w, "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n")

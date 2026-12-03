@@ -14,6 +14,7 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/logger"
 	"github.com/goroute-ai/ai-gateway-go/internal/ratelimit"
+	"github.com/goroute-ai/ai-gateway-go/internal/security/network"
 )
 
 type nonChatStreamFinalizeFn func(inTokens, outTokens int, ttftMs int64, streamErr error)
@@ -719,6 +720,7 @@ func (rm *ReliabilityManager) ExecuteCompletionStream(ctx context.Context, idCtx
 
 // ExecuteCompletionStreamWithCallback routes and executes a streaming legacy `/v1/completions` request, invoking onSelected before upstream dispatch.
 func (rm *ReliabilityManager) ExecuteCompletionStreamWithCallback(ctx context.Context, idCtx *domain.IdentityContext, req *domain.CanonicalCompletionRequest, onSelected func(*domain.Deployment)) (<-chan domain.CanonicalStreamChunk, *ExecutionMeta, error) {
+	ctx = network.WithStreamingRequest(ctx)
 	routerReq, estIn, estOut := completionRouterReq(req)
 	return executeNonChat(rm, ctx, idCtx, nonChatSpec[<-chan domain.CanonicalStreamChunk]{
 		OperationLabel:      "completion_stream",
@@ -749,7 +751,8 @@ func (rm *ReliabilityManager) ExecuteCompletionStreamWithCallback(ctx context.Co
 				reqCopy := *req
 				reqCopy.ResolvedModel = d.GlobalModel.ModelName
 				spanCtx, span := rm.startGenAIClientSpan(callCtx, "text_completion", d)
-				depCtx, depCancel := withDeploymentTimeout(spanCtx, d)
+				depCtx, depCancel := rm.withStreamDeploymentTimeouts(spanCtx, d)
+				markProviderDispatch(depCtx, d)
 				streamStart := time.Now()
 				ch, callErr := streamCompAdp.StreamTextCompletion(depCtx, d, &reqCopy)
 				rm.finishGenAIClientSpan(spanCtx, span, nil, callErr)
@@ -760,16 +763,19 @@ func (rm *ReliabilityManager) ExecuteCompletionStreamWithCallback(ctx context.Co
 				outCh := make(chan domain.CanonicalStreamChunk, 16)
 				go func() {
 					var (
-						lastIn   int
-						lastOut  int
-						ttftMs   int64
-						gotChunk bool
+						lastIn         int
+						lastOut        int
+						ttftMs         int64
+						gotChunk       bool
+						chunkStreamErr error
 					)
 					defer close(outCh)
 					defer func() {
-						var streamErr error
-						if err := depCtx.Err(); err != nil && !errors.Is(err, context.Canceled) {
-							streamErr = err
+						streamErr := chunkStreamErr
+						if streamErr == nil {
+							if err := depCtx.Err(); err != nil && !errors.Is(err, context.Canceled) {
+								streamErr = err
+							}
 						}
 						depCancel()
 						finalizeStream(lastIn, lastOut, ttftMs, streamErr)
@@ -780,7 +786,9 @@ func (rm *ReliabilityManager) ExecuteCompletionStreamWithCallback(ctx context.Co
 							if !open {
 								return
 							}
-							if !gotChunk {
+							if chunk.Err != nil {
+								chunkStreamErr = chunk.Err
+							} else if !gotChunk {
 								gotChunk = true
 								ttftMs = time.Since(streamStart).Milliseconds()
 							}
@@ -795,6 +803,9 @@ func (rm *ReliabilityManager) ExecuteCompletionStreamWithCallback(ctx context.Co
 							select {
 							case outCh <- chunk:
 							case <-depCtx.Done():
+								return
+							}
+							if chunk.Err != nil {
 								return
 							}
 						case <-depCtx.Done():
@@ -864,6 +875,7 @@ type speechStreamResult struct {
 
 // ExecuteAudioSpeech routes and executes a text-to-speech request, returning an audio stream.
 func (rm *ReliabilityManager) ExecuteAudioSpeech(ctx context.Context, idCtx *domain.IdentityContext, req *domain.CanonicalAudioSpeechRequest) (io.ReadCloser, string, *ExecutionMeta, error) {
+	ctx = network.WithStreamingRequest(ctx)
 	res, meta, err := executeNonChat(rm, ctx, idCtx, nonChatSpec[speechStreamResult]{
 		OperationLabel:     "audio_speech",
 		RequestedModel:     req.Model,
@@ -902,7 +914,8 @@ func (rm *ReliabilityManager) ExecuteAudioSpeech(ctx context.Context, idCtx *dom
 				reqCopy := *req
 				reqCopy.ResolvedModel = d.GlobalModel.ModelName
 				spanCtx, span := rm.startGenAIClientSpan(callCtx, "audio_speech", d)
-				depCtx, depCancel := withDeploymentTimeout(spanCtx, d)
+				depCtx, depCancel := rm.withStreamDeploymentTimeouts(spanCtx, d)
+				markProviderDispatch(depCtx, d)
 				stream, contentType, callErr := audioAdp.GenerateSpeech(depCtx, d, &reqCopy)
 				rm.finishGenAIClientSpan(spanCtx, span, nil, callErr)
 				if callErr != nil || stream == nil {

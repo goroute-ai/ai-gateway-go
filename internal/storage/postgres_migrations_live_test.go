@@ -573,13 +573,13 @@ func TestPostgres_MigrationLifecycle_0001_to_0042(t *testing.T) {
 		}
 	}
 	sort.Sort(sort.Reverse(sort.StringSlice(waveDowns)))
-	if len(waveDowns) != 28 {
-		t.Fatalf("expected 28 down migrations for 0022..0049, got %d: %v", len(waveDowns), waveDowns)
+	if len(waveDowns) != 29 {
+		t.Fatalf("expected 29 down migrations for 0022..0050, got %d: %v", len(waveDowns), waveDowns)
 	}
-	for _, tbl := range []string{"auth_invalidation_events", "auth_invalidation_cursors"} {
+	for _, tbl := range []string{"auth_invalidation_events", "auth_invalidation_cursors", "stream_accounting_sessions"} {
 		var exists bool
 		if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = $1)`, tbl).Scan(&exists); err != nil || !exists {
-			t.Fatalf("expected %s table after 0049.up.sql (exists=%v, err=%v)", tbl, exists, err)
+			t.Fatalf("expected %s table after migrations (exists=%v, err=%v)", tbl, exists, err)
 		}
 	}
 	var modSeedCount int

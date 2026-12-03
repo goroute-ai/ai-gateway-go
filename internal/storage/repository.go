@@ -201,6 +201,15 @@ type AuthInvalidationRepository interface {
 	PruneAuthInvalidationEventsBefore(ctx context.Context, before time.Time) (int64, error)
 }
 
+// StreamAccountingRepository persists streaming request lifecycles for crash and disconnect recovery.
+type StreamAccountingRepository interface {
+	StartStreamAccounting(ctx context.Context, session *domain.StreamAccountingSession) error
+	UpdateStreamAccounting(ctx context.Context, session *domain.StreamAccountingSession) error
+	SettleStreamAccounting(ctx context.Context, session *domain.StreamAccountingSession) error
+	GetStreamAccounting(ctx context.Context, requestID string) (*domain.StreamAccountingSession, error)
+	RecoverAbandonedStreamAccounting(ctx context.Context, olderThan time.Time, limit int) ([]*domain.StreamAccountingSession, error)
+}
+
 // TeamMembershipBulkSyncRepository transactionally upserts and removes team memberships in one operation.
 type TeamMembershipBulkSyncRepository interface {
 	BulkSyncTeamMemberships(ctx context.Context, orgID, teamID string, upserts []*domain.TeamMembership, removeUserIDs []string) (upserted []*domain.TeamMembership, removed int, err error)

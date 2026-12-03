@@ -296,6 +296,7 @@ type CanonicalStreamChunk struct {
 	Choices           []CanonicalStreamChoice `json:"choices"`
 	Usage             *TokenUsage             `json:"usage,omitempty"`
 	SystemFingerprint string                  `json:"system_fingerprint,omitempty"`
+	Err               error                   `json:"-"`
 }
 
 // CanonicalStreamChoice holds the incremental delta and optional finish reason for a streamed choice.

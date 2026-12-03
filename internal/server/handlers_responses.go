@@ -342,6 +342,7 @@ func (s *GatewayServer) handleResponsesStream(
 	estInputTokens int,
 	quotaSettlement *postDispatchSettlement,
 ) {
+	w = newProgressDeadlineWriter(w, s.streamWriteTimeout())
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		domain.WriteHTTPError(w, &domain.GatewayError{
@@ -360,6 +361,12 @@ func (s *GatewayServer) handleResponsesStream(
 	defer streamSession.Close()
 
 	respID := "resp_" + uuid.NewString()
+	accounting, accErr := s.requireStreamAccounting(r.Context(), idCtx, respID, "/v1/responses", req.Model, estInputTokens)
+	if accErr != nil {
+		domain.WriteHTTPError(w, accErr)
+		return
+	}
+	quotaSettlement.streamAccounting = accounting
 	msgID := "msg_" + uuid.NewString()
 	now := time.Now().Unix()
 
@@ -504,7 +511,11 @@ func (s *GatewayServer) handleResponsesStream(
 	}
 
 	onChunk := func(chunk *domain.CanonicalStreamChunk) error {
-		if chunk == nil || len(chunk.Choices) == 0 {
+		if chunk == nil {
+			return nil
+		}
+		quotaSettlement.recordOutputChunk(chunk)
+		if len(chunk.Choices) == 0 {
 			return nil
 		}
 		c := cloneSingleStreamChunk(*chunk)
@@ -571,6 +582,7 @@ func (s *GatewayServer) handleResponsesStream(
 
 	onSelected := func(dep *domain.Deployment) {
 		quotaSettlement.selectedDep = dep
+		accounting.Select(dep)
 		setPreStreamSelectedHeaders(w, dep, streamSession.SSEStarted())
 	}
 
@@ -709,12 +721,19 @@ func (s *GatewayServer) handleResponsesStream(
 			IsStream:                true,
 			CreatedAt:               time.Now().UTC(),
 		})); err != nil {
-			failure := map[string]any{"error": map[string]any{"code": "spend_persistence_unavailable", "message": "unable to persist request accounting"}}
+			failure := map[string]any{"error": map[string]any{"code": errCodeSpendPersistenceUnavailable, "message": errMsgSpendPersistenceUnavailable}}
 			failedBytes, _ := json.Marshal(failure)
 			fmt.Fprintf(w, "event: error\ndata: %s\n\n", string(failedBytes))
 			flusher.Flush()
 			return
 		}
+	}
+	if err := accounting.Finish(&streamUsage, meta, http.StatusOK, nil); err != nil {
+		failure := map[string]any{"error": map[string]any{"code": errCodeSpendPersistenceUnavailable, "message": errMsgSpendPersistenceUnavailable}}
+		failedBytes, _ := json.Marshal(failure)
+		_, _ = fmt.Fprintf(w, "event: error\ndata: %s\n\n", string(failedBytes))
+		flusher.Flush()
+		return
 	}
 	_ = s.persistAdditionalBillableAttempts(r.Context(), idCtx, respID, "", "/v1/responses", domain.ModalityResponse, req.Model, true, extraAttempts)
 

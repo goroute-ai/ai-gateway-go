@@ -1141,7 +1141,7 @@ func (rm *ReliabilityManager) executeStreamHedgeRace(
 		rm.loadBalancer.OnRequestStartWithTokens(dep.ID, estTokens, estOut)
 		capture := rm.shouldCaptureContent()
 		spanCtx, span := rm.startGenAIClientSpan(racerCtx, "chat", dep, buildChatStartOpts(&reqCopy, capture))
-		depCtx, depCancel := withDeploymentTimeout(spanCtx, dep)
+		depCtx, depCancel := rm.withStreamDeploymentTimeouts(spanCtx, dep)
 		markProviderDispatch(depCtx, dep)
 		spanCap := streamSpanCapture{captureContent: capture}
 		var (
@@ -1653,7 +1653,7 @@ func (rm *ReliabilityManager) executeStreamTierSequential(
 				parentSpan.AddEvent("router.stream_continuation", attrs)
 			}
 		}
-		depCtx, depCancel := withDeploymentTimeout(spanCtx, dep)
+		depCtx, depCancel := rm.withStreamDeploymentTimeouts(spanCtx, dep)
 		markProviderDispatch(depCtx, dep)
 		spanCap := streamSpanCapture{captureContent: capture}
 		usage, callErr := adp.StreamChatCompletion(depCtx, dep, &reqCopy, func(chunk *domain.CanonicalStreamChunk) error {

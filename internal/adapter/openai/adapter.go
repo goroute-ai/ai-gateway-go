@@ -812,8 +812,13 @@ func (a *Adapter) StreamTextCompletion(ctx context.Context, dep *domain.Deployme
 	go func() {
 		defer resp.Body.Close()
 		defer close(ch)
-		_ = sse.ReadEvents(resp.Body, func(ev sse.Event) error {
-			if ev.Data == "" || ev.Data == "[DONE]" {
+		var sawDone, sawFinish bool
+		readErr := sse.ReadEvents(resp.Body, func(ev sse.Event) error {
+			if ev.Data == "" {
+				return nil
+			}
+			if ev.Data == "[DONE]" {
+				sawDone = true
 				return nil
 			}
 			var raw struct {
@@ -835,6 +840,9 @@ func (a *Adapter) StreamTextCompletion(ctx context.Context, dep *domain.Deployme
 			}
 			choices := make([]domain.CanonicalStreamChoice, len(raw.Choices))
 			for i, c := range raw.Choices {
+				if c.FinishReason != nil && *c.FinishReason != "" {
+					sawFinish = true
+				}
 				delta := domain.CanonicalStreamDelta{Content: c.Text}
 				if c.Delta != nil {
 					delta = *c.Delta
@@ -868,6 +876,11 @@ func (a *Adapter) StreamTextCompletion(ctx context.Context, dep *domain.Deployme
 				return ctx.Err()
 			}
 		})
+		if readErr != nil || (!sawDone && !sawFinish && ctx.Err() == nil) {
+			if ctx.Err() == nil {
+				ch <- adapter.TerminalStreamChunk(domain.ProviderOpenAI, readErr)
+			}
+		}
 	}()
 
 	return ch, nil
@@ -1020,6 +1033,7 @@ func (a *Adapter) GenerateSpeech(ctx context.Context, dep *domain.Deployment, re
 		}
 	}
 
+	ctx = adapter.StreamingContext(ctx)
 	model := resolveModel(dep, req.ResolvedModel, req.Model)
 
 	bodyMap := map[string]any{

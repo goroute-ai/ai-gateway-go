@@ -301,41 +301,61 @@ func (s *GatewayServer) handleLegacyCompletionsStream(
 	estTokens int,
 	releaseUsage func(actualInput, actualOutput int, overrideCostMicros int64),
 ) {
-	releaseQuota := func(tok int) {
-		if tok < 0 {
-			releaseUsage(-1, -1, -1)
-			return
-		}
-		releaseUsage(tok, 0, -2)
+	quotaSettlement := &postDispatchSettlement{
+		idCtx:          idCtx,
+		reqID:          reqID,
+		traceID:        traceID,
+		endpoint:       r.URL.Path,
+		modality:       domain.ModalityCompletion,
+		requestedModel: req.Model,
+		estTokens:      estTokens,
+		isStream:       true,
+		reqCtx:         r.Context(),
+		releaseUsage:   releaseUsage,
 	}
+	defer s.settleQuotaOnReturn(quotaSettlement)
+
+	w = newProgressDeadlineWriter(w, s.streamWriteTimeout())
 	prc := buildGuardrailRequestContext(r, idCtx, &domain.CanonicalChatRequest{
 		Model:  req.Model,
 		Stream: true,
 	})
 	streamSession, policyErr := s.newStreamGuardrailSession(r.Context(), prc)
 	if policyErr != nil {
-		releaseQuota(-1)
+		quotaSettlement.dispatchErr = policyErr
 		domain.WriteHTTPError(w, policyErr)
 		return
 	}
 	defer streamSession.Close()
 	sseWriter, err := sse.NewWriter(w)
 	if err != nil {
-		releaseQuota(-1)
+		quotaSettlement.dispatchErr = err
 		domain.WriteHTTPError(w, err)
 		return
 	}
+	accounting, accErr := s.requireStreamAccounting(r.Context(), idCtx, reqID, r.URL.Path, req.Model, estTokens)
+	if accErr != nil {
+		quotaSettlement.dispatchErr = accErr
+		domain.WriteHTTPError(w, accErr)
+		return
+	}
+	quotaSettlement.streamAccounting = accounting
 
 	streamStarted := time.Now()
 	onSelected := func(dep *domain.Deployment) {
+		quotaSettlement.selectedDep = dep
+		accounting.Select(dep)
 		setPreStreamSelectedHeaders(w, dep, sseWriter.Started())
 	}
 	upstreamCtx := attachStreamDroppedParamsObserver(r.Context(), w, sseWriter.Started)
 	upstreamCtx = s.attachStreamRouteMetaObserver(upstreamCtx, w, r, sseWriter.Started)
+	upstreamCtx = quotaSettlement.trackDispatch(upstreamCtx)
 	ch, meta, err := s.reliability.ExecuteCompletionStreamWithCallback(upstreamCtx, idCtx, req, onSelected)
+	quotaSettlement.meta = meta
+	quotaSettlement.dispatchErr = err
 	s.emitRoutingTelemetryAndDebugHeaders(w, r, meta)
 	if err != nil {
-		s.writeLegacyStreamExecError(w, req.Model, streamStarted, meta, err, sseWriter, releaseQuota)
+		s.writeLegacyStreamExecError(w, req.Model, streamStarted, meta, err, sseWriter)
 		return
 	}
 
@@ -343,6 +363,11 @@ func (s *GatewayServer) handleLegacyCompletionsStream(
 	var guardrailRedacted, guardrailBlocked bool
 	var writeErr error
 	for chunk := range ch {
+		if chunk.Err != nil {
+			writeErr = chunk.Err
+			break
+		}
+		quotaSettlement.recordOutputChunk(&chunk)
 		if chunk.Usage != nil {
 			u := *chunk.Usage
 			usage = &u
@@ -361,7 +386,7 @@ func (s *GatewayServer) handleLegacyCompletionsStream(
 		}
 	}
 	if writeErr != nil {
-		releaseQuota(-1)
+		quotaSettlement.dispatchErr = writeErr
 		s.collector.RecordStream(time.Since(streamStarted), 0, true)
 		writeLegacyStreamTransportError(w, sseWriter, writeErr)
 		return
@@ -375,12 +400,17 @@ func (s *GatewayServer) handleLegacyCompletionsStream(
 		guardrailBlocked = true
 	}
 	if guardrailBlocked {
-		s.writeLegacyStreamGuardrailBlock(req.Model, streamStarted, meta, flushErr, guardrailRedacted, sseWriter, releaseQuota)
+		errOut := flushErr
+		if errOut == nil {
+			errOut = guardrailStreamBlockedError()
+		}
+		quotaSettlement.dispatchErr = errOut
+		s.writeLegacyStreamGuardrailBlock(req.Model, streamStarted, meta, errOut, guardrailRedacted, sseWriter)
 		return
 	}
 	if len(flushDeltas) > 0 {
 		if flushWriteErr := writeStreamFlushDeltas(sseWriter, streamSession, "cmpl-"+reqID, "text_completion", time.Now().Unix(), req.Model, "", flushDeltas); flushWriteErr != nil {
-			releaseQuota(-1)
+			quotaSettlement.dispatchErr = flushWriteErr
 			_ = sseWriter.WriteError(flushWriteErr)
 			return
 		}
@@ -389,7 +419,7 @@ func (s *GatewayServer) handleLegacyCompletionsStream(
 	s.finalizeLegacyStreamSuccess(
 		r, idCtx, req, reqID, traceID, estTokens,
 		streamStarted, meta, usage, guardrailRedacted,
-		sseWriter, releaseUsage,
+		sseWriter, quotaSettlement,
 	)
 }
 
@@ -477,9 +507,7 @@ func (s *GatewayServer) writeLegacyStreamExecError(
 	meta *router.ExecutionMeta,
 	err error,
 	_ *sse.Writer,
-	releaseQuota func(int),
 ) {
-	releaseQuota(-1)
 	statusCode := http.StatusBadGateway
 	if gwErr, ok := err.(*domain.GatewayError); ok && gwErr.StatusCode > 0 {
 		statusCode = gwErr.StatusCode
@@ -507,9 +535,7 @@ func (s *GatewayServer) writeLegacyStreamGuardrailBlock(
 	flushErr error,
 	guardrailRedacted bool,
 	sseWriter *sse.Writer,
-	releaseQuota func(int),
 ) {
-	releaseQuota(-1)
 	snap := extractLegacyStreamMeta(requestedModel, meta)
 	var streamTTFT time.Duration
 	if snap.ttftMs > 0 {
@@ -549,7 +575,7 @@ func (s *GatewayServer) finalizeLegacyStreamSuccess(
 	usage *domain.TokenUsage,
 	guardrailRedacted bool,
 	sseWriter *sse.Writer,
-	releaseUsage func(actualInput, actualOutput int, overrideCostMicros int64),
+	quotaSettlement *postDispatchSettlement,
 ) {
 	var usageVal domain.TokenUsage
 	totalTok := 0
@@ -558,14 +584,18 @@ func (s *GatewayServer) finalizeLegacyStreamSuccess(
 		totalTok = usage.TotalTokens
 	}
 	if totalTok == 0 {
-		usageVal.PromptTokens = estTokens
-		usageVal.TotalTokens = estTokens
-		totalTok = estTokens
+		usageVal = quotaSettlement.effectivePartialUsage()
+		if usageVal.TotalTokens == 0 {
+			usageVal.PromptTokens = estTokens
+			usageVal.TotalTokens = estTokens
+		}
+		totalTok = usageVal.TotalTokens
 	}
 
 	snap := extractLegacyStreamMeta(req.Model, meta)
 	costMicros := finops.CalculateCostMicros(snap.gm, usageVal)
-	releaseUsage(usageVal.PromptTokens, usageVal.CompletionTokens, costMicros)
+	quotaSettlement.actualTokensReconciled = true
+	quotaSettlement.releaseUsage(usageVal.PromptTokens, usageVal.CompletionTokens, costMicros)
 
 	var streamTTFT time.Duration
 	if snap.ttftMs > 0 {
@@ -630,11 +660,20 @@ func (s *GatewayServer) finalizeLegacyStreamSuccess(
 			_ = sseWriter.WriteError(&domain.GatewayError{
 				StatusCode: http.StatusServiceUnavailable,
 				Type:       domain.ErrorTypeServer,
-				Code:       "spend_persistence_unavailable",
-				Message:    "unable to persist request accounting",
+				Code:       errCodeSpendPersistenceUnavailable,
+				Message:    errMsgSpendPersistenceUnavailable,
 			})
 			return
 		}
+	}
+	if err := quotaSettlement.streamAccounting.Finish(&usageVal, meta, http.StatusOK, nil); err != nil {
+		_ = sseWriter.WriteError(&domain.GatewayError{
+			StatusCode: http.StatusServiceUnavailable,
+			Type:       domain.ErrorTypeServer,
+			Code:       errCodeSpendPersistenceUnavailable,
+			Message:    errMsgSpendPersistenceUnavailable,
+		})
+		return
 	}
 
 	_ = sseWriter.WriteDone()
