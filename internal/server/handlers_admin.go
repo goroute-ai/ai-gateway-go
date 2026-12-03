@@ -2752,6 +2752,7 @@ func redactURLPassword(raw string) string {
 		u.User = url.User("REDACTED")
 	}
 	u.RawQuery = ""
+	u.ForceQuery = false
 	u.Fragment = ""
 	return u.String()
 }

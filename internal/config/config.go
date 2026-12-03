@@ -1566,7 +1566,7 @@ func (c *Config) validateFinOpsAndTracing() error {
 		if u.User != nil {
 			return errors.New("audit.siem_webhook.url must not contain embedded userinfo credentials; configure audit.siem_webhook.auth_header or secret instead")
 		}
-		if u.RawQuery != "" {
+		if u.RawQuery != "" || u.ForceQuery {
 			return errors.New("audit.siem_webhook.url must not contain query parameters; configure audit.siem_webhook.auth_header or secret instead")
 		}
 	}

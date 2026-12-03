@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
+	"github.com/goroute-ai/ai-gateway-go/internal/redaction"
 )
 
 func (r *MemoryRepository) EnqueueSpendEvent(ctx context.Context, ev domain.SpendEvent) error {
@@ -476,9 +477,9 @@ func (r *MemoryRepository) RecordAuditLog(ctx context.Context, log *domain.Audit
 		log.CreatedAt = time.Now().UTC()
 	}
 	cp := *log
-	cp.Details = cloneAnyMap(log.Details)
-	cp.BeforeValue = cloneAnyMap(log.BeforeValue)
-	cp.AfterValue = cloneAnyMap(log.AfterValue)
+	cp.Details = redaction.Map(log.Details)
+	cp.BeforeValue = redaction.Map(log.BeforeValue)
+	cp.AfterValue = redaction.Map(log.AfterValue)
 	r.auditLogs = append(r.auditLogs, &cp)
 	obs := r.auditObserver
 	r.mu.Unlock()

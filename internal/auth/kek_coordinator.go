@@ -238,7 +238,9 @@ func (c *KEKCoordinator) CheckStaging(ctx context.Context, candidateFP string) K
 		return report
 	}
 
-	cutoff := time.Now().UTC().Add(-kekHeartbeatTTL)
+	now := time.Now().UTC()
+	cutoff := now.Add(-kekHeartbeatTTL)
+	futureLimit := now.Add(kekHeartbeatPeriod)
 	selfPresent := false
 	for field, payload := range raw {
 		var hb KEKReplicaHeartbeat
@@ -254,9 +256,15 @@ func (c *KEKCoordinator) CheckStaging(ctx context.Context, candidateFP string) K
 			report.CheckError = "corrupt_replica_heartbeat"
 			return report
 		}
-		if hb.UpdatedAt.IsZero() || hb.UpdatedAt.Before(cutoff) {
+		if hb.UpdatedAt.IsZero() || hb.UpdatedAt.Before(cutoff) || hb.UpdatedAt.After(futureLimit) {
 			_ = c.redis.Client().HDel(ctx, kekHeartbeatHashKey, field).Err()
 			continue
+		}
+		if field == c.replicaID && hb.ReplicaID != "" && hb.ReplicaID != c.replicaID {
+			report.AllStaged = false
+			report.Verified = false
+			report.CheckError = "self_replica_heartbeat_mismatch"
+			return report
 		}
 		rid := hb.ReplicaID
 		if rid == "" {
