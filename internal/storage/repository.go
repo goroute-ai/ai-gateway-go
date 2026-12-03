@@ -8,6 +8,9 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 )
 
+// ErrSpendOutboxCapacity indicates that durable pending spend work has reached its configured bound.
+var ErrSpendOutboxCapacity = errors.New("spend outbox capacity reached")
+
 // ErrNotFound is returned when a requested entity does not exist in the repository.
 var ErrNotFound = errors.New("not found")
 
@@ -230,6 +233,11 @@ type QuotaRecoveryRepository interface {
 	CompleteQuotaRecoveryOperation(ctx context.Context, operationID string) error
 	ClaimQuotaRecoveryOperations(ctx context.Context, limit int, lease time.Duration) ([]*QuotaRecoveryOperation, error)
 	RetryQuotaRecoveryOperation(ctx context.Context, operationID, lastError string, leaseUntil time.Time) error
+}
+
+// BoundedSpendOutboxRepository atomically enforces durable pending capacity before insertion.
+type BoundedSpendOutboxRepository interface {
+	EnqueueSpendEventBounded(ctx context.Context, ev domain.SpendEvent, limit int64) error
 }
 
 // TeamMembershipBulkSyncRepository transactionally upserts and removes team memberships in one operation.

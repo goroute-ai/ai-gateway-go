@@ -25,17 +25,34 @@ const (
 
 var recordDeploymentBudgetScript = redis.NewScript(`
 local cost = tonumber(ARGV[1]) or 0
+local event_id = ARGV[#ARGV] or ""
+local receipt_key = ""
+local budget_key_count = #KEYS
+if event_id ~= "" then
+	receipt_key = KEYS[#KEYS]
+	budget_key_count = #KEYS - 1
+	if redis.call("GET", receipt_key) then
+		local replay = {}
+		for i = 1, budget_key_count do
+			replay[i] = tonumber(redis.call("GET", KEYS[i]) or "0")
+		end
+		return replay
+	end
+end
 if cost <= 0 then
 	return {}
 end
 local results = {}
-for i = 1, #KEYS do
+for i = 1, budget_key_count do
 	local updated = redis.call("INCRBY", KEYS[i], cost)
 	local ttlSec = tonumber(ARGV[i + 1]) or 0
 	if ttlSec > 0 and redis.call("TTL", KEYS[i]) < 0 then
 		redis.call("EXPIRE", KEYS[i], ttlSec)
 	end
 	results[i] = updated
+end
+if receipt_key ~= "" then
+	redis.call("SET", receipt_key, "1", "EX", 7776000)
 end
 return results
 `)
@@ -55,9 +72,10 @@ type DeploymentBudgetTracker struct {
 	collector atomic.Pointer[observability.Collector]
 	nowFn     func() time.Time
 
-	localMu    sync.RWMutex
-	localSpend map[string]*atomic.Int64
-	depPeriods map[string]string
+	localMu       sync.RWMutex
+	localSpend    map[string]*atomic.Int64
+	localReceipts map[string]struct{}
+	depPeriods    map[string]string
 }
 
 // NewDeploymentBudgetTracker constructs a DeploymentBudgetTracker with optional Redis backing.
@@ -73,11 +91,12 @@ func NewDeploymentBudgetTracker(redisFabric *storage.RedisFabric, cfg ...Deploym
 		c.MaxLocalKeys = defaultBudgetLocalCap
 	}
 	return &DeploymentBudgetTracker{
-		redis:      redisFabric,
-		cfg:        c,
-		nowFn:      time.Now,
-		localSpend: make(map[string]*atomic.Int64),
-		depPeriods: make(map[string]string),
+		redis:         redisFabric,
+		cfg:           c,
+		nowFn:         time.Now,
+		localSpend:    make(map[string]*atomic.Int64),
+		localReceipts: make(map[string]struct{}),
+		depPeriods:    make(map[string]string),
 	}
 }
 
@@ -198,13 +217,29 @@ func (t *DeploymentBudgetTracker) IsWithinBudget(ctx context.Context, orgID stri
 // RecordSpend atomically increments deployment and/or provider spend counters
 // in Redis (and syncs/falls back to process-local atomic counters).
 func (t *DeploymentBudgetTracker) RecordSpend(ctx context.Context, orgID, depID, provider, period string, costMicros int64) {
+	_ = t.RecordSpendEvent(ctx, "", orgID, depID, provider, period, costMicros)
+}
+
+// RecordSpendEvent applies deployment/provider spend with an event receipt for outbox replay.
+func (t *DeploymentBudgetTracker) RecordSpendEvent(ctx context.Context, eventID, orgID, depID, provider, period string, costMicros int64) error {
 	if t == nil || costMicros <= 0 {
-		return
+		return nil
 	}
 	depID = strings.TrimSpace(depID)
 	provider = strings.TrimSpace(provider)
 	if depID == "" && provider == "" {
-		return
+		return nil
+	}
+	eventID = strings.TrimSpace(eventID)
+	localReceipt := ""
+	if eventID != "" {
+		localReceipt = orgID + ":" + eventID
+		t.localMu.RLock()
+		_, exists := t.localReceipts[localReceipt]
+		t.localMu.RUnlock()
+		if exists {
+			return nil
+		}
 	}
 
 	now := t.nowFn()
@@ -226,12 +261,18 @@ func (t *DeploymentBudgetTracker) RecordSpend(ctx context.Context, orgID, depID,
 		keys = append(keys, ProviderBudgetKey(orgID, provider, provBucket))
 		args = append(args, provTTL)
 	}
+	budgetKeys := append([]string(nil), keys...)
+	if eventID != "" {
+		keys = append(keys, "gw:budget:"+orgID+":event:"+eventID)
+	}
+	args = append(args, eventID)
 
 	if t.redis == nil || t.redis.Client() == nil {
-		for _, k := range keys {
+		for _, k := range budgetKeys {
 			t.addLocalSpend(k, costMicros)
 		}
-		return
+		t.markLocalReceipt(localReceipt)
+		return nil
 	}
 
 	if ctx == nil {
@@ -245,14 +286,16 @@ func (t *DeploymentBudgetTracker) RecordSpend(ctx context.Context, orgID, depID,
 	})
 	if err != nil {
 		t.recordDegraded()
-		for _, k := range keys {
-			t.addLocalSpend(k, costMicros)
+		if eventID == "" {
+			for _, k := range budgetKeys {
+				t.addLocalSpend(k, costMicros)
+			}
 		}
-		return
+		return fmt.Errorf("record deployment/provider spend: %w", err)
 	}
 
 	if vals, ok := res.([]any); ok {
-		for i, k := range keys {
+		for i, k := range budgetKeys {
 			if i < len(vals) {
 				if updated, ok := parseRedisInt64(vals[i]); ok {
 					t.syncLocalSpend(k, updated)
@@ -261,11 +304,24 @@ func (t *DeploymentBudgetTracker) RecordSpend(ctx context.Context, orgID, depID,
 			}
 			t.addLocalSpend(k, costMicros)
 		}
+		t.markLocalReceipt(localReceipt)
+		return nil
+	}
+	if eventID == "" {
+		for _, k := range budgetKeys {
+			t.addLocalSpend(k, costMicros)
+		}
+	}
+	return errors.New("record deployment/provider spend: unexpected Redis response")
+}
+
+func (t *DeploymentBudgetTracker) markLocalReceipt(key string) {
+	if key == "" {
 		return
 	}
-	for _, k := range keys {
-		t.addLocalSpend(k, costMicros)
-	}
+	t.localMu.Lock()
+	t.localReceipts[key] = struct{}{}
+	t.localMu.Unlock()
 }
 
 func (t *DeploymentBudgetTracker) readRedisSpend(ctx context.Context, keys []string) ([]int64, bool) {

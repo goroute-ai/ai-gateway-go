@@ -27,7 +27,7 @@ type mockDeploymentSpendHook struct {
 	calls []recordedDeploymentSpend
 }
 
-func (m *mockDeploymentSpendHook) RecordSpend(_ context.Context, orgID, depID, provider, period string, costMicros int64) {
+func (m *mockDeploymentSpendHook) RecordSpendEvent(_ context.Context, _ string, orgID, depID, provider, period string, costMicros int64) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.calls = append(m.calls, recordedDeploymentSpend{
@@ -37,6 +37,7 @@ func (m *mockDeploymentSpendHook) RecordSpend(_ context.Context, orgID, depID, p
 		period:     period,
 		costMicros: costMicros,
 	})
+	return nil
 }
 
 func TestSpendWorker_DeploymentSpendHookInvocation(t *testing.T) {
@@ -79,6 +80,10 @@ func TestSpendWorker_DeploymentSpendHookInvocation(t *testing.T) {
 		CostMicros: 750,
 	}); err != nil {
 		t.Fatalf("Record ev-prov: %v", err)
+	}
+
+	if err := sw.FlushNow(ctx); err != nil {
+		t.Fatalf("FlushNow: %v", err)
 	}
 
 	if len(hook.calls) != 2 {
@@ -130,6 +135,10 @@ func TestSpendWorker_SettlesDeploymentBudgetTrackerAlongsideLimiter(t *testing.T
 		t.Fatalf("SpendWorker.Record: %v", err)
 	}
 
+	if err := sw.FlushNow(ctx); err != nil {
+		t.Fatalf("flush first event: %v", err)
+	}
+
 	if tracker.IsWithinBudget(ctx, "org-finops", dep, provCaps) {
 		t.Fatal("expected deployment budget to be exhausted after SpendWorker.Record settled 1100 > 1000")
 	}
@@ -155,6 +164,9 @@ func TestSpendWorker_SettlesDeploymentBudgetTrackerAlongsideLimiter(t *testing.T
 		StatusCode:   200,
 	}); err != nil {
 		t.Fatalf("SpendWorker.Record 2: %v", err)
+	}
+	if err := sw.FlushNow(ctx); err != nil {
+		t.Fatalf("flush second event: %v", err)
 	}
 	if tracker.IsWithinBudget(ctx, "org-finops", dep2, provCaps) {
 		t.Fatal("expected provider cap to be exhausted at 1500/1500")

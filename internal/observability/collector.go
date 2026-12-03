@@ -289,6 +289,14 @@ func (c *Collector) Instruments() *Instruments {
 	return inst
 }
 
+// RecordFinOpsStage records FinOps stage latency when OTel instruments are attached.
+func (c *Collector) RecordFinOpsStage(stage string, duration time.Duration) {
+	if c == nil {
+		return
+	}
+	c.Instruments().RecordFinOpsStage(context.Background(), stage, duration)
+}
+
 // RecordSpendRedisDrift increments the counter for FinOps outbox events whose
 // Redis spend reconciliation could not be completed within max retries.
 func (c *Collector) RecordSpendRedisDrift() {

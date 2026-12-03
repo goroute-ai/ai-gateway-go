@@ -34,7 +34,7 @@ var ErrSpendWorkerStopped = errors.New("finops spend worker is stopping")
 // DeploymentSpendRecorder settles per-deployment and per-provider spend
 // alongside tenant-level FinOps accounting.
 type DeploymentSpendRecorder interface {
-	RecordSpend(ctx context.Context, orgID, depID, provider, period string, costMicros int64)
+	RecordSpendEvent(ctx context.Context, eventID, orgID, depID, provider, period string, costMicros int64) error
 }
 
 // DeploymentBudgetHook is an alias for DeploymentSpendRecorder.
@@ -56,6 +56,7 @@ type SpendWorker struct {
 	accepting atomic.Bool
 	stopMu    sync.Mutex
 	stopCtx   context.Context
+	workerWG  sync.WaitGroup
 
 	hookMu               sync.RWMutex
 	deploymentBudgetHook DeploymentSpendRecorder
@@ -76,6 +77,12 @@ func NewSpendWorker(repo storage.Repository, limiter *ratelimit.Limiter, cfg con
 	if cfg.FlushInterval <= 0 {
 		cfg.FlushInterval = 500 * time.Millisecond
 	}
+	if cfg.WorkerCount <= 0 {
+		cfg.WorkerCount = 2
+	}
+	if cfg.WorkerCount > 64 {
+		cfg.WorkerCount = 64
+	}
 	worker := &SpendWorker{
 		repo:           repo,
 		limiter:        limiter,
@@ -92,6 +99,12 @@ func NewSpendWorker(repo storage.Repository, limiter *ratelimit.Limiter, cfg con
 // SetCollector attaches an observability collector for reporting Redis spend drift metrics.
 func (sw *SpendWorker) SetCollector(collector *observability.Collector) {
 	sw.collector = collector
+}
+
+func (sw *SpendWorker) recordStage(stage string, started time.Time) {
+	if sw.collector != nil {
+		sw.collector.RecordFinOpsStage(stage, time.Since(started))
+	}
 }
 
 // SetDeploymentSpendRecorder attaches an optional hook that settles per-deployment
@@ -133,13 +146,20 @@ func (sw *SpendWorker) OutboxMetrics() (pendingDepth, deadLetterTotal, backpress
 	return sw.pendingOutboxDepth.Load(), sw.deadLetterCount.Load(), sw.backpressureCount.Load()
 }
 
-// Start launches the background batch-flushing and budget-reset loop until ctx is canceled or Stop is called.
+// Start launches the configured number of lease-safe batch workers and closes doneCh after all exit.
 func (sw *SpendWorker) Start(ctx context.Context) {
 	sw.startOnce.Do(func() {
 		sw.started.Store(true)
+		sw.workerWG.Add(sw.cfg.WorkerCount)
+		for range sw.cfg.WorkerCount {
+			go func() {
+				defer sw.workerWG.Done()
+				sw.runBatchLoop(ctx)
+			}()
+		}
 		go func() {
-			defer close(sw.doneCh)
-			sw.runBatchLoop(ctx)
+			sw.workerWG.Wait()
+			close(sw.doneCh)
 		}()
 	})
 }
@@ -149,7 +169,8 @@ func (sw *SpendWorker) Record(ctx context.Context, ev domain.SpendEvent) error {
 	if !sw.accepting.Load() {
 		return ErrSpendWorkerStopped
 	}
-	if sw.maxOutboxDepth > 0 && sw.pendingOutboxDepth.Load() >= sw.maxOutboxDepth {
+	boundedRepo, hasDurableBound := sw.repo.(storage.BoundedSpendOutboxRepository)
+	if !hasDurableBound && sw.maxOutboxDepth > 0 && sw.pendingOutboxDepth.Load() >= sw.maxOutboxDepth {
 		sw.backpressureCount.Add(1)
 		select {
 		case sw.notify <- struct{}{}:
@@ -163,9 +184,25 @@ func (sw *SpendWorker) Record(ctx context.Context, ev domain.SpendEvent) error {
 	if ev.CreatedAt.IsZero() {
 		ev.CreatedAt = time.Now().UTC()
 	}
-	if err := sw.repo.EnqueueSpendEvent(ctx, ev); err != nil {
-		logger.Error("Failed to persist FinOps spend outbox event", slog.String("component", "finops"), slog.String("event_id", ev.ID), slog.String("error", err.Error()))
-		return err
+	stageStarted := time.Now()
+	var enqueueErr error
+	if hasDurableBound {
+		enqueueErr = boundedRepo.EnqueueSpendEventBounded(ctx, ev, sw.maxOutboxDepth)
+	} else {
+		enqueueErr = sw.repo.EnqueueSpendEvent(ctx, ev)
+	}
+	sw.recordStage("outbox_insert", stageStarted)
+	if errors.Is(enqueueErr, storage.ErrSpendOutboxCapacity) {
+		sw.backpressureCount.Add(1)
+		select {
+		case sw.notify <- struct{}{}:
+		default:
+		}
+		return ErrOutboxBackpressure
+	}
+	if enqueueErr != nil {
+		logger.Error("Failed to persist FinOps spend outbox event", slog.String("component", "finops"), slog.String("event_id", ev.ID), slog.String("error", enqueueErr.Error()))
+		return enqueueErr
 	}
 	sw.pendingOutboxDepth.Add(1)
 
@@ -176,21 +213,12 @@ func (sw *SpendWorker) Record(ctx context.Context, ev domain.SpendEvent) error {
 		}
 		redisCtx, cancel := context.WithTimeout(context.Background(), defaultRedisSettleTimeout)
 		defer cancel()
-		if err := sw.limiter.RecordSpendIncrementForUserEvent(redisCtx, ev.ID, ev.RequestID, ev.VirtualKeyID, ev.TeamID, ev.UserID, ev.OrgID, cost); err != nil {
-			logger.Warn("Immediate Redis spend settlement failed; outbox will retry", slog.String("component", "finops"), slog.String("event_id", ev.ID), slog.String("error", err.Error()))
+		stageStarted := time.Now()
+		settleErr := sw.limiter.RecordSpendIncrementForUserEvent(redisCtx, ev.ID, ev.RequestID, ev.VirtualKeyID, ev.TeamID, ev.UserID, ev.OrgID, cost)
+		sw.recordStage("redis_settlement", stageStarted)
+		if settleErr != nil {
+			logger.Warn("Immediate Redis spend settlement failed; outbox will retry", slog.String("component", "finops"), slog.String("event_id", ev.ID), slog.String("error", settleErr.Error()))
 		}
-	}
-	sw.hookMu.RLock()
-	hook := sw.deploymentBudgetHook
-	sw.hookMu.RUnlock()
-	if hook != nil && (ev.DeploymentID != "" || ev.Provider != "") {
-		cost := ev.CostMicros
-		if cost < 0 {
-			cost = 0
-		}
-		hookCtx, cancel := context.WithTimeout(context.Background(), defaultRedisSettleTimeout)
-		defer cancel()
-		hook.RecordSpend(hookCtx, ev.OrgID, ev.DeploymentID, string(ev.Provider), "", cost)
 	}
 	select {
 	case sw.notify <- struct{}{}:
@@ -442,6 +470,9 @@ func (sw *SpendWorker) process(ctx context.Context) error {
 			redisErrs = sw.limiter.RecordSpendIncrementsBatch(ctx, batch)
 		}
 
+		sw.hookMu.RLock()
+		hook := sw.deploymentBudgetHook
+		sw.hookMu.RUnlock()
 		deliveredIDs := make([]string, 0, len(events))
 		for i, ev := range events {
 			if sw.limiter != nil && (ev.CostMicros > 0 || ev.RequestID != "") && i < len(redisErrs) && redisErrs[i] != nil {
@@ -462,6 +493,29 @@ func (sw *SpendWorker) process(ctx context.Context) error {
 					logger.Error("FinOps Redis spend reconciliation moved to dead-letter state", slog.String("component", "finops"), slog.String("event_id", ev.ID), slog.Int("attempts", attempt), slog.String("error", err.Error()))
 				}
 				continue
+			}
+			if hook != nil && (ev.DeploymentID != "" || ev.Provider != "") {
+				cost := max(ev.CostMicros, int64(0))
+				stageStarted := time.Now()
+				hookCtx, cancel := context.WithTimeout(ctx, defaultRedisSettleTimeout)
+				hookErr := hook.RecordSpendEvent(hookCtx, ev.ID, ev.OrgID, ev.DeploymentID, string(ev.Provider), "", cost)
+				sw.recordStage("deployment_settlement", stageStarted)
+				cancel()
+				if hookErr != nil {
+					if firstErr == nil {
+						firstErr = hookErr
+					}
+					attempt := ev.OutboxAttempt
+					delay := time.Second << min(attempt, 8)
+					if retryErr := sw.repo.RetrySpendEvent(ctx, ev.ID, hookErr, time.Now().Add(delay), 12); retryErr != nil && firstErr == nil {
+						firstErr = retryErr
+					}
+					if attempt >= 12 {
+						sw.deadLetterCount.Add(1)
+						logger.Error("FinOps deployment/provider settlement moved to dead-letter state", slog.String("component", "finops"), slog.String("event_id", ev.ID), slog.Int("attempts", attempt), slog.String("error", hookErr.Error()))
+					}
+					continue
+				}
 			}
 			deliveredIDs = append(deliveredIDs, ev.ID)
 		}

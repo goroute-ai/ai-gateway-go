@@ -36,6 +36,55 @@ func (p *PostgresRepository) EnqueueSpendEvent(ctx context.Context, ev domain.Sp
 	return nil
 }
 
+func (p *PostgresRepository) EnqueueSpendEventBounded(ctx context.Context, ev domain.SpendEvent, limit int64) error {
+	if limit <= 0 {
+		return p.EnqueueSpendEvent(ctx, ev)
+	}
+	if ev.ID == "" {
+		ev.ID = uuid.NewString()
+	}
+	if ev.CreatedAt.IsZero() {
+		ev.CreatedAt = time.Now().UTC()
+	}
+	if ev.PricingStatus == "" {
+		ev.PricingStatus = domain.PricingStatusUnrecorded
+	}
+	payload, err := json.Marshal(ev)
+	if err != nil {
+		return fmt.Errorf("marshal spend event: %w", err)
+	}
+	tx, err := p.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	// Serialize the capacity check and insert across every gateway replica sharing this database.
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(538476534043421597)`); err != nil {
+		return fmt.Errorf("lock spend outbox capacity: %w", err)
+	}
+	var exists bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM spend_event_outbox WHERE id = $1)`, ev.ID).Scan(&exists); err != nil {
+		return fmt.Errorf("check spend event idempotency: %w", err)
+	}
+	if exists {
+		return nil
+	}
+	var pending int64
+	if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM spend_event_outbox WHERE status IN ('pending', 'processing')`).Scan(&pending); err != nil {
+		return fmt.Errorf("count pending spend outbox: %w", err)
+	}
+	if pending >= limit {
+		return ErrSpendOutboxCapacity
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO spend_event_outbox (id, payload_json) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING`, ev.ID, payload); err != nil {
+		return fmt.Errorf("persist bounded spend event: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	return nil
+}
+
 func (p *PostgresRepository) ClaimSpendEvents(ctx context.Context, limit int, lease time.Duration) ([]domain.SpendEvent, error) {
 	if limit <= 0 {
 		limit = 100
@@ -518,7 +567,7 @@ func (p *PostgresRepository) GetSpendSummary(ctx context.Context, orgID string) 
 		&sum.UnpricedRequests, &sum.UnpricedTokens,
 		&unpricedUnknown, &unpricedUnrecorded,
 	); err != nil {
-		return p.mem.GetSpendSummary(ctx, orgID)
+		return nil, fmt.Errorf("spend summary totals: %w", err)
 	}
 	if unpricedUnknown > 0 || unpricedUnrecorded > 0 {
 		sum.UnpricedByReason = make(map[string]int64)
@@ -548,34 +597,39 @@ func (p *PostgresRepository) GetSpendSummary(ctx context.Context, orgID string) 
 			(virtual_key_id),
 			(user_id)
 		)`
-	if rows, err := p.pool.Query(ctx, qBreakdown, args...); err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var prov, model, teamID, vkID, userID string
-			var grp int
-			var cost int64
-			if err := rows.Scan(&prov, &model, &teamID, &vkID, &userID, &grp, &cost); err != nil {
-				continue
+	rows, err := p.pool.Query(ctx, qBreakdown, args...)
+	if err != nil {
+		return nil, fmt.Errorf("spend summary breakdown: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var prov, model, teamID, vkID, userID string
+		var grp int
+		var cost int64
+		if err := rows.Scan(&prov, &model, &teamID, &vkID, &userID, &grp, &cost); err != nil {
+			return nil, fmt.Errorf("spend summary breakdown scan: %w", err)
+		}
+		switch grp {
+		case 15: // 0b01111 -> provider
+			sum.SpendByProvider[prov] = cost
+		case 23: // 0b10111 -> resolved_model
+			sum.SpendByModel[model] = cost
+		case 27: // 0b11011 -> team_id
+			if teamID != "" {
+				sum.SpendByTeam[teamID] = cost
 			}
-			switch grp {
-			case 15: // 0b01111 -> provider
-				sum.SpendByProvider[prov] = cost
-			case 23: // 0b10111 -> resolved_model
-				sum.SpendByModel[model] = cost
-			case 27: // 0b11011 -> team_id
-				if teamID != "" {
-					sum.SpendByTeam[teamID] = cost
-				}
-			case 29: // 0b11101 -> virtual_key_id
-				if vkID != "" {
-					sum.SpendByVirtualKey[vkID] = cost
-				}
-			case 30: // 0b11110 -> user_id
-				if userID != "" {
-					sum.SpendByUser[userID] = cost
-				}
+		case 29: // 0b11101 -> virtual_key_id
+			if vkID != "" {
+				sum.SpendByVirtualKey[vkID] = cost
+			}
+		case 30: // 0b11110 -> user_id
+			if userID != "" {
+				sum.SpendByUser[userID] = cost
 			}
 		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("spend summary breakdown iteration: %w", err)
 	}
 
 	return sum, nil
@@ -671,7 +725,7 @@ func (p *PostgresRepository) GetTeamSpendSummary(ctx context.Context, orgID, tea
 		&sum.UnpricedRequests, &sum.UnpricedTokens,
 		&unpricedUnknown, &unpricedUnrecorded,
 	); err != nil {
-		return p.mem.GetTeamSpendSummary(ctx, orgID, teamID)
+		return nil, fmt.Errorf("team spend summary totals: %w", err)
 	}
 	if unpricedUnknown > 0 || unpricedUnrecorded > 0 {
 		sum.UnpricedByReason = make(map[string]int64)
@@ -701,34 +755,39 @@ func (p *PostgresRepository) GetTeamSpendSummary(ctx context.Context, orgID, tea
 			(virtual_key_id),
 			(user_id)
 		)`
-	if rows, err := p.pool.Query(ctx, qBreakdown, args...); err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var prov, model, tid, vkID, userID string
-			var grp int
-			var cost int64
-			if err := rows.Scan(&prov, &model, &tid, &vkID, &userID, &grp, &cost); err != nil {
-				continue
+	rows, err := p.pool.Query(ctx, qBreakdown, args...)
+	if err != nil {
+		return nil, fmt.Errorf("team spend summary breakdown: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var prov, model, tid, vkID, userID string
+		var grp int
+		var cost int64
+		if err := rows.Scan(&prov, &model, &tid, &vkID, &userID, &grp, &cost); err != nil {
+			return nil, fmt.Errorf("team spend summary breakdown scan: %w", err)
+		}
+		switch grp {
+		case 15:
+			sum.SpendByProvider[prov] = cost
+		case 23:
+			sum.SpendByModel[model] = cost
+		case 27:
+			if tid != "" {
+				sum.SpendByTeam[tid] = cost
 			}
-			switch grp {
-			case 15:
-				sum.SpendByProvider[prov] = cost
-			case 23:
-				sum.SpendByModel[model] = cost
-			case 27:
-				if tid != "" {
-					sum.SpendByTeam[tid] = cost
-				}
-			case 29:
-				if vkID != "" {
-					sum.SpendByVirtualKey[vkID] = cost
-				}
-			case 30:
-				if userID != "" {
-					sum.SpendByUser[userID] = cost
-				}
+		case 29:
+			if vkID != "" {
+				sum.SpendByVirtualKey[vkID] = cost
+			}
+		case 30:
+			if userID != "" {
+				sum.SpendByUser[userID] = cost
 			}
 		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("team spend summary breakdown iteration: %w", err)
 	}
 	return sum, nil
 }

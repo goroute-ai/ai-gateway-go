@@ -102,6 +102,7 @@ type Instruments struct {
 	errors                metric.Int64Counter
 	requestDuration       metric.Float64Histogram
 	routingOverhead       metric.Float64Histogram
+	finOpsStageDuration   metric.Float64Histogram
 	routingFallbacks      metric.Int64Counter
 	routingRetries        metric.Int64Counter
 	routingSignalDegraded metric.Int64Counter
@@ -205,6 +206,14 @@ func (i *Instruments) initGenAIAndCoreInstruments(meter metric.Meter) error {
 		metric.WithDescription("Stage 1 + Stage 2 routing decision overhead."),
 		metric.WithUnit("us"),
 		metric.WithExplicitBucketBoundaries(routingOverheadBuckets...),
+	); err != nil {
+		return err
+	}
+	if i.finOpsStageDuration, err = meter.Float64Histogram(
+		"gateway.finops.stage.duration",
+		metric.WithDescription("FinOps outbox insertion and settlement stage duration."),
+		metric.WithUnit("s"),
+		metric.WithExplicitBucketBoundaries(genAIDurationBucketsSec...),
 	); err != nil {
 		return err
 	}
@@ -687,6 +696,17 @@ func (i *Instruments) RecordGenAIOperation(ctx context.Context, obs GenAIOperati
 		outAttrs := append(append([]attribute.KeyValue{}, baseAttrs...), attribute.String("gen_ai.token.type", "output"))
 		i.genAITokenUsage.Record(ctx, obs.OutputTokens, metric.WithAttributes(outAttrs...))
 	}
+}
+
+// RecordFinOpsStage records one outbox or settlement stage duration.
+func (i *Instruments) RecordFinOpsStage(ctx context.Context, stage string, duration time.Duration) {
+	if i == nil || duration < 0 {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	i.finOpsStageDuration.Record(ctx, duration.Seconds(), metric.WithAttributes(attribute.String("stage", sanitizeMetricLabel(stage))))
 }
 
 // RecordRequest records core gateway request, latency, routing, provider, rate-limit, and guardrail counters.
