@@ -1,14 +1,16 @@
+# Local development Compose stack (loopback-only ports; requires explicit secrets via .env or environment).
+# For production deployments, use deployments/docker-compose.prod.yml or the Helm chart.
 services:
   postgres:
     image: postgres:16-alpine
     environment:
-      POSTGRES_USER: gateway
-      POSTGRES_PASSWORD: gateway
-      POSTGRES_DB: aigateway
+      POSTGRES_USER: "${POSTGRES_USER:-gateway}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD for local Compose}"
+      POSTGRES_DB: "${POSTGRES_DB:-aigateway}"
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U gateway -d aigateway"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-gateway} -d ${POSTGRES_DB:-aigateway}"]
       interval: 5s
       timeout: 5s
       retries: 5
@@ -16,10 +18,17 @@ services:
   redis:
     image: redis:8-alpine
     ports:
-      - "6379:6379"
-    command: ["redis-server", "--appendonly", "yes"]
+      - "127.0.0.1:6379:6379"
+    command:
+      [
+        "redis-server",
+        "--appendonly",
+        "yes",
+        "--requirepass",
+        "${REDIS_PASSWORD:?set REDIS_PASSWORD for local Compose}",
+      ]
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"${REDIS_PASSWORD:?set REDIS_PASSWORD for local Compose}\" redis-cli ping | grep -q PONG"]
       interval: 5s
       timeout: 3s
       retries: 5
@@ -34,11 +43,11 @@ services:
     command: ["-config", "/app/configs/config.yaml", "-migrate-only"]
     environment:
       GATEWAY_ENV: "${GATEWAY_ENV:-development}"
-      GATEWAY_POSTGRES_DSN: "postgres://gateway:gateway@postgres:5432/aigateway?sslmode=disable"
+      GATEWAY_POSTGRES_DSN: "postgres://${POSTGRES_USER:-gateway}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD for local Compose}@postgres:5432/${POSTGRES_DB:-aigateway}?sslmode=disable"
       GATEWAY_JWT_ISSUER: "${GATEWAY_JWT_ISSUER:-https://auth.goroute.local}"
       GATEWAY_JWT_AUDIENCE: "${GATEWAY_JWT_AUDIENCE:-goroute-gateway}"
-      GATEWAY_MASTER_ADMIN_KEY: "${GATEWAY_MASTER_ADMIN_KEY:-sk-gw-master-admin-default-key-change-me}"
-      GATEWAY_MASTER_ENCRYPTION_KEY: "${GATEWAY_MASTER_ENCRYPTION_KEY:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}"
+      GATEWAY_MASTER_ADMIN_KEY: "${GATEWAY_MASTER_ADMIN_KEY:?set GATEWAY_MASTER_ADMIN_KEY (>=12 chars)}"
+      GATEWAY_MASTER_ENCRYPTION_KEY: "${GATEWAY_MASTER_ENCRYPTION_KEY:?set GATEWAY_MASTER_ENCRYPTION_KEY (64 hex chars)}"
     depends_on:
       postgres:
         condition: service_healthy
@@ -52,20 +61,21 @@ services:
       context: ..
       dockerfile: deployments/Dockerfile
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     volumes:
       - "${GATEWAY_CONFIG_HOST_PATH:-../configs/config.yaml}:/app/configs/config.yaml:ro"
     environment:
       GATEWAY_ENV: "${GATEWAY_ENV:-development}"
       GATEWAY_PORT: "8080"
-      GATEWAY_POSTGRES_DSN: "postgres://gateway:gateway@postgres:5432/aigateway?sslmode=disable"
+      GATEWAY_POSTGRES_DSN: "postgres://${POSTGRES_USER:-gateway}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD for local Compose}@postgres:5432/${POSTGRES_DB:-aigateway}?sslmode=disable"
       GATEWAY_REDIS_ADDR: "redis:6379"
+      GATEWAY_REDIS_PASS: "${REDIS_PASSWORD:?set REDIS_PASSWORD for local Compose}"
       GATEWAY_JWT_ISSUER: "${GATEWAY_JWT_ISSUER:-http://localhost:8081/realms/goroute}"
       GATEWAY_JWT_AUDIENCE: "${GATEWAY_JWT_AUDIENCE:-goroute-gateway}"
-      GATEWAY_SESSION_SECRET: "${GATEWAY_SESSION_SECRET:-dev-local-session-secret-change-me-0123456789abcdef}"
-      KEYCLOAK_SSO_SECRET: "${KEYCLOAK_SSO_SECRET:-goroute-gateway-dev-secret}"
-      GATEWAY_MASTER_ADMIN_KEY: "${GATEWAY_MASTER_ADMIN_KEY:-sk-gw-master-admin-default-key-change-me}"
-      GATEWAY_MASTER_ENCRYPTION_KEY: "${GATEWAY_MASTER_ENCRYPTION_KEY:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}"
+      GATEWAY_SESSION_SECRET: "${GATEWAY_SESSION_SECRET:?set GATEWAY_SESSION_SECRET (>=32 bytes)}"
+      KEYCLOAK_SSO_SECRET: "${KEYCLOAK_SSO_SECRET:-}"
+      GATEWAY_MASTER_ADMIN_KEY: "${GATEWAY_MASTER_ADMIN_KEY:?set GATEWAY_MASTER_ADMIN_KEY (>=12 chars)}"
+      GATEWAY_MASTER_ENCRYPTION_KEY: "${GATEWAY_MASTER_ENCRYPTION_KEY:?set GATEWAY_MASTER_ENCRYPTION_KEY (64 hex chars)}"
     depends_on:
       gateway-migrate:
         condition: service_completed_successfully
@@ -78,14 +88,14 @@ services:
     command: ["start-dev", "--import-realm", "--http-port=8080", "--health-enabled=true"]
     environment:
       KC_BOOTSTRAP_ADMIN_USERNAME: "${KC_BOOTSTRAP_ADMIN_USERNAME:-admin}"
-      KC_BOOTSTRAP_ADMIN_PASSWORD: "${KC_BOOTSTRAP_ADMIN_PASSWORD:-admin}"
+      KC_BOOTSTRAP_ADMIN_PASSWORD: "${KC_BOOTSTRAP_ADMIN_PASSWORD:-}"
       KC_HTTP_ENABLED: "true"
       KC_HOSTNAME: "${KC_HOSTNAME:-http://localhost:8081}"
       KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
       KC_HOSTNAME_STRICT: "false"
     ports:
-      - "8081:8080"
-      - "9000:9000"
+      - "127.0.0.1:8081:8080"
+      - "127.0.0.1:9000:9000"
     volumes:
       - ./keycloak:/opt/keycloak/data/import:ro
     healthcheck:

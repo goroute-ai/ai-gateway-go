@@ -34,14 +34,24 @@ GoRoute sits between your apps and major AI providers (**OpenAI**, **Anthropic**
 
 ## Quick Start
 
-### Option A: Run with Docker (Fastest)
+### Option A: Local Quick Start with Docker (Loopback Only)
 
 ```bash
-docker run --rm -p 8080:8080 \
-  -e GATEWAY_MASTER_ADMIN_KEY="sk-gw-change-me" \
+export GATEWAY_MASTER_ADMIN_KEY="sk-gw-$(openssl rand -hex 24)"
+export GATEWAY_MASTER_ENCRYPTION_KEY="$(openssl rand -hex 32)"
+export GATEWAY_SESSION_SECRET="$(openssl rand -hex 32)"
+
+docker run --rm -p 127.0.0.1:8080:8080 \
+  -e GATEWAY_ENV="development" \
+  -e GATEWAY_STORAGE_MODE="memory" \
+  -e GATEWAY_MASTER_ADMIN_KEY \
+  -e GATEWAY_MASTER_ENCRYPTION_KEY \
+  -e GATEWAY_SESSION_SECRET \
   -e OPENAI_API_KEY="sk-..." \
   qaadir/ai-gateway:0.3.4
 ```
+
+> For production Docker Compose deployments with PostgreSQL 16 and Redis 8 (no host-exposed DB/Redis ports, mandatory generated secrets, `GATEWAY_ENV=production`), use [`deployments/docker-compose.prod.yml`](./deployments/docker-compose.prod.yml) or the Helm chart in [`deployments/helm/goroute`](./deployments/helm/goroute).
 
 ### Option B: Install the Standalone Binary
 
