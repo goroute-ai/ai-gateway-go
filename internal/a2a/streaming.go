@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/goroute-ai/ai-gateway-go/internal/a2a/pb"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
@@ -267,6 +268,16 @@ func (s *RouterService) SendStreamingMessage(
 		}
 	}
 
+	var streamGuard *a2aStreamGuardrailSession
+	if s.pipeline != nil || s.guardrails != nil {
+		var sgErr error
+		streamGuard, sgErr = s.newA2AStreamGuardrailSession(streamCtx, st.prc, st.orgID)
+		if sgErr != nil {
+			emitFailedAndPersist(sgErr.Error())
+			return StreamModeUpstream, sgErr
+		}
+	}
+
 	var lastKnownState pb.TaskState
 	streamErr := s.invokeUpstreamAgentStream(streamCtx, st.agent, streamURL, req, resolved, func(frame *pb.StreamResponse) error {
 		if frame == nil {
@@ -284,10 +295,14 @@ func (s *RouterService) SendStreamingMessage(
 			return nil
 		}
 
-		// Incremental outbound guardrails on each frame before delivery.
-		if s.pipeline != nil || s.guardrails != nil {
-			if gErr := s.sanitizeStreamFrame(streamCtx, st.prc, st.orgID, frame); gErr != nil {
+		// Incremental cross-frame and cross-part outbound guardrails before persistence and delivery.
+		if streamGuard != nil {
+			shouldEmit, gErr := streamGuard.SanitizeFrame(streamCtx, frame)
+			if gErr != nil {
 				return gErr
+			}
+			if !shouldEmit {
+				return nil
 			}
 		}
 		s.persistStreamFrameEvent(streamCtx, st.task, frame, &lastKnownState)
@@ -312,18 +327,36 @@ func (s *RouterService) SendStreamingMessage(
 	}
 
 	if resolved.OutboundGuardrails == streamGuardrailsBuffered {
-		if s.pipeline != nil || s.guardrails != nil {
-			for _, frame := range bufferedFrames {
-				if gErr := s.sanitizeStreamFrame(streamCtx, st.prc, st.orgID, frame); gErr != nil {
+		var readyFrames []*pb.StreamResponse
+		for _, frame := range bufferedFrames {
+			if streamGuard != nil {
+				shouldEmit, gErr := streamGuard.SanitizeFrame(streamCtx, frame)
+				if gErr != nil {
 					st.task.State = domain.A2ATaskStateFailed
 					st.task.UpdatedAt = time.Now().UTC()
 					_ = s.repo.UpdateA2ATaskState(context.Background(), st.task.ID, st.task.State, st.task.OutputMessageJSON, st.task.TotalCostMicros)
 					return StreamModeUpstream, gErr
 				}
+				if !shouldEmit {
+					continue
+				}
+			}
+			readyFrames = append(readyFrames, frame)
+		}
+		if streamGuard != nil {
+			tail, flushErr := streamGuard.Flush(streamCtx)
+			if flushErr != nil {
+				st.task.State = domain.A2ATaskStateFailed
+				st.task.UpdatedAt = time.Now().UTC()
+				_ = s.repo.UpdateA2ATaskState(context.Background(), st.task.ID, st.task.State, st.task.OutputMessageJSON, st.task.TotalCostMicros)
+				return StreamModeUpstream, flushErr
+			}
+			if tail != "" {
+				readyFrames = append(readyFrames, buildA2AFlushTailFrame(st.task.ID, req, tail))
 			}
 		}
 		notifyMode()
-		for _, frame := range bufferedFrames {
+		for _, frame := range readyFrames {
 			s.persistStreamFrameEvent(streamCtx, st.task, frame, &lastKnownState)
 			if emit != nil {
 				if err := emit(frame); err != nil {
@@ -333,6 +366,24 @@ func (s *RouterService) SendStreamingMessage(
 			}
 		}
 	} else {
+		if streamGuard != nil {
+			tail, flushErr := streamGuard.Flush(streamCtx)
+			if flushErr != nil {
+				emitFailedAndPersist(flushErr.Error())
+				return StreamModeUpstream, flushErr
+			}
+			if tail != "" {
+				tailFrame := buildA2AFlushTailFrame(st.task.ID, req, tail)
+				s.persistStreamFrameEvent(streamCtx, st.task, tailFrame, &lastKnownState)
+				notifyMode()
+				if emit != nil {
+					if err := emit(tailFrame); err != nil {
+						return StreamModeUpstream, err
+					}
+					emittedAny = true
+				}
+			}
+		}
 		notifyMode()
 	}
 
@@ -639,29 +690,310 @@ func (s *RouterService) persistStreamFrameEvent(ctx context.Context, task *domai
 	}
 }
 
-func (s *RouterService) sanitizeStreamFrame(ctx context.Context, prc guardrails.PipelineRequestContext, orgID string, frame *pb.StreamResponse) error {
-	if frame == nil {
-		return nil
+const (
+	a2aStreamPipelineWindowBytes  = 256
+	a2aStreamPipelineOverlapBytes = 128
+	a2aStreamPipelineMaxBufBytes  = 4096
+)
+
+type a2aStreamGuardrailSession struct {
+	redactor         *guardrails.StreamRedactor
+	pipeline         *guardrails.Pipeline
+	prc              guardrails.PipelineRequestContext
+	postDrivers      []guardrails.ResolvedGuardrail
+	enforcingDrivers bool
+	pending          string
+}
+
+func (s *RouterService) newA2AStreamGuardrailSession(
+	ctx context.Context,
+	prc guardrails.PipelineRequestContext,
+	orgID string,
+) (*a2aStreamGuardrailSession, error) {
+	var redactor *guardrails.StreamRedactor
+	if s.guardrails != nil && orgID != "" {
+		pol, err := s.guardrails.Policy(ctx, orgID)
+		if err != nil {
+			return nil, err
+		}
+		redactor = s.guardrails.NewStreamRedactor(pol)
 	}
+	var postDrivers []guardrails.ResolvedGuardrail
+	if s.pipeline != nil {
+		var err error
+		postDrivers, err = s.pipeline.ResolveForHook(ctx, prc, domain.GuardrailHookPostCall)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if redactor == nil && len(postDrivers) == 0 {
+		return nil, nil
+	}
+	return &a2aStreamGuardrailSession{
+		redactor:         redactor,
+		pipeline:         s.pipeline,
+		prc:              prc,
+		postDrivers:      postDrivers,
+		enforcingDrivers: guardrails.HasEnforcingDriver(postDrivers, domain.GuardrailHookPostCall),
+	}, nil
+}
+
+func (g *a2aStreamGuardrailSession) ProcessText(ctx context.Context, text string) (string, error) {
+	if g == nil || text == "" {
+		return text, nil
+	}
+	if g.redactor != nil {
+		out, err := g.redactor.ProcessContext(ctx, text)
+		if err != nil || g.redactor.Blocked() {
+			if err != nil {
+				return "", err
+			}
+			return "", g.redactor.Err()
+		}
+		text = out
+	}
+	if len(g.postDrivers) == 0 || g.pipeline == nil || text == "" {
+		return text, nil
+	}
+	g.pending += text
+	if !g.enforcingDrivers {
+		if len(g.pending) >= a2aStreamPipelineWindowBytes {
+			window := g.pending
+			g.pending = a2aRetainTail(window, a2aStreamPipelineOverlapBytes)
+			_, _, _ = g.pipeline.EvaluatePostCallDrivers(ctx, g.prc, g.postDrivers, []string{window})
+		}
+		return text, nil
+	}
+	if len(g.pending) < a2aStreamPipelineWindowBytes {
+		return "", nil
+	}
+	texts, _, err := g.pipeline.EvaluatePostCallDrivers(ctx, g.prc, g.postDrivers, []string{g.pending})
+	if err != nil {
+		g.pending = ""
+		return "", err
+	}
+	evaluated := g.pending
+	if len(texts) > 0 {
+		evaluated = texts[0]
+	}
+	emitEnd := a2aComputeEmitEnd(evaluated, a2aStreamPipelineOverlapBytes, a2aStreamPipelineMaxBufBytes)
+	if emitEnd <= 0 {
+		g.pending = evaluated
+		return "", nil
+	}
+	emit := evaluated[:emitEnd]
+	g.pending = evaluated[emitEnd:]
+	return emit, nil
+}
+
+func (g *a2aStreamGuardrailSession) Flush(ctx context.Context) (string, error) {
+	if g == nil {
+		return "", nil
+	}
+	var layer0 string
+	if g.redactor != nil {
+		rem, err := g.redactor.FlushContext(ctx)
+		if err != nil || g.redactor.Blocked() {
+			g.pending = ""
+			if err != nil {
+				return "", err
+			}
+			return "", g.redactor.Err()
+		}
+		layer0 = rem
+	}
+	if len(g.postDrivers) == 0 || g.pipeline == nil {
+		return layer0, nil
+	}
+	if layer0 != "" {
+		g.pending += layer0
+	}
+	remaining := g.pending
+	g.pending = ""
+	if remaining == "" {
+		return "", nil
+	}
+	texts, _, err := g.pipeline.EvaluatePostCallDrivers(ctx, g.prc, g.postDrivers, []string{remaining})
+	if err != nil {
+		return "", err
+	}
+	if !g.enforcingDrivers {
+		return layer0, nil
+	}
+	if len(texts) > 0 {
+		return texts[0], nil
+	}
+	return remaining, nil
+}
+
+func appendTextPartRefs(dst []*pb.Part_Text, parts []*pb.Part) []*pb.Part_Text {
+	for _, p := range parts {
+		if p == nil {
+			continue
+		}
+		if tp, ok := p.Content.(*pb.Part_Text); ok {
+			dst = append(dst, tp)
+		}
+	}
+	return dst
+}
+
+func isTerminalTaskState(st pb.TaskState) bool {
+	return st == pb.TaskState_TASK_STATE_COMPLETED ||
+		st == pb.TaskState_TASK_STATE_FAILED ||
+		st == pb.TaskState_TASK_STATE_CANCELED ||
+		st == pb.TaskState_TASK_STATE_REJECTED
+}
+
+func collectFrameTextParts(frame *pb.StreamResponse) ([]*pb.Part_Text, bool, bool) {
+	var refs []*pb.Part_Text
 	switch p := frame.Payload.(type) {
 	case *pb.StreamResponse_Task:
-		return s.sanitizeOutboundResponse(ctx, prc, orgID, &pb.SendMessageResponse{
-			Payload: &pb.SendMessageResponse_Task{Task: p.Task},
-		})
-	case *pb.StreamResponse_Message:
-		return s.sanitizeOutboundResponse(ctx, prc, orgID, &pb.SendMessageResponse{
-			Payload: &pb.SendMessageResponse_Message{Message: p.Message},
-		})
-	case *pb.StreamResponse_StatusUpdate:
-		if p.StatusUpdate != nil && p.StatusUpdate.Status != nil && p.StatusUpdate.Status.Message != nil {
-			return s.sanitizeParts(ctx, prc, orgID, p.StatusUpdate.Status.Message.Parts)
+		if p.Task != nil {
+			if p.Task.Status != nil && p.Task.Status.Message != nil {
+				refs = appendTextPartRefs(refs, p.Task.Status.Message.Parts)
+			}
+			for _, art := range p.Task.Artifacts {
+				if art != nil {
+					refs = appendTextPartRefs(refs, art.Parts)
+				}
+			}
 		}
+		return refs, true, false
+	case *pb.StreamResponse_Message:
+		if p.Message != nil {
+			refs = appendTextPartRefs(refs, p.Message.Parts)
+		}
+		return refs, true, false
+	case *pb.StreamResponse_StatusUpdate:
+		isTerminal := false
+		if p.StatusUpdate != nil && p.StatusUpdate.Status != nil {
+			isTerminal = isTerminalTaskState(p.StatusUpdate.Status.State)
+			if p.StatusUpdate.Status.Message != nil {
+				refs = appendTextPartRefs(refs, p.StatusUpdate.Status.Message.Parts)
+			}
+		}
+		return refs, isTerminal, false
 	case *pb.StreamResponse_ArtifactUpdate:
 		if p.ArtifactUpdate != nil && p.ArtifactUpdate.Artifact != nil {
-			return s.sanitizeParts(ctx, prc, orgID, p.ArtifactUpdate.Artifact.Parts)
+			refs = appendTextPartRefs(refs, p.ArtifactUpdate.Artifact.Parts)
+		}
+		return refs, false, true
+	}
+	return refs, false, false
+}
+
+func (g *a2aStreamGuardrailSession) SanitizeFrame(ctx context.Context, frame *pb.StreamResponse) (bool, error) {
+	if g == nil || frame == nil {
+		return true, nil
+	}
+	refs, isTerminal, isArtifactOnly := collectFrameTextParts(frame)
+	hadText := false
+	hasEmittedText := false
+	for _, tp := range refs {
+		if tp.Text == "" {
+			continue
+		}
+		hadText = true
+		out, err := g.ProcessText(ctx, tp.Text)
+		if err != nil {
+			return false, err
+		}
+		tp.Text = out
+		if out != "" {
+			hasEmittedText = true
 		}
 	}
-	return nil
+	if isTerminal {
+		tail, err := g.Flush(ctx)
+		if err != nil {
+			return false, err
+		}
+		if tail != "" {
+			hasEmittedText = true
+			appendFlushedTailToFrame(frame, refs, tail)
+		}
+	}
+	if isArtifactOnly && hadText && !hasEmittedText {
+		return false, nil
+	}
+	return true, nil
+}
+
+func appendFlushedTailToFrame(frame *pb.StreamResponse, refs []*pb.Part_Text, tail string) {
+	if len(refs) > 0 {
+		refs[len(refs)-1].Text += tail
+		return
+	}
+	switch p := frame.Payload.(type) {
+	case *pb.StreamResponse_StatusUpdate:
+		if p.StatusUpdate != nil && p.StatusUpdate.Status != nil {
+			if p.StatusUpdate.Status.Message == nil {
+				p.StatusUpdate.Status.Message = &pb.Message{Role: pb.Role_ROLE_AGENT}
+			}
+			p.StatusUpdate.Status.Message.Parts = append(p.StatusUpdate.Status.Message.Parts, &pb.Part{
+				Content: &pb.Part_Text{Text: tail},
+			})
+		}
+	case *pb.StreamResponse_Message:
+		if p.Message != nil {
+			p.Message.Parts = append(p.Message.Parts, &pb.Part{
+				Content: &pb.Part_Text{Text: tail},
+			})
+		}
+	}
+}
+
+func buildA2AFlushTailFrame(taskID string, req *pb.SendMessageRequest, tail string) *pb.StreamResponse {
+	ctxID := ""
+	if req != nil && req.Message != nil {
+		ctxID = req.Message.ContextId
+	}
+	return &pb.StreamResponse{
+		Payload: &pb.StreamResponse_ArtifactUpdate{
+			ArtifactUpdate: &pb.TaskArtifactUpdateEvent{
+				TaskId:    taskID,
+				ContextId: ctxID,
+				Artifact: &pb.Artifact{
+					Parts: []*pb.Part{{Content: &pb.Part_Text{Text: tail}}},
+				},
+			},
+		},
+	}
+}
+
+func a2aRetainTail(buf string, overlapBytes int) string {
+	if overlapBytes <= 0 || len(buf) == 0 {
+		return ""
+	}
+	if len(buf) <= overlapBytes {
+		return buf
+	}
+	start := len(buf) - overlapBytes
+	for start < len(buf) && !utf8.RuneStart(buf[start]) {
+		start++
+	}
+	return buf[start:]
+}
+
+func a2aComputeEmitEnd(buf string, overlapBytes, maxBufBytes int) int {
+	if len(buf) <= overlapBytes {
+		return 0
+	}
+	emitEnd := len(buf) - overlapBytes
+	for emitEnd > 0 && !utf8.RuneStart(buf[emitEnd]) {
+		emitEnd--
+	}
+	if len(buf) < maxBufBytes {
+		for emitEnd > 0 && isA2ATokenByte(buf[emitEnd-1]) && isA2ATokenByte(buf[emitEnd]) {
+			emitEnd--
+		}
+	}
+	return emitEnd
+}
+
+func isA2ATokenByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-'
 }
 
 func extractStreamFrameCostMicros(frame *pb.StreamResponse) int64 {

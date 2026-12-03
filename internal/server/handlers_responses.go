@@ -381,15 +381,15 @@ func (s *GatewayServer) handleResponsesStream(
 		fmt.Fprintf(w, "event: response.created\ndata: %s\n\n", string(b))
 		flusher.Flush()
 	}
-	startSSE()
 
 	fullText := strings.Builder{}
 	type streamToolItem struct {
-		outputIndex int
-		itemID      string
-		callID      string
-		name        string
-		args        strings.Builder
+		outputIndex  int
+		itemID       string
+		callID       string
+		name         string
+		addedEmitted bool
+		args         strings.Builder
 	}
 	toolItems := make(map[int]*streamToolItem)
 	var toolOrder []int
@@ -435,6 +435,7 @@ func (s *GatewayServer) handleResponsesStream(
 		if txt == "" {
 			return
 		}
+		startSSE()
 		ensureMessageStarted()
 		fullText.WriteString(txt)
 		deltaEv := map[string]any{
@@ -447,70 +448,116 @@ func (s *GatewayServer) handleResponsesStream(
 		flusher.Flush()
 	}
 
+	emitToolItemAdded := func(item *streamToolItem) {
+		if item == nil || item.addedEmitted {
+			return
+		}
+		item.addedEmitted = true
+		startSSE()
+		type fcAddedItem struct {
+			ID        string `json:"id"`
+			Type      string `json:"type"`
+			Status    string `json:"status"`
+			CallID    string `json:"call_id"`
+			Name      string `json:"name"`
+			Arguments string `json:"arguments"`
+		}
+		fcAdded := struct {
+			OutputIndex int         `json:"output_index"`
+			Item        fcAddedItem `json:"item"`
+		}{
+			OutputIndex: item.outputIndex,
+			Item: fcAddedItem{
+				ID:        item.itemID,
+				Type:      "function_call",
+				Status:    "in_progress",
+				CallID:    item.callID,
+				Name:      item.name,
+				Arguments: "",
+			},
+		}
+		fb, _ := json.Marshal(fcAdded)
+		_, _ = fmt.Fprintf(w, "event: response.output_item.added\ndata: %s\n\n", string(fb))
+		flusher.Flush()
+	}
+
+	emitToolArgsDelta := func(item *streamToolItem, args string) {
+		if item == nil || args == "" {
+			return
+		}
+		emitToolItemAdded(item)
+		item.args.WriteString(args)
+		argDelta := map[string]any{
+			"output_index": item.outputIndex,
+			"item_id":      item.itemID,
+			"delta":        args,
+		}
+		ab, _ := json.Marshal(argDelta)
+		_, _ = fmt.Fprintf(w, "event: response.function_call_arguments.delta\ndata: %s\n\n", string(ab))
+		flusher.Flush()
+	}
+
 	onChunk := func(chunk *domain.CanonicalStreamChunk) error {
 		if chunk == nil || len(chunk.Choices) == 0 {
 			return nil
 		}
-		startSSE()
 		c := cloneSingleStreamChunk(*chunk)
-		delta := &c.Choices[0].Delta
-		if delta.Content != "" {
-			txt, procErr := streamSession.ProcessText(r.Context(), delta.Content)
-			if procErr != nil {
-				return procErr
+		for i := range c.Choices {
+			ch := &c.Choices[i]
+			delta := &ch.Delta
+			if delta.Content != "" {
+				txt, procErr := streamSession.ProcessField(r.Context(), ch.Index, streamFieldContent, -1, delta.Content)
+				if procErr != nil {
+					return procErr
+				}
+				delta.Content = txt
+				if ch.Index == 0 {
+					emitDelta(txt)
+				}
 			}
-			delta.Content = txt
-			emitDelta(txt)
-		}
-		for _, tc := range delta.ToolCalls {
-			idx := 0
-			if tc.Index != nil {
-				idx = *tc.Index
+			if delta.ReasoningContent != "" {
+				if _, procErr := streamSession.ProcessField(r.Context(), ch.Index, streamFieldReasoning, -1, delta.ReasoningContent); procErr != nil {
+					return procErr
+				}
 			}
-			item, exists := toolItems[idx]
-			if !exists {
-				callID := tc.ID
-				if callID == "" {
-					callID = fmt.Sprintf("call_%s_%d", respID, idx)
+			for j, tc := range delta.ToolCalls {
+				idx := j
+				if tc.Index != nil {
+					idx = *tc.Index
 				}
-				fcID := fmt.Sprintf("fc_%s_%d", respID, idx)
-				item = &streamToolItem{
-					outputIndex: nextOutputIndex,
-					itemID:      fcID,
-					callID:      callID,
-					name:        tc.Function.Name,
+				processedArgs := tc.Function.Arguments
+				if processedArgs != "" {
+					var procErr error
+					processedArgs, procErr = streamSession.ProcessField(r.Context(), ch.Index, streamFieldToolArgs, idx, processedArgs)
+					if procErr != nil {
+						return procErr
+					}
 				}
-				nextOutputIndex++
-				toolItems[idx] = item
-				toolOrder = append(toolOrder, idx)
-
-				fcAdded := map[string]any{
-					"output_index": item.outputIndex,
-					"item": map[string]any{
-						"id":        item.itemID,
-						"type":      "function_call",
-						"status":    "in_progress",
-						"call_id":   item.callID,
-						"name":      item.name,
-						"arguments": "",
-					},
+				if ch.Index != 0 {
+					continue
 				}
-				fb, _ := json.Marshal(fcAdded)
-				fmt.Fprintf(w, "event: response.output_item.added\ndata: %s\n\n", string(fb))
-				flusher.Flush()
-			} else if tc.Function.Name != "" && item.name == "" {
-				item.name = tc.Function.Name
-			}
-			if tc.Function.Arguments != "" {
-				item.args.WriteString(tc.Function.Arguments)
-				argDelta := map[string]any{
-					"output_index": item.outputIndex,
-					"item_id":      item.itemID,
-					"delta":        tc.Function.Arguments,
+				item, exists := toolItems[idx]
+				if !exists {
+					callID := tc.ID
+					if callID == "" {
+						callID = fmt.Sprintf("call_%s_%d", respID, idx)
+					}
+					fcID := fmt.Sprintf("fc_%s_%d", respID, idx)
+					item = &streamToolItem{
+						outputIndex: nextOutputIndex,
+						itemID:      fcID,
+						callID:      callID,
+						name:        tc.Function.Name,
+					}
+					nextOutputIndex++
+					toolItems[idx] = item
+					toolOrder = append(toolOrder, idx)
+				} else if tc.Function.Name != "" && item.name == "" {
+					item.name = tc.Function.Name
 				}
-				ab, _ := json.Marshal(argDelta)
-				fmt.Fprintf(w, "event: response.function_call_arguments.delta\ndata: %s\n\n", string(ab))
-				flusher.Flush()
+				if processedArgs != "" {
+					emitToolArgsDelta(item, processedArgs)
+				}
 			}
 		}
 		return nil
@@ -525,7 +572,7 @@ func (s *GatewayServer) handleResponsesStream(
 	upstreamCtx := attachStreamDroppedParamsObserver(r.Context(), w, streamSession.SSEStarted)
 	upstreamCtx = quotaSettlement.trackDispatch(upstreamCtx)
 	usage, meta, err := s.reliability.ExecuteStream(upstreamCtx, idCtx, chatReq, onChunk, onSelected)
-	flushDelta, flushErr := streamSession.Flush(r.Context(), err)
+	flushDeltas, flushErr := streamSession.FlushAll(r.Context(), err)
 	if err == nil && flushErr != nil {
 		err = flushErr
 	}
@@ -574,8 +621,18 @@ func (s *GatewayServer) handleResponsesStream(
 		return
 	}
 	startSSE()
-	if flushDelta != "" {
-		emitDelta(flushDelta)
+	for _, fd := range flushDeltas {
+		if fd.ChoiceIdx != 0 || fd.Text == "" {
+			continue
+		}
+		switch fd.Field {
+		case streamFieldContent:
+			emitDelta(fd.Text)
+		case streamFieldToolArgs:
+			if item, ok := toolItems[fd.ToolCallIdx]; ok {
+				emitToolArgsDelta(item, fd.Text)
+			}
+		}
 	}
 
 	var streamUsage domain.TokenUsage
@@ -696,6 +753,7 @@ func (s *GatewayServer) handleResponsesStream(
 	}
 	for _, idx := range toolOrder {
 		item := toolItems[idx]
+		emitToolItemAdded(item)
 		argsStr := item.args.String()
 		argDone := map[string]any{
 			"output_index": item.outputIndex,

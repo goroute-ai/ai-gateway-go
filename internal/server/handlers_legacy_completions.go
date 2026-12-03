@@ -367,7 +367,7 @@ func (s *GatewayServer) handleLegacyCompletionsStream(
 		return
 	}
 
-	rem, flushErr := streamSession.Flush(r.Context(), nil)
+	flushDeltas, flushErr := streamSession.FlushAll(r.Context(), nil)
 	if streamSession.Redacted() {
 		guardrailRedacted = true
 	}
@@ -378,18 +378,8 @@ func (s *GatewayServer) handleLegacyCompletionsStream(
 		s.writeLegacyStreamGuardrailBlock(req.Model, streamStarted, meta, flushErr, guardrailRedacted, sseWriter, releaseQuota)
 		return
 	}
-	if rem != "" {
-		flushChunk := domain.CanonicalStreamChunk{
-			ID:      "cmpl-" + reqID,
-			Object:  "text_completion",
-			Created: time.Now().Unix(),
-			Model:   req.Model,
-			Choices: []domain.CanonicalStreamChoice{{
-				Index: 0,
-				Delta: domain.CanonicalStreamDelta{Content: rem},
-			}},
-		}
-		if flushWriteErr := sseWriter.WriteChunk(&flushChunk); flushWriteErr != nil {
+	if len(flushDeltas) > 0 {
+		if flushWriteErr := writeStreamFlushDeltas(sseWriter, streamSession, "cmpl-"+reqID, "text_completion", time.Now().Unix(), req.Model, "", flushDeltas); flushWriteErr != nil {
 			releaseQuota(-1)
 			_ = sseWriter.WriteError(flushWriteErr)
 			return
@@ -411,19 +401,15 @@ func writeFilteredLegacyStreamChunk(
 ) (emitted *domain.CanonicalStreamChunk, guardrailBlocked, guardrailRedacted bool, writeErr error) {
 	c := cloneSingleStreamChunk(raw)
 	if len(c.Choices) > 0 {
-		delta := &c.Choices[0].Delta
-		if delta.Content != "" {
-			processed, procErr := streamSession.ProcessText(ctx, delta.Content)
-			if procErr != nil {
-				if streamSession.Blocked() {
-					return nil, true, streamSession.Redacted(), nil
-				}
-				return nil, false, false, procErr
+		hasSignal, procErr := streamSession.ProcessChunk(ctx, &c)
+		if procErr != nil {
+			if streamSession.Blocked() {
+				return nil, true, streamSession.Redacted(), nil
 			}
-			delta.Content = processed
-			if delta.Content == "" && delta.ReasoningContent == "" && len(delta.ToolCalls) == 0 && c.Choices[0].FinishReason == nil && c.Usage == nil {
-				return nil, false, false, nil
-			}
+			return nil, false, false, procErr
+		}
+		if !hasSignal {
+			return nil, false, false, nil
 		}
 		if flushErr := flushStreamGuardrailBeforeFinish(ctx, streamSession, sseWriter, &c, ""); flushErr != nil {
 			if streamSession.Blocked() {
