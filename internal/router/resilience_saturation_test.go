@@ -685,12 +685,21 @@ func TestResilience_UnifiedNonChatPoliciesAll8Modalities(t *testing.T) {
 		assert.NotContains(t, calls, pExcluded.ID)
 	}
 
-	// Force retryable failure on pWinner -> retries / FallbackTargets hop to fbDep works!
+	// Force retryable 502 failure on healthy pWinner:
+	// 1. Non-idempotent image generation must fail closed immediately (no retry, no fallback).
+	adp.mu.Lock()
+	adp.failOnceByDepID[pWinner.ID] = 1
+	adp.mu.Unlock()
+	_, mImgErrMeta, err := rm.ExecuteImage(ctx, idCtx, &domain.CanonicalImageRequest{Model: "nonchat-primary", Prompt: "no-dup-cat"})
+	require.Error(t, err)
+	assert.False(t, mImgErrMeta.FallbackAttempted)
+
+	// 2. Idempotent embeddings retries and hops via FallbackTargets to fbDep.
 	adp.mu.Lock()
 	adp.failOnceByDepID[pWinner.ID] = 5
 	adp.mu.Unlock()
-	_, mImgFB, err := rm.ExecuteImage(ctx, idCtx, &domain.CanonicalImageRequest{Model: "nonchat-primary", Prompt: "fallback-cat"})
+	_, mEmbFB, err := rm.ExecuteEmbeddings(ctx, idCtx, &domain.CanonicalEmbeddingRequest{Model: "nonchat-primary", Input: []string{"fallback-emb"}})
 	require.NoError(t, err)
-	assert.True(t, mImgFB.FallbackAttempted)
-	assert.Equal(t, fbDep.ID, mImgFB.WinningDeployment.ID)
+	assert.True(t, mEmbFB.FallbackAttempted)
+	assert.Equal(t, fbDep.ID, mEmbFB.WinningDeployment.ID)
 }

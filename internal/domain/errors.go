@@ -80,16 +80,17 @@ func WriteRateLimitHeaders(w http.ResponseWriter, meta *RateLimitHeaderMetadata)
 
 // GatewayError is the unified error type propagated across all gateway layers.
 type GatewayError struct {
-	StatusCode    int                      `json:"-"`
-	Type          ErrorType                `json:"type"`
-	Code          string                   `json:"code"`
-	Message       string                   `json:"message"`
-	Param         string                   `json:"param,omitempty"`
-	Provider      ProviderType             `json:"provider,omitempty"`
-	RetryAfterSec int                      `json:"-"`
-	RateLimitMeta *RateLimitHeaderMetadata `json:"-"`
-	Retryable     bool                     `json:"-"`
-	AuthFailure   bool                     `json:"-"`
+	StatusCode            int                      `json:"-"`
+	Type                  ErrorType                `json:"type"`
+	Code                  string                   `json:"code"`
+	Message               string                   `json:"message"`
+	Param                 string                   `json:"param,omitempty"`
+	Provider              ProviderType             `json:"provider,omitempty"`
+	RetryAfterSec         int                      `json:"-"`
+	RateLimitMeta         *RateLimitHeaderMetadata `json:"-"`
+	Retryable             bool                     `json:"-"`
+	AuthFailure           bool                     `json:"-"`
+	DefinitelyNotAccepted bool                     `json:"-"`
 }
 
 // Error formats the gateway error with optional upstream provider, status code, and error code.
@@ -195,16 +196,19 @@ func ClassifyUpstreamStatus(provider ProviderType, statusCode int, body string, 
 		gwErr.Type = ErrorTypeInvalidRequest
 		gwErr.Code = "upstream_bad_request"
 		gwErr.Retryable = false
+		gwErr.DefinitelyNotAccepted = true
 	case http.StatusUnauthorized, http.StatusForbidden:
 		gwErr.Type = ErrorTypeAuthentication
 		gwErr.Code = "upstream_auth_error"
 		gwErr.StatusCode = http.StatusBadGateway // Do not leak 401 to client as if their virtual key failed
 		gwErr.Retryable = false
 		gwErr.AuthFailure = true
+		gwErr.DefinitelyNotAccepted = true
 	case http.StatusNotFound:
 		gwErr.Type = ErrorTypeNotFound
 		gwErr.Code = "upstream_model_not_found"
 		gwErr.Retryable = false
+		gwErr.DefinitelyNotAccepted = true
 	case http.StatusRequestTimeout, http.StatusTooManyRequests:
 		gwErr.Type = ErrorTypeRateLimit
 		gwErr.Code = "upstream_rate_limit"

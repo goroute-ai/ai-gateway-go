@@ -316,6 +316,7 @@ func (s *GatewayServer) handleAudioSpeech(w http.ResponseWriter, r *http.Request
 		return
 	}
 	raw.RequestID = reqID
+	raw.IdempotencyKey = strings.TrimSpace(r.Header.Get("Idempotency-Key"))
 	raw.Model = strings.TrimSpace(raw.Model)
 	if raw.Model == "" {
 		raw.Model = "tts-1"

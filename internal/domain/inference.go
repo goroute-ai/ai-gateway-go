@@ -537,6 +537,7 @@ type CanonicalImageRequest struct {
 	Style             string             `json:"style,omitempty"`           // "vivid" or "natural"
 	User              string             `json:"user,omitempty"`
 	GoRouteExtensions *GoRouteExtensions `json:"goroute_extensions,omitempty"`
+	IdempotencyKey    string             `json:"-"`
 	Operation         string             `json:"-"` // "edit" or "variation"; empty means generation
 	ImageData         []byte             `json:"-"`
 	ImageFilename     string             `json:"-"`
@@ -598,6 +599,7 @@ type CanonicalAudioSpeechRequest struct {
 	ResponseFormat    string             `json:"response_format,omitempty"` // "mp3", "opus", "aac", "flac", "wav"
 	Speed             float64            `json:"speed,omitempty"`
 	GoRouteExtensions *GoRouteExtensions `json:"goroute_extensions,omitempty"`
+	IdempotencyKey    string             `json:"-"`
 }
 
 // --- FILES & BATCHES ---

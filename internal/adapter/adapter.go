@@ -84,6 +84,25 @@ func SupportsAssistantPrefill(adp ProviderAdapter) bool {
 	return false
 }
 
+// IdempotencySupportChecker is optionally implemented by adapters that support
+// provider-enforced idempotency keys for a given non-idempotent operation.
+type IdempotencySupportChecker interface {
+	SupportsIdempotencyKey(op domain.OperationType) bool
+}
+
+// SupportsIdempotencyKey reports whether adp explicitly guarantees provider-side
+// idempotency deduplication for op. Adapters that do not implement
+// IdempotencySupportChecker return false (fail closed).
+func SupportsIdempotencyKey(adp ProviderAdapter, op domain.OperationType) bool {
+	if adp == nil || op == "" {
+		return false
+	}
+	if chk, ok := adp.(IdempotencySupportChecker); ok {
+		return chk.SupportsIdempotencyKey(op)
+	}
+	return false
+}
+
 // NewPooledHTTPClient returns a high-concurrency HTTP client tuned for upstream LLM API connections.
 func NewPooledHTTPClient(timeout time.Duration) *http.Client {
 	if timeout <= 0 {

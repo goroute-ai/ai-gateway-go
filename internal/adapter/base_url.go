@@ -122,11 +122,12 @@ func ResolveCredentialBaseURL(cred *domain.ProviderCredential, defaultBaseURL st
 	base, err := ValidateAndResolveBaseURL(rawBase, defaultBaseURL, policy)
 	if err != nil {
 		return "", &domain.GatewayError{
-			StatusCode: http.StatusBadRequest,
-			Type:       domain.ErrorTypeInvalidRequest,
-			Code:       "invalid_base_url",
-			Message:    err.Error(),
-			Provider:   provider,
+			StatusCode:            http.StatusBadRequest,
+			Type:                  domain.ErrorTypeInvalidRequest,
+			Code:                  "invalid_base_url",
+			Message:               err.Error(),
+			Provider:              provider,
+			DefinitelyNotAccepted: true,
 		}
 	}
 	return base, nil

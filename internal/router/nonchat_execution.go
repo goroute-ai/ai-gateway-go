@@ -39,8 +39,60 @@ type nonChatSpec[T any] struct {
 	CapabilityFilter              func([]*domain.Deployment) []*domain.Deployment
 	HoldSlotAfterReturn           bool
 	NonIdempotentNoRetryTransport bool
+	Operation                     domain.OperationType
+	IdempotencyKey                string
 	OnSelected                    func(dep *domain.Deployment)
 	Prepare                       func(adp adapter.ProviderAdapter, dep *domain.Deployment) (nonChatDispatchFn[T], error)
+}
+
+func isDefinitelyNotAccepted(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	var gwErr *domain.GatewayError
+	if !errors.As(err, &gwErr) || gwErr == nil {
+		return false
+	}
+	return gwErr.DefinitelyNotAccepted || gwErr.AuthFailure
+}
+
+func canSafelyRetryNonIdempotent(
+	ctx context.Context,
+	callErr error,
+	adp adapter.ProviderAdapter,
+	op domain.OperationType,
+	idempotencyKey string,
+) bool {
+	if errors.Is(callErr, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+		return false
+	}
+	if strings.TrimSpace(idempotencyKey) != "" && adapter.SupportsIdempotencyKey(adp, op) {
+		return true
+	}
+	return isDefinitelyNotAccepted(callErr)
+}
+
+func (rm *ReliabilityManager) recordNonIdempotentFailure(
+	ctx context.Context,
+	dep *domain.Deployment,
+	group *domain.ModelGroup,
+	activeTotal int,
+	callErr error,
+) {
+	if errors.Is(callErr, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+		return
+	}
+	var gwErr *domain.GatewayError
+	if !errors.As(callErr, &gwErr) {
+		gwErr = &domain.GatewayError{
+			StatusCode: http.StatusBadGateway,
+			Type:       domain.ErrorTypeUpstream,
+			Code:       "upstream_transport_error",
+			Message:    callErr.Error(),
+			Retryable:  true,
+		}
+	}
+	rm.recordAttemptFailure(ctx, dep, group, activeTotal, gwErr)
 }
 
 func estimateCharTokens(chars int) int {
@@ -362,20 +414,13 @@ func executeNonChat[T any](
 					rm.collector.RecordDeploymentAttempt(dep.ID, dep.DeploymentName, string(dep.GlobalModel.Provider), dep.GlobalModel.ModelName, depLatency, true)
 				}
 
-				if spec.NonIdempotentNoRetryTransport {
-					if errors.Is(callErr, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
-						rm.releaseUnusedProbes(ctx, deployments, []*domain.Deployment{dep})
-						return zero, meta, callErr
-					}
-					var gwErr *domain.GatewayError
-					if !errors.As(callErr, &gwErr) {
-						rm.releaseUnusedProbes(ctx, deployments, []*domain.Deployment{dep})
-						return zero, meta, callErr
-					}
-					if !gwErr.Retryable && !gwErr.AuthFailure {
-						rm.releaseUnusedProbes(ctx, deployments, []*domain.Deployment{dep})
-						return zero, meta, gwErr
-					}
+				if spec.NonIdempotentNoRetryTransport && !canSafelyRetryNonIdempotent(ctx, callErr, adp, spec.Operation, spec.IdempotencyKey) {
+					reconcilePTU(0)
+					reconcilePriority(0)
+					rm.recordNonIdempotentFailure(ctx, dep, group, activeTotal, callErr)
+					appendFallbackError(meta, group.Alias, dep.ID, callErr)
+					rm.releaseUnusedProbes(ctx, deployments, []*domain.Deployment{dep})
+					return zero, meta, callErr
 				}
 
 				hasUntriedSibling = len(filterOutDepIDs(filterUntried(tierDeployments, triedDepIDs), trippedDepIDs)) > 0
@@ -830,8 +875,11 @@ func (rm *ReliabilityManager) ExecuteAudioSpeech(ctx context.Context, idCtx *dom
 			Model:             req.Model,
 			GoRouteExtensions: req.GoRouteExtensions,
 		},
-		EstInputTokens:      estimateCharTokens(len(req.Input)),
-		HoldSlotAfterReturn: true,
+		EstInputTokens:                estimateCharTokens(len(req.Input)),
+		HoldSlotAfterReturn:           true,
+		NonIdempotentNoRetryTransport: true,
+		Operation:                     domain.OperationAudioTTS,
+		IdempotencyKey:                req.IdempotencyKey,
 		CapabilityFilter: func(deps []*domain.Deployment) []*domain.Deployment {
 			return filterByCapability(deps, func(caps domain.ModelCapabilities) domain.CapabilityState {
 				return caps.AudioTTS
@@ -906,6 +954,8 @@ func (rm *ReliabilityManager) ExecuteImage(ctx context.Context, idCtx *domain.Id
 		},
 		EstInputTokens:                estimateCharTokens(len(req.Prompt)),
 		NonIdempotentNoRetryTransport: true,
+		Operation:                     imgOp,
+		IdempotencyKey:                req.IdempotencyKey,
 		CapabilityFilter: func(deps []*domain.Deployment) []*domain.Deployment {
 			return filterByCapability(deps, func(caps domain.ModelCapabilities) domain.CapabilityState {
 				return caps.ImageGen

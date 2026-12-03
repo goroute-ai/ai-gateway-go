@@ -99,6 +99,7 @@ func (s *GatewayServer) handleImageGenerations(w http.ResponseWriter, r *http.Re
 	}
 
 	req.RequestID = reqID
+	req.IdempotencyKey = strings.TrimSpace(r.Header.Get("Idempotency-Key"))
 	req.Model = strings.TrimSpace(req.Model)
 	if req.Model == "" {
 		req.Model = "dall-e-3"
@@ -332,6 +333,7 @@ func (s *GatewayServer) handleImageEdits(w http.ResponseWriter, r *http.Request)
 
 	req := domain.CanonicalImageRequest{
 		RequestID:         reqID,
+		IdempotencyKey:    strings.TrimSpace(r.Header.Get("Idempotency-Key")),
 		Model:             model,
 		Prompt:            prompt,
 		N:                 n,
@@ -483,6 +485,7 @@ func (s *GatewayServer) handleImageVariations(w http.ResponseWriter, r *http.Req
 
 	req := domain.CanonicalImageRequest{
 		RequestID:         reqID,
+		IdempotencyKey:    strings.TrimSpace(r.Header.Get("Idempotency-Key")),
 		Model:             model,
 		Prompt:            "Image variation",
 		N:                 n,

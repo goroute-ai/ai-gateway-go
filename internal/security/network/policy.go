@@ -24,6 +24,21 @@ var (
 	ErrUnsupportedProxyTarget     = errors.New("network: destination cannot be safely routed through egress proxy")
 )
 
+// IsPreDispatchPolicyError reports whether err is a local outbound network policy
+// rejection that prevented the request from being transmitted to the upstream host.
+func IsPreDispatchPolicyError(err error) bool {
+	if err == nil {
+		return false
+	}
+	return errors.Is(err, ErrBlockedScheme) ||
+		errors.Is(err, ErrInsecureHTTPBlocked) ||
+		errors.Is(err, ErrPrivateNetworkBlocked) ||
+		errors.Is(err, ErrCloudMetadataBlocked) ||
+		errors.Is(err, ErrBlockedIP) ||
+		errors.Is(err, ErrInvalidEgressProxy) ||
+		errors.Is(err, ErrUnsupportedProxyTarget)
+}
+
 var (
 	// Default blocked cloud metadata IPs
 	metadataIPv4        = net.ParseIP("169.254.169.254")
