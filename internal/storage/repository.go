@@ -8,6 +8,12 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 )
 
+// ErrBatchTerminal indicates that cancellation was rejected because the job is already terminal.
+var ErrBatchTerminal = errors.New("batch is already terminal")
+
+// ErrBatchJobNotOwned indicates that a worker lost or never held the batch lease.
+var ErrBatchJobNotOwned = errors.New("batch job lease is not owned by worker")
+
 // ErrAuditSIEMOutboxCapacity indicates that durable pending SIEM work reached its configured bound.
 var ErrAuditSIEMOutboxCapacity = errors.New("audit SIEM outbox capacity reached")
 
@@ -506,6 +512,10 @@ type Repository interface {
 	GetBatch(ctx context.Context, orgID, batchID string) (*domain.CanonicalBatch, error)
 	ListBatches(ctx context.Context, orgID string, limit int) ([]*domain.CanonicalBatch, error)
 	UpdateBatchStatus(ctx context.Context, batchID string, status string, outputFileID string, counts domain.BatchCounts, completedAt *time.Time) error
+	ClaimBatchJobs(ctx context.Context, owner string, limit int, lease time.Duration) ([]*domain.CanonicalBatch, error)
+	RenewBatchJob(ctx context.Context, owner, batchID string, lease time.Duration) error
+	RetryBatchJob(ctx context.Context, owner, batchID string, retryAt time.Time, maxAttempts int) error
+	CancelBatch(ctx context.Context, orgID, batchID string) (*domain.CanonicalBatch, error)
 }
 
 // RoutingRevisionProvider is optionally implemented by in-memory repositories to let

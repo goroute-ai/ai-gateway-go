@@ -560,7 +560,7 @@ func TestPostgres_MigrationLifecycle_0001_to_0042(t *testing.T) {
 		}
 	}
 
-	// Exercise reverse down migrations from latest (0052) down through 0022.
+	// Exercise reverse down migrations from latest (0053) down through 0022.
 	entries, err := os.ReadDir(migrationsDir)
 	if err != nil {
 		t.Fatalf("read migrations dir: %v", err)
@@ -573,8 +573,8 @@ func TestPostgres_MigrationLifecycle_0001_to_0042(t *testing.T) {
 		}
 	}
 	sort.Sort(sort.Reverse(sort.StringSlice(waveDowns)))
-	if len(waveDowns) != 31 {
-		t.Fatalf("expected 31 down migrations for 0022..0052, got %d: %v", len(waveDowns), waveDowns)
+	if len(waveDowns) != 32 {
+		t.Fatalf("expected 32 down migrations for 0022..0053, got %d: %v", len(waveDowns), waveDowns)
 	}
 	var modSeedCount int
 	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM global_models WHERE id IN ('openai/omni-moderation-latest', 'openai/text-moderation-latest') AND input_cost_micros_per_1m = 0 AND pricing_status = 'verified'`).Scan(&modSeedCount); err != nil || modSeedCount != 2 {

@@ -29,6 +29,7 @@ type Config struct {
 	Router     RouterConfig     `yaml:"router"`
 	RateLimit  RateLimitConfig  `yaml:"rate_limit"`
 	FinOps     FinOpsConfig     `yaml:"finops"`
+	Batches    BatchConfig      `yaml:"batches"`
 	Discovery  DiscoveryConfig  `yaml:"discovery"`
 	Cache      CacheConfig      `yaml:"cache"`
 	Guardrails GuardrailsConfig `yaml:"guardrails"`
@@ -306,6 +307,14 @@ type GuardrailDefinitionConfig struct {
 	Precedence int            `yaml:"precedence,omitempty" json:"precedence,omitempty"`
 	Config     map[string]any `yaml:"config,omitempty" json:"config,omitempty"`
 	Secrets    map[string]any `yaml:"secrets,omitempty" json:"secrets,omitempty"`
+}
+
+// BatchConfig configures durable batch worker and per-organization concurrency bounds.
+type BatchConfig struct {
+	WorkerCount         int           `yaml:"worker_count"`
+	MaxConcurrentPerOrg int           `yaml:"max_concurrent_per_org"`
+	PollInterval        time.Duration `yaml:"poll_interval"`
+	JobLease            time.Duration `yaml:"job_lease"`
 }
 
 // ServerConfig configures HTTP/gRPC listeners, timeouts, CORS, HSTS, and per-organization file upload limits.
@@ -728,6 +737,7 @@ func Default() *Config {
 			RedisAddr:   "localhost:6379",
 			RedisDB:     0,
 		},
+		Batches: BatchConfig{WorkerCount: 2, MaxConcurrentPerOrg: 1, PollInterval: 500 * time.Millisecond, JobLease: time.Minute},
 		Auth: AuthConfig{
 			MasterAdminKey:          "sk-gw-master-admin-default-key-change-me",
 			MasterEncryptionKey:     "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
@@ -1053,6 +1063,10 @@ func (c *Config) applyServerAndStorageEnvOverrides() {
 		c.Storage.Mode = "postgres"
 	}
 	envBool("GATEWAY_STORAGE_ALLOW_UNSAFE_MEMORY", &c.Storage.AllowUnsafeMemory)
+	envInt("GATEWAY_BATCH_WORKER_COUNT", &c.Batches.WorkerCount)
+	envInt("GATEWAY_BATCH_MAX_CONCURRENT_PER_ORG", &c.Batches.MaxConcurrentPerOrg)
+	envDuration("GATEWAY_BATCH_POLL_INTERVAL", &c.Batches.PollInterval)
+	envDuration("GATEWAY_BATCH_JOB_LEASE", &c.Batches.JobLease)
 	envStr("GATEWAY_STORAGE_POSTGRES_DSN", &c.Storage.PostgresDSN)
 	envStr("GATEWAY_POSTGRES_DSN", &c.Storage.PostgresDSN)
 	envStr("GATEWAY_STORAGE_REDIS_ADDR", &c.Storage.RedisAddr)

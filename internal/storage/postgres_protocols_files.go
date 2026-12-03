@@ -906,12 +906,31 @@ func (p *PostgresRepository) CreateBatch(ctx context.Context, batch *domain.Cano
 	if batch.CreatedAt.IsZero() {
 		batch.CreatedAt = time.Now().UTC()
 	}
-	metaJSON, _ := json.Marshal(batch.Metadata)
-	countsJSON, _ := json.Marshal(batch.RequestCounts)
+	metaJSON, err := json.Marshal(batch.Metadata)
+	if err != nil {
+		return fmt.Errorf("marshal batch metadata: %w", err)
+	}
+	countsJSON, err := json.Marshal(batch.RequestCounts)
+	if err != nil {
+		return fmt.Errorf("marshal batch request counts: %w", err)
+	}
+	var identityJSON, routingHeadersJSON []byte
+	if batch.RequestIdentity != nil {
+		identityJSON, err = json.Marshal(batch.RequestIdentity)
+		if err != nil {
+			return fmt.Errorf("marshal batch identity: %w", err)
+		}
+	}
+	if batch.RoutingHeaders != nil {
+		routingHeadersJSON, err = json.Marshal(batch.RoutingHeaders)
+		if err != nil {
+			return fmt.Errorf("marshal batch routing headers: %w", err)
+		}
+	}
 	const q = `
-		INSERT INTO batches (id, org_id, team_id, input_file_id, output_file_id, error_file_id, endpoint, status, completion_window, created_at, completed_at, metadata, request_counts, estimated_tokens, reserved_cost_micros, upstream_provider, upstream_id)
-		VALUES ($1, $2, NULLIF($3, '')::uuid, $4, NULLIF($5, ''), NULLIF($6, ''), $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)`
-	_, err := p.pool.Exec(ctx, q, batch.ID, batch.OrgID, batch.TeamID, batch.InputFileID, batch.OutputFileID, batch.ErrorFileID, batch.Endpoint, batch.Status, batch.CompletionWindow, batch.CreatedAt, batch.CompletedAt, metaJSON, countsJSON, batch.EstimatedTokens, batch.ReservedCostMicros, batch.UpstreamProvider, batch.UpstreamID)
+		INSERT INTO batches (id, org_id, team_id, input_file_id, output_file_id, error_file_id, endpoint, status, completion_window, created_at, completed_at, metadata, request_counts, estimated_tokens, reserved_cost_micros, upstream_provider, upstream_id, request_identity_json, routing_headers_json)
+		VALUES ($1, $2, NULLIF($3, '')::uuid, $4, NULLIF($5, ''), NULLIF($6, ''), $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)`
+	_, err = p.pool.Exec(ctx, q, batch.ID, batch.OrgID, batch.TeamID, batch.InputFileID, batch.OutputFileID, batch.ErrorFileID, batch.Endpoint, batch.Status, batch.CompletionWindow, batch.CreatedAt, batch.CompletedAt, metaJSON, countsJSON, batch.EstimatedTokens, batch.ReservedCostMicros, batch.UpstreamProvider, batch.UpstreamID, identityJSON, routingHeadersJSON)
 	if err != nil {
 		return err
 	}
@@ -919,33 +938,19 @@ func (p *PostgresRepository) CreateBatch(ctx context.Context, batch *domain.Cano
 }
 
 func (p *PostgresRepository) GetBatch(ctx context.Context, orgID, batchID string) (*domain.CanonicalBatch, error) {
-	const q = `
-		SELECT id, org_id, COALESCE(team_id::text, ''), input_file_id, COALESCE(output_file_id, ''), COALESCE(error_file_id, ''), endpoint, status, completion_window, created_at, completed_at, metadata, request_counts, estimated_tokens, reserved_cost_micros, COALESCE(upstream_provider, ''), COALESCE(upstream_id, '')
-		FROM batches WHERE id = $1 AND ($2 = '' OR org_id::text = $2)`
-	var b domain.CanonicalBatch
-	var metaJSON, countsJSON []byte
-	if err := p.pool.QueryRow(ctx, q, batchID, orgID).Scan(
-		&b.ID, &b.OrgID, &b.TeamID, &b.InputFileID, &b.OutputFileID, &b.ErrorFileID, &b.Endpoint, &b.Status, &b.CompletionWindow, &b.CreatedAt, &b.CompletedAt, &metaJSON, &countsJSON, &b.EstimatedTokens, &b.ReservedCostMicros, &b.UpstreamProvider, &b.UpstreamID,
-	); err != nil {
+	q := `SELECT ` + batchSelectColumns + ` FROM batches WHERE id = $1 AND ($2 = '' OR org_id::text = $2)`
+	batch, err := scanBatchRow(p.pool.QueryRow(ctx, q, batchID, orgID))
+	if err != nil {
 		return nil, fmt.Errorf("batch %s not found: %w", batchID, err)
 	}
-	if err := json.Unmarshal(metaJSON, &b.Metadata); err != nil {
-		return nil, fmt.Errorf("decode batch metadata: %w", err)
-	}
-	if err := json.Unmarshal(countsJSON, &b.RequestCounts); err != nil {
-		return nil, fmt.Errorf("decode batch request counts: %w", err)
-	}
-	return &b, nil
+	return batch, nil
 }
 
 func (p *PostgresRepository) ListBatches(ctx context.Context, orgID string, limit int) ([]*domain.CanonicalBatch, error) {
 	if limit <= 0 {
 		limit = 50
 	}
-	const q = `
-		SELECT id, org_id, COALESCE(team_id::text, ''), input_file_id, COALESCE(output_file_id, ''), COALESCE(error_file_id, ''), endpoint, status, completion_window, created_at, completed_at, metadata, request_counts, estimated_tokens, reserved_cost_micros, COALESCE(upstream_provider, ''), COALESCE(upstream_id, '')
-		FROM batches WHERE ($1 = '' OR org_id::text = $1)
-		ORDER BY created_at DESC LIMIT $2`
+	q := `SELECT ` + batchSelectColumns + ` FROM batches WHERE ($1 = '' OR org_id::text = $1) ORDER BY created_at DESC LIMIT $2`
 	rows, err := p.pool.Query(ctx, q, orgID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list batches: %w", err)
@@ -953,20 +958,11 @@ func (p *PostgresRepository) ListBatches(ctx context.Context, orgID string, limi
 	defer rows.Close()
 	var out []*domain.CanonicalBatch
 	for rows.Next() {
-		var b domain.CanonicalBatch
-		var metaJSON, countsJSON []byte
-		if err := rows.Scan(
-			&b.ID, &b.OrgID, &b.TeamID, &b.InputFileID, &b.OutputFileID, &b.ErrorFileID, &b.Endpoint, &b.Status, &b.CompletionWindow, &b.CreatedAt, &b.CompletedAt, &metaJSON, &countsJSON, &b.EstimatedTokens, &b.ReservedCostMicros, &b.UpstreamProvider, &b.UpstreamID,
-		); err != nil {
+		batch, err := scanBatchRow(rows)
+		if err != nil {
 			return nil, fmt.Errorf("scan batch: %w", err)
 		}
-		if err := json.Unmarshal(metaJSON, &b.Metadata); err != nil {
-			return nil, fmt.Errorf("decode batch metadata: %w", err)
-		}
-		if err := json.Unmarshal(countsJSON, &b.RequestCounts); err != nil {
-			return nil, fmt.Errorf("decode batch request counts: %w", err)
-		}
-		out = append(out, &b)
+		out = append(out, batch)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate batches: %w", err)
@@ -975,8 +971,11 @@ func (p *PostgresRepository) ListBatches(ctx context.Context, orgID string, limi
 }
 
 func (p *PostgresRepository) UpdateBatchStatus(ctx context.Context, batchID string, status string, outputFileID string, counts domain.BatchCounts, completedAt *time.Time) error {
-	countsJSON, _ := json.Marshal(counts)
-	const q = `UPDATE batches SET status = $1, output_file_id = COALESCE(NULLIF($2, ''), output_file_id), request_counts = $3, completed_at = $4 WHERE id = $5`
+	countsJSON, err := json.Marshal(counts)
+	if err != nil {
+		return err
+	}
+	const q = `UPDATE batches SET status = $1, output_file_id = COALESCE(NULLIF($2, ''), output_file_id), request_counts = $3, completed_at = $4, job_updated_at=NOW(), job_owner=CASE WHEN $1 IN ('completed','failed','cancelled','expired') THEN NULL ELSE job_owner END, job_lease_expires_at=CASE WHEN $1 IN ('completed','failed','cancelled','expired') THEN NULL ELSE job_lease_expires_at END WHERE id = $5`
 	if _, err := p.pool.Exec(ctx, q, status, outputFileID, countsJSON, completedAt, batchID); err != nil {
 		return err
 	}

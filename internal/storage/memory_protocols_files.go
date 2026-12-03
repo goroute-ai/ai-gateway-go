@@ -751,5 +751,9 @@ func (r *MemoryRepository) UpdateBatchStatus(ctx context.Context, batchID string
 	}
 	b.RequestCounts = counts
 	b.CompletedAt = completedAt
+	if isTerminalBatchStatus(status) {
+		b.JobOwner = ""
+		b.JobLeaseExpiresAt = nil
+	}
 	return nil
 }
