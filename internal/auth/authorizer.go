@@ -234,21 +234,27 @@ func (e *ExternalAuthorizer) Authorize(ctx context.Context, req *AuthzRequest) (
 	if e == nil || req == nil {
 		return &AuthzDecision{Allow: true}, nil
 	}
-	cacheKey := ""
-	if e.cacheTTL > 0 {
-		cacheKey = externalAuthzCacheKey(req)
-		if dec, hit := e.getCached(cacheKey); hit {
-			return &dec, nil
-		}
-	}
-
-	var payload any = req
+	sanitized := sanitizeAuthzRequest(req)
+	var payload any = sanitized
 	if e.mode == "opa" {
-		payload = map[string]any{"input": req}
+		payload = map[string]any{"input": sanitized}
 	}
 	bodyBytes, err := json.Marshal(payload)
 	if err != nil {
-		return e.handleFailure(ctx, fmt.Errorf("marshal external authorizer payload: %w", err))
+		return nil, &domain.GatewayError{
+			StatusCode: http.StatusBadRequest,
+			Type:       domain.ErrorTypeInvalidRequest,
+			Code:       "invalid_authz_request",
+			Message:    "External authorization request contains a non-serializable value",
+		}
+	}
+
+	cacheKey := ""
+	if e.cacheTTL > 0 {
+		cacheKey = externalAuthzCacheKey(e.mode, bodyBytes)
+		if dec, hit := e.getCached(cacheKey); hit {
+			return &dec, nil
+		}
 	}
 
 	reqCtx, cancel := context.WithTimeout(ctx, e.timeout)
@@ -372,31 +378,38 @@ func (e *ExternalAuthorizer) putCached(key string, dec AuthzDecision) {
 	}
 }
 
-func externalAuthzCacheKey(req *AuthzRequest) string {
-	h := sha256.New()
-	write := func(s string) {
-		_, _ = h.Write([]byte(s))
-		_, _ = h.Write([]byte{0})
+// sanitizeAuthzRequest clones req and removes sensitive/ephemeral operator session fields
+// (SessionID, CSRFToken) plus volatile spend counters so they are neither transmitted to external
+// authorizers nor allowed to fragment cached policy decisions. Budgets, limits, expiry, and revocation
+// timestamps remain policy-visible.
+func sanitizeAuthzRequest(req *AuthzRequest) *AuthzRequest {
+	cp := *req
+	if req.Operator != nil {
+		opCopy := *req.Operator
+		opCopy.SessionID = ""
+		opCopy.CSRFToken = ""
+		cp.Operator = &opCopy
 	}
 	if req.Identity != nil {
-		write(req.Identity.OrgID)
-		write(req.Identity.VirtualKeyID)
-		write(req.Identity.UserID)
-		write(req.Identity.TeamID)
-		write(req.Identity.ProjectID)
-		write(string(req.Identity.Role))
+		idCopy := *req.Identity
+		idCopy.KeySpentMicros = 0
+		idCopy.TeamSpentMicros = 0
+		idCopy.ProjectSpentMicros = 0
+		idCopy.TeamMemberSpentMicros = 0
+		idCopy.UserSpentMicros = 0
+		idCopy.OrgSpentMicros = 0
+		cp.Identity = &idCopy
 	}
-	if req.Operator != nil {
-		write(req.Operator.OrgID)
-		write(req.Operator.ActorID)
-		write(string(req.Operator.Role))
-	}
-	write(string(req.Action))
-	write(req.ResourceType)
-	write(req.ResourceID)
-	write(req.Model)
-	write(req.MCPServer)
-	write(req.MCPTool)
-	write(req.A2AAgent)
+	return &cp
+}
+
+// externalAuthzCacheKey hashes the complete canonical serialized outbound payload (plus authorizer mode)
+// so every policy-visible request, operator, identity, principal, and allowlist attribute participates
+// in cache isolation without ever logging the raw payload.
+func externalAuthzCacheKey(mode string, canonicalPayload []byte) string {
+	h := sha256.New()
+	_, _ = h.Write([]byte(mode))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write(canonicalPayload)
 	return hex.EncodeToString(h.Sum(nil))
 }
