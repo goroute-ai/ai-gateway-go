@@ -1,0 +1,79 @@
+# Standalone Production Compose Stack (PostgreSQL 16 + Redis 8 + GoRoute AI Gateway)
+# All secrets MUST be generated per deployment and supplied via environment or .env (never committed).
+# Backing services (PostgreSQL, Redis) are internal-only and not published on host interfaces.
+# Place a TLS-terminating reverse proxy in front of 127.0.0.1:8080.
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: "${POSTGRES_USER:-gateway}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?generate a unique POSTGRES_PASSWORD}"
+      POSTGRES_DB: "${POSTGRES_DB:-aigateway}"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-gateway} -d ${POSTGRES_DB:-aigateway}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:8-alpine
+    restart: unless-stopped
+    command:
+      [
+        "redis-server",
+        "--appendonly",
+        "yes",
+        "--requirepass",
+        "${REDIS_PASSWORD:?generate a unique REDIS_PASSWORD}",
+      ]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"${REDIS_PASSWORD:?generate a unique REDIS_PASSWORD}\" redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  gateway-migrate:
+    image: "${GATEWAY_IMAGE:-ghcr.io/goroute-ai/ai-gateway-go:0.3.4}"
+    command: ["-config", "/app/configs/config.yaml", "-migrate-only"]
+    environment:
+      GATEWAY_ENV: "production"
+      GATEWAY_STORAGE_MODE: "postgres"
+      GATEWAY_POSTGRES_DSN: "postgres://${POSTGRES_USER:-gateway}:${POSTGRES_PASSWORD:?generate a unique POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-aigateway}?sslmode=${POSTGRES_SSLMODE:-disable}"
+      GATEWAY_MASTER_ADMIN_KEY: "${GATEWAY_MASTER_ADMIN_KEY:?generate a unique GATEWAY_MASTER_ADMIN_KEY (>=32 chars)}"
+      GATEWAY_MASTER_ENCRYPTION_KEY: "${GATEWAY_MASTER_ENCRYPTION_KEY:?generate a 64-char hex GATEWAY_MASTER_ENCRYPTION_KEY}"
+      GATEWAY_SESSION_SECRET: "${GATEWAY_SESSION_SECRET:?generate a >=32-byte GATEWAY_SESSION_SECRET}"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  ai-gateway:
+    image: "${GATEWAY_IMAGE:-ghcr.io/goroute-ai/ai-gateway-go:0.3.4}"
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${GATEWAY_HTTP_PORT:-8080}:8080"
+    environment:
+      GATEWAY_ENV: "production"
+      GATEWAY_PORT: "8080"
+      GATEWAY_STORAGE_MODE: "postgres"
+      GATEWAY_POSTGRES_DSN: "postgres://${POSTGRES_USER:-gateway}:${POSTGRES_PASSWORD:?generate a unique POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-aigateway}?sslmode=${POSTGRES_SSLMODE:-disable}"
+      GATEWAY_REDIS_ADDR: "redis:6379"
+      GATEWAY_REDIS_PASS: "${REDIS_PASSWORD:?generate a unique REDIS_PASSWORD}"
+      GATEWAY_MASTER_ADMIN_KEY: "${GATEWAY_MASTER_ADMIN_KEY:?generate a unique GATEWAY_MASTER_ADMIN_KEY (>=32 chars)}"
+      GATEWAY_MASTER_ENCRYPTION_KEY: "${GATEWAY_MASTER_ENCRYPTION_KEY:?generate a 64-char hex GATEWAY_MASTER_ENCRYPTION_KEY}"
+      GATEWAY_SESSION_SECRET: "${GATEWAY_SESSION_SECRET:?generate a >=32-byte GATEWAY_SESSION_SECRET}"
+      GATEWAY_PUBLIC_BASE_URL: "${GATEWAY_PUBLIC_BASE_URL:-}"
+    depends_on:
+      gateway-migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+
+volumes:
+  postgres_data:
+  redis_data:

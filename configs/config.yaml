@@ -13,13 +13,13 @@ logging:
 
 storage:
   mode: "postgres"
-  postgres_dsn: "postgres://gateway:gateway@localhost:5432/aigateway?sslmode=disable"
+  postgres_dsn: "" # Required: supply via GATEWAY_POSTGRES_DSN
   redis_addr: "localhost:6379"
   redis_db: 0
 
 auth:
-  master_admin_key: "sk-gw-master-admin-default-key-change-me"
-  master_encryption_key: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  master_admin_key: ""      # Required: supply via GATEWAY_MASTER_ADMIN_KEY (>= 12 chars)
+  master_encryption_key: "" # Required: supply via GATEWAY_MASTER_ENCRYPTION_KEY (>= 32 bytes)
   default_org_id: "org_default"
   l1_cache_ttl: 15s
   l2_cache_ttl: 5m

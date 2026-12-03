@@ -30,25 +30,42 @@ docker pull qaadir/ai-gateway:latest
 
 ## Quick Start
 
-### 1. Docker Run (Minimal Standalone Mode)
+### 1. Docker Run (Local Evaluation — Loopback Only)
+
+Generate fresh local secrets first (never use hardcoded sample keys on a reachable host):
 
 ```bash
-docker run --rm -p 8080:8080 \
-  -e GATEWAY_MASTER_ADMIN_KEY="sk-gw-change-me" \
+export GATEWAY_MASTER_ADMIN_KEY="sk-gw-$(openssl rand -hex 24)"
+export GATEWAY_MASTER_ENCRYPTION_KEY="$(openssl rand -hex 32)"
+export GATEWAY_SESSION_SECRET="$(openssl rand -hex 32)"
+
+docker run --rm -p 127.0.0.1:8080:8080 \
+  -e GATEWAY_ENV="development" \
+  -e GATEWAY_STORAGE_MODE="memory" \
+  -e GATEWAY_MASTER_ADMIN_KEY \
+  -e GATEWAY_MASTER_ENCRYPTION_KEY \
+  -e GATEWAY_SESSION_SECRET \
   -e OPENAI_API_KEY="sk-..." \
   qaadir/ai-gateway:0.3.4
 ```
 
-Open the embedded Operator Web UI at `http://localhost:8080/ui/`.
+Open the embedded Operator Web UI at `http://127.0.0.1:8080/ui/`.
 
-### 2. Full Production Stack (Docker Compose + PostgreSQL 16 + Redis 8)
+### 2. Production Stack (Standalone Docker Compose + PostgreSQL 16 + Redis 8)
+
+Download `deployments/docker-compose.prod.yml` (which runs `GATEWAY_ENV=production`, keeps PostgreSQL and Redis internal-only, binds the gateway to `127.0.0.1:8080` for TLS reverse-proxy termination, and requires generated secrets):
 
 ```bash
-curl -O https://raw.githubusercontent.com/goroute-ai/ai-gateway-go/main/deployments/docker-compose.yml
-docker compose up -d
+curl -fsSLO https://raw.githubusercontent.com/goroute-ai/ai-gateway-go/main/deployments/docker-compose.prod.yml
+export POSTGRES_PASSWORD="$(openssl rand -hex 24)"
+export REDIS_PASSWORD="$(openssl rand -hex 24)"
+export GATEWAY_MASTER_ADMIN_KEY="sk-gw-$(openssl rand -hex 24)"
+export GATEWAY_MASTER_ENCRYPTION_KEY="$(openssl rand -hex 32)"
+export GATEWAY_SESSION_SECRET="$(openssl rand -hex 32)"
+docker compose -f docker-compose.prod.yml up -d
 ```
 
-To pull the prebuilt image instead of building from source, replace `build:` with `image: qaadir/ai-gateway:0.3.4` (or `ghcr.io/goroute-ai/ai-gateway-go:0.3.4`).
+> For local contributor development from a cloned repository (building from source), use `deployments/docker-compose.yml` instead; it binds all ports to `127.0.0.1` and still requires explicit environment credentials.
 
 ### 3. Kubernetes (Helm OCI)
 
