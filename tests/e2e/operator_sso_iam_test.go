@@ -234,11 +234,12 @@ func TestE2E_Operator_OIDCPKCEBrowserAndCLIDeviceSSO(t *testing.T) {
 		t.Fatalf("POST /auth/cli/start (%d): %s", rCLIStart.StatusCode, string(bCLIStart))
 	}
 	var cliStart struct {
-		LoginID string `json:"login_id"`
+		LoginID  string `json:"login_id"`
+		UserCode string `json:"user_code"`
 	}
 	_ = json.Unmarshal(bCLIStart, &cliStart)
-	if cliStart.LoginID == "" {
-		t.Fatalf("missing login_id in /auth/cli/start response: %s", string(bCLIStart))
+	if cliStart.LoginID == "" || cliStart.UserCode == "" {
+		t.Fatalf("missing login_id or user_code in /auth/cli/start response: %s", string(bCLIStart))
 	}
 
 	ssoCluster.node1.CLILoginStore().SetPollInterval(25 * time.Millisecond)
@@ -248,7 +249,7 @@ func TestE2E_Operator_OIDCPKCEBrowserAndCLIDeviceSSO(t *testing.T) {
 		t.Fatalf("expected 202/pending CLI poll status on node2 (%d): %s", rPoll1.StatusCode, string(bPoll1))
 	}
 
-	compBody, _ := json.Marshal(map[string]any{"org_id": defaultOrgID, "key_name": ssoCluster.uniqueID("cli-vk")})
+	compBody, _ := json.Marshal(map[string]any{"user_code": cliStart.UserCode, "org_id": defaultOrgID, "key_name": ssoCluster.uniqueID("cli-vk")})
 	if rComp, bComp := ssoCluster.doHTTP(ssoCluster.ts1, http.MethodPost, "/auth/cli/complete/"+cliStart.LoginID, map[string]string{
 		"Content-Type": "application/json", auth.CSRFHeaderName: csrfA,
 	}, []*http.Cookie{ckA}, compBody, true); rComp.StatusCode != http.StatusOK {

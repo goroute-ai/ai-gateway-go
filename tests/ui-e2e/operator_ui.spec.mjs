@@ -635,7 +635,9 @@ async function run() {
     assert.equal(cliStartRes.status, 200, `POST /auth/cli/start failed: ${cliStartRes.status}`);
     const cliStartJson = await cliStartRes.json();
     assert(cliStartJson.login_id, 'expected login_id from /auth/cli/start');
+    assert(cliStartJson.user_code, 'expected user_code from /auth/cli/start');
     assert(cliStartJson.verification_url.includes('/ui/cli?'), `unexpected verification_url: ${cliStartJson.verification_url}`);
+    assert(!cliStartJson.verification_url.includes(cliStartJson.user_code), `verification_url must not embed user_code: ${cliStartJson.verification_url}`);
 
     await page.goto(cliStartJson.verification_url, { waitUntil: 'networkidle' });
     // Re-unlock with break-glass key on fresh page load (master_key mode is in-memory)
@@ -643,6 +645,7 @@ async function run() {
     await page.locator('input[placeholder="Enter Master Admin Key..."]').fill(ADMIN_KEY);
     await page.getByRole('button', { name: /Unlock Break-Glass Session/i }).click();
     await page.getByRole('heading', { name: 'Approve CLI Login' }).waitFor({ state: 'visible' });
+    await page.locator('#cli-user-code').fill(cliStartJson.user_code);
     await page.getByRole('button', { name: /Approve CLI Login/i }).click();
     await page.getByText('CLI Session Approved').waitFor({ state: 'visible' });
 

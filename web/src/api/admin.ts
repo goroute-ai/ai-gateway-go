@@ -571,7 +571,7 @@ export const authApi = {
     apiFetch<{ status: string; end_session_url?: string }>('/auth/logout', { method: 'POST' }, key),
   completeCLILogin: (
     loginId: string,
-    data: { org_id?: string; team_id?: string; key_name?: string; ttl_seconds?: number },
+    data: { user_code: string; org_id?: string; team_id?: string; key_name?: string; ttl_seconds?: number },
     key?: string
   ) =>
     apiFetch<{

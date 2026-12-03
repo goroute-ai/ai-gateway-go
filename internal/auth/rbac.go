@@ -236,7 +236,21 @@ func isReadOnlyHTTPMethod(method string) bool {
 // on Control Plane, auth, and self-service routes. Non-virtual-key operators (master key, OIDC JWT, sessions)
 // carry a nil EndpointPolicy and are unaffected.
 func AuthorizeOperatorEndpoint(op *domain.OperatorContext, method, path string) *domain.GatewayError {
-	if op == nil || op.EndpointPolicy == nil {
+	if op == nil {
+		return nil
+	}
+	if op.SessionScope == SessionScopeCLIApproval {
+		if isSelfIdentityOperatorRoute(method, path) || (method == http.MethodPost && strings.HasPrefix(path, "/auth/cli/complete/")) {
+			return nil
+		}
+		return &domain.GatewayError{
+			StatusCode: http.StatusForbidden,
+			Type:       domain.ErrorTypePermission,
+			Code:       "cli_approval_scope_required",
+			Message:    "CLI approval session is only permitted on CLI login approval endpoints",
+		}
+	}
+	if op.EndpointPolicy == nil {
 		return nil
 	}
 	// Self-identity and logout remain permitted for authenticated virtual-key operators so Web UI

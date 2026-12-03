@@ -19,8 +19,8 @@ export const CLILoginView: React.FC<{ onDone: () => void }> = ({ onDone }) => {
   const { adminKey, operator, activeOrgId } = useAuth();
   const params = useMemo(() => new URLSearchParams(window.location.search), []);
   const loginId = (params.get('login_id') || '').trim();
-  const userCode = (params.get('user_code') || '').trim();
 
+  const [userCode, setUserCode] = useState('');
   const [orgId, setOrgId] = useState(operator?.org_id || activeOrgId || 'org_default');
   const [teamId, setTeamId] = useState(operator?.team_id || '');
   const [keyName, setKeyName] = useState('cli-login');
@@ -30,16 +30,28 @@ export const CLILoginView: React.FC<{ onDone: () => void }> = ({ onDone }) => {
   const [result, setResult] = useState<{ org_id: string; key_prefix: string } | null>(null);
 
   const { isPlatformAdmin, canWriteOrg, isReadOnly } = usePermissions();
+  const canApproveCLI = !isReadOnly || operator?.role === 'developer';
 
   const onApprove = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!loginId || busy || isReadOnly) return;
+    const trimmedCode = userCode.trim().toUpperCase();
+    if (!loginId || busy || !canApproveCLI) return;
+    if (!trimmedCode) {
+      setError('Enter the verification code shown in your terminal before approving.');
+      return;
+    }
     setError(null);
     setBusy(true);
     try {
       const res = await authApi.completeCLILogin(
         loginId,
-        { org_id: orgId.trim() || undefined, team_id: teamId.trim() || undefined, key_name: keyName.trim() || undefined, ttl_seconds: ttlSeconds },
+        {
+          user_code: trimmedCode,
+          org_id: orgId.trim() || undefined,
+          team_id: teamId.trim() || undefined,
+          key_name: keyName.trim() || undefined,
+          ttl_seconds: ttlSeconds,
+        },
         adminKey || undefined
       );
       setResult(res);
@@ -106,7 +118,7 @@ export const CLILoginView: React.FC<{ onDone: () => void }> = ({ onDone }) => {
           </div>
           <button type="button" onClick={onDone} className={`${BTN_PRIMARY} w-full py-2 text-xs`}>Continue to Control Plane</button>
         </div>
-      ) : isReadOnly ? (
+      ) : !canApproveCLI ? (
         <div className="space-y-4">
           <div className="p-4 rounded-lg border status-warning text-xs flex items-start gap-2">
             <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -117,8 +129,21 @@ export const CLILoginView: React.FC<{ onDone: () => void }> = ({ onDone }) => {
       ) : (
         <form onSubmit={onApprove} className="space-y-3">
           <div>
-            <label className={LBL}>Organization</label>
-            <input type="text" value={orgId} onChange={(e) => setOrgId(e.target.value)} readOnly={!isPlatformAdmin} className={MONO_INPUT_CLS} />
+            <label htmlFor="cli-user-code" className={LBL}>Terminal Verification Code (Required)</label>
+            <input
+              id="cli-user-code"
+              type="text"
+              value={userCode}
+              onChange={(e) => setUserCode(e.target.value.toUpperCase())}
+              placeholder="e.g. ABCD-1234"
+              autoComplete="off"
+              required
+              className={`${MONO_INPUT_CLS} tracking-widest uppercase`}
+            />
+          </div>
+          <div>
+            <label htmlFor="cli-org-id" className={LBL}>Organization</label>
+            <input id="cli-org-id" type="text" value={orgId} onChange={(e) => setOrgId(e.target.value)} readOnly={!isPlatformAdmin} className={MONO_INPUT_CLS} />
           </div>
           <div>
             <label className={LBL}>Team (Optional)</label>

@@ -75,7 +75,9 @@ func loadCredentials() (*Credentials, error) {
 	path, err := credentialsFilePath()
 	if err == nil {
 		if raw, rErr := os.ReadFile(path); rErr == nil {
-			_ = json.Unmarshal(raw, &creds)
+			if uErr := json.Unmarshal(raw, &creds); uErr != nil {
+				return nil, fmt.Errorf("credentials file %s is malformed: %w", path, uErr)
+			}
 		} else if !errors.Is(rErr, os.ErrNotExist) {
 			return nil, fmt.Errorf("read credentials: %w", rErr)
 		}

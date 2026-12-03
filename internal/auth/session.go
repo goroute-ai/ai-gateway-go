@@ -35,6 +35,10 @@ const (
 	CSRFHeaderName = "X-CSRF-Token"
 	// DefaultSessionTTL is the default lifetime for Control Plane operator sessions.
 	DefaultSessionTTL = 24 * time.Hour
+	// SessionScopeCLIApproval restricts a short-lived SSO session solely to CLI login approval endpoints.
+	SessionScopeCLIApproval = "cli_approval"
+	// DefaultCLIApprovalSessionTTL is the short lifetime for developer CLI-approval-only sessions.
+	DefaultCLIApprovalSessionTTL = 5 * time.Minute
 )
 
 // SessionClaims represents the signed payload of a Control Plane operator session JWT.
@@ -47,6 +51,7 @@ type SessionClaims struct {
 	TeamID     string        `json:"team_id,omitempty"`
 	ProviderID string        `json:"prv,omitempty"`
 	Role       string        `json:"role"`
+	Scope      string        `json:"scp,omitempty"`
 	CSRFToken  string        `json:"csrf_token,omitempty"`
 	IssuedAt   int64         `json:"iat"`
 	ExpiresAt  int64         `json:"exp"`
@@ -200,6 +205,24 @@ func (m *SessionManager) IssueSessionWithProvider(ctx context.Context, userID, o
 // IssueSessionWithOIDC creates a persisted operator session associated with an OIDC SSO provider ID
 // and optionally stores a Vault-encrypted OIDC ID token for seamless RP-Initiated Logout (`id_token_hint`).
 func (m *SessionManager) IssueSessionWithOIDC(ctx context.Context, userID, orgID, teamID, providerID, rawIDToken string, role domain.OperatorRole) (*IssuedSession, error) {
+	if role == "" {
+		role = domain.OperatorRoleOrgViewer
+	}
+	return m.issueSessionInternal(ctx, userID, orgID, teamID, providerID, rawIDToken, string(role), "", m.TTL())
+}
+
+// IssueCLIApprovalSession creates a short-lived scoped session allowing non-operator users (such as
+// developers) to complete a pending CLI login with CSRF and user_code verification without granting
+// general Control Plane (/admin/v1/*) access.
+func (m *SessionManager) IssueCLIApprovalSession(ctx context.Context, userID, orgID, teamID, providerID, rawIDToken string, userRole domain.Role) (*IssuedSession, error) {
+	ttl := DefaultCLIApprovalSessionTTL
+	if configured := m.TTL(); configured > 0 && configured < ttl {
+		ttl = configured
+	}
+	return m.issueSessionInternal(ctx, userID, orgID, teamID, providerID, rawIDToken, string(userRole), SessionScopeCLIApproval, ttl)
+}
+
+func (m *SessionManager) issueSessionInternal(ctx context.Context, userID, orgID, teamID, providerID, rawIDToken, role, scope string, ttl time.Duration) (*IssuedSession, error) {
 	if m == nil {
 		return nil, errors.New("session manager is nil")
 	}
@@ -211,12 +234,9 @@ func (m *SessionManager) IssueSessionWithOIDC(ctx context.Context, userID, orgID
 	if userID == "" {
 		return nil, errors.New("user_id is required to issue session")
 	}
-	if role == "" {
-		role = domain.OperatorRoleOrgViewer
-	}
 
 	now := m.currentTime()
-	expiresAt := now.Add(m.TTL())
+	expiresAt := now.Add(ttl)
 	jti := uuid.NewString()
 
 	csrfBytes := make([]byte, 32)
@@ -240,7 +260,7 @@ func (m *SessionManager) IssueSessionWithOIDC(ctx context.Context, userID, orgID
 		ID:                  jti,
 		UserID:              userID,
 		OrgID:               orgID,
-		Role:                string(role),
+		Role:                role,
 		ProviderID:          providerID,
 		CSRFToken:           csrfToken,
 		EncryptedIDToken:    encIDToken,
@@ -262,7 +282,7 @@ func (m *SessionManager) IssueSessionWithOIDC(ctx context.Context, userID, orgID
 	if m.redis != nil {
 		if b, err := json.Marshal(sess); err == nil {
 			_, _ = m.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
-				return rdb.Set(ctx, sessionActiveRedisKey(jti), b, m.TTL()).Result()
+				return rdb.Set(ctx, sessionActiveRedisKey(jti), b, ttl).Result()
 			})
 		}
 	}
@@ -275,7 +295,8 @@ func (m *SessionManager) IssueSessionWithOIDC(ctx context.Context, userID, orgID
 		OrgID:      orgID,
 		TeamID:     teamID,
 		ProviderID: providerID,
-		Role:       string(role),
+		Role:       role,
+		Scope:      scope,
 		CSRFToken:  csrfToken,
 		IssuedAt:   now.Unix(),
 		ExpiresAt:  expiresAt.Unix(),

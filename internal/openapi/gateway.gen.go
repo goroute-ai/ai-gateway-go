@@ -4085,9 +4085,28 @@ type ListUsersParams struct {
 	OrgId *string `form:"org_id,omitempty" json:"org_id,omitempty"`
 }
 
+// CompleteAuthCLILoginJSONBody defines parameters for CompleteAuthCLILogin.
+type CompleteAuthCLILoginJSONBody struct {
+	AllowedModels *[]string `json:"allowed_models,omitempty"`
+	KeyName       *string   `json:"key_name,omitempty"`
+	OrgId         *string   `json:"org_id,omitempty"`
+	ProjectId     *string   `json:"project_id,omitempty"`
+	TeamId        *string   `json:"team_id,omitempty"`
+	TtlSeconds    *int64    `json:"ttl_seconds,omitempty"`
+
+	// UserCode Verification code displayed in the CLI terminal
+	UserCode string `json:"user_code"`
+}
+
 // CompleteAuthCLILoginParams defines parameters for CompleteAuthCLILogin.
 type CompleteAuthCLILoginParams struct {
 	XCSRFToken *string `json:"X-CSRF-Token,omitempty"`
+}
+
+// RevokeAuthCLIKeyJSONBody defines parameters for RevokeAuthCLIKey.
+type RevokeAuthCLIKeyJSONBody struct {
+	// KeyId Optional key_id safety guard; must match the authenticated virtual key
+	KeyId *string `json:"key_id,omitempty"`
 }
 
 // OperatorLogoutParams defines parameters for OperatorLogout.
@@ -4333,6 +4352,12 @@ type CreateAnthropicDirectMessageJSONRequestBody = AnthropicMessagesRequest
 
 // CountAnthropicDirectMessageTokensJSONRequestBody defines body for CountAnthropicDirectMessageTokens for application/json ContentType.
 type CountAnthropicDirectMessageTokensJSONRequestBody = AnthropicCountTokensRequest
+
+// CompleteAuthCLILoginJSONRequestBody defines body for CompleteAuthCLILogin for application/json ContentType.
+type CompleteAuthCLILoginJSONRequestBody CompleteAuthCLILoginJSONBody
+
+// RevokeAuthCLIKeyJSONRequestBody defines body for RevokeAuthCLIKey for application/json ContentType.
+type RevokeAuthCLIKeyJSONRequestBody RevokeAuthCLIKeyJSONBody
 
 // CreateOpenAIDirectResponseJSONRequestBody defines body for CreateOpenAIDirectResponse for application/json ContentType.
 type CreateOpenAIDirectResponseJSONRequestBody = ResponsesAPIRequest
@@ -6314,12 +6339,15 @@ type ServerInterface interface {
 	// CountAnthropicDirectMessageTokens Direct Anthropic wire-path token counting ingress
 	// (POST /anthropic/v1/messages/count_tokens)
 	CountAnthropicDirectMessageTokens(w http.ResponseWriter, r *http.Request)
-	// CompleteAuthCLILogin Authorize a pending CLI login from an authenticated Control Plane session
+	// CompleteAuthCLILogin Authorize a pending CLI login from an authenticated browser session after user_code confirmation
 	// (POST /auth/cli/complete/{login_id})
 	CompleteAuthCLILogin(w http.ResponseWriter, r *http.Request, loginId string, params CompleteAuthCLILoginParams)
 	// PollAuthCLILogin Poll CLI browser login status and retrieve a short-lived token once authorized
 	// (GET /auth/cli/poll/{login_id})
 	PollAuthCLILogin(w http.ResponseWriter, r *http.Request, loginId string)
+	// RevokeAuthCLIKey Self-revoke the currently authenticated CLI virtual API key
+	// (POST /auth/cli/revoke)
+	RevokeAuthCLIKey(w http.ResponseWriter, r *http.Request)
 	// StartAuthCLILogin Start a CLI browser-mediated login transaction
 	// (POST /auth/cli/start)
 	StartAuthCLILogin(w http.ResponseWriter, r *http.Request)
@@ -10556,6 +10584,20 @@ func (siw *ServerInterfaceWrapper) PollAuthCLILogin(w http.ResponseWriter, r *ht
 	handler.ServeHTTP(w, r)
 }
 
+// RevokeAuthCLIKey operation middleware
+func (siw *ServerInterfaceWrapper) RevokeAuthCLIKey(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.RevokeAuthCLIKey(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // StartAuthCLILogin operation middleware
 func (siw *ServerInterfaceWrapper) StartAuthCLILogin(w http.ResponseWriter, r *http.Request) {
 
@@ -11351,6 +11393,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/auth/cli/start", wrapper.StartAuthCLILogin)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/auth/cli/poll/{login_id}", wrapper.PollAuthCLILogin)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/auth/cli/complete/{login_id}", wrapper.CompleteAuthCLILogin)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/auth/cli/revoke", wrapper.RevokeAuthCLIKey)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/chat/completions", wrapper.CreateChatCompletion)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/embeddings", wrapper.CreateEmbedding)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/v1/models", wrapper.ListModels)
@@ -15296,6 +15339,7 @@ func (response CountAnthropicDirectMessageTokens200JSONResponse) VisitCountAnthr
 type CompleteAuthCLILoginRequestObject struct {
 	LoginId string `json:"login_id"`
 	Params  CompleteAuthCLILoginParams
+	Body    *CompleteAuthCLILoginJSONRequestBody
 }
 
 type CompleteAuthCLILoginResponseObject interface {
@@ -15307,6 +15351,14 @@ type CompleteAuthCLILogin200Response struct {
 
 func (response CompleteAuthCLILogin200Response) VisitCompleteAuthCLILoginResponse(w http.ResponseWriter) error {
 	w.WriteHeader(200)
+	return nil
+}
+
+type CompleteAuthCLILogin400Response struct {
+}
+
+func (response CompleteAuthCLILogin400Response) VisitCompleteAuthCLILoginResponse(w http.ResponseWriter) error {
+	w.WriteHeader(400)
 	return nil
 }
 
@@ -15347,6 +15399,38 @@ type PollAuthCLILogin404Response struct {
 
 func (response PollAuthCLILogin404Response) VisitPollAuthCLILoginResponse(w http.ResponseWriter) error {
 	w.WriteHeader(404)
+	return nil
+}
+
+type RevokeAuthCLIKeyRequestObject struct {
+	Body *RevokeAuthCLIKeyJSONRequestBody
+}
+
+type RevokeAuthCLIKeyResponseObject interface {
+	VisitRevokeAuthCLIKeyResponse(w http.ResponseWriter) error
+}
+
+type RevokeAuthCLIKey200Response struct {
+}
+
+func (response RevokeAuthCLIKey200Response) VisitRevokeAuthCLIKeyResponse(w http.ResponseWriter) error {
+	w.WriteHeader(200)
+	return nil
+}
+
+type RevokeAuthCLIKey401Response struct {
+}
+
+func (response RevokeAuthCLIKey401Response) VisitRevokeAuthCLIKeyResponse(w http.ResponseWriter) error {
+	w.WriteHeader(401)
+	return nil
+}
+
+type RevokeAuthCLIKey403Response struct {
+}
+
+func (response RevokeAuthCLIKey403Response) VisitRevokeAuthCLIKeyResponse(w http.ResponseWriter) error {
+	w.WriteHeader(403)
 	return nil
 }
 
@@ -16989,12 +17073,15 @@ type StrictServerInterface interface {
 	// CountAnthropicDirectMessageTokens Direct Anthropic wire-path token counting ingress
 	// (POST /anthropic/v1/messages/count_tokens)
 	CountAnthropicDirectMessageTokens(ctx context.Context, request CountAnthropicDirectMessageTokensRequestObject) (CountAnthropicDirectMessageTokensResponseObject, error)
-	// CompleteAuthCLILogin Authorize a pending CLI login from an authenticated Control Plane session
+	// CompleteAuthCLILogin Authorize a pending CLI login from an authenticated browser session after user_code confirmation
 	// (POST /auth/cli/complete/{login_id})
 	CompleteAuthCLILogin(ctx context.Context, request CompleteAuthCLILoginRequestObject) (CompleteAuthCLILoginResponseObject, error)
 	// PollAuthCLILogin Poll CLI browser login status and retrieve a short-lived token once authorized
 	// (GET /auth/cli/poll/{login_id})
 	PollAuthCLILogin(ctx context.Context, request PollAuthCLILoginRequestObject) (PollAuthCLILoginResponseObject, error)
+	// RevokeAuthCLIKey Self-revoke the currently authenticated CLI virtual API key
+	// (POST /auth/cli/revoke)
+	RevokeAuthCLIKey(ctx context.Context, request RevokeAuthCLIKeyRequestObject) (RevokeAuthCLIKeyResponseObject, error)
 	// StartAuthCLILogin Start a CLI browser-mediated login transaction
 	// (POST /auth/cli/start)
 	StartAuthCLILogin(ctx context.Context, request StartAuthCLILoginRequestObject) (StartAuthCLILoginResponseObject, error)
@@ -21061,6 +21148,13 @@ func (sh *strictHandler) CompleteAuthCLILogin(w http.ResponseWriter, r *http.Req
 	request.LoginId = loginId
 	request.Params = params
 
+	var body CompleteAuthCLILoginJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
 	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
 		return sh.ssi.CompleteAuthCLILogin(ctx, request.(CompleteAuthCLILoginRequestObject))
 	}
@@ -21100,6 +21194,40 @@ func (sh *strictHandler) PollAuthCLILogin(w http.ResponseWriter, r *http.Request
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(PollAuthCLILoginResponseObject); ok {
 		if err := validResponse.VisitPollAuthCLILoginResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// RevokeAuthCLIKey operation middleware
+func (sh *strictHandler) RevokeAuthCLIKey(w http.ResponseWriter, r *http.Request) {
+	var request RevokeAuthCLIKeyRequestObject
+
+	var body RevokeAuthCLIKeyJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		if !errors.Is(err, io.EOF) {
+			sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+			return
+		}
+	} else {
+		request.Body = &body
+	}
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.RevokeAuthCLIKey(ctx, request.(RevokeAuthCLIKeyRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "RevokeAuthCLIKey")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(RevokeAuthCLIKeyResponseObject); ok {
+		if err := validResponse.VisitRevokeAuthCLIKeyResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

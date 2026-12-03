@@ -540,10 +540,11 @@ func TestAuthSSO_CLIFlow_StartCompletePoll_RateLimitAndSingleUse(t *testing.T) {
 		t.Fatalf("expected 403 without CSRF on cli complete, got %d", noCSRFComplete.Code)
 	}
 
-	// Authenticated operator approves CLI login with org_id and team_id.
+	// Authenticated operator approves CLI login with explicit user_code, org_id, and team_id.
 	completeRec := doJSONReq(t, srv.Handler(), http.MethodPost, "/auth/cli/complete/"+startResp.LoginID, map[string]any{
-		"org_id":  "org-sso",
-		"team_id": "team-cli",
+		"user_code": startResp.UserCode,
+		"org_id":    "org-sso",
+		"team_id":   "team-cli",
 	}, map[string]string{
 		auth.CSRFHeaderName: cbResp.CSRFToken,
 	}, sessCookie)
@@ -608,9 +609,14 @@ func TestAuthSSO_LinkedCLILoginViaSSOCallback(t *testing.T) {
 		t.Fatalf("POST /auth/cli/start status = %d, body = %s", startRec.Code, startRec.Body.String())
 	}
 	var startResp struct {
-		LoginID string `json:"login_id"`
+		LoginID         string `json:"login_id"`
+		UserCode        string `json:"user_code"`
+		VerificationURL string `json:"verification_url"`
 	}
 	_ = json.Unmarshal(startRec.Body.Bytes(), &startResp)
+	if strings.Contains(startResp.VerificationURL, "user_code=") {
+		t.Fatalf("verification_url must not pre-populate user_code: %s", startResp.VerificationURL)
+	}
 
 	// Start SSO login linked to cli_login_id.
 	loginRec := doJSONReq(t, srv.Handler(), http.MethodGet, "/auth/sso/oidc/login?format=json&cli_login_id="+url.QueryEscape(startResp.LoginID), nil, nil)
@@ -622,15 +628,40 @@ func TestAuthSSO_LinkedCLILoginViaSSOCallback(t *testing.T) {
 	}
 	_ = json.Unmarshal(loginRec.Body.Bytes(), &loginResp)
 
+	// SSO callback must NOT auto-mint a key; CLI login remains pending until deliberate user_code + CSRF approval.
 	code, state := runMockIdPAuthorize(t, loginResp.AuthorizationURL)
 	cbRec := doJSONReq(t, srv.Handler(), http.MethodGet, "/auth/sso/oidc/callback?code="+url.QueryEscape(code)+"&state="+url.QueryEscape(state), nil, nil, findCookie(loginRec, "goroute_sso_state"))
-	if cbRec.Code != http.StatusOK || !strings.Contains(cbRec.Body.String(), `"cli_status":"completed"`) {
-		t.Fatalf("expected linked CLI completion on callback, got %d (%s)", cbRec.Code, cbRec.Body.String())
+	if cbRec.Code != http.StatusOK || !strings.Contains(cbRec.Body.String(), `"cli_status":"pending_approval"`) {
+		t.Fatalf("expected pending_approval after linked SSO callback, got %d (%s)", cbRec.Code, cbRec.Body.String())
 	}
 
+	pollBefore := doJSONReq(t, srv.Handler(), http.MethodGet, "/auth/cli/poll/"+startResp.LoginID, nil, nil)
+	if strings.Contains(pollBefore.Body.String(), "sk-gw-") {
+		t.Fatalf("SSO callback must not mint a CLI key before deliberate approval: %s", pollBefore.Body.String())
+	}
+
+	var cbBody struct {
+		CSRFToken string `json:"csrf_token"`
+	}
+	_ = json.Unmarshal(cbRec.Body.Bytes(), &cbBody)
+	sessCookie := findCookie(cbRec, auth.SessionCookieName)
+	if sessCookie == nil || cbBody.CSRFToken == "" {
+		t.Fatalf("expected session cookie and csrf_token on callback: %s", cbRec.Body.String())
+	}
+
+	// Complete deliberately with CSRF + user_code.
+	compRec := doJSONReq(t, srv.Handler(), http.MethodPost, "/auth/cli/complete/"+startResp.LoginID, map[string]any{
+		"user_code": startResp.UserCode,
+	}, map[string]string{auth.CSRFHeaderName: cbBody.CSRFToken}, sessCookie)
+	if compRec.Code != http.StatusOK {
+		t.Fatalf("deliberate /auth/cli/complete status = %d, body = %s", compRec.Code, compRec.Body.String())
+	}
+
+	srv.CLILoginStore().SetPollInterval(time.Millisecond)
+	time.Sleep(5 * time.Millisecond)
 	pollRec := doJSONReq(t, srv.Handler(), http.MethodGet, "/auth/cli/poll/"+startResp.LoginID, nil, nil)
 	if pollRec.Code != http.StatusOK || !strings.Contains(pollRec.Body.String(), `"sk-gw-`) {
-		t.Fatalf("expected minted Virtual Key on CLI poll after linked SSO callback, got %d (%s)", pollRec.Code, pollRec.Body.String())
+		t.Fatalf("expected minted Virtual Key on CLI poll after deliberate approval, got %d (%s)", pollRec.Code, pollRec.Body.String())
 	}
 }
 
