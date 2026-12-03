@@ -30,6 +30,18 @@ func sanitizeMCPServerForResponse(srv *domain.MCPServer) *domain.MCPServer {
 	return &cp
 }
 
+func validateMCPStaticAuth(authType string, hasSecret bool, staticHeaders map[string]string) *domain.GatewayError {
+	if authType != domain.MCPAuthStatic || hasSecret || mcp.HasExplicitStaticCredential(staticHeaders) {
+		return nil
+	}
+	return &domain.GatewayError{
+		StatusCode: http.StatusBadRequest,
+		Type:       domain.ErrorTypeInvalidRequest,
+		Code:       "missing_static_credentials",
+		Message:    "auth_type=static requires auth_secret or an explicit credential-bearing static header",
+	}
+}
+
 // handleAdminCreateMCPServer registers a new upstream MCP server.
 func (s *GatewayServer) handleAdminCreateMCPServer(w http.ResponseWriter, r *http.Request) {
 	var input struct {
@@ -116,6 +128,10 @@ func (s *GatewayServer) handleAdminCreateMCPServer(w http.ResponseWriter, r *htt
 			domain.WriteHTTPError(w, gwErr)
 			return
 		}
+	}
+	if gwErr := validateMCPStaticAuth(input.AuthType, strings.TrimSpace(input.AuthSecret) != "", input.StaticHeaders); gwErr != nil {
+		domain.WriteHTTPError(w, gwErr)
+		return
 	}
 	cleanEndpointURL := strings.TrimSpace(input.EndpointURL)
 	if input.TransportType != domain.MCPTransportStdio {
@@ -1024,6 +1040,10 @@ func (s *GatewayServer) handleAdminUpdateMCPServer(w http.ResponseWriter, r *htt
 		}
 		existing.EncryptedAuthSecret = cipher
 		existing.EncryptedAuthDEK = dek
+	}
+	if gwErr := validateMCPStaticAuth(existing.AuthType, strings.TrimSpace(existing.EncryptedAuthSecret) != "", existing.StaticHeaders); gwErr != nil {
+		domain.WriteHTTPError(w, gwErr)
+		return
 	}
 
 	if err := s.repo.UpdateMCPServer(r.Context(), existing); err != nil {

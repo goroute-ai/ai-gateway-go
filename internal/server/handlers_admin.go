@@ -477,6 +477,14 @@ func validateGuardrailPolicy(pol *domain.GuardrailPolicy) *domain.GatewayError {
 	if pol == nil {
 		return nil
 	}
+	if pol.PromptInjectionAction == domain.GuardrailActionRedact {
+		return &domain.GatewayError{
+			StatusCode: http.StatusBadRequest,
+			Type:       domain.ErrorTypeInvalidRequest,
+			Code:       "unsupported_prompt_injection_action",
+			Message:    "prompt_injection_action=redact is not supported; use block or audit",
+		}
+	}
 	for _, field := range []struct {
 		name   string
 		action domain.GuardrailAction

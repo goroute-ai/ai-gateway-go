@@ -9,6 +9,7 @@ import (
 
 	"github.com/goroute-ai/ai-gateway-go/internal/adapter"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
+	"github.com/goroute-ai/ai-gateway-go/internal/guardrails"
 	"github.com/goroute-ai/ai-gateway-go/internal/mcp"
 	"github.com/goroute-ai/ai-gateway-go/internal/router"
 )
@@ -23,6 +24,21 @@ type InferenceApplication interface {
 type MCPHubApplication interface {
 	ListTools(ctx context.Context, idCtx *domain.IdentityContext, serverSlug string) ([]domain.MCPTool, error)
 	CallTool(ctx context.Context, idCtx *domain.IdentityContext, input mcp.ToolCallInput, meta mcp.CallMetadata) (*mcp.CallToolResponse, error)
+}
+
+// InputGuardrailEvaluator re-checks messages appended by tool execution before another model turn.
+type InputGuardrailEvaluator interface {
+	EvaluateInput(ctx context.Context, orgID string, req *domain.CanonicalChatRequest) (*guardrails.CheckOutcome, error)
+}
+
+// ToolLoopOption configures optional tool-loop safety integrations.
+type ToolLoopOption func(*ToolLoopOrchestrator)
+
+// WithInputGuardrails enables fail-closed checks for newly appended tool turns.
+func WithInputGuardrails(evaluator InputGuardrailEvaluator) ToolLoopOption {
+	return func(o *ToolLoopOrchestrator) {
+		o.inputGuardrails = evaluator
+	}
 }
 
 // ExecutionBudgetPolicy defines bounds for the server-side tool orchestration loop.
@@ -47,9 +63,10 @@ func DefaultBudgetPolicy() ExecutionBudgetPolicy {
 
 // ToolLoopOrchestrator coordinates multi-turn model tool execution server-side.
 type ToolLoopOrchestrator struct {
-	inferenceApp InferenceApplication
-	mcpHub       MCPHubApplication
-	budget       ExecutionBudgetPolicy
+	inferenceApp    InferenceApplication
+	mcpHub          MCPHubApplication
+	budget          ExecutionBudgetPolicy
+	inputGuardrails InputGuardrailEvaluator
 }
 
 // NewToolLoopOrchestrator creates a new ToolLoopOrchestrator.
@@ -57,6 +74,7 @@ func NewToolLoopOrchestrator(
 	inferenceApp InferenceApplication,
 	mcpHub MCPHubApplication,
 	budget ExecutionBudgetPolicy,
+	options ...ToolLoopOption,
 ) *ToolLoopOrchestrator {
 	if budget.MaxLoopRounds <= 0 {
 		budget.MaxLoopRounds = 5
@@ -67,11 +85,17 @@ func NewToolLoopOrchestrator(
 	if budget.MaxToolOutputBytes <= 0 {
 		budget.MaxToolOutputBytes = 512 * 1024
 	}
-	return &ToolLoopOrchestrator{
+	o := &ToolLoopOrchestrator{
 		inferenceApp: inferenceApp,
 		mcpHub:       mcpHub,
 		budget:       budget,
 	}
+	for _, option := range options {
+		if option != nil {
+			option(o)
+		}
+	}
+	return o
 }
 
 // ExecuteLoop runs the server-side multi-turn tool calling loop for non-streaming requests.
@@ -88,6 +112,7 @@ func (o *ToolLoopOrchestrator) ExecuteLoop(
 
 	currMessages := make([]domain.CanonicalMessage, len(req.Messages))
 	copy(currMessages, req.Messages)
+	scannedMessages := len(currMessages)
 
 	// Fetch authorized MCP tools for caller to detect server-side eligible tools
 	mcpToolMap := make(map[string]bool)
@@ -109,6 +134,19 @@ func (o *ToolLoopOrchestrator) ExecuteLoop(
 
 	for round < o.budget.MaxLoopRounds {
 		round++
+
+		if o.inputGuardrails != nil && scannedMessages < len(currMessages) {
+			guardReq := *req
+			guardReq.Messages = currMessages[scannedMessages:]
+			orgID := ""
+			if idCtx != nil {
+				orgID = idCtx.OrgID
+			}
+			if _, err := o.inputGuardrails.EvaluateInput(ctx, orgID, &guardReq); err != nil {
+				return nil, lastMeta, err
+			}
+			scannedMessages = len(currMessages)
+		}
 
 		turnReq := *req
 		turnReq.Messages = currMessages

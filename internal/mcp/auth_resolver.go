@@ -129,6 +129,9 @@ func (r *AuthResolver) ResolveStrategy(
 		if secretDecryptErr != nil {
 			return &failingStrategy{authType: "static", err: secretDecryptErr}, extraHeaders
 		}
+		if strings.TrimSpace(secret) == "" && !HasExplicitStaticCredential(extraHeaders) {
+			return &failingStrategy{authType: "static", err: errors.New("mcp static auth: auth_secret or an explicit credential-bearing static header is required")}, extraHeaders
+		}
 		return upstream.NewStaticStrategy("Authorization", secret, extraHeaders), extraHeaders
 	case "oauth2":
 		if secretDecryptErr != nil {

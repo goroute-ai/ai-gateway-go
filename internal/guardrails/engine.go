@@ -186,7 +186,22 @@ func (e *Engine) Policy(ctx context.Context, orgID string) (*domain.GuardrailPol
 	if err != nil {
 		return nil, policyUnavailableError()
 	}
+	if err := unsupportedPromptInjectionActionError(pol); err != nil {
+		return nil, err
+	}
 	return pol, nil
+}
+
+func unsupportedPromptInjectionActionError(pol *domain.GuardrailPolicy) *domain.GatewayError {
+	if pol == nil || !pol.EnablePromptInjection || pol.PromptInjectionAction != domain.GuardrailActionRedact {
+		return nil
+	}
+	return &domain.GatewayError{
+		StatusCode: http.StatusBadRequest,
+		Type:       domain.ErrorTypeInvalidRequest,
+		Code:       "unsupported_prompt_injection_action",
+		Message:    "Prompt-injection redaction is not supported; update the organization guardrail policy to use block or audit",
+	}
 }
 
 func policyUnavailableError() error {
@@ -432,6 +447,9 @@ func (e *Engine) EvaluateInputWithPolicy(ctx context.Context, pol *domain.Guardr
 	outcome := &CheckOutcome{}
 	if e == nil || pol == nil || req == nil {
 		return outcome, nil
+	}
+	if err := unsupportedPromptInjectionActionError(pol); err != nil {
+		return outcome, err
 	}
 	loggingOnly := pol.EffectiveMode() == domain.GuardrailModeLoggingOnly
 	useCache := !useUncachedPatterns(ctx)

@@ -1092,7 +1092,7 @@ func buildMCPAndA2ASubsystem(
 	a2aOutboxWorker := a2a.NewOutboxWorker(repo, a2aPushPolicy, cfg.A2A.MaxPushRetries, 200*time.Millisecond)
 	a2aOutboxWorker.SetVault(vault)
 	a2aBridge := a2a.NewOpenAIBridge(a2aRouter, a2aStreamSub, repo, rbac)
-	toolOrchestrator := orchestrator.NewToolLoopOrchestrator(relMgr, mcpHub, orchestrator.DefaultBudgetPolicy())
+	toolOrchestrator := orchestrator.NewToolLoopOrchestrator(relMgr, mcpHub, orchestrator.DefaultBudgetPolicy(), orchestrator.WithInputGuardrails(guardrailsEng))
 
 	return &serverProtocolDeps{
 		mcpHub:           mcpHub,

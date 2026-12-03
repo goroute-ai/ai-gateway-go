@@ -357,6 +357,7 @@ func TestMCPHubDispatch(t *testing.T) {
 		TransportType:   domain.MCPTransportStreamableHTTP,
 		EndpointURL:     mockUpstream.URL,
 		AuthType:        domain.MCPAuthStatic,
+		StaticHeaders:   map[string]string{"Authorization": "Bearer synthetic-test-token"},
 		IsActive:        true,
 	}
 	require.NoError(t, repo.CreateMCPServer(ctx, srv))

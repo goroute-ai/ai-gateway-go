@@ -7,6 +7,14 @@ This guide covers safe zero-downtime upgrades, schema migration lifecycle (`47` 
 
 ---
 
+## Unreleased safety configuration changes
+
+- Server-side MCP orchestration reevaluates newly appended tool results before every subsequent model turn. Blocking prompt-injection policies stop both buffered and streaming loops before another upstream model call.
+- `prompt_injection_action: "redact"` is rejected on policy writes because prompt-injection signatures do not provide safe source-span redaction. Existing persisted policies using this value fail closed with `unsupported_prompt_injection_action`; update them to `block` or `audit` before upgrading.
+- MCP `auth_type: "static"` requires a non-empty `auth_secret` or an explicit credential-bearing static header. Invalid existing records fail at dispatch instead of silently sending anonymous requests; `auth_type: "none"` remains available for intentionally anonymous servers.
+
+---
+
 ## Upgrading from `v0.3.3` to `v0.3.4`
 
 1. **No New Database Migrations**:
