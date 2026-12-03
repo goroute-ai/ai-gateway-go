@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -864,24 +865,43 @@ func (s *RouterService) sanitizeParts(
 	orgID string,
 	parts []*pb.Part,
 ) error {
-	if s.pipeline != nil {
-		var textRefs []*pb.Part_Text
-		var choices []domain.CanonicalChoice
-		for _, p := range parts {
-			if p == nil {
-				continue
-			}
-			if tp, ok := p.Content.(*pb.Part_Text); ok && tp.Text != "" {
-				idx := len(choices)
-				textRefs = append(textRefs, tp)
-				choices = append(choices, domain.CanonicalChoice{
-					Index:   idx,
-					Message: domain.CanonicalMessage{Role: "assistant", Content: tp.Text},
-				})
-			}
+	var textRefs []*pb.Part_Text
+	for _, p := range parts {
+		if p == nil {
+			continue
 		}
-		if len(choices) == 0 {
+		if tp, ok := p.Content.(*pb.Part_Text); ok && tp.Text != "" {
+			textRefs = append(textRefs, tp)
+		}
+	}
+	if len(textRefs) == 0 {
+		return nil
+	}
+	if len(textRefs) > 1 {
+		var joined strings.Builder
+		for _, tp := range textRefs {
+			joined.WriteString(tp.Text)
+		}
+		combined := joined.String()
+		sanitizedCombined, err := s.sanitizeSingleText(ctx, prc, orgID, combined)
+		if err != nil {
+			return err
+		}
+		if sanitizedCombined != combined {
+			textRefs[0].Text = sanitizedCombined
+			for _, tp := range textRefs[1:] {
+				tp.Text = ""
+			}
 			return nil
+		}
+	}
+	if s.pipeline != nil {
+		choices := make([]domain.CanonicalChoice, 0, len(textRefs))
+		for idx, tp := range textRefs {
+			choices = append(choices, domain.CanonicalChoice{
+				Index:   idx,
+				Message: domain.CanonicalMessage{Role: "assistant", Content: tp.Text},
+			})
 		}
 		chatResp := &domain.CanonicalChatResponse{
 			Model:   prc.Model,
@@ -897,19 +917,45 @@ func (s *RouterService) sanitizeParts(
 		}
 		return nil
 	}
-	for _, p := range parts {
-		if p == nil {
-			continue
+	for _, tp := range textRefs {
+		sanitized, _, err := s.guardrails.SanitizeTextOutput(ctx, orgID, tp.Text)
+		if err != nil {
+			return err
 		}
-		if tp, ok := p.Content.(*pb.Part_Text); ok && tp.Text != "" {
-			sanitized, _, err := s.guardrails.SanitizeTextOutput(ctx, orgID, tp.Text)
-			if err != nil {
-				return err
-			}
-			tp.Text = sanitized
-		}
+		tp.Text = sanitized
 	}
 	return nil
+}
+
+func (s *RouterService) sanitizeSingleText(
+	ctx context.Context,
+	prc guardrails.PipelineRequestContext,
+	orgID, text string,
+) (string, error) {
+	if s.pipeline != nil {
+		chatResp := &domain.CanonicalChatResponse{
+			Model: prc.Model,
+			Choices: []domain.CanonicalChoice{{
+				Index:   0,
+				Message: domain.CanonicalMessage{Role: "assistant", Content: text},
+			}},
+		}
+		if _, err := s.pipeline.EvaluatePostCall(ctx, prc, chatResp); err != nil {
+			return "", err
+		}
+		if len(chatResp.Choices) > 0 {
+			return chatResp.Choices[0].Message.Content, nil
+		}
+		return text, nil
+	}
+	if s.guardrails != nil {
+		sanitized, _, err := s.guardrails.SanitizeTextOutput(ctx, orgID, text)
+		if err != nil {
+			return "", err
+		}
+		return sanitized, nil
+	}
+	return text, nil
 }
 
 const defaultA2AInvocationCostMicros int64 = 100

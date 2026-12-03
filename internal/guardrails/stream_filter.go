@@ -3,6 +3,7 @@ package guardrails
 import (
 	"context"
 	"log/slog"
+	"net/http"
 	"regexp"
 	"strings"
 	"unicode/utf8"
@@ -30,15 +31,16 @@ var streamRedactPatterns = []*regexp.Regexp{
 // text chunks, ensuring split tokens/patterns are buffered until complete and
 // flushed with end-of-stream boundary handling.
 type StreamRedactor struct {
-	pol          *domain.GuardrailPolicy
-	buf          string
-	overlapBytes int
-	maxBufBytes  int
-	loggingOnly  bool
-	redacted     bool
-	blocked      bool
-	outcome      CheckOutcome
-	err          error
+	pol                     *domain.GuardrailPolicy
+	compiledBlockedPatterns []*regexp.Regexp
+	buf                     string
+	overlapBytes            int
+	maxBufBytes             int
+	loggingOnly             bool
+	redacted                bool
+	blocked                 bool
+	outcome                 CheckOutcome
+	err                     error
 }
 
 // NewStreamRedactor returns a StreamRedactor when any output guardrail policy is
@@ -53,11 +55,29 @@ func NewStreamRedactor(pol *domain.GuardrailPolicy) *StreamRedactor {
 		maxBuf = overlap * 2
 	}
 	return &StreamRedactor{
-		pol:          pol,
-		overlapBytes: overlap,
-		maxBufBytes:  maxBuf,
-		loggingOnly:  pol.EffectiveMode() == domain.GuardrailModeLoggingOnly,
+		pol:                     pol,
+		compiledBlockedPatterns: compileStreamBlockedPatterns(pol),
+		overlapBytes:            overlap,
+		maxBufBytes:             maxBuf,
+		loggingOnly:             pol.EffectiveMode() == domain.GuardrailModeLoggingOnly,
 	}
+}
+
+func compileStreamBlockedPatterns(pol *domain.GuardrailPolicy) []*regexp.Regexp {
+	if pol == nil || len(pol.BlockedPatterns) == 0 {
+		return nil
+	}
+	compiled := make([]*regexp.Regexp, 0, len(pol.BlockedPatterns))
+	for _, raw := range pol.BlockedPatterns {
+		pat := strings.TrimSpace(raw)
+		if pat == "" {
+			continue
+		}
+		if re, err := regexp.Compile(pat); err == nil {
+			compiled = append(compiled, re)
+		}
+	}
+	return compiled
 }
 
 // NewStreamRedactorWithOverlap constructs a StreamRedactor with an explicit
@@ -106,6 +126,16 @@ func computeStreamHoldback(pol *domain.GuardrailPolicy) int {
 			longest = n
 		}
 	}
+	for _, pat := range pol.BlockedPatterns {
+		trimmed := strings.TrimSpace(pat)
+		if trimmed == "" {
+			continue
+		}
+		candidate := min(max(len(trimmed)*2, 256), maxStreamBufferBytes/2)
+		if candidate > longest {
+			longest = candidate
+		}
+	}
 	if n := longestToxicityPatternLen(pol); n > longest {
 		longest = n
 	}
@@ -137,7 +167,21 @@ func (r *StreamRedactor) ProcessContext(_ context.Context, chunk string) (string
 		return "", nil
 	}
 
-	emitEnd := r.computeEmitEnd()
+	emitEnd, failClosedReason := r.computeEmitEnd()
+	if failClosedReason != "" {
+		r.recordFailClosedCap(failClosedReason)
+		if r.loggingOnly {
+			if len(r.buf) > r.overlapBytes {
+				keepStart := len(r.buf) - r.overlapBytes
+				for keepStart < len(r.buf) && !utf8.RuneStart(r.buf[keepStart]) {
+					keepStart++
+				}
+				r.buf = r.buf[keepStart:]
+			}
+			return chunk, nil
+		}
+		return "", r.err
+	}
 	if emitEnd <= 0 {
 		if r.loggingOnly {
 			return chunk, nil
@@ -236,73 +280,161 @@ func (r *StreamRedactor) Outcome() CheckOutcome {
 	return out
 }
 
-func (r *StreamRedactor) computeEmitEnd() int {
+func (r *StreamRedactor) recordFailClosedCap(reason string) {
+	r.outcome.Violations = append(r.outcome.Violations, reason)
+	if r.loggingOnly {
+		r.outcome.AppliedAction = domain.PromoteGuardrailAction(r.outcome.AppliedAction, domain.GuardrailActionAudit)
+		return
+	}
+	r.outcome.AppliedAction = domain.PromoteGuardrailAction(r.outcome.AppliedAction, domain.GuardrailActionBlock)
+	r.blocked = true
+	r.buf = ""
+	r.err = &domain.GatewayError{
+		StatusCode: http.StatusBadGateway,
+		Type:       domain.ErrorTypeServer,
+		Code:       "guardrail_blocked",
+		Message:    "Output stream blocked: content exceeded guardrail holdback buffer without closing sensitive pattern (" + reason + ")",
+	}
+}
+
+func (r *StreamRedactor) hasUnclosedPEM() (int, bool) {
+	if beginIdx := strings.LastIndex(r.buf, "-----BEGIN "); beginIdx >= 0 && !strings.Contains(r.buf[beginIdx:], "-----END ") {
+		return beginIdx, true
+	}
+	return -1, false
+}
+
+func (r *StreamRedactor) hasUnbrokenTokenSpan() bool {
+	if len(r.buf) == 0 {
+		return false
+	}
+	for i := range len(r.buf) {
+		if !isTokenByte(r.buf[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func (r *StreamRedactor) adjustForPEMAndTokens(emitEnd int) (int, string) {
+	atCap := len(r.buf) >= r.maxBufBytes
+	secretActive := r.pol != nil && (r.pol.EnableSecretDetection || r.pol.RedactOutputPII)
+	if beginIdx, unclosedPEM := r.hasUnclosedPEM(); unclosedPEM {
+		if atCap && secretActive {
+			return 0, "unclosed_pem_exceeded_buffer"
+		}
+		if beginIdx < emitEnd {
+			emitEnd = beginIdx
+		}
+	}
+	// Never split inside an active token. If the entire buffer is a single
+	// unbroken token at or above maxBufBytes under an active secret/regex
+	// policy, fail closed instead of emitting an uninspected prefix.
+	for emitEnd > 0 && isTokenByte(r.buf[emitEnd-1]) && isTokenByte(r.buf[emitEnd]) {
+		emitEnd--
+	}
+	if atCap && emitEnd == 0 && (secretActive || len(r.compiledBlockedPatterns) > 0) && r.hasUnbrokenTokenSpan() {
+		return 0, "unbounded_token_exceeded_buffer"
+	}
+	return emitEnd, ""
+}
+
+func (r *StreamRedactor) computeEmitEnd() (int, string) {
 	emitEnd := len(r.buf) - r.overlapBytes
 	for emitEnd > 0 && !utf8.RuneStart(r.buf[emitEnd]) {
 		emitEnd--
 	}
 
-	// Do not split inside an active token unless the buffer has reached its safety cap.
-	if len(r.buf) < r.maxBufBytes {
-		for emitEnd > 0 && isTokenByte(r.buf[emitEnd-1]) && isTokenByte(r.buf[emitEnd]) {
-			emitEnd--
-		}
-		// Hold back an unclosed PEM private key block until END or maxBufBytes.
-		if beginIdx := strings.LastIndex(r.buf, "-----BEGIN "); beginIdx >= 0 && !strings.Contains(r.buf[beginIdx:], "-----END ") {
-			if beginIdx < emitEnd {
-				emitEnd = beginIdx
-			}
-		}
+	var failReason string
+	emitEnd, failReason = r.adjustForPEMAndTokens(emitEnd)
+	if failReason != "" {
+		return 0, failReason
 	}
 
-	for _, re := range streamRedactPatterns {
-		for _, m := range re.FindAllStringIndex(r.buf, -1) {
-			start, end := m[0], m[1]
-			if start < emitEnd && end > emitEnd {
-				if end == len(r.buf) && len(r.buf) < r.maxBufBytes {
-					if start < emitEnd {
-						emitEnd = start
-					}
-				} else if end > emitEnd {
-					emitEnd = end
-				}
-			}
-		}
+	emitEnd = adjustEmitEndForPatterns(r.buf, emitEnd, r.maxBufBytes, streamRedactPatterns)
+	var straddleCap bool
+	emitEnd, straddleCap = adjustEmitEndForBlockedPatterns(r.buf, emitEnd, r.maxBufBytes, r.compiledBlockedPatterns)
+	if straddleCap {
+		return 0, "blocked_pattern_exceeded_buffer"
 	}
-
-	if r.pol != nil && len(r.pol.BlockedKeywords) > 0 {
-		lowerBuf := strings.ToLower(r.buf)
-		if len(lowerBuf) == len(r.buf) {
-			for _, kw := range r.pol.BlockedKeywords {
-				kwLower := strings.ToLower(strings.TrimSpace(kw))
-				if kwLower == "" {
-					continue
-				}
-				searchFrom := 0
-				for searchFrom < len(lowerBuf) {
-					idx := strings.Index(lowerBuf[searchFrom:], kwLower)
-					if idx < 0 {
-						break
-					}
-					start := searchFrom + idx
-					end := start + len(kwLower)
-					if start < emitEnd && end > emitEnd {
-						if end == len(r.buf) && len(r.buf) < r.maxBufBytes {
-							emitEnd = start
-						} else if end > emitEnd {
-							emitEnd = end
-						}
-					}
-					searchFrom = end
-				}
-			}
-		}
-	}
+	emitEnd = r.adjustEmitEndForKeywords(emitEnd)
 
 	for emitEnd < len(r.buf) && !utf8.RuneStart(r.buf[emitEnd]) {
 		emitEnd++
 	}
 
+	return emitEnd, ""
+}
+
+func adjustEmitEndForPatterns(buf string, emitEnd, maxBufBytes int, patterns []*regexp.Regexp) int {
+	for _, re := range patterns {
+		for _, m := range re.FindAllStringIndex(buf, -1) {
+			start, end := m[0], m[1]
+			if start >= emitEnd || end <= emitEnd {
+				continue
+			}
+			if end == len(buf) && len(buf) < maxBufBytes {
+				emitEnd = min(emitEnd, start)
+			} else if end > emitEnd {
+				emitEnd = end
+			}
+		}
+	}
+	return emitEnd
+}
+
+func adjustEmitEndForBlockedPatterns(buf string, emitEnd, maxBufBytes int, patterns []*regexp.Regexp) (int, bool) {
+	atCap := len(buf) >= maxBufBytes
+	for _, re := range patterns {
+		for _, m := range re.FindAllStringIndex(buf, -1) {
+			start, end := m[0], m[1]
+			if start >= emitEnd || end <= emitEnd {
+				continue
+			}
+			if end == len(buf) {
+				if atCap {
+					return 0, true
+				}
+				emitEnd = min(emitEnd, start)
+			} else if end > emitEnd {
+				emitEnd = end
+			}
+		}
+	}
+	return emitEnd, false
+}
+
+func (r *StreamRedactor) adjustEmitEndForKeywords(emitEnd int) int {
+	if r.pol == nil || len(r.pol.BlockedKeywords) == 0 {
+		return emitEnd
+	}
+	lowerBuf := strings.ToLower(r.buf)
+	if len(lowerBuf) != len(r.buf) {
+		return emitEnd
+	}
+	for _, kw := range r.pol.BlockedKeywords {
+		kwLower := strings.ToLower(strings.TrimSpace(kw))
+		if kwLower == "" {
+			continue
+		}
+		searchFrom := 0
+		for searchFrom < len(lowerBuf) {
+			idx := strings.Index(lowerBuf[searchFrom:], kwLower)
+			if idx < 0 {
+				break
+			}
+			start := searchFrom + idx
+			end := start + len(kwLower)
+			if start < emitEnd && end > emitEnd {
+				if end == len(r.buf) && len(r.buf) < r.maxBufBytes {
+					emitEnd = start
+				} else if end > emitEnd {
+					emitEnd = end
+				}
+			}
+			searchFrom = end
+		}
+	}
 	return emitEnd
 }
 

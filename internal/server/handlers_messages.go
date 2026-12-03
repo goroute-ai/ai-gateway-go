@@ -424,7 +424,6 @@ func (s *GatewayServer) streamAnthropicMessages(
 		fmt.Fprintf(w, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n")
 		flusher.Flush()
 	}
-	startSSE()
 
 	var outputTokens int
 	var winningDep *domain.Deployment
@@ -433,6 +432,7 @@ func (s *GatewayServer) streamAnthropicMessages(
 		if txt == "" {
 			return
 		}
+		startSSE()
 		outputTokens++
 		deltaBytes, _ := json.Marshal(map[string]any{
 			"type":  "content_block_delta",
@@ -450,17 +450,33 @@ func (s *GatewayServer) streamAnthropicMessages(
 		if chunk == nil {
 			return nil
 		}
-		startSSE()
 		c := cloneSingleStreamChunk(*chunk)
 		for i := range c.Choices {
-			if c.Choices[i].Delta.Content != "" {
-				txt, procErr := streamSession.ProcessText(r.Context(), c.Choices[i].Delta.Content)
+			ch := &c.Choices[i]
+			if ch.Delta.Content != "" {
+				txt, procErr := streamSession.ProcessField(r.Context(), ch.Index, streamFieldContent, -1, ch.Delta.Content)
 				if procErr != nil {
 					return procErr
 				}
-				c.Choices[i].Delta.Content = txt
+				ch.Delta.Content = txt
 				if txt != "" {
 					emitDelta(txt)
+				}
+			}
+			if ch.Delta.ReasoningContent != "" {
+				if _, procErr := streamSession.ProcessField(r.Context(), ch.Index, streamFieldReasoning, -1, ch.Delta.ReasoningContent); procErr != nil {
+					return procErr
+				}
+			}
+			for j, tc := range ch.Delta.ToolCalls {
+				tcIdx := j
+				if tc.Index != nil {
+					tcIdx = *tc.Index
+				}
+				if tc.Function.Arguments != "" {
+					if _, procErr := streamSession.ProcessField(r.Context(), ch.Index, streamFieldToolArgs, tcIdx, tc.Function.Arguments); procErr != nil {
+						return procErr
+					}
 				}
 			}
 		}
@@ -475,7 +491,7 @@ func (s *GatewayServer) streamAnthropicMessages(
 		quotaSettlement.selectedDep = dep
 		setPreStreamSelectedHeaders(w, dep, streamSession.SSEStarted())
 	})
-	flushDelta, flushErr := streamSession.Flush(r.Context(), err)
+	flushDeltas, flushErr := streamSession.FlushAll(r.Context(), err)
 	if err == nil && flushErr != nil {
 		err = flushErr
 	}
@@ -528,8 +544,10 @@ func (s *GatewayServer) streamAnthropicMessages(
 		return
 	}
 	startSSE()
-	if flushDelta != "" {
-		emitDelta(flushDelta)
+	for _, fd := range flushDeltas {
+		if fd.Field == streamFieldContent && fd.Text != "" {
+			emitDelta(fd.Text)
+		}
 	}
 
 	totalTokens := estTokens + outputTokens

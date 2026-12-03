@@ -587,16 +587,12 @@ func (s *GatewayServer) handleChatCompletionsStream(
 		}
 		c := cloneSingleStreamChunk(*chunk)
 		if len(c.Choices) > 0 {
-			delta := &c.Choices[0].Delta
-			if delta.Content != "" {
-				processed, procErr := streamSession.ProcessText(r.Context(), delta.Content)
-				if procErr != nil {
-					return procErr
-				}
-				delta.Content = processed
-				if delta.Content == "" && delta.ReasoningContent == "" && len(delta.ToolCalls) == 0 && c.Choices[0].FinishReason == nil && c.Usage == nil {
-					return nil
-				}
+			hasSignal, procErr := streamSession.ProcessChunk(r.Context(), &c)
+			if procErr != nil {
+				return procErr
+			}
+			if !hasSignal {
+				return nil
 			}
 			if err := flushStreamGuardrailBeforeFinish(r.Context(), streamSession, sseWriter, &c, "assistant"); err != nil {
 				return err
@@ -630,7 +626,7 @@ func (s *GatewayServer) handleChatCompletionsStream(
 	} else {
 		usage, meta, err = s.reliability.ExecuteStream(upstreamCtx, idCtx, chatReq, writeChunk, onSelected)
 	}
-	streamFlushRem, flushErr := streamSession.Flush(r.Context(), err)
+	streamFlushDeltas, flushErr := streamSession.FlushAll(r.Context(), err)
 	if err == nil && flushErr != nil {
 		err = flushErr
 	}
@@ -640,7 +636,7 @@ func (s *GatewayServer) handleChatCompletionsStream(
 		guardrailRedacted = true
 	}
 	streamGuardrailBlocked := streamSession.Blocked()
-	legacyStreamBlocked := streamSession.redactor != nil && streamSession.redactor.Blocked()
+	legacyStreamBlocked := streamSession.LegacyRedactorBlocked()
 	var streamTTFT time.Duration
 	if meta != nil && meta.TTFTMs > 0 {
 		streamTTFT = time.Duration(meta.TTFTMs) * time.Millisecond
@@ -657,18 +653,8 @@ func (s *GatewayServer) handleChatCompletionsStream(
 		s.handleChatStreamError(w, sseWriter, chatReq.Model, meta, err, streamGuardrailBlocked, guardrailRedacted, legacyStreamBlocked)
 		return
 	}
-	if streamFlushRem != "" {
-		flushChunk := domain.CanonicalStreamChunk{
-			ID:      "chatcmpl-" + reqID,
-			Object:  "chat.completion.chunk",
-			Created: time.Now().Unix(),
-			Model:   chatReq.Model,
-			Choices: []domain.CanonicalStreamChoice{{
-				Index: 0,
-				Delta: domain.CanonicalStreamDelta{Role: "assistant", Content: streamFlushRem},
-			}},
-		}
-		if writeErr := sseWriter.WriteChunk(&flushChunk); writeErr != nil {
+	if len(streamFlushDeltas) > 0 {
+		if writeErr := writeStreamFlushDeltas(sseWriter, streamSession, "chatcmpl-"+reqID, "chat.completion.chunk", time.Now().Unix(), chatReq.Model, "assistant", streamFlushDeltas); writeErr != nil {
 			quotaSettlement.dispatchErr = writeErr
 			_ = sseWriter.WriteError(writeErr)
 			return
