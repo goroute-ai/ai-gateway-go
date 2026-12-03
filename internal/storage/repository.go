@@ -136,15 +136,27 @@ type KEKRotationBatch struct {
 	A2AAgents         []*domain.A2AAgent
 	Guardrails        []*domain.GuardrailDefinition
 	StagedVirtualKeys []*domain.VirtualKey
+	OperatorSessions  []*domain.OperatorSession
+	MCPUserCreds      []*domain.MCPUserCredential
+	A2APushConfigs    []*domain.A2APushNotificationConfig
+
+	// Optional authoritative kek_state metadata persisted atomically inside the
+	// rotation transaction when ActiveFingerprint is non-empty.
+	ActiveFingerprint string
+	RotatedBy         string
 }
 
 // KEKRotationSummary reports counts of entities updated during a transactional KEK rotation.
 type KEKRotationSummary struct {
-	CredentialsRewrapped       int `json:"credentials_rewrapped"`
-	MCPServersRewrapped        int `json:"mcp_servers_rewrapped"`
-	A2AAgentsRewrapped         int `json:"a2a_agents_rewrapped"`
-	GuardrailsRewrapped        int `json:"guardrails_rewrapped"`
-	StagedVirtualKeysRewrapped int `json:"staged_virtual_keys_rewrapped"`
+	CredentialsRewrapped       int              `json:"credentials_rewrapped"`
+	MCPServersRewrapped        int              `json:"mcp_servers_rewrapped"`
+	A2AAgentsRewrapped         int              `json:"a2a_agents_rewrapped"`
+	GuardrailsRewrapped        int              `json:"guardrails_rewrapped"`
+	StagedVirtualKeysRewrapped int              `json:"staged_virtual_keys_rewrapped"`
+	OperatorSessionsRewrapped  int              `json:"operator_sessions_rewrapped"`
+	MCPUserCredsRewrapped      int              `json:"mcp_user_creds_rewrapped"`
+	A2APushConfigsRewrapped    int              `json:"a2a_push_configs_rewrapped"`
+	KEKState                   *domain.KEKState `json:"-"`
 }
 
 // KEKRotationRepository atomically loads, locks, re-wraps, and commits DEKs under a single transaction.

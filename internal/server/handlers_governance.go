@@ -1163,186 +1163,60 @@ func (s *GatewayServer) handleAdminRotateKEK(w http.ResponseWriter, r *http.Requ
 		})
 	}
 
+	actorID := "platform_admin"
+	if op != nil && op.ActorID != "" {
+		actorID = op.ActorID
+	}
+
 	var rotSummary storage.KEKRotationSummary
 	if txRepo, ok := s.repo.(storage.KEKRotationRepository); ok && txRepo != nil {
 		var txErr error
 		rotSummary, txErr = txRepo.RotateKEKsTransactionally(r.Context(), func(batch storage.KEKRotationBatch) (storage.KEKRotationBatch, error) {
-			var out storage.KEKRotationBatch
-			for _, cred := range batch.Credentials {
-				if cred == nil || len(cred.EncryptedDEK) == 0 {
-					continue
-				}
-				rotated, rErr := s.vault.ReWrapCredential(cred, newVault)
-				if rErr != nil {
-					return out, &domain.GatewayError{StatusCode: http.StatusInternalServerError, Type: domain.ErrorTypeServer, Code: "kek_rewrap_failed", Message: fmt.Sprintf("re-wrap credential %s: %v", cred.ID, rErr)}
-				}
-				out.Credentials = append(out.Credentials, rotated)
-			}
-			for _, srv := range batch.MCPServers {
-				if srv == nil || strings.TrimSpace(srv.EncryptedAuthDEK) == "" {
-					continue
-				}
-				newDEK, rErr := s.vault.ReWrapString(srv.EncryptedAuthDEK, newVault)
-				if rErr != nil {
-					return out, &domain.GatewayError{StatusCode: http.StatusInternalServerError, Type: domain.ErrorTypeServer, Code: "kek_rewrap_failed", Message: fmt.Sprintf("re-wrap MCP server %s DEK: %v", srv.ID, rErr)}
-				}
-				cp := *srv
-				cp.EncryptedAuthDEK = newDEK
-				out.MCPServers = append(out.MCPServers, &cp)
-			}
-			for _, ag := range batch.A2AAgents {
-				if ag == nil || strings.TrimSpace(ag.EncryptedAuthDEK) == "" {
-					continue
-				}
-				newDEK, rErr := s.vault.ReWrapString(ag.EncryptedAuthDEK, newVault)
-				if rErr != nil {
-					return out, &domain.GatewayError{StatusCode: http.StatusInternalServerError, Type: domain.ErrorTypeServer, Code: "kek_rewrap_failed", Message: fmt.Sprintf("re-wrap A2A agent %s DEK: %v", ag.ID, rErr)}
-				}
-				cp := *ag
-				cp.EncryptedAuthDEK = newDEK
-				out.A2AAgents = append(out.A2AAgents, &cp)
-			}
-			for _, gd := range batch.Guardrails {
-				if gd == nil || strings.TrimSpace(gd.EncryptedDEK) == "" {
-					continue
-				}
-				newDEK, rErr := s.vault.ReWrapString(gd.EncryptedDEK, newVault)
-				if rErr != nil {
-					return out, &domain.GatewayError{StatusCode: http.StatusInternalServerError, Type: domain.ErrorTypeServer, Code: "kek_rewrap_failed", Message: fmt.Sprintf("re-wrap guardrail definition %s DEK: %v", gd.ID, rErr)}
-				}
-				cp := *gd
-				cp.EncryptedDEK = newDEK
-				out.Guardrails = append(out.Guardrails, &cp)
-			}
-			for _, vk := range batch.StagedVirtualKeys {
-				if vk == nil || strings.TrimSpace(vk.StagedKeyDEK) == "" {
-					continue
-				}
-				newDEK, rErr := s.vault.ReWrapString(vk.StagedKeyDEK, newVault)
-				if rErr != nil {
-					return out, &domain.GatewayError{StatusCode: http.StatusInternalServerError, Type: domain.ErrorTypeServer, Code: "kek_rewrap_failed", Message: fmt.Sprintf("re-wrap virtual key %s staged DEK: %v", vk.ID, rErr)}
-				}
-				cp := *vk
-				cp.StagedKeyDEK = newDEK
-				out.StagedVirtualKeys = append(out.StagedVirtualKeys, &cp)
-			}
-			return out, nil
+			return s.rewrapKEKBatch(batch, newVault, candidateFP, actorID)
 		})
 		if txErr != nil {
 			domain.WriteHTTPError(w, txErr)
 			return
 		}
 	} else {
-		orgs, err := s.repo.ListOrganizations(r.Context())
-		if err != nil {
-			domain.WriteHTTPError(w, err)
+		var nonTxErr error
+		rotSummary, nonTxErr = s.rotateKEKsNonTransactional(r.Context(), newVault)
+		if nonTxErr != nil {
+			domain.WriteHTTPError(w, nonTxErr)
 			return
 		}
-		for _, org := range orgs {
-			if org == nil {
-				continue
-			}
-			creds, _ := s.repo.ListProviderCredentials(r.Context(), org.ID)
-			for _, cred := range creds {
-				if cred == nil || len(cred.EncryptedDEK) == 0 {
-					continue
-				}
-				rotated, rErr := s.vault.ReWrapCredential(cred, newVault)
-				if rErr != nil {
-					domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusInternalServerError, Type: domain.ErrorTypeServer, Code: "kek_rewrap_failed", Message: fmt.Sprintf("re-wrap credential %s: %v", cred.ID, rErr)})
-					return
-				}
-				if uErr := s.repo.UpdateProviderCredential(r.Context(), rotated); uErr != nil {
-					domain.WriteHTTPError(w, uErr)
-					return
-				}
-				rotSummary.CredentialsRewrapped++
-			}
-			servers, _ := s.repo.ListMCPServers(r.Context(), org.ID)
-			for _, srv := range servers {
-				if srv == nil || strings.TrimSpace(srv.EncryptedAuthDEK) == "" {
-					continue
-				}
-				newDEK, rErr := s.vault.ReWrapString(srv.EncryptedAuthDEK, newVault)
-				if rErr != nil {
-					domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusInternalServerError, Type: domain.ErrorTypeServer, Code: "kek_rewrap_failed", Message: fmt.Sprintf("re-wrap MCP server %s DEK: %v", srv.ID, rErr)})
-					return
-				}
-				cp := *srv
-				cp.EncryptedAuthDEK = newDEK
-				if uErr := s.repo.UpdateMCPServer(r.Context(), &cp); uErr != nil {
-					domain.WriteHTTPError(w, uErr)
-					return
-				}
-				rotSummary.MCPServersRewrapped++
-			}
-			agents, _ := s.repo.ListA2AAgents(r.Context(), org.ID)
-			for _, ag := range agents {
-				if ag == nil || strings.TrimSpace(ag.EncryptedAuthDEK) == "" {
-					continue
-				}
-				newDEK, rErr := s.vault.ReWrapString(ag.EncryptedAuthDEK, newVault)
-				if rErr != nil {
-					domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusInternalServerError, Type: domain.ErrorTypeServer, Code: "kek_rewrap_failed", Message: fmt.Sprintf("re-wrap A2A agent %s DEK: %v", ag.ID, rErr)})
-					return
-				}
-				cp := *ag
-				cp.EncryptedAuthDEK = newDEK
-				if uErr := s.repo.UpdateA2AAgent(r.Context(), &cp); uErr != nil {
-					domain.WriteHTTPError(w, uErr)
-					return
-				}
-				rotSummary.A2AAgentsRewrapped++
-			}
-			grDefs, _ := s.repo.ListGuardrailDefinitions(r.Context(), org.ID, false)
-			for _, gd := range grDefs {
-				if gd == nil || strings.TrimSpace(gd.EncryptedDEK) == "" {
-					continue
-				}
-				newDEK, rErr := s.vault.ReWrapString(gd.EncryptedDEK, newVault)
-				if rErr != nil {
-					domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusInternalServerError, Type: domain.ErrorTypeServer, Code: "kek_rewrap_failed", Message: fmt.Sprintf("re-wrap guardrail definition %s DEK: %v", gd.ID, rErr)})
-					return
-				}
-				cp := *gd
-				cp.EncryptedDEK = newDEK
-				if uErr := s.repo.UpdateGuardrailDefinition(r.Context(), &cp); uErr != nil {
-					domain.WriteHTTPError(w, uErr)
-					return
-				}
-				rotSummary.GuardrailsRewrapped++
-			}
-			vks, _ := s.repo.ListVirtualKeys(r.Context(), org.ID)
-			for _, vk := range vks {
-				if vk == nil || strings.TrimSpace(vk.StagedKeyDEK) == "" {
-					continue
-				}
-				newDEK, rErr := s.vault.ReWrapString(vk.StagedKeyDEK, newVault)
-				if rErr != nil {
-					domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusInternalServerError, Type: domain.ErrorTypeServer, Code: "kek_rewrap_failed", Message: fmt.Sprintf("re-wrap virtual key %s staged DEK: %v", vk.ID, rErr)})
-					return
-				}
-				cp := *vk
-				cp.StagedKeyDEK = newDEK
-				if uErr := s.repo.UpdateVirtualKey(r.Context(), &cp); uErr != nil {
-					domain.WriteHTTPError(w, uErr)
-					return
-				}
-				rotSummary.StagedVirtualKeysRewrapped++
-			}
+	}
+
+	// Ensure authoritative kek_state is durably persisted BEFORE promoting the local KEK
+	// or returning HTTP 200; fail closed on any persistence error.
+	kekState := rotSummary.KEKState
+	if kekState == nil {
+		var stateErr error
+		kekState, stateErr = auth.RecordAuthoritativeKEKState(r.Context(), s.repo, candidateFP, actorID)
+		if stateErr != nil {
+			domain.WriteHTTPError(w, &domain.GatewayError{
+				StatusCode: http.StatusInternalServerError,
+				Type:       domain.ErrorTypeServer,
+				Code:       "kek_state_persist_failed",
+				Message:    fmt.Sprintf("failed to persist authoritative KEK state: %v", stateErr),
+			})
+			return
 		}
+	}
+
+	if s.sessionMgr != nil {
+		localCount, localErr := s.sessionMgr.ReWrapLocalSessions(s.vault, newVault)
+		if localErr != nil {
+			domain.WriteHTTPError(w, kekRewrapError(localErr.Error()))
+			return
+		}
+		rotSummary.OperatorSessionsRewrapped += localCount
 	}
 
 	if err := s.vault.PromoteKEK(newVault); err != nil {
 		domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusInternalServerError, Type: domain.ErrorTypeServer, Code: "kek_promote_failed", Message: err.Error()})
 		return
 	}
-
-	actorID := "platform_admin"
-	if op != nil && op.ActorID != "" {
-		actorID = op.ActorID
-	}
-	kekState, _ := auth.RecordAuthoritativeKEKState(r.Context(), s.repo, candidateFP, actorID)
 
 	podID := ""
 	if s.keyRotation != nil {
@@ -1370,6 +1244,9 @@ func (s *GatewayServer) handleAdminRotateKEK(w http.ResponseWriter, r *http.Requ
 		"a2a_agents_rewrapped":          rotSummary.A2AAgentsRewrapped,
 		"guardrails_rewrapped":          rotSummary.GuardrailsRewrapped,
 		"staged_virtual_keys_rewrapped": rotSummary.StagedVirtualKeysRewrapped,
+		"operator_sessions_rewrapped":   rotSummary.OperatorSessionsRewrapped,
+		"mcp_user_creds_rewrapped":      rotSummary.MCPUserCredsRewrapped,
+		"a2a_push_configs_rewrapped":    rotSummary.A2APushConfigsRewrapped,
 		"source_pod":                    podID,
 		"active_fingerprint":            candidateFP,
 		"kek_version":                   kekVersion,
@@ -1384,6 +1261,239 @@ func (s *GatewayServer) handleAdminRotateKEK(w http.ResponseWriter, r *http.Requ
 		"rewrapped":          summary,
 		"multi_pod_notice":   "Database DEKs rotated atomically and active KEK fingerprint broadcast to peers; unstaged peers drain via /readyz until updated.",
 	})
+}
+
+const errCodeKEKRewrapFailed = "kek_rewrap_failed"
+
+func kekRewrapError(msg string) *domain.GatewayError {
+	return &domain.GatewayError{
+		StatusCode: http.StatusInternalServerError,
+		Type:       domain.ErrorTypeServer,
+		Code:       errCodeKEKRewrapFailed,
+		Message:    msg,
+	}
+}
+
+func (s *GatewayServer) rewrapKEKBatch(batch storage.KEKRotationBatch, newVault *auth.Vault, candidateFP, actorID string) (storage.KEKRotationBatch, error) {
+	out := storage.KEKRotationBatch{
+		ActiveFingerprint: candidateFP,
+		RotatedBy:         actorID,
+	}
+	if err := s.rewrapKEKCoreResources(batch, newVault, &out); err != nil {
+		return out, err
+	}
+	if err := s.rewrapKEKSessionAndProtocolSecrets(batch, newVault, &out); err != nil {
+		return out, err
+	}
+	return out, nil
+}
+
+func (s *GatewayServer) rewrapKEKCoreResources(batch storage.KEKRotationBatch, newVault *auth.Vault, out *storage.KEKRotationBatch) error {
+	for _, cred := range batch.Credentials {
+		if cred == nil || len(cred.EncryptedDEK) == 0 {
+			continue
+		}
+		rotated, rErr := s.vault.ReWrapCredential(cred, newVault)
+		if rErr != nil {
+			return kekRewrapError(fmt.Sprintf("re-wrap credential %s: %v", cred.ID, rErr))
+		}
+		out.Credentials = append(out.Credentials, rotated)
+	}
+	for _, srv := range batch.MCPServers {
+		if srv == nil || strings.TrimSpace(srv.EncryptedAuthDEK) == "" {
+			continue
+		}
+		newDEK, rErr := s.vault.ReWrapString(srv.EncryptedAuthDEK, newVault)
+		if rErr != nil {
+			return kekRewrapError(fmt.Sprintf("re-wrap MCP server %s DEK: %v", srv.ID, rErr))
+		}
+		cp := *srv
+		cp.EncryptedAuthDEK = newDEK
+		out.MCPServers = append(out.MCPServers, &cp)
+	}
+	for _, ag := range batch.A2AAgents {
+		if ag == nil || strings.TrimSpace(ag.EncryptedAuthDEK) == "" {
+			continue
+		}
+		newDEK, rErr := s.vault.ReWrapString(ag.EncryptedAuthDEK, newVault)
+		if rErr != nil {
+			return kekRewrapError(fmt.Sprintf("re-wrap A2A agent %s DEK: %v", ag.ID, rErr))
+		}
+		cp := *ag
+		cp.EncryptedAuthDEK = newDEK
+		out.A2AAgents = append(out.A2AAgents, &cp)
+	}
+	for _, gd := range batch.Guardrails {
+		if gd == nil || strings.TrimSpace(gd.EncryptedDEK) == "" {
+			continue
+		}
+		newDEK, rErr := s.vault.ReWrapString(gd.EncryptedDEK, newVault)
+		if rErr != nil {
+			return kekRewrapError(fmt.Sprintf("re-wrap guardrail definition %s DEK: %v", gd.ID, rErr))
+		}
+		cp := *gd
+		cp.EncryptedDEK = newDEK
+		out.Guardrails = append(out.Guardrails, &cp)
+	}
+	return nil
+}
+
+func (s *GatewayServer) rewrapKEKSessionAndProtocolSecrets(batch storage.KEKRotationBatch, newVault *auth.Vault, out *storage.KEKRotationBatch) error {
+	for _, vk := range batch.StagedVirtualKeys {
+		if vk == nil || strings.TrimSpace(vk.StagedKeyDEK) == "" {
+			continue
+		}
+		newDEK, rErr := s.vault.ReWrapString(vk.StagedKeyDEK, newVault)
+		if rErr != nil {
+			return kekRewrapError(fmt.Sprintf("re-wrap virtual key %s staged DEK: %v", vk.ID, rErr))
+		}
+		cp := *vk
+		cp.StagedKeyDEK = newDEK
+		out.StagedVirtualKeys = append(out.StagedVirtualKeys, &cp)
+	}
+	for _, sess := range batch.OperatorSessions {
+		if sess == nil || strings.TrimSpace(sess.EncryptedIDTokenDEK) == "" {
+			continue
+		}
+		newDEK, rErr := s.vault.ReWrapString(sess.EncryptedIDTokenDEK, newVault)
+		if rErr != nil {
+			return kekRewrapError(fmt.Sprintf("re-wrap operator session %s DEK: %v", sess.ID, rErr))
+		}
+		cp := *sess
+		cp.EncryptedIDTokenDEK = newDEK
+		out.OperatorSessions = append(out.OperatorSessions, &cp)
+	}
+	for _, cred := range batch.MCPUserCreds {
+		if cred == nil || strings.TrimSpace(cred.EncryptedDEK) == "" {
+			continue
+		}
+		newDEK, rErr := s.vault.ReWrapString(cred.EncryptedDEK, newVault)
+		if rErr != nil {
+			return kekRewrapError(fmt.Sprintf("re-wrap MCP user credential %s DEK: %v", cred.ID, rErr))
+		}
+		cp := *cred
+		cp.EncryptedDEK = newDEK
+		out.MCPUserCreds = append(out.MCPUserCreds, &cp)
+	}
+	for _, cfg := range batch.A2APushConfigs {
+		if cfg == nil || !strings.HasPrefix(strings.TrimSpace(cfg.AuthToken), "vault:") {
+			continue
+		}
+		newToken, rErr := s.vault.ReWrapVaultToken(cfg.AuthToken, newVault)
+		if rErr != nil {
+			return kekRewrapError(fmt.Sprintf("re-wrap A2A push config %s token: %v", cfg.ID, rErr))
+		}
+		cp := *cfg
+		cp.AuthToken = newToken
+		out.A2APushConfigs = append(out.A2APushConfigs, &cp)
+	}
+	return nil
+}
+
+func (s *GatewayServer) rotateKEKsNonTransactional(ctx context.Context, newVault *auth.Vault) (storage.KEKRotationSummary, error) {
+	var rotSummary storage.KEKRotationSummary
+	orgs, err := s.repo.ListOrganizations(ctx)
+	if err != nil {
+		return rotSummary, err
+	}
+	for _, org := range orgs {
+		if org == nil {
+			continue
+		}
+		if err := s.rotateOrgCoreKEKsNonTx(ctx, org.ID, newVault, &rotSummary); err != nil {
+			return rotSummary, err
+		}
+		if err := s.rotateOrgGovernanceKEKsNonTx(ctx, org.ID, newVault, &rotSummary); err != nil {
+			return rotSummary, err
+		}
+	}
+	return rotSummary, nil
+}
+
+func (s *GatewayServer) rotateOrgCoreKEKsNonTx(ctx context.Context, orgID string, newVault *auth.Vault, rotSummary *storage.KEKRotationSummary) error {
+	creds, _ := s.repo.ListProviderCredentials(ctx, orgID)
+	for _, cred := range creds {
+		if cred == nil || len(cred.EncryptedDEK) == 0 {
+			continue
+		}
+		rotated, rErr := s.vault.ReWrapCredential(cred, newVault)
+		if rErr != nil {
+			return kekRewrapError(fmt.Sprintf("re-wrap credential %s: %v", cred.ID, rErr))
+		}
+		if uErr := s.repo.UpdateProviderCredential(ctx, rotated); uErr != nil {
+			return uErr
+		}
+		rotSummary.CredentialsRewrapped++
+	}
+	servers, _ := s.repo.ListMCPServers(ctx, orgID)
+	for _, srv := range servers {
+		if srv == nil || strings.TrimSpace(srv.EncryptedAuthDEK) == "" {
+			continue
+		}
+		newDEK, rErr := s.vault.ReWrapString(srv.EncryptedAuthDEK, newVault)
+		if rErr != nil {
+			return kekRewrapError(fmt.Sprintf("re-wrap MCP server %s DEK: %v", srv.ID, rErr))
+		}
+		cp := *srv
+		cp.EncryptedAuthDEK = newDEK
+		if uErr := s.repo.UpdateMCPServer(ctx, &cp); uErr != nil {
+			return uErr
+		}
+		rotSummary.MCPServersRewrapped++
+	}
+	agents, _ := s.repo.ListA2AAgents(ctx, orgID)
+	for _, ag := range agents {
+		if ag == nil || strings.TrimSpace(ag.EncryptedAuthDEK) == "" {
+			continue
+		}
+		newDEK, rErr := s.vault.ReWrapString(ag.EncryptedAuthDEK, newVault)
+		if rErr != nil {
+			return kekRewrapError(fmt.Sprintf("re-wrap A2A agent %s DEK: %v", ag.ID, rErr))
+		}
+		cp := *ag
+		cp.EncryptedAuthDEK = newDEK
+		if uErr := s.repo.UpdateA2AAgent(ctx, &cp); uErr != nil {
+			return uErr
+		}
+		rotSummary.A2AAgentsRewrapped++
+	}
+	return nil
+}
+
+func (s *GatewayServer) rotateOrgGovernanceKEKsNonTx(ctx context.Context, orgID string, newVault *auth.Vault, rotSummary *storage.KEKRotationSummary) error {
+	grDefs, _ := s.repo.ListGuardrailDefinitions(ctx, orgID, false)
+	for _, gd := range grDefs {
+		if gd == nil || strings.TrimSpace(gd.EncryptedDEK) == "" {
+			continue
+		}
+		newDEK, rErr := s.vault.ReWrapString(gd.EncryptedDEK, newVault)
+		if rErr != nil {
+			return kekRewrapError(fmt.Sprintf("re-wrap guardrail definition %s DEK: %v", gd.ID, rErr))
+		}
+		cp := *gd
+		cp.EncryptedDEK = newDEK
+		if uErr := s.repo.UpdateGuardrailDefinition(ctx, &cp); uErr != nil {
+			return uErr
+		}
+		rotSummary.GuardrailsRewrapped++
+	}
+	vks, _ := s.repo.ListVirtualKeys(ctx, orgID)
+	for _, vk := range vks {
+		if vk == nil || strings.TrimSpace(vk.StagedKeyDEK) == "" {
+			continue
+		}
+		newDEK, rErr := s.vault.ReWrapString(vk.StagedKeyDEK, newVault)
+		if rErr != nil {
+			return kekRewrapError(fmt.Sprintf("re-wrap virtual key %s staged DEK: %v", vk.ID, rErr))
+		}
+		cp := *vk
+		cp.StagedKeyDEK = newDEK
+		if uErr := s.repo.UpdateVirtualKey(ctx, &cp); uErr != nil {
+			return uErr
+		}
+		rotSummary.StagedVirtualKeysRewrapped++
+	}
+	return nil
 }
 
 // --- Governed Developer Self-Service Key Endpoints (/v1/self/keys) ---

@@ -699,128 +699,336 @@ func (p *PostgresRepository) RotateKEKsTransactionally(ctx context.Context, rewr
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	var batch KEKRotationBatch
-
-	credRows, err := tx.Query(ctx, `SELECT `+providerCredentialSelectCols+` FROM provider_credentials WHERE length(encrypted_dek) > 0 ORDER BY id ASC FOR UPDATE`)
+	batch, err := loadKEKRotationBatchTx(ctx, tx)
 	if err != nil {
 		return summary, err
 	}
-	for credRows.Next() {
-		c, sErr := scanProviderCredential(credRows)
-		if sErr != nil {
-			credRows.Close()
-			return summary, sErr
-		}
-		batch.Credentials = append(batch.Credentials, c)
-	}
-	if rErr := credRows.Err(); rErr != nil {
-		credRows.Close()
-		return summary, rErr
-	}
-	credRows.Close()
-
-	mcpRows, err := tx.Query(ctx, `
-		SELECT id, org_id, name, slug, protocol_version, transport_type, endpoint_url,
-		       config_version, auth_type, encrypted_auth_secret, encrypted_auth_dek,
-		       static_headers, oauth2_endpoint, oauth2_client_id, oauth2_scopes,
-		       pinned_tool_hash, rpm_limit, is_active, created_at, updated_at
-		FROM mcp_servers WHERE encrypted_auth_dek <> '' ORDER BY id ASC FOR UPDATE`)
-	if err != nil {
-		return summary, err
-	}
-	for mcpRows.Next() {
-		var s domain.MCPServer
-		var headersJSON []byte
-		if sErr := mcpRows.Scan(
-			&s.ID, &s.OrgID, &s.Name, &s.Slug, &s.ProtocolVersion, &s.TransportType, &s.EndpointURL,
-			&s.ConfigVersion, &s.AuthType, &s.EncryptedAuthSecret, &s.EncryptedAuthDEK,
-			&headersJSON, &s.OAuth2Endpoint, &s.OAuth2ClientID, &s.OAuth2Scopes,
-			&s.PinnedToolHash, &s.RPMLimit, &s.IsActive, &s.CreatedAt, &s.UpdatedAt,
-		); sErr != nil {
-			mcpRows.Close()
-			return summary, sErr
-		}
-		if len(headersJSON) > 0 {
-			_ = json.Unmarshal(headersJSON, &s.StaticHeaders)
-		}
-		batch.MCPServers = append(batch.MCPServers, &s)
-	}
-	if rErr := mcpRows.Err(); rErr != nil {
-		mcpRows.Close()
-		return summary, rErr
-	}
-	mcpRows.Close()
-
-	a2aRows, err := tx.Query(ctx, `
-		SELECT id, org_id, name, slug, endpoint_url, agent_card_url, agent_card_json,
-		       task_visibility_mode, auth_type, encrypted_auth_secret, encrypted_auth_dek,
-		       max_task_iterations, max_task_budget_micros, is_active, is_killed,
-		       created_at, updated_at
-		FROM a2a_agents WHERE encrypted_auth_dek <> '' ORDER BY id ASC FOR UPDATE`)
-	if err != nil {
-		return summary, err
-	}
-	for a2aRows.Next() {
-		var a domain.A2AAgent
-		if sErr := a2aRows.Scan(
-			&a.ID, &a.OrgID, &a.Name, &a.Slug, &a.EndpointURL, &a.AgentCardURL, &a.AgentCardJSON,
-			&a.TaskVisibilityMode, &a.AuthType, &a.EncryptedAuthSecret, &a.EncryptedAuthDEK,
-			&a.MaxTaskIterations, &a.MaxTaskBudgetMicros, &a.IsActive, &a.IsKilled,
-			&a.CreatedAt, &a.UpdatedAt,
-		); sErr != nil {
-			a2aRows.Close()
-			return summary, sErr
-		}
-		batch.A2AAgents = append(batch.A2AAgents, &a)
-	}
-	if rErr := a2aRows.Err(); rErr != nil {
-		a2aRows.Close()
-		return summary, rErr
-	}
-	a2aRows.Close()
-
-	grRows, err := tx.Query(ctx, `SELECT `+guardrailDefinitionSelectCols+` FROM guardrail_definitions WHERE encrypted_dek <> '' ORDER BY id ASC FOR UPDATE`)
-	if err != nil {
-		return summary, err
-	}
-	for grRows.Next() {
-		gd, sErr := scanGuardrailDefinition(grRows)
-		if sErr != nil {
-			grRows.Close()
-			return summary, sErr
-		}
-		batch.Guardrails = append(batch.Guardrails, gd)
-	}
-	if rErr := grRows.Err(); rErr != nil {
-		grRows.Close()
-		return summary, rErr
-	}
-	grRows.Close()
-
-	vkRows, err := tx.Query(ctx, `SELECT `+virtualKeySelectCols+` FROM virtual_keys WHERE COALESCE(staged_key_dek, '') <> '' ORDER BY id ASC FOR UPDATE`)
-	if err != nil {
-		return summary, err
-	}
-	for vkRows.Next() {
-		vk, sErr := scanVirtualKey(vkRows)
-		if sErr != nil {
-			vkRows.Close()
-			return summary, sErr
-		}
-		batch.StagedVirtualKeys = append(batch.StagedVirtualKeys, vk)
-	}
-	if rErr := vkRows.Err(); rErr != nil {
-		vkRows.Close()
-		return summary, rErr
-	}
-	vkRows.Close()
 
 	updated, err := rewrap(batch)
 	if err != nil {
 		return summary, err
 	}
 
-	for _, c := range updated.Credentials {
+	summary, err = applyKEKRotationBatchTx(ctx, tx, updated)
+	if err != nil {
+		return summary, err
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return summary, err
+	}
+	p.syncKEKRotationToMem(ctx, updated)
+	return summary, nil
+}
+
+func loadKEKRotationBatchTx(ctx context.Context, tx pgx.Tx) (KEKRotationBatch, error) {
+	var batch KEKRotationBatch
+	var err error
+
+	if batch.Credentials, err = loadKEKCredentialsTx(ctx, tx); err != nil {
+		return batch, err
+	}
+	if batch.MCPServers, err = loadKEKMCPServersTx(ctx, tx); err != nil {
+		return batch, err
+	}
+	if batch.A2AAgents, err = loadKEKA2AAgentsTx(ctx, tx); err != nil {
+		return batch, err
+	}
+	if batch.Guardrails, err = loadKEKGuardrailsTx(ctx, tx); err != nil {
+		return batch, err
+	}
+	if batch.StagedVirtualKeys, err = loadKEKStagedVirtualKeysTx(ctx, tx); err != nil {
+		return batch, err
+	}
+	if batch.OperatorSessions, err = loadKEKOperatorSessionsTx(ctx, tx); err != nil {
+		return batch, err
+	}
+	if batch.MCPUserCreds, err = loadKEKMCPUserCredsTx(ctx, tx); err != nil {
+		return batch, err
+	}
+	if batch.A2APushConfigs, err = loadKEKA2APushConfigsTx(ctx, tx); err != nil {
+		return batch, err
+	}
+	return batch, nil
+}
+
+func loadKEKCredentialsTx(ctx context.Context, tx pgx.Tx) ([]*domain.ProviderCredential, error) {
+	rows, err := tx.Query(ctx, `SELECT `+providerCredentialSelectCols+` FROM provider_credentials WHERE length(encrypted_dek) > 0 ORDER BY id ASC FOR UPDATE`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*domain.ProviderCredential
+	for rows.Next() {
+		c, sErr := scanProviderCredential(rows)
+		if sErr != nil {
+			return nil, sErr
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+func loadKEKMCPServersTx(ctx context.Context, tx pgx.Tx) ([]*domain.MCPServer, error) {
+	rows, err := tx.Query(ctx, `
+		SELECT id, org_id, name, slug, protocol_version, transport_type, endpoint_url,
+		       config_version, auth_type, encrypted_auth_secret, encrypted_auth_dek,
+		       static_headers, oauth2_endpoint, oauth2_client_id, oauth2_scopes,
+		       pinned_tool_hash, rpm_limit, is_active, created_at, updated_at
+		FROM mcp_servers WHERE encrypted_auth_dek <> '' ORDER BY id ASC FOR UPDATE`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*domain.MCPServer
+	for rows.Next() {
+		var s domain.MCPServer
+		var headersJSON []byte
+		if sErr := rows.Scan(
+			&s.ID, &s.OrgID, &s.Name, &s.Slug, &s.ProtocolVersion, &s.TransportType, &s.EndpointURL,
+			&s.ConfigVersion, &s.AuthType, &s.EncryptedAuthSecret, &s.EncryptedAuthDEK,
+			&headersJSON, &s.OAuth2Endpoint, &s.OAuth2ClientID, &s.OAuth2Scopes,
+			&s.PinnedToolHash, &s.RPMLimit, &s.IsActive, &s.CreatedAt, &s.UpdatedAt,
+		); sErr != nil {
+			return nil, sErr
+		}
+		if len(headersJSON) > 0 {
+			_ = json.Unmarshal(headersJSON, &s.StaticHeaders)
+		}
+		out = append(out, &s)
+	}
+	return out, rows.Err()
+}
+
+func loadKEKA2AAgentsTx(ctx context.Context, tx pgx.Tx) ([]*domain.A2AAgent, error) {
+	rows, err := tx.Query(ctx, `
+		SELECT id, org_id, name, slug, endpoint_url, agent_card_url, agent_card_json,
+		       task_visibility_mode, auth_type, encrypted_auth_secret, encrypted_auth_dek,
+		       max_task_iterations, max_task_budget_micros, is_active, is_killed,
+		       created_at, updated_at
+		FROM a2a_agents WHERE encrypted_auth_dek <> '' ORDER BY id ASC FOR UPDATE`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*domain.A2AAgent
+	for rows.Next() {
+		var a domain.A2AAgent
+		if sErr := rows.Scan(
+			&a.ID, &a.OrgID, &a.Name, &a.Slug, &a.EndpointURL, &a.AgentCardURL, &a.AgentCardJSON,
+			&a.TaskVisibilityMode, &a.AuthType, &a.EncryptedAuthSecret, &a.EncryptedAuthDEK,
+			&a.MaxTaskIterations, &a.MaxTaskBudgetMicros, &a.IsActive, &a.IsKilled,
+			&a.CreatedAt, &a.UpdatedAt,
+		); sErr != nil {
+			return nil, sErr
+		}
+		out = append(out, &a)
+	}
+	return out, rows.Err()
+}
+
+func loadKEKGuardrailsTx(ctx context.Context, tx pgx.Tx) ([]*domain.GuardrailDefinition, error) {
+	rows, err := tx.Query(ctx, `SELECT `+guardrailDefinitionSelectCols+` FROM guardrail_definitions WHERE encrypted_dek <> '' ORDER BY id ASC FOR UPDATE`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*domain.GuardrailDefinition
+	for rows.Next() {
+		gd, sErr := scanGuardrailDefinition(rows)
+		if sErr != nil {
+			return nil, sErr
+		}
+		out = append(out, gd)
+	}
+	return out, rows.Err()
+}
+
+func loadKEKStagedVirtualKeysTx(ctx context.Context, tx pgx.Tx) ([]*domain.VirtualKey, error) {
+	rows, err := tx.Query(ctx, `SELECT `+virtualKeySelectCols+` FROM virtual_keys WHERE COALESCE(staged_key_dek, '') <> '' ORDER BY id ASC FOR UPDATE`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*domain.VirtualKey
+	for rows.Next() {
+		vk, sErr := scanVirtualKey(rows)
+		if sErr != nil {
+			return nil, sErr
+		}
+		out = append(out, vk)
+	}
+	return out, rows.Err()
+}
+
+func loadKEKOperatorSessionsTx(ctx context.Context, tx pgx.Tx) ([]*domain.OperatorSession, error) {
+	rows, err := tx.Query(ctx, `
+		SELECT id, user_id, org_id, role, provider_id, csrf_token,
+		       encrypted_id_token, encrypted_id_token_dek, expires_at, revoked_at, created_at
+		FROM operator_sessions
+		WHERE COALESCE(encrypted_id_token_dek, '') <> ''
+		ORDER BY id ASC FOR UPDATE`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*domain.OperatorSession
+	for rows.Next() {
+		var sess domain.OperatorSession
+		if sErr := rows.Scan(
+			&sess.ID, &sess.UserID, &sess.OrgID, &sess.Role, &sess.ProviderID, &sess.CSRFToken,
+			&sess.EncryptedIDToken, &sess.EncryptedIDTokenDEK, &sess.ExpiresAt, &sess.RevokedAt, &sess.CreatedAt,
+		); sErr != nil {
+			return nil, sErr
+		}
+		out = append(out, &sess)
+	}
+	return out, rows.Err()
+}
+
+func loadKEKMCPUserCredsTx(ctx context.Context, tx pgx.Tx) ([]*domain.MCPUserCredential, error) {
+	rows, err := tx.Query(ctx, `
+		SELECT id, server_id, user_id, org_id, encrypted_token, encrypted_dek, created_at, updated_at
+		FROM mcp_user_credentials
+		WHERE COALESCE(encrypted_dek, '') <> ''
+		ORDER BY id ASC FOR UPDATE`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*domain.MCPUserCredential
+	for rows.Next() {
+		var c domain.MCPUserCredential
+		if sErr := rows.Scan(
+			&c.ID, &c.ServerID, &c.UserID, &c.OrgID, &c.EncryptedToken, &c.EncryptedDEK, &c.CreatedAt, &c.UpdatedAt,
+		); sErr != nil {
+			return nil, sErr
+		}
+		out = append(out, &c)
+	}
+	return out, rows.Err()
+}
+
+func loadKEKA2APushConfigsTx(ctx context.Context, tx pgx.Tx) ([]*domain.A2APushNotificationConfig, error) {
+	rows, err := tx.Query(ctx, `
+		SELECT id, task_id, target_url, auth_token, created_at
+		FROM a2a_push_notification_configs
+		WHERE COALESCE(auth_token, '') LIKE 'vault:%'
+		ORDER BY id ASC FOR UPDATE`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*domain.A2APushNotificationConfig
+	for rows.Next() {
+		var cfg domain.A2APushNotificationConfig
+		if sErr := rows.Scan(&cfg.ID, &cfg.TaskID, &cfg.TargetURL, &cfg.AuthToken, &cfg.CreatedAt); sErr != nil {
+			return nil, sErr
+		}
+		out = append(out, &cfg)
+	}
+	return out, rows.Err()
+}
+
+func applyKEKRotationBatchTx(ctx context.Context, tx pgx.Tx, updated KEKRotationBatch) (KEKRotationSummary, error) {
+	var summary KEKRotationSummary
+	var err error
+
+	if summary.CredentialsRewrapped, err = updateKEKCredentialsTx(ctx, tx, updated.Credentials); err != nil {
+		return summary, err
+	}
+	if summary.MCPServersRewrapped, err = updateKEKStringDEKsTx(ctx, tx, `UPDATE mcp_servers SET encrypted_auth_dek = $2, config_version = config_version + 1, updated_at = NOW() WHERE id = $1`, updated.MCPServers, func(s *domain.MCPServer) (string, string) {
+		if s == nil {
+			return "", ""
+		}
+		return s.ID, s.EncryptedAuthDEK
+	}); err != nil {
+		return summary, err
+	}
+	if summary.A2AAgentsRewrapped, err = updateKEKStringDEKsTx(ctx, tx, `UPDATE a2a_agents SET encrypted_auth_dek = $2, updated_at = NOW() WHERE id = $1`, updated.A2AAgents, func(a *domain.A2AAgent) (string, string) {
+		if a == nil {
+			return "", ""
+		}
+		return a.ID, a.EncryptedAuthDEK
+	}); err != nil {
+		return summary, err
+	}
+	if summary.GuardrailsRewrapped, err = updateKEKStringDEKsTx(ctx, tx, `UPDATE guardrail_definitions SET encrypted_dek = $2, updated_at = NOW() WHERE id = $1`, updated.Guardrails, func(g *domain.GuardrailDefinition) (string, string) {
+		if g == nil {
+			return "", ""
+		}
+		return g.ID, g.EncryptedDEK
+	}); err != nil {
+		return summary, err
+	}
+	if err := applyKEKRotationSessionsAndStateTx(ctx, tx, updated, &summary); err != nil {
+		return summary, err
+	}
+	return summary, nil
+}
+
+func applyKEKRotationSessionsAndStateTx(ctx context.Context, tx pgx.Tx, updated KEKRotationBatch, summary *KEKRotationSummary) error {
+	var err error
+	if summary.StagedVirtualKeysRewrapped, err = updateKEKStringDEKsTx(ctx, tx, `UPDATE virtual_keys SET staged_key_dek = $2, updated_at = NOW() WHERE id = $1`, updated.StagedVirtualKeys, func(vk *domain.VirtualKey) (string, string) {
+		if vk == nil {
+			return "", ""
+		}
+		return vk.ID, vk.StagedKeyDEK
+	}); err != nil {
+		return err
+	}
+	if summary.OperatorSessionsRewrapped, err = updateKEKStringDEKsTx(ctx, tx, `UPDATE operator_sessions SET encrypted_id_token_dek = $2 WHERE id = $1`, updated.OperatorSessions, func(s *domain.OperatorSession) (string, string) {
+		if s == nil {
+			return "", ""
+		}
+		return s.ID, s.EncryptedIDTokenDEK
+	}); err != nil {
+		return err
+	}
+	if summary.MCPUserCredsRewrapped, err = updateKEKStringDEKsTx(ctx, tx, `UPDATE mcp_user_credentials SET encrypted_dek = $2, updated_at = NOW() WHERE id = $1`, updated.MCPUserCreds, func(c *domain.MCPUserCredential) (string, string) {
+		if c == nil {
+			return "", ""
+		}
+		return c.ID, c.EncryptedDEK
+	}); err != nil {
+		return err
+	}
+	if summary.A2APushConfigsRewrapped, err = updateKEKStringDEKsTx(ctx, tx, `UPDATE a2a_push_notification_configs SET auth_token = $2 WHERE id = $1`, updated.A2APushConfigs, func(c *domain.A2APushNotificationConfig) (string, string) {
+		if c == nil {
+			return "", ""
+		}
+		return c.ID, c.AuthToken
+	}); err != nil {
+		return err
+	}
+
+	if fp := strings.TrimSpace(updated.ActiveFingerprint); fp != "" {
+		rotatedBy := strings.TrimSpace(updated.RotatedBy)
+		if rotatedBy == "" {
+			rotatedBy = defaultKEKRotatedBy
+		}
+		var st domain.KEKState
+		if err := tx.QueryRow(ctx, `
+			INSERT INTO kek_state (id, active_fingerprint, version, rotated_at, rotated_by)
+			VALUES (1, $1, 1, NOW(), $2)
+			ON CONFLICT (id) DO UPDATE SET
+				active_fingerprint = EXCLUDED.active_fingerprint,
+				version = kek_state.version + 1,
+				rotated_at = NOW(),
+				rotated_by = EXCLUDED.rotated_by
+			RETURNING active_fingerprint, version, rotated_at, rotated_by`,
+			fp, rotatedBy,
+		).Scan(&st.ActiveFingerprint, &st.Version, &st.RotatedAt, &st.RotatedBy); err != nil {
+			return fmt.Errorf("upsert kek_state in rotation tx: %w", err)
+		}
+		summary.KEKState = &st
+	}
+	return nil
+}
+
+func updateKEKCredentialsTx(ctx context.Context, tx pgx.Tx, creds []*domain.ProviderCredential) (int, error) {
+	count := 0
+	for _, c := range creds {
 		if c == nil || c.ID == "" {
 			continue
 		}
@@ -834,70 +1042,37 @@ func (p *PostgresRepository) RotateKEKsTransactionally(ctx context.Context, rewr
 			WHERE id = $1`,
 			c.ID, c.EncryptedDEK, c.DEKNonce, kv, c.LastRotatedAt,
 		); err != nil {
-			return summary, err
+			return count, err
 		}
-		summary.CredentialsRewrapped++
+		count++
 	}
-	for _, s := range updated.MCPServers {
-		if s == nil || s.ID == "" {
-			continue
-		}
-		if _, err := tx.Exec(ctx, `
-			UPDATE mcp_servers
-			SET encrypted_auth_dek = $2, config_version = config_version + 1, updated_at = NOW()
-			WHERE id = $1`,
-			s.ID, s.EncryptedAuthDEK,
-		); err != nil {
-			return summary, err
-		}
-		summary.MCPServersRewrapped++
-	}
-	for _, a := range updated.A2AAgents {
-		if a == nil || a.ID == "" {
-			continue
-		}
-		if _, err := tx.Exec(ctx, `
-			UPDATE a2a_agents
-			SET encrypted_auth_dek = $2, updated_at = NOW()
-			WHERE id = $1`,
-			a.ID, a.EncryptedAuthDEK,
-		); err != nil {
-			return summary, err
-		}
-		summary.A2AAgentsRewrapped++
-	}
-	for _, g := range updated.Guardrails {
-		if g == nil || g.ID == "" {
-			continue
-		}
-		if _, err := tx.Exec(ctx, `
-			UPDATE guardrail_definitions
-			SET encrypted_dek = $2, updated_at = NOW()
-			WHERE id = $1`,
-			g.ID, g.EncryptedDEK,
-		); err != nil {
-			return summary, err
-		}
-		summary.GuardrailsRewrapped++
-	}
-	for _, vk := range updated.StagedVirtualKeys {
-		if vk == nil || vk.ID == "" {
-			continue
-		}
-		if _, err := tx.Exec(ctx, `
-			UPDATE virtual_keys
-			SET staged_key_dek = $2, updated_at = NOW()
-			WHERE id = $1`,
-			vk.ID, vk.StagedKeyDEK,
-		); err != nil {
-			return summary, err
-		}
-		summary.StagedVirtualKeysRewrapped++
-	}
+	return count, nil
+}
 
-	if err := tx.Commit(ctx); err != nil {
-		return summary, err
+func updateKEKStringDEKsTx[T any](ctx context.Context, tx pgx.Tx, query string, items []T, extract func(T) (string, string)) (int, error) {
+	count := 0
+	for _, item := range items {
+		id, val := extract(item)
+		if id == "" {
+			continue
+		}
+		if _, err := tx.Exec(ctx, query, id, val); err != nil {
+			return count, err
+		}
+		count++
 	}
+	return count, nil
+}
+
+func (p *PostgresRepository) syncKEKRotationToMem(ctx context.Context, updated KEKRotationBatch) {
+	if p.mem == nil {
+		return
+	}
+	p.syncKEKCoreResourcesToMem(ctx, updated)
+	p.syncKEKSessionsAndStateToMem(ctx, updated)
+}
+
+func (p *PostgresRepository) syncKEKCoreResourcesToMem(ctx context.Context, updated KEKRotationBatch) {
 	for _, vk := range updated.StagedVirtualKeys {
 		if vk != nil {
 			_ = p.mem.UpdateVirtualKey(ctx, vk)
@@ -931,7 +1106,33 @@ func (p *PostgresRepository) RotateKEKsTransactionally(ctx context.Context, rewr
 			}
 		}
 	}
-	return summary, nil
+}
+
+func (p *PostgresRepository) syncKEKSessionsAndStateToMem(ctx context.Context, updated KEKRotationBatch) {
+	p.mem.mu.Lock()
+	for _, sess := range updated.OperatorSessions {
+		if sess != nil && sess.ID != "" {
+			if existing, ok := p.mem.operatorSessions[sess.ID]; ok {
+				cp := cloneOperatorSession(existing)
+				cp.EncryptedIDTokenDEK = sess.EncryptedIDTokenDEK
+				p.mem.operatorSessions[sess.ID] = cp
+			}
+		}
+	}
+	p.mem.mu.Unlock()
+	for _, c := range updated.MCPUserCreds {
+		if c != nil {
+			_ = p.mem.SetMCPUserCredential(ctx, c)
+		}
+	}
+	for _, cfg := range updated.A2APushConfigs {
+		if cfg != nil {
+			_ = p.mem.SetA2APushNotificationConfig(ctx, cfg)
+		}
+	}
+	if fp := strings.TrimSpace(updated.ActiveFingerprint); fp != "" {
+		_, _ = p.mem.UpsertKEKState(ctx, fp, updated.RotatedBy)
+	}
 }
 
 const projectSelectCols = `id, org_id, team_id, name, description, max_budget_micros, spent_micros, rpm_limit, tpm_limit, COALESCE(allowed_models, '{}'), COALESCE(allowed_deployments, '{}'), COALESCE(allowed_routing_tags, '{}'), allowed_mcp_servers, allowed_mcp_tools, allowed_mcp_toolsets, allowed_a2a_agents, enforce_project_model_quota, is_active, created_at, updated_at`

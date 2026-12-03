@@ -90,6 +90,34 @@ func (m *SessionManager) SetVault(v *Vault) {
 	m.mu.Unlock()
 }
 
+// ReWrapLocalSessions re-wraps encrypted OIDC id_token_hint DEKs held in the
+// fallback localSessions map so in-memory sessions survive master KEK rotation.
+func (m *SessionManager) ReWrapLocalSessions(oldVault, newVault *Vault) (int, error) {
+	if m == nil || oldVault == nil || newVault == nil {
+		return 0, nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.localSessions) == 0 {
+		return 0, nil
+	}
+	updated := make(map[string]string, len(m.localSessions))
+	for id, sess := range m.localSessions {
+		if sess == nil || strings.TrimSpace(sess.EncryptedIDTokenDEK) == "" {
+			continue
+		}
+		newDEK, err := oldVault.ReWrapString(sess.EncryptedIDTokenDEK, newVault)
+		if err != nil {
+			return 0, fmt.Errorf("re-wrap local operator session %s DEK: %w", id, err)
+		}
+		updated[id] = newDEK
+	}
+	for id, newDEK := range updated {
+		m.localSessions[id].EncryptedIDTokenDEK = newDEK
+	}
+	return len(updated), nil
+}
+
 // HandleInvalidation processes cross-replica session revocation events from Redis Pub/Sub.
 func (m *SessionManager) HandleInvalidation(ev storage.InvalidationEvent) {
 	if m == nil {
