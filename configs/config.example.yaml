@@ -13,7 +13,10 @@ server:
   public_base_url: "https://gateway.example.com" # Canonical external origin for OIDC redirect/logout & CLI URLs
   host: "0.0.0.0"
   port: 8080
-  grpc_port: 0               # Optional A2A gRPC server port (0 = disabled, e.g. 9090)
+  grpc_port: 0               # Optional A2A gRPC server port (0 = disabled, e.g. 9090; requires a2a.enabled: true)
+  grpc_tls_cert_file: ""     # PEM certificate path for gRPC TLS (required when grpc_port > 0 in staging/production)
+  grpc_tls_key_file: ""      # PEM private key path for gRPC TLS (required when grpc_port > 0 in staging/production)
+  grpc_allow_insecure_dev: false # Explicit opt-in for plaintext gRPC in development only (forbidden in staging/production)
   read_timeout: 30s
   write_timeout: 300s
   idle_timeout: 120s

@@ -34,6 +34,14 @@ service:
   grpcPort: 0
   annotations: {}
 
+# Optional TLS secret for the native A2A gRPC listener (required in production when service.grpcPort > 0).
+grpcTLS:
+  enabled: false
+  secretName: ""
+  mountPath: "/etc/goroute/grpc-tls"
+  certFile: "tls.crt"
+  keyFile: "tls.key"
+
 ingress:
   enabled: false
   className: ""

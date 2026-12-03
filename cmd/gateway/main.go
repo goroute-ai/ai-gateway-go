@@ -13,7 +13,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/goroute-ai/ai-gateway-go/internal/a2a"
 	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/logger"
 	"github.com/goroute-ai/ai-gateway-go/internal/security/network"
@@ -148,17 +147,24 @@ func main() {
 	}()
 
 	var grpcSrv *grpc.Server
-	if cfg.Server.GRPCPort > 0 {
+	if cfg.A2A.Enabled && cfg.Server.GRPCPort > 0 {
 		grpcAddr := fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.GRPCPort)
+		builtGRPC, buildErr := gw.BuildGRPCServer()
+		if buildErr != nil {
+			logger.Error("Failed to configure A2A gRPC server", slog.String("addr", grpcAddr), slog.String("error", buildErr.Error()))
+			os.Exit(1)
+		}
 		lis, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", grpcAddr)
 		if err != nil {
 			logger.Error("Failed to listen for A2A gRPC server", slog.String("addr", grpcAddr), slog.String("error", err.Error()))
 			os.Exit(1)
 		}
-		grpcSrv = grpc.NewServer()
-		a2a.NewGRPCServer(gw.A2ARouter(), gw.AuthService(), gw.RBAC()).Register(grpcSrv)
+		grpcSrv = builtGRPC
 		go func() {
-			l.Info("A2A gRPC server listening", slog.String("addr", grpcAddr))
+			l.Info("A2A gRPC server listening",
+				slog.String("addr", grpcAddr),
+				slog.Bool("tls_enabled", cfg.Server.GRPCTLSCertFile != ""),
+			)
 			if err := grpcSrv.Serve(lis); err != nil {
 				errCh <- err
 			}

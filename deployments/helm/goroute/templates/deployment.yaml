@@ -58,6 +58,16 @@ spec:
             - name: {{ $key }}
               value: {{ $val | quote }}
             {{- end }}
+            {{- if gt (int .Values.service.grpcPort) 0 }}
+            - name: GATEWAY_GRPC_PORT
+              value: {{ .Values.service.grpcPort | quote }}
+            {{- end }}
+            {{- if .Values.grpcTLS.enabled }}
+            - name: GATEWAY_GRPC_TLS_CERT_FILE
+              value: "{{ .Values.grpcTLS.mountPath | default "/etc/goroute/grpc-tls" }}/{{ .Values.grpcTLS.certFile | default "tls.crt" }}"
+            - name: GATEWAY_GRPC_TLS_KEY_FILE
+              value: "{{ .Values.grpcTLS.mountPath | default "/etc/goroute/grpc-tls" }}/{{ .Values.grpcTLS.keyFile | default "tls.key" }}"
+            {{- end }}
             {{- if .Values.filesStorage.enabled }}
             - name: GATEWAY_FILE_STORAGE_DIR
               value: {{ .Values.filesStorage.mountPath | default "/var/lib/goroute/files" | quote }}
@@ -83,6 +93,11 @@ spec:
               mountPath: /etc/goroute
               readOnly: true
             {{- end }}
+            {{- if .Values.grpcTLS.enabled }}
+            - name: grpc-tls
+              mountPath: {{ .Values.grpcTLS.mountPath | default "/etc/goroute/grpc-tls" }}
+              readOnly: true
+            {{- end }}
       volumes:
         - name: tmp
           emptyDir: {}
@@ -95,6 +110,11 @@ spec:
         - name: gateway-config
           configMap:
             name: {{ include "goroute.fullname" . }}-config
+        {{- end }}
+        {{- if .Values.grpcTLS.enabled }}
+        - name: grpc-tls
+          secret:
+            secretName: {{ required "grpcTLS.secretName is required when grpcTLS.enabled=true" .Values.grpcTLS.secretName }}
         {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:

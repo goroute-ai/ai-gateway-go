@@ -3,8 +3,8 @@ package a2a
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strings"
 
@@ -24,17 +24,24 @@ import (
 // GRPCServer implements the Linux Foundation lf.a2a.v1.A2AServiceServer gRPC interface.
 type GRPCServer struct {
 	pb.UnimplementedA2AServiceServer
-	router  *RouterService
-	authSvc *auth.Service
-	rbac    *auth.RBACEngine
+	router   *RouterService
+	authSvc  *auth.Service
+	rbac     *auth.RBACEngine
+	admitter ProtocolAdmitter
 }
 
 // NewGRPCServer creates a new A2A gRPC server instance.
 func NewGRPCServer(router *RouterService, authSvc *auth.Service, rbac *auth.RBACEngine) *GRPCServer {
+	return NewGRPCServerWithAdmitter(router, authSvc, rbac, nil)
+}
+
+// NewGRPCServerWithAdmitter creates an A2A gRPC server backed by a transport-neutral ProtocolAdmitter.
+func NewGRPCServerWithAdmitter(router *RouterService, authSvc *auth.Service, rbac *auth.RBACEngine, admitter ProtocolAdmitter) *GRPCServer {
 	return &GRPCServer{
-		router:  router,
-		authSvc: authSvc,
-		rbac:    rbac,
+		router:   router,
+		authSvc:  authSvc,
+		rbac:     rbac,
+		admitter: admitter,
 	}
 }
 
@@ -43,38 +50,91 @@ func (s *GRPCServer) Register(srv grpc.ServiceRegistrar) {
 	pb.RegisterA2AServiceServer(srv, s)
 }
 
-// authenticate extracts the VirtualKey Bearer token and agent slug from gRPC metadata.
-func (s *GRPCServer) authenticate(ctx context.Context) (*domain.IdentityContext, string, error) {
-	md, ok := metadata.FromIncomingContext(ctx)
-	if !ok {
-		return nil, "", status.Error(codes.Unauthenticated, "missing grpc metadata")
+// authenticate extracts inbound gRPC metadata and runs the canonical Data Plane
+// authentication, access-rule enrichment, read-only method, delegation narrowing,
+// and client-app policies identically to HTTP DataPlaneMiddleware.
+func (s *GRPCServer) authenticate(ctx context.Context, httpMethod string) (*domain.IdentityContext, string, http.Header, error) {
+	if _, ok := metadata.FromIncomingContext(ctx); !ok {
+		return nil, "", nil, status.Error(codes.Unauthenticated, "missing grpc metadata")
 	}
+	headers := MetadataToHTTPHeaders(ctx)
+	agentSlug := strings.TrimSpace(headers.Get("X-A2a-Agent-Slug"))
 
-	authHeaders := md.Get("authorization")
-	if len(authHeaders) == 0 {
-		return nil, "", status.Error(codes.Unauthenticated, "missing authorization header in grpc metadata")
+	var (
+		idCtx *domain.IdentityContext
+		err   error
+	)
+	if s.admitter != nil {
+		idCtx, err = s.admitter.AuthenticateA2A(ctx, headers, httpMethod)
+	} else {
+		if s.authSvc == nil {
+			return nil, "", nil, status.Error(codes.Internal, "auth service not configured")
+		}
+		syntheticReq := &http.Request{
+			Method: httpMethod,
+			URL:    &url.URL{Path: "/a2a/v1/agents"},
+			Header: headers.Clone(),
+		}
+		idCtx, err = auth.AuthenticateDataPlaneRequest(ctx, s.authSvc, s.rbac, syntheticReq, false)
 	}
-
-	rawToken := strings.TrimSpace(authHeaders[0])
-	rawToken = strings.TrimPrefix(rawToken, "Bearer ")
-	rawToken = strings.TrimPrefix(rawToken, "bearer ")
-
-	if s.authSvc == nil {
-		return nil, "", status.Error(codes.Internal, "auth service not configured")
-	}
-
-	idCtx, err := s.authSvc.AuthenticateVirtualKey(ctx, rawToken)
 	if err != nil {
-		return nil, "", status.Error(codes.Unauthenticated, "invalid virtual key: "+err.Error())
+		return nil, "", nil, MapErrorToGRPC(err)
 	}
+	return idCtx, agentSlug, headers, nil
+}
 
-	agentSlug := ""
-	slugHeaders := md.Get("x-a2a-agent-slug")
-	if len(slugHeaders) > 0 {
-		agentSlug = strings.TrimSpace(slugHeaders[0])
+func (s *GRPCServer) admitOperation(ctx context.Context, idCtx *domain.IdentityContext, req AdmissionRequest) (*AdmissionLease, error) {
+	req.CheckEndpointRBAC = true
+	if s.admitter != nil {
+		lease, err := s.admitter.AuthorizeAndAcquireA2A(ctx, idCtx, req)
+		if err != nil {
+			return nil, MapErrorToGRPC(err)
+		}
+		if lease == nil {
+			return &AdmissionLease{Identity: idCtx, Release: func() {}}, nil
+		}
+		if lease.Release == nil {
+			lease.Release = func() {}
+		}
+		return lease, nil
 	}
+	if err := s.authorizeFallbackRBAC(idCtx, req); err != nil {
+		return nil, MapErrorToGRPC(err)
+	}
+	return &AdmissionLease{Identity: idCtx, Release: func() {}}, nil
+}
 
-	return idCtx, agentSlug, nil
+func (s *GRPCServer) authorizeFallbackRBAC(idCtx *domain.IdentityContext, req AdmissionRequest) error {
+	if s.rbac == nil {
+		return nil
+	}
+	if req.LogicalPath != "" {
+		if err := s.rbac.AuthorizeEndpoint(idCtx, req.LogicalPath); err != nil {
+			return err
+		}
+	}
+	if req.CheckAgentRBAC && req.AgentSlug != "" {
+		if err := s.rbac.AuthorizeA2AAgent(idCtx, req.AgentSlug); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func estimateMessageChars(msg *pb.Message) int {
+	if msg == nil {
+		return 1
+	}
+	total := 0
+	for _, p := range msg.Parts {
+		if p == nil {
+			continue
+		}
+		if txt := p.GetText(); txt != "" {
+			total += len(txt)
+		}
+	}
+	return max(1, total)
 }
 
 func (s *GRPCServer) resolveAgentSlug(ctx context.Context, idCtx *domain.IdentityContext, agentSlug, taskID string) (string, error) {
@@ -95,9 +155,12 @@ func (s *GRPCServer) resolveAgentSlug(ctx context.Context, idCtx *domain.Identit
 
 // SendMessage implements lf.a2a.v1.A2AService.SendMessage.
 func (s *GRPCServer) SendMessage(ctx context.Context, req *pb.SendMessageRequest) (*pb.SendMessageResponse, error) {
-	idCtx, agentSlug, err := s.authenticate(ctx)
+	idCtx, agentSlug, headers, err := s.authenticate(ctx, http.MethodPost)
 	if err != nil {
 		return nil, err
+	}
+	if req == nil {
+		return nil, status.Error(codes.InvalidArgument, "request is required")
 	}
 
 	if agentSlug == "" && req.Message != nil {
@@ -114,15 +177,26 @@ func (s *GRPCServer) SendMessage(ctx context.Context, req *pb.SendMessageRequest
 		return nil, status.Error(codes.InvalidArgument, "missing agent slug (specify via x-a2a-agent-slug metadata or message.metadata.agent_slug)")
 	}
 
-	if s.rbac != nil {
-		if err := s.rbac.AuthorizeA2AAgent(idCtx, agentSlug); err != nil {
-			return nil, status.Error(codes.PermissionDenied, "unauthorized access to agent "+agentSlug)
-		}
-	}
-
-	resp, err := s.router.SendMessage(ctx, idCtx, agentSlug, req)
+	lease, err := s.admitOperation(ctx, idCtx, AdmissionRequest{
+		Operation:      "SendMessage",
+		HTTPMethod:     http.MethodPost,
+		LogicalPath:    "/a2a/v1/agents/" + agentSlug + "/message:send",
+		AgentSlug:      agentSlug,
+		ResourceID:     agentSlug,
+		EstimatedChars: estimateMessageChars(req.Message),
+		CheckAgentRBAC: true,
+		AcquireQuota:   true,
+		Headers:        headers,
+		RequestID:      strings.TrimSpace(headers.Get("X-Request-Id")),
+	})
 	if err != nil {
-		return nil, status.Error(codes.Internal, "a2a send failed: "+err.Error())
+		return nil, err
+	}
+	defer lease.Release()
+
+	resp, err := s.router.SendMessage(ctx, lease.Identity, agentSlug, req)
+	if err != nil {
+		return nil, MapErrorToGRPC(err)
 	}
 
 	return resp, nil
@@ -130,7 +204,7 @@ func (s *GRPCServer) SendMessage(ctx context.Context, req *pb.SendMessageRequest
 
 // GetTask implements lf.a2a.v1.A2AService.GetTask.
 func (s *GRPCServer) GetTask(ctx context.Context, req *pb.GetTaskRequest) (*pb.Task, error) {
-	idCtx, agentSlug, err := s.authenticate(ctx)
+	idCtx, agentSlug, headers, err := s.authenticate(ctx, http.MethodGet)
 	if err != nil {
 		return nil, err
 	}
@@ -144,13 +218,23 @@ func (s *GRPCServer) GetTask(ctx context.Context, req *pb.GetTaskRequest) (*pb.T
 		return nil, err
 	}
 
-	task, err := s.router.GetTask(ctx, idCtx, agentSlug, req.Id)
+	lease, err := s.admitOperation(ctx, idCtx, AdmissionRequest{
+		Operation:      "GetTask",
+		HTTPMethod:     http.MethodGet,
+		LogicalPath:    "/a2a/v1/agents/" + agentSlug + "/tasks/" + req.Id,
+		AgentSlug:      agentSlug,
+		ResourceID:     req.Id,
+		CheckAgentRBAC: true,
+		Headers:        headers,
+	})
 	if err != nil {
-		var a2aErr *A2AError
-		if errors.As(err, &a2aErr) && a2aErr.Code == CodeTaskNotFound {
-			return nil, status.Error(codes.NotFound, "task not found")
-		}
-		return nil, status.Error(codes.Internal, err.Error())
+		return nil, err
+	}
+	defer lease.Release()
+
+	task, err := s.router.GetTask(ctx, lease.Identity, agentSlug, req.Id)
+	if err != nil {
+		return nil, MapErrorToGRPC(err)
 	}
 
 	return task, nil
@@ -158,7 +242,7 @@ func (s *GRPCServer) GetTask(ctx context.Context, req *pb.GetTaskRequest) (*pb.T
 
 // ListTasks implements lf.a2a.v1.A2AService.ListTasks.
 func (s *GRPCServer) ListTasks(ctx context.Context, req *pb.ListTasksRequest) (*pb.ListTasksResponse, error) {
-	idCtx, agentSlug, err := s.authenticate(ctx)
+	idCtx, agentSlug, headers, err := s.authenticate(ctx, http.MethodGet)
 	if err != nil {
 		return nil, err
 	}
@@ -167,13 +251,23 @@ func (s *GRPCServer) ListTasks(ctx context.Context, req *pb.ListTasksRequest) (*
 		return nil, status.Error(codes.InvalidArgument, "missing agent slug (specify via x-a2a-agent-slug metadata header)")
 	}
 
-	resp, err := s.router.ListTasks(ctx, idCtx, agentSlug, req)
+	lease, err := s.admitOperation(ctx, idCtx, AdmissionRequest{
+		Operation:      "ListTasks",
+		HTTPMethod:     http.MethodGet,
+		LogicalPath:    "/a2a/v1/agents/" + agentSlug + "/tasks",
+		AgentSlug:      agentSlug,
+		ResourceID:     agentSlug,
+		CheckAgentRBAC: true,
+		Headers:        headers,
+	})
 	if err != nil {
-		var a2aErr *A2AError
-		if errors.As(err, &a2aErr) && a2aErr.Code == CodeTaskNotFound {
-			return nil, status.Error(codes.NotFound, a2aErr.Message)
-		}
-		return nil, status.Error(codes.Internal, err.Error())
+		return nil, err
+	}
+	defer lease.Release()
+
+	resp, err := s.router.ListTasks(ctx, lease.Identity, agentSlug, req)
+	if err != nil {
+		return nil, MapErrorToGRPC(err)
 	}
 
 	return resp, nil
@@ -181,7 +275,7 @@ func (s *GRPCServer) ListTasks(ctx context.Context, req *pb.ListTasksRequest) (*
 
 // CancelTask implements lf.a2a.v1.A2AService.CancelTask.
 func (s *GRPCServer) CancelTask(ctx context.Context, req *pb.CancelTaskRequest) (*pb.Task, error) {
-	idCtx, agentSlug, err := s.authenticate(ctx)
+	idCtx, agentSlug, headers, err := s.authenticate(ctx, http.MethodPost)
 	if err != nil {
 		return nil, err
 	}
@@ -195,13 +289,23 @@ func (s *GRPCServer) CancelTask(ctx context.Context, req *pb.CancelTaskRequest) 
 		return nil, err
 	}
 
-	task, err := s.router.CancelTask(ctx, idCtx, agentSlug, req.Id)
+	lease, err := s.admitOperation(ctx, idCtx, AdmissionRequest{
+		Operation:      "CancelTask",
+		HTTPMethod:     http.MethodPost,
+		LogicalPath:    "/a2a/v1/agents/" + agentSlug + "/tasks/" + req.Id + ":cancel",
+		AgentSlug:      agentSlug,
+		ResourceID:     req.Id,
+		CheckAgentRBAC: true,
+		Headers:        headers,
+	})
 	if err != nil {
-		var a2aErr *A2AError
-		if errors.As(err, &a2aErr) && a2aErr.Code == CodeTaskNotFound {
-			return nil, status.Error(codes.NotFound, "task not found")
-		}
-		return nil, status.Error(codes.Internal, err.Error())
+		return nil, err
+	}
+	defer lease.Release()
+
+	task, err := s.router.CancelTask(ctx, lease.Identity, agentSlug, req.Id)
+	if err != nil {
+		return nil, MapErrorToGRPC(err)
 	}
 
 	return task, nil
@@ -213,7 +317,7 @@ func (s *GRPCServer) CancelTask(ctx context.Context, req *pb.CancelTaskRequest) 
 // emulation otherwise.
 func (s *GRPCServer) SendStreamingMessage(req *pb.SendMessageRequest, stream grpc.ServerStreamingServer[pb.StreamResponse]) error {
 	ctx := stream.Context()
-	idCtx, agentSlug, err := s.authenticate(ctx)
+	idCtx, agentSlug, headers, err := s.authenticate(ctx, http.MethodPost)
 	if err != nil {
 		return err
 	}
@@ -225,19 +329,34 @@ func (s *GRPCServer) SendStreamingMessage(req *pb.SendMessageRequest, stream grp
 			agentSlug = v.GetStringValue()
 		}
 	}
+	if agentSlug == "" && req.Message.TaskId != "" {
+		agentSlug, _ = s.resolveAgentSlug(ctx, idCtx, "", req.Message.TaskId)
+	}
 	if agentSlug == "" {
-		return status.Error(codes.InvalidArgument, "missing agent slug (specify via x-a2a-agent-slug metadata or message.metadata.agent_slug)")
+		return status.Error(codes.InvalidArgument, "missing agent slug (specify via x-a2a-agent-slug metadata, message.metadata.agent_slug, or valid task_id)")
 	}
-	if s.rbac != nil {
-		if err := s.rbac.AuthorizeA2AAgent(idCtx, agentSlug); err != nil {
-			return status.Error(codes.PermissionDenied, "unauthorized access to agent "+agentSlug)
-		}
+	lease, err := s.admitOperation(ctx, idCtx, AdmissionRequest{
+		Operation:      "SendStreamingMessage",
+		HTTPMethod:     http.MethodPost,
+		LogicalPath:    "/a2a/v1/agents/" + agentSlug + "/message:stream",
+		AgentSlug:      agentSlug,
+		ResourceID:     agentSlug,
+		EstimatedChars: estimateMessageChars(req.Message),
+		CheckAgentRBAC: true,
+		AcquireQuota:   true,
+		Headers:        headers,
+		RequestID:      strings.TrimSpace(headers.Get("X-Request-Id")),
+	})
+	if err != nil {
+		return err
 	}
-	_, err = s.router.SendStreamingMessage(ctx, idCtx, agentSlug, req, StreamOptions{}, func(ev *pb.StreamResponse) error {
+	defer lease.Release()
+
+	_, err = s.router.SendStreamingMessage(ctx, lease.Identity, agentSlug, req, StreamOptions{}, func(ev *pb.StreamResponse) error {
 		return stream.Send(ev)
 	})
 	if err != nil {
-		return mapA2AErrorToGRPC(err)
+		return MapErrorToGRPC(err)
 	}
 	return nil
 }
@@ -245,7 +364,7 @@ func (s *GRPCServer) SendStreamingMessage(req *pb.SendMessageRequest, stream grp
 // SubscribeToTask implements lf.a2a.v1.A2AService.SubscribeToTask server streaming.
 func (s *GRPCServer) SubscribeToTask(req *pb.SubscribeToTaskRequest, stream grpc.ServerStreamingServer[pb.StreamResponse]) error {
 	ctx := stream.Context()
-	idCtx, agentSlug, err := s.authenticate(ctx)
+	idCtx, agentSlug, headers, err := s.authenticate(ctx, http.MethodGet)
 	if err != nil {
 		return err
 	}
@@ -259,10 +378,24 @@ func (s *GRPCServer) SubscribeToTask(req *pb.SubscribeToTaskRequest, stream grpc
 		return err
 	}
 
-	// Verify task existence & access
-	task, err := s.router.GetTask(ctx, idCtx, agentSlug, req.Id)
+	lease, err := s.admitOperation(ctx, idCtx, AdmissionRequest{
+		Operation:      "SubscribeToTask",
+		HTTPMethod:     http.MethodGet,
+		LogicalPath:    "/a2a/v1/agents/" + agentSlug + "/tasks/" + req.Id + ":subscribe",
+		AgentSlug:      agentSlug,
+		ResourceID:     req.Id,
+		CheckAgentRBAC: true,
+		Headers:        headers,
+	})
 	if err != nil {
-		return status.Error(codes.NotFound, "task not found")
+		return err
+	}
+	defer lease.Release()
+
+	// Verify task existence & access
+	task, err := s.router.GetTask(ctx, lease.Identity, agentSlug, req.Id)
+	if err != nil {
+		return MapErrorToGRPC(err)
 	}
 
 	// If already in terminal state, return error
@@ -381,7 +514,7 @@ func (s *GRPCServer) SubscribeToTask(req *pb.SubscribeToTaskRequest, stream grpc
 
 // CreateTaskPushNotificationConfig implements lf.a2a.v1.A2AService.CreateTaskPushNotificationConfig.
 func (s *GRPCServer) CreateTaskPushNotificationConfig(ctx context.Context, req *pb.TaskPushNotificationConfig) (*pb.TaskPushNotificationConfig, error) {
-	idCtx, _, err := s.authenticate(ctx)
+	idCtx, agentSlug, headers, err := s.authenticate(ctx, http.MethodPost)
 	if err != nil {
 		return nil, err
 	}
@@ -389,6 +522,25 @@ func (s *GRPCServer) CreateTaskPushNotificationConfig(ctx context.Context, req *
 	if req.TaskId == "" || req.Url == "" {
 		return nil, status.Error(codes.InvalidArgument, "task_id and url are required")
 	}
+
+	agentSlug, err = s.resolveAgentSlug(ctx, idCtx, agentSlug, req.TaskId)
+	if err != nil {
+		return nil, err
+	}
+
+	lease, err := s.admitOperation(ctx, idCtx, AdmissionRequest{
+		Operation:      "CreateTaskPushNotificationConfig",
+		HTTPMethod:     http.MethodPost,
+		LogicalPath:    "/a2a/v1/agents/" + agentSlug + "/tasks/" + req.TaskId + "/pushNotificationConfigs",
+		AgentSlug:      agentSlug,
+		ResourceID:     req.TaskId,
+		CheckAgentRBAC: true,
+		Headers:        headers,
+	})
+	if err != nil {
+		return nil, err
+	}
+	defer lease.Release()
 
 	parsedPushURL, parseErr := url.Parse(strings.TrimSpace(req.Url))
 	if parseErr != nil || parsedPushURL.Host == "" {
@@ -407,14 +559,9 @@ func (s *GRPCServer) CreateTaskPushNotificationConfig(ctx context.Context, req *
 		return nil, status.Error(codes.InvalidArgument, "push notification url rejected by security policy: "+err.Error())
 	}
 
-	agentSlug, err := s.resolveAgentSlug(ctx, idCtx, "", req.TaskId)
-	if err != nil {
-		return nil, err
-	}
-
 	// Check task access
-	if _, err := s.router.GetTask(ctx, idCtx, agentSlug, req.TaskId); err != nil {
-		return nil, status.Error(codes.NotFound, "task not found")
+	if _, err := s.router.GetTask(ctx, lease.Identity, agentSlug, req.TaskId); err != nil {
+		return nil, MapErrorToGRPC(err)
 	}
 
 	cfg := &domain.A2APushNotificationConfig{
@@ -436,7 +583,7 @@ func (s *GRPCServer) CreateTaskPushNotificationConfig(ctx context.Context, req *
 
 // GetTaskPushNotificationConfig implements lf.a2a.v1.A2AService.GetTaskPushNotificationConfig.
 func (s *GRPCServer) GetTaskPushNotificationConfig(ctx context.Context, req *pb.GetTaskPushNotificationConfigRequest) (*pb.TaskPushNotificationConfig, error) {
-	idCtx, _, err := s.authenticate(ctx)
+	idCtx, agentSlug, headers, err := s.authenticate(ctx, http.MethodGet)
 	if err != nil {
 		return nil, err
 	}
@@ -445,14 +592,28 @@ func (s *GRPCServer) GetTaskPushNotificationConfig(ctx context.Context, req *pb.
 		return nil, status.Error(codes.InvalidArgument, "task_id is required")
 	}
 
-	agentSlug, err := s.resolveAgentSlug(ctx, idCtx, "", req.TaskId)
+	agentSlug, err = s.resolveAgentSlug(ctx, idCtx, agentSlug, req.TaskId)
 	if err != nil {
 		return nil, err
 	}
 
+	lease, err := s.admitOperation(ctx, idCtx, AdmissionRequest{
+		Operation:      "GetTaskPushNotificationConfig",
+		HTTPMethod:     http.MethodGet,
+		LogicalPath:    "/a2a/v1/agents/" + agentSlug + "/tasks/" + req.TaskId + "/pushNotificationConfigs",
+		AgentSlug:      agentSlug,
+		ResourceID:     req.TaskId,
+		CheckAgentRBAC: true,
+		Headers:        headers,
+	})
+	if err != nil {
+		return nil, err
+	}
+	defer lease.Release()
+
 	// Check task access
-	if _, err := s.router.GetTask(ctx, idCtx, agentSlug, req.TaskId); err != nil {
-		return nil, status.Error(codes.NotFound, "task not found")
+	if _, err := s.router.GetTask(ctx, lease.Identity, agentSlug, req.TaskId); err != nil {
+		return nil, MapErrorToGRPC(err)
 	}
 
 	cfg, err := s.router.repo.GetA2APushNotificationConfig(ctx, req.TaskId)
@@ -473,7 +634,7 @@ type a2aPushConfigDeleter interface {
 
 // DeleteTaskPushNotificationConfig implements lf.a2a.v1.A2AService.DeleteTaskPushNotificationConfig.
 func (s *GRPCServer) DeleteTaskPushNotificationConfig(ctx context.Context, req *pb.DeleteTaskPushNotificationConfigRequest) (*emptypb.Empty, error) {
-	idCtx, _, err := s.authenticate(ctx)
+	idCtx, agentSlug, headers, err := s.authenticate(ctx, http.MethodDelete)
 	if err != nil {
 		return nil, err
 	}
@@ -482,14 +643,28 @@ func (s *GRPCServer) DeleteTaskPushNotificationConfig(ctx context.Context, req *
 		return nil, status.Error(codes.InvalidArgument, "task_id is required")
 	}
 
-	agentSlug, err := s.resolveAgentSlug(ctx, idCtx, "", req.TaskId)
+	agentSlug, err = s.resolveAgentSlug(ctx, idCtx, agentSlug, req.TaskId)
 	if err != nil {
 		return nil, err
 	}
 
+	lease, err := s.admitOperation(ctx, idCtx, AdmissionRequest{
+		Operation:      "DeleteTaskPushNotificationConfig",
+		HTTPMethod:     http.MethodDelete,
+		LogicalPath:    "/a2a/v1/agents/" + agentSlug + "/tasks/" + req.TaskId + "/pushNotificationConfigs",
+		AgentSlug:      agentSlug,
+		ResourceID:     req.TaskId,
+		CheckAgentRBAC: true,
+		Headers:        headers,
+	})
+	if err != nil {
+		return nil, err
+	}
+	defer lease.Release()
+
 	// Enforce task visibility and authorization via GetTask
-	if _, err := s.router.GetTask(ctx, idCtx, agentSlug, req.TaskId); err != nil {
-		return nil, status.Error(codes.NotFound, "task not found")
+	if _, err := s.router.GetTask(ctx, lease.Identity, agentSlug, req.TaskId); err != nil {
+		return nil, MapErrorToGRPC(err)
 	}
 
 	deleter, ok := s.router.repo.(a2aPushConfigDeleter)
@@ -501,24 +676,4 @@ func (s *GRPCServer) DeleteTaskPushNotificationConfig(ctx context.Context, req *
 	}
 
 	return &emptypb.Empty{}, nil
-}
-
-func mapA2AErrorToGRPC(err error) error {
-	if a2aErr, ok := errors.AsType[*A2AError](err); ok {
-		switch a2aErr.Code {
-		case CodeTaskNotFound:
-			return status.Error(codes.NotFound, a2aErr.Message)
-		case CodeAgentKilled:
-			return status.Error(codes.Unavailable, a2aErr.Message)
-		case CodeBudgetExceeded:
-			return status.Error(codes.ResourceExhausted, a2aErr.Message)
-		case CodeTaskAlreadyCompleted:
-			return status.Error(codes.FailedPrecondition, a2aErr.Message)
-		case CodeInvalidTaskPayload, CodeTaskStateTransitionInvalid:
-			return status.Error(codes.InvalidArgument, a2aErr.Message)
-		default:
-			return status.Error(codes.InvalidArgument, a2aErr.Message)
-		}
-	}
-	return status.Error(codes.Internal, "a2a send failed: "+err.Error())
 }

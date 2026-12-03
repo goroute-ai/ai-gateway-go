@@ -607,7 +607,10 @@ Validates parameters (`temperature` in `[0, 2]`, `top_p` in `[0, 1]`), model cap
 | :--- | :--- | :--- | :--- |
 | `server.host` | — | `"0.0.0.0"` | HTTP network bind address. |
 | `server.port` | `GATEWAY_PORT` | `8080` | HTTP listen port (1–65535). |
-| `server.grpc_port` | `GATEWAY_GRPC_PORT` | `0` | Optional A2A gRPC listen port (`0` disables gRPC; `1–65535` enables). |
+| `server.grpc_port` | `GATEWAY_GRPC_PORT` | `0` | Optional A2A gRPC listen port (`0` disables gRPC; `1–65535` enables when `a2a.enabled` is `true`). |
+| `server.grpc_tls_cert_file` | `GATEWAY_GRPC_TLS_CERT_FILE` | `""` | Path to PEM TLS certificate for native A2A gRPC (required with `grpc_tls_key_file` when `grpc_port > 0` outside development/test). |
+| `server.grpc_tls_key_file` | `GATEWAY_GRPC_TLS_KEY_FILE` | `""` | Path to PEM TLS private key for native A2A gRPC. |
+| `server.grpc_allow_insecure_dev` | `GATEWAY_GRPC_ALLOW_INSECURE_DEV` | `false` | Explicit opt-in for plaintext gRPC in `development` only (rejected in `staging`/`production`). |
 | `server.cors_allowed_origins` | `GATEWAY_CORS_ALLOWED_ORIGINS` | `[]` | Allowed CORS origins (empty disables CORS headers; wildcard `*`, `"null"`, and non-HTTPS origins are rejected in production). |
 | `server.cors_allow_credentials` | — | `false` | Allows `Access-Control-Allow-Credentials: true` (rejected if origins include `*`). |
 | `server.enable_hsts` | — | `false` | Emits `Strict-Transport-Security` header on HTTP responses. |

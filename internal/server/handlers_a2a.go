@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -34,34 +33,18 @@ func (s *GatewayServer) authorizeA2AEndpoint(
 	resourceID string,
 	checkRBAC bool,
 ) bool {
-	if idCtx == nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
-			StatusCode: http.StatusUnauthorized,
-			Type:       domain.ErrorTypeAuthentication,
-			Code:       "unauthenticated",
-			Message:    "Identity context required for A2A communication",
-		})
+	_, err := s.ProtocolAdmission().AuthorizeAndAcquireA2A(r.Context(), idCtx, a2a.AdmissionRequest{
+		HTTPMethod:     r.Method,
+		LogicalPath:    r.URL.Path,
+		AgentSlug:      agentSlug,
+		ResourceID:     resourceID,
+		CheckAgentRBAC: checkRBAC,
+		AcquireQuota:   false,
+		Headers:        r.Header,
+	})
+	if err != nil {
+		domain.WriteHTTPError(w, err)
 		return false
-	}
-	if checkRBAC && s.rbac != nil {
-		if err := s.rbac.AuthorizeA2AAgent(idCtx, agentSlug); err != nil {
-			domain.WriteHTTPError(w, err)
-			return false
-		}
-	}
-	if s.customAuthorizer != nil {
-		if err := s.evaluateCustomAuthorizer(r.Context(), &auth.AuthzRequest{
-			Identity:     idCtx,
-			Action:       auth.AuthzActionA2AInvoke,
-			ResourceType: "a2a_agent",
-			ResourceID:   resourceID,
-			A2AAgent:     agentSlug,
-			HTTPMethod:   r.Method,
-			HTTPPath:     r.URL.Path,
-		}); err != nil {
-			domain.WriteHTTPError(w, err)
-			return false
-		}
 	}
 	return true
 }
@@ -82,20 +65,23 @@ func (s *GatewayServer) acquireA2AQuota(
 	model := "a2a/" + agentSlug
 	qCtx, _ := withRequestQuotaState(r.Context(), r, idCtx, endUser, metadata, ext)
 	r = r.WithContext(qCtx)
-	if estTokens < 1 {
-		estTokens = 1
-	}
-	releaseQuota, rlMeta, throttled, qErr := s.acquireQuotaWithThrottleUsingEstimator(
+	releaseQuota, rlMeta, throttled, qErr := s.ProtocolAdmission().acquireQuotaInternal(
 		r.Context(),
 		idCtx,
-		model,
-		estTokens,
-		0,
-		reqID,
-		func(context.Context, string) (int64, error) { return 0, nil },
+		a2a.AdmissionRequest{
+			HTTPMethod:     r.Method,
+			LogicalPath:    r.URL.Path,
+			AgentSlug:      agentSlug,
+			EstimatedChars: max(1, estTokens) * 4,
+			RequestID:      reqID,
+			Headers:        r.Header,
+		},
+		r,
+		endUser,
+		metadata,
+		ext,
 	)
 	if qErr != nil {
-		s.collector.Record(admissionFailureObservation(qErr))
 		domain.WriteHTTPError(w, qErr)
 		return r, nil, false
 	}
@@ -103,7 +89,7 @@ func (s *GatewayServer) acquireA2AQuota(
 		RateLimitMeta: rlMeta,
 		Throttled:     throttled,
 	})
-	return r, func() { releaseQuota(estTokens, 0, 0) }, true
+	return r, releaseQuota, true
 }
 
 // handleA2AAgentMessage serves `POST /a2a/v1/agents/{agentSlug}`

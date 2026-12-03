@@ -167,60 +167,78 @@ func ExtractGatewayCredentialsWithSource(r *http.Request) (ExtractedCredentials,
 	return ExtractCredentials(r, ExtractorOptions{})
 }
 
+// AuthenticateDataPlaneRequest executes the canonical Data Plane authentication and
+// request-level policy pipeline (DataPlaneResolver or virtual key extraction, optional
+// endpoint allowlist check, dynamic access-rule enrichment, read-only method restriction,
+// delegated caller narrowing, and client-app policy enforcement).
+func AuthenticateDataPlaneRequest(ctx context.Context, svc *Service, rbac *RBACEngine, r *http.Request, checkEndpoint bool) (*domain.IdentityContext, error) {
+	var (
+		idCtx *domain.IdentityContext
+		err   error
+	)
+	if svc != nil && svc.DataPlaneResolver() != nil {
+		idCtx, err = svc.DataPlaneResolver().ResolveRequest(ctx, r)
+	} else {
+		var opts ExtractorOptions
+		if svc != nil {
+			opts = svc.ExtractorOptions()
+		}
+		var cred ExtractedCredentials
+		cred, err = ExtractCredentials(r, opts)
+		if err == nil {
+			if svc == nil {
+				return nil, &domain.GatewayError{
+					StatusCode: http.StatusInternalServerError,
+					Type:       domain.ErrorTypeServer,
+					Code:       "auth_not_configured",
+					Message:    "Authentication service is not configured",
+				}
+			}
+			idCtx, err = svc.AuthenticateVirtualKey(ctx, cred.Token)
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	if rbac != nil {
+		if checkEndpoint {
+			if err := rbac.AuthorizeEndpoint(idCtx, r.URL.Path); err != nil {
+				return nil, err
+			}
+		}
+		if svc == nil || svc.DataPlaneResolver() == nil || svc.DataPlaneResolver().rbac == nil {
+			idCtx = rbac.EnrichIdentityWithAccessRules(ctx, idCtx)
+		}
+	}
+	if err := enforceReadOnlyKeyMethod(idCtx, r.Method); err != nil {
+		return nil, err
+	}
+	if svc != nil {
+		idCtx, err = ApplyDelegatedCallerNarrowing(ctx, svc.Repo(), idCtx, r)
+		if err != nil {
+			return nil, err
+		}
+	}
+	requireClientApp := svc != nil && svc.RequireClientAppHeader()
+	if err := enforceClientAppPolicy(r, idCtx, rbac, requireClientApp); err != nil {
+		return nil, err
+	}
+	return idCtx, nil
+}
+
 // DataPlaneMiddleware authenticates Data Plane requests (`/v1/*`, `/mcp/*`, `/a2a/*`) using
 // the Service's configured AuthResolver when present, or Virtual API Keys (`sk-gw-...`) otherwise,
 // and enforces endpoint RBAC.
 func DataPlaneMiddleware(svc *Service, rbac *RBACEngine) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			var (
-				idCtx *domain.IdentityContext
-				err   error
-			)
-			if svc != nil && svc.DataPlaneResolver() != nil {
-				idCtx, err = svc.DataPlaneResolver().ResolveRequest(r.Context(), r)
-			} else {
-				var opts ExtractorOptions
-				if svc != nil {
-					opts = svc.ExtractorOptions()
-				}
-				var cred ExtractedCredentials
-				cred, err = ExtractCredentials(r, opts)
-				if err == nil {
-					idCtx, err = svc.AuthenticateVirtualKey(r.Context(), cred.Token)
-				}
-			}
+			idCtx, err := AuthenticateDataPlaneRequest(r.Context(), svc, rbac, r, true)
 			if err != nil {
 				domain.WriteHTTPError(w, err)
 				return
 			}
 			if idCtx != nil {
 				writeDeprecatedKeyHeaders(w, idCtx.DeprecatedKeyRevokeAt)
-			}
-			if rbac != nil {
-				if err := rbac.AuthorizeEndpoint(idCtx, r.URL.Path); err != nil {
-					domain.WriteHTTPError(w, err)
-					return
-				}
-				if svc == nil || svc.DataPlaneResolver() == nil || svc.DataPlaneResolver().rbac == nil {
-					idCtx = rbac.EnrichIdentityWithAccessRules(r.Context(), idCtx)
-				}
-			}
-			if err := enforceReadOnlyKeyMethod(idCtx, r.Method); err != nil {
-				domain.WriteHTTPError(w, err)
-				return
-			}
-			if svc != nil {
-				idCtx, err = ApplyDelegatedCallerNarrowing(r.Context(), svc.Repo(), idCtx, r)
-				if err != nil {
-					domain.WriteHTTPError(w, err)
-					return
-				}
-			}
-			requireClientApp := svc != nil && svc.RequireClientAppHeader()
-			if err := enforceClientAppPolicy(r, idCtx, rbac, requireClientApp); err != nil {
-				domain.WriteHTTPError(w, err)
-				return
 			}
 			next.ServeHTTP(w, r.WithContext(WithIdentity(r.Context(), idCtx)))
 		})

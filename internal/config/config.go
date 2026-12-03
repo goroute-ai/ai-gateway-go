@@ -312,7 +312,10 @@ type ServerConfig struct {
 	PublicBaseURL             string        `yaml:"public_base_url"` // Canonical external origin (e.g. "https://gateway.example.com") for SSO/CLI URLs
 	Host                      string        `yaml:"host"`
 	Port                      int           `yaml:"port"`
-	GRPCPort                  int           `yaml:"grpc_port"` // 0 = disabled; >0 enables A2A gRPC server
+	GRPCPort                  int           `yaml:"grpc_port"`               // 0 = disabled; >0 enables A2A gRPC server
+	GRPCTLSCertFile           string        `yaml:"grpc_tls_cert_file"`      // Required when grpc_port > 0 outside development/test
+	GRPCTLSKeyFile            string        `yaml:"grpc_tls_key_file"`       // Required when grpc_port > 0 outside development/test
+	GRPCAllowInsecureDev      bool          `yaml:"grpc_allow_insecure_dev"` // Explicit opt-in for plaintext gRPC in development only
 	ReadTimeout               time.Duration `yaml:"read_timeout"`
 	WriteTimeout              time.Duration `yaml:"write_timeout"`
 	IdleTimeout               time.Duration `yaml:"idle_timeout"`
@@ -1018,6 +1021,9 @@ func isUnresolvedEnvReference(raw string) bool {
 func (c *Config) applyServerAndStorageEnvOverrides() {
 	envInt("GATEWAY_PORT", &c.Server.Port)
 	envInt("GATEWAY_GRPC_PORT", &c.Server.GRPCPort)
+	envTrimStr("GATEWAY_GRPC_TLS_CERT_FILE", &c.Server.GRPCTLSCertFile)
+	envTrimStr("GATEWAY_GRPC_TLS_KEY_FILE", &c.Server.GRPCTLSKeyFile)
+	envBool("GATEWAY_GRPC_ALLOW_INSECURE_DEV", &c.Server.GRPCAllowInsecureDev)
 	envTrimStr("GATEWAY_PUBLIC_BASE_URL", &c.Server.PublicBaseURL)
 	if v := os.Getenv("GATEWAY_CORS_ALLOWED_ORIGINS"); v != "" {
 		if origins := splitTrimCSV(v); len(origins) > 0 {
@@ -1614,6 +1620,9 @@ func (c *Config) validateServer() error {
 	if c.Server.GRPCPort < 0 || c.Server.GRPCPort > 65535 {
 		return fmt.Errorf("invalid server.grpc_port: %d", c.Server.GRPCPort)
 	}
+	if err := c.validateGRPCServer(); err != nil {
+		return err
+	}
 	if c.Server.MaxFileStorageBytesPerOrg < 0 {
 		return fmt.Errorf("invalid server.max_file_storage_bytes_per_org: %d", c.Server.MaxFileStorageBytesPerOrg)
 	}
@@ -1637,6 +1646,44 @@ func (c *Config) effectiveEnvironment() string {
 func (c *Config) isNonDevEnvironment() bool {
 	env := c.effectiveEnvironment()
 	return env != "development" && env != "test"
+}
+
+// IsNonDevEnvironment reports whether the effective gateway environment is outside development and test.
+func (c *Config) IsNonDevEnvironment() bool {
+	return c.isNonDevEnvironment()
+}
+
+// EffectiveEnvironment returns the resolved runtime environment name (including ENV / GATEWAY_ENV overrides).
+func (c *Config) EffectiveEnvironment() string {
+	return c.effectiveEnvironment()
+}
+
+func (c *Config) validateGRPCServer() error {
+	certFile := strings.TrimSpace(c.Server.GRPCTLSCertFile)
+	keyFile := strings.TrimSpace(c.Server.GRPCTLSKeyFile)
+	if (certFile == "") != (keyFile == "") {
+		return errors.New("invalid server gRPC TLS configuration: server.grpc_tls_cert_file and server.grpc_tls_key_file must both be set")
+	}
+	if c.Server.GRPCPort <= 0 {
+		return nil
+	}
+	if !c.A2A.Enabled {
+		return errors.New("invalid configuration: server.grpc_port cannot be enabled when a2a.enabled is false")
+	}
+	if c.isNonDevEnvironment() {
+		env := c.effectiveEnvironment()
+		if c.Server.GRPCAllowInsecureDev {
+			return fmt.Errorf("security violation: server.grpc_allow_insecure_dev cannot be true in %q environment", env)
+		}
+		if certFile == "" || keyFile == "" {
+			return fmt.Errorf("security violation: server.grpc_tls_cert_file and server.grpc_tls_key_file are required when server.grpc_port > 0 in %q environment", env)
+		}
+		return nil
+	}
+	if c.effectiveEnvironment() == "development" && certFile == "" && !c.Server.GRPCAllowInsecureDev {
+		return errors.New("security violation: server.grpc_port in development requires TLS (server.grpc_tls_cert_file/server.grpc_tls_key_file) or explicit server.grpc_allow_insecure_dev=true")
+	}
+	return nil
 }
 
 func (c *Config) validateAuth() error {
