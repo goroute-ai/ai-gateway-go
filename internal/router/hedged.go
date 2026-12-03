@@ -71,6 +71,16 @@ func RaceChatAttempts(
 	cfg HedgeConfig,
 	invoke func(ctx context.Context, dep *domain.Deployment) (*domain.CanonicalChatResponse, error),
 ) (winner *domain.Deployment, resp *domain.CanonicalChatResponse, err error) {
+	return raceChatAttempts(ctx, candidates, cfg, invoke, nil)
+}
+
+func raceChatAttempts(
+	ctx context.Context,
+	candidates []*domain.Deployment,
+	cfg HedgeConfig,
+	invoke func(ctx context.Context, dep *domain.Deployment) (*domain.CanonicalChatResponse, error),
+	onResult func(chatRaceResult),
+) (winner *domain.Deployment, resp *domain.CanonicalChatResponse, err error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -97,12 +107,19 @@ func RaceChatAttempts(
 	racers = racers[:k]
 
 	raceCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
 
 	results := make(chan chatRaceResult, k)
 	errs := make([]error, k)
 	launched := 0
 	completed := 0
+	defer func() {
+		cancel()
+		for completed < launched {
+			res := <-results
+			completed++
+			errs[res.idx] = res.err
+		}
+	}()
 
 	launch := func(idx int) {
 		dep := racers[idx]
@@ -112,7 +129,11 @@ func RaceChatAttempts(
 			if callErr == nil && r == nil {
 				callErr = errHedgedNilResponse
 			}
-			results <- chatRaceResult{idx: idx, dep: dep, resp: r, err: callErr}
+			res := chatRaceResult{idx: idx, dep: dep, resp: r, err: callErr}
+			if onResult != nil {
+				onResult(res)
+			}
+			results <- res
 		}()
 	}
 
@@ -222,6 +243,18 @@ func RaceStreamAttempts(
 	invoke func(ctx context.Context, dep *domain.Deployment, emit adapter.StreamChunkHandler) (*domain.TokenUsage, error),
 	onChunk adapter.StreamChunkHandler,
 	onSelected func(*domain.Deployment),
+) (winner *domain.Deployment, usage *domain.TokenUsage, err error) {
+	return raceStreamAttempts(ctx, candidates, cfg, invoke, onChunk, onSelected, nil)
+}
+
+func raceStreamAttempts(
+	ctx context.Context,
+	candidates []*domain.Deployment,
+	cfg HedgeConfig,
+	invoke func(ctx context.Context, dep *domain.Deployment, emit adapter.StreamChunkHandler) (*domain.TokenUsage, error),
+	onChunk adapter.StreamChunkHandler,
+	onSelected func(*domain.Deployment),
+	onResult func(streamRaceResult),
 ) (winner *domain.Deployment, usage *domain.TokenUsage, err error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -351,6 +384,16 @@ func RaceStreamAttempts(
 	errs := make([]error, k)
 	launched := 0
 	completed := 0
+	defer func() {
+		for completed < launched {
+			res := <-results
+			completed++
+			errs[res.idx] = normalizeStreamNoWinnerErr(res.err)
+		}
+		for _, cancelFn := range racerCancels {
+			cancelFn()
+		}
+	}()
 
 	launch := func(idx int) {
 		dep := racers[idx]
@@ -358,7 +401,11 @@ func RaceStreamAttempts(
 		launched++
 		go func() {
 			u, callErr := invoke(racerCtxs[idx], dep, emit)
-			results <- streamRaceResult{idx: idx, usage: u, err: callErr}
+			res := streamRaceResult{idx: idx, usage: u, err: callErr}
+			if onResult != nil {
+				onResult(res)
+			}
+			results <- res
 		}()
 	}
 

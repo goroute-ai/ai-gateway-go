@@ -286,8 +286,9 @@ func (rm *ReliabilityManager) executeChatHedgeRace(
 	raceStart := time.Now()
 	var raceMetaMu sync.Mutex
 	droppedByDep := make(map[string][]string, len(racers))
+	attempts := make([]AttemptResult, 0, len(racers))
 
-	winner, resp, raceErr := RaceChatAttempts(ctx, racers, rm.buildHedgeConfig(req), func(raceCtx context.Context, dep *domain.Deployment) (*domain.CanonicalChatResponse, error) {
+	winner, resp, raceErr := raceChatAttempts(ctx, racers, rm.buildHedgeConfig(req), func(raceCtx context.Context, dep *domain.Deployment) (*domain.CanonicalChatResponse, error) {
 		depGroup, activeTotal := groupForDep(dep)
 		adp, adpErr := rm.registry.Get(dep.GlobalModel.Provider)
 		if adpErr != nil {
@@ -352,9 +353,32 @@ func (rm *ReliabilityManager) executeChatHedgeRace(
 			raceMetaMu.Unlock()
 			rm.recordAttemptFailure(ctx, dep, depGroup, activeTotal, callErr)
 		}
-		return nil, callErr
+		return r, callErr
+	}, func(res chatRaceResult) {
+		raceMetaMu.Lock()
+		defer raceMetaMu.Unlock()
+		usage := domain.TokenUsage{}
+		if res.resp != nil {
+			usage = res.resp.Usage
+		}
+		attempts = append(attempts, AttemptResult{
+			RequestID:         req.RequestID,
+			DeploymentID:      res.dep.ID,
+			DeploymentName:    res.dep.DeploymentName,
+			Provider:          res.dep.GlobalModel.Provider,
+			Model:             res.dep.GlobalModel.ModelName,
+			Usage:             usage,
+			CostMicros:        rm.calculateSpanCostMicros(res.dep, &usage),
+			RetryCount:        meta.RetryCount,
+			FallbackAttempted: meta.FallbackAttempted,
+			FallbackErrors:    slices.Clone(meta.FallbackErrors),
+			DroppedParams:     slices.Clone(droppedByDep[res.dep.ID]),
+			Err:               res.err,
+			Canceled:          errors.Is(res.err, context.Canceled),
+		})
 	})
 
+	meta.Attempts = attempts
 	var dropped []string
 	if winner != nil {
 		dropped = droppedByDep[winner.ID]
@@ -964,6 +988,8 @@ func (rm *ReliabilityManager) executeStreamHedgeRace(
 	var clientChunkErr error
 	var raceMetaMu sync.Mutex
 	droppedByDep := make(map[string][]string, len(racers))
+	ttftByDep := make(map[string]int64, len(racers))
+	attempts := make([]AttemptResult, 0, len(racers))
 
 	wrappedOnSelected := func(dep *domain.Deployment) {
 		if dep != nil {
@@ -982,7 +1008,7 @@ func (rm *ReliabilityManager) executeStreamHedgeRace(
 		}
 	}
 
-	winner, raceUsage, raceErr := RaceStreamAttempts(ctx, racers, rm.buildHedgeConfig(req), func(racerCtx context.Context, dep *domain.Deployment, emit adapter.StreamChunkHandler) (*domain.TokenUsage, error) {
+	winner, raceUsage, raceErr := raceStreamAttempts(ctx, racers, rm.buildHedgeConfig(req), func(racerCtx context.Context, dep *domain.Deployment, emit adapter.StreamChunkHandler) (*domain.TokenUsage, error) {
 		depGroup, activeTotal := groupForDep(dep)
 		adp, adpErr := rm.registry.Get(dep.GlobalModel.Provider)
 		if adpErr != nil {
@@ -1027,6 +1053,11 @@ func (rm *ReliabilityManager) executeStreamHedgeRace(
 		u, callErr := adp.StreamChatCompletion(depCtx, dep, &reqCopy, func(chunk *domain.CanonicalStreamChunk) error {
 			recordGenAISpanFirstToken(spanCtx, span)
 			spanCap.observeChunk(chunk)
+			raceMetaMu.Lock()
+			if _, ok := ttftByDep[dep.ID]; !ok && isNonEmptyStreamChunk(chunk) {
+				ttftByDep[dep.ID] = time.Since(depStart).Milliseconds()
+			}
+			raceMetaMu.Unlock()
 			return emit(chunk)
 		})
 		depCancel()
@@ -1077,8 +1108,33 @@ func (rm *ReliabilityManager) executeStreamHedgeRace(
 		}
 		state.acc.ObserveChunk(chunk)
 		return nil
-	}, wrappedOnSelected)
+	}, wrappedOnSelected, func(res streamRaceResult) {
+		raceMetaMu.Lock()
+		defer raceMetaMu.Unlock()
+		dep := racers[res.idx]
+		usage := domain.TokenUsage{}
+		if res.usage != nil {
+			usage = *res.usage
+		}
+		attempts = append(attempts, AttemptResult{
+			RequestID:         req.RequestID,
+			DeploymentID:      dep.ID,
+			DeploymentName:    dep.DeploymentName,
+			Provider:          dep.GlobalModel.Provider,
+			Model:             dep.GlobalModel.ModelName,
+			Usage:             usage,
+			CostMicros:        rm.calculateSpanCostMicros(dep, &usage),
+			RetryCount:        meta.RetryCount,
+			FallbackAttempted: meta.FallbackAttempted,
+			FallbackErrors:    slices.Clone(meta.FallbackErrors),
+			TTFTMs:            ttftByDep[dep.ID],
+			DroppedParams:     slices.Clone(droppedByDep[dep.ID]),
+			Err:               res.err,
+			Canceled:          errors.Is(res.err, context.Canceled),
+		})
+	})
 
+	meta.Attempts = attempts
 	var dropped []string
 	if winner != nil {
 		dropped = droppedByDep[winner.ID]

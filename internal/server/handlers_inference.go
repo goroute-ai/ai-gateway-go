@@ -757,6 +757,15 @@ func (s *GatewayServer) finalizeChatStreamSuccess(
 		}
 	}
 	costMicros := finops.CalculateCostMicros(gm, usageVal)
+	hedgeAttempts := 0
+	if meta != nil && len(meta.Attempts) > 0 {
+		usageVal, costMicros, hedgeAttempts = billableChatAttempts(meta, nil, gm)
+		totalTok = usageVal.TotalTokens
+		trace.SpanFromContext(r.Context()).SetAttributes(
+			attribute.Int("goroute.hedge_attempts", hedgeAttempts),
+			attribute.Int64("goroute.hedge_billable_cost_micros", costMicros),
+		)
+	}
 	quotaSettlement.actualTokensReconciled = true
 	if quotaSettlement.releaseUsage != nil {
 		quotaSettlement.releaseUsage(usageVal.PromptTokens, usageVal.CompletionTokens, costMicros)
@@ -841,6 +850,28 @@ func (s *GatewayServer) finalizeChatStreamSuccess(
 	)
 }
 
+func billableChatAttempts(meta *router.ExecutionMeta, resp *domain.CanonicalChatResponse, gm *domain.GlobalModel) (domain.TokenUsage, int64, int) {
+	if meta == nil || len(meta.Attempts) == 0 {
+		if resp == nil {
+			return domain.TokenUsage{}, 0, 0
+		}
+		return resp.Usage, finops.CalculateCostMicros(gm, resp.Usage), 0
+	}
+	var usage domain.TokenUsage
+	var costMicros int64
+	for _, attempt := range meta.Attempts {
+		usage.PromptTokens += attempt.Usage.PromptTokens
+		usage.CompletionTokens += attempt.Usage.CompletionTokens
+		totalTokens := attempt.Usage.TotalTokens
+		if totalTokens == 0 {
+			totalTokens = attempt.Usage.PromptTokens + attempt.Usage.CompletionTokens
+		}
+		usage.TotalTokens += totalTokens
+		costMicros += attempt.CostMicros
+	}
+	return usage, costMicros, len(meta.Attempts)
+}
+
 func (s *GatewayServer) handleChatCompletionsSync(
 	w http.ResponseWriter,
 	r *http.Request,
@@ -907,14 +938,14 @@ func (s *GatewayServer) handleChatCompletionsSync(
 	if pricingVer <= 0 {
 		pricingVer = 1
 	}
-	costMicros := finops.CalculateCostMicros(gm, resp.Usage)
+	settledUsage, costMicros, hedgeAttempts := billableChatAttempts(meta, resp, gm)
 
 	quotaSettlement.actualTokensReconciled = true
 	if quotaSettlement.releaseUsage != nil {
 		releaseUsage := quotaSettlement.releaseUsage
-		releaseUsage(resp.Usage.PromptTokens, resp.Usage.CompletionTokens, costMicros)
+		releaseUsage(settledUsage.PromptTokens, settledUsage.CompletionTokens, costMicros)
 	} else {
-		quotaSettlement.releaseQuota(resp.Usage.TotalTokens, -2)
+		quotaSettlement.releaseQuota(settledUsage.TotalTokens, -2)
 	}
 
 	// Output Guardrail Evaluation (Layer 0 Engine + Layer 1 post_call Pipeline)
@@ -964,6 +995,13 @@ func (s *GatewayServer) handleChatCompletionsSync(
 	w.Header().Set("X-Gateway-Provider", string(resp.Provider))
 	w.Header().Set("X-Gateway-Model", resp.Model)
 	w.Header().Set("X-Gateway-Cost-Micros", strconv.FormatInt(costMicros, 10))
+	if hedgeAttempts > 0 {
+		w.Header().Set("X-Gateway-Hedge-Attempts", strconv.Itoa(hedgeAttempts))
+		trace.SpanFromContext(r.Context()).SetAttributes(
+			attribute.Int("goroute.hedge_attempts", hedgeAttempts),
+			attribute.Int64("goroute.hedge_billable_cost_micros", costMicros),
+		)
+	}
 	w.Header().Set("X-Gateway-Pricing-Version", strconv.Itoa(pricingVer))
 	w.Header().Set("X-Gateway-Pricing-Status", string(pricingStatus))
 	if meta != nil && len(meta.MCPToolsExecuted) > 0 {
@@ -997,7 +1035,7 @@ func (s *GatewayServer) handleChatCompletionsSync(
 		PricingVersion:          pricingVer,
 		PricingStatus:           pricingStatus,
 		PricingProvenanceSource: provenance,
-		Usage:                   resp.Usage,
+		Usage:                   settledUsage,
 		CostMicros:              costMicros,
 		LatencyMs:               meta.LatencyMs,
 		TTFTMs:                  meta.TTFTMs,

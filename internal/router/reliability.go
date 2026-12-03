@@ -50,6 +50,25 @@ type cooldownState struct {
 	probeToken            string
 }
 
+// AttemptResult is an immutable accounting/telemetry snapshot for one launched provider attempt.
+// The winning response remains client-visible, while every usage-reporting attempt contributes to settlement.
+type AttemptResult struct {
+	RequestID         string
+	DeploymentID      string
+	DeploymentName    string
+	Provider          domain.ProviderType
+	Model             string
+	Usage             domain.TokenUsage
+	CostMicros        int64
+	RetryCount        int
+	FallbackAttempted bool
+	FallbackErrors    []string
+	TTFTMs            int64
+	DroppedParams     []string
+	Err               error
+	Canceled          bool
+}
+
 // ExecutionMeta captures telemetry about retries, fallbacks, TTFT, routing overhead, and the winning deployment.
 type ExecutionMeta struct {
 	RouteDecision     *RouteDecision
@@ -66,6 +85,7 @@ type ExecutionMeta struct {
 	FallbackErrors    []string
 	MCPToolsExecuted  []string
 	MCPRounds         int
+	Attempts          []AttemptResult
 }
 
 // ReliabilityManager orchestrates Stage 1 Routing, Stage 2 Load Balancing,
