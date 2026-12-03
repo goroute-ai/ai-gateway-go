@@ -499,7 +499,7 @@ func (r *MemoryRepository) MarkBudgetResetsDelivered(ctx context.Context, ids []
 }
 
 // SetAuditLogObserver registers a synchronous callback invoked after each RecordAuditLog write.
-func (r *MemoryRepository) SetAuditLogObserver(fn func(*domain.AuditLog)) {
+func (r *MemoryRepository) SetAuditLogObserver(fn func(*domain.AuditLog) error) {
 	r.mu.Lock()
 	r.auditObserver = fn
 	r.mu.Unlock()
@@ -521,7 +521,7 @@ func (r *MemoryRepository) RecordAuditLog(ctx context.Context, log *domain.Audit
 	obs := r.auditObserver
 	r.mu.Unlock()
 	if obs != nil {
-		obs(&cp)
+		return obs(&cp)
 	}
 	return nil
 }

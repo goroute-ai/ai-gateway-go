@@ -65,7 +65,8 @@ type MemoryRepository struct {
 	pricingHistory                 map[string][]*domain.ModelPricingHistory
 	guardrails                     map[string]*domain.GuardrailPolicy
 	guardrailDefs                  map[string]*domain.GuardrailDefinition
-	auditObserver                  func(*domain.AuditLog)
+	auditObserver                  func(*domain.AuditLog) error
+	auditSIEMOutbox                map[string]*AuditSIEMOutboxEvent
 	spendLogs                      []domain.SpendEvent
 	spendOutbox                    map[string]*spendOutboxEntry
 	spendLogIDs                    map[string]struct{}
@@ -164,6 +165,7 @@ func NewMemoryRepository() *MemoryRepository {
 		spendOutbox:                    make(map[string]*spendOutboxEntry),
 		spendLogIDs:                    make(map[string]struct{}),
 		budgetResetOutbox:              make(map[string]BudgetResetEvent),
+		auditSIEMOutbox:                make(map[string]*AuditSIEMOutboxEvent),
 		files:                          make(map[string]*domain.CanonicalFile),
 		batches:                        make(map[string]*domain.CanonicalBatch),
 		mcpServers:                     make(map[string]*domain.MCPServer),

@@ -264,7 +264,7 @@ func (m *KeyExpiryAlertManager) RunOnce(ctx context.Context) (KeyExpiryAlertSwee
 				result.Errors++
 				continue
 			}
-			_ = m.repo.RecordAuditLog(ctx, &domain.AuditLog{
+			recordAuthAudit(ctx, m.repo, &domain.AuditLog{
 				OrgID:      vk.OrgID,
 				ActorID:    "key-expiry-alert-worker",
 				Action:     "virtual_key.expiring_soon",

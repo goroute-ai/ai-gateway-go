@@ -120,7 +120,7 @@ func (s *GatewayServer) recordGuardrailAuditHook(
 	if s == nil || res == nil || s.repo == nil || prc.OrgID == "" {
 		return
 	}
-	_ = s.repo.RecordAuditLog(ctx, &domain.AuditLog{
+	logAuditPersistenceError(ctx, s.repo.RecordAuditLog(ctx, &domain.AuditLog{
 		OrgID:      prc.OrgID,
 		ActorID:    prc.VirtualKeyID,
 		Action:     "guardrail.evaluated",
@@ -134,7 +134,7 @@ func (s *GatewayServer) recordGuardrailAuditHook(
 			"trace_id":      prc.TraceID,
 			"model":         prc.Model,
 		},
-	})
+	}))
 }
 
 // --- Startup YAML Seeding ---

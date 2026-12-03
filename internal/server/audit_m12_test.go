@@ -18,8 +18,9 @@ import (
 func TestAuditM12GuardrailAuditAndObserverAreSanitized(t *testing.T) {
 	repo := storage.NewMemoryRepository()
 	var observed []byte
-	repo.SetAuditLogObserver(func(log *domain.AuditLog) {
+	repo.SetAuditLogObserver(func(log *domain.AuditLog) error {
 		observed, _ = json.Marshal(log)
+		return nil
 	})
 	srv := &GatewayServer{repo: repo}
 	score := 0.91
@@ -69,10 +70,15 @@ func TestAuditM12NestedAuditDetailsAndSIEMEnqueueAreSanitized(t *testing.T) {
 		t.Fatalf("nested audit sanitization failed: %s", stored)
 	}
 
-	sink := &AuditSIEMSink{ch: make(chan *domain.AuditLog, 1)}
-	sink.Enqueue(logs[0])
-	queued := <-sink.ch
-	serialized, _ := json.Marshal(queued)
+	sink := &AuditSIEMSink{repo: repo, maxQueueSize: 10}
+	if err := sink.Enqueue(logs[0]); err != nil {
+		t.Fatalf("Enqueue: %v", err)
+	}
+	queued, err := repo.ClaimAuditSIEMEvents(t.Context(), "audit-m12-test", 1, time.Minute)
+	if err != nil || len(queued) != 1 {
+		t.Fatalf("durable queue len=%d err=%v", len(queued), err)
+	}
+	serialized, _ := json.Marshal(queued[0].Log)
 	if bytes.Contains(serialized, []byte(marker)) {
 		t.Fatalf("raw marker escaped into SIEM queue: %s", serialized)
 	}
@@ -97,7 +103,7 @@ func TestAuditM12SIEMFailureLogsAndAdminURLsRemoveCredentials(t *testing.T) {
 			return nil, errors.New("dial synthetic-password failed")
 		})},
 	}
-	sink.deliverBatch([]*domain.AuditLog{{ID: "audit-1"}})
+	_ = sink.deliverBatch(t.Context(), []*domain.AuditLog{{ID: "audit-1"}}, []string{"audit-1"})
 	output := logs.String()
 	for _, marker := range []string{"synthetic-user", "synthetic-password", "signed-marker", "signature="} {
 		if strings.Contains(output, marker) {

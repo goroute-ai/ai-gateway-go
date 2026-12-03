@@ -253,7 +253,7 @@ func (s *Service) ResolveImpersonatedOperator(ctx context.Context, op *domain.Op
 		EndpointPolicy:        op.EndpointPolicy,
 	}
 
-	_ = s.repo.RecordAuditLog(ctx, &domain.AuditLog{
+	recordAuthAudit(ctx, s.repo, &domain.AuditLog{
 		OrgID:      user.OrgID,
 		ActorID:    user.ID,
 		Action:     "operator.impersonated",

@@ -68,6 +68,7 @@ type OperationalMetricsProviders struct {
 	RedisCBState     func() int
 	FinOpsOutbox     func() (pending, deadLetter, backpressure int64)
 	AuditSIEM        func() (delivered, failed, dropped int64)
+	AuditSIEMOutbox  func() (pending, deadLetter int64, err error)
 	DeploymentHealth func() []DeploymentHealthMetric
 	UpstreamHTTP     func() UpstreamHTTPMetricsSnapshot
 	KeyRotation      func() (deliveries, failures int64)
@@ -373,6 +374,7 @@ type operationalInstruments struct {
 	outboxPending                                                          metric.Int64ObservableGauge
 	outboxDeadLetter, outboxBackpressure                                   metric.Int64ObservableCounter
 	siemDelivered, siemFailed, siemDropped                                 metric.Int64ObservableCounter
+	siemPending, siemDeadLetter                                            metric.Int64ObservableGauge
 	depHealthy, depProbeLatency                                            metric.Int64ObservableGauge
 	upReqs, upDials, upTLS, upFresh, upReused, upH1, upH2, upIdle          metric.Int64ObservableCounter
 	upFBW                                                                  metric.Float64ObservableCounter
@@ -424,7 +426,13 @@ func (op *operationalInstruments) initCacheAndPlatform(m metric.Meter) error {
 	if op.siemFailed, err = m.Int64ObservableCounter("gateway.audit.siem.failed", metric.WithDescription("Cumulative audit events that failed SIEM webhook delivery."), metric.WithUnit("{event}")); err != nil {
 		return err
 	}
-	if op.siemDropped, err = m.Int64ObservableCounter("gateway.audit.siem.dropped", metric.WithDescription("Cumulative audit events dropped due to full SIEM queue."), metric.WithUnit("{event}")); err != nil {
+	if op.siemDropped, err = m.Int64ObservableCounter("gateway.audit.siem.dropped", metric.WithDescription("Cumulative audit events rejected because the durable SIEM outbox is full."), metric.WithUnit("{event}")); err != nil {
+		return err
+	}
+	if op.siemPending, err = m.Int64ObservableGauge("gateway.audit.siem.outbox.pending", metric.WithDescription("Current durable pending/processing SIEM events."), metric.WithUnit("{event}")); err != nil {
+		return err
+	}
+	if op.siemDeadLetter, err = m.Int64ObservableGauge("gateway.audit.siem.outbox.dead_letter", metric.WithDescription("Current durable dead-letter SIEM events requiring intervention."), metric.WithUnit("{event}")); err != nil {
 		return err
 	}
 	if op.depHealthy, err = m.Int64ObservableGauge("gateway.deployment.healthy", metric.WithDescription("Active upstream deployment probe health (1=healthy, 0=unhealthy).")); err != nil {
@@ -520,7 +528,7 @@ func (op *operationalInstruments) all() []metric.Observable {
 		op.cacheHits, op.cacheMisses, op.cacheErrors, op.cacheSemanticHits, op.cacheEntries, op.cacheEvictions,
 		op.redisCBState,
 		op.outboxPending, op.outboxDeadLetter, op.outboxBackpressure,
-		op.siemDelivered, op.siemFailed, op.siemDropped,
+		op.siemDelivered, op.siemFailed, op.siemDropped, op.siemPending, op.siemDeadLetter,
 		op.depHealthy, op.depProbeLatency,
 		op.upReqs, op.upDials, op.upTLS, op.upFresh, op.upReused, op.upH1, op.upH2, op.upFBW, op.upIdle,
 		op.rotDelivered, op.rotFailed,
@@ -556,6 +564,12 @@ func (op *operationalInstruments) observe(o metric.Observer, p OperationalMetric
 		o.ObserveInt64(op.siemDelivered, delivered)
 		o.ObserveInt64(op.siemFailed, failed)
 		o.ObserveInt64(op.siemDropped, dropped)
+	}
+	if p.AuditSIEMOutbox != nil {
+		if pending, deadLetter, err := p.AuditSIEMOutbox(); err == nil {
+			o.ObserveInt64(op.siemPending, pending)
+			o.ObserveInt64(op.siemDeadLetter, deadLetter)
+		}
 	}
 	if p.DeploymentHealth != nil {
 		for _, d := range p.DeploymentHealth() {

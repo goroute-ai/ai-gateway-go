@@ -1001,7 +1001,7 @@ func (p *PostgresRepository) MarkBudgetResetsDelivered(ctx context.Context, ids 
 }
 
 // SetAuditLogObserver forwards audit log events recorded through PostgresRepository to fn.
-func (p *PostgresRepository) SetAuditLogObserver(fn func(*domain.AuditLog)) {
+func (p *PostgresRepository) SetAuditLogObserver(fn func(*domain.AuditLog) error) {
 	if p != nil && p.mem != nil {
 		p.mem.SetAuditLogObserver(fn)
 	}

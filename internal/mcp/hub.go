@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -19,6 +20,7 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/mcp/spec"
 	"github.com/goroute-ai/ai-gateway-go/internal/observability"
 	"github.com/goroute-ai/ai-gateway-go/internal/ratelimit"
+	"github.com/goroute-ai/ai-gateway-go/internal/redaction"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 )
 
@@ -2026,6 +2028,12 @@ func (h *Hub) acquireMCPToolQuota(
 	return h.limiter.AcquireDescriptors(ctx, orgID, reqID, 0, 0, 0, descriptors)
 }
 
+func (h *Hub) recordAuditLog(ctx context.Context, log *domain.AuditLog) {
+	if err := h.repo.RecordAuditLog(ctx, log); err != nil {
+		slog.WarnContext(ctx, "MCP audit persistence or SIEM enqueue failed", "error", redaction.Error(err))
+	}
+}
+
 func (h *Hub) recordAudit(ctx context.Context, idCtx *domain.IdentityContext, action, resource, resourceID string, details map[string]any) {
 	if h == nil || h.repo == nil {
 		return
@@ -2034,7 +2042,7 @@ func (h *Hub) recordAudit(ctx context.Context, idCtx *domain.IdentityContext, ac
 	if idCtx != nil {
 		orgID = idCtx.OrgID
 	}
-	_ = h.repo.RecordAuditLog(ctx, &domain.AuditLog{
+	h.recordAuditLog(ctx, &domain.AuditLog{
 		OrgID:      orgID,
 		ActorID:    auditActorID(idCtx),
 		Action:     action,

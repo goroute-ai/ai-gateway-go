@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/guardrails"
 	"github.com/goroute-ai/ai-gateway-go/internal/observability"
+	"github.com/goroute-ai/ai-gateway-go/internal/redaction"
 	"github.com/goroute-ai/ai-gateway-go/internal/security/network"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 	"google.golang.org/protobuf/encoding/protojson"
@@ -977,6 +979,12 @@ func extractA2AInvocationCostMicros(resp *pb.SendMessageResponse) int64 {
 	return defaultA2AInvocationCostMicros
 }
 
+func (s *RouterService) recordAuditLog(ctx context.Context, log *domain.AuditLog) {
+	if err := s.repo.RecordAuditLog(ctx, log); err != nil {
+		slog.WarnContext(ctx, "A2A audit persistence or SIEM enqueue failed", "error", redaction.Error(err))
+	}
+}
+
 func (s *RouterService) recordAudit(ctx context.Context, idCtx *domain.IdentityContext, action, resource, resourceID string, details map[string]any) {
 	if s == nil || s.repo == nil {
 		return
@@ -994,7 +1002,7 @@ func (s *RouterService) recordAudit(ctx context.Context, idCtx *domain.IdentityC
 			actorID = idCtx.KeyPrefix
 		}
 	}
-	_ = s.repo.RecordAuditLog(ctx, &domain.AuditLog{
+	s.recordAuditLog(ctx, &domain.AuditLog{
 		OrgID:      orgID,
 		ActorID:    actorID,
 		Action:     action,

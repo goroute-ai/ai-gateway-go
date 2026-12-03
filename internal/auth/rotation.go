@@ -697,7 +697,7 @@ func (m *KeyRotationManager) RunOnce(ctx context.Context) (KeyRotationSweepResul
 			)
 			// Record one sanitized failure event on initial staging so prolonged outages do not flood audit_logs.
 			if !alreadyStaged {
-				_ = m.repo.RecordAuditLog(ctx, &domain.AuditLog{
+				recordAuthAudit(ctx, m.repo, &domain.AuditLog{
 					OrgID:      vk.OrgID,
 					ActorID:    "key-rotation-worker",
 					Action:     "virtual_key.auto_rotation_failed",
@@ -734,7 +734,7 @@ func (m *KeyRotationManager) RunOnce(ctx context.Context) (KeyRotationSweepResul
 			revokeAtPtr = &revAt
 			details["deprecated_key_revoke_at"] = revAt.Format(time.RFC3339)
 		}
-		_ = m.repo.RecordAuditLog(ctx, &domain.AuditLog{
+		recordAuthAudit(ctx, m.repo, &domain.AuditLog{
 			OrgID:      rotated.OrgID,
 			ActorID:    "key-rotation-worker",
 			Action:     "virtual_key.auto_rotated",

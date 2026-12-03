@@ -105,7 +105,7 @@ func TestAuditLogFilteredPagination_AndSIEMSink(t *testing.T) {
 		BatchSize:     2,
 		FlushInterval: 50 * time.Millisecond,
 		Timeout:       2 * time.Second,
-	}, pol)
+	}, pol, repo)
 	sink.Enqueue(&domain.AuditLog{ID: "e1", OrgID: "org-1", Action: "key.created"})
 	sink.Enqueue(&domain.AuditLog{ID: "e2", OrgID: "org-1", Action: "key.revoked"})
 	sink.Close(context.Background())

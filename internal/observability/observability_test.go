@@ -65,6 +65,7 @@ func TestCollectorSnapshotAndOTelInstruments(t *testing.T) {
 	col.SetInstruments(inst)
 	col.SetFinOpsOutboxProvider(func() (int64, int64, int64) { return 3, 1, 2 })
 	col.SetAuditSIEMProvider(func() (int64, int64, int64) { return 12, 1, 0 })
+	col.SetAuditSIEMOutboxProvider(func() (int64, int64, error) { return 4, 2, nil })
 	col.SetOTelStatusProvider(func() OTelStatus {
 		return OTelStatus{Enabled: true, TracesActive: true, MetricsActive: true}
 	})
@@ -75,8 +76,9 @@ func TestCollectorSnapshotAndOTelInstruments(t *testing.T) {
 				Hits: 9, Misses: 1, SemanticHits: 6, Errors: 2, Entries: 42, Evictions: 3,
 			}
 		},
-		FinOpsOutbox: func() (int64, int64, int64) { return 3, 1, 2 },
-		AuditSIEM:    func() (int64, int64, int64) { return 12, 1, 0 },
+		FinOpsOutbox:    func() (int64, int64, int64) { return 3, 1, 2 },
+		AuditSIEM:       func() (int64, int64, int64) { return 12, 1, 0 },
+		AuditSIEMOutbox: func() (int64, int64, error) { return 4, 2, nil },
 		DeploymentHealth: func() []DeploymentHealthMetric {
 			return []DeploymentHealthMetric{{Provider: "openai", Model: "gpt-4.1", Healthy: true, ProbeLatencyMs: 35}}
 		},
@@ -142,7 +144,7 @@ func TestCollectorSnapshotAndOTelInstruments(t *testing.T) {
 	if snap.CacheHits != 1 || snap.RateLimitRejections != 1 || snap.GuardrailBlocks != 1 {
 		t.Fatalf("unexpected cache/rl/guardrail counters: %+v", snap)
 	}
-	if !snap.OTelEnabled || len(snap.OTelSignals) != 2 || snap.FinOpsOutboxPending != 3 || snap.AuditSIEMDelivered != 12 {
+	if !snap.OTelEnabled || len(snap.OTelSignals) != 2 || snap.FinOpsOutboxPending != 3 || snap.AuditSIEMDelivered != 12 || snap.AuditSIEMPending != 4 || snap.AuditSIEMDeadLetter != 2 || !snap.AuditSIEMOutboxHealthy {
 		t.Fatalf("unexpected OTel/outbox/SIEM snapshot fields: %+v", snap)
 	}
 
@@ -179,6 +181,8 @@ func TestCollectorSnapshotAndOTelInstruments(t *testing.T) {
 		"gateway.audit.siem.delivered",
 		"gateway.audit.siem.failed",
 		"gateway.audit.siem.dropped",
+		"gateway.audit.siem.outbox.pending",
+		"gateway.audit.siem.outbox.dead_letter",
 		"gateway.deployment.healthy",
 		"gateway.deployment.probe.latency",
 		"gateway.mcp.requests",

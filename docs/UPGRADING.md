@@ -1,6 +1,6 @@
 # GoRoute AI Gateway — Upgrade & Rollback Guide
 
-This guide covers safe zero-downtime upgrades, schema migration lifecycle (`50` ordered files numbered `0001`–`0051`; prefix `0009` unused), and rollback precautions for GoRoute AI Gateway **`v0.3.4`+**.
+This guide covers safe zero-downtime upgrades, schema migration lifecycle (`51` ordered up migrations numbered `0001`–`0052`; prefix `0009` unused), and rollback precautions for GoRoute AI Gateway **`v0.3.4`+**.
 
 > [!IMPORTANT]
 > Always back up your PostgreSQL database before running schema migrations, and upgrade gateway replicas in lockstep with schema migrations.
@@ -16,6 +16,8 @@ This guide covers safe zero-downtime upgrades, schema migration lifecycle (`50` 
 - Migration `0050_stream_accounting_sessions.up.sql` adds durable `request_started`, `request_settled`, and `abandoned` stream accounting. Start failure rejects output; terminal failures settle available partial usage; abandoned requests produce conservative recovery events and degraded telemetry. Provider first-token, idle, and optional total stream timeouts are configured independently, and SSE write deadlines refresh only on actual progress.
 
 - Migration `0051_quota_reservation_recovery.up.sql` adds leased durable quota compensation plans. Redis mutations use a dedicated no-retry client; rollback/reconciliation receipts are scoped by operation and stage, and interrupted admissions resume from persisted compensation steps.
+
+- Migration `0052_audit_siem_outbox.up.sql` adds durable, leased SIEM export. Local `audit_logs` remain the authoritative retention record; external SIEM delivery is an independent asynchronous copy. Accepted events survive overflow attempts, retries, restart, and shutdown until delivered or explicitly dead-lettered. A full durable outbox returns an enqueue/audit error rather than silently dropping the external copy. Operators must alert on pending and dead-letter depth.
 
 3. **Durable Transactional Auth Invalidation Log (Migration `0049`)**:
    - Migration `0049_auth_invalidation_events.up.sql` adds `auth_invalidation_events` and per-replica `auth_invalidation_cursors`. Virtual key, organization, team, project, user, team membership, and operator session mutations now append invalidation events in the same PostgreSQL transaction.

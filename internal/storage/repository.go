@@ -8,6 +8,9 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 )
 
+// ErrAuditSIEMOutboxCapacity indicates that durable pending SIEM work reached its configured bound.
+var ErrAuditSIEMOutboxCapacity = errors.New("audit SIEM outbox capacity reached")
+
 // ErrSpendOutboxCapacity indicates that durable pending spend work has reached its configured bound.
 var ErrSpendOutboxCapacity = errors.New("spend outbox capacity reached")
 
@@ -235,6 +238,19 @@ type QuotaRecoveryRepository interface {
 	RetryQuotaRecoveryOperation(ctx context.Context, operationID, lastError string, leaseUntil time.Time) error
 }
 
+// AuditSIEMOutboxEvent is one leased durable SIEM delivery unit.
+type AuditSIEMOutboxEvent struct {
+	ID            string
+	Log           *domain.AuditLog
+	Status        string
+	AttemptCount  int
+	NextAttemptAt time.Time
+	LockOwner     string
+	LockedAt      *time.Time
+	LastError     string
+	CreatedAt     time.Time
+}
+
 // BoundedSpendOutboxRepository atomically enforces durable pending capacity before insertion.
 type BoundedSpendOutboxRepository interface {
 	EnqueueSpendEventBounded(ctx context.Context, ev domain.SpendEvent, limit int64) error
@@ -339,7 +355,7 @@ type GuardrailRegistryRepository interface {
 // AuditLogObserverRepository is optionally implemented by stores that stream every
 // persisted audit event (admin, MCP, A2A, key rotation, guardrails) to a SIEM observer.
 type AuditLogObserverRepository interface {
-	SetAuditLogObserver(fn func(*domain.AuditLog))
+	SetAuditLogObserver(fn func(*domain.AuditLog) error)
 }
 
 // Repository defines the persistence contract shared across Control Plane and Data Plane services.
@@ -423,6 +439,12 @@ type Repository interface {
 	ListSpendLogs(ctx context.Context, orgID string, limit int) ([]domain.SpendEvent, error)
 	ResetExpiredBudgets(ctx context.Context, now time.Time) (int, error)
 	RecordAuditLog(ctx context.Context, log *domain.AuditLog) error
+	EnqueueAuditSIEMEvent(ctx context.Context, log *domain.AuditLog, limit int) error
+	ClaimAuditSIEMEvents(ctx context.Context, owner string, limit int, lease time.Duration) ([]AuditSIEMOutboxEvent, error)
+	RenewAuditSIEMLease(ctx context.Context, owner string, ids []string, lease time.Duration) error
+	MarkAuditSIEMEventsDelivered(ctx context.Context, owner string, ids []string) error
+	RetryAuditSIEMEvents(ctx context.Context, owner string, ids []string, cause error, retryAt time.Time, maxAttempts int) error
+	CountAuditSIEMEvents(ctx context.Context) (pending, deadLetter int64, err error)
 	ListAuditLogs(ctx context.Context, orgID string, limit int) ([]*domain.AuditLog, error)
 	ListAuditLogsFiltered(ctx context.Context, filter domain.AuditLogFilter) ([]*domain.AuditLog, string, error)
 
