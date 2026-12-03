@@ -363,19 +363,8 @@ func executeNonChat[T any](
 				}
 
 				if spec.NonIdempotentNoRetryTransport {
-					if errors.Is(callErr, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
-						rm.releaseUnusedProbes(ctx, deployments, []*domain.Deployment{dep})
-						return zero, meta, callErr
-					}
-					var gwErr *domain.GatewayError
-					if !errors.As(callErr, &gwErr) {
-						rm.releaseUnusedProbes(ctx, deployments, []*domain.Deployment{dep})
-						return zero, meta, callErr
-					}
-					if !gwErr.Retryable && !gwErr.AuthFailure {
-						rm.releaseUnusedProbes(ctx, deployments, []*domain.Deployment{dep})
-						return zero, meta, gwErr
-					}
+					rm.releaseUnusedProbes(ctx, deployments, []*domain.Deployment{dep})
+					return zero, meta, callErr
 				}
 
 				hasUntriedSibling = len(filterOutDepIDs(filterUntried(tierDeployments, triedDepIDs), trippedDepIDs)) > 0
@@ -830,8 +819,9 @@ func (rm *ReliabilityManager) ExecuteAudioSpeech(ctx context.Context, idCtx *dom
 			Model:             req.Model,
 			GoRouteExtensions: req.GoRouteExtensions,
 		},
-		EstInputTokens:      estimateCharTokens(len(req.Input)),
-		HoldSlotAfterReturn: true,
+		EstInputTokens:                estimateCharTokens(len(req.Input)),
+		HoldSlotAfterReturn:           true,
+		NonIdempotentNoRetryTransport: true,
 		CapabilityFilter: func(deps []*domain.Deployment) []*domain.Deployment {
 			return filterByCapability(deps, func(caps domain.ModelCapabilities) domain.CapabilityState {
 				return caps.AudioTTS

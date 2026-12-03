@@ -741,6 +741,12 @@ func TestPriorityTiers_AllExecutionLoops(t *testing.T) {
 			idCtx := &domain.IdentityContext{OrgID: fx.org.ID}
 
 			meta, err := tc.run(ctx, fx.rm, idCtx, fx.primary.Alias)
+			if tc.name == "ExecuteAudioSpeech" || tc.name == "ExecuteImage" {
+				if err == nil {
+					t.Fatalf("%s must not retry ambiguous dispatch on a lower tier", tc.name)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatalf("%s stepdown failed: %v", tc.name, err)
 			}

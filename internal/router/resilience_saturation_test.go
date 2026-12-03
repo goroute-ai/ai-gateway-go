@@ -685,12 +685,11 @@ func TestResilience_UnifiedNonChatPoliciesAll8Modalities(t *testing.T) {
 		assert.NotContains(t, calls, pExcluded.ID)
 	}
 
-	// Force retryable failure on pWinner -> retries / FallbackTargets hop to fbDep works!
+	// Image generation is non-idempotent: an ambiguous retryable failure must not retry or fall back.
 	adp.mu.Lock()
 	adp.failOnceByDepID[pWinner.ID] = 5
 	adp.mu.Unlock()
-	_, mImgFB, err := rm.ExecuteImage(ctx, idCtx, &domain.CanonicalImageRequest{Model: "nonchat-primary", Prompt: "fallback-cat"})
-	require.NoError(t, err)
-	assert.True(t, mImgFB.FallbackAttempted)
-	assert.Equal(t, fbDep.ID, mImgFB.WinningDeployment.ID)
+	_, _, err = rm.ExecuteImage(ctx, idCtx, &domain.CanonicalImageRequest{Model: "nonchat-primary", Prompt: "fallback-cat"})
+	require.Error(t, err)
+	assert.NotContains(t, adp.imgCalls, fbDep.ID, "ambiguous image failure must not dispatch to fallback")
 }
