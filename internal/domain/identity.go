@@ -50,6 +50,7 @@ type OperatorContext struct {
 	DeprecatedKeyRevokeAt *time.Time           `json:"deprecated_key_revoke_at,omitempty"`
 	SessionID             string               `json:"session_id,omitempty"`
 	CSRFToken             string               `json:"csrf_token,omitempty"`
+	SessionScope          string               `json:"session_scope,omitempty"`
 	EndpointPolicy        *AdminEndpointPolicy `json:"-"`
 }
 

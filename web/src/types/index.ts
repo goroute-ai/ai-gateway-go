@@ -13,7 +13,7 @@ export type KeyType = 'default' | 'llm_api' | 'management' | 'read_only' | 'serv
 
 export type SelfServeBudgetPolicy = 'disabled' | 'lower_only' | 'ceiling';
 
-export type OperatorRole = 'platform_admin' | 'org_admin' | 'org_viewer' | 'team_admin';
+export type OperatorRole = 'platform_admin' | 'org_admin' | 'org_viewer' | 'team_admin' | 'developer';
 
 export interface OperatorContext {
   actor_id: string;
@@ -22,6 +22,7 @@ export interface OperatorContext {
   org_id?: string;
   team_id?: string;
   auth_method: string;
+  session_scope?: string;
   can_impersonate?: boolean;
   deprecated_key_revoke_at?: string;
   session_id?: string;

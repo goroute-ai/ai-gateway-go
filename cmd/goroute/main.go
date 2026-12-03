@@ -93,10 +93,27 @@ func cmdLogout(ctx context.Context, args []string, stdout io.Writer) error {
 		return err
 	}
 	if *revoke {
-		if creds, err := loadCredentials(); err == nil && creds.KeyID != "" {
-			c := newAPIClient(creds.GatewayURL, creds.APIKey)
-			_, _, _ = c.doJSON(ctx, http.MethodPost, "/admin/v1/keys/"+creds.KeyID+"/revoke", nil, nil)
+		creds, err := loadCredentials()
+		if err != nil {
+			return fmt.Errorf("revoke stored CLI credentials: %w", err)
 		}
+		c := newAPIClient(creds.GatewayURL, creds.APIKey)
+		var payload any
+		if strings.TrimSpace(creds.KeyID) != "" {
+			payload = map[string]string{"key_id": strings.TrimSpace(creds.KeyID)}
+		}
+		status, _, err := c.doJSON(ctx, http.MethodPost, "/auth/cli/revoke", payload, nil)
+		if err != nil || status < 200 || status >= 300 {
+			if err != nil {
+				return fmt.Errorf("remote key revocation failed (local credentials retained for retry): %w", err)
+			}
+			return fmt.Errorf("remote key revocation failed with HTTP %d (local credentials retained for retry)", status)
+		}
+		if err := clearCredentials(); err != nil {
+			return err
+		}
+		_, _ = fmt.Fprintln(stdout, "Revoked CLI virtual key and cleared stored GoRoute CLI credentials.")
+		return nil
 	}
 	if err := clearCredentials(); err != nil {
 		return err

@@ -3496,7 +3496,7 @@ paths:
   /auth/cli/complete/{login_id}:
     post:
       operationId: completeAuthCLILogin
-      summary: Authorize a pending CLI login from an authenticated Control Plane session
+      summary: Authorize a pending CLI login from an authenticated browser session after user_code confirmation
       security:
         - OperatorSession: []
         - VirtualKeyBearer: []
@@ -3510,13 +3510,65 @@ paths:
           name: X-CSRF-Token
           schema:
             type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - user_code
+              properties:
+                user_code:
+                  type: string
+                  description: Verification code displayed in the CLI terminal
+                org_id:
+                  type: string
+                team_id:
+                  type: string
+                project_id:
+                  type: string
+                key_name:
+                  type: string
+                allowed_models:
+                  type: array
+                  items:
+                    type: string
+                ttl_seconds:
+                  type: integer
+                  format: int64
       responses:
         '200':
           description: CLI login authorized
+        '400':
+          description: Missing user_code or invalid request
         '401':
           description: Authentication required
         '403':
-          description: Insufficient privileges or invalid CSRF token
+          description: Insufficient privileges, invalid CSRF token, or mismatched user_code
+  /auth/cli/revoke:
+    post:
+      operationId: revokeAuthCLIKey
+      summary: Self-revoke the currently authenticated CLI virtual API key
+      security:
+        - VirtualKeyBearer: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                key_id:
+                  type: string
+                  description: Optional key_id safety guard; must match the authenticated virtual key
+      responses:
+        '200':
+          description: Virtual key revoked
+        '401':
+          description: Authentication required or invalid virtual key
+        '403':
+          description: Self-revocation unsupported or key_id mismatch
   /v1/chat/completions:
     post:
       operationId: createChatCompletion

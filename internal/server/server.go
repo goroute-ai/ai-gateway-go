@@ -1230,6 +1230,7 @@ func (s *GatewayServer) registerAuthRoutes(r chi.Router) {
 		authRouter.Get("/sso/{provider}/callback", s.handleAuthSSOCallback)
 		authRouter.Post("/cli/start", s.authStartLimiter.wrap(s.handleAuthCLIStart))
 		authRouter.Get("/cli/poll/{login_id}", s.handleAuthCLIPoll)
+		authRouter.Post("/cli/revoke", s.handleAuthCLIRevoke)
 		authRouter.Group(func(protected chi.Router) {
 			protected.Use(auth.AdminControlPlaneMiddleware(s.authSvc))
 			protected.Post("/logout", s.handleAuthLogout)

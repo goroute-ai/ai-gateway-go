@@ -1838,13 +1838,14 @@ func (s *Service) authenticateSessionToken(ctx context.Context, rawToken string)
 		return nil, err
 	}
 	op := &domain.OperatorContext{
-		ActorID:    claims.Subject,
-		Role:       domain.OperatorRole(claims.Role),
-		OrgID:      claims.OrgID,
-		TeamID:     claims.TeamID,
-		AuthMethod: "session",
-		SessionID:  claims.JTI,
-		CSRFToken:  claims.CSRFToken,
+		ActorID:      claims.Subject,
+		Role:         domain.OperatorRole(claims.Role),
+		OrgID:        claims.OrgID,
+		TeamID:       claims.TeamID,
+		AuthMethod:   "session",
+		SessionID:    claims.JTI,
+		CSRFToken:    claims.CSRFToken,
+		SessionScope: claims.Scope,
 	}
 	if sess != nil && op.CSRFToken == "" {
 		op.CSRFToken = sess.CSRFToken
@@ -1903,6 +1904,12 @@ func (s *Service) authenticateSessionToken(ctx context.Context, rawToken string)
 		}
 		opRole, ok := s.MapDomainRoleToOperatorRole(user.Role)
 		if !ok {
+			if claims.Scope == SessionScopeCLIApproval && user.Role != domain.RoleOrgViewer && user.Role != domain.RoleViewer {
+				op.Role = domain.OperatorRole(user.Role)
+				op.OrgID = user.OrgID
+				op.TeamID = user.TeamID
+				return op, nil
+			}
 			return nil, &domain.GatewayError{
 				StatusCode: http.StatusForbidden,
 				Type:       domain.ErrorTypePermission,

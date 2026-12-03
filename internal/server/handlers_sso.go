@@ -159,12 +159,30 @@ type cliStartRequest struct {
 }
 
 type cliCompleteRequest struct {
+	UserCode      string   `json:"user_code,omitempty"`
 	OrgID         string   `json:"org_id,omitempty"`
 	TeamID        string   `json:"team_id,omitempty"`
 	ProjectID     string   `json:"project_id,omitempty"`
 	KeyName       string   `json:"key_name,omitempty"`
 	AllowedModels []string `json:"allowed_models,omitempty"`
 	TTLSeconds    int64    `json:"ttl_seconds,omitempty"`
+}
+
+type cliApprovalSessionResponse struct {
+	Status       string       `json:"status"`
+	Provider     string       `json:"provider"`
+	CLILoginID   string       `json:"cli_login_id"`
+	CLIStatus    string       `json:"cli_status"`
+	Token        string       `json:"token"`
+	SessionToken string       `json:"session_token"`
+	CSRFToken    string       `json:"csrf_token"`
+	ExpiresAt    string       `json:"expires_at"`
+	ApprovalURL  string       `json:"approval_url"`
+	User         *domain.User `json:"user"`
+}
+
+type cliRevokeRequest struct {
+	KeyID string `json:"key_id,omitempty"`
 }
 
 func (s *GatewayServer) requestBaseURL(r *http.Request) string {
@@ -389,6 +407,15 @@ func (s *GatewayServer) handleAuthSSOLogin(w http.ResponseWriter, r *http.Reques
 			})
 			return
 		}
+		if cliSess.Provider != "" && !strings.EqualFold(cliSess.Provider, providerID) {
+			domain.WriteHTTPError(w, &domain.GatewayError{
+				StatusCode: http.StatusForbidden,
+				Type:       domain.ErrorTypePermission,
+				Code:       "cli_login_provider_mismatch",
+				Message:    "CLI login session is bound to a different SSO provider",
+			})
+			return
+		}
 	}
 
 	redirectURI := ""
@@ -530,6 +557,8 @@ func (s *GatewayServer) handleAuthSSOCallback(w http.ResponseWriter, r *http.Req
 		return
 	}
 
+	// Never auto-mint CLI credentials on SSO callback. Authenticate the browser user and require
+	// deliberate post-login approval with CSRF + user_code verification at POST /auth/cli/complete/{login_id}.
 	if authState.CLILoginID != "" {
 		if user.Role == domain.RoleOrgViewer || user.Role == domain.RoleViewer {
 			writeSSOCallbackError(w, r, authState.RedirectAfter, "insufficient_permissions", &domain.GatewayError{
@@ -540,26 +569,29 @@ func (s *GatewayServer) handleAuthSSOCallback(w http.ResponseWriter, r *http.Req
 			})
 			return
 		}
-		if _, cliErr := s.mintAndCompleteCLILogin(
-			r.Context(),
-			authState.CLILoginID,
-			user.OrgID,
-			user.TeamID,
-			"",
-			user.ID,
-			"",
-			nil,
-			0,
-		); cliErr != nil {
-			writeSSOCallbackError(w, r, authState.RedirectAfter, "cli_login_failed", cliErr)
-			return
-		}
 	}
 
 	opRole, hasOpRole := s.mapUserRoleForControlPlane(user.Role)
 	if !hasOpRole {
 		if authState.CLILoginID != "" {
-			s.audit(r.Context(), user.OrgID, "auth.sso.cli_login", "cli_login", authState.CLILoginID, map[string]any{
+			if s.sessionMgr == nil {
+				domain.WriteHTTPError(w, &domain.GatewayError{
+					StatusCode: http.StatusServiceUnavailable,
+					Type:       domain.ErrorTypeServer,
+					Code:       "session_manager_unavailable",
+					Message:    "Session authentication is not initialized",
+				})
+				return
+			}
+			cliIssued, cliSessErr := s.sessionMgr.IssueCLIApprovalSession(
+				r.Context(), user.ID, user.OrgID, user.TeamID, p.ID(), idClaims.RawIDToken, user.Role,
+			)
+			if cliSessErr != nil {
+				domain.WriteHTTPError(w, cliSessErr)
+				return
+			}
+			auth.SetSessionCookie(w, cliIssued.Token, cliIssued.ExpiresAt)
+			s.audit(r.Context(), user.OrgID, "auth.sso.cli_approval_session", "cli_login", authState.CLILoginID, map[string]any{
 				"user_id":  user.ID,
 				"provider": p.ID(),
 			})
@@ -567,12 +599,17 @@ func (s *GatewayServer) handleAuthSSOCallback(w http.ResponseWriter, r *http.Req
 				http.Redirect(w, r, authState.RedirectAfter, http.StatusFound)
 				return
 			}
-			writeJSON(w, http.StatusOK, map[string]any{
-				"status":       "cli_login_completed",
-				"provider":     p.ID(),
-				"cli_login_id": authState.CLILoginID,
-				"cli_status":   "completed",
-				"user":         user,
+			writeJSON(w, http.StatusOK, cliApprovalSessionResponse{
+				Status:       "cli_approval_required",
+				Provider:     p.ID(),
+				CLILoginID:   authState.CLILoginID,
+				CLIStatus:    "pending_approval",
+				Token:        cliIssued.Token,
+				SessionToken: cliIssued.Token,
+				CSRFToken:    cliIssued.CSRFToken,
+				ExpiresAt:    cliIssued.ExpiresAt.UTC().Format(time.RFC3339),
+				ApprovalURL:  "/ui/cli?login_id=" + url.QueryEscape(authState.CLILoginID),
+				User:         user,
 			})
 			return
 		}
@@ -631,7 +668,8 @@ func (s *GatewayServer) handleAuthSSOCallback(w http.ResponseWriter, r *http.Req
 	}
 	if authState.CLILoginID != "" {
 		resp["cli_login_id"] = authState.CLILoginID
-		resp["cli_status"] = "completed"
+		resp["cli_status"] = "pending_approval"
+		resp["approval_url"] = "/ui/cli?login_id=" + url.QueryEscape(authState.CLILoginID)
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -947,7 +985,8 @@ func (s *GatewayServer) handleAuthCLIStart(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	verificationURL := s.requestBaseURL(r) + "/ui/cli?login_id=" + url.QueryEscape(sess.LoginID) + "&user_code=" + url.QueryEscape(sess.UserCode)
+	// Omit user_code from verification_url so the user must deliberately confirm the terminal-displayed code.
+	verificationURL := s.requestBaseURL(r) + "/ui/cli?login_id=" + url.QueryEscape(sess.LoginID)
 	if sess.Provider != "" {
 		verificationURL += "&provider=" + url.QueryEscape(sess.Provider)
 	}
@@ -1023,12 +1062,43 @@ func (s *GatewayServer) handleAuthCLIComplete(w http.ResponseWriter, r *http.Req
 		orgID = "org_default"
 	}
 
-	if op.Role == domain.OperatorRoleOrgViewer {
+	if op.Role == domain.OperatorRoleOrgViewer || op.Role == domain.OperatorRole(domain.RoleViewer) {
 		domain.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusForbidden,
 			Type:       domain.ErrorTypePermission,
 			Code:       "insufficient_permissions",
 			Message:    "Read-only org_viewer operators cannot approve CLI virtual key issuance",
+		})
+		return
+	}
+
+	cliSess, sessErr := s.cliLoginStore.Get(r.Context(), loginID)
+	if sessErr != nil {
+		domain.WriteHTTPError(w, &domain.GatewayError{
+			StatusCode: http.StatusNotFound,
+			Type:       domain.ErrorTypeNotFound,
+			Code:       "cli_login_not_found",
+			Message:    "CLI login session was not found or has expired",
+		})
+		return
+	}
+	providedCode := strings.ToUpper(strings.TrimSpace(req.UserCode))
+	expectedCode := strings.ToUpper(strings.TrimSpace(cliSess.UserCode))
+	if providedCode == "" {
+		domain.WriteHTTPError(w, &domain.GatewayError{
+			StatusCode: http.StatusBadRequest,
+			Type:       domain.ErrorTypeInvalidRequest,
+			Code:       "user_code_required",
+			Message:    "user_code confirmation is required to approve CLI login",
+		})
+		return
+	}
+	if len(providedCode) != len(expectedCode) || subtle.ConstantTimeCompare([]byte(providedCode), []byte(expectedCode)) != 1 {
+		domain.WriteHTTPError(w, &domain.GatewayError{
+			StatusCode: http.StatusForbidden,
+			Type:       domain.ErrorTypePermission,
+			Code:       "invalid_user_code",
+			Message:    "Provided user_code does not match the pending CLI login session",
 		})
 		return
 	}
@@ -1044,16 +1114,25 @@ func (s *GatewayServer) handleAuthCLIComplete(w http.ResponseWriter, r *http.Req
 	}
 
 	teamID := strings.TrimSpace(req.TeamID)
-	if op.Role == domain.OperatorRoleTeamAdmin {
+	if op.Role == domain.OperatorRoleTeamAdmin || op.SessionScope == auth.SessionScopeCLIApproval {
 		if teamID == "" {
 			teamID = op.TeamID
 		}
-		if op.TeamID == "" || teamID != op.TeamID {
+		if op.TeamID != "" && teamID != op.TeamID {
 			domain.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusForbidden,
 				Type:       domain.ErrorTypePermission,
 				Code:       "cross_team_access_denied",
 				Message:    fmt.Sprintf("Operator in team %q is not authorized to access team %q", op.TeamID, teamID),
+			})
+			return
+		}
+		if op.Role == domain.OperatorRoleTeamAdmin && op.TeamID == "" {
+			domain.WriteHTTPError(w, &domain.GatewayError{
+				StatusCode: http.StatusForbidden,
+				Type:       domain.ErrorTypePermission,
+				Code:       "cross_team_access_denied",
+				Message:    "Team administrator has no assigned team scope",
 			})
 			return
 		}
@@ -1096,6 +1175,80 @@ func (s *GatewayServer) handleAuthCLIComplete(w http.ResponseWriter, r *http.Req
 		"team_id":    completed.TeamID,
 		"key_id":     completed.KeyID,
 		"key_prefix": completed.KeyPrefix,
+	})
+}
+
+// handleAuthCLIRevoke allows any active virtual API key (including developer/llm_api keys minted via
+// CLI login) to revoke strictly itself without requiring Control Plane /admin/v1/* privileges.
+func (s *GatewayServer) handleAuthCLIRevoke(w http.ResponseWriter, r *http.Request) {
+	if s.authSvc == nil {
+		domain.WriteHTTPError(w, &domain.GatewayError{
+			StatusCode: http.StatusServiceUnavailable,
+			Type:       domain.ErrorTypeServer,
+			Code:       "auth_service_unavailable",
+			Message:    "Authentication service is not initialized",
+		})
+		return
+	}
+	cred, err := auth.ExtractCredentials(r, s.authSvc.ExtractorOptions())
+	if err != nil {
+		domain.WriteHTTPError(w, err)
+		return
+	}
+	idCtx, err := s.authSvc.AuthenticateVirtualKey(r.Context(), cred.Token)
+	if err != nil {
+		domain.WriteHTTPError(w, err)
+		return
+	}
+	if idCtx.VirtualKeyID == "" {
+		domain.WriteHTTPError(w, &domain.GatewayError{
+			StatusCode: http.StatusForbidden,
+			Type:       domain.ErrorTypePermission,
+			Code:       "self_revoke_unsupported",
+			Message:    "Only virtual API keys can invoke CLI self-revocation",
+		})
+		return
+	}
+
+	var req cliRevokeRequest
+	if r.Body != nil {
+		dec := json.NewDecoder(io.LimitReader(r.Body, 16<<10))
+		if dErr := dec.Decode(&req); dErr != nil && !errors.Is(dErr, io.EOF) {
+			domain.WriteHTTPError(w, &domain.GatewayError{
+				StatusCode: http.StatusBadRequest,
+				Type:       domain.ErrorTypeInvalidRequest,
+				Code:       "invalid_request",
+				Message:    dErr.Error(),
+			})
+			return
+		}
+	}
+	if requestedID := strings.TrimSpace(req.KeyID); requestedID != "" && requestedID != idCtx.VirtualKeyID {
+		domain.WriteHTTPError(w, &domain.GatewayError{
+			StatusCode: http.StatusForbidden,
+			Type:       domain.ErrorTypePermission,
+			Code:       "key_mismatch",
+			Message:    "CLI self-revocation can only revoke the authenticated virtual key",
+		})
+		return
+	}
+
+	actorID := idCtx.VirtualKeyID
+	if idCtx.UserID != "" {
+		actorID = idCtx.UserID
+	}
+	if err := s.authSvc.RevokeKeyWithActor(r.Context(), idCtx.VirtualKeyID, actorID); err != nil {
+		domain.WriteHTTPError(w, err)
+		return
+	}
+	s.audit(r.Context(), idCtx.OrgID, "auth.cli.key_revoked", "virtual_key", idCtx.VirtualKeyID, map[string]any{
+		"actor_id":   actorID,
+		"key_prefix": idCtx.KeyPrefix,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":     "revoked",
+		"key_id":     idCtx.VirtualKeyID,
+		"key_prefix": idCtx.KeyPrefix,
 	})
 }
 
