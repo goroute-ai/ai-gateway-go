@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
+	"github.com/goroute-ai/ai-gateway-go/internal/redaction"
 	"github.com/goroute-ai/ai-gateway-go/internal/security/network"
 )
 
@@ -101,6 +102,9 @@ func (s *AuditSIEMSink) Enqueue(log *domain.AuditLog) {
 		return
 	}
 	cp := *log
+	cp.Details = redaction.Map(log.Details)
+	cp.BeforeValue = redaction.Map(log.BeforeValue)
+	cp.AfterValue = redaction.Map(log.AfterValue)
 	select {
 	case s.ch <- &cp:
 	default:
@@ -217,5 +221,5 @@ func (s *AuditSIEMSink) deliverBatch(batch []*domain.AuditLog) {
 		lastErr = &domain.GatewayError{StatusCode: resp.StatusCode, Message: resp.Status}
 	}
 	s.failed.Add(int64(len(batch)))
-	slog.Warn("audit SIEM webhook batch delivery failed", "url", s.url, "count", len(batch), "error", lastErr)
+	slog.Warn("audit SIEM webhook batch delivery failed", "url", redaction.URL(s.url), "count", len(batch), "error", redaction.Error(lastErr))
 }

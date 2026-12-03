@@ -86,6 +86,8 @@ func TestAdminGetConfigRedactsSecrets(t *testing.T) {
 		cfg.Auth.SessionSecret,
 		cfg.Auth.DefaultVirtualKey,
 		"super-db-password",
+		"gwuser",
+		"sslmode=require",
 		"super-redis-password",
 		"super-cache-redis-password",
 		"proxy-pass-secret",
@@ -113,8 +115,8 @@ func TestAdminGetConfigRedactsSecrets(t *testing.T) {
 	if storageSection["redis_pass"] != "[REDACTED]" {
 		t.Fatalf("expected redacted redis_pass, got %+v", storageSection)
 	}
-	if dsn, _ := storageSection["postgres_dsn"].(string); !strings.Contains(dsn, "REDACTED@db.internal:5432") {
-		t.Fatalf("expected redacted postgres_dsn password, got %q", dsn)
+	if dsn, _ := storageSection["postgres_dsn"].(string); dsn != "postgres://db.internal:5432/gateway" {
+		t.Fatalf("expected postgres_dsn without userinfo or query parameters, got %q", dsn)
 	}
 	cacheSection, _ := parsed["cache"].(map[string]any)
 	if cacheSection["redis_pass"] != "[REDACTED]" {

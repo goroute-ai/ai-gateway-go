@@ -22,6 +22,7 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/logger"
 	"github.com/goroute-ai/ai-gateway-go/internal/mcp/spec"
 	catalog "github.com/goroute-ai/ai-gateway-go/internal/modelcatalog"
+	"github.com/goroute-ai/ai-gateway-go/internal/redaction"
 	"github.com/goroute-ai/ai-gateway-go/internal/security/network"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 )
@@ -2744,15 +2745,7 @@ func redactURLPassword(raw string) string {
 	if trimmed == "" {
 		return ""
 	}
-	u, err := url.Parse(trimmed)
-	if err != nil || u.User == nil {
-		return trimmed
-	}
-	if _, hasPass := u.User.Password(); !hasPass {
-		return trimmed
-	}
-	u.User = url.UserPassword(u.User.Username(), "REDACTED")
-	return u.String()
+	return redaction.URL(trimmed)
 }
 
 func redactURLPasswordSlice(raw []string) []string {

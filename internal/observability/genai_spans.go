@@ -2,6 +2,7 @@ package observability
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -171,7 +172,7 @@ func FinishGenAISpan(span trace.Span, out GenAISpanEnd) {
 			errType = "upstream_error"
 		}
 		attrs = append(attrs, attribute.String("error.type", errType))
-		span.RecordError(out.Err)
+		span.RecordError(errors.New("upstream operation failed"))
 		span.SetStatus(codes.Error, errType)
 	}
 	if len(attrs) > 0 {
@@ -210,7 +211,7 @@ func FinishCacheLookupSpan(span trace.Span, hit bool, cacheType string, similari
 	}
 	span.SetAttributes(attrs...)
 	if err != nil {
-		span.RecordError(err)
+		span.RecordError(errors.New("cache lookup failed"))
 		span.SetStatus(codes.Error, "cache_lookup_error")
 	}
 	span.End()

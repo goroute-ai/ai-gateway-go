@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
+	"github.com/goroute-ai/ai-gateway-go/internal/redaction"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -954,16 +955,16 @@ func (p *PostgresRepository) RecordAuditLog(ctx context.Context, log *domain.Aud
 	if p.pool == nil {
 		return p.mem.RecordAuditLog(ctx, log)
 	}
-	detailsJSON, _ := json.Marshal(log.Details)
+	detailsJSON, _ := json.Marshal(redaction.Map(log.Details))
 	if len(detailsJSON) == 0 || string(detailsJSON) == "null" {
 		detailsJSON = []byte("{}")
 	}
 	var beforeJSON, afterJSON []byte
 	if log.BeforeValue != nil {
-		beforeJSON, _ = json.Marshal(log.BeforeValue)
+		beforeJSON, _ = json.Marshal(redaction.Map(log.BeforeValue))
 	}
 	if log.AfterValue != nil {
-		afterJSON, _ = json.Marshal(log.AfterValue)
+		afterJSON, _ = json.Marshal(redaction.Map(log.AfterValue))
 	}
 	if _, err := p.pool.Exec(ctx, `INSERT INTO audit_logs (id, org_id, actor_id, action, resource, resource_id, details, before_value, after_value) VALUES ($1, NULLIF($2, ''), $3, $4, $5, $6, $7, $8, $9)`,
 		log.ID, log.OrgID, log.ActorID, log.Action, log.Resource, log.ResourceID, detailsJSON, beforeJSON, afterJSON,

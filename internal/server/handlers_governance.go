@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
+	"github.com/goroute-ai/ai-gateway-go/internal/redaction"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 )
 
@@ -44,39 +45,7 @@ func redactAuditSnapshot(v any) map[string]any {
 }
 
 func redactAuditMap(m map[string]any) map[string]any {
-	if m == nil {
-		return nil
-	}
-	for k, v := range m {
-		lower := strings.ToLower(k)
-		if lower == "raw_key" || lower == "key_hash" || lower == "key" ||
-			lower == "master_key" || lower == "new_master_key" ||
-			lower == "password" || lower == "password_hash" || lower == "password_sha1" ||
-			lower == "auth_secret" || lower == "auth_token" || lower == "token" || lower == "secret" ||
-			lower == "csrf_token" ||
-			lower == "authorization" || lower == "proxy-authorization" ||
-			lower == "x-api-key" || lower == "x-goog-api-key" || lower == "api_key" ||
-			strings.HasPrefix(lower, "encrypted_") ||
-			lower == "dek_nonce" || lower == "data_nonce" ||
-			strings.HasPrefix(lower, "decrypted_") {
-			m[k] = "[REDACTED]"
-			continue
-		}
-		if lower == "headers" || lower == "static_headers" {
-			if sub, ok := v.(map[string]any); ok {
-				redacted := make(map[string]any, len(sub))
-				for hk := range sub {
-					redacted[hk] = "[REDACTED]"
-				}
-				m[k] = redacted
-				continue
-			}
-		}
-		if sub, ok := v.(map[string]any); ok {
-			m[k] = redactAuditMap(sub)
-		}
-	}
-	return m
+	return redaction.Map(m)
 }
 
 func (s *GatewayServer) auditWithDiff(
@@ -111,7 +80,7 @@ func (s *GatewayServer) auditWithDiff(
 		Action:      action,
 		Resource:    resource,
 		ResourceID:  resourceID,
-		Details:     details,
+		Details:     redaction.Map(details),
 		BeforeValue: redactAuditSnapshot(before),
 		AfterValue:  redactAuditSnapshot(after),
 	}

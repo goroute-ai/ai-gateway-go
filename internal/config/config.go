@@ -1555,6 +1555,15 @@ func (c *Config) validateFinOpsAndTracing() error {
 	if isUnresolvedEnvReference(c.Audit.SIEMWebhook.AuthHeader) {
 		return errors.New("audit.siem_webhook.auth_header contains an unresolved environment variable reference")
 	}
+	if rawURL := strings.TrimSpace(c.Audit.SIEMWebhook.URL); rawURL != "" {
+		parsed, err := url.Parse(rawURL)
+		if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+			return errors.New("audit.siem_webhook.url must be an absolute URL")
+		}
+		if parsed.User != nil || parsed.RawQuery != "" || parsed.ForceQuery {
+			return errors.New("audit.siem_webhook.url must not contain userinfo or query parameters; use auth_header or secret instead")
+		}
+	}
 	if c.Health.ProbeInterval < 0 {
 		return fmt.Errorf("invalid health.probe_interval: %v", c.Health.ProbeInterval)
 	}
