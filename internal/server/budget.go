@@ -772,10 +772,12 @@ type postDispatchSettlement struct {
 	estTokens              int
 	isStream               bool
 	actualTokensReconciled bool
+	partialUsage           *domain.TokenUsage
 	firstProviderAttempt   func() *domain.Deployment
 	meta                   *router.ExecutionMeta
 	selectedDep            *domain.Deployment
 	dispatchErr            error
+	accounting             *streamAccountingTracker
 	reqCtx                 context.Context
 	releaseQuota           func(actualTokens int, overrideCostMicros int64)
 	releaseUsage           func(actualInput, actualOutput int, overrideCostMicros int64)
@@ -825,8 +827,24 @@ func (s *GatewayServer) settleQuotaOnReturn(p *postDispatchSettlement) {
 	if p.idCtx != nil {
 		orgID = p.idCtx.OrgID
 	}
+	usage := domain.TokenUsage{PromptTokens: p.estTokens, TotalTokens: p.estTokens}
 	inputCostMicros := s.estimateInputCostMicros(orgID, p.requestedModel, gm, p.estTokens)
-	if p.releaseUsage != nil {
+	if p.partialUsage != nil {
+		usage = *p.partialUsage
+		if usage.TotalTokens == 0 {
+			usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
+		}
+		if p.meta != nil && len(p.meta.Attempts) > 0 {
+			usage, inputCostMicros, _ = billableChatAttempts(p.meta, nil, gm)
+		} else {
+			inputCostMicros = finops.CalculateCostMicros(gm, usage)
+		}
+		if p.releaseUsage != nil {
+			p.releaseUsage(usage.PromptTokens, usage.CompletionTokens, inputCostMicros)
+		} else {
+			p.releaseQuota(usage.TotalTokens, inputCostMicros)
+		}
+	} else if p.releaseUsage != nil {
 		p.releaseUsage(p.estTokens, 0, inputCostMicros)
 	} else {
 		p.releaseQuota(p.estTokens, inputCostMicros)
@@ -876,18 +894,15 @@ func (s *GatewayServer) settleQuotaOnReturn(p *postDispatchSettlement) {
 			PricingVersion:          pricingVer,
 			PricingStatus:           domain.ResolvePricingStatus(gm),
 			PricingProvenanceSource: provenance,
-			Usage: domain.TokenUsage{
-				PromptTokens: p.estTokens,
-				TotalTokens:  p.estTokens,
-			},
-			CostMicros:        inputCostMicros,
-			LatencyMs:         latMs,
-			TTFTMs:            ttftMs,
-			StatusCode:        statusCode,
-			IsStream:          p.isStream,
-			FallbackAttempted: fb,
-			RetryCount:        retries,
-			CreatedAt:         time.Now().UTC(),
+			Usage:                   usage,
+			CostMicros:              inputCostMicros,
+			LatencyMs:               latMs,
+			TTFTMs:                  ttftMs,
+			StatusCode:              statusCode,
+			IsStream:                p.isStream,
+			FallbackAttempted:       fb,
+			RetryCount:              retries,
+			CreatedAt:               time.Now().UTC(),
 		}))
 	}
 }

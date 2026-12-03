@@ -724,6 +724,13 @@ func (rm *ReliabilityManager) ExecuteCompletionStreamWithCallback(ctx context.Co
 							if !open {
 								return
 							}
+							if chunk.Err != nil {
+								select {
+								case outCh <- chunk:
+								case <-depCtx.Done():
+								}
+								return
+							}
 							if !gotChunk {
 								gotChunk = true
 								ttftMs = time.Since(streamStart).Milliseconds()

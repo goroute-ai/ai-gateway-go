@@ -568,12 +568,28 @@ func (s *GatewayServer) handleChatCompletionsStream(
 	quotaSettlement *postDispatchSettlement,
 	guardrailRedacted bool,
 ) {
+	w = newProgressDeadlineWriter(w, s.streamWriteTimeout())
 	streamSession, sessionErr := s.newStreamGuardrailSession(r.Context(), prc)
 	if sessionErr != nil {
 		domain.WriteHTTPError(w, sessionErr)
 		return
 	}
 	defer streamSession.Close()
+
+	var usage *domain.TokenUsage
+	var meta *router.ExecutionMeta
+	var err error
+	accounting, accountingErr := requireStreamAccounting(s, r.Context(), idCtx, reqID, r.URL.Path, origRequestedModel, estTokens)
+	if accountingErr != nil {
+		domain.WriteHTTPError(w, accountingErr)
+		return
+	}
+	quotaSettlement.accounting = accounting
+	defer func() {
+		if finishErr := accounting.Finish(usage, meta, streamAccountingStatusCode(r.Context(), err), err); finishErr != nil {
+			logger.WarnContext(r.Context(), "stream accounting settlement failed; recovery will retain the started record", "error", finishErr)
+		}
+	}()
 
 	sseWriter, err := sse.NewWriter(w)
 	if err != nil {
@@ -584,6 +600,9 @@ func (s *GatewayServer) handleChatCompletionsStream(
 	writeChunk := func(chunk *domain.CanonicalStreamChunk) error {
 		if chunk == nil {
 			return nil
+		}
+		if accounting.Err() != nil {
+			return &domain.GatewayError{StatusCode: http.StatusServiceUnavailable, Type: domain.ErrorTypeServer, Code: "stream_accounting_unavailable", Message: "Unable to persist streaming deployment state"}
 		}
 		c := cloneSingleStreamChunk(*chunk)
 		if len(c.Choices) > 0 {
@@ -605,12 +624,11 @@ func (s *GatewayServer) handleChatCompletionsStream(
 		return nil
 	}
 
-	var usage *domain.TokenUsage
-	var meta *router.ExecutionMeta
 	streamStarted := time.Now()
 
 	onSelected := func(dep *domain.Deployment) {
 		quotaSettlement.selectedDep = dep
+		accounting.Select(dep)
 		setPreStreamSelectedHeaders(w, dep, sseWriter.Started())
 	}
 
@@ -627,6 +645,7 @@ func (s *GatewayServer) handleChatCompletionsStream(
 		usage, meta, err = s.reliability.ExecuteStream(upstreamCtx, idCtx, chatReq, writeChunk, onSelected)
 	}
 	streamFlushDeltas, flushErr := streamSession.FlushAll(r.Context(), err)
+	quotaSettlement.partialUsage = usage
 	if err == nil && flushErr != nil {
 		err = flushErr
 	}
@@ -827,6 +846,12 @@ func (s *GatewayServer) finalizeChatStreamSuccess(
 			CreatedAt:               time.Now().UTC(),
 		})); err != nil {
 			_ = sseWriter.WriteError(&domain.GatewayError{StatusCode: http.StatusServiceUnavailable, Type: domain.ErrorTypeServer, Code: "spend_persistence_unavailable", Message: "unable to persist request accounting"})
+			return
+		}
+	}
+	if quotaSettlement.accounting != nil {
+		if err := quotaSettlement.accounting.Finish(usage, meta, http.StatusOK, nil); err != nil {
+			_ = sseWriter.WriteError(&domain.GatewayError{StatusCode: http.StatusServiceUnavailable, Type: domain.ErrorTypeServer, Code: "stream_accounting_unavailable", Message: "unable to persist streaming request settlement"})
 			return
 		}
 	}

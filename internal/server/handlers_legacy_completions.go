@@ -301,6 +301,7 @@ func (s *GatewayServer) handleLegacyCompletionsStream(
 	estTokens int,
 	releaseUsage func(actualInput, actualOutput int, overrideCostMicros int64),
 ) {
+	w = newProgressDeadlineWriter(w, s.streamWriteTimeout())
 	releaseQuota := func(tok int) {
 		if tok < 0 {
 			releaseUsage(-1, -1, -1)
@@ -319,6 +320,12 @@ func (s *GatewayServer) handleLegacyCompletionsStream(
 		return
 	}
 	defer streamSession.Close()
+	accounting, accountingErr := requireStreamAccounting(s, r.Context(), idCtx, reqID, r.URL.Path, req.Model, estTokens)
+	if accountingErr != nil {
+		releaseQuota(-1)
+		domain.WriteHTTPError(w, accountingErr)
+		return
+	}
 	sseWriter, err := sse.NewWriter(w)
 	if err != nil {
 		releaseQuota(-1)
@@ -328,21 +335,40 @@ func (s *GatewayServer) handleLegacyCompletionsStream(
 
 	streamStarted := time.Now()
 	onSelected := func(dep *domain.Deployment) {
+		accounting.Select(dep)
 		setPreStreamSelectedHeaders(w, dep, sseWriter.Started())
 	}
 	upstreamCtx := attachStreamDroppedParamsObserver(r.Context(), w, sseWriter.Started)
 	upstreamCtx = s.attachStreamRouteMetaObserver(upstreamCtx, w, r, sseWriter.Started)
-	ch, meta, err := s.reliability.ExecuteCompletionStreamWithCallback(upstreamCtx, idCtx, req, onSelected)
+	var ch <-chan domain.CanonicalStreamChunk
+	var meta *router.ExecutionMeta
+	var usage *domain.TokenUsage
+	var guardrailRedacted, guardrailBlocked bool
+	var writeErr error
+	ch, meta, err = s.reliability.ExecuteCompletionStreamWithCallback(upstreamCtx, idCtx, req, onSelected)
+	defer func() {
+		terminalErr := err
+		if writeErr != nil {
+			terminalErr = writeErr
+		}
+		if guardrailBlocked && terminalErr == nil {
+			terminalErr = guardrailStreamBlockedError()
+		}
+		if finishErr := accounting.Finish(usage, meta, streamAccountingStatusCode(r.Context(), terminalErr), terminalErr); finishErr != nil {
+			logger.WarnContext(r.Context(), "stream accounting settlement failed; recovery will retain the started record", "error", finishErr)
+		}
+	}()
 	s.emitRoutingTelemetryAndDebugHeaders(w, r, meta)
 	if err != nil {
 		s.writeLegacyStreamExecError(w, req.Model, streamStarted, meta, err, sseWriter, releaseQuota)
 		return
 	}
 
-	var usage *domain.TokenUsage
-	var guardrailRedacted, guardrailBlocked bool
-	var writeErr error
 	for chunk := range ch {
+		if chunk.Err != nil {
+			writeErr = chunk.Err
+			break
+		}
 		if chunk.Usage != nil {
 			u := *chunk.Usage
 			usage = &u
@@ -361,7 +387,7 @@ func (s *GatewayServer) handleLegacyCompletionsStream(
 		}
 	}
 	if writeErr != nil {
-		releaseQuota(-1)
+		s.settleLegacyStreamFailure(r, idCtx, req, reqID, traceID, estTokens, meta, usage, releaseUsage)
 		s.collector.RecordStream(time.Since(streamStarted), 0, true)
 		writeLegacyStreamTransportError(w, sseWriter, writeErr)
 		return
@@ -375,12 +401,13 @@ func (s *GatewayServer) handleLegacyCompletionsStream(
 		guardrailBlocked = true
 	}
 	if guardrailBlocked {
-		s.writeLegacyStreamGuardrailBlock(req.Model, streamStarted, meta, flushErr, guardrailRedacted, sseWriter, releaseQuota)
+		s.settleLegacyStreamFailure(r, idCtx, req, reqID, traceID, estTokens, meta, usage, releaseUsage)
+		s.writeLegacyStreamGuardrailBlock(req.Model, streamStarted, meta, flushErr, guardrailRedacted, sseWriter)
 		return
 	}
 	if len(flushDeltas) > 0 {
 		if flushWriteErr := writeStreamFlushDeltas(sseWriter, streamSession, "cmpl-"+reqID, "text_completion", time.Now().Unix(), req.Model, "", flushDeltas); flushWriteErr != nil {
-			releaseQuota(-1)
+			s.settleLegacyStreamFailure(r, idCtx, req, reqID, traceID, estTokens, meta, usage, releaseUsage)
 			_ = sseWriter.WriteError(flushWriteErr)
 			return
 		}
@@ -389,7 +416,7 @@ func (s *GatewayServer) handleLegacyCompletionsStream(
 	s.finalizeLegacyStreamSuccess(
 		r, idCtx, req, reqID, traceID, estTokens,
 		streamStarted, meta, usage, guardrailRedacted,
-		sseWriter, releaseUsage,
+		sseWriter, releaseUsage, accounting,
 	)
 }
 
@@ -470,6 +497,48 @@ func extractLegacyStreamMeta(requestedModel string, meta *router.ExecutionMeta) 
 	return snap
 }
 
+func (s *GatewayServer) settleLegacyStreamFailure(
+	r *http.Request,
+	idCtx *domain.IdentityContext,
+	req *domain.CanonicalCompletionRequest,
+	reqID string,
+	traceID string,
+	estTokens int,
+	meta *router.ExecutionMeta,
+	usage *domain.TokenUsage,
+	releaseUsage func(actualInput, actualOutput int, overrideCostMicros int64),
+) {
+	usageVal := domain.TokenUsage{PromptTokens: estTokens, TotalTokens: estTokens}
+	if usage != nil {
+		usageVal = *usage
+		if usageVal.TotalTokens == 0 {
+			usageVal.TotalTokens = usageVal.PromptTokens + usageVal.CompletionTokens
+		}
+	}
+	snap := extractLegacyStreamMeta(req.Model, meta)
+	costMicros := finops.CalculateCostMicros(snap.gm, usageVal)
+	releaseUsage(usageVal.PromptTokens, usageVal.CompletionTokens, costMicros)
+	if s.spendWorker == nil {
+		return
+	}
+	statusCode := http.StatusBadGateway
+	if r.Context().Err() != nil {
+		statusCode = 499
+	}
+	var provenance string
+	if snap.gm != nil {
+		provenance = snap.gm.PricingProvenanceSource
+	}
+	_ = s.spendWorker.Record(context.WithoutCancel(r.Context()), enrichSpendEventFromContext(r.Context(), domain.SpendEvent{
+		RequestID: reqID, TraceID: traceID, OrgID: idCtx.OrgID, TeamID: idCtx.TeamID, UserID: idCtx.UserID,
+		VirtualKeyID: idCtx.VirtualKeyID, Endpoint: r.URL.Path, Modality: domain.ModalityCompletion,
+		RequestedModel: req.Model, ResolvedModel: snap.resolvedModel, Provider: snap.provider, DeploymentID: snap.depID,
+		PricingVersion: snap.pricingVer, PricingStatus: domain.ResolvePricingStatus(snap.gm), PricingProvenanceSource: provenance,
+		Usage: usageVal, CostMicros: costMicros, LatencyMs: snap.latMs, TTFTMs: snap.ttftMs,
+		StatusCode: statusCode, IsStream: true, FallbackAttempted: snap.fb, RetryCount: snap.retries, CreatedAt: time.Now().UTC(),
+	}))
+}
+
 func (s *GatewayServer) writeLegacyStreamExecError(
 	w http.ResponseWriter,
 	requestedModel string,
@@ -507,9 +576,7 @@ func (s *GatewayServer) writeLegacyStreamGuardrailBlock(
 	flushErr error,
 	guardrailRedacted bool,
 	sseWriter *sse.Writer,
-	releaseQuota func(int),
 ) {
-	releaseQuota(-1)
 	snap := extractLegacyStreamMeta(requestedModel, meta)
 	var streamTTFT time.Duration
 	if snap.ttftMs > 0 {
@@ -550,6 +617,7 @@ func (s *GatewayServer) finalizeLegacyStreamSuccess(
 	guardrailRedacted bool,
 	sseWriter *sse.Writer,
 	releaseUsage func(actualInput, actualOutput int, overrideCostMicros int64),
+	accounting *streamAccountingTracker,
 ) {
 	var usageVal domain.TokenUsage
 	totalTok := 0
@@ -637,6 +705,12 @@ func (s *GatewayServer) finalizeLegacyStreamSuccess(
 		}
 	}
 
+	if accounting != nil {
+		if err := accounting.Finish(usage, meta, http.StatusOK, nil); err != nil {
+			_ = sseWriter.WriteError(&domain.GatewayError{StatusCode: http.StatusServiceUnavailable, Type: domain.ErrorTypeServer, Code: "stream_accounting_unavailable", Message: "unable to persist streaming request settlement"})
+			return
+		}
+	}
 	_ = sseWriter.WriteDone()
 	logger.InfoContext(r.Context(), "Completion stream completed",
 		slog.String("component", "inference"),

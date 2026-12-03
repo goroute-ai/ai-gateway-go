@@ -92,33 +92,35 @@ type ExecutionMeta struct {
 // intra-group retries with full-jitter backoff, 3-state circuit breakers (Closed/Open/Half-Open),
 // active health-probe awareness, and cross-provider fallback chains.
 type ReliabilityManager struct {
-	repo                 storage.Repository
-	registry             *adapter.Registry
-	intelligentRouter    *IntelligentRouter
-	loadBalancer         *LoadBalancer
-	vault                *auth.Vault
-	rbac                 *auth.RBACEngine
-	redis                *storage.RedisFabric
-	healthMon            *health.Monitor
-	collector            *observability.Collector
-	tracer               trace.Tracer
-	captureContent       bool
-	costCalculator       func(*domain.GlobalModel, *domain.TokenUsage) int64
-	cfg                  config.RouterConfig
-	mu                   sync.Mutex
-	cooldowns            map[string]*cooldownState
-	collabMu             sync.RWMutex
-	plugins              []RoutingPlugin
-	affinity             *AffinityStore
-	depBudgets           *DeploymentBudgetTracker
-	failureRates         *failureRateTracker
-	scheduler            *PriorityScheduler
-	priorityLimiter      *DynamicPriorityLimiter
-	slotLimiter          *DeploymentSlotLimiter
-	limiter              *ratelimit.Limiter
-	dynamic429           bool
-	fallbackQuotaChecker func(context.Context, *domain.IdentityContext, string, int) error
-	filterPipeline       atomic.Pointer[FilterPipeline]
+	repo                    storage.Repository
+	registry                *adapter.Registry
+	intelligentRouter       *IntelligentRouter
+	loadBalancer            *LoadBalancer
+	vault                   *auth.Vault
+	rbac                    *auth.RBACEngine
+	redis                   *storage.RedisFabric
+	healthMon               *health.Monitor
+	collector               *observability.Collector
+	tracer                  trace.Tracer
+	captureContent          bool
+	streamFirstTokenTimeout time.Duration
+	streamTotalTimeout      time.Duration
+	costCalculator          func(*domain.GlobalModel, *domain.TokenUsage) int64
+	cfg                     config.RouterConfig
+	mu                      sync.Mutex
+	cooldowns               map[string]*cooldownState
+	collabMu                sync.RWMutex
+	plugins                 []RoutingPlugin
+	affinity                *AffinityStore
+	depBudgets              *DeploymentBudgetTracker
+	failureRates            *failureRateTracker
+	scheduler               *PriorityScheduler
+	priorityLimiter         *DynamicPriorityLimiter
+	slotLimiter             *DeploymentSlotLimiter
+	limiter                 *ratelimit.Limiter
+	dynamic429              bool
+	fallbackQuotaChecker    func(context.Context, *domain.IdentityContext, string, int) error
+	filterPipeline          atomic.Pointer[FilterPipeline]
 }
 
 // NewReliabilityManager constructs the Stage 2 execution orchestrator coordinating filtering,
@@ -210,6 +212,18 @@ func (rm *ReliabilityManager) SetCaptureContent(enabled bool) {
 	}
 	rm.collabMu.Lock()
 	rm.captureContent = enabled
+	rm.collabMu.Unlock()
+}
+
+// SetStreamTimeouts configures distinct first-token and optional total stream limits.
+// Zero disables the corresponding provider-level limit; deployment timeout remains the compatibility fallback.
+func (rm *ReliabilityManager) SetStreamTimeouts(firstToken, total time.Duration) {
+	if rm == nil {
+		return
+	}
+	rm.collabMu.Lock()
+	rm.streamFirstTokenTimeout = firstToken
+	rm.streamTotalTimeout = total
 	rm.collabMu.Unlock()
 }
 
@@ -754,6 +768,56 @@ func withDeploymentTimeout(ctx context.Context, dep *domain.Deployment) (context
 		return context.WithTimeout(ctx, time.Duration(dep.TimeoutMs)*time.Millisecond)
 	}
 	return ctx, func() {}
+}
+
+func (rm *ReliabilityManager) withStreamDeploymentTimeouts(ctx context.Context, dep *domain.Deployment) (context.Context, context.CancelFunc, func()) {
+	var firstToken, total time.Duration
+	if rm != nil {
+		rm.collabMu.RLock()
+		firstToken = rm.streamFirstTokenTimeout
+		total = rm.streamTotalTimeout
+		rm.collabMu.RUnlock()
+	}
+	if dep != nil && dep.TimeoutMs > 0 {
+		legacy := time.Duration(dep.TimeoutMs) * time.Millisecond
+		if firstToken <= 0 {
+			firstToken = legacy
+		}
+		if total <= 0 {
+			total = legacy
+		}
+	}
+
+	streamCtx, cancelCause := context.WithCancelCause(ctx)
+	var firstTimer, totalTimer *time.Timer
+	if firstToken > 0 {
+		firstTimer = time.AfterFunc(firstToken, func() {
+			cancelCause(errors.New("stream first-token timeout exceeded"))
+		})
+	}
+	if total > 0 {
+		totalTimer = time.AfterFunc(total, func() {
+			cancelCause(errors.New("stream total timeout exceeded"))
+		})
+	}
+	var observed sync.Once
+	observe := func() {
+		observed.Do(func() {
+			if firstTimer != nil {
+				firstTimer.Stop()
+			}
+		})
+	}
+	cancel := func() {
+		if firstTimer != nil {
+			firstTimer.Stop()
+		}
+		if totalTimer != nil {
+			totalTimer.Stop()
+		}
+		cancelCause(nil)
+	}
+	return streamCtx, cancel, observe
 }
 
 type cancelReadCloser struct {

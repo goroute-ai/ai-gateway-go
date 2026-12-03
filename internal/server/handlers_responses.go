@@ -336,6 +336,7 @@ func (s *GatewayServer) handleResponsesStream(
 	estInputTokens int,
 	quotaSettlement *postDispatchSettlement,
 ) {
+	w = newProgressDeadlineWriter(w, s.streamWriteTimeout())
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		domain.WriteHTTPError(w, &domain.GatewayError{
@@ -352,6 +353,13 @@ func (s *GatewayServer) handleResponsesStream(
 		return
 	}
 	defer streamSession.Close()
+
+	accounting, accountingErr := requireStreamAccounting(s, r.Context(), idCtx, gatewayRequestID(r), r.URL.Path, req.Model, estInputTokens)
+	if accountingErr != nil {
+		domain.WriteHTTPError(w, accountingErr)
+		return
+	}
+	quotaSettlement.accounting = accounting
 
 	respID := "resp_" + uuid.NewString()
 	msgID := "msg_" + uuid.NewString()
@@ -498,6 +506,9 @@ func (s *GatewayServer) handleResponsesStream(
 	}
 
 	onChunk := func(chunk *domain.CanonicalStreamChunk) error {
+		if accounting.Err() != nil {
+			return &domain.GatewayError{StatusCode: http.StatusServiceUnavailable, Type: domain.ErrorTypeServer, Code: "stream_accounting_unavailable", Message: "Unable to persist streaming deployment state"}
+		}
 		if chunk == nil || len(chunk.Choices) == 0 {
 			return nil
 		}
@@ -565,6 +576,7 @@ func (s *GatewayServer) handleResponsesStream(
 
 	onSelected := func(dep *domain.Deployment) {
 		quotaSettlement.selectedDep = dep
+		accounting.Select(dep)
 		setPreStreamSelectedHeaders(w, dep, streamSession.SSEStarted())
 	}
 
@@ -572,6 +584,12 @@ func (s *GatewayServer) handleResponsesStream(
 	upstreamCtx := attachStreamDroppedParamsObserver(r.Context(), w, streamSession.SSEStarted)
 	upstreamCtx = quotaSettlement.trackDispatch(upstreamCtx)
 	usage, meta, err := s.reliability.ExecuteStream(upstreamCtx, idCtx, chatReq, onChunk, onSelected)
+	quotaSettlement.partialUsage = usage
+	defer func() {
+		if finishErr := accounting.Finish(usage, meta, streamAccountingStatusCode(r.Context(), err), err); finishErr != nil {
+			logger.WarnContext(r.Context(), "stream accounting settlement failed; recovery will retain the started record", "error", finishErr)
+		}
+	}()
 	flushDeltas, flushErr := streamSession.FlushAll(r.Context(), err)
 	if err == nil && flushErr != nil {
 		err = flushErr
@@ -781,6 +799,13 @@ func (s *GatewayServer) handleResponsesStream(
 		setCompletedOutput(item.outputIndex, fcItem)
 	}
 
+	if finishErr := accounting.Finish(usage, meta, http.StatusOK, nil); finishErr != nil {
+		errEv := map[string]any{"error": map[string]any{"message": "unable to persist streaming request settlement", "code": "stream_accounting_unavailable"}}
+		eb, _ := json.Marshal(errEv)
+		fmt.Fprintf(w, "event: error\ndata: %s\n\n", string(eb))
+		flusher.Flush()
+		return
+	}
 	compEv := map[string]any{
 		"response": map[string]any{
 			"id":         respID,

@@ -279,11 +279,13 @@ type ModelParams struct {
 
 // ProvidersConfig configures upstream HTTP client timeouts and connection pooling.
 type ProvidersConfig struct {
-	RequestTimeout        time.Duration `yaml:"request_timeout" json:"request_timeout"`
-	ResponseHeaderTimeout time.Duration `yaml:"response_header_timeout" json:"response_header_timeout"`
-	StreamIdleTimeout     time.Duration `yaml:"stream_idle_timeout" json:"stream_idle_timeout"`
-	MaxIdleConns          int           `yaml:"max_idle_conns" json:"max_idle_conns"`
-	MaxIdleConnsPerHost   int           `yaml:"max_idle_conns_per_host" json:"max_idle_conns_per_host"`
+	RequestTimeout          time.Duration `yaml:"request_timeout" json:"request_timeout"`
+	ResponseHeaderTimeout   time.Duration `yaml:"response_header_timeout" json:"response_header_timeout"`
+	StreamIdleTimeout       time.Duration `yaml:"stream_idle_timeout" json:"stream_idle_timeout"`
+	StreamFirstTokenTimeout time.Duration `yaml:"stream_first_token_timeout,omitempty" json:"stream_first_token_timeout,omitempty"`
+	StreamTotalTimeout      time.Duration `yaml:"stream_total_timeout,omitempty" json:"stream_total_timeout,omitempty"`
+	MaxIdleConns            int           `yaml:"max_idle_conns" json:"max_idle_conns"`
+	MaxIdleConnsPerHost     int           `yaml:"max_idle_conns_per_host" json:"max_idle_conns_per_host"`
 }
 
 // GuardrailsConfig configures declarative external guardrail definitions seeded on startup.
@@ -1270,6 +1272,8 @@ func (c *Config) applyFinOpsAndProtocolEnvOverrides() {
 	envBool("GATEWAY_A2A_ENABLED", &c.A2A.Enabled)
 	envStr("GATEWAY_A2A_SIGNING_KEY_ID", &c.A2A.SigningKeyID)
 	envDuration("GATEWAY_A2A_STREAM_IDLE_TIMEOUT", &c.A2A.StreamIdleTimeout)
+	envDuration("GATEWAY_PROVIDERS_STREAM_FIRST_TOKEN_TIMEOUT", &c.Providers.StreamFirstTokenTimeout)
+	envDuration("GATEWAY_PROVIDERS_STREAM_TOTAL_TIMEOUT", &c.Providers.StreamTotalTimeout)
 	envDuration("GATEWAY_A2A_STREAM_MAX_DURATION", &c.A2A.StreamMaxDuration)
 	envTrimStr("GATEWAY_A2A_STREAM_OUTBOUND_GUARDRAILS", &c.A2A.StreamOutboundGuardrails)
 }
@@ -1563,6 +1567,12 @@ func (c *Config) validateFinOpsAndTracing() error {
 		if parsed.User != nil || parsed.RawQuery != "" || parsed.ForceQuery {
 			return errors.New("audit.siem_webhook.url must not contain userinfo or query parameters; use auth_header or secret instead")
 		}
+	}
+	if c.Providers.StreamFirstTokenTimeout < 0 {
+		return fmt.Errorf("invalid providers.stream_first_token_timeout: %s", c.Providers.StreamFirstTokenTimeout)
+	}
+	if c.Providers.StreamTotalTimeout < 0 {
+		return fmt.Errorf("invalid providers.stream_total_timeout: %s", c.Providers.StreamTotalTimeout)
 	}
 	if c.Health.ProbeInterval < 0 {
 		return fmt.Errorf("invalid health.probe_interval: %v", c.Health.ProbeInterval)

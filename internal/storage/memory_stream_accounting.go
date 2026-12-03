@@ -1,0 +1,137 @@
+package storage
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/goroute-ai/ai-gateway-go/internal/domain"
+)
+
+func cloneStreamAccountingSession(in *domain.StreamAccountingSession) *domain.StreamAccountingSession {
+	if in == nil {
+		return nil
+	}
+	cp := *in
+	cp.CandidateDeploymentIDs = append([]string(nil), in.CandidateDeploymentIDs...)
+	if in.SettledAt != nil {
+		t := *in.SettledAt
+		cp.SettledAt = &t
+	}
+	return &cp
+}
+
+func validateStreamAccountingSession(session *domain.StreamAccountingSession) error {
+	if session == nil || strings.TrimSpace(session.RequestID) == "" || strings.TrimSpace(session.OrgID) == "" {
+		return fmt.Errorf("stream accounting request_id and org_id are required")
+	}
+	return nil
+}
+
+func (r *MemoryRepository) StartStreamAccounting(_ context.Context, session *domain.StreamAccountingSession) error {
+	if err := validateStreamAccountingSession(session); err != nil {
+		return err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, exists := r.streamAccounting[session.RequestID]; exists {
+		return fmt.Errorf("stream accounting session %q: %w", session.RequestID, ErrConflict)
+	}
+	cp := cloneStreamAccountingSession(session)
+	now := time.Now().UTC()
+	if cp.CreatedAt.IsZero() {
+		cp.CreatedAt = now
+	}
+	cp.UpdatedAt = now
+	cp.Status = domain.StreamAccountingStarted
+	r.streamAccounting[cp.RequestID] = cp
+	return nil
+}
+
+func (r *MemoryRepository) UpdateStreamAccounting(_ context.Context, session *domain.StreamAccountingSession) error {
+	if err := validateStreamAccountingSession(session); err != nil {
+		return err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	existing, ok := r.streamAccounting[session.RequestID]
+	if !ok {
+		return fmt.Errorf("stream accounting session %q: %w", session.RequestID, ErrNotFound)
+	}
+	if existing.Status != domain.StreamAccountingStarted {
+		return fmt.Errorf("stream accounting session %q is terminal", session.RequestID)
+	}
+	cp := cloneStreamAccountingSession(session)
+	cp.CreatedAt = existing.CreatedAt
+	cp.Status = existing.Status
+	cp.UpdatedAt = time.Now().UTC()
+	r.streamAccounting[cp.RequestID] = cp
+	return nil
+}
+
+func (r *MemoryRepository) SettleStreamAccounting(_ context.Context, session *domain.StreamAccountingSession) error {
+	if err := validateStreamAccountingSession(session); err != nil {
+		return err
+	}
+	if session.Status != domain.StreamAccountingSettled && session.Status != domain.StreamAccountingAbandoned {
+		return fmt.Errorf("invalid terminal stream accounting status %q", session.Status)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	existing, ok := r.streamAccounting[session.RequestID]
+	if !ok {
+		return fmt.Errorf("stream accounting session %q: %w", session.RequestID, ErrNotFound)
+	}
+	if existing.Status != domain.StreamAccountingStarted {
+		return fmt.Errorf("stream accounting session %q is already terminal", session.RequestID)
+	}
+	cp := cloneStreamAccountingSession(session)
+	cp.CreatedAt = existing.CreatedAt
+	now := time.Now().UTC()
+	cp.UpdatedAt = now
+	cp.SettledAt = &now
+	r.streamAccounting[cp.RequestID] = cp
+	return nil
+}
+
+func (r *MemoryRepository) GetStreamAccounting(_ context.Context, requestID string) (*domain.StreamAccountingSession, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	session, ok := r.streamAccounting[strings.TrimSpace(requestID)]
+	if !ok {
+		return nil, fmt.Errorf("stream accounting session %q: %w", requestID, ErrNotFound)
+	}
+	return cloneStreamAccountingSession(session), nil
+}
+
+func (r *MemoryRepository) RecoverAbandonedStreamAccounting(_ context.Context, olderThan time.Time, limit int) ([]*domain.StreamAccountingSession, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	ids := make([]string, 0)
+	for id, session := range r.streamAccounting {
+		if session != nil && session.Status == domain.StreamAccountingStarted && !session.UpdatedAt.After(olderThan) {
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
+	if len(ids) > limit {
+		ids = ids[:limit]
+	}
+	out := make([]*domain.StreamAccountingSession, 0, len(ids))
+	now := time.Now().UTC()
+	for _, id := range ids {
+		cp := cloneStreamAccountingSession(r.streamAccounting[id])
+		cp.Status = domain.StreamAccountingAbandoned
+		cp.ErrorCode = "stream_accounting_abandoned"
+		cp.UpdatedAt = now
+		cp.SettledAt = &now
+		r.streamAccounting[id] = cp
+		out = append(out, cloneStreamAccountingSession(cp))
+	}
+	return out, nil
+}

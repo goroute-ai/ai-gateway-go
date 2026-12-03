@@ -1047,10 +1047,11 @@ func (rm *ReliabilityManager) executeStreamHedgeRace(
 		rm.loadBalancer.OnRequestStartWithTokens(dep.ID, estTokens, estOut)
 		capture := rm.shouldCaptureContent()
 		spanCtx, span := rm.startGenAIClientSpan(racerCtx, "chat", dep, buildChatStartOpts(&reqCopy, capture))
-		depCtx, depCancel := withDeploymentTimeout(spanCtx, dep)
+		depCtx, depCancel, observeStreamTimeout := rm.withStreamDeploymentTimeouts(spanCtx, dep)
 		markProviderDispatch(depCtx, dep)
 		spanCap := streamSpanCapture{captureContent: capture}
 		u, callErr := adp.StreamChatCompletion(depCtx, dep, &reqCopy, func(chunk *domain.CanonicalStreamChunk) error {
+			observeStreamTimeout()
 			recordGenAISpanFirstToken(spanCtx, span)
 			spanCap.observeChunk(chunk)
 			raceMetaMu.Lock()
@@ -1547,10 +1548,11 @@ func (rm *ReliabilityManager) executeStreamTierSequential(
 				parentSpan.AddEvent("router.stream_continuation", attrs)
 			}
 		}
-		depCtx, depCancel := withDeploymentTimeout(spanCtx, dep)
+		depCtx, depCancel, observeStreamTimeout := rm.withStreamDeploymentTimeouts(spanCtx, dep)
 		markProviderDispatch(depCtx, dep)
 		spanCap := streamSpanCapture{captureContent: capture}
 		usage, callErr := adp.StreamChatCompletion(depCtx, dep, &reqCopy, func(chunk *domain.CanonicalStreamChunk) error {
+			observeStreamTimeout()
 			if cerr := onChunk(chunk); cerr != nil {
 				clientChunkErr = cerr
 				return cerr

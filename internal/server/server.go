@@ -271,6 +271,7 @@ func New(cfg *config.Config, repo storage.Repository, redisFabric *storage.Redis
 	routingDeps := buildRoutingSubsystem(cfg, repo, redisFabric, reg, authDeps.vault, authDeps.rbac, limiter, collector, healthMon)
 	routingDeps.relMgr.SetTracer(tracer)
 	routingDeps.relMgr.SetCaptureContent(telemetryRuntime.CaptureContent())
+	routingDeps.relMgr.SetStreamTimeouts(cfg.Providers.StreamFirstTokenTimeout, cfg.Providers.StreamTotalTimeout)
 	routingDeps.relMgr.SetCostCalculator(func(gm *domain.GlobalModel, usage *domain.TokenUsage) int64 {
 		if gm == nil || usage == nil {
 			return 0
@@ -1785,6 +1786,7 @@ func (s *GatewayServer) StartWorkers(ctx context.Context) {
 		s.kekCoordinator.Start(ctx)
 	}
 	s.spendWorker.Start(ctx)
+	go s.streamAccountingRecoveryLoop(ctx)
 	if s.cfg.Health.IsProbeEnabled() {
 		s.healthMon.Start(ctx)
 	}

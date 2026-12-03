@@ -831,13 +831,18 @@ func (a *Adapter) StreamTextCompletion(ctx context.Context, dep *domain.Deployme
 	go func() {
 		defer resp.Body.Close()
 		defer close(ch)
-		_ = sse.ReadEvents(resp.Body, func(ev sse.Event) error {
-			if ev.Data == "" || ev.Data == "[DONE]" {
+		var sawDone bool
+		readErr := sse.ReadEvents(resp.Body, func(ev sse.Event) error {
+			if ev.Data == "[DONE]" {
+				sawDone = true
+				return nil
+			}
+			if ev.Data == "" {
 				return nil
 			}
 			var raw providers.OllamaCompletionStreamChunk
 			if err := json.Unmarshal([]byte(ev.Data), &raw); err != nil {
-				return nil
+				return fmt.Errorf("invalid upstream completion chunk: %w", err)
 			}
 			choices := make([]domain.CanonicalStreamChoice, 0, len(raw.Choices))
 			for _, c := range raw.Choices {
@@ -872,6 +877,16 @@ func (a *Adapter) StreamTextCompletion(ctx context.Context, dep *domain.Deployme
 				return ctx.Err()
 			}
 		})
+		if readErr == nil && !sawDone {
+			readErr = fmt.Errorf("upstream completion stream ended before [DONE]")
+		}
+		if readErr != nil {
+			terminal := adapter.TerminalStreamChunk(domain.ProviderOllama)
+			select {
+			case ch <- terminal:
+			case <-ctx.Done():
+			}
+		}
 	}()
 
 	return ch, nil

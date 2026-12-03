@@ -449,6 +449,10 @@ func (s *GatewayServer) handleAudioSpeech(w http.ResponseWriter, r *http.Request
 	}
 
 	if s.spendWorker != nil {
+		statusCode := http.StatusOK
+		if copyErr != nil {
+			statusCode = http.StatusBadGateway
+		}
 		resolvedModel := strings.TrimSpace(raw.ResolvedModel)
 		if resolvedModel == "" && gm != nil && strings.TrimSpace(gm.ModelName) != "" {
 			resolvedModel = gm.ModelName
@@ -473,7 +477,8 @@ func (s *GatewayServer) handleAudioSpeech(w http.ResponseWriter, r *http.Request
 			PricingProvenanceSource: provenance,
 			CostMicros:              costMicros,
 			LatencyMs:               latencyMs,
-			StatusCode:              http.StatusOK,
+			StatusCode:              statusCode,
+			IsStream:                true,
 			Modality:                domain.ModalityAudioTTS,
 			ModalityUnits:           map[string]any{"character_count": len(raw.Input)},
 			CreatedAt:               time.Now().UTC(),

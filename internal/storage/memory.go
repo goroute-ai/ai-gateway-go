@@ -90,6 +90,7 @@ type MemoryRepository struct {
 	authInvalidationEvents  []AuthInvalidationRecord
 	authInvalidationNextSeq int64
 	authInvalidationCursors map[string]int64
+	streamAccounting        map[string]*domain.StreamAccountingSession
 }
 
 // RoutingRevision returns the monotonically increasing routing topology revision for MemoryRepository.
@@ -174,6 +175,7 @@ func NewMemoryRepository() *MemoryRepository {
 		a2aPushConfigs:                 make(map[string]*domain.A2APushNotificationConfig),
 		operatorSessions:               make(map[string]*domain.OperatorSession),
 		authInvalidationCursors:        make(map[string]int64),
+		streamAccounting:               make(map[string]*domain.StreamAccountingSession),
 	}
 	r.seedDefaultGlobalCatalogue()
 	return r

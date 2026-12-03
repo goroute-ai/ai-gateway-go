@@ -374,6 +374,7 @@ func (s *GatewayServer) streamAnthropicMessages(
 	releaseUsage func(int, int, int64),
 	traceID, reqID string,
 ) {
+	w = newProgressDeadlineWriter(w, s.streamWriteTimeout())
 	quotaSettlement := &postDispatchSettlement{
 		idCtx:          idCtx,
 		reqID:          reqID,
@@ -395,6 +396,13 @@ func (s *GatewayServer) streamAnthropicMessages(
 		return
 	}
 	defer streamSession.Close()
+
+	accounting, accountingErr := requireStreamAccounting(s, r.Context(), idCtx, reqID, r.URL.Path, chatReq.Model, estTokens)
+	if accountingErr != nil {
+		domain.WriteAnthropicHTTPError(w, accountingErr)
+		return
+	}
+	quotaSettlement.accounting = accounting
 
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -447,6 +455,9 @@ func (s *GatewayServer) streamAnthropicMessages(
 	}
 
 	onChunk := func(chunk *domain.CanonicalStreamChunk) error {
+		if accounting.Err() != nil {
+			return &domain.GatewayError{StatusCode: http.StatusServiceUnavailable, Type: domain.ErrorTypeServer, Code: "stream_accounting_unavailable", Message: "Unable to persist streaming deployment state"}
+		}
 		if chunk == nil {
 			return nil
 		}
@@ -489,8 +500,15 @@ func (s *GatewayServer) streamAnthropicMessages(
 	usage, meta, err := s.reliability.ExecuteStream(upstreamCtx, idCtx, chatReq, onChunk, func(dep *domain.Deployment) {
 		winningDep = dep
 		quotaSettlement.selectedDep = dep
+		accounting.Select(dep)
 		setPreStreamSelectedHeaders(w, dep, streamSession.SSEStarted())
 	})
+	defer func() {
+		if finishErr := accounting.Finish(usage, meta, streamAccountingStatusCode(r.Context(), err), err); finishErr != nil {
+			logger.WarnContext(r.Context(), "stream accounting settlement failed; recovery will retain the started record", "error", finishErr)
+		}
+	}()
+	quotaSettlement.partialUsage = usage
 	flushDeltas, flushErr := streamSession.FlushAll(r.Context(), err)
 	if err == nil && flushErr != nil {
 		err = flushErr
@@ -635,6 +653,11 @@ func (s *GatewayServer) streamAnthropicMessages(
 			flusher.Flush()
 			return
 		}
+	}
+	if finishErr := accounting.Finish(usage, meta, http.StatusOK, nil); finishErr != nil {
+		fmt.Fprintf(w, "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"server_error\",\"message\":\"unable to persist streaming request settlement\"}}\n\n")
+		flusher.Flush()
+		return
 	}
 	fmt.Fprintf(w, "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n")
 	fmt.Fprintf(w, "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"stop_sequence\":null},\"usage\":{\"output_tokens\":%d}}\n\n", outputTokens)
