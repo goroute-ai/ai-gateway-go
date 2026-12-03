@@ -159,12 +159,10 @@ func (s *StreamSubscriber) SubscribeTaskStreamForAgent(
 			if !ok {
 				return
 			}
-			var liveEv struct {
-				EventSeq  int64  `json:"event_seq"`
-				EventType string `json:"event_type"`
-				State     string `json:"state"`
+			var liveEv domain.A2AStreamEnvelope
+			if err := json.Unmarshal(payloadBytes, &liveEv); err != nil || liveEv.Version != 1 || liveEv.EventID == "" || liveEv.EventSeq <= 0 || liveEv.TaskID != taskID || len(liveEv.Payload) == 0 {
+				continue
 			}
-			_ = json.Unmarshal(payloadBytes, &liveEv)
 
 			// Deduplicate: ignore events already sent in the historical backfill
 			if liveEv.EventSeq > 0 && liveEv.EventSeq <= lastSentSeq {
@@ -183,7 +181,11 @@ func (s *StreamSubscriber) SubscribeTaskStreamForAgent(
 				}
 			}
 
-			s.writeSSEEvent(w, liveEv.EventSeq, liveEv.EventType, string(payloadBytes))
+			// Gap recovery may include the live event itself; never emit it twice.
+			if liveEv.EventSeq <= lastSentSeq {
+				continue
+			}
+			s.writeSSEEvent(w, liveEv.EventSeq, liveEv.EventType, string(liveEv.Payload))
 			flusher.Flush()
 			if liveEv.EventSeq > lastSentSeq {
 				lastSentSeq = liveEv.EventSeq

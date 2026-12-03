@@ -180,8 +180,8 @@ func TestStreamSubscriberSubscribeFirstAndDeduplication(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, recStranger.Code, "Stranger must be rejected with 404 per visibility isolation")
 }
 
-// 3. Stream Publisher Background Sync
-func TestStreamPublisherBackgroundSync(t *testing.T) {
+// 3. Stream Publisher requires Redis and leaves work pending without it.
+func TestStreamPublisherRequiresRedis(t *testing.T) {
 	repo := storage.NewMemoryRepository()
 	publisher := NewStreamPublisher(repo, nil, 20*time.Millisecond)
 
@@ -201,19 +201,14 @@ func TestStreamPublisherBackgroundSync(t *testing.T) {
 	_, err := repo.AppendA2ATaskEvent(ctx, taskID, "status", `{"state":"submitted"}`)
 	require.NoError(t, err)
 
-	// Verify pending publication exists
+	// No-Redis publication must fail before claiming or acknowledging the row.
+	err = publisher.PublishPending(ctx)
+	require.Error(t, err)
+
 	pubs, err := repo.ClaimPendingA2AStreamPublications(ctx, 10)
 	require.NoError(t, err)
 	require.Len(t, pubs, 1)
-
-	// Run publisher sync
-	err = publisher.PublishPending(ctx)
-	require.NoError(t, err)
-
-	// Verify publication is completed
-	pubsAfter, err := repo.ClaimPendingA2AStreamPublications(ctx, 10)
-	require.NoError(t, err)
-	assert.Empty(t, pubsAfter, "Publication should no longer be pending after publish")
+	assert.False(t, pubs[0].Published)
 }
 
 // 4. Budget & Iteration Cap Enforcement

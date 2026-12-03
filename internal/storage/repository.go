@@ -468,6 +468,7 @@ type Repository interface {
 	ClaimPendingA2AOutboxEvents(ctx context.Context, batchSize int) ([]*domain.A2AOutboxEvent, error)
 	GetA2AOutboxEvent(ctx context.Context, id string) (*domain.A2AOutboxEvent, error)
 	UpdateA2AOutboxEventStatus(ctx context.Context, id, status string) error
+	UpdateA2AOutboxEvent(ctx context.Context, event *domain.A2AOutboxEvent) error
 
 	SetA2APushNotificationConfig(ctx context.Context, cfg *domain.A2APushNotificationConfig) error
 	GetA2APushNotificationConfig(ctx context.Context, taskID string) (*domain.A2APushNotificationConfig, error)

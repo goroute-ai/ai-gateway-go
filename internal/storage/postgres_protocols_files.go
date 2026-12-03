@@ -583,14 +583,21 @@ func (p *PostgresRepository) ListA2ATasks(ctx context.Context, agentID, virtualK
 			&t.ID, &t.AgentID, &t.OrgID, &t.TeamID, &t.VirtualKeyID, &t.UserID, &t.ClientTaskID,
 			&t.State, &t.LastEventSeq, &t.InputMessageJSON, &t.OutputMessageJSON, &t.TotalCostMicros,
 			&t.CreatedAt, &t.UpdatedAt, &t.CompletedAt,
-		); err == nil {
-			out = append(out, &t)
+		); err != nil {
+			return nil, fmt.Errorf("scan A2A task: %w", err)
 		}
+		out = append(out, &t)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate A2A tasks: %w", err)
 	}
 	return out, nil
 }
 
 func (p *PostgresRepository) AppendA2ATaskEvent(ctx context.Context, taskID, eventType, payloadJSON string) (*domain.A2ATaskEvent, error) {
+	if !json.Valid([]byte(payloadJSON)) {
+		return nil, fmt.Errorf("invalid A2A event payload JSON")
+	}
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("begin task event tx: %w", err)
@@ -599,18 +606,27 @@ func (p *PostgresRepository) AppendA2ATaskEvent(ctx context.Context, taskID, eve
 
 	// Atomic sequence increment with row lock on task:
 	var nextSeq int64
+	var taskState string
 	err = tx.QueryRow(ctx, `
 		UPDATE a2a_tasks 
 		SET last_event_seq = last_event_seq + 1, updated_at = NOW() 
 		WHERE id = $1 
-		RETURNING last_event_seq
-	`, taskID).Scan(&nextSeq)
+		RETURNING last_event_seq, state
+	`, taskID).Scan(&nextSeq, &taskState)
 	if err != nil {
 		return nil, fmt.Errorf("increment task event sequence: %w", err)
 	}
 
 	eventID := uuid.NewString()
 	now := time.Now().UTC()
+	event := &domain.A2ATaskEvent{
+		ID: eventID, TaskID: taskID, EventSeq: nextSeq, EventType: eventType,
+		PayloadJSON: payloadJSON, CreatedAt: now,
+	}
+	envelopeJSON, err := domain.MarshalA2AStreamEnvelope(event, taskState)
+	if err != nil {
+		return nil, err
+	}
 	_, err = tx.Exec(ctx, `
 		INSERT INTO a2a_task_events (id, task_id, event_seq, event_type, payload_json, created_at)
 		VALUES ($1, $2, $3, $4, $5, $6)
@@ -624,34 +640,31 @@ func (p *PostgresRepository) AppendA2ATaskEvent(ctx context.Context, taskID, eve
 	_, err = tx.Exec(ctx, `
 		INSERT INTO a2a_stream_publications (id, task_id, event_seq, payload_json, published, created_at)
 		VALUES ($1, $2, $3, $4, FALSE, $5)
-	`, pubID, taskID, nextSeq, payloadJSON, now)
+	`, pubID, taskID, nextSeq, envelopeJSON, now)
 	if err != nil {
 		return nil, fmt.Errorf("insert a2a stream publication: %w", err)
 	}
 
 	// Enqueue webhook notification if push config is registered for this task
 	var targetURL string
-	_ = tx.QueryRow(ctx, `SELECT target_url FROM a2a_push_notification_configs WHERE task_id = $1`, taskID).Scan(&targetURL)
+	err = tx.QueryRow(ctx, `SELECT target_url FROM a2a_push_notification_configs WHERE task_id = $1`, taskID).Scan(&targetURL)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("load A2A push notification target: %w", err)
+	}
 	if targetURL != "" {
 		outboxID := uuid.NewString()
-		_, _ = tx.Exec(ctx, `
+		if _, err := tx.Exec(ctx, `
 			INSERT INTO a2a_outbox_events (id, task_id, event_type, target_url, payload_json, status, created_at)
 			VALUES ($1, $2, $3, $4, $5, 'pending', $6)
-		`, outboxID, taskID, eventType, targetURL, payloadJSON, now)
+		`, outboxID, taskID, eventType, targetURL, payloadJSON, now); err != nil {
+			return nil, fmt.Errorf("insert A2A webhook outbox event: %w", err)
+		}
 	}
 
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("commit task event tx: %w", err)
 	}
 
-	event := &domain.A2ATaskEvent{
-		ID:          eventID,
-		TaskID:      taskID,
-		EventSeq:    nextSeq,
-		EventType:   eventType,
-		PayloadJSON: payloadJSON,
-		CreatedAt:   now,
-	}
 	_, _ = p.mem.AppendA2ATaskEvent(ctx, taskID, eventType, payloadJSON)
 	return event, nil
 }
@@ -674,9 +687,13 @@ func (p *PostgresRepository) ListA2ATaskEvents(ctx context.Context, taskID strin
 	var out []*domain.A2ATaskEvent
 	for rows.Next() {
 		var e domain.A2ATaskEvent
-		if err := rows.Scan(&e.ID, &e.TaskID, &e.EventSeq, &e.EventType, &e.PayloadJSON, &e.CreatedAt); err == nil {
-			out = append(out, &e)
+		if err := rows.Scan(&e.ID, &e.TaskID, &e.EventSeq, &e.EventType, &e.PayloadJSON, &e.CreatedAt); err != nil {
+			return nil, fmt.Errorf("scan A2A task event: %w", err)
 		}
+		out = append(out, &e)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate A2A task events: %w", err)
 	}
 	return out, nil
 }
@@ -706,9 +723,13 @@ func (p *PostgresRepository) ClaimPendingA2AStreamPublications(ctx context.Conte
 	var out []*domain.A2AStreamPublication
 	for rows.Next() {
 		var pub domain.A2AStreamPublication
-		if err := rows.Scan(&pub.ID, &pub.TaskID, &pub.EventSeq, &pub.PayloadJSON, &pub.Published, &pub.AttemptCount, &pub.NextAttemptAt, &pub.CreatedAt); err == nil {
-			out = append(out, &pub)
+		if err := rows.Scan(&pub.ID, &pub.TaskID, &pub.EventSeq, &pub.PayloadJSON, &pub.Published, &pub.AttemptCount, &pub.NextAttemptAt, &pub.CreatedAt); err != nil {
+			return nil, fmt.Errorf("scan A2A stream publication: %w", err)
 		}
+		out = append(out, &pub)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate A2A stream publications: %w", err)
 	}
 	return out, nil
 }
@@ -757,17 +778,36 @@ func (p *PostgresRepository) ClaimPendingA2AOutboxEvents(ctx context.Context, ba
 	var out []*domain.A2AOutboxEvent
 	for rows.Next() {
 		var o domain.A2AOutboxEvent
-		if err := rows.Scan(&o.ID, &o.TaskID, &o.EventType, &o.TargetURL, &o.PayloadJSON, &o.Status, &o.AttemptCount, &o.NextAttemptAt, &o.CreatedAt); err == nil {
-			out = append(out, &o)
+		if err := rows.Scan(&o.ID, &o.TaskID, &o.EventType, &o.TargetURL, &o.PayloadJSON, &o.Status, &o.AttemptCount, &o.NextAttemptAt, &o.CreatedAt); err != nil {
+			return nil, fmt.Errorf("scan A2A outbox event: %w", err)
 		}
+		out = append(out, &o)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate A2A outbox events: %w", err)
 	}
 	return out, nil
 }
 
 func (p *PostgresRepository) UpdateA2AOutboxEventStatus(ctx context.Context, id, status string) error {
 	_, err := p.pool.Exec(ctx, `UPDATE a2a_outbox_events SET status = $2 WHERE id = $1`, id, status)
+	if err != nil {
+		return err
+	}
 	_ = p.mem.UpdateA2AOutboxEventStatus(ctx, id, status)
-	return err
+	return nil
+}
+
+func (p *PostgresRepository) UpdateA2AOutboxEvent(ctx context.Context, event *domain.A2AOutboxEvent) error {
+	if event == nil {
+		return fmt.Errorf("update A2A outbox event: nil event")
+	}
+	_, err := p.pool.Exec(ctx, `UPDATE a2a_outbox_events SET status=$2, attempt_count=$3, next_attempt_at=$4 WHERE id=$1`, event.ID, event.Status, event.AttemptCount, event.NextAttemptAt.UTC())
+	if err != nil {
+		return fmt.Errorf("update A2A outbox event: %w", err)
+	}
+	_ = p.mem.UpdateA2AOutboxEvent(ctx, event)
+	return nil
 }
 
 func (p *PostgresRepository) GetA2AOutboxEvent(ctx context.Context, id string) (*domain.A2AOutboxEvent, error) {
