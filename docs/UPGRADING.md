@@ -1,6 +1,6 @@
 # GoRoute AI Gateway — Upgrade & Rollback Guide
 
-This guide covers safe zero-downtime upgrades, schema migration lifecycle (`47` ordered files numbered `0001`–`0048`; prefix `0009` unused), and rollback precautions for GoRoute AI Gateway **`v0.3.4`+**.
+This guide covers safe zero-downtime upgrades, schema migration lifecycle (`48` ordered files numbered `0001`–`0049`; prefix `0009` unused), and rollback precautions for GoRoute AI Gateway **`v0.3.4`+**.
 
 > [!IMPORTANT]
 > Always back up your PostgreSQL database before running schema migrations, and upgrade gateway replicas in lockstep with schema migrations.
@@ -13,8 +13,11 @@ This guide covers safe zero-downtime upgrades, schema migration lifecycle (`47` 
    - `prompt_injection_action: "redact"` has been removed from the OpenAPI contract and Admin API validation (`POST /admin/v1/organizations/{orgID}/guardrails` returns `400 invalid_guardrail_action`).
    - Any pre-existing persisted guardrail policy still storing `prompt_injection_action = 'redact'` now **fails closed to `block`** when a prompt-injection signature is detected, returning an explicit upgrade message instead of emitting misleading redaction metadata. Update affected policies to `"block"` or `"audit"`.
 2. **Fail-Closed Static MCP Server Authentication**:
-   - Registering or updating an MCP server with `auth_type: "static"` now requires either a non-empty `auth_secret` or an authentication header (such as `Authorization` or `X-API-Key`) in `static_headers`.
+   - Registering or updating an MCP server with `auth_type: "static"` now requires either a non-empty `auth_secret` (for Bearer credentials) or a non-reserved authentication header (such as `X-Auth-Token` or `X-Access-Token`) in `static_headers`.
    - At runtime, any existing `auth_type: "static"` MCP server without a decrypted secret or static authentication header fails closed instead of sending unauthenticated requests upstream. Switch unauthenticated servers explicitly to `auth_type: "none"`.
+3. **Durable Transactional Auth Invalidation Log (Migration `0049`)**:
+   - Migration `0049_auth_invalidation_events.up.sql` adds `auth_invalidation_events` and per-replica `auth_invalidation_cursors`. Virtual key, organization, team, project, user, team membership, and operator session mutations now append invalidation events in the same PostgreSQL transaction.
+   - Replicas replay events independently with reconnecting Redis Pub/Sub wakeups and bypass L1/L2 auth caches (reading directly from authoritative storage) whenever disconnected, catching up, or recovering from Redis errors or log retention gaps. L2 auth cache keys are now versioned under `gw:auth:key:v3:<cache_epoch>:<key_hash>` using single-key Redis Cluster–safe commands.
 
 ---
 

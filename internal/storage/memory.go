@@ -72,21 +72,24 @@ type MemoryRepository struct {
 	budgetResetOutbox              map[string]BudgetResetEvent
 	auditLogs                      []*domain.AuditLog
 
-	mcpServers        map[string]*domain.MCPServer
-	mcpTools          map[string]*domain.MCPTool
-	mcpToolsets       map[string]*domain.MCPToolset
-	mcpUserCreds      map[string]*domain.MCPUserCredential
-	mcpRuntimeSetting *domain.MCPRuntimeSettings
-	a2aAgents         map[string]*domain.A2AAgent
-	a2aTasks          map[string]*domain.A2ATask
-	a2aTaskEvents     map[string][]*domain.A2ATaskEvent
-	a2aStreamPubs     []*domain.A2AStreamPublication
-	a2aOutbox         []*domain.A2AOutboxEvent
-	a2aPushConfigs    map[string]*domain.A2APushNotificationConfig
-	files             map[string]*domain.CanonicalFile
-	batches           map[string]*domain.CanonicalBatch
-	operatorSessions  map[string]*domain.OperatorSession
-	kekState          *domain.KEKState
+	mcpServers              map[string]*domain.MCPServer
+	mcpTools                map[string]*domain.MCPTool
+	mcpToolsets             map[string]*domain.MCPToolset
+	mcpUserCreds            map[string]*domain.MCPUserCredential
+	mcpRuntimeSetting       *domain.MCPRuntimeSettings
+	a2aAgents               map[string]*domain.A2AAgent
+	a2aTasks                map[string]*domain.A2ATask
+	a2aTaskEvents           map[string][]*domain.A2ATaskEvent
+	a2aStreamPubs           []*domain.A2AStreamPublication
+	a2aOutbox               []*domain.A2AOutboxEvent
+	a2aPushConfigs          map[string]*domain.A2APushNotificationConfig
+	files                   map[string]*domain.CanonicalFile
+	batches                 map[string]*domain.CanonicalBatch
+	operatorSessions        map[string]*domain.OperatorSession
+	kekState                *domain.KEKState
+	authInvalidationEvents  []AuthInvalidationRecord
+	authInvalidationNextSeq int64
+	authInvalidationCursors map[string]int64
 }
 
 // RoutingRevision returns the monotonically increasing routing topology revision for MemoryRepository.
@@ -170,6 +173,7 @@ func NewMemoryRepository() *MemoryRepository {
 		a2aTaskEvents:                  make(map[string][]*domain.A2ATaskEvent),
 		a2aPushConfigs:                 make(map[string]*domain.A2APushNotificationConfig),
 		operatorSessions:               make(map[string]*domain.OperatorSession),
+		authInvalidationCursors:        make(map[string]int64),
 	}
 	r.seedDefaultGlobalCatalogue()
 	return r

@@ -170,6 +170,37 @@ type KEKStateRepository interface {
 	UpsertKEKState(ctx context.Context, activeFingerprint, rotatedBy string) (*domain.KEKState, error)
 }
 
+// Auth invalidation event types shared across durable invalidation logs and Redis Pub/Sub.
+const (
+	InvalidationEventTypeKey            = "key"
+	InvalidationEventTypeOrg            = "org"
+	InvalidationEventTypeTeam           = "team"
+	InvalidationEventTypeUser           = "user"
+	InvalidationEventTypeSession        = "session"
+	InvalidationEventTypeSessionRevoked = "session_revoked"
+)
+
+// AuthInvalidationRecord represents a durable, monotonically ordered invalidation event
+// appended transactionally alongside security and identity mutations.
+type AuthInvalidationRecord struct {
+	Seq       int64     `json:"seq"`
+	EventType string    `json:"event_type"` // "key", "org", "team", "user", "session", "vault_kek_rotated"
+	EntityID  string    `json:"entity_id"`
+	KeyHash   string    `json:"key_hash,omitempty"`
+	OrgID     string    `json:"org_id,omitempty"`
+	TeamID    string    `json:"team_id,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// AuthInvalidationRepository persists durable auth invalidation events and per-replica replay cursors.
+type AuthInvalidationRepository interface {
+	AppendAuthInvalidationEvent(ctx context.Context, ev AuthInvalidationRecord) (int64, error)
+	ListAuthInvalidationEventsAfter(ctx context.Context, afterSeq int64, limit int) (events []AuthInvalidationRecord, minAvailableSeq int64, latestSeq int64, err error)
+	GetAuthInvalidationCursor(ctx context.Context, replicaID string) (int64, bool, error)
+	UpsertAuthInvalidationCursor(ctx context.Context, replicaID string, lastSeq int64) error
+	PruneAuthInvalidationEventsBefore(ctx context.Context, before time.Time) (int64, error)
+}
+
 // TeamMembershipBulkSyncRepository transactionally upserts and removes team memberships in one operation.
 type TeamMembershipBulkSyncRepository interface {
 	BulkSyncTeamMemberships(ctx context.Context, orgID, teamID string, upserts []*domain.TeamMembership, removeUserIDs []string) (upserted []*domain.TeamMembership, removed int, err error)

@@ -123,7 +123,7 @@ func (m *SessionManager) HandleInvalidation(ev storage.InvalidationEvent) {
 	if m == nil {
 		return
 	}
-	if ev.Type == "session_revoked" && strings.TrimSpace(ev.EntityID) != "" {
+	if (ev.Type == storage.InvalidationEventTypeSessionRevoked || ev.Type == storage.InvalidationEventTypeSession) && strings.TrimSpace(ev.EntityID) != "" {
 		now := m.currentTime()
 		m.mu.Lock()
 		m.pruneRevokedLocked(now)
