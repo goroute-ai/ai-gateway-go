@@ -15,6 +15,8 @@ var (
 type SafeResolver struct {
 	Policy   *Policy
 	Resolver *net.Resolver
+	// LookupIP optionally overrides DNS IP resolution (primarily for deterministic tests).
+	LookupIP func(ctx context.Context, host string) ([]net.IP, error)
 }
 
 // NewSafeResolver creates a new SafeResolver backed by the given security policy.
@@ -41,7 +43,19 @@ func (r *SafeResolver) LookupAndValidateAddress(ctx context.Context, host, port 
 		return []net.IP{ip}, nil
 	}
 
-	addrs, err := r.Resolver.LookupIP(ctx, "ip", host)
+	var (
+		addrs []net.IP
+		err   error
+	)
+	if r.LookupIP != nil {
+		addrs, err = r.LookupIP(ctx, host)
+	} else {
+		resolver := r.Resolver
+		if resolver == nil {
+			resolver = net.DefaultResolver
+		}
+		addrs, err = resolver.LookupIP(ctx, "ip", host)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("network: resolve host %q: %w", host, err)
 	}

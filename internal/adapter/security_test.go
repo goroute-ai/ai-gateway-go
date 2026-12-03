@@ -2,6 +2,8 @@ package adapter_test
 
 import (
 	"context"
+	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -159,6 +161,23 @@ func TestFetchRemoteDataURIWithPolicy_Non443PortAndNonNilClientRedirect(t *testi
 	}
 	if bareClient.Transport != nil || bareClient.CheckRedirect != nil {
 		t.Fatal("FetchRemoteDataURIWithPolicy must not mutate caller-supplied bare http.Client")
+	}
+
+	// Non-nil client with an unsafe custom DialContext must have its transport replaced by a policy-safe transport.
+	unsafeDialCalled := false
+	unsafeClient := &http.Client{
+		Transport: &http.Transport{
+			DialContext: func(_ context.Context, _, _ string) (net.Conn, error) {
+				unsafeDialCalled = true
+				return nil, errors.New("unsafe dial invoked")
+			},
+		},
+	}
+	if _, err := adapter.FetchRemoteDataURIWithPolicy(ctx, unsafeClient, nil, "https://localhost.localdomain/img.png", 1024, "image/"); err == nil {
+		t.Fatal("expected FetchRemoteDataURIWithPolicy to reject unresolvable/unsafe host without using caller DialContext")
+	}
+	if unsafeDialCalled {
+		t.Fatal("FetchRemoteDataURIWithPolicy must never invoke caller-supplied unsafe DialContext")
 	}
 }
 

@@ -324,7 +324,7 @@ func callSTSAssumeRoleWithWebIdentity(ctx context.Context, cfg RDSIAMConfig, web
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
-	client := network.NewHTTPClient(cfg.NetPolicy)
+	client := network.NewNoRedirectHTTPClient(cfg.NetPolicy)
 	resp, err := client.Do(req)
 	if err != nil {
 		return awsSTSCredentials{}, fmt.Errorf("rds_iam: sts web identity request failed: %w", err)
@@ -372,7 +372,7 @@ func callSTSAssumeRole(ctx context.Context, cfg RDSIAMConfig, base awsSTSCredent
 	}
 	signSTSRequestSigV4(req, payload, cfg.Region, base, nowFn().UTC())
 
-	client := network.NewHTTPClient(cfg.NetPolicy)
+	client := network.NewNoRedirectHTTPClient(cfg.NetPolicy)
 	resp, err := client.Do(req)
 	if err != nil {
 		return awsSTSCredentials{}, fmt.Errorf("rds_iam: sts assume role request failed: %w", err)
