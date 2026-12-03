@@ -84,7 +84,12 @@ func (p *PostgresRepository) UpdateStreamAccounting(ctx context.Context, session
 	if p.pool == nil {
 		return p.mem.UpdateStreamAccounting(ctx, session)
 	}
-	args, err := streamAccountingArgs(session)
+	cp := cloneStreamAccountingSession(session)
+	if cp == nil {
+		return errors.New("stream accounting session is required")
+	}
+	cp.Status = domain.StreamAccountingStarted
+	args, err := streamAccountingArgs(cp)
 	if err != nil {
 		return err
 	}
