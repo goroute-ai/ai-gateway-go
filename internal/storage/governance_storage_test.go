@@ -270,7 +270,7 @@ func TestGovernanceStorage_MemoryAndPostgresFallback(t *testing.T) {
 			}); err != nil {
 				t.Fatalf("CreateVirtualKey(staged): %v", err)
 			}
-			_, rbErr := r.RotateKEKsTransactionally(ctx, func(batch KEKRotationBatch) (KEKRotationBatch, error) {
+			_, _, rbErr := r.RotateKEKsTransactionally(ctx, "test-active-fingerprint", "test", func(batch KEKRotationBatch) (KEKRotationBatch, error) {
 				return KEKRotationBatch{}, fmt.Errorf("injected rewrap failure")
 			})
 			if rbErr == nil {
@@ -285,7 +285,7 @@ func TestGovernanceStorage_MemoryAndPostgresFallback(t *testing.T) {
 				t.Fatalf("expected StagedKeyDEK unchanged after rollback, got %q", vkAfterRB.StagedKeyDEK)
 			}
 
-			rotSum, rotErr := r.RotateKEKsTransactionally(ctx, func(batch KEKRotationBatch) (KEKRotationBatch, error) {
+			rotSum, _, rotErr := r.RotateKEKsTransactionally(ctx, "test-active-fingerprint", "test", func(batch KEKRotationBatch) (KEKRotationBatch, error) {
 				var out KEKRotationBatch
 				for _, c := range batch.Credentials {
 					cp := *c

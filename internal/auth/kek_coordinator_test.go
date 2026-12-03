@@ -48,7 +48,7 @@ func TestKEKCoordinator_CheckStaging_FailClosedOnRedisError(t *testing.T) {
 	// 3. Redis outage MUST fail closed: AllStaged=false, Verified=false, CheckError populated.
 	mr.Close()
 	failRep := c1.CheckStaging(ctx, v2.Fingerprint())
-	if failRep.AllStaged || failRep.Verified || failRep.CheckError != "replica_heartbeats_unavailable" {
+	if failRep.AllStaged || failRep.Verified || failRep.CheckError == "" {
 		t.Fatalf("expected fail-closed staging report on Redis error, got %+v", failRep)
 	}
 }

@@ -533,20 +533,26 @@ func (r *MemoryRepository) BulkSyncTeamMemberships(_ context.Context, orgID, tea
 	return results, removed, nil
 }
 
-func (r *MemoryRepository) RotateKEKsTransactionally(_ context.Context, rewrap func(batch KEKRotationBatch) (KEKRotationBatch, error)) (KEKRotationSummary, error) {
+func (r *MemoryRepository) RotateKEKsTransactionally(_ context.Context, activeFingerprint, rotatedBy string, rewrap func(batch KEKRotationBatch) (KEKRotationBatch, error)) (KEKRotationSummary, *domain.KEKState, error) {
 	var summary KEKRotationSummary
 	if rewrap == nil {
-		return summary, fmt.Errorf("rewrap callback is required")
+		return summary, nil, fmt.Errorf("rewrap callback is required")
+	}
+	if strings.TrimSpace(activeFingerprint) == "" {
+		return summary, nil, fmt.Errorf("active KEK fingerprint is required")
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	batch := KEKRotationBatch{
-		Credentials:       make([]*domain.ProviderCredential, 0, len(r.credentials)),
-		MCPServers:        make([]*domain.MCPServer, 0, len(r.mcpServers)),
-		A2AAgents:         make([]*domain.A2AAgent, 0, len(r.a2aAgents)),
-		Guardrails:        make([]*domain.GuardrailDefinition, 0, len(r.guardrailDefs)),
-		StagedVirtualKeys: make([]*domain.VirtualKey, 0),
+		Credentials:                make([]*domain.ProviderCredential, 0, len(r.credentials)),
+		MCPServers:                 make([]*domain.MCPServer, 0, len(r.mcpServers)),
+		A2AAgents:                  make([]*domain.A2AAgent, 0, len(r.a2aAgents)),
+		Guardrails:                 make([]*domain.GuardrailDefinition, 0, len(r.guardrailDefs)),
+		StagedVirtualKeys:          make([]*domain.VirtualKey, 0),
+		OperatorSessions:           make([]*domain.OperatorSession, 0),
+		MCPUserCredentials:         make([]*domain.MCPUserCredential, 0, len(r.mcpUserCreds)),
+		A2APushNotificationConfigs: make([]*domain.A2APushNotificationConfig, 0, len(r.a2aPushConfigs)),
 	}
 	for _, c := range r.credentials {
 		if c == nil || len(c.EncryptedDEK) == 0 {
@@ -585,10 +591,30 @@ func (r *MemoryRepository) RotateKEKsTransactionally(_ context.Context, rewrap f
 		}
 		batch.StagedVirtualKeys = append(batch.StagedVirtualKeys, cloneVirtualKey(vk))
 	}
+	for _, sess := range r.operatorSessions {
+		if sess == nil || strings.TrimSpace(sess.EncryptedIDTokenDEK) == "" {
+			continue
+		}
+		batch.OperatorSessions = append(batch.OperatorSessions, cloneOperatorSession(sess))
+	}
+	for _, cred := range r.mcpUserCreds {
+		if cred == nil || strings.TrimSpace(cred.EncryptedDEK) == "" {
+			continue
+		}
+		cp := *cred
+		batch.MCPUserCredentials = append(batch.MCPUserCredentials, &cp)
+	}
+	for _, cfg := range r.a2aPushConfigs {
+		if cfg == nil || !strings.HasPrefix(strings.TrimSpace(cfg.AuthToken), "vault:") {
+			continue
+		}
+		cp := *cfg
+		batch.A2APushNotificationConfigs = append(batch.A2APushNotificationConfigs, &cp)
+	}
 
 	updated, err := rewrap(batch)
 	if err != nil {
-		return KEKRotationSummary{}, err
+		return KEKRotationSummary{}, nil, err
 	}
 
 	now := time.Now().UTC()
@@ -654,7 +680,49 @@ func (r *MemoryRepository) RotateKEKsTransactionally(_ context.Context, rewrap f
 			summary.StagedVirtualKeysRewrapped++
 		}
 	}
-	return summary, nil
+	for _, sess := range updated.OperatorSessions {
+		if sess == nil || sess.ID == "" {
+			continue
+		}
+		if existing, ok := r.operatorSessions[sess.ID]; ok {
+			cp := cloneOperatorSession(existing)
+			cp.EncryptedIDTokenDEK = sess.EncryptedIDTokenDEK
+			r.operatorSessions[sess.ID] = cp
+			summary.OperatorSessionsRewrapped++
+		}
+	}
+	for _, cred := range updated.MCPUserCredentials {
+		if cred == nil || cred.ID == "" {
+			continue
+		}
+		key := cred.ServerID + ":" + cred.UserID
+		if existing, ok := r.mcpUserCreds[key]; ok && existing.ID == cred.ID {
+			cp := *existing
+			cp.EncryptedDEK = cred.EncryptedDEK
+			cp.UpdatedAt = now
+			r.mcpUserCreds[key] = &cp
+			summary.MCPUserCredentialsRewrapped++
+		}
+	}
+	for _, cfg := range updated.A2APushNotificationConfigs {
+		if cfg == nil || cfg.TaskID == "" {
+			continue
+		}
+		if existing, ok := r.a2aPushConfigs[cfg.TaskID]; ok {
+			cp := *existing
+			cp.AuthToken = cfg.AuthToken
+			r.a2aPushConfigs[cfg.TaskID] = &cp
+			summary.A2APushNotificationConfigsRewrapped++
+		}
+	}
+	nextVersion := 1
+	if r.kekState != nil && r.kekState.Version > 0 {
+		nextVersion = r.kekState.Version + 1
+	}
+	state := &domain.KEKState{ActiveFingerprint: activeFingerprint, Version: nextVersion, RotatedAt: now, RotatedBy: rotatedBy}
+	r.kekState = state
+	stateCopy := *state
+	return summary, &stateCopy, nil
 }
 
 func (r *MemoryRepository) CreateProject(_ context.Context, p *domain.Project) error {

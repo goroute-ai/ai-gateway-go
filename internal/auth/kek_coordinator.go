@@ -168,12 +168,7 @@ func (c *KEKCoordinator) HandleRotationEvent(ctx context.Context, targetFP strin
 // CheckStaging inspects live replica heartbeats to verify whether candidateFP is staged
 // across all active peers. When Redis is absent, the replica set consists of self only.
 func (c *KEKCoordinator) CheckStaging(ctx context.Context, candidateFP string) KEKStagingReport {
-	report := KEKStagingReport{
-		CandidateFingerprint: candidateFP,
-		LiveReplicas:         []string{},
-		StagedReplicas:       []string{},
-		MissingReplicas:      []string{},
-	}
+	report := newKEKStagingReport(candidateFP)
 	if c == nil || c.vault == nil {
 		report.AllStaged = true
 		report.Verified = true
@@ -188,9 +183,24 @@ func (c *KEKCoordinator) CheckStaging(ctx context.Context, candidateFP string) K
 		return report
 	}
 
-	// Ensure our own heartbeat is fresh before inspecting peers.
-	c.publishHeartbeat(ctx)
+	if err := c.publishHeartbeat(ctx); err != nil {
+		report.CheckError = "replica_heartbeat_publish_failed"
+		return report
+	}
+	return c.readStagingReport(ctx, candidateFP)
+}
 
+func newKEKStagingReport(candidateFP string) KEKStagingReport {
+	return KEKStagingReport{
+		CandidateFingerprint: candidateFP,
+		LiveReplicas:         []string{},
+		StagedReplicas:       []string{},
+		MissingReplicas:      []string{},
+	}
+}
+
+func (c *KEKCoordinator) readStagingReport(ctx context.Context, candidateFP string) KEKStagingReport {
+	report := newKEKStagingReport(candidateFP)
 	raw, err := c.redis.Client().HGetAll(ctx, kekHeartbeatHashKey).Result()
 	if err != nil {
 		slog.ErrorContext(ctx, "KEK staging check failed to read replica heartbeats from Redis; failing closed",
@@ -199,49 +209,69 @@ func (c *KEKCoordinator) CheckStaging(ctx context.Context, candidateFP string) K
 			slog.String("candidate_fingerprint", candidateFP),
 			slog.String("error", err.Error()),
 		)
-		report.LiveReplicas = []string{c.replicaID}
-		report.StagedReplicas = []string{c.replicaID}
-		report.AllStaged = false
-		report.Verified = false
 		report.CheckError = "replica_heartbeats_unavailable"
 		return report
 	}
 
 	cutoff := time.Now().UTC().Add(-kekHeartbeatTTL)
+	selfFresh := false
 	for field, payload := range raw {
 		var hb KEKReplicaHeartbeat
 		if err := json.Unmarshal([]byte(payload), &hb); err != nil {
+			if field == c.replicaID {
+				report.CheckError = "self_heartbeat_invalid"
+				return report
+			}
+			report.CheckError = "replica_heartbeat_invalid"
+			return report
+		}
+		if hb.UpdatedAt.IsZero() || hb.UpdatedAt.Before(cutoff) || hb.UpdatedAt.After(time.Now().UTC().Add(kekHeartbeatPeriod)) {
+			_ = c.redis.Client().HDel(ctx, kekHeartbeatHashKey, field).Err()
+			if field == c.replicaID {
+				report.CheckError = "self_heartbeat_stale"
+				return report
+			}
 			continue
 		}
-		if hb.UpdatedAt.Before(cutoff) {
-			_ = c.redis.Client().HDel(ctx, kekHeartbeatHashKey, field).Err()
-			continue
+		if field == c.replicaID && hb.ReplicaID != c.replicaID {
+			report.CheckError = "self_heartbeat_invalid"
+			return report
 		}
 		rid := hb.ReplicaID
 		if rid == "" {
 			rid = field
 		}
+		if rid == "" {
+			report.CheckError = "replica_heartbeat_invalid"
+			return report
+		}
+		if field == c.replicaID {
+			selfFresh = true
+		}
 		report.LiveReplicas = append(report.LiveReplicas, rid)
-		// The initiating replica itself promotes candidateFP in-memory atomically with
-		// the DB re-wrap; all sibling replicas MUST have staged candidateFP in
-		// previous_master_encryption_keys (or already hold it as primary).
+		// The initiating replica itself promotes candidateFP in-memory after the DB commit;
+		// all sibling replicas must have staged candidateFP or already hold it as primary.
 		if rid == c.replicaID || containsFP(hb.KnownFPs, candidateFP) || hb.PrimaryFP == candidateFP {
 			report.StagedReplicas = append(report.StagedReplicas, rid)
 		} else {
 			report.MissingReplicas = append(report.MissingReplicas, rid)
 		}
 	}
+	if !selfFresh {
+		report.CheckError = "self_heartbeat_missing"
+		return report
+	}
 	sort.Strings(report.LiveReplicas)
 	sort.Strings(report.StagedReplicas)
 	sort.Strings(report.MissingReplicas)
-	report.AllStaged = len(report.MissingReplicas) == 0
+	report.AllStaged = len(report.LiveReplicas) > 0 && len(report.MissingReplicas) == 0
 	report.Verified = true
 	return report
 }
 
-func (c *KEKCoordinator) publishHeartbeat(ctx context.Context) {
+func (c *KEKCoordinator) publishHeartbeat(ctx context.Context) error {
 	if c == nil || c.vault == nil || c.redis == nil || c.redis.Client() == nil {
-		return
+		return nil
 	}
 	hb := KEKReplicaHeartbeat{
 		ReplicaID: c.replicaID,
@@ -251,11 +281,11 @@ func (c *KEKCoordinator) publishHeartbeat(ctx context.Context) {
 	}
 	b, err := json.Marshal(hb)
 	if err != nil {
-		return
+		return err
 	}
 	hbCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	_ = c.redis.Client().HSet(hbCtx, kekHeartbeatHashKey, c.replicaID, string(b)).Err()
+	return c.redis.Client().HSet(hbCtx, kekHeartbeatHashKey, c.replicaID, string(b)).Err()
 }
 
 func (c *KEKCoordinator) syncFromAuthoritativeState(ctx context.Context) {

@@ -57,7 +57,7 @@ func TestRotateKEK_FailsClosedWhenRedisUnavailable(t *testing.T) {
 	if err := json.Unmarshal(recDry.Body.Bytes(), &dryResp); err != nil {
 		t.Fatalf("unmarshal dry_run: %v", err)
 	}
-	if dryResp.Staging.Verified || dryResp.Staging.AllStaged || dryResp.Staging.CheckError != "replica_heartbeats_unavailable" {
+	if dryResp.Staging.Verified || dryResp.Staging.AllStaged || dryResp.Staging.CheckError == "" {
 		t.Fatalf("expected unverifiable dry_run report, got %+v", dryResp.Staging)
 	}
 

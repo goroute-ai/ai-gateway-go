@@ -452,5 +452,11 @@ func aesGCMDecrypt(key, nonce, ciphertext []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	if len(nonce) != gcm.NonceSize() {
+		return nil, fmt.Errorf("invalid AES-GCM nonce length")
+	}
+	if len(ciphertext) < gcm.Overhead() {
+		return nil, fmt.Errorf("invalid AES-GCM ciphertext length")
+	}
 	return gcm.Open(nil, nonce, ciphertext, nil)
 }

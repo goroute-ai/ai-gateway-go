@@ -131,25 +131,31 @@ type KeyGovernanceRepository interface {
 
 // KEKRotationBatch holds encrypted records across all vault-protected resources.
 type KEKRotationBatch struct {
-	Credentials       []*domain.ProviderCredential
-	MCPServers        []*domain.MCPServer
-	A2AAgents         []*domain.A2AAgent
-	Guardrails        []*domain.GuardrailDefinition
-	StagedVirtualKeys []*domain.VirtualKey
+	Credentials                []*domain.ProviderCredential
+	MCPServers                 []*domain.MCPServer
+	A2AAgents                  []*domain.A2AAgent
+	Guardrails                 []*domain.GuardrailDefinition
+	StagedVirtualKeys          []*domain.VirtualKey
+	OperatorSessions           []*domain.OperatorSession
+	MCPUserCredentials         []*domain.MCPUserCredential
+	A2APushNotificationConfigs []*domain.A2APushNotificationConfig
 }
 
 // KEKRotationSummary reports counts of entities updated during a transactional KEK rotation.
 type KEKRotationSummary struct {
-	CredentialsRewrapped       int `json:"credentials_rewrapped"`
-	MCPServersRewrapped        int `json:"mcp_servers_rewrapped"`
-	A2AAgentsRewrapped         int `json:"a2a_agents_rewrapped"`
-	GuardrailsRewrapped        int `json:"guardrails_rewrapped"`
-	StagedVirtualKeysRewrapped int `json:"staged_virtual_keys_rewrapped"`
+	CredentialsRewrapped                int `json:"credentials_rewrapped"`
+	MCPServersRewrapped                 int `json:"mcp_servers_rewrapped"`
+	A2AAgentsRewrapped                  int `json:"a2a_agents_rewrapped"`
+	GuardrailsRewrapped                 int `json:"guardrails_rewrapped"`
+	StagedVirtualKeysRewrapped          int `json:"staged_virtual_keys_rewrapped"`
+	OperatorSessionsRewrapped           int `json:"operator_sessions_rewrapped"`
+	MCPUserCredentialsRewrapped         int `json:"mcp_user_credentials_rewrapped"`
+	A2APushNotificationConfigsRewrapped int `json:"a2a_push_notification_configs_rewrapped"`
 }
 
-// KEKRotationRepository atomically loads, locks, re-wraps, and commits DEKs under a single transaction.
+// KEKRotationRepository atomically loads, locks, re-wraps, updates authoritative state, and commits under one transaction.
 type KEKRotationRepository interface {
-	RotateKEKsTransactionally(ctx context.Context, rewrap func(batch KEKRotationBatch) (KEKRotationBatch, error)) (KEKRotationSummary, error)
+	RotateKEKsTransactionally(ctx context.Context, activeFingerprint, rotatedBy string, rewrap func(batch KEKRotationBatch) (KEKRotationBatch, error)) (KEKRotationSummary, *domain.KEKState, error)
 }
 
 // KEKStateRepository persists the authoritative non-secret active KEK fingerprint across replicas.

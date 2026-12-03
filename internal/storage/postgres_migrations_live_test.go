@@ -695,7 +695,7 @@ func TestPostgres_MigrationLifecycle_0001_to_0042(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("CreateVirtualKey(live staged): %v", err)
 	}
-	liveSum, err := pgRepo.RotateKEKsTransactionally(ctx, func(batch KEKRotationBatch) (KEKRotationBatch, error) {
+	liveSum, _, err := pgRepo.RotateKEKsTransactionally(ctx, "live-active-fingerprint", "test", func(batch KEKRotationBatch) (KEKRotationBatch, error) {
 		var out KEKRotationBatch
 		for _, vk := range batch.StagedVirtualKeys {
 			cp := *vk
