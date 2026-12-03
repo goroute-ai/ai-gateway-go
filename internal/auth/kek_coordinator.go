@@ -96,7 +96,13 @@ func (c *KEKCoordinator) Start(ctx context.Context) {
 	if !c.started.CompareAndSwap(false, true) {
 		return
 	}
-	c.publishHeartbeat(ctx)
+	if err := c.publishHeartbeat(ctx); err != nil {
+		slog.WarnContext(ctx, "Initial Vault KEK replica heartbeat publish failed",
+			slog.String("component", "vault"),
+			slog.String("replica_id", c.replicaID),
+			slog.String("error", err.Error()),
+		)
+	}
 	c.syncFromAuthoritativeState(ctx)
 
 	go func() {
@@ -112,7 +118,13 @@ func (c *KEKCoordinator) Start(ctx context.Context) {
 			case <-c.stopCh:
 				return
 			case <-hbTicker.C:
-				c.publishHeartbeat(ctx)
+				if err := c.publishHeartbeat(ctx); err != nil {
+					slog.WarnContext(ctx, "Periodic Vault KEK replica heartbeat publish failed",
+						slog.String("component", "vault"),
+						slog.String("replica_id", c.replicaID),
+						slog.String("error", err.Error()),
+					)
+				}
 			case <-pollTicker.C:
 				c.syncFromAuthoritativeState(ctx)
 			}
@@ -153,7 +165,13 @@ func (c *KEKCoordinator) HandleRotationEvent(ctx context.Context, targetFP strin
 	c.activeFP.Store(targetFP)
 	if c.vault.PromoteByFingerprint(targetFP) {
 		c.degraded.Store(false)
-		c.publishHeartbeat(ctx)
+		if err := c.publishHeartbeat(ctx); err != nil {
+			slog.WarnContext(ctx, "Vault KEK heartbeat refresh after promotion failed",
+				slog.String("component", "vault"),
+				slog.String("replica_id", c.replicaID),
+				slog.String("error", err.Error()),
+			)
+		}
 		return true
 	}
 	c.degraded.Store(true)
@@ -188,8 +206,21 @@ func (c *KEKCoordinator) CheckStaging(ctx context.Context, candidateFP string) K
 		return report
 	}
 
-	// Ensure our own heartbeat is fresh before inspecting peers.
-	c.publishHeartbeat(ctx)
+	// Ensure our own heartbeat is published cleanly before inspecting peers.
+	if err := c.publishHeartbeat(ctx); err != nil {
+		slog.ErrorContext(ctx, "KEK staging check failed to publish self replica heartbeat to Redis; failing closed",
+			slog.String("component", "vault"),
+			slog.String("replica_id", c.replicaID),
+			slog.String("candidate_fingerprint", candidateFP),
+			slog.String("error", err.Error()),
+		)
+		report.LiveReplicas = []string{c.replicaID}
+		report.StagedReplicas = []string{c.replicaID}
+		report.AllStaged = false
+		report.Verified = false
+		report.CheckError = "replica_heartbeats_unavailable"
+		return report
+	}
 
 	raw, err := c.redis.Client().HGetAll(ctx, kekHeartbeatHashKey).Result()
 	if err != nil {
@@ -207,19 +238,40 @@ func (c *KEKCoordinator) CheckStaging(ctx context.Context, candidateFP string) K
 		return report
 	}
 
-	cutoff := time.Now().UTC().Add(-kekHeartbeatTTL)
+	now := time.Now().UTC()
+	cutoff := now.Add(-kekHeartbeatTTL)
+	futureLimit := now.Add(kekHeartbeatPeriod)
+	selfPresent := false
 	for field, payload := range raw {
 		var hb KEKReplicaHeartbeat
 		if err := json.Unmarshal([]byte(payload), &hb); err != nil {
-			continue
+			slog.ErrorContext(ctx, "KEK staging check encountered corrupt replica heartbeat payload; failing closed",
+				slog.String("component", "vault"),
+				slog.String("replica_id", c.replicaID),
+				slog.String("heartbeat_field", field),
+				slog.String("error", err.Error()),
+			)
+			report.AllStaged = false
+			report.Verified = false
+			report.CheckError = "corrupt_replica_heartbeat"
+			return report
 		}
-		if hb.UpdatedAt.Before(cutoff) {
+		if hb.UpdatedAt.IsZero() || hb.UpdatedAt.Before(cutoff) || hb.UpdatedAt.After(futureLimit) {
 			_ = c.redis.Client().HDel(ctx, kekHeartbeatHashKey, field).Err()
 			continue
+		}
+		if field == c.replicaID && hb.ReplicaID != "" && hb.ReplicaID != c.replicaID {
+			report.AllStaged = false
+			report.Verified = false
+			report.CheckError = "self_replica_heartbeat_mismatch"
+			return report
 		}
 		rid := hb.ReplicaID
 		if rid == "" {
 			rid = field
+		}
+		if rid == c.replicaID {
+			selfPresent = true
 		}
 		report.LiveReplicas = append(report.LiveReplicas, rid)
 		// The initiating replica itself promotes candidateFP in-memory atomically with
@@ -234,14 +286,25 @@ func (c *KEKCoordinator) CheckStaging(ctx context.Context, candidateFP string) K
 	sort.Strings(report.LiveReplicas)
 	sort.Strings(report.StagedReplicas)
 	sort.Strings(report.MissingReplicas)
+	if len(report.LiveReplicas) == 0 || !selfPresent {
+		slog.ErrorContext(ctx, "KEK staging check could not observe fresh self replica heartbeat in Redis; failing closed",
+			slog.String("component", "vault"),
+			slog.String("replica_id", c.replicaID),
+			slog.Int("live_replicas", len(report.LiveReplicas)),
+		)
+		report.AllStaged = false
+		report.Verified = false
+		report.CheckError = "self_replica_heartbeat_missing"
+		return report
+	}
 	report.AllStaged = len(report.MissingReplicas) == 0
 	report.Verified = true
 	return report
 }
 
-func (c *KEKCoordinator) publishHeartbeat(ctx context.Context) {
+func (c *KEKCoordinator) publishHeartbeat(ctx context.Context) error {
 	if c == nil || c.vault == nil || c.redis == nil || c.redis.Client() == nil {
-		return
+		return nil
 	}
 	hb := KEKReplicaHeartbeat{
 		ReplicaID: c.replicaID,
@@ -251,11 +314,11 @@ func (c *KEKCoordinator) publishHeartbeat(ctx context.Context) {
 	}
 	b, err := json.Marshal(hb)
 	if err != nil {
-		return
+		return err
 	}
 	hbCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	_ = c.redis.Client().HSet(hbCtx, kekHeartbeatHashKey, c.replicaID, string(b)).Err()
+	return c.redis.Client().HSet(hbCtx, kekHeartbeatHashKey, c.replicaID, string(b)).Err()
 }
 
 func (c *KEKCoordinator) syncFromAuthoritativeState(ctx context.Context) {

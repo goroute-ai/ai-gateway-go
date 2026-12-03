@@ -560,7 +560,7 @@ func TestPostgres_MigrationLifecycle_0001_to_0042(t *testing.T) {
 		}
 	}
 
-	// Exercise reverse down migrations from latest (0048) down through 0022.
+	// Exercise reverse down migrations from latest (0049) down through 0022.
 	entries, err := os.ReadDir(migrationsDir)
 	if err != nil {
 		t.Fatalf("read migrations dir: %v", err)
@@ -573,8 +573,14 @@ func TestPostgres_MigrationLifecycle_0001_to_0042(t *testing.T) {
 		}
 	}
 	sort.Sort(sort.Reverse(sort.StringSlice(waveDowns)))
-	if len(waveDowns) != 27 {
-		t.Fatalf("expected 27 down migrations for 0022..0048, got %d: %v", len(waveDowns), waveDowns)
+	if len(waveDowns) != 29 {
+		t.Fatalf("expected 29 down migrations for 0022..0050, got %d: %v", len(waveDowns), waveDowns)
+	}
+	for _, tbl := range []string{"auth_invalidation_events", "auth_invalidation_cursors", "stream_accounting_sessions"} {
+		var exists bool
+		if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = $1)`, tbl).Scan(&exists); err != nil || !exists {
+			t.Fatalf("expected %s table after migrations (exists=%v, err=%v)", tbl, exists, err)
+		}
 	}
 	var modSeedCount int
 	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM global_models WHERE id IN ('openai/omni-moderation-latest', 'openai/text-moderation-latest') AND input_cost_micros_per_1m = 0 AND pricing_status = 'verified'`).Scan(&modSeedCount); err != nil || modSeedCount != 2 {
@@ -618,18 +624,18 @@ func TestPostgres_MigrationLifecycle_0001_to_0042(t *testing.T) {
 		}
 	}
 
-	for _, removedTable := range []string{"jwt_key_mappings", "operator_sessions"} {
+	for _, removedTable := range []string{"jwt_key_mappings", "operator_sessions", "auth_invalidation_events", "auth_invalidation_cursors"} {
 		var exists bool
 		if err := pool.QueryRow(ctx, `
 			SELECT EXISTS (
 				SELECT 1 FROM information_schema.tables
 				WHERE table_schema = 'public' AND table_name = $1
 			)`, removedTable).Scan(&exists); err != nil || exists {
-			t.Fatalf("expected table %s removed after 0034..0022 rollback (exists=%v, err=%v)", removedTable, exists, err)
+			t.Fatalf("expected table %s removed after 0049..0022 rollback (exists=%v, err=%v)", removedTable, exists, err)
 		}
 	}
 
-	// Reapply 0022..0045 cleanly and verify idempotency.
+	// Reapply 0022..0049 cleanly and verify idempotency.
 	if err := RunMigrationsDir(ctx, pool, migrationsDir); err != nil {
 		t.Fatalf("RunMigrationsDir reapply 0022..0045 failed: %v", err)
 	}

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"reflect"
 	"runtime"
@@ -195,18 +196,23 @@ func (s *GatewayServer) evaluateChatInputGuardrails(
 				Action:     "guardrail.triggered",
 				Resource:   resource,
 				ResourceID: prc.RequestID,
-				Details: map[string]any{
-					"action":     action,
-					"violations": out.Violations,
-					"redacted":   out.Redacted,
-					"trace_id":   prc.TraceID,
-				},
+				Details: buildGuardrailAuditDetails(
+					domain.GuardrailHookPreCall,
+					action,
+					"",
+					out.Redacted,
+					prc.TraceID,
+					prc.Model,
+					"",
+					out.Violations,
+				),
 			})
 		}
 	}
 	if err != nil {
 		status := http.StatusBadRequest
-		if ge, ok := err.(*domain.GatewayError); ok && ge.StatusCode != 0 {
+		var ge *domain.GatewayError
+		if errors.As(err, &ge) && ge.StatusCode != 0 {
 			status = ge.StatusCode
 		}
 		if s.collector != nil {
@@ -218,6 +224,68 @@ func (s *GatewayServer) evaluateChatInputGuardrails(
 		return prc, redacted, err
 	}
 	return prc, redacted, nil
+}
+
+func (s *GatewayServer) evaluateOrchestratorToolTurnGuardrails(
+	ctx context.Context,
+	idCtx *domain.IdentityContext,
+	req *domain.CanonicalChatRequest,
+	newMessages []domain.CanonicalMessage,
+) error {
+	if s == nil || idCtx == nil || len(newMessages) == 0 {
+		return nil
+	}
+	var turnReq domain.CanonicalChatRequest
+	if req != nil {
+		turnReq = *req
+	}
+	turnReq.Messages = newMessages
+	prc := buildGuardrailRequestContext(nil, idCtx, &turnReq)
+	if prc.TraceID == "" {
+		prc.TraceID = observability.TraceFromContext(ctx).TraceID
+	}
+	pipeline := s.GuardrailPipeline()
+	out, err := pipeline.EvaluatePreCall(ctx, prc, &turnReq)
+	if out != nil && (len(out.Violations) > 0 || out.Redacted || err != nil) {
+		action := out.AppliedAction
+		if action == "" && err != nil {
+			action = domain.GuardrailActionBlock
+		}
+		if s.repo != nil && prc.OrgID != "" {
+			_ = s.repo.RecordAuditLog(ctx, &domain.AuditLog{
+				OrgID:      prc.OrgID,
+				ActorID:    prc.VirtualKeyID,
+				Action:     "guardrail.triggered",
+				Resource:   "orchestrator_tool_turn",
+				ResourceID: prc.RequestID,
+				Details: buildGuardrailAuditDetails(
+					domain.GuardrailHookPreCall,
+					action,
+					"",
+					out.Redacted,
+					prc.TraceID,
+					prc.Model,
+					"",
+					out.Violations,
+				),
+			})
+		}
+	}
+	if err != nil {
+		status := http.StatusBadRequest
+		var ge *domain.GatewayError
+		if errors.As(err, &ge) && ge.StatusCode != 0 {
+			status = ge.StatusCode
+		}
+		if s.collector != nil {
+			s.collector.Record(observability.RequestObservation{
+				StatusCode:       status,
+				GuardrailBlocked: true,
+			})
+		}
+		return err
+	}
+	return nil
 }
 
 func (s *GatewayServer) evaluateChatOutputGuardrails(
@@ -250,13 +318,16 @@ func (s *GatewayServer) evaluateChatOutputGuardrails(
 					Action:     "guardrail.triggered",
 					Resource:   resource,
 					ResourceID: prc.RequestID,
-					Details: map[string]any{
-						"hook":       domain.GuardrailHookPostCall,
-						"action":     action,
-						"violations": out.Violations,
-						"redacted":   redacted,
-						"trace_id":   prc.TraceID,
-					},
+					Details: buildGuardrailAuditDetails(
+						domain.GuardrailHookPostCall,
+						action,
+						"",
+						redacted,
+						prc.TraceID,
+						prc.Model,
+						"",
+						out.Violations,
+					),
 				})
 			}
 		}
@@ -744,13 +815,16 @@ func (ss *streamGuardrailSession) recordStreamPipelineAudit(
 		Action:     "guardrail.triggered",
 		Resource:   "stream_completion",
 		ResourceID: ss.prc.RequestID,
-		Details: map[string]any{
-			"hook":       domain.GuardrailHookPostCall,
-			"action":     action,
-			"violations": violations,
-			"redacted":   ss.redacted,
-			"trace_id":   ss.prc.TraceID,
-		},
+		Details: buildGuardrailAuditDetails(
+			domain.GuardrailHookPostCall,
+			action,
+			"",
+			ss.redacted,
+			ss.prc.TraceID,
+			ss.prc.Model,
+			"",
+			violations,
+		),
 	})
 }
 

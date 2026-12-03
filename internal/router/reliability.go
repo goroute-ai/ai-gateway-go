@@ -25,6 +25,7 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/logger"
 	"github.com/goroute-ai/ai-gateway-go/internal/observability"
 	"github.com/goroute-ai/ai-gateway-go/internal/ratelimit"
+	"github.com/goroute-ai/ai-gateway-go/internal/security/network"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 	"github.com/redis/go-redis/v9"
 	"go.opentelemetry.io/otel"
@@ -52,53 +53,69 @@ type cooldownState struct {
 
 // ExecutionMeta captures telemetry about retries, fallbacks, TTFT, routing overhead, and the winning deployment.
 type ExecutionMeta struct {
-	RouteDecision     *RouteDecision
-	WinningDeployment *domain.Deployment
-	RetryCount        int
-	FallbackAttempted bool
-	TierStepdowns     int
-	FallbackReason    string
-	StreamContinued   bool
-	LatencyMs         int64
-	TTFTMs            int64
-	RoutingMicros     int64
-	DroppedParams     []string
-	FallbackErrors    []string
-	MCPToolsExecuted  []string
-	MCPRounds         int
+	RouteDecision              *RouteDecision
+	WinningDeployment          *domain.Deployment
+	RetryCount                 int
+	FallbackAttempted          bool
+	TierStepdowns              int
+	FallbackReason             string
+	StreamContinued            bool
+	LatencyMs                  int64
+	TTFTMs                     int64
+	RoutingMicros              int64
+	DroppedParams              []string
+	FallbackErrors             []string
+	MCPToolsExecuted           []string
+	MCPRounds                  int
+	AdditionalBillableAttempts []domain.BillableAttempt
+}
+
+// LateHedgeUsageEvent carries an immutable billable attempt that finished after
+// the winning hedged response or stream already returned to the caller.
+type LateHedgeUsageEvent struct {
+	Identity       *domain.IdentityContext
+	RequestID      string
+	RequestedModel string
+	IsStream       bool
+	Attempt        domain.BillableAttempt
 }
 
 // ReliabilityManager orchestrates Stage 1 Routing, Stage 2 Load Balancing,
 // intra-group retries with full-jitter backoff, 3-state circuit breakers (Closed/Open/Half-Open),
 // active health-probe awareness, and cross-provider fallback chains.
 type ReliabilityManager struct {
-	repo                 storage.Repository
-	registry             *adapter.Registry
-	intelligentRouter    *IntelligentRouter
-	loadBalancer         *LoadBalancer
-	vault                *auth.Vault
-	rbac                 *auth.RBACEngine
-	redis                *storage.RedisFabric
-	healthMon            *health.Monitor
-	collector            *observability.Collector
-	tracer               trace.Tracer
-	captureContent       bool
-	costCalculator       func(*domain.GlobalModel, *domain.TokenUsage) int64
-	cfg                  config.RouterConfig
-	mu                   sync.Mutex
-	cooldowns            map[string]*cooldownState
-	collabMu             sync.RWMutex
-	plugins              []RoutingPlugin
-	affinity             *AffinityStore
-	depBudgets           *DeploymentBudgetTracker
-	failureRates         *failureRateTracker
-	scheduler            *PriorityScheduler
-	priorityLimiter      *DynamicPriorityLimiter
-	slotLimiter          *DeploymentSlotLimiter
-	limiter              *ratelimit.Limiter
-	dynamic429           bool
-	fallbackQuotaChecker func(context.Context, *domain.IdentityContext, string, int) error
-	filterPipeline       atomic.Pointer[FilterPipeline]
+	repo                    storage.Repository
+	registry                *adapter.Registry
+	intelligentRouter       *IntelligentRouter
+	loadBalancer            *LoadBalancer
+	vault                   *auth.Vault
+	rbac                    *auth.RBACEngine
+	redis                   *storage.RedisFabric
+	healthMon               *health.Monitor
+	collector               *observability.Collector
+	tracer                  trace.Tracer
+	captureContent          bool
+	costCalculator          func(*domain.GlobalModel, *domain.TokenUsage) int64
+	cfg                     config.RouterConfig
+	mu                      sync.Mutex
+	cooldowns               map[string]*cooldownState
+	collabMu                sync.RWMutex
+	plugins                 []RoutingPlugin
+	affinity                *AffinityStore
+	depBudgets              *DeploymentBudgetTracker
+	failureRates            *failureRateTracker
+	scheduler               *PriorityScheduler
+	priorityLimiter         *DynamicPriorityLimiter
+	slotLimiter             *DeploymentSlotLimiter
+	limiter                 *ratelimit.Limiter
+	dynamic429              bool
+	fallbackQuotaChecker    func(context.Context, *domain.IdentityContext, string, int) error
+	filterPipeline          atomic.Pointer[FilterPipeline]
+	lateHedgeRecorder       func(context.Context, LateHedgeUsageEvent)
+	hedgeDrainWG            sync.WaitGroup
+	streamFirstTokenTimeout time.Duration
+	streamTotalTimeout      time.Duration
+	requireStreamDone       bool
 }
 
 // NewReliabilityManager constructs the Stage 2 execution orchestrator coordinating filtering,
@@ -729,8 +746,76 @@ func recordGenAISpanFirstToken(spanCtx context.Context, span trace.Span) {
 	}
 }
 
+// SetStreamTimeouts configures optional first-token and total wall-clock timeout
+// limits for streaming requests. A non-positive totalTimeout leaves progressing
+// streams bounded only by first-token and per-chunk idle timeouts.
+func (rm *ReliabilityManager) SetStreamTimeouts(firstTokenTimeout, totalTimeout time.Duration) {
+	if rm == nil {
+		return
+	}
+	rm.mu.Lock()
+	rm.streamFirstTokenTimeout = firstTokenTimeout
+	rm.streamTotalTimeout = totalTimeout
+	rm.mu.Unlock()
+}
+
+// SetRequireStreamDone configures whether legacy SSE completion streams require
+// an explicit [DONE] sentinel before EOF.
+func (rm *ReliabilityManager) SetRequireStreamDone(required bool) {
+	if rm == nil {
+		return
+	}
+	rm.mu.Lock()
+	rm.requireStreamDone = required
+	rm.mu.Unlock()
+}
+
+func (rm *ReliabilityManager) streamTimeouts() (firstToken, total time.Duration, requireDone bool) {
+	if rm == nil {
+		return 0, 0, false
+	}
+	rm.mu.Lock()
+	firstToken = rm.streamFirstTokenTimeout
+	total = rm.streamTotalTimeout
+	requireDone = rm.requireStreamDone
+	rm.mu.Unlock()
+	return firstToken, total, requireDone
+}
+
+func (rm *ReliabilityManager) withStreamDeploymentTimeouts(ctx context.Context, dep *domain.Deployment) (context.Context, context.CancelFunc) {
+	ctx = network.WithStreamingRequest(ctx)
+	firstToken, total, requireDone := rm.streamTimeouts()
+	if requireDone {
+		ctx = adapter.WithRequireStreamDone(ctx, true)
+	}
+	var depTimeout time.Duration
+	if dep != nil && dep.TimeoutMs > 0 {
+		depTimeout = time.Duration(dep.TimeoutMs) * time.Millisecond
+	}
+	if firstToken <= 0 && depTimeout > 0 {
+		firstToken = depTimeout
+	}
+	if firstToken > 0 {
+		ctx = network.WithFirstByteTimeout(ctx, firstToken)
+	}
+	if depTimeout > 0 {
+		// Deployment timeout bounds per-chunk idle stalls rather than killing healthy progressing streams.
+		ctx = network.WithStreamIdleTimeout(ctx, depTimeout)
+	}
+	if total > 0 {
+		return context.WithTimeout(ctx, total)
+	}
+	return ctx, func() {}
+}
+
 func withDeploymentTimeout(ctx context.Context, dep *domain.Deployment) (context.Context, context.CancelFunc) {
 	if dep != nil && dep.TimeoutMs > 0 {
+		if network.IsStreamingRequest(ctx) {
+			d := time.Duration(dep.TimeoutMs) * time.Millisecond
+			ctx = network.WithFirstByteTimeout(ctx, d)
+			ctx = network.WithStreamIdleTimeout(ctx, d)
+			return ctx, func() {}
+		}
 		return context.WithTimeout(ctx, time.Duration(dep.TimeoutMs)*time.Millisecond)
 	}
 	return ctx, func() {}
@@ -1014,6 +1099,61 @@ func appendFallbackError(meta *ExecutionMeta, groupAlias, depID string, err erro
 		return
 	}
 	meta.FallbackErrors = append(meta.FallbackErrors, formatRedactedFallbackError(groupAlias, depID, err))
+}
+
+func appendFormattedFallbackErrors(meta *ExecutionMeta, formatted []string) {
+	if meta == nil {
+		return
+	}
+	for _, msg := range formatted {
+		if msg == "" || len(meta.FallbackErrors) >= maxRecordedFallbackErrors {
+			break
+		}
+		meta.FallbackErrors = append(meta.FallbackErrors, msg)
+	}
+}
+
+// SetLateHedgeUsageRecorder registers a callback invoked asynchronously whenever a losing
+// or canceled hedged attempt finishes after the winning attempt already returned with billable usage.
+func (rm *ReliabilityManager) SetLateHedgeUsageRecorder(fn func(context.Context, LateHedgeUsageEvent)) {
+	if rm == nil {
+		return
+	}
+	rm.collabMu.Lock()
+	rm.lateHedgeRecorder = fn
+	rm.collabMu.Unlock()
+}
+
+func (rm *ReliabilityManager) getLateHedgeUsageRecorder() func(context.Context, LateHedgeUsageEvent) {
+	if rm == nil {
+		return nil
+	}
+	rm.collabMu.RLock()
+	fn := rm.lateHedgeRecorder
+	rm.collabMu.RUnlock()
+	return fn
+}
+
+// WaitHedgeDrains waits until all background hedged-loser drain goroutines complete or ctx expires.
+func (rm *ReliabilityManager) WaitHedgeDrains(ctx context.Context) error {
+	if rm == nil {
+		return nil
+	}
+	done := make(chan struct{})
+	go func() {
+		rm.hedgeDrainWG.Wait()
+		close(done)
+	}()
+	if ctx == nil {
+		<-done
+		return nil
+	}
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func (rm *ReliabilityManager) classifyErr(err error) FailureCategory {

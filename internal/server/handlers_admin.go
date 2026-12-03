@@ -489,6 +489,14 @@ func validateGuardrailPolicy(pol *domain.GuardrailPolicy) *domain.GatewayError {
 		if field.action == "" {
 			continue
 		}
+		if field.name == "prompt_injection_action" && field.action == domain.GuardrailActionRedact {
+			return &domain.GatewayError{
+				StatusCode: http.StatusBadRequest,
+				Type:       domain.ErrorTypeInvalidRequest,
+				Code:       "invalid_guardrail_action",
+				Message:    `prompt_injection_action does not support "redact"; use "block" or "audit"`,
+			}
+		}
 		switch field.action {
 		case domain.GuardrailActionBlock, domain.GuardrailActionRedact, domain.GuardrailActionAudit:
 		default:
@@ -2737,13 +2745,15 @@ func redactURLPassword(raw string) string {
 		return ""
 	}
 	u, err := url.Parse(trimmed)
-	if err != nil || u.User == nil {
-		return trimmed
+	if err != nil {
+		return "[REDACTED]"
 	}
-	if _, hasPass := u.User.Password(); !hasPass {
-		return trimmed
+	if u.User != nil {
+		u.User = url.User("REDACTED")
 	}
-	u.User = url.UserPassword(u.User.Username(), "REDACTED")
+	u.RawQuery = ""
+	u.ForceQuery = false
+	u.Fragment = ""
 	return u.String()
 }
 

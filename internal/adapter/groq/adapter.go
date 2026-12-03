@@ -91,22 +91,24 @@ func applyBearerAuth(req *http.Request, dep *domain.Deployment) (*domain.Provide
 	}
 	if cred == nil {
 		return nil, &domain.GatewayError{
-			StatusCode:  http.StatusUnauthorized,
-			Type:        domain.ErrorTypeAuthentication,
-			Code:        "missing_credential",
-			Message:     "missing provider credential",
-			Provider:    domain.ProviderGroq,
-			AuthFailure: true,
+			StatusCode:            http.StatusUnauthorized,
+			Type:                  domain.ErrorTypeAuthentication,
+			Code:                  "missing_credential",
+			Message:               "missing provider credential",
+			Provider:              domain.ProviderGroq,
+			AuthFailure:           true,
+			DefinitelyNotAccepted: true,
 		}
 	}
 	if err := (&adapter.BearerAuthStrategy{}).ApplyAuth(req, cred); err != nil {
 		return nil, &domain.GatewayError{
-			StatusCode:  http.StatusUnauthorized,
-			Type:        domain.ErrorTypeAuthentication,
-			Code:        "auth_strategy_failed",
-			Message:     err.Error(),
-			Provider:    domain.ProviderGroq,
-			AuthFailure: true,
+			StatusCode:            http.StatusUnauthorized,
+			Type:                  domain.ErrorTypeAuthentication,
+			Code:                  "auth_strategy_failed",
+			Message:               err.Error(),
+			Provider:              domain.ProviderGroq,
+			AuthFailure:           true,
+			DefinitelyNotAccepted: true,
 		}
 	}
 	observability.InjectTraceHeaders(req.Context(), req)
@@ -775,8 +777,13 @@ func (a *Adapter) StreamTextCompletion(ctx context.Context, dep *domain.Deployme
 	go func() {
 		defer resp.Body.Close()
 		defer close(ch)
-		_ = sse.ReadEvents(resp.Body, func(ev sse.Event) error {
-			if ev.Data == "" || ev.Data == "[DONE]" {
+		var sawDone, sawFinish bool
+		readErr := sse.ReadEvents(resp.Body, func(ev sse.Event) error {
+			if ev.Data == "" {
+				return nil
+			}
+			if ev.Data == "[DONE]" {
+				sawDone = true
 				return nil
 			}
 			var raw struct {
@@ -802,6 +809,9 @@ func (a *Adapter) StreamTextCompletion(ctx context.Context, dep *domain.Deployme
 				Usage:   raw.Usage,
 			}
 			for _, c := range raw.Choices {
+				if c.FinishReason != nil && *c.FinishReason != "" {
+					sawFinish = true
+				}
 				chunk.Choices = append(chunk.Choices, domain.CanonicalStreamChoice{
 					Index:        c.Index,
 					Delta:        domain.CanonicalStreamDelta{Content: c.Text},
@@ -815,6 +825,11 @@ func (a *Adapter) StreamTextCompletion(ctx context.Context, dep *domain.Deployme
 			}
 			return nil
 		})
+		if readErr != nil || adapter.IsIncompleteStreamEOF(ctx, sawDone, sawFinish) {
+			if ctx.Err() == nil {
+				ch <- adapter.TerminalStreamChunk(domain.ProviderGroq, readErr)
+			}
+		}
 	}()
 	return ch, nil
 }
@@ -937,13 +952,15 @@ func (a *Adapter) TranscribeAudio(ctx context.Context, dep *domain.Deployment, r
 func (a *Adapter) GenerateSpeech(ctx context.Context, dep *domain.Deployment, req *domain.CanonicalAudioSpeechRequest) (io.ReadCloser, string, error) {
 	if req == nil {
 		return nil, "", &domain.GatewayError{
-			StatusCode: http.StatusBadRequest,
-			Type:       domain.ErrorTypeInvalidRequest,
-			Code:       "invalid_request",
-			Message:    "speech request is required",
-			Provider:   domain.ProviderGroq,
+			StatusCode:            http.StatusBadRequest,
+			Type:                  domain.ErrorTypeInvalidRequest,
+			Code:                  "invalid_request",
+			Message:               "speech request is required",
+			Provider:              domain.ProviderGroq,
+			DefinitelyNotAccepted: true,
 		}
 	}
+	ctx = adapter.StreamingContext(ctx)
 	var cred *domain.ProviderCredential
 	if dep != nil {
 		cred = dep.Credential
@@ -974,6 +991,7 @@ func (a *Adapter) GenerateSpeech(ctx context.Context, dep *domain.Deployment, re
 	if err != nil {
 		return nil, "", fmt.Errorf("create groq speech request: %w", err)
 	}
+	httpReq.GetBody = nil // Prevent net/http transport from silently replaying non-idempotent POST bodies.
 	httpReq.Header.Set("Content-Type", "application/json")
 	if _, err := applyBearerAuth(httpReq, dep); err != nil {
 		return nil, "", err
@@ -981,12 +999,13 @@ func (a *Adapter) GenerateSpeech(ctx context.Context, dep *domain.Deployment, re
 	resp, err := a.client.Do(httpReq)
 	if err != nil {
 		return nil, "", &domain.GatewayError{
-			StatusCode: http.StatusBadGateway,
-			Type:       domain.ErrorTypeUpstream,
-			Code:       "upstream_network_error",
-			Message:    err.Error(),
-			Provider:   domain.ProviderGroq,
-			Retryable:  true,
+			StatusCode:            http.StatusBadGateway,
+			Type:                  domain.ErrorTypeUpstream,
+			Code:                  "upstream_network_error",
+			Message:               err.Error(),
+			Provider:              domain.ProviderGroq,
+			Retryable:             true,
+			DefinitelyNotAccepted: network.IsPreDispatchPolicyError(err),
 		}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {

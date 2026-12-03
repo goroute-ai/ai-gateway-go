@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -232,6 +233,30 @@ func (v *Vault) ReWrapString(dekHex string, newVault *Vault) (string, error) {
 	return hex.EncodeToString(packedNew), nil
 }
 
+// ReWrapVaultToken re-wraps the DEK inside a "vault:<cipherHex>:<dekHex>" token
+// string under newVault's KEK without modifying the underlying ciphertext.
+func (v *Vault) ReWrapVaultToken(token string, newVault *Vault) (string, error) {
+	if v == nil || newVault == nil {
+		return "", errors.New("vault and newVault cannot be nil")
+	}
+	trimmed := strings.TrimSpace(token)
+	if !strings.HasPrefix(trimmed, "vault:") {
+		return trimmed, nil
+	}
+	rest := strings.TrimPrefix(trimmed, "vault:")
+	cipherHex, dekHex, ok := strings.Cut(rest, ":")
+	cipherHex = strings.TrimSpace(cipherHex)
+	dekHex = strings.TrimSpace(dekHex)
+	if !ok || cipherHex == "" || dekHex == "" {
+		return "", errors.New("malformed vault token envelope")
+	}
+	newDEK, err := v.ReWrapString(dekHex, newVault)
+	if err != nil {
+		return "", err
+	}
+	return "vault:" + cipherHex + ":" + newDEK, nil
+}
+
 // EncryptCredential encrypts a plaintext provider API key into cred's envelope fields and clears DecryptedAPIKey.
 func (v *Vault) EncryptCredential(cred *domain.ProviderCredential, rawAPIKey string) error {
 	rawAPIKey = strings.TrimSpace(rawAPIKey)
@@ -451,6 +476,12 @@ func aesGCMDecrypt(key, nonce, ciphertext []byte) ([]byte, error) {
 	gcm, err := cipher.NewGCM(block)
 	if err != nil {
 		return nil, err
+	}
+	if len(nonce) != gcm.NonceSize() {
+		return nil, fmt.Errorf("invalid GCM nonce length %d (expected %d)", len(nonce), gcm.NonceSize())
+	}
+	if len(ciphertext) < gcm.Overhead() {
+		return nil, fmt.Errorf("invalid GCM ciphertext length %d (minimum %d)", len(ciphertext), gcm.Overhead())
 	}
 	return gcm.Open(nil, nonce, ciphertext, nil)
 }

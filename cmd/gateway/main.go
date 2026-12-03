@@ -128,9 +128,12 @@ func main() {
 		Handler:           gw.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       cfg.Server.ReadTimeout,
-		WriteTimeout:      cfg.Server.WriteTimeout,
-		IdleTimeout:       cfg.Server.IdleTimeout,
-		MaxHeaderBytes:    1 << 20, // 1 MiB
+		// Per-request write deadlines are managed via http.ResponseController inside
+		// GatewayServer so non-streaming routes obey cfg.Server.WriteTimeout while
+		// progressing SSE/audio streams refresh deadlines per flushed chunk.
+		WriteTimeout:   0,
+		IdleTimeout:    cfg.Server.IdleTimeout,
+		MaxHeaderBytes: 1 << 20, // 1 MiB
 	}
 
 	errCh := make(chan error, 2)

@@ -255,12 +255,14 @@ func (s *GatewayServer) handleResponsesSync(
 		}
 	}
 	costMicros := finops.CalculateCostMicros(gm, resp.Usage)
+	extraAttempts := aggregateAdditionalBillableAttempts(meta)
+	totalCostMicros := costMicros + extraAttempts.costMicros
 
 	quotaSettlement.actualTokensReconciled = true
 	if quotaSettlement.releaseUsage != nil {
-		quotaSettlement.releaseUsage(resp.Usage.PromptTokens, resp.Usage.CompletionTokens, costMicros)
+		quotaSettlement.releaseUsage(resp.Usage.PromptTokens+extraAttempts.promptTokens, resp.Usage.CompletionTokens+extraAttempts.completionTokens, totalCostMicros)
 	} else {
-		quotaSettlement.releaseQuota(resp.Usage.TotalTokens, -2)
+		quotaSettlement.releaseQuota(resp.Usage.TotalTokens+extraAttempts.totalTokens, -2)
 	}
 	if _, sanitizeErr := s.evaluateChatOutputGuardrails(r.Context(), w, prc, resp, "responses"); sanitizeErr != nil {
 		domain.WriteHTTPError(w, sanitizeErr)
@@ -311,6 +313,10 @@ func (s *GatewayServer) handleResponsesSync(
 	}) {
 		return
 	}
+	if err := s.persistAdditionalBillableAttempts(r.Context(), idCtx, respID, "", "/v1/responses", domain.ModalityResponse, req.Model, false, extraAttempts); err != nil {
+		domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusServiceUnavailable, Type: domain.ErrorTypeServer, Code: errCodeSpendPersistenceUnavailable, Message: errMsgSpendPersistenceUnavailable})
+		return
+	}
 
 	if resp.Provider != "" {
 		w.Header().Set("X-Gateway-Provider", string(resp.Provider))
@@ -336,6 +342,7 @@ func (s *GatewayServer) handleResponsesStream(
 	estInputTokens int,
 	quotaSettlement *postDispatchSettlement,
 ) {
+	w = newProgressDeadlineWriter(w, s.streamWriteTimeout())
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		domain.WriteHTTPError(w, &domain.GatewayError{
@@ -354,6 +361,12 @@ func (s *GatewayServer) handleResponsesStream(
 	defer streamSession.Close()
 
 	respID := "resp_" + uuid.NewString()
+	accounting, accErr := s.requireStreamAccounting(r.Context(), idCtx, respID, "/v1/responses", req.Model, estInputTokens)
+	if accErr != nil {
+		domain.WriteHTTPError(w, accErr)
+		return
+	}
+	quotaSettlement.streamAccounting = accounting
 	msgID := "msg_" + uuid.NewString()
 	now := time.Now().Unix()
 
@@ -498,7 +511,11 @@ func (s *GatewayServer) handleResponsesStream(
 	}
 
 	onChunk := func(chunk *domain.CanonicalStreamChunk) error {
-		if chunk == nil || len(chunk.Choices) == 0 {
+		if chunk == nil {
+			return nil
+		}
+		quotaSettlement.recordOutputChunk(chunk)
+		if len(chunk.Choices) == 0 {
 			return nil
 		}
 		c := cloneSingleStreamChunk(*chunk)
@@ -565,6 +582,7 @@ func (s *GatewayServer) handleResponsesStream(
 
 	onSelected := func(dep *domain.Deployment) {
 		quotaSettlement.selectedDep = dep
+		accounting.Select(dep)
 		setPreStreamSelectedHeaders(w, dep, streamSession.SSEStarted())
 	}
 
@@ -656,11 +674,13 @@ func (s *GatewayServer) handleResponsesStream(
 		}
 	}
 	costMicros := finops.CalculateCostMicros(gm, streamUsage)
+	extraAttempts := aggregateAdditionalBillableAttempts(meta)
+	totalCostMicros := costMicros + extraAttempts.costMicros
 	quotaSettlement.actualTokensReconciled = true
 	if quotaSettlement.releaseUsage != nil {
-		quotaSettlement.releaseUsage(streamUsage.PromptTokens, streamUsage.CompletionTokens, costMicros)
+		quotaSettlement.releaseUsage(streamUsage.PromptTokens+extraAttempts.promptTokens, streamUsage.CompletionTokens+extraAttempts.completionTokens, totalCostMicros)
 	} else {
-		quotaSettlement.releaseQuota(streamUsage.TotalTokens, -2)
+		quotaSettlement.releaseQuota(streamUsage.TotalTokens+extraAttempts.totalTokens, -2)
 	}
 	if s.affinityStore != nil && respID != "" && depID != "" {
 		s.affinityStore.PinAsync(idCtx.OrgID, router.ResponseAffinityKey(idCtx.OrgID, respID), depID, s.affinityStore.DefaultTTL())
@@ -701,13 +721,21 @@ func (s *GatewayServer) handleResponsesStream(
 			IsStream:                true,
 			CreatedAt:               time.Now().UTC(),
 		})); err != nil {
-			failure := map[string]any{"error": map[string]any{"code": "spend_persistence_unavailable", "message": "unable to persist request accounting"}}
+			failure := map[string]any{"error": map[string]any{"code": errCodeSpendPersistenceUnavailable, "message": errMsgSpendPersistenceUnavailable}}
 			failedBytes, _ := json.Marshal(failure)
 			fmt.Fprintf(w, "event: error\ndata: %s\n\n", string(failedBytes))
 			flusher.Flush()
 			return
 		}
 	}
+	if err := accounting.Finish(&streamUsage, meta, http.StatusOK, nil); err != nil {
+		failure := map[string]any{"error": map[string]any{"code": errCodeSpendPersistenceUnavailable, "message": errMsgSpendPersistenceUnavailable}}
+		failedBytes, _ := json.Marshal(failure)
+		_, _ = fmt.Fprintf(w, "event: error\ndata: %s\n\n", string(failedBytes))
+		flusher.Flush()
+		return
+	}
+	_ = s.persistAdditionalBillableAttempts(r.Context(), idCtx, respID, "", "/v1/responses", domain.ModalityResponse, req.Model, true, extraAttempts)
 
 	if !msgStarted && len(toolOrder) == 0 {
 		ensureMessageStarted()

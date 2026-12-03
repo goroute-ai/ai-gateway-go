@@ -84,6 +84,12 @@ func (p *PostgresRepository) UpdateOrganization(ctx context.Context, org *domain
 	}
 	org.BudgetResetPeriod, org.BudgetResetAt = resolveBudgetResetSchedule(org.BudgetResetPeriod, org.BudgetResetAt, time.Now().UTC())
 	if p.pool != nil {
+		tx, err := p.pool.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+
 		const q = `
 			UPDATE organizations SET
 				name = $2,
@@ -111,7 +117,7 @@ func (p *PostgresRepository) UpdateOrganization(ctx context.Context, org *domain
 				is_active = $24,
 				updated_at = NOW()
 			WHERE id = $1`
-		tag, err := p.pool.Exec(ctx, q,
+		tag, err := tx.Exec(ctx, q,
 			org.ID, org.Name, org.Slug, org.MaxBudgetMicros, org.TempBudgetIncreaseMicros, org.TempBudgetExpiresAt,
 			string(org.SelfServeBudgetPolicy), org.SoftBudgetMicros, org.ThrottleOnBudgetExceeded, marshalBudgetFallbacks(org.BudgetFallbacks),
 			org.SpentMicros, string(org.BudgetResetPeriod), org.BudgetResetAt, org.RPMLimit, org.TPMLimit,
@@ -123,6 +129,16 @@ func (p *PostgresRepository) UpdateOrganization(ctx context.Context, org *domain
 		}
 		if tag.RowsAffected() == 0 {
 			return fmt.Errorf("organization %q %w", org.ID, ErrNotFound)
+		}
+		if _, err := appendAuthInvalidationEventTx(ctx, tx, AuthInvalidationRecord{
+			EventType: InvalidationEventTypeOrg,
+			EntityID:  org.ID,
+			OrgID:     org.ID,
+		}); err != nil {
+			return err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return err
 		}
 	}
 	if err := p.mem.UpdateOrganization(ctx, org); err != nil {
@@ -367,7 +383,14 @@ func (p *PostgresRepository) UpdateTeam(ctx context.Context, team *domain.Team) 
 			updated_at = NOW()
 		WHERE id = $1`
 	if p.pool != nil {
-		tag, err := p.pool.Exec(ctx, q,
+		tx, err := p.pool.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+
+		var teamOrgID string
+		err = tx.QueryRow(ctx, q+` RETURNING org_id`,
 			team.ID, team.Name, team.MaxBudgetMicros, team.TempBudgetIncreaseMicros, team.TempBudgetExpiresAt,
 			team.SoftBudgetMicros, team.ThrottleOnBudgetExceeded, marshalBudgetFallbacks(team.BudgetFallbacks),
 			team.SpentMicros, string(team.BudgetResetPeriod), team.BudgetResetAt,
@@ -375,12 +398,26 @@ func (p *PostgresRepository) UpdateTeam(ctx context.Context, team *domain.Team) 
 			team.MaxIterations, team.MaxBudgetPerSessionMicros,
 			team.EnforceGuaranteedThroughput, team.DefaultMemberMaxBudgetMicros, team.DefaultMemberRPMLimit, team.DefaultMemberTPMLimit, defaultMemberAllowedModels, teamMemberPermissions,
 			allowedModels, allowedDeployments, team.AllowedMCPServers, team.AllowedMCPTools, team.AllowedMCPToolsets, team.AllowedA2AAgents, team.AllowedClientApps, team.MinPriorityRank, allowedRoutingTags, team.IsActive,
-		)
+		).Scan(&teamOrgID)
 		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("team %q %w", team.ID, ErrNotFound)
+			}
 			return err
 		}
-		if tag.RowsAffected() == 0 {
-			return fmt.Errorf("team %q %w", team.ID, ErrNotFound)
+		if team.OrgID == "" {
+			team.OrgID = teamOrgID
+		}
+		if _, err := appendAuthInvalidationEventTx(ctx, tx, AuthInvalidationRecord{
+			EventType: InvalidationEventTypeTeam,
+			EntityID:  team.ID,
+			OrgID:     teamOrgID,
+			TeamID:    team.ID,
+		}); err != nil {
+			return err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return err
 		}
 	}
 	if err := p.mem.UpdateTeam(ctx, team); err != nil {
@@ -455,8 +492,18 @@ func (p *PostgresRepository) ListTeams(ctx context.Context, orgID string) ([]*do
 
 func (p *PostgresRepository) DeleteTeam(ctx context.Context, id string) error {
 	if p.pool != nil {
-		tag, err := p.pool.Exec(ctx, `DELETE FROM teams WHERE id = $1`, id)
+		tx, err := p.pool.Begin(ctx)
 		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+
+		var orgID string
+		err = tx.QueryRow(ctx, `DELETE FROM teams WHERE id = $1 RETURNING org_id`, id).Scan(&orgID)
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("team %q %w", id, ErrNotFound)
+			}
 			var pgErr *pgconn.PgError
 			if errors.As(err, &pgErr) && pgErr.Code == "23503" {
 				if hasPTU, checkErr := p.HasTeamPTUShares(ctx, id); checkErr == nil && hasPTU {
@@ -465,8 +512,16 @@ func (p *PostgresRepository) DeleteTeam(ctx context.Context, id string) error {
 			}
 			return err
 		}
-		if tag.RowsAffected() == 0 {
-			return fmt.Errorf("team %q %w", id, ErrNotFound)
+		if _, err := appendAuthInvalidationEventTx(ctx, tx, AuthInvalidationRecord{
+			EventType: InvalidationEventTypeTeam,
+			EntityID:  id,
+			OrgID:     orgID,
+			TeamID:    id,
+		}); err != nil {
+			return err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return err
 		}
 		_ = p.mem.DeleteTeam(ctx, id)
 		return nil
@@ -503,6 +558,12 @@ func (p *PostgresRepository) UpsertTeamMembership(ctx context.Context, m *domain
 	if m.ID == "" {
 		m.ID = uuid.NewString()
 	}
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
 	const q = `
 		INSERT INTO team_memberships (
 			id, org_id, team_id, user_id, role,
@@ -518,7 +579,7 @@ func (p *PostgresRepository) UpsertTeamMembership(ctx context.Context, m *domain
 			allowed_models = EXCLUDED.allowed_models,
 			updated_at = NOW()
 		RETURNING id, spent_micros, created_at, updated_at`
-	if err := p.pool.QueryRow(ctx, q,
+	if err := tx.QueryRow(ctx, q,
 		m.ID, m.OrgID, m.TeamID, m.UserID, string(m.Role),
 		m.MaxBudgetMicros, m.SpentMicros, m.RPMLimit, m.TPMLimit, m.AllowedModels,
 	).Scan(&m.ID, &m.SpentMicros, &m.CreatedAt, &m.UpdatedAt); err != nil {
@@ -526,6 +587,17 @@ func (p *PostgresRepository) UpsertTeamMembership(ctx context.Context, m *domain
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
 			return fmt.Errorf("team membership conflict: %w", ErrConflict)
 		}
+		return err
+	}
+	if _, err := appendAuthInvalidationEventTx(ctx, tx, AuthInvalidationRecord{
+		EventType: InvalidationEventTypeUser,
+		EntityID:  m.UserID,
+		OrgID:     m.OrgID,
+		TeamID:    m.TeamID,
+	}); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
 	_ = p.mem.UpsertTeamMembership(ctx, m)
@@ -592,15 +664,33 @@ func (p *PostgresRepository) DeleteTeamMembership(ctx context.Context, teamID, u
 	if p.pool == nil {
 		return p.mem.DeleteTeamMembership(ctx, teamID, userID)
 	}
-	tag, err := p.pool.Exec(ctx,
-		`DELETE FROM team_memberships WHERE team_id = $1 AND user_id = $2`,
-		strings.TrimSpace(teamID), strings.TrimSpace(userID),
-	)
+	tx, err := p.pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
-	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("team membership (%q, %q) %w", teamID, userID, ErrNotFound)
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var orgID string
+	err = tx.QueryRow(ctx,
+		`DELETE FROM team_memberships WHERE team_id = $1 AND user_id = $2 RETURNING org_id`,
+		strings.TrimSpace(teamID), strings.TrimSpace(userID),
+	).Scan(&orgID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("team membership (%q, %q) %w", teamID, userID, ErrNotFound)
+		}
+		return err
+	}
+	if _, err := appendAuthInvalidationEventTx(ctx, tx, AuthInvalidationRecord{
+		EventType: InvalidationEventTypeUser,
+		EntityID:  strings.TrimSpace(userID),
+		OrgID:     orgID,
+		TeamID:    strings.TrimSpace(teamID),
+	}); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
 	}
 	_ = p.mem.DeleteTeamMembership(ctx, teamID, userID)
 	return nil
@@ -677,6 +767,14 @@ func (p *PostgresRepository) BulkSyncTeamMemberships(ctx context.Context, orgID,
 		removed = int(tag.RowsAffected())
 	}
 
+	if _, err := appendAuthInvalidationEventTx(ctx, tx, AuthInvalidationRecord{
+		EventType: InvalidationEventTypeTeam,
+		EntityID:  teamID,
+		OrgID:     orgID,
+		TeamID:    teamID,
+	}); err != nil {
+		return nil, 0, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, 0, err
 	}
@@ -699,128 +797,336 @@ func (p *PostgresRepository) RotateKEKsTransactionally(ctx context.Context, rewr
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	var batch KEKRotationBatch
-
-	credRows, err := tx.Query(ctx, `SELECT `+providerCredentialSelectCols+` FROM provider_credentials WHERE length(encrypted_dek) > 0 ORDER BY id ASC FOR UPDATE`)
+	batch, err := loadKEKRotationBatchTx(ctx, tx)
 	if err != nil {
 		return summary, err
 	}
-	for credRows.Next() {
-		c, sErr := scanProviderCredential(credRows)
-		if sErr != nil {
-			credRows.Close()
-			return summary, sErr
-		}
-		batch.Credentials = append(batch.Credentials, c)
-	}
-	if rErr := credRows.Err(); rErr != nil {
-		credRows.Close()
-		return summary, rErr
-	}
-	credRows.Close()
-
-	mcpRows, err := tx.Query(ctx, `
-		SELECT id, org_id, name, slug, protocol_version, transport_type, endpoint_url,
-		       config_version, auth_type, encrypted_auth_secret, encrypted_auth_dek,
-		       static_headers, oauth2_endpoint, oauth2_client_id, oauth2_scopes,
-		       pinned_tool_hash, rpm_limit, is_active, created_at, updated_at
-		FROM mcp_servers WHERE encrypted_auth_dek <> '' ORDER BY id ASC FOR UPDATE`)
-	if err != nil {
-		return summary, err
-	}
-	for mcpRows.Next() {
-		var s domain.MCPServer
-		var headersJSON []byte
-		if sErr := mcpRows.Scan(
-			&s.ID, &s.OrgID, &s.Name, &s.Slug, &s.ProtocolVersion, &s.TransportType, &s.EndpointURL,
-			&s.ConfigVersion, &s.AuthType, &s.EncryptedAuthSecret, &s.EncryptedAuthDEK,
-			&headersJSON, &s.OAuth2Endpoint, &s.OAuth2ClientID, &s.OAuth2Scopes,
-			&s.PinnedToolHash, &s.RPMLimit, &s.IsActive, &s.CreatedAt, &s.UpdatedAt,
-		); sErr != nil {
-			mcpRows.Close()
-			return summary, sErr
-		}
-		if len(headersJSON) > 0 {
-			_ = json.Unmarshal(headersJSON, &s.StaticHeaders)
-		}
-		batch.MCPServers = append(batch.MCPServers, &s)
-	}
-	if rErr := mcpRows.Err(); rErr != nil {
-		mcpRows.Close()
-		return summary, rErr
-	}
-	mcpRows.Close()
-
-	a2aRows, err := tx.Query(ctx, `
-		SELECT id, org_id, name, slug, endpoint_url, agent_card_url, agent_card_json,
-		       task_visibility_mode, auth_type, encrypted_auth_secret, encrypted_auth_dek,
-		       max_task_iterations, max_task_budget_micros, is_active, is_killed,
-		       created_at, updated_at
-		FROM a2a_agents WHERE encrypted_auth_dek <> '' ORDER BY id ASC FOR UPDATE`)
-	if err != nil {
-		return summary, err
-	}
-	for a2aRows.Next() {
-		var a domain.A2AAgent
-		if sErr := a2aRows.Scan(
-			&a.ID, &a.OrgID, &a.Name, &a.Slug, &a.EndpointURL, &a.AgentCardURL, &a.AgentCardJSON,
-			&a.TaskVisibilityMode, &a.AuthType, &a.EncryptedAuthSecret, &a.EncryptedAuthDEK,
-			&a.MaxTaskIterations, &a.MaxTaskBudgetMicros, &a.IsActive, &a.IsKilled,
-			&a.CreatedAt, &a.UpdatedAt,
-		); sErr != nil {
-			a2aRows.Close()
-			return summary, sErr
-		}
-		batch.A2AAgents = append(batch.A2AAgents, &a)
-	}
-	if rErr := a2aRows.Err(); rErr != nil {
-		a2aRows.Close()
-		return summary, rErr
-	}
-	a2aRows.Close()
-
-	grRows, err := tx.Query(ctx, `SELECT `+guardrailDefinitionSelectCols+` FROM guardrail_definitions WHERE encrypted_dek <> '' ORDER BY id ASC FOR UPDATE`)
-	if err != nil {
-		return summary, err
-	}
-	for grRows.Next() {
-		gd, sErr := scanGuardrailDefinition(grRows)
-		if sErr != nil {
-			grRows.Close()
-			return summary, sErr
-		}
-		batch.Guardrails = append(batch.Guardrails, gd)
-	}
-	if rErr := grRows.Err(); rErr != nil {
-		grRows.Close()
-		return summary, rErr
-	}
-	grRows.Close()
-
-	vkRows, err := tx.Query(ctx, `SELECT `+virtualKeySelectCols+` FROM virtual_keys WHERE COALESCE(staged_key_dek, '') <> '' ORDER BY id ASC FOR UPDATE`)
-	if err != nil {
-		return summary, err
-	}
-	for vkRows.Next() {
-		vk, sErr := scanVirtualKey(vkRows)
-		if sErr != nil {
-			vkRows.Close()
-			return summary, sErr
-		}
-		batch.StagedVirtualKeys = append(batch.StagedVirtualKeys, vk)
-	}
-	if rErr := vkRows.Err(); rErr != nil {
-		vkRows.Close()
-		return summary, rErr
-	}
-	vkRows.Close()
 
 	updated, err := rewrap(batch)
 	if err != nil {
 		return summary, err
 	}
 
-	for _, c := range updated.Credentials {
+	summary, err = applyKEKRotationBatchTx(ctx, tx, updated)
+	if err != nil {
+		return summary, err
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return summary, err
+	}
+	p.syncKEKRotationToMem(ctx, updated)
+	return summary, nil
+}
+
+func loadKEKRotationBatchTx(ctx context.Context, tx pgx.Tx) (KEKRotationBatch, error) {
+	var batch KEKRotationBatch
+	var err error
+
+	if batch.Credentials, err = loadKEKCredentialsTx(ctx, tx); err != nil {
+		return batch, err
+	}
+	if batch.MCPServers, err = loadKEKMCPServersTx(ctx, tx); err != nil {
+		return batch, err
+	}
+	if batch.A2AAgents, err = loadKEKA2AAgentsTx(ctx, tx); err != nil {
+		return batch, err
+	}
+	if batch.Guardrails, err = loadKEKGuardrailsTx(ctx, tx); err != nil {
+		return batch, err
+	}
+	if batch.StagedVirtualKeys, err = loadKEKStagedVirtualKeysTx(ctx, tx); err != nil {
+		return batch, err
+	}
+	if batch.OperatorSessions, err = loadKEKOperatorSessionsTx(ctx, tx); err != nil {
+		return batch, err
+	}
+	if batch.MCPUserCreds, err = loadKEKMCPUserCredsTx(ctx, tx); err != nil {
+		return batch, err
+	}
+	if batch.A2APushConfigs, err = loadKEKA2APushConfigsTx(ctx, tx); err != nil {
+		return batch, err
+	}
+	return batch, nil
+}
+
+func loadKEKCredentialsTx(ctx context.Context, tx pgx.Tx) ([]*domain.ProviderCredential, error) {
+	rows, err := tx.Query(ctx, `SELECT `+providerCredentialSelectCols+` FROM provider_credentials WHERE length(encrypted_dek) > 0 ORDER BY id ASC FOR UPDATE`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*domain.ProviderCredential
+	for rows.Next() {
+		c, sErr := scanProviderCredential(rows)
+		if sErr != nil {
+			return nil, sErr
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+func loadKEKMCPServersTx(ctx context.Context, tx pgx.Tx) ([]*domain.MCPServer, error) {
+	rows, err := tx.Query(ctx, `
+		SELECT id, org_id, name, slug, protocol_version, transport_type, endpoint_url,
+		       config_version, auth_type, encrypted_auth_secret, encrypted_auth_dek,
+		       static_headers, oauth2_endpoint, oauth2_client_id, oauth2_scopes,
+		       pinned_tool_hash, rpm_limit, is_active, created_at, updated_at
+		FROM mcp_servers WHERE encrypted_auth_dek <> '' ORDER BY id ASC FOR UPDATE`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*domain.MCPServer
+	for rows.Next() {
+		var s domain.MCPServer
+		var headersJSON []byte
+		if sErr := rows.Scan(
+			&s.ID, &s.OrgID, &s.Name, &s.Slug, &s.ProtocolVersion, &s.TransportType, &s.EndpointURL,
+			&s.ConfigVersion, &s.AuthType, &s.EncryptedAuthSecret, &s.EncryptedAuthDEK,
+			&headersJSON, &s.OAuth2Endpoint, &s.OAuth2ClientID, &s.OAuth2Scopes,
+			&s.PinnedToolHash, &s.RPMLimit, &s.IsActive, &s.CreatedAt, &s.UpdatedAt,
+		); sErr != nil {
+			return nil, sErr
+		}
+		if len(headersJSON) > 0 {
+			_ = json.Unmarshal(headersJSON, &s.StaticHeaders)
+		}
+		out = append(out, &s)
+	}
+	return out, rows.Err()
+}
+
+func loadKEKA2AAgentsTx(ctx context.Context, tx pgx.Tx) ([]*domain.A2AAgent, error) {
+	rows, err := tx.Query(ctx, `
+		SELECT id, org_id, name, slug, endpoint_url, agent_card_url, agent_card_json,
+		       task_visibility_mode, auth_type, encrypted_auth_secret, encrypted_auth_dek,
+		       max_task_iterations, max_task_budget_micros, is_active, is_killed,
+		       created_at, updated_at
+		FROM a2a_agents WHERE encrypted_auth_dek <> '' ORDER BY id ASC FOR UPDATE`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*domain.A2AAgent
+	for rows.Next() {
+		var a domain.A2AAgent
+		if sErr := rows.Scan(
+			&a.ID, &a.OrgID, &a.Name, &a.Slug, &a.EndpointURL, &a.AgentCardURL, &a.AgentCardJSON,
+			&a.TaskVisibilityMode, &a.AuthType, &a.EncryptedAuthSecret, &a.EncryptedAuthDEK,
+			&a.MaxTaskIterations, &a.MaxTaskBudgetMicros, &a.IsActive, &a.IsKilled,
+			&a.CreatedAt, &a.UpdatedAt,
+		); sErr != nil {
+			return nil, sErr
+		}
+		out = append(out, &a)
+	}
+	return out, rows.Err()
+}
+
+func loadKEKGuardrailsTx(ctx context.Context, tx pgx.Tx) ([]*domain.GuardrailDefinition, error) {
+	rows, err := tx.Query(ctx, `SELECT `+guardrailDefinitionSelectCols+` FROM guardrail_definitions WHERE encrypted_dek <> '' ORDER BY id ASC FOR UPDATE`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*domain.GuardrailDefinition
+	for rows.Next() {
+		gd, sErr := scanGuardrailDefinition(rows)
+		if sErr != nil {
+			return nil, sErr
+		}
+		out = append(out, gd)
+	}
+	return out, rows.Err()
+}
+
+func loadKEKStagedVirtualKeysTx(ctx context.Context, tx pgx.Tx) ([]*domain.VirtualKey, error) {
+	rows, err := tx.Query(ctx, `SELECT `+virtualKeySelectCols+` FROM virtual_keys WHERE COALESCE(staged_key_dek, '') <> '' ORDER BY id ASC FOR UPDATE`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*domain.VirtualKey
+	for rows.Next() {
+		vk, sErr := scanVirtualKey(rows)
+		if sErr != nil {
+			return nil, sErr
+		}
+		out = append(out, vk)
+	}
+	return out, rows.Err()
+}
+
+func loadKEKOperatorSessionsTx(ctx context.Context, tx pgx.Tx) ([]*domain.OperatorSession, error) {
+	rows, err := tx.Query(ctx, `
+		SELECT id, user_id, org_id, role, provider_id, csrf_token,
+		       encrypted_id_token, encrypted_id_token_dek, expires_at, revoked_at, created_at
+		FROM operator_sessions
+		WHERE COALESCE(encrypted_id_token_dek, '') <> ''
+		ORDER BY id ASC FOR UPDATE`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*domain.OperatorSession
+	for rows.Next() {
+		var sess domain.OperatorSession
+		if sErr := rows.Scan(
+			&sess.ID, &sess.UserID, &sess.OrgID, &sess.Role, &sess.ProviderID, &sess.CSRFToken,
+			&sess.EncryptedIDToken, &sess.EncryptedIDTokenDEK, &sess.ExpiresAt, &sess.RevokedAt, &sess.CreatedAt,
+		); sErr != nil {
+			return nil, sErr
+		}
+		out = append(out, &sess)
+	}
+	return out, rows.Err()
+}
+
+func loadKEKMCPUserCredsTx(ctx context.Context, tx pgx.Tx) ([]*domain.MCPUserCredential, error) {
+	rows, err := tx.Query(ctx, `
+		SELECT id, server_id, user_id, org_id, encrypted_token, encrypted_dek, created_at, updated_at
+		FROM mcp_user_credentials
+		WHERE COALESCE(encrypted_dek, '') <> ''
+		ORDER BY id ASC FOR UPDATE`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*domain.MCPUserCredential
+	for rows.Next() {
+		var c domain.MCPUserCredential
+		if sErr := rows.Scan(
+			&c.ID, &c.ServerID, &c.UserID, &c.OrgID, &c.EncryptedToken, &c.EncryptedDEK, &c.CreatedAt, &c.UpdatedAt,
+		); sErr != nil {
+			return nil, sErr
+		}
+		out = append(out, &c)
+	}
+	return out, rows.Err()
+}
+
+func loadKEKA2APushConfigsTx(ctx context.Context, tx pgx.Tx) ([]*domain.A2APushNotificationConfig, error) {
+	rows, err := tx.Query(ctx, `
+		SELECT id, task_id, target_url, auth_token, created_at
+		FROM a2a_push_notification_configs
+		WHERE COALESCE(auth_token, '') LIKE 'vault:%'
+		ORDER BY id ASC FOR UPDATE`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*domain.A2APushNotificationConfig
+	for rows.Next() {
+		var cfg domain.A2APushNotificationConfig
+		if sErr := rows.Scan(&cfg.ID, &cfg.TaskID, &cfg.TargetURL, &cfg.AuthToken, &cfg.CreatedAt); sErr != nil {
+			return nil, sErr
+		}
+		out = append(out, &cfg)
+	}
+	return out, rows.Err()
+}
+
+func applyKEKRotationBatchTx(ctx context.Context, tx pgx.Tx, updated KEKRotationBatch) (KEKRotationSummary, error) {
+	var summary KEKRotationSummary
+	var err error
+
+	if summary.CredentialsRewrapped, err = updateKEKCredentialsTx(ctx, tx, updated.Credentials); err != nil {
+		return summary, err
+	}
+	if summary.MCPServersRewrapped, err = updateKEKStringDEKsTx(ctx, tx, `UPDATE mcp_servers SET encrypted_auth_dek = $2, config_version = config_version + 1, updated_at = NOW() WHERE id = $1`, updated.MCPServers, func(s *domain.MCPServer) (string, string) {
+		if s == nil {
+			return "", ""
+		}
+		return s.ID, s.EncryptedAuthDEK
+	}); err != nil {
+		return summary, err
+	}
+	if summary.A2AAgentsRewrapped, err = updateKEKStringDEKsTx(ctx, tx, `UPDATE a2a_agents SET encrypted_auth_dek = $2, updated_at = NOW() WHERE id = $1`, updated.A2AAgents, func(a *domain.A2AAgent) (string, string) {
+		if a == nil {
+			return "", ""
+		}
+		return a.ID, a.EncryptedAuthDEK
+	}); err != nil {
+		return summary, err
+	}
+	if summary.GuardrailsRewrapped, err = updateKEKStringDEKsTx(ctx, tx, `UPDATE guardrail_definitions SET encrypted_dek = $2, updated_at = NOW() WHERE id = $1`, updated.Guardrails, func(g *domain.GuardrailDefinition) (string, string) {
+		if g == nil {
+			return "", ""
+		}
+		return g.ID, g.EncryptedDEK
+	}); err != nil {
+		return summary, err
+	}
+	if err := applyKEKRotationSessionsAndStateTx(ctx, tx, updated, &summary); err != nil {
+		return summary, err
+	}
+	return summary, nil
+}
+
+func applyKEKRotationSessionsAndStateTx(ctx context.Context, tx pgx.Tx, updated KEKRotationBatch, summary *KEKRotationSummary) error {
+	var err error
+	if summary.StagedVirtualKeysRewrapped, err = updateKEKStringDEKsTx(ctx, tx, `UPDATE virtual_keys SET staged_key_dek = $2, updated_at = NOW() WHERE id = $1`, updated.StagedVirtualKeys, func(vk *domain.VirtualKey) (string, string) {
+		if vk == nil {
+			return "", ""
+		}
+		return vk.ID, vk.StagedKeyDEK
+	}); err != nil {
+		return err
+	}
+	if summary.OperatorSessionsRewrapped, err = updateKEKStringDEKsTx(ctx, tx, `UPDATE operator_sessions SET encrypted_id_token_dek = $2 WHERE id = $1`, updated.OperatorSessions, func(s *domain.OperatorSession) (string, string) {
+		if s == nil {
+			return "", ""
+		}
+		return s.ID, s.EncryptedIDTokenDEK
+	}); err != nil {
+		return err
+	}
+	if summary.MCPUserCredsRewrapped, err = updateKEKStringDEKsTx(ctx, tx, `UPDATE mcp_user_credentials SET encrypted_dek = $2, updated_at = NOW() WHERE id = $1`, updated.MCPUserCreds, func(c *domain.MCPUserCredential) (string, string) {
+		if c == nil {
+			return "", ""
+		}
+		return c.ID, c.EncryptedDEK
+	}); err != nil {
+		return err
+	}
+	if summary.A2APushConfigsRewrapped, err = updateKEKStringDEKsTx(ctx, tx, `UPDATE a2a_push_notification_configs SET auth_token = $2 WHERE id = $1`, updated.A2APushConfigs, func(c *domain.A2APushNotificationConfig) (string, string) {
+		if c == nil {
+			return "", ""
+		}
+		return c.ID, c.AuthToken
+	}); err != nil {
+		return err
+	}
+
+	if fp := strings.TrimSpace(updated.ActiveFingerprint); fp != "" {
+		rotatedBy := strings.TrimSpace(updated.RotatedBy)
+		if rotatedBy == "" {
+			rotatedBy = defaultKEKRotatedBy
+		}
+		var st domain.KEKState
+		if err := tx.QueryRow(ctx, `
+			INSERT INTO kek_state (id, active_fingerprint, version, rotated_at, rotated_by)
+			VALUES (1, $1, 1, NOW(), $2)
+			ON CONFLICT (id) DO UPDATE SET
+				active_fingerprint = EXCLUDED.active_fingerprint,
+				version = kek_state.version + 1,
+				rotated_at = NOW(),
+				rotated_by = EXCLUDED.rotated_by
+			RETURNING active_fingerprint, version, rotated_at, rotated_by`,
+			fp, rotatedBy,
+		).Scan(&st.ActiveFingerprint, &st.Version, &st.RotatedAt, &st.RotatedBy); err != nil {
+			return fmt.Errorf("upsert kek_state in rotation tx: %w", err)
+		}
+		summary.KEKState = &st
+	}
+	return nil
+}
+
+func updateKEKCredentialsTx(ctx context.Context, tx pgx.Tx, creds []*domain.ProviderCredential) (int, error) {
+	count := 0
+	for _, c := range creds {
 		if c == nil || c.ID == "" {
 			continue
 		}
@@ -834,70 +1140,37 @@ func (p *PostgresRepository) RotateKEKsTransactionally(ctx context.Context, rewr
 			WHERE id = $1`,
 			c.ID, c.EncryptedDEK, c.DEKNonce, kv, c.LastRotatedAt,
 		); err != nil {
-			return summary, err
+			return count, err
 		}
-		summary.CredentialsRewrapped++
+		count++
 	}
-	for _, s := range updated.MCPServers {
-		if s == nil || s.ID == "" {
-			continue
-		}
-		if _, err := tx.Exec(ctx, `
-			UPDATE mcp_servers
-			SET encrypted_auth_dek = $2, config_version = config_version + 1, updated_at = NOW()
-			WHERE id = $1`,
-			s.ID, s.EncryptedAuthDEK,
-		); err != nil {
-			return summary, err
-		}
-		summary.MCPServersRewrapped++
-	}
-	for _, a := range updated.A2AAgents {
-		if a == nil || a.ID == "" {
-			continue
-		}
-		if _, err := tx.Exec(ctx, `
-			UPDATE a2a_agents
-			SET encrypted_auth_dek = $2, updated_at = NOW()
-			WHERE id = $1`,
-			a.ID, a.EncryptedAuthDEK,
-		); err != nil {
-			return summary, err
-		}
-		summary.A2AAgentsRewrapped++
-	}
-	for _, g := range updated.Guardrails {
-		if g == nil || g.ID == "" {
-			continue
-		}
-		if _, err := tx.Exec(ctx, `
-			UPDATE guardrail_definitions
-			SET encrypted_dek = $2, updated_at = NOW()
-			WHERE id = $1`,
-			g.ID, g.EncryptedDEK,
-		); err != nil {
-			return summary, err
-		}
-		summary.GuardrailsRewrapped++
-	}
-	for _, vk := range updated.StagedVirtualKeys {
-		if vk == nil || vk.ID == "" {
-			continue
-		}
-		if _, err := tx.Exec(ctx, `
-			UPDATE virtual_keys
-			SET staged_key_dek = $2, updated_at = NOW()
-			WHERE id = $1`,
-			vk.ID, vk.StagedKeyDEK,
-		); err != nil {
-			return summary, err
-		}
-		summary.StagedVirtualKeysRewrapped++
-	}
+	return count, nil
+}
 
-	if err := tx.Commit(ctx); err != nil {
-		return summary, err
+func updateKEKStringDEKsTx[T any](ctx context.Context, tx pgx.Tx, query string, items []T, extract func(T) (string, string)) (int, error) {
+	count := 0
+	for _, item := range items {
+		id, val := extract(item)
+		if id == "" {
+			continue
+		}
+		if _, err := tx.Exec(ctx, query, id, val); err != nil {
+			return count, err
+		}
+		count++
 	}
+	return count, nil
+}
+
+func (p *PostgresRepository) syncKEKRotationToMem(ctx context.Context, updated KEKRotationBatch) {
+	if p.mem == nil {
+		return
+	}
+	p.syncKEKCoreResourcesToMem(ctx, updated)
+	p.syncKEKSessionsAndStateToMem(ctx, updated)
+}
+
+func (p *PostgresRepository) syncKEKCoreResourcesToMem(ctx context.Context, updated KEKRotationBatch) {
 	for _, vk := range updated.StagedVirtualKeys {
 		if vk != nil {
 			_ = p.mem.UpdateVirtualKey(ctx, vk)
@@ -931,7 +1204,33 @@ func (p *PostgresRepository) RotateKEKsTransactionally(ctx context.Context, rewr
 			}
 		}
 	}
-	return summary, nil
+}
+
+func (p *PostgresRepository) syncKEKSessionsAndStateToMem(ctx context.Context, updated KEKRotationBatch) {
+	p.mem.mu.Lock()
+	for _, sess := range updated.OperatorSessions {
+		if sess != nil && sess.ID != "" {
+			if existing, ok := p.mem.operatorSessions[sess.ID]; ok {
+				cp := cloneOperatorSession(existing)
+				cp.EncryptedIDTokenDEK = sess.EncryptedIDTokenDEK
+				p.mem.operatorSessions[sess.ID] = cp
+			}
+		}
+	}
+	p.mem.mu.Unlock()
+	for _, c := range updated.MCPUserCreds {
+		if c != nil {
+			_ = p.mem.SetMCPUserCredential(ctx, c)
+		}
+	}
+	for _, cfg := range updated.A2APushConfigs {
+		if cfg != nil {
+			_ = p.mem.SetA2APushNotificationConfig(ctx, cfg)
+		}
+	}
+	if fp := strings.TrimSpace(updated.ActiveFingerprint); fp != "" {
+		_, _ = p.mem.UpsertKEKState(ctx, fp, updated.RotatedBy)
+	}
 }
 
 const projectSelectCols = `id, org_id, team_id, name, description, max_budget_micros, spent_micros, rpm_limit, tpm_limit, COALESCE(allowed_models, '{}'), COALESCE(allowed_deployments, '{}'), COALESCE(allowed_routing_tags, '{}'), allowed_mcp_servers, allowed_mcp_tools, allowed_mcp_toolsets, allowed_a2a_agents, enforce_project_model_quota, is_active, created_at, updated_at`
@@ -1061,6 +1360,12 @@ func (p *PostgresRepository) UpdateProject(ctx context.Context, pr *domain.Proje
 	if p.pool == nil {
 		return p.mem.UpdateProject(ctx, pr)
 	}
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
 	const q = `
 		UPDATE projects SET
 			team_id = $2,
@@ -1081,14 +1386,15 @@ func (p *PostgresRepository) UpdateProject(ctx context.Context, pr *domain.Proje
 			is_active = $17,
 			updated_at = NOW()
 		WHERE id = $1
-		RETURNING created_at, updated_at`
-	if err := p.pool.QueryRow(ctx, q,
+		RETURNING org_id, created_at, updated_at`
+	var orgID string
+	if err := tx.QueryRow(ctx, q,
 		pr.ID, pr.TeamID, pr.Name, pr.Description,
 		pr.MaxBudgetMicros, pr.SpentMicros, pr.RPMLimit, pr.TPMLimit,
 		pr.AllowedModels, pr.AllowedDeployments, pr.AllowedRoutingTags,
 		pr.AllowedMCPServers, pr.AllowedMCPTools, pr.AllowedMCPToolsets, pr.AllowedA2AAgents,
 		pr.EnforceProjectModelQuota, pr.IsActive,
-	).Scan(&pr.CreatedAt, &pr.UpdatedAt); err != nil {
+	).Scan(&orgID, &pr.CreatedAt, &pr.UpdatedAt); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("project %q %w", pr.ID, ErrNotFound)
 		}
@@ -1096,6 +1402,16 @@ func (p *PostgresRepository) UpdateProject(ctx context.Context, pr *domain.Proje
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
 			return fmt.Errorf("project conflict: %w", ErrConflict)
 		}
+		return err
+	}
+	ev := AuthInvalidationRecord{EventType: InvalidationEventTypeOrg, EntityID: orgID, OrgID: orgID}
+	if strings.TrimSpace(pr.TeamID) != "" {
+		ev = AuthInvalidationRecord{EventType: InvalidationEventTypeTeam, EntityID: pr.TeamID, OrgID: orgID, TeamID: pr.TeamID}
+	}
+	if _, err := appendAuthInvalidationEventTx(ctx, tx, ev); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
 	if err := p.mem.UpdateProject(ctx, pr); err != nil {
@@ -1108,12 +1424,29 @@ func (p *PostgresRepository) DeleteProject(ctx context.Context, id string) error
 	if p.pool == nil {
 		return p.mem.DeleteProject(ctx, id)
 	}
-	tag, err := p.pool.Exec(ctx, `DELETE FROM projects WHERE id = $1`, strings.TrimSpace(id))
+	tx, err := p.pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
-	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("project %q %w", id, ErrNotFound)
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var orgID, teamID string
+	err = tx.QueryRow(ctx, `DELETE FROM projects WHERE id = $1 RETURNING org_id, COALESCE(team_id, '')`, strings.TrimSpace(id)).Scan(&orgID, &teamID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("project %q %w", id, ErrNotFound)
+		}
+		return err
+	}
+	ev := AuthInvalidationRecord{EventType: InvalidationEventTypeOrg, EntityID: orgID, OrgID: orgID}
+	if strings.TrimSpace(teamID) != "" {
+		ev = AuthInvalidationRecord{EventType: InvalidationEventTypeTeam, EntityID: teamID, OrgID: orgID, TeamID: teamID}
+	}
+	if _, err := appendAuthInvalidationEventTx(ctx, tx, ev); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
 	}
 	_ = p.mem.DeleteProject(ctx, id)
 	return nil
@@ -1181,19 +1514,40 @@ func (p *PostgresRepository) UpdateUser(ctx context.Context, user *domain.User) 
 			updated_at = NOW()
 		WHERE id = $1`
 	if p.pool != nil {
-		tag, err := p.pool.Exec(ctx, q,
+		tx, err := p.pool.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+
+		var userOrgID, userTeamID string
+		err = tx.QueryRow(ctx, q+` RETURNING org_id, COALESCE(team_id, '')`,
 			user.ID, user.TeamID, user.Email, user.Name, string(user.Role), user.OIDCSubject, user.OIDCIssuer,
 			user.SCIMExternalID, user.SCIMActive,
 			user.MaxBudgetMicros, user.TempBudgetIncreaseMicros, user.TempBudgetExpiresAt,
 			user.SoftBudgetMicros, user.ThrottleOnBudgetExceeded, marshalBudgetFallbacks(user.BudgetFallbacks),
 			user.SpentMicros, string(user.BudgetResetPeriod), user.BudgetResetAt,
 			user.RPMLimit, user.TPMLimit, user.MaxConcurrentRequests, user.BatchEnqueuedTokenLimit, user.IsActive,
-		)
+		).Scan(&userOrgID, &userTeamID)
 		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("user %q %w", user.ID, ErrNotFound)
+			}
 			return err
 		}
-		if tag.RowsAffected() == 0 {
-			return fmt.Errorf("user %q %w", user.ID, ErrNotFound)
+		if user.OrgID == "" {
+			user.OrgID = userOrgID
+		}
+		if _, err := appendAuthInvalidationEventTx(ctx, tx, AuthInvalidationRecord{
+			EventType: InvalidationEventTypeUser,
+			EntityID:  user.ID,
+			OrgID:     userOrgID,
+			TeamID:    userTeamID,
+		}); err != nil {
+			return err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return err
 		}
 	}
 	if err := p.mem.UpdateUser(ctx, user); err != nil {
@@ -1253,12 +1607,30 @@ func (p *PostgresRepository) ListUsers(ctx context.Context, orgID string) ([]*do
 
 func (p *PostgresRepository) DeleteUser(ctx context.Context, id string) error {
 	if p.pool != nil {
-		tag, err := p.pool.Exec(ctx, `DELETE FROM users WHERE id = $1`, id)
+		tx, err := p.pool.Begin(ctx)
 		if err != nil {
 			return err
 		}
-		if tag.RowsAffected() == 0 {
-			return fmt.Errorf("user %q %w", id, ErrNotFound)
+		defer func() { _ = tx.Rollback(ctx) }()
+
+		var orgID, teamID string
+		err = tx.QueryRow(ctx, `DELETE FROM users WHERE id = $1 RETURNING org_id, COALESCE(team_id, '')`, id).Scan(&orgID, &teamID)
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("user %q %w", id, ErrNotFound)
+			}
+			return err
+		}
+		if _, err := appendAuthInvalidationEventTx(ctx, tx, AuthInvalidationRecord{
+			EventType: InvalidationEventTypeUser,
+			EntityID:  id,
+			OrgID:     orgID,
+			TeamID:    teamID,
+		}); err != nil {
+			return err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return err
 		}
 	}
 	if err := p.mem.DeleteUser(ctx, id); err != nil && p.pool == nil {
@@ -1620,18 +1992,35 @@ func (p *PostgresRepository) RevokeOperatorSession(ctx context.Context, id strin
 	if p.pool == nil {
 		return p.mem.RevokeOperatorSession(ctx, id, revokedAt)
 	}
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
 	const q = `
 		UPDATE operator_sessions
 		SET revoked_at = COALESCE(revoked_at, $2),
 		    encrypted_id_token = '',
 		    encrypted_id_token_dek = ''
-		WHERE id = $1`
-	tag, err := p.pool.Exec(ctx, q, id, revokedAt)
-	if err != nil {
+		WHERE id = $1
+		RETURNING org_id`
+	var orgID string
+	if err := tx.QueryRow(ctx, q, id, revokedAt).Scan(&orgID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("operator session %q %w", id, ErrNotFound)
+		}
 		return err
 	}
-	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("operator session %q %w", id, ErrNotFound)
+	if _, err := appendAuthInvalidationEventTx(ctx, tx, AuthInvalidationRecord{
+		EventType: InvalidationEventTypeSessionRevoked,
+		EntityID:  id,
+		OrgID:     orgID,
+	}); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
 	}
 	if p.mem != nil {
 		_ = p.mem.RevokeOperatorSession(ctx, id, revokedAt)
@@ -1657,29 +2046,55 @@ func (p *PostgresRepository) RevokeAllUserSessionsReturningIDs(ctx context.Conte
 	if p.pool == nil {
 		return p.mem.RevokeAllUserSessionsReturningIDs(ctx, userID, revokedAt)
 	}
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
 	const q = `
 		UPDATE operator_sessions
 		SET revoked_at = $2,
 		    encrypted_id_token = '',
 		    encrypted_id_token_dek = ''
 		WHERE user_id = $1 AND revoked_at IS NULL
-		RETURNING id`
-	rows, err := p.pool.Query(ctx, q, userID, revokedAt)
+		RETURNING id, org_id`
+	rows, err := tx.Query(ctx, q, userID, revokedAt)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	type revokedSessionRow struct {
+		id    string
+		orgID string
+	}
+	var revoked []revokedSessionRow
 	var ids []string
 	for rows.Next() {
-		var id string
-		if scanErr := rows.Scan(&id); scanErr != nil {
+		var r revokedSessionRow
+		if scanErr := rows.Scan(&r.id, &r.orgID); scanErr != nil {
+			rows.Close()
 			return nil, scanErr
 		}
-		if id != "" {
-			ids = append(ids, id)
+		if r.id != "" {
+			ids = append(ids, r.id)
+			revoked = append(revoked, r)
 		}
 	}
 	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+	for _, r := range revoked {
+		if _, err := appendAuthInvalidationEventTx(ctx, tx, AuthInvalidationRecord{
+			EventType: InvalidationEventTypeSessionRevoked,
+			EntityID:  r.id,
+			OrgID:     r.orgID,
+		}); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
 	if p.mem != nil {

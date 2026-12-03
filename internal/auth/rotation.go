@@ -492,9 +492,17 @@ func NewKeyRotationManager(authSvc *Service, repo storage.Repository, redisFabri
 	}
 	podID := strings.TrimSpace(cfg.PodID)
 	if podID == "" {
+		for _, envKey := range []string{"GATEWAY_REPLICA_ID", "POD_NAME"} {
+			if configured := strings.TrimSpace(os.Getenv(envKey)); configured != "" {
+				podID = configured
+				break
+			}
+		}
+	}
+	if podID == "" {
 		host, _ := os.Hostname()
 		if host != "" {
-			podID = host + "-" + uuid.NewString()
+			podID = host
 		} else {
 			podID = uuid.NewString()
 		}

@@ -723,11 +723,23 @@ func TestPriorityTiers_AllExecutionLoops(t *testing.T) {
 	}
 
 	for _, tc := range cases {
+		isNonIdempotent := tc.name == "ExecuteAudioSpeech" || tc.name == "ExecuteImage"
 		t.Run(tc.name+"_stepdown", func(t *testing.T) {
 			ctx := context.Background()
 			var fx *priorityTierFixture
 			fx = setupPriorityTierFixture(t, 0, 3, func(depID string) error {
 				if depID == fx.tier0A.ID || depID == fx.tier0B.ID {
+					if isNonIdempotent {
+						// Non-idempotent modalities only step down on definite pre-dispatch rejections (e.g. upstream auth rejection).
+						return &domain.GatewayError{
+							StatusCode:            http.StatusBadGateway,
+							Type:                  domain.ErrorTypeAuthentication,
+							Code:                  "upstream_auth_error",
+							Message:               "tier 0 credential rejected",
+							AuthFailure:           true,
+							DefinitelyNotAccepted: true,
+						}
+					}
 					return &domain.GatewayError{
 						StatusCode: http.StatusServiceUnavailable,
 						Type:       domain.ErrorTypeUpstream,

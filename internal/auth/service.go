@@ -6,14 +6,12 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -35,6 +33,7 @@ type l1CacheEntry struct {
 type cachedIdentity struct {
 	Identity     domain.IdentityContext `json:"identity"`
 	KeyExpiresAt *time.Time             `json:"key_expires_at,omitempty"`
+	CacheEpoch   int64                  `json:"cache_epoch,omitempty"`
 	OrgEpoch     int64                  `json:"org_epoch,omitempty"`
 	TeamEpoch    int64                  `json:"team_epoch,omitempty"`
 }
@@ -56,10 +55,25 @@ type Service struct {
 	l1TTL                       time.Duration
 	l2TTL                       time.Duration
 	l1Cache                     sync.Map // keyHash -> l1CacheEntry
+	negCache                    *negativeKeyCache
 	authFlight                  singleflight.Group
 	invalidationSeq             atomic.Uint64
 	invalidationMu              sync.Mutex
+	invalidationReplayMu        sync.Mutex
 	invalidationCancel          context.CancelFunc
+	invalidationWG              sync.WaitGroup
+	invalidationWakeup          chan struct{}
+	invalidationPollInterval    time.Duration
+	replicaID                   string
+	invalidationCursorInit      bool
+	invalidationCursor          int64
+	invalidationLastCursorTouch time.Time
+	invalidationStarted         atomic.Bool
+	invalidationCaughtUp        atomic.Bool
+	pubsubConnected             atomic.Bool
+	l2EpochBumpPending          atomic.Bool
+	invalidationDeleteFailures  atomic.Uint64
+	invalidationReplayFailures  atomic.Uint64
 	nowFn                       func() time.Time
 	invalidationHandlers        []func(storage.InvalidationEvent)
 }
@@ -73,11 +87,15 @@ func NewService(repo storage.Repository, redisFabric *storage.RedisFabric, maste
 		l2TTL = 5 * time.Minute
 	}
 	return &Service{
-		repo:           repo,
-		redis:          redisFabric,
-		masterAdminKey: masterAdminKey,
-		l1TTL:          l1TTL,
-		l2TTL:          l2TTL,
+		repo:                     repo,
+		redis:                    redisFabric,
+		masterAdminKey:           masterAdminKey,
+		l1TTL:                    l1TTL,
+		l2TTL:                    l2TTL,
+		negCache:                 newNegativeKeyCache(defaultNegativeCacheMaxEntries, defaultNegativeCacheTTL),
+		replicaID:                defaultReplicaID(),
+		invalidationPollInterval: defaultInvalidationPollInterval,
+		invalidationWakeup:       make(chan struct{}, 1),
 	}
 }
 
@@ -115,6 +133,9 @@ func (s *Service) SetVault(v *Vault) {
 // SetAllowMasterKeyDataPlane controls whether MasterAdminKey can synthesize a fallback identity on data-plane endpoints.
 func (s *Service) SetAllowMasterKeyDataPlane(allow bool) {
 	s.allowMasterKeyDataPlane = allow
+	if s.negCache != nil {
+		s.negCache.Clear()
+	}
 }
 
 // SetJWTVerifier configures inbound JWT/OIDC verification for Control Plane authentication.
@@ -353,6 +374,7 @@ func (s *Service) IssueVirtualKeyWithOptions(ctx context.Context, req *domain.Vi
 	if err := s.repo.CreateVirtualKey(ctx, &vk); err != nil {
 		return nil, err
 	}
+	s.negCache.Delete(vk.KeyHash)
 	vk.RawKey = rawKey
 	return &vk, nil
 }
@@ -524,20 +546,20 @@ func (s *Service) invalidateDeprecatedKeyHashes(ctx context.Context, keyID, skip
 	}
 }
 
-// InvalidateKeyHash evicts a key from local L1 cache, deletes its L2 Redis key, and broadcasts Pub/Sub eviction.
+// InvalidateKeyHash evicts a key from local L1 and negative caches, deletes its L2 Redis keys via cluster-safe
+// single-key commands, and broadcasts a Pub/Sub eviction wakeup.
 func (s *Service) InvalidateKeyHash(ctx context.Context, keyHash string) {
 	s.invalidationSeq.Add(1)
 	s.l1Cache.Delete(keyHash)
+	s.negCache.Delete(keyHash)
 	if s.redis != nil {
-		if _, err := s.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
-			return rdb.Del(ctx, authCacheKey(keyHash), "gw:auth:key:"+keyHash).Result()
-		}); err != nil {
-			slog.WarnContext(ctx, "auth: failed to delete cached key from redis", "error", err)
-		}
-		s.redis.PublishInvalidation(ctx, storage.InvalidationEvent{
-			Type:    "key",
+		_ = s.deleteL2Key(ctx, keyHash)
+		if err := s.redis.PublishInvalidationWithErr(ctx, storage.InvalidationEvent{
+			Type:    storage.InvalidationEventTypeKey,
 			KeyHash: keyHash,
-		})
+		}); err != nil {
+			s.recordRedisInvalidationFailure(ctx, "publish key invalidation", err)
+		}
 	}
 }
 
@@ -548,16 +570,15 @@ func (s *Service) InvalidateOrg(ctx context.Context, orgID string) {
 	}
 	s.invalidationSeq.Add(1)
 	s.evictL1ByOrg(orgID)
+	s.negCache.Clear()
 	if s.redis != nil {
-		if _, err := s.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
-			return rdb.Incr(ctx, orgEpochKey(orgID)).Result()
-		}); err != nil {
-			slog.WarnContext(ctx, "auth: failed to increment org invalidation epoch", "org_id", orgID, "error", err)
-		}
-		s.redis.PublishInvalidation(ctx, storage.InvalidationEvent{
-			Type:  "org",
+		_ = s.incrOrgEpoch(ctx, orgID)
+		if err := s.redis.PublishInvalidationWithErr(ctx, storage.InvalidationEvent{
+			Type:  storage.InvalidationEventTypeOrg,
 			OrgID: orgID,
-		})
+		}); err != nil {
+			s.recordRedisInvalidationFailure(ctx, "publish org invalidation", err)
+		}
 	}
 }
 
@@ -568,17 +589,16 @@ func (s *Service) InvalidateTeam(ctx context.Context, teamID string) {
 	}
 	s.invalidationSeq.Add(1)
 	s.evictL1ByTeam(teamID)
+	s.negCache.Clear()
 	if s.redis != nil {
-		if _, err := s.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
-			return rdb.Incr(ctx, teamEpochKey(teamID)).Result()
-		}); err != nil {
-			slog.WarnContext(ctx, "auth: failed to increment team invalidation epoch", "team_id", teamID, "error", err)
-		}
-		s.redis.PublishInvalidation(ctx, storage.InvalidationEvent{
-			Type:       "team",
-			EntityType: "team",
+		_ = s.incrTeamEpoch(ctx, teamID)
+		if err := s.redis.PublishInvalidationWithErr(ctx, storage.InvalidationEvent{
+			Type:       storage.InvalidationEventTypeTeam,
+			EntityType: storage.InvalidationEventTypeTeam,
 			EntityID:   teamID,
-		})
+		}); err != nil {
+			s.recordRedisInvalidationFailure(ctx, "publish team invalidation", err)
+		}
 	}
 }
 
@@ -626,17 +646,25 @@ func (s *Service) AddInvalidationHandler(fn func(storage.InvalidationEvent)) {
 func (s *Service) handleInvalidation(ev storage.InvalidationEvent) {
 	s.invalidationSeq.Add(1)
 	switch ev.Type {
-	case "key":
+	case storage.InvalidationEventTypeKey:
 		if ev.KeyHash != "" {
 			s.l1Cache.Delete(ev.KeyHash)
+			s.negCache.Delete(ev.KeyHash)
 		}
-	case "org":
+	case storage.InvalidationEventTypeOrg:
 		if ev.OrgID != "" {
 			s.evictL1ByOrg(ev.OrgID)
+			s.negCache.Clear()
 		}
-	case "team":
+	case storage.InvalidationEventTypeTeam:
 		if ev.EntityID != "" {
 			s.evictL1ByTeam(ev.EntityID)
+			s.negCache.Clear()
+		}
+	case storage.InvalidationEventTypeUser:
+		if ev.EntityID != "" {
+			s.evictL1ByUser(ev.EntityID, ev.OrgID)
+			s.negCache.Clear()
 		}
 	case "vault_kek_rotated":
 		slog.Warn("auth: master KEK rotated by peer gateway instance; roll peer instances with the updated master encryption key",
@@ -652,11 +680,19 @@ func (s *Service) handleInvalidation(ev storage.InvalidationEvent) {
 	}
 }
 
-// StartInvalidationListener removes revoked-key identities from this process cache when another replica publishes an event.
+// StartInvalidationListener starts durable per-replica invalidation replay and (when Redis is configured)
+// a reconnecting Pub/Sub wakeup listener. Auth caches remain bypassed (fail closed to storage) until
+// initial catch-up succeeds and whenever Pub/Sub disconnects or replay fails.
 func (s *Service) StartInvalidationListener(ctx context.Context) {
-	if s.redis == nil || s.redis.Client() == nil {
+	if s == nil {
 		return
 	}
+	hasRedis := s.redis != nil && s.redis.Client() != nil
+	_, hasDurableLog := s.repo.(storage.AuthInvalidationRepository)
+	if !hasRedis && !hasDurableLog {
+		return
+	}
+
 	s.invalidationMu.Lock()
 	if s.invalidationCancel != nil {
 		s.invalidationMu.Unlock()
@@ -664,39 +700,57 @@ func (s *Service) StartInvalidationListener(ctx context.Context) {
 	}
 	listenerCtx, cancel := context.WithCancel(ctx)
 	s.invalidationCancel = cancel
+	pollInterval := s.invalidationPollInterval
+	if pollInterval <= 0 {
+		pollInterval = defaultInvalidationPollInterval
+	}
+	s.invalidationStarted.Store(true)
+	s.invalidationCaughtUp.Store(false)
+	s.pubsubConnected.Store(false)
 	s.invalidationMu.Unlock()
-	go func() {
-		pubsub := s.redis.Client().Subscribe(listenerCtx, storage.InvalidationChannel)
-		defer pubsub.Close()
-		if _, err := pubsub.Receive(listenerCtx); err != nil {
-			return
+
+	var initialSub *redis.PubSub
+	if hasRedis {
+		ps := s.redis.Client().Subscribe(listenerCtx, storage.InvalidationChannel)
+		if _, err := ps.Receive(listenerCtx); err == nil {
+			initialSub = ps
+			s.pubsubConnected.Store(true)
+		} else {
+			_ = ps.Close()
+			slog.WarnContext(listenerCtx, "auth: initial redis pubsub subscribe failed; bypassing auth caches until reconnected", "error", err)
 		}
-		messages := pubsub.Channel()
-		for {
-			select {
-			case <-listenerCtx.Done():
-				return
-			case msg, ok := <-messages:
-				if !ok {
-					return
-				}
-				var ev storage.InvalidationEvent
-				if err := json.Unmarshal([]byte(msg.Payload), &ev); err == nil {
-					s.handleInvalidation(ev)
-				}
-			}
-		}
-	}()
+	}
+
+	if err := s.SyncInvalidationsOnce(listenerCtx); err != nil && listenerCtx.Err() == nil {
+		slog.WarnContext(listenerCtx, "auth: initial durable invalidation catch-up failed; bypassing auth caches until caught up", "error", err)
+	}
+
+	if hasDurableLog || hasRedis {
+		s.invalidationWG.Add(1)
+		go s.runDurableInvalidationLoop(listenerCtx, pollInterval)
+	}
+	if hasRedis {
+		s.invalidationWG.Add(1)
+		go s.runPubSubInvalidationLoop(listenerCtx, initialSub)
+	}
 }
 
-// StopInvalidationListener terminates the background Redis Pub/Sub invalidation listener.
+// StopInvalidationListener terminates the background durable replay and Pub/Sub invalidation listeners.
 func (s *Service) StopInvalidationListener() {
-	s.invalidationMu.Lock()
-	defer s.invalidationMu.Unlock()
-	if s.invalidationCancel != nil {
-		s.invalidationCancel()
-		s.invalidationCancel = nil
+	if s == nil {
+		return
 	}
+	s.invalidationMu.Lock()
+	cancel := s.invalidationCancel
+	s.invalidationCancel = nil
+	s.invalidationMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	s.invalidationWG.Wait()
+	s.invalidationStarted.Store(false)
+	s.invalidationCaughtUp.Store(false)
+	s.pubsubConnected.Store(false)
 }
 
 // InvalidateKeyID invalidates a virtual key (and any deprecated grace hashes) by its entity ID.
@@ -746,12 +800,18 @@ func (s *Service) InvalidateUserKeys(ctx context.Context, orgID, userID string) 
 		}
 	}
 	if userID != "" {
-		s.l1Cache.Range(func(k, v any) bool {
-			if entry, ok := v.(l1CacheEntry); ok && entry.identity != nil && entry.identity.UserID == userID && (orgID == "" || entry.identity.OrgID == orgID) {
-				s.l1Cache.Delete(k)
+		s.evictL1ByUser(userID, orgID)
+		s.negCache.Clear()
+		if s.redis != nil {
+			if err := s.redis.PublishInvalidationWithErr(ctx, storage.InvalidationEvent{
+				Type:       storage.InvalidationEventTypeUser,
+				EntityType: storage.InvalidationEventTypeUser,
+				EntityID:   userID,
+				OrgID:      orgID,
+			}); err != nil {
+				s.recordRedisInvalidationFailure(ctx, "publish user invalidation", err)
 			}
-			return true
-		})
+		}
 	}
 	if orgID != "" {
 		s.InvalidateOrg(ctx, orgID)
@@ -771,13 +831,21 @@ func (s *Service) AuthenticateVirtualKey(ctx context.Context, rawToken string) (
 			Message:    "Missing Authorization Bearer token (expected virtual key starting with sk-gw-)",
 		}
 	}
+	if !isValidRawTokenFormat(rawToken) {
+		return nil, invalidAPIKeyError()
+	}
 
 	keyHash := HashKey(rawToken)
 	now := s.now()
 
-	// 1. Check L1 In-Memory Cache (lock-free fast path)
-	if idCtx, err, hit := s.loadL1Identity(keyHash, now); hit {
-		return idCtx, err
+	// 1. Check L1 In-Memory Cache & bounded negative cache when replica replay is healthy.
+	if s.canUseL1Cache() {
+		if idCtx, err, hit := s.loadL1Identity(keyHash, now); hit {
+			return idCtx, err
+		}
+		if s.negCache.Contains(keyHash, now) {
+			return nil, invalidAPIKeyError()
+		}
 	}
 
 	if ctxErr := ctx.Err(); ctxErr != nil {
@@ -794,46 +862,28 @@ func (s *Service) AuthenticateVirtualKey(ctx context.Context, rawToken string) (
 
 	val, err, _ := s.authFlight.Do(keyHash, func() (any, error) {
 		now := s.now()
-		if idCtx, l1Err, hit := s.loadL1Identity(keyHash, now); hit {
-			if l1Err != nil {
-				return nil, l1Err
+		if s.canUseL1Cache() {
+			if idCtx, l1Err, hit := s.loadL1Identity(keyHash, now); hit {
+				if l1Err != nil {
+					return nil, l1Err
+				}
+				return idCtx, nil
 			}
-			return idCtx, nil
+			if s.negCache.Contains(keyHash, now) {
+				return nil, invalidAPIKeyError()
+			}
 		}
 
-		// Check L2 Redis Cache
-		if s.redis != nil {
-			res, rErr := s.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
-				return rdb.Get(lookupCtx, authCacheKey(keyHash)).Result()
-			})
-			if rErr == nil {
-				if jsonStr, ok := res.(string); ok && jsonStr != "" {
-					var cached cachedIdentity
-					if json.Unmarshal([]byte(jsonStr), &cached) == nil && cached.Identity.VirtualKeyID != "" {
-						if isKeyExpired(cached.KeyExpiresAt, now) {
-							s.l1Cache.Delete(keyHash)
-							return nil, expiredVirtualKeyError()
-						}
-						deprecatedExpired := cached.Identity.DeprecatedKeyRevokeAt != nil && !now.Before(*cached.Identity.DeprecatedKeyRevokeAt)
-						if !deprecatedExpired {
-							orgEpoch, teamEpoch := s.fetchEpochs(lookupCtx, cached.Identity.OrgID, cached.Identity.TeamID)
-							if orgEpoch == cached.OrgEpoch && teamEpoch == cached.TeamEpoch {
-								idCtx := cached.Identity
-								l1Exp := now.Add(s.l1TTL)
-								if idCtx.DeprecatedKeyRevokeAt != nil && idCtx.DeprecatedKeyRevokeAt.Before(l1Exp) {
-									l1Exp = *idCtx.DeprecatedKeyRevokeAt
-								}
-								s.l1Cache.Store(keyHash, l1CacheEntry{
-									identity:     &idCtx,
-									expiresAt:    l1Exp,
-									keyExpiresAt: cached.KeyExpiresAt,
-								})
-								return &idCtx, nil
-							}
-						}
-					}
-				}
+		if s.l2EpochBumpPending.Load() {
+			s.tryFlushPendingCacheEpochBump(lookupCtx)
+		}
+
+		// Check L2 Redis Cache (epoch-pinned and fail-closed on Redis errors or replay lag).
+		if idCtx, hit, l2Err := s.loadL2Identity(lookupCtx, keyHash, now); hit {
+			if l2Err != nil {
+				return nil, l2Err
 			}
+			return idCtx, nil
 		}
 
 		// Capture pre-read invalidation lease before hitting durable storage.
@@ -917,7 +967,7 @@ func (s *Service) AuthenticateVirtualKey(ctx context.Context, rawToken string) (
 						OrgBudgetFallbacks:          domain.CloneBudgetFallbacks(org.BudgetFallbacks),
 						OrgSpentMicros:              org.SpentMicros,
 					}
-					if s.invalidationSeq.Load() == preSeq {
+					if s.invalidationSeq.Load() == preSeq && s.canUseL1Cache() {
 						s.l1Cache.Store(keyHash, l1CacheEntry{
 							identity:  masterCtx,
 							expiresAt: now.Add(s.l1TTL),
@@ -926,21 +976,19 @@ func (s *Service) AuthenticateVirtualKey(ctx context.Context, rawToken string) (
 					return masterCtx, nil
 				}
 			}
-			return nil, &domain.GatewayError{
-				StatusCode: http.StatusUnauthorized,
-				Type:       domain.ErrorTypeAuthentication,
-				Code:       "invalid_api_key",
-				Message:    "Invalid or revoked virtual API key",
+			if !s.ValidateAdminKey(rawToken) &&
+				(errors.Is(lookupErr, storage.ErrNotFound) || strings.Contains(strings.ToLower(lookupErr.Error()), "not found")) &&
+				s.invalidationSeq.Load() == preSeq && s.canUseL1Cache() {
+				s.negCache.Put(keyHash, now)
 			}
+			return nil, invalidAPIKeyError()
 		}
 
 		if vk == nil || !vk.IsActive || idCtx == nil {
-			return nil, &domain.GatewayError{
-				StatusCode: http.StatusUnauthorized,
-				Type:       domain.ErrorTypeAuthentication,
-				Code:       "invalid_api_key",
-				Message:    "Invalid or revoked virtual API key",
+			if s.invalidationSeq.Load() == preSeq && s.canUseL1Cache() {
+				s.negCache.Put(keyHash, now)
 			}
+			return nil, invalidAPIKeyError()
 		}
 
 		var keyExpiresAt *time.Time
@@ -969,27 +1017,7 @@ func (s *Service) AuthenticateVirtualKey(ctx context.Context, rawToken string) (
 		}
 
 		// Anti-stampede lease guard: skip cache write if an invalidation landed during the DB read.
-		if s.invalidationSeq.Load() == preSeq {
-			orgEpoch, teamEpoch := s.fetchEpochs(lookupCtx, idCtx.OrgID, idCtx.TeamID)
-			cacheEntry := cachedIdentity{
-				Identity:     *idCtx,
-				KeyExpiresAt: keyExpiresAt,
-				OrgEpoch:     orgEpoch,
-				TeamEpoch:    teamEpoch,
-			}
-			if s.redis != nil && l2TTL > 0 {
-				if b, mErr := json.Marshal(cacheEntry); mErr == nil {
-					_, _ = s.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
-						return rdb.Set(lookupCtx, authCacheKey(keyHash), b, l2TTL).Result()
-					})
-				}
-			}
-			s.l1Cache.Store(keyHash, l1CacheEntry{
-				identity:     idCtx,
-				expiresAt:    l1ExpiresAt,
-				keyExpiresAt: keyExpiresAt,
-			})
-		}
+		s.storeAuthCaches(lookupCtx, keyHash, idCtx, keyExpiresAt, l1ExpiresAt, l2TTL, preSeq)
 
 		return idCtx, nil
 	})
@@ -1581,38 +1609,6 @@ func (s *Service) lookupUser(ctx context.Context, orgID, userID string) (*domain
 		}
 	}
 	return nil, storage.ErrNotFound
-}
-
-func (s *Service) fetchEpochs(ctx context.Context, orgID, teamID string) (int64, int64) {
-	if s.redis == nil || orgID == "" {
-		return 0, 0
-	}
-	keys := []string{orgEpochKey(orgID)}
-	if teamID != "" {
-		keys = append(keys, teamEpochKey(teamID))
-	}
-	res, err := s.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
-		return rdb.MGet(ctx, keys...).Result()
-	})
-	if err != nil {
-		return 0, 0
-	}
-	vals, ok := res.([]any)
-	if !ok || len(vals) == 0 {
-		return 0, 0
-	}
-	var orgEpoch, teamEpoch int64
-	if vals[0] != nil {
-		if str, ok := vals[0].(string); ok {
-			orgEpoch, _ = strconv.ParseInt(str, 10, 64)
-		}
-	}
-	if len(vals) > 1 && vals[1] != nil {
-		if str, ok := vals[1].(string); ok {
-			teamEpoch, _ = strconv.ParseInt(str, 10, 64)
-		}
-	}
-	return orgEpoch, teamEpoch
 }
 
 func isKeyExpired(expiresAt *time.Time, now time.Time) bool {

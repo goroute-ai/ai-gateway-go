@@ -636,9 +636,13 @@ func TestPreDispatchVsPostDispatchCancellationSettlement(t *testing.T) {
 			if ev.StatusCode != 499 {
 				t.Fatalf("SpendEvent StatusCode = %d, want 499", ev.StatusCode)
 			}
-			wantCost, ok := finops.EstimateTokenCostUpperBound(gm, ev.Usage.PromptTokens, 0)
-			if !ok || wantCost <= 0 {
-				t.Fatalf("expected positive upper bound input cost, got %d (ok=%v)", wantCost, ok)
+			if ev.Usage.CompletionTokens <= 0 {
+				t.Fatalf("expected partial completion tokens > 0 on 499 cancel, got %+v", ev.Usage)
+			}
+			wantCost := finops.CalculateCostMicros(gm, ev.Usage)
+			inputOnlyCost, ok := finops.EstimateTokenCostUpperBound(gm, ev.Usage.PromptTokens, 0)
+			if !ok || wantCost <= inputOnlyCost {
+				t.Fatalf("expected partial cost (%d) > input-only cost (%d) (ok=%v)", wantCost, inputOnlyCost, ok)
 			}
 			if ev.CostMicros != wantCost {
 				t.Fatalf("SpendEvent CostMicros = %d, want %d", ev.CostMicros, wantCost)
@@ -702,9 +706,13 @@ func TestPreDispatchVsPostDispatchCancellationSettlement(t *testing.T) {
 			if ev.StatusCode != http.StatusBadGateway {
 				t.Fatalf("SpendEvent StatusCode = %d, want 502", ev.StatusCode)
 			}
-			wantCost, ok := finops.EstimateTokenCostUpperBound(gm, ev.Usage.PromptTokens, 0)
-			if !ok || wantCost <= 0 {
-				t.Fatalf("expected positive upper bound input cost, got %d (ok=%v)", wantCost, ok)
+			if ev.Usage.CompletionTokens <= 0 {
+				t.Fatalf("expected partial completion tokens > 0 on 499 cancel, got %+v", ev.Usage)
+			}
+			wantCost := finops.CalculateCostMicros(gm, ev.Usage)
+			inputOnlyCost, ok := finops.EstimateTokenCostUpperBound(gm, ev.Usage.PromptTokens, 0)
+			if !ok || wantCost <= inputOnlyCost {
+				t.Fatalf("expected partial cost (%d) > input-only cost (%d) (ok=%v)", wantCost, inputOnlyCost, ok)
 			}
 			if ev.CostMicros != wantCost {
 				t.Fatalf("SpendEvent CostMicros = %d, want %d", ev.CostMicros, wantCost)

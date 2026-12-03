@@ -113,7 +113,51 @@ func WithStreamingRequest(ctx context.Context) context.Context {
 	return context.WithValue(ctx, streamingRequestContextKey{}, true)
 }
 
+// IsStreamingRequest reports whether ctx has been marked as a streaming request.
+func IsStreamingRequest(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(streamingRequestContextKey{}).(bool)
+	return v
+}
+
+// WithFirstByteTimeout bounds the response-header / first-byte wait for a single
+// streaming request without imposing a total stream duration cap.
+func WithFirstByteTimeout(ctx context.Context, d time.Duration) context.Context {
+	if d <= 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, firstByteTimeoutContextKey{}, d)
+}
+
+// WithStreamIdleTimeout overrides the per-chunk body idle timeout for a single request.
+func WithStreamIdleTimeout(ctx context.Context, d time.Duration) context.Context {
+	if d <= 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, streamIdleTimeoutContextKey{}, d)
+}
+
 type streamingRequestContextKey struct{}
+type firstByteTimeoutContextKey struct{}
+type streamIdleTimeoutContextKey struct{}
+
+func firstByteTimeoutFromContext(ctx context.Context) time.Duration {
+	if ctx == nil {
+		return 0
+	}
+	v, _ := ctx.Value(firstByteTimeoutContextKey{}).(time.Duration)
+	return v
+}
+
+func streamIdleTimeoutFromContext(ctx context.Context) time.Duration {
+	if ctx == nil {
+		return 0
+	}
+	v, _ := ctx.Value(streamIdleTimeoutContextKey{}).(time.Duration)
+	return v
+}
 
 type requireLoopbackDialContextKey struct{}
 
@@ -810,7 +854,16 @@ func (rt idleTimeoutRoundTripper) RoundTrip(req *http.Request) (*http.Response, 
 		cancel()
 		return nil, err
 	}
+	var firstByteTimer *time.Timer
+	if streaming {
+		if fb := firstByteTimeoutFromContext(ctx); fb > 0 {
+			firstByteTimer = time.AfterFunc(fb, cancel)
+		}
+	}
 	resp, err := rt.base.RoundTrip(cloned)
+	if firstByteTimer != nil {
+		firstByteTimer.Stop()
+	}
 	if err != nil {
 		cancel()
 		return nil, err
@@ -829,7 +882,11 @@ func (rt idleTimeoutRoundTripper) RoundTrip(req *http.Request) (*http.Response, 
 			rt.stats.http1Responses.Add(1)
 		}
 	}
-	resp.Body = newIdleTimeoutBody(resp.Body, cancel, rt.idleTimeout, rt.stats)
+	idleTimeout := rt.idleTimeout
+	if override := streamIdleTimeoutFromContext(ctx); override > 0 {
+		idleTimeout = override
+	}
+	resp.Body = newIdleTimeoutBody(resp.Body, cancel, idleTimeout, rt.stats)
 	return resp, nil
 }
 

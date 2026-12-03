@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/goroute-ai/ai-gateway-go/internal/adapter"
@@ -271,6 +270,34 @@ func (rm *ReliabilityManager) prepareCommaSeparatedChat(
 	return decision, initialQueue, skippedDueToUnknownPricing, lastErr, nil, nil, nil
 }
 
+func billableAttemptFromDeployment(dep *domain.Deployment, usage domain.TokenUsage, latencyMs int64, canceled bool, err error) (domain.BillableAttempt, bool) {
+	if usage.PromptTokens <= 0 && usage.CompletionTokens <= 0 && usage.TotalTokens <= 0 {
+		return domain.BillableAttempt{}, false
+	}
+	if usage.TotalTokens <= 0 {
+		usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
+	}
+	att := domain.BillableAttempt{
+		Usage:     usage,
+		LatencyMs: latencyMs,
+		Won:       false,
+		Canceled:  canceled,
+	}
+	if dep != nil {
+		att.DeploymentID = dep.ID
+		att.DeploymentName = dep.DeploymentName
+		att.GlobalModel = dep.GlobalModel
+		if dep.GlobalModel != nil {
+			att.Provider = dep.GlobalModel.Provider
+			att.Model = dep.GlobalModel.ModelName
+		}
+	}
+	if err != nil {
+		att.Error = err.Error()
+	}
+	return att, true
+}
+
 func (rm *ReliabilityManager) executeChatHedgeRace(
 	ctx context.Context,
 	idCtx *domain.IdentityContext,
@@ -284,42 +311,66 @@ func (rm *ReliabilityManager) executeChatHedgeRace(
 		rm.hydrateCredential(r)
 	}
 	raceStart := time.Now()
-	var raceMetaMu sync.Mutex
-	droppedByDep := make(map[string][]string, len(racers))
+	retryCount := 0
+	fallbackAttempted := false
+	if meta != nil {
+		retryCount = meta.RetryCount
+		fallbackAttempted = meta.FallbackAttempted
+	}
+	reqID := ""
+	reqModel := ""
+	if req != nil {
+		reqID = req.RequestID
+		reqModel = req.Model
+	}
+	lateRecorder := rm.getLateHedgeUsageRecorder()
+	var onLateLoser func(ChatAttemptResult)
+	if lateRecorder != nil {
+		drainCtx := context.WithoutCancel(ctx)
+		onLateLoser = func(att ChatAttemptResult) {
+			if ba, ok := billableAttemptFromDeployment(att.Deployment, att.Usage, att.LatencyMs, att.Canceled, att.Err); ok {
+				lateRecorder(drainCtx, LateHedgeUsageEvent{
+					Identity:       idCtx,
+					RequestID:      reqID,
+					RequestedModel: reqModel,
+					IsStream:       false,
+					Attempt:        ba,
+				})
+			}
+		}
+	}
 
-	winner, resp, raceErr := RaceChatAttempts(ctx, racers, rm.buildHedgeConfig(req), func(raceCtx context.Context, dep *domain.Deployment) (*domain.CanonicalChatResponse, error) {
+	summary := raceChatAttemptsDetailed(ctx, racers, rm.buildHedgeConfig(req), func(raceCtx context.Context, dep *domain.Deployment) ChatAttemptResult {
 		depGroup, activeTotal := groupForDep(dep)
 		adp, adpErr := rm.registry.Get(dep.GlobalModel.Provider)
 		if adpErr != nil {
-			raceMetaMu.Lock()
-			appendFallbackError(meta, depGroup.Alias, dep.ID, adpErr)
-			raceMetaMu.Unlock()
-			return nil, adpErr
+			return ChatAttemptResult{
+				Deployment:  dep,
+				FallbackErr: formatRedactedFallbackError(depGroup.Alias, dep.ID, adpErr),
+				Err:         adpErr,
+			}
 		}
 		if opErr := checkDeploymentOperation(adp, dep, domain.OperationChat); opErr != nil {
-			raceMetaMu.Lock()
-			appendFallbackError(meta, depGroup.Alias, dep.ID, opErr)
-			raceMetaMu.Unlock()
-			return nil, opErr
+			return ChatAttemptResult{
+				Deployment:  dep,
+				FallbackErr: formatRedactedFallbackError(depGroup.Alias, dep.ID, opErr),
+				Err:         opErr,
+			}
 		}
 		relSlot, slotOK := rm.acquireDeploymentSlot(raceCtx, dep, requestPriorityRank(idCtx, req), false)
 		if !slotOK {
 			satErr := saturationGatewayError()
-			raceMetaMu.Lock()
-			appendFallbackError(meta, depGroup.Alias, dep.ID, satErr)
-			raceMetaMu.Unlock()
-			return nil, satErr
+			return ChatAttemptResult{
+				Deployment:  dep,
+				FallbackErr: formatRedactedFallbackError(depGroup.Alias, dep.ID, satErr),
+				Err:         satErr,
+			}
 		}
 		defer relSlot()
 
 		dropEnabled := resolveDropUnsupportedParams(rm.cfg.DropUnsupportedParams, depGroup, req)
 		reqCopy, dropped := sanitizeRequestForDeployment(req, dep, dropEnabled)
 		reqCopy.ResolvedModel = dep.GlobalModel.ModelName
-		if len(dropped) > 0 {
-			raceMetaMu.Lock()
-			droppedByDep[dep.ID] = dropped
-			raceMetaMu.Unlock()
-		}
 
 		estOut := requestEstimatedOutputTokens(&reqCopy)
 		depStart := time.Now()
@@ -330,41 +381,65 @@ func (rm *ReliabilityManager) executeChatHedgeRace(
 		markProviderDispatch(depCtx, dep)
 		r, callErr := adp.ChatCompletion(depCtx, dep, &reqCopy)
 		depCancel()
-		rm.finishGenAIClientSpanWithOpts(spanCtx, span, buildChatFinishOpts(r, meta.RetryCount, meta.FallbackAttempted, capture, callErr))
+		rm.finishGenAIClientSpanWithOpts(spanCtx, span, buildChatFinishOpts(r, retryCount, fallbackAttempted, capture, callErr))
 		depLatency := time.Since(depStart).Milliseconds()
 
+		var usage domain.TokenUsage
+		if r != nil {
+			usage = r.Usage
+		}
 		if callErr == nil && r != nil {
 			rm.loadBalancer.OnRequestEndWithUsage(dep.ID, depLatency, 0, estTokens, estOut, r.Usage.PromptTokens, r.Usage.CompletionTokens)
 			rm.recordSuccess(ctx, dep)
 			if rm.collector != nil {
 				rm.collector.RecordDeploymentAttempt(dep.ID, dep.DeploymentName, string(dep.GlobalModel.Provider), dep.GlobalModel.ModelName, depLatency, false)
 			}
-			return r, nil
+			return ChatAttemptResult{
+				Deployment:    dep,
+				Response:      r,
+				DroppedParams: dropped,
+				Usage:         usage,
+				LatencyMs:     depLatency,
+				Canceled:      raceCtx.Err() != nil,
+			}
 		}
 
 		rm.loadBalancer.OnRequestFailure(dep.ID, depLatency, isTimeoutErr(callErr), estTokens, estOut)
 		if rm.collector != nil {
 			rm.collector.RecordDeploymentAttempt(dep.ID, dep.DeploymentName, string(dep.GlobalModel.Provider), dep.GlobalModel.ModelName, depLatency, true)
 		}
-		if !errors.Is(callErr, context.Canceled) && raceCtx.Err() == nil {
-			raceMetaMu.Lock()
-			appendFallbackError(meta, depGroup.Alias, dep.ID, callErr)
-			raceMetaMu.Unlock()
+		canceled := errors.Is(callErr, context.Canceled) || raceCtx.Err() != nil
+		var fbErr string
+		if !canceled {
+			fbErr = formatRedactedFallbackError(depGroup.Alias, dep.ID, callErr)
 			rm.recordAttemptFailure(ctx, dep, depGroup, activeTotal, callErr)
 		}
-		return nil, callErr
-	})
+		return ChatAttemptResult{
+			Deployment:    dep,
+			Response:      r,
+			DroppedParams: dropped,
+			Usage:         usage,
+			LatencyMs:     depLatency,
+			FallbackErr:   fbErr,
+			Err:           callErr,
+			Canceled:      canceled,
+		}
+	}, onLateLoser, &rm.hedgeDrainWG)
 
-	var dropped []string
-	if winner != nil {
-		dropped = droppedByDep[winner.ID]
+	if meta != nil {
+		appendFormattedFallbackErrors(meta, summary.fallbackErrors)
+		for _, loser := range summary.losers {
+			if ba, ok := billableAttemptFromDeployment(loser.Deployment, loser.Usage, loser.LatencyMs, loser.Canceled, loser.Err); ok {
+				meta.AdditionalBillableAttempts = append(meta.AdditionalBillableAttempts, ba)
+			}
+		}
 	}
 	return hedgedChatRaceResult{
-		winner:      winner,
-		resp:        resp,
-		dropped:     dropped,
+		winner:      summary.winner,
+		resp:        summary.resp,
+		dropped:     summary.dropped,
 		raceLatency: time.Since(raceStart).Milliseconds(),
-		err:         raceErr,
+		err:         summary.err,
 	}
 }
 
@@ -944,6 +1019,16 @@ func (rm *ReliabilityManager) prepareCommaSeparatedStream(
 	return decision, initialQueue, nil, nil, nil
 }
 
+func effectiveStreamAttemptUsage(u, chunkUsage *domain.TokenUsage) domain.TokenUsage {
+	if u != nil && (u.PromptTokens > 0 || u.CompletionTokens > 0 || u.TotalTokens > 0) {
+		return *u
+	}
+	if chunkUsage != nil {
+		return *chunkUsage
+	}
+	return domain.TokenUsage{}
+}
+
 func (rm *ReliabilityManager) executeStreamHedgeRace(
 	ctx context.Context,
 	idCtx *domain.IdentityContext,
@@ -962,18 +1047,52 @@ func (rm *ReliabilityManager) executeStreamHedgeRace(
 	raceStart := time.Now()
 	var chunkUsageThisAttempt *domain.TokenUsage
 	var clientChunkErr error
-	var raceMetaMu sync.Mutex
-	droppedByDep := make(map[string][]string, len(racers))
 
-	wrappedOnSelected := func(dep *domain.Deployment) {
+	var baseMetaSnap ExecutionMeta
+	if meta != nil {
+		baseMetaSnap = ExecutionMeta{
+			RouteDecision:     meta.RouteDecision,
+			RetryCount:        meta.RetryCount,
+			FallbackAttempted: meta.FallbackAttempted,
+			TierStepdowns:     meta.TierStepdowns,
+			FallbackReason:    meta.FallbackReason,
+			RoutingMicros:     meta.RoutingMicros,
+			FallbackErrors:    slices.Clone(meta.FallbackErrors),
+		}
+	}
+	retryCount := baseMetaSnap.RetryCount
+	fallbackAttempted := baseMetaSnap.FallbackAttempted
+
+	reqID := ""
+	reqModel := ""
+	if req != nil {
+		reqID = req.RequestID
+		reqModel = req.Model
+	}
+	lateRecorder := rm.getLateHedgeUsageRecorder()
+	var onLateLoser func(StreamAttemptResult)
+	if lateRecorder != nil {
+		drainCtx := context.WithoutCancel(ctx)
+		onLateLoser = func(att StreamAttemptResult) {
+			u := effectiveStreamAttemptUsage(att.Usage, nil)
+			if ba, ok := billableAttemptFromDeployment(att.Deployment, u, att.LatencyMs, att.Canceled, att.Err); ok {
+				lateRecorder(drainCtx, LateHedgeUsageEvent{
+					Identity:       idCtx,
+					RequestID:      reqID,
+					RequestedModel: reqModel,
+					IsStream:       true,
+					Attempt:        ba,
+				})
+			}
+		}
+	}
+
+	wrappedOnSelected := func(dep *domain.Deployment, dropped []string) {
 		if dep != nil {
-			raceMetaMu.Lock()
-			dropped := slices.Clone(droppedByDep[dep.ID])
-			snap := *meta
+			snap := baseMetaSnap
 			snap.WinningDeployment = dep
-			snap.DroppedParams = dropped
-			snap.FallbackErrors = slices.Clone(meta.FallbackErrors)
-			raceMetaMu.Unlock()
+			snap.DroppedParams = slices.Clone(dropped)
+			snap.FallbackErrors = slices.Clone(baseMetaSnap.FallbackErrors)
 			notifyDroppedParams(ctx, dropped)
 			notifyRouteMeta(ctx, &snap)
 		}
@@ -982,28 +1101,31 @@ func (rm *ReliabilityManager) executeStreamHedgeRace(
 		}
 	}
 
-	winner, raceUsage, raceErr := RaceStreamAttempts(ctx, racers, rm.buildHedgeConfig(req), func(racerCtx context.Context, dep *domain.Deployment, emit adapter.StreamChunkHandler) (*domain.TokenUsage, error) {
+	summary := raceStreamAttemptsDetailed(ctx, racers, rm.buildHedgeConfig(req), func(racerCtx context.Context, dep *domain.Deployment, emit adapter.StreamChunkHandler, setDropped func([]string)) StreamAttemptResult {
 		depGroup, activeTotal := groupForDep(dep)
 		adp, adpErr := rm.registry.Get(dep.GlobalModel.Provider)
 		if adpErr != nil {
-			raceMetaMu.Lock()
-			appendFallbackError(meta, depGroup.Alias, dep.ID, adpErr)
-			raceMetaMu.Unlock()
-			return nil, adpErr
+			return StreamAttemptResult{
+				Deployment:  dep,
+				FallbackErr: formatRedactedFallbackError(depGroup.Alias, dep.ID, adpErr),
+				Err:         adpErr,
+			}
 		}
 		if opErr := checkDeploymentOperation(adp, dep, domain.OperationChat); opErr != nil {
-			raceMetaMu.Lock()
-			appendFallbackError(meta, depGroup.Alias, dep.ID, opErr)
-			raceMetaMu.Unlock()
-			return nil, opErr
+			return StreamAttemptResult{
+				Deployment:  dep,
+				FallbackErr: formatRedactedFallbackError(depGroup.Alias, dep.ID, opErr),
+				Err:         opErr,
+			}
 		}
 		relSlot, slotOK := rm.acquireDeploymentSlot(racerCtx, dep, requestPriorityRank(idCtx, req), false)
 		if !slotOK {
 			satErr := saturationGatewayError()
-			raceMetaMu.Lock()
-			appendFallbackError(meta, depGroup.Alias, dep.ID, satErr)
-			raceMetaMu.Unlock()
-			return nil, satErr
+			return StreamAttemptResult{
+				Deployment:  dep,
+				FallbackErr: formatRedactedFallbackError(depGroup.Alias, dep.ID, satErr),
+				Err:         satErr,
+			}
 		}
 		defer relSlot()
 
@@ -1011,9 +1133,7 @@ func (rm *ReliabilityManager) executeStreamHedgeRace(
 		reqCopy, dropped := sanitizeRequestForDeployment(req, dep, dropEnabled)
 		reqCopy.ResolvedModel = dep.GlobalModel.ModelName
 		if len(dropped) > 0 {
-			raceMetaMu.Lock()
-			droppedByDep[dep.ID] = dropped
-			raceMetaMu.Unlock()
+			setDropped(dropped)
 		}
 
 		estOut := requestEstimatedOutputTokens(&reqCopy)
@@ -1021,12 +1141,25 @@ func (rm *ReliabilityManager) executeStreamHedgeRace(
 		rm.loadBalancer.OnRequestStartWithTokens(dep.ID, estTokens, estOut)
 		capture := rm.shouldCaptureContent()
 		spanCtx, span := rm.startGenAIClientSpan(racerCtx, "chat", dep, buildChatStartOpts(&reqCopy, capture))
-		depCtx, depCancel := withDeploymentTimeout(spanCtx, dep)
+		depCtx, depCancel := rm.withStreamDeploymentTimeouts(spanCtx, dep)
 		markProviderDispatch(depCtx, dep)
 		spanCap := streamSpanCapture{captureContent: capture}
+		var (
+			racerTTFTMs    int64
+			racerSeenChunk bool
+			lastChunkUsage *domain.TokenUsage
+		)
 		u, callErr := adp.StreamChatCompletion(depCtx, dep, &reqCopy, func(chunk *domain.CanonicalStreamChunk) error {
 			recordGenAISpanFirstToken(spanCtx, span)
 			spanCap.observeChunk(chunk)
+			if !racerSeenChunk && isNonEmptyStreamChunk(chunk) {
+				racerSeenChunk = true
+				racerTTFTMs = time.Since(depStart).Milliseconds()
+			}
+			if chunk != nil && chunk.Usage != nil {
+				cu := *chunk.Usage
+				lastChunkUsage = &cu
+			}
 			return emit(chunk)
 		})
 		depCancel()
@@ -1035,31 +1168,53 @@ func (rm *ReliabilityManager) executeStreamHedgeRace(
 			responseID:        spanCap.responseID,
 			finishReasons:     spanCap.finishReasons,
 			usage:             u,
-			retryCount:        meta.RetryCount,
-			fallbackAttempted: meta.FallbackAttempted,
+			retryCount:        retryCount,
+			fallbackAttempted: fallbackAttempted,
 			outputText:        spanCap.outputBuf.String(),
 			err:               callErr,
 		})
 		depLatency := time.Since(depStart).Milliseconds()
 
+		effUsage := effectiveStreamAttemptUsage(u, lastChunkUsage)
+		var outUsage *domain.TokenUsage
+		if effUsage.PromptTokens > 0 || effUsage.CompletionTokens > 0 || effUsage.TotalTokens > 0 {
+			cp := effUsage
+			outUsage = &cp
+		} else if u != nil {
+			cp := *u
+			outUsage = &cp
+		}
+
 		if callErr == nil {
-			inTok, outTok := 0, 0
-			if u != nil {
-				inTok, outTok = u.PromptTokens, u.CompletionTokens
-			}
-			rm.loadBalancer.OnRequestEndWithUsage(dep.ID, depLatency, meta.TTFTMs, estTokens, estOut, inTok, outTok)
+			rm.loadBalancer.OnRequestEndWithUsage(dep.ID, depLatency, racerTTFTMs, estTokens, estOut, effUsage.PromptTokens, effUsage.CompletionTokens)
 			rm.recordSuccess(ctx, dep)
-			return u, nil
+			return StreamAttemptResult{
+				Deployment:    dep,
+				Usage:         outUsage,
+				DroppedParams: dropped,
+				LatencyMs:     depLatency,
+				TTFTMs:        racerTTFTMs,
+				Canceled:      racerCtx.Err() != nil,
+			}
 		}
 
 		rm.loadBalancer.OnRequestFailure(dep.ID, depLatency, isTimeoutErr(callErr), estTokens, estOut)
-		if !errors.Is(callErr, context.Canceled) && racerCtx.Err() == nil {
-			raceMetaMu.Lock()
-			appendFallbackError(meta, depGroup.Alias, dep.ID, callErr)
-			raceMetaMu.Unlock()
+		canceled := errors.Is(callErr, context.Canceled) || racerCtx.Err() != nil
+		var fbErr string
+		if !canceled {
+			fbErr = formatRedactedFallbackError(depGroup.Alias, dep.ID, callErr)
 			rm.recordAttemptFailure(ctx, dep, depGroup, activeTotal, callErr)
 		}
-		return u, callErr
+		return StreamAttemptResult{
+			Deployment:    dep,
+			Usage:         outUsage,
+			DroppedParams: dropped,
+			LatencyMs:     depLatency,
+			TTFTMs:        racerTTFTMs,
+			FallbackErr:   fbErr,
+			Err:           callErr,
+			Canceled:      canceled,
+		}
 	}, func(chunk *domain.CanonicalStreamChunk) error {
 		if onChunk != nil {
 			if cerr := onChunk(chunk); cerr != nil {
@@ -1069,7 +1224,6 @@ func (rm *ReliabilityManager) executeStreamHedgeRace(
 		}
 		if !state.firstChunkSentToClient {
 			state.firstChunkSentToClient = true
-			meta.TTFTMs = time.Since(raceStart).Milliseconds()
 		}
 		if chunk != nil && chunk.Usage != nil {
 			u := *chunk.Usage
@@ -1077,20 +1231,28 @@ func (rm *ReliabilityManager) executeStreamHedgeRace(
 		}
 		state.acc.ObserveChunk(chunk)
 		return nil
-	}, wrappedOnSelected)
+	}, wrappedOnSelected, onLateLoser, &rm.hedgeDrainWG)
 
-	var dropped []string
-	if winner != nil {
-		dropped = droppedByDep[winner.ID]
+	if meta != nil {
+		if summary.ttftMs > 0 && meta.TTFTMs == 0 {
+			meta.TTFTMs = summary.ttftMs
+		}
+		appendFormattedFallbackErrors(meta, summary.fallbackErrors)
+		for _, loser := range summary.losers {
+			u := effectiveStreamAttemptUsage(loser.Usage, nil)
+			if ba, ok := billableAttemptFromDeployment(loser.Deployment, u, loser.LatencyMs, loser.Canceled, loser.Err); ok {
+				meta.AdditionalBillableAttempts = append(meta.AdditionalBillableAttempts, ba)
+			}
+		}
 	}
 	return hedgedStreamRaceResult{
-		winner:                winner,
-		usage:                 raceUsage,
+		winner:                summary.winner,
+		usage:                 summary.usage,
 		chunkUsageThisAttempt: chunkUsageThisAttempt,
 		clientChunkErr:        clientChunkErr,
-		dropped:               dropped,
+		dropped:               summary.dropped,
 		raceLatency:           time.Since(raceStart).Milliseconds(),
-		err:                   raceErr,
+		err:                   summary.err,
 	}
 }
 
@@ -1491,7 +1653,7 @@ func (rm *ReliabilityManager) executeStreamTierSequential(
 				parentSpan.AddEvent("router.stream_continuation", attrs)
 			}
 		}
-		depCtx, depCancel := withDeploymentTimeout(spanCtx, dep)
+		depCtx, depCancel := rm.withStreamDeploymentTimeouts(spanCtx, dep)
 		markProviderDispatch(depCtx, dep)
 		spanCap := streamSpanCapture{captureContent: capture}
 		usage, callErr := adp.StreamChatCompletion(depCtx, dep, &reqCopy, func(chunk *domain.CanonicalStreamChunk) error {

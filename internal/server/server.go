@@ -271,6 +271,8 @@ func New(cfg *config.Config, repo storage.Repository, redisFabric *storage.Redis
 	routingDeps := buildRoutingSubsystem(cfg, repo, redisFabric, reg, authDeps.vault, authDeps.rbac, limiter, collector, healthMon)
 	routingDeps.relMgr.SetTracer(tracer)
 	routingDeps.relMgr.SetCaptureContent(telemetryRuntime.CaptureContent())
+	routingDeps.relMgr.SetStreamTimeouts(cfg.Providers.StreamFirstTokenTimeout, cfg.Providers.StreamTotalTimeout)
+	routingDeps.relMgr.SetRequireStreamDone(cfg.Providers.RequireStreamDone)
 	routingDeps.relMgr.SetCostCalculator(func(gm *domain.GlobalModel, usage *domain.TokenUsage) int64 {
 		if gm == nil || usage == nil {
 			return 0
@@ -357,10 +359,14 @@ func New(cfg *config.Config, repo storage.Repository, redisFabric *storage.Redis
 	if authDeps.keyRotation != nil {
 		podID = authDeps.keyRotation.PodID()
 	}
+	if podID != "" {
+		authDeps.authSvc.SetReplicaID(podID)
+	}
 	kekCoord := auth.NewKEKCoordinator(podID, authDeps.vault, repo, redisFabric)
 	s.kekCoordinator = kekCoord
 	routingDeps.relMgr.SetDeploymentSlotTTL(cfg.RateLimit.ConcurrencyTTLSec)
 	routingDeps.relMgr.SetFallbackQuotaChecker(s.checkFallbackModelQuota)
+	routingDeps.relMgr.SetLateHedgeUsageRecorder(s.recordLateHedgeUsage)
 	authDeps.authSvc.AddInvalidationHandler(func(ev storage.InvalidationEvent) {
 		s.invalidateLocalRoutingCaches(ev)
 	})
@@ -375,6 +381,7 @@ func New(cfg *config.Config, repo storage.Repository, redisFabric *storage.Redis
 	pipeline := s.GuardrailPipeline()
 	protoDeps.a2aRouter.SetGuardrailPipeline(pipeline)
 	protoDeps.mcpHub.SetGuardrailPipeline(pipeline)
+	protoDeps.toolOrchestrator.SetTurnInputGuardrail(s.evaluateOrchestratorToolTurnGuardrails)
 	if cfg.Auth.ExternalAuthorizer.Enabled {
 		extAuthz, extErr := auth.NewExternalAuthorizer(auth.ExternalAuthorizerConfig{
 			Mode:       cfg.Auth.ExternalAuthorizer.Mode,
@@ -1590,7 +1597,7 @@ func (s *GatewayServer) registerAdminRoutes(r chi.Router) {
 
 // Handler returns the root HTTP router configured with security, auth, and API middleware.
 func (s *GatewayServer) Handler() http.Handler {
-	return s.router
+	return s.withDefaultWriteDeadline(s.router)
 }
 
 func (s *GatewayServer) persistSpendEvent(w http.ResponseWriter, r *http.Request, ev domain.SpendEvent) bool {
@@ -1782,6 +1789,7 @@ func (s *GatewayServer) StartWorkers(ctx context.Context) {
 		s.kekCoordinator.Start(ctx)
 	}
 	s.spendWorker.Start(ctx)
+	go s.streamAccountingRecoveryLoop(ctx)
 	if s.cfg.Health.IsProbeEnabled() {
 		s.healthMon.Start(ctx)
 	}
@@ -1875,6 +1883,9 @@ func (s *GatewayServer) Shutdown(ctx context.Context) {
 	}
 	if s.affinityStore != nil {
 		_ = s.affinityStore.Wait(ctx)
+	}
+	if s.reliability != nil {
+		_ = s.reliability.WaitHedgeDrains(ctx)
 	}
 	s.healthMon.Stop()
 	s.discovery.Stop()

@@ -1,9 +1,27 @@
 # GoRoute AI Gateway — Upgrade & Rollback Guide
 
-This guide covers safe zero-downtime upgrades, schema migration lifecycle (`47` ordered files numbered `0001`–`0048`; prefix `0009` unused), and rollback precautions for GoRoute AI Gateway **`v0.3.4`+**.
+This guide covers safe zero-downtime upgrades, schema migration lifecycle (`49` ordered files numbered `0001`–`0050`; prefix `0009` unused), and rollback precautions for GoRoute AI Gateway **`v0.3.4`+**.
 
 > [!IMPORTANT]
 > Always back up your PostgreSQL database before running schema migrations, and upgrade gateway replicas in lockstep with schema migrations.
+
+---
+
+## Upcoming Hardening Release Notes
+
+1. **Prompt Injection Guardrail Action (`block` or `audit` Only)**:
+   - `prompt_injection_action: "redact"` has been removed from the OpenAPI contract and Admin API validation (`POST /admin/v1/organizations/{orgID}/guardrails` returns `400 invalid_guardrail_action`).
+   - Any pre-existing persisted guardrail policy still storing `prompt_injection_action = 'redact'` now **fails closed immediately when loaded** (`400 unsupported_prompt_injection_action`) with explicit upgrade guidance rather than waiting for an injection match or emitting misleading redaction metadata. Update affected policies to `"block"` or `"audit"`.
+2. **Fail-Closed Static MCP Server Authentication**:
+   - Registering or updating an MCP server with `auth_type: "static"` now requires either a non-empty `auth_secret` (for Bearer credentials) or a non-reserved authentication header (such as `X-Auth-Token` or `X-Access-Token`) in `static_headers`.
+   - At runtime, any existing `auth_type: "static"` MCP server without a decrypted secret or static authentication header fails closed instead of sending unauthenticated requests upstream. Switch unauthenticated servers explicitly to `auth_type: "none"`.
+3. **Durable Transactional Auth Invalidation Log (Migration `0049`)**:
+   - Migration `0049_auth_invalidation_events.up.sql` adds `auth_invalidation_events` and per-replica `auth_invalidation_cursors`. Virtual key, organization, team, project, user, team membership, and operator session mutations now append invalidation events in the same PostgreSQL transaction.
+   - Replicas prefer stable identities (`GATEWAY_REPLICA_ID` / `POD_NAME`), heartbeat their replay cursor while active, bump the shared `gw:auth:cache_epoch` whenever a brand-new replica cursor initializes against a non-empty log or encounters a retention gap, and periodically prune stale inactive cursors before cursor-safe event pruning. Replicas bypass L1/L2 auth caches whenever disconnected or catching up. L2 auth cache keys use `gw:auth:key:v3:<cache_epoch>:<key_hash>` with single-key Redis Cluster–safe commands.
+4. **Durable Stream Accounting Sessions & Separated Stream Timeouts (Migration `0050`)**:
+   - Migration `0050_stream_accounting_sessions.up.sql` adds `stream_accounting_sessions` to persist `request_started` before streaming content and transition sessions to `request_settled` or recoverable `abandoned` on process crash/disconnect.
+   - Abandonment recovery claims stale sessions via `FOR UPDATE SKIP LOCKED`, enqueues the deterministic idempotent recovery `SpendEvent` (marking `pricing_status = "unrecorded"` when cost cannot be computed) **before** marking the session `abandoned`, and periodically prunes aged terminal rows.
+   - Streaming HTTP/SSE and TTS requests separate first-token/idle timeouts (`providers.stream_first_token_timeout`, `providers.stream_idle_timeout`) from optional total stream caps (`providers.stream_total_timeout`), refresh inbound HTTP write deadlines on progress so healthy long-running streams are not truncated by `server.write_timeout`, and support `providers.require_stream_done` (`GATEWAY_PROVIDERS_REQUIRE_STREAM_DONE`) to enforce strict `[DONE]` termination on legacy completion streams.
 
 ---
 

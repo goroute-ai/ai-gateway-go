@@ -575,16 +575,24 @@ func (s *GatewayServer) handleChatCompletionsStream(
 	}
 	defer streamSession.Close()
 
+	w = newProgressDeadlineWriter(w, s.streamWriteTimeout())
 	sseWriter, err := sse.NewWriter(w)
 	if err != nil {
 		domain.WriteHTTPError(w, err)
 		return
 	}
+	accounting, accErr := s.requireStreamAccounting(r.Context(), idCtx, reqID, "/v1/chat/completions", origRequestedModel, estTokens)
+	if accErr != nil {
+		domain.WriteHTTPError(w, accErr)
+		return
+	}
+	quotaSettlement.streamAccounting = accounting
 
 	writeChunk := func(chunk *domain.CanonicalStreamChunk) error {
 		if chunk == nil {
 			return nil
 		}
+		quotaSettlement.recordOutputChunk(chunk)
 		c := cloneSingleStreamChunk(*chunk)
 		if len(c.Choices) > 0 {
 			hasSignal, procErr := streamSession.ProcessChunk(r.Context(), &c)
@@ -611,6 +619,7 @@ func (s *GatewayServer) handleChatCompletionsStream(
 
 	onSelected := func(dep *domain.Deployment) {
 		quotaSettlement.selectedDep = dep
+		accounting.Select(dep)
 		setPreStreamSelectedHeaders(w, dep, sseWriter.Started())
 	}
 
@@ -757,11 +766,13 @@ func (s *GatewayServer) finalizeChatStreamSuccess(
 		}
 	}
 	costMicros := finops.CalculateCostMicros(gm, usageVal)
+	extraAttempts := aggregateAdditionalBillableAttempts(meta)
+	totalCostMicros := costMicros + extraAttempts.costMicros
 	quotaSettlement.actualTokensReconciled = true
 	if quotaSettlement.releaseUsage != nil {
-		quotaSettlement.releaseUsage(usageVal.PromptTokens, usageVal.CompletionTokens, costMicros)
+		quotaSettlement.releaseUsage(usageVal.PromptTokens+extraAttempts.promptTokens, usageVal.CompletionTokens+extraAttempts.completionTokens, totalCostMicros)
 	} else {
-		quotaSettlement.releaseQuota(totalTok, -2)
+		quotaSettlement.releaseQuota(totalTok+extraAttempts.totalTokens, -2)
 	}
 	s.collector.Record(observability.RequestObservation{
 		Provider:          string(provider),
@@ -817,10 +828,15 @@ func (s *GatewayServer) finalizeChatStreamSuccess(
 			RetryCount:              meta.RetryCount,
 			CreatedAt:               time.Now().UTC(),
 		})); err != nil {
-			_ = sseWriter.WriteError(&domain.GatewayError{StatusCode: http.StatusServiceUnavailable, Type: domain.ErrorTypeServer, Code: "spend_persistence_unavailable", Message: "unable to persist request accounting"})
+			_ = sseWriter.WriteError(&domain.GatewayError{StatusCode: http.StatusServiceUnavailable, Type: domain.ErrorTypeServer, Code: errCodeSpendPersistenceUnavailable, Message: errMsgSpendPersistenceUnavailable})
 			return
 		}
 	}
+	if err := quotaSettlement.streamAccounting.Finish(&usageVal, meta, http.StatusOK, nil); err != nil {
+		_ = sseWriter.WriteError(&domain.GatewayError{StatusCode: http.StatusServiceUnavailable, Type: domain.ErrorTypeServer, Code: errCodeSpendPersistenceUnavailable, Message: errMsgSpendPersistenceUnavailable})
+		return
+	}
+	_ = s.persistAdditionalBillableAttempts(r.Context(), idCtx, reqID, traceID, "/v1/chat/completions", domain.ModalityChat, origRequestedModel, true, extraAttempts)
 	_ = sseWriter.WriteDone()
 	logger.InfoContext(r.Context(), "Streaming inference completed",
 		slog.String("component", "inference"),
@@ -908,13 +924,15 @@ func (s *GatewayServer) handleChatCompletionsSync(
 		pricingVer = 1
 	}
 	costMicros := finops.CalculateCostMicros(gm, resp.Usage)
+	extraAttempts := aggregateAdditionalBillableAttempts(meta)
+	totalCostMicros := costMicros + extraAttempts.costMicros
 
 	quotaSettlement.actualTokensReconciled = true
 	if quotaSettlement.releaseUsage != nil {
 		releaseUsage := quotaSettlement.releaseUsage
-		releaseUsage(resp.Usage.PromptTokens, resp.Usage.CompletionTokens, costMicros)
+		releaseUsage(resp.Usage.PromptTokens+extraAttempts.promptTokens, resp.Usage.CompletionTokens+extraAttempts.completionTokens, totalCostMicros)
 	} else {
-		quotaSettlement.releaseQuota(resp.Usage.TotalTokens, -2)
+		quotaSettlement.releaseQuota(resp.Usage.TotalTokens+extraAttempts.totalTokens, -2)
 	}
 
 	// Output Guardrail Evaluation (Layer 0 Engine + Layer 1 post_call Pipeline)
@@ -963,7 +981,7 @@ func (s *GatewayServer) handleChatCompletionsSync(
 
 	w.Header().Set("X-Gateway-Provider", string(resp.Provider))
 	w.Header().Set("X-Gateway-Model", resp.Model)
-	w.Header().Set("X-Gateway-Cost-Micros", strconv.FormatInt(costMicros, 10))
+	w.Header().Set("X-Gateway-Cost-Micros", strconv.FormatInt(totalCostMicros, 10))
 	w.Header().Set("X-Gateway-Pricing-Version", strconv.Itoa(pricingVer))
 	w.Header().Set("X-Gateway-Pricing-Status", string(pricingStatus))
 	if meta != nil && len(meta.MCPToolsExecuted) > 0 {
@@ -1007,6 +1025,10 @@ func (s *GatewayServer) handleChatCompletionsSync(
 		RetryCount:              meta.RetryCount,
 		CreatedAt:               time.Now().UTC(),
 	}) {
+		return
+	}
+	if err := s.persistAdditionalBillableAttempts(r.Context(), idCtx, reqID, traceID, "/v1/chat/completions", domain.ModalityChat, origRequestedModel, false, extraAttempts); err != nil {
+		domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusServiceUnavailable, Type: domain.ErrorTypeServer, Code: errCodeSpendPersistenceUnavailable, Message: errMsgSpendPersistenceUnavailable})
 		return
 	}
 	if guardrailOutputErr != nil {

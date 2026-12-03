@@ -136,15 +136,27 @@ type KEKRotationBatch struct {
 	A2AAgents         []*domain.A2AAgent
 	Guardrails        []*domain.GuardrailDefinition
 	StagedVirtualKeys []*domain.VirtualKey
+	OperatorSessions  []*domain.OperatorSession
+	MCPUserCreds      []*domain.MCPUserCredential
+	A2APushConfigs    []*domain.A2APushNotificationConfig
+
+	// Optional authoritative kek_state metadata persisted atomically inside the
+	// rotation transaction when ActiveFingerprint is non-empty.
+	ActiveFingerprint string
+	RotatedBy         string
 }
 
 // KEKRotationSummary reports counts of entities updated during a transactional KEK rotation.
 type KEKRotationSummary struct {
-	CredentialsRewrapped       int `json:"credentials_rewrapped"`
-	MCPServersRewrapped        int `json:"mcp_servers_rewrapped"`
-	A2AAgentsRewrapped         int `json:"a2a_agents_rewrapped"`
-	GuardrailsRewrapped        int `json:"guardrails_rewrapped"`
-	StagedVirtualKeysRewrapped int `json:"staged_virtual_keys_rewrapped"`
+	CredentialsRewrapped       int              `json:"credentials_rewrapped"`
+	MCPServersRewrapped        int              `json:"mcp_servers_rewrapped"`
+	A2AAgentsRewrapped         int              `json:"a2a_agents_rewrapped"`
+	GuardrailsRewrapped        int              `json:"guardrails_rewrapped"`
+	StagedVirtualKeysRewrapped int              `json:"staged_virtual_keys_rewrapped"`
+	OperatorSessionsRewrapped  int              `json:"operator_sessions_rewrapped"`
+	MCPUserCredsRewrapped      int              `json:"mcp_user_creds_rewrapped"`
+	A2APushConfigsRewrapped    int              `json:"a2a_push_configs_rewrapped"`
+	KEKState                   *domain.KEKState `json:"-"`
 }
 
 // KEKRotationRepository atomically loads, locks, re-wraps, and commits DEKs under a single transaction.
@@ -156,6 +168,49 @@ type KEKRotationRepository interface {
 type KEKStateRepository interface {
 	GetKEKState(ctx context.Context) (*domain.KEKState, error)
 	UpsertKEKState(ctx context.Context, activeFingerprint, rotatedBy string) (*domain.KEKState, error)
+}
+
+// Auth invalidation event types shared across durable invalidation logs and Redis Pub/Sub.
+const (
+	InvalidationEventTypeKey            = "key"
+	InvalidationEventTypeOrg            = "org"
+	InvalidationEventTypeTeam           = "team"
+	InvalidationEventTypeUser           = "user"
+	InvalidationEventTypeSession        = "session"
+	InvalidationEventTypeSessionRevoked = "session_revoked"
+)
+
+// AuthInvalidationRecord represents a durable, monotonically ordered invalidation event
+// appended transactionally alongside security and identity mutations.
+type AuthInvalidationRecord struct {
+	Seq       int64     `json:"seq"`
+	EventType string    `json:"event_type"` // "key", "org", "team", "user", "session", "vault_kek_rotated"
+	EntityID  string    `json:"entity_id"`
+	KeyHash   string    `json:"key_hash,omitempty"`
+	OrgID     string    `json:"org_id,omitempty"`
+	TeamID    string    `json:"team_id,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// AuthInvalidationRepository persists durable auth invalidation events and per-replica replay cursors.
+type AuthInvalidationRepository interface {
+	AppendAuthInvalidationEvent(ctx context.Context, ev AuthInvalidationRecord) (int64, error)
+	ListAuthInvalidationEventsAfter(ctx context.Context, afterSeq int64, limit int) (events []AuthInvalidationRecord, minAvailableSeq int64, latestSeq int64, err error)
+	GetAuthInvalidationCursor(ctx context.Context, replicaID string) (int64, bool, error)
+	UpsertAuthInvalidationCursor(ctx context.Context, replicaID string, lastSeq int64) error
+	PruneStaleAuthInvalidationCursorsBefore(ctx context.Context, before time.Time) (int64, error)
+	PruneAuthInvalidationEventsBefore(ctx context.Context, before time.Time) (int64, error)
+}
+
+// StreamAccountingRepository persists streaming request lifecycles for crash and disconnect recovery.
+type StreamAccountingRepository interface {
+	StartStreamAccounting(ctx context.Context, session *domain.StreamAccountingSession) error
+	UpdateStreamAccounting(ctx context.Context, session *domain.StreamAccountingSession) error
+	SettleStreamAccounting(ctx context.Context, session *domain.StreamAccountingSession) error
+	GetStreamAccounting(ctx context.Context, requestID string) (*domain.StreamAccountingSession, error)
+	ClaimStaleStreamAccountingSessions(ctx context.Context, olderThan time.Time, limit int) ([]*domain.StreamAccountingSession, error)
+	RecoverAbandonedStreamAccounting(ctx context.Context, olderThan time.Time, limit int) ([]*domain.StreamAccountingSession, error)
+	PruneTerminalStreamAccountingSessionsBefore(ctx context.Context, before time.Time) (int64, error)
 }
 
 // TeamMembershipBulkSyncRepository transactionally upserts and removes team memberships in one operation.

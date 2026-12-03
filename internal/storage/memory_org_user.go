@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -91,6 +92,12 @@ func (r *MemoryRepository) UpdateOrganization(ctx context.Context, org *domain.O
 	org.BudgetResetPeriod, org.BudgetResetAt = resolveBudgetResetSchedule(org.BudgetResetPeriod, org.BudgetResetAt, now)
 	org.UpdatedAt = now
 	r.orgs[org.ID] = cloneOrganization(org)
+	r.appendAuthInvalidationLocked(AuthInvalidationRecord{
+		EventType: InvalidationEventTypeOrg,
+		EntityID:  org.ID,
+		OrgID:     org.ID,
+		CreatedAt: now,
+	})
 	return nil
 }
 
@@ -206,6 +213,13 @@ func (r *MemoryRepository) UpdateTeam(ctx context.Context, team *domain.Team) er
 	team.UpdatedAt = now
 	cp := cloneTeam(team)
 	r.teams[cp.ID] = cp
+	r.appendAuthInvalidationLocked(AuthInvalidationRecord{
+		EventType: InvalidationEventTypeTeam,
+		EntityID:  cp.ID,
+		OrgID:     cp.OrgID,
+		TeamID:    cp.ID,
+		CreatedAt: now,
+	})
 	return nil
 }
 
@@ -250,7 +264,8 @@ func (r *MemoryRepository) ListTeams(ctx context.Context, orgID string) ([]*doma
 func (r *MemoryRepository) DeleteTeam(ctx context.Context, id string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if _, ok := r.teams[id]; !ok {
+	team, ok := r.teams[id]
+	if !ok {
 		return fmt.Errorf("team %q %w", id, ErrNotFound)
 	}
 	for _, share := range r.ptuShares {
@@ -276,6 +291,13 @@ func (r *MemoryRepository) DeleteTeam(ctx context.Context, id string) error {
 			}
 		}
 	}
+	r.appendAuthInvalidationLocked(AuthInvalidationRecord{
+		EventType: InvalidationEventTypeTeam,
+		EntityID:  id,
+		OrgID:     team.OrgID,
+		TeamID:    id,
+		CreatedAt: time.Now().UTC(),
+	})
 	return nil
 }
 
@@ -329,6 +351,13 @@ func (r *MemoryRepository) UpdateUser(ctx context.Context, user *domain.User) er
 	user.UpdatedAt = now
 	cp := cloneUser(user)
 	r.users[cp.ID] = cp
+	r.appendAuthInvalidationLocked(AuthInvalidationRecord{
+		EventType: InvalidationEventTypeUser,
+		EntityID:  cp.ID,
+		OrgID:     cp.OrgID,
+		TeamID:    cp.TeamID,
+		CreatedAt: now,
+	})
 	return nil
 }
 
@@ -368,7 +397,8 @@ func (r *MemoryRepository) ListUsers(ctx context.Context, orgID string) ([]*doma
 func (r *MemoryRepository) DeleteUser(ctx context.Context, id string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if _, ok := r.users[id]; !ok {
+	u, ok := r.users[id]
+	if !ok {
 		return fmt.Errorf("user %q %w", id, ErrNotFound)
 	}
 	delete(r.users, id)
@@ -378,11 +408,25 @@ func (r *MemoryRepository) DeleteUser(ctx context.Context, id string) error {
 			delete(r.teamMemberships, mID)
 		}
 	}
+	now := time.Now().UTC()
 	for sessID, sess := range r.operatorSessions {
 		if sess != nil && sess.UserID == id {
 			delete(r.operatorSessions, sessID)
+			r.appendAuthInvalidationLocked(AuthInvalidationRecord{
+				EventType: InvalidationEventTypeSessionRevoked,
+				EntityID:  sessID,
+				OrgID:     sess.OrgID,
+				CreatedAt: now,
+			})
 		}
 	}
+	r.appendAuthInvalidationLocked(AuthInvalidationRecord{
+		EventType: InvalidationEventTypeUser,
+		EntityID:  id,
+		OrgID:     u.OrgID,
+		TeamID:    u.TeamID,
+		CreatedAt: now,
+	})
 	return nil
 }
 
@@ -404,6 +448,13 @@ func (r *MemoryRepository) UpsertTeamMembership(_ context.Context, m *domain.Tea
 		}
 		m.UpdatedAt = now
 		r.teamMemberships[existing.ID] = cloneTeamMembership(m)
+		r.appendAuthInvalidationLocked(AuthInvalidationRecord{
+			EventType: InvalidationEventTypeUser,
+			EntityID:  m.UserID,
+			OrgID:     m.OrgID,
+			TeamID:    m.TeamID,
+			CreatedAt: now,
+		})
 		return nil
 	}
 
@@ -418,6 +469,13 @@ func (r *MemoryRepository) UpsertTeamMembership(_ context.Context, m *domain.Tea
 	m.UpdatedAt = now
 	r.teamMemberships[m.ID] = cloneTeamMembership(m)
 	r.teamMembershipsByTuple[tupleKey] = m.ID
+	r.appendAuthInvalidationLocked(AuthInvalidationRecord{
+		EventType: InvalidationEventTypeUser,
+		EntityID:  m.UserID,
+		OrgID:     m.OrgID,
+		TeamID:    m.TeamID,
+		CreatedAt: now,
+	})
 	return nil
 }
 
@@ -470,8 +528,19 @@ func (r *MemoryRepository) DeleteTeamMembership(_ context.Context, teamID, userI
 	if !ok {
 		return fmt.Errorf("team membership (%q, %q) %w", teamID, userID, ErrNotFound)
 	}
+	var orgID string
+	if m, exists := r.teamMemberships[id]; exists && m != nil {
+		orgID = m.OrgID
+	}
 	delete(r.teamMembershipsByTuple, tupleKey)
 	delete(r.teamMemberships, id)
+	r.appendAuthInvalidationLocked(AuthInvalidationRecord{
+		EventType: InvalidationEventTypeUser,
+		EntityID:  userID,
+		OrgID:     orgID,
+		TeamID:    teamID,
+		CreatedAt: time.Now().UTC(),
+	})
 	return nil
 }
 
@@ -530,23 +599,43 @@ func (r *MemoryRepository) BulkSyncTeamMemberships(_ context.Context, orgID, tea
 			removed++
 		}
 	}
+	r.appendAuthInvalidationLocked(AuthInvalidationRecord{
+		EventType: InvalidationEventTypeTeam,
+		EntityID:  teamID,
+		OrgID:     orgID,
+		TeamID:    teamID,
+		CreatedAt: now,
+	})
 	return results, removed, nil
 }
 
+const defaultKEKRotatedBy = "system"
+
 func (r *MemoryRepository) RotateKEKsTransactionally(_ context.Context, rewrap func(batch KEKRotationBatch) (KEKRotationBatch, error)) (KEKRotationSummary, error) {
-	var summary KEKRotationSummary
 	if rewrap == nil {
-		return summary, fmt.Errorf("rewrap callback is required")
+		return KEKRotationSummary{}, errors.New("rewrap callback is required")
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
+	batch := r.snapshotKEKRotationBatchLocked()
+	updated, err := rewrap(batch)
+	if err != nil {
+		return KEKRotationSummary{}, err
+	}
+	return r.applyKEKRotationBatchLocked(updated), nil
+}
+
+func (r *MemoryRepository) snapshotKEKRotationBatchLocked() KEKRotationBatch {
 	batch := KEKRotationBatch{
 		Credentials:       make([]*domain.ProviderCredential, 0, len(r.credentials)),
 		MCPServers:        make([]*domain.MCPServer, 0, len(r.mcpServers)),
 		A2AAgents:         make([]*domain.A2AAgent, 0, len(r.a2aAgents)),
 		Guardrails:        make([]*domain.GuardrailDefinition, 0, len(r.guardrailDefs)),
 		StagedVirtualKeys: make([]*domain.VirtualKey, 0),
+		OperatorSessions:  make([]*domain.OperatorSession, 0),
+		MCPUserCreds:      make([]*domain.MCPUserCredential, 0, len(r.mcpUserCreds)),
+		A2APushConfigs:    make([]*domain.A2APushNotificationConfig, 0, len(r.a2aPushConfigs)),
 	}
 	for _, c := range r.credentials {
 		if c == nil || len(c.EncryptedDEK) == 0 {
@@ -560,75 +649,94 @@ func (r *MemoryRepository) RotateKEKsTransactionally(_ context.Context, rewrap f
 		batch.Credentials = append(batch.Credentials, &cp)
 	}
 	for _, s := range r.mcpServers {
-		if s == nil || strings.TrimSpace(s.EncryptedAuthDEK) == "" {
-			continue
+		if s != nil && strings.TrimSpace(s.EncryptedAuthDEK) != "" {
+			cp := *s
+			batch.MCPServers = append(batch.MCPServers, &cp)
 		}
-		cp := *s
-		batch.MCPServers = append(batch.MCPServers, &cp)
 	}
 	for _, a := range r.a2aAgents {
-		if a == nil || strings.TrimSpace(a.EncryptedAuthDEK) == "" {
-			continue
+		if a != nil && strings.TrimSpace(a.EncryptedAuthDEK) != "" {
+			cp := *a
+			batch.A2AAgents = append(batch.A2AAgents, &cp)
 		}
-		cp := *a
-		batch.A2AAgents = append(batch.A2AAgents, &cp)
 	}
+	r.snapshotKEKProtocolAndSessionBatchLocked(&batch)
+	return batch
+}
+
+func (r *MemoryRepository) snapshotKEKProtocolAndSessionBatchLocked(batch *KEKRotationBatch) {
 	for _, g := range r.guardrailDefs {
-		if g == nil || strings.TrimSpace(g.EncryptedDEK) == "" {
-			continue
+		if g != nil && strings.TrimSpace(g.EncryptedDEK) != "" {
+			batch.Guardrails = append(batch.Guardrails, cloneGuardrailDefinition(g))
 		}
-		batch.Guardrails = append(batch.Guardrails, cloneGuardrailDefinition(g))
 	}
 	for _, vk := range r.keysByID {
-		if vk == nil || strings.TrimSpace(vk.StagedKeyDEK) == "" {
-			continue
+		if vk != nil && strings.TrimSpace(vk.StagedKeyDEK) != "" {
+			batch.StagedVirtualKeys = append(batch.StagedVirtualKeys, cloneVirtualKey(vk))
 		}
-		batch.StagedVirtualKeys = append(batch.StagedVirtualKeys, cloneVirtualKey(vk))
 	}
-
-	updated, err := rewrap(batch)
-	if err != nil {
-		return KEKRotationSummary{}, err
+	for _, sess := range r.operatorSessions {
+		if sess != nil && strings.TrimSpace(sess.EncryptedIDTokenDEK) != "" {
+			batch.OperatorSessions = append(batch.OperatorSessions, cloneOperatorSession(sess))
+		}
 	}
+	for _, c := range r.mcpUserCreds {
+		if c != nil && strings.TrimSpace(c.EncryptedDEK) != "" {
+			cp := *c
+			batch.MCPUserCreds = append(batch.MCPUserCreds, &cp)
+		}
+	}
+	for _, cfg := range r.a2aPushConfigs {
+		if cfg != nil && strings.HasPrefix(strings.TrimSpace(cfg.AuthToken), "vault:") {
+			cp := *cfg
+			batch.A2APushConfigs = append(batch.A2APushConfigs, &cp)
+		}
+	}
+}
 
+func (r *MemoryRepository) applyKEKRotationBatchLocked(updated KEKRotationBatch) KEKRotationSummary {
+	var summary KEKRotationSummary
 	now := time.Now().UTC()
 	for _, c := range updated.Credentials {
-		if c == nil || c.ID == "" {
-			continue
-		}
-		if _, ok := r.credentials[c.ID]; ok {
-			cp := *c
-			cp.UpdatedAt = now
-			cp.DecryptedAPIKey = ""
-			r.credentials[c.ID] = &cp
-			summary.CredentialsRewrapped++
+		if c != nil && c.ID != "" {
+			if _, ok := r.credentials[c.ID]; ok {
+				cp := *c
+				cp.UpdatedAt = now
+				cp.DecryptedAPIKey = ""
+				r.credentials[c.ID] = &cp
+				summary.CredentialsRewrapped++
+			}
 		}
 	}
 	for _, s := range updated.MCPServers {
-		if s == nil || s.ID == "" {
-			continue
-		}
-		if existing, ok := r.mcpServers[s.ID]; ok {
-			cp := *existing
-			cp.EncryptedAuthDEK = s.EncryptedAuthDEK
-			cp.ConfigVersion++
-			cp.UpdatedAt = now
-			r.mcpServers[s.ID] = &cp
-			summary.MCPServersRewrapped++
+		if s != nil && s.ID != "" {
+			if existing, ok := r.mcpServers[s.ID]; ok {
+				cp := *existing
+				cp.EncryptedAuthDEK = s.EncryptedAuthDEK
+				cp.ConfigVersion++
+				cp.UpdatedAt = now
+				r.mcpServers[s.ID] = &cp
+				summary.MCPServersRewrapped++
+			}
 		}
 	}
 	for _, a := range updated.A2AAgents {
-		if a == nil || a.ID == "" {
-			continue
-		}
-		if existing, ok := r.a2aAgents[a.ID]; ok {
-			cp := *existing
-			cp.EncryptedAuthDEK = a.EncryptedAuthDEK
-			cp.UpdatedAt = now
-			r.a2aAgents[a.ID] = &cp
-			summary.A2AAgentsRewrapped++
+		if a != nil && a.ID != "" {
+			if existing, ok := r.a2aAgents[a.ID]; ok {
+				cp := *existing
+				cp.EncryptedAuthDEK = a.EncryptedAuthDEK
+				cp.UpdatedAt = now
+				r.a2aAgents[a.ID] = &cp
+				summary.A2AAgentsRewrapped++
+			}
 		}
 	}
+	r.applyKEKRotationGovernanceBatchLocked(updated, now, &summary)
+	r.applyKEKRotationProtocolAndSessionBatchLocked(updated, now, &summary)
+	return summary
+}
+
+func (r *MemoryRepository) applyKEKRotationGovernanceBatchLocked(updated KEKRotationBatch, now time.Time, summary *KEKRotationSummary) {
 	for _, g := range updated.Guardrails {
 		if g != nil && g.ID != "" {
 			if existing, ok := r.guardrailDefs[g.ID]; ok {
@@ -641,20 +749,71 @@ func (r *MemoryRepository) RotateKEKsTransactionally(_ context.Context, rewrap f
 		}
 	}
 	for _, vk := range updated.StagedVirtualKeys {
-		if vk == nil || vk.ID == "" {
-			continue
-		}
-		if existing, ok := r.keysByID[vk.ID]; ok {
-			cp := cloneVirtualKey(existing)
-			cp.StagedKeyDEK = vk.StagedKeyDEK
-			r.keysByID[vk.ID] = cp
-			if cp.KeyHash != "" {
-				r.keysByHash[cp.KeyHash] = cp
+		if vk != nil && vk.ID != "" {
+			if existing, ok := r.keysByID[vk.ID]; ok {
+				cp := cloneVirtualKey(existing)
+				cp.StagedKeyDEK = vk.StagedKeyDEK
+				r.keysByID[vk.ID] = cp
+				if cp.KeyHash != "" {
+					r.keysByHash[cp.KeyHash] = cp
+				}
+				summary.StagedVirtualKeysRewrapped++
 			}
-			summary.StagedVirtualKeysRewrapped++
 		}
 	}
-	return summary, nil
+}
+
+func (r *MemoryRepository) applyKEKRotationProtocolAndSessionBatchLocked(updated KEKRotationBatch, now time.Time, summary *KEKRotationSummary) {
+	for _, sess := range updated.OperatorSessions {
+		if sess != nil && sess.ID != "" {
+			if existing, ok := r.operatorSessions[sess.ID]; ok {
+				cp := cloneOperatorSession(existing)
+				cp.EncryptedIDTokenDEK = sess.EncryptedIDTokenDEK
+				r.operatorSessions[sess.ID] = cp
+				summary.OperatorSessionsRewrapped++
+			}
+		}
+	}
+	for _, c := range updated.MCPUserCreds {
+		if c != nil {
+			key := c.ServerID + ":" + c.UserID
+			if existing, ok := r.mcpUserCreds[key]; ok {
+				cp := *existing
+				cp.EncryptedDEK = c.EncryptedDEK
+				cp.UpdatedAt = now
+				r.mcpUserCreds[key] = &cp
+				summary.MCPUserCredsRewrapped++
+			}
+		}
+	}
+	for _, cfg := range updated.A2APushConfigs {
+		if cfg != nil && cfg.TaskID != "" {
+			if existing, ok := r.a2aPushConfigs[cfg.TaskID]; ok {
+				cp := *existing
+				cp.AuthToken = cfg.AuthToken
+				r.a2aPushConfigs[cfg.TaskID] = &cp
+				summary.A2APushConfigsRewrapped++
+			}
+		}
+	}
+	if fp := strings.TrimSpace(updated.ActiveFingerprint); fp != "" {
+		nextVer := 1
+		if r.kekState != nil && r.kekState.Version > 0 {
+			nextVer = r.kekState.Version + 1
+		}
+		rotatedBy := strings.TrimSpace(updated.RotatedBy)
+		if rotatedBy == "" {
+			rotatedBy = defaultKEKRotatedBy
+		}
+		r.kekState = &domain.KEKState{
+			ActiveFingerprint: fp,
+			Version:           nextVer,
+			RotatedAt:         now,
+			RotatedBy:         rotatedBy,
+		}
+		cp := *r.kekState
+		summary.KEKState = &cp
+	}
 }
 
 func (r *MemoryRepository) CreateProject(_ context.Context, p *domain.Project) error {
@@ -740,6 +899,11 @@ func (r *MemoryRepository) UpdateProject(_ context.Context, p *domain.Project) e
 	p.UpdatedAt = time.Now().UTC()
 	r.projects[p.ID] = cloneProject(p)
 	r.projectsByTeamName[newTupleKey] = p.ID
+	ev := AuthInvalidationRecord{EventType: InvalidationEventTypeOrg, EntityID: p.OrgID, OrgID: p.OrgID, CreatedAt: p.UpdatedAt}
+	if strings.TrimSpace(p.TeamID) != "" {
+		ev = AuthInvalidationRecord{EventType: InvalidationEventTypeTeam, EntityID: p.TeamID, OrgID: p.OrgID, TeamID: p.TeamID, CreatedAt: p.UpdatedAt}
+	}
+	r.appendAuthInvalidationLocked(ev)
 	return nil
 }
 
@@ -758,6 +922,11 @@ func (r *MemoryRepository) DeleteProject(_ context.Context, id string) error {
 			vk.ProjectID = ""
 		}
 	}
+	ev := AuthInvalidationRecord{EventType: InvalidationEventTypeOrg, EntityID: p.OrgID, OrgID: p.OrgID, CreatedAt: time.Now().UTC()}
+	if strings.TrimSpace(p.TeamID) != "" {
+		ev = AuthInvalidationRecord{EventType: InvalidationEventTypeTeam, EntityID: p.TeamID, OrgID: p.OrgID, TeamID: p.TeamID, CreatedAt: time.Now().UTC()}
+	}
+	r.appendAuthInvalidationLocked(ev)
 	return nil
 }
 
@@ -1025,6 +1194,12 @@ func (r *MemoryRepository) RevokeOperatorSession(ctx context.Context, id string,
 	}
 	sess.EncryptedIDToken = ""
 	sess.EncryptedIDTokenDEK = ""
+	r.appendAuthInvalidationLocked(AuthInvalidationRecord{
+		EventType: InvalidationEventTypeSessionRevoked,
+		EntityID:  id,
+		OrgID:     sess.OrgID,
+		CreatedAt: revokedAt,
+	})
 	return nil
 }
 
@@ -1053,6 +1228,12 @@ func (r *MemoryRepository) RevokeAllUserSessionsReturningIDs(ctx context.Context
 			sess.EncryptedIDToken = ""
 			sess.EncryptedIDTokenDEK = ""
 			ids = append(ids, id)
+			r.appendAuthInvalidationLocked(AuthInvalidationRecord{
+				EventType: InvalidationEventTypeSessionRevoked,
+				EntityID:  id,
+				OrgID:     sess.OrgID,
+				CreatedAt: revokedAt,
+			})
 		}
 	}
 	return ids, nil

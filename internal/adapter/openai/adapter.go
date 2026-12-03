@@ -812,8 +812,13 @@ func (a *Adapter) StreamTextCompletion(ctx context.Context, dep *domain.Deployme
 	go func() {
 		defer resp.Body.Close()
 		defer close(ch)
-		_ = sse.ReadEvents(resp.Body, func(ev sse.Event) error {
-			if ev.Data == "" || ev.Data == "[DONE]" {
+		var sawDone, sawFinish bool
+		readErr := sse.ReadEvents(resp.Body, func(ev sse.Event) error {
+			if ev.Data == "" {
+				return nil
+			}
+			if ev.Data == "[DONE]" {
+				sawDone = true
 				return nil
 			}
 			var raw struct {
@@ -835,6 +840,9 @@ func (a *Adapter) StreamTextCompletion(ctx context.Context, dep *domain.Deployme
 			}
 			choices := make([]domain.CanonicalStreamChoice, len(raw.Choices))
 			for i, c := range raw.Choices {
+				if c.FinishReason != nil && *c.FinishReason != "" {
+					sawFinish = true
+				}
 				delta := domain.CanonicalStreamDelta{Content: c.Text}
 				if c.Delta != nil {
 					delta = *c.Delta
@@ -868,6 +876,11 @@ func (a *Adapter) StreamTextCompletion(ctx context.Context, dep *domain.Deployme
 				return ctx.Err()
 			}
 		})
+		if readErr != nil || adapter.IsIncompleteStreamEOF(ctx, sawDone, sawFinish) {
+			if ctx.Err() == nil {
+				ch <- adapter.TerminalStreamChunk(domain.ProviderOpenAI, readErr)
+			}
+		}
 	}()
 
 	return ch, nil
@@ -1012,13 +1025,15 @@ func (a *Adapter) TranscribeAudio(ctx context.Context, dep *domain.Deployment, r
 func (a *Adapter) GenerateSpeech(ctx context.Context, dep *domain.Deployment, req *domain.CanonicalAudioSpeechRequest) (io.ReadCloser, string, error) {
 	if dep == nil {
 		return nil, "", &domain.GatewayError{
-			StatusCode: http.StatusBadRequest,
-			Type:       domain.ErrorTypeInvalidRequest,
-			Code:       "missing_deployment",
-			Message:    "deployment cannot be nil",
+			StatusCode:            http.StatusBadRequest,
+			Type:                  domain.ErrorTypeInvalidRequest,
+			Code:                  "missing_deployment",
+			Message:               "deployment cannot be nil",
+			DefinitelyNotAccepted: true,
 		}
 	}
 
+	ctx = adapter.StreamingContext(ctx)
 	model := resolveModel(dep, req.ResolvedModel, req.Model)
 
 	bodyMap := map[string]any{
@@ -1046,16 +1061,19 @@ func (a *Adapter) GenerateSpeech(ctx context.Context, dep *domain.Deployment, re
 	if err != nil {
 		return nil, "", err
 	}
+	httpReq.GetBody = nil // Prevent net/http transport from silently replaying non-idempotent POST bodies.
 	setHeaders(httpReq, dep.Credential)
 
 	resp, err := a.client.Do(httpReq)
 	if err != nil {
 		return nil, "", &domain.GatewayError{
-			StatusCode: http.StatusBadGateway,
-			Type:       domain.ErrorTypeUpstream,
-			Code:       "openai_network_error",
-			Message:    err.Error(),
-			Retryable:  true,
+			StatusCode:            http.StatusBadGateway,
+			Type:                  domain.ErrorTypeUpstream,
+			Code:                  "openai_network_error",
+			Message:               err.Error(),
+			Provider:              domain.ProviderOpenAI,
+			Retryable:             true,
+			DefinitelyNotAccepted: network.IsPreDispatchPolicyError(err),
 		}
 	}
 
@@ -1080,10 +1098,11 @@ func (a *Adapter) GenerateSpeech(ctx context.Context, dep *domain.Deployment, re
 func (a *Adapter) GenerateImage(ctx context.Context, dep *domain.Deployment, req *domain.CanonicalImageRequest) (*domain.CanonicalImageResponse, error) {
 	if dep == nil {
 		return nil, &domain.GatewayError{
-			StatusCode: http.StatusBadRequest,
-			Type:       domain.ErrorTypeInvalidRequest,
-			Code:       "missing_deployment",
-			Message:    "deployment cannot be nil",
+			StatusCode:            http.StatusBadRequest,
+			Type:                  domain.ErrorTypeInvalidRequest,
+			Code:                  "missing_deployment",
+			Message:               "deployment cannot be nil",
+			DefinitelyNotAccepted: true,
 		}
 	}
 
@@ -1117,7 +1136,13 @@ func (a *Adapter) GenerateImage(ctx context.Context, dep *domain.Deployment, req
 	contentType := "application/json"
 	if req.Operation == "edit" || req.Operation == "variation" {
 		if len(req.ImageData) == 0 {
-			return nil, &domain.GatewayError{StatusCode: http.StatusBadRequest, Type: domain.ErrorTypeInvalidRequest, Code: "missing_image", Message: "image is required"}
+			return nil, &domain.GatewayError{
+				StatusCode:            http.StatusBadRequest,
+				Type:                  domain.ErrorTypeInvalidRequest,
+				Code:                  "missing_image",
+				Message:               "image is required",
+				DefinitelyNotAccepted: true,
+			}
 		}
 		var body bytes.Buffer
 		writer := multipart.NewWriter(&body)
@@ -1183,17 +1208,20 @@ func (a *Adapter) GenerateImage(ctx context.Context, dep *domain.Deployment, req
 	if err != nil {
 		return nil, err
 	}
+	httpReq.GetBody = nil // Prevent net/http transport from silently replaying non-idempotent POST bodies.
 	setHeaders(httpReq, dep.Credential)
 	httpReq.Header.Set("Content-Type", contentType)
 
 	resp, err := a.client.Do(httpReq)
 	if err != nil {
 		return nil, &domain.GatewayError{
-			StatusCode: http.StatusBadGateway,
-			Type:       domain.ErrorTypeUpstream,
-			Code:       "openai_network_error",
-			Message:    err.Error(),
-			Retryable:  true,
+			StatusCode:            http.StatusBadGateway,
+			Type:                  domain.ErrorTypeUpstream,
+			Code:                  "openai_network_error",
+			Message:               err.Error(),
+			Provider:              domain.ProviderOpenAI,
+			Retryable:             true,
+			DefinitelyNotAccepted: network.IsPreDispatchPolicyError(err),
 		}
 	}
 	defer resp.Body.Close()
@@ -1217,7 +1245,13 @@ func (a *Adapter) GenerateImage(ctx context.Context, dep *domain.Deployment, req
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(respBytes, &rawResp); err != nil {
-		return nil, fmt.Errorf("unmarshal image response: %w", err)
+		return nil, &domain.GatewayError{
+			StatusCode: http.StatusBadGateway,
+			Type:       domain.ErrorTypeUpstream,
+			Code:       "upstream_invalid_response",
+			Message:    fmt.Sprintf("unmarshal image response: %v", err),
+			Provider:   domain.ProviderOpenAI,
+		}
 	}
 
 	items := make([]domain.ImageItem, len(rawResp.Data))

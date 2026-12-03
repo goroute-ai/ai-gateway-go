@@ -348,16 +348,20 @@ func TestMCPHubDispatch(t *testing.T) {
 	defer mockUpstream.Close()
 
 	// Seed MCPServer
+	staticCipher, staticDEK, encErr := vault.EncryptString("test-mcp-static-token")
+	require.NoError(t, encErr)
 	srv := &domain.MCPServer{
-		ID:              "mcp_srv_1",
-		OrgID:           "org_test",
-		Name:            "Enterprise Search",
-		Slug:            "search-engine",
-		ProtocolVersion: domain.MCPProtocolVersion2026,
-		TransportType:   domain.MCPTransportStreamableHTTP,
-		EndpointURL:     mockUpstream.URL,
-		AuthType:        domain.MCPAuthStatic,
-		IsActive:        true,
+		ID:                  "mcp_srv_1",
+		OrgID:               "org_test",
+		Name:                "Enterprise Search",
+		Slug:                "search-engine",
+		ProtocolVersion:     domain.MCPProtocolVersion2026,
+		TransportType:       domain.MCPTransportStreamableHTTP,
+		EndpointURL:         mockUpstream.URL,
+		AuthType:            domain.MCPAuthStatic,
+		EncryptedAuthSecret: staticCipher,
+		EncryptedAuthDEK:    staticDEK,
+		IsActive:            true,
 	}
 	require.NoError(t, repo.CreateMCPServer(ctx, srv))
 

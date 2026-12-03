@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -316,6 +317,7 @@ func (s *GatewayServer) handleAudioSpeech(w http.ResponseWriter, r *http.Request
 		return
 	}
 	raw.RequestID = reqID
+	raw.IdempotencyKey = strings.TrimSpace(r.Header.Get("Idempotency-Key"))
 	raw.Model = strings.TrimSpace(raw.Model)
 	if raw.Model == "" {
 		raw.Model = "tts-1"
@@ -426,6 +428,7 @@ func (s *GatewayServer) handleAudioSpeech(w http.ResponseWriter, r *http.Request
 			safeContentType = mt
 		}
 	}
+	w = newProgressDeadlineWriter(w, s.streamWriteTimeout())
 	w.Header().Set("Content-Type", safeContentType)
 	w.Header().Set("X-Gateway-Provider", string(provider))
 	w.Header().Set("X-Gateway-Cost-Micros", strconv.FormatInt(costMicros, 10))
@@ -439,7 +442,9 @@ func (s *GatewayServer) handleAudioSpeech(w http.ResponseWriter, r *http.Request
 	}
 
 	bytesWritten, copyErr := io.Copy(&flushingResponseWriter{w: w, flusher: flusher}, stream)
+	statusCode := http.StatusOK
 	if copyErr != nil {
+		statusCode = streamAccountingStatusCode(r.Context(), copyErr)
 		logger.WarnContext(r.Context(), "Audio speech stream interrupted",
 			slog.String("component", "audio"),
 			slog.String("request_id", reqID),
@@ -456,7 +461,9 @@ func (s *GatewayServer) handleAudioSpeech(w http.ResponseWriter, r *http.Request
 		if resolvedModel == "" {
 			resolvedModel = raw.Model
 		}
-		if spendErr := s.spendWorker.Record(r.Context(), enrichSpendEventFromContext(r.Context(), domain.SpendEvent{
+		spendCtx, spendCancel := context.WithTimeout(context.WithoutCancel(r.Context()), 2*time.Second)
+		defer spendCancel()
+		if spendErr := s.spendWorker.Record(spendCtx, enrichSpendEventFromContext(r.Context(), domain.SpendEvent{
 			RequestID:               reqID,
 			TraceID:                 traceID,
 			OrgID:                   idCtx.OrgID,
@@ -473,7 +480,8 @@ func (s *GatewayServer) handleAudioSpeech(w http.ResponseWriter, r *http.Request
 			PricingProvenanceSource: provenance,
 			CostMicros:              costMicros,
 			LatencyMs:               latencyMs,
-			StatusCode:              http.StatusOK,
+			StatusCode:              statusCode,
+			IsStream:                true,
 			Modality:                domain.ModalityAudioTTS,
 			ModalityUnits:           map[string]any{"character_count": len(raw.Input)},
 			CreatedAt:               time.Now().UTC(),

@@ -273,13 +273,15 @@ func (s *GatewayServer) handleAnthropicMessages(w http.ResponseWriter, r *http.R
 	}
 
 	costMicros := finops.CalculateCostMicros(gm, resp.Usage)
+	extraAttempts := aggregateAdditionalBillableAttempts(meta)
+	totalCostMicros := costMicros + extraAttempts.costMicros
 	pricingStatus := domain.ResolvePricingStatus(gm)
 
 	quotaSettlement.actualTokensReconciled = true
 	if releaseUsage != nil {
-		releaseUsage(resp.Usage.PromptTokens, resp.Usage.CompletionTokens, costMicros)
+		releaseUsage(resp.Usage.PromptTokens+extraAttempts.promptTokens, resp.Usage.CompletionTokens+extraAttempts.completionTokens, totalCostMicros)
 	} else {
-		releaseQuota(resp.Usage.TotalTokens, -2)
+		releaseQuota(resp.Usage.TotalTokens+extraAttempts.totalTokens, -2)
 	}
 	if _, sanitizeErr := s.evaluateChatOutputGuardrails(r.Context(), w, prc, resp, "messages"); sanitizeErr != nil {
 		domain.WriteAnthropicHTTPError(w, sanitizeErr)
@@ -312,7 +314,7 @@ func (s *GatewayServer) handleAnthropicMessages(w http.ResponseWriter, r *http.R
 
 	w.Header().Set("X-Gateway-Provider", string(resp.Provider))
 	w.Header().Set("X-Gateway-Model", resp.Model)
-	w.Header().Set("X-Gateway-Cost-Micros", strconv.FormatInt(costMicros, 10))
+	w.Header().Set("X-Gateway-Cost-Micros", strconv.FormatInt(totalCostMicros, 10))
 	w.Header().Set("X-Gateway-Pricing-Status", string(pricingStatus))
 	s.emitRoutingTelemetryAndDebugHeaders(w, r, meta)
 	w.Header().Set("Content-Type", "application/json")
@@ -347,6 +349,10 @@ func (s *GatewayServer) handleAnthropicMessages(w http.ResponseWriter, r *http.R
 		Modality:                domain.ModalityChat,
 		CreatedAt:               time.Now().UTC(),
 	}) {
+		return
+	}
+	if err := s.persistAdditionalBillableAttempts(r.Context(), idCtx, reqID, traceID, r.URL.Path, domain.ModalityChat, payload.Model, false, extraAttempts); err != nil {
+		domain.WriteAnthropicHTTPError(w, &domain.GatewayError{StatusCode: http.StatusServiceUnavailable, Type: domain.ErrorTypeServer, Code: errCodeSpendPersistenceUnavailable, Message: errMsgSpendPersistenceUnavailable})
 		return
 	}
 	_ = json.NewEncoder(w).Encode(anthropicResp)
@@ -396,6 +402,7 @@ func (s *GatewayServer) streamAnthropicMessages(
 	}
 	defer streamSession.Close()
 
+	w = newProgressDeadlineWriter(w, s.streamWriteTimeout())
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		domain.WriteAnthropicHTTPError(w, &domain.GatewayError{
@@ -406,6 +413,12 @@ func (s *GatewayServer) streamAnthropicMessages(
 		})
 		return
 	}
+	accounting, accErr := s.requireStreamAccounting(r.Context(), idCtx, reqID, r.URL.Path, chatReq.Model, estTokens)
+	if accErr != nil {
+		domain.WriteAnthropicHTTPError(w, accErr)
+		return
+	}
+	quotaSettlement.streamAccounting = accounting
 
 	startSSE := func() {
 		if streamSession.SSEStarted() {
@@ -450,6 +463,7 @@ func (s *GatewayServer) streamAnthropicMessages(
 		if chunk == nil {
 			return nil
 		}
+		quotaSettlement.recordOutputChunk(chunk)
 		c := cloneSingleStreamChunk(*chunk)
 		for i := range c.Choices {
 			ch := &c.Choices[i]
@@ -489,6 +503,7 @@ func (s *GatewayServer) streamAnthropicMessages(
 	usage, meta, err := s.reliability.ExecuteStream(upstreamCtx, idCtx, chatReq, onChunk, func(dep *domain.Deployment) {
 		winningDep = dep
 		quotaSettlement.selectedDep = dep
+		accounting.Select(dep)
 		setPreStreamSelectedHeaders(w, dep, streamSession.SSEStarted())
 	})
 	flushDeltas, flushErr := streamSession.FlushAll(r.Context(), err)
@@ -587,11 +602,13 @@ func (s *GatewayServer) streamAnthropicMessages(
 		latMs = meta.LatencyMs
 	}
 	costMicros := finops.CalculateCostMicros(gm, finalUsage)
+	extraAttempts := aggregateAdditionalBillableAttempts(meta)
+	totalCostMicros := costMicros + extraAttempts.costMicros
 	quotaSettlement.actualTokensReconciled = true
 	if releaseUsage != nil {
-		releaseUsage(finalUsage.PromptTokens, finalUsage.CompletionTokens, costMicros)
+		releaseUsage(finalUsage.PromptTokens+extraAttempts.promptTokens, finalUsage.CompletionTokens+extraAttempts.completionTokens, totalCostMicros)
 	} else {
-		releaseQuota(totalTokens, -2)
+		releaseQuota(totalTokens+extraAttempts.totalTokens, -2)
 	}
 	logger.SetInferenceMeta(r.Context(), logger.InferenceMeta{
 		Model:            resolvedModel,
@@ -636,6 +653,12 @@ func (s *GatewayServer) streamAnthropicMessages(
 			return
 		}
 	}
+	if err := accounting.Finish(&finalUsage, meta, http.StatusOK, nil); err != nil {
+		_, _ = fmt.Fprintf(w, "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"server_error\",\"message\":\"unable to persist request accounting\"}}\n\n")
+		flusher.Flush()
+		return
+	}
+	_ = s.persistAdditionalBillableAttempts(r.Context(), idCtx, reqID, traceID, r.URL.Path, domain.ModalityChat, chatReq.Model, true, extraAttempts)
 	fmt.Fprintf(w, "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n")
 	fmt.Fprintf(w, "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"stop_sequence\":null},\"usage\":{\"output_tokens\":%d}}\n\n", outputTokens)
 	fmt.Fprintf(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")

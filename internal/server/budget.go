@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
@@ -779,6 +780,10 @@ type postDispatchSettlement struct {
 	reqCtx                 context.Context
 	releaseQuota           func(actualTokens int, overrideCostMicros int64)
 	releaseUsage           func(actualInput, actualOutput int, overrideCostMicros int64)
+	streamAccounting       *streamAccountingTracker
+	partialMu              sync.Mutex
+	partialUsage           *domain.TokenUsage
+	partialOutputRunes     int
 }
 
 func (p *postDispatchSettlement) trackDispatch(ctx context.Context) context.Context {
@@ -786,11 +791,88 @@ func (p *postDispatchSettlement) trackDispatch(ctx context.Context) context.Cont
 	return ctx
 }
 
+func (p *postDispatchSettlement) recordPartialUsage(u *domain.TokenUsage) {
+	if p == nil || u == nil {
+		return
+	}
+	cp := *u
+	p.partialMu.Lock()
+	p.partialUsage = &cp
+	p.partialMu.Unlock()
+}
+
+func (p *postDispatchSettlement) recordOutputChunk(chunk *domain.CanonicalStreamChunk) {
+	if p == nil || chunk == nil {
+		return
+	}
+	if chunk.Usage != nil {
+		p.recordPartialUsage(chunk.Usage)
+	}
+	var runes int
+	for i := range chunk.Choices {
+		d := &chunk.Choices[i].Delta
+		runes += utf8.RuneCountInString(d.Content)
+		runes += utf8.RuneCountInString(d.ReasoningContent)
+		for _, tc := range d.ToolCalls {
+			runes += utf8.RuneCountInString(tc.Function.Name)
+			runes += utf8.RuneCountInString(tc.Function.Arguments)
+		}
+	}
+	if runes > 0 {
+		p.partialMu.Lock()
+		p.partialOutputRunes += runes
+		p.partialMu.Unlock()
+	}
+}
+
+func (p *postDispatchSettlement) effectivePartialUsage() domain.TokenUsage {
+	if p == nil {
+		return domain.TokenUsage{}
+	}
+	p.partialMu.Lock()
+	u := p.partialUsage
+	outRunes := p.partialOutputRunes
+	p.partialMu.Unlock()
+
+	usage := domain.TokenUsage{PromptTokens: p.estTokens}
+	if u != nil {
+		if u.PromptTokens > 0 {
+			usage.PromptTokens = u.PromptTokens
+		}
+		if u.CompletionTokens > 0 {
+			usage.CompletionTokens = u.CompletionTokens
+		}
+		usage.CachedPromptTokens = u.CachedPromptTokens
+		usage.CacheCreationTokens = u.CacheCreationTokens
+		usage.ReasoningTokens = u.ReasoningTokens
+	}
+	if outRunes > 0 {
+		estOut := max((outRunes+3)/4, 1)
+		if estOut > usage.CompletionTokens {
+			usage.CompletionTokens = estOut
+		}
+	}
+	usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
+	return usage
+}
+
+func (s *GatewayServer) estimatePartialCostMicros(orgID, model string, gm *domain.GlobalModel, usage domain.TokenUsage) int64 {
+	if gm != nil {
+		if cost := finops.CalculateCostMicros(gm, usage); cost > 0 {
+			return cost
+		}
+	}
+	return s.estimateInputCostMicros(orgID, model, gm, usage.PromptTokens)
+}
+
 func (s *GatewayServer) settleQuotaOnReturn(p *postDispatchSettlement) {
 	if p == nil || (p.releaseQuota == nil && p.releaseUsage == nil) || p.actualTokensReconciled {
 		return
 	}
 	if p.firstProviderAttempt == nil || p.firstProviderAttempt() == nil {
+		if p.streamAccounting != nil {
+			_ = p.streamAccounting.Finish(nil, p.meta, streamAccountingStatusCode(p.reqCtx, p.dispatchErr), p.dispatchErr)
+		}
 		if p.releaseUsage != nil {
 			p.releaseUsage(-1, -1, -1)
 		} else {
@@ -825,20 +907,28 @@ func (s *GatewayServer) settleQuotaOnReturn(p *postDispatchSettlement) {
 	if p.idCtx != nil {
 		orgID = p.idCtx.OrgID
 	}
-	inputCostMicros := s.estimateInputCostMicros(orgID, p.requestedModel, gm, p.estTokens)
+	partialUsage := p.effectivePartialUsage()
+	partialCostMicros := s.estimatePartialCostMicros(orgID, p.requestedModel, gm, partialUsage)
+	extraAttempts := aggregateAdditionalBillableAttempts(p.meta)
 	if p.releaseUsage != nil {
-		p.releaseUsage(p.estTokens, 0, inputCostMicros)
+		p.releaseUsage(
+			partialUsage.PromptTokens+extraAttempts.promptTokens,
+			partialUsage.CompletionTokens+extraAttempts.completionTokens,
+			partialCostMicros+extraAttempts.costMicros,
+		)
 	} else {
-		p.releaseQuota(p.estTokens, inputCostMicros)
+		p.releaseQuota(partialUsage.TotalTokens+extraAttempts.totalTokens, partialCostMicros+extraAttempts.costMicros)
+	}
+	if len(extraAttempts.items) > 0 {
+		_ = s.persistAdditionalBillableAttempts(p.reqCtx, p.idCtx, p.reqID, p.traceID, p.endpoint, p.modality, p.requestedModel, p.isStream, extraAttempts)
+	}
+
+	statusCode := streamAccountingStatusCode(p.reqCtx, p.dispatchErr)
+	if p.streamAccounting != nil {
+		_ = p.streamAccounting.Finish(&partialUsage, p.meta, statusCode, p.dispatchErr)
 	}
 
 	if s != nil && s.spendWorker != nil && p.idCtx != nil {
-		statusCode := http.StatusBadGateway
-		if (p.reqCtx != nil && errors.Is(p.reqCtx.Err(), context.Canceled)) || errors.Is(p.dispatchErr, context.Canceled) {
-			statusCode = 499
-		} else if gwErr := (*domain.GatewayError)(nil); errors.As(p.dispatchErr, &gwErr) && gwErr.StatusCode > 0 {
-			statusCode = gwErr.StatusCode
-		}
 		settleCtx := context.Background()
 		if p.reqCtx != nil {
 			settleCtx = context.WithoutCancel(p.reqCtx)
@@ -876,18 +966,15 @@ func (s *GatewayServer) settleQuotaOnReturn(p *postDispatchSettlement) {
 			PricingVersion:          pricingVer,
 			PricingStatus:           domain.ResolvePricingStatus(gm),
 			PricingProvenanceSource: provenance,
-			Usage: domain.TokenUsage{
-				PromptTokens: p.estTokens,
-				TotalTokens:  p.estTokens,
-			},
-			CostMicros:        inputCostMicros,
-			LatencyMs:         latMs,
-			TTFTMs:            ttftMs,
-			StatusCode:        statusCode,
-			IsStream:          p.isStream,
-			FallbackAttempted: fb,
-			RetryCount:        retries,
-			CreatedAt:         time.Now().UTC(),
+			Usage:                   partialUsage,
+			CostMicros:              partialCostMicros,
+			LatencyMs:               latMs,
+			TTFTMs:                  ttftMs,
+			StatusCode:              statusCode,
+			IsStream:                p.isStream,
+			FallbackAttempted:       fb,
+			RetryCount:              retries,
+			CreatedAt:               time.Now().UTC(),
 		}))
 	}
 }

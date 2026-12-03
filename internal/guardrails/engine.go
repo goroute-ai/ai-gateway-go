@@ -177,7 +177,8 @@ func (e *Engine) NewStreamRedactor(pol *domain.GuardrailPolicy) *StreamRedactor 
 	return NewStreamRedactor(pol)
 }
 
-// Policy loads the active GuardrailPolicy for orgID, returning a fail-closed error on storage failure.
+// Policy loads the active GuardrailPolicy for orgID, returning a fail-closed error on storage failure
+// or unsupported legacy policy configurations.
 func (e *Engine) Policy(ctx context.Context, orgID string) (*domain.GuardrailPolicy, error) {
 	if e == nil || e.repo == nil || orgID == "" {
 		return nil, policyUnavailableError()
@@ -186,7 +187,22 @@ func (e *Engine) Policy(ctx context.Context, orgID string) (*domain.GuardrailPol
 	if err != nil {
 		return nil, policyUnavailableError()
 	}
+	if err := unsupportedPromptInjectionActionError(pol); err != nil {
+		return nil, err
+	}
 	return pol, nil
+}
+
+func unsupportedPromptInjectionActionError(pol *domain.GuardrailPolicy) *domain.GatewayError {
+	if pol == nil || !pol.EnablePromptInjection || pol.PromptInjectionAction != domain.GuardrailActionRedact {
+		return nil
+	}
+	return &domain.GatewayError{
+		StatusCode: http.StatusBadRequest,
+		Type:       domain.ErrorTypeInvalidRequest,
+		Code:       "unsupported_prompt_injection_action",
+		Message:    "Prompt-injection redaction is not supported; update the organization guardrail policy prompt_injection_action to block or audit",
+	}
 }
 
 func policyUnavailableError() error {
@@ -252,8 +268,19 @@ func checkPromptInjection(pol *domain.GuardrailPolicy, loggingOnly bool, text st
 				promoteOutcomeAction(outcome, domain.GuardrailActionAudit)
 				continue
 			}
+			if action == domain.GuardrailActionRedact {
+				// Fail closed on legacy persisted "redact" policies: prompt injection
+				// cannot be safely redacted in place and must not emit misleading metadata.
+				promoteOutcomeAction(outcome, domain.GuardrailActionBlock)
+				return &domain.GatewayError{
+					StatusCode: http.StatusBadRequest,
+					Type:       domain.ErrorTypeInvalidRequest,
+					Code:       "guardrail_prompt_injection",
+					Message:    fmt.Sprintf("Request blocked by organization security guardrail (prompt injection signature detected: %q; unsupported legacy action \"redact\" fails closed to \"block\" — update prompt_injection_action to \"block\" or \"audit\")", sig),
+				}
+			}
 			promoteOutcomeAction(outcome, action)
-			if action == domain.GuardrailActionBlock {
+			if action != domain.GuardrailActionAudit {
 				return &domain.GatewayError{
 					StatusCode: http.StatusBadRequest,
 					Type:       domain.ErrorTypeInvalidRequest,
@@ -432,6 +459,9 @@ func (e *Engine) EvaluateInputWithPolicy(ctx context.Context, pol *domain.Guardr
 	outcome := &CheckOutcome{}
 	if e == nil || pol == nil || req == nil {
 		return outcome, nil
+	}
+	if err := unsupportedPromptInjectionActionError(pol); err != nil {
+		return outcome, err
 	}
 	loggingOnly := pol.EffectiveMode() == domain.GuardrailModeLoggingOnly
 	useCache := !useUncachedPatterns(ctx)

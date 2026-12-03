@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
+	"github.com/goroute-ai/ai-gateway-go/internal/redaction"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -954,23 +955,27 @@ func (p *PostgresRepository) RecordAuditLog(ctx context.Context, log *domain.Aud
 	if p.pool == nil {
 		return p.mem.RecordAuditLog(ctx, log)
 	}
-	detailsJSON, _ := json.Marshal(log.Details)
+	cp := *log
+	cp.Details = redaction.Map(log.Details)
+	cp.BeforeValue = redaction.Map(log.BeforeValue)
+	cp.AfterValue = redaction.Map(log.AfterValue)
+	detailsJSON, _ := json.Marshal(cp.Details)
 	if len(detailsJSON) == 0 || string(detailsJSON) == "null" {
 		detailsJSON = []byte("{}")
 	}
 	var beforeJSON, afterJSON []byte
-	if log.BeforeValue != nil {
-		beforeJSON, _ = json.Marshal(log.BeforeValue)
+	if cp.BeforeValue != nil {
+		beforeJSON, _ = json.Marshal(cp.BeforeValue)
 	}
-	if log.AfterValue != nil {
-		afterJSON, _ = json.Marshal(log.AfterValue)
+	if cp.AfterValue != nil {
+		afterJSON, _ = json.Marshal(cp.AfterValue)
 	}
 	if _, err := p.pool.Exec(ctx, `INSERT INTO audit_logs (id, org_id, actor_id, action, resource, resource_id, details, before_value, after_value) VALUES ($1, NULLIF($2, ''), $3, $4, $5, $6, $7, $8, $9)`,
-		log.ID, log.OrgID, log.ActorID, log.Action, log.Resource, log.ResourceID, detailsJSON, beforeJSON, afterJSON,
+		cp.ID, cp.OrgID, cp.ActorID, cp.Action, cp.Resource, cp.ResourceID, detailsJSON, beforeJSON, afterJSON,
 	); err != nil {
 		return fmt.Errorf("insert audit log: %w", err)
 	}
-	return p.mem.RecordAuditLog(ctx, log)
+	return p.mem.RecordAuditLog(ctx, &cp)
 }
 
 func (p *PostgresRepository) ListAuditLogs(ctx context.Context, orgID string, limit int) ([]*domain.AuditLog, error) {

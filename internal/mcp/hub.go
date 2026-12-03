@@ -16,6 +16,7 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/auth/upstream"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/guardrails"
+	"github.com/goroute-ai/ai-gateway-go/internal/logger"
 	"github.com/goroute-ai/ai-gateway-go/internal/mcp/spec"
 	"github.com/goroute-ai/ai-gateway-go/internal/observability"
 	"github.com/goroute-ai/ai-gateway-go/internal/ratelimit"
@@ -837,10 +838,24 @@ func (h *Hub) recordMCPGuardrailAudit(
 	if action == "" && evalErr != nil {
 		action = domain.GuardrailActionBlock
 	}
+	safeViolations := make([]string, 0, min(len(violations), 32))
+	for i, v := range violations {
+		if i >= 32 {
+			break
+		}
+		cleaned := logger.ScrubSecrets(strings.TrimSpace(v))
+		if runes := []rune(cleaned); len(runes) > 160 {
+			cleaned = string(runes[:160]) + "..."
+		}
+		if cleaned != "" {
+			safeViolations = append(safeViolations, cleaned)
+		}
+	}
 	h.recordAudit(ctx, idCtx, "guardrail.triggered", resource, resourceID, map[string]any{
-		"action":     action,
-		"violations": violations,
-		"redacted":   redacted,
+		"action":          string(action),
+		"violation_count": len(violations),
+		"violations":      safeViolations,
+		"redacted":        redacted,
 	})
 }
 

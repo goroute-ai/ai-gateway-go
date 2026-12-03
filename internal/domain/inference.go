@@ -296,6 +296,7 @@ type CanonicalStreamChunk struct {
 	Choices           []CanonicalStreamChoice `json:"choices"`
 	Usage             *TokenUsage             `json:"usage,omitempty"`
 	SystemFingerprint string                  `json:"system_fingerprint,omitempty"`
+	Err               error                   `json:"-"`
 }
 
 // CanonicalStreamChoice holds the incremental delta and optional finish reason for a streamed choice.
@@ -410,6 +411,26 @@ type SpendEvent struct {
 	CreatedAt               time.Time      `json:"created_at"`
 }
 
+// BillableAttempt captures immutable per-attempt usage and deployment identity
+// for losing or canceled hedged attempts that consumed billable upstream tokens.
+type BillableAttempt struct {
+	DeploymentID   string       `json:"deployment_id"`
+	DeploymentName string       `json:"deployment_name,omitempty"`
+	Provider       ProviderType `json:"provider"`
+	Model          string       `json:"model"`
+	GlobalModel    *GlobalModel `json:"-"`
+	Usage          TokenUsage   `json:"usage"`
+	LatencyMs      int64        `json:"latency_ms"`
+	Won            bool         `json:"won"`
+	Canceled       bool         `json:"canceled,omitempty"`
+	Error          string       `json:"error,omitempty"`
+}
+
+// HasUsage reports whether the attempt recorded any billable token usage.
+func (a BillableAttempt) HasUsage() bool {
+	return a.Usage.PromptTokens > 0 || a.Usage.CompletionTokens > 0 || a.Usage.TotalTokens > 0
+}
+
 // --- MODERATION ---
 
 // ModerationContentPart represents one multimodal content item in an OpenAI
@@ -517,6 +538,7 @@ type CanonicalImageRequest struct {
 	Style             string             `json:"style,omitempty"`           // "vivid" or "natural"
 	User              string             `json:"user,omitempty"`
 	GoRouteExtensions *GoRouteExtensions `json:"goroute_extensions,omitempty"`
+	IdempotencyKey    string             `json:"-"`
 	Operation         string             `json:"-"` // "edit" or "variation"; empty means generation
 	ImageData         []byte             `json:"-"`
 	ImageFilename     string             `json:"-"`
@@ -578,6 +600,7 @@ type CanonicalAudioSpeechRequest struct {
 	ResponseFormat    string             `json:"response_format,omitempty"` // "mp3", "opus", "aac", "flac", "wav"
 	Speed             float64            `json:"speed,omitempty"`
 	GoRouteExtensions *GoRouteExtensions `json:"goroute_extensions,omitempty"`
+	IdempotencyKey    string             `json:"-"`
 }
 
 // --- FILES & BATCHES ---
