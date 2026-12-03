@@ -1935,6 +1935,9 @@ func (c *Config) validateNetworkSecurity() error {
 			return fmt.Errorf("invalid security.network.outbound_ssrf.blocked_ips %q: must be a valid IP address", ipStr)
 		}
 	}
+	if _, err := ValidateEgressProxyURL(c.Security.Network.OutboundSSRF.EgressProxyURL); err != nil {
+		return fmt.Errorf("invalid security.network.outbound_ssrf.egress_proxy_url: %w", err)
+	}
 	for _, cidr := range c.Security.Network.InboundCaller.AllowedClientCIDRs {
 		if _, _, err := net.ParseCIDR(strings.TrimSpace(cidr)); err != nil {
 			return fmt.Errorf("invalid security.network.inbound_caller.allowed_client_cidrs %q: %w", cidr, err)
@@ -1946,6 +1949,81 @@ func (c *Config) validateNetworkSecurity() error {
 		}
 	}
 	return nil
+}
+
+// ValidateEgressProxyURL parses and validates an optional outbound HTTP/HTTPS egress proxy URL.
+// An empty input returns (nil, nil) to indicate direct dialing without a proxy.
+func ValidateEgressProxyURL(raw string) (*url.URL, error) {
+	if strings.ContainsAny(raw, "\r\n\x00\\") {
+		return nil, errors.New("egress proxy URL must not contain control characters or backslashes")
+	}
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, nil
+	}
+	for _, r := range trimmed {
+		if r < 0x20 || r == 0x7f {
+			return nil, errors.New("egress proxy URL must not contain control characters or backslashes")
+		}
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u == nil {
+		return nil, fmt.Errorf("malformed URL: %w", err)
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	if scheme != "http" && scheme != "https" {
+		return nil, fmt.Errorf("unsupported scheme %q (must be http or https)", u.Scheme)
+	}
+	host := strings.TrimRight(strings.ToLower(strings.TrimSpace(u.Hostname())), ".")
+	if host == "" {
+		return nil, errors.New("proxy URL must include a non-empty host")
+	}
+	if err := validateProxyHostPort(u); err != nil {
+		return nil, err
+	}
+	if u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
+		return nil, errors.New("proxy URL must not contain a path, query, or fragment")
+	}
+	if isForbiddenProxyMetadataHost(host) {
+		return nil, fmt.Errorf("proxy host %q targets a forbidden cloud metadata address", host)
+	}
+	return u, nil
+}
+
+func validateProxyHostPort(u *url.URL) error {
+	rawHost := u.Host
+	if strings.HasSuffix(rawHost, ":") {
+		return errors.New("proxy URL contains an empty port")
+	}
+	portStr := u.Port()
+	if portStr == "" {
+		return nil
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port < 1 || port > 65535 {
+		return fmt.Errorf("invalid port %q (must be 1-65535)", portStr)
+	}
+	return nil
+}
+
+func isForbiddenProxyMetadataHost(host string) bool {
+	switch host {
+	case "metadata.google.internal", "metadata", "instance-data", "metadata.azure.internal":
+		return true
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return false
+	}
+	if v4 := ip.To4(); v4 != nil {
+		ip = v4
+	}
+	for _, blocked := range []string{"169.254.169.254", "fd00:ec2::254", "169.254.170.2", "169.254.170.23", "100.100.100.200"} {
+		if ip.Equal(net.ParseIP(blocked)) {
+			return true
+		}
+	}
+	return false
 }
 
 func validateNonDevAllowedPrivateCIDR(raw string, ipNet *net.IPNet, env string) error {

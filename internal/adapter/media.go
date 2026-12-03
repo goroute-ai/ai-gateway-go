@@ -101,7 +101,7 @@ func FetchRemoteDataURIWithPolicy(ctx context.Context, client *http.Client, poli
 		client = network.NewHTTPClient(policy)
 	} else {
 		cloned := *client
-		cloned.Transport = network.WrapTransport(policy, cloned.Transport)
+		cloned.Transport = network.SafeTransportForPolicy(policy, cloned.Transport)
 		baseCheck := cloned.CheckRedirect
 		cloned.CheckRedirect = network.WrapCheckRedirect(policy, func(req *http.Request, via []*http.Request) error {
 			if err := validateStrictMediaPort(policy, req.URL); err != nil {

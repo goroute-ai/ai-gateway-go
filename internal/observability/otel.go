@@ -158,7 +158,7 @@ func (rt *TelemetryRuntime) initTraceProvider(
 		}
 		exp, err := otlptracehttp.New(ctx,
 			otlptracehttp.WithEndpointURL(endpoint),
-			otlptracehttp.WithHTTPClient(network.NewHTTPClient(policy)),
+			otlptracehttp.WithHTTPClient(network.NewNoRedirectHTTPClient(policy)),
 			otlptracehttp.WithHeaders(headers),
 		)
 		if err != nil {
@@ -206,7 +206,7 @@ func (rt *TelemetryRuntime) initMeterProvider(
 		}
 		exp, err := otlpmetrichttp.New(ctx,
 			otlpmetrichttp.WithEndpointURL(endpoint),
-			otlpmetrichttp.WithHTTPClient(network.NewHTTPClient(policy)),
+			otlpmetrichttp.WithHTTPClient(network.NewNoRedirectHTTPClient(policy)),
 			otlpmetrichttp.WithHeaders(headers),
 		)
 		if err != nil {
@@ -253,7 +253,7 @@ func (rt *TelemetryRuntime) initLoggerProvider(
 		}
 		exp, err := otlploghttp.New(ctx,
 			otlploghttp.WithEndpointURL(endpoint),
-			otlploghttp.WithHTTPClient(network.NewHTTPClient(policy)),
+			otlploghttp.WithHTTPClient(network.NewNoRedirectHTTPClient(policy)),
 			otlploghttp.WithHeaders(headers),
 		)
 		if err != nil {

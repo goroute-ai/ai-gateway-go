@@ -11,13 +11,17 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/config"
 )
 
+// Sentinel errors returned by outbound network policy checks and transports.
 var (
-	ErrBlockedScheme         = errors.New("network: scheme is forbidden by outbound policy")
-	ErrInsecureHTTPBlocked   = errors.New("network: insecure HTTP scheme is forbidden (allow_insecure_http is false)")
-	ErrPrivateNetworkBlocked = errors.New("network: private/local network address is forbidden by SSRF policy")
-	ErrCloudMetadataBlocked  = errors.New("network: cloud metadata service address is strictly forbidden")
-	ErrBlockedIP             = errors.New("network: destination IP is in the forbidden list")
-	ErrTooManyRedirects      = errors.New("network: maximum allowed redirect limit exceeded")
+	ErrBlockedScheme              = errors.New("network: scheme is forbidden by outbound policy")
+	ErrInsecureHTTPBlocked        = errors.New("network: insecure HTTP scheme is forbidden (allow_insecure_http is false)")
+	ErrPrivateNetworkBlocked      = errors.New("network: private/local network address is forbidden by SSRF policy")
+	ErrCloudMetadataBlocked       = errors.New("network: cloud metadata service address is strictly forbidden")
+	ErrBlockedIP                  = errors.New("network: destination IP is in the forbidden list")
+	ErrTooManyRedirects           = errors.New("network: maximum allowed redirect limit exceeded")
+	ErrInvalidEgressProxy         = errors.New("network: invalid egress proxy URL")
+	ErrCrossOriginRedirectBlocked = errors.New("network: cross-origin redirect is forbidden for non-GET/HEAD requests")
+	ErrUnsupportedProxyTarget     = errors.New("network: destination cannot be safely routed through egress proxy")
 )
 
 var (
@@ -69,6 +73,7 @@ type Policy struct {
 
 	allowedLoopbackOrigins map[string]struct{}
 	allowedLoopbackPorts   map[string]struct{}
+	egressProxyURL         *url.URL
 
 	// allowCloudMetadata is unexported and may ONLY be enabled via NewAmbientIAMPolicy
 	// when the caller has explicitly opted into AllowAmbientCloudIAM == true.
@@ -77,6 +82,10 @@ type Policy struct {
 
 // NewPolicy constructs an active network security policy from configuration.
 func NewPolicy(cfg config.OutboundSSRFConfig) (*Policy, error) {
+	proxyURL, err := config.ValidateEgressProxyURL(cfg.EgressProxyURL)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidEgressProxy, err)
+	}
 	p := &Policy{
 		AllowPrivateNetworks: cfg.AllowPrivateNetworks,
 		AllowInsecureHTTP:    cfg.AllowInsecureHTTP,
@@ -85,6 +94,7 @@ func NewPolicy(cfg config.OutboundSSRFConfig) (*Policy, error) {
 		DialTimeout:          cfg.DialTimeout,
 		MaxRedirects:         cfg.MaxRedirects,
 		EgressProxyURL:       strings.TrimSpace(cfg.EgressProxyURL),
+		egressProxyURL:       proxyURL,
 	}
 
 	if p.DialTimeout <= 0 {
@@ -438,5 +448,51 @@ func (p *Policy) ValidateIP(ip net.IP) error {
 		}
 	}
 
+	return nil
+}
+
+// EgressProxyParsedURL validates and returns the parsed egress proxy URL configured on p.
+// Returns (nil, nil) when direct dialing is configured (no egress proxy).
+func (p *Policy) EgressProxyParsedURL() (*url.URL, error) {
+	if p == nil || strings.TrimSpace(p.EgressProxyURL) == "" {
+		return nil, nil
+	}
+	if p.egressProxyURL != nil && strings.TrimSpace(p.EgressProxyURL) == p.egressProxyURL.String() {
+		u := *p.egressProxyURL
+		return &u, nil
+	}
+	u, err := config.ValidateEgressProxyURL(p.EgressProxyURL)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidEgressProxy, err)
+	}
+	return u, nil
+}
+
+// ValidateProxyIP checks whether a resolved egress proxy IP is safe to dial.
+// Explicitly configured corporate/loopback proxies are permitted, while cloud metadata,
+// multicast, unspecified, and explicitly blocked IPs remain strictly forbidden.
+func (p *Policy) ValidateProxyIP(ip net.IP) error {
+	if ip == nil {
+		return errors.New("network: nil proxy IP")
+	}
+	cleanIP := ip
+	if unmapped := ip.To4(); unmapped != nil {
+		cleanIP = unmapped
+	}
+	if cleanIP.Equal(metadataIPv4) || cleanIP.Equal(metadataIPv6) || cleanIP.Equal(ecsIPv4A) || cleanIP.Equal(ecsIPv4B) || cleanIP.Equal(alibabaMetadataIPv4) {
+		return ErrCloudMetadataBlocked
+	}
+	if cleanIP.IsMulticast() || cleanIP.IsUnspecified() {
+		return fmt.Errorf("%w: proxy IP %s is multicast or unspecified", ErrPrivateNetworkBlocked, cleanIP.String())
+	}
+	for _, blocked := range p.BlockedIPs {
+		target := blocked
+		if unmapped := blocked.To4(); unmapped != nil {
+			target = unmapped
+		}
+		if cleanIP.Equal(target) {
+			return ErrBlockedIP
+		}
+	}
 	return nil
 }

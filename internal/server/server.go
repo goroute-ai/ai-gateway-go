@@ -292,7 +292,10 @@ func New(cfg *config.Config, repo storage.Repository, redisFabric *storage.Redis
 	}
 	respCache := cache.NewResponseCacheFromConfig(cfg.Cache, cacheRedis, semanticEmbedFn)
 
-	protoDeps := buildMCPAndA2ASubsystem(cfg, repo, redisFabric, netPolicy, authDeps.vault, authDeps.rbac, limiter, guardrailsEng, spendWorker, routingDeps.relMgr)
+	protoDeps, err := buildMCPAndA2ASubsystem(cfg, repo, redisFabric, netPolicy, authDeps.vault, authDeps.rbac, limiter, guardrailsEng, spendWorker, routingDeps.relMgr)
+	if err != nil {
+		return cleanupOnErr(err)
+	}
 	protoDeps.mcpHub.SetInstruments(telemetryRuntime.Instruments())
 	protoDeps.a2aRouter.SetInstruments(telemetryRuntime.Instruments())
 
@@ -1027,7 +1030,7 @@ func buildMCPAndA2ASubsystem(
 	guardrailsEng *guardrails.Engine,
 	spendWorker *finops.SpendWorker,
 	relMgr *router.ReliabilityManager,
-) *serverProtocolDeps {
+) (*serverProtocolDeps, error) {
 	mcpDispatcher := mcp.NewTransportDispatcher(netPolicy, redisFabric, cfg.MCP.AllowStdioServers)
 	mcpAuthResolver := mcp.NewAuthResolver(vault, netPolicy)
 	mcpAuthResolver.SetTokenCache(upstream.NewDistributedTokenCache(redisFabric, upstream.DistributedTokenCacheConfig{
@@ -1073,7 +1076,7 @@ func buildMCPAndA2ASubsystem(
 	a2aRouter.SetGuardrails(guardrailsEng)
 	a2aStreamSub := a2a.NewStreamSubscriber(repo, redisFabric)
 	a2aPublisher := a2a.NewStreamPublisher(repo, redisFabric, cfg.A2A.StreamPublishInterval)
-	a2aPushPolicy, _ := network.NewPolicy(config.OutboundSSRFConfig{
+	a2aPushPolicy, err := network.NewPolicy(config.OutboundSSRFConfig{
 		AllowPrivateNetworks: false,
 		AllowLoopbackHTTP:    false,
 		AllowInsecureHTTP:    false,
@@ -1083,6 +1086,9 @@ func buildMCPAndA2ASubsystem(
 		MaxRedirects:         0,
 		EgressProxyURL:       cfg.Security.Network.OutboundSSRF.EgressProxyURL,
 	})
+	if err != nil {
+		return nil, fmt.Errorf("invalid outbound a2a push security policy: %w", err)
+	}
 	a2aOutboxWorker := a2a.NewOutboxWorker(repo, a2aPushPolicy, cfg.A2A.MaxPushRetries, 200*time.Millisecond)
 	a2aBridge := a2a.NewOpenAIBridge(a2aRouter, a2aStreamSub, repo, rbac)
 	toolOrchestrator := orchestrator.NewToolLoopOrchestrator(relMgr, mcpHub, orchestrator.DefaultBudgetPolicy())
@@ -1096,7 +1102,7 @@ func buildMCPAndA2ASubsystem(
 		a2aOutboxWorker:  a2aOutboxWorker,
 		a2aBridge:        a2aBridge,
 		toolOrchestrator: toolOrchestrator,
-	}
+	}, nil
 }
 
 func (s *GatewayServer) setupRoutes() {
