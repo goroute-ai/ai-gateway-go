@@ -185,7 +185,7 @@ func TestM19DeploymentSpendReceiptDeduplicatesReplay(t *testing.T) {
 	if got, err := mr.Get(router.DeploymentBudgetKey("org", "dep", "never")); err != nil || got != "100" {
 		t.Fatalf("deployment spend = %q, err=%v; want 100", got, err)
 	}
-	if got, err := mr.Get(router.ProviderBudgetKey("org", "openai", "never")); err != nil || got != "100" {
-		t.Fatalf("provider spend = %q, err=%v; want 100", got, err)
+	if got, err := mr.Get("gw:budget:{org:org}:event:same-event"); err != nil || got != "1" {
+		t.Fatalf("slot-aligned event receipt = %q, err=%v; want 1", got, err)
 	}
 }

@@ -263,7 +263,7 @@ func (t *DeploymentBudgetTracker) RecordSpendEvent(ctx context.Context, eventID,
 	}
 	budgetKeys := append([]string(nil), keys...)
 	if eventID != "" {
-		keys = append(keys, "gw:budget:"+orgID+":event:"+eventID)
+		keys = append(keys, fmt.Sprintf("gw:budget:%s:event:%s", orgClusterHashTag(orgID), eventID))
 	}
 	args = append(args, eventID)
 
