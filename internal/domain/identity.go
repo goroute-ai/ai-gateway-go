@@ -538,7 +538,7 @@ func CheckAllowlist3State(keyAllowlist, teamAllowlist []string, target string) b
 // from AccessGroupRules / Unified AccessGroups.
 //
 // Security invariant:
-//   - If the most-specific scope (scopes[0], typically VirtualKey) is explicitly empty ([]string{}),
+//   - If any governing scope (Key, Project, or Team) is explicitly empty ([]string{}),
 //     it acts as an authoritative DenyAll that overrides dynamic Access Group grants.
 //   - Otherwise, the first non-nil scope governs; if it does not match target, dynamicGrants are
 //     checked as an additive union.
@@ -555,11 +555,6 @@ func CheckAllowlist3StateHierarchy(
 		}
 	}
 
-	// Explicit DenyAll on the most-specific scope (VirtualKey) always wins over dynamic grants.
-	if len(scopes) > 0 && scopes[0] != nil && len(scopes[0]) == 0 {
-		return false
-	}
-
 	staticChecked := false
 	for _, scope := range scopes {
 		if scope == nil {
@@ -567,8 +562,8 @@ func CheckAllowlist3StateHierarchy(
 		}
 		staticChecked = true
 		if len(scope) == 0 {
-			// Non-key DenyAll (e.g., Team/Project DenyAll): dynamic grants may still additively grant.
-			break
+			// Explicit DenyAll at Key, Project, or Team scope always wins over dynamic grants.
+			return false
 		}
 		for _, item := range scope {
 			if matchFn(item, target) {
