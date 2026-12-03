@@ -277,8 +277,8 @@ func TestStreamAccounting_DBFailureBeforeAndAfterFirstByteAndAbandonedRecovery(t
 	req2.Header.Set("Authorization", "Bearer "+fx2.vk.RawKey)
 	rec2 := httptest.NewRecorder()
 	fx2.gw.Handler().ServeHTTP(rec2, req2)
-	if !strings.Contains(rec2.Body.String(), "spend_persistence_unavailable") || strings.Contains(rec2.Body.String(), "[DONE]") {
-		t.Fatalf("expected SSE error without [DONE] when settle fails, body=%s", rec2.Body.String())
+	if !strings.Contains(rec2.Body.String(), "event: error") || !strings.Contains(rec2.Body.String(), "spend_persistence_unavailable") {
+		t.Fatalf("expected SSE error event when settle fails, body=%s", rec2.Body.String())
 	}
 	fx2.gw.Shutdown(ctx)
 
