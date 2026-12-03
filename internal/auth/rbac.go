@@ -186,6 +186,20 @@ func rbacBWCacheKey(orgID string) string {
 	return "gw:rbac:bw:" + orgID
 }
 
+// MatchAllowedEndpoints reports whether path matches any exact or wildcard-suffix entry in allowed.
+// An empty or nil allowlist fails closed and returns false.
+func MatchAllowedEndpoints(allowed []string, path string) bool {
+	for _, pattern := range allowed {
+		if pattern == "*" || pattern == path {
+			return true
+		}
+		if prefix, ok := strings.CutSuffix(pattern, "*"); ok && strings.HasPrefix(path, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 // AuthorizeEndpoint checks whether the authenticated Virtual Key is permitted to call the HTTP endpoint path.
 func (e *RBACEngine) AuthorizeEndpoint(idCtx *domain.IdentityContext, path string) error {
 	if idCtx == nil {
@@ -196,16 +210,8 @@ func (e *RBACEngine) AuthorizeEndpoint(idCtx *domain.IdentityContext, path strin
 			Message:    "No identity context present on request",
 		}
 	}
-	for _, pattern := range idCtx.AllowedEndpoints {
-		if pattern == "*" || pattern == path {
-			return nil
-		}
-		if strings.HasSuffix(pattern, "*") {
-			prefix := strings.TrimSuffix(pattern, "*")
-			if strings.HasPrefix(path, prefix) {
-				return nil
-			}
-		}
+	if MatchAllowedEndpoints(idCtx.AllowedEndpoints, path) {
+		return nil
 	}
 	return &domain.GatewayError{
 		StatusCode: http.StatusForbidden,
@@ -213,6 +219,56 @@ func (e *RBACEngine) AuthorizeEndpoint(idCtx *domain.IdentityContext, path strin
 		Code:       "endpoint_not_allowed",
 		Message:    fmt.Sprintf("Virtual key %s is not permitted to access endpoint %s", idCtx.KeyPrefix, path),
 	}
+}
+
+func isSelfIdentityOperatorRoute(method, path string) bool {
+	if path == "/auth/me" {
+		return method == http.MethodGet || method == http.MethodHead || method == http.MethodOptions
+	}
+	return path == "/auth/logout" && method == http.MethodPost
+}
+
+func isReadOnlyHTTPMethod(method string) bool {
+	return method == http.MethodGet || method == http.MethodHead || method == http.MethodOptions
+}
+
+// AuthorizeOperatorEndpoint enforces virtual-key endpoint allowlists and read-only HTTP method restrictions
+// on Control Plane, auth, and self-service routes. Non-virtual-key operators (master key, OIDC JWT, sessions)
+// carry a nil EndpointPolicy and are unaffected.
+func AuthorizeOperatorEndpoint(op *domain.OperatorContext, method, path string) *domain.GatewayError {
+	if op == nil || op.EndpointPolicy == nil {
+		return nil
+	}
+	// Self-identity and logout remain permitted for authenticated virtual-key operators so Web UI
+	// console unlock (/auth/me) and sign-out (/auth/logout) continue to work with management/read_only keys.
+	if isSelfIdentityOperatorRoute(method, path) {
+		return nil
+	}
+	// Un-narrowed management keys (retaining full /admin/v1/* or * scope) retain /v1/self/* access;
+	// narrowed management keys (e.g. ["/admin/v1/keys"] or []) must match the target path explicitly.
+	isSelfPath := path == "/v1/self" || strings.HasPrefix(path, "/v1/self/")
+	allowed := MatchAllowedEndpoints(op.EndpointPolicy.AllowedEndpoints, path)
+	if !allowed && isSelfPath && op.EndpointPolicy.KeyType == domain.KeyTypeManagement &&
+		MatchAllowedEndpoints(op.EndpointPolicy.AllowedEndpoints, "/admin/v1/*") {
+		allowed = true
+	}
+	if !allowed {
+		return &domain.GatewayError{
+			StatusCode: http.StatusForbidden,
+			Type:       domain.ErrorTypePermission,
+			Code:       "endpoint_not_allowed",
+			Message:    fmt.Sprintf("Virtual key %s is not permitted to access endpoint %s", op.EndpointPolicy.KeyPrefix, path),
+		}
+	}
+	if op.EndpointPolicy.KeyType == domain.KeyTypeReadOnly && !isReadOnlyHTTPMethod(method) {
+		return &domain.GatewayError{
+			StatusCode: http.StatusForbidden,
+			Type:       domain.ErrorTypePermission,
+			Code:       "read_only_role",
+			Message:    "Read-only virtual key cannot invoke mutating HTTP method " + method,
+		}
+	}
+	return nil
 }
 
 // AuthorizeRequestedModel verifies Virtual Key, Project, Team Member, Team, and dynamic access group model allowlists

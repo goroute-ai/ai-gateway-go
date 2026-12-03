@@ -296,6 +296,10 @@ func AdminControlPlaneMiddleware(svc *Service) func(http.Handler) http.Handler {
 					return
 				}
 			}
+			if epErr := AuthorizeOperatorEndpoint(op, r.Method, r.URL.Path); epErr != nil {
+				domain.WriteHTTPError(w, epErr)
+				return
+			}
 			if op != nil {
 				writeDeprecatedKeyHeaders(w, op.DeprecatedKeyRevokeAt)
 			}
@@ -335,6 +339,10 @@ func SelfServiceMiddleware(svc *Service) func(http.Handler) http.Handler {
 					domain.WriteHTTPError(w, err)
 					return
 				}
+			}
+			if epErr := AuthorizeOperatorEndpoint(op, r.Method, r.URL.Path); epErr != nil {
+				domain.WriteHTTPError(w, epErr)
+				return
 			}
 			if op != nil {
 				writeDeprecatedKeyHeaders(w, op.DeprecatedKeyRevokeAt)

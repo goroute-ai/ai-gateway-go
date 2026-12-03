@@ -181,23 +181,25 @@ func TestAdminCredentials_LoopbackRBAC_HeaderValidation_AndRedaction(t *testing.
 	// Create org_admin and org_viewer virtual keys for RBAC testing
 	orgAdminKey := "sk-gw-org-admin-sec-key-1234567890"
 	require.NoError(t, repo.CreateVirtualKey(ctx, &domain.VirtualKey{
-		ID:        "vk-org-admin",
-		OrgID:     org.ID,
-		Name:      "org-admin-vk",
-		KeyPrefix: orgAdminKey[:14],
-		KeyHash:   auth.HashKey(orgAdminKey),
-		Role:      domain.RoleOrgAdmin,
-		IsActive:  true,
+		ID:               "vk-org-admin",
+		OrgID:            org.ID,
+		Name:             "org-admin-vk",
+		KeyPrefix:        orgAdminKey[:14],
+		KeyHash:          auth.HashKey(orgAdminKey),
+		Role:             domain.RoleOrgAdmin,
+		AllowedEndpoints: []string{"/admin/v1/*"},
+		IsActive:         true,
 	}))
 	orgViewerKey := "sk-gw-org-viewer-sec-key-123456789"
 	require.NoError(t, repo.CreateVirtualKey(ctx, &domain.VirtualKey{
-		ID:        "vk-org-viewer",
-		OrgID:     org.ID,
-		Name:      "org-viewer-vk",
-		KeyPrefix: orgViewerKey[:14],
-		KeyHash:   auth.HashKey(orgViewerKey),
-		Role:      domain.RoleOrgViewer,
-		IsActive:  true,
+		ID:               "vk-org-viewer",
+		OrgID:            org.ID,
+		Name:             "org-viewer-vk",
+		KeyPrefix:        orgViewerKey[:14],
+		KeyHash:          auth.HashKey(orgViewerKey),
+		Role:             domain.RoleOrgViewer,
+		AllowedEndpoints: []string{"/admin/v1/*"},
+		IsActive:         true,
 	}))
 
 	cfg := config.Default()

@@ -675,6 +675,7 @@ func (s *GatewayServer) handleAdminListUsers(w http.ResponseWriter, r *http.Requ
 func (s *GatewayServer) handleAdminIssueKey(w http.ResponseWriter, r *http.Request) {
 	var payload struct {
 		domain.VirtualKey
+		AllowedEndpoints  optionalStringSlice `json:"allowed_endpoints"`
 		AllowedMCPServers optionalStringSlice `json:"allowed_mcp_servers"`
 		AllowedA2AAgents  optionalStringSlice `json:"allowed_a2a_agents"`
 		AllowedClientApps optionalStringSlice `json:"allowed_client_apps"`
@@ -685,6 +686,11 @@ func (s *GatewayServer) handleAdminIssueKey(w http.ResponseWriter, r *http.Reque
 	}
 	req := payload.VirtualKey
 	issueOpts := auth.IssueVirtualKeyOptions{}
+	if payload.AllowedEndpoints.Set {
+		req.AllowedEndpoints = payload.AllowedEndpoints.Value
+	} else {
+		req.AllowedEndpoints = nil
+	}
 	if payload.AllowedMCPServers.Set {
 		req.AllowedMCPServers = payload.AllowedMCPServers.Value
 		issueOpts.InheritMCPServers = payload.AllowedMCPServers.Value == nil
@@ -769,12 +775,28 @@ func (s *GatewayServer) handleAdminIssueKey(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
-	if req.Role == domain.RolePlatformAdmin && op.Role != domain.OperatorRolePlatformAdmin {
+	if req.KeyType != "" && !auth.IsValidKeyType(req.KeyType) {
+		domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: 400, Type: domain.ErrorTypeInvalidRequest, Code: "invalid_key_type", Message: fmt.Sprintf("unsupported key_type %q", req.KeyType)})
+		return
+	}
+	// Prevent team_admin omitted endpoints on default/service_account keys from silently widening to ["*"].
+	if op.Role == domain.OperatorRoleTeamAdmin && req.AllowedEndpoints == nil {
+		normKT := auth.NormalizeKeyType(req.KeyType)
+		if normKT == domain.KeyTypeDefault || normKT == domain.KeyTypeServiceAccount {
+			req.AllowedEndpoints = append([]string(nil), domain.DefaultAllowedEndpoints...)
+		}
+	}
+	// Evaluate authorization against the post-preset effective virtual key so presets cannot escalate role or endpoints.
+	effective := auth.PreviewKeyTypePreset(&req)
+	if effective.AllowedEndpoints == nil {
+		effective.AllowedEndpoints = []string{"*"}
+	}
+	if effective.Role == domain.RolePlatformAdmin && op.Role != domain.OperatorRolePlatformAdmin {
 		domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: 403, Type: domain.ErrorTypePermission, Code: "platform_admin_required", Message: "Only platform_admin can issue platform_admin keys"})
 		return
 	}
 	if op.Role == domain.OperatorRoleTeamAdmin {
-		if req.CanImpersonate {
+		if effective.CanImpersonate {
 			domain.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusForbidden,
 				Type:       domain.ErrorTypePermission,
@@ -783,7 +805,7 @@ func (s *GatewayServer) handleAdminIssueKey(w http.ResponseWriter, r *http.Reque
 			})
 			return
 		}
-		if hasDisallowedTeamAdminEndpoint(req.AllowedEndpoints) {
+		if hasDisallowedTeamAdminEndpoint(effective.AllowedEndpoints) {
 			domain.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusForbidden,
 				Type:       domain.ErrorTypePermission,
@@ -792,16 +814,16 @@ func (s *GatewayServer) handleAdminIssueKey(w http.ResponseWriter, r *http.Reque
 			})
 			return
 		}
-		if isPrivilegedOrgOrPlatformRole(req.Role) {
+		if isPrivilegedOrgOrPlatformRole(effective.Role) {
 			domain.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusForbidden,
 				Type:       domain.ErrorTypePermission,
 				Code:       "insufficient_permissions",
-				Message:    fmt.Sprintf("team_admin cannot issue virtual keys with role %q", req.Role),
+				Message:    fmt.Sprintf("team_admin cannot issue virtual keys with role %q", effective.Role),
 			})
 			return
 		}
-		if !s.validateTeamAdminKeyTargetUser(r.Context(), w, op, req.OrgID, req.UserID) {
+		if !s.validateTeamAdminKeyTargetUser(r.Context(), w, op, req.OrgID, effective.UserID) {
 			return
 		}
 		if req.MaxBudgetMicros > 0 {
@@ -809,10 +831,6 @@ func (s *GatewayServer) handleAdminIssueKey(w http.ResponseWriter, r *http.Reque
 				return
 			}
 		}
-	}
-	if req.KeyType != "" && !auth.IsValidKeyType(req.KeyType) {
-		domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: 400, Type: domain.ErrorTypeInvalidRequest, Code: "invalid_key_type", Message: fmt.Sprintf("unsupported key_type %q", req.KeyType)})
-		return
 	}
 	if req.RotationIntervalSec < 0 {
 		domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: 400, Type: domain.ErrorTypeInvalidRequest, Code: "invalid_rotation_interval", Message: "rotation_interval_sec cannot be negative"})

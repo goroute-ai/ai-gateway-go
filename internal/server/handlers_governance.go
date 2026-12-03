@@ -1524,16 +1524,16 @@ func (s *GatewayServer) handleSelfCreateKey(w http.ResponseWriter, r *http.Reque
 		domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusBadRequest, Type: domain.ErrorTypeInvalidRequest, Code: "invalid_limits", Message: "Budgets, rate limits, and rotation interval cannot be negative"})
 		return
 	}
-	keyType := req.KeyType
-	if keyType == "" {
+	keyType := auth.NormalizeKeyType(req.KeyType)
+	if req.KeyType == "" {
 		keyType = domain.KeyTypeLLMAPI
 	}
-	if keyType != domain.KeyTypeLLMAPI && keyType != domain.KeyTypeReadOnly {
+	if keyType != domain.KeyTypeLLMAPI {
 		domain.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusForbidden,
 			Type:       domain.ErrorTypePermission,
 			Code:       "key_type_not_allowed",
-			Message:    "Self-service keys only permit key_type \"llm_api\" or \"read_only\"",
+			Message:    "Self-service keys only permit key_type \"llm_api\"",
 		})
 		return
 	}
