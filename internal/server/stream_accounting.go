@@ -16,7 +16,13 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 )
 
-const streamAccountingOpTimeout = 2 * time.Second
+const (
+	streamAccountingOpTimeout        = 2 * time.Second
+	streamAccountingStaleAge         = 5 * time.Minute
+	streamAccountingPruneInterval    = 15 * time.Minute
+	streamAccountingTerminalRetain   = 7 * 24 * time.Hour
+	streamAccountingAbandonedErrCode = "stream_accounting_abandoned"
+)
 
 type streamAccountingTracker struct {
 	server    *GatewayServer
@@ -65,26 +71,49 @@ func (s *GatewayServer) streamAccountingRecoveryLoop(ctx context.Context) {
 	s.recoverAbandonedStreamAccounting(ctx)
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
+	pruneTicker := time.NewTicker(streamAccountingPruneInterval)
+	defer pruneTicker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
 			s.recoverAbandonedStreamAccounting(ctx)
+		case <-pruneTicker.C:
+			s.pruneTerminalStreamAccountingSessions(ctx)
 		}
 	}
 }
 
-func (s *GatewayServer) recoverAbandonedStreamAccounting(ctx context.Context) {
+func (s *GatewayServer) pruneTerminalStreamAccountingSessions(ctx context.Context) {
 	repo, ok := s.repo.(storage.StreamAccountingRepository)
 	if !ok || repo == nil {
 		return
 	}
 	opCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	sessions, err := repo.RecoverAbandonedStreamAccounting(opCtx, time.Now().UTC().Add(-5*time.Minute), 100)
+	if _, err := repo.PruneTerminalStreamAccountingSessionsBefore(opCtx, time.Now().UTC().Add(-streamAccountingTerminalRetain)); err != nil && ctx.Err() == nil {
+		logger.WarnContext(ctx, "stream accounting retention prune failed", "component", "finops", "error", err)
+	}
+}
+
+func (s *GatewayServer) recoverAbandonedStreamAccounting(ctx context.Context) {
+	s.recoverAbandonedStreamAccountingBefore(ctx, time.Now().UTC().Add(-streamAccountingStaleAge))
+}
+
+func (s *GatewayServer) recoverAbandonedStreamAccountingBefore(ctx context.Context, olderThan time.Time) {
+	repo, ok := s.repo.(storage.StreamAccountingRepository)
+	if !ok || repo == nil {
+		return
+	}
+	opCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	// Claim stale sessions while keeping status='request_started' (advancing updated_at as a lease),
+	// enqueue the idempotent recovery SpendEvent FIRST, and only then transition to 'abandoned'.
+	// If the process crashes or enqueue fails before marking abandoned, the next sweep retries safely.
+	sessions, err := repo.ClaimStaleStreamAccountingSessions(opCtx, olderThan, 100)
 	if err != nil {
-		logger.WarnContext(ctx, "stream accounting abandonment recovery failed", "component", "finops", "error", err)
+		logger.WarnContext(ctx, "stream accounting abandonment claim failed", "component", "finops", "error", err)
 		return
 	}
 	for _, session := range sessions {
@@ -95,6 +124,10 @@ func (s *GatewayServer) recoverAbandonedStreamAccounting(ctx context.Context) {
 		costMicros := session.CostMicros
 		if costMicros <= 0 && session.ReservationTokens > 0 {
 			costMicros = s.estimateInputCostMicros(session.OrgID, session.RequestedModel, nil, session.ReservationTokens)
+		}
+		pricingStatus := domain.PricingStatusVerified
+		if costMicros <= 0 {
+			pricingStatus = domain.PricingStatusUnrecorded
 		}
 		event := domain.SpendEvent{
 			ID:             "stream-accounting-recovery:" + session.RequestID,
@@ -107,15 +140,26 @@ func (s *GatewayServer) recoverAbandonedStreamAccounting(ctx context.Context) {
 			RequestedModel: session.RequestedModel,
 			Provider:       session.Provider,
 			DeploymentID:   session.WinningDeploymentID,
+			PricingStatus:  pricingStatus,
 			Usage:          usage,
 			CostMicros:     costMicros,
 			StatusCode:     http.StatusServiceUnavailable,
 			IsStream:       true,
-			ErrorMessage:   "stream_accounting_abandoned",
+			ErrorMessage:   streamAccountingAbandonedErrCode,
 			CreatedAt:      time.Now().UTC(),
 		}
 		if err := s.spendWorker.Record(opCtx, event); err != nil {
-			logger.ErrorContext(ctx, "failed to persist abandoned stream accounting event", "component", "finops", "request_id", session.RequestID, "error", err)
+			logger.ErrorContext(ctx, "failed to persist abandoned stream accounting event; leaving session open for retry", "component", "finops", "request_id", session.RequestID, "error", err)
+			continue
+		}
+		abandoned := *session
+		abandoned.Status = domain.StreamAccountingAbandoned
+		abandoned.Usage = usage
+		abandoned.CostMicros = costMicros
+		abandoned.StatusCode = http.StatusServiceUnavailable
+		abandoned.ErrorCode = streamAccountingAbandonedErrCode
+		if err := repo.SettleStreamAccounting(opCtx, &abandoned); err != nil {
+			logger.WarnContext(ctx, "failed to mark recovered stream accounting session abandoned", "component", "finops", "request_id", session.RequestID, "error", err)
 			continue
 		}
 		if s.collector != nil {
@@ -133,6 +177,7 @@ func (s *GatewayServer) recoverAbandonedStreamAccounting(ctx context.Context) {
 			"request_id", session.RequestID,
 			"reservation_tokens", session.ReservationTokens,
 			"cost_micros", costMicros,
+			"pricing_status", pricingStatus,
 		)
 	}
 }

@@ -160,12 +160,31 @@ func (p *PostgresRepository) UpsertAuthInvalidationCursor(ctx context.Context, r
 	return nil
 }
 
-// PruneAuthInvalidationEventsBefore deletes retained invalidation log rows older than before.
+// PruneStaleAuthInvalidationCursorsBefore deletes inactive replica cursors not updated since before.
+func (p *PostgresRepository) PruneStaleAuthInvalidationCursorsBefore(ctx context.Context, before time.Time) (int64, error) {
+	if p.pool == nil {
+		return p.mem.PruneStaleAuthInvalidationCursorsBefore(ctx, before)
+	}
+	tag, err := p.pool.Exec(ctx, `DELETE FROM auth_invalidation_cursors WHERE updated_at < $1`, before.UTC())
+	if err != nil {
+		return 0, fmt.Errorf("prune stale auth invalidation cursors: %w", err)
+	}
+	return tag.RowsAffected(), nil
+}
+
+// PruneAuthInvalidationEventsBefore deletes retained invalidation log rows older than before
+// while preserving events still needed by active replay cursors.
 func (p *PostgresRepository) PruneAuthInvalidationEventsBefore(ctx context.Context, before time.Time) (int64, error) {
 	if p.pool == nil {
 		return p.mem.PruneAuthInvalidationEventsBefore(ctx, before)
 	}
-	tag, err := p.pool.Exec(ctx, `DELETE FROM auth_invalidation_events WHERE created_at < $1`, before.UTC())
+	tag, err := p.pool.Exec(ctx, `
+		DELETE FROM auth_invalidation_events
+		WHERE created_at < $1
+		  AND (
+			NOT EXISTS (SELECT 1 FROM auth_invalidation_cursors)
+			OR seq <= (SELECT MIN(last_seq) FROM auth_invalidation_cursors)
+		  )`, before.UTC())
 	if err != nil {
 		return 0, fmt.Errorf("prune auth invalidation events: %w", err)
 	}

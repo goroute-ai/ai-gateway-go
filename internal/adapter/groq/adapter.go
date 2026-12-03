@@ -825,7 +825,7 @@ func (a *Adapter) StreamTextCompletion(ctx context.Context, dep *domain.Deployme
 			}
 			return nil
 		})
-		if readErr != nil || (!sawDone && !sawFinish && ctx.Err() == nil) {
+		if readErr != nil || adapter.IsIncompleteStreamEOF(ctx, sawDone, sawFinish) {
 			if ctx.Err() == nil {
 				ch <- adapter.TerminalStreamChunk(domain.ProviderGroq, readErr)
 			}

@@ -284,6 +284,7 @@ type ProvidersConfig struct {
 	StreamFirstTokenTimeout time.Duration `yaml:"stream_first_token_timeout" json:"stream_first_token_timeout"`
 	StreamIdleTimeout       time.Duration `yaml:"stream_idle_timeout" json:"stream_idle_timeout"`
 	StreamTotalTimeout      time.Duration `yaml:"stream_total_timeout" json:"stream_total_timeout"`
+	RequireStreamDone       bool          `yaml:"require_stream_done" json:"require_stream_done"`
 	MaxIdleConns            int           `yaml:"max_idle_conns" json:"max_idle_conns"`
 	MaxIdleConnsPerHost     int           `yaml:"max_idle_conns_per_host" json:"max_idle_conns_per_host"`
 }
@@ -1161,7 +1162,9 @@ func (c *Config) applyObservabilityAndHealthEnvOverrides() {
 
 	// Upstream provider streaming timeout env overrides.
 	envDuration("GATEWAY_PROVIDERS_STREAM_FIRST_TOKEN_TIMEOUT", &c.Providers.StreamFirstTokenTimeout)
+	envDuration("GATEWAY_PROVIDERS_STREAM_IDLE_TIMEOUT", &c.Providers.StreamIdleTimeout)
 	envDuration("GATEWAY_PROVIDERS_STREAM_TOTAL_TIMEOUT", &c.Providers.StreamTotalTimeout)
+	envBool("GATEWAY_PROVIDERS_REQUIRE_STREAM_DONE", &c.Providers.RequireStreamDone)
 }
 
 func (c *Config) applyAuthEnvOverrides() {

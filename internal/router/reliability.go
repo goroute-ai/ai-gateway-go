@@ -115,6 +115,7 @@ type ReliabilityManager struct {
 	hedgeDrainWG            sync.WaitGroup
 	streamFirstTokenTimeout time.Duration
 	streamTotalTimeout      time.Duration
+	requireStreamDone       bool
 }
 
 // NewReliabilityManager constructs the Stage 2 execution orchestrator coordinating filtering,
@@ -758,20 +759,35 @@ func (rm *ReliabilityManager) SetStreamTimeouts(firstTokenTimeout, totalTimeout 
 	rm.mu.Unlock()
 }
 
-func (rm *ReliabilityManager) streamTimeouts() (firstToken, total time.Duration) {
+// SetRequireStreamDone configures whether legacy SSE completion streams require
+// an explicit [DONE] sentinel before EOF.
+func (rm *ReliabilityManager) SetRequireStreamDone(required bool) {
 	if rm == nil {
-		return 0, 0
+		return
+	}
+	rm.mu.Lock()
+	rm.requireStreamDone = required
+	rm.mu.Unlock()
+}
+
+func (rm *ReliabilityManager) streamTimeouts() (firstToken, total time.Duration, requireDone bool) {
+	if rm == nil {
+		return 0, 0, false
 	}
 	rm.mu.Lock()
 	firstToken = rm.streamFirstTokenTimeout
 	total = rm.streamTotalTimeout
+	requireDone = rm.requireStreamDone
 	rm.mu.Unlock()
-	return firstToken, total
+	return firstToken, total, requireDone
 }
 
 func (rm *ReliabilityManager) withStreamDeploymentTimeouts(ctx context.Context, dep *domain.Deployment) (context.Context, context.CancelFunc) {
 	ctx = network.WithStreamingRequest(ctx)
-	firstToken, total := rm.streamTimeouts()
+	firstToken, total, requireDone := rm.streamTimeouts()
+	if requireDone {
+		ctx = adapter.WithRequireStreamDone(ctx, true)
+	}
 	var depTimeout time.Duration
 	if dep != nil && dep.TimeoutMs > 0 {
 		depTimeout = time.Duration(dep.TimeoutMs) * time.Millisecond

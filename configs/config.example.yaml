@@ -426,6 +426,7 @@ providers:
   stream_first_token_timeout: 0s # Optional explicit first-token wait limit for streams (0 = inherit response_header_timeout / deployment timeout)
   stream_idle_timeout: 2m      # Maximum gap between upstream stream chunks
   stream_total_timeout: 0s     # Optional absolute total lifetime cap for progressing streams (0 = unlimited while progressing)
+  require_stream_done: false   # When true, legacy completion SSE streams require an explicit [DONE] sentinel before EOF
   max_idle_conns: 256          # Retained idle provider connections across all hosts
   max_idle_conns_per_host: 16  # Retained idle connections per provider host
 

@@ -69,3 +69,55 @@ func TestMemoryStreamAccountingLifecycleAndRecovery(t *testing.T) {
 		t.Fatalf("expected abandoned status, got %+v err=%v", stored, err)
 	}
 }
+
+func TestMemoryStreamAccountingClaimLeaseAndPrune(t *testing.T) {
+	ctx := t.Context()
+	repo := NewMemoryRepository()
+
+	settled := &domain.StreamAccountingSession{
+		RequestID:         "req-stream-settled-prune",
+		OrgID:             "org-stream",
+		Endpoint:          "/v1/chat/completions",
+		RequestedModel:    "gpt-4.1-mini",
+		ReservationTokens: 20,
+		Status:            domain.StreamAccountingSettled,
+	}
+	if err := repo.StartStreamAccounting(ctx, settled); err != nil {
+		t.Fatalf("StartStreamAccounting settled: %v", err)
+	}
+	settled.Status = domain.StreamAccountingSettled
+	if err := repo.SettleStreamAccounting(ctx, settled); err != nil {
+		t.Fatalf("SettleStreamAccounting: %v", err)
+	}
+
+	staleClaim := &domain.StreamAccountingSession{
+		RequestID:         "req-stream-claim-lease",
+		OrgID:             "org-stream",
+		Endpoint:          "/v1/chat/completions",
+		RequestedModel:    "gpt-4.1-mini",
+		ReservationTokens: 25,
+	}
+	if err := repo.StartStreamAccounting(ctx, staleClaim); err != nil {
+		t.Fatalf("StartStreamAccounting staleClaim: %v", err)
+	}
+	claimed, err := repo.ClaimStaleStreamAccountingSessions(ctx, time.Now().UTC().Add(time.Hour), 10)
+	if err != nil || len(claimed) != 1 || claimed[0].RequestID != staleClaim.RequestID {
+		t.Fatalf("expected 1 claimed stale session, got %+v err=%v", claimed, err)
+	}
+	stillOpen, err := repo.GetStreamAccounting(ctx, staleClaim.RequestID)
+	if err != nil || stillOpen.Status != domain.StreamAccountingStarted {
+		t.Fatalf("expected claimed session to remain request_started until settled, got %+v err=%v", stillOpen, err)
+	}
+	secondClaim, err := repo.ClaimStaleStreamAccountingSessions(ctx, time.Now().UTC().Add(-time.Second), 10)
+	if err != nil || len(secondClaim) != 0 {
+		t.Fatalf("expected fresh claim lease to block duplicate claim, got %+v err=%v", secondClaim, err)
+	}
+
+	pruned, err := repo.PruneTerminalStreamAccountingSessionsBefore(ctx, time.Now().UTC().Add(time.Hour))
+	if err != nil || pruned != 1 {
+		t.Fatalf("expected 1 terminal session pruned, got pruned=%d err=%v", pruned, err)
+	}
+	if _, err := repo.GetStreamAccounting(ctx, staleClaim.RequestID); err != nil {
+		t.Fatalf("expected active request_started session retained after prune, err=%v", err)
+	}
+}

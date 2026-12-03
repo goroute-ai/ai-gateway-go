@@ -146,6 +146,52 @@ func (p *PostgresRepository) GetStreamAccounting(ctx context.Context, requestID 
 	return session, err
 }
 
+// ClaimStaleStreamAccountingSessions leases stale request_started sessions by advancing updated_at
+// under FOR UPDATE SKIP LOCKED while keeping status='request_started' until spend recovery persists.
+func (p *PostgresRepository) ClaimStaleStreamAccountingSessions(ctx context.Context, olderThan time.Time, limit int) ([]*domain.StreamAccountingSession, error) {
+	if p.pool == nil {
+		return p.mem.ClaimStaleStreamAccountingSessions(ctx, olderThan, limit)
+	}
+	if limit <= 0 {
+		limit = 100
+	}
+	tx, err := p.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	rows, err := tx.Query(ctx, `SELECT `+streamAccountingSelectCols+` FROM stream_accounting_sessions
+		WHERE status='request_started' AND updated_at <= $1 ORDER BY updated_at ASC LIMIT $2 FOR UPDATE SKIP LOCKED`, olderThan.UTC(), limit)
+	if err != nil {
+		return nil, err
+	}
+	var sessions []*domain.StreamAccountingSession
+	for rows.Next() {
+		session, scanErr := scanStreamAccountingSession(rows)
+		if scanErr != nil {
+			rows.Close()
+			return nil, scanErr
+		}
+		sessions = append(sessions, session)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+	now := time.Now().UTC()
+	for _, session := range sessions {
+		session.UpdatedAt = now
+		if _, err := tx.Exec(ctx, `UPDATE stream_accounting_sessions SET updated_at=$2 WHERE request_id=$1 AND status='request_started'`, session.RequestID, now); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return sessions, nil
+}
+
 // RecoverAbandonedStreamAccounting claims stale request_started sessions and marks them abandoned.
 func (p *PostgresRepository) RecoverAbandonedStreamAccounting(ctx context.Context, olderThan time.Time, limit int) ([]*domain.StreamAccountingSession, error) {
 	if p.pool == nil {
@@ -192,4 +238,19 @@ func (p *PostgresRepository) RecoverAbandonedStreamAccounting(ctx context.Contex
 		return nil, err
 	}
 	return sessions, nil
+}
+
+// PruneTerminalStreamAccountingSessionsBefore deletes settled or abandoned sessions older than before.
+func (p *PostgresRepository) PruneTerminalStreamAccountingSessionsBefore(ctx context.Context, before time.Time) (int64, error) {
+	if p.pool == nil {
+		return p.mem.PruneTerminalStreamAccountingSessionsBefore(ctx, before)
+	}
+	tag, err := p.pool.Exec(ctx, `
+		DELETE FROM stream_accounting_sessions
+		WHERE status IN ('request_settled', 'abandoned')
+		  AND COALESCE(settled_at, updated_at) < $1`, before.UTC())
+	if err != nil {
+		return 0, fmt.Errorf("prune stream accounting sessions: %w", err)
+	}
+	return tag.RowsAffected(), nil
 }

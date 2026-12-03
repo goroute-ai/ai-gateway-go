@@ -67,6 +67,7 @@ type Service struct {
 	replicaID                   string
 	invalidationCursorInit      bool
 	invalidationCursor          int64
+	invalidationLastCursorTouch time.Time
 	invalidationStarted         atomic.Bool
 	invalidationCaughtUp        atomic.Bool
 	pubsubConnected             atomic.Bool

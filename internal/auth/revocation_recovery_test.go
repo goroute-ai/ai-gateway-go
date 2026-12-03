@@ -198,25 +198,121 @@ func TestRevocation_DurableReplayRetentionGapClearsL1AndBumpsCacheEpoch(t *testi
 		t.Fatalf("warm auth: %v", err)
 	}
 
-	// Revoke directly via repo (simulating another replica while this replica was offline), then prune log.
+	// Revoke directly via repo (simulating another replica while this replica was offline),
+	// then simulate retention expiry after this replica's stale cursor was pruned while
+	// another active replica moved past the event.
 	if err := repo.RevokeVirtualKeyWithActor(ctx, vk.ID, "admin"); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := repo.PruneStaleAuthInvalidationCursorsBefore(ctx, time.Now().UTC().Add(time.Hour)); err != nil {
+		t.Fatalf("prune stale cursors: %v", err)
+	}
 	pruned, err := repo.PruneAuthInvalidationEventsBefore(ctx, time.Now().UTC().Add(time.Hour))
 	if err != nil || pruned == 0 {
-		t.Fatalf("expected invalidation events to be pruned, pruned=%d err=%v", pruned, err)
+		t.Fatalf("expected invalidation events to be pruned after stale cursor cleanup, pruned=%d err=%v", pruned, err)
 	}
 
 	// Re-sync detects retention gap, clears L1, and bumps shared gw:auth:cache_epoch.
+	beforeEpoch, _ := mr.Get("gw:auth:cache_epoch")
 	if err := svc.SyncInvalidationsOnce(ctx); err != nil {
 		t.Fatalf("gap recovery sync: %v", err)
 	}
 	epochVal, err := mr.Get("gw:auth:cache_epoch")
-	if err != nil || epochVal != "1" {
-		t.Fatalf("expected gw:auth:cache_epoch=1 after retention gap, got %q (err=%v)", epochVal, err)
+	if err != nil || epochVal == "" || epochVal == beforeEpoch {
+		t.Fatalf("expected gw:auth:cache_epoch to advance after retention gap, got %q -> %q (err=%v)", beforeEpoch, epochVal, err)
 	}
 	if _, err := svc.AuthenticateVirtualKey(ctx, vk.RawKey); err == nil {
 		t.Fatal("expected revoked key to be rejected after retention gap recovery cleared L1 and bumped L2 epoch")
+	}
+}
+
+func TestRevocation_ColdReplicaBumpsSharedEpochAgainstStaleL2(t *testing.T) {
+	ctx := t.Context()
+	mr := miniredis.RunT(t)
+	rf := storage.NewRedisFabric(mr.Addr(), "", 0)
+	defer rf.Client().Close()
+
+	repo := storage.NewMemoryRepository()
+	if err := repo.CreateOrganization(ctx, &domain.Organization{ID: "org-cold", Name: "Cold Org", IsActive: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Warm L2 using replica A at initial epoch 0.
+	svcA := auth.NewService(repo, rf, "master-key", time.Minute, 5*time.Minute)
+	svcA.SetReplicaID("replica-a")
+	if err := svcA.SyncInvalidationsOnce(ctx); err != nil {
+		t.Fatalf("svcA initial sync: %v", err)
+	}
+	vk, err := svcA.IssueVirtualKey(ctx, &domain.VirtualKey{OrgID: "org-cold", Name: "cold-key"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svcA.AuthenticateVirtualKey(ctx, vk.RawKey); err != nil {
+		t.Fatalf("svcA warm auth: %v", err)
+	}
+	staleL2Key := "gw:auth:key:v3:0:" + vk.KeyHash
+	if !mr.Exists(staleL2Key) {
+		t.Fatalf("expected L2 key %q to exist before revocation", staleL2Key)
+	}
+
+	// Revoke in authoritative storage without clearing Redis L2 (simulating Redis outage during revoke).
+	if err := repo.RevokeVirtualKeyWithActor(ctx, vk.ID, "admin"); err != nil {
+		t.Fatal(err)
+	}
+
+	// A freshly started replica with no persisted cursor must bump gw:auth:cache_epoch
+	// before trusting Redis L2 so the stale entry cannot survive restart.
+	coldSvc := auth.NewService(repo, rf, "master-key", time.Minute, 5*time.Minute)
+	coldSvc.SetReplicaID("replica-cold-restart")
+	if err := coldSvc.SyncInvalidationsOnce(ctx); err != nil {
+		t.Fatalf("coldSvc initial sync: %v", err)
+	}
+	epochVal, err := mr.Get("gw:auth:cache_epoch")
+	if err != nil || epochVal == "" || epochVal == "0" {
+		t.Fatalf("expected cold replica init to bump gw:auth:cache_epoch, got %q (err=%v)", epochVal, err)
+	}
+	if _, err := coldSvc.AuthenticateVirtualKey(ctx, vk.RawKey); err == nil {
+		t.Fatal("expected cold replica to reject revoked key despite stale Redis L2 entry")
+	}
+}
+
+func TestRevocation_CursorSafePruningAndStaleCursorCleanup(t *testing.T) {
+	ctx := t.Context()
+	repo := storage.NewMemoryRepository()
+
+	if err := repo.UpsertAuthInvalidationCursor(ctx, "replica-lagging", 0); err != nil {
+		t.Fatal(err)
+	}
+	seq, err := repo.AppendAuthInvalidationEvent(ctx, storage.AuthInvalidationRecord{
+		EventType: storage.InvalidationEventTypeKey,
+		EntityID:  "vk-prune",
+		KeyHash:   "hash-prune",
+		CreatedAt: time.Now().UTC().Add(-48 * time.Hour),
+	})
+	if err != nil || seq != 1 {
+		t.Fatalf("AppendAuthInvalidationEvent: seq=%d err=%v", seq, err)
+	}
+
+	// While an active cursor is at seq 0, pruning must preserve seq 1.
+	pruned, err := repo.PruneAuthInvalidationEventsBefore(ctx, time.Now().UTC().Add(-24*time.Hour))
+	if err != nil {
+		t.Fatalf("PruneAuthInvalidationEventsBefore: %v", err)
+	}
+	if pruned != 0 {
+		t.Fatalf("expected 0 pruned while active cursor lags behind event, got %d", pruned)
+	}
+
+	// Once the dead cursor ages out and is pruned, old events are safely pruned.
+	svc := auth.NewService(repo, nil, "master-key", time.Minute, 5*time.Minute)
+	if err := svc.PruneInvalidationHistoryOnce(ctx, time.Now().UTC().Add(time.Hour), time.Now().UTC().Add(-24*time.Hour)); err != nil {
+		t.Fatalf("PruneInvalidationHistoryOnce: %v", err)
+	}
+	events, _, _, err := repo.ListAuthInvalidationEventsAfter(ctx, 0, 10)
+	if err != nil {
+		t.Fatalf("ListAuthInvalidationEventsAfter: %v", err)
+	}
+	if len(events) != 0 {
+		t.Fatalf("expected aged event pruned after stale cursor removal, got %+v", events)
 	}
 }
 

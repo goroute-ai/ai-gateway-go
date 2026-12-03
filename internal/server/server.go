@@ -272,6 +272,7 @@ func New(cfg *config.Config, repo storage.Repository, redisFabric *storage.Redis
 	routingDeps.relMgr.SetTracer(tracer)
 	routingDeps.relMgr.SetCaptureContent(telemetryRuntime.CaptureContent())
 	routingDeps.relMgr.SetStreamTimeouts(cfg.Providers.StreamFirstTokenTimeout, cfg.Providers.StreamTotalTimeout)
+	routingDeps.relMgr.SetRequireStreamDone(cfg.Providers.RequireStreamDone)
 	routingDeps.relMgr.SetCostCalculator(func(gm *domain.GlobalModel, usage *domain.TokenUsage) int64 {
 		if gm == nil || usage == nil {
 			return 0

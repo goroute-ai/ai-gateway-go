@@ -198,6 +198,7 @@ type AuthInvalidationRepository interface {
 	ListAuthInvalidationEventsAfter(ctx context.Context, afterSeq int64, limit int) (events []AuthInvalidationRecord, minAvailableSeq int64, latestSeq int64, err error)
 	GetAuthInvalidationCursor(ctx context.Context, replicaID string) (int64, bool, error)
 	UpsertAuthInvalidationCursor(ctx context.Context, replicaID string, lastSeq int64) error
+	PruneStaleAuthInvalidationCursorsBefore(ctx context.Context, before time.Time) (int64, error)
 	PruneAuthInvalidationEventsBefore(ctx context.Context, before time.Time) (int64, error)
 }
 
@@ -207,7 +208,9 @@ type StreamAccountingRepository interface {
 	UpdateStreamAccounting(ctx context.Context, session *domain.StreamAccountingSession) error
 	SettleStreamAccounting(ctx context.Context, session *domain.StreamAccountingSession) error
 	GetStreamAccounting(ctx context.Context, requestID string) (*domain.StreamAccountingSession, error)
+	ClaimStaleStreamAccountingSessions(ctx context.Context, olderThan time.Time, limit int) ([]*domain.StreamAccountingSession, error)
 	RecoverAbandonedStreamAccounting(ctx context.Context, olderThan time.Time, limit int) ([]*domain.StreamAccountingSession, error)
+	PruneTerminalStreamAccountingSessionsBefore(ctx context.Context, before time.Time) (int64, error)
 }
 
 // TeamMembershipBulkSyncRepository transactionally upserts and removes team memberships in one operation.

@@ -299,3 +299,65 @@ func TestStreamAccounting_DBFailureBeforeAndAfterFirstByteAndAbandonedRecovery(t
 	}
 	fx3.gw.Shutdown(ctx)
 }
+
+type failingOutboxRepo struct {
+	*storage.MemoryRepository
+	failEnqueue bool
+}
+
+func (r *failingOutboxRepo) EnqueueSpendEvent(ctx context.Context, ev domain.SpendEvent) error {
+	if r.failEnqueue {
+		return errors.New("spend outbox unavailable")
+	}
+	return r.MemoryRepository.EnqueueSpendEvent(ctx, ev)
+}
+
+func TestStreamAccounting_RecoveryEnqueuesBeforeMarkingAbandoned(t *testing.T) {
+	ctx := t.Context()
+	mem := storage.NewMemoryRepository()
+	failRepo := &failingOutboxRepo{MemoryRepository: mem, failEnqueue: true}
+	fx := setupStreamAccountingFixture(t, failRepo, mem, "http://127.0.0.1:1", 0)
+
+	session := &domain.StreamAccountingSession{
+		RequestID:         "req-recover-atomic",
+		OrgID:             fx.org.ID,
+		VirtualKeyID:      fx.vk.ID,
+		Endpoint:          "/v1/chat/completions",
+		RequestedModel:    "unpriced-stream-model",
+		ReservationTokens: 120,
+		CostMicros:        0,
+	}
+	if err := mem.StartStreamAccounting(ctx, session); err != nil {
+		t.Fatal(err)
+	}
+	// Backdate UpdatedAt so ClaimStaleStreamAccountingSessions picks it up.
+	stale, err := mem.ClaimStaleStreamAccountingSessions(ctx, time.Now().UTC().Add(time.Hour), 10)
+	if err != nil || len(stale) != 1 {
+		t.Fatalf("setup claim check failed: %+v err=%v", stale, err)
+	}
+	// Force stale age via helper sweep against a future cutoff by calling recover with direct repo state:
+	// First attempt fails spend enqueue -> session MUST remain request_started.
+	fx.gw.recoverAbandonedStreamAccountingBefore(ctx, time.Now().UTC().Add(time.Hour))
+	afterFail, err := mem.GetStreamAccounting(ctx, session.RequestID)
+	if err != nil || afterFail.Status != domain.StreamAccountingStarted {
+		t.Fatalf("expected session to remain request_started when spend enqueue fails, got %+v err=%v", afterFail, err)
+	}
+
+	// Second attempt succeeds -> spend event enqueued with PricingStatusUnrecorded, then marked abandoned.
+	failRepo.failEnqueue = false
+	fx.gw.recoverAbandonedStreamAccountingBefore(ctx, time.Now().UTC().Add(time.Hour))
+	afterOK, err := mem.GetStreamAccounting(ctx, session.RequestID)
+	if err != nil || afterOK.Status != domain.StreamAccountingAbandoned {
+		t.Fatalf("expected session marked abandoned after spend enqueue succeeded, got %+v err=%v", afterOK, err)
+	}
+	shutdownCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	fx.gw.Shutdown(shutdownCtx)
+	logs, err := mem.ListSpendLogs(ctx, fx.org.ID, 10)
+	if err != nil || len(logs) != 1 {
+		t.Fatalf("expected 1 delivered recovery spend log, got %d err=%v", len(logs), err)
+	}
+	if logs[0].ID != "stream-accounting-recovery:"+session.RequestID || logs[0].PricingStatus != domain.PricingStatusUnrecorded {
+		t.Fatalf("unexpected recovery spend log: %+v", logs[0])
+	}
+}

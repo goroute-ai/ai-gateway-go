@@ -97,18 +97,49 @@ func (r *MemoryRepository) UpsertAuthInvalidationCursor(_ context.Context, repli
 	if cur, ok := r.authInvalidationCursors[replicaID]; !ok || lastSeq > cur {
 		r.authInvalidationCursors[replicaID] = lastSeq
 	}
+	if r.authInvalidationCursorUpdatedAt == nil {
+		r.authInvalidationCursorUpdatedAt = make(map[string]time.Time)
+	}
+	r.authInvalidationCursorUpdatedAt[replicaID] = time.Now().UTC()
 	return nil
 }
 
-// PruneAuthInvalidationEventsBefore deletes retained invalidation events older than before.
+// PruneStaleAuthInvalidationCursorsBefore deletes inactive replica cursors not updated since before.
+func (r *MemoryRepository) PruneStaleAuthInvalidationCursorsBefore(_ context.Context, before time.Time) (int64, error) {
+	cutoff := before.UTC()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var removed int64
+	for replicaID := range r.authInvalidationCursors {
+		updatedAt := r.authInvalidationCursorUpdatedAt[replicaID]
+		if updatedAt.Before(cutoff) {
+			delete(r.authInvalidationCursors, replicaID)
+			delete(r.authInvalidationCursorUpdatedAt, replicaID)
+			removed++
+		}
+	}
+	return removed, nil
+}
+
+// PruneAuthInvalidationEventsBefore deletes retained invalidation events older than before
+// while preserving any events still needed by active replay cursors.
 func (r *MemoryRepository) PruneAuthInvalidationEventsBefore(_ context.Context, before time.Time) (int64, error) {
 	cutoff := before.UTC()
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	hasCursors := len(r.authInvalidationCursors) > 0
+	var minCursorSeq int64
+	first := true
+	for _, seq := range r.authInvalidationCursors {
+		if first || seq < minCursorSeq {
+			minCursorSeq = seq
+			first = false
+		}
+	}
 	kept := r.authInvalidationEvents[:0]
 	var removed int64
 	for _, ev := range r.authInvalidationEvents {
-		if ev.CreatedAt.Before(cutoff) {
+		if ev.CreatedAt.Before(cutoff) && (!hasCursors || ev.Seq <= minCursorSeq) {
 			removed++
 			continue
 		}

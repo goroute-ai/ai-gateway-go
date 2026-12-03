@@ -29,9 +29,18 @@ const (
 	invalidationReplayBatchSize     = 500
 	invalidationReconnectMinBackoff = 100 * time.Millisecond
 	invalidationReconnectMaxBackoff = 5 * time.Second
+	invalidationCursorHeartbeat     = time.Minute
+	invalidationPruneInterval       = 5 * time.Minute
+	invalidationCursorRetention     = 24 * time.Hour
+	invalidationEventRetention      = 24 * time.Hour
 )
 
 func defaultReplicaID() string {
+	for _, envKey := range []string{"GATEWAY_REPLICA_ID", "POD_NAME"} {
+		if configured := strings.TrimSpace(os.Getenv(envKey)); configured != "" {
+			return configured
+		}
+	}
 	host, _ := os.Hostname()
 	if host != "" {
 		return host + "-" + uuid.NewString()
@@ -723,6 +732,15 @@ func (s *Service) initInvalidationCursorLocked(ctx context.Context, invRepo stor
 		if lErr != nil {
 			return lErr
 		}
+		// A cold or freshly restarted replica with no persisted cursor cannot know
+		// whether Redis L2 still contains entries written before a prior Redis outage.
+		// Bump the shared auth cache epoch before persisting its cursor so stale L2
+		// entries cannot survive replica restarts.
+		if s.redis != nil && latestSeq > 0 {
+			if err := s.bumpAuthCacheEpoch(ctx); err != nil {
+				return err
+			}
+		}
 		if uErr := invRepo.UpsertAuthInvalidationCursor(ctx, s.replicaID, latestSeq); uErr != nil {
 			return uErr
 		}
@@ -730,6 +748,7 @@ func (s *Service) initInvalidationCursorLocked(ctx context.Context, invRepo stor
 		s.negCache.Clear()
 		s.invalidationCursor = latestSeq
 		s.invalidationCursorInit = true
+		s.invalidationLastCursorTouch = s.now()
 		return nil
 	}
 	s.invalidationCursor = savedSeq
@@ -737,7 +756,22 @@ func (s *Service) initInvalidationCursorLocked(ctx context.Context, invRepo stor
 	return nil
 }
 
+func (s *Service) touchInvalidationCursorLocked(ctx context.Context, invRepo storage.AuthInvalidationRepository) error {
+	now := s.now()
+	if !s.invalidationLastCursorTouch.IsZero() && now.Sub(s.invalidationLastCursorTouch) < invalidationCursorHeartbeat {
+		return nil
+	}
+	if err := invRepo.UpsertAuthInvalidationCursor(ctx, s.replicaID, s.invalidationCursor); err != nil {
+		return err
+	}
+	s.invalidationLastCursorTouch = now
+	return nil
+}
+
 func (s *Service) replayInvalidationLogLocked(ctx context.Context, invRepo storage.AuthInvalidationRepository) error {
+	if err := s.touchInvalidationCursorLocked(ctx, invRepo); err != nil {
+		return err
+	}
 	for {
 		events, minAvailableSeq, latestSeq, err := invRepo.ListAuthInvalidationEventsAfter(ctx, s.invalidationCursor, invalidationReplayBatchSize)
 		if err != nil {
@@ -791,10 +825,28 @@ func (s *Service) handleInvalidationRetentionGapLocked(ctx context.Context, invR
 	return nil
 }
 
+// PruneInvalidationHistoryOnce removes stale replica cursors and then prunes aged
+// invalidation log rows that all remaining active replicas have already replayed.
+func (s *Service) PruneInvalidationHistoryOnce(ctx context.Context, cursorBefore, eventBefore time.Time) error {
+	invRepo, ok := s.repo.(storage.AuthInvalidationRepository)
+	if !ok || invRepo == nil {
+		return nil
+	}
+	if _, err := invRepo.PruneStaleAuthInvalidationCursorsBefore(ctx, cursorBefore); err != nil {
+		return err
+	}
+	if _, err := invRepo.PruneAuthInvalidationEventsBefore(ctx, eventBefore); err != nil {
+		return err
+	}
+	return nil
+}
+
 func (s *Service) runDurableInvalidationLoop(ctx context.Context, pollInterval time.Duration) {
 	defer s.invalidationWG.Done()
 	ticker := time.NewTicker(pollInterval)
 	defer ticker.Stop()
+	pruneTicker := time.NewTicker(invalidationPruneInterval)
+	defer pruneTicker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
@@ -806,6 +858,11 @@ func (s *Service) runDurableInvalidationLoop(ctx context.Context, pollInterval t
 		case <-ticker.C:
 			if err := s.SyncInvalidationsOnce(ctx); err != nil && ctx.Err() == nil {
 				slog.WarnContext(ctx, "auth: durable invalidation poll failed; keeping caches bypassed", "error", err)
+			}
+		case <-pruneTicker.C:
+			now := time.Now().UTC()
+			if err := s.PruneInvalidationHistoryOnce(ctx, now.Add(-invalidationCursorRetention), now.Add(-invalidationEventRetention)); err != nil && ctx.Err() == nil {
+				slog.WarnContext(ctx, "auth: invalidation history prune failed", "error", err)
 			}
 		}
 	}

@@ -75,3 +75,43 @@ func TestPostgresStreamAccountingLifecycle(t *testing.T) {
 		t.Fatalf("abandoned state not persisted: %+v, %v", stored, err)
 	}
 }
+
+func TestPostgresStreamAccountingClaimAndPrune(t *testing.T) {
+	ctx := t.Context()
+	repo := openLiveStreamAccountingRepo(t)
+
+	active := &domain.StreamAccountingSession{
+		RequestID: "req-stream-live-claim", OrgID: "org-stream-live",
+		Endpoint: "/v1/chat/completions", RequestedModel: "synthetic-model", ReservationTokens: 20, CostMicros: 500,
+	}
+	if err := repo.StartStreamAccounting(ctx, active); err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := repo.ClaimStaleStreamAccountingSessions(ctx, time.Now().UTC().Add(time.Hour), 10)
+	if err != nil || len(claimed) != 1 || claimed[0].RequestID != active.RequestID {
+		t.Fatalf("expected 1 claimed stale session, got %+v err=%v", claimed, err)
+	}
+	openRow, err := repo.GetStreamAccounting(ctx, active.RequestID)
+	if err != nil || openRow.Status != domain.StreamAccountingStarted {
+		t.Fatalf("expected claimed session to remain request_started, got %+v err=%v", openRow, err)
+	}
+
+	settled := &domain.StreamAccountingSession{
+		RequestID: "req-stream-live-settled", OrgID: "org-stream-live",
+		Endpoint: "/v1/chat/completions", RequestedModel: "synthetic-model", ReservationTokens: 10,
+	}
+	if err := repo.StartStreamAccounting(ctx, settled); err != nil {
+		t.Fatal(err)
+	}
+	settled.Status = domain.StreamAccountingSettled
+	if err := repo.SettleStreamAccounting(ctx, settled); err != nil {
+		t.Fatal(err)
+	}
+	pruned, err := repo.PruneTerminalStreamAccountingSessionsBefore(ctx, time.Now().UTC().Add(time.Hour))
+	if err != nil || pruned != 1 {
+		t.Fatalf("expected 1 terminal session pruned, got pruned=%d err=%v", pruned, err)
+	}
+	if _, err := repo.GetStreamAccounting(ctx, active.RequestID); err != nil {
+		t.Fatalf("expected active session retained after prune: %v", err)
+	}
+}

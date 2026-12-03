@@ -111,6 +111,35 @@ func (r *MemoryRepository) GetStreamAccounting(_ context.Context, requestID stri
 	return cloneStreamAccountingSession(session), nil
 }
 
+// ClaimStaleStreamAccountingSessions leases stale request_started sessions by advancing updated_at
+// while keeping status='request_started' until recovery spend persistence succeeds.
+func (r *MemoryRepository) ClaimStaleStreamAccountingSessions(_ context.Context, olderThan time.Time, limit int) ([]*domain.StreamAccountingSession, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	ids := make([]string, 0)
+	for id, session := range r.streamAccounting {
+		if session != nil && session.Status == domain.StreamAccountingStarted && !session.UpdatedAt.After(olderThan) {
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
+	if len(ids) > limit {
+		ids = ids[:limit]
+	}
+	out := make([]*domain.StreamAccountingSession, 0, len(ids))
+	now := time.Now().UTC()
+	for _, id := range ids {
+		cp := cloneStreamAccountingSession(r.streamAccounting[id])
+		cp.UpdatedAt = now
+		r.streamAccounting[id] = cp
+		out = append(out, cloneStreamAccountingSession(cp))
+	}
+	return out, nil
+}
+
 // RecoverAbandonedStreamAccounting claims stale request_started sessions and marks them abandoned.
 func (r *MemoryRepository) RecoverAbandonedStreamAccounting(_ context.Context, olderThan time.Time, limit int) ([]*domain.StreamAccountingSession, error) {
 	if limit <= 0 {
@@ -140,4 +169,26 @@ func (r *MemoryRepository) RecoverAbandonedStreamAccounting(_ context.Context, o
 		out = append(out, cloneStreamAccountingSession(cp))
 	}
 	return out, nil
+}
+
+// PruneTerminalStreamAccountingSessionsBefore deletes settled or abandoned sessions older than before.
+func (r *MemoryRepository) PruneTerminalStreamAccountingSessionsBefore(_ context.Context, before time.Time) (int64, error) {
+	cutoff := before.UTC()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var removed int64
+	for id, session := range r.streamAccounting {
+		if session == nil || (session.Status != domain.StreamAccountingSettled && session.Status != domain.StreamAccountingAbandoned) {
+			continue
+		}
+		ts := session.UpdatedAt
+		if session.SettledAt != nil {
+			ts = *session.SettledAt
+		}
+		if ts.Before(cutoff) {
+			delete(r.streamAccounting, id)
+			removed++
+		}
+	}
+	return removed, nil
 }
