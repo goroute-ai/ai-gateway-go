@@ -273,13 +273,13 @@ func (h *Hub) CallTool(ctx context.Context, idCtx *domain.IdentityContext, input
 		return nil, errors.New("tool_name is required")
 	}
 
-	if resp, handled, err := h.tryCallMetaTool(ctx, idCtx, input); handled || err != nil {
-		return resp, err
-	}
-
 	orgID := ""
 	if idCtx != nil {
 		orgID = idCtx.OrgID
+	}
+
+	if resp, handled, err := h.tryCallMetaTool(ctx, idCtx, orgID, input, meta); handled || err != nil {
+		return resp, err
 	}
 
 	targetServer, targetTool, resolvedToolName, err := h.resolveToolTarget(ctx, idCtx, orgID, input)
@@ -407,10 +407,150 @@ func (h *Hub) CallTool(ctx context.Context, idCtx *domain.IdentityContext, input
 	return callResp, nil
 }
 
-func (h *Hub) tryCallMetaTool(ctx context.Context, idCtx *domain.IdentityContext, input ToolCallInput) (*CallToolResponse, bool, error) {
-	if h.progressive == nil {
+const metaToolScopeSlug = "_meta"
+
+func isMetaToolName(name string) bool {
+	return name == "search_tools" || name == "get_tool_schema"
+}
+
+func (h *Hub) scopedServerHasActiveTool(ctx context.Context, orgID, serverSlug, toolName string) (*domain.MCPServer, bool) {
+	if serverSlug == "" || h.repo == nil {
+		return nil, false
+	}
+	srv, err := h.repo.GetMCPServerBySlug(ctx, orgID, serverSlug)
+	if err != nil || srv == nil || !srv.IsActive {
+		return nil, false
+	}
+	tools, err := h.repo.ListMCPTools(ctx, srv.ID)
+	if err != nil {
+		return srv, false
+	}
+	for _, t := range tools {
+		if t != nil && t.IsActive && t.Name == toolName {
+			return srv, true
+		}
+	}
+	return srv, false
+}
+
+func (h *Hub) authorizeMetaToolCall(ctx context.Context, idCtx *domain.IdentityContext, auditScope, toolName string) error {
+	if h.customAuthorizer == nil {
+		return nil
+	}
+	return auth.EvaluateAuthorizer(ctx, h.customAuthorizer, &auth.AuthzRequest{
+		Identity:     idCtx,
+		Action:       auth.AuthzActionMCPToolCall,
+		ResourceType: "mcp_tool",
+		ResourceID:   auditScope + "/" + toolName,
+		MCPServer:    auditScope,
+		MCPTool:      toolName,
+	})
+}
+
+func (h *Hub) applyMetaToolPostGuardrails(
+	ctx context.Context,
+	idCtx *domain.IdentityContext,
+	orgID, toolName string,
+	preGuardrailOut *guardrails.PipelineOutcome,
+	callResp *CallToolResponse,
+) (*CallToolResponse, error) {
+	rpcEnvelope := &JSONRPCResponse{JSONRPC: "2.0", Result: callResp}
+	postGuardrailOut, postErr := h.evaluatePostMCPGuardrails(ctx, idCtx, orgID, toolName, rpcEnvelope)
+	if postErr != nil {
+		return nil, fmt.Errorf("guardrail result inspection failed: %w", postErr)
+	}
+	if postGuardrailOut != nil && postGuardrailOut.Redacted {
+		if redactedResp, parseErr := extractCallToolResponse(rpcEnvelope.Result); parseErr == nil {
+			callResp = redactedResp
+		}
+		callResp.GuardrailOutputRedacted = true
+	}
+	if preGuardrailOut != nil {
+		callResp.GuardrailAction = domain.PromoteGuardrailAction(callResp.GuardrailAction, preGuardrailOut.AppliedAction)
+	}
+	if postGuardrailOut != nil {
+		callResp.GuardrailAction = domain.PromoteGuardrailAction(callResp.GuardrailAction, postGuardrailOut.AppliedAction)
+	}
+	return callResp, nil
+}
+
+func (h *Hub) tryCallMetaTool(
+	ctx context.Context,
+	idCtx *domain.IdentityContext,
+	orgID string,
+	input ToolCallInput,
+	meta CallMetadata,
+) (*CallToolResponse, bool, error) {
+	if h.progressive == nil || input.DisableMetaTools || !isMetaToolName(input.ToolName) {
 		return nil, false, nil
 	}
+	scopeSlug := strings.TrimSpace(input.ServerSlug)
+	var scopedServer *domain.MCPServer
+	if scopeSlug != "" {
+		var hasRealTool bool
+		scopedServer, hasRealTool = h.scopedServerHasActiveTool(ctx, orgID, scopeSlug, input.ToolName)
+		if hasRealTool {
+			// Do not hijack a real upstream tool registered with the same name on a scoped server.
+			return nil, false, nil
+		}
+		if h.rbac != nil {
+			if rbacErr := h.rbac.AuthorizeMCPServer(idCtx, scopeSlug); rbacErr != nil {
+				h.recordAudit(ctx, idCtx, "mcp.rbac.denied", "mcp_server", scopeSlug, map[string]any{
+					"operation": input.ToolName,
+					"tool_name": input.ToolName,
+					"reason":    rbacErr.Error(),
+				})
+				return nil, true, rbacErr
+			}
+		}
+	}
+
+	auditScope := scopeSlug
+	if auditScope == "" {
+		auditScope = metaToolScopeSlug
+	}
+	if err := h.authorizeMetaToolCall(ctx, idCtx, auditScope, input.ToolName); err != nil {
+		return nil, true, err
+	}
+
+	reqID := meta.RequestID
+	if reqID == "" {
+		reqID = "req_" + uuid.NewString()
+	}
+	releaseMCPQuota, quotaErr := h.acquireMCPToolQuota(ctx, idCtx, scopedServer, reqID)
+	if quotaErr != nil {
+		return nil, true, quotaErr
+	}
+	defer releaseMCPQuota(0, 0, 0)
+
+	preGuardrailOut, err := h.evaluatePreMCPGuardrails(ctx, idCtx, orgID, input.ToolName, input.Arguments)
+	if err != nil {
+		return nil, true, fmt.Errorf("guardrail blocked tool call: %w", err)
+	}
+
+	callResp, execErr := h.executeMetaTool(ctx, idCtx, scopeSlug, input)
+	if execErr != nil {
+		return nil, true, execErr
+	}
+	callResp, err = h.applyMetaToolPostGuardrails(ctx, idCtx, orgID, input.ToolName, preGuardrailOut, callResp)
+	if err != nil {
+		return nil, true, err
+	}
+	h.recordAudit(ctx, idCtx, "mcp.tool.call", "mcp_tool", auditScope+"/"+input.ToolName, map[string]any{
+		"server_slug": auditScope,
+		"tool_name":   input.ToolName,
+		"meta_tool":   true,
+		"is_error":    callResp.IsError,
+	})
+	return callResp, true, nil
+}
+
+func (h *Hub) executeMetaTool(
+	ctx context.Context,
+	idCtx *domain.IdentityContext,
+	scopeSlug string,
+	input ToolCallInput,
+) (*CallToolResponse, error) {
 	switch input.ToolName {
 	case "search_tools":
 		q, _ := input.Arguments["query"].(string)
@@ -418,18 +558,21 @@ func (h *Hub) tryCallMetaTool(ctx context.Context, idCtx *domain.IdentityContext
 		if lFloat, ok := input.Arguments["limit"].(float64); ok && lFloat > 0 {
 			lim = int(lFloat)
 		}
-		summaries, err := h.progressive.SearchTools(ctx, idCtx, q, lim)
+		summaries, err := h.progressive.SearchToolsScoped(ctx, idCtx, q, lim, scopeSlug)
 		if err != nil {
-			return nil, true, err
+			return nil, err
 		}
 		resJSON, _ := json.Marshal(summaries)
 		return &CallToolResponse{
 			Content: []ToolContent{{Type: "text", Text: string(resJSON)}},
 			IsError: false,
-		}, true, nil
+		}, nil
 	case "get_tool_schema":
 		hdl, _ := input.Arguments["tool_handle"].(string)
 		rec, tool, err := h.progressive.ResolveHandleForIdentity(ctx, idCtx, hdl)
+		if err == nil && scopeSlug != "" && rec.ServerSlug != scopeSlug {
+			err = ErrHandleNotFound
+		}
 		if err == nil && h.rbac != nil {
 			if rbacErr := h.rbac.AuthorizeMCPServer(idCtx, rec.ServerSlug); rbacErr != nil {
 				h.recordAudit(ctx, idCtx, "mcp.rbac.denied", "mcp_server", rec.ServerSlug, map[string]any{
@@ -444,7 +587,7 @@ func (h *Hub) tryCallMetaTool(ctx context.Context, idCtx *domain.IdentityContext
 			return &CallToolResponse{
 				Content: []ToolContent{{Type: "text", Text: fmt.Sprintf(`{"error": %q}`, err.Error())}},
 				IsError: true,
-			}, true, nil
+			}, nil
 		}
 		schemaJSON, _ := json.Marshal(map[string]any{
 			"name":        tool.Name,
@@ -456,9 +599,9 @@ func (h *Hub) tryCallMetaTool(ctx context.Context, idCtx *domain.IdentityContext
 		return &CallToolResponse{
 			Content: []ToolContent{{Type: "text", Text: string(schemaJSON)}},
 			IsError: false,
-		}, true, nil
+		}, nil
 	default:
-		return nil, false, nil
+		return nil, fmt.Errorf("unknown meta-tool %q", input.ToolName)
 	}
 }
 
@@ -478,6 +621,9 @@ func (h *Hub) resolveToolTarget(
 			return nil, nil, toolName, err
 		}
 		if rec.OrgID != orgID {
+			return nil, nil, toolName, ErrHandleNotFound
+		}
+		if serverSlug != "" && rec.ServerSlug != serverSlug {
 			return nil, nil, toolName, ErrHandleNotFound
 		}
 		if h.rbac != nil {
@@ -1446,9 +1592,10 @@ func (h *Hub) dispatchToolsetRequest(
 			callerMeta[k] = reqHeaders.Get(k)
 		}
 		callResp, err := h.CallTool(ctx, idCtx, ToolCallInput{
-			ServerSlug: targetServer.Slug,
-			ToolName:   params.Name,
-			Arguments:  params.Arguments,
+			ServerSlug:       targetServer.Slug,
+			ToolName:         params.Name,
+			Arguments:        params.Arguments,
+			DisableMetaTools: true,
 		}, CallMetadata{
 			ProtocolVersion: profile.Version(),
 			RequestID:       fmt.Sprint(jsonReq.ID),
@@ -1779,21 +1926,30 @@ func (h *Hub) acquireMCPToolQuota(
 	reqID string,
 ) (func(actualInput, actualOutput int, actualCostMicros int64), error) {
 	noop := func(int, int, int64) {}
-	if h == nil || h.limiter == nil || targetServer == nil {
+	if h == nil || h.limiter == nil {
 		return noop, nil
 	}
-	orgID := targetServer.OrgID
+	orgID := ""
+	serverSlug := metaToolScopeSlug
+	var serverDesc domain.RateLimitDescriptor
+	if targetServer != nil {
+		orgID = targetServer.OrgID
+		serverSlug = targetServer.Slug
+		serverDesc = domain.RateLimitDescriptor{
+			PolicyID:     targetServer.ID,
+			ScopeType:    domain.QuotaScopeMCPServer,
+			ScopeID:      targetServer.ID,
+			ModelPattern: "*",
+			RPMLimit:     targetServer.RPMLimit,
+		}
+	}
 	if orgID == "" && idCtx != nil {
 		orgID = idCtx.OrgID
 	}
-
-	serverDesc := domain.RateLimitDescriptor{
-		PolicyID:     targetServer.ID,
-		ScopeType:    domain.QuotaScopeMCPServer,
-		ScopeID:      targetServer.ID,
-		ModelPattern: "*",
-		RPMLimit:     targetServer.RPMLimit,
+	if orgID == "" && targetServer == nil {
+		return noop, nil
 	}
+
 	var keyDesc, teamDesc domain.RateLimitDescriptor
 	if idCtx != nil && idCtx.VirtualKeyID != "" {
 		keyDesc = domain.RateLimitDescriptor{
@@ -1835,17 +1991,17 @@ func (h *Hub) acquireMCPToolQuota(
 				}
 				switch qp.ScopeType {
 				case domain.QuotaScopeMCPServer:
-					if qp.ScopeID == "*" || qp.ScopeID == targetServer.ID || qp.ScopeID == targetServer.Slug {
+					if targetServer != nil && (qp.ScopeID == "*" || qp.ScopeID == targetServer.ID || qp.ScopeID == targetServer.Slug) {
 						serverDesc.RPMLimit = minPositiveMCPInt(serverDesc.RPMLimit, qp.RPMLimit)
 						serverDesc.MaxConcurrent = minPositiveMCPInt(serverDesc.MaxConcurrent, qp.MaxConcurrent)
 					}
 				case domain.QuotaScopeKey, domain.QuotaScopeModelPerKey:
-					if idCtx != nil && idCtx.VirtualKeyID != "" && (qp.ScopeID == idCtx.VirtualKeyID || qp.ScopeID == "*") && matchesMCPModelPattern(qp.ModelPattern, targetServer.Slug) {
+					if idCtx != nil && idCtx.VirtualKeyID != "" && (qp.ScopeID == idCtx.VirtualKeyID || qp.ScopeID == "*") && matchesMCPModelPattern(qp.ModelPattern, serverSlug) {
 						keyDesc.RPMLimit = minPositiveMCPInt(keyDesc.RPMLimit, qp.RPMLimit)
 						keyDesc.MaxConcurrent = minPositiveMCPInt(keyDesc.MaxConcurrent, qp.MaxConcurrent)
 					}
 				case domain.QuotaScopeTeam, domain.QuotaScopeModelPerTeam:
-					if idCtx != nil && idCtx.TeamID != "" && (qp.ScopeID == idCtx.TeamID || qp.ScopeID == "*") && matchesMCPModelPattern(qp.ModelPattern, targetServer.Slug) {
+					if idCtx != nil && idCtx.TeamID != "" && (qp.ScopeID == idCtx.TeamID || qp.ScopeID == "*") && matchesMCPModelPattern(qp.ModelPattern, serverSlug) {
 						teamDesc.RPMLimit = minPositiveMCPInt(teamDesc.RPMLimit, qp.RPMLimit)
 						teamDesc.MaxConcurrent = minPositiveMCPInt(teamDesc.MaxConcurrent, qp.MaxConcurrent)
 					}

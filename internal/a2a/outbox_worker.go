@@ -3,6 +3,7 @@ package a2a
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -10,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/goroute-ai/ai-gateway-go/internal/auth"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/logger"
 	"github.com/goroute-ai/ai-gateway-go/internal/security/network"
@@ -19,11 +21,19 @@ import (
 // OutboxWorker processes asynchronous webhook push notifications via the Transactional Outbox pattern.
 type OutboxWorker struct {
 	repo       storage.Repository
+	vault      *auth.Vault
 	httpClient *http.Client
 	maxRetries int
 	interval   time.Duration
 	stopCh     chan struct{}
 	wg         sync.WaitGroup
+}
+
+// SetVault attaches the Vault used to decrypt push notification auth tokens at delivery time.
+func (w *OutboxWorker) SetVault(v *auth.Vault) {
+	if w != nil {
+		w.vault = v
+	}
 }
 
 // NewOutboxWorker constructs a new OutboxWorker instance.
@@ -139,6 +149,28 @@ func (w *OutboxWorker) deliverEvent(ctx context.Context, ev *domain.A2AOutboxEve
 	req.Header.Set("X-Gateway-Task-Id", ev.TaskID)
 	req.Header.Set("X-Gateway-Delivery-Attempt", fmt.Sprintf("%d", ev.AttemptCount+1))
 	req.Header.Set("Idempotency-Key", ev.ID)
+
+	if w.repo != nil && ev.TaskID != "" {
+		pushCfg, cfgErr := w.repo.GetA2APushNotificationConfig(ctx, ev.TaskID)
+		if cfgErr != nil && !errors.Is(cfgErr, storage.ErrNotFound) {
+			logger.WarnContext(ctx, "outbox webhook push config lookup failed; failing delivery closed",
+				slog.String("event_id", ev.ID),
+				slog.String("task_id", ev.TaskID),
+				slog.String("error", cfgErr.Error()),
+			)
+			return false
+		}
+		if pushCfg != nil && pushCfg.AuthToken != "" {
+			if authErr := ApplyPushAuth(w.vault, pushCfg.AuthToken, req); authErr != nil {
+				logger.WarnContext(ctx, "outbox webhook push auth decryption failed; failing delivery closed",
+					slog.String("event_id", ev.ID),
+					slog.String("task_id", ev.TaskID),
+					slog.String("error", authErr.Error()),
+				)
+				return false
+			}
+		}
+	}
 
 	resp, err := w.httpClient.Do(req)
 	if err != nil {

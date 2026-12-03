@@ -625,7 +625,7 @@ func (r *MemoryRepository) GetA2APushNotificationConfig(ctx context.Context, tas
 	defer r.mu.RUnlock()
 	c, ok := r.a2aPushConfigs[taskID]
 	if !ok {
-		return nil, fmt.Errorf("push notification config for task %s not found", taskID)
+		return nil, fmt.Errorf("push notification config for task %s: %w", taskID, ErrNotFound)
 	}
 	cp := *c
 	return &cp, nil

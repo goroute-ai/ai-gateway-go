@@ -30,9 +30,10 @@ type ToolContent struct {
 
 // ToolCallInput specifies a tool call request without transport headers.
 type ToolCallInput struct {
-	ServerSlug string         `json:"server_slug,omitempty"` // required unless tool name is globally unique across authorized servers
-	ToolName   string         `json:"tool_name"`
-	Arguments  map[string]any `json:"arguments"`
+	ServerSlug       string         `json:"server_slug,omitempty"` // required unless tool name is globally unique across authorized servers
+	ToolName         string         `json:"tool_name"`
+	Arguments        map[string]any `json:"arguments"`
+	DisableMetaTools bool           `json:"-"` // set by toolset dispatch so real tools named search_tools/get_tool_schema are never hijacked
 }
 
 // CallMetadata contains normalized request metadata decoupled from HTTP transport.

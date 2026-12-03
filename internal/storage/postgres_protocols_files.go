@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -804,7 +805,10 @@ func (p *PostgresRepository) GetA2APushNotificationConfig(ctx context.Context, t
 	const q = `SELECT id, task_id, target_url, auth_token, created_at FROM a2a_push_notification_configs WHERE task_id = $1`
 	var cfg domain.A2APushNotificationConfig
 	if err := p.pool.QueryRow(ctx, q, taskID).Scan(&cfg.ID, &cfg.TaskID, &cfg.TargetURL, &cfg.AuthToken, &cfg.CreatedAt); err != nil {
-		return nil, fmt.Errorf("push notification config for task %s not found: %w", taskID, err)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, fmt.Errorf("push notification config for task %s: %w", taskID, ErrNotFound)
+		}
+		return nil, fmt.Errorf("read push notification config for task %s: %w", taskID, err)
 	}
 	_ = p.mem.SetA2APushNotificationConfig(ctx, &cfg)
 	return &cfg, nil

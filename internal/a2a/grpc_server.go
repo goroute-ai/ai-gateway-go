@@ -564,10 +564,16 @@ func (s *GRPCServer) CreateTaskPushNotificationConfig(ctx context.Context, req *
 		return nil, MapErrorToGRPC(err)
 	}
 
+	encryptedAuthToken, authErr := EncryptPushAuth(s.router.vault, req.Token, req.Authentication)
+	if authErr != nil {
+		return nil, status.Error(codes.InvalidArgument, authErr.Error())
+	}
+
 	cfg := &domain.A2APushNotificationConfig{
 		ID:        req.Id,
 		TaskID:    req.TaskId,
 		TargetURL: parsedPushURL.String(),
+		AuthToken: encryptedAuthToken,
 	}
 	if cfg.ID == "" {
 		cfg.ID = "push_" + req.TaskId
@@ -576,9 +582,12 @@ func (s *GRPCServer) CreateTaskPushNotificationConfig(ctx context.Context, req *
 		return nil, status.Error(codes.Internal, err.Error())
 	}
 
-	req.Id = cfg.ID
-	req.Url = cfg.TargetURL
-	return req, nil
+	return &pb.TaskPushNotificationConfig{
+		Tenant: req.Tenant,
+		Id:     cfg.ID,
+		TaskId: cfg.TaskID,
+		Url:    cfg.TargetURL,
+	}, nil
 }
 
 // GetTaskPushNotificationConfig implements lf.a2a.v1.A2AService.GetTaskPushNotificationConfig.

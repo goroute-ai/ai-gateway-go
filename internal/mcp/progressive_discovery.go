@@ -217,8 +217,62 @@ type ToolSummary struct {
 	ToolHandle  string `json:"tool_handle"`
 }
 
-// SearchTools searches available tools and issues progressive handles.
+// SearchTools searches available tools across all permitted servers and issues progressive handles.
 func (m *ProgressiveDiscoveryManager) SearchTools(ctx context.Context, idCtx *domain.IdentityContext, query string, limit int) ([]ToolSummary, error) {
+	return m.SearchToolsScoped(ctx, idCtx, query, limit, "")
+}
+
+func matchesToolSearchQuery(srv *domain.MCPServer, tool *domain.MCPTool, qLower string) bool {
+	if qLower == "" {
+		return true
+	}
+	return strings.Contains(strings.ToLower(tool.Name), qLower) ||
+		strings.Contains(strings.ToLower(tool.Description), qLower) ||
+		strings.Contains(strings.ToLower(srv.Slug), qLower)
+}
+
+func (m *ProgressiveDiscoveryManager) collectServerSearchTools(
+	ctx context.Context,
+	idCtx *domain.IdentityContext,
+	srv *domain.MCPServer,
+	qLower string,
+	remaining int,
+) []ToolSummary {
+	tools, err := m.repo.ListMCPTools(ctx, srv.ID)
+	if err != nil {
+		return nil
+	}
+	var out []ToolSummary
+	for _, t := range tools {
+		if !t.IsActive {
+			continue
+		}
+		if m.rbac != nil && m.rbac.AuthorizeMCPTool(idCtx, srv.Slug, t.Name) != nil {
+			continue
+		}
+		if !matchesToolSearchQuery(srv, t, qLower) {
+			continue
+		}
+		rec, genErr := m.GenerateHandle(ctx, t, srv.Slug)
+		if genErr != nil {
+			continue
+		}
+		out = append(out, ToolSummary{
+			Name:        t.Name,
+			ServerSlug:  srv.Slug,
+			Description: t.Description,
+			ToolHandle:  rec.Handle,
+		})
+		if len(out) >= remaining {
+			break
+		}
+	}
+	return out
+}
+
+// SearchToolsScoped searches available tools and issues progressive handles.
+// When serverSlug is non-empty, results are strictly restricted to that MCP server.
+func (m *ProgressiveDiscoveryManager) SearchToolsScoped(ctx context.Context, idCtx *domain.IdentityContext, query string, limit int, serverSlug string) ([]ToolSummary, error) {
 	if limit <= 0 || limit > 50 {
 		limit = 10
 	}
@@ -233,56 +287,20 @@ func (m *ProgressiveDiscoveryManager) SearchTools(ctx context.Context, idCtx *do
 		return nil, err
 	}
 
+	scopeSlug := strings.TrimSpace(serverSlug)
 	qLower := strings.ToLower(strings.TrimSpace(query))
 	var results []ToolSummary
 
 	for _, srv := range servers {
-		if !srv.IsActive {
+		if !srv.IsActive || (scopeSlug != "" && srv.Slug != scopeSlug) {
 			continue
 		}
 		if m.rbac != nil && m.rbac.AuthorizeMCPServer(idCtx, srv.Slug) != nil {
 			continue
 		}
-
-		tools, err := m.repo.ListMCPTools(ctx, srv.ID)
-		if err != nil {
-			continue
-		}
-
-		for _, t := range tools {
-			if !t.IsActive {
-				continue
-			}
-			if m.rbac != nil && m.rbac.AuthorizeMCPTool(idCtx, srv.Slug, t.Name) != nil {
-				continue
-			}
-
-			// Match query if provided
-			if qLower != "" {
-				matchName := strings.Contains(strings.ToLower(t.Name), qLower)
-				matchDesc := strings.Contains(strings.ToLower(t.Description), qLower)
-				matchSrv := strings.Contains(strings.ToLower(srv.Slug), qLower)
-				if !matchName && !matchDesc && !matchSrv {
-					continue
-				}
-			}
-
-			// Issue opaque handle for this tool
-			rec, err := m.GenerateHandle(ctx, t, srv.Slug)
-			if err != nil {
-				continue
-			}
-
-			results = append(results, ToolSummary{
-				Name:        t.Name,
-				ServerSlug:  srv.Slug,
-				Description: t.Description,
-				ToolHandle:  rec.Handle,
-			})
-
-			if len(results) >= limit {
-				return results, nil
-			}
+		results = append(results, m.collectServerSearchTools(ctx, idCtx, srv, qLower, limit-len(results))...)
+		if len(results) >= limit {
+			return results, nil
 		}
 	}
 
