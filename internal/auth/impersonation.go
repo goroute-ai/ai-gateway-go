@@ -438,65 +438,14 @@ func ApplyDelegatedCallerNarrowing(ctx context.Context, repo storage.Repository,
 	}
 
 	out := cloneIdentityContext(idCtx)
-	// Prevent dynamic access rules from re-widening a narrowed delegated request.
+	// Prevent dynamic access rules from re-widening a narrowed delegated request across any dimension.
 	out.DynamicAllowedModels = nil
+	out.DynamicAllowedMCPServers = nil
+	out.DynamicAllowedMCPTools = nil
+	out.DynamicAllowedA2AAgents = nil
 
 	if delegatedTeam != nil {
-		out.DelegatedTeamID = delegatedTeam.ID
-		out.TeamID = delegatedTeam.ID
-		if delegatedTeam.MinPriorityRank > out.TeamMinPriorityRank {
-			out.TeamMinPriorityRank = delegatedTeam.MinPriorityRank
-		}
-		if len(delegatedTeam.AllowedRoutingTags) > 0 {
-			out.TeamAllowedRoutingTags = intersectModelAllowlists(out.TeamAllowedRoutingTags, delegatedTeam.AllowedRoutingTags)
-			if len(out.KeyAllowedRoutingTags) > 0 {
-				out.KeyAllowedRoutingTags = intersectModelAllowlists(out.KeyAllowedRoutingTags, delegatedTeam.AllowedRoutingTags)
-			}
-		}
-
-		if len(delegatedTeam.AllowedModels) > 0 {
-			out.TeamAllowedModels = intersectModelAllowlists(out.TeamAllowedModels, delegatedTeam.AllowedModels)
-			if len(out.KeyAllowedModels) > 0 {
-				out.KeyAllowedModels = intersectModelAllowlists(out.KeyAllowedModels, delegatedTeam.AllowedModels)
-			}
-		}
-
-		mcpEffective := intersect3StateAllowlists(
-			effective3StateAllowlist(out.KeyAllowedMCPServers, out.TeamAllowedMCPServers),
-			delegatedTeam.AllowedMCPServers,
-		)
-		if mcpEffective != nil {
-			out.KeyAllowedMCPServers = slices.Clone(mcpEffective)
-			out.TeamAllowedMCPServers = slices.Clone(mcpEffective)
-		}
-
-		a2aEffective := intersect3StateAllowlists(
-			effective3StateAllowlist(out.KeyAllowedA2AAgents, out.TeamAllowedA2AAgents),
-			delegatedTeam.AllowedA2AAgents,
-		)
-		if a2aEffective != nil {
-			out.KeyAllowedA2AAgents = slices.Clone(a2aEffective)
-			out.TeamAllowedA2AAgents = slices.Clone(a2aEffective)
-		}
-
-		appEffective := intersect3StateAllowlists(
-			effective3StateAllowlist(out.KeyAllowedClientApps, out.TeamAllowedClientApps),
-			delegatedTeam.AllowedClientApps,
-		)
-		if appEffective != nil {
-			out.KeyAllowedClientApps = slices.Clone(appEffective)
-			out.TeamAllowedClientApps = slices.Clone(appEffective)
-		}
-
-		out.TeamRPMLimit = minPositiveInt(out.KeyRPMLimit, out.TeamRPMLimit, delegatedTeam.RPMLimit)
-		out.TeamTPMLimit = minPositiveInt(out.KeyTPMLimit, out.TeamTPMLimit, delegatedTeam.TPMLimit)
-		out.TeamMaxConcurrent = minPositiveInt(out.KeyMaxConcurrent, out.TeamMaxConcurrent, delegatedTeam.MaxConcurrentRequests)
-		out.TeamBatchEnqueuedTokenLimit = minPositiveInt64(out.KeyBatchEnqueuedTokenLimit, out.TeamBatchEnqueuedTokenLimit, delegatedTeam.BatchEnqueuedTokenLimit)
-		out.TeamMaxBudgetMicros, out.TeamSpentMicros = narrowBudgetScope(
-			out.KeyMaxBudgetMicros, out.KeySpentMicros,
-			out.TeamMaxBudgetMicros, out.TeamSpentMicros,
-			delegatedTeam.MaxBudgetMicros, delegatedTeam.SpentMicros,
-		)
+		narrowDelegatedTeamPolicy(out, delegatedTeam)
 	}
 
 	if delegatedUser != nil {
@@ -603,11 +552,84 @@ func cloneNilPreservingSlice(src []string) []string {
 	return slices.Clone(src)
 }
 
-func effective3StateAllowlist(keyAllowlist, teamAllowlist []string) []string {
-	if keyAllowlist != nil {
-		return keyAllowlist
+func effective3StateHierarchy(scopes ...[]string) []string {
+	for _, s := range scopes {
+		if s != nil {
+			return s
+		}
 	}
-	return teamAllowlist
+	return nil
+}
+
+func narrow3StateDimension(key, project, team *[]string, delegated []string) {
+	eff := intersect3StateAllowlists(
+		effective3StateHierarchy(*key, *project, *team),
+		delegated,
+	)
+	if eff == nil {
+		return
+	}
+	*key = cloneNilPreservingSlice(eff)
+	if project != nil {
+		*project = cloneNilPreservingSlice(eff)
+	}
+	*team = cloneNilPreservingSlice(eff)
+}
+
+func narrowDelegatedTeamPolicy(out *domain.IdentityContext, delegatedTeam *domain.Team) {
+	out.DelegatedTeamID = delegatedTeam.ID
+	out.TeamID = delegatedTeam.ID
+	if delegatedTeam.MinPriorityRank > out.TeamMinPriorityRank {
+		out.TeamMinPriorityRank = delegatedTeam.MinPriorityRank
+	}
+	if len(delegatedTeam.AllowedRoutingTags) > 0 {
+		out.TeamAllowedRoutingTags = intersectModelAllowlists(out.TeamAllowedRoutingTags, delegatedTeam.AllowedRoutingTags)
+		if len(out.KeyAllowedRoutingTags) > 0 {
+			out.KeyAllowedRoutingTags = intersectModelAllowlists(out.KeyAllowedRoutingTags, delegatedTeam.AllowedRoutingTags)
+		}
+	}
+	if len(delegatedTeam.AllowedModels) > 0 {
+		out.TeamAllowedModels = intersectModelAllowlists(out.TeamAllowedModels, delegatedTeam.AllowedModels)
+		if len(out.KeyAllowedModels) > 0 {
+			out.KeyAllowedModels = intersectModelAllowlists(out.KeyAllowedModels, delegatedTeam.AllowedModels)
+		}
+	}
+	if len(delegatedTeam.AllowedDeployments) > 0 {
+		out.TeamAllowedDeployments = intersectModelAllowlists(out.TeamAllowedDeployments, delegatedTeam.AllowedDeployments)
+		if len(out.ProjectAllowedDeployments) > 0 {
+			out.ProjectAllowedDeployments = intersectModelAllowlists(out.ProjectAllowedDeployments, delegatedTeam.AllowedDeployments)
+		}
+		if len(out.KeyAllowedDeployments) > 0 {
+			out.KeyAllowedDeployments = intersectModelAllowlists(out.KeyAllowedDeployments, delegatedTeam.AllowedDeployments)
+		}
+	}
+
+	narrow3StateDimension(&out.KeyAllowedMCPServers, &out.ProjectAllowedMCPServers, &out.TeamAllowedMCPServers, delegatedTeam.AllowedMCPServers)
+	narrow3StateDimension(&out.KeyAllowedMCPTools, &out.ProjectAllowedMCPTools, &out.TeamAllowedMCPTools, delegatedTeam.AllowedMCPTools)
+	narrow3StateDimension(&out.KeyAllowedMCPToolsets, &out.ProjectAllowedMCPToolsets, &out.TeamAllowedMCPToolsets, delegatedTeam.AllowedMCPToolsets)
+	narrow3StateDimension(&out.KeyAllowedA2AAgents, &out.ProjectAllowedA2AAgents, &out.TeamAllowedA2AAgents, delegatedTeam.AllowedA2AAgents)
+
+	appEffective := intersect3StateAllowlists(
+		effective3StateHierarchy(out.KeyAllowedClientApps, out.TeamAllowedClientApps),
+		delegatedTeam.AllowedClientApps,
+	)
+	if appEffective != nil {
+		out.KeyAllowedClientApps = cloneNilPreservingSlice(appEffective)
+		out.TeamAllowedClientApps = cloneNilPreservingSlice(appEffective)
+	}
+
+	out.TeamRPMLimit = minPositiveInt(out.KeyRPMLimit, out.TeamRPMLimit, delegatedTeam.RPMLimit)
+	out.TeamTPMLimit = minPositiveInt(out.KeyTPMLimit, out.TeamTPMLimit, delegatedTeam.TPMLimit)
+	out.TeamMCPRPMLimit = minPositiveInt(out.KeyMCPRPMLimit, out.TeamMCPRPMLimit, delegatedTeam.MCPRPMLimit)
+	out.TeamMaxConcurrent = minPositiveInt(out.KeyMaxConcurrent, out.TeamMaxConcurrent, delegatedTeam.MaxConcurrentRequests)
+	out.TeamBatchEnqueuedTokenLimit = minPositiveInt64(out.KeyBatchEnqueuedTokenLimit, out.TeamBatchEnqueuedTokenLimit, delegatedTeam.BatchEnqueuedTokenLimit)
+	out.TeamMaxIterations = minPositiveInt(out.KeyMaxIterations, out.TeamMaxIterations, delegatedTeam.MaxIterations)
+	out.TeamMaxBudgetPerSessionMicros = minPositiveInt64(out.KeyMaxBudgetPerSessionMicros, out.TeamMaxBudgetPerSessionMicros, delegatedTeam.MaxBudgetPerSessionMicros)
+	out.TeamMaxBudgetMicros, out.TeamSpentMicros = narrowBudgetScope(
+		out.KeyMaxBudgetMicros, out.KeySpentMicros,
+		out.TeamMaxBudgetMicros, out.TeamSpentMicros,
+		delegatedTeam.MaxBudgetMicros, delegatedTeam.SpentMicros,
+	)
 }
 
 func intersect3StateAllowlists(a, b []string) []string {

@@ -454,12 +454,26 @@ func (s *GatewayServer) handleSCIMGetUser(w http.ResponseWriter, r *http.Request
 	writeSCIMJSON(w, http.StatusOK, s.toSCIMUser(r.Context(), orgID, user))
 }
 
+func canSCIMMutateUser(w http.ResponseWriter, r *http.Request, existing *domain.User) bool {
+	if existing != nil && existing.Role == domain.RolePlatformAdmin {
+		op := auth.OperatorFromContext(r.Context())
+		if op == nil || op.Role != domain.OperatorRolePlatformAdmin {
+			writeSCIMError(w, http.StatusForbidden, "", "Only platform_admin can modify or deprovision platform_admin users")
+			return false
+		}
+	}
+	return true
+}
+
 func (s *GatewayServer) handleSCIMReplaceUser(w http.ResponseWriter, r *http.Request) {
 	orgID := scimOrgFromContext(r.Context())
 	userID := strings.TrimSpace(chi.URLParam(r, "id"))
 	existing, err := s.lookupSCIMUser(r.Context(), orgID, userID)
 	if err != nil {
 		writeSCIMError(w, http.StatusNotFound, "", "User not found")
+		return
+	}
+	if !canSCIMMutateUser(w, r, existing) {
 		return
 	}
 
@@ -505,6 +519,9 @@ func (s *GatewayServer) handleSCIMPatchUser(w http.ResponseWriter, r *http.Reque
 		writeSCIMError(w, http.StatusNotFound, "", "User not found")
 		return
 	}
+	if !canSCIMMutateUser(w, r, existing) {
+		return
+	}
 
 	var patch scimPatchRequest
 	if err := decodeAdminJSON(w, r, &patch); err != nil {
@@ -534,6 +551,9 @@ func (s *GatewayServer) handleSCIMDeleteUser(w http.ResponseWriter, r *http.Requ
 	existing, err := s.lookupSCIMUser(r.Context(), orgID, userID)
 	if err != nil {
 		writeSCIMError(w, http.StatusNotFound, "", "User not found")
+		return
+	}
+	if !canSCIMMutateUser(w, r, existing) {
 		return
 	}
 
