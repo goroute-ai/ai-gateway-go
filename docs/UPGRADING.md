@@ -19,6 +19,8 @@ This guide covers safe zero-downtime upgrades, schema migration lifecycle (`51` 
 
 - Migration `0052_audit_siem_outbox.up.sql` adds durable, leased SIEM export. Local `audit_logs` remain the authoritative retention record; external SIEM delivery is an independent asynchronous copy. Accepted events survive overflow attempts, retries, restart, and shutdown until delivered or explicitly dead-lettered. A full durable outbox returns an enqueue/audit error rather than silently dropping the external copy. Operators must alert on pending and dead-letter depth.
 
+- Storage selection now accepts only exact `memory` or `postgres` values, and PostgreSQL requires a DSN. Explicit `staging`/`production` memory deployments must set `storage.allow_unsafe_memory: true`. PostgreSQL-backed MCP credentials/toolsets, A2A tasks/outbox/push configurations, files, and batches now read authoritative SQL state on every replica rather than unbounded process-local projections.
+
 3. **Durable Transactional Auth Invalidation Log (Migration `0049`)**:
    - Migration `0049_auth_invalidation_events.up.sql` adds `auth_invalidation_events` and per-replica `auth_invalidation_cursors`. Virtual key, organization, team, project, user, team membership, and operator session mutations now append invalidation events in the same PostgreSQL transaction.
    - Replicas replay events independently with reconnecting Redis Pub/Sub wakeups and bypass L1/L2 auth caches (reading directly from authoritative storage) whenever disconnected, catching up, or recovering from Redis errors or log retention gaps. L2 auth cache keys are now versioned under `gw:auth:key:v3:<cache_epoch>:<key_hash>` using single-key Redis Cluster–safe commands.

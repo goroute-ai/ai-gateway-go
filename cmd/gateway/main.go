@@ -84,7 +84,8 @@ func run() int {
 	}
 
 	var repo storage.Repository
-	if cfg.Storage.Mode == "postgres" {
+	switch cfg.Storage.Mode {
+	case "postgres":
 		pool, err := storage.NewPostgresPoolWithOptions(ctx, cfg.Storage.PostgresDSN, poolOptions)
 		if err != nil {
 			logger.Error("Failed to connect to PostgreSQL", slog.String("error", err.Error()))
@@ -101,8 +102,11 @@ func run() int {
 			return 1
 		}
 		repo = pgRepo
-	} else {
+	case "memory":
 		repo = storage.NewMemoryRepository()
+	default:
+		logger.Error("Unsupported storage mode", slog.String("storage_mode", cfg.Storage.Mode))
+		return 1
 	}
 
 	var redisFabric *storage.RedisFabric

@@ -345,14 +345,15 @@ type RDSIAMConfig struct {
 
 // StorageConfig configures the primary metadata repository (memory or postgres) and Redis state fabric.
 type StorageConfig struct {
-	Mode            string       `yaml:"mode"` // "memory" or "postgres"
-	PostgresDSN     string       `yaml:"postgres_dsn"`
-	RDSIAM          RDSIAMConfig `yaml:"rds_iam,omitempty"`
-	RedisAddr       string       `yaml:"redis_addr"`
-	RedisAddrs      []string     `yaml:"redis_addrs"`
-	RedisMasterName string       `yaml:"redis_master_name"`
-	RedisPass       string       `yaml:"redis_pass"`
-	RedisDB         int          `yaml:"redis_db"`
+	Mode              string       `yaml:"mode"` // "memory" or "postgres"
+	AllowUnsafeMemory bool         `yaml:"allow_unsafe_memory"`
+	PostgresDSN       string       `yaml:"postgres_dsn"`
+	RDSIAM            RDSIAMConfig `yaml:"rds_iam,omitempty"`
+	RedisAddr         string       `yaml:"redis_addr"`
+	RedisAddrs        []string     `yaml:"redis_addrs"`
+	RedisMasterName   string       `yaml:"redis_master_name"`
+	RedisPass         string       `yaml:"redis_pass"`
+	RedisDB           int          `yaml:"redis_db"`
 }
 
 // OIDCClaimMapping maps custom JWT claim paths to GoRoute identity fields.
@@ -1051,6 +1052,7 @@ func (c *Config) applyServerAndStorageEnvOverrides() {
 	} else if os.Getenv("GATEWAY_POSTGRES_DSN") != "" || os.Getenv("GATEWAY_STORAGE_POSTGRES_DSN") != "" {
 		c.Storage.Mode = "postgres"
 	}
+	envBool("GATEWAY_STORAGE_ALLOW_UNSAFE_MEMORY", &c.Storage.AllowUnsafeMemory)
 	envStr("GATEWAY_STORAGE_POSTGRES_DSN", &c.Storage.PostgresDSN)
 	envStr("GATEWAY_POSTGRES_DSN", &c.Storage.PostgresDSN)
 	envStr("GATEWAY_STORAGE_REDIS_ADDR", &c.Storage.RedisAddr)
@@ -1278,6 +1280,22 @@ func (c *Config) applyFinOpsAndProtocolEnvOverrides() {
 	envTrimStr("GATEWAY_A2A_STREAM_OUTBOUND_GUARDRAILS", &c.A2A.StreamOutboundGuardrails)
 }
 
+func (c *Config) validateStorage() error {
+	switch c.Storage.Mode {
+	case "memory":
+		if c.isNonDevEnvironment() && c.effectiveEnvironment() != "" && !c.Storage.AllowUnsafeMemory {
+			return fmt.Errorf("security violation: storage.mode=memory in %q requires storage.allow_unsafe_memory=true", c.effectiveEnvironment())
+		}
+	case "postgres":
+		if strings.TrimSpace(c.Storage.PostgresDSN) == "" {
+			return fmt.Errorf("storage.mode=postgres requires storage.postgres_dsn")
+		}
+	default:
+		return fmt.Errorf("unsupported storage.mode %q: expected memory or postgres", c.Storage.Mode)
+	}
+	return nil
+}
+
 // Validate normalizes defaults and checks all configuration invariants across
 // providers, routing, FinOps, server limits, authentication, network policy,
 // MCP/A2A bindings, and guardrails.
@@ -1285,6 +1303,7 @@ func (c *Config) Validate() error {
 	c.applyProviderAndCacheDefaults()
 
 	validators := []func() error{
+		c.validateStorage,
 		c.validateCache,
 		c.validateRouterAndModelList,
 		c.validateFinOpsAndTracing,
