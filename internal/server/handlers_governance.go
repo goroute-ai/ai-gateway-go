@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
+	"github.com/goroute-ai/ai-gateway-go/internal/logger"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 )
 
@@ -43,40 +44,252 @@ func redactAuditSnapshot(v any) map[string]any {
 	return redactAuditMap(m)
 }
 
+const (
+	maxAuditViolationChars   = 160
+	maxAuditErrorMsgChars    = 256
+	maxAuditViolationsList   = 32
+	auditRedactedPlaceholder = "[REDACTED]"
+	auditKeySecret           = "secret"
+)
+
+var sensitiveAuditKeys = map[string]struct{}{
+	"raw_key":             {},
+	"key_hash":            {},
+	"key":                 {},
+	"master_key":          {},
+	"new_master_key":      {},
+	"password":            {},
+	"password_hash":       {},
+	"password_sha1":       {},
+	"auth_secret":         {},
+	"auth_token":          {},
+	"token":               {},
+	auditKeySecret:        {},
+	"csrf_token":          {},
+	"id_token":            {},
+	"access_token":        {},
+	"refresh_token":       {},
+	"authorization":       {},
+	"proxy-authorization": {},
+	"x-api-key":           {},
+	"x-goog-api-key":      {},
+	"api_key":             {},
+	"dek_nonce":           {},
+	"data_nonce":          {},
+}
+
+func isSensitiveAuditKey(lower string) bool {
+	if _, ok := sensitiveAuditKeys[lower]; ok {
+		return true
+	}
+	return strings.HasPrefix(lower, "encrypted_") || strings.HasPrefix(lower, "decrypted_")
+}
+
 func redactAuditMap(m map[string]any) map[string]any {
 	if m == nil {
 		return nil
 	}
+	out := make(map[string]any, len(m))
 	for k, v := range m {
-		lower := strings.ToLower(k)
-		if lower == "raw_key" || lower == "key_hash" || lower == "key" ||
-			lower == "master_key" || lower == "new_master_key" ||
-			lower == "password" || lower == "password_hash" || lower == "password_sha1" ||
-			lower == "auth_secret" || lower == "auth_token" || lower == "token" || lower == "secret" ||
-			lower == "csrf_token" ||
-			lower == "authorization" || lower == "proxy-authorization" ||
-			lower == "x-api-key" || lower == "x-goog-api-key" || lower == "api_key" ||
-			strings.HasPrefix(lower, "encrypted_") ||
-			lower == "dek_nonce" || lower == "data_nonce" ||
-			strings.HasPrefix(lower, "decrypted_") {
-			m[k] = "[REDACTED]"
+		lower := strings.ToLower(strings.TrimSpace(k))
+		if isSensitiveAuditKey(lower) {
+			out[k] = auditRedactedPlaceholder
 			continue
 		}
 		if lower == "headers" || lower == "static_headers" {
 			if sub, ok := v.(map[string]any); ok {
 				redacted := make(map[string]any, len(sub))
 				for hk := range sub {
-					redacted[hk] = "[REDACTED]"
+					redacted[hk] = auditRedactedPlaceholder
 				}
-				m[k] = redacted
+				out[k] = redacted
+				continue
+			}
+			if sub, ok := v.(map[string]string); ok {
+				redacted := make(map[string]string, len(sub))
+				for hk := range sub {
+					redacted[hk] = auditRedactedPlaceholder
+				}
+				out[k] = redacted
 				continue
 			}
 		}
-		if sub, ok := v.(map[string]any); ok {
-			m[k] = redactAuditMap(sub)
+		out[k] = sanitizeAuditValue(v)
+	}
+	return out
+}
+
+func sanitizeAuditValue(v any) any {
+	switch val := v.(type) {
+	case map[string]any:
+		return redactAuditMap(val)
+	case map[string]string:
+		out := make(map[string]string, len(val))
+		for k, s := range val {
+			if isSensitiveAuditKey(strings.ToLower(strings.TrimSpace(k))) {
+				out[k] = auditRedactedPlaceholder
+			} else {
+				out[k] = logger.ScrubSecrets(s)
+			}
+		}
+		return out
+	case []any:
+		out := make([]any, len(val))
+		for i, elem := range val {
+			out[i] = sanitizeAuditValue(elem)
+		}
+		return out
+	case []string:
+		out := make([]string, len(val))
+		for i, s := range val {
+			out[i] = logger.ScrubSecrets(s)
+		}
+		return out
+	case string:
+		return logger.ScrubSecrets(val)
+	case error:
+		return logger.SanitizeError(val)
+	default:
+		return v
+	}
+}
+
+func truncateAuditString(s string, maxChars int) string {
+	s = strings.TrimSpace(s)
+	if maxChars <= 0 || len(s) <= maxChars {
+		return s
+	}
+	runes := []rune(s)
+	if len(runes) <= maxChars {
+		return s
+	}
+	return string(runes[:maxChars]) + "..."
+}
+
+func sanitizeGuardrailAuditViolations(violations []string) []string {
+	if len(violations) == 0 {
+		return nil
+	}
+	limit := min(len(violations), maxAuditViolationsList)
+	out := make([]string, 0, limit)
+	for _, raw := range violations[:limit] {
+		cleaned := truncateAuditString(logger.ScrubSecrets(raw), maxAuditViolationChars)
+		if cleaned != "" {
+			out = append(out, cleaned)
 		}
 	}
-	return m
+	return out
+}
+
+func sanitizeGuardrailStructuredViolations(violations []domain.GuardrailViolation) []map[string]any {
+	if len(violations) == 0 {
+		return nil
+	}
+	limit := min(len(violations), maxAuditViolationsList)
+	out := make([]map[string]any, 0, limit)
+	for _, v := range violations[:limit] {
+		entry := make(map[string]any, 8)
+		if v.GuardrailName != "" {
+			entry["guardrail_name"] = truncateAuditString(logger.ScrubSecrets(v.GuardrailName), maxAuditViolationChars)
+		}
+		if v.GuardrailID != "" {
+			entry["guardrail_id"] = v.GuardrailID
+		}
+		if v.Provider != "" {
+			entry["provider"] = v.Provider
+		}
+		if v.Category != "" {
+			entry["category"] = truncateAuditString(logger.ScrubSecrets(v.Category), maxAuditViolationChars)
+		}
+		if v.Rule != "" {
+			entry["rule"] = truncateAuditString(logger.ScrubSecrets(v.Rule), maxAuditViolationChars)
+		}
+		if v.Severity != "" {
+			entry["severity"] = v.Severity
+		}
+		if v.Action != "" {
+			entry["action"] = string(v.Action)
+		}
+		if v.Decision != "" {
+			entry["decision"] = string(v.Decision)
+		}
+		if v.Score != nil {
+			entry["score"] = *v.Score
+		}
+		if len(entry) > 0 {
+			out = append(out, entry)
+		}
+	}
+	return out
+}
+
+func buildGuardrailEvalAuditDetails(
+	hook domain.GuardrailHook,
+	prcTraceID, prcModel string,
+	res *domain.GuardrailEvalResult,
+) map[string]any {
+	details := make(map[string]any, 8)
+	if hook != "" {
+		details["hook"] = string(hook)
+	}
+	if res != nil {
+		if res.Decision != "" {
+			details["decision"] = string(res.Decision)
+		}
+		if safeErr := truncateAuditString(logger.ScrubSecrets(res.ErrorMessage), maxAuditErrorMsgChars); safeErr != "" {
+			details["error_message"] = safeErr
+		}
+		if safeViolations := sanitizeGuardrailStructuredViolations(res.Violations); len(safeViolations) > 0 {
+			details["violation_count"] = len(res.Violations)
+			details["violations"] = safeViolations
+		}
+	}
+	if traceID := strings.TrimSpace(prcTraceID); traceID != "" {
+		details["trace_id"] = logger.ScrubSecrets(traceID)
+	}
+	if model := strings.TrimSpace(prcModel); model != "" {
+		details["model"] = logger.ScrubSecrets(model)
+	}
+	return redactAuditMap(details)
+}
+
+func buildGuardrailAuditDetails(
+	hook domain.GuardrailHook,
+	action domain.GuardrailAction,
+	decision domain.GuardrailDecision,
+	redacted bool,
+	traceID, model, errMsg string,
+	violations []string,
+) map[string]any {
+	details := make(map[string]any, 8)
+	if hook != "" {
+		details["hook"] = string(hook)
+	}
+	if action != "" {
+		details["action"] = string(action)
+	}
+	if decision != "" {
+		details["decision"] = string(decision)
+	}
+	if redacted {
+		details["redacted"] = true
+	} else {
+		details["redacted"] = false
+	}
+	if traceID = strings.TrimSpace(traceID); traceID != "" {
+		details["trace_id"] = logger.ScrubSecrets(traceID)
+	}
+	if model = strings.TrimSpace(model); model != "" {
+		details["model"] = logger.ScrubSecrets(model)
+	}
+	if safeViolations := sanitizeGuardrailAuditViolations(violations); len(safeViolations) > 0 {
+		details["violation_count"] = len(violations)
+		details["violations"] = safeViolations
+	}
+	if safeErr := truncateAuditString(logger.ScrubSecrets(errMsg), maxAuditErrorMsgChars); safeErr != "" {
+		details["error_message"] = safeErr
+	}
+	return redactAuditMap(details)
 }
 
 func (s *GatewayServer) auditWithDiff(
@@ -96,14 +309,13 @@ func (s *GatewayServer) auditWithDiff(
 		}
 		impersonatedBy = op.ImpersonatedByActorID
 	}
+	sanitizedDetails := redactAuditMap(details)
 	if impersonatedBy != "" {
-		enriched := make(map[string]any, len(details)+2)
-		for k, v := range details {
-			enriched[k] = v
+		if sanitizedDetails == nil {
+			sanitizedDetails = make(map[string]any, 2)
 		}
-		enriched["actor_id"] = actorID
-		enriched["impersonated_by"] = impersonatedBy
-		details = enriched
+		sanitizedDetails["actor_id"] = actorID
+		sanitizedDetails["impersonated_by"] = impersonatedBy
 	}
 	rec := &domain.AuditLog{
 		OrgID:       orgID,
@@ -111,7 +323,7 @@ func (s *GatewayServer) auditWithDiff(
 		Action:      action,
 		Resource:    resource,
 		ResourceID:  resourceID,
-		Details:     details,
+		Details:     sanitizedDetails,
 		BeforeValue: redactAuditSnapshot(before),
 		AfterValue:  redactAuditSnapshot(after),
 	}

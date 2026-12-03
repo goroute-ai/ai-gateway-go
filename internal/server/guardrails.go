@@ -196,12 +196,16 @@ func (s *GatewayServer) evaluateChatInputGuardrails(
 				Action:     "guardrail.triggered",
 				Resource:   resource,
 				ResourceID: prc.RequestID,
-				Details: map[string]any{
-					"action":     action,
-					"violations": out.Violations,
-					"redacted":   out.Redacted,
-					"trace_id":   prc.TraceID,
-				},
+				Details: buildGuardrailAuditDetails(
+					domain.GuardrailHookPreCall,
+					action,
+					"",
+					out.Redacted,
+					prc.TraceID,
+					prc.Model,
+					"",
+					out.Violations,
+				),
 			})
 		}
 	}
@@ -254,13 +258,16 @@ func (s *GatewayServer) evaluateOrchestratorToolTurnGuardrails(
 				Action:     "guardrail.triggered",
 				Resource:   "orchestrator_tool_turn",
 				ResourceID: prc.RequestID,
-				Details: map[string]any{
-					"hook":       domain.GuardrailHookPreCall,
-					"action":     action,
-					"violations": out.Violations,
-					"redacted":   out.Redacted,
-					"trace_id":   prc.TraceID,
-				},
+				Details: buildGuardrailAuditDetails(
+					domain.GuardrailHookPreCall,
+					action,
+					"",
+					out.Redacted,
+					prc.TraceID,
+					prc.Model,
+					"",
+					out.Violations,
+				),
 			})
 		}
 	}
@@ -311,13 +318,16 @@ func (s *GatewayServer) evaluateChatOutputGuardrails(
 					Action:     "guardrail.triggered",
 					Resource:   resource,
 					ResourceID: prc.RequestID,
-					Details: map[string]any{
-						"hook":       domain.GuardrailHookPostCall,
-						"action":     action,
-						"violations": out.Violations,
-						"redacted":   redacted,
-						"trace_id":   prc.TraceID,
-					},
+					Details: buildGuardrailAuditDetails(
+						domain.GuardrailHookPostCall,
+						action,
+						"",
+						redacted,
+						prc.TraceID,
+						prc.Model,
+						"",
+						out.Violations,
+					),
 				})
 			}
 		}
@@ -805,13 +815,16 @@ func (ss *streamGuardrailSession) recordStreamPipelineAudit(
 		Action:     "guardrail.triggered",
 		Resource:   "stream_completion",
 		ResourceID: ss.prc.RequestID,
-		Details: map[string]any{
-			"hook":       domain.GuardrailHookPostCall,
-			"action":     action,
-			"violations": violations,
-			"redacted":   ss.redacted,
-			"trace_id":   ss.prc.TraceID,
-		},
+		Details: buildGuardrailAuditDetails(
+			domain.GuardrailHookPostCall,
+			action,
+			"",
+			ss.redacted,
+			ss.prc.TraceID,
+			ss.prc.Model,
+			"",
+			violations,
+		),
 	})
 }
 

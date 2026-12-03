@@ -1555,6 +1555,21 @@ func (c *Config) validateFinOpsAndTracing() error {
 	if isUnresolvedEnvReference(c.Audit.SIEMWebhook.AuthHeader) {
 		return errors.New("audit.siem_webhook.auth_header contains an unresolved environment variable reference")
 	}
+	if siemURL := strings.TrimSpace(c.Audit.SIEMWebhook.URL); c.Audit.SIEMWebhook.Enabled || siemURL != "" {
+		if siemURL == "" {
+			return errors.New("audit.siem_webhook.url is required when audit.siem_webhook.enabled is true")
+		}
+		u, err := url.Parse(siemURL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || strings.TrimSpace(u.Host) == "" {
+			return errors.New("audit.siem_webhook.url must be a valid http or https URL with a non-empty host")
+		}
+		if u.User != nil {
+			return errors.New("audit.siem_webhook.url must not contain embedded userinfo credentials; configure audit.siem_webhook.auth_header or secret instead")
+		}
+		if u.RawQuery != "" {
+			return errors.New("audit.siem_webhook.url must not contain query parameters; configure audit.siem_webhook.auth_header or secret instead")
+		}
+	}
 	if c.Health.ProbeInterval < 0 {
 		return fmt.Errorf("invalid health.probe_interval: %v", c.Health.ProbeInterval)
 	}

@@ -1,15 +1,17 @@
 package logger
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"regexp"
 	"strings"
 )
 
 // secretPattern matches known credential and token formats in structured log values:
 //   - Bearer <token> / Basic <credentials> (case-insensitive)
-//   - ?key=<val> / &key=<val> / x-goog-api-key[:=] <val> (Google/Gemini query & header keys)
+//   - Sensitive URL query parameters (?key=, &api_key=, ?token=, ?secret=, etc.) and x-goog-api-key
 //   - sk-gw-<...> (gateway virtual keys)
 //   - sk-<...> (provider API keys such as OpenAI/Anthropic)
 //   - AQ.<...> / AIza<...> (Google/GCP/Gemini API tokens)
@@ -18,8 +20,8 @@ import (
 //   - xox[baprs]-<...> (Slack tokens)
 //   - PEM private key blocks
 //   - JWT tokens (eyJ...)
-//   - Database/broker DSNs with embedded credentials (scheme://user:pass@host)
-var secretPattern = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+|\bBasic\s+[A-Za-z0-9+/=]{8,}|(?:[?&]key=|x-goog-api-key\s*[:=]\s*)[^\s&"']+|\bsk-gw-[A-Za-z0-9_-]+|\bsk-[A-Za-z0-9_-]{4,}|\bAQ\.[A-Za-z0-9._-]+|\bAIza[0-9A-Za-z_-]{20,}|\bAKIA[0-9A-Za-z]{8,}|\bgh[pousr]_[A-Za-z0-9_]{16,}|\bgithub_pat_[A-Za-z0-9_]{20,}|\bxox[baprs]-[A-Za-z0-9-]{10,}|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----|\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b|\b(?:postgres(?:ql)?|mysql|redis|rediss|mongodb(?:\+srv)?|amqp|amqps)://[^:\s/@]+:[^@\s]+@`)
+//   - URLs/DSNs with embedded userinfo credentials (scheme://user[:pass]@host)
+var secretPattern = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+|\bBasic\s+[A-Za-z0-9+/=]{8,}|(?:[?&](?:key|api[_-]?key|token|access[_-]?token|secret|password|sig|signature|auth)=|x-goog-api-key\s*[:=]\s*)[^\s&"'<>]+|\bsk-gw-[A-Za-z0-9_-]+|\bsk-[A-Za-z0-9_-]{4,}|\bAQ\.[A-Za-z0-9._-]+|\bAIza[0-9A-Za-z_-]{20,}|\bAKIA[0-9A-Za-z]{8,}|\bgh[pousr]_[A-Za-z0-9_]{16,}|\bgithub_pat_[A-Za-z0-9_]{20,}|\bxox[baprs]-[A-Za-z0-9-]{10,}|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----|\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b|\b(?:https?|postgres(?:ql)?|mysql|redis|rediss|mongodb(?:\+srv)?|amqp|amqps)://[^/\s@]+@`)
 
 var (
 	emailPattern = regexp.MustCompile(`\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b`)
@@ -38,10 +40,11 @@ func ScrubSecrets(s string) string {
 			return "Bearer [REDACTED]"
 		case strings.HasPrefix(lower, "basic"):
 			return "Basic [REDACTED]"
-		case strings.HasPrefix(lower, "?key="):
-			return "?key=[REDACTED]"
-		case strings.HasPrefix(lower, "&key="):
-			return "&key=[REDACTED]"
+		case strings.HasPrefix(lower, "?") || strings.HasPrefix(lower, "&"):
+			if eq := strings.Index(match, "="); eq >= 0 {
+				return match[:eq+1] + "[REDACTED]"
+			}
+			return "[REDACTED]"
 		case strings.HasPrefix(lower, "x-goog-api-key"):
 			if strings.Contains(match, ":") {
 				return "x-goog-api-key: [REDACTED]"
@@ -67,10 +70,11 @@ func ScrubSecrets(s string) string {
 			return "[REDACTED_JWT]"
 		case strings.Contains(match, "://") && strings.HasSuffix(match, "@"):
 			if idx := strings.Index(match, "://"); idx >= 0 {
-				rest := match[idx+3:]
+				rest := match[idx+3 : len(match)-1]
 				if colon := strings.Index(rest, ":"); colon >= 0 {
 					return match[:idx+3] + rest[:colon] + ":[REDACTED]@"
 				}
+				return match[:idx+3] + "[REDACTED]@"
 			}
 			return "[REDACTED_DSN]"
 		default:
@@ -80,6 +84,43 @@ func ScrubSecrets(s string) string {
 	s = emailPattern.ReplaceAllString(s, "[REDACTED_EMAIL]")
 	s = ssnPattern.ReplaceAllString(s, "[REDACTED_SSN]")
 	return s
+}
+
+// SanitizeURLForLog strips userinfo, query parameters, and fragments from a URL
+// so only scheme://host/path is emitted in structured logs or error summaries.
+func SanitizeURLForLog(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return "[REDACTED_URL]"
+	}
+	clean := url.URL{
+		Scheme: u.Scheme,
+		Host:   u.Host,
+		Path:   u.Path,
+	}
+	return clean.String()
+}
+
+// SanitizeError formats err for logs/telemetry after stripping URL userinfo and
+// query parameters from any embedded *url.Error and scrubbing known secret/PII patterns.
+func SanitizeError(err error) string {
+	if err == nil {
+		return ""
+	}
+	var ue *url.Error
+	if errors.As(err, &ue) && ue != nil {
+		safeURL := SanitizeURLForLog(ue.URL)
+		inner := ""
+		if ue.Err != nil {
+			inner = ScrubSecrets(ue.Err.Error())
+		}
+		return ScrubSecrets(fmt.Sprintf("%s %q: %s", ue.Op, safeURL, inner))
+	}
+	return ScrubSecrets(err.Error())
 }
 
 // scrubAttr is an slog.HandlerOptions.ReplaceAttr function that masks credentials and PII

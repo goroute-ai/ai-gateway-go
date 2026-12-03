@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
+	"github.com/goroute-ai/ai-gateway-go/internal/logger"
 	"github.com/goroute-ai/ai-gateway-go/internal/security/network"
 )
 
@@ -217,5 +218,9 @@ func (s *AuditSIEMSink) deliverBatch(batch []*domain.AuditLog) {
 		lastErr = &domain.GatewayError{StatusCode: resp.StatusCode, Message: resp.Status}
 	}
 	s.failed.Add(int64(len(batch)))
-	slog.Warn("audit SIEM webhook batch delivery failed", "url", s.url, "count", len(batch), "error", lastErr)
+	slog.Warn("audit SIEM webhook batch delivery failed",
+		"url", logger.SanitizeURLForLog(s.url),
+		"count", len(batch),
+		"error", logger.SanitizeError(lastErr),
+	)
 }

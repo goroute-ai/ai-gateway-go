@@ -126,14 +126,7 @@ func (s *GatewayServer) recordGuardrailAuditHook(
 		Action:     "guardrail.evaluated",
 		Resource:   string(hook),
 		ResourceID: prc.RequestID,
-		Details: map[string]any{
-			"hook":          hook,
-			"decision":      res.Decision,
-			"error_message": res.ErrorMessage,
-			"violations":    res.Violations,
-			"trace_id":      prc.TraceID,
-			"model":         prc.Model,
-		},
+		Details:    buildGuardrailEvalAuditDetails(hook, prc.TraceID, prc.Model, res),
 	})
 }
 

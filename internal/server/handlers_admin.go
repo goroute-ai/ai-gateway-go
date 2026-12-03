@@ -2745,13 +2745,14 @@ func redactURLPassword(raw string) string {
 		return ""
 	}
 	u, err := url.Parse(trimmed)
-	if err != nil || u.User == nil {
-		return trimmed
+	if err != nil {
+		return "[REDACTED]"
 	}
-	if _, hasPass := u.User.Password(); !hasPass {
-		return trimmed
+	if u.User != nil {
+		u.User = url.User("REDACTED")
 	}
-	u.User = url.UserPassword(u.User.Username(), "REDACTED")
+	u.RawQuery = ""
+	u.Fragment = ""
 	return u.String()
 }
 
