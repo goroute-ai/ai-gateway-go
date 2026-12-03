@@ -201,6 +201,7 @@ func (r *MemoryRepository) UpdateVirtualKey(ctx context.Context, vk *domain.Virt
 	if vk.CreatedAt.IsZero() {
 		vk.CreatedAt = existing.CreatedAt
 	}
+	prevHash := existing.KeyHash
 	if existing.KeyHash != "" && existing.KeyHash != vk.KeyHash {
 		delete(r.keysByHash, existing.KeyHash)
 	}
@@ -209,6 +210,14 @@ func (r *MemoryRepository) UpdateVirtualKey(ctx context.Context, vk *domain.Virt
 	cp := cloneVirtualKey(vk)
 	r.keysByID[cp.ID] = cp
 	r.keysByHash[cp.KeyHash] = cp
+	r.appendAuthInvalidationLocked(AuthInvalidationRecord{
+		EventType: InvalidationEventTypeKey, EntityID: cp.ID, KeyHash: cp.KeyHash, OrgID: cp.OrgID, TeamID: cp.TeamID, CreatedAt: now,
+	})
+	if prevHash != "" && prevHash != cp.KeyHash {
+		r.appendAuthInvalidationLocked(AuthInvalidationRecord{
+			EventType: InvalidationEventTypeKey, EntityID: cp.ID, KeyHash: prevHash, OrgID: cp.OrgID, TeamID: cp.TeamID, CreatedAt: now,
+		})
+	}
 	return nil
 }
 
@@ -277,6 +286,16 @@ func (r *MemoryRepository) RevokeVirtualKeyWithActor(_ context.Context, id, revo
 	vk.RevokedAt = &now
 	vk.RevokedBy = strings.TrimSpace(revokedBy)
 	vk.UpdatedAt = now
+	r.appendAuthInvalidationLocked(AuthInvalidationRecord{
+		EventType: InvalidationEventTypeKey, EntityID: vk.ID, KeyHash: vk.KeyHash, OrgID: vk.OrgID, TeamID: vk.TeamID, CreatedAt: now,
+	})
+	for h, entry := range r.deprecatedKeyHashes {
+		if entry != nil && entry.virtualKeyID == vk.ID && h != "" && h != vk.KeyHash {
+			r.appendAuthInvalidationLocked(AuthInvalidationRecord{
+				EventType: InvalidationEventTypeKey, EntityID: vk.ID, KeyHash: h, OrgID: vk.OrgID, TeamID: vk.TeamID, CreatedAt: now,
+			})
+		}
+	}
 	return nil
 }
 
@@ -287,10 +306,14 @@ func (r *MemoryRepository) UnblockVirtualKey(_ context.Context, id string) error
 	if !ok {
 		return fmt.Errorf("virtual key %q %w", id, ErrNotFound)
 	}
+	now := time.Now().UTC()
 	vk.IsActive = true
 	vk.RevokedAt = nil
 	vk.RevokedBy = ""
-	vk.UpdatedAt = time.Now().UTC()
+	vk.UpdatedAt = now
+	r.appendAuthInvalidationLocked(AuthInvalidationRecord{
+		EventType: InvalidationEventTypeKey, EntityID: vk.ID, KeyHash: vk.KeyHash, OrgID: vk.OrgID, TeamID: vk.TeamID, CreatedAt: now,
+	})
 	return nil
 }
 
@@ -445,6 +468,11 @@ func (r *MemoryRepository) BulkUpdateVirtualKeys(_ context.Context, orgID string
 				vk.RevokedBy = strings.TrimSpace(patch.RevokedBy)
 				for h, entry := range r.deprecatedKeyHashes {
 					if entry != nil && entry.virtualKeyID == vk.ID {
+						if h != "" && h != vk.KeyHash {
+							r.appendAuthInvalidationLocked(AuthInvalidationRecord{
+								EventType: InvalidationEventTypeKey, EntityID: vk.ID, KeyHash: h, OrgID: vk.OrgID, TeamID: vk.TeamID, CreatedAt: now,
+							})
+						}
 						delete(r.deprecatedKeyHashes, h)
 					}
 				}
@@ -466,6 +494,9 @@ func (r *MemoryRepository) BulkUpdateVirtualKeys(_ context.Context, orgID string
 			vk.AllowedModels = slices.Clone(patch.AllowedModels)
 		}
 		vk.UpdatedAt = now
+		r.appendAuthInvalidationLocked(AuthInvalidationRecord{
+			EventType: "key", EntityID: vk.ID, KeyHash: vk.KeyHash, OrgID: vk.OrgID, TeamID: vk.TeamID, CreatedAt: now,
+		})
 		updated = append(updated, cloneVirtualKey(vk))
 	}
 	return updated, nil

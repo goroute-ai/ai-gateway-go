@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
+	"sync/atomic"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -25,8 +27,9 @@ type InvalidationEvent struct {
 
 // RedisFabric wraps a go-redis UniversalClient with a circuit breaker so Redis degradation never blocks hot-path inference.
 type RedisFabric struct {
-	client redis.UniversalClient
-	cb     *gobreaker.CircuitBreaker[any]
+	client                      redis.UniversalClient
+	cb                          *gobreaker.CircuitBreaker[any]
+	invalidationPublishFailures atomic.Int64
 }
 
 // NewRedisFabric creates a RedisFabric for a single Redis endpoint, preserving backward compatibility.
@@ -133,16 +136,48 @@ func (f *RedisFabric) Execute(fn func(rdb redis.UniversalClient) (any, error)) (
 	})
 }
 
-// PublishInvalidation broadcasts a cache eviction event to all gateway pods.
+// InvalidationPublishFailures returns the cumulative count of failed Redis Pub/Sub
+// invalidation broadcasts observed by this RedisFabric.
+func (f *RedisFabric) InvalidationPublishFailures() int64 {
+	if f == nil {
+		return 0
+	}
+	return f.invalidationPublishFailures.Load()
+}
+
+// PublishInvalidation broadcasts a cache eviction hint to all gateway pods,
+// recording failures via structured logs and telemetry counters.
 func (f *RedisFabric) PublishInvalidation(ctx context.Context, ev InvalidationEvent) {
+	_ = f.PublishInvalidationWithErr(ctx, ev)
+}
+
+// PublishInvalidationWithErr broadcasts a cache eviction hint to all gateway pods
+// and returns any serialization or Redis transport error.
+func (f *RedisFabric) PublishInvalidationWithErr(ctx context.Context, ev InvalidationEvent) error {
 	if f == nil || f.client == nil {
-		return
+		return nil
 	}
 	b, err := json.Marshal(ev)
 	if err != nil {
-		return
+		f.invalidationPublishFailures.Add(1)
+		slog.WarnContext(ctx, "redis: failed to marshal invalidation event",
+			"component", "redis",
+			"event_type", ev.Type,
+			"error", err.Error(),
+		)
+		return err
 	}
-	_, _ = f.Execute(func(rdb redis.UniversalClient) (any, error) {
+	_, err = f.Execute(func(rdb redis.UniversalClient) (any, error) {
 		return rdb.Publish(ctx, InvalidationChannel, b).Result()
 	})
+	if err != nil {
+		f.invalidationPublishFailures.Add(1)
+		slog.WarnContext(ctx, "redis: failed to publish invalidation event",
+			"component", "redis",
+			"event_type", ev.Type,
+			"error", err.Error(),
+		)
+		return err
+	}
+	return nil
 }

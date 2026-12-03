@@ -84,6 +84,12 @@ func (p *PostgresRepository) UpdateOrganization(ctx context.Context, org *domain
 	}
 	org.BudgetResetPeriod, org.BudgetResetAt = resolveBudgetResetSchedule(org.BudgetResetPeriod, org.BudgetResetAt, time.Now().UTC())
 	if p.pool != nil {
+		tx, err := p.pool.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+
 		const q = `
 			UPDATE organizations SET
 				name = $2,
@@ -111,7 +117,7 @@ func (p *PostgresRepository) UpdateOrganization(ctx context.Context, org *domain
 				is_active = $24,
 				updated_at = NOW()
 			WHERE id = $1`
-		tag, err := p.pool.Exec(ctx, q,
+		tag, err := tx.Exec(ctx, q,
 			org.ID, org.Name, org.Slug, org.MaxBudgetMicros, org.TempBudgetIncreaseMicros, org.TempBudgetExpiresAt,
 			string(org.SelfServeBudgetPolicy), org.SoftBudgetMicros, org.ThrottleOnBudgetExceeded, marshalBudgetFallbacks(org.BudgetFallbacks),
 			org.SpentMicros, string(org.BudgetResetPeriod), org.BudgetResetAt, org.RPMLimit, org.TPMLimit,
@@ -123,6 +129,16 @@ func (p *PostgresRepository) UpdateOrganization(ctx context.Context, org *domain
 		}
 		if tag.RowsAffected() == 0 {
 			return fmt.Errorf("organization %q %w", org.ID, ErrNotFound)
+		}
+		if _, err := appendAuthInvalidationEventTx(ctx, tx, AuthInvalidationRecord{
+			EventType: InvalidationEventTypeOrg,
+			EntityID:  org.ID,
+			OrgID:     org.ID,
+		}); err != nil {
+			return err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return err
 		}
 	}
 	if err := p.mem.UpdateOrganization(ctx, org); err != nil {
@@ -367,7 +383,14 @@ func (p *PostgresRepository) UpdateTeam(ctx context.Context, team *domain.Team) 
 			updated_at = NOW()
 		WHERE id = $1`
 	if p.pool != nil {
-		tag, err := p.pool.Exec(ctx, q,
+		tx, err := p.pool.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+
+		var teamOrgID string
+		err = tx.QueryRow(ctx, q+` RETURNING org_id`,
 			team.ID, team.Name, team.MaxBudgetMicros, team.TempBudgetIncreaseMicros, team.TempBudgetExpiresAt,
 			team.SoftBudgetMicros, team.ThrottleOnBudgetExceeded, marshalBudgetFallbacks(team.BudgetFallbacks),
 			team.SpentMicros, string(team.BudgetResetPeriod), team.BudgetResetAt,
@@ -375,12 +398,26 @@ func (p *PostgresRepository) UpdateTeam(ctx context.Context, team *domain.Team) 
 			team.MaxIterations, team.MaxBudgetPerSessionMicros,
 			team.EnforceGuaranteedThroughput, team.DefaultMemberMaxBudgetMicros, team.DefaultMemberRPMLimit, team.DefaultMemberTPMLimit, defaultMemberAllowedModels, teamMemberPermissions,
 			allowedModels, allowedDeployments, team.AllowedMCPServers, team.AllowedMCPTools, team.AllowedMCPToolsets, team.AllowedA2AAgents, team.AllowedClientApps, team.MinPriorityRank, allowedRoutingTags, team.IsActive,
-		)
+		).Scan(&teamOrgID)
 		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("team %q %w", team.ID, ErrNotFound)
+			}
 			return err
 		}
-		if tag.RowsAffected() == 0 {
-			return fmt.Errorf("team %q %w", team.ID, ErrNotFound)
+		if team.OrgID == "" {
+			team.OrgID = teamOrgID
+		}
+		if _, err := appendAuthInvalidationEventTx(ctx, tx, AuthInvalidationRecord{
+			EventType: InvalidationEventTypeTeam,
+			EntityID:  team.ID,
+			OrgID:     teamOrgID,
+			TeamID:    team.ID,
+		}); err != nil {
+			return err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return err
 		}
 	}
 	if err := p.mem.UpdateTeam(ctx, team); err != nil {
@@ -455,8 +492,18 @@ func (p *PostgresRepository) ListTeams(ctx context.Context, orgID string) ([]*do
 
 func (p *PostgresRepository) DeleteTeam(ctx context.Context, id string) error {
 	if p.pool != nil {
-		tag, err := p.pool.Exec(ctx, `DELETE FROM teams WHERE id = $1`, id)
+		tx, err := p.pool.Begin(ctx)
 		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+
+		var orgID string
+		err = tx.QueryRow(ctx, `DELETE FROM teams WHERE id = $1 RETURNING org_id`, id).Scan(&orgID)
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("team %q %w", id, ErrNotFound)
+			}
 			var pgErr *pgconn.PgError
 			if errors.As(err, &pgErr) && pgErr.Code == "23503" {
 				if hasPTU, checkErr := p.HasTeamPTUShares(ctx, id); checkErr == nil && hasPTU {
@@ -465,8 +512,16 @@ func (p *PostgresRepository) DeleteTeam(ctx context.Context, id string) error {
 			}
 			return err
 		}
-		if tag.RowsAffected() == 0 {
-			return fmt.Errorf("team %q %w", id, ErrNotFound)
+		if _, err := appendAuthInvalidationEventTx(ctx, tx, AuthInvalidationRecord{
+			EventType: InvalidationEventTypeTeam,
+			EntityID:  id,
+			OrgID:     orgID,
+			TeamID:    id,
+		}); err != nil {
+			return err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return err
 		}
 		_ = p.mem.DeleteTeam(ctx, id)
 		return nil
@@ -503,6 +558,12 @@ func (p *PostgresRepository) UpsertTeamMembership(ctx context.Context, m *domain
 	if m.ID == "" {
 		m.ID = uuid.NewString()
 	}
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
 	const q = `
 		INSERT INTO team_memberships (
 			id, org_id, team_id, user_id, role,
@@ -518,7 +579,7 @@ func (p *PostgresRepository) UpsertTeamMembership(ctx context.Context, m *domain
 			allowed_models = EXCLUDED.allowed_models,
 			updated_at = NOW()
 		RETURNING id, spent_micros, created_at, updated_at`
-	if err := p.pool.QueryRow(ctx, q,
+	if err := tx.QueryRow(ctx, q,
 		m.ID, m.OrgID, m.TeamID, m.UserID, string(m.Role),
 		m.MaxBudgetMicros, m.SpentMicros, m.RPMLimit, m.TPMLimit, m.AllowedModels,
 	).Scan(&m.ID, &m.SpentMicros, &m.CreatedAt, &m.UpdatedAt); err != nil {
@@ -526,6 +587,17 @@ func (p *PostgresRepository) UpsertTeamMembership(ctx context.Context, m *domain
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
 			return fmt.Errorf("team membership conflict: %w", ErrConflict)
 		}
+		return err
+	}
+	if _, err := appendAuthInvalidationEventTx(ctx, tx, AuthInvalidationRecord{
+		EventType: InvalidationEventTypeUser,
+		EntityID:  m.UserID,
+		OrgID:     m.OrgID,
+		TeamID:    m.TeamID,
+	}); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
 	_ = p.mem.UpsertTeamMembership(ctx, m)
@@ -592,15 +664,33 @@ func (p *PostgresRepository) DeleteTeamMembership(ctx context.Context, teamID, u
 	if p.pool == nil {
 		return p.mem.DeleteTeamMembership(ctx, teamID, userID)
 	}
-	tag, err := p.pool.Exec(ctx,
-		`DELETE FROM team_memberships WHERE team_id = $1 AND user_id = $2`,
-		strings.TrimSpace(teamID), strings.TrimSpace(userID),
-	)
+	tx, err := p.pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
-	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("team membership (%q, %q) %w", teamID, userID, ErrNotFound)
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var orgID string
+	err = tx.QueryRow(ctx,
+		`DELETE FROM team_memberships WHERE team_id = $1 AND user_id = $2 RETURNING org_id`,
+		strings.TrimSpace(teamID), strings.TrimSpace(userID),
+	).Scan(&orgID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("team membership (%q, %q) %w", teamID, userID, ErrNotFound)
+		}
+		return err
+	}
+	if _, err := appendAuthInvalidationEventTx(ctx, tx, AuthInvalidationRecord{
+		EventType: InvalidationEventTypeUser,
+		EntityID:  strings.TrimSpace(userID),
+		OrgID:     orgID,
+		TeamID:    strings.TrimSpace(teamID),
+	}); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
 	}
 	_ = p.mem.DeleteTeamMembership(ctx, teamID, userID)
 	return nil
@@ -677,6 +767,14 @@ func (p *PostgresRepository) BulkSyncTeamMemberships(ctx context.Context, orgID,
 		removed = int(tag.RowsAffected())
 	}
 
+	if _, err := appendAuthInvalidationEventTx(ctx, tx, AuthInvalidationRecord{
+		EventType: InvalidationEventTypeTeam,
+		EntityID:  teamID,
+		OrgID:     orgID,
+		TeamID:    teamID,
+	}); err != nil {
+		return nil, 0, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, 0, err
 	}
@@ -1187,6 +1285,12 @@ func (p *PostgresRepository) UpdateProject(ctx context.Context, pr *domain.Proje
 	if p.pool == nil {
 		return p.mem.UpdateProject(ctx, pr)
 	}
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
 	const q = `
 		UPDATE projects SET
 			team_id = $2,
@@ -1207,14 +1311,15 @@ func (p *PostgresRepository) UpdateProject(ctx context.Context, pr *domain.Proje
 			is_active = $17,
 			updated_at = NOW()
 		WHERE id = $1
-		RETURNING created_at, updated_at`
-	if err := p.pool.QueryRow(ctx, q,
+		RETURNING org_id, created_at, updated_at`
+	var orgID string
+	if err := tx.QueryRow(ctx, q,
 		pr.ID, pr.TeamID, pr.Name, pr.Description,
 		pr.MaxBudgetMicros, pr.SpentMicros, pr.RPMLimit, pr.TPMLimit,
 		pr.AllowedModels, pr.AllowedDeployments, pr.AllowedRoutingTags,
 		pr.AllowedMCPServers, pr.AllowedMCPTools, pr.AllowedMCPToolsets, pr.AllowedA2AAgents,
 		pr.EnforceProjectModelQuota, pr.IsActive,
-	).Scan(&pr.CreatedAt, &pr.UpdatedAt); err != nil {
+	).Scan(&orgID, &pr.CreatedAt, &pr.UpdatedAt); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("project %q %w", pr.ID, ErrNotFound)
 		}
@@ -1222,6 +1327,16 @@ func (p *PostgresRepository) UpdateProject(ctx context.Context, pr *domain.Proje
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
 			return fmt.Errorf("project conflict: %w", ErrConflict)
 		}
+		return err
+	}
+	ev := AuthInvalidationRecord{EventType: InvalidationEventTypeOrg, EntityID: orgID, OrgID: orgID}
+	if strings.TrimSpace(pr.TeamID) != "" {
+		ev = AuthInvalidationRecord{EventType: InvalidationEventTypeTeam, EntityID: pr.TeamID, OrgID: orgID, TeamID: pr.TeamID}
+	}
+	if _, err := appendAuthInvalidationEventTx(ctx, tx, ev); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
 	if err := p.mem.UpdateProject(ctx, pr); err != nil {
@@ -1234,12 +1349,29 @@ func (p *PostgresRepository) DeleteProject(ctx context.Context, id string) error
 	if p.pool == nil {
 		return p.mem.DeleteProject(ctx, id)
 	}
-	tag, err := p.pool.Exec(ctx, `DELETE FROM projects WHERE id = $1`, strings.TrimSpace(id))
+	tx, err := p.pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
-	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("project %q %w", id, ErrNotFound)
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var orgID, teamID string
+	err = tx.QueryRow(ctx, `DELETE FROM projects WHERE id = $1 RETURNING org_id, COALESCE(team_id, '')`, strings.TrimSpace(id)).Scan(&orgID, &teamID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("project %q %w", id, ErrNotFound)
+		}
+		return err
+	}
+	ev := AuthInvalidationRecord{EventType: InvalidationEventTypeOrg, EntityID: orgID, OrgID: orgID}
+	if strings.TrimSpace(teamID) != "" {
+		ev = AuthInvalidationRecord{EventType: InvalidationEventTypeTeam, EntityID: teamID, OrgID: orgID, TeamID: teamID}
+	}
+	if _, err := appendAuthInvalidationEventTx(ctx, tx, ev); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
 	}
 	_ = p.mem.DeleteProject(ctx, id)
 	return nil
@@ -1307,19 +1439,40 @@ func (p *PostgresRepository) UpdateUser(ctx context.Context, user *domain.User) 
 			updated_at = NOW()
 		WHERE id = $1`
 	if p.pool != nil {
-		tag, err := p.pool.Exec(ctx, q,
+		tx, err := p.pool.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+
+		var userOrgID, userTeamID string
+		err = tx.QueryRow(ctx, q+` RETURNING org_id, COALESCE(team_id, '')`,
 			user.ID, user.TeamID, user.Email, user.Name, string(user.Role), user.OIDCSubject, user.OIDCIssuer,
 			user.SCIMExternalID, user.SCIMActive,
 			user.MaxBudgetMicros, user.TempBudgetIncreaseMicros, user.TempBudgetExpiresAt,
 			user.SoftBudgetMicros, user.ThrottleOnBudgetExceeded, marshalBudgetFallbacks(user.BudgetFallbacks),
 			user.SpentMicros, string(user.BudgetResetPeriod), user.BudgetResetAt,
 			user.RPMLimit, user.TPMLimit, user.MaxConcurrentRequests, user.BatchEnqueuedTokenLimit, user.IsActive,
-		)
+		).Scan(&userOrgID, &userTeamID)
 		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("user %q %w", user.ID, ErrNotFound)
+			}
 			return err
 		}
-		if tag.RowsAffected() == 0 {
-			return fmt.Errorf("user %q %w", user.ID, ErrNotFound)
+		if user.OrgID == "" {
+			user.OrgID = userOrgID
+		}
+		if _, err := appendAuthInvalidationEventTx(ctx, tx, AuthInvalidationRecord{
+			EventType: InvalidationEventTypeUser,
+			EntityID:  user.ID,
+			OrgID:     userOrgID,
+			TeamID:    userTeamID,
+		}); err != nil {
+			return err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return err
 		}
 	}
 	if err := p.mem.UpdateUser(ctx, user); err != nil {
@@ -1379,12 +1532,30 @@ func (p *PostgresRepository) ListUsers(ctx context.Context, orgID string) ([]*do
 
 func (p *PostgresRepository) DeleteUser(ctx context.Context, id string) error {
 	if p.pool != nil {
-		tag, err := p.pool.Exec(ctx, `DELETE FROM users WHERE id = $1`, id)
+		tx, err := p.pool.Begin(ctx)
 		if err != nil {
 			return err
 		}
-		if tag.RowsAffected() == 0 {
-			return fmt.Errorf("user %q %w", id, ErrNotFound)
+		defer func() { _ = tx.Rollback(ctx) }()
+
+		var orgID, teamID string
+		err = tx.QueryRow(ctx, `DELETE FROM users WHERE id = $1 RETURNING org_id, COALESCE(team_id, '')`, id).Scan(&orgID, &teamID)
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("user %q %w", id, ErrNotFound)
+			}
+			return err
+		}
+		if _, err := appendAuthInvalidationEventTx(ctx, tx, AuthInvalidationRecord{
+			EventType: InvalidationEventTypeUser,
+			EntityID:  id,
+			OrgID:     orgID,
+			TeamID:    teamID,
+		}); err != nil {
+			return err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return err
 		}
 	}
 	if err := p.mem.DeleteUser(ctx, id); err != nil && p.pool == nil {
@@ -1746,18 +1917,35 @@ func (p *PostgresRepository) RevokeOperatorSession(ctx context.Context, id strin
 	if p.pool == nil {
 		return p.mem.RevokeOperatorSession(ctx, id, revokedAt)
 	}
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
 	const q = `
 		UPDATE operator_sessions
 		SET revoked_at = COALESCE(revoked_at, $2),
 		    encrypted_id_token = '',
 		    encrypted_id_token_dek = ''
-		WHERE id = $1`
-	tag, err := p.pool.Exec(ctx, q, id, revokedAt)
-	if err != nil {
+		WHERE id = $1
+		RETURNING org_id`
+	var orgID string
+	if err := tx.QueryRow(ctx, q, id, revokedAt).Scan(&orgID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("operator session %q %w", id, ErrNotFound)
+		}
 		return err
 	}
-	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("operator session %q %w", id, ErrNotFound)
+	if _, err := appendAuthInvalidationEventTx(ctx, tx, AuthInvalidationRecord{
+		EventType: InvalidationEventTypeSessionRevoked,
+		EntityID:  id,
+		OrgID:     orgID,
+	}); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
 	}
 	if p.mem != nil {
 		_ = p.mem.RevokeOperatorSession(ctx, id, revokedAt)
@@ -1783,29 +1971,55 @@ func (p *PostgresRepository) RevokeAllUserSessionsReturningIDs(ctx context.Conte
 	if p.pool == nil {
 		return p.mem.RevokeAllUserSessionsReturningIDs(ctx, userID, revokedAt)
 	}
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
 	const q = `
 		UPDATE operator_sessions
 		SET revoked_at = $2,
 		    encrypted_id_token = '',
 		    encrypted_id_token_dek = ''
 		WHERE user_id = $1 AND revoked_at IS NULL
-		RETURNING id`
-	rows, err := p.pool.Query(ctx, q, userID, revokedAt)
+		RETURNING id, org_id`
+	rows, err := tx.Query(ctx, q, userID, revokedAt)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	type revokedSessionRow struct {
+		id    string
+		orgID string
+	}
+	var revoked []revokedSessionRow
 	var ids []string
 	for rows.Next() {
-		var id string
-		if scanErr := rows.Scan(&id); scanErr != nil {
+		var r revokedSessionRow
+		if scanErr := rows.Scan(&r.id, &r.orgID); scanErr != nil {
+			rows.Close()
 			return nil, scanErr
 		}
-		if id != "" {
-			ids = append(ids, id)
+		if r.id != "" {
+			ids = append(ids, r.id)
+			revoked = append(revoked, r)
 		}
 	}
 	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+	for _, r := range revoked {
+		if _, err := appendAuthInvalidationEventTx(ctx, tx, AuthInvalidationRecord{
+			EventType: InvalidationEventTypeSessionRevoked,
+			EntityID:  r.id,
+			OrgID:     r.orgID,
+		}); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
 	if p.mem != nil {

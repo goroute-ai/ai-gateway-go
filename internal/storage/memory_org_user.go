@@ -91,6 +91,12 @@ func (r *MemoryRepository) UpdateOrganization(ctx context.Context, org *domain.O
 	org.BudgetResetPeriod, org.BudgetResetAt = resolveBudgetResetSchedule(org.BudgetResetPeriod, org.BudgetResetAt, now)
 	org.UpdatedAt = now
 	r.orgs[org.ID] = cloneOrganization(org)
+	r.appendAuthInvalidationLocked(AuthInvalidationRecord{
+		EventType: InvalidationEventTypeOrg,
+		EntityID:  org.ID,
+		OrgID:     org.ID,
+		CreatedAt: now,
+	})
 	return nil
 }
 
@@ -206,6 +212,13 @@ func (r *MemoryRepository) UpdateTeam(ctx context.Context, team *domain.Team) er
 	team.UpdatedAt = now
 	cp := cloneTeam(team)
 	r.teams[cp.ID] = cp
+	r.appendAuthInvalidationLocked(AuthInvalidationRecord{
+		EventType: InvalidationEventTypeTeam,
+		EntityID:  cp.ID,
+		OrgID:     cp.OrgID,
+		TeamID:    cp.ID,
+		CreatedAt: now,
+	})
 	return nil
 }
 
@@ -250,7 +263,8 @@ func (r *MemoryRepository) ListTeams(ctx context.Context, orgID string) ([]*doma
 func (r *MemoryRepository) DeleteTeam(ctx context.Context, id string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if _, ok := r.teams[id]; !ok {
+	team, ok := r.teams[id]
+	if !ok {
 		return fmt.Errorf("team %q %w", id, ErrNotFound)
 	}
 	for _, share := range r.ptuShares {
@@ -276,6 +290,13 @@ func (r *MemoryRepository) DeleteTeam(ctx context.Context, id string) error {
 			}
 		}
 	}
+	r.appendAuthInvalidationLocked(AuthInvalidationRecord{
+		EventType: InvalidationEventTypeTeam,
+		EntityID:  id,
+		OrgID:     team.OrgID,
+		TeamID:    id,
+		CreatedAt: time.Now().UTC(),
+	})
 	return nil
 }
 
@@ -329,6 +350,13 @@ func (r *MemoryRepository) UpdateUser(ctx context.Context, user *domain.User) er
 	user.UpdatedAt = now
 	cp := cloneUser(user)
 	r.users[cp.ID] = cp
+	r.appendAuthInvalidationLocked(AuthInvalidationRecord{
+		EventType: InvalidationEventTypeUser,
+		EntityID:  cp.ID,
+		OrgID:     cp.OrgID,
+		TeamID:    cp.TeamID,
+		CreatedAt: now,
+	})
 	return nil
 }
 
@@ -368,7 +396,8 @@ func (r *MemoryRepository) ListUsers(ctx context.Context, orgID string) ([]*doma
 func (r *MemoryRepository) DeleteUser(ctx context.Context, id string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if _, ok := r.users[id]; !ok {
+	u, ok := r.users[id]
+	if !ok {
 		return fmt.Errorf("user %q %w", id, ErrNotFound)
 	}
 	delete(r.users, id)
@@ -378,11 +407,25 @@ func (r *MemoryRepository) DeleteUser(ctx context.Context, id string) error {
 			delete(r.teamMemberships, mID)
 		}
 	}
+	now := time.Now().UTC()
 	for sessID, sess := range r.operatorSessions {
 		if sess != nil && sess.UserID == id {
 			delete(r.operatorSessions, sessID)
+			r.appendAuthInvalidationLocked(AuthInvalidationRecord{
+				EventType: InvalidationEventTypeSessionRevoked,
+				EntityID:  sessID,
+				OrgID:     sess.OrgID,
+				CreatedAt: now,
+			})
 		}
 	}
+	r.appendAuthInvalidationLocked(AuthInvalidationRecord{
+		EventType: InvalidationEventTypeUser,
+		EntityID:  id,
+		OrgID:     u.OrgID,
+		TeamID:    u.TeamID,
+		CreatedAt: now,
+	})
 	return nil
 }
 
@@ -404,6 +447,13 @@ func (r *MemoryRepository) UpsertTeamMembership(_ context.Context, m *domain.Tea
 		}
 		m.UpdatedAt = now
 		r.teamMemberships[existing.ID] = cloneTeamMembership(m)
+		r.appendAuthInvalidationLocked(AuthInvalidationRecord{
+			EventType: InvalidationEventTypeUser,
+			EntityID:  m.UserID,
+			OrgID:     m.OrgID,
+			TeamID:    m.TeamID,
+			CreatedAt: now,
+		})
 		return nil
 	}
 
@@ -418,6 +468,13 @@ func (r *MemoryRepository) UpsertTeamMembership(_ context.Context, m *domain.Tea
 	m.UpdatedAt = now
 	r.teamMemberships[m.ID] = cloneTeamMembership(m)
 	r.teamMembershipsByTuple[tupleKey] = m.ID
+	r.appendAuthInvalidationLocked(AuthInvalidationRecord{
+		EventType: InvalidationEventTypeUser,
+		EntityID:  m.UserID,
+		OrgID:     m.OrgID,
+		TeamID:    m.TeamID,
+		CreatedAt: now,
+	})
 	return nil
 }
 
@@ -470,8 +527,19 @@ func (r *MemoryRepository) DeleteTeamMembership(_ context.Context, teamID, userI
 	if !ok {
 		return fmt.Errorf("team membership (%q, %q) %w", teamID, userID, ErrNotFound)
 	}
+	var orgID string
+	if m, exists := r.teamMemberships[id]; exists && m != nil {
+		orgID = m.OrgID
+	}
 	delete(r.teamMembershipsByTuple, tupleKey)
 	delete(r.teamMemberships, id)
+	r.appendAuthInvalidationLocked(AuthInvalidationRecord{
+		EventType: InvalidationEventTypeUser,
+		EntityID:  userID,
+		OrgID:     orgID,
+		TeamID:    teamID,
+		CreatedAt: time.Now().UTC(),
+	})
 	return nil
 }
 
@@ -530,6 +598,13 @@ func (r *MemoryRepository) BulkSyncTeamMemberships(_ context.Context, orgID, tea
 			removed++
 		}
 	}
+	r.appendAuthInvalidationLocked(AuthInvalidationRecord{
+		EventType: InvalidationEventTypeTeam,
+		EntityID:  teamID,
+		OrgID:     orgID,
+		TeamID:    teamID,
+		CreatedAt: now,
+	})
 	return results, removed, nil
 }
 
@@ -808,6 +883,11 @@ func (r *MemoryRepository) UpdateProject(_ context.Context, p *domain.Project) e
 	p.UpdatedAt = time.Now().UTC()
 	r.projects[p.ID] = cloneProject(p)
 	r.projectsByTeamName[newTupleKey] = p.ID
+	ev := AuthInvalidationRecord{EventType: InvalidationEventTypeOrg, EntityID: p.OrgID, OrgID: p.OrgID, CreatedAt: p.UpdatedAt}
+	if strings.TrimSpace(p.TeamID) != "" {
+		ev = AuthInvalidationRecord{EventType: InvalidationEventTypeTeam, EntityID: p.TeamID, OrgID: p.OrgID, TeamID: p.TeamID, CreatedAt: p.UpdatedAt}
+	}
+	r.appendAuthInvalidationLocked(ev)
 	return nil
 }
 
@@ -826,6 +906,11 @@ func (r *MemoryRepository) DeleteProject(_ context.Context, id string) error {
 			vk.ProjectID = ""
 		}
 	}
+	ev := AuthInvalidationRecord{EventType: InvalidationEventTypeOrg, EntityID: p.OrgID, OrgID: p.OrgID, CreatedAt: time.Now().UTC()}
+	if strings.TrimSpace(p.TeamID) != "" {
+		ev = AuthInvalidationRecord{EventType: InvalidationEventTypeTeam, EntityID: p.TeamID, OrgID: p.OrgID, TeamID: p.TeamID, CreatedAt: time.Now().UTC()}
+	}
+	r.appendAuthInvalidationLocked(ev)
 	return nil
 }
 
@@ -1093,6 +1178,12 @@ func (r *MemoryRepository) RevokeOperatorSession(ctx context.Context, id string,
 	}
 	sess.EncryptedIDToken = ""
 	sess.EncryptedIDTokenDEK = ""
+	r.appendAuthInvalidationLocked(AuthInvalidationRecord{
+		EventType: InvalidationEventTypeSessionRevoked,
+		EntityID:  id,
+		OrgID:     sess.OrgID,
+		CreatedAt: revokedAt,
+	})
 	return nil
 }
 
@@ -1121,6 +1212,12 @@ func (r *MemoryRepository) RevokeAllUserSessionsReturningIDs(ctx context.Context
 			sess.EncryptedIDToken = ""
 			sess.EncryptedIDTokenDEK = ""
 			ids = append(ids, id)
+			r.appendAuthInvalidationLocked(AuthInvalidationRecord{
+				EventType: InvalidationEventTypeSessionRevoked,
+				EntityID:  id,
+				OrgID:     sess.OrgID,
+				CreatedAt: revokedAt,
+			})
 		}
 	}
 	return ids, nil

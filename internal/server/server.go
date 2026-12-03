@@ -357,6 +357,9 @@ func New(cfg *config.Config, repo storage.Repository, redisFabric *storage.Redis
 	if authDeps.keyRotation != nil {
 		podID = authDeps.keyRotation.PodID()
 	}
+	if podID != "" {
+		authDeps.authSvc.SetReplicaID(podID)
+	}
 	kekCoord := auth.NewKEKCoordinator(podID, authDeps.vault, repo, redisFabric)
 	s.kekCoordinator = kekCoord
 	routingDeps.relMgr.SetDeploymentSlotTTL(cfg.RateLimit.ConcurrencyTTLSec)

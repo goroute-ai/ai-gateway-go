@@ -303,6 +303,9 @@ async function runFullSuite2(browser) {
     await page.locator('aside button', { hasText: 'Gateway Config' }).click();
     await page.getByRole('heading', { name: 'Gateway Configuration' }).waitFor({ state: 'visible' });
     assert.equal(await page.getByRole('button', { name: 'Rotate KEK' }).count(), 0, 'org_admin must not see Rotate KEK');
+    await page.waitForLoadState('networkidle');
+    // Allow expected 403 console events from background metric/health queries to arrive before closing the scope.
+    await page.waitForTimeout(100);
     allowExpected403 = false;
 
     await page.locator('button[title*="Click to sign out"]').click();

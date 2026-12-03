@@ -361,19 +361,56 @@ func (p *PostgresRepository) UpdateVirtualKey(ctx context.Context, vk *domain.Vi
 			updated_at = NOW()
 		WHERE id = $1`
 	if p.pool != nil {
-		tag, err := p.pool.Exec(ctx, q,
+		tx, err := p.pool.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+
+		var prevHash, prevOrgID, prevTeamID string
+		if err := tx.QueryRow(ctx, `SELECT key_hash, org_id, COALESCE(team_id, '') FROM virtual_keys WHERE id = $1 FOR UPDATE`, vk.ID).
+			Scan(&prevHash, &prevOrgID, &prevTeamID); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("virtual key %q %w", vk.ID, ErrNotFound)
+			}
+			return err
+		}
+		if _, err := tx.Exec(ctx, q,
 			vk.ID, vk.KeyPrefix, vk.KeyHash, vk.Name, vk.TeamID, vk.UserID, string(vk.Role),
 			vk.AllowedModels, allowedDeployments, vk.AllowedEndpoints,
 			vk.AllowedMCPServers, vk.AllowedMCPTools, vk.AllowedMCPToolsets, vk.AllowedA2AAgents, vk.AllowedClientApps,
 			vk.MaxBudgetMicros, vk.TempBudgetIncreaseMicros, vk.TempBudgetExpiresAt, vk.SoftBudgetMicros, vk.ThrottleOnBudgetExceeded, marshalBudgetFallbacks(vk.BudgetFallbacks), vk.SpentMicros, string(vk.BudgetResetPeriod), vk.BudgetResetAt,
 			vk.RPMLimit, vk.TPMLimit, vk.MCPRPMLimit, vk.MaxConcurrentRequests, vk.BatchEnqueuedTokenLimit, vk.MaxIterations, vk.MaxBudgetPerSessionMicros, vk.ExpiresAt, vk.IsActive,
 			vk.RotationIntervalSec, vk.KeyRotationAt, vk.StagedKeyHash, vk.StagedKeyPrefix, vk.StagedEncryptedRawKey, vk.StagedKeyDEK, vk.StagedCreatedAt, string(vk.KeyType), vk.ProjectID, vk.CanImpersonate, vk.MinPriorityRank, routingTags, tags, marshalStringMapJSON(vk.Metadata),
-		)
-		if err != nil {
+		); err != nil {
 			return err
 		}
-		if tag.RowsAffected() == 0 {
-			return fmt.Errorf("virtual key %q %w", vk.ID, ErrNotFound)
+		effHash := vk.KeyHash
+		if effHash == "" {
+			effHash = prevHash
+		}
+		effOrg := vk.OrgID
+		if effOrg == "" {
+			effOrg = prevOrgID
+		}
+		effTeam := vk.TeamID
+		if effTeam == "" {
+			effTeam = prevTeamID
+		}
+		if _, err := appendAuthInvalidationEventTx(ctx, tx, AuthInvalidationRecord{
+			EventType: InvalidationEventTypeKey, EntityID: vk.ID, KeyHash: effHash, OrgID: effOrg, TeamID: effTeam,
+		}); err != nil {
+			return err
+		}
+		if prevHash != "" && prevHash != effHash {
+			if _, err := appendAuthInvalidationEventTx(ctx, tx, AuthInvalidationRecord{
+				EventType: InvalidationEventTypeKey, EntityID: vk.ID, KeyHash: prevHash, OrgID: effOrg, TeamID: effTeam,
+			}); err != nil {
+				return err
+			}
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return err
 		}
 	}
 	if err := p.mem.UpdateVirtualKey(ctx, vk); err != nil {
@@ -468,15 +505,56 @@ func (p *PostgresRepository) RevokeVirtualKeyWithActor(ctx context.Context, id, 
 	if p.pool == nil {
 		return p.mem.RevokeVirtualKeyWithActor(ctx, id, revokedBy)
 	}
-	var keyHash, orgID string
-	err := p.pool.QueryRow(ctx,
-		`UPDATE virtual_keys SET is_active = FALSE, revoked_at = COALESCE(revoked_at, NOW()), revoked_by = $2, updated_at = NOW() WHERE id = $1 RETURNING key_hash, org_id`,
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var keyHash, orgID, teamID string
+	err = tx.QueryRow(ctx,
+		`UPDATE virtual_keys SET is_active = FALSE, revoked_at = COALESCE(revoked_at, NOW()), revoked_by = $2, updated_at = NOW() WHERE id = $1 RETURNING key_hash, org_id, COALESCE(team_id, '')`,
 		id, strings.TrimSpace(revokedBy),
-	).Scan(&keyHash, &orgID)
+	).Scan(&keyHash, &orgID, &teamID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("virtual key %q %w", id, ErrNotFound)
 		}
+		return err
+	}
+	if _, err := appendAuthInvalidationEventTx(ctx, tx, AuthInvalidationRecord{
+		EventType: InvalidationEventTypeKey, EntityID: id, KeyHash: keyHash, OrgID: orgID, TeamID: teamID,
+	}); err != nil {
+		return err
+	}
+	depRows, err := tx.Query(ctx, `SELECT key_hash FROM virtual_key_deprecated_hashes WHERE virtual_key_id = $1`, id)
+	if err != nil {
+		return err
+	}
+	var depHashes []string
+	for depRows.Next() {
+		var h string
+		if scanErr := depRows.Scan(&h); scanErr != nil {
+			depRows.Close()
+			return scanErr
+		}
+		if h != "" && h != keyHash {
+			depHashes = append(depHashes, h)
+		}
+	}
+	if rErr := depRows.Err(); rErr != nil {
+		depRows.Close()
+		return rErr
+	}
+	depRows.Close()
+	for _, dh := range depHashes {
+		if _, err := appendAuthInvalidationEventTx(ctx, tx, AuthInvalidationRecord{
+			EventType: InvalidationEventTypeKey, EntityID: id, KeyHash: dh, OrgID: orgID, TeamID: teamID,
+		}); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
 	_ = p.mem.RevokeVirtualKeyWithActor(ctx, id, revokedBy)
@@ -487,15 +565,30 @@ func (p *PostgresRepository) UnblockVirtualKey(ctx context.Context, id string) e
 	if p.pool == nil {
 		return p.mem.UnblockVirtualKey(ctx, id)
 	}
-	tag, err := p.pool.Exec(ctx,
-		`UPDATE virtual_keys SET is_active = TRUE, revoked_at = NULL, revoked_by = '', updated_at = NOW() WHERE id = $1`,
-		id,
-	)
+	tx, err := p.pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
-	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("virtual key %q %w", id, ErrNotFound)
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var keyHash, orgID, teamID string
+	err = tx.QueryRow(ctx,
+		`UPDATE virtual_keys SET is_active = TRUE, revoked_at = NULL, revoked_by = '', updated_at = NOW() WHERE id = $1 RETURNING key_hash, org_id, COALESCE(team_id, '')`,
+		id,
+	).Scan(&keyHash, &orgID, &teamID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("virtual key %q %w", id, ErrNotFound)
+		}
+		return err
+	}
+	if _, err := appendAuthInvalidationEventTx(ctx, tx, AuthInvalidationRecord{
+		EventType: InvalidationEventTypeKey, EntityID: id, KeyHash: keyHash, OrgID: orgID, TeamID: teamID,
+	}); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
 	}
 	_ = p.mem.UnblockVirtualKey(ctx, id)
 	return nil
@@ -809,9 +902,38 @@ func (p *PostgresRepository) BulkUpdateVirtualKeys(ctx context.Context, orgID st
 			return nil, scanErr
 		}
 		if patch.IsActive != nil && !*patch.IsActive {
-			if _, delErr := tx.Exec(ctx, `DELETE FROM virtual_key_deprecated_hashes WHERE virtual_key_id = $1`, k.ID); delErr != nil {
-				return nil, delErr
+			depRows, depErr := tx.Query(ctx, `DELETE FROM virtual_key_deprecated_hashes WHERE virtual_key_id = $1 RETURNING key_hash`, k.ID)
+			if depErr != nil {
+				return nil, depErr
 			}
+			var depHashes []string
+			for depRows.Next() {
+				var dh string
+				if sErr := depRows.Scan(&dh); sErr != nil {
+					depRows.Close()
+					return nil, sErr
+				}
+				if dh != "" && dh != k.KeyHash {
+					depHashes = append(depHashes, dh)
+				}
+			}
+			if rErr := depRows.Err(); rErr != nil {
+				depRows.Close()
+				return nil, rErr
+			}
+			depRows.Close()
+			for _, dh := range depHashes {
+				if _, invErr := appendAuthInvalidationEventTx(ctx, tx, AuthInvalidationRecord{
+					EventType: InvalidationEventTypeKey, EntityID: k.ID, KeyHash: dh, OrgID: k.OrgID, TeamID: k.TeamID,
+				}); invErr != nil {
+					return nil, invErr
+				}
+			}
+		}
+		if _, invErr := appendAuthInvalidationEventTx(ctx, tx, AuthInvalidationRecord{
+			EventType: InvalidationEventTypeKey, EntityID: k.ID, KeyHash: k.KeyHash, OrgID: k.OrgID, TeamID: k.TeamID,
+		}); invErr != nil {
+			return nil, invErr
 		}
 		updated = append(updated, k)
 	}

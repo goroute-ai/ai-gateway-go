@@ -1,6 +1,6 @@
 # GoRoute AI Gateway — Upgrade & Rollback Guide
 
-This guide covers safe zero-downtime upgrades, schema migration lifecycle (`47` ordered files numbered `0001`–`0048`; prefix `0009` unused), and rollback precautions for GoRoute AI Gateway **`v0.3.4`+**.
+This guide covers safe zero-downtime upgrades, schema migration lifecycle (`48` ordered files numbered `0001`–`0049`; prefix `0009` unused), and rollback precautions for GoRoute AI Gateway **`v0.3.4`+**.
 
 > [!IMPORTANT]
 > Always back up your PostgreSQL database before running schema migrations, and upgrade gateway replicas in lockstep with schema migrations.
@@ -9,9 +9,13 @@ This guide covers safe zero-downtime upgrades, schema migration lifecycle (`47` 
 
 ## Unreleased safety configuration changes
 
-- Server-side MCP orchestration reevaluates newly appended tool results before every subsequent model turn. Blocking prompt-injection policies stop both buffered and streaming loops before another upstream model call.
-- `prompt_injection_action: "redact"` is rejected on policy writes because prompt-injection signatures do not provide safe source-span redaction. Existing persisted policies using this value fail closed with `unsupported_prompt_injection_action`; update them to `block` or `audit` before upgrading.
-- MCP `auth_type: "static"` requires a non-empty `auth_secret` or an explicit credential-bearing static header. Invalid existing records fail at dispatch instead of silently sending anonymous requests; `auth_type: "none"` remains available for intentionally anonymous servers.
+- Server-side MCP orchestration reevaluates newly appended tool results before every subsequent model turn; blocking policies stop both buffered and streaming loops before another model call.
+- `prompt_injection_action: "redact"` is rejected on writes and fails closed for existing policies. Update affected policies to `block` or `audit`.
+- MCP `auth_type: "static"` requires a secret or explicit credential-bearing static header; intentionally anonymous servers must use `auth_type: "none"`.
+
+3. **Durable Transactional Auth Invalidation Log (Migration `0049`)**:
+   - Migration `0049_auth_invalidation_events.up.sql` adds `auth_invalidation_events` and per-replica `auth_invalidation_cursors`. Virtual key, organization, team, project, user, team membership, and operator session mutations now append invalidation events in the same PostgreSQL transaction.
+   - Replicas replay events independently with reconnecting Redis Pub/Sub wakeups and bypass L1/L2 auth caches (reading directly from authoritative storage) whenever disconnected, catching up, or recovering from Redis errors or log retention gaps. L2 auth cache keys are now versioned under `gw:auth:key:v3:<cache_epoch>:<key_hash>` using single-key Redis Cluster–safe commands.
 
 ---
 
