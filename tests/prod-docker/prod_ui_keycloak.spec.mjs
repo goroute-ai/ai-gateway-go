@@ -8,6 +8,7 @@ const BASE_URL = process.env.PROD_BASE_URL || 'https://gateway.prod.test:18443';
 const AUTH_URL = process.env.PROD_AUTH_URL || 'https://auth.prod.test:18443';
 const ADMIN_KEY = process.env.PROD_MASTER_ADMIN_KEY || 'sk-gw-prod-test-master-admin-key-2026-secure';
 const CLI_APPROVE_URL = process.env.PROD_CLI_APPROVE_URL || '';
+const CLI_USER_CODE = process.env.PROD_CLI_USER_CODE || '';
 
 async function keycloakSignIn(page, username, password) {
   await page.locator('#username').waitFor({ state: 'visible', timeout: 15000 });
@@ -43,6 +44,8 @@ async function runCLIApprove(browser) {
     // Wait to land back on /ui/cli
     await page.waitForURL((u) => u.href.includes('/ui/cli'), { timeout: 20000 });
     await page.getByRole('heading', { name: 'Approve CLI Login' }).waitFor({ state: 'visible', timeout: 15000 });
+    assert(CLI_USER_CODE, 'PROD_CLI_USER_CODE is required for deliberate CLI approval');
+    await page.getByLabel('Terminal Verification Code (Required)').fill(CLI_USER_CODE);
     await page.getByRole('button', { name: /Approve CLI Login/i }).click();
     await page.getByText('CLI Session Approved').waitFor({ state: 'visible', timeout: 15000 });
     console.log('PROD CLI BROWSER APPROVAL PASS');
@@ -255,6 +258,7 @@ async function runFullSuite2(browser) {
 
     await page.goto(cliStartRes.body.verification_url, { waitUntil: 'networkidle' });
     await page.getByRole('heading', { name: 'Approve CLI Login' }).waitFor({ state: 'visible' });
+    await page.getByLabel('Terminal Verification Code (Required)').fill(cliStartRes.body.user_code);
     await page.getByRole('button', { name: /Approve CLI Login/i }).click();
     await page.getByText('CLI Session Approved').waitFor({ state: 'visible' });
 

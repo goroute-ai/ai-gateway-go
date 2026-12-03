@@ -147,6 +147,7 @@ CLI_LOGIN_LOG="$(mktemp -t goroute-cli-login.XXXXXX)"
 CLI_PID=$!
 
 VERIF_URL=""
+USER_CODE=""
 for _ in $(seq 1 40); do
   if grep -q "https://gateway.prod.test:18443/ui/cli?" "$CLI_LOGIN_LOG" 2>/dev/null; then
     VERIF_URL="$(grep -oE 'https://gateway\.prod\.test:18443/ui/cli\?[^[:space:]]+' "$CLI_LOGIN_LOG" | head -n1)"
@@ -162,10 +163,19 @@ if [[ -z "$VERIF_URL" ]]; then
   exit 1
 fi
 
+USER_CODE="$(grep -oE 'User Code: [A-Za-z0-9-]+' "$CLI_LOGIN_LOG" | head -n1 | awk '{print $3}')"
+if [[ -z "$USER_CODE" ]]; then
+  echo "FAIL: goroute CLI login did not emit user_code; refusing to bypass deliberate approval" >&2
+  rm -f "$CLI_LOGIN_LOG"
+  kill "$CLI_PID" >/dev/null 2>&1 || true
+  exit 1
+fi
+
 NODE_PATH="$ROOT_DIR/tests/ui-e2e/node_modules" \
   PROD_BASE_URL="https://gateway.prod.test:18443" \
   PROD_AUTH_URL="https://auth.prod.test:18443" \
   PROD_CLI_APPROVE_URL="$VERIF_URL" \
+  PROD_CLI_USER_CODE="$USER_CODE" \
   node "$SCRIPT_DIR/prod_ui_keycloak.spec.mjs"
 
 wait "$CLI_PID"
@@ -192,7 +202,7 @@ CLI_KEY_ID="$(node -e "const fs=require('fs'); console.log(JSON.parse(fs.readFil
 MINTED_CLI_KEY="$(node -e "const fs=require('fs'); console.log(JSON.parse(fs.readFileSync(process.argv[1],'utf8')).api_key);" "$CREDS_FILE")"
 GOROUTE_CONFIG_DIR="$CLI_HOME" SSL_CERT_FILE="$CERT_DIR/ca-bundle.crt" GOROUTE_API_KEY="sk-gw-prod-test-master-admin-key-2026-secure" "$ROOT_DIR/bin/goroute" keys list | grep -q "$CLI_KEY_ID"
 GOROUTE_CONFIG_DIR="$CLI_HOME" SSL_CERT_FILE="$CERT_DIR/ca-bundle.crt" GOROUTE_API_KEY="sk-gw-prod-test-master-admin-key-2026-secure" "$ROOT_DIR/bin/goroute" projects list | grep -q "prod-ui-project"
-GOROUTE_CONFIG_DIR="$CLI_HOME" SSL_CERT_FILE="$CERT_DIR/ca-bundle.crt" GOROUTE_API_KEY="sk-gw-prod-test-master-admin-key-2026-secure" "$ROOT_DIR/bin/goroute" logout --revoke
+GOROUTE_CONFIG_DIR="$CLI_HOME" SSL_CERT_FILE="$CERT_DIR/ca-bundle.crt" "$ROOT_DIR/bin/goroute" logout --revoke
 rm -rf "$CLI_HOME"
 REVOKED_CODE="$(curl -s -o /dev/null -w '%{http_code}' --cacert "$CERT_DIR/ca.crt" --resolve "gateway.prod.test:18443:127.0.0.1" -H "Authorization: Bearer $MINTED_CLI_KEY" "https://gateway.prod.test:18443/v1/models")"
 if [[ "$REVOKED_CODE" != "401" ]]; then
