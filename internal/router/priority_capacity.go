@@ -292,7 +292,7 @@ func (r *ActiveTenantRegistry) Register(ctx context.Context, orgID, model, calle
 		if expireSec < 2 {
 			expireSec = 2
 		}
-		res, err := r.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
+		res, err := r.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
 			return activeCallerRegisterScript.Run(
 				rCtx,
 				rdb,
@@ -1176,7 +1176,7 @@ func (d *DynamicPriorityLimiter) acquireRatePair(
 		rCtx, cancel := context.WithTimeout(ctx, d.cfg.RedisTimeout)
 		defer cancel()
 
-		res, err := d.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
+		res, err := d.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
 			return acquireWindowRateScript.Run(
 				rCtx, rdb, []string{rpmKey, tpmKey},
 				limitRPM, limitTPM, estTokens, ttlSec,
@@ -1225,7 +1225,7 @@ func (d *DynamicPriorityLimiter) reconcileRateKey(
 		rCtx, cancel := context.WithTimeout(ctx, d.cfg.RedisTimeout)
 		defer cancel()
 
-		if _, err := d.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
+		if _, err := d.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
 			return reconcileWindowTokensScript.Run(rCtx, rdb, []string{tpmKey}, delta, ttlSec).Result()
 		}); err == nil {
 			return

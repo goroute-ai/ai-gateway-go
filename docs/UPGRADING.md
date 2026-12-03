@@ -1,6 +1,6 @@
 # GoRoute AI Gateway — Upgrade & Rollback Guide
 
-This guide covers safe zero-downtime upgrades, schema migration lifecycle (`49` ordered files numbered `0001`–`0050`; prefix `0009` unused), and rollback precautions for GoRoute AI Gateway **`v0.3.4`+**.
+This guide covers safe zero-downtime upgrades, schema migration lifecycle (`50` ordered files numbered `0001`–`0051`; prefix `0009` unused), and rollback precautions for GoRoute AI Gateway **`v0.3.4`+**.
 
 > [!IMPORTANT]
 > Always back up your PostgreSQL database before running schema migrations, and upgrade gateway replicas in lockstep with schema migrations.
@@ -14,6 +14,8 @@ This guide covers safe zero-downtime upgrades, schema migration lifecycle (`49` 
 - MCP `auth_type: "static"` requires a secret or explicit credential-bearing static header; intentionally anonymous servers must use `auth_type: "none"`.
 
 - Migration `0050_stream_accounting_sessions.up.sql` adds durable `request_started`, `request_settled`, and `abandoned` stream accounting. Start failure rejects output; terminal failures settle available partial usage; abandoned requests produce conservative recovery events and degraded telemetry. Provider first-token, idle, and optional total stream timeouts are configured independently, and SSE write deadlines refresh only on actual progress.
+
+- Migration `0051_quota_reservation_recovery.up.sql` adds leased durable quota compensation plans. Redis mutations use a dedicated no-retry client; rollback/reconciliation receipts are scoped by operation and stage, and interrupted admissions resume from persisted compensation steps.
 
 3. **Durable Transactional Auth Invalidation Log (Migration `0049`)**:
    - Migration `0049_auth_invalidation_events.up.sql` adds `auth_invalidation_events` and per-replica `auth_invalidation_cursors`. Virtual key, organization, team, project, user, team membership, and operator session mutations now append invalidation events in the same PostgreSQL transaction.

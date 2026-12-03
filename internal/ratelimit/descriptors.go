@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
+	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -445,11 +446,19 @@ func (l *Limiter) AcquireDescriptorsWithSettlementIDAndMeta(
 			}
 		}
 
+		operationID := "quota-recovery-" + uuid.NewString()
+		operationID, recoveryErr := l.beginQuotaRecovery(ctx, operationID, reqID, orgID, []storage.QuotaCompensation{
+			descriptorQuotaRecoveryStep(orgID, active, now, slotID, operationID, estInput, estOutput),
+		})
+		if recoveryErr != nil {
+			return nil, nil, recoveryErr
+		}
+
 		for attempt := 0; attempt < 2; attempt++ {
 			keys[len(keys)-1] = "gw:quota:" + orgHashTag(orgID) + ":admission:" + uuid.NewString()
 			argv := buildCheckDescriptorArgv(estInput, estOutput, reserveMicros, slotID, windowTTL, concTTL, now, active)
 
-			res, execErr := l.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
+			res, execErr := l.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
 				rCtx, cancel := l.withRedisTimeout(ctx)
 				defer cancel()
 				return l.checkDescriptorsScr.Run(rCtx, rdb, keys, argv...).Slice()
@@ -480,6 +489,9 @@ func (l *Limiter) AcquireDescriptorsWithSettlementIDAndMeta(
 				if len(slice) >= 5 {
 					retryAfter, _ = slice[4].(int64)
 				}
+				if completeErr := l.completeQuotaRecovery(ctx, operationID); completeErr != nil {
+					return nil, nil, completeErr
+				}
 				return nil, nil, toDescriptorQuotaError(reason, current, limit, retryAfter)
 			}
 			meta := parseLuaAllowMeta(slice)
@@ -498,6 +510,9 @@ func (l *Limiter) AcquireDescriptorsWithSettlementIDAndMeta(
 				)
 			}
 
+			if completeErr := l.completeQuotaRecovery(ctx, operationID); completeErr != nil {
+				return nil, nil, completeErr
+			}
 			var once sync.Once
 			return func(actualInput, actualOutput int, actualCostMicros int64) {
 				once.Do(func() {
@@ -526,7 +541,7 @@ func (l *Limiter) AcquireDescriptorsWithSettlementIDAndMeta(
 					)
 					recArgv = append(recArgv, flags...)
 
-					_, _ = l.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
+					_, _ = l.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
 						rCtx, cancel := l.withRedisTimeout(context.Background())
 						defer cancel()
 						return l.reconcileDescriptorsScr.Run(rCtx, rdb, recKeys, recArgv...).Result()
@@ -1016,7 +1031,7 @@ func (l *Limiter) ResetBudgetWindowSpend(ctx context.Context, windows []*domain.
 	if len(redisKeys) == 0 || l.redis == nil || l.redis.Client() == nil {
 		return nil
 	}
-	_, err := l.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
+	_, err := l.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
 		rCtx, cancel := l.withRedisTimeout(ctx)
 		defer cancel()
 		return rdb.Del(rCtx, redisKeys...).Result()
@@ -1078,7 +1093,7 @@ func (l *Limiter) RenewDescriptorLeases(
 		ks := buildDescriptorKeySet(orgID, d, nowMin, utcDay)
 		keys = append(keys, ks.resZSet, ks.resSum, ks.resAmounts)
 	}
-	_, execErr := l.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
+	_, execErr := l.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
 		rCtx, cancel := l.withRedisTimeout(ctx)
 		defer cancel()
 		return l.renewDescriptorsScr.Run(rCtx, rdb, keys, len(budgeted), requestID, ttlSec).Result()
@@ -1121,7 +1136,7 @@ func (l *Limiter) CheckDescriptorBudgetReserve(
 	tag := orgHashTag(orgID)
 
 	if l.redis != nil && l.redis.Client() != nil {
-		res, execErr := l.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
+		res, execErr := l.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
 			rCtx, cancel := l.withRedisTimeout(ctx)
 			defer cancel()
 			pipe := rdb.Pipeline()

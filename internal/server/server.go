@@ -239,6 +239,9 @@ func New(cfg *config.Config, repo storage.Repository, redisFabric *storage.Redis
 	}
 
 	limiter := buildRateLimiter(cfg, repo, redisFabric)
+	if recoveryRepo, ok := repo.(storage.QuotaRecoveryRepository); ok {
+		limiter.SetQuotaRecoveryRepository(recoveryRepo)
+	}
 	modelMgmtSvc := modelmgmt.NewServiceWithRBAC(repo, authDeps.rbac)
 	discWorker := modelmgmt.NewDiscoveryWorker(repo, reg, authDeps.vault, redisFabric, cfg.Discovery.SyncInterval, cfg.Discovery.AutoApprove)
 
@@ -1798,6 +1801,9 @@ func (s *GatewayServer) StartWorkers(ctx context.Context) {
 		s.kekCoordinator.Start(ctx)
 	}
 	s.spendWorker.Start(ctx)
+	if s.limiter != nil {
+		s.limiter.StartQuotaRecovery(ctx)
+	}
 	go s.streamAccountingRecoveryLoop(ctx)
 	if s.cfg.Health.IsProbeEnabled() {
 		s.healthMon.Start(ctx)
@@ -1901,7 +1907,14 @@ func (s *GatewayServer) Shutdown(ctx context.Context) error {
 	}
 	s.healthMon.Stop()
 	s.discovery.Stop()
+	var recoveryErr error
+	if s.limiter != nil {
+		recoveryErr = s.limiter.StopQuotaRecovery(ctx)
+	}
 	shutdownErr := s.spendWorker.Stop(ctx)
+	if recoveryErr != nil {
+		shutdownErr = recoveryErr
+	}
 	if s.auditSIEMSink != nil {
 		s.auditSIEMSink.Close(ctx)
 	}

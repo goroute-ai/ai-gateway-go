@@ -82,6 +82,10 @@ type Limiter struct {
 	windowSec               int
 	concTTLSec              int
 	nowFunc                 func() time.Time
+	recoveryMu              sync.Mutex
+	recoveryRepo            storage.QuotaRecoveryRepository
+	recoveryCancel          context.CancelFunc
+	recoveryDone            chan struct{}
 
 	mu                      sync.RWMutex
 	enabled                 bool
@@ -598,7 +602,15 @@ func (l *Limiter) acquireInternalWithSettlementID(ctx context.Context, idCtx *do
 			estimatedTokens, l.windowSec * 2, l.concTTLSec, reserveMicros, slotID, 3600,
 		}
 
-		res, err := l.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
+		gKeys := globalAcquireKeys(nowMin)
+		operationID := "quota-recovery-" + uuid.NewString()
+		recoverySteps := legacyQuotaRecoverySteps(idCtx, estimatedTokens, slotID, operationID, keys, gKeys, hasGlobal, gRPM, gTPM, gConc)
+		operationID, recoveryErr := l.beginQuotaRecovery(ctx, operationID, requestID, idCtx.OrgID, recoverySteps)
+		if recoveryErr != nil {
+			return nil, nil, nil, recoveryErr
+		}
+
+		res, err := l.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
 			rCtx, cancel := l.withRedisTimeout(ctx)
 			defer cancel()
 			return l.checkScript.Run(rCtx, rdb, keys, argv...).Slice()
@@ -608,27 +620,29 @@ func (l *Limiter) acquireInternalWithSettlementID(ctx context.Context, idCtx *do
 				allowed, _ := slice[0].(int64)
 				reason, _ := slice[1].(string)
 				if allowed == 0 {
+					if completeErr := l.completeQuotaRecovery(ctx, operationID); completeErr != nil {
+						return nil, nil, nil, completeErr
+					}
 					return nil, nil, nil, parseLuaDenyError(reason, slice, now)
 				}
 				meta := parseLuaAllowMeta(slice)
 
-				gKeys := globalAcquireKeys(nowMin)
 				rollbackOrg := func() {
-					rbKeys := rollbackKeys(keys)
-					rbArgv := []any{
+					rbKeys := append(rollbackKeys(keys), quotaRecoveryReceiptKey(idCtx.OrgID, operationID, "legacy"))
+					rbArgv := append([]any{
 						estimatedTokens, slotID,
 						idCtx.TeamRPMLimit, idCtx.TeamTPMLimit, idCtx.TeamMaxConcurrent,
 						idCtx.UserRPMLimit, idCtx.UserTPMLimit, idCtx.UserMaxConcurrent,
 						idCtx.OrgRPMLimit, idCtx.OrgTPMLimit, idCtx.OrgMaxConcurrent,
-					}
-					_, _ = l.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
+					}, operationID)
+					_, _ = l.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
 						rCtx, cancel := l.withRedisTimeout(context.Background())
 						defer cancel()
 						return l.rollbackScr.Run(rCtx, rdb, rbKeys, rbArgv...).Result()
 					})
 				}
 				if hasGlobal {
-					gRes, gErr := l.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
+					gRes, gErr := l.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
 						rCtx, cancel := l.withRedisTimeout(ctx)
 						defer cancel()
 						return l.checkGlobalScript.Run(rCtx, rdb, gKeys, gRPM, gTPM, gConc, estimatedTokens, l.windowSec*2, l.concTTLSec, slotID).Slice()
@@ -645,6 +659,9 @@ func (l *Limiter) acquireInternalWithSettlementID(ctx context.Context, idCtx *do
 						gReason, _ := gSlice[1].(string)
 						if gAllowed == 0 {
 							rollbackOrg()
+							if completeErr := l.completeQuotaRecovery(ctx, operationID); completeErr != nil {
+								return nil, nil, nil, completeErr
+							}
 							return nil, nil, nil, parseLuaDenyError(gReason, gSlice, now)
 						}
 						meta = MergeRateLimitMetadata(meta, parseLuaAllowMeta(gSlice))
@@ -662,13 +679,17 @@ func (l *Limiter) acquireInternalWithSettlementID(ctx context.Context, idCtx *do
 					settledOrRolledBack.Do(func() {
 						rollbackOrg()
 						if hasGlobal {
-							_, _ = l.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
+							_, _ = l.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
 								rCtx, cancel := l.withRedisTimeout(context.Background())
 								defer cancel()
-								return l.rollbackGlobalScr.Run(rCtx, rdb, gKeys, gRPM, gTPM, gConc, estimatedTokens, slotID).Result()
+								return l.rollbackGlobalScr.Run(rCtx, rdb, append(gKeys, quotaRecoveryReceiptKey(idCtx.OrgID, operationID, "global")), gRPM, gTPM, gConc, estimatedTokens, slotID, operationID).Result()
 							})
 						}
 					})
+				}
+				if completeErr := l.completeQuotaRecovery(ctx, operationID); completeErr != nil {
+					rollbackAll()
+					return nil, nil, nil, completeErr
 				}
 				return func(actualTokens int, actualCostMicros int64) {
 					settledOrRolledBack.Do(func() {
@@ -689,13 +710,13 @@ func (l *Limiter) acquireInternalWithSettlementID(ctx context.Context, idCtx *do
 								settle[3] = int64(-2)
 							}
 						}
-						_, _ = l.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
+						_, _ = l.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
 							rCtx, cancel := l.withRedisTimeout(context.Background())
 							defer cancel()
 							return l.reconcileScr.Run(rCtx, rdb, resKeys, settle...).Result()
 						})
 						if hasGlobal {
-							_, _ = l.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
+							_, _ = l.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
 								rCtx, cancel := l.withRedisTimeout(context.Background())
 								defer cancel()
 								return l.reconcileGlobalScr.Run(rCtx, rdb, []string{gKeys[2], gKeys[1]}, delta, l.windowSec*2, gTPM, gConc, slotID).Result()
@@ -1042,7 +1063,7 @@ func (l *Limiter) RecordSpendIncrementForUserEvent(ctx context.Context, eventID,
 		OrgID:        orgID,
 		CostMicros:   costMicros,
 	})
-	_, err := l.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
+	_, err := l.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
 		rCtx, cancel := l.withRedisTimeout(ctx)
 		defer cancel()
 		return l.spendScr.Run(rCtx, rdb, keys, argv...).Result()
@@ -1070,7 +1091,7 @@ func (l *Limiter) RecordSpendIncrementsBatch(ctx context.Context, events []Spend
 	if len(events) == 0 || l == nil || l.redis == nil || l.redis.Client() == nil {
 		return errs
 	}
-	_, execErr := l.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
+	_, execErr := l.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
 		rCtx, cancel := l.withRedisTimeout(ctx)
 		defer cancel()
 		if err := l.spendScr.Load(rCtx, rdb).Err(); err != nil {
@@ -1140,7 +1161,7 @@ func (l *Limiter) RenewReservationLease(ctx context.Context, idCtx *domain.Ident
 		userResZ, userResS, userResA,
 		orgResZ, orgResS, orgResA,
 	}
-	_, err := l.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
+	_, err := l.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
 		rCtx, cancel := l.withRedisTimeout(ctx)
 		defer cancel()
 		return l.renewScr.Run(rCtx, rdb, keys, requestID, ttlSec).Result()
@@ -1157,7 +1178,7 @@ func (l *Limiter) ResetSpendCounters(ctx context.Context, events []storage.Budge
 	if len(events) == 0 {
 		return nil
 	}
-	_, err := l.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
+	_, err := l.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
 		for _, event := range events {
 			if event.ID == "" || event.EntityID == "" || event.OrgID == "" {
 				return nil, fmt.Errorf("invalid budget reset event")
@@ -1258,7 +1279,7 @@ func (l *Limiter) ClearEntitySpend(ctx context.Context, scope storage.EntitySpen
 	if len(keys) == 0 || l.redis == nil || l.redis.Client() == nil {
 		return nil
 	}
-	_, err := l.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
+	_, err := l.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
 		rCtx, cancel := l.withRedisTimeout(ctx)
 		defer cancel()
 		return rdb.Del(rCtx, keys...).Result()
@@ -1278,7 +1299,7 @@ func (l *Limiter) MarkUpstream429Throttle(ctx context.Context, orgID, keyID stri
 		cooldown = 15 * time.Second
 	}
 	k := fmt.Sprintf("gw:rl:%s:dyn_throttle:%s", orgHashTag(orgID), keyID)
-	_, _ = l.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
+	_, _ = l.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
 		rCtx, cancel := l.withRedisTimeout(ctx)
 		defer cancel()
 		return rdb.Set(rCtx, k, "1", cooldown).Result()
@@ -1291,7 +1312,7 @@ func (l *Limiter) CheckUpstream429Throttle(ctx context.Context, orgID, keyID str
 		return 0, false
 	}
 	k := fmt.Sprintf("gw:rl:%s:dyn_throttle:%s", orgHashTag(orgID), keyID)
-	res, err := l.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
+	res, err := l.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
 		rCtx, cancel := l.withRedisTimeout(ctx)
 		defer cancel()
 		return rdb.TTL(rCtx, k).Result()

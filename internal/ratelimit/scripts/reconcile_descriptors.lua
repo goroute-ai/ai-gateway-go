@@ -40,6 +40,12 @@ if count <= 0 then
     return 1
 end
 
+local recovery_receipt = ARGV[10 + count * 7 + 1] or ""
+local recovery_receipt_key = KEYS[#KEYS] or ""
+if recovery_receipt ~= "" and recovery_receipt_key ~= "" and redis.call("GET", recovery_receipt_key) == recovery_receipt then
+    return 2
+end
+
 local input_delta = tonumber(ARGV[2]) or 0
 local output_delta = tonumber(ARGV[3]) or 0
 local total_delta = tonumber(ARGV[4]) or 0
@@ -135,6 +141,10 @@ for idx = 0, count - 1 do
             end
         end
     end
+end
+
+if recovery_receipt ~= "" and recovery_receipt_key ~= "" then
+    redis.call("SET", recovery_receipt_key, recovery_receipt, "PX", 86400000)
 end
 
 return 1

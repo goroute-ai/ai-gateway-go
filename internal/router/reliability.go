@@ -1703,7 +1703,7 @@ func (rm *ReliabilityManager) IsInCooldown(ctx context.Context, depID string) bo
 func (rm *ReliabilityManager) allowDeploymentRequest(ctx context.Context, depID string) (bool, string) {
 	if rm.redis != nil && rm.redis.Client() != nil {
 		token := uuid.NewString()
-		res, err := rm.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
+		res, err := rm.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
 			return allowCircuitProbeScript.Run(ctx, rdb, circuitKeys(depID), token, circuitProbeLeaseTTL.Milliseconds()).Int64()
 		})
 		if err == nil {
@@ -1962,7 +1962,7 @@ func (rm *ReliabilityManager) recordFailureWithDuration(ctx context.Context, dep
 	}
 
 	if rm.redis != nil && rm.redis.Client() != nil {
-		res, err := rm.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
+		res, err := rm.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
 			return recordCircuitFailureScript.Run(ctx, rdb, circuitKeys(depID), threshold, windowMs, cooldownDur.Milliseconds(), dep.CircuitProbeToken).Int64()
 		})
 		if err == nil {
@@ -2052,7 +2052,7 @@ func (rm *ReliabilityManager) tripCooldownDuration(ctx context.Context, depID st
 	rm.mu.Unlock()
 
 	if rm.redis != nil && rm.redis.Client() != nil {
-		_, _ = rm.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
+		_, _ = rm.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
 			return tripCircuitScript.Run(ctx, rdb, circuitKeys(depID), dur.Milliseconds()).Result()
 		})
 	}
@@ -2090,7 +2090,7 @@ func (rm *ReliabilityManager) recordSuccess(ctx context.Context, dep *domain.Dep
 	rm.mu.Unlock()
 
 	if rm.redis != nil && rm.redis.Client() != nil {
-		_, _ = rm.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
+		_, _ = rm.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
 			if dep.CircuitProbeToken != "" {
 				return closeCircuitScript.Run(ctx, rdb, circuitKeys(depID), dep.CircuitProbeToken).Result()
 			}
@@ -2104,7 +2104,7 @@ func (rm *ReliabilityManager) releaseHalfOpenProbe(ctx context.Context, depID, p
 		return
 	}
 	if rm.redis != nil && rm.redis.Client() != nil {
-		_, _ = rm.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
+		_, _ = rm.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
 			return rdb.Eval(ctx, "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) else return 0 end", []string{circuitProbeKey(depID)}, probeToken).Result()
 		})
 	}
@@ -2123,7 +2123,7 @@ func (rm *ReliabilityManager) reopenHalfOpenDuration(ctx context.Context, depID,
 	if dur <= 0 {
 		dur = rm.cfg.DefaultCooldown
 	}
-	_, _ = rm.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
+	_, _ = rm.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
 		return reopenHalfOpenScript.Run(ctx, rdb, circuitKeys(depID), dur.Milliseconds(), probeToken).Result()
 	})
 }

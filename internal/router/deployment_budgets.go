@@ -240,7 +240,7 @@ func (t *DeploymentBudgetTracker) RecordSpend(ctx context.Context, orgID, depID,
 	rCtx, cancel := context.WithTimeout(ctx, t.cfg.RedisTimeout)
 	defer cancel()
 
-	res, err := t.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
+	res, err := t.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
 		return recordDeploymentBudgetScript.Run(rCtx, rdb, keys, args...).Result()
 	})
 	if err != nil {

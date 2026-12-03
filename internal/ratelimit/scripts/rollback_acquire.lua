@@ -12,6 +12,12 @@
 -- ARGV[6]: limit_user_rpm, ARGV[7]: limit_user_tpm, ARGV[8]: limit_user_conc
 -- ARGV[9]: limit_org_rpm,  ARGV[10]: limit_org_tpm, ARGV[11]: limit_org_conc
 
+local receipt_id = ARGV[#ARGV] or ""
+local receipt_key = KEYS[#KEYS] or ""
+if receipt_id ~= "" and receipt_key ~= "" and redis.call("GET", receipt_key) == receipt_id then
+    return 2
+end
+
 local est_tokens = tonumber(ARGV[1]) or 1
 local request_id = ARGV[2] or ""
 
@@ -65,6 +71,10 @@ if request_id ~= "" then
             end
         end
     end
+end
+
+if receipt_id ~= "" and receipt_key ~= "" then
+    redis.call("SET", receipt_key, receipt_id, "PX", 86400000)
 end
 
 return 1
