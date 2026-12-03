@@ -30,18 +30,27 @@ const (
 	OperatorRoleTeamAdmin     OperatorRole = "team_admin"
 )
 
+// AdminEndpointPolicy carries virtual-key endpoint and preset restrictions for Control Plane operators.
+// It is attached only for virtual-key-derived OperatorContext instances and is never serialized into API responses.
+type AdminEndpointPolicy struct {
+	KeyPrefix        string
+	KeyType          KeyType
+	AllowedEndpoints []string
+}
+
 // OperatorContext represents an authenticated Control Plane operator attached to `r.Context()`.
 type OperatorContext struct {
-	ActorID               string       `json:"actor_id"`
-	ImpersonatedByActorID string       `json:"impersonated_by_actor_id,omitempty"`
-	Role                  OperatorRole `json:"role"`
-	OrgID                 string       `json:"org_id,omitempty"`
-	TeamID                string       `json:"team_id,omitempty"`
-	AuthMethod            string       `json:"auth_method"` // "master_key", "virtual_key", "jwt", "session"
-	CanImpersonate        bool         `json:"can_impersonate,omitempty"`
-	DeprecatedKeyRevokeAt *time.Time   `json:"deprecated_key_revoke_at,omitempty"`
-	SessionID             string       `json:"session_id,omitempty"`
-	CSRFToken             string       `json:"csrf_token,omitempty"`
+	ActorID               string               `json:"actor_id"`
+	ImpersonatedByActorID string               `json:"impersonated_by_actor_id,omitempty"`
+	Role                  OperatorRole         `json:"role"`
+	OrgID                 string               `json:"org_id,omitempty"`
+	TeamID                string               `json:"team_id,omitempty"`
+	AuthMethod            string               `json:"auth_method"` // "master_key", "virtual_key", "jwt", "session"
+	CanImpersonate        bool                 `json:"can_impersonate,omitempty"`
+	DeprecatedKeyRevokeAt *time.Time           `json:"deprecated_key_revoke_at,omitempty"`
+	SessionID             string               `json:"session_id,omitempty"`
+	CSRFToken             string               `json:"csrf_token,omitempty"`
+	EndpointPolicy        *AdminEndpointPolicy `json:"-"`
 }
 
 // OperatorSession represents a revocable Control Plane session stored in operator_sessions.

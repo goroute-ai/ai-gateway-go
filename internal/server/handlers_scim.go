@@ -226,7 +226,9 @@ func (s *GatewayServer) scimAuthMiddleware(next http.Handler) http.Handler {
 			isPrivilegedAdmin := idCtx.Role == domain.RoleOrgAdmin || idCtx.Role == domain.RolePlatformAdmin
 			hasExplicitSCIMScope := hasSCIMEndpointPattern(idCtx.AllowedEndpoints) && idCtx.TeamID == ""
 			endpointAllowed := s.rbac == nil || s.rbac.AuthorizeEndpoint(idCtx, r.URL.Path) == nil
-			managementAdmin := isPrivilegedAdmin && idCtx.KeyType == domain.KeyTypeManagement
+			// Only un-narrowed management keys (retaining full /admin/v1/* or * scope) inherit SCIM access.
+			managementAdmin := isPrivilegedAdmin && idCtx.KeyType == domain.KeyTypeManagement &&
+				auth.MatchAllowedEndpoints(idCtx.AllowedEndpoints, "/admin/v1/*")
 
 			if !((hasExplicitSCIMScope && endpointAllowed) || (isPrivilegedAdmin && (endpointAllowed || managementAdmin))) {
 				writeSCIMError(w, http.StatusForbidden, "", "Virtual key is not authorized to access SCIM v2 endpoints")

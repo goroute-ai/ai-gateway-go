@@ -1144,15 +1144,53 @@ func (s *GatewayServer) applyVirtualKeyAccessAndLimitsPatch(
 			return false
 		}
 		kt := auth.NormalizeKeyType(*req.KeyType)
-		updated.KeyType = kt
-		if !req.AllowedEndpoints.Set && kt != auth.NormalizeKeyType(existing.KeyType) {
+		existingKT := auth.NormalizeKeyType(existing.KeyType)
+		candidate := *updated
+		candidate.KeyType = kt
+		if !req.AllowedEndpoints.Set && kt != existingKT {
 			if kt == domain.KeyTypeDefault {
-				updated.AllowedEndpoints = []string{"*"}
+				if op.Role == domain.OperatorRoleTeamAdmin {
+					candidate.AllowedEndpoints = append([]string(nil), domain.DefaultAllowedEndpoints...)
+				} else {
+					candidate.AllowedEndpoints = []string{"*"}
+				}
 			} else {
-				updated.AllowedEndpoints = nil
+				candidate.AllowedEndpoints = nil
 			}
 		}
-		auth.ApplyKeyTypePreset(updated)
+		if kt != existingKT || req.AllowedEndpoints.Set || req.Role != nil {
+			auth.ApplyKeyTypePreset(&candidate)
+		}
+		if candidate.Role == domain.RolePlatformAdmin && op.Role != domain.OperatorRolePlatformAdmin {
+			domain.WriteHTTPError(w, &domain.GatewayError{
+				StatusCode: http.StatusForbidden,
+				Type:       domain.ErrorTypePermission,
+				Code:       "platform_admin_required",
+				Message:    "Only platform_admin can assign platform_admin role to virtual keys",
+			})
+			return false
+		}
+		if op.Role == domain.OperatorRoleTeamAdmin {
+			if isPrivilegedOrgOrPlatformRole(candidate.Role) {
+				domain.WriteHTTPError(w, &domain.GatewayError{
+					StatusCode: http.StatusForbidden,
+					Type:       domain.ErrorTypePermission,
+					Code:       "insufficient_permissions",
+					Message:    "team_admin cannot convert virtual keys to organization-wide or platform roles via presets",
+				})
+				return false
+			}
+			if hasDisallowedTeamAdminEndpoint(candidate.AllowedEndpoints) {
+				domain.WriteHTTPError(w, &domain.GatewayError{
+					StatusCode: http.StatusForbidden,
+					Type:       domain.ErrorTypePermission,
+					Code:       "insufficient_permissions",
+					Message:    "team_admin cannot configure wildcard, /admin, or /scim allowed_endpoints via presets",
+				})
+				return false
+			}
+		}
+		*updated = candidate
 	}
 	if req.MaxBudgetMicros != nil {
 		if !assignNonNegativeInt64(w, req.MaxBudgetMicros, "invalid_budget", "max_budget_micros cannot be negative", &updated.MaxBudgetMicros) {

@@ -250,6 +250,7 @@ func (s *Service) ResolveImpersonatedOperator(ctx context.Context, op *domain.Op
 		AuthMethod:            op.AuthMethod,
 		CanImpersonate:        false,
 		DeprecatedKeyRevokeAt: op.DeprecatedKeyRevokeAt,
+		EndpointPolicy:        op.EndpointPolicy,
 	}
 
 	_ = s.repo.RecordAuditLog(ctx, &domain.AuditLog{

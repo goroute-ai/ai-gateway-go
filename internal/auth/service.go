@@ -331,7 +331,7 @@ func (s *Service) IssueVirtualKeyWithOptions(ctx context.Context, req *domain.Vi
 	if vk.BudgetResetPeriod == "" {
 		vk.BudgetResetPeriod = domain.BudgetResetMonthly
 	}
-	if len(vk.AllowedEndpoints) == 0 {
+	if vk.AllowedEndpoints == nil {
 		vk.AllowedEndpoints = []string{"*"}
 	}
 	if vk.RotationIntervalSec > 0 && vk.KeyRotationAt == nil {
@@ -1720,6 +1720,11 @@ func (s *Service) AuthenticateOperatorWithSource(ctx context.Context, cred Extra
 			AuthMethod:            "virtual_key",
 			CanImpersonate:        idCtx.CanImpersonate,
 			DeprecatedKeyRevokeAt: idCtx.DeprecatedKeyRevokeAt,
+			EndpointPolicy: &domain.AdminEndpointPolicy{
+				KeyPrefix:        idCtx.KeyPrefix,
+				KeyType:          idCtx.KeyType,
+				AllowedEndpoints: cloneTriStateEndpoints(idCtx.AllowedEndpoints),
+			},
 		}, nil
 	}
 
@@ -2096,6 +2101,11 @@ func (s *Service) AuthenticateSelfServiceUser(ctx context.Context, cred Extracte
 			TeamID:                teamID,
 			AuthMethod:            "virtual_key",
 			DeprecatedKeyRevokeAt: idCtx.DeprecatedKeyRevokeAt,
+			EndpointPolicy: &domain.AdminEndpointPolicy{
+				KeyPrefix:        idCtx.KeyPrefix,
+				KeyType:          idCtx.KeyType,
+				AllowedEndpoints: cloneTriStateEndpoints(idCtx.AllowedEndpoints),
+			},
 		}, nil
 	}
 
@@ -2374,4 +2384,13 @@ func (s *Service) resolveDefaultActiveOrg(ctx context.Context) *domain.Organizat
 		}
 	}
 	return nil
+}
+
+func cloneTriStateEndpoints(src []string) []string {
+	if src == nil {
+		return nil
+	}
+	dst := make([]string, len(src))
+	copy(dst, src)
+	return dst
 }

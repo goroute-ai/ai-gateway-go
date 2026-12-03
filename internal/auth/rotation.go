@@ -91,6 +91,20 @@ func IsValidKeyType(kt domain.KeyType) bool {
 	}
 }
 
+// PreviewKeyTypePreset returns a copy of vk with its key_type preset applied without mutating vk.
+// Callers use this before authorization checks so privilege ceilings evaluate the effective post-preset key.
+func PreviewKeyTypePreset(vk *domain.VirtualKey) domain.VirtualKey {
+	if vk == nil {
+		return domain.VirtualKey{}
+	}
+	cp := *vk
+	if vk.AllowedEndpoints != nil {
+		cp.AllowedEndpoints = append([]string{}, vk.AllowedEndpoints...)
+	}
+	ApplyKeyTypePreset(&cp)
+	return cp
+}
+
 // ApplyKeyTypePreset applies the capability preset for vk.KeyType to vk's AllowedEndpoints, Role, and UserID.
 // Supported presets:
 //   - llm_api: data-plane inference routes (domain.DefaultAllowedEndpoints) and non-admin role
@@ -98,6 +112,9 @@ func IsValidKeyType(kt domain.KeyType) bool {
 //   - read_only: GET/info routes + viewer/org_viewer role
 //   - service_account: RoleServiceAccount with UserID cleared
 //   - default: preserves caller-supplied role and endpoints
+//
+// An explicit non-nil empty AllowedEndpoints slice ([]string{}) is preserved as Deny All rather than
+// widened to a preset default.
 func ApplyKeyTypePreset(vk *domain.VirtualKey) {
 	if vk == nil {
 		return
@@ -106,21 +123,21 @@ func ApplyKeyTypePreset(vk *domain.VirtualKey) {
 
 	switch vk.KeyType {
 	case domain.KeyTypeLLMAPI:
-		if len(vk.AllowedEndpoints) == 0 || hasWildcardOrAdminEndpoint(vk.AllowedEndpoints) {
+		if vk.AllowedEndpoints == nil || hasWildcardOrAdminEndpoint(vk.AllowedEndpoints) {
 			vk.AllowedEndpoints = append([]string(nil), domain.DefaultAllowedEndpoints...)
 		}
 		if vk.Role == "" || isControlPlaneOperatorRole(vk.Role) {
 			vk.Role = domain.RoleServiceAccount
 		}
 	case domain.KeyTypeManagement:
-		if len(vk.AllowedEndpoints) == 0 || hasNonAdminEndpoint(vk.AllowedEndpoints) {
+		if vk.AllowedEndpoints == nil || hasNonAdminEndpoint(vk.AllowedEndpoints) {
 			vk.AllowedEndpoints = append([]string(nil), ManagementAllowedEndpoints...)
 		}
 		if vk.Role == "" || !isControlPlaneOperatorRole(vk.Role) {
 			vk.Role = domain.RoleOrgAdmin
 		}
 	case domain.KeyTypeReadOnly:
-		if len(vk.AllowedEndpoints) == 0 || hasNonReadOnlyEndpoint(vk.AllowedEndpoints) {
+		if vk.AllowedEndpoints == nil || hasNonReadOnlyEndpoint(vk.AllowedEndpoints) {
 			vk.AllowedEndpoints = append([]string(nil), ReadOnlyAllowedEndpoints...)
 		}
 		if vk.Role != domain.RoleViewer && vk.Role != domain.RoleOrgViewer {
@@ -152,7 +169,9 @@ func hasWildcardOrAdminEndpoint(endpoints []string) bool {
 func hasNonAdminEndpoint(endpoints []string) bool {
 	for _, ep := range endpoints {
 		trimmed := strings.TrimSpace(ep)
-		if trimmed == "*" || (!strings.HasPrefix(trimmed, "/admin/v1/") && trimmed != "/admin/v1") {
+		isAdmin := strings.HasPrefix(trimmed, "/admin/v1/") || trimmed == "/admin/v1"
+		isSelf := strings.HasPrefix(trimmed, "/v1/self/") || trimmed == "/v1/self"
+		if trimmed == "*" || (!isAdmin && !isSelf) {
 			return true
 		}
 	}
