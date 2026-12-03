@@ -1413,7 +1413,7 @@ components:
           type: boolean
         prompt_injection_action:
           type: string
-          enum: [block, redact, audit]
+          enum: [block, audit]
         enable_pii_detection:
           type: boolean
         pii_action:

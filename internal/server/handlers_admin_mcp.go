@@ -11,6 +11,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/goroute-ai/ai-gateway-go/internal/auth/upstream"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/guardrails"
 	"github.com/goroute-ai/ai-gateway-go/internal/mcp"
@@ -138,6 +139,17 @@ func (s *GatewayServer) handleAdminCreateMCPServer(w http.ResponseWriter, r *htt
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "invalid_rpm_limit",
 			Message:    "rpm_limit cannot be negative",
+		})
+		return
+	}
+	if strings.EqualFold(strings.TrimSpace(input.AuthType), "static") &&
+		strings.TrimSpace(input.AuthSecret) == "" &&
+		!upstream.HasStaticAuthHeader(input.StaticHeaders) {
+		domain.WriteHTTPError(w, &domain.GatewayError{
+			StatusCode: http.StatusBadRequest,
+			Type:       domain.ErrorTypeInvalidRequest,
+			Code:       "missing_auth_secret",
+			Message:    `auth_type "static" requires a non-empty auth_secret or authentication header in static_headers`,
 		})
 		return
 	}
@@ -1024,6 +1036,17 @@ func (s *GatewayServer) handleAdminUpdateMCPServer(w http.ResponseWriter, r *htt
 		}
 		existing.EncryptedAuthSecret = cipher
 		existing.EncryptedAuthDEK = dek
+	}
+	if strings.EqualFold(strings.TrimSpace(existing.AuthType), "static") &&
+		strings.TrimSpace(existing.EncryptedAuthSecret) == "" &&
+		!upstream.HasStaticAuthHeader(existing.StaticHeaders) {
+		domain.WriteHTTPError(w, &domain.GatewayError{
+			StatusCode: http.StatusBadRequest,
+			Type:       domain.ErrorTypeInvalidRequest,
+			Code:       "missing_auth_secret",
+			Message:    `auth_type "static" requires a non-empty auth_secret or authentication header in static_headers`,
+		})
+		return
 	}
 
 	if err := s.repo.UpdateMCPServer(r.Context(), existing); err != nil {

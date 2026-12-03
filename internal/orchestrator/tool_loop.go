@@ -45,11 +45,31 @@ func DefaultBudgetPolicy() ExecutionBudgetPolicy {
 	}
 }
 
+// TurnInputGuardrail evaluates newly appended turn messages (such as role:"tool"
+// responses from MCP servers) before they are sent back to the upstream model
+// on subsequent orchestration turns. Implementations may redact message fields
+// in place or return an error to block the turn.
+type TurnInputGuardrail func(
+	ctx context.Context,
+	idCtx *domain.IdentityContext,
+	req *domain.CanonicalChatRequest,
+	newMessages []domain.CanonicalMessage,
+) error
+
 // ToolLoopOrchestrator coordinates multi-turn model tool execution server-side.
 type ToolLoopOrchestrator struct {
-	inferenceApp InferenceApplication
-	mcpHub       MCPHubApplication
-	budget       ExecutionBudgetPolicy
+	inferenceApp  InferenceApplication
+	mcpHub        MCPHubApplication
+	budget        ExecutionBudgetPolicy
+	turnGuardrail TurnInputGuardrail
+}
+
+// SetTurnInputGuardrail configures an input guardrail callback invoked on newly
+// appended tool-response messages prior to every subsequent model turn.
+func (o *ToolLoopOrchestrator) SetTurnInputGuardrail(fn TurnInputGuardrail) {
+	if o != nil {
+		o.turnGuardrail = fn
+	}
 }
 
 // NewToolLoopOrchestrator creates a new ToolLoopOrchestrator.
@@ -168,6 +188,7 @@ func (o *ToolLoopOrchestrator) ExecuteLoop(
 		}
 
 		currMessages = append(currMessages, choice.Message)
+		toolMsgStart := len(currMessages)
 
 		// Execute server-side MCP tools
 		for _, tc := range serverSideCalls {
@@ -261,6 +282,14 @@ func (o *ToolLoopOrchestrator) ExecuteLoop(
 				meta.MCPRounds = round
 			}
 			return resp, meta, nil
+		}
+
+		// Re-evaluate newly appended tool messages against input guardrails
+		// before dispatching the next model turn.
+		if o.turnGuardrail != nil && len(currMessages) > toolMsgStart {
+			if guardErr := o.turnGuardrail(ctx, idCtx, req, currMessages[toolMsgStart:]); guardErr != nil {
+				return nil, meta, guardErr
+			}
 		}
 	}
 

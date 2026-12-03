@@ -1327,9 +1327,8 @@ func (e GuardrailPolicyPiiAction) Valid() bool {
 
 // Defines values for GuardrailPolicyPromptInjectionAction.
 const (
-	GuardrailPolicyPromptInjectionActionAudit  GuardrailPolicyPromptInjectionAction = "audit"
-	GuardrailPolicyPromptInjectionActionBlock  GuardrailPolicyPromptInjectionAction = "block"
-	GuardrailPolicyPromptInjectionActionRedact GuardrailPolicyPromptInjectionAction = "redact"
+	GuardrailPolicyPromptInjectionActionAudit GuardrailPolicyPromptInjectionAction = "audit"
+	GuardrailPolicyPromptInjectionActionBlock GuardrailPolicyPromptInjectionAction = "block"
 )
 
 // Valid indicates whether the value is a known member of the GuardrailPolicyPromptInjectionAction enum.
@@ -1338,8 +1337,6 @@ func (e GuardrailPolicyPromptInjectionAction) Valid() bool {
 	case GuardrailPolicyPromptInjectionActionAudit:
 		return true
 	case GuardrailPolicyPromptInjectionActionBlock:
-		return true
-	case GuardrailPolicyPromptInjectionActionRedact:
 		return true
 	default:
 		return false

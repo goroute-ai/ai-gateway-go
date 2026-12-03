@@ -129,6 +129,12 @@ func (r *AuthResolver) ResolveStrategy(
 		if secretDecryptErr != nil {
 			return &failingStrategy{authType: "static", err: secretDecryptErr}, extraHeaders
 		}
+		if strings.TrimSpace(secret) == "" && !upstream.HasStaticAuthHeader(server.StaticHeaders) {
+			return &failingStrategy{
+				authType: "static",
+				err:      errors.New("mcp static auth: auth_secret or static authentication header is required"),
+			}, extraHeaders
+		}
 		return upstream.NewStaticStrategy("Authorization", secret, extraHeaders), extraHeaders
 	case "oauth2":
 		if secretDecryptErr != nil {
@@ -199,7 +205,7 @@ func (r *AuthResolver) ResolveStrategy(
 		}
 		return s, extraHeaders
 	case "", "none":
-		return upstream.NewStaticStrategy("", "", extraHeaders), extraHeaders
+		return upstream.NewNoAuthStrategy(extraHeaders), extraHeaders
 	default:
 		return &failingStrategy{authType: server.AuthType, err: fmt.Errorf("unsupported mcp auth_type %q", server.AuthType)}, extraHeaders
 	}

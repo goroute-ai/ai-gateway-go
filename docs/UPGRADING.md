@@ -7,6 +7,17 @@ This guide covers safe zero-downtime upgrades, schema migration lifecycle (`47` 
 
 ---
 
+## Upcoming Hardening Release Notes
+
+1. **Prompt Injection Guardrail Action (`block` or `audit` Only)**:
+   - `prompt_injection_action: "redact"` has been removed from the OpenAPI contract and Admin API validation (`POST /admin/v1/organizations/{orgID}/guardrails` returns `400 invalid_guardrail_action`).
+   - Any pre-existing persisted guardrail policy still storing `prompt_injection_action = 'redact'` now **fails closed to `block`** when a prompt-injection signature is detected, returning an explicit upgrade message instead of emitting misleading redaction metadata. Update affected policies to `"block"` or `"audit"`.
+2. **Fail-Closed Static MCP Server Authentication**:
+   - Registering or updating an MCP server with `auth_type: "static"` now requires either a non-empty `auth_secret` or an authentication header (such as `Authorization` or `X-API-Key`) in `static_headers`.
+   - At runtime, any existing `auth_type: "static"` MCP server without a decrypted secret or static authentication header fails closed instead of sending unauthenticated requests upstream. Switch unauthenticated servers explicitly to `auth_type: "none"`.
+
+---
+
 ## Upgrading from `v0.3.3` to `v0.3.4`
 
 1. **No New Database Migrations**:

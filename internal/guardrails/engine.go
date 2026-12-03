@@ -252,8 +252,19 @@ func checkPromptInjection(pol *domain.GuardrailPolicy, loggingOnly bool, text st
 				promoteOutcomeAction(outcome, domain.GuardrailActionAudit)
 				continue
 			}
+			if action == domain.GuardrailActionRedact {
+				// Fail closed on legacy persisted "redact" policies: prompt injection
+				// cannot be safely redacted in place and must not emit misleading metadata.
+				promoteOutcomeAction(outcome, domain.GuardrailActionBlock)
+				return &domain.GatewayError{
+					StatusCode: http.StatusBadRequest,
+					Type:       domain.ErrorTypeInvalidRequest,
+					Code:       "guardrail_prompt_injection",
+					Message:    fmt.Sprintf("Request blocked by organization security guardrail (prompt injection signature detected: %q; unsupported legacy action \"redact\" fails closed to \"block\" — update prompt_injection_action to \"block\" or \"audit\")", sig),
+				}
+			}
 			promoteOutcomeAction(outcome, action)
-			if action == domain.GuardrailActionBlock {
+			if action != domain.GuardrailActionAudit {
 				return &domain.GatewayError{
 					StatusCode: http.StatusBadRequest,
 					Type:       domain.ErrorTypeInvalidRequest,
