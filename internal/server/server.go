@@ -115,6 +115,7 @@ type GatewayServer struct {
 	workersMu             sync.Mutex
 	workersCtx            context.Context
 	workersCancel         context.CancelFunc
+	batchPool             *BatchWorkerPool
 }
 
 // SetDraining toggles the server's graceful drain state. When true, GET /readyz
@@ -382,6 +383,7 @@ func New(cfg *config.Config, repo storage.Repository, redisFabric *storage.Redis
 	}
 	kekCoord := auth.NewKEKCoordinator(podID, authDeps.vault, repo, redisFabric)
 	s.kekCoordinator = kekCoord
+	s.batchPool = newBatchWorkerPool(s)
 	routingDeps.relMgr.SetDeploymentSlotTTL(cfg.RateLimit.ConcurrencyTTLSec)
 	routingDeps.relMgr.SetFallbackQuotaChecker(s.checkFallbackModelQuota)
 	routingDeps.relMgr.SetLateHedgeUsageRecorder(s.recordLateHedgeUsage)
@@ -1877,6 +1879,9 @@ func (s *GatewayServer) StartWorkers(ctx context.Context) {
 	if s.a2aOutboxWorker != nil {
 		s.a2aOutboxWorker.Start(ctx)
 	}
+	if s.batchPool != nil && s.cfg != nil && s.cfg.Batch.DurableWorkers {
+		s.batchPool.Start(ctx)
+	}
 }
 
 func (s *GatewayServer) warmupSemanticPreRouter(ctx context.Context) {
@@ -1949,6 +1954,9 @@ func (s *GatewayServer) Shutdown(ctx context.Context) error {
 	}
 	if s.a2aOutboxWorker != nil {
 		s.a2aOutboxWorker.Stop()
+	}
+	if s.batchPool != nil {
+		s.batchPool.Stop(ctx)
 	}
 	if s.intelligentRouter != nil {
 		if b := s.intelligentRouter.Bandit(); b != nil {

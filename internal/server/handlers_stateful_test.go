@@ -270,17 +270,22 @@ func TestHandlers_FilesAndBatches(t *testing.T) {
 		assert.NotEqual(t, uploadedFile.StoragePath, dupFile.StoragePath)
 	})
 
-	// 7. Test POST /v1/batches/{batch_id}/cancel
+	// 7. Test POST /v1/batches/{batch_id}/cancel on an already-terminal batch
 	t.Run("TestCancelBatch", func(t *testing.T) {
 		cancelReq, _ := http.NewRequest(http.MethodPost, "/v1/batches/"+createdBatch.ID+"/cancel", nil)
 		cancelReq.Header.Set("Authorization", "Bearer "+issuedKey.RawKey)
 		cancelRec := httptest.NewRecorder()
 		handler.ServeHTTP(cancelRec, cancelReq)
-		require.Equal(t, http.StatusOK, cancelRec.Code)
+		require.Equal(t, http.StatusConflict, cancelRec.Code)
 
-		var cancelledBatch domain.CanonicalBatch
-		require.NoError(t, json.Unmarshal(cancelRec.Body.Bytes(), &cancelledBatch))
-		assert.Equal(t, "cancelled", cancelledBatch.Status)
+		getReq, _ := http.NewRequest(http.MethodGet, "/v1/batches/"+createdBatch.ID, nil)
+		getReq.Header.Set("Authorization", "Bearer "+issuedKey.RawKey)
+		getRec := httptest.NewRecorder()
+		handler.ServeHTTP(getRec, getReq)
+		require.Equal(t, http.StatusOK, getRec.Code)
+		var unchanged domain.CanonicalBatch
+		require.NoError(t, json.Unmarshal(getRec.Body.Bytes(), &unchanged))
+		assert.Equal(t, "completed", unchanged.Status)
 	})
 
 	// 8. Test DELETE /v1/files/{file_id}
