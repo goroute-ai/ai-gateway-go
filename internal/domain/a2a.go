@@ -1,6 +1,8 @@
 package domain
 
 import (
+	"encoding/json"
+	"fmt"
 	"time"
 )
 
@@ -75,6 +77,43 @@ type A2ATaskEvent struct {
 	EventType   string    `json:"event_type"` // "status", "artifact", "message"
 	PayloadJSON string    `json:"payload_json"`
 	CreatedAt   time.Time `json:"created_at"`
+}
+
+// A2AStreamEnvelope is the versioned Redis live-stream contract. Payload remains the original task event JSON.
+type A2AStreamEnvelope struct {
+	Version   int             `json:"version"`
+	EventID   string          `json:"event_id"`
+	EventSeq  int64           `json:"event_seq"`
+	EventType string          `json:"event_type"`
+	TaskID    string          `json:"task_id"`
+	State     string          `json:"state"`
+	Payload   json.RawMessage `json:"payload"`
+}
+
+// MarshalA2AStreamEnvelope builds the exact payload persisted for and published to Redis.
+func MarshalA2AStreamEnvelope(event *A2ATaskEvent, taskState string) (string, error) {
+	if event == nil || event.ID == "" || event.TaskID == "" || event.EventSeq <= 0 {
+		return "", fmt.Errorf("invalid A2A stream event")
+	}
+	if !json.Valid([]byte(event.PayloadJSON)) {
+		return "", fmt.Errorf("invalid A2A event payload JSON")
+	}
+	state := taskState
+	var payloadState struct {
+		State string `json:"state"`
+	}
+	if err := json.Unmarshal([]byte(event.PayloadJSON), &payloadState); err == nil && payloadState.State != "" {
+		state = payloadState.State
+	}
+	envelope := A2AStreamEnvelope{
+		Version: 1, EventID: event.ID, EventSeq: event.EventSeq, EventType: event.EventType,
+		TaskID: event.TaskID, State: state, Payload: json.RawMessage(event.PayloadJSON),
+	}
+	encoded, err := json.Marshal(envelope)
+	if err != nil {
+		return "", fmt.Errorf("marshal A2A stream envelope: %w", err)
+	}
+	return string(encoded), nil
 }
 
 // A2AStreamPublication tracks real-time event broadcasts queued for Redis Pub/Sub delivery.
