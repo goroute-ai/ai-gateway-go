@@ -70,7 +70,20 @@ func main() {
 		os.Exit(1)
 	}
 
+	if cfg.IsNonDevEnvironment() {
+		if cfg.Storage.Mode == "memory" && cfg.Storage.AllowUnsafeMemoryInProduction {
+			l.Warn("Non-development gateway is using ephemeral memory storage")
+		}
+		if cfg.Storage.Mode == "postgres" && cfg.Storage.AllowInsecurePostgresTLS {
+			l.Warn("Non-development PostgreSQL TLS verification requirement has been disabled")
+		}
+	}
+
 	if *migrateOnly {
+		if cfg.Storage.Mode != "postgres" {
+			logger.Error("Migration mode requires storage.mode=postgres")
+			os.Exit(1)
+		}
 		if err := runMigrationsOnly(ctx, cfg.Storage.PostgresDSN, "migrations", poolOptions); err != nil {
 			logger.Error("Database migration failed", slog.String("error", err.Error()))
 			os.Exit(1)
@@ -80,7 +93,8 @@ func main() {
 	}
 
 	var repo storage.Repository
-	if cfg.Storage.Mode == "postgres" {
+	switch cfg.Storage.Mode {
+	case "postgres":
 		pool, err := storage.NewPostgresPoolWithOptions(ctx, cfg.Storage.PostgresDSN, poolOptions)
 		if err != nil {
 			logger.Error("Failed to connect to PostgreSQL", slog.String("error", err.Error()))
@@ -97,8 +111,11 @@ func main() {
 			os.Exit(1)
 		}
 		repo = pgRepo
-	} else {
+	case "memory":
 		repo = storage.NewMemoryRepository()
+	default:
+		logger.Error("Unsupported storage mode", slog.String("storage_mode", cfg.Storage.Mode))
+		os.Exit(1)
 	}
 
 	var redisFabric *storage.RedisFabric

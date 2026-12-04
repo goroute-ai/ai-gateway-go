@@ -632,7 +632,9 @@ Validates parameters (`temperature` in `[0, 2]`, `top_p` in `[0, 1]`), model cap
 | `logging.format` | `GATEWAY_LOG_FORMAT` | `"text"` | Log encoding: `"json"` (cloud structured) or `"text"` (human readable). Auto-switches to `"json"` if `ENV=production`. |
 | `logging.add_source` | `GATEWAY_LOG_ADD_SOURCE` | `false` | When true, annotates log records with caller `file:line`. |
 | `storage.mode` | `GATEWAY_STORAGE_MODE` | `"memory"` | Storage backend: `"memory"` (zero external dependencies) or `"postgres"`. |
-| `storage.postgres_dsn` | `GATEWAY_POSTGRES_DSN` (alias `GATEWAY_STORAGE_POSTGRES_DSN`) | `postgres://...` | PostgreSQL connection string (auto-switches storage mode to `"postgres"` when present). |
+| `storage.allow_unsafe_memory_in_production` | `GATEWAY_STORAGE_ALLOW_UNSAFE_MEMORY_IN_PRODUCTION` | `false` | Explicitly permits ephemeral memory storage outside development and test. |
+| `storage.allow_insecure_postgres_tls` | `GATEWAY_STORAGE_ALLOW_INSECURE_POSTGRES_TLS` | `false` | Temporarily permits a PostgreSQL connection without verified TLS outside development and test. |
+| `storage.postgres_dsn` | `GATEWAY_POSTGRES_DSN` (alias `GATEWAY_STORAGE_POSTGRES_DSN`) | `postgres://...` | PostgreSQL connection string. Use `sslmode=verify-full` or `verify-ca` outside development and test. A DSN supplied in the environment selects PostgreSQL unless a storage mode is explicitly set. |
 | `storage.rds_iam.enabled` | — | `false` | Enables dynamic AWS RDS IAM token generation for new PostgreSQL connections and migrations (`sslmode=verify-full`). |
 | `storage.rds_iam.region` / `role_arn` / `web_identity_token_file` | — | `""` | Explicit RDS IAM region and credentials/IRSA fields. |
 | `storage.redis_addr` | `GATEWAY_REDIS_ADDR` (alias `GATEWAY_STORAGE_REDIS_ADDR`) | `"localhost:6379"` | Standalone Redis host:port for L2 auth caching, Lua rate limiting, and response caching. |

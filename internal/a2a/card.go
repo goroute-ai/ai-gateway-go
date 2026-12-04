@@ -437,7 +437,7 @@ func ServeWellKnownAgentCard(
 	}
 
 	var agent *domain.A2AAgent
-	if agents, listErr := repo.ListA2AAgents(r.Context(), ""); listErr == nil {
+	if agents, listErr := repo.ListPublicA2AAgents(r.Context()); listErr == nil {
 		for _, candidate := range agents {
 			if candidate != nil && candidate.Slug == agentSlug && candidate.IsActive && candidate.IsPublic {
 				agent = candidate

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -43,7 +44,7 @@ func (p *PostgresRepository) CreateMCPServer(ctx context.Context, server *domain
 	); err != nil {
 		return mapUniqueViolation(err, fmt.Sprintf("mcp server slug %q", server.Slug))
 	}
-	return p.mem.CreateMCPServer(ctx, server)
+	return nil
 }
 
 func (p *PostgresRepository) UpdateMCPServer(ctx context.Context, server *domain.MCPServer) error {
@@ -72,9 +73,6 @@ func (p *PostgresRepository) UpdateMCPServer(ctx context.Context, server *domain
 		return mapUniqueViolation(err, fmt.Sprintf("mcp server slug %q", server.Slug))
 	}
 	server.ConfigVersion = newVersion
-	if err := p.mem.UpdateMCPServer(ctx, server); err != nil {
-		_ = p.mem.CreateMCPServer(ctx, server)
-	}
 	return nil
 }
 
@@ -101,11 +99,13 @@ func (p *PostgresRepository) GetMCPServer(ctx context.Context, id string) (*doma
 	if len(headersJSON) > 0 {
 		_ = json.Unmarshal(headersJSON, &s.StaticHeaders)
 	}
-	_ = p.mem.CreateMCPServer(ctx, &s)
 	return &s, nil
 }
 
 func (p *PostgresRepository) GetMCPServerBySlug(ctx context.Context, orgID, slug string) (*domain.MCPServer, error) {
+	if strings.TrimSpace(orgID) == "" {
+		return nil, ErrOrgIDRequired
+	}
 	if p.pool == nil {
 		return p.mem.GetMCPServerBySlug(ctx, orgID, slug)
 	}
@@ -114,7 +114,7 @@ func (p *PostgresRepository) GetMCPServerBySlug(ctx context.Context, orgID, slug
 		       config_version, auth_type, encrypted_auth_secret, encrypted_auth_dek,
 		       static_headers, COALESCE(allowed_client_headers, '{}'), oauth2_endpoint, oauth2_client_id, oauth2_scopes,
 		       pinned_tool_hash, rpm_limit, is_active, created_at, updated_at
-		FROM mcp_servers WHERE (org_id = $1 OR $1 = '') AND slug = $2 LIMIT 1`
+		FROM mcp_servers WHERE org_id = $1 AND slug = $2 LIMIT 1`
 	var s domain.MCPServer
 	var headersJSON []byte
 	if err := p.pool.QueryRow(ctx, q, orgID, slug).Scan(
@@ -128,11 +128,13 @@ func (p *PostgresRepository) GetMCPServerBySlug(ctx context.Context, orgID, slug
 	if len(headersJSON) > 0 {
 		_ = json.Unmarshal(headersJSON, &s.StaticHeaders)
 	}
-	_ = p.mem.CreateMCPServer(ctx, &s)
 	return &s, nil
 }
 
 func (p *PostgresRepository) ListMCPServers(ctx context.Context, orgID string) ([]*domain.MCPServer, error) {
+	if strings.TrimSpace(orgID) == "" {
+		return nil, ErrOrgIDRequired
+	}
 	if p.pool == nil {
 		return p.mem.ListMCPServers(ctx, orgID)
 	}
@@ -141,10 +143,10 @@ func (p *PostgresRepository) ListMCPServers(ctx context.Context, orgID string) (
 		       config_version, auth_type, encrypted_auth_secret, encrypted_auth_dek,
 		       static_headers, COALESCE(allowed_client_headers, '{}'), oauth2_endpoint, oauth2_client_id, oauth2_scopes,
 		       pinned_tool_hash, rpm_limit, is_active, created_at, updated_at
-		FROM mcp_servers WHERE org_id = $1 OR $1 = '' ORDER BY name ASC`
+		FROM mcp_servers WHERE org_id = $1 ORDER BY name ASC`
 	rows, err := p.pool.Query(ctx, q, orgID)
 	if err != nil {
-		return p.mem.ListMCPServers(ctx, orgID)
+		return nil, fmt.Errorf("list MCP servers: %w", err)
 	}
 	defer rows.Close()
 
@@ -157,25 +159,33 @@ func (p *PostgresRepository) ListMCPServers(ctx context.Context, orgID string) (
 			&s.ConfigVersion, &s.AuthType, &s.EncryptedAuthSecret, &s.EncryptedAuthDEK,
 			&headersJSON, &s.AllowedClientHeaders, &s.OAuth2Endpoint, &s.OAuth2ClientID, &s.OAuth2Scopes,
 			&s.PinnedToolHash, &s.RPMLimit, &s.IsActive, &s.CreatedAt, &s.UpdatedAt,
-		); err == nil {
-			if len(headersJSON) > 0 {
-				_ = json.Unmarshal(headersJSON, &s.StaticHeaders)
-			}
-			out = append(out, &s)
+		); err != nil {
+			return nil, fmt.Errorf("scan MCP server: %w", err)
 		}
+		if len(headersJSON) > 0 {
+			if err := json.Unmarshal(headersJSON, &s.StaticHeaders); err != nil {
+				return nil, fmt.Errorf("decode MCP server headers: %w", err)
+			}
+		}
+		out = append(out, &s)
 	}
-	return out, nil
+	return out, rows.Err()
 }
 
 func (p *PostgresRepository) DeleteMCPServer(ctx context.Context, id string) error {
+	if p.pool == nil {
+		return p.mem.DeleteMCPServer(ctx, id)
+	}
 	_, err := p.pool.Exec(ctx, `DELETE FROM mcp_servers WHERE id = $1`, id)
-	_ = p.mem.DeleteMCPServer(ctx, id)
 	return err
 }
 
 func (p *PostgresRepository) UpsertMCPTools(ctx context.Context, serverID, orgID string, tools []*domain.MCPTool) error {
-	if len(tools) == 0 {
+	if p.pool == nil {
 		return p.mem.UpsertMCPTools(ctx, serverID, orgID, tools)
+	}
+	if len(tools) == 0 {
+		return nil
 	}
 	const q = `
 		INSERT INTO mcp_tools (id, server_id, org_id, name, description, input_schema, tool_def_hash, cost_per_call_micros, is_active, updated_at)
@@ -205,14 +215,17 @@ func (p *PostgresRepository) UpsertMCPTools(ctx context.Context, serverID, orgID
 	if err := br.Close(); err != nil {
 		return err
 	}
-	return p.mem.UpsertMCPTools(ctx, serverID, orgID, tools)
+	return nil
 }
 
 func (p *PostgresRepository) ListMCPTools(ctx context.Context, serverID string) ([]*domain.MCPTool, error) {
+	if p.pool == nil {
+		return p.mem.ListMCPTools(ctx, serverID)
+	}
 	const q = `SELECT id, server_id, org_id, name, description, input_schema, tool_def_hash, cost_per_call_micros, is_active, created_at, updated_at FROM mcp_tools WHERE server_id = $1 AND is_active = TRUE ORDER BY name ASC`
 	rows, err := p.pool.Query(ctx, q, serverID)
 	if err != nil {
-		return p.mem.ListMCPTools(ctx, serverID)
+		return nil, fmt.Errorf("list MCP tools: %w", err)
 	}
 	defer rows.Close()
 
@@ -220,14 +233,17 @@ func (p *PostgresRepository) ListMCPTools(ctx context.Context, serverID string) 
 	for rows.Next() {
 		var t domain.MCPTool
 		var schemaJSON []byte
-		if err := rows.Scan(&t.ID, &t.ServerID, &t.OrgID, &t.Name, &t.Description, &schemaJSON, &t.ToolDefHash, &t.CostPerCallMicros, &t.IsActive, &t.CreatedAt, &t.UpdatedAt); err == nil {
-			if len(schemaJSON) > 0 {
-				_ = json.Unmarshal(schemaJSON, &t.InputSchema)
-			}
-			out = append(out, &t)
+		if err := rows.Scan(&t.ID, &t.ServerID, &t.OrgID, &t.Name, &t.Description, &schemaJSON, &t.ToolDefHash, &t.CostPerCallMicros, &t.IsActive, &t.CreatedAt, &t.UpdatedAt); err != nil {
+			return nil, fmt.Errorf("scan MCP tool: %w", err)
 		}
+		if len(schemaJSON) > 0 {
+			if err := json.Unmarshal(schemaJSON, &t.InputSchema); err != nil {
+				return nil, fmt.Errorf("decode MCP tool schema: %w", err)
+			}
+		}
+		out = append(out, &t)
 	}
-	return out, nil
+	return out, rows.Err()
 }
 
 func (p *PostgresRepository) GetMCPTool(ctx context.Context, id string) (*domain.MCPTool, error) {
@@ -258,36 +274,42 @@ func (p *PostgresRepository) CreateMCPToolset(ctx context.Context, toolset *doma
 	if _, err := p.pool.Exec(ctx, q, toolset.ID, toolset.OrgID, toolset.Name, toolset.Slug, toolIDs, toolset.IsActive); err != nil {
 		return err
 	}
-	return p.mem.CreateMCPToolset(ctx, toolset)
+	return nil
 }
 
 func (p *PostgresRepository) GetMCPToolsetBySlug(ctx context.Context, orgID, slug string) (*domain.MCPToolset, error) {
-	if ts, err := p.mem.GetMCPToolsetBySlug(ctx, orgID, slug); err == nil && ts != nil {
-		return ts, nil
+	if strings.TrimSpace(orgID) == "" {
+		return nil, ErrOrgIDRequired
 	}
-	const q = `SELECT id, org_id, name, slug, tool_ids, is_active, created_at, updated_at FROM mcp_toolsets WHERE (org_id = $1 OR $1 = '') AND slug = $2 LIMIT 1`
+	const q = `SELECT id, org_id, name, slug, tool_ids, is_active, created_at, updated_at FROM mcp_toolsets WHERE org_id = $1 AND slug = $2 LIMIT 1`
 	var ts domain.MCPToolset
 	if err := p.pool.QueryRow(ctx, q, orgID, slug).Scan(&ts.ID, &ts.OrgID, &ts.Name, &ts.Slug, &ts.ToolIDs, &ts.IsActive, &ts.CreatedAt, &ts.UpdatedAt); err != nil {
 		return nil, fmt.Errorf("mcp toolset %q not found: %w", slug, err)
 	}
-	_ = p.mem.CreateMCPToolset(ctx, &ts)
 	return &ts, nil
 }
 
 func (p *PostgresRepository) ListMCPToolsets(ctx context.Context, orgID string) ([]*domain.MCPToolset, error) {
-	const q = `SELECT id, org_id, name, slug, tool_ids, is_active, created_at, updated_at FROM mcp_toolsets WHERE org_id = $1 OR $1 = ''`
+	if strings.TrimSpace(orgID) == "" {
+		return nil, ErrOrgIDRequired
+	}
+	const q = `SELECT id, org_id, name, slug, tool_ids, is_active, created_at, updated_at FROM mcp_toolsets WHERE org_id = $1`
 	rows, err := p.pool.Query(ctx, q, orgID)
 	if err != nil {
-		return p.mem.ListMCPToolsets(ctx, orgID)
+		return nil, fmt.Errorf("list MCP toolsets: %w", err)
 	}
 	defer rows.Close()
 
 	var out []*domain.MCPToolset
 	for rows.Next() {
 		var ts domain.MCPToolset
-		if err := rows.Scan(&ts.ID, &ts.OrgID, &ts.Name, &ts.Slug, &ts.ToolIDs, &ts.IsActive, &ts.CreatedAt, &ts.UpdatedAt); err == nil {
-			out = append(out, &ts)
+		if err := rows.Scan(&ts.ID, &ts.OrgID, &ts.Name, &ts.Slug, &ts.ToolIDs, &ts.IsActive, &ts.CreatedAt, &ts.UpdatedAt); err != nil {
+			return nil, fmt.Errorf("scan MCP toolset: %w", err)
 		}
+		out = append(out, &ts)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate MCP toolsets: %w", err)
 	}
 	return out, nil
 }
@@ -306,19 +328,15 @@ func (p *PostgresRepository) SetMCPUserCredential(ctx context.Context, cred *dom
 	if _, err := p.pool.Exec(ctx, q, cred.ID, cred.ServerID, cred.UserID, cred.OrgID, cred.EncryptedToken, cred.EncryptedDEK); err != nil {
 		return err
 	}
-	return p.mem.SetMCPUserCredential(ctx, cred)
+	return nil
 }
 
 func (p *PostgresRepository) GetMCPUserCredential(ctx context.Context, serverID, userID string) (*domain.MCPUserCredential, error) {
-	if c, err := p.mem.GetMCPUserCredential(ctx, serverID, userID); err == nil && c != nil {
-		return c, nil
-	}
 	const q = `SELECT id, server_id, user_id, org_id, encrypted_token, encrypted_dek, created_at, updated_at FROM mcp_user_credentials WHERE server_id = $1 AND user_id = $2`
 	var c domain.MCPUserCredential
 	if err := p.pool.QueryRow(ctx, q, serverID, userID).Scan(&c.ID, &c.ServerID, &c.UserID, &c.OrgID, &c.EncryptedToken, &c.EncryptedDEK, &c.CreatedAt, &c.UpdatedAt); err != nil {
 		return nil, fmt.Errorf("credential for server %s user %s not found: %w", serverID, userID, err)
 	}
-	_ = p.mem.SetMCPUserCredential(ctx, &c)
 	return &c, nil
 }
 
@@ -338,12 +356,8 @@ func (p *PostgresRepository) GetMCPRuntimeSettings(ctx context.Context) (*domain
 		&s.UpdatedBy,
 		&s.UpdatedAt,
 	); err != nil {
-		if err == pgx.ErrNoRows {
-			return p.mem.GetMCPRuntimeSettings(ctx)
-		}
 		return nil, fmt.Errorf("get mcp runtime settings: %w", err)
 	}
-	_ = p.mem.UpdateMCPRuntimeSettings(ctx, &s)
 	return &s, nil
 }
 
@@ -373,7 +387,7 @@ func (p *PostgresRepository) UpdateMCPRuntimeSettings(ctx context.Context, setti
 	).Scan(&settings.UpdatedAt); err != nil {
 		return fmt.Errorf("update mcp runtime settings: %w", err)
 	}
-	return p.mem.UpdateMCPRuntimeSettings(ctx, settings)
+	return nil
 }
 
 // -----------------------------------------------------------------------------
@@ -400,7 +414,7 @@ func (p *PostgresRepository) CreateA2AAgent(ctx context.Context, agent *domain.A
 	); err != nil {
 		return mapUniqueViolation(err, fmt.Sprintf("a2a agent slug %q", agent.Slug))
 	}
-	return p.mem.CreateA2AAgent(ctx, agent)
+	return nil
 }
 
 func (p *PostgresRepository) UpdateA2AAgent(ctx context.Context, agent *domain.A2AAgent) error {
@@ -420,9 +434,6 @@ func (p *PostgresRepository) UpdateA2AAgent(ctx context.Context, agent *domain.A
 		agent.MaxTaskIterations, agent.MaxTaskBudgetMicros, agent.IsActive, agent.IsKilled, agent.IsPublic,
 	); err != nil {
 		return mapUniqueViolation(err, fmt.Sprintf("a2a agent slug %q", agent.Slug))
-	}
-	if err := p.mem.UpdateA2AAgent(ctx, agent); err != nil {
-		_ = p.mem.CreateA2AAgent(ctx, agent)
 	}
 	return nil
 }
@@ -446,11 +457,13 @@ func (p *PostgresRepository) GetA2AAgent(ctx context.Context, id string) (*domai
 	); err != nil {
 		return nil, fmt.Errorf("a2a agent %s not found: %w", id, err)
 	}
-	_ = p.mem.CreateA2AAgent(ctx, &a)
 	return &a, nil
 }
 
 func (p *PostgresRepository) GetA2AAgentBySlug(ctx context.Context, orgID, slug string) (*domain.A2AAgent, error) {
+	if strings.TrimSpace(orgID) == "" {
+		return nil, ErrOrgIDRequired
+	}
 	if p.pool == nil {
 		return p.mem.GetA2AAgentBySlug(ctx, orgID, slug)
 	}
@@ -459,7 +472,7 @@ func (p *PostgresRepository) GetA2AAgentBySlug(ctx context.Context, orgID, slug 
 		       task_visibility_mode, auth_type, encrypted_auth_secret, encrypted_auth_dek,
 		       max_task_iterations, max_task_budget_micros, is_active, is_killed, is_public,
 		       created_at, updated_at
-		FROM a2a_agents WHERE (org_id = $1 OR $1 = '') AND slug = $2 LIMIT 1`
+		FROM a2a_agents WHERE org_id = $1 AND slug = $2 LIMIT 1`
 	var a domain.A2AAgent
 	if err := p.pool.QueryRow(ctx, q, orgID, slug).Scan(
 		&a.ID, &a.OrgID, &a.Name, &a.Slug, &a.EndpointURL, &a.AgentCardURL, &a.AgentCardJSON,
@@ -469,20 +482,37 @@ func (p *PostgresRepository) GetA2AAgentBySlug(ctx context.Context, orgID, slug 
 	); err != nil {
 		return nil, fmt.Errorf("a2a agent %q not found: %w", slug, err)
 	}
-	_ = p.mem.CreateA2AAgent(ctx, &a)
 	return &a, nil
 }
 
 func (p *PostgresRepository) ListA2AAgents(ctx context.Context, orgID string) ([]*domain.A2AAgent, error) {
-	const q = `
+	if strings.TrimSpace(orgID) == "" {
+		return nil, ErrOrgIDRequired
+	}
+	if p.pool == nil {
+		return p.mem.ListA2AAgents(ctx, orgID)
+	}
+	return p.listA2AAgents(ctx, "org_id = $1", orgID)
+}
+
+// ListPublicA2AAgents returns agents eligible for public discovery.
+func (p *PostgresRepository) ListPublicA2AAgents(ctx context.Context) ([]*domain.A2AAgent, error) {
+	if p.pool == nil {
+		return p.mem.ListPublicA2AAgents(ctx)
+	}
+	return p.listA2AAgents(ctx, "is_public AND is_active")
+}
+
+func (p *PostgresRepository) listA2AAgents(ctx context.Context, condition string, args ...any) ([]*domain.A2AAgent, error) {
+	const columns = `
 		SELECT id, org_id, name, slug, endpoint_url, agent_card_url, agent_card_json,
 		       task_visibility_mode, auth_type, encrypted_auth_secret, encrypted_auth_dek,
 		       max_task_iterations, max_task_budget_micros, is_active, is_killed, is_public,
 		       created_at, updated_at
-		FROM a2a_agents WHERE org_id = $1 OR $1 = '' ORDER BY name ASC`
-	rows, err := p.pool.Query(ctx, q, orgID)
+		FROM a2a_agents WHERE `
+	rows, err := p.pool.Query(ctx, columns+condition+" ORDER BY name ASC, id ASC", args...)
 	if err != nil {
-		return p.mem.ListA2AAgents(ctx, orgID)
+		return nil, fmt.Errorf("list A2A agents: %w", err)
 	}
 	defer rows.Close()
 
@@ -494,16 +524,19 @@ func (p *PostgresRepository) ListA2AAgents(ctx context.Context, orgID string) ([
 			&a.TaskVisibilityMode, &a.AuthType, &a.EncryptedAuthSecret, &a.EncryptedAuthDEK,
 			&a.MaxTaskIterations, &a.MaxTaskBudgetMicros, &a.IsActive, &a.IsKilled, &a.IsPublic,
 			&a.CreatedAt, &a.UpdatedAt,
-		); err == nil {
-			out = append(out, &a)
+		); err != nil {
+			return nil, fmt.Errorf("scan A2A agent: %w", err)
 		}
+		out = append(out, &a)
 	}
-	return out, nil
+	return out, rows.Err()
 }
 
 func (p *PostgresRepository) SetA2AAgentKillSwitch(ctx context.Context, id string, killed bool) error {
+	if p.pool == nil {
+		return p.mem.SetA2AAgentKillSwitch(ctx, id, killed)
+	}
 	_, err := p.pool.Exec(ctx, `UPDATE a2a_agents SET is_killed = $2, updated_at = NOW() WHERE id = $1`, id, killed)
-	_ = p.mem.SetA2AAgentKillSwitch(ctx, id, killed)
 	return err
 }
 
@@ -522,7 +555,7 @@ func (p *PostgresRepository) CreateA2ATask(ctx context.Context, task *domain.A2A
 	); err != nil {
 		return err
 	}
-	return p.mem.CreateA2ATask(ctx, task)
+	return nil
 }
 
 func (p *PostgresRepository) UpdateA2ATaskState(ctx context.Context, taskID, state string, outputJSON string, costMicros int64) error {
@@ -542,14 +575,10 @@ func (p *PostgresRepository) UpdateA2ATaskState(ctx context.Context, taskID, sta
 	if _, err := p.pool.Exec(ctx, q, taskID, state, outputJSON, costMicros, completedAt); err != nil {
 		return err
 	}
-	_ = p.mem.UpdateA2ATaskState(ctx, taskID, state, outputJSON, costMicros)
 	return nil
 }
 
 func (p *PostgresRepository) GetA2ATask(ctx context.Context, id string) (*domain.A2ATask, error) {
-	if t, err := p.mem.GetA2ATask(ctx, id); err == nil && t != nil {
-		return t, nil
-	}
 	const q = `
 		SELECT id, agent_id, org_id, team_id, virtual_key_id, user_id, client_task_id,
 		       state, last_event_seq, input_message_json, output_message_json, total_cost_micros,
@@ -563,7 +592,6 @@ func (p *PostgresRepository) GetA2ATask(ctx context.Context, id string) (*domain
 	); err != nil {
 		return nil, fmt.Errorf("a2a task %s not found: %w", id, err)
 	}
-	_ = p.mem.CreateA2ATask(ctx, &t)
 	return &t, nil
 }
 
@@ -580,7 +608,7 @@ func (p *PostgresRepository) ListA2ATasks(ctx context.Context, agentID, virtualK
 		ORDER BY created_at DESC LIMIT $3`
 	rows, err := p.pool.Query(ctx, q, agentID, virtualKeyID, limit)
 	if err != nil {
-		return p.mem.ListA2ATasks(ctx, agentID, virtualKeyID, limit)
+		return nil, fmt.Errorf("list A2A tasks: %w", err)
 	}
 	defer rows.Close()
 
@@ -660,7 +688,6 @@ func (p *PostgresRepository) AppendA2ATaskEvent(ctx context.Context, taskID, eve
 		PayloadJSON: payloadJSON,
 		CreatedAt:   now,
 	}
-	_, _ = p.mem.AppendA2ATaskEvent(ctx, taskID, eventType, payloadJSON)
 	return event, nil
 }
 
@@ -675,7 +702,7 @@ func (p *PostgresRepository) ListA2ATaskEvents(ctx context.Context, taskID strin
 		ORDER BY event_seq ASC LIMIT $3`
 	rows, err := p.pool.Query(ctx, q, taskID, afterSeq, limit)
 	if err != nil {
-		return p.mem.ListA2ATaskEvents(ctx, taskID, afterSeq, limit)
+		return nil, fmt.Errorf("list A2A task events: %w", err)
 	}
 	defer rows.Close()
 
@@ -707,7 +734,7 @@ func (p *PostgresRepository) ClaimPendingA2AStreamPublications(ctx context.Conte
 		RETURNING id, task_id, event_seq, payload_json, published, attempt_count, next_attempt_at, created_at`
 	rows, err := p.pool.Query(ctx, q, batchSize)
 	if err != nil {
-		return p.mem.ClaimPendingA2AStreamPublications(ctx, batchSize)
+		return nil, fmt.Errorf("claim A2A stream publications: %w", err)
 	}
 	defer rows.Close()
 
@@ -723,7 +750,6 @@ func (p *PostgresRepository) ClaimPendingA2AStreamPublications(ctx context.Conte
 
 func (p *PostgresRepository) MarkA2AStreamPublicationSuccess(ctx context.Context, id string) error {
 	_, err := p.pool.Exec(ctx, `UPDATE a2a_stream_publications SET published = TRUE WHERE id = $1`, id)
-	_ = p.mem.MarkA2AStreamPublicationSuccess(ctx, id)
 	return err
 }
 
@@ -737,7 +763,7 @@ func (p *PostgresRepository) CreateA2AOutboxEvent(ctx context.Context, event *do
 	if _, err := p.pool.Exec(ctx, q, event.ID, event.TaskID, event.EventType, event.TargetURL, event.PayloadJSON, event.Status); err != nil {
 		return err
 	}
-	return p.mem.CreateA2AOutboxEvent(ctx, event)
+	return nil
 }
 
 func (p *PostgresRepository) ClaimPendingA2AOutboxEvents(ctx context.Context, batchSize int) ([]*domain.A2AOutboxEvent, error) {
@@ -758,7 +784,7 @@ func (p *PostgresRepository) ClaimPendingA2AOutboxEvents(ctx context.Context, ba
 		RETURNING id, task_id, event_type, target_url, payload_json, status, attempt_count, next_attempt_at, created_at`
 	rows, err := p.pool.Query(ctx, q, batchSize)
 	if err != nil {
-		return p.mem.ClaimPendingA2AOutboxEvents(ctx, batchSize)
+		return nil, fmt.Errorf("claim A2A outbox events: %w", err)
 	}
 	defer rows.Close()
 
@@ -774,14 +800,10 @@ func (p *PostgresRepository) ClaimPendingA2AOutboxEvents(ctx context.Context, ba
 
 func (p *PostgresRepository) UpdateA2AOutboxEventStatus(ctx context.Context, id, status string) error {
 	_, err := p.pool.Exec(ctx, `UPDATE a2a_outbox_events SET status = $2 WHERE id = $1`, id, status)
-	_ = p.mem.UpdateA2AOutboxEventStatus(ctx, id, status)
 	return err
 }
 
 func (p *PostgresRepository) GetA2AOutboxEvent(ctx context.Context, id string) (*domain.A2AOutboxEvent, error) {
-	if ev, err := p.mem.GetA2AOutboxEvent(ctx, id); err == nil && ev != nil {
-		return ev, nil
-	}
 	const q = `SELECT id, task_id, event_type, target_url, payload_json, status, attempt_count, next_attempt_at, created_at FROM a2a_outbox_events WHERE id = $1`
 	var o domain.A2AOutboxEvent
 	if err := p.pool.QueryRow(ctx, q, id).Scan(&o.ID, &o.TaskID, &o.EventType, &o.TargetURL, &o.PayloadJSON, &o.Status, &o.AttemptCount, &o.NextAttemptAt, &o.CreatedAt); err != nil {
@@ -803,13 +825,10 @@ func (p *PostgresRepository) SetA2APushNotificationConfig(ctx context.Context, c
 	if _, err := p.pool.Exec(ctx, q, cfg.ID, cfg.TaskID, cfg.TargetURL, cfg.AuthToken); err != nil {
 		return err
 	}
-	return p.mem.SetA2APushNotificationConfig(ctx, cfg)
+	return nil
 }
 
 func (p *PostgresRepository) GetA2APushNotificationConfig(ctx context.Context, taskID string) (*domain.A2APushNotificationConfig, error) {
-	if c, err := p.mem.GetA2APushNotificationConfig(ctx, taskID); err == nil && c != nil {
-		return c, nil
-	}
 	const q = `SELECT id, task_id, target_url, auth_token, created_at FROM a2a_push_notification_configs WHERE task_id = $1`
 	var cfg domain.A2APushNotificationConfig
 	if err := p.pool.QueryRow(ctx, q, taskID).Scan(&cfg.ID, &cfg.TaskID, &cfg.TargetURL, &cfg.AuthToken, &cfg.CreatedAt); err != nil {
@@ -818,7 +837,6 @@ func (p *PostgresRepository) GetA2APushNotificationConfig(ctx context.Context, t
 		}
 		return nil, fmt.Errorf("read push notification config for task %s: %w", taskID, err)
 	}
-	_ = p.mem.SetA2APushNotificationConfig(ctx, &cfg)
 	return &cfg, nil
 }
 
@@ -838,34 +856,36 @@ func (p *PostgresRepository) CreateFile(ctx context.Context, file *domain.Canoni
 	if err != nil {
 		return err
 	}
-	return p.mem.CreateFile(ctx, file)
+	return nil
 }
 
 func (p *PostgresRepository) GetFile(ctx context.Context, orgID, fileID string) (*domain.CanonicalFile, error) {
-	if f, err := p.mem.GetFile(ctx, orgID, fileID); err == nil && f != nil {
-		return f, nil
+	if strings.TrimSpace(orgID) == "" {
+		return nil, ErrOrgIDRequired
 	}
 	const q = `
 		SELECT id, org_id, COALESCE(team_id::text, ''), COALESCE(user_id::text, ''), bytes, created_at, filename, purpose, status, content_sha256, storage_path, COALESCE(upstream_provider, ''), COALESCE(upstream_id, ''), expires_at
-		FROM files WHERE id = $1 AND ($2 = '' OR org_id = $2)`
+		FROM files WHERE id = $1 AND org_id = $2`
 	var f domain.CanonicalFile
 	if err := p.pool.QueryRow(ctx, q, fileID, orgID).Scan(
 		&f.ID, &f.OrgID, &f.TeamID, &f.UserID, &f.Bytes, &f.CreatedAt, &f.Filename, &f.Purpose, &f.Status, &f.ContentSHA256, &f.StoragePath, &f.UpstreamProvider, &f.UpstreamID, &f.ExpiresAt,
 	); err != nil {
 		return nil, fmt.Errorf("file %s not found: %w", fileID, err)
 	}
-	_ = p.mem.CreateFile(ctx, &f)
 	return &f, nil
 }
 
 func (p *PostgresRepository) ListFiles(ctx context.Context, orgID string, purpose string) ([]*domain.CanonicalFile, error) {
+	if strings.TrimSpace(orgID) == "" {
+		return nil, ErrOrgIDRequired
+	}
 	const q = `
 		SELECT id, org_id, COALESCE(team_id::text, ''), COALESCE(user_id::text, ''), bytes, created_at, filename, purpose, status, content_sha256, storage_path, COALESCE(upstream_provider, ''), COALESCE(upstream_id, ''), expires_at
-		FROM files WHERE ($1 = '' OR org_id = $1) AND ($2 = '' OR purpose = $2)
+		FROM files WHERE org_id = $1 AND ($2 = '' OR purpose = $2)
 		ORDER BY created_at DESC`
 	rows, err := p.pool.Query(ctx, q, orgID, purpose)
 	if err != nil {
-		return p.mem.ListFiles(ctx, orgID, purpose)
+		return nil, fmt.Errorf("list files: %w", err)
 	}
 	defer rows.Close()
 	var out []*domain.CanonicalFile
@@ -873,20 +893,25 @@ func (p *PostgresRepository) ListFiles(ctx context.Context, orgID string, purpos
 		var f domain.CanonicalFile
 		if err := rows.Scan(
 			&f.ID, &f.OrgID, &f.TeamID, &f.UserID, &f.Bytes, &f.CreatedAt, &f.Filename, &f.Purpose, &f.Status, &f.ContentSHA256, &f.StoragePath, &f.UpstreamProvider, &f.UpstreamID, &f.ExpiresAt,
-		); err == nil {
-			out = append(out, &f)
-			_ = p.mem.CreateFile(ctx, &f)
+		); err != nil {
+			return nil, fmt.Errorf("scan file: %w", err)
 		}
+		out = append(out, &f)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate files: %w", err)
 	}
 	return out, nil
 }
 
 func (p *PostgresRepository) DeleteFile(ctx context.Context, orgID, fileID string) error {
-	const q = `DELETE FROM files WHERE id = $1 AND ($2 = '' OR org_id = $2)`
+	if strings.TrimSpace(orgID) == "" {
+		return ErrOrgIDRequired
+	}
+	const q = `DELETE FROM files WHERE id = $1 AND org_id = $2`
 	if _, err := p.pool.Exec(ctx, q, fileID, orgID); err != nil {
 		return err
 	}
-	_ = p.mem.DeleteFile(ctx, orgID, fileID)
 	return nil
 }
 
@@ -908,16 +933,16 @@ func (p *PostgresRepository) CreateBatch(ctx context.Context, batch *domain.Cano
 	if err != nil {
 		return err
 	}
-	return p.mem.CreateBatch(ctx, batch)
+	return nil
 }
 
 func (p *PostgresRepository) GetBatch(ctx context.Context, orgID, batchID string) (*domain.CanonicalBatch, error) {
-	if b, err := p.mem.GetBatch(ctx, orgID, batchID); err == nil && b != nil {
-		return b, nil
+	if strings.TrimSpace(orgID) == "" {
+		return nil, ErrOrgIDRequired
 	}
 	const q = `
 		SELECT id, org_id, COALESCE(team_id::text, ''), input_file_id, COALESCE(output_file_id, ''), COALESCE(error_file_id, ''), endpoint, status, completion_window, created_at, completed_at, metadata, request_counts, estimated_tokens, reserved_cost_micros, COALESCE(upstream_provider, ''), COALESCE(upstream_id, '')
-		FROM batches WHERE id = $1 AND ($2 = '' OR org_id = $2::uuid)`
+		FROM batches WHERE id = $1 AND org_id::text = $2`
 	var b domain.CanonicalBatch
 	var metaJSON, countsJSON []byte
 	if err := p.pool.QueryRow(ctx, q, batchID, orgID).Scan(
@@ -925,23 +950,29 @@ func (p *PostgresRepository) GetBatch(ctx context.Context, orgID, batchID string
 	); err != nil {
 		return nil, fmt.Errorf("batch %s not found: %w", batchID, err)
 	}
-	_ = json.Unmarshal(metaJSON, &b.Metadata)
-	_ = json.Unmarshal(countsJSON, &b.RequestCounts)
-	_ = p.mem.CreateBatch(ctx, &b)
+	if err := json.Unmarshal(metaJSON, &b.Metadata); err != nil {
+		return nil, fmt.Errorf("decode batch metadata: %w", err)
+	}
+	if err := json.Unmarshal(countsJSON, &b.RequestCounts); err != nil {
+		return nil, fmt.Errorf("decode batch request counts: %w", err)
+	}
 	return &b, nil
 }
 
 func (p *PostgresRepository) ListBatches(ctx context.Context, orgID string, limit int) ([]*domain.CanonicalBatch, error) {
+	if strings.TrimSpace(orgID) == "" {
+		return nil, ErrOrgIDRequired
+	}
 	if limit <= 0 {
 		limit = 50
 	}
 	const q = `
 		SELECT id, org_id, COALESCE(team_id::text, ''), input_file_id, COALESCE(output_file_id, ''), COALESCE(error_file_id, ''), endpoint, status, completion_window, created_at, completed_at, metadata, request_counts, estimated_tokens, reserved_cost_micros, COALESCE(upstream_provider, ''), COALESCE(upstream_id, '')
-		FROM batches WHERE ($1 = '' OR org_id = $1::uuid)
+		FROM batches WHERE org_id::text = $1
 		ORDER BY created_at DESC LIMIT $2`
 	rows, err := p.pool.Query(ctx, q, orgID, limit)
 	if err != nil {
-		return p.mem.ListBatches(ctx, orgID, limit)
+		return nil, fmt.Errorf("list batches: %w", err)
 	}
 	defer rows.Close()
 	var out []*domain.CanonicalBatch
@@ -950,12 +981,19 @@ func (p *PostgresRepository) ListBatches(ctx context.Context, orgID string, limi
 		var metaJSON, countsJSON []byte
 		if err := rows.Scan(
 			&b.ID, &b.OrgID, &b.TeamID, &b.InputFileID, &b.OutputFileID, &b.ErrorFileID, &b.Endpoint, &b.Status, &b.CompletionWindow, &b.CreatedAt, &b.CompletedAt, &metaJSON, &countsJSON, &b.EstimatedTokens, &b.ReservedCostMicros, &b.UpstreamProvider, &b.UpstreamID,
-		); err == nil {
-			_ = json.Unmarshal(metaJSON, &b.Metadata)
-			_ = json.Unmarshal(countsJSON, &b.RequestCounts)
-			out = append(out, &b)
-			_ = p.mem.CreateBatch(ctx, &b)
+		); err != nil {
+			return nil, fmt.Errorf("scan batch: %w", err)
 		}
+		if err := json.Unmarshal(metaJSON, &b.Metadata); err != nil {
+			return nil, fmt.Errorf("decode batch metadata: %w", err)
+		}
+		if err := json.Unmarshal(countsJSON, &b.RequestCounts); err != nil {
+			return nil, fmt.Errorf("decode batch request counts: %w", err)
+		}
+		out = append(out, &b)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate batches: %w", err)
 	}
 	return out, nil
 }
@@ -966,6 +1004,5 @@ func (p *PostgresRepository) UpdateBatchStatus(ctx context.Context, batchID stri
 	if _, err := p.pool.Exec(ctx, q, status, outputFileID, countsJSON, completedAt, batchID); err != nil {
 		return err
 	}
-	_ = p.mem.UpdateBatchStatus(ctx, batchID, status, outputFileID, counts, completedAt)
 	return nil
 }

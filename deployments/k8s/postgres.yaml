@@ -13,9 +13,39 @@ spec:
       labels:
         app: postgres
     spec:
+      # Supply the postgres-tls secret with ca.crt, tls.crt (SAN postgres),
+      # and tls.key before applying this example.
+      volumes:
+        - name: postgres-tls
+          secret:
+            secretName: postgres-tls
+            defaultMode: 0400
+        - name: postgres-tls-runtime
+          emptyDir: {}
+      initContainers:
+        - name: prepare-postgres-tls
+          image: postgres:16-alpine
+          command: ["sh", "-ec"]
+          args:
+            - |
+              cp /tls-source/tls.crt /tls-runtime/server.crt
+              cp /tls-source/tls.key /tls-runtime/server.key
+              chown postgres:postgres /tls-runtime/server.*
+              chmod 0600 /tls-runtime/server.key
+          volumeMounts:
+            - name: postgres-tls
+              mountPath: /tls-source
+              readOnly: true
+            - name: postgres-tls-runtime
+              mountPath: /tls-runtime
       containers:
         - name: postgres
           image: postgres:16-alpine
+          args: ["postgres", "-c", "ssl=on", "-c", "ssl_cert_file=/tls/server.crt", "-c", "ssl_key_file=/tls/server.key"]
+          volumeMounts:
+            - name: postgres-tls-runtime
+              mountPath: /tls
+              readOnly: true
           ports:
             - containerPort: 5432
           env:

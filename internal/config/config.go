@@ -1,6 +1,7 @@
 package config
 
 import (
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"maps"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"gopkg.in/yaml.v3"
 )
 
@@ -382,14 +384,16 @@ type RDSIAMConfig struct {
 
 // StorageConfig configures the primary metadata repository (memory or postgres) and Redis state fabric.
 type StorageConfig struct {
-	Mode            string       `yaml:"mode"` // "memory" or "postgres"
-	PostgresDSN     string       `yaml:"postgres_dsn"`
-	RDSIAM          RDSIAMConfig `yaml:"rds_iam,omitempty"`
-	RedisAddr       string       `yaml:"redis_addr"`
-	RedisAddrs      []string     `yaml:"redis_addrs"`
-	RedisMasterName string       `yaml:"redis_master_name"`
-	RedisPass       string       `yaml:"redis_pass"`
-	RedisDB         int          `yaml:"redis_db"`
+	Mode                          string       `yaml:"mode"` // "memory" or "postgres"
+	AllowUnsafeMemoryInProduction bool         `yaml:"allow_unsafe_memory_in_production"`
+	AllowInsecurePostgresTLS      bool         `yaml:"allow_insecure_postgres_tls"`
+	PostgresDSN                   string       `yaml:"postgres_dsn"`
+	RDSIAM                        RDSIAMConfig `yaml:"rds_iam,omitempty"`
+	RedisAddr                     string       `yaml:"redis_addr"`
+	RedisAddrs                    []string     `yaml:"redis_addrs"`
+	RedisMasterName               string       `yaml:"redis_master_name"`
+	RedisPass                     string       `yaml:"redis_pass"`
+	RedisDB                       int          `yaml:"redis_db"`
 }
 
 // OIDCClaimMapping maps custom JWT claim paths to GoRoute identity fields.
@@ -1116,6 +1120,8 @@ func (c *Config) applyServerAndStorageEnvOverrides() {
 	} else if os.Getenv("GATEWAY_POSTGRES_DSN") != "" || os.Getenv("GATEWAY_STORAGE_POSTGRES_DSN") != "" {
 		c.Storage.Mode = "postgres"
 	}
+	envBool("GATEWAY_STORAGE_ALLOW_UNSAFE_MEMORY_IN_PRODUCTION", &c.Storage.AllowUnsafeMemoryInProduction)
+	envBool("GATEWAY_STORAGE_ALLOW_INSECURE_POSTGRES_TLS", &c.Storage.AllowInsecurePostgresTLS)
 	envStr("GATEWAY_STORAGE_POSTGRES_DSN", &c.Storage.PostgresDSN)
 	envStr("GATEWAY_POSTGRES_DSN", &c.Storage.PostgresDSN)
 	envStr("GATEWAY_STORAGE_REDIS_ADDR", &c.Storage.RedisAddr)
@@ -1355,6 +1361,45 @@ func (c *Config) applyFinOpsAndProtocolEnvOverrides() {
 	envTrimStr("GATEWAY_A2A_STREAM_OUTBOUND_GUARDRAILS", &c.A2A.StreamOutboundGuardrails)
 }
 
+func (c *Config) validateStorage() error {
+	switch c.Storage.Mode {
+	case "memory":
+		if c.isNonDevEnvironment() && !c.Storage.AllowUnsafeMemoryInProduction {
+			return fmt.Errorf("security violation: storage.mode=memory in %q requires storage.allow_unsafe_memory_in_production=true", c.effectiveEnvironment())
+		}
+	case "postgres":
+		if strings.TrimSpace(c.Storage.PostgresDSN) == "" {
+			return fmt.Errorf("storage.mode=postgres requires storage.postgres_dsn")
+		}
+		poolConfig, err := pgxpool.ParseConfig(c.Storage.PostgresDSN)
+		if err != nil {
+			return errors.New("invalid storage.postgres_dsn: check PostgreSQL connection parameters and TLS files")
+		}
+		if c.isNonDevEnvironment() && !c.Storage.AllowInsecurePostgresTLS {
+			if !verifiesPostgresTLS(poolConfig.ConnConfig.TLSConfig) {
+				return postgresTLSRequired()
+			}
+			for _, fallback := range poolConfig.ConnConfig.Fallbacks {
+				if !verifiesPostgresTLS(fallback.TLSConfig) {
+					return postgresTLSRequired()
+				}
+			}
+		}
+	default:
+		return fmt.Errorf("unsupported storage.mode %q: expected memory or postgres", c.Storage.Mode)
+	}
+	return nil
+}
+
+// pgx uses a custom certificate-chain verifier for verify-ca.
+func verifiesPostgresTLS(cfg *tls.Config) bool {
+	return cfg != nil && (!cfg.InsecureSkipVerify || cfg.VerifyPeerCertificate != nil)
+}
+
+func postgresTLSRequired() error {
+	return errors.New("storage.postgres_dsn requires verified PostgreSQL TLS (sslmode=verify-full or verify-ca); set storage.allow_insecure_postgres_tls only for temporary compatibility")
+}
+
 // Validate normalizes defaults and checks all configuration invariants across
 // providers, routing, FinOps, server limits, authentication, network policy,
 // MCP/A2A bindings, and guardrails.
@@ -1362,6 +1407,7 @@ func (c *Config) Validate() error {
 	c.applyProviderAndCacheDefaults()
 
 	validators := []func() error{
+		c.validateStorage,
 		c.validateCache,
 		c.validateRouterAndModelList,
 		c.validateFinOpsAndTracing,

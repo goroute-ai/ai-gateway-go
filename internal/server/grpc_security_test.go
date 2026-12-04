@@ -95,7 +95,7 @@ func TestConfigValidate_GRPCEnablementAndTLSPolicy(t *testing.T) {
 		cfg.Auth.MasterEncryptionKey = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 		cfg.Auth.SessionSecret = "synthetic-prod-session-secret-32chars!!"
 		cfg.Storage.Mode = "postgres"
-		cfg.Storage.PostgresDSN = "postgres://u:p@localhost:5432/db?sslmode=require"
+		cfg.Storage.PostgresDSN = "postgres://u:p@localhost:5432/db?sslmode=verify-full"
 		if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "grpc_tls_cert_file") {
 			t.Fatalf("expected TLS requirement error in production, got %v", err)
 		}

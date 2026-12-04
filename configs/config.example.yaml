@@ -72,8 +72,10 @@ audit:
     max_queue_size: 4096
 
 storage:
-  mode: "postgres"           # "postgres" (recommended for production) or "memory"
-  postgres_dsn: "postgres://gateway:STRONG_DB_PASSWORD@postgres-host:5432/aigateway?sslmode=require"
+  mode: "postgres"           # Exact values: "postgres" or "memory"; non-development memory requires the override below.
+  allow_insecure_postgres_tls: false # Temporary opt-out for non-development PostgreSQL deployments.
+  allow_unsafe_memory_in_production: false # Set true only for deliberate non-development testing with storage.mode=memory.
+  postgres_dsn: "postgres://gateway:STRONG_DB_PASSWORD@postgres-host:5432/aigateway?sslmode=verify-full"
   rds_iam:
     enabled: false
     region: ""               # RDS AWS region. Use a DSN with sslmode=verify-full.

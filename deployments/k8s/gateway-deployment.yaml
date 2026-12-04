@@ -17,6 +17,13 @@ spec:
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
+      volumes:
+        - name: postgres-ca
+          secret:
+            secretName: postgres-tls
+            items:
+              - key: ca.crt
+                path: pg-ca.crt
       containers:
         - name: gateway
           image: goroute/ai-gateway:test
@@ -26,6 +33,10 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
+          volumeMounts:
+            - name: postgres-ca
+              mountPath: /etc/goroute/certs
+              readOnly: true
           ports:
             - containerPort: 8080
           env:

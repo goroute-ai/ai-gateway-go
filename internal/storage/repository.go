@@ -11,6 +11,9 @@ import (
 // ErrNotFound is returned when a requested entity does not exist in the repository.
 var ErrNotFound = errors.New("not found")
 
+// ErrOrgIDRequired indicates a tenant-scoped operation received an empty organization ID.
+var ErrOrgIDRequired = errors.New("storage: org_id is required")
+
 // BudgetResetResult lists the entity IDs whose budgets were reset.
 type BudgetResetResult struct {
 	OrgIDs        []string
@@ -424,6 +427,7 @@ type Repository interface {
 	GetA2AAgent(ctx context.Context, id string) (*domain.A2AAgent, error)
 	GetA2AAgentBySlug(ctx context.Context, orgID, slug string) (*domain.A2AAgent, error)
 	ListA2AAgents(ctx context.Context, orgID string) ([]*domain.A2AAgent, error)
+	ListPublicA2AAgents(ctx context.Context) ([]*domain.A2AAgent, error)
 	SetA2AAgentKillSwitch(ctx context.Context, id string, killed bool) error
 
 	CreateA2ATask(ctx context.Context, task *domain.A2ATask) error

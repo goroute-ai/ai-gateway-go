@@ -485,13 +485,13 @@ func (p *PostgresRepository) RecordSpendBatch(ctx context.Context, events []doma
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit spend batch: %w", err)
 	}
-	if err := p.mem.RecordSpendBatch(ctx, events); err != nil {
-		return err
-	}
 	return nil
 }
 
 func (p *PostgresRepository) GetSpendSummary(ctx context.Context, orgID string) (*SpendSummary, error) {
+	if p.pool == nil {
+		return p.mem.GetSpendSummary(ctx, orgID)
+	}
 	sum := &SpendSummary{
 		SpendByProvider:   make(map[string]int64),
 		SpendByModel:      make(map[string]int64),
@@ -518,7 +518,7 @@ func (p *PostgresRepository) GetSpendSummary(ctx context.Context, orgID string) 
 		&sum.UnpricedRequests, &sum.UnpricedTokens,
 		&unpricedUnknown, &unpricedUnrecorded,
 	); err != nil {
-		return p.mem.GetSpendSummary(ctx, orgID)
+		return nil, fmt.Errorf("get spend summary: %w", err)
 	}
 	if unpricedUnknown > 0 || unpricedUnrecorded > 0 {
 		sum.UnpricedByReason = make(map[string]int64)
@@ -582,6 +582,9 @@ func (p *PostgresRepository) GetSpendSummary(ctx context.Context, orgID string) 
 }
 
 func (p *PostgresRepository) ListSpendLogs(ctx context.Context, orgID string, limit int) ([]domain.SpendEvent, error) {
+	if p.pool == nil {
+		return p.mem.ListSpendLogs(ctx, orgID, limit)
+	}
 	if limit <= 0 {
 		limit = 100
 	}
@@ -611,7 +614,7 @@ func (p *PostgresRepository) ListSpendLogs(ctx context.Context, orgID string, li
 
 	rows, err := p.pool.Query(ctx, q, args...)
 	if err != nil {
-		return p.mem.ListSpendLogs(ctx, orgID, limit)
+		return nil, fmt.Errorf("list spend logs: %w", err)
 	}
 	defer rows.Close()
 
@@ -631,9 +634,6 @@ func (p *PostgresRepository) ListSpendLogs(ctx context.Context, orgID string, li
 		}
 		ev.Provider = domain.ProviderType(prov)
 		out = append(out, ev)
-	}
-	if len(out) == 0 {
-		return p.mem.ListSpendLogs(ctx, orgID, limit)
 	}
 	return out, rows.Err()
 }
@@ -671,7 +671,7 @@ func (p *PostgresRepository) GetTeamSpendSummary(ctx context.Context, orgID, tea
 		&sum.UnpricedRequests, &sum.UnpricedTokens,
 		&unpricedUnknown, &unpricedUnrecorded,
 	); err != nil {
-		return p.mem.GetTeamSpendSummary(ctx, orgID, teamID)
+		return nil, fmt.Errorf("get team spend summary: %w", err)
 	}
 	if unpricedUnknown > 0 || unpricedUnrecorded > 0 {
 		sum.UnpricedByReason = make(map[string]int64)
@@ -760,7 +760,7 @@ func (p *PostgresRepository) ListTeamSpendLogs(ctx context.Context, orgID, teamI
 
 	rows, err := p.pool.Query(ctx, q, args...)
 	if err != nil {
-		return p.mem.ListTeamSpendLogs(ctx, orgID, teamID, limit)
+		return nil, fmt.Errorf("list team spend logs: %w", err)
 	}
 	defer rows.Close()
 
@@ -778,9 +778,6 @@ func (p *PostgresRepository) ListTeamSpendLogs(ctx context.Context, orgID, teamI
 		ev.Provider = domain.ProviderType(prov)
 		out = append(out, ev)
 	}
-	if len(out) == 0 {
-		return p.mem.ListTeamSpendLogs(ctx, orgID, teamID, limit)
-	}
 	return out, rows.Err()
 }
 
@@ -790,6 +787,9 @@ func (p *PostgresRepository) ResetExpiredBudgets(ctx context.Context, now time.T
 }
 
 func (p *PostgresRepository) ResetExpiredBudgetsWithIDs(ctx context.Context, now time.Time) (BudgetResetResult, error) {
+	if p.pool == nil {
+		return p.mem.ResetExpiredBudgetsWithIDs(ctx, now)
+	}
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {
 		return BudgetResetResult{}, fmt.Errorf("begin reset budgets tx: %w", err)
@@ -903,10 +903,6 @@ func (p *PostgresRepository) ResetExpiredBudgetsWithIDs(ctx context.Context, now
 		return BudgetResetResult{}, fmt.Errorf("commit reset budgets tx: %w", err)
 	}
 
-	memRes, _ := p.mem.ResetExpiredBudgetsWithIDs(ctx, now)
-	if res.Total() == 0 {
-		return memRes, nil
-	}
 	return res, nil
 }
 
@@ -943,9 +939,13 @@ func (p *PostgresRepository) MarkBudgetResetsDelivered(ctx context.Context, ids 
 
 // SetAuditLogObserver forwards audit log events recorded through PostgresRepository to fn.
 func (p *PostgresRepository) SetAuditLogObserver(fn func(*domain.AuditLog)) {
-	if p != nil && p.mem != nil {
+	if p.pool == nil {
 		p.mem.SetAuditLogObserver(fn)
+		return
 	}
+	p.auditObserverMu.Lock()
+	p.auditObserver = fn
+	p.auditObserverMu.Unlock()
 }
 
 func (p *PostgresRepository) RecordAuditLog(ctx context.Context, log *domain.AuditLog) error {
@@ -970,12 +970,19 @@ func (p *PostgresRepository) RecordAuditLog(ctx context.Context, log *domain.Aud
 	if cp.AfterValue != nil {
 		afterJSON, _ = json.Marshal(cp.AfterValue)
 	}
-	if _, err := p.pool.Exec(ctx, `INSERT INTO audit_logs (id, org_id, actor_id, action, resource, resource_id, details, before_value, after_value) VALUES ($1, NULLIF($2, ''), $3, $4, $5, $6, $7, $8, $9)`,
+	if err := p.pool.QueryRow(ctx, `INSERT INTO audit_logs (id, org_id, actor_id, action, resource, resource_id, details, before_value, after_value) VALUES ($1, NULLIF($2, ''), $3, $4, $5, $6, $7, $8, $9) RETURNING created_at`,
 		cp.ID, cp.OrgID, cp.ActorID, cp.Action, cp.Resource, cp.ResourceID, detailsJSON, beforeJSON, afterJSON,
-	); err != nil {
+	).Scan(&cp.CreatedAt); err != nil {
 		return fmt.Errorf("insert audit log: %w", err)
 	}
-	return p.mem.RecordAuditLog(ctx, &cp)
+	log.CreatedAt = cp.CreatedAt
+	p.auditObserverMu.RLock()
+	observer := p.auditObserver
+	p.auditObserverMu.RUnlock()
+	if observer != nil {
+		observer(&cp)
+	}
+	return nil
 }
 
 func (p *PostgresRepository) ListAuditLogs(ctx context.Context, orgID string, limit int) ([]*domain.AuditLog, error) {
@@ -1045,7 +1052,7 @@ func (p *PostgresRepository) ListAuditLogsFiltered(ctx context.Context, filter d
 
 	rows, err := p.pool.Query(ctx, q, args...)
 	if err != nil {
-		return p.mem.ListAuditLogsFiltered(ctx, filter)
+		return nil, "", fmt.Errorf("list audit logs: %w", err)
 	}
 	defer rows.Close()
 
@@ -1075,9 +1082,6 @@ func (p *PostgresRepository) ListAuditLogsFiltered(ctx context.Context, filter d
 		logs = logs[:limit]
 		last := logs[len(logs)-1]
 		nextCursor = encodeAuditLogCursor(last.CreatedAt, last.ID)
-	}
-	if len(logs) == 0 && filter.Cursor == "" && filter.ActorID == "" && filter.Action == "" && filter.Resource == "" && filter.ResourceID == "" && filter.Since == nil && filter.Until == nil {
-		return p.mem.ListAuditLogsFiltered(ctx, filter)
 	}
 	return logs, nextCursor, nil
 }
