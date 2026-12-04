@@ -65,6 +65,9 @@ This guide covers safe zero-downtime upgrades, schema migration lifecycle (`55` 
     - `deployments/Dockerfile` base images are pinned to multi-arch OCI index digests (`golang:1.26-alpine@sha256:...` and `gcr.io/distroless/static-debian12:nonroot@sha256:...`), and the builder sets `GOTOOLCHAIN=local`/`CGO_ENABLED=0` so builds never fetch a live Go toolchain. Bump digests only through a reviewed dependency-update PR that resolves the new index digest with `docker buildx imagetools inspect <image>:<tag>`.
     - The new root `.dockerignore` keeps VCS metadata, `.env*` files, keys, `.tmp`/`.kilo`/`.agents`, `node_modules`, and top-level `bin/`/`dist/` out of the Docker build context while explicitly retaining `internal/ui/dist/` for `//go:embed`.
 
+12. **Enforced Agentic Tool-Loop Spend Caps (Issue #283)**
+    - `orchestrator.max_spend_micros` (`GATEWAY_ORCHESTRATOR_MAX_SPEND_MICROS`, default `0` = unlimited) is now enforced by the server-side MCP tool loop. When positive, the gateway accounts every LLM turn and every resolved MCP tool call in integer micro-dollars, aborts before dispatching a tool that would exceed the cap, and returns `429 orchestrator_spend_budget_exceeded`. Enabling the cap requires verified or custom pricing for the winning model; otherwise the loop fails closed with `503 orchestrator_pricing_unavailable` rather than charging zero. No migration is required.
+
 ---
 
 ## Upgrading from `v0.3.3` to `v0.3.4`

@@ -39,6 +39,9 @@ realtime:
   write_timeout: 10s         # Per-frame write deadline before the session is torn down (env: GATEWAY_REALTIME_WRITE_TIMEOUT)
   ping_interval: 30s         # Keepalive ping cadence for realtime sessions (env: GATEWAY_REALTIME_PING_INTERVAL)
 
+orchestrator:
+  max_spend_micros: 0        # Per-loop agentic tool-call spend cap in micro-dollars ($1.00 = 1,000,000); 0 = unlimited (env: GATEWAY_ORCHESTRATOR_MAX_SPEND_MICROS)
+
 logging:
   level: "info"              # "debug", "info", "warn", "error"
   format: "json"             # "json" for structured production logging, "text" for local dev
