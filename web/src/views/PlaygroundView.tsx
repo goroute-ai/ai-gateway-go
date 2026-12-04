@@ -520,7 +520,7 @@ ${goHdrs}  resp, err := http.DefaultClient.Do(req); if err != nil { panic(err) }
             <button
               onClick={handleClearChat}
               disabled={messages.length === 0}
-              className="flex items-center gap-1 px-2.5 py-1 bg-surface-elevated hover:bg-surface-hover border border-border-subtle text-brand-muted hover:text-status-danger rounded text-xs font-mono transition disabled:opacity-40"
+              className="flex items-center gap-1 px-2.5 py-1 bg-surface-elevated hover:bg-surface-hover border border-border-subtle text-brand-body hover:text-status-danger rounded text-xs font-mono transition disabled:opacity-40"
               title="Clear Conversation"
             >
               <Trash2 className="w-3.5 h-3.5" />
@@ -579,7 +579,12 @@ ${goHdrs}  resp, err := http.DefaultClient.Do(req); if err != nil { panic(err) }
         )}
 
         {/* Messages Stream Container */}
-        <div className="flex-1 overflow-y-auto p-4 space-y-4">
+        <div
+          className="flex-1 overflow-y-auto p-4 space-y-4"
+          role="log"
+          aria-label="Conversation messages"
+          tabIndex={0}
+        >
           {messages.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-center text-brand-muted space-y-3">
               <div className="w-12 h-12 rounded-full bg-surface-elevated flex items-center justify-center border border-border-subtle text-accent-primary">
