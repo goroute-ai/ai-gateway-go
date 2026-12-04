@@ -32,6 +32,10 @@ var ErrOutboxBackpressure = errors.New("finops spend outbox backpressure limit e
 // exceeds the bounded ledger identifier limit.
 var ErrSpendEventIdentifierTooLong = errors.New("finops spend event identifier exceeds 128 characters")
 
+// ErrSpendWorkerStopping is returned by Record after Stop has begun so callers
+// can distinguish shutdown rejection from backpressure.
+var ErrSpendWorkerStopping = errors.New("finops spend worker is stopping")
+
 // DeploymentSpendRecorder settles per-deployment and per-provider spend
 // alongside tenant-level FinOps accounting.
 type DeploymentSpendRecorder interface {
@@ -49,9 +53,15 @@ type SpendWorker struct {
 	collector *observability.Collector
 	cfg       config.FinOpsConfig
 	notify    chan struct{}
-	wg        sync.WaitGroup
+	startOnce sync.Once
 	stopOnce  sync.Once
 	stopCh    chan struct{}
+	doneCh    chan struct{}
+	started   atomic.Bool
+	stopping  atomic.Bool
+
+	stopMu  sync.Mutex
+	stopCtx context.Context
 
 	hookMu               sync.RWMutex
 	deploymentBudgetHook DeploymentSpendRecorder
@@ -78,6 +88,7 @@ func NewSpendWorker(repo storage.Repository, limiter *ratelimit.Limiter, cfg con
 		cfg:            cfg,
 		notify:         make(chan struct{}, 1),
 		stopCh:         make(chan struct{}),
+		doneCh:         make(chan struct{}),
 		maxOutboxDepth: int64(cfg.ChannelBufferSize),
 	}
 }
@@ -127,10 +138,22 @@ func (sw *SpendWorker) OutboxMetrics() (pendingDepth, deadLetterTotal, backpress
 }
 
 // Start launches the background batch-flushing and budget-reset loop until ctx is canceled or Stop is called.
-func (sw *SpendWorker) Start(ctx context.Context) { sw.wg.Add(1); go sw.runBatchLoop(ctx) }
+func (sw *SpendWorker) Start(ctx context.Context) {
+	sw.startOnce.Do(func() {
+		sw.started.Store(true)
+		go func() {
+			defer close(sw.doneCh)
+			sw.runBatchLoop(ctx)
+		}()
+	})
+}
 
 // Record durably commits the event to the repository outbox before returning nil.
+// Once Stop has begun, new work is rejected with ErrSpendWorkerStopping.
 func (sw *SpendWorker) Record(ctx context.Context, ev domain.SpendEvent) error {
+	if sw.stopping.Load() {
+		return ErrSpendWorkerStopping
+	}
 	if sw.maxOutboxDepth > 0 && sw.pendingOutboxDepth.Load() >= sw.maxOutboxDepth {
 		sw.backpressureCount.Add(1)
 		select {
@@ -192,22 +215,52 @@ func (sw *SpendWorker) PruneDeliveredOutbox(ctx context.Context, olderThan time.
 	return maint.PruneDeliveredSpendEvents(ctx, olderThan, limit)
 }
 
-// Stop signals the worker loop to exit and waits for in-flight flushes and soft-budget webhooks until ctx expires.
-func (sw *SpendWorker) Stop(ctx context.Context) {
-	sw.stopOnce.Do(func() { close(sw.stopCh) })
-	done := make(chan struct{})
-	go func() { sw.wg.Wait(); close(done) }()
-	select {
-	case <-done:
-	case <-ctx.Done():
+// Stop stops admission, performs the final flush under a bounded derived
+// deadline, and waits for the worker to exit or ctx to expire.
+func (sw *SpendWorker) Stop(ctx context.Context) error {
+	if sw == nil {
+		return nil
 	}
-	if notifier := sw.getSoftBudgetNotifier(); notifier != nil {
-		_ = notifier.Wait(ctx)
+	if ctx == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+	}
+	sw.stopping.Store(true)
+	sw.stopMu.Lock()
+	sw.stopCtx = ctx
+	sw.stopMu.Unlock()
+	sw.stopOnce.Do(func() { close(sw.stopCh) })
+
+	if !sw.started.Load() {
+		return nil
+	}
+
+	select {
+	case <-sw.doneCh:
+		if notifier := sw.getSoftBudgetNotifier(); notifier != nil {
+			_ = notifier.Wait(ctx)
+		}
+		return ctx.Err()
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 
+// finalFlushContext derives a bounded context for the final outbox flush. When
+// Stop supplied a deadline it is reused; otherwise a bounded context detached
+// from the canceled loop context is used so the flush cannot run forever.
+func (sw *SpendWorker) finalFlushContext(fallback context.Context) (context.Context, context.CancelFunc) {
+	sw.stopMu.Lock()
+	ctx := sw.stopCtx
+	sw.stopMu.Unlock()
+	if ctx != nil {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(context.WithoutCancel(fallback), 15*time.Second)
+}
+
 func (sw *SpendWorker) runBatchLoop(ctx context.Context) {
-	defer sw.wg.Done()
 	ticker := time.NewTicker(sw.cfg.FlushInterval)
 	defer ticker.Stop()
 	resetTicker := time.NewTicker(time.Minute)
@@ -217,10 +270,18 @@ func (sw *SpendWorker) runBatchLoop(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
-			_ = sw.process(context.Background())
+			finalCtx, cancel := sw.finalFlushContext(ctx)
+			if err := sw.process(finalCtx); err != nil {
+				logger.Warn("FinOps final flush did not complete", slog.String("component", "finops"), slog.String("error", err.Error()))
+			}
+			cancel()
 			return
 		case <-sw.stopCh:
-			_ = sw.process(context.Background())
+			finalCtx, cancel := sw.finalFlushContext(ctx)
+			if err := sw.process(finalCtx); err != nil {
+				logger.Warn("FinOps final flush did not complete", slog.String("component", "finops"), slog.String("error", err.Error()))
+			}
+			cancel()
 			return
 		case <-sw.notify:
 			if err := sw.process(ctx); err != nil {

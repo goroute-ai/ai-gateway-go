@@ -112,6 +112,9 @@ type GatewayServer struct {
 	draining              atomic.Bool
 	nowMu                 sync.RWMutex
 	nowFunc               func() time.Time
+	workersMu             sync.Mutex
+	workersCtx            context.Context
+	workersCancel         context.CancelFunc
 }
 
 // SetDraining toggles the server's graceful drain state. When true, GET /readyz
@@ -1830,6 +1833,15 @@ func (s *GatewayServer) RBAC() *auth.RBACEngine {
 
 // StartWorkers starts background daemons (Async Spend Batch Writer, Key Rotation Manager, Automated Model Discovery, Active Health Monitor, A2A Stream Publisher & Outbox Worker).
 func (s *GatewayServer) StartWorkers(ctx context.Context) {
+	workersCtx, cancelWorkers := context.WithCancel(ctx)
+	s.workersMu.Lock()
+	if s.workersCancel != nil {
+		s.workersCancel()
+	}
+	s.workersCancel = cancelWorkers
+	s.workersCtx = workersCtx
+	s.workersMu.Unlock()
+	ctx = workersCtx
 	s.authSvc.StartInvalidationListener(ctx)
 	if s.keyRotation != nil {
 		s.keyRotation.Start(ctx)
@@ -1913,8 +1925,15 @@ func (s *GatewayServer) warmupSemanticPreRouter(ctx context.Context) {
 	}
 }
 
-// Shutdown drains background workers cleanly.
-func (s *GatewayServer) Shutdown(ctx context.Context) {
+// Shutdown cancels background warmup/work, drains bounded workers, and returns
+// any caller-context or worker-shutdown failure.
+func (s *GatewayServer) Shutdown(ctx context.Context) error {
+	s.workersMu.Lock()
+	cancelWorkers := s.workersCancel
+	s.workersMu.Unlock()
+	if cancelWorkers != nil {
+		cancelWorkers()
+	}
 	if s.keyRotation != nil {
 		s.keyRotation.Stop()
 	}
@@ -1949,7 +1968,7 @@ func (s *GatewayServer) Shutdown(ctx context.Context) {
 			logger.WarnContext(ctx, "Quota recovery shutdown incomplete", slog.String("error", err.Error()))
 		}
 	}
-	s.spendWorker.Stop(ctx)
+	shutdownErr := s.spendWorker.Stop(ctx)
 	if s.auditSIEMSink != nil {
 		s.auditSIEMSink.Close(ctx)
 	}
@@ -1962,6 +1981,13 @@ func (s *GatewayServer) Shutdown(ctx context.Context) {
 	if s.ownedCacheRedis != nil {
 		_ = s.ownedCacheRedis.Close()
 	}
+	if shutdownErr != nil {
+		return shutdownErr
+	}
+	if ctx != nil {
+		return ctx.Err()
+	}
+	return nil
 }
 
 func parseCIDRList(cidrs []string) []*net.IPNet {
