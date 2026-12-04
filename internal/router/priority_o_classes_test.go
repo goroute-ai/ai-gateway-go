@@ -19,6 +19,7 @@ func TestActiveTenantRegistry_PerClassAdmission(t *testing.T) {
 	t.Cleanup(func() { _ = fabric.Client().Close() })
 
 	reg := NewActiveTenantRegistry(fabric, 30*time.Second)
+	reg.redisTimeout = 2 * time.Second
 	now := time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)
 	reg.SetNowFunc(func() time.Time { return now })
 
@@ -69,6 +70,7 @@ func TestActiveTenantRegistry_ClassCardinalityBound(t *testing.T) {
 	t.Cleanup(func() { _ = fabric.Client().Close() })
 
 	reg := NewActiveTenantRegistry(fabric, 30*time.Second)
+	reg.redisTimeout = 2 * time.Second
 	ctx := context.Background()
 	for i := 0; i < maxActivePriorityClasses+10; i++ {
 		if _, _, err := reg.Register(ctx, "org-bound", "gpt-4.1", fmt.Sprintf("caller:%d", i), fmt.Sprintf("class-%d", i)); err != nil {

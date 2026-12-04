@@ -497,7 +497,9 @@ func (r ChatLookupResult) CoalesceKey() string {
 }
 
 // Coalesce collapses concurrent identical cache misses for the same tenant/principal
-// scoped key onto a single upstream execution. The number of participating callers is
+// scoped key onto a single upstream execution. The second return value is true only
+// for coalesced followers that reused the leader's result, ensuring the leader always
+// bills upstream spend and populates the cache. The number of participating callers is
 // bounded; overflow callers execute directly (fail open) rather than waiting.
 func Coalesce[T any](c *ResponseCache, key string, fn func() (T, error)) (T, bool, error) {
 	var zero T
@@ -516,17 +518,20 @@ func Coalesce[T any](c *ResponseCache, key string, fn func() (T, error)) (T, boo
 	}
 	defer c.missInFlight.Add(-1)
 
+	isLeader := false
 	raw, err, shared := c.missFlights.Do(key, func() (any, error) {
+		isLeader = true
 		return fn()
 	})
+	follower := shared && !isLeader
 	if err != nil {
-		return zero, shared, err
+		return zero, follower, err
 	}
 	v, ok := raw.(T)
 	if !ok {
-		return zero, shared, nil
+		return zero, follower, nil
 	}
-	return v, shared, nil
+	return v, follower, nil
 }
 
 // IsVirtualModelAlias reports whether model uses a built-in virtual router alias ("auto" or "router/*").

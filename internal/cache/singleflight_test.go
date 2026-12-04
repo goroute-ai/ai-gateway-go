@@ -12,15 +12,26 @@ func TestCoalesceCollapsesIdenticalMisses(t *testing.T) {
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	var calls atomic.Int32
+	var leaders atomic.Int32
+	var followers atomic.Int32
 
 	run := func() {
-		_, _, _ = Coalesce(rc, "same-key", func() (int, error) {
+		_, coalesced, err := Coalesce(rc, "same-key", func() (int, error) {
 			if calls.Add(1) == 1 {
 				close(entered)
 			}
 			<-release
 			return 42, nil
 		})
+		if err != nil {
+			t.Errorf("Coalesce returned error: %v", err)
+			return
+		}
+		if coalesced {
+			followers.Add(1)
+		} else {
+			leaders.Add(1)
+		}
 	}
 
 	const goroutines = 20
@@ -40,6 +51,12 @@ func TestCoalesceCollapsesIdenticalMisses(t *testing.T) {
 
 	if got := calls.Load(); got != 1 {
 		t.Fatalf("upstream calls = %d, want 1 coalesced call", got)
+	}
+	if got := leaders.Load(); got != 1 {
+		t.Fatalf("leaders = %d, want exactly 1 executing leader for billing and cache population", got)
+	}
+	if got := followers.Load(); got != goroutines-1 {
+		t.Fatalf("followers = %d, want %d coalesced followers", got, goroutines-1)
 	}
 }
 
