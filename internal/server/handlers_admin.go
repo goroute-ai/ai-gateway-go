@@ -3026,6 +3026,15 @@ func sanitizeRuntimeConfig(cfg *config.Config) map[string]any {
 			"redis_master_name": cfg.Storage.RedisMasterName,
 			"redis_pass":        redactSecret(cfg.Storage.RedisPass),
 			"redis_db":          cfg.Storage.RedisDB,
+			"redis_tls": map[string]any{
+				"enabled":     cfg.Storage.RedisTLS.Enabled,
+				"ca_file":     cfg.Storage.RedisTLS.CAFile,
+				"cert_file":   cfg.Storage.RedisTLS.CertFile,
+				"key_file":    cfg.Storage.RedisTLS.KeyFile,
+				"server_name": cfg.Storage.RedisTLS.ServerName,
+			},
+			"allow_insecure_redis_tls": cfg.Storage.AllowInsecureRedisTLS,
+			"auto_migrate":             cfg.AutoMigrateEnabled(),
 		},
 		"auth": map[string]any{
 			"master_admin_key":                    redactSecret(cfg.Auth.MasterAdminKey),
