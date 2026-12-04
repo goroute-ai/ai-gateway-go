@@ -23,8 +23,9 @@ if decision_key ~= "" then
 end
 
 local now = tonumber(redis.call("TIME")[1])
-local retry_min = 60 - (now % 60)
-if retry_min <= 0 then retry_min = 60 end
+local window_sec = math.max(1, math.floor(window_ttl / 2))
+local retry_min = window_sec - (now % window_sec)
+if retry_min <= 0 then retry_min = window_sec end
 
 local function check_quota(key, delta, limit, code)
     if limit > 0 then

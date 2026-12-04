@@ -26,6 +26,9 @@ var reconcileDescriptorsLua string
 //go:embed scripts/renew_descriptors.lua
 var renewDescriptorsLua string
 
+//go:embed scripts/rollback_descriptors.lua
+var rollbackDescriptorsLua string
+
 const (
 	defaultDescriptorTPDTTLSec         = 86400 * 2
 	defaultDescriptorIterationTTLSec   = 3600
@@ -105,9 +108,12 @@ func buildDescriptorKeySet(orgID string, d domain.RateLimitDescriptor, nowMin in
 	}
 }
 
-func descriptorCheckKeys(orgID string, descriptors []domain.RateLimitDescriptor, now time.Time) []string {
+func descriptorCheckKeys(orgID string, descriptors []domain.RateLimitDescriptor, now time.Time, windowSec int64) []string {
 	nowUTC := now.UTC()
-	nowMin := nowUTC.Unix() / 60
+	if windowSec <= 0 {
+		windowSec = 60
+	}
+	nowMin := nowUTC.Unix() / windowSec
 	utcDay := nowUTC.Format("20060102")
 	keys := make([]string, 0, len(descriptors)*13)
 	for _, d := range descriptors {
@@ -131,9 +137,12 @@ func descriptorCheckKeys(orgID string, descriptors []domain.RateLimitDescriptor,
 	return keys
 }
 
-func descriptorReconcileKeys(orgID string, descriptors []domain.RateLimitDescriptor, now time.Time) []string {
+func descriptorReconcileKeys(orgID string, descriptors []domain.RateLimitDescriptor, now time.Time, windowSec int64) []string {
 	nowUTC := now.UTC()
-	nowMin := nowUTC.Unix() / 60
+	if windowSec <= 0 {
+		windowSec = 60
+	}
+	nowMin := nowUTC.Unix() / windowSec
 	utcDay := nowUTC.Format("20060102")
 	keys := make([]string, 0, len(descriptors)*10)
 	for _, d := range descriptors {
@@ -152,6 +161,32 @@ func descriptorReconcileKeys(orgID string, descriptors []domain.RateLimitDescrip
 		)
 	}
 	return keys
+}
+
+// budgetOnlyDescriptors strips every non-monetary quota dimension so budget
+// enforcement can continue when rate limiting is globally disabled.
+func budgetOnlyDescriptors(descriptors []domain.RateLimitDescriptor) []domain.RateLimitDescriptor {
+	if len(descriptors) == 0 {
+		return nil
+	}
+	out := make([]domain.RateLimitDescriptor, 0, len(descriptors))
+	for _, d := range descriptors {
+		d.RPMLimit = 0
+		d.RPDLimit = 0
+		d.TPMLimit = 0
+		d.ITPMLimit = 0
+		d.OTPMLimit = 0
+		d.TPDLimit = 0
+		d.MaxConcurrent = 0
+		d.MaxIterations = 0
+		if d.MaxBudgetMicros > 0 {
+			out = append(out, d)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func normalizeDescriptors(orgID string, descriptors []domain.RateLimitDescriptor) ([]domain.RateLimitDescriptor, error) {
@@ -397,9 +432,6 @@ func (l *Limiter) AcquireDescriptorsWithSettlementIDAndMeta(
 		return noop, nil, nil
 	}
 	enabled, fallbackLocal, _, _, _, _ := l.configSnapshot()
-	if !enabled {
-		return noop, nil, nil
-	}
 	if reserveMicros < 0 {
 		return nil, nil, fmt.Errorf("budget reservation requires a non-negative amount")
 	}
@@ -413,6 +445,11 @@ func (l *Limiter) AcquireDescriptorsWithSettlementIDAndMeta(
 	active, err := normalizeDescriptors(orgID, descriptors)
 	if err != nil {
 		return nil, nil, err
+	}
+	if !enabled {
+		// rate_limit.enabled only disables RPM/TPM/RPD/TPD/concurrency/iterations.
+		// Monetary descriptor budgets must still be enforced.
+		active = budgetOnlyDescriptors(active)
 	}
 	if len(active) == 0 {
 		return noop, nil, nil
@@ -439,7 +476,7 @@ func (l *Limiter) AcquireDescriptorsWithSettlementIDAndMeta(
 
 	if l.redis != nil && l.redis.Client() != nil {
 		admissionKey := "gw:quota:" + orgHashTag(orgID) + ":admission:" + uuid.NewString()
-		keys := descriptorCheckKeys(orgID, active, now)
+		keys := descriptorCheckKeys(orgID, active, now, l.windowSecValue())
 		// Last key stores a per-admission receipt so Redis retries do not double-admit.
 		keys = append(keys, admissionKey, admissionKey+":decision")
 		loader := l.rollingWindowLoader()
@@ -455,7 +492,7 @@ func (l *Limiter) AcquireDescriptorsWithSettlementIDAndMeta(
 			operationID = "quota-recovery-" + uuid.NewString()
 			var recoveryErr error
 			operationID, recoveryErr = l.beginQuotaRecovery(ctx, operationID, reqID, orgID, []storage.QuotaCompensation{
-				descriptorQuotaRecoveryStep(orgID, active, now, slotID, operationID, admissionKey, estInput, estOutput),
+				descriptorQuotaRecoveryStep(orgID, active, now, l.windowSecValue(), slotID, operationID, admissionKey, estInput, estOutput),
 			})
 			if recoveryErr != nil {
 				return nil, nil, recoveryErr
@@ -505,7 +542,7 @@ func (l *Limiter) AcquireDescriptorsWithSettlementIDAndMeta(
 			}
 			meta := parseLuaAllowMeta(slice)
 
-			recKeys := append(descriptorReconcileKeys(orgID, active, now), admissionKey, admissionKey+":settled")
+			recKeys := append(descriptorReconcileKeys(orgID, active, now, l.windowSecValue()), admissionKey, admissionKey+":settled")
 			flags := make([]any, 0, len(active)*7)
 			for _, d := range active {
 				flags = append(flags,
@@ -694,13 +731,14 @@ func (l *Limiter) acquireDescriptorsLocal(
 	nowMs := nowUTC.UnixMilli()
 	cutoffMs := nowMs - rolling24hWindowMs
 	nowSec := nowUTC.Unix()
-	nowMin := nowSec / 60
+	windowSec := l.windowSecValue()
+	nowMin := nowSec / windowSec
 	utcDay := nowUTC.Format("20060102")
 	estTotal := estInput + estOutput
 
-	retryMin := 60 - (nowSec % 60)
+	retryMin := windowSec - (nowSec % windowSec)
 	if retryMin <= 0 {
-		retryMin = 60
+		retryMin = windowSec
 	}
 	retryDay := 86400 - (nowSec % 86400)
 	if retryDay <= 0 {
@@ -1022,7 +1060,7 @@ func (l *Limiter) ResetBudgetWindowSpend(ctx context.Context, windows []*domain.
 		return nil
 	}
 	now := l.nowUTC()
-	nowMin := now.Unix() / 60
+	nowMin := l.windowIndex(now)
 	utcDay := now.Format("20060102")
 
 	redisKeysByOrg := make(map[string][]string)
@@ -1109,7 +1147,7 @@ func (l *Limiter) RenewDescriptorLeases(
 	if l.redis == nil || l.redis.Client() == nil {
 		return nil
 	}
-	nowMin := now.Unix() / 60
+	nowMin := l.windowIndex(now)
 	utcDay := now.Format("20060102")
 	keys := make([]string, 0, len(budgeted)*3)
 	for _, d := range budgeted {
@@ -1124,6 +1162,132 @@ func (l *Limiter) RenewDescriptorLeases(
 	return execErr
 }
 
+// RollbackDescriptorAcquire reverts a descriptor admission acquired only for
+// preflight verification so RPM, RPD, token, concurrency, iteration, and budget
+// reservation state never leak from fallback probing.
+func (l *Limiter) RollbackDescriptorAcquire(ctx context.Context, orgID, requestID string, estInput, estOutput int, descriptors []domain.RateLimitDescriptor) error {
+	if l == nil || requestID == "" || len(descriptors) == 0 {
+		return nil
+	}
+	if estInput < 0 {
+		estInput = 0
+	}
+	if estOutput < 0 {
+		estOutput = 0
+	}
+	active, err := normalizeDescriptors(orgID, descriptors)
+	if err != nil {
+		return err
+	}
+	if len(active) == 0 {
+		return nil
+	}
+
+	now := l.nowUTC()
+	tag := orgHashTag(orgID)
+	l.localMu.Lock()
+	for _, d := range active {
+		lk := tag + ":" + descriptorEntityKey(d)
+		decrInt := func(m map[string]int, delta int) {
+			if delta <= 0 {
+				return
+			}
+			if m[lk] >= delta {
+				m[lk] -= delta
+			} else {
+				m[lk] = 0
+			}
+		}
+		decrInt64 := func(m map[string]int64, delta int64) {
+			if delta <= 0 {
+				return
+			}
+			if m[lk] >= delta {
+				m[lk] -= delta
+			} else {
+				m[lk] = 0
+			}
+		}
+		if d.RPMLimit > 0 {
+			decrInt(l.localDescRPM, 1)
+		}
+		if d.RPDLimit > 0 {
+			decrInt64(l.localDescRPD, 1)
+		}
+		if d.TPMLimit > 0 {
+			decrInt(l.localDescTPM, estInput+estOutput)
+		}
+		if d.ITPMLimit > 0 {
+			decrInt(l.localDescITPM, estInput)
+		}
+		if d.OTPMLimit > 0 {
+			decrInt(l.localDescOTPM, estOutput)
+		}
+		if d.TPDLimit > 0 {
+			decrInt64(l.localDescTPD, int64(estInput+estOutput))
+		}
+		if d.MaxConcurrent > 0 {
+			decrInt(l.localDescConc, 1)
+		}
+		if d.MaxIterations > 0 {
+			if entry, ok := l.localDescIter[lk]; ok {
+				if entry.count > 0 {
+					entry.count--
+				}
+				if entry.count == 0 {
+					delete(l.localDescIter, lk)
+				} else {
+					l.localDescIter[lk] = entry
+				}
+			}
+		}
+		if resMap := l.localDescReservations[lk]; resMap != nil {
+			delete(resMap, requestID)
+		}
+	}
+	l.localMu.Unlock()
+
+	if l.redis == nil || l.redis.Client() == nil {
+		return nil
+	}
+
+	nowMin := l.windowIndex(now)
+	utcDay := now.Format("20060102")
+	keys := make([]string, 0, len(active)*11)
+	flags := make([]any, 0, len(active)*9)
+	for _, d := range active {
+		ks := buildDescriptorKeySet(orgID, d, nowMin, utcDay)
+		keys = append(keys,
+			ks.rpm, ks.rpd, ks.tpm, ks.itpm, ks.otpm, ks.tpd,
+			ks.conc, ks.iter, ks.resZSet, ks.resSum, ks.resAmounts,
+		)
+		flags = append(flags,
+			boolToInt(d.RPMLimit > 0),
+			boolToInt(d.RPDLimit > 0),
+			boolToInt(d.TPMLimit > 0),
+			boolToInt(d.ITPMLimit > 0),
+			boolToInt(d.OTPMLimit > 0),
+			boolToInt(d.TPDLimit > 0),
+			boolToInt(d.MaxConcurrent > 0),
+			boolToInt(d.MaxIterations > 0),
+			boolToInt(d.MaxBudgetMicros > 0),
+		)
+	}
+	argv := make([]any, 0, 4+len(flags))
+	argv = append(argv, len(active), estInput, estOutput, requestID)
+	argv = append(argv, flags...)
+	_, execErr := l.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
+		rCtx, cancel := l.withRedisTimeout(ctx)
+		defer cancel()
+		return l.rollbackDescriptorsScr.Run(rCtx, rdb, keys, argv...).Result()
+	})
+	_, fallbackLocal, _, _, _, _ := l.configSnapshot()
+	if execErr != nil && !fallbackLocal {
+		return limiterUnavailableError()
+	}
+	return nil
+}
+
 // CheckDescriptorBudgetReserve verifies whether active budgeted descriptors can afford reserveMicros
 // without deducting or holding duplicate quota on fallback hops.
 func (l *Limiter) CheckDescriptorBudgetReserve(
@@ -1136,10 +1300,7 @@ func (l *Limiter) CheckDescriptorBudgetReserve(
 	if l == nil || reserveMicros <= 0 || len(descriptors) == 0 {
 		return nil
 	}
-	enabled, fallbackLocal, _, _, _, _ := l.configSnapshot()
-	if !enabled {
-		return nil
-	}
+	_, fallbackLocal, _, _, _, _ := l.configSnapshot()
 	active, err := normalizeDescriptors(orgID, descriptors)
 	if err != nil {
 		return err
@@ -1154,7 +1315,7 @@ func (l *Limiter) CheckDescriptorBudgetReserve(
 		return nil
 	}
 	now := l.nowUTC()
-	nowMin := now.Unix() / 60
+	nowMin := l.windowIndex(now)
 	utcDay := now.Format("20060102")
 	tag := orgHashTag(orgID)
 

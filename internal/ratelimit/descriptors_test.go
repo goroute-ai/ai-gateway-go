@@ -75,7 +75,7 @@ func TestDescriptorKeysAlignToSameRedisClusterSlot(t *testing.T) {
 				})
 			}
 
-			checkKeys := descriptorCheckKeys(tc.orgID, descs, now)
+			checkKeys := descriptorCheckKeys(tc.orgID, descs, now, 60)
 			if want := len(descs) * 13; len(checkKeys) != want {
 				t.Fatalf("descriptorCheckKeys len = %d, want %d", len(checkKeys), want)
 			}
@@ -86,7 +86,7 @@ func TestDescriptorKeysAlignToSameRedisClusterSlot(t *testing.T) {
 			}
 			assertSameClusterSlot(t, "descriptorCheckKeys", checkKeys)
 
-			recKeys := descriptorReconcileKeys(tc.orgID, descs, now)
+			recKeys := descriptorReconcileKeys(tc.orgID, descs, now, 60)
 			if want := len(descs) * 10; len(recKeys) != want {
 				t.Fatalf("descriptorReconcileKeys len = %d, want %d", len(recKeys), want)
 			}
@@ -656,13 +656,17 @@ func TestAcquireDescriptors_LocalFallbackAndFailClosed(t *testing.T) {
 		t.Fatalf("expected 429 org_budget_exceeded with active local outbox hold, got %v", err)
 	}
 
-	// Disabled limiter bypasses all checks.
-	failClosed.SetEnabled(false)
-	relDis, err := failClosed.AcquireDescriptors(ctx, orgID, "req-disabled", 10, 10, 50, descs)
-	if err != nil {
-		t.Fatalf("disabled limiter should admit without Redis: %v", err)
+	// Disabled rate limiting bypasses RPM/TPM/iterations but still enforces monetary budgets.
+	local.SetEnabled(false)
+	_, err = local.AcquireDescriptors(ctx, orgID, "req-disabled-budget", 10, 10, 100, descs)
+	if !errors.As(err, &gwErr) || gwErr.StatusCode != http.StatusTooManyRequests || gwErr.Code != "org_budget_exceeded" {
+		t.Fatalf("expected monetary descriptor budget to remain enforced when rate limits are disabled, got %v", err)
 	}
-	relDis(10, 10, 50)
+	relDis, err := local.AcquireDescriptors(ctx, orgID, "req-disabled", 10, 10, 20, descs)
+	if err != nil {
+		t.Fatalf("disabled limiter should bypass rate limits within budget: %v", err)
+	}
+	relDis(10, 10, 20)
 }
 
 func TestAcquireDescriptors_RPMTPMConcurrencyAndNegativeClamp(t *testing.T) {
