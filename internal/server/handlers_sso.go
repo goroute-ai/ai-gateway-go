@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -958,8 +957,7 @@ func (s *GatewayServer) handleAuthCLIStart(w http.ResponseWriter, r *http.Reques
 
 	var req cliStartRequest
 	if r.Body != nil {
-		dec := json.NewDecoder(io.LimitReader(r.Body, 64<<10))
-		if err := dec.Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		if err := decodeOptionalSingleJSONValue(io.LimitReader(r.Body, 64<<10), &req); err != nil {
 			domain.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusBadRequest,
 				Type:       domain.ErrorTypeInvalidRequest,
@@ -1043,8 +1041,7 @@ func (s *GatewayServer) handleAuthCLIComplete(w http.ResponseWriter, r *http.Req
 
 	var req cliCompleteRequest
 	if r.Body != nil {
-		dec := json.NewDecoder(io.LimitReader(r.Body, 64<<10))
-		if err := dec.Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		if err := decodeOptionalSingleJSONValue(io.LimitReader(r.Body, 64<<10), &req); err != nil {
 			domain.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusBadRequest,
 				Type:       domain.ErrorTypeInvalidRequest,
@@ -1216,8 +1213,7 @@ func (s *GatewayServer) handleAuthCLIRevoke(w http.ResponseWriter, r *http.Reque
 
 	var req cliRevokeRequest
 	if r.Body != nil {
-		dec := json.NewDecoder(io.LimitReader(r.Body, 16<<10))
-		if dErr := dec.Decode(&req); dErr != nil && !errors.Is(dErr, io.EOF) {
+		if dErr := decodeOptionalSingleJSONValue(io.LimitReader(r.Body, 16<<10), &req); dErr != nil {
 			domain.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusBadRequest,
 				Type:       domain.ErrorTypeInvalidRequest,

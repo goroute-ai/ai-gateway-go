@@ -75,7 +75,7 @@ func decodeAdminJSONStrictInternal(w http.ResponseWriter, r *http.Request, dst a
 	r.Body = http.MaxBytesReader(w, r.Body, maxAdminRequestBodyBytes)
 	raw, err := io.ReadAll(r.Body)
 	if err != nil {
-		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+		if isMaxBytesError(err) {
 			return &domain.GatewayError{
 				StatusCode: http.StatusRequestEntityTooLarge,
 				Type:       domain.ErrorTypeInvalidRequest,
@@ -101,9 +101,15 @@ func decodeAdminJSONStrictInternal(w http.ResponseWriter, r *http.Request, dst a
 			Message:    "request body is required and must be valid JSON",
 		}
 	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(dst); err != nil {
+	if err := decodeSingleJSONValue(bytes.NewReader(raw), dst, true); err != nil {
+		if errors.Is(err, ErrTrailingJSONData) {
+			return &domain.GatewayError{
+				StatusCode: http.StatusBadRequest,
+				Type:       domain.ErrorTypeInvalidRequest,
+				Code:       "invalid_json",
+				Message:    ErrTrailingJSONData.Error(),
+			}
+		}
 		if field, ok := extractUnknownJSONField(err); ok {
 			msg := fmt.Sprintf("unknown field %q", field)
 			if suggestion := suggestStructJSONField(dst, field); suggestion != "" {
@@ -139,7 +145,7 @@ func decodeAdminJSONOptional(w http.ResponseWriter, r *http.Request, dst any) *d
 	r.Body = http.MaxBytesReader(w, r.Body, maxAdminRequestBodyBytes)
 	raw, err := io.ReadAll(r.Body)
 	if err != nil {
-		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+		if isMaxBytesError(err) {
 			return &domain.GatewayError{
 				StatusCode: http.StatusRequestEntityTooLarge,
 				Type:       domain.ErrorTypeInvalidRequest,
@@ -160,12 +166,16 @@ func decodeAdminJSONOptional(w http.ResponseWriter, r *http.Request, dst any) *d
 	if mode == "warn" {
 		checkUnknownFieldsWarning(w, r, raw, dst)
 	}
-	if err := json.Unmarshal(raw, dst); err != nil {
+	if err := decodeSingleJSONValue(bytes.NewReader(raw), dst, false); err != nil {
+		msg := err.Error()
+		if errors.Is(err, ErrTrailingJSONData) {
+			msg = ErrTrailingJSONData.Error()
+		}
 		return &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "invalid_json",
-			Message:    err.Error(),
+			Message:    msg,
 		}
 	}
 	return nil
@@ -178,6 +188,14 @@ func decodeAdminJSONWithMode(w http.ResponseWriter, r *http.Request, dst any, mo
 	r.Body = http.MaxBytesReader(w, r.Body, maxAdminRequestBodyBytes)
 	raw, err := io.ReadAll(r.Body)
 	if err != nil {
+		if isMaxBytesError(err) {
+			return &domain.GatewayError{
+				StatusCode: http.StatusRequestEntityTooLarge,
+				Type:       domain.ErrorTypeInvalidRequest,
+				Code:       "request_body_too_large",
+				Message:    "Request body exceeds the 2 MiB limit",
+			}
+		}
 		return &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
@@ -196,12 +214,16 @@ func decodeAdminJSONWithMode(w http.ResponseWriter, r *http.Request, dst any, mo
 	if mode == "warn" {
 		checkUnknownFieldsWarning(w, r, raw, dst)
 	}
-	if err := json.Unmarshal(raw, dst); err != nil {
+	if err := decodeSingleJSONValue(bytes.NewReader(raw), dst, false); err != nil {
+		msg := err.Error()
+		if errors.Is(err, ErrTrailingJSONData) {
+			msg = ErrTrailingJSONData.Error()
+		}
 		return &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "invalid_json",
-			Message:    err.Error(),
+			Message:    msg,
 		}
 	}
 	return nil

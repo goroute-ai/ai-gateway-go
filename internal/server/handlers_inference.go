@@ -1069,9 +1069,8 @@ const (
 
 func decodeBoundedJSON(w http.ResponseWriter, r *http.Request, maxBytes int64, dst any, parseErrPrefix string) *domain.GatewayError {
 	r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
-	if err := json.NewDecoder(r.Body).Decode(dst); err != nil {
-		var maxBytesErr *http.MaxBytesError
-		if errors.As(err, &maxBytesErr) {
+	if err := decodeSingleJSONValue(r.Body, dst, false); err != nil {
+		if isMaxBytesError(err) {
 			return &domain.GatewayError{
 				StatusCode: http.StatusRequestEntityTooLarge,
 				Type:       domain.ErrorTypeInvalidRequest,
@@ -1080,6 +1079,9 @@ func decodeBoundedJSON(w http.ResponseWriter, r *http.Request, maxBytes int64, d
 			}
 		}
 		msg := err.Error()
+		if errors.Is(err, ErrTrailingJSONData) {
+			msg = ErrTrailingJSONData.Error()
+		}
 		if parseErrPrefix != "" {
 			msg = parseErrPrefix + ": " + msg
 		}

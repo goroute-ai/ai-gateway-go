@@ -101,7 +101,16 @@ func (s *GatewayServer) decodeAndBuildResponsesChatRequest(w http.ResponseWriter
 		PreviousResponseID string                    `json:"previous_response_id,omitempty"`
 		GoRouteExtensions  *domain.GoRouteExtensions `json:"goroute_extensions,omitempty"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 10<<20)).Decode(&wire); err != nil {
+	if err := decodeSingleJSONValue(http.MaxBytesReader(w, r.Body, 10<<20), &wire, false); err != nil {
+		if isMaxBytesError(err) {
+			domain.WriteHTTPError(w, &domain.GatewayError{
+				StatusCode: http.StatusRequestEntityTooLarge,
+				Type:       domain.ErrorTypeInvalidRequest,
+				Code:       "request_body_too_large",
+				Message:    "Response request body exceeds the 10 MiB limit",
+			})
+			return nil, domain.CanonicalResponseRequest{}, nil, "", false
+		}
 		domain.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
