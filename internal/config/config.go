@@ -41,6 +41,7 @@ type Config struct {
 	Guardrails GuardrailsConfig `yaml:"guardrails"`
 	MCP        MCPConfig        `yaml:"mcp"`
 	A2A        A2AConfig        `yaml:"a2a"`
+	Realtime   RealtimeConfig   `yaml:"realtime,omitempty"`
 	Providers  ProvidersConfig  `yaml:"providers"`
 	ModelList  []ModelListEntry `yaml:"model_list"`
 
@@ -354,6 +355,7 @@ type ProvidersConfig struct {
 	RequireStreamDone       bool          `yaml:"require_stream_done" json:"require_stream_done"`
 	MaxIdleConns            int           `yaml:"max_idle_conns" json:"max_idle_conns"`
 	MaxIdleConnsPerHost     int           `yaml:"max_idle_conns_per_host" json:"max_idle_conns_per_host"`
+	MaxConnsPerHost         int           `yaml:"max_conns_per_host" json:"max_conns_per_host"`
 }
 
 // GuardrailsConfig configures declarative external guardrail definitions seeded on startup.
@@ -400,6 +402,16 @@ type ServerConfig struct {
 	MaxFileStorageBytesPerOrg int64         `yaml:"max_file_storage_bytes_per_org"`   // 0 = unlimited
 	MaxConcurrentFileUploads  int           `yaml:"max_concurrent_file_uploads"`      // 0 = unlimited
 	AdminStrictJSON           string        `yaml:"admin_strict_json,omitempty"`      // "off", "warn" (default), "enforce"
+	MaxResponseStreamBytes    int64         `yaml:"max_response_stream_bytes"`        // cumulative /v1/responses stream accumulation cap (default 4 MiB)
+	MaxResponseToolItems      int           `yaml:"max_response_tool_items"`          // max distinct tool-call items on /v1/responses streams (default 64)
+}
+
+// RealtimeConfig bounds WebSocket realtime session lifetime, idle reads, and per-frame writes.
+type RealtimeConfig struct {
+	MaxSessionDuration time.Duration `yaml:"max_session_duration" json:"max_session_duration"`
+	IdleTimeout        time.Duration `yaml:"idle_timeout" json:"idle_timeout"`
+	WriteTimeout       time.Duration `yaml:"write_timeout" json:"write_timeout"`
+	PingInterval       time.Duration `yaml:"ping_interval" json:"ping_interval"`
 }
 
 // RDSIAMConfig configures AWS RDS IAM database authentication (ambient cloud IAM remains opt-in).
@@ -690,6 +702,10 @@ type RouterConfig struct {
 	FallbackOnUnsupportedParams    bool                    `yaml:"fallback_on_unsupported_params,omitempty" json:"fallback_on_unsupported_params,omitempty"`
 	AllowStrategyOverride          bool                    `yaml:"allow_strategy_override,omitempty" json:"allow_strategy_override,omitempty"`
 	DebugRoutingHeaders            bool                    `yaml:"debug_routing_headers,omitempty" json:"debug_routing_headers,omitempty"`
+	MaxModelAliases                int                     `yaml:"max_model_aliases" json:"max_model_aliases"`
+	AllowClientHedgeOverride       bool                    `yaml:"allow_client_hedge_override" json:"allow_client_hedge_override"`
+	MinHedgeDelayMs                int                     `yaml:"min_hedge_delay_ms" json:"min_hedge_delay_ms"`
+	TimeoutRetriesOverride         *int                    `yaml:"timeout_retries,omitempty" json:"timeout_retries,omitempty"`
 }
 
 // SemanticRouterConfig configures embedding-based semantic pre-routing.
@@ -836,7 +852,8 @@ func Default() *Config {
 			ResponseHeaderTimeout: 2 * time.Minute,
 			StreamIdleTimeout:     2 * time.Minute,
 			MaxIdleConns:          256,
-			MaxIdleConnsPerHost:   16,
+			MaxIdleConnsPerHost:   64,
+			MaxConnsPerHost:       256,
 		},
 		Server: ServerConfig{
 			Host:                      "0.0.0.0",
@@ -847,6 +864,14 @@ func Default() *Config {
 			ShutdownTimeout:           15 * time.Second,
 			MaxFileStorageBytesPerOrg: 5 * 1024 * 1024 * 1024, // 5 GiB per org
 			MaxConcurrentFileUploads:  8,
+			MaxResponseStreamBytes:    4 * 1024 * 1024,
+			MaxResponseToolItems:      64,
+		},
+		Realtime: RealtimeConfig{
+			MaxSessionDuration: 30 * time.Minute,
+			IdleTimeout:        5 * time.Minute,
+			WriteTimeout:       10 * time.Second,
+			PingInterval:       30 * time.Second,
 		},
 		Logging: LogConfig{
 			Level:     "info",
@@ -897,6 +922,8 @@ func Default() *Config {
 			MaxHedgeConcurrency:            2,
 			LatencyTolerancePct:            0.10,
 			MaxHonoredRetryAfter:           60 * time.Second,
+			MaxModelAliases:                8,
+			MinHedgeDelayMs:                250,
 			PriorityCapacity: PriorityCapacityConfig{
 				SaturationThreshold:   0.80,
 				ActiveCallerTTL:       60 * time.Second,
@@ -1268,6 +1295,12 @@ func (c *Config) applyServerAndStorageEnvOverrides() {
 	envTrimStr("GATEWAY_FILE_STORAGE_DIR", &c.Server.FileStorageDir)
 	c.envInt64("GATEWAY_MAX_FILE_STORAGE_BYTES_PER_ORG", &c.Server.MaxFileStorageBytesPerOrg)
 	c.envInt("GATEWAY_MAX_CONCURRENT_FILE_UPLOADS", &c.Server.MaxConcurrentFileUploads)
+	c.envInt64("GATEWAY_MAX_RESPONSE_STREAM_BYTES", &c.Server.MaxResponseStreamBytes)
+	c.envInt("GATEWAY_MAX_RESPONSE_TOOL_ITEMS", &c.Server.MaxResponseToolItems)
+	c.envDuration("GATEWAY_REALTIME_MAX_SESSION_DURATION", &c.Realtime.MaxSessionDuration)
+	c.envDuration("GATEWAY_REALTIME_IDLE_TIMEOUT", &c.Realtime.IdleTimeout)
+	c.envDuration("GATEWAY_REALTIME_WRITE_TIMEOUT", &c.Realtime.WriteTimeout)
+	c.envDuration("GATEWAY_REALTIME_PING_INTERVAL", &c.Realtime.PingInterval)
 	c.envBool("GATEWAY_BATCH_DURABLE_WORKERS", &c.Batch.DurableWorkers)
 	c.envInt("GATEWAY_BATCH_WORKER_COUNT", &c.Batch.WorkerCount)
 	c.envInt("GATEWAY_BATCH_MAX_CONCURRENT_PER_ORG", &c.Batch.MaxConcurrentPerOrg)
@@ -1478,6 +1511,9 @@ func (c *Config) applyRouterEnvOverrides() {
 	c.envBool("GATEWAY_ROUTER_FALLBACK_ON_UNSUPPORTED_PARAMS", &c.Router.FallbackOnUnsupportedParams)
 	c.envBool("GATEWAY_ROUTER_ALLOW_STRATEGY_OVERRIDE", &c.Router.AllowStrategyOverride)
 	c.envBool("GATEWAY_ROUTER_DEBUG_ROUTING_HEADERS", &c.Router.DebugRoutingHeaders)
+	c.envInt("GATEWAY_ROUTER_MAX_MODEL_ALIASES", &c.Router.MaxModelAliases)
+	c.envBool("GATEWAY_ROUTER_ALLOW_CLIENT_HEDGE_OVERRIDE", &c.Router.AllowClientHedgeOverride)
+	c.envInt("GATEWAY_ROUTER_MIN_HEDGE_DELAY_MS", &c.Router.MinHedgeDelayMs)
 }
 
 func (c *Config) applyCacheEnvOverrides() {
@@ -1697,7 +1733,34 @@ func (c *Config) applyProviderAndCacheDefaults() {
 		c.Providers.MaxIdleConns = 256
 	}
 	if c.Providers.MaxIdleConnsPerHost <= 0 {
-		c.Providers.MaxIdleConnsPerHost = 16
+		c.Providers.MaxIdleConnsPerHost = 64
+	}
+	if c.Providers.MaxConnsPerHost <= 0 {
+		c.Providers.MaxConnsPerHost = 256
+	}
+	if c.Server.MaxResponseStreamBytes <= 0 {
+		c.Server.MaxResponseStreamBytes = 4 * 1024 * 1024
+	}
+	if c.Server.MaxResponseToolItems <= 0 {
+		c.Server.MaxResponseToolItems = 64
+	}
+	if c.Realtime.MaxSessionDuration <= 0 {
+		c.Realtime.MaxSessionDuration = 30 * time.Minute
+	}
+	if c.Realtime.IdleTimeout <= 0 {
+		c.Realtime.IdleTimeout = 5 * time.Minute
+	}
+	if c.Realtime.WriteTimeout <= 0 {
+		c.Realtime.WriteTimeout = 10 * time.Second
+	}
+	if c.Realtime.PingInterval <= 0 {
+		c.Realtime.PingInterval = 30 * time.Second
+	}
+	if c.Router.MaxModelAliases <= 0 {
+		c.Router.MaxModelAliases = 8
+	}
+	if c.Router.MinHedgeDelayMs <= 0 {
+		c.Router.MinHedgeDelayMs = 250
 	}
 	c.Cache.Type = strings.ToLower(strings.TrimSpace(c.Cache.Type))
 	if c.Cache.Type == "" {
@@ -2068,6 +2131,24 @@ func (c *Config) validateServer() error {
 	}
 	if c.Server.MaxConcurrentFileUploads < 0 {
 		return fmt.Errorf("invalid server.max_concurrent_file_uploads: %d", c.Server.MaxConcurrentFileUploads)
+	}
+	if c.Server.MaxResponseStreamBytes < 0 {
+		return fmt.Errorf("invalid server.max_response_stream_bytes: %d", c.Server.MaxResponseStreamBytes)
+	}
+	if c.Server.MaxResponseToolItems < 0 {
+		return fmt.Errorf("invalid server.max_response_tool_items: %d", c.Server.MaxResponseToolItems)
+	}
+	if c.Realtime.MaxSessionDuration < 0 || c.Realtime.IdleTimeout < 0 || c.Realtime.WriteTimeout < 0 || c.Realtime.PingInterval < 0 {
+		return fmt.Errorf("invalid realtime timeouts: must be non-negative")
+	}
+	if c.Router.MaxModelAliases < 0 {
+		return fmt.Errorf("invalid router.max_model_aliases: %d", c.Router.MaxModelAliases)
+	}
+	if c.Router.MinHedgeDelayMs < 0 {
+		return fmt.Errorf("invalid router.min_hedge_delay_ms: %d", c.Router.MinHedgeDelayMs)
+	}
+	if c.Router.TimeoutRetriesOverride != nil && *c.Router.TimeoutRetriesOverride < 0 {
+		return fmt.Errorf("invalid router.timeout_retries: %d", *c.Router.TimeoutRetriesOverride)
 	}
 	return validateTrustedRealIPHeader(c.Server.TrustedRealIPHeader)
 }

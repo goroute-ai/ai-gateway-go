@@ -30,6 +30,14 @@ server:
   file_storage_dir: ""       # Shared directory for /v1/files and /v1/batches payloads (env: GATEWAY_FILE_STORAGE_DIR; mount shared RWX PVC in HA)
   max_file_storage_bytes_per_org: 5368709120 # Max per-org file storage quota in bytes (default 5 GiB; 0 = unlimited)
   max_concurrent_file_uploads: 8             # Max concurrent /v1/files uploads per instance (default 8; 0 = unlimited)
+  max_response_stream_bytes: 4194304         # Cumulative /v1/responses stream accumulation cap in bytes (default 4 MiB; env: GATEWAY_MAX_RESPONSE_STREAM_BYTES)
+  max_response_tool_items: 64                # Max distinct tool-call items on a /v1/responses stream (default 64; env: GATEWAY_MAX_RESPONSE_TOOL_ITEMS)
+
+realtime:
+  max_session_duration: 30m  # Hard upper bound on a realtime WebSocket session (env: GATEWAY_REALTIME_MAX_SESSION_DURATION)
+  idle_timeout: 5m           # Close half-open peers with no inbound frame within this window (env: GATEWAY_REALTIME_IDLE_TIMEOUT)
+  write_timeout: 10s         # Per-frame write deadline before the session is torn down (env: GATEWAY_REALTIME_WRITE_TIMEOUT)
+  ping_interval: 30s         # Keepalive ping cadence for realtime sessions (env: GATEWAY_REALTIME_PING_INTERVAL)
 
 logging:
   level: "info"              # "debug", "info", "warn", "error"
@@ -289,6 +297,10 @@ router:
     #  - "coding"
   hedge_delay_ms: 0                  # 0 = disabled; >0 enables staggered hedged racing
   max_hedge_concurrency: 2
+  max_model_aliases: 8               # Max aliases accepted in a comma-separated model list (env: GATEWAY_ROUTER_MAX_MODEL_ALIASES)
+  allow_client_hedge_override: false # Opt-in before honoring caller X-Gateway-Hedge-After-Ms / hedge_after_ms (env: GATEWAY_ROUTER_ALLOW_CLIENT_HEDGE_OVERRIDE)
+  min_hedge_delay_ms: 250            # Floor applied to caller-supplied hedge delays (env: GATEWAY_ROUTER_MIN_HEDGE_DELAY_MS)
+  timeout_retries: null              # Explicit timeout retry budget; 0 disables timeout retries (default: inherit default_retries)
   scheduler:
     enabled: false
     max_queue_depth: 256
@@ -464,7 +476,8 @@ providers:
   stream_total_timeout: 0s     # Optional absolute total lifetime cap for progressing streams (0 = unlimited while progressing)
   require_stream_done: false   # When true, legacy completion SSE streams require an explicit [DONE] sentinel before EOF
   max_idle_conns: 256          # Retained idle provider connections across all hosts
-  max_idle_conns_per_host: 16  # Retained idle connections per provider host
+  max_idle_conns_per_host: 64  # Retained idle connections per provider host
+  max_conns_per_host: 256      # Hard cap on active upstream connections per provider host
 
 # ------------------------------------------------------------------------------
 # Declarative Model List & Fallback Topologies

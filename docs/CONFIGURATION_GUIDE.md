@@ -618,6 +618,12 @@ Validates parameters (`temperature` in `[0, 2]`, `top_p` in `[0, 1]`), model cap
 | `server.file_storage_dir` | `GATEWAY_FILE_STORAGE_DIR` (legacy: `GOROUTE_FILES_DIR`) | `os.TempDir()/goroute-files` | Directory for `/v1/files` and `/v1/batches` payloads (`0700` dir / `0600` file permissions). Mount a shared RWX volume across replicas in HA deployments. |
 | `server.max_file_storage_bytes_per_org` | `GATEWAY_MAX_FILE_STORAGE_BYTES_PER_ORG` | `5368709120` | Per-organization file storage quota in bytes (`5 GiB` default; `0` = unlimited). |
 | `server.max_concurrent_file_uploads` | `GATEWAY_MAX_CONCURRENT_FILE_UPLOADS` | `8` | Maximum concurrent `/v1/files` uploads (`0` = unlimited). |
+| `server.max_response_stream_bytes` | `GATEWAY_MAX_RESPONSE_STREAM_BYTES` | `4194304` | Cumulative text + tool-argument accumulation cap for a `/v1/responses` stream (`4 MiB` default). On breach the upstream stream is canceled and a terminal `response_size_limit_exceeded` error is emitted. |
+| `server.max_response_tool_items` | `GATEWAY_MAX_RESPONSE_TOOL_ITEMS` | `64` | Maximum distinct tool-call items accumulated on a `/v1/responses` stream. |
+| `realtime.max_session_duration` | `GATEWAY_REALTIME_MAX_SESSION_DURATION` | `30m` | Hard upper bound on a realtime WebSocket session lifetime. |
+| `realtime.idle_timeout` | `GATEWAY_REALTIME_IDLE_TIMEOUT` | `5m` | Reaps half-open realtime peers that send no inbound frame within this window. |
+| `realtime.write_timeout` | `GATEWAY_REALTIME_WRITE_TIMEOUT` | `10s` | Per-frame write deadline; a failed frame tears down the session and cancels in-flight billing. |
+| `realtime.ping_interval` | `GATEWAY_REALTIME_PING_INTERVAL` | `30s` | Keepalive ping cadence for realtime sessions. |
 | `server.read_timeout` | — | `30s` | Maximum duration for reading the entire request. |
 | `server.write_timeout` | — | `300s` | Maximum duration before timing out writes of the response (sized for reasoning streams). |
 | `server.idle_timeout` | — | `120s` | Maximum amount of time to wait for the next request when keep-alives are enabled. |
@@ -627,7 +633,8 @@ Validates parameters (`temperature` in `[0, 2]`, `top_p` in `[0, 1]`), model cap
 | `providers.response_header_timeout` | — | `2m` | Maximum wait for upstream response headers, including model prefill/TTFT. |
 | `providers.stream_idle_timeout` | — | `2m` | Maximum gap between upstream response-body chunks, including streams. |
 | `providers.max_idle_conns` | — | `256` | Maximum retained idle provider connections across all hosts. Tune using dial and connection-reuse metrics. |
-| `providers.max_idle_conns_per_host` | — | `16` | Maximum retained idle connections per host. Tune using protocol, dial, and connection-reuse metrics. |
+| `providers.max_idle_conns_per_host` | — | `64` | Maximum retained idle connections per host. Tune using protocol, dial, and connection-reuse metrics. |
+| `providers.max_conns_per_host` | — | `256` | Hard cap on active upstream connections per host (including queued/dialing), bounding connection amplification. |
 | `logging.level` | `GATEWAY_LOG_LEVEL` | `"info"` | Log verbosity: `"debug"`, `"info"`, `"warn"`, `"error"`. |
 | `logging.format` | `GATEWAY_LOG_FORMAT` | `"text"` | Log encoding: `"json"` (cloud structured) or `"text"` (human readable). Auto-switches to `"json"` if `ENV=production`. |
 | `logging.add_source` | `GATEWAY_LOG_ADD_SOURCE` | `false` | When true, annotates log records with caller `file:line`. |
@@ -714,6 +721,10 @@ Validates parameters (`temperature` in `[0, 2]`, `top_p` in `[0, 1]`), model cap
 | `router.bandit.candidate_models[]` | — | `[]` | Candidate model aliases eligible for adaptive bandit selection. |
 | `router.hedge_delay_ms` | `GATEWAY_ROUTER_HEDGE_DELAY_MS` | `0` | Default stagger delay in milliseconds before firing secondary hedged requests (`fastest-response`). |
 | `router.max_hedge_concurrency` | `GATEWAY_ROUTER_MAX_HEDGE_CONCURRENCY` | `2` | Maximum parallel hedged attempts per request. |
+| `router.max_model_aliases` | `GATEWAY_ROUTER_MAX_MODEL_ALIASES` | `8` | Maximum distinct aliases accepted in a comma-separated `model` list before any database resolution or credential decryption. Aliases are trimmed and case-insensitively deduplicated first. |
+| `router.allow_client_hedge_override` | `GATEWAY_ROUTER_ALLOW_CLIENT_HEDGE_OVERRIDE` | `false` | Opt-in gate before honoring caller `X-Gateway-Hedge-After-Ms` or `goroute_extensions.hedge_after_ms`. |
+| `router.min_hedge_delay_ms` | `GATEWAY_ROUTER_MIN_HEDGE_DELAY_MS` | `250` | Minimum hedge stagger applied to caller-supplied delays, preventing `1ms` amplification. |
+| `router.timeout_retries` | — | `null` | Explicit timeout retry budget. `0` disables timeout retries instead of inheriting `default_retries`; `null` inherits. Ambiguous timeouts are never retried for non-idempotent chat inference. |
 | `router.scheduler.enabled` | — | `false` | Enables bounded `PriorityScheduler` request queueing. |
 | `router.scheduler.max_queue_depth` | — | `0` | Maximum queued requests before rejecting overflow with `503`. |
 | `router.scheduler.max_wait_time` | — | `0s` | Maximum queue wait timeout before failing a queued request. |
