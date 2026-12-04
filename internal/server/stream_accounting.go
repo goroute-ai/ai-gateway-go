@@ -5,8 +5,11 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/finops"
@@ -18,6 +21,7 @@ import (
 
 const (
 	streamAccountingOpTimeout        = 2 * time.Second
+	streamAccountingHeartbeatEvery   = 30 * time.Second
 	streamAccountingStaleAge         = 5 * time.Minute
 	streamAccountingPruneInterval    = 15 * time.Minute
 	streamAccountingTerminalRetain   = 7 * 24 * time.Hour
@@ -31,6 +35,43 @@ type streamAccountingTracker struct {
 	mu        sync.Mutex
 	terminal  bool
 	updateErr error
+
+	lastTouch      time.Time
+	heartbeatEvery time.Duration
+	now            func() time.Time
+}
+
+// streamSettlementIDFor reuses the quota admission settlement identity (so Redis spend
+// reconciliation and the durable outbox share one idempotency key) or derives a stable
+// 36-character UUID from the request ID.
+func streamSettlementIDFor(ctx context.Context, requestID string) string {
+	if state := requestQuotaStateFromContext(ctx); state != nil && state.SettlementID != "" && state.SettlementRequestID == requestID {
+		return state.SettlementID
+	}
+	return uuid.NewSHA1(uuid.NameSpaceOID, []byte(requestID)).String()
+}
+
+// streamRecoveryEventID builds a compact deterministic outbox identity for an abandoned
+// stream so recovery retries remain idempotent without overflowing ledger columns.
+func streamRecoveryEventID(session *domain.StreamAccountingSession) string {
+	base := strings.TrimSpace(session.SettlementID)
+	if base == "" {
+		base = uuid.NewSHA1(uuid.NameSpaceOID, []byte(session.RequestID)).String()
+	}
+	return base + ":rec"
+}
+
+// recordStreamSettlement enqueues exactly the net delta produced by an authoritative
+// stream settlement. Already-settled streams are never billed again, and adjustment
+// events carry the original settlement identity plus an ":adj" suffix so Redis
+// idempotency does not collapse the delta into the recovered reservation charge.
+func (s *GatewayServer) recordStreamSettlement(ctx context.Context, settlement domain.StreamSettlement, ev domain.SpendEvent) error {
+	if s == nil || s.spendWorker == nil || settlement.Action == domain.StreamSettlementAlreadySettled {
+		return nil
+	}
+	ev.ID = settlement.SettlementID
+	ev.CostMicros = settlement.DeltaMicros
+	return s.spendWorker.Record(ctx, ev)
 }
 
 func (s *GatewayServer) startStreamAccounting(ctx context.Context, idCtx *domain.IdentityContext, requestID, endpoint, model string, estTokens int) *streamAccountingTracker {
@@ -44,6 +85,7 @@ func (s *GatewayServer) startStreamAccounting(ctx context.Context, idCtx *domain
 		RequestedModel:    model,
 		Status:            domain.StreamAccountingStarted,
 		ReservationTokens: estTokens,
+		SettlementID:      streamSettlementIDFor(ctx, requestID),
 	}
 	if idCtx != nil {
 		session.OrgID = idCtx.OrgID
@@ -61,7 +103,14 @@ func (s *GatewayServer) startStreamAccounting(ctx context.Context, idCtx *domain
 		logger.WarnContext(ctx, "failed to persist stream accounting start", "component", "finops", "request_id", requestID, "error", err)
 		return nil
 	}
-	return &streamAccountingTracker{server: s, repo: repo, session: session}
+	return &streamAccountingTracker{
+		server:         s,
+		repo:           repo,
+		session:        session,
+		lastTouch:      time.Now().UTC(),
+		heartbeatEvery: streamAccountingHeartbeatEvery,
+		now:            time.Now,
+	}
 }
 
 func (s *GatewayServer) streamAccountingRecoveryLoop(ctx context.Context) {
@@ -130,7 +179,7 @@ func (s *GatewayServer) recoverAbandonedStreamAccountingBefore(ctx context.Conte
 			pricingStatus = domain.PricingStatusUnrecorded
 		}
 		event := domain.SpendEvent{
-			ID:             "stream-accounting-recovery:" + session.RequestID,
+			ID:             streamRecoveryEventID(session),
 			RequestID:      session.RequestID,
 			OrgID:          session.OrgID,
 			TeamID:         session.TeamID,
@@ -158,7 +207,7 @@ func (s *GatewayServer) recoverAbandonedStreamAccountingBefore(ctx context.Conte
 		abandoned.CostMicros = costMicros
 		abandoned.StatusCode = http.StatusServiceUnavailable
 		abandoned.ErrorCode = streamAccountingAbandonedErrCode
-		if err := repo.SettleStreamAccounting(opCtx, &abandoned); err != nil {
+		if _, err := repo.SettleStreamAccounting(opCtx, &abandoned); err != nil {
 			logger.WarnContext(ctx, "failed to mark recovered stream accounting session abandoned", "component", "finops", "request_id", session.RequestID, "error", err)
 			continue
 		}
@@ -274,23 +323,26 @@ func (t *streamAccountingTracker) applyFinalMetaAndCost(meta *router.ExecutionMe
 	t.session.CostMicros = primaryCost + extra.costMicros
 }
 
-func (t *streamAccountingTracker) Finish(usage *domain.TokenUsage, meta *router.ExecutionMeta, statusCode int, streamErr error) error {
+func (t *streamAccountingTracker) Finish(usage *domain.TokenUsage, meta *router.ExecutionMeta, statusCode int, streamErr error) (domain.StreamSettlement, error) {
 	if t == nil {
-		return nil
+		return domain.StreamSettlement{Action: domain.StreamSettlementAlreadySettled}, nil
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.terminal {
-		return t.updateErr
+		return domain.StreamSettlement{Action: domain.StreamSettlementAlreadySettled}, t.updateErr
 	}
 	t.terminal = true
 	if t.updateErr != nil {
-		return t.updateErr
+		return domain.StreamSettlement{}, t.updateErr
 	}
 	if usage != nil {
 		t.session.Usage = *usage
 	}
 	t.applyFinalMetaAndCost(meta)
+	if strings.TrimSpace(t.session.SettlementID) == "" {
+		t.session.SettlementID = t.session.RequestID
+	}
 	t.session.Status = domain.StreamAccountingSettled
 	t.session.StatusCode = statusCode
 	if streamErr != nil {
@@ -303,4 +355,39 @@ func (t *streamAccountingTracker) Finish(usage *domain.TokenUsage, meta *router.
 	opCtx, cancel := context.WithTimeout(context.Background(), streamAccountingOpTimeout)
 	defer cancel()
 	return t.repo.SettleStreamAccounting(opCtx, t.session)
+}
+
+// heartbeat refreshes the persisted stream session at a bounded cadence so long-lived
+// streams are never mistaken for abandoned sessions by the recovery sweeper.
+func (t *streamAccountingTracker) heartbeat() {
+	if t == nil || t.repo == nil {
+		return
+	}
+	nowFn := t.now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	now := nowFn().UTC()
+	t.mu.Lock()
+	if t.terminal {
+		t.mu.Unlock()
+		return
+	}
+	interval := t.heartbeatEvery
+	if interval <= 0 {
+		interval = streamAccountingHeartbeatEvery
+	}
+	if !t.lastTouch.IsZero() && now.Sub(t.lastTouch) < interval {
+		t.mu.Unlock()
+		return
+	}
+	t.lastTouch = now
+	requestID := t.session.RequestID
+	t.mu.Unlock()
+
+	opCtx, cancel := context.WithTimeout(context.Background(), streamAccountingOpTimeout)
+	defer cancel()
+	if err := t.repo.TouchStreamAccountingSession(opCtx, requestID, now); err != nil {
+		logger.WarnContext(context.Background(), "stream accounting heartbeat failed", "component", "finops", "request_id", requestID, "error", err)
+	}
 }

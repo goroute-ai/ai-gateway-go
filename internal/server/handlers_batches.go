@@ -733,7 +733,7 @@ func (s *GatewayServer) processBatchAsync(
 			continue
 		}
 
-		spendRequestID := batch.ID + "_" + item.CustomID
+		spendRequestID := "bt_" + uuid.NewSHA1(uuid.NameSpaceOID, []byte(batch.ID+"\x00"+item.CustomID)).String()
 		quotaState.SettlementRequestID = spendRequestID
 		resp, meta, err := s.executeBatchItemChat(itemCtx, ctx, idCtx, prc, &item.Body)
 		if err != nil {

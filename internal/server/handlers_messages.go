@@ -186,10 +186,11 @@ func (s *GatewayServer) handleAnthropicMessages(w http.ResponseWriter, r *http.R
 	applyBudgetPolicyHeaders(w, origRequestedModel, acq)
 	releaseQuota := acq.ReleaseQuota
 	releaseUsage := acq.ReleaseUsage
+	cancelQuota := acq.CancelQuota
 
 	// 4. Dispatch Execution
 	if payload.Stream {
-		s.streamAnthropicMessages(w, r, idCtx, prc, &chatReq, estTokens, releaseQuota, releaseUsage, traceID, reqID)
+		s.streamAnthropicMessages(w, r, idCtx, prc, &chatReq, estTokens, releaseQuota, releaseUsage, cancelQuota, traceID, reqID)
 		return
 	}
 	quotaSettlement := &postDispatchSettlement{
@@ -204,6 +205,7 @@ func (s *GatewayServer) handleAnthropicMessages(w http.ResponseWriter, r *http.R
 		reqCtx:         r.Context(),
 		releaseQuota:   releaseQuota,
 		releaseUsage:   releaseUsage,
+		cancelQuota:    cancelQuota,
 	}
 	defer s.settleQuotaOnReturn(quotaSettlement)
 
@@ -378,6 +380,7 @@ func (s *GatewayServer) streamAnthropicMessages(
 	estTokens int,
 	releaseQuota func(int, int64),
 	releaseUsage func(int, int, int64),
+	cancelQuota func(),
 	traceID, reqID string,
 ) {
 	quotaSettlement := &postDispatchSettlement{
@@ -392,6 +395,7 @@ func (s *GatewayServer) streamAnthropicMessages(
 		reqCtx:         r.Context(),
 		releaseQuota:   releaseQuota,
 		releaseUsage:   releaseUsage,
+		cancelQuota:    cancelQuota,
 	}
 	defer s.settleQuotaOnReturn(quotaSettlement)
 
@@ -604,6 +608,12 @@ func (s *GatewayServer) streamAnthropicMessages(
 	costMicros := finops.CalculateCostMicros(gm, finalUsage)
 	extraAttempts := aggregateAdditionalBillableAttempts(meta)
 	totalCostMicros := costMicros + extraAttempts.costMicros
+	settlement, settleErr := accounting.Finish(&finalUsage, meta, http.StatusOK, nil)
+	if settleErr != nil {
+		_, _ = fmt.Fprintf(w, "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"server_error\",\"message\":\"unable to persist request accounting\"}}\n\n")
+		flusher.Flush()
+		return
+	}
 	quotaSettlement.actualTokensReconciled = true
 	if releaseUsage != nil {
 		releaseUsage(finalUsage.PromptTokens+extraAttempts.promptTokens, finalUsage.CompletionTokens+extraAttempts.completionTokens, totalCostMicros)
@@ -624,7 +634,7 @@ func (s *GatewayServer) streamAnthropicMessages(
 		msgProvenance = gm.PricingProvenanceSource
 	}
 	if s.spendWorker != nil {
-		if err := s.spendWorker.Record(r.Context(), enrichSpendEventFromContext(r.Context(), domain.SpendEvent{
+		settleEvent := enrichSpendEventFromContext(r.Context(), domain.SpendEvent{
 			RequestID:               reqID,
 			TraceID:                 traceID,
 			OrgID:                   idCtx.OrgID,
@@ -647,16 +657,12 @@ func (s *GatewayServer) streamAnthropicMessages(
 			IsStream:                true,
 			Modality:                domain.ModalityChat,
 			CreatedAt:               time.Now().UTC(),
-		})); err != nil {
+		})
+		if err := s.recordStreamSettlement(r.Context(), settlement, settleEvent); err != nil {
 			fmt.Fprintf(w, "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"server_error\",\"message\":\"unable to persist request accounting\"}}\n\n")
 			flusher.Flush()
 			return
 		}
-	}
-	if err := accounting.Finish(&finalUsage, meta, http.StatusOK, nil); err != nil {
-		_, _ = fmt.Fprintf(w, "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"server_error\",\"message\":\"unable to persist request accounting\"}}\n\n")
-		flusher.Flush()
-		return
 	}
 	_ = s.persistAdditionalBillableAttempts(r.Context(), idCtx, reqID, traceID, r.URL.Path, domain.ModalityChat, chatReq.Model, true, extraAttempts)
 	fmt.Fprintf(w, "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n")

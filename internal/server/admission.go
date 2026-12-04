@@ -170,7 +170,7 @@ func (p *ProtocolAdmission) acquireQuotaInternal(
 	if reqID == "" {
 		reqID = "grpc-" + uuid.NewString()
 	}
-	releaseQuota, rlMeta, throttled, qErr := p.srv.acquireQuotaWithThrottleUsingEstimator(
+	handle, rlMeta, throttled, qErr := p.srv.acquireQuotaWithThrottleUsingEstimator(
 		qCtx,
 		idCtx,
 		model,
@@ -183,5 +183,5 @@ func (p *ProtocolAdmission) acquireQuotaInternal(
 		p.srv.collector.Record(admissionFailureObservation(qErr))
 		return nil, nil, false, qErr
 	}
-	return func() { releaseQuota(estTokens, 0, 0) }, rlMeta, throttled, nil
+	return func() { handle.Reconcile(estTokens, 0, 0) }, rlMeta, throttled, nil
 }

@@ -723,22 +723,25 @@ func (s *GatewayServer) acquireRequestQuotaWithBound(ctx context.Context, id *do
 }
 
 func (s *GatewayServer) acquireRequestQuotaWithCost(ctx context.Context, id *domain.IdentityContext, model string, rateTokens, budgetInputTokens, requestedOutput int, requestID string) (func(actualTokens int, overrideCostMicros int64), error) {
-	release, _, _, err := s.acquireQuotaWithThrottle(ctx, id, model, rateTokens, budgetInputTokens, requestedOutput, requestID)
+	handle, _, _, err := s.acquireQuotaWithThrottle(ctx, id, model, rateTokens, budgetInputTokens, requestedOutput, requestID)
 	if err != nil {
 		return nil, err
 	}
 	return func(actualTokens int, overrideCostMicros int64) {
 		if actualTokens < 0 {
-			release(-1, -1, -1)
+			handle.Cancel()
 			return
 		}
-		release(actualTokens, 0, overrideCostMicros)
+		handle.Reconcile(actualTokens, 0, overrideCostMicros)
 	}, nil
 }
 
-func (s *GatewayServer) acquireRequestQuotaWithUsage(ctx context.Context, id *domain.IdentityContext, model string, rateTokens, budgetInputTokens, requestedOutput int, requestID string) (func(actualInput, actualOutput int, overrideCostMicros int64), error) {
-	release, _, _, err := s.acquireQuotaWithThrottle(ctx, id, model, rateTokens, budgetInputTokens, requestedOutput, requestID)
-	return release, err
+func (s *GatewayServer) acquireRequestQuotaWithUsage(ctx context.Context, id *domain.IdentityContext, model string, rateTokens, budgetInputTokens, requestedOutput int, requestID string) (func(actualInput, actualOutput int, overrideCostMicros int64), func(), error) {
+	handle, _, _, err := s.acquireQuotaWithThrottle(ctx, id, model, rateTokens, budgetInputTokens, requestedOutput, requestID)
+	if err != nil {
+		return nil, nil, err
+	}
+	return handle.Reconcile, handle.Cancel, nil
 }
 
 func (s *GatewayServer) estimateInputCostMicros(orgID, model string, gm *domain.GlobalModel, inputTokens int) int64 {
@@ -780,6 +783,7 @@ type postDispatchSettlement struct {
 	reqCtx                 context.Context
 	releaseQuota           func(actualTokens int, overrideCostMicros int64)
 	releaseUsage           func(actualInput, actualOutput int, overrideCostMicros int64)
+	cancelQuota            func()
 	streamAccounting       *streamAccountingTracker
 	partialMu              sync.Mutex
 	partialUsage           *domain.TokenUsage
@@ -804,6 +808,9 @@ func (p *postDispatchSettlement) recordPartialUsage(u *domain.TokenUsage) {
 func (p *postDispatchSettlement) recordOutputChunk(chunk *domain.CanonicalStreamChunk) {
 	if p == nil || chunk == nil {
 		return
+	}
+	if p.streamAccounting != nil {
+		p.streamAccounting.heartbeat()
 	}
 	if chunk.Usage != nil {
 		p.recordPartialUsage(chunk.Usage)
@@ -871,12 +878,14 @@ func (s *GatewayServer) settleQuotaOnReturn(p *postDispatchSettlement) {
 	}
 	if p.firstProviderAttempt == nil || p.firstProviderAttempt() == nil {
 		if p.streamAccounting != nil {
-			_ = p.streamAccounting.Finish(nil, p.meta, streamAccountingStatusCode(p.reqCtx, p.dispatchErr), p.dispatchErr)
+			_, _ = p.streamAccounting.Finish(nil, p.meta, streamAccountingStatusCode(p.reqCtx, p.dispatchErr), p.dispatchErr)
 		}
-		if p.releaseUsage != nil {
-			p.releaseUsage(-1, -1, -1)
-		} else {
-			p.releaseQuota(-1, -1)
+		if p.cancelQuota != nil {
+			p.cancelQuota()
+		} else if p.releaseUsage != nil {
+			p.releaseUsage(0, 0, 0)
+		} else if p.releaseQuota != nil {
+			p.releaseQuota(0, -1)
 		}
 		return
 	}
@@ -910,6 +919,11 @@ func (s *GatewayServer) settleQuotaOnReturn(p *postDispatchSettlement) {
 	partialUsage := p.effectivePartialUsage()
 	partialCostMicros := s.estimatePartialCostMicros(orgID, p.requestedModel, gm, partialUsage)
 	extraAttempts := aggregateAdditionalBillableAttempts(p.meta)
+	statusCode := streamAccountingStatusCode(p.reqCtx, p.dispatchErr)
+	settlement := domain.StreamSettlement{Action: domain.StreamSettlementAlreadySettled}
+	if p.streamAccounting != nil {
+		settlement, _ = p.streamAccounting.Finish(&partialUsage, p.meta, statusCode, p.dispatchErr)
+	}
 	if p.releaseUsage != nil {
 		p.releaseUsage(
 			partialUsage.PromptTokens+extraAttempts.promptTokens,
@@ -921,11 +935,6 @@ func (s *GatewayServer) settleQuotaOnReturn(p *postDispatchSettlement) {
 	}
 	if len(extraAttempts.items) > 0 {
 		_ = s.persistAdditionalBillableAttempts(p.reqCtx, p.idCtx, p.reqID, p.traceID, p.endpoint, p.modality, p.requestedModel, p.isStream, extraAttempts)
-	}
-
-	statusCode := streamAccountingStatusCode(p.reqCtx, p.dispatchErr)
-	if p.streamAccounting != nil {
-		_ = p.streamAccounting.Finish(&partialUsage, p.meta, statusCode, p.dispatchErr)
 	}
 
 	if s != nil && s.spendWorker != nil && p.idCtx != nil {
@@ -950,7 +959,7 @@ func (s *GatewayServer) settleQuotaOnReturn(p *postDispatchSettlement) {
 			retries = p.meta.RetryCount
 			fb = p.meta.FallbackAttempted
 		}
-		_ = s.spendWorker.Record(settleCtx, enrichSpendEventFromContext(p.reqCtx, domain.SpendEvent{
+		settleEvent := enrichSpendEventFromContext(p.reqCtx, domain.SpendEvent{
 			RequestID:               p.reqID,
 			TraceID:                 p.traceID,
 			OrgID:                   p.idCtx.OrgID,
@@ -975,6 +984,11 @@ func (s *GatewayServer) settleQuotaOnReturn(p *postDispatchSettlement) {
 			FallbackAttempted:       fb,
 			RetryCount:              retries,
 			CreatedAt:               time.Now().UTC(),
-		}))
+		})
+		if p.streamAccounting != nil {
+			_ = s.recordStreamSettlement(settleCtx, settlement, settleEvent)
+		} else {
+			_ = s.spendWorker.Record(settleCtx, settleEvent)
+		}
 	}
 }

@@ -219,7 +219,8 @@ type AuthInvalidationRepository interface {
 type StreamAccountingRepository interface {
 	StartStreamAccounting(ctx context.Context, session *domain.StreamAccountingSession) error
 	UpdateStreamAccounting(ctx context.Context, session *domain.StreamAccountingSession) error
-	SettleStreamAccounting(ctx context.Context, session *domain.StreamAccountingSession) error
+	SettleStreamAccounting(ctx context.Context, session *domain.StreamAccountingSession) (domain.StreamSettlement, error)
+	TouchStreamAccountingSession(ctx context.Context, requestID string, now time.Time) error
 	GetStreamAccounting(ctx context.Context, requestID string) (*domain.StreamAccountingSession, error)
 	ClaimStaleStreamAccountingSessions(ctx context.Context, olderThan time.Time, limit int) ([]*domain.StreamAccountingSession, error)
 	RecoverAbandonedStreamAccounting(ctx context.Context, olderThan time.Time, limit int) ([]*domain.StreamAccountingSession, error)

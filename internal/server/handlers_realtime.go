@@ -239,7 +239,7 @@ func (rs *realtimeSession) handleResponseCreate(ev *realtimeClientEvent) {
 		turnExt = mergeGoRouteExtensions(turnExt, ev.Response.GoRouteExtensions)
 	}
 	mergedExt := mergeGoRouteExtensions(sessionExt, turnExt)
-	turnReqID := rs.sessionID + "_turn_" + uuid.NewString()
+	turnReqID := "rt_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	chatReq := &domain.CanonicalChatRequest{
 		RequestID:         turnReqID,
 		Model:             rs.model,
@@ -626,16 +626,17 @@ func (s *GatewayServer) executeRealtimeTurn(
 		ctx = context.WithValue(ctx, requestQuotaStateContextKey{}, &turnState)
 	}
 	if strings.TrimSpace(turnReqID) == "" {
-		turnReqID = sessionID + "_turn_" + uuid.NewString()
+		turnReqID = "rt_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	}
 	effectiveModel := requestedModel
 	if chatReq != nil && strings.TrimSpace(chatReq.Model) != "" {
 		effectiveModel = chatReq.Model
 	}
 	var releaseTurnQuota func(actualInput, actualOutput int, overrideCostMicros int64)
+	var cancelTurnQuota func()
 	if s.limiter != nil {
 		var quotaErr error
-		releaseTurnQuota, quotaErr = s.acquireRequestQuotaWithUsage(ctx, idCtx, effectiveModel, estTokens, budgetInputTokens, maxOutput, turnReqID)
+		releaseTurnQuota, cancelTurnQuota, quotaErr = s.acquireRequestQuotaWithUsage(ctx, idCtx, effectiveModel, estTokens, budgetInputTokens, maxOutput, turnReqID)
 		if quotaErr != nil {
 			return nil, quotaErr
 		}
@@ -650,6 +651,7 @@ func (s *GatewayServer) executeRealtimeTurn(
 		estTokens:      estTokens,
 		reqCtx:         ctx,
 		releaseUsage:   releaseTurnQuota,
+		cancelQuota:    cancelTurnQuota,
 	}
 	defer s.settleQuotaOnReturn(quotaSettlement)
 

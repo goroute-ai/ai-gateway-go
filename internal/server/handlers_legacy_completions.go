@@ -106,9 +106,10 @@ func (s *GatewayServer) handleLegacyCompletions(w http.ResponseWriter, r *http.R
 	applyBudgetPolicyHeaders(w, origRequestedModel, acq)
 	releaseQuota := acq.ReleaseQuota
 	releaseUsage := acq.ReleaseUsage
+	cancelQuota := acq.CancelQuota
 
 	if req.Stream {
-		s.handleLegacyCompletionsStream(w, r, idCtx, &req, reqID, traceID, estTokens, releaseUsage)
+		s.handleLegacyCompletionsStream(w, r, idCtx, &req, reqID, traceID, estTokens, releaseUsage, cancelQuota)
 		return
 	}
 
@@ -123,6 +124,7 @@ func (s *GatewayServer) handleLegacyCompletions(w http.ResponseWriter, r *http.R
 		reqCtx:         r.Context(),
 		releaseQuota:   releaseQuota,
 		releaseUsage:   releaseUsage,
+		cancelQuota:    cancelQuota,
 	}
 	defer s.settleQuotaOnReturn(quotaSettlement)
 
@@ -300,6 +302,7 @@ func (s *GatewayServer) handleLegacyCompletionsStream(
 	traceID string,
 	estTokens int,
 	releaseUsage func(actualInput, actualOutput int, overrideCostMicros int64),
+	cancelQuota func(),
 ) {
 	quotaSettlement := &postDispatchSettlement{
 		idCtx:          idCtx,
@@ -312,6 +315,7 @@ func (s *GatewayServer) handleLegacyCompletionsStream(
 		isStream:       true,
 		reqCtx:         r.Context(),
 		releaseUsage:   releaseUsage,
+		cancelQuota:    cancelQuota,
 	}
 	defer s.settleQuotaOnReturn(quotaSettlement)
 
@@ -594,6 +598,16 @@ func (s *GatewayServer) finalizeLegacyStreamSuccess(
 
 	snap := extractLegacyStreamMeta(req.Model, meta)
 	costMicros := finops.CalculateCostMicros(snap.gm, usageVal)
+	settlement, settleErr := quotaSettlement.streamAccounting.Finish(&usageVal, meta, http.StatusOK, nil)
+	if settleErr != nil {
+		_ = sseWriter.WriteError(&domain.GatewayError{
+			StatusCode: http.StatusServiceUnavailable,
+			Type:       domain.ErrorTypeServer,
+			Code:       errCodeSpendPersistenceUnavailable,
+			Message:    errMsgSpendPersistenceUnavailable,
+		})
+		return
+	}
 	quotaSettlement.actualTokensReconciled = true
 	quotaSettlement.releaseUsage(usageVal.PromptTokens, usageVal.CompletionTokens, costMicros)
 
@@ -632,7 +646,7 @@ func (s *GatewayServer) finalizeLegacyStreamSuccess(
 		provenance = snap.gm.PricingProvenanceSource
 	}
 	if s.spendWorker != nil {
-		if err := s.spendWorker.Record(r.Context(), enrichSpendEventFromContext(r.Context(), domain.SpendEvent{
+		settleEvent := enrichSpendEventFromContext(r.Context(), domain.SpendEvent{
 			RequestID:               reqID,
 			TraceID:                 traceID,
 			OrgID:                   idCtx.OrgID,
@@ -656,7 +670,8 @@ func (s *GatewayServer) finalizeLegacyStreamSuccess(
 			FallbackAttempted:       snap.fb,
 			RetryCount:              snap.retries,
 			CreatedAt:               time.Now().UTC(),
-		})); err != nil {
+		})
+		if err := s.recordStreamSettlement(r.Context(), settlement, settleEvent); err != nil {
 			_ = sseWriter.WriteError(&domain.GatewayError{
 				StatusCode: http.StatusServiceUnavailable,
 				Type:       domain.ErrorTypeServer,
@@ -665,15 +680,6 @@ func (s *GatewayServer) finalizeLegacyStreamSuccess(
 			})
 			return
 		}
-	}
-	if err := quotaSettlement.streamAccounting.Finish(&usageVal, meta, http.StatusOK, nil); err != nil {
-		_ = sseWriter.WriteError(&domain.GatewayError{
-			StatusCode: http.StatusServiceUnavailable,
-			Type:       domain.ErrorTypeServer,
-			Code:       errCodeSpendPersistenceUnavailable,
-			Message:    errMsgSpendPersistenceUnavailable,
-		})
-		return
 	}
 
 	_ = sseWriter.WriteDone()

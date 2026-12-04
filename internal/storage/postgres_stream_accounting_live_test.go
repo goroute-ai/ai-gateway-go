@@ -51,7 +51,7 @@ func TestPostgresStreamAccountingLifecycle(t *testing.T) {
 	}
 	session.Status = domain.StreamAccountingSettled
 	session.Usage = domain.TokenUsage{PromptTokens: 10, CompletionTokens: 7, TotalTokens: 17}
-	if err := repo.SettleStreamAccounting(ctx, session); err != nil {
+	if _, err := repo.SettleStreamAccounting(ctx, session); err != nil {
 		t.Fatal(err)
 	}
 	stored, err := repo.GetStreamAccounting(ctx, session.RequestID)
@@ -104,7 +104,7 @@ func TestPostgresStreamAccountingClaimAndPrune(t *testing.T) {
 		t.Fatal(err)
 	}
 	settled.Status = domain.StreamAccountingSettled
-	if err := repo.SettleStreamAccounting(ctx, settled); err != nil {
+	if _, err := repo.SettleStreamAccounting(ctx, settled); err != nil {
 		t.Fatal(err)
 	}
 	pruned, err := repo.PruneTerminalStreamAccountingSessionsBefore(ctx, time.Now().UTC().Add(time.Hour))

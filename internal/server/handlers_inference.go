@@ -448,6 +448,7 @@ func (s *GatewayServer) acquireChatQuotaAndSettlement(
 		reqCtx:         r.Context(),
 		releaseQuota:   acq.ReleaseQuota,
 		releaseUsage:   acq.ReleaseUsage,
+		cancelQuota:    acq.CancelQuota,
 	}, true
 }
 
@@ -768,6 +769,11 @@ func (s *GatewayServer) finalizeChatStreamSuccess(
 	costMicros := finops.CalculateCostMicros(gm, usageVal)
 	extraAttempts := aggregateAdditionalBillableAttempts(meta)
 	totalCostMicros := costMicros + extraAttempts.costMicros
+	settlement, settleErr := quotaSettlement.streamAccounting.Finish(&usageVal, meta, http.StatusOK, nil)
+	if settleErr != nil {
+		_ = sseWriter.WriteError(&domain.GatewayError{StatusCode: http.StatusServiceUnavailable, Type: domain.ErrorTypeServer, Code: errCodeSpendPersistenceUnavailable, Message: errMsgSpendPersistenceUnavailable})
+		return
+	}
 	quotaSettlement.actualTokensReconciled = true
 	if quotaSettlement.releaseUsage != nil {
 		quotaSettlement.releaseUsage(usageVal.PromptTokens+extraAttempts.promptTokens, usageVal.CompletionTokens+extraAttempts.completionTokens, totalCostMicros)
@@ -803,7 +809,7 @@ func (s *GatewayServer) finalizeChatStreamSuccess(
 		provenance = gm.PricingProvenanceSource
 	}
 	if s.spendWorker != nil {
-		if err := s.spendWorker.Record(r.Context(), enrichSpendEventFromContext(r.Context(), domain.SpendEvent{
+		settleEvent := enrichSpendEventFromContext(r.Context(), domain.SpendEvent{
 			RequestID:               reqID,
 			TraceID:                 traceID,
 			OrgID:                   idCtx.OrgID,
@@ -827,14 +833,11 @@ func (s *GatewayServer) finalizeChatStreamSuccess(
 			FallbackAttempted:       meta.FallbackAttempted,
 			RetryCount:              meta.RetryCount,
 			CreatedAt:               time.Now().UTC(),
-		})); err != nil {
+		})
+		if err := s.recordStreamSettlement(r.Context(), settlement, settleEvent); err != nil {
 			_ = sseWriter.WriteError(&domain.GatewayError{StatusCode: http.StatusServiceUnavailable, Type: domain.ErrorTypeServer, Code: errCodeSpendPersistenceUnavailable, Message: errMsgSpendPersistenceUnavailable})
 			return
 		}
-	}
-	if err := quotaSettlement.streamAccounting.Finish(&usageVal, meta, http.StatusOK, nil); err != nil {
-		_ = sseWriter.WriteError(&domain.GatewayError{StatusCode: http.StatusServiceUnavailable, Type: domain.ErrorTypeServer, Code: errCodeSpendPersistenceUnavailable, Message: errMsgSpendPersistenceUnavailable})
-		return
 	}
 	_ = s.persistAdditionalBillableAttempts(r.Context(), idCtx, reqID, traceID, "/v1/chat/completions", domain.ModalityChat, origRequestedModel, true, extraAttempts)
 	_ = sseWriter.WriteDone()

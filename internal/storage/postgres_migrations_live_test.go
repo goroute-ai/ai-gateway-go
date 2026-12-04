@@ -574,8 +574,8 @@ func TestPostgres_MigrationLifecycle_0001_to_0042(t *testing.T) {
 		}
 	}
 	sort.Sort(sort.Reverse(sort.StringSlice(waveDowns)))
-	if len(waveDowns) != 31 {
-		t.Fatalf("expected 31 down migrations for 0022..0052, got %d: %v", len(waveDowns), waveDowns)
+	if len(waveDowns) != 32 {
+		t.Fatalf("expected 32 down migrations for 0022..0053, got %d: %v", len(waveDowns), waveDowns)
 	}
 	for _, tbl := range []string{"auth_invalidation_events", "auth_invalidation_cursors", "stream_accounting_sessions", "quota_recovery_operations"} {
 		var exists bool
@@ -594,6 +594,10 @@ func TestPostgres_MigrationLifecycle_0001_to_0042(t *testing.T) {
 	var histModCols int
 	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'model_pricing_history' AND column_name IN ('image_cost_micros_base','image_cost_micros_hd','audio_stt_cost_micros_per_second','audio_tts_cost_micros_per_1k_chars')`).Scan(&histModCols); err != nil || histModCols != 4 {
 		t.Fatalf("expected 4 modality pricing columns on model_pricing_history after 0048.up.sql (count=%d, err=%v)", histModCols, err)
+	}
+	var finopsIntegrityCols int
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'stream_accounting_sessions' AND column_name IN ('settlement_id','recovered_estimated_micros')`).Scan(&finopsIntegrityCols); err != nil || finopsIntegrityCols != 2 {
+		t.Fatalf("expected 2 stream accounting integrity columns after 0053.up.sql (count=%d, err=%v)", finopsIntegrityCols, err)
 	}
 	var a2aIsPublicExists bool
 	if err := pool.QueryRow(ctx, `

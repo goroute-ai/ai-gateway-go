@@ -834,7 +834,7 @@ func TestHybridAdmissionRollbackAndDescriptorLeaseRenewerAndHardCap(t *testing.T
 	if err != nil {
 		t.Fatalf("expected zero partial RPM/TPM charge after failed descriptor step, got: %v", err)
 	}
-	relClean(50, 0, 0)
+	relClean.Reconcile(50, 0, 0)
 
 	// 2. Descriptor-only budget lease renewal (no legacy 4-scope budgets configured).
 	idDescLease := &domain.IdentityContext{
@@ -858,7 +858,7 @@ func TestHybridAdmissionRollbackAndDescriptorLeaseRenewerAndHardCap(t *testing.T
 	if stats.leaseRenewals.Load() < beforeRenewals+2 {
 		t.Fatalf("expected descriptor reservation lease renewals, got delta=%d", stats.leaseRenewals.Load()-beforeRenewals)
 	}
-	relLease(-1, -1, -1)
+	relLease.Cancel()
 
 	// 3. Soft-throttling preserves hard cap on unthrottled scope:
 	// Key has ThrottleOnBudgetExceeded=true (exhausted), but Org has hard cap without throttle.
