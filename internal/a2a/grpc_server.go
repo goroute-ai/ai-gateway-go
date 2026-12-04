@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/goroute-ai/ai-gateway-go/internal/a2a/pb"
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
@@ -406,59 +407,31 @@ func (s *GRPCServer) SubscribeToTask(req *pb.SubscribeToTaskRequest, stream grpc
 		return status.Error(codes.FailedPrecondition, "cannot subscribe to task in terminal state")
 	}
 
-	// Backfill historical events
-	events, err := s.router.repo.ListA2ATaskEvents(ctx, req.Id, 0, 100)
-	if err == nil {
-		for _, ev := range events {
-			var streamResp *pb.StreamResponse
-			switch ev.EventType {
-			case "status":
-				var statusEv pb.TaskStatusUpdateEvent
-				if err := json.Unmarshal([]byte(ev.PayloadJSON), &statusEv); err == nil {
-					streamResp = &pb.StreamResponse{
-						Payload: &pb.StreamResponse_StatusUpdate{StatusUpdate: &statusEv},
-					}
-				} else {
-					streamResp = &pb.StreamResponse{
-						Payload: &pb.StreamResponse_StatusUpdate{
-							StatusUpdate: &pb.TaskStatusUpdateEvent{TaskId: ev.TaskID},
-						},
-					}
-				}
-			case "artifact":
-				var artEv pb.TaskArtifactUpdateEvent
-				if err := json.Unmarshal([]byte(ev.PayloadJSON), &artEv); err == nil {
-					streamResp = &pb.StreamResponse{
-						Payload: &pb.StreamResponse_ArtifactUpdate{ArtifactUpdate: &artEv},
-					}
-				}
-			default:
-				var msg pb.Message
-				if err := json.Unmarshal([]byte(ev.PayloadJSON), &msg); err == nil {
-					streamResp = &pb.StreamResponse{
-						Payload: &pb.StreamResponse_Message{Message: &msg},
-					}
-				} else {
-					streamResp = &pb.StreamResponse{
-						Payload: &pb.StreamResponse_Message{
-							Message: &pb.Message{
-								TaskId: ev.TaskID,
-								Role:   pb.Role_ROLE_AGENT,
-								Parts:  []*pb.Part{{Content: &pb.Part_Text{Text: ev.PayloadJSON}}},
-							},
-						},
-					}
-				}
-			}
-			if streamResp != nil {
-				if err := stream.Send(streamResp); err != nil {
-					return err
-				}
-			}
+	// Backfill historical events and remember the last emitted sequence so live
+	// envelopes are deduplicated and gapped ranges can be backfilled in order.
+	var lastSentSeq int64
+	events, err := s.router.repo.ListA2ATaskEvents(ctx, req.Id, 0, 1000)
+	if err != nil {
+		return MapErrorToGRPC(err)
+	}
+	for _, ev := range events {
+		streamResp := streamResponseFromTaskEvent(ev)
+		if streamResp == nil {
+			continue
+		}
+		if err := stream.Send(streamResp); err != nil {
+			return err
+		}
+		if ev.EventSeq > lastSentSeq {
+			lastSentSeq = ev.EventSeq
 		}
 	}
 
-	// Subscribe to live Redis channel if available
+	emitLiveEnvelope := func(payload []byte) (terminal bool, emitErr error) {
+		return s.emitA2ALiveEnvelope(ctx, stream.Send, req.Id, payload, &lastSentSeq)
+	}
+
+	// Subscribe to the live Redis channel when configured.
 	if s.router.redisFabric != nil {
 		channel := fmt.Sprintf("gw:a2a:events:%s", req.Id)
 		liveEventCh := make(chan string, 32)
@@ -485,31 +458,164 @@ func (s *GRPCServer) SubscribeToTask(req *pb.SubscribeToTaskRequest, stream grpc
 			})
 		}()
 
+		terminalCheck := time.NewTicker(15 * time.Second)
+		defer terminalCheck.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return nil
-			case payload := <-liveEventCh:
-				var streamResp pb.StreamResponse
-				if err := json.Unmarshal([]byte(payload), &streamResp); err != nil {
-					streamResp = pb.StreamResponse{
-						Payload: &pb.StreamResponse_Message{
-							Message: &pb.Message{
-								TaskId: req.Id,
-								Role:   pb.Role_ROLE_AGENT,
-								Parts:  []*pb.Part{{Content: &pb.Part_Text{Text: payload}}},
-							},
-						},
-					}
+			case <-terminalCheck.C:
+				if latestTask, taskErr := s.router.repo.GetA2ATask(ctx, req.Id); taskErr == nil && latestTask != nil && isTerminalTaskStateString(latestTask.State) {
+					return nil
 				}
-				if err := stream.Send(&streamResp); err != nil {
-					return err
+			case payload := <-liveEventCh:
+				terminal, emitErr := emitLiveEnvelope([]byte(payload))
+				if emitErr != nil {
+					return emitErr
+				}
+				if terminal {
+					return nil
 				}
 			}
 		}
 	}
 
-	return nil
+	// No Redis: tail the durable event log so streams still deliver ordered events
+	// and terminate promptly once the task reaches a terminal state.
+	ticker := time.NewTicker(a2aStreamNoRedisPollInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+			events, listErr := s.router.repo.ListA2ATaskEvents(ctx, req.Id, lastSentSeq, 1000)
+			if listErr != nil {
+				continue
+			}
+			for _, ev := range events {
+				if ev.EventSeq <= lastSentSeq {
+					continue
+				}
+				streamResp := streamResponseFromTaskEvent(ev)
+				if streamResp == nil {
+					continue
+				}
+				if err := stream.Send(streamResp); err != nil {
+					return err
+				}
+				lastSentSeq = ev.EventSeq
+			}
+			if latestTask, taskErr := s.router.repo.GetA2ATask(ctx, req.Id); taskErr == nil && latestTask != nil && isTerminalTaskStateString(latestTask.State) {
+				return nil
+			}
+		}
+	}
+}
+
+// emitA2ALiveEnvelope decodes one live payload with the shared envelope contract,
+// deduplicates by EventSeq, backfills gaps, sends the event, and reports whether a
+// terminal task state was observed.
+func (s *GRPCServer) emitA2ALiveEnvelope(
+	ctx context.Context,
+	send func(*pb.StreamResponse) error,
+	taskID string,
+	payload []byte,
+	lastSentSeq *int64,
+) (bool, error) {
+	envelope, legacy, decodeErr := DecodeA2AStreamEnvelope(payload)
+	if decodeErr != nil {
+		return false, nil
+	}
+	if legacy {
+		recordLegacyStreamEnvelope(ctx)
+	}
+	if envelope.TaskID != "" && envelope.TaskID != taskID {
+		return false, nil
+	}
+	if envelope.EventSeq <= *lastSentSeq {
+		return false, nil
+	}
+	if envelope.EventSeq > *lastSentSeq+1 {
+		gapEvents, gapErr := s.router.repo.ListA2ATaskEvents(ctx, taskID, *lastSentSeq, int(envelope.EventSeq-*lastSentSeq))
+		if gapErr != nil {
+			return false, gapErr
+		}
+		for _, gev := range gapEvents {
+			gapResp := streamResponseFromTaskEvent(gev)
+			if gapResp == nil {
+				continue
+			}
+			if err := send(gapResp); err != nil {
+				return false, err
+			}
+			if gev.EventSeq > *lastSentSeq {
+				*lastSentSeq = gev.EventSeq
+			}
+		}
+	}
+	if envelope.EventSeq <= *lastSentSeq {
+		return false, nil
+	}
+	streamResp := streamResponseFromA2APayload(envelope.EventType, string(envelope.Payload), taskID)
+	if streamResp == nil {
+		return false, nil
+	}
+	if err := send(streamResp); err != nil {
+		return false, err
+	}
+	*lastSentSeq = envelope.EventSeq
+	return isTerminalTaskStateString(envelope.State), nil
+}
+
+// streamResponseFromTaskEvent maps a persisted task event to its gRPC stream response.
+func streamResponseFromTaskEvent(ev *domain.A2ATaskEvent) *pb.StreamResponse {
+	if ev == nil {
+		return nil
+	}
+	return streamResponseFromA2APayload(ev.EventType, ev.PayloadJSON, ev.TaskID)
+}
+
+// streamResponseFromA2APayload maps one raw A2A event payload to a gRPC stream response.
+func streamResponseFromA2APayload(eventType, payloadJSON, taskID string) *pb.StreamResponse {
+	switch eventType {
+	case "status":
+		var statusEv pb.TaskStatusUpdateEvent
+		if err := json.Unmarshal([]byte(payloadJSON), &statusEv); err == nil {
+			return &pb.StreamResponse{
+				Payload: &pb.StreamResponse_StatusUpdate{StatusUpdate: &statusEv},
+			}
+		}
+		return &pb.StreamResponse{
+			Payload: &pb.StreamResponse_StatusUpdate{
+				StatusUpdate: &pb.TaskStatusUpdateEvent{TaskId: taskID},
+			},
+		}
+	case "artifact":
+		var artEv pb.TaskArtifactUpdateEvent
+		if err := json.Unmarshal([]byte(payloadJSON), &artEv); err != nil {
+			return nil
+		}
+		return &pb.StreamResponse{
+			Payload: &pb.StreamResponse_ArtifactUpdate{ArtifactUpdate: &artEv},
+		}
+	default:
+		var msg pb.Message
+		if err := json.Unmarshal([]byte(payloadJSON), &msg); err == nil {
+			return &pb.StreamResponse{
+				Payload: &pb.StreamResponse_Message{Message: &msg},
+			}
+		}
+		return &pb.StreamResponse{
+			Payload: &pb.StreamResponse_Message{
+				Message: &pb.Message{
+					TaskId: taskID,
+					Role:   pb.Role_ROLE_AGENT,
+					Parts:  []*pb.Part{{Content: &pb.Part_Text{Text: payloadJSON}}},
+				},
+			},
+		}
+	}
 }
 
 // CreateTaskPushNotificationConfig implements lf.a2a.v1.A2AService.CreateTaskPushNotificationConfig.
@@ -545,6 +651,9 @@ func (s *GRPCServer) CreateTaskPushNotificationConfig(ctx context.Context, req *
 	parsedPushURL, parseErr := url.Parse(strings.TrimSpace(req.Url))
 	if parseErr != nil || parsedPushURL.Host == "" {
 		return nil, status.Error(codes.InvalidArgument, "url must be a valid https URL with host")
+	}
+	if parsedPushURL.User != nil {
+		return nil, status.Error(codes.InvalidArgument, "push notification URL must not contain embedded userinfo credentials")
 	}
 	pushPolicy, polErr := network.NewPolicy(config.OutboundSSRFConfig{
 		AllowPrivateNetworks: false,

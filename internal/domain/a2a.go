@@ -79,6 +79,9 @@ type A2ATaskEvent struct {
 	CreatedAt   time.Time `json:"created_at"`
 }
 
+// A2AStreamEnvelopeVersion is the current version of the A2A Redis live-stream envelope.
+const A2AStreamEnvelopeVersion = 1
+
 // A2AStreamEnvelope is the versioned Redis live-stream contract. Payload remains the original task event JSON.
 type A2AStreamEnvelope struct {
 	Version   int             `json:"version"`
@@ -86,7 +89,7 @@ type A2AStreamEnvelope struct {
 	EventSeq  int64           `json:"event_seq"`
 	EventType string          `json:"event_type"`
 	TaskID    string          `json:"task_id"`
-	State     string          `json:"state"`
+	State     string          `json:"state,omitempty"`
 	Payload   json.RawMessage `json:"payload"`
 }
 
@@ -106,7 +109,7 @@ func MarshalA2AStreamEnvelope(event *A2ATaskEvent, taskState string) (string, er
 		state = payloadState.State
 	}
 	envelope := A2AStreamEnvelope{
-		Version: 1, EventID: event.ID, EventSeq: event.EventSeq, EventType: event.EventType,
+		Version: A2AStreamEnvelopeVersion, EventID: event.ID, EventSeq: event.EventSeq, EventType: event.EventType,
 		TaskID: event.TaskID, State: state, Payload: json.RawMessage(event.PayloadJSON),
 	}
 	encoded, err := json.Marshal(envelope)

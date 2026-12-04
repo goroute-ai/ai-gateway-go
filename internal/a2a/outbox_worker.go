@@ -110,7 +110,7 @@ func (w *OutboxWorker) ProcessPendingEvents(ctx context.Context) error {
 		if ev.AttemptCount >= w.maxRetries {
 			logger.WarnContext(ctx, "outbox webhook dead-lettered after max retries",
 				slog.String("event_id", ev.ID), slog.String("task_id", ev.TaskID),
-				slog.String("target_url", ev.TargetURL), slog.Int("attempts", ev.AttemptCount),
+				slog.String("target_url", sanitizeOutboxTargetURL(ev.TargetURL)), slog.Int("attempts", ev.AttemptCount),
 			)
 			ev.Status = domain.OutboxStatusDeadLetter
 		} else {
@@ -118,12 +118,24 @@ func (w *OutboxWorker) ProcessPendingEvents(ctx context.Context) error {
 			exponent := min(max(ev.AttemptCount-1, 0), 20)
 			ev.NextAttemptAt = time.Now().UTC().Add((time.Duration(1) << exponent) * 100 * time.Millisecond)
 			ev.Status = domain.OutboxStatusPending
+			logger.WarnContext(ctx, "outbox webhook delivery failed; retry scheduled",
+				slog.String("event_id", ev.ID), slog.String("task_id", ev.TaskID),
+				slog.String("target_url", sanitizeOutboxTargetURL(ev.TargetURL)),
+				slog.Int("attempts", ev.AttemptCount),
+				slog.Time("next_attempt_at", ev.NextAttemptAt),
+			)
 		}
 		if err := w.repo.UpdateA2AOutboxEvent(ctx, ev); err != nil {
 			transitionErrors = append(transitionErrors, fmt.Errorf("persist A2A event %s transition: %w", ev.ID, err))
 		}
 	}
 	return errors.Join(transitionErrors...)
+}
+
+// sanitizeOutboxTargetURL strips embedded credentials, query parameters, and
+// fragments so legacy outbox rows never leak secrets into logs or SIEM.
+func sanitizeOutboxTargetURL(raw string) string {
+	return logger.SanitizeURLForLog(raw)
 }
 
 func (w *OutboxWorker) deliverEvent(ctx context.Context, ev *domain.A2AOutboxEvent) bool {

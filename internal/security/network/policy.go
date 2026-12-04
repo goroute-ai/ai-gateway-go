@@ -22,6 +22,7 @@ var (
 	ErrInvalidEgressProxy         = errors.New("network: invalid egress proxy URL")
 	ErrCrossOriginRedirectBlocked = errors.New("network: cross-origin redirect is forbidden for non-GET/HEAD requests")
 	ErrUnsupportedProxyTarget     = errors.New("network: destination cannot be safely routed through egress proxy")
+	ErrURLUserinfoBlocked         = errors.New("network: URL must not contain embedded userinfo credentials")
 )
 
 // IsPreDispatchPolicyError reports whether err is a local outbound network policy
@@ -36,7 +37,8 @@ func IsPreDispatchPolicyError(err error) bool {
 		errors.Is(err, ErrCloudMetadataBlocked) ||
 		errors.Is(err, ErrBlockedIP) ||
 		errors.Is(err, ErrInvalidEgressProxy) ||
-		errors.Is(err, ErrUnsupportedProxyTarget)
+		errors.Is(err, ErrUnsupportedProxyTarget) ||
+		errors.Is(err, ErrURLUserinfoBlocked)
 }
 
 var (
@@ -232,6 +234,9 @@ func (p *Policy) AllowedLoopbackTargetPort(u *url.URL) (string, bool) {
 func (p *Policy) ValidateURL(u *url.URL) error {
 	if u == nil {
 		return errors.New("network: nil URL")
+	}
+	if u.User != nil {
+		return ErrURLUserinfoBlocked
 	}
 	hostname := strings.TrimRight(strings.ToLower(u.Hostname()), ".")
 	if hostname == "" {

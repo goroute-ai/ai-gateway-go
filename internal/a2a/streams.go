@@ -1,17 +1,110 @@
 package a2a
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 	"github.com/redis/go-redis/v9"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/metric"
 )
+
+const (
+	a2aStreamLegacyEnvelopeMetric = "a2a_stream_legacy_envelope_total"
+	a2aStreamNoRedisPollInterval  = 500 * time.Millisecond
+)
+
+var (
+	a2aLegacyEnvelopes atomic.Int64
+
+	a2aLegacyEnvelopeMetricOnce sync.Once
+	a2aLegacyEnvelopeMetric     metric.Int64Counter
+)
+
+// recordLegacyStreamEnvelope increments the rolling-upgrade compatibility counter
+// for A2A live-stream payloads decoded through the pre-v1 legacy path.
+func recordLegacyStreamEnvelope(ctx context.Context) {
+	a2aLegacyEnvelopes.Add(1)
+	a2aLegacyEnvelopeMetricOnce.Do(func() {
+		counter, err := otel.Meter("goroute/a2a").Int64Counter(
+			a2aStreamLegacyEnvelopeMetric,
+			metric.WithDescription("A2A live-stream payloads decoded through the legacy pre-v1 compatibility path."),
+			metric.WithUnit("{envelope}"),
+		)
+		if err == nil {
+			a2aLegacyEnvelopeMetric = counter
+		}
+	})
+	if a2aLegacyEnvelopeMetric == nil {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	a2aLegacyEnvelopeMetric.Add(ctx, 1)
+}
+
+// legacyA2AStreamEnvelopeCount reports how many legacy envelopes were decoded in
+// this process (used by compatibility regression tests).
+func legacyA2AStreamEnvelopeCount() int64 {
+	return a2aLegacyEnvelopes.Load()
+}
+
+// DecodeA2AStreamEnvelope decodes the versioned v1 A2A live-stream envelope and,
+// for one rolling-upgrade release, the legacy unversioned event shape. The bool
+// result reports whether the legacy compatibility path was used.
+func DecodeA2AStreamEnvelope(raw []byte) (*domain.A2AStreamEnvelope, bool, error) {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil, false, fmt.Errorf("empty A2A stream payload")
+	}
+	var probe struct {
+		Version int `json:"version"`
+	}
+	if err := json.Unmarshal(raw, &probe); err != nil {
+		return nil, false, fmt.Errorf("decode A2A stream payload: %w", err)
+	}
+	if probe.Version == domain.A2AStreamEnvelopeVersion {
+		var envelope domain.A2AStreamEnvelope
+		if err := json.Unmarshal(raw, &envelope); err != nil {
+			return nil, false, fmt.Errorf("decode A2A stream envelope: %w", err)
+		}
+		if envelope.EventID == "" || envelope.EventSeq <= 0 || envelope.TaskID == "" || len(envelope.Payload) == 0 {
+			return nil, false, fmt.Errorf("invalid A2A stream envelope")
+		}
+		return &envelope, false, nil
+	}
+	if probe.Version != 0 {
+		return nil, false, fmt.Errorf("unsupported A2A stream envelope version %d", probe.Version)
+	}
+	var legacy struct {
+		EventSeq  int64  `json:"event_seq"`
+		EventType string `json:"event_type"`
+		State     string `json:"state"`
+	}
+	if err := json.Unmarshal(raw, &legacy); err != nil {
+		return nil, false, fmt.Errorf("decode legacy A2A stream payload: %w", err)
+	}
+	if legacy.EventSeq <= 0 || legacy.EventType == "" {
+		return nil, false, fmt.Errorf("invalid legacy A2A stream payload")
+	}
+	return &domain.A2AStreamEnvelope{
+		Version:   domain.A2AStreamEnvelopeVersion,
+		EventSeq:  legacy.EventSeq,
+		EventType: legacy.EventType,
+		State:     legacy.State,
+		Payload:   append(json.RawMessage(nil), raw...),
+	}, true, nil
+}
 
 // StreamSubscriber implements the robust "Subscribe-First" SSE protocol for A2A tasks.
 type StreamSubscriber struct {
@@ -146,7 +239,15 @@ func (s *StreamSubscriber) SubscribeTaskStreamForAgent(
 		return
 	}
 
-	ticker := time.NewTicker(15 * time.Second)
+	// A configured-but-unavailable Redis subscriber degrades to DB polling as well.
+	redisLive := pubsub != nil
+	pollInterval := 15 * time.Second
+	if !redisLive {
+		// Without Redis, tail the durable event log directly so no-Redis deployments
+		// still receive ordered live events and terminate on terminal task states.
+		pollInterval = a2aStreamNoRedisPollInterval
+	}
+	ticker := time.NewTicker(pollInterval)
 	defer ticker.Stop()
 
 	// 3. Process buffered live events & live tail
@@ -159,26 +260,35 @@ func (s *StreamSubscriber) SubscribeTaskStreamForAgent(
 			if !ok {
 				return
 			}
-			var liveEv domain.A2AStreamEnvelope
-			if err := json.Unmarshal(payloadBytes, &liveEv); err != nil || liveEv.Version != 1 || liveEv.EventID == "" || liveEv.EventSeq <= 0 || liveEv.TaskID != taskID || len(liveEv.Payload) == 0 {
+			liveEv, legacy, decodeErr := DecodeA2AStreamEnvelope(payloadBytes)
+			if decodeErr != nil {
+				continue
+			}
+			if legacy {
+				recordLegacyStreamEnvelope(ctx)
+			}
+			if liveEv.TaskID != "" && liveEv.TaskID != taskID {
 				continue
 			}
 
 			// Deduplicate: ignore events already sent in the historical backfill
-			if liveEv.EventSeq > 0 && liveEv.EventSeq <= lastSentSeq {
+			if liveEv.EventSeq <= lastSentSeq {
 				continue
 			}
 
 			// Gap detection: if live event skipped a sequence, backfill missing gap from DB
 			if liveEv.EventSeq > lastSentSeq+1 {
-				gapEvents, _ := s.repo.ListA2ATaskEvents(ctx, taskID, lastSentSeq, int(liveEv.EventSeq-lastSentSeq))
+				gapEvents, err := s.repo.ListA2ATaskEvents(ctx, taskID, lastSentSeq, int(liveEv.EventSeq-lastSentSeq))
+				if err != nil {
+					continue
+				}
 				for _, gev := range gapEvents {
 					s.writeSSEEvent(w, gev.EventSeq, gev.EventType, gev.PayloadJSON)
-					flusher.Flush()
 					if gev.EventSeq > lastSentSeq {
 						lastSentSeq = gev.EventSeq
 					}
 				}
+				flusher.Flush()
 			}
 
 			// Gap recovery may include the live event itself; never emit it twice.
@@ -187,9 +297,7 @@ func (s *StreamSubscriber) SubscribeTaskStreamForAgent(
 			}
 			s.writeSSEEvent(w, liveEv.EventSeq, liveEv.EventType, string(liveEv.Payload))
 			flusher.Flush()
-			if liveEv.EventSeq > lastSentSeq {
-				lastSentSeq = liveEv.EventSeq
-			}
+			lastSentSeq = liveEv.EventSeq
 
 			if isTerminalTaskStateString(liveEv.State) {
 				return
@@ -199,8 +307,33 @@ func (s *StreamSubscriber) SubscribeTaskStreamForAgent(
 			}
 
 		case <-ticker.C:
+			if !redisLive {
+				events, err := s.repo.ListA2ATaskEvents(ctx, taskID, lastSentSeq, 1000)
+				if err != nil {
+					continue
+				}
+				emitted := false
+				for _, ev := range events {
+					if ev.EventSeq <= lastSentSeq {
+						continue
+					}
+					s.writeSSEEvent(w, ev.EventSeq, ev.EventType, ev.PayloadJSON)
+					lastSentSeq = ev.EventSeq
+					emitted = true
+				}
+				if emitted {
+					flusher.Flush()
+				}
+				if latestTask, err := s.repo.GetA2ATask(ctx, taskID); err == nil && latestTask != nil && isTerminalTaskStateString(latestTask.State) {
+					return
+				}
+				continue
+			}
 			_, _ = fmt.Fprint(w, ": keepalive\n\n")
 			flusher.Flush()
+			if latestTask, err := s.repo.GetA2ATask(ctx, taskID); err == nil && latestTask != nil && isTerminalTaskStateString(latestTask.State) {
+				return
+			}
 		}
 	}
 }
@@ -214,7 +347,7 @@ func (s *StreamSubscriber) writeSSEEvent(w http.ResponseWriter, seq int64, event
 
 func isTerminalTaskStateString(state string) bool {
 	switch state {
-	case domain.A2ATaskStateCompleted, domain.A2ATaskStateFailed, domain.A2ATaskStateCanceled:
+	case domain.A2ATaskStateCompleted, domain.A2ATaskStateFailed, domain.A2ATaskStateCanceled, "rejected":
 		return true
 	default:
 		return false
