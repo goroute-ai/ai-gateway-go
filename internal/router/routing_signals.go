@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
+	"github.com/goroute-ai/ai-gateway-go/internal/logger"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -231,7 +232,11 @@ func (lb *LoadBalancer) setSharedDegraded(degraded bool, strategy string) {
 	lb.sharedChecked.Store(true)
 	if degraded {
 		if lb.sharedDegraded.CompareAndSwap(false, true) {
-			slog.Warn("adaptive routing using process-local signals; shared Redis signals unavailable", "event", "routing_signal_store_unavailable", "strategy", strategy)
+			logger.Warn("Adaptive routing using process-local signals; shared Redis signals unavailable",
+				slog.String("component", "router"),
+				slog.String("event", "routing_signal_store_unavailable"),
+				slog.String("strategy", strategy),
+			)
 		}
 		return
 	}

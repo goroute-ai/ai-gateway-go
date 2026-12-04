@@ -34,7 +34,7 @@ func (r *failingOutboxUpdateRepository) UpdateA2AOutboxEvent(context.Context, *d
 	return errors.New("synthetic outbox transition failure")
 }
 
-func TestAuditM20PublisherEnvelopeAndAcknowledgementErrors(t *testing.T) {
+func TestOutboxPublisherEnvelopeAndAcknowledgementErrors(t *testing.T) {
 	ctx := context.Background()
 	mr := miniredis.RunT(t)
 	fabric := storage.NewRedisFabric(mr.Addr(), "", 0)
@@ -69,7 +69,7 @@ func TestAuditM20PublisherEnvelopeAndAcknowledgementErrors(t *testing.T) {
 	}
 }
 
-func TestAuditM20OutboxAttemptAndTransitionErrors(t *testing.T) {
+func TestOutboxWorkerAttemptAndTransitionErrors(t *testing.T) {
 	policy, err := network.NewPolicy(config.OutboundSSRFConfig{AllowPrivateNetworks: true, AllowInsecureHTTP: true})
 	if err != nil {
 		t.Fatal(err)
@@ -117,7 +117,7 @@ func (r *pausedBackfillRepository) ListA2ATaskEvents(ctx context.Context, taskID
 	return r.MemoryRepository.ListA2ATaskEvents(ctx, taskID, afterSeq, limit)
 }
 
-func TestAuditM20PausedBackfillDeduplicatesAndResumes(t *testing.T) {
+func TestOutboxPausedBackfillDeduplicatesAndResumes(t *testing.T) {
 	mr := miniredis.RunT(t)
 	fabric := storage.NewRedisFabric(mr.Addr(), "", 0)
 	t.Cleanup(func() { _ = fabric.Close() })

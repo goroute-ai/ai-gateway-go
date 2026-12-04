@@ -35,7 +35,7 @@ func (f *fakeTaskStream) Send(ev *pb.StreamResponse) error {
 	}
 }
 
-type issue247GRPCHarness struct {
+type grpcStreamOutboxHarness struct {
 	repo    *storage.MemoryRepository
 	router  *RouterService
 	server  *GRPCServer
@@ -43,7 +43,7 @@ type issue247GRPCHarness struct {
 	authCtx context.Context
 }
 
-func newIssue247GRPCHarness(t *testing.T) *issue247GRPCHarness {
+func newGRPCStreamOutboxHarness(t *testing.T) *grpcStreamOutboxHarness {
 	t.Helper()
 	ctx := context.Background()
 	repo := storage.NewMemoryRepository()
@@ -61,17 +61,17 @@ func newIssue247GRPCHarness(t *testing.T) *issue247GRPCHarness {
 	server := NewGRPCServer(router, authSvc, rbac)
 
 	const (
-		orgID = "org_issue247"
-		slug  = "issue247-agent"
-		rawVK = "sk-gw-issue247-secret-key"
+		orgID = "org_grpc_stream"
+		slug  = "grpc-stream-agent"
+		rawVK = "sk-gw-grpc-stream-secret-key"
 	)
-	if err := repo.CreateOrganization(ctx, &domain.Organization{ID: orgID, Name: "Issue 247", IsActive: true}); err != nil {
+	if err := repo.CreateOrganization(ctx, &domain.Organization{ID: orgID, Name: "gRPC Stream Org", IsActive: true}); err != nil {
 		t.Fatalf("create org: %v", err)
 	}
 	agent := &domain.A2AAgent{
-		ID:                 "agent_issue247",
+		ID:                 "agent_grpc_stream",
 		OrgID:              orgID,
-		Name:               "Issue 247 Agent",
+		Name:               "gRPC Stream Agent",
 		Slug:               slug,
 		EndpointURL:        "https://agent.invalid/a2a",
 		TaskVisibilityMode: domain.TaskVisibilityKeyStrict,
@@ -81,10 +81,10 @@ func newIssue247GRPCHarness(t *testing.T) *issue247GRPCHarness {
 		t.Fatalf("create agent: %v", err)
 	}
 	vk := &domain.VirtualKey{
-		ID:               "vk_issue247",
+		ID:               "vk_grpc_stream",
 		OrgID:            orgID,
 		KeyHash:          auth.HashKey(rawVK),
-		KeyPrefix:        "sk-gw-iss",
+		KeyPrefix:        "sk-gw-grp",
 		AllowedEndpoints: []string{"*"},
 		AllowedA2AAgents: []string{"*"},
 		IsActive:         true,
@@ -94,7 +94,7 @@ func newIssue247GRPCHarness(t *testing.T) *issue247GRPCHarness {
 		t.Fatalf("create virtual key: %v", err)
 	}
 	task := &domain.A2ATask{
-		ID:           "task_issue247",
+		ID:           "task_grpc_stream",
 		AgentID:      agent.ID,
 		OrgID:        orgID,
 		VirtualKeyID: vk.ID,
@@ -109,11 +109,11 @@ func newIssue247GRPCHarness(t *testing.T) *issue247GRPCHarness {
 		"authorization", "Bearer "+rawVK,
 		"x-a2a-agent-slug", slug,
 	))
-	return &issue247GRPCHarness{repo: repo, router: router, server: server, task: task, authCtx: authCtx}
+	return &grpcStreamOutboxHarness{repo: repo, router: router, server: server, task: task, authCtx: authCtx}
 }
 
 func TestGRPCEmitLiveEnvelopeDeduplicatesGapFillsAndTerminates(t *testing.T) {
-	h := newIssue247GRPCHarness(t)
+	h := newGRPCStreamOutboxHarness(t)
 	ctx := context.Background()
 	var sent []*pb.StreamResponse
 	send := func(ev *pb.StreamResponse) error {
@@ -122,7 +122,7 @@ func TestGRPCEmitLiveEnvelopeDeduplicatesGapFillsAndTerminates(t *testing.T) {
 	}
 	var lastSentSeq int64
 
-	versioned := []byte(`{"version":1,"event_id":"evt-3","event_seq":3,"event_type":"message","task_id":"task_issue247","state":"working","payload":{"messageId":"m3","role":"ROLE_AGENT","parts":[{"text":"three"}]}}`)
+	versioned := []byte(`{"version":1,"event_id":"evt-3","event_seq":3,"event_type":"message","task_id":"task_grpc_stream","state":"working","payload":{"messageId":"m3","role":"ROLE_AGENT","parts":[{"text":"three"}]}}`)
 	terminal, err := h.server.emitA2ALiveEnvelope(ctx, send, h.task.ID, versioned, &lastSentSeq)
 	if err != nil || terminal {
 		t.Fatalf("first envelope: terminal=%v err=%v", terminal, err)
@@ -154,7 +154,7 @@ func TestGRPCEmitLiveEnvelopeDeduplicatesGapFillsAndTerminates(t *testing.T) {
 }
 
 func TestGRPCSubscribeToTaskNoRedisPollsAndTerminates(t *testing.T) {
-	h := newIssue247GRPCHarness(t)
+	h := newGRPCStreamOutboxHarness(t)
 	if _, err := h.repo.AppendA2ATaskEvent(context.Background(), h.task.ID, "status", `{"state":"submitted"}`); err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +204,7 @@ func TestGRPCSubscribeToTaskNoRedisPollsAndTerminates(t *testing.T) {
 }
 
 func TestGRPCCreateTaskPushNotificationConfigRejectsUserinfo(t *testing.T) {
-	h := newIssue247GRPCHarness(t)
+	h := newGRPCStreamOutboxHarness(t)
 	_, err := h.server.CreateTaskPushNotificationConfig(h.authCtx, &pb.TaskPushNotificationConfig{
 		TaskId: h.task.ID,
 		Url:    "https://alice:supersecret@webhook.example.com/hook",

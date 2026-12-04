@@ -16,6 +16,7 @@ import (
 
 	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
+	"github.com/goroute-ai/ai-gateway-go/internal/logger"
 	catalog "github.com/goroute-ai/ai-gateway-go/internal/modelcatalog"
 	"github.com/goroute-ai/ai-gateway-go/internal/ratelimit"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
@@ -796,7 +797,10 @@ func (b *BanditPreRouter) applyAndPersistDeltas(ctx context.Context, deltas map[
 	})
 	if err != nil {
 		b.flushErrors.Add(1)
-		slog.Debug("bandit reward flush to Redis failed; continuing with local priors", "error", err)
+		logger.DebugContext(opCtx, "Bandit reward flush to Redis failed; continuing with local priors",
+			slog.String("component", "prerouter_bandit"),
+			slog.String("error", err.Error()),
+		)
 		return
 	}
 	b.flushedBatches.Add(1)
@@ -874,7 +878,10 @@ func (b *BanditPreRouter) Sync(ctx context.Context) error {
 	})
 	if err != nil {
 		b.syncErrors.Add(1)
-		slog.Debug("bandit snapshot sync from Redis failed; retaining local snapshot", "error", err)
+		logger.DebugContext(ctx, "Bandit snapshot sync from Redis failed; retaining local snapshot",
+			slog.String("component", "prerouter_bandit"),
+			slog.String("error", err.Error()),
+		)
 		return err
 	}
 

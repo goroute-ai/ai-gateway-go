@@ -211,8 +211,11 @@ func NewExternalAuthorizer(cfg ExternalAuthorizerConfig, netPolicy *network.Poli
 	client.Timeout = timeout
 
 	if failMode == "open" {
-		slog.Warn("security: external_authorizer configured with fail_mode=open; policy outages will allow requests",
-			"mode", mode, "url", endpoint)
+		slog.Warn("External authorizer configured with fail_mode=open; policy outages will allow requests",
+			slog.String("component", "authorizer"),
+			slog.String("mode", mode),
+			slog.String("url", endpoint),
+		)
 	}
 
 	return &ExternalAuthorizer{
@@ -301,7 +304,10 @@ func (e *ExternalAuthorizer) Authorize(ctx context.Context, req *AuthzRequest) (
 
 func (e *ExternalAuthorizer) handleFailure(ctx context.Context, err error) (*AuthzDecision, error) {
 	if e.failOpen {
-		slog.WarnContext(ctx, "external authorizer error ignored due to fail_mode=open", "error", err)
+		slog.WarnContext(ctx, "External authorizer error ignored due to fail_mode=open",
+			slog.String("component", "authorizer"),
+			slog.String("error", err.Error()),
+		)
 		return &AuthzDecision{Allow: true}, nil
 	}
 	return nil, &domain.GatewayError{

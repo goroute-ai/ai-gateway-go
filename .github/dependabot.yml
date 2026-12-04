@@ -7,6 +7,9 @@ updates:
     open-pull-requests-limit: 5
     groups:
       go-modules:
+        update-types:
+          - "minor"
+          - "patch"
         patterns:
           - "*"
 
@@ -17,8 +20,17 @@ updates:
     open-pull-requests-limit: 5
     groups:
       web-npm:
+        update-types:
+          - "minor"
+          - "patch"
         patterns:
           - "*"
+    ignore:
+      # Major frontend upgrades (e.g., React, Tailwind CSS, Vite, TypeScript)
+      # require coordinated config migrations and rebuilding embedded internal/ui/dist/.
+      - dependency-name: "*"
+        update-types:
+          - "version-update:semver-major"
 
   # tests/prod-docker has no npm manifest of its own; its Playwright suite
   # reuses tests/ui-e2e/package-lock.json.
@@ -29,6 +41,9 @@ updates:
     open-pull-requests-limit: 5
     groups:
       ui-e2e-npm:
+        update-types:
+          - "minor"
+          - "patch"
         patterns:
           - "*"
 
@@ -39,6 +54,9 @@ updates:
     open-pull-requests-limit: 5
     groups:
       github-actions:
+        update-types:
+          - "minor"
+          - "patch"
         patterns:
           - "*"
 
@@ -47,3 +65,10 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
+    ignore:
+      # Go toolchain minor/major upgrades are coordinated across go.mod, CI,
+      # deployments/Dockerfile, and release documentation together.
+      - dependency-name: "golang"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"

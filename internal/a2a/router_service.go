@@ -19,6 +19,7 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/guardrails"
+	"github.com/goroute-ai/ai-gateway-go/internal/logger"
 	"github.com/goroute-ai/ai-gateway-go/internal/observability"
 	"github.com/goroute-ai/ai-gateway-go/internal/redaction"
 	"github.com/goroute-ai/ai-gateway-go/internal/security/network"
@@ -1067,6 +1068,9 @@ func (s *RouterService) recordAudit(ctx context.Context, idCtx *domain.IdentityC
 		ResourceID: resourceID,
 		Details:    details,
 	}); err != nil {
-		slog.WarnContext(ctx, "A2A audit persistence or SIEM enqueue failed", "error", redaction.Error(err))
+		logger.WarnContext(ctx, "A2A audit persistence or SIEM enqueue failed",
+			slog.String("component", "a2a"),
+			slog.String("error", redaction.Error(err)),
+		)
 	}
 }

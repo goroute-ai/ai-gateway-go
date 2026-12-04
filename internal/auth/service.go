@@ -44,7 +44,10 @@ func recordAuthAudit(ctx context.Context, repo storage.Repository, log *domain.A
 		return
 	}
 	if err := repo.RecordAuditLog(ctx, log); err != nil {
-		slog.WarnContext(ctx, "auth audit persistence or SIEM enqueue failed", "error", redaction.Error(err))
+		slog.WarnContext(ctx, "Auth audit persistence or SIEM enqueue failed",
+			slog.String("component", "auth"),
+			slog.String("error", redaction.Error(err)),
+		)
 	}
 }
 
@@ -692,8 +695,10 @@ func (s *Service) handleInvalidation(ev storage.InvalidationEvent) {
 			s.negCache.Clear()
 		}
 	case "vault_kek_rotated":
-		slog.Warn("auth: master KEK rotated by peer gateway instance; roll peer instances with the updated master encryption key",
-			"source_pod", ev.EntityID)
+		slog.Warn("Master KEK rotated by peer gateway instance; roll peer instances with the updated master encryption key",
+			slog.String("component", "auth"),
+			slog.String("source_pod", ev.EntityID),
+		)
 	}
 
 	s.invalidationMu.Lock()
@@ -742,12 +747,18 @@ func (s *Service) StartInvalidationListener(ctx context.Context) {
 			s.pubsubConnected.Store(true)
 		} else {
 			_ = ps.Close()
-			slog.WarnContext(listenerCtx, "auth: initial redis pubsub subscribe failed; bypassing auth caches until reconnected", "error", err)
+			slog.WarnContext(listenerCtx, "Initial Redis pubsub subscribe failed; bypassing auth caches until reconnected",
+				slog.String("component", "auth_invalidation"),
+				slog.String("error", err.Error()),
+			)
 		}
 	}
 
 	if err := s.SyncInvalidationsOnce(listenerCtx); err != nil && listenerCtx.Err() == nil {
-		slog.WarnContext(listenerCtx, "auth: initial durable invalidation catch-up failed; bypassing auth caches until caught up", "error", err)
+		slog.WarnContext(listenerCtx, "Initial durable invalidation catch-up failed; bypassing auth caches until caught up",
+			slog.String("component", "auth_invalidation"),
+			slog.String("error", err.Error()),
+		)
 	}
 
 	if hasDurableLog || hasRedis {

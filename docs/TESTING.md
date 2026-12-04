@@ -46,7 +46,7 @@ make security-scan
 ## Tier 1 — Unit Race Suites & Live PostgreSQL + Redis E2E
 
 ### In-Memory & Package Suites (`-race`)
-Runs all unit, contract, and security regression suites (including `internal/server/admin_security_hardening_test.go`, `internal/server/handlers_realtime_security_test.go`, `internal/security/network/`, `internal/guardrails/`, and `internal/cache/`):
+Runs all unit, contract, and security regression suites (including `internal/server/admin_headers_and_redaction_test.go`, `internal/server/handlers_realtime_security_test.go`, `internal/security/network/`, `internal/guardrails/`, and `internal/cache/`):
 ```bash
 go test -race -count=1 ./internal/... ./pkg/... ./cmd/... ./tests/guardrails/...
 ```

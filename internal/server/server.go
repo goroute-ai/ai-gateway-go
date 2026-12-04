@@ -662,7 +662,9 @@ func buildAuthSubsystem(cfg *config.Config, repo storage.Repository, redisFabric
 		return nil, fmt.Errorf("invalid sso_providers config: %w", err)
 	}
 	if len(cfg.Auth.SSOProviders) > 0 && strings.TrimSpace(cfg.Server.PublicBaseURL) == "" {
-		slog.Warn("sso_providers configured without server.public_base_url; redirect_uri will derive from request Host header — set server.public_base_url in production")
+		logger.Warn("SSO providers configured without server.public_base_url; redirect_uri will derive from request Host header",
+			slog.String("component", "sso"),
+		)
 	}
 	ssoStateStore := auth.NewSSOStateStore(redisFabric)
 	cliLoginStore := auth.NewCLILoginStore(redisFabric, vault)
@@ -1013,7 +1015,12 @@ func buildSemanticCacheEmbedFunc(relMgr *router.ReliabilityManager, spendWorker 
 				StatusCode:              http.StatusOK,
 				CreatedAt:               time.Now().UTC(),
 			}); recErr != nil {
-				slog.Warn("cache: failed to record internal semantic-cache embedding spend event", "org_id", orgID, "model", model, "error", recErr)
+				logger.Warn("Failed to record internal semantic-cache embedding spend event",
+					slog.String("component", "cache"),
+					slog.String("org_id", orgID),
+					slog.String("model", model),
+					slog.String("error", recErr.Error()),
+				)
 			}
 		}
 		src := resp.Data[0].Embedding
@@ -1328,7 +1335,7 @@ func (s *GatewayServer) registerHealthAndMetricsRoutes(r chi.Router) {
 // internal diagnostics for operators. Public readiness responses must never expose
 // storage or Redis driver text, hostnames, ports, or credentials.
 func writeReadinessFailure(w http.ResponseWriter, r *http.Request, component string, err error) {
-	slog.WarnContext(r.Context(), "readiness check failed",
+	logger.WarnContext(r.Context(), "Readiness check failed",
 		slog.String("component", component),
 		slog.String("error", redaction.ScrubString(err.Error())),
 	)

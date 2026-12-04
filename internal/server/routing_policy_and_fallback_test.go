@@ -19,7 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestRoutingHardening_PriorityClampingAndRoutingTagAllowlistsAcrossEndpoints(t *testing.T) {
+func TestRoutingPolicy_PriorityClampingAndRoutingTagAllowlistsAcrossEndpoints(t *testing.T) {
 	h := newRoutingHarness(t, func(cfg *config.Config) {
 		cfg.Router.Scheduler.Enabled = true
 		cfg.Router.Scheduler.MaxQueueDepth = 10
@@ -200,7 +200,7 @@ func TestRoutingHardening_PriorityClampingAndRoutingTagAllowlistsAcrossEndpoints
 	assert.Equal(t, int32(1), anthHits.Load())
 }
 
-func TestRoutingHardening_FallbackBudgetGateRejectsCostlierFallbackHop(t *testing.T) {
+func TestRoutingPolicy_FallbackBudgetGateRejectsCostlierFallbackHop(t *testing.T) {
 	h := newRoutingHarness(t, func(cfg *config.Config) {
 		cfg.RateLimit.Enabled = true
 	})
@@ -304,7 +304,7 @@ func TestRoutingHardening_FallbackBudgetGateRejectsCostlierFallbackHop(t *testin
 	assert.Equal(t, int32(0), fallbackHits.Load(), "costlier fallback upstream must never be invoked")
 }
 
-func TestRoutingHardening_AdminValidationAndUpdateEndpoints(t *testing.T) {
+func TestRoutingPolicy_AdminValidationAndUpdateEndpoints(t *testing.T) {
 	h := newRoutingHarness(t, nil)
 
 	adminJSON := func(method, path string, body any) *httptest.ResponseRecorder {
@@ -396,7 +396,7 @@ func TestRoutingHardening_AdminValidationAndUpdateEndpoints(t *testing.T) {
 	assert.Contains(t, updKey.Body.String(), `"fast-*"`)
 }
 
-func TestRoutingHardening_NonChatGuardrailPIIRedactionAndCredentialAutoResolve(t *testing.T) {
+func TestRoutingPolicy_NonChatGuardrailPIIRedactionAndCredentialAutoResolve(t *testing.T) {
 	h := newRoutingHarness(t, nil)
 
 	var publicHits atomic.Int32

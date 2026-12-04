@@ -37,5 +37,5 @@ records each applied filename in `schema_migrations`.
 - Unit parity and transaction-convention checks:
   `go test -race -count=1 ./internal/storage -run TestMigrationPairParity`
 - Full forward/rollback lifecycle against PostgreSQL:
-  `make test-postgres` (requires the live test stack; owned by the integrator in
-  remediation worktrees).
+  `make test-postgres` (requires a running PostgreSQL test instance; see
+  [`docs/TESTING.md`](../docs/TESTING.md)).

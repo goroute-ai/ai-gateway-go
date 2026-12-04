@@ -163,7 +163,7 @@ func TestJWTVerifier_AlgMismatchRejected(t *testing.T) {
 	}
 }
 
-func TestIssueAndAuthenticateVirtualKey_Hardening(t *testing.T) {
+func TestIssueAndAuthenticateVirtualKey_SecurityBounds(t *testing.T) {
 	ctx := t.Context()
 	repo := storage.NewMemoryRepository()
 	orgA := &domain.Organization{ID: "org-a", Name: "Org A", Slug: "org-a", IsActive: true}

@@ -905,11 +905,12 @@ func (m *SSOProviderManager) ExchangeAndVerify(
 	var tokenResp oidcTokenExchangeResponse
 	_ = json.Unmarshal(body, &tokenResp)
 	if resp.StatusCode != http.StatusOK {
-		slog.WarnContext(ctx, "sso: upstream token exchange failed",
-			"provider", p.id,
-			"status", resp.StatusCode,
-			"idp_error", tokenResp.Error,
-			"idp_error_description", tokenResp.ErrorDescription,
+		slog.WarnContext(ctx, "Upstream SSO token exchange failed",
+			slog.String("component", "sso"),
+			slog.String("provider", p.id),
+			slog.Int("status", resp.StatusCode),
+			slog.String("idp_error", tokenResp.Error),
+			slog.String("idp_error_description", tokenResp.ErrorDescription),
 		)
 		msg := "SSO token exchange failed"
 		if tokenResp.Error != "" {
@@ -1265,7 +1266,11 @@ func (p *SSOProvider) verifyIDToken(ctx context.Context, ep SSOEndpoints, rawIDT
 func (p *SSOProvider) hydrateFromUserInfo(ctx context.Context, endpoint, accessToken string, claims *SSOIDTokenClaims) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		slog.WarnContext(ctx, "sso: failed to build userinfo request", "provider", p.id, "error", err)
+		slog.WarnContext(ctx, "Failed to build SSO userinfo request",
+			slog.String("component", "sso"),
+			slog.String("provider", p.id),
+			slog.String("error", err.Error()),
+		)
 		return nil
 	}
 	req.Header.Set("Authorization", "Bearer "+accessToken)
@@ -1273,26 +1278,42 @@ func (p *SSOProvider) hydrateFromUserInfo(ctx context.Context, endpoint, accessT
 
 	resp, err := p.httpClient.Do(req)
 	if err != nil {
-		slog.WarnContext(ctx, "sso: userinfo request failed; continuing with ID token claims", "provider", p.id, "error", err)
+		slog.WarnContext(ctx, "SSO userinfo request failed; continuing with ID token claims",
+			slog.String("component", "sso"),
+			slog.String("provider", p.id),
+			slog.String("error", err.Error()),
+		)
 		return nil
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		slog.WarnContext(ctx, "sso: userinfo endpoint returned non-200 status", "provider", p.id, "status", resp.StatusCode)
+		slog.WarnContext(ctx, "SSO userinfo endpoint returned non-200 status",
+			slog.String("component", "sso"),
+			slog.String("provider", p.id),
+			slog.Int("status", resp.StatusCode),
+		)
 		return nil
 	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxOIDCTokenResponseBytes))
 	if err != nil {
-		slog.WarnContext(ctx, "sso: failed to read userinfo response", "provider", p.id, "error", err)
+		slog.WarnContext(ctx, "Failed to read SSO userinfo response",
+			slog.String("component", "sso"),
+			slog.String("provider", p.id),
+			slog.String("error", err.Error()),
+		)
 		return nil
 	}
 
 	var uiClaims map[string]any
 	if err := json.Unmarshal(body, &uiClaims); err != nil {
-		slog.WarnContext(ctx, "sso: invalid json from userinfo endpoint", "provider", p.id, "error", err)
+		slog.WarnContext(ctx, "Invalid JSON returned from SSO userinfo endpoint",
+			slog.String("component", "sso"),
+			slog.String("provider", p.id),
+			slog.String("error", err.Error()),
+		)
 		return nil
 	}
 
@@ -1530,7 +1551,10 @@ func (s *SSOStateStore) Save(ctx context.Context, st *SSOAuthState) error {
 		if err == nil {
 			return nil
 		}
-		slog.WarnContext(ctx, "sso: redis unavailable saving auth state; falling back to local memory (multi-replica callbacks may fail)", "error", err)
+		slog.WarnContext(ctx, "Redis unavailable saving SSO auth state; falling back to local memory",
+			slog.String("component", "sso"),
+			slog.String("error", err.Error()),
+		)
 	}
 
 	s.mu.Lock()
@@ -1766,7 +1790,10 @@ func (s *CLILoginStore) saveSession(ctx context.Context, sess *CLILoginSession, 
 		if err == nil {
 			return nil
 		}
-		slog.WarnContext(ctx, "sso: redis unavailable saving cli login session; falling back to local memory", "error", err)
+		slog.WarnContext(ctx, "Redis unavailable saving CLI login session; falling back to local memory",
+			slog.String("component", "sso"),
+			slog.String("error", err.Error()),
+		)
 	}
 
 	s.mu.Lock()

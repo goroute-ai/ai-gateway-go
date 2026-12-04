@@ -16,10 +16,9 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 )
 
-func TestServer_SSOHardening_PublicBaseURL_ViewerCLIBlock_RateLimit_CORS_AndRevocation(t *testing.T) {
-	ctx := context.Background()
+func setupSSOPolicyServer(t *testing.T, ctx context.Context) (*server.GatewayServer, *storage.MemoryRepository, *config.Config, *mockOIDCIdP) {
+	t.Helper()
 	idp := newMockOIDCIdP(t)
-
 	repo := storage.NewMemoryRepository()
 	_ = repo.CreateOrganization(ctx, &domain.Organization{ID: "org_a", Name: "Org A", Slug: "org-a", IsActive: true})
 	_ = repo.CreateUser(ctx, &domain.User{
@@ -62,7 +61,7 @@ func TestServer_SSOHardening_PublicBaseURL_ViewerCLIBlock_RateLimit_CORS_AndRevo
 	cfg.Server.PublicBaseURL = "https://gateway.canonical.example"
 	cfg.Server.CORSAllowedOrigins = []string{"https://console.canonical.example"}
 	cfg.Server.CORSAllowCredentials = true
-	cfg.Auth.SessionSecret = "hardening-session-secret-0123456789abcdef"
+	cfg.Auth.SessionSecret = "sso-policy-session-secret-0123456789abcdef"
 	cfg.Auth.DefaultOrgID = "org_a"
 	cfg.Auth.AuthStartRateLimitPerMin = 4
 	cfg.Auth.Introspection = config.IntrospectionConfig{
@@ -88,8 +87,12 @@ func TestServer_SSOHardening_PublicBaseURL_ViewerCLIBlock_RateLimit_CORS_AndRevo
 	if err != nil {
 		t.Fatalf("server.New: %v", err)
 	}
+	return srv, repo, cfg, idp
+}
 
-	// 1. CORS OPTIONS preflight must allow X-CSRF-Token header
+func assertSSOCORSAndCLIViewerBlocks(t *testing.T, ctx context.Context, srv *server.GatewayServer, idp *mockOIDCIdP) {
+	t.Helper()
+	// 1. CORS OPTIONS preflight must allow X-CSRF-Token header.
 	corsReq := httptest.NewRequest(http.MethodOptions, "/admin/v1/keys", nil)
 	corsReq.Header.Set("Origin", "https://console.canonical.example")
 	corsReq.Header.Set("Access-Control-Request-Method", "POST")
@@ -102,7 +105,7 @@ func TestServer_SSOHardening_PublicBaseURL_ViewerCLIBlock_RateLimit_CORS_AndRevo
 		t.Fatalf("expected X-CSRF-Token in Access-Control-Allow-Headers, got %q", corsRec.Header().Get("Access-Control-Allow-Headers"))
 	}
 
-	// 2. Host spoofing on /auth/cli/start must honor canonical Server.PublicBaseURL
+	// 2. Host spoofing on /auth/cli/start must honor canonical Server.PublicBaseURL.
 	cliStartReq := httptest.NewRequest(http.MethodPost, "/auth/cli/start", strings.NewReader(`{"provider":"keycloak"}`))
 	cliStartReq.Host = "evil.attacker.example"
 	cliStartReq.RemoteAddr = "10.20.30.10:12345"
@@ -121,7 +124,7 @@ func TestServer_SSOHardening_PublicBaseURL_ViewerCLIBlock_RateLimit_CORS_AndRevo
 		t.Fatalf("expected canonical public_base_url in verification_url, got %q", startResp.VerificationURL)
 	}
 
-	// 3. org_viewer must be rejected (403) on POST /auth/cli/complete/{login_id}
+	// 3. org_viewer must be rejected (403) on POST /auth/cli/complete/{login_id}.
 	viewerSess, err := srv.SessionManager().IssueSessionWithProvider(ctx, "u_viewer", "org_a", "", "keycloak", domain.OperatorRoleOrgViewer)
 	if err != nil {
 		t.Fatalf("IssueSessionWithProvider(viewer): %v", err)
@@ -136,7 +139,7 @@ func TestServer_SSOHardening_PublicBaseURL_ViewerCLIBlock_RateLimit_CORS_AndRevo
 		t.Fatalf("expected org_viewer to receive 403 on /auth/cli/complete, got %d (%s)", viewerCompleteRec.Code, viewerCompleteRec.Body.String())
 	}
 
-	// 3b. org_viewer must also be rejected (403) when completing cli_login_id via SSO callback
+	// 3b. org_viewer must also be rejected (403) when completing cli_login_id via SSO callback.
 	idp.mu.Lock()
 	idp.nextSub = "sub-viewer"
 	idp.nextEmail = "viewer@orga.local"
@@ -172,8 +175,11 @@ func TestServer_SSOHardening_PublicBaseURL_ViewerCLIBlock_RateLimit_CORS_AndRevo
 	if vCBRec.Code != http.StatusForbidden {
 		t.Fatalf("expected org_viewer to receive 403 on linked cli_login_id SSO callback, got %d (%s)", vCBRec.Code, vCBRec.Body.String())
 	}
+}
 
-	// 4. SCIM-deprovisioned user must be blocked on SSO browser callback
+func assertSSOSCIMDeactivationAndRateLimits(t *testing.T, ctx context.Context, srv *server.GatewayServer, cfg *config.Config, idp *mockOIDCIdP) {
+	t.Helper()
+	// 4. SCIM-deprovisioned user must be blocked on SSO browser callback.
 	idp.mu.Lock()
 	idp.nextSub = "sub-scim-off"
 	idp.nextEmail = "deprov@orga.local"
@@ -195,7 +201,6 @@ func TestServer_SSOHardening_PublicBaseURL_ViewerCLIBlock_RateLimit_CORS_AndRevo
 	if parsedAuth.Query().Get("redirect_uri") != "https://gateway.canonical.example/auth/sso/keycloak/callback" {
 		t.Fatalf("expected canonical redirect_uri, got %q", parsedAuth.Query().Get("redirect_uri"))
 	}
-	// Simulate IdP authorization redirect
 	authClient := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	idpResp, err := authClient.Get(loginBody.AuthorizationURL)
 	if err != nil {
@@ -213,12 +218,11 @@ func TestServer_SSOHardening_PublicBaseURL_ViewerCLIBlock_RateLimit_CORS_AndRevo
 		t.Fatalf("expected 403 scim_deprovisioned on SSO callback, got %d (%s)", cbRec.Code, cbRec.Body.String())
 	}
 
-	// 5. Admin deactivation immediately revokes operator sessions
+	// 5. Admin deactivation immediately revokes operator sessions.
 	adminSess, err := srv.SessionManager().IssueSessionWithOIDC(ctx, "u_admin", "org_a", "", "keycloak", "id-token-for-logout", domain.OperatorRoleOrgAdmin)
 	if err != nil {
 		t.Fatalf("IssueSessionWithOIDC: %v", err)
 	}
-	// Deactivate u_admin via Control Plane PUT /admin/v1/users/u_admin
 	deactRec := doJSONReq(t, srv.Handler(), http.MethodPut, "/admin/v1/users/u_admin", map[string]any{
 		"is_active": false,
 	}, map[string]string{
@@ -235,9 +239,9 @@ func TestServer_SSOHardening_PublicBaseURL_ViewerCLIBlock_RateLimit_CORS_AndRevo
 		t.Fatalf("expected deactivated admin session to be rejected, got %d", meRec.Code)
 	}
 
-	// 6. Per-IP rate limiting on /auth/cli/start (limit = 4/min for IP 10.20.30.10; 1 already sent)
+	// 6. Per-IP rate limiting on /auth/cli/start (limit = 4/min for IP 10.20.30.10; 1 already sent).
 	var hit429 bool
-	for i := 0; i < 5; i++ {
+	for range 5 {
 		rlReq := httptest.NewRequest(http.MethodPost, "/auth/cli/start", strings.NewReader(`{}`))
 		rlReq.RemoteAddr = "10.20.30.10:22222"
 		rlReq.Header.Set("Content-Type", "application/json")
@@ -251,8 +255,11 @@ func TestServer_SSOHardening_PublicBaseURL_ViewerCLIBlock_RateLimit_CORS_AndRevo
 	if !hit429 {
 		t.Fatal("expected per-IP rate limiter to return 429 after exceeding auth_start_rate_limit_per_min")
 	}
+}
 
-	// 7. GET /admin/v1/config exposes redacted introspection.client_secret and public_base_url
+func assertSSOConfigRedactionAndCallbackErrors(t *testing.T, srv *server.GatewayServer, cfg *config.Config) {
+	t.Helper()
+	// 7. GET /admin/v1/config exposes redacted introspection.client_secret and public_base_url.
 	cfgRec := doJSONReq(t, srv.Handler(), http.MethodGet, "/admin/v1/config", nil, map[string]string{
 		"Authorization": "Bearer " + cfg.Auth.MasterAdminKey,
 	})
@@ -299,7 +306,10 @@ func TestServer_SSOHardening_PublicBaseURL_ViewerCLIBlock_RateLimit_CORS_AndRevo
 	if strings.Contains(jsonCbRec.Body.String(), "leaked_secret_desc") {
 		t.Fatalf("JSON callback error must not reflect untrusted error_description: %s", jsonCbRec.Body.String())
 	}
+}
 
+func assertOrgAdminPrivilegeCeiling(t *testing.T, ctx context.Context, srv *server.GatewayServer, repo *storage.MemoryRepository, cfg *config.Config, idp *mockOIDCIdP) {
+	t.Helper()
 	// 9. Privilege ceiling: org_admin cannot mutate, delete, rotate, revoke, or block existing platform_admin users or keys.
 	platUser := &domain.User{
 		ID:          "user-plat-target",
@@ -352,7 +362,6 @@ func TestServer_SSOHardening_PublicBaseURL_ViewerCLIBlock_RateLimit_CORS_AndRevo
 		t.Fatalf("expected issued platform_admin key ID in %s", issuePlatKeyRec.Body.String())
 	}
 
-	// org_admin attempting to hijack platform_admin user's oidc_subject -> 403
 	hijackRec := doJSONReq(t, srv.Handler(), http.MethodPut, "/admin/v1/users/"+platUser.ID, map[string]any{
 		"org_id":       "org_a",
 		"oidc_subject": "hijacked-sub",
@@ -361,13 +370,11 @@ func TestServer_SSOHardening_PublicBaseURL_ViewerCLIBlock_RateLimit_CORS_AndRevo
 		t.Fatalf("expected 403 when org_admin updates platform_admin user, got %d: %s", hijackRec.Code, hijackRec.Body.String())
 	}
 
-	// org_admin attempting to delete platform_admin user -> 403
 	delPlatUserRec := doJSONReq(t, srv.Handler(), http.MethodDelete, "/admin/v1/users/"+platUser.ID+"?org_id=org_a", nil, orgAdminHeaders)
 	if delPlatUserRec.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 when org_admin deletes platform_admin user, got %d: %s", delPlatUserRec.Code, delPlatUserRec.Body.String())
 	}
 
-	// org_admin attempting to update, rotate, block, or revoke platform_admin virtual key -> 403
 	for _, tc := range []struct {
 		method string
 		path   string
@@ -384,4 +391,14 @@ func TestServer_SSOHardening_PublicBaseURL_ViewerCLIBlock_RateLimit_CORS_AndRevo
 			t.Fatalf("expected 403 when org_admin calls %s %s on platform_admin key, got %d: %s", tc.method, tc.path, rec.Code, rec.Body.String())
 		}
 	}
+}
+
+func TestServer_SSOPolicy_PublicBaseURL_ViewerCLIBlock_RateLimit_CORS_AndRevocation(t *testing.T) {
+	ctx := t.Context()
+	srv, repo, cfg, idp := setupSSOPolicyServer(t, ctx)
+
+	assertSSOCORSAndCLIViewerBlocks(t, ctx, srv, idp)
+	assertSSOSCIMDeactivationAndRateLimits(t, ctx, srv, cfg, idp)
+	assertSSOConfigRedactionAndCallbackErrors(t, srv, cfg)
+	assertOrgAdminPrivilegeCeiling(t, ctx, srv, repo, cfg, idp)
 }

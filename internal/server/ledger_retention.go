@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/goroute-ai/ai-gateway-go/internal/logger"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 )
 
@@ -36,17 +37,31 @@ func (s *GatewayServer) startLedgerRetentionPruner(ctx context.Context) {
 			if spendDays > 0 {
 				before := now.AddDate(0, 0, -spendDays)
 				if n, err := repo.PruneSpendLogsBefore(ctx, before, ledgerRetentionBatchLimit); err != nil {
-					slog.WarnContext(ctx, "spend log retention prune failed", slog.String("error", err.Error()))
+					logger.WarnContext(ctx, "Spend log retention prune failed",
+						slog.String("component", "ledger_retention"),
+						slog.String("error", err.Error()),
+					)
 				} else if n > 0 {
-					slog.InfoContext(ctx, "pruned expired spend logs", slog.Int64("rows", n), slog.Int("retention_days", spendDays))
+					logger.InfoContext(ctx, "Pruned expired spend logs",
+						slog.String("component", "ledger_retention"),
+						slog.Int64("rows", n),
+						slog.Int("retention_days", spendDays),
+					)
 				}
 			}
 			if auditDays > 0 {
 				before := now.AddDate(0, 0, -auditDays)
 				if n, err := repo.PruneAuditLogsBefore(ctx, before, ledgerRetentionBatchLimit); err != nil {
-					slog.WarnContext(ctx, "audit log retention prune failed", slog.String("error", err.Error()))
+					logger.WarnContext(ctx, "Audit log retention prune failed",
+						slog.String("component", "ledger_retention"),
+						slog.String("error", err.Error()),
+					)
 				} else if n > 0 {
-					slog.InfoContext(ctx, "pruned expired audit logs", slog.Int64("rows", n), slog.Int("retention_days", auditDays))
+					logger.InfoContext(ctx, "Pruned expired audit logs",
+						slog.String("component", "ledger_retention"),
+						slog.Int64("rows", n),
+						slog.Int("retention_days", auditDays),
+					)
 				}
 			}
 		}

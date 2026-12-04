@@ -210,11 +210,12 @@ func (b *RedisSemanticBackend) ensureIndex(ctx context.Context, dim int) error {
 	}
 	if b.indexReady.Load() {
 		if existingDim := int(b.indexDim.Load()); existingDim > 0 && existingDim != dim {
-			slog.Error("cache: semantic vector dimension mismatch against active RediSearch index; rotate cache.semantic.index_name or run FT.DROPINDEX <index> DD",
-				"index", b.cfg.IndexName,
-				"index_dim", existingDim,
-				"embedding_dim", dim,
-				"embedding_model", b.cfg.EmbeddingModel,
+			slog.ErrorContext(ctx, "Semantic vector dimension mismatch against active RediSearch index; rotate cache.semantic.index_name or drop the index",
+				slog.String("component", "semantic_cache"),
+				slog.String("index", b.cfg.IndexName),
+				slog.Int("index_dim", existingDim),
+				slog.Int("embedding_dim", dim),
+				slog.String("embedding_model", b.cfg.EmbeddingModel),
 			)
 			return fmt.Errorf("semantic cache index %q has vector dim=%d but embedding model %q returned dim=%d (rotate cache.semantic.index_name or run FT.DROPINDEX %s DD)",
 				b.cfg.IndexName, existingDim, b.cfg.EmbeddingModel, dim, b.cfg.IndexName)
@@ -242,20 +243,22 @@ func (b *RedisSemanticBackend) ensureIndex(ctx context.Context, dim int) error {
 	if infoErr == nil {
 		existingDim, existingAlgo := parseFTInfoVectorSpec(infoRaw)
 		if existingDim > 0 && existingDim != dim {
-			slog.Error("cache: semantic vector dimension mismatch against existing RediSearch index; rotate cache.semantic.index_name or run FT.DROPINDEX <index> DD",
-				"index", b.cfg.IndexName,
-				"index_dim", existingDim,
-				"embedding_dim", dim,
-				"embedding_model", b.cfg.EmbeddingModel,
+			slog.ErrorContext(ctx, "Semantic vector dimension mismatch against existing RediSearch index; rotate cache.semantic.index_name or drop the index",
+				slog.String("component", "semantic_cache"),
+				slog.String("index", b.cfg.IndexName),
+				slog.Int("index_dim", existingDim),
+				slog.Int("embedding_dim", dim),
+				slog.String("embedding_model", b.cfg.EmbeddingModel),
 			)
 			return fmt.Errorf("semantic cache index %q has vector dim=%d but embedding model %q returned dim=%d (rotate cache.semantic.index_name or run FT.DROPINDEX %s DD)",
 				b.cfg.IndexName, existingDim, b.cfg.EmbeddingModel, dim, b.cfg.IndexName)
 		}
 		if existingAlgo != "" && !strings.EqualFold(existingAlgo, b.cfg.VectorAlgorithm) {
-			slog.Warn("cache: existing RediSearch index algorithm differs from configured vector_algorithm",
-				"index", b.cfg.IndexName,
-				"index_algorithm", existingAlgo,
-				"configured_algorithm", b.cfg.VectorAlgorithm,
+			slog.WarnContext(ctx, "Existing RediSearch index algorithm differs from configured vector_algorithm",
+				slog.String("component", "semantic_cache"),
+				slog.String("index", b.cfg.IndexName),
+				slog.String("index_algorithm", existingAlgo),
+				slog.String("configured_algorithm", b.cfg.VectorAlgorithm),
 			)
 		}
 		b.indexDim.Store(int64(dim))
@@ -264,8 +267,11 @@ func (b *RedisSemanticBackend) ensureIndex(ctx context.Context, dim int) error {
 	}
 	if isUnknownCommandError(infoErr) {
 		b.searchUnsupported.Store(true)
-		slog.Warn("cache: redis-semantic disabled at runtime because Redis does not support RediSearch (requires Redis 8+ or Redis Stack)",
-			"index", b.cfg.IndexName, "error", infoErr)
+		slog.WarnContext(ctx, "Redis semantic cache disabled at runtime because Redis does not support RediSearch",
+			slog.String("component", "semantic_cache"),
+			slog.String("index", b.cfg.IndexName),
+			slog.String("error", infoErr.Error()),
+		)
 		return infoErr
 	}
 
@@ -288,8 +294,11 @@ func (b *RedisSemanticBackend) ensureIndex(ctx context.Context, dim int) error {
 	if createErr != nil {
 		if isUnknownCommandError(createErr) {
 			b.searchUnsupported.Store(true)
-			slog.Warn("cache: redis-semantic disabled at runtime because Redis does not support FT.CREATE (requires Redis 8+ or Redis Stack)",
-				"index", b.cfg.IndexName, "error", createErr)
+			slog.WarnContext(ctx, "Redis semantic cache disabled at runtime because Redis does not support FT.CREATE",
+				slog.String("component", "semantic_cache"),
+				slog.String("index", b.cfg.IndexName),
+				slog.String("error", createErr.Error()),
+			)
 			return createErr
 		}
 		if !isIndexAlreadyExistsError(createErr) {

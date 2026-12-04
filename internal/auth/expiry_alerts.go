@@ -193,7 +193,11 @@ func (m *KeyExpiryAlertManager) RunOnce(ctx context.Context) (KeyExpiryAlertSwee
 	}
 	acquired, err := m.acquireLock(ctx)
 	if err != nil {
-		slog.WarnContext(ctx, "auth: failed to acquire key expiry alert lock", "pod_id", m.podID, "error", err)
+		slog.WarnContext(ctx, "Failed to acquire key expiry alert lock",
+			slog.String("component", "key_expiry"),
+			slog.String("pod_id", m.podID),
+			slog.String("error", err.Error()),
+		)
 		return result, err
 	}
 	if !acquired {
@@ -291,8 +295,12 @@ func (m *KeyExpiryAlertManager) RunOnce(ctx context.Context) (KeyExpiryAlertSwee
 					ExpiresAt:     vk.ExpiresAt.UTC(),
 					Timestamp:     now,
 				}); sendErr != nil {
-					slog.WarnContext(ctx, "auth: failed to dispatch key expiry webhook",
-						"org_id", vk.OrgID, "virtual_key_id", vk.ID, "error", sendErr)
+					slog.WarnContext(ctx, "Failed to dispatch key expiry webhook",
+						slog.String("component", "key_expiry"),
+						slog.String("org_id", vk.OrgID),
+						slog.String("virtual_key_id", vk.ID),
+						slog.String("error", sendErr.Error()),
+					)
 					result.Errors++
 				} else {
 					result.WebhooksSent++

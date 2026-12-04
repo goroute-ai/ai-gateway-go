@@ -14,7 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestGovernanceHardening_OrgUpdate_SelfInfo_KeysAndTeamsAndKEK(t *testing.T) {
+func TestGovernance_OrgUpdate_SelfInfo_KeysAndTeamsAndKEK(t *testing.T) {
 	ctx := context.Background()
 	env := setupQuotaHandlerTestEnv(t, nil)
 
@@ -336,7 +336,7 @@ func TestSelfServiceKeys_TeamMemberPermissions_And_BulkSyncRemove_And_AuditDiffs
 	assert.True(t, sawUserUpdateDiff, "expected user.updated auditWithDiff entry")
 }
 
-func TestGovernanceHardening_BulkGraceEviction_OwnershipAndAuditDiffs(t *testing.T) {
+func TestGovernance_BulkGraceEviction_OwnershipAndAuditDiffs(t *testing.T) {
 	ctx := context.Background()
 	env := setupQuotaHandlerTestEnv(t, nil)
 

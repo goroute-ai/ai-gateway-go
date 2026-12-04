@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
+	"github.com/goroute-ai/ai-gateway-go/internal/logger"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 	"github.com/redis/go-redis/v9"
 )
@@ -207,11 +208,13 @@ func (l *authStartRateLimiter) recordRedisFallback(ctx context.Context, err erro
 	nowSec := l.now().UTC().Unix()
 	prev := l.lastFallbackLogSec.Load()
 	if nowSec-prev >= fallbackLogCooldownSec && l.lastFallbackLogSec.CompareAndSwap(prev, nowSec) {
-		slog.WarnContext(ctx, "auth start rate limiter degraded after Redis failure",
-			"fallback_count", count,
-			"fail_closed", l.failClosedOnRedisError,
-			"degraded_limit_per_min", l.effectiveDegradedLimit(),
-			"error", err)
+		logger.WarnContext(ctx, "Auth start rate limiter degraded after Redis failure",
+			slog.String("component", "auth_rate_limit"),
+			slog.Uint64("fallback_count", count),
+			slog.Bool("fail_closed", l.failClosedOnRedisError),
+			slog.Int("degraded_limit_per_min", l.effectiveDegradedLimit()),
+			slog.String("error", err.Error()),
+		)
 	}
 }
 
@@ -386,10 +389,12 @@ func (l *preAuthInvalidRateLimiter) recordRedisFallback(ctx context.Context, err
 	nowSec := l.now().UTC().Unix()
 	prev := l.lastFallbackLogSec.Load()
 	if nowSec-prev >= fallbackLogCooldownSec && l.lastFallbackLogSec.CompareAndSwap(prev, nowSec) {
-		slog.WarnContext(ctx, "pre-auth invalid-token rate limiter degraded to bounded local LRU buckets after Redis failure",
-			"fallback_count", count,
-			"degraded_limit_per_min", l.effectiveDegradedLimit(),
-			"error", err)
+		logger.WarnContext(ctx, "Pre-auth invalid-token rate limiter degraded to local buckets after Redis failure",
+			slog.String("component", "auth_rate_limit"),
+			slog.Uint64("fallback_count", count),
+			slog.Int("degraded_limit_per_min", l.effectiveDegradedLimit()),
+			slog.String("error", err.Error()),
+		)
 	}
 }
 

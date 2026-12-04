@@ -1,4 +1,3 @@
-// Package redaction provides shared secret, PII, audit map, URL, and error scrubbing helpers.
 package redaction
 
 import (
