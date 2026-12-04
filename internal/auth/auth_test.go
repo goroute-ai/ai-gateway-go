@@ -884,7 +884,9 @@ func TestAdminControlPlaneMiddleware_JWTSourceRestriction(t *testing.T) {
 
 	idp := newTestOIDCIssuer(t)
 	svc := auth.NewService(repo, nil, "sk-gw-master-admin-secret", time.Minute, time.Minute)
-	svc.SetJWTVerifier(auth.NewJWTVerifier(idp.JWTConfig("ai-gateway")))
+	jwtCfg := idp.JWTConfig("ai-gateway")
+	jwtCfg.DefaultOrgID = "org_mw"
+	svc.SetJWTVerifier(auth.NewJWTVerifier(jwtCfg))
 
 	adminVK, err := svc.IssueVirtualKey(ctx, &domain.VirtualKey{
 		OrgID: "org_mw",

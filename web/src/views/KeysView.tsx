@@ -292,7 +292,10 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
         {canWriteTeam && selectedIds.length > 0 && (
           <div className="flex items-center gap-2">
             <span className="text-brand-muted font-mono">{selectedIds.length}</span>
-            {([['Block', false, 'text-status-danger'], ['Unblock', true, 'text-status-success']] as const).map(([lbl, act, cls]) => (
+            {([
+              ['Block', false, 'text-status-danger'],
+              ...(canWriteOrg ? ([['Unblock', true, 'text-status-success']] as const) : []),
+            ] as const).map(([lbl, act, cls]) => (
               <button key={lbl} onClick={() => actionMut.mutate(() => adminApi.bulkUpdateKeys(adminKey, { org_id: activeOrgId, key_ids: selectedIds, is_active: act }))} disabled={actionMut.isPending} className={`px-2 py-1 rounded border border-border-subtle ${cls}`}>{lbl}</button>
             ))}
             <button onClick={() => setSelectedIds([])} className="text-brand-muted">Clear</button>
@@ -323,7 +326,7 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
             {isLoading ? (
               <tr><td colSpan={canWriteTeam ? 8 : 6} className="px-6 py-8 text-center text-brand-muted">Loading...</td></tr>
             ) : keysData?.data?.length ? keysData.data.map((k) => {
-              const isRevoked = !k.is_active;
+              const isRevoked = !k.is_active || !!k.revoked_at;
               const graceIso = k.deprecated_key_revoke_at || graceRevokeByKeyId[k.id];
               const hasBoost = !!k.temp_budget_increase_micros && k.temp_budget_increase_micros > 0 && !!k.temp_budget_expires_at && new Date(k.temp_budget_expires_at).getTime() > Date.now();
               const softHit = !!k.soft_budget_micros && k.soft_budget_micros > 0 && (k.spent_micros ?? 0) >= k.soft_budget_micros;
@@ -398,9 +401,9 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
                             <button onClick={() => { if (confirm(`Reset spend for "${k.name}"?`)) actionMut.mutate(() => adminApi.resetKeySpend(adminKey, k.id)); }} className="text-brand-muted px-1 font-mono text-[10px]" title="Reset spend">$0</button>
                             <button onClick={() => { if (confirm(`Block "${k.name}"?`)) actionMut.mutate(async () => { const r = await adminApi.blockKey(adminKey, k.id, 'revoked'); setLocalGraceByKeyId((p) => { const n = { ...p }; delete n[k.id]; return n; }); return r; }); }} disabled={actionMut.isPending} className="text-status-danger px-1 text-[10px]" title="Block">Block</button>
                           </>
-                        ) : (
+                        ) : canWriteOrg ? (
                           <button onClick={() => actionMut.mutate(() => adminApi.unblockKey(adminKey, k.id))} disabled={actionMut.isPending} className="text-status-success px-1 text-[10px]">Unblock</button>
-                        )}
+                        ) : null}
                       </div>
                     </td>
                   )}

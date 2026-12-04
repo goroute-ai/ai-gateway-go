@@ -15,7 +15,7 @@ type JWTMappingRepository interface {
 	CreateJWTKeyMapping(ctx context.Context, mapping *domain.JWTKeyMapping) error
 	ListJWTKeyMappings(ctx context.Context, orgID string) ([]*domain.JWTKeyMapping, error)
 	DeleteJWTKeyMapping(ctx context.Context, id string) error
-	ResolveJWTKeyMapping(ctx context.Context, issuer, claimName, claimValue string) (*domain.JWTKeyMapping, error)
+	ResolveJWTKeyMapping(ctx context.Context, orgID, issuer, claimName, claimValue string) (*domain.JWTKeyMapping, error)
 }
 
 // JWTMappingLookupRepository is an optional Repository extension for direct JWT mapping lookup by ID.
@@ -27,6 +27,8 @@ type JWTMappingLookupRepository interface {
 type OIDCUserRepository interface {
 	GetUserByOIDCIdentity(ctx context.Context, orgID, issuer, subject string) (*domain.User, error)
 	GetUserByOrgAndOIDCSubject(ctx context.Context, orgID, subject string) (*domain.User, error)
+	GetUserByOrgAndEmail(ctx context.Context, orgID, email string) (*domain.User, error)
+	// Deprecated: Use GetUserByOrgAndEmail for tenant-scoped lookups.
 	GetUserByEmail(ctx context.Context, email string) (*domain.User, error)
 	GetOrCreateUserByOIDCSubject(ctx context.Context, user *domain.User) (*domain.User, bool, error)
 }

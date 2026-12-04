@@ -318,6 +318,13 @@ func (r *MemoryRepository) CreateUser(ctx context.Context, user *domain.User) er
 	if user.ID == "" {
 		user.ID = uuid.NewString()
 	}
+	if normEmail := strings.ToLower(strings.TrimSpace(user.Email)); normEmail != "" {
+		for _, other := range r.users {
+			if other != nil && other.ID != user.ID && other.OrgID == user.OrgID && strings.EqualFold(strings.TrimSpace(other.Email), normEmail) {
+				return fmt.Errorf("user email already exists: %w", ErrConflict)
+			}
+		}
+	}
 	if user.IsActive && strings.TrimSpace(user.SCIMExternalID) == "" {
 		user.SCIMActive = true
 	}
@@ -343,6 +350,13 @@ func (r *MemoryRepository) UpdateUser(ctx context.Context, user *domain.User) er
 	now := time.Now().UTC()
 	if user.OrgID == "" {
 		user.OrgID = existing.OrgID
+	}
+	if normEmail := strings.ToLower(strings.TrimSpace(user.Email)); normEmail != "" {
+		for _, other := range r.users {
+			if other != nil && other.ID != user.ID && other.OrgID == user.OrgID && strings.EqualFold(strings.TrimSpace(other.Email), normEmail) {
+				return fmt.Errorf("user email already exists: %w", ErrConflict)
+			}
+		}
 	}
 	if user.CreatedAt.IsZero() {
 		user.CreatedAt = existing.CreatedAt
@@ -372,14 +386,25 @@ func (r *MemoryRepository) GetUser(ctx context.Context, id string) (*domain.User
 }
 
 func (r *MemoryRepository) GetUserByOIDCSubject(ctx context.Context, subject string) (*domain.User, error) {
+	subject = strings.TrimSpace(subject)
+	if subject == "" {
+		return nil, fmt.Errorf("user with oidc_subject %q %w", subject, ErrNotFound)
+	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
+	var matched *domain.User
 	for _, u := range r.users {
 		if u.OIDCSubject != "" && u.OIDCSubject == subject {
-			return cloneUser(u), nil
+			if matched != nil {
+				return nil, fmt.Errorf("multiple users share oidc_subject: %w", ErrConflict)
+			}
+			matched = cloneUser(u)
 		}
 	}
-	return nil, fmt.Errorf("user with oidc_subject %q not found", subject)
+	if matched == nil {
+		return nil, fmt.Errorf("user with oidc_subject %q %w", subject, ErrNotFound)
+	}
+	return matched, nil
 }
 
 func (r *MemoryRepository) ListUsers(ctx context.Context, orgID string) ([]*domain.User, error) {
@@ -712,6 +737,7 @@ func (r *MemoryRepository) applyKEKRotationBatchLocked(updated KEKRotationBatch)
 		if s != nil && s.ID != "" {
 			if existing, ok := r.mcpServers[s.ID]; ok {
 				cp := *existing
+				cp.EncryptedAuthSecret = s.EncryptedAuthSecret
 				cp.EncryptedAuthDEK = s.EncryptedAuthDEK
 				cp.ConfigVersion++
 				cp.UpdatedAt = now
@@ -724,6 +750,7 @@ func (r *MemoryRepository) applyKEKRotationBatchLocked(updated KEKRotationBatch)
 		if a != nil && a.ID != "" {
 			if existing, ok := r.a2aAgents[a.ID]; ok {
 				cp := *existing
+				cp.EncryptedAuthSecret = a.EncryptedAuthSecret
 				cp.EncryptedAuthDEK = a.EncryptedAuthDEK
 				cp.UpdatedAt = now
 				r.a2aAgents[a.ID] = &cp
@@ -741,6 +768,7 @@ func (r *MemoryRepository) applyKEKRotationGovernanceBatchLocked(updated KEKRota
 		if g != nil && g.ID != "" {
 			if existing, ok := r.guardrailDefs[g.ID]; ok {
 				cp := cloneGuardrailDefinition(existing)
+				cp.EncryptedSecrets = g.EncryptedSecrets
 				cp.EncryptedDEK = g.EncryptedDEK
 				cp.UpdatedAt = now
 				r.guardrailDefs[g.ID] = cp
@@ -752,6 +780,7 @@ func (r *MemoryRepository) applyKEKRotationGovernanceBatchLocked(updated KEKRota
 		if vk != nil && vk.ID != "" {
 			if existing, ok := r.keysByID[vk.ID]; ok {
 				cp := cloneVirtualKey(existing)
+				cp.StagedEncryptedRawKey = vk.StagedEncryptedRawKey
 				cp.StagedKeyDEK = vk.StagedKeyDEK
 				r.keysByID[vk.ID] = cp
 				if cp.KeyHash != "" {
@@ -768,6 +797,7 @@ func (r *MemoryRepository) applyKEKRotationProtocolAndSessionBatchLocked(updated
 		if sess != nil && sess.ID != "" {
 			if existing, ok := r.operatorSessions[sess.ID]; ok {
 				cp := cloneOperatorSession(existing)
+				cp.EncryptedIDToken = sess.EncryptedIDToken
 				cp.EncryptedIDTokenDEK = sess.EncryptedIDTokenDEK
 				r.operatorSessions[sess.ID] = cp
 				summary.OperatorSessionsRewrapped++
@@ -779,6 +809,7 @@ func (r *MemoryRepository) applyKEKRotationProtocolAndSessionBatchLocked(updated
 			key := c.ServerID + ":" + c.UserID
 			if existing, ok := r.mcpUserCreds[key]; ok {
 				cp := *existing
+				cp.EncryptedToken = c.EncryptedToken
 				cp.EncryptedDEK = c.EncryptedDEK
 				cp.UpdatedAt = now
 				r.mcpUserCreds[key] = &cp
@@ -955,6 +986,23 @@ func (r *MemoryRepository) GetUserByOIDCIdentity(_ context.Context, orgID, issue
 	return matched, nil
 }
 
+func (r *MemoryRepository) GetUserByOrgAndEmail(_ context.Context, orgID, email string) (*domain.User, error) {
+	orgID = strings.TrimSpace(orgID)
+	email = strings.TrimSpace(email)
+	if orgID == "" || email == "" {
+		return nil, fmt.Errorf("user with org_id %q and email %q %w", orgID, email, ErrNotFound)
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, u := range r.users {
+		if u.OrgID == orgID && strings.EqualFold(strings.TrimSpace(u.Email), email) {
+			return cloneUser(u), nil
+		}
+	}
+	return nil, fmt.Errorf("user with org_id %q and email %q %w", orgID, email, ErrNotFound)
+}
+
+// Deprecated: Use GetUserByOrgAndEmail for tenant-scoped lookups.
 func (r *MemoryRepository) GetUserByEmail(ctx context.Context, email string) (*domain.User, error) {
 	email = strings.TrimSpace(email)
 	if email == "" {
@@ -962,12 +1010,19 @@ func (r *MemoryRepository) GetUserByEmail(ctx context.Context, email string) (*d
 	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
+	var matched *domain.User
 	for _, u := range r.users {
-		if strings.EqualFold(u.Email, email) {
-			return cloneUser(u), nil
+		if strings.EqualFold(strings.TrimSpace(u.Email), email) {
+			if matched != nil {
+				return nil, fmt.Errorf("multiple users share email across organizations: %w", ErrConflict)
+			}
+			matched = cloneUser(u)
 		}
 	}
-	return nil, fmt.Errorf("user with email %q %w", email, ErrNotFound)
+	if matched == nil {
+		return nil, fmt.Errorf("user with email %q %w", email, ErrNotFound)
+	}
+	return matched, nil
 }
 
 func (r *MemoryRepository) GetUserBySCIMExternalID(ctx context.Context, orgID, externalID string) (*domain.User, error) {
@@ -1003,12 +1058,9 @@ func (r *MemoryRepository) GetOrCreateUserByOIDCSubject(ctx context.Context, use
 	}
 	if user.Email != "" {
 		for _, u := range r.users {
-			if strings.EqualFold(u.Email, user.Email) {
-				if u.OrgID != user.OrgID {
-					return nil, false, fmt.Errorf("email %q already belongs to another organization: %w", user.Email, ErrConflict)
-				}
+			if u.OrgID == user.OrgID && strings.EqualFold(strings.TrimSpace(u.Email), strings.TrimSpace(user.Email)) {
 				if u.OIDCIssuer != "" || user.OIDCIssuer != "" || (u.OIDCSubject != "" && user.OIDCSubject != "" && u.OIDCSubject != user.OIDCSubject) {
-					return nil, false, fmt.Errorf("email %q is bound to another OIDC identity: %w", user.Email, ErrConflict)
+					return nil, false, fmt.Errorf("user identity conflict: %w", ErrConflict)
 				}
 				cp := *u
 				return &cp, false, nil
@@ -1032,8 +1084,8 @@ func (r *MemoryRepository) GetOrCreateUserByOIDCSubject(ctx context.Context, use
 	return &out, true, nil
 }
 
-func jwtMappingTupleKey(issuer, claimName, claimValue string) string {
-	return issuer + "\x00" + claimName + "\x00" + claimValue
+func jwtMappingTupleKey(orgID, issuer, claimName, claimValue string) string {
+	return orgID + "\x00" + issuer + "\x00" + claimName + "\x00" + claimValue
 }
 
 func (r *MemoryRepository) CreateJWTKeyMapping(ctx context.Context, mapping *domain.JWTKeyMapping) error {
@@ -1050,9 +1102,9 @@ func (r *MemoryRepository) CreateJWTKeyMapping(ctx context.Context, mapping *dom
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	tupleKey := jwtMappingTupleKey(mapping.Issuer, mapping.ClaimName, mapping.ClaimValue)
+	tupleKey := jwtMappingTupleKey(mapping.OrgID, mapping.Issuer, mapping.ClaimName, mapping.ClaimValue)
 	if _, exists := r.jwtKeyMappingsByTuple[tupleKey]; exists {
-		return fmt.Errorf("jwt key mapping already exists for (%s, %s, %s): %w", mapping.Issuer, mapping.ClaimName, mapping.ClaimValue, ErrConflict)
+		return fmt.Errorf("jwt key mapping already exists for (%s, %s, %s, %s): %w", mapping.OrgID, mapping.Issuer, mapping.ClaimName, mapping.ClaimValue, ErrConflict)
 	}
 	if mapping.ID == "" {
 		mapping.ID = uuid.NewString()
@@ -1103,15 +1155,19 @@ func (r *MemoryRepository) DeleteJWTKeyMapping(ctx context.Context, id string) e
 	if !ok {
 		return fmt.Errorf("jwt key mapping %q %w", id, ErrNotFound)
 	}
-	delete(r.jwtKeyMappingsByTuple, jwtMappingTupleKey(m.Issuer, m.ClaimName, m.ClaimValue))
+	delete(r.jwtKeyMappingsByTuple, jwtMappingTupleKey(m.OrgID, m.Issuer, m.ClaimName, m.ClaimValue))
 	delete(r.jwtKeyMappings, id)
 	return nil
 }
 
-func (r *MemoryRepository) ResolveJWTKeyMapping(ctx context.Context, issuer, claimName, claimValue string) (*domain.JWTKeyMapping, error) {
+func (r *MemoryRepository) ResolveJWTKeyMapping(_ context.Context, orgID, issuer, claimName, claimValue string) (*domain.JWTKeyMapping, error) {
+	orgID = strings.TrimSpace(orgID)
+	if orgID == "" {
+		return nil, fmt.Errorf("jwt key mapping %w", ErrNotFound)
+	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	id, ok := r.jwtKeyMappingsByTuple[jwtMappingTupleKey(issuer, claimName, claimValue)]
+	id, ok := r.jwtKeyMappingsByTuple[jwtMappingTupleKey(orgID, issuer, claimName, claimValue)]
 	if !ok {
 		return nil, fmt.Errorf("jwt key mapping %w", ErrNotFound)
 	}

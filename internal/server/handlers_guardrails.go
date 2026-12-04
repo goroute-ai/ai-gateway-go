@@ -15,6 +15,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/goroute-ai/ai-gateway-go/internal/auth"
 	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/guardrails"
@@ -186,7 +187,24 @@ func (s *GatewayServer) seedGuardrailsFromConfig(ctx context.Context) error {
 			}
 		}
 
-		encSecrets, encDEK, err := s.encryptGuardrailSecretsMap(defCfg.Secrets, true)
+		existingDefs, err := s.repo.ListGuardrailDefinitions(ctx, orgID, false)
+		if err != nil {
+			return fmt.Errorf("list guardrails for seeding %q: %w", defCfg.Name, err)
+		}
+		trimmedName := strings.TrimSpace(defCfg.Name)
+		trimmedProvider := strings.TrimSpace(defCfg.Provider)
+		var matched *domain.GuardrailDefinition
+		for _, ex := range existingDefs {
+			if ex.ID == defID || (ex.Name == trimmedName && ex.Provider == trimmedProvider) {
+				matched = ex
+				break
+			}
+		}
+		if matched != nil {
+			defID = matched.ID
+		}
+
+		encSecrets, encDEK, err := s.encryptGuardrailSecretsMap(orgID, defID, defCfg.Secrets, true)
 		if err != nil {
 			return fmt.Errorf("encrypt secrets for seeded guardrail %q: %w", defCfg.Name, err)
 		}
@@ -195,8 +213,8 @@ func (s *GatewayServer) seedGuardrailsFromConfig(ctx context.Context) error {
 		def := &domain.GuardrailDefinition{
 			ID:               defID,
 			OrgID:            orgID,
-			Name:             strings.TrimSpace(defCfg.Name),
-			Provider:         strings.TrimSpace(defCfg.Provider),
+			Name:             trimmedName,
+			Provider:         trimmedProvider,
 			EventHooks:       hooks,
 			Enabled:          enabled,
 			TimeoutMs:        defCfg.TimeoutMs,
@@ -209,19 +227,7 @@ func (s *GatewayServer) seedGuardrailsFromConfig(ctx context.Context) error {
 			UpdatedAt:        now,
 		}
 
-		existingDefs, err := s.repo.ListGuardrailDefinitions(ctx, orgID, false)
-		if err != nil {
-			return fmt.Errorf("list guardrails for seeding %q: %w", def.Name, err)
-		}
-		var matched *domain.GuardrailDefinition
-		for _, ex := range existingDefs {
-			if ex.ID == def.ID || (ex.Name == def.Name && ex.Provider == def.Provider) {
-				matched = ex
-				break
-			}
-		}
 		if matched != nil {
-			def.ID = matched.ID
 			def.CreatedAt = matched.CreatedAt
 			if def.EncryptedSecrets == "" {
 				def.EncryptedSecrets = matched.EncryptedSecrets
@@ -287,7 +293,7 @@ func resolveSeededGuardrailConfig(src map[string]any) map[string]any {
 	return out
 }
 
-func (s *GatewayServer) encryptGuardrailSecretsMap(secrets map[string]any, resolveEnv bool) (string, string, error) {
+func (s *GatewayServer) encryptGuardrailSecretsMap(orgID, defID string, secrets map[string]any, resolveEnv bool) (string, string, error) {
 	if len(secrets) == 0 {
 		return "", "", nil
 	}
@@ -306,7 +312,7 @@ func (s *GatewayServer) encryptGuardrailSecretsMap(secrets map[string]any, resol
 	if err != nil {
 		return "", "", err
 	}
-	return s.vault.EncryptString(string(rawJSON))
+	return s.vault.EncryptStringWithAAD(string(rawJSON), auth.BuildVaultAAD("guardrail_definitions", "encrypted_secrets", orgID, defID))
 }
 
 func isGuardrailSecretKey(lowerKey string) bool {
@@ -699,14 +705,15 @@ func (s *GatewayServer) handleAdminCreateGuardrailDefinition(w http.ResponseWrit
 		enabled = *req.Enabled
 	}
 
-	encSecrets, encDEK, err := s.encryptGuardrailSecretsMap(req.Secrets, false)
+	defID := "gr_" + uuid.NewString()
+	encSecrets, encDEK, err := s.encryptGuardrailSecretsMap(orgID, defID, req.Secrets, false)
 	if err != nil {
 		domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusInternalServerError, Type: domain.ErrorTypeServer, Message: err.Error()})
 		return
 	}
 
 	def := &domain.GuardrailDefinition{
-		ID:               "gr_" + uuid.NewString(),
+		ID:               defID,
 		OrgID:            orgID,
 		Name:             req.Name,
 		Provider:         req.Provider,
@@ -823,7 +830,7 @@ func (s *GatewayServer) handleAdminUpdateGuardrailDefinition(w http.ResponseWrit
 
 	encSecrets, encDEK := existing.EncryptedSecrets, existing.EncryptedDEK
 	if len(req.Secrets) > 0 {
-		encSecrets, encDEK, err = s.encryptGuardrailSecretsMap(req.Secrets, false)
+		encSecrets, encDEK, err = s.encryptGuardrailSecretsMap(existing.OrgID, existing.ID, req.Secrets, false)
 		if err != nil {
 			domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusInternalServerError, Type: domain.ErrorTypeServer, Message: err.Error()})
 			return

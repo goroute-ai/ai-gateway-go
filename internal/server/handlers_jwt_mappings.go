@@ -53,7 +53,8 @@ func (s *GatewayServer) handleAdminCreateJWTMapping(w http.ResponseWriter, r *ht
 	}
 
 	orgID := resolveScopedOrgID(r, strings.TrimSpace(req.OrgID))
-	if _, ok := s.authorizeAdmin(w, r, orgID, true); !ok {
+	op, ok := s.authorizeAdmin(w, r, orgID, true)
+	if !ok {
 		return
 	}
 	if orgID == "" {
@@ -120,6 +121,18 @@ func (s *GatewayServer) handleAdminCreateJWTMapping(w http.ResponseWriter, r *ht
 		})
 		return
 	}
+	if !ensureOperatorCanMutateTargetRole(w, op, vk.Role, "jwt key mapping") {
+		return
+	}
+	if vk.CanImpersonate && (op == nil || op.Role != domain.OperatorRolePlatformAdmin) {
+		domain.WriteHTTPError(w, &domain.GatewayError{
+			StatusCode: http.StatusForbidden,
+			Type:       domain.ErrorTypePermission,
+			Code:       "platform_admin_required",
+			Message:    "Only platform_admin can bind JWT mappings to impersonation-capable virtual keys",
+		})
+		return
+	}
 
 	mapping := &domain.JWTKeyMapping{
 		OrgID:        orgID,
@@ -134,7 +147,7 @@ func (s *GatewayServer) handleAdminCreateJWTMapping(w http.ResponseWriter, r *ht
 				StatusCode: http.StatusConflict,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "jwt_mapping_conflict",
-				Message:    "A JWT key mapping for this (issuer, claim_name, claim_value) already exists",
+				Message:    "A JWT key mapping for this (org_id, issuer, claim_name, claim_value) already exists",
 			})
 			return
 		}

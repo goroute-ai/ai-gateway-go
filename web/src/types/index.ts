@@ -274,6 +274,8 @@ export interface VirtualKey {
   can_impersonate?: boolean;
   deprecated_key_revoke_at?: string;
   is_active: boolean;
+  revoked_at?: string;
+  revoked_by?: string;
   created_at: string;
 }
 

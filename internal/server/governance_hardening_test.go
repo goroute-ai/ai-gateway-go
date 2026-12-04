@@ -465,14 +465,15 @@ func TestRotateKEK_RewrapsStagedVirtualKeysAndConfigRedaction(t *testing.T) {
 	require.NoError(t, err)
 
 	require.NoError(t, env.repo.CreateVirtualKey(ctx, &domain.VirtualKey{
-		ID:            "vk_staged_kek_srv",
-		OrgID:         "org_a",
-		Name:          "srv-staged-kek",
-		KeyPrefix:     "sk-gw-ssk",
-		KeyHash:       "hash-srv-staged-active",
-		StagedKeyHash: "hash-srv-staged-next",
-		StagedKeyDEK:  dekHex,
-		IsActive:      true,
+		ID:                    "vk_staged_kek_srv",
+		OrgID:                 "org_a",
+		Name:                  "srv-staged-kek",
+		KeyPrefix:             "sk-gw-ssk",
+		KeyHash:               "hash-srv-staged-active",
+		StagedKeyHash:         "hash-srv-staged-next",
+		StagedEncryptedRawKey: encHex,
+		StagedKeyDEK:          dekHex,
+		IsActive:              true,
 	}))
 
 	newMaster := "zyxwvutsrqponmlkjihgfedcba9876543210-rotated"
@@ -493,10 +494,12 @@ func TestRotateKEK_RewrapsStagedVirtualKeysAndConfigRedaction(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotEqual(t, dekHex, updatedVK.StagedKeyDEK)
 
-	// New KEK decrypts the re-wrapped staged key cleanly.
+	// New KEK decrypts the upgraded AAD-bound staged key cleanly with legacy fallback disabled.
 	newVault, err := auth.NewVault(newMaster)
 	require.NoError(t, err)
-	decrypted, err := newVault.DecryptString(encHex, updatedVK.StagedKeyDEK)
+	newVault.SetAllowLegacyAADFallback(false)
+	aad := auth.BuildVaultAAD("virtual_keys", "staged_encrypted_raw_key", updatedVK.OrgID, updatedVK.ID)
+	decrypted, err := newVault.DecryptStringWithAAD(updatedVK.StagedEncryptedRawKey, updatedVK.StagedKeyDEK, aad)
 	require.NoError(t, err)
 	assert.Equal(t, "sk-gw-prestaged-secret", decrypted)
 

@@ -564,7 +564,7 @@ func (s *GRPCServer) CreateTaskPushNotificationConfig(ctx context.Context, req *
 		return nil, MapErrorToGRPC(err)
 	}
 
-	encryptedAuthToken, authErr := EncryptPushAuth(s.router.vault, req.Token, req.Authentication)
+	encryptedAuthToken, authErr := EncryptPushAuthWithAAD(s.router.vault, req.TaskId, req.Token, req.Authentication)
 	if authErr != nil {
 		return nil, status.Error(codes.InvalidArgument, authErr.Error())
 	}

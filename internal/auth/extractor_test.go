@@ -466,7 +466,9 @@ func TestMiddlewares_CustomAPIKeyHeaderAndSources(t *testing.T) {
 	idp := newTestOIDCIssuer(t)
 	svc := auth.NewService(repo, nil, "sk-gw-master-ext-secret", time.Minute, time.Minute)
 	svc.SetCustomAPIKeyHeader("X-Custom-Gateway-Key")
-	svc.SetJWTVerifier(auth.NewJWTVerifier(idp.JWTConfig("ai-gateway")))
+	jwtCfg := idp.JWTConfig("ai-gateway")
+	jwtCfg.DefaultOrgID = "org_ext"
+	svc.SetJWTVerifier(auth.NewJWTVerifier(jwtCfg))
 
 	devVK, err := svc.IssueVirtualKey(ctx, &domain.VirtualKey{
 		OrgID: "org_ext",

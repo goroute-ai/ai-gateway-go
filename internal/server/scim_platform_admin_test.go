@@ -35,7 +35,7 @@ func TestSCIMOrgAdminCannotMutateOrDeprovisionPlatformAdmin(t *testing.T) {
 	scimKey, err := srv.AuthService().IssueVirtualKey(ctx, &domain.VirtualKey{
 		OrgID:            "org_a",
 		Name:             "scim-scoped-key",
-		Role:             domain.RoleServiceAccount,
+		Role:             domain.RoleOrgAdmin,
 		AllowedEndpoints: []string{"/scim/v2/*"},
 	})
 	require.NoError(t, err)

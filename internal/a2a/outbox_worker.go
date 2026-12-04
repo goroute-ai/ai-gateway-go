@@ -161,7 +161,7 @@ func (w *OutboxWorker) deliverEvent(ctx context.Context, ev *domain.A2AOutboxEve
 			return false
 		}
 		if pushCfg != nil && pushCfg.AuthToken != "" {
-			if authErr := ApplyPushAuth(w.vault, pushCfg.AuthToken, req); authErr != nil {
+			if authErr := ApplyPushAuthWithAAD(w.vault, ev.TaskID, pushCfg.AuthToken, req); authErr != nil {
 				logger.WarnContext(ctx, "outbox webhook push auth decryption failed; failing delivery closed",
 					slog.String("event_id", ev.ID),
 					slog.String("task_id", ev.TaskID),

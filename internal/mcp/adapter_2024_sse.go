@@ -117,7 +117,7 @@ func (t *HTTPSSEServer2024Transport) RoundTrip(
 	if len(postBody) > 0 {
 		var syncResp JSONRPCResponse
 		if err := decodeJSONWithNumbers(postBody, &syncResp); err == nil && (syncResp.Result != nil || syncResp.Error != nil) {
-			return &syncResp, postResp.Header, nil
+			return &syncResp, SanitizeUpstreamResponseHeaders(postResp.Header), nil
 		}
 	}
 
@@ -126,7 +126,7 @@ func (t *HTTPSSEServer2024Transport) RoundTrip(
 	case <-ctx.Done():
 		return nil, nil, ctx.Err()
 	case asyncResp := <-respCh:
-		return asyncResp, postResp.Header, nil
+		return asyncResp, SanitizeUpstreamResponseHeaders(postResp.Header), nil
 	case <-time.After(30 * time.Second):
 		return nil, nil, errors.New("mcp 2024 sse: timeout waiting for response over sse stream")
 	}

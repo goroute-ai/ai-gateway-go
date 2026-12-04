@@ -538,6 +538,7 @@ func TestPostgres_MigrationLifecycle_0001_to_0042(t *testing.T) {
 		{"operator_sessions", "provider_id"},
 		{"operator_sessions", "encrypted_id_token"},
 		{"operator_sessions", "encrypted_id_token_dek"},
+		{"mcp_servers", "allowed_client_headers"},
 	}
 	for _, tc := range expectedCols {
 		var exists bool
@@ -550,7 +551,7 @@ func TestPostgres_MigrationLifecycle_0001_to_0042(t *testing.T) {
 		}
 	}
 
-	for _, idx := range []string{"idx_users_org_issuer_subject", "idx_users_org_scim_external_id"} {
+	for _, idx := range []string{"idx_users_org_issuer_subject", "idx_users_org_scim_external_id", "idx_users_org_lower_email"} {
 		var exists bool
 		if err := pool.QueryRow(ctx, `
 			SELECT EXISTS (
@@ -560,7 +561,7 @@ func TestPostgres_MigrationLifecycle_0001_to_0042(t *testing.T) {
 		}
 	}
 
-	// Exercise reverse down migrations from latest (0049) down through 0022.
+	// Exercise reverse down migrations from latest (0051) down through 0022.
 	entries, err := os.ReadDir(migrationsDir)
 	if err != nil {
 		t.Fatalf("read migrations dir: %v", err)
@@ -573,8 +574,8 @@ func TestPostgres_MigrationLifecycle_0001_to_0042(t *testing.T) {
 		}
 	}
 	sort.Sort(sort.Reverse(sort.StringSlice(waveDowns)))
-	if len(waveDowns) != 29 {
-		t.Fatalf("expected 29 down migrations for 0022..0050, got %d: %v", len(waveDowns), waveDowns)
+	if len(waveDowns) != 30 {
+		t.Fatalf("expected 30 down migrations for 0022..0051, got %d: %v", len(waveDowns), waveDowns)
 	}
 	for _, tbl := range []string{"auth_invalidation_events", "auth_invalidation_cursors", "stream_accounting_sessions"} {
 		var exists bool
@@ -781,5 +782,113 @@ func TestPostgres_MigrationLifecycle_0001_to_0042(t *testing.T) {
 	}
 	if err := RunMigrationsDir(ctx, pool, migrationsDir); err != nil {
 		t.Fatalf("RunMigrationsDir reapply 0044 failed: %v", err)
+	}
+}
+
+func TestPostgres_Migration0051_UpgradeAndRollbackConflictPreflight(t *testing.T) {
+	ctx := context.Background()
+	pool, err := NewPostgresPool(ctx, livePostgresDSN())
+	if err != nil {
+		if os.Getenv("GATEWAY_REQUIRE_LIVE_DEPS") == "1" {
+			t.Fatalf("GATEWAY_REQUIRE_LIVE_DEPS=1 set, but PostgreSQL unreachable: %v", err)
+		}
+		t.Skipf("skipping live PostgreSQL migration 0051 test: %v", err)
+	}
+	defer pool.Close()
+
+	if _, err := pool.Exec(ctx, `DROP SCHEMA public CASCADE; CREATE SCHEMA public;`); err != nil {
+		t.Fatalf("reset schema: %v", err)
+	}
+
+	migrationsDir := filepath.Join("..", "..", "migrations")
+	entries, err := os.ReadDir(migrationsDir)
+	if err != nil {
+		t.Fatalf("read migrations dir: %v", err)
+	}
+	var pre0051 []string
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".up.sql") && e.Name() < "0051_" {
+			pre0051 = append(pre0051, filepath.Join(migrationsDir, e.Name()))
+		}
+	}
+	sort.Strings(pre0051)
+	for _, file := range pre0051 {
+		if err := RunMigrations(ctx, pool, file); err != nil {
+			t.Fatalf("apply %s: %v", file, err)
+		}
+	}
+
+	// Pre-0051 schema allowed case-differing emails in the same org because users_email_key was case-sensitive.
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO organizations (id, name, slug) VALUES ('org-m51-a', 'Mig51 A', 'org-m51-a'), ('org-m51-b', 'Mig51 B', 'org-m51-b');
+		INSERT INTO users (id, org_id, email, name) VALUES
+			('usr-m51-a1', 'org-m51-a', 'Alice@m51.example', 'Alice Upper'),
+			('usr-m51-a2', 'org-m51-a', 'alice@m51.example', 'Alice Lower');
+	`); err != nil {
+		t.Fatalf("seed pre-0051 duplicate case-insensitive emails: %v", err)
+	}
+
+	// Upgrade to 0051 must fail closed with descriptive error when case-insensitive duplicates exist in one org.
+	if err := RunMigrationsDir(ctx, pool, migrationsDir); err == nil {
+		t.Fatal("expected migration 0051 upgrade to abort on within-org case-insensitive email duplicate")
+	} else if !strings.Contains(err.Error(), "duplicate case-insensitive (org_id, LOWER(email))") {
+		t.Fatalf("unexpected 0051 upgrade conflict error: %v", err)
+	}
+
+	// Resolve within-org duplicate and upgrade cleanly.
+	if _, err := pool.Exec(ctx, `UPDATE users SET email = 'alice2@m51.example' WHERE id = 'usr-m51-a2'`); err != nil {
+		t.Fatalf("resolve within-org email duplicate: %v", err)
+	}
+	if err := RunMigrationsDir(ctx, pool, migrationsDir); err != nil {
+		t.Fatalf("upgrade to 0051 after resolving within-org duplicate: %v", err)
+	}
+
+	// Post-0051: same email and same JWT mapping tuple succeed across distinct orgs.
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO users (id, org_id, email, name) VALUES ('usr-m51-b1', 'org-m51-b', 'Alice@m51.example', 'Org B Alice');
+		INSERT INTO virtual_keys (id, key_prefix, key_hash, name, org_id) VALUES
+			('vk-m51-a', 'sk-gw-m51a', 'hash-m51-a', 'M51 A', 'org-m51-a'),
+			('vk-m51-b', 'sk-gw-m51b', 'hash-m51-b', 'M51 B', 'org-m51-b');
+		INSERT INTO jwt_key_mappings (id, org_id, issuer, claim_name, claim_value, virtual_key_id) VALUES
+			('jkm-m51-a', 'org-m51-a', 'https://idp.m51.example', 'groups', 'eng', 'vk-m51-a'),
+			('jkm-m51-b', 'org-m51-b', 'https://idp.m51.example', 'groups', 'eng', 'vk-m51-b');
+	`); err != nil {
+		t.Fatalf("insert cross-org shared email and jwt mapping post-0051: %v", err)
+	}
+
+	downSQL, err := os.ReadFile(filepath.Join(migrationsDir, "0051_identity_tenant_and_mcp_hardening.down.sql"))
+	if err != nil {
+		t.Fatalf("read 0051 down migration: %v", err)
+	}
+
+	// Rollback must abort first on cross-org duplicate jwt_key_mappings.
+	if _, err := pool.Exec(ctx, string(downSQL)); err == nil {
+		t.Fatal("expected 0051 rollback to abort on duplicate cross-org jwt_key_mappings")
+	} else if !strings.Contains(err.Error(), "duplicate cross-org jwt_key_mappings") {
+		t.Fatalf("unexpected 0051 mapping rollback error: %v", err)
+	}
+
+	// Resolve mapping conflict; rollback must still abort on cross-org duplicate users.email.
+	if _, err := pool.Exec(ctx, `DELETE FROM jwt_key_mappings WHERE id = 'jkm-m51-b'`); err != nil {
+		t.Fatalf("resolve mapping conflict: %v", err)
+	}
+	if _, err := pool.Exec(ctx, string(downSQL)); err == nil {
+		t.Fatal("expected 0051 rollback to abort on duplicate cross-org users.email")
+	} else if !strings.Contains(err.Error(), "duplicate cross-org users.email") {
+		t.Fatalf("unexpected 0051 user email rollback error: %v", err)
+	}
+
+	// Resolve email conflict; rollback and reapply must succeed cleanly.
+	if _, err := pool.Exec(ctx, `DELETE FROM users WHERE id = 'usr-m51-b1'`); err != nil {
+		t.Fatalf("resolve cross-org email conflict: %v", err)
+	}
+	if _, err := pool.Exec(ctx, string(downSQL)); err != nil {
+		t.Fatalf("expected 0051 rollback to succeed once conflicts resolved: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `DELETE FROM schema_migrations WHERE filename = '0051_identity_tenant_and_mcp_hardening.up.sql'`); err != nil {
+		t.Fatalf("delete 0051 schema_migrations row: %v", err)
+	}
+	if err := RunMigrationsDir(ctx, pool, migrationsDir); err != nil {
+		t.Fatalf("reapply 0051 after clean rollback: %v", err)
 	}
 }

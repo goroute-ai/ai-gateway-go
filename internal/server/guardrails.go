@@ -53,7 +53,7 @@ func (s *GatewayServer) GuardrailPipeline() *guardrails.Pipeline {
 			if def == nil || strings.TrimSpace(def.EncryptedSecrets) == "" {
 				return nil, nil
 			}
-			plain, err := s.vault.DecryptString(def.EncryptedSecrets, def.EncryptedDEK)
+			plain, err := s.vault.DecryptStringWithAAD(def.EncryptedSecrets, def.EncryptedDEK, auth.BuildVaultAAD("guardrail_definitions", "encrypted_secrets", def.OrgID, def.ID))
 			if err != nil {
 				return nil, err
 			}

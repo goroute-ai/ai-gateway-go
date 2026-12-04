@@ -232,6 +232,14 @@ func (s *Service) rotateVirtualKeyWithGraceAt(ctx context.Context, id string, gr
 	if err != nil {
 		return nil, err
 	}
+	if existing == nil || !existing.IsActive || existing.RevokedAt != nil {
+		return nil, &domain.GatewayError{
+			StatusCode: http.StatusConflict,
+			Type:       domain.ErrorTypeInvalidRequest,
+			Code:       "key_revoked",
+			Message:    "Cannot rotate a revoked or inactive virtual key; unblock the key explicitly first",
+		}
+	}
 
 	now = now.UTC()
 
@@ -251,8 +259,9 @@ func (s *Service) rotateVirtualKeyWithGraceAt(ctx context.Context, id string, gr
 		if s.vault == nil {
 			return nil, fmt.Errorf("vault is required to stage scheduled virtual key rotation")
 		}
+		stagedAAD := BuildVaultAAD("virtual_keys", "staged_encrypted_raw_key", existing.OrgID, existing.ID)
 		if existing.StagedKeyHash != "" && existing.StagedEncryptedRawKey != "" && existing.StagedKeyDEK != "" {
-			rawKey, err = s.vault.DecryptString(existing.StagedEncryptedRawKey, existing.StagedKeyDEK)
+			rawKey, err = s.vault.DecryptStringWithAAD(existing.StagedEncryptedRawKey, existing.StagedKeyDEK, stagedAAD)
 			if err != nil {
 				return nil, fmt.Errorf("decrypt staged virtual key replacement: %w", err)
 			}
@@ -266,7 +275,7 @@ func (s *Service) rotateVirtualKeyWithGraceAt(ctx context.Context, id string, gr
 			if err != nil {
 				return nil, err
 			}
-			encRaw, dekHex, encErr := s.vault.EncryptString(rawKey)
+			encRaw, dekHex, encErr := s.vault.EncryptStringWithAAD(rawKey, stagedAAD)
 			if encErr != nil {
 				return nil, fmt.Errorf("encrypt staged virtual key replacement: %w", encErr)
 			}
@@ -668,7 +677,7 @@ func (m *KeyRotationManager) RunOnce(ctx context.Context) (KeyRotationSweepResul
 	}
 
 	for _, vk := range dueKeys {
-		if vk == nil || !vk.IsActive || vk.RotationIntervalSec <= 0 || vk.KeyRotationAt == nil {
+		if vk == nil || !vk.IsActive || vk.RevokedAt != nil || vk.RotationIntervalSec <= 0 || vk.KeyRotationAt == nil {
 			continue
 		}
 		if vk.KeyRotationAt.UTC().After(now) {
@@ -698,6 +707,14 @@ func (m *KeyRotationManager) RunOnce(ctx context.Context) (KeyRotationSweepResul
 		}
 		rotated, rotErr := m.authSvc.rotateVirtualKeyWithGraceAt(ctx, vk.ID, m.gracePeriod, now, deliverFn)
 		if rotErr != nil {
+			var gwErr *domain.GatewayError
+			if errors.As(rotErr, &gwErr) && gwErr.Code == "key_revoked" {
+				slog.InfoContext(ctx, "auth: skipping scheduled rotation for concurrently revoked virtual key",
+					"virtual_key_id", vk.ID,
+					"org_id", vk.OrgID,
+				)
+				continue
+			}
 			slog.WarnContext(ctx, "auth: scheduled virtual key auto-rotation failed",
 				"virtual_key_id", vk.ID,
 				"org_id", vk.OrgID,

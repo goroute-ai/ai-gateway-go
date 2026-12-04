@@ -149,22 +149,26 @@ func TestE2E_Auth_MultiIssuerOIDCDiscoveryAlgorithmsAndStaleJWKS(t *testing.T) {
 	var orgID string
 	cluster := setupConfigurableDualNodeCluster(t, func(cfg *config.Config) {
 		cfg.Auth.EnableDataPlaneJWT = true
+		jitRequireMembership := false
+		cfg.Auth.JITRequireMembership = &jitRequireMembership
 		cfg.Auth.OIDCIssuers = []config.OIDCIssuerConfig{
 			{
-				Issuer:       idp.IssuerA(),
-				Audience:     "goroute-e2e",
-				DiscoveryURL: idp.IssuerA() + "/.well-known/openid-configuration",
-				Algorithms:   []string{"RS256", "RS384", "RS512", "PS256", "ES256", "ES384", "EdDSA"},
-				AutoRegister: true,
-				DefaultRole:  "developer",
+				Issuer:        idp.IssuerA(),
+				Audience:      "goroute-e2e",
+				DiscoveryURL:  idp.IssuerA() + "/.well-known/openid-configuration",
+				Algorithms:    []string{"RS256", "RS384", "RS512", "PS256", "ES256", "ES384", "EdDSA"},
+				AutoRegister:  true,
+				AllowOrgClaim: true,
+				DefaultRole:   "developer",
 			},
 			{
-				Issuer:       idp.IssuerB(),
-				Audience:     "goroute-e2e",
-				DiscoveryURL: idp.IssuerB() + "/.well-known/openid-configuration",
-				Algorithms:   []string{"RS256"},
-				AutoRegister: true,
-				DefaultRole:  "developer",
+				Issuer:        idp.IssuerB(),
+				Audience:      "goroute-e2e",
+				DiscoveryURL:  idp.IssuerB() + "/.well-known/openid-configuration",
+				Algorithms:    []string{"RS256"},
+				AutoRegister:  true,
+				AllowOrgClaim: true,
+				DefaultRole:   "developer",
 			},
 		}
 	})
@@ -264,22 +268,26 @@ func TestE2E_Auth_DataPlaneOIDC_IssuerBinding_ClaimMapping_JIT(t *testing.T) {
 
 	cluster := setupConfigurableDualNodeCluster(t, func(cfg *config.Config) {
 		cfg.Auth.EnableDataPlaneJWT = true
+		jitRequireMembership := false
+		cfg.Auth.JITRequireMembership = &jitRequireMembership
 		cfg.Auth.OIDCIssuers = []config.OIDCIssuerConfig{
 			{
-				Issuer:       idp.IssuerA(),
-				Audience:     "goroute-dp",
-				DiscoveryURL: idp.IssuerA() + "/.well-known/openid-configuration",
-				Algorithms:   []string{"RS256"},
-				AutoRegister: true,
-				DefaultRole:  "developer",
+				Issuer:        idp.IssuerA(),
+				Audience:      "goroute-dp",
+				DiscoveryURL:  idp.IssuerA() + "/.well-known/openid-configuration",
+				Algorithms:    []string{"RS256"},
+				AutoRegister:  true,
+				AllowOrgClaim: true,
+				DefaultRole:   "developer",
 			},
 			{
-				Issuer:       idp.IssuerB(),
-				Audience:     "goroute-dp",
-				DiscoveryURL: idp.IssuerB() + "/.well-known/openid-configuration",
-				Algorithms:   []string{"RS256"},
-				AutoRegister: true,
-				DefaultRole:  "developer",
+				Issuer:        idp.IssuerB(),
+				Audience:      "goroute-dp",
+				DiscoveryURL:  idp.IssuerB() + "/.well-known/openid-configuration",
+				Algorithms:    []string{"RS256"},
+				AutoRegister:  true,
+				AllowOrgClaim: true,
+				DefaultRole:   "developer",
 			},
 		}
 	})
@@ -365,7 +373,7 @@ func TestE2E_Auth_DataPlaneOIDC_IssuerBinding_ClaimMapping_JIT(t *testing.T) {
 		t.Fatalf("create jwt mapping (%d): %s", resp.StatusCode, string(raw))
 	}
 	mappedTok := idp.SignJWT("RS256", "kid-a-1", "JWT", map[string]any{
-		"iss": idp.IssuerA(), "sub": "mapped-sub-" + cluster.runTag, "aud": "goroute-dp",
+		"iss": idp.IssuerA(), "sub": "mapped-sub-" + cluster.runTag, "aud": "goroute-dp", "org_id": org.ID,
 		"email": "mapped-" + cluster.runTag + "@issuer-a.test", "groups": []string{"ml-prod"}, "exp": exp,
 	})
 	if r, b := cluster.c2.doJSON(http.MethodPost, "/v1/chat/completions", map[string]string{"Authorization": "Bearer " + mappedTok}, chatAllowed, nil); r.StatusCode != http.StatusOK {
@@ -410,8 +418,8 @@ func TestE2E_Auth_DataPlaneOIDC_IssuerBinding_ClaimMapping_JIT(t *testing.T) {
 	multiNoReg := setupConfigurableDualNodeCluster(t, func(cfg *config.Config) {
 		cfg.Auth.EnableDataPlaneJWT = true
 		cfg.Auth.OIDCIssuers = []config.OIDCIssuerConfig{
-			{Issuer: idp.IssuerA(), Audience: "goroute-dp", DiscoveryURL: idp.IssuerA() + "/.well-known/openid-configuration", Algorithms: []string{"RS256"}, AutoRegister: false},
-			{Issuer: idp.IssuerB(), Audience: "goroute-dp", DiscoveryURL: idp.IssuerB() + "/.well-known/openid-configuration", Algorithms: []string{"RS256"}, AutoRegister: false},
+			{Issuer: idp.IssuerA(), Audience: "goroute-dp", DiscoveryURL: idp.IssuerA() + "/.well-known/openid-configuration", Algorithms: []string{"RS256"}, AutoRegister: false, AllowOrgClaim: true, AllowedOrgIDs: []string{org.ID}},
+			{Issuer: idp.IssuerB(), Audience: "goroute-dp", DiscoveryURL: idp.IssuerB() + "/.well-known/openid-configuration", Algorithms: []string{"RS256"}, AutoRegister: false, AllowOrgClaim: true, AllowedOrgIDs: []string{org.ID}},
 		}
 	})
 	if r, b := multiNoReg.c1.doJSON(http.MethodPost, "/v1/chat/completions", map[string]string{"Authorization": "Bearer " + legacyTokA}, chatAllowed, nil); r.StatusCode != http.StatusUnauthorized {
@@ -421,7 +429,7 @@ func TestE2E_Auth_DataPlaneOIDC_IssuerBinding_ClaimMapping_JIT(t *testing.T) {
 	singleCluster := setupConfigurableDualNodeCluster(t, func(cfg *config.Config) {
 		cfg.Auth.EnableDataPlaneJWT = true
 		cfg.Auth.OIDCIssuers = []config.OIDCIssuerConfig{
-			{Issuer: idp.IssuerA(), Audience: "goroute-dp", DiscoveryURL: idp.IssuerA() + "/.well-known/openid-configuration", Algorithms: []string{"RS256"}, AutoRegister: false},
+			{Issuer: idp.IssuerA(), Audience: "goroute-dp", DiscoveryURL: idp.IssuerA() + "/.well-known/openid-configuration", Algorithms: []string{"RS256"}, AutoRegister: false, AllowOrgClaim: true, AllowedOrgIDs: []string{org.ID}},
 		}
 	})
 	if r, b := singleCluster.c1.doJSON(http.MethodPost, "/v1/chat/completions", map[string]string{"Authorization": "Bearer " + legacyTokA}, chatAllowed, nil); r.StatusCode != http.StatusOK {
@@ -435,6 +443,8 @@ func TestE2E_Auth_RFC7662IntrospectionUserInfoAndCache(t *testing.T) {
 
 	orgIDContainer := ""
 	cluster := setupConfigurableDualNodeCluster(t, func(cfg *config.Config) {
+		jitRequireMembership := false
+		cfg.Auth.JITRequireMembership = &jitRequireMembership
 		cfg.Auth.Introspection = config.IntrospectionConfig{
 			TokenInfoEndpoint: idp.IntrospectURL(),
 			ClientID:          "gw-client",
@@ -442,6 +452,7 @@ func TestE2E_Auth_RFC7662IntrospectionUserInfoAndCache(t *testing.T) {
 			Mode:              "introspect",
 			CacheTTL:          60 * time.Second,
 			AutoRegister:      true,
+			AllowOrgClaim:     true,
 			DefaultRole:       "developer",
 		}
 	})
@@ -492,6 +503,9 @@ func TestE2E_Auth_RFC7662IntrospectionUserInfoAndCache(t *testing.T) {
 			Mode:              "userinfo",
 			CacheTTL:          30 * time.Second,
 			AutoRegister:      true,
+			DefaultOrgID:      orgIDContainer,
+			AllowedOrgIDs:     []string{orgIDContainer},
+			AllowOrgClaim:     true,
 			DefaultRole:       "developer",
 		}
 	})

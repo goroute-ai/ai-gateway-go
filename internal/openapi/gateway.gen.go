@@ -2142,19 +2142,21 @@ type AdminJWTKeyMappingCreateRequest struct {
 
 // AdminMCPServerCreateRequest defines model for AdminMCPServerCreateRequest.
 type AdminMCPServerCreateRequest struct {
-	Args            *[]string                                   `json:"args,omitempty"`
-	AuthToken       *string                                     `json:"auth_token,omitempty"`
-	AuthType        *string                                     `json:"auth_type,omitempty"`
-	Command         *string                                     `json:"command,omitempty"`
-	EndpointUrl     *string                                     `json:"endpoint_url,omitempty"`
-	Env             *map[string]string                          `json:"env,omitempty"`
-	Headers         *map[string]string                          `json:"headers,omitempty"`
-	Name            string                                      `json:"name"`
-	OrgId           *string                                     `json:"org_id,omitempty"`
-	ProtocolVersion *AdminMCPServerCreateRequestProtocolVersion `json:"protocol_version,omitempty"`
-	Slug            string                                      `json:"slug"`
-	Transport       *AdminMCPServerCreateRequestTransport       `json:"transport,omitempty"`
-	TransportType   *AdminMCPServerCreateRequestTransportType   `json:"transport_type,omitempty"`
+	AllowedClientHeaders *[]string                                   `json:"allowed_client_headers,omitempty"`
+	Args                 *[]string                                   `json:"args,omitempty"`
+	AuthToken            *string                                     `json:"auth_token,omitempty"`
+	AuthType             *string                                     `json:"auth_type,omitempty"`
+	Command              *string                                     `json:"command,omitempty"`
+	EndpointUrl          *string                                     `json:"endpoint_url,omitempty"`
+	Env                  *map[string]string                          `json:"env,omitempty"`
+	Headers              *map[string]string                          `json:"headers,omitempty"`
+	Name                 string                                      `json:"name"`
+	OrgId                *string                                     `json:"org_id,omitempty"`
+	ProtocolVersion      *AdminMCPServerCreateRequestProtocolVersion `json:"protocol_version,omitempty"`
+	Slug                 string                                      `json:"slug"`
+	StaticHeaders        *map[string]string                          `json:"static_headers,omitempty"`
+	Transport            *AdminMCPServerCreateRequestTransport       `json:"transport,omitempty"`
+	TransportType        *AdminMCPServerCreateRequestTransportType   `json:"transport_type,omitempty"`
 }
 
 // AdminMCPServerCreateRequestProtocolVersion defines model for AdminMCPServerCreateRequest.ProtocolVersion.

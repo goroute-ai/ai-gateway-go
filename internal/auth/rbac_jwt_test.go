@@ -296,7 +296,9 @@ func TestAuthenticateOperatorAndAuthorizeAdminAction(t *testing.T) {
 
 	idp := newTestOIDCIssuer(t)
 	svc := auth.NewService(repo, nil, "sk-gw-master-admin-test", time.Minute, time.Minute)
-	svc.SetJWTVerifier(auth.NewJWTVerifier(idp.JWTConfig("ai-gateway")))
+	jwtCfg := idp.JWTConfig("ai-gateway")
+	jwtCfg.DefaultOrgID = "org_a"
+	svc.SetJWTVerifier(auth.NewJWTVerifier(jwtCfg))
 
 	// 1. MasterAdminKey -> platform_admin
 	opMaster, err := svc.AuthenticateOperator(ctx, "sk-gw-master-admin-test")

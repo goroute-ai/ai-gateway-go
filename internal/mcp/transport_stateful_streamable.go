@@ -117,9 +117,13 @@ func (a *StatefulStreamableTransport) RoundTrip(
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "application/json, text/event-stream")
 
-	for k, v := range clientHeaders {
-		if strings.HasPrefix(strings.ToLower(k), "mcp-") {
-			httpReq.Header[k] = v
+	for k, vals := range clientHeaders {
+		lower := strings.ToLower(strings.TrimSpace(k))
+		if !strings.HasPrefix(lower, "mcp-") || lower == "mcp-session-id" || lower == "mcp-protocol-version" {
+			continue
+		}
+		if len(vals) > 0 && !containsHeaderControlChars(vals[0]) {
+			httpReq.Header.Set(k, vals[0])
 		}
 	}
 	targetVersion := strings.TrimSpace(server.ProtocolVersion)
@@ -146,7 +150,7 @@ func (a *StatefulStreamableTransport) RoundTrip(
 		if gwSessionID != "" {
 			_ = a.deleteSession(ctx, gwSessionID)
 		}
-		return nil, resp.Header, &JSONRPCError{
+		return nil, nil, &JSONRPCError{
 			Code:    CodeSessionExpired,
 			Message: "session_expired: upstream MCP server reported session expired (404/410). Please re-initialize.",
 		}
@@ -154,10 +158,14 @@ func (a *StatefulStreamableTransport) RoundTrip(
 
 	jsonResp, rpcErr := parseMCPHTTPResponse(resp)
 	if rpcErr != nil {
-		return nil, resp.Header, rpcErr
+		return nil, nil, rpcErr
 	}
 
-	upstreamSessID := resp.Header.Get("Mcp-Session-Id")
+	outHeaders := SanitizeUpstreamResponseHeaders(resp.Header)
+	if outHeaders != nil {
+		outHeaders.Del("Mcp-Session-Id")
+	}
+	upstreamSessID := strings.TrimSpace(resp.Header.Get("Mcp-Session-Id"))
 	if upstreamSessID != "" {
 		newGWSessID := "mcp_sess_" + uuid.NewString()
 		principalDigest := ""
@@ -173,10 +181,13 @@ func (a *StatefulStreamableTransport) RoundTrip(
 			ExpiresAt:           time.Now().UTC().Add(a.sessionTTL),
 		}
 		_ = a.saveSession(ctx, newSession)
-		resp.Header.Set("Mcp-Session-Id", newGWSessID)
+		if outHeaders == nil {
+			outHeaders = make(http.Header)
+		}
+		outHeaders.Set("Mcp-Session-Id", newGWSessID)
 	}
 
-	return jsonResp, resp.Header, nil
+	return jsonResp, outHeaders, nil
 }
 
 func (a *StatefulStreamableTransport) getSession(ctx context.Context, serverID, gwSessionID string) (*StatefulMCPSession, error) {

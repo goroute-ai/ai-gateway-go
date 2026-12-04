@@ -871,7 +871,7 @@ func loadKEKMCPServersTx(ctx context.Context, tx pgx.Tx) ([]*domain.MCPServer, e
 	rows, err := tx.Query(ctx, `
 		SELECT id, org_id, name, slug, protocol_version, transport_type, endpoint_url,
 		       config_version, auth_type, encrypted_auth_secret, encrypted_auth_dek,
-		       static_headers, oauth2_endpoint, oauth2_client_id, oauth2_scopes,
+		       static_headers, COALESCE(allowed_client_headers, '{}'), oauth2_endpoint, oauth2_client_id, oauth2_scopes,
 		       pinned_tool_hash, rpm_limit, is_active, created_at, updated_at
 		FROM mcp_servers WHERE encrypted_auth_dek <> '' ORDER BY id ASC FOR UPDATE`)
 	if err != nil {
@@ -885,7 +885,7 @@ func loadKEKMCPServersTx(ctx context.Context, tx pgx.Tx) ([]*domain.MCPServer, e
 		if sErr := rows.Scan(
 			&s.ID, &s.OrgID, &s.Name, &s.Slug, &s.ProtocolVersion, &s.TransportType, &s.EndpointURL,
 			&s.ConfigVersion, &s.AuthType, &s.EncryptedAuthSecret, &s.EncryptedAuthDEK,
-			&headersJSON, &s.OAuth2Endpoint, &s.OAuth2ClientID, &s.OAuth2Scopes,
+			&headersJSON, &s.AllowedClientHeaders, &s.OAuth2Endpoint, &s.OAuth2ClientID, &s.OAuth2Scopes,
 			&s.PinnedToolHash, &s.RPMLimit, &s.IsActive, &s.CreatedAt, &s.UpdatedAt,
 		); sErr != nil {
 			return nil, sErr
@@ -1035,27 +1035,27 @@ func applyKEKRotationBatchTx(ctx context.Context, tx pgx.Tx, updated KEKRotation
 	if summary.CredentialsRewrapped, err = updateKEKCredentialsTx(ctx, tx, updated.Credentials); err != nil {
 		return summary, err
 	}
-	if summary.MCPServersRewrapped, err = updateKEKStringDEKsTx(ctx, tx, `UPDATE mcp_servers SET encrypted_auth_dek = $2, config_version = config_version + 1, updated_at = NOW() WHERE id = $1`, updated.MCPServers, func(s *domain.MCPServer) (string, string) {
+	if summary.MCPServersRewrapped, err = updateKEKStringEnvelopeTx(ctx, tx, `UPDATE mcp_servers SET encrypted_auth_secret = $2, encrypted_auth_dek = $3, config_version = config_version + 1, updated_at = NOW() WHERE id = $1`, updated.MCPServers, func(s *domain.MCPServer) (string, string, string) {
 		if s == nil {
-			return "", ""
+			return "", "", ""
 		}
-		return s.ID, s.EncryptedAuthDEK
+		return s.ID, s.EncryptedAuthSecret, s.EncryptedAuthDEK
 	}); err != nil {
 		return summary, err
 	}
-	if summary.A2AAgentsRewrapped, err = updateKEKStringDEKsTx(ctx, tx, `UPDATE a2a_agents SET encrypted_auth_dek = $2, updated_at = NOW() WHERE id = $1`, updated.A2AAgents, func(a *domain.A2AAgent) (string, string) {
+	if summary.A2AAgentsRewrapped, err = updateKEKStringEnvelopeTx(ctx, tx, `UPDATE a2a_agents SET encrypted_auth_secret = $2, encrypted_auth_dek = $3, updated_at = NOW() WHERE id = $1`, updated.A2AAgents, func(a *domain.A2AAgent) (string, string, string) {
 		if a == nil {
-			return "", ""
+			return "", "", ""
 		}
-		return a.ID, a.EncryptedAuthDEK
+		return a.ID, a.EncryptedAuthSecret, a.EncryptedAuthDEK
 	}); err != nil {
 		return summary, err
 	}
-	if summary.GuardrailsRewrapped, err = updateKEKStringDEKsTx(ctx, tx, `UPDATE guardrail_definitions SET encrypted_dek = $2, updated_at = NOW() WHERE id = $1`, updated.Guardrails, func(g *domain.GuardrailDefinition) (string, string) {
+	if summary.GuardrailsRewrapped, err = updateKEKStringEnvelopeTx(ctx, tx, `UPDATE guardrail_definitions SET encrypted_secrets = $2, encrypted_dek = $3, updated_at = NOW() WHERE id = $1`, updated.Guardrails, func(g *domain.GuardrailDefinition) (string, string, string) {
 		if g == nil {
-			return "", ""
+			return "", "", ""
 		}
-		return g.ID, g.EncryptedDEK
+		return g.ID, g.EncryptedSecrets, g.EncryptedDEK
 	}); err != nil {
 		return summary, err
 	}
@@ -1067,27 +1067,27 @@ func applyKEKRotationBatchTx(ctx context.Context, tx pgx.Tx, updated KEKRotation
 
 func applyKEKRotationSessionsAndStateTx(ctx context.Context, tx pgx.Tx, updated KEKRotationBatch, summary *KEKRotationSummary) error {
 	var err error
-	if summary.StagedVirtualKeysRewrapped, err = updateKEKStringDEKsTx(ctx, tx, `UPDATE virtual_keys SET staged_key_dek = $2, updated_at = NOW() WHERE id = $1`, updated.StagedVirtualKeys, func(vk *domain.VirtualKey) (string, string) {
+	if summary.StagedVirtualKeysRewrapped, err = updateKEKStringEnvelopeTx(ctx, tx, `UPDATE virtual_keys SET staged_encrypted_raw_key = $2, staged_key_dek = $3, updated_at = NOW() WHERE id = $1`, updated.StagedVirtualKeys, func(vk *domain.VirtualKey) (string, string, string) {
 		if vk == nil {
-			return "", ""
+			return "", "", ""
 		}
-		return vk.ID, vk.StagedKeyDEK
+		return vk.ID, vk.StagedEncryptedRawKey, vk.StagedKeyDEK
 	}); err != nil {
 		return err
 	}
-	if summary.OperatorSessionsRewrapped, err = updateKEKStringDEKsTx(ctx, tx, `UPDATE operator_sessions SET encrypted_id_token_dek = $2 WHERE id = $1`, updated.OperatorSessions, func(s *domain.OperatorSession) (string, string) {
+	if summary.OperatorSessionsRewrapped, err = updateKEKStringEnvelopeTx(ctx, tx, `UPDATE operator_sessions SET encrypted_id_token = $2, encrypted_id_token_dek = $3 WHERE id = $1`, updated.OperatorSessions, func(s *domain.OperatorSession) (string, string, string) {
 		if s == nil {
-			return "", ""
+			return "", "", ""
 		}
-		return s.ID, s.EncryptedIDTokenDEK
+		return s.ID, s.EncryptedIDToken, s.EncryptedIDTokenDEK
 	}); err != nil {
 		return err
 	}
-	if summary.MCPUserCredsRewrapped, err = updateKEKStringDEKsTx(ctx, tx, `UPDATE mcp_user_credentials SET encrypted_dek = $2, updated_at = NOW() WHERE id = $1`, updated.MCPUserCreds, func(c *domain.MCPUserCredential) (string, string) {
+	if summary.MCPUserCredsRewrapped, err = updateKEKStringEnvelopeTx(ctx, tx, `UPDATE mcp_user_credentials SET encrypted_token = $2, encrypted_dek = $3, updated_at = NOW() WHERE id = $1`, updated.MCPUserCreds, func(c *domain.MCPUserCredential) (string, string, string) {
 		if c == nil {
-			return "", ""
+			return "", "", ""
 		}
-		return c.ID, c.EncryptedDEK
+		return c.ID, c.EncryptedToken, c.EncryptedDEK
 	}); err != nil {
 		return err
 	}
@@ -1136,10 +1136,25 @@ func updateKEKCredentialsTx(ctx context.Context, tx pgx.Tx, creds []*domain.Prov
 		}
 		if _, err := tx.Exec(ctx, `
 			UPDATE provider_credentials
-			SET encrypted_dek = $2, dek_nonce = $3, key_version = $4, last_rotated_at = $5, updated_at = NOW()
+			SET encrypted_api_key = $2, data_nonce = $3, encrypted_dek = $4, dek_nonce = $5, key_version = $6, last_rotated_at = $7, updated_at = NOW()
 			WHERE id = $1`,
-			c.ID, c.EncryptedDEK, c.DEKNonce, kv, c.LastRotatedAt,
+			c.ID, c.EncryptedAPIKey, c.DataNonce, c.EncryptedDEK, c.DEKNonce, kv, c.LastRotatedAt,
 		); err != nil {
+			return count, err
+		}
+		count++
+	}
+	return count, nil
+}
+
+func updateKEKStringEnvelopeTx[T any](ctx context.Context, tx pgx.Tx, query string, items []T, extract func(T) (string, string, string)) (int, error) {
+	count := 0
+	for _, item := range items {
+		id, cipherVal, dekVal := extract(item)
+		if id == "" {
+			continue
+		}
+		if _, err := tx.Exec(ctx, query, id, cipherVal, dekVal); err != nil {
 			return count, err
 		}
 		count++
@@ -1212,6 +1227,7 @@ func (p *PostgresRepository) syncKEKSessionsAndStateToMem(ctx context.Context, u
 		if sess != nil && sess.ID != "" {
 			if existing, ok := p.mem.operatorSessions[sess.ID]; ok {
 				cp := cloneOperatorSession(existing)
+				cp.EncryptedIDToken = sess.EncryptedIDToken
 				cp.EncryptedIDTokenDEK = sess.EncryptedIDTokenDEK
 				p.mem.operatorSessions[sess.ID] = cp
 			}
@@ -1493,9 +1509,10 @@ func (p *PostgresRepository) CreateUser(ctx context.Context, user *domain.User) 
 		user.MaxBudgetMicros, user.TempBudgetIncreaseMicros, user.TempBudgetExpiresAt, user.SoftBudgetMicros, user.ThrottleOnBudgetExceeded, marshalBudgetFallbacks(user.BudgetFallbacks), user.SpentMicros, string(user.BudgetResetPeriod), user.BudgetResetAt,
 		user.RPMLimit, user.TPMLimit, user.MaxConcurrentRequests, user.BatchEnqueuedTokenLimit, user.IsActive,
 	); err != nil {
-		return err
+		return mapUniqueViolation(err, "user")
 	}
-	return p.mem.CreateUser(ctx, user)
+	_ = p.mem.CreateUser(ctx, user)
+	return nil
 }
 
 func (p *PostgresRepository) UpdateUser(ctx context.Context, user *domain.User) error {
@@ -1533,7 +1550,7 @@ func (p *PostgresRepository) UpdateUser(ctx context.Context, user *domain.User) 
 			if errors.Is(err, pgx.ErrNoRows) {
 				return fmt.Errorf("user %q %w", user.ID, ErrNotFound)
 			}
-			return err
+			return mapUniqueViolation(err, "user")
 		}
 		if user.OrgID == "" {
 			user.OrgID = userOrgID
@@ -1574,14 +1591,29 @@ func (p *PostgresRepository) GetUser(ctx context.Context, id string) (*domain.Us
 }
 
 func (p *PostgresRepository) GetUserByOIDCSubject(ctx context.Context, subject string) (*domain.User, error) {
+	subject = strings.TrimSpace(subject)
 	if subject == "" {
-		return nil, fmt.Errorf("user with oidc_subject %q not found", subject)
+		return nil, fmt.Errorf("user with oidc_subject %q %w", subject, ErrNotFound)
 	}
-	u, err := scanUser(p.pool.QueryRow(ctx, `SELECT `+userSelectCols+` FROM users WHERE oidc_subject = $1 LIMIT 1`, subject))
-	if err != nil {
+	if p.pool == nil {
 		return p.mem.GetUserByOIDCSubject(ctx, subject)
 	}
-	return u, nil
+	rows, err := p.pool.Query(ctx, `SELECT `+userSelectCols+` FROM users WHERE oidc_subject = $1 LIMIT 2`, subject)
+	if err != nil {
+		return nil, err
+	}
+	users, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (*domain.User, error) { return scanUser(row) })
+	if err != nil {
+		return nil, err
+	}
+	switch len(users) {
+	case 0:
+		return nil, fmt.Errorf("user with oidc_subject %q %w", subject, ErrNotFound)
+	case 1:
+		return users[0], nil
+	default:
+		return nil, fmt.Errorf("multiple users share oidc_subject: %w", ErrConflict)
+	}
 }
 
 func (p *PostgresRepository) ListUsers(ctx context.Context, orgID string) ([]*domain.User, error) {
@@ -1674,6 +1706,27 @@ func (p *PostgresRepository) GetUserByOIDCIdentity(ctx context.Context, orgID, i
 	}
 }
 
+func (p *PostgresRepository) GetUserByOrgAndEmail(ctx context.Context, orgID, email string) (*domain.User, error) {
+	orgID = strings.TrimSpace(orgID)
+	email = strings.TrimSpace(email)
+	if orgID == "" || email == "" {
+		return nil, fmt.Errorf("user with org_id %q and email %q %w", orgID, email, ErrNotFound)
+	}
+	if p.pool == nil {
+		return p.mem.GetUserByOrgAndEmail(ctx, orgID, email)
+	}
+	u, err := scanUser(p.pool.QueryRow(ctx, `SELECT `+userSelectCols+` FROM users WHERE org_id = $1 AND LOWER(email) = LOWER($2) LIMIT 1`, orgID, email))
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, fmt.Errorf("user with org_id %q and email %q %w", orgID, email, ErrNotFound)
+		}
+		return nil, err
+	}
+	_ = p.mem.CreateUser(ctx, u)
+	return u, nil
+}
+
+// Deprecated: Use GetUserByOrgAndEmail for tenant-scoped lookups.
 func (p *PostgresRepository) GetUserByEmail(ctx context.Context, email string) (*domain.User, error) {
 	email = strings.TrimSpace(email)
 	if email == "" {
@@ -1682,15 +1735,23 @@ func (p *PostgresRepository) GetUserByEmail(ctx context.Context, email string) (
 	if p.pool == nil {
 		return p.mem.GetUserByEmail(ctx, email)
 	}
-	u, err := scanUser(p.pool.QueryRow(ctx, `SELECT `+userSelectCols+` FROM users WHERE LOWER(email) = LOWER($1) LIMIT 1`, email))
+	rows, err := p.pool.Query(ctx, `SELECT `+userSelectCols+` FROM users WHERE LOWER(email) = LOWER($1) LIMIT 2`, email)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, fmt.Errorf("user with email %q %w", email, ErrNotFound)
-		}
 		return nil, err
 	}
-	_ = p.mem.CreateUser(ctx, u)
-	return u, nil
+	users, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (*domain.User, error) { return scanUser(row) })
+	if err != nil {
+		return nil, err
+	}
+	switch len(users) {
+	case 0:
+		return nil, fmt.Errorf("user with email %q %w", email, ErrNotFound)
+	case 1:
+		_ = p.mem.CreateUser(ctx, users[0])
+		return users[0], nil
+	default:
+		return nil, fmt.Errorf("multiple users share email across organizations: %w", ErrConflict)
+	}
 }
 
 func (p *PostgresRepository) GetUserBySCIMExternalID(ctx context.Context, orgID, externalID string) (*domain.User, error) {
@@ -1766,13 +1827,10 @@ func (p *PostgresRepository) GetOrCreateUserByOIDCSubject(ctx context.Context, u
 		}
 	}
 	if cp.Email != "" {
-		existing, err := p.GetUserByEmail(ctx, cp.Email)
+		existing, err := p.GetUserByOrgAndEmail(ctx, cp.OrgID, cp.Email)
 		if err == nil && existing != nil {
-			if existing.OrgID != cp.OrgID {
-				return nil, false, fmt.Errorf("email %q already belongs to another organization: %w", cp.Email, ErrConflict)
-			}
 			if existing.OIDCIssuer != "" || cp.OIDCIssuer != "" || (existing.OIDCSubject != "" && cp.OIDCSubject != "" && existing.OIDCSubject != cp.OIDCSubject) {
-				return nil, false, fmt.Errorf("email %q is bound to another OIDC identity: %w", cp.Email, ErrConflict)
+				return nil, false, fmt.Errorf("user identity conflict: %w", ErrConflict)
 			}
 			return existing, false, nil
 		}
@@ -1884,13 +1942,17 @@ func (p *PostgresRepository) DeleteJWTKeyMapping(ctx context.Context, id string)
 	return nil
 }
 
-func (p *PostgresRepository) ResolveJWTKeyMapping(ctx context.Context, issuer, claimName, claimValue string) (*domain.JWTKeyMapping, error) {
+func (p *PostgresRepository) ResolveJWTKeyMapping(ctx context.Context, orgID, issuer, claimName, claimValue string) (*domain.JWTKeyMapping, error) {
+	orgID = strings.TrimSpace(orgID)
+	if orgID == "" {
+		return nil, fmt.Errorf("jwt key mapping %w", ErrNotFound)
+	}
 	if p.pool == nil {
-		return p.mem.ResolveJWTKeyMapping(ctx, issuer, claimName, claimValue)
+		return p.mem.ResolveJWTKeyMapping(ctx, orgID, issuer, claimName, claimValue)
 	}
 	m, err := scanJWTKeyMapping(p.pool.QueryRow(ctx,
-		`SELECT `+jwtKeyMappingSelectCols+` FROM jwt_key_mappings WHERE issuer = $1 AND claim_name = $2 AND claim_value = $3 LIMIT 1`,
-		issuer, claimName, claimValue,
+		`SELECT `+jwtKeyMappingSelectCols+` FROM jwt_key_mappings WHERE org_id = $1 AND issuer = $2 AND claim_name = $3 AND claim_value = $4 LIMIT 1`,
+		orgID, issuer, claimName, claimValue,
 	))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {

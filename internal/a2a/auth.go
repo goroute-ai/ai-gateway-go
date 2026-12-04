@@ -185,7 +185,7 @@ func (s *RouterService) decryptAgentSecret(agent *domain.A2AAgent, authType stri
 	if s.vault == nil {
 		return "", fmt.Errorf("a2a: vault is required to decrypt credentials for agent %q", agent.Slug)
 	}
-	secret, err := s.vault.DecryptString(agent.EncryptedAuthSecret, agent.EncryptedAuthDEK)
+	secret, err := s.vault.DecryptStringWithAAD(agent.EncryptedAuthSecret, agent.EncryptedAuthDEK, auth.BuildVaultAAD("a2a_agents", "encrypted_auth_secret", agent.OrgID, agent.ID))
 	if err != nil {
 		return "", fmt.Errorf("a2a: decrypt credentials for agent %q: %w", agent.Slug, err)
 	}
@@ -220,9 +220,23 @@ func setUpstreamAgentAuthHeader(agent *domain.A2AAgent, authType, secret string,
 	return nil
 }
 
+// PushNotificationAuthAAD returns the canonical Vault AAD binding a push notification auth token to its task.
+func PushNotificationAuthAAD(taskID string) []byte {
+	return auth.BuildVaultAAD("a2a_push_notification_configs", "auth_token", "", taskID)
+}
+
 // EncryptPushAuth encrypts optional gRPC push notification credentials/token using vault
-// in the canonical "vault:<cipher>:<dek>" format so secrets are never stored in plaintext.
+// in the canonical "vault:<cipher>:<dek>" format without task AAD binding.
 func EncryptPushAuth(vault *auth.Vault, token string, authInfo *pb.AuthenticationInfo) (string, error) {
+	return encryptPushAuthWithAAD(vault, nil, token, authInfo)
+}
+
+// EncryptPushAuthWithAAD encrypts optional gRPC push notification credentials/token bound to taskID via Vault AAD.
+func EncryptPushAuthWithAAD(vault *auth.Vault, taskID, token string, authInfo *pb.AuthenticationInfo) (string, error) {
+	return encryptPushAuthWithAAD(vault, PushNotificationAuthAAD(taskID), token, authInfo)
+}
+
+func encryptPushAuthWithAAD(vault *auth.Vault, aad []byte, token string, authInfo *pb.AuthenticationInfo) (string, error) {
 	trimmedToken := strings.TrimSpace(token)
 	var scheme, creds string
 	if authInfo != nil {
@@ -257,16 +271,25 @@ func EncryptPushAuth(vault *auth.Vault, token string, authInfo *pb.Authenticatio
 		}
 		plaintext = string(b)
 	}
-	cipher, dek, err := vault.EncryptString(plaintext)
+	cipher, dek, err := vault.EncryptStringWithAAD(plaintext, aad)
 	if err != nil {
 		return "", fmt.Errorf("encrypt push notification credentials: %w", err)
 	}
 	return "vault:" + cipher + ":" + dek, nil
 }
 
-// ApplyPushAuth decrypts a stored push notification auth_token at delivery time and
-// attaches the appropriate Authorization / X-A2A-Notification-Token headers to req.
+// ApplyPushAuth decrypts a stored push notification auth_token at delivery time without task AAD binding.
 func ApplyPushAuth(vault *auth.Vault, storedAuthToken string, req *http.Request) error {
+	return applyPushAuthWithAAD(vault, nil, storedAuthToken, req)
+}
+
+// ApplyPushAuthWithAAD decrypts a stored push notification auth_token bound to taskID via Vault AAD
+// and attaches the appropriate Authorization / X-A2A-Notification-Token headers to req.
+func ApplyPushAuthWithAAD(vault *auth.Vault, taskID, storedAuthToken string, req *http.Request) error {
+	return applyPushAuthWithAAD(vault, PushNotificationAuthAAD(taskID), storedAuthToken, req)
+}
+
+func applyPushAuthWithAAD(vault *auth.Vault, aad []byte, storedAuthToken string, req *http.Request) error {
 	raw := strings.TrimSpace(storedAuthToken)
 	if raw == "" || req == nil {
 		return nil
@@ -280,7 +303,7 @@ func ApplyPushAuth(vault *auth.Vault, storedAuthToken string, req *http.Request)
 		if vault == nil {
 			return errors.New("a2a: vault is required to decrypt push auth_token")
 		}
-		decrypted, err := vault.DecryptString(parts[1], parts[2])
+		decrypted, err := vault.DecryptStringWithAAD(parts[1], parts[2], aad)
 		if err != nil {
 			return fmt.Errorf("a2a: decrypt push auth_token: %w", err)
 		}

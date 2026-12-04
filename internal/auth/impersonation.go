@@ -124,6 +124,14 @@ func (s *Service) ResolveImpersonatedOperator(ctx context.Context, op *domain.Op
 	if targetEmail != "" {
 		byEmail, eErr := lookupUserByEmailAnyOrg(ctx, s.repo, op.OrgID, targetEmail)
 		if eErr != nil {
+			if errors.Is(eErr, storage.ErrConflict) {
+				return nil, &domain.GatewayError{
+					StatusCode: http.StatusConflict,
+					Type:       domain.ErrorTypeInvalidRequest,
+					Code:       "ambiguous_impersonation_email",
+					Message:    "Multiple users share that email across organizations; specify X-GoRoute-Impersonate-User instead",
+				}
+			}
 			if errors.Is(eErr, storage.ErrNotFound) || strings.Contains(strings.ToLower(eErr.Error()), "not found") {
 				return nil, &domain.GatewayError{
 					StatusCode: http.StatusNotFound,
@@ -815,7 +823,11 @@ func lookupUserByIDAnyOrg(ctx context.Context, repo storage.Repository, userID s
 }
 
 func lookupUserByEmailAnyOrg(ctx context.Context, repo storage.Repository, scopedOrgID, email string) (*domain.User, error) {
+	scopedOrgID = strings.TrimSpace(scopedOrgID)
 	if oidcRepo, ok := repo.(storage.OIDCUserRepository); ok && oidcRepo != nil {
+		if scopedOrgID != "" {
+			return oidcRepo.GetUserByOrgAndEmail(ctx, scopedOrgID, email)
+		}
 		return oidcRepo.GetUserByEmail(ctx, email)
 	}
 	if scopedOrgID != "" {
@@ -834,6 +846,7 @@ func lookupUserByEmailAnyOrg(ctx context.Context, repo storage.Repository, scope
 	if err != nil {
 		return nil, err
 	}
+	var matched *domain.User
 	for _, org := range orgs {
 		if org == nil {
 			continue
@@ -844,9 +857,15 @@ func lookupUserByEmailAnyOrg(ctx context.Context, repo storage.Repository, scope
 		}
 		for _, u := range users {
 			if u != nil && strings.EqualFold(u.Email, email) {
-				return u, nil
+				if matched != nil {
+					return nil, storage.ErrConflict
+				}
+				matched = u
 			}
 		}
+	}
+	if matched != nil {
+		return matched, nil
 	}
 	return nil, storage.ErrNotFound
 }

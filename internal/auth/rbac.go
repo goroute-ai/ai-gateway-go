@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	stdpath "path"
 	"slices"
 	"strings"
 	"sync"
@@ -186,14 +187,44 @@ func rbacBWCacheKey(orgID string) string {
 	return "gw:rbac:bw:" + orgID
 }
 
+// normalizeEndpointPath validates and canonicalizes an HTTP endpoint path for RBAC allowlist matching.
+// It rejects empty paths, non-rooted paths, traversal segments ("." / ".."), empty segments ("//"),
+// backslashes, and NUL bytes, while preserving a single trailing slash for routes like "/mcp/".
+func normalizeEndpointPath(rawPath string) (string, bool) {
+	if rawPath == "" || !strings.HasPrefix(rawPath, "/") {
+		return "", false
+	}
+	if strings.Contains(rawPath, "//") || strings.Contains(rawPath, "\\") || strings.ContainsRune(rawPath, 0) {
+		return "", false
+	}
+	for seg := range strings.SplitSeq(rawPath, "/") {
+		if seg == "." || seg == ".." {
+			return "", false
+		}
+	}
+	normalized := stdpath.Clean(rawPath)
+	if len(rawPath) > 1 && strings.HasSuffix(rawPath, "/") && !strings.HasSuffix(normalized, "/") {
+		normalized += "/"
+	}
+	if normalized != rawPath {
+		return "", false
+	}
+	return normalized, true
+}
+
 // MatchAllowedEndpoints reports whether path matches any exact or wildcard-suffix entry in allowed.
 // An empty or nil allowlist fails closed and returns false.
+// Non-canonical paths or paths containing traversal segments fail closed.
 func MatchAllowedEndpoints(allowed []string, path string) bool {
+	cleanPath, ok := normalizeEndpointPath(path)
+	if !ok {
+		return false
+	}
 	for _, pattern := range allowed {
-		if pattern == "*" || pattern == path {
+		if pattern == "*" || pattern == cleanPath {
 			return true
 		}
-		if prefix, ok := strings.CutSuffix(pattern, "*"); ok && strings.HasPrefix(path, prefix) {
+		if prefix, ok := strings.CutSuffix(pattern, "*"); ok && strings.HasPrefix(cleanPath, prefix) {
 			return true
 		}
 	}
@@ -239,8 +270,17 @@ func AuthorizeOperatorEndpoint(op *domain.OperatorContext, method, path string) 
 	if op == nil {
 		return nil
 	}
+	cleanPath, ok := normalizeEndpointPath(path)
+	if !ok {
+		return &domain.GatewayError{
+			StatusCode: http.StatusForbidden,
+			Type:       domain.ErrorTypePermission,
+			Code:       "invalid_endpoint_path",
+			Message:    "Request endpoint path is invalid or contains disallowed traversal segments",
+		}
+	}
 	if op.SessionScope == SessionScopeCLIApproval {
-		if isSelfIdentityOperatorRoute(method, path) || (method == http.MethodPost && strings.HasPrefix(path, "/auth/cli/complete/")) {
+		if isSelfIdentityOperatorRoute(method, cleanPath) || (method == http.MethodPost && strings.HasPrefix(cleanPath, "/auth/cli/complete/")) {
 			return nil
 		}
 		return &domain.GatewayError{
@@ -255,13 +295,13 @@ func AuthorizeOperatorEndpoint(op *domain.OperatorContext, method, path string) 
 	}
 	// Self-identity and logout remain permitted for authenticated virtual-key operators so Web UI
 	// console unlock (/auth/me) and sign-out (/auth/logout) continue to work with management/read_only keys.
-	if isSelfIdentityOperatorRoute(method, path) {
+	if isSelfIdentityOperatorRoute(method, cleanPath) {
 		return nil
 	}
 	// Un-narrowed management keys (retaining full /admin/v1/* or * scope) retain /v1/self/* access;
 	// narrowed management keys (e.g. ["/admin/v1/keys"] or []) must match the target path explicitly.
-	isSelfPath := path == "/v1/self" || strings.HasPrefix(path, "/v1/self/")
-	allowed := MatchAllowedEndpoints(op.EndpointPolicy.AllowedEndpoints, path)
+	isSelfPath := cleanPath == "/v1/self" || strings.HasPrefix(cleanPath, "/v1/self/")
+	allowed := MatchAllowedEndpoints(op.EndpointPolicy.AllowedEndpoints, cleanPath)
 	if !allowed && isSelfPath && op.EndpointPolicy.KeyType == domain.KeyTypeManagement &&
 		MatchAllowedEndpoints(op.EndpointPolicy.AllowedEndpoints, "/admin/v1/*") {
 		allowed = true
@@ -271,7 +311,7 @@ func AuthorizeOperatorEndpoint(op *domain.OperatorContext, method, path string) 
 			StatusCode: http.StatusForbidden,
 			Type:       domain.ErrorTypePermission,
 			Code:       "endpoint_not_allowed",
-			Message:    fmt.Sprintf("Virtual key %s is not permitted to access endpoint %s", op.EndpointPolicy.KeyPrefix, path),
+			Message:    fmt.Sprintf("Virtual key %s is not permitted to access endpoint %s", op.EndpointPolicy.KeyPrefix, cleanPath),
 		}
 	}
 	if op.EndpointPolicy.KeyType == domain.KeyTypeReadOnly && !isReadOnlyHTTPMethod(method) {

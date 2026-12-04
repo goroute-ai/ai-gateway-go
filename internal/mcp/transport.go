@@ -63,10 +63,14 @@ func (t *StreamableHTTP2026Transport) RoundTrip(
 	// Inject W3C distributed tracing context.
 	observability.InjectTraceHeaders(ctx, httpReq)
 
-	// Forward mirrored Mcp-* headers from client before setting canonical 2026-07-28 headers.
-	for k, v := range clientHeaders {
-		if strings.HasPrefix(strings.ToLower(k), "mcp-") {
-			httpReq.Header[k] = v
+	// Forward mirrored Mcp-* headers from client using canonical keys before setting authoritative 2026-07-28 headers.
+	for k, vals := range clientHeaders {
+		lower := strings.ToLower(strings.TrimSpace(k))
+		if !strings.HasPrefix(lower, "mcp-") || lower == "mcp-session-id" || lower == "mcp-protocol-version" {
+			continue
+		}
+		if len(vals) > 0 && !containsHeaderControlChars(vals[0]) {
+			httpReq.Header.Set(k, vals[0])
 		}
 	}
 	httpReq.Header.Set("MCP-Protocol-Version", domain.MCPProtocolVersion20260728)
@@ -92,9 +96,9 @@ func (t *StreamableHTTP2026Transport) RoundTrip(
 
 	jsonResp, rpcErr := parseMCPHTTPResponse(resp)
 	if rpcErr != nil {
-		return nil, resp.Header, rpcErr
+		return nil, nil, rpcErr
 	}
-	return jsonResp, resp.Header, nil
+	return jsonResp, SanitizeUpstreamResponseHeaders(resp.Header), nil
 }
 
 // prepare2026OutboundRequest ensures outgoing requests conform to MCP 2026-07-28 params._meta rules

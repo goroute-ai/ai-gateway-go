@@ -35,22 +35,24 @@ func WithLimiter(l *ratelimit.Limiter) HubOption {
 
 // Hub orchestrates multi-server MCP routing, tool aggregation, toolsets, and security enforcement.
 type Hub struct {
-	repo             storage.Repository
-	vault            *auth.Vault
-	rbac             *auth.RBACEngine
-	dispatcher       *TransportDispatcher
-	authResolver     *AuthResolver
-	cache            *MCPCache
-	mrtr             *MRTRManager
-	subs             *SubscriptionManager
-	guardrails       *guardrails.Engine
-	pipeline         *guardrails.Pipeline
-	limiter          *ratelimit.Limiter
-	spendRecorder    SpendRecorder
-	progressive      *ProgressiveDiscoveryManager
-	customAuthorizer auth.Authorizer
-	instruments      *observability.Instruments
-	runtimeSettings  atomic.Pointer[domain.MCPRuntimeSettings]
+	repo                 storage.Repository
+	vault                *auth.Vault
+	rbac                 *auth.RBACEngine
+	dispatcher           *TransportDispatcher
+	authResolver         *AuthResolver
+	cache                *MCPCache
+	mrtr                 *MRTRManager
+	subs                 *SubscriptionManager
+	guardrails           *guardrails.Engine
+	pipeline             *guardrails.Pipeline
+	limiter              *ratelimit.Limiter
+	spendRecorder        SpendRecorder
+	progressive          *ProgressiveDiscoveryManager
+	customAuthorizer     auth.Authorizer
+	instruments          *observability.Instruments
+	runtimeSettings      atomic.Pointer[domain.MCPRuntimeSettings]
+	scopedResourcePolicy string
+	maxBatchSize         int
 }
 
 // SetInstruments attaches OpenTelemetry metric instruments to the MCP Hub.
@@ -657,13 +659,22 @@ func (h *Hub) resolveToolTarget(
 				return nil, nil, toolName, err
 			}
 		}
-		if tools, err := h.repo.ListMCPTools(ctx, server.ID); err == nil {
-			for _, t := range tools {
-				if t != nil && t.Name == toolName && t.IsActive {
-					targetTool = t
-					break
-				}
+		targetTool = nil
+		tools, listErr := h.repo.ListMCPTools(ctx, server.ID)
+		if listErr != nil {
+			return nil, nil, toolName, fmt.Errorf("failed to list mcp tools for server %q: %w", server.Slug, listErr)
+		}
+		for _, t := range tools {
+			if t != nil && t.Name == toolName && t.IsActive {
+				targetTool = t
+				break
 			}
+		}
+		if targetTool == nil || !targetTool.IsActive {
+			if strings.TrimSpace(server.PinnedToolHash) != "" {
+				return nil, nil, toolName, fmt.Errorf("tool pinning violation: tool %q not found or inactive in catalog for server %q", toolName, server.Slug)
+			}
+			return nil, nil, toolName, fmt.Errorf("mcp tool %q not found or inactive on server %q", toolName, server.Slug)
 		}
 		return server, targetTool, toolName, nil
 	}
@@ -709,18 +720,40 @@ func (h *Hub) resolveToolTarget(
 	return matchServers[0], matchTools[0], toolName, nil
 }
 
-func (h *Hub) verifyToolPinning(server *domain.MCPServer, tool *domain.MCPTool, toolName string) error {
-	if server.PinnedToolHash == "" || h.guardrails == nil {
+func verifyToolDefinitionPinning(engine *guardrails.Engine, tool *domain.MCPTool, pinnedHash string) error {
+	if pinnedHash == "" {
 		return nil
 	}
 	if tool == nil {
-		return fmt.Errorf("tool pinning violation: tool %q not found in catalog", toolName)
+		return errors.New("tool definition is missing")
+	}
+	if engine != nil {
+		return engine.VerifyToolPinning(tool, pinnedHash)
+	}
+	actualHash := guardrails.ComputeToolDefinitionHash(tool.Name, tool.Description, tool.InputSchema)
+	if actualHash != pinnedHash {
+		return &domain.GatewayError{
+			StatusCode: http.StatusForbidden,
+			Type:       domain.ErrorTypePermission,
+			Code:       "tool_hash_mismatch",
+			Message:    fmt.Sprintf("Tool %q definition hash (%s) does not match pinned security hash (%s)", tool.Name, actualHash, pinnedHash),
+		}
+	}
+	return nil
+}
+
+func (h *Hub) verifyToolPinning(server *domain.MCPServer, tool *domain.MCPTool, toolName string) error {
+	if server == nil || server.PinnedToolHash == "" {
+		return nil
+	}
+	if tool == nil || !tool.IsActive {
+		return fmt.Errorf("tool pinning violation: tool %q not found or inactive in catalog", toolName)
 	}
 	pinnedHash := tool.ToolDefHash
 	if pinnedHash == "" {
 		pinnedHash = server.PinnedToolHash
 	}
-	if err := h.guardrails.VerifyToolPinning(tool, pinnedHash); err != nil {
+	if err := verifyToolDefinitionPinning(h.guardrails, tool, pinnedHash); err != nil {
 		return fmt.Errorf("tool pinning violation: %w", err)
 	}
 	return nil
@@ -888,14 +921,11 @@ func applyMCPGuardrailHeaders(hdr http.Header, action domain.GuardrailAction, ou
 	return hdr
 }
 
-// mergeMCPResponseHeaders merges per-item MCP HTTP headers across batch items while
+// mergeMCPResponseHeaders merges allowlisted MCP HTTP headers across batch items while
 // promoting guardrail action severity and preserving output-redacted flags.
 func mergeMCPResponseHeaders(dst, src http.Header) http.Header {
 	if len(src) == 0 {
 		return dst
-	}
-	if dst == nil {
-		dst = make(http.Header)
 	}
 	for k, vals := range src {
 		if strings.EqualFold(k, "X-Gateway-Guardrail-Action") {
@@ -912,10 +942,21 @@ func mergeMCPResponseHeaders(dst, src http.Header) http.Header {
 			}
 			continue
 		}
+		if !strings.EqualFold(k, "Mcp-Session-Id") && !strings.EqualFold(k, "Mcp-Protocol-Version") {
+			continue
+		}
+		if len(vals) == 0 {
+			continue
+		}
+		val := strings.TrimSpace(vals[0])
+		if val == "" || containsHeaderControlChars(val) {
+			continue
+		}
+		if dst == nil {
+			dst = make(http.Header)
+		}
 		if dst.Get(k) == "" {
-			for _, v := range vals {
-				dst.Add(k, v)
-			}
+			dst.Set(k, val)
 		}
 	}
 	return dst
@@ -1035,7 +1076,7 @@ func (h *Hub) DispatchHTTP(
 	profile := h.ActiveProfile()
 	settings := h.RuntimeSettings()
 
-	msgs, isBatch, rpcErr := profile.ParseAndValidateBody(r, reqBody, settings.StrictSchemaValidation)
+	msgs, isBatch, rpcErr := profile.ParseAndValidateBodyWithLimit(r, reqBody, settings.StrictSchemaValidation, h.effectiveMaxBatchSize())
 	if rpcErr != nil {
 		resp := &JSONRPCResponse{
 			JSONRPC: "2.0",
@@ -1061,6 +1102,14 @@ func (h *Hub) DispatchHTTP(
 	if !isBatch {
 		msg := msgs[0]
 		if msg.Request.Method == "subscriptions/listen" && profile.Info().SupportsSubscriptionsPost {
+			if routeKind == "scoped" {
+				if errResp := h.authorizeScopedSubscription(ctx, idCtx, targetSlug, &msg.Request); errResp != nil {
+					return &HTTPDispatchResult{
+						HTTPStatus:     profile.HTTPStatusForResponse(false, errResp),
+						SingleResponse: errResp,
+					}, nil
+				}
+			}
 			return &HTTPDispatchResult{
 				HTTPStatus:      http.StatusOK,
 				SubscriptionReq: &msg.Request,
@@ -1088,6 +1137,9 @@ func (h *Hub) DispatchHTTP(
 	batchOut := make([]*JSONRPCResponse, 0, len(msgs))
 	var combinedHeaders http.Header
 	for _, msg := range msgs {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		resp, extraHdrs, err := dispatchSingle(msg)
 		if err != nil {
 			return nil, err
@@ -1296,6 +1348,34 @@ func (h *Hub) dispatchScopedRequest(
 		return h.dispatchScopedToolsCall(ctx, idCtx, serverSlug, jsonReq, reqHeaders, profile)
 	}
 
+	if err := h.authorizeScopedProtocolMethod(ctx, idCtx, serverSlug, jsonReq.Method); err != nil {
+		return scopedJSONRPCError(jsonReq.ID, fmt.Sprintf("Forbidden: %v", err)), nil, nil
+	}
+	if h.customAuthorizer != nil {
+		if err := auth.EvaluateAuthorizer(ctx, h.customAuthorizer, &auth.AuthzRequest{
+			Identity:     idCtx,
+			Action:       auth.AuthzActionMCPToolCall,
+			ResourceType: "mcp_method",
+			ResourceID:   serverSlug + "/" + jsonReq.Method,
+			MCPServer:    serverSlug,
+			MCPTool:      jsonReq.Method,
+			Metadata: map[string]string{
+				"mcp_method": jsonReq.Method,
+			},
+		}); err != nil {
+			return scopedJSONRPCError(jsonReq.ID, err.Error()), nil, nil
+		}
+	}
+	scopedReqID := fmt.Sprint(jsonReq.ID)
+	if scopedReqID == "" || scopedReqID == "<nil>" {
+		scopedReqID = "req_" + uuid.NewString()
+	}
+	releaseScopedQuota, quotaErr := h.acquireMCPToolQuota(ctx, idCtx, server, scopedReqID)
+	if quotaErr != nil {
+		return scopedJSONRPCError(jsonReq.ID, quotaErr.Error()), nil, nil
+	}
+	defer releaseScopedQuota(0, 0, 0)
+
 	var cacheKey string
 	if h.cache != nil && jsonReq.Method == "tools/list" {
 		keyPrefix := ""
@@ -1333,8 +1413,9 @@ func (h *Hub) dispatchScopedRequest(
 		}
 	}
 
-	_, authCtx, strat := h.resolveUpstreamAuth(ctx, idCtx, orgID, server, nil, reqHeaders)
-	resp, respHeaders, err := h.dispatcher.Dispatch(ctx, server, strat, authCtx, reqBody, reqHeaders)
+	_, authCtx, authStrategy := h.resolveUpstreamAuth(ctx, idCtx, orgID, server, nil, reqHeaders)
+	resp, rawRespHeaders, err := h.dispatcher.Dispatch(ctx, server, authStrategy, authCtx, reqBody, reqHeaders)
+	respHeaders := SanitizeUpstreamResponseHeaders(rawRespHeaders)
 	if h.instruments != nil {
 		status := "ok"
 		if err != nil || (resp != nil && resp.Error != nil) {
@@ -1343,7 +1424,7 @@ func (h *Hub) dispatchScopedRequest(
 		h.instruments.RecordMCPRequest(ctx, jsonReq.Method, status)
 	}
 	if err != nil {
-		return nil, respHeaders, fmt.Errorf("upstream dispatch error: %w", err)
+		return nil, nil, fmt.Errorf("upstream dispatch error: %w", err)
 	}
 	if resp == nil {
 		return nil, respHeaders, nil
@@ -1425,13 +1506,70 @@ func (h *Hub) dispatchScopedToolsCall(
 	}, applyMCPGuardrailHeaders(nil, callResp.GuardrailAction, callResp.GuardrailOutputRedacted), nil
 }
 
+func (h *Hub) authorizeScopedSubscription(
+	ctx context.Context,
+	idCtx *domain.IdentityContext,
+	serverSlug string,
+	jsonReq *JSONRPCRequest,
+) *JSONRPCResponse {
+	serverSlug = strings.TrimSpace(serverSlug)
+	orgID := ""
+	if idCtx != nil {
+		orgID = idCtx.OrgID
+	}
+	server, err := h.repo.GetMCPServerBySlug(ctx, orgID, serverSlug)
+	if err != nil || server == nil || !server.IsActive {
+		return scopedJSONRPCError(jsonReq.ID, fmt.Sprintf("mcp server %q not found or inactive", serverSlug))
+	}
+	if h.rbac != nil {
+		if err := h.rbac.AuthorizeMCPServer(idCtx, serverSlug); err != nil {
+			h.recordAudit(ctx, idCtx, "mcp.rbac.denied", "mcp_server", serverSlug, map[string]any{
+				"operation": jsonReq.Method,
+				"reason":    err.Error(),
+			})
+			return scopedJSONRPCError(jsonReq.ID, fmt.Sprintf("Forbidden: %v", err))
+		}
+	}
+	if err := h.authorizeScopedProtocolMethod(ctx, idCtx, serverSlug, jsonReq.Method); err != nil {
+		return scopedJSONRPCError(jsonReq.ID, fmt.Sprintf("Forbidden: %v", err))
+	}
+	if h.customAuthorizer != nil {
+		if err := auth.EvaluateAuthorizer(ctx, h.customAuthorizer, &auth.AuthzRequest{
+			Identity:     idCtx,
+			Action:       auth.AuthzActionMCPToolCall,
+			ResourceType: "mcp_method",
+			ResourceID:   serverSlug + "/" + jsonReq.Method,
+			MCPServer:    serverSlug,
+			MCPTool:      jsonReq.Method,
+			Metadata: map[string]string{
+				"mcp_method": jsonReq.Method,
+			},
+		}); err != nil {
+			return scopedJSONRPCError(jsonReq.ID, err.Error())
+		}
+	}
+	reqID := fmt.Sprint(jsonReq.ID)
+	if reqID == "" || reqID == "<nil>" {
+		reqID = "req_" + uuid.NewString()
+	}
+	releaseQuota, quotaErr := h.acquireMCPToolQuota(ctx, idCtx, server, reqID)
+	if quotaErr != nil {
+		return scopedJSONRPCError(jsonReq.ID, quotaErr.Error())
+	}
+	releaseQuota(0, 0, 0)
+	return nil
+}
+
 func (h *Hub) verifyCachedListPinning(ctx context.Context, server *domain.MCPServer, jsonReq *JSONRPCRequest) *JSONRPCResponse {
-	if server.PinnedToolHash == "" || h.guardrails == nil {
+	if server == nil || server.PinnedToolHash == "" {
 		return nil
 	}
-	tools, _ := h.repo.ListMCPTools(ctx, server.ID)
+	tools, err := h.repo.ListMCPTools(ctx, server.ID)
+	if err != nil {
+		return scopedJSONRPCError(jsonReq.ID, fmt.Sprintf("Tool pinning violation: failed to load catalog: %v", err))
+	}
 	for _, t := range tools {
-		if err := h.guardrails.VerifyToolPinning(t, server.PinnedToolHash); err != nil {
+		if err := verifyToolDefinitionPinning(h.guardrails, t, server.PinnedToolHash); err != nil {
 			return scopedJSONRPCError(jsonReq.ID, fmt.Sprintf("Tool pinning violation: %v", err))
 		}
 	}

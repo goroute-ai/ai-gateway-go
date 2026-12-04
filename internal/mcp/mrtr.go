@@ -1,8 +1,10 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -22,7 +24,9 @@ import (
 // MRTRClaims contains authenticated identity and security parameters bound to an MCP Round-Trip Token.
 type MRTRClaims struct {
 	JTI            string `json:"jti"`
+	KeyID          string `json:"kid"`
 	OrgID          string `json:"org_id"`
+	VirtualKeyID   string `json:"virtual_key_id,omitempty"`
 	KeyPrefix      string `json:"key_prefix"`
 	UserID         string `json:"user_id,omitempty"`
 	CallingAgentID string `json:"calling_agent_id,omitempty"`
@@ -30,6 +34,29 @@ type MRTRClaims struct {
 	ParamsSHA256   string `json:"params_sha256"`
 	IssuedAt       int64  `json:"iat"`
 	ExpiresAt      int64  `json:"exp"`
+}
+
+func canonicalMRTRParamsSHA256(params []byte) string {
+	trimmed := bytes.TrimSpace(params)
+	if len(trimmed) == 0 {
+		sum := sha256.Sum256(nil)
+		return hex.EncodeToString(sum[:])
+	}
+	var decoded any
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.UseNumber()
+	if err := dec.Decode(&decoded); err == nil {
+		if canon, mErr := json.Marshal(decoded); mErr == nil {
+			sum := sha256.Sum256(canon)
+			return hex.EncodeToString(sum[:])
+		}
+	}
+	sum := sha256.Sum256(trimmed)
+	return hex.EncodeToString(sum[:])
+}
+
+func (m *MRTRManager) mrtrAAD(orgID, keyID string) []byte {
+	return auth.BuildVaultAAD("mcp_mrtr", "claims", orgID, "v1."+strings.TrimSpace(keyID))
 }
 
 // MRTRManager handles issuance, encryption, verification, and single-use anti-replay enforcement of MRTR tokens.
@@ -62,25 +89,40 @@ func (m *MRTRManager) IssueToken(
 	params []byte,
 	ttl time.Duration,
 ) (string, error) {
+	if m == nil || m.vault == nil {
+		return "", errors.New("mrtr: vault is required")
+	}
 	if idCtx == nil {
 		return "", errors.New("mrtr: identity context required")
+	}
+	orgID := strings.TrimSpace(idCtx.OrgID)
+	vkID := strings.TrimSpace(idCtx.VirtualKeyID)
+	keyPrefix := strings.TrimSpace(idCtx.KeyPrefix)
+	userID := strings.TrimSpace(idCtx.UserID)
+	method = strings.TrimSpace(method)
+	if orgID == "" {
+		return "", errors.New("mrtr: org_id is required")
+	}
+	if vkID == "" && keyPrefix == "" && userID == "" {
+		return "", errors.New("mrtr: caller principal identifier is required")
+	}
+	if method == "" {
+		return "", errors.New("mrtr: method is required")
 	}
 	if ttl <= 0 {
 		ttl = 10 * time.Minute
 	}
 
 	now := time.Now().UTC()
-	var paramsHash string
-	if len(params) > 0 {
-		h := sha256.Sum256(params)
-		paramsHash = hex.EncodeToString(h[:])
-	}
+	paramsHash := canonicalMRTRParamsSHA256(params)
 
 	claims := MRTRClaims{
 		JTI:          "mrtr_" + uuid.NewString(),
-		OrgID:        idCtx.OrgID,
-		KeyPrefix:    idCtx.KeyPrefix,
-		UserID:       idCtx.UserID,
+		KeyID:        m.keyID,
+		OrgID:        orgID,
+		VirtualKeyID: vkID,
+		KeyPrefix:    keyPrefix,
+		UserID:       userID,
 		Method:       method,
 		ParamsSHA256: paramsHash,
 		IssuedAt:     now.UnixMilli(),
@@ -92,8 +134,8 @@ func (m *MRTRManager) IssueToken(
 		return "", fmt.Errorf("mrtr: marshal claims: %w", err)
 	}
 
-	// Encrypt claims using AEAD Vault
-	ciphertext, dek, err := m.vault.EncryptString(string(claimsBytes))
+	// Encrypt claims using AEAD Vault bound to tenant and key ID.
+	ciphertext, dek, err := m.vault.EncryptStringWithAAD(string(claimsBytes), m.mrtrAAD(orgID, m.keyID))
 	if err != nil {
 		return "", fmt.Errorf("mrtr: encrypt claims: %w", err)
 	}
@@ -113,11 +155,31 @@ func (m *MRTRManager) VerifyAndConsumeToken(
 	method string,
 	params []byte,
 ) (*MRTRClaims, error) {
-	parts := strings.Split(tokenStr, ".")
-	if len(parts) != 3 || parts[0] != "v1" {
+	if m == nil || m.vault == nil {
+		return nil, &JSONRPCError{
+			Code:    CodeInvalidRequest,
+			Message: "mrtr verification unavailable",
+		}
+	}
+	if idCtx == nil || strings.TrimSpace(idCtx.OrgID) == "" {
+		return nil, &JSONRPCError{
+			Code:    CodeInvalidRequest,
+			Message: "Forbidden: authenticated caller identity is required for mrtr verification",
+		}
+	}
+	method = strings.TrimSpace(method)
+	if method == "" {
 		return nil, &JSONRPCError{
 			Code:    CodeInvalidParams,
-			Message: "invalid mrtr token format",
+			Message: "mrtr verification requires non-empty method",
+		}
+	}
+
+	parts := strings.Split(tokenStr, ".")
+	if len(parts) != 3 || parts[0] != "v1" || parts[1] != m.keyID {
+		return nil, &JSONRPCError{
+			Code:    CodeInvalidParams,
+			Message: "invalid mrtr token format or key identifier",
 		}
 	}
 
@@ -140,11 +202,12 @@ func (m *MRTRManager) VerifyAndConsumeToken(
 	dek := packParts[0]
 	ciphertext := packParts[1]
 
-	plainJSON, err := m.vault.DecryptString(ciphertext, dek)
+	orgID := strings.TrimSpace(idCtx.OrgID)
+	plainJSON, err := m.vault.DecryptStringWithAAD(ciphertext, dek, m.mrtrAAD(orgID, parts[1]))
 	if err != nil {
 		return nil, &JSONRPCError{
-			Code:    CodeInvalidParams,
-			Message: "mrtr token decryption failed or tamper detected",
+			Code:    CodeInvalidRequest,
+			Message: "Forbidden: mrtr token decryption failed or caller binding mismatch",
 		}
 	}
 
@@ -153,6 +216,12 @@ func (m *MRTRManager) VerifyAndConsumeToken(
 		return nil, &JSONRPCError{
 			Code:    CodeInvalidParams,
 			Message: "mrtr token claims unmarshal error",
+		}
+	}
+	if strings.TrimSpace(claims.JTI) == "" || claims.KeyID != m.keyID {
+		return nil, &JSONRPCError{
+			Code:    CodeInvalidParams,
+			Message: "mrtr token claims key identifier or jti invalid",
 		}
 	}
 
@@ -165,39 +234,46 @@ func (m *MRTRManager) VerifyAndConsumeToken(
 		}
 	}
 
-	// Caller identity binding checks
-	if idCtx != nil {
-		if claims.OrgID != "" && idCtx.OrgID != "" && claims.OrgID != idCtx.OrgID {
-			return nil, &JSONRPCError{
-				Code:    CodeInvalidRequest,
-				Message: "Forbidden: mrtr token org mismatch",
-			}
+	// Strict caller identity binding checks (no skipping on empty fields).
+	if claims.OrgID != orgID {
+		return nil, &JSONRPCError{
+			Code:    CodeInvalidRequest,
+			Message: "Forbidden: mrtr token org mismatch",
 		}
-		if claims.KeyPrefix != "" && idCtx.KeyPrefix != "" && claims.KeyPrefix != idCtx.KeyPrefix {
-			return nil, &JSONRPCError{
-				Code:    CodeInvalidRequest,
-				Message: "Forbidden: mrtr token key prefix mismatch",
-			}
+	}
+	if claims.VirtualKeyID != strings.TrimSpace(idCtx.VirtualKeyID) {
+		return nil, &JSONRPCError{
+			Code:    CodeInvalidRequest,
+			Message: "Forbidden: mrtr token virtual key mismatch",
+		}
+	}
+	if claims.KeyPrefix != strings.TrimSpace(idCtx.KeyPrefix) {
+		return nil, &JSONRPCError{
+			Code:    CodeInvalidRequest,
+			Message: "Forbidden: mrtr token key prefix mismatch",
+		}
+	}
+	if claims.UserID != strings.TrimSpace(idCtx.UserID) {
+		return nil, &JSONRPCError{
+			Code:    CodeInvalidRequest,
+			Message: "Forbidden: mrtr token user mismatch",
 		}
 	}
 
-	// Method check
-	if method != "" && claims.Method != "" && claims.Method != method {
+	// Strict method binding check
+	if claims.Method != method {
 		return nil, &JSONRPCError{
 			Code:    CodeInvalidParams,
 			Message: fmt.Sprintf("mrtr token method mismatch: expected %s, got %s", claims.Method, method),
 		}
 	}
 
-	// Parameters hash check
-	if claims.ParamsSHA256 != "" && len(params) > 0 {
-		h := sha256.Sum256(params)
-		actualHash := hex.EncodeToString(h[:])
-		if actualHash != claims.ParamsSHA256 {
-			return nil, &JSONRPCError{
-				Code:    CodeInvalidParams,
-				Message: "mrtr token parameters tamper detected: payload hash mismatch",
-			}
+	// Strict canonical parameters hash check (including empty params)
+	actualHash := canonicalMRTRParamsSHA256(params)
+	if claims.ParamsSHA256 == "" || subtle.ConstantTimeCompare([]byte(actualHash), []byte(claims.ParamsSHA256)) != 1 {
+		return nil, &JSONRPCError{
+			Code:    CodeInvalidParams,
+			Message: "mrtr token parameters tamper detected: payload hash mismatch",
 		}
 	}
 

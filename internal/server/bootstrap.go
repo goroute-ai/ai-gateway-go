@@ -144,10 +144,13 @@ func (s *GatewayServer) bootstrap(ctx context.Context) error {
 		credCacheKey := fmt.Sprintf("%s|%s|%s", prov, apiBase, apiKey)
 		cred, ok := credCache[credCacheKey]
 		if !ok {
+			credName := fmt.Sprintf("%s-bootstrap-%d", prov, idx+1)
+			credID := s.resolveProviderCredentialIDForUpsert(ctx, orgID, credName)
 			cred = &domain.ProviderCredential{
+				ID:       credID,
 				OrgID:    orgID,
 				Provider: prov,
-				Name:     fmt.Sprintf("%s-bootstrap-%d", prov, idx+1),
+				Name:     credName,
 				BaseURL:  apiBase,
 				Headers:  entry.ModelParams.Headers,
 				IsActive: true,

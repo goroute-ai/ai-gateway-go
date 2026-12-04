@@ -8,6 +8,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -51,65 +52,66 @@ import (
 
 // GatewayServer wires together all Data Plane, Control Plane, and Cross-Cutting Platform modules on a `go-chi/chi/v5` router.
 type GatewayServer struct {
-	cfg                *config.Config
-	netPolicy          *network.Policy
-	repo               storage.Repository
-	redisFabric        *storage.RedisFabric
-	ownedCacheRedis    *storage.RedisFabric
-	reg                *adapter.Registry
-	vault              *auth.Vault
-	authSvc            *auth.Service
-	sessionMgr         *auth.SessionManager
-	ssoMgr             *auth.SSOProviderManager
-	ssoStateStore      *auth.SSOStateStore
-	cliLoginStore      *auth.CLILoginStore
-	authStartLimiter   *authStartRateLimiter
-	authResolver       *auth.AuthResolver
-	keyRotation        *auth.KeyRotationManager
-	keyExpiryAlerts    *auth.KeyExpiryAlertManager
-	kekCoordinator     *auth.KEKCoordinator
-	rbac               *auth.RBACEngine
-	limiter            *ratelimit.Limiter
-	respCache          *cache.ResponseCache
-	modelMgmt          *modelmgmt.Service
-	discovery          *modelmgmt.DiscoveryWorker
-	intelligentRouter  *router.IntelligentRouter
-	reliability        *router.ReliabilityManager
-	affinityStore      *router.AffinityStore
-	depBudgets         *router.DeploymentBudgetTracker
-	priorityLimiter    *router.DynamicPriorityLimiter
-	semanticPreRouter  *router.SemanticPreRouter
-	semanticWarmed     sync.Map
-	spendWorker        *finops.SpendWorker
-	softBudgetNotifier *finops.SoftBudgetNotifier
-	collector          *observability.Collector
-	telemetry          *observability.TelemetryRuntime
-	outboundMetrics    *network.HTTPClientMetrics
-	budgetStats        *budgetLookupStats
-	aliasBudgetMu      sync.RWMutex
-	aliasBudgetCache   map[string]aliasBudgetCacheEntry
-	tracer             trace.Tracer
-	healthMon          *health.Monitor
-	validator          *validation.Validator
-	guardrails         *guardrails.Engine
-	mcpHub             *mcp.Hub
-	a2aRouter          *a2a.RouterService
-	a2aSigner          *a2a.GatewayCardSigner
-	a2aStreamSub       *a2a.StreamSubscriber
-	a2aPublisher       *a2a.StreamPublisher
-	a2aOutboxWorker    *a2a.OutboxWorker
-	a2aBridge          *a2a.OpenAIBridge
-	orchestrator       *orchestrator.ToolLoopOrchestrator
-	externalAuthorizer auth.Authorizer
-	customAuthorizer   auth.Authorizer
-	auditSIEMSink      *AuditSIEMSink
-	router             chi.Router
-	uploadSem          chan struct{}
-	uploadInFlightMu   sync.Mutex
-	uploadInFlight     map[string]int64
-	draining           atomic.Bool
-	nowMu              sync.RWMutex
-	nowFunc            func() time.Time
+	cfg                   *config.Config
+	netPolicy             *network.Policy
+	repo                  storage.Repository
+	redisFabric           *storage.RedisFabric
+	ownedCacheRedis       *storage.RedisFabric
+	reg                   *adapter.Registry
+	vault                 *auth.Vault
+	authSvc               *auth.Service
+	sessionMgr            *auth.SessionManager
+	ssoMgr                *auth.SSOProviderManager
+	ssoStateStore         *auth.SSOStateStore
+	cliLoginStore         *auth.CLILoginStore
+	authStartLimiter      *authStartRateLimiter
+	preAuthInvalidLimiter *preAuthInvalidRateLimiter
+	authResolver          *auth.AuthResolver
+	keyRotation           *auth.KeyRotationManager
+	keyExpiryAlerts       *auth.KeyExpiryAlertManager
+	kekCoordinator        *auth.KEKCoordinator
+	rbac                  *auth.RBACEngine
+	limiter               *ratelimit.Limiter
+	respCache             *cache.ResponseCache
+	modelMgmt             *modelmgmt.Service
+	discovery             *modelmgmt.DiscoveryWorker
+	intelligentRouter     *router.IntelligentRouter
+	reliability           *router.ReliabilityManager
+	affinityStore         *router.AffinityStore
+	depBudgets            *router.DeploymentBudgetTracker
+	priorityLimiter       *router.DynamicPriorityLimiter
+	semanticPreRouter     *router.SemanticPreRouter
+	semanticWarmed        sync.Map
+	spendWorker           *finops.SpendWorker
+	softBudgetNotifier    *finops.SoftBudgetNotifier
+	collector             *observability.Collector
+	telemetry             *observability.TelemetryRuntime
+	outboundMetrics       *network.HTTPClientMetrics
+	budgetStats           *budgetLookupStats
+	aliasBudgetMu         sync.RWMutex
+	aliasBudgetCache      map[string]aliasBudgetCacheEntry
+	tracer                trace.Tracer
+	healthMon             *health.Monitor
+	validator             *validation.Validator
+	guardrails            *guardrails.Engine
+	mcpHub                *mcp.Hub
+	a2aRouter             *a2a.RouterService
+	a2aSigner             *a2a.GatewayCardSigner
+	a2aStreamSub          *a2a.StreamSubscriber
+	a2aPublisher          *a2a.StreamPublisher
+	a2aOutboxWorker       *a2a.OutboxWorker
+	a2aBridge             *a2a.OpenAIBridge
+	orchestrator          *orchestrator.ToolLoopOrchestrator
+	externalAuthorizer    auth.Authorizer
+	customAuthorizer      auth.Authorizer
+	auditSIEMSink         *AuditSIEMSink
+	router                chi.Router
+	uploadSem             chan struct{}
+	uploadInFlightMu      sync.Mutex
+	uploadInFlight        map[string]int64
+	draining              atomic.Bool
+	nowMu                 sync.RWMutex
+	nowFunc               func() time.Time
 }
 
 // SetDraining toggles the server's graceful drain state. When true, GET /readyz
@@ -247,6 +249,9 @@ func New(cfg *config.Config, repo storage.Repository, redisFabric *storage.Redis
 		authDeps.vault.SetDecryptFailureHook(func() {
 			inst.RecordVaultDecryptFailure(context.Background())
 		})
+		authDeps.vault.SetLegacyAADFallbackHook(func() {
+			inst.RecordVaultLegacyAADFallback(context.Background())
+		})
 	}
 	if redisFabric != nil {
 		collector.SetRedisCBStateProvider(redisFabric.CBStateCode)
@@ -307,53 +312,60 @@ func New(cfg *config.Config, repo storage.Repository, redisFabric *storage.Redis
 	}
 
 	s := &GatewayServer{
-		cfg:                cfg,
-		netPolicy:          netPolicy,
-		repo:               repo,
-		redisFabric:        redisFabric,
-		ownedCacheRedis:    ownedCacheRedis,
-		reg:                reg,
-		vault:              authDeps.vault,
-		authSvc:            authDeps.authSvc,
-		sessionMgr:         authDeps.sessionMgr,
-		ssoMgr:             authDeps.ssoMgr,
-		ssoStateStore:      authDeps.ssoStateStore,
-		cliLoginStore:      authDeps.cliLoginStore,
-		authStartLimiter:   newAuthStartRateLimiter(redisFabric, cfg.Auth.AuthStartRateLimitPerMin),
-		authResolver:       authDeps.authResolver,
-		keyRotation:        authDeps.keyRotation,
-		keyExpiryAlerts:    authDeps.keyExpiryAlerts,
-		rbac:               authDeps.rbac,
-		limiter:            limiter,
-		respCache:          respCache,
-		modelMgmt:          modelMgmtSvc,
-		discovery:          discWorker,
-		intelligentRouter:  routingDeps.ir,
-		reliability:        routingDeps.relMgr,
-		affinityStore:      routingDeps.affinityStore,
-		depBudgets:         routingDeps.depBudgets,
-		priorityLimiter:    routingDeps.priorityLimiter,
-		semanticPreRouter:  routingDeps.semanticPreRouter,
-		spendWorker:        spendWorker,
-		softBudgetNotifier: softBudgetNotifier,
-		collector:          collector,
-		telemetry:          telemetryRuntime,
-		outboundMetrics:    outboundMetrics,
-		budgetStats:        budgetStats,
-		tracer:             tracer,
-		healthMon:          healthMon,
-		validator:          validator,
-		guardrails:         guardrailsEng,
-		mcpHub:             protoDeps.mcpHub,
-		a2aRouter:          protoDeps.a2aRouter,
-		a2aSigner:          protoDeps.a2aSigner,
-		a2aStreamSub:       protoDeps.a2aStreamSub,
-		a2aPublisher:       protoDeps.a2aPublisher,
-		a2aOutboxWorker:    protoDeps.a2aOutboxWorker,
-		a2aBridge:          protoDeps.a2aBridge,
-		orchestrator:       protoDeps.toolOrchestrator,
-		uploadSem:          uploadSem,
-		uploadInFlight:     make(map[string]int64),
+		cfg:             cfg,
+		netPolicy:       netPolicy,
+		repo:            repo,
+		redisFabric:     redisFabric,
+		ownedCacheRedis: ownedCacheRedis,
+		reg:             reg,
+		vault:           authDeps.vault,
+		authSvc:         authDeps.authSvc,
+		sessionMgr:      authDeps.sessionMgr,
+		ssoMgr:          authDeps.ssoMgr,
+		ssoStateStore:   authDeps.ssoStateStore,
+		cliLoginStore:   authDeps.cliLoginStore,
+		authStartLimiter: newAuthStartRateLimiterWithOptions(
+			redisFabric,
+			cfg.Auth.AuthStartRateLimitPerMin,
+			cfg.Auth.AuthStartDegradedLimitPerMin,
+			cfg.Auth.AuthStartFailClosedOnRedisError,
+			maxLocalRateLimitBucket,
+		),
+		preAuthInvalidLimiter: newPreAuthInvalidRateLimiter(redisFabric, cfg.Auth.PreAuthInvalidLimitPerMin),
+		authResolver:          authDeps.authResolver,
+		keyRotation:           authDeps.keyRotation,
+		keyExpiryAlerts:       authDeps.keyExpiryAlerts,
+		rbac:                  authDeps.rbac,
+		limiter:               limiter,
+		respCache:             respCache,
+		modelMgmt:             modelMgmtSvc,
+		discovery:             discWorker,
+		intelligentRouter:     routingDeps.ir,
+		reliability:           routingDeps.relMgr,
+		affinityStore:         routingDeps.affinityStore,
+		depBudgets:            routingDeps.depBudgets,
+		priorityLimiter:       routingDeps.priorityLimiter,
+		semanticPreRouter:     routingDeps.semanticPreRouter,
+		spendWorker:           spendWorker,
+		softBudgetNotifier:    softBudgetNotifier,
+		collector:             collector,
+		telemetry:             telemetryRuntime,
+		outboundMetrics:       outboundMetrics,
+		budgetStats:           budgetStats,
+		tracer:                tracer,
+		healthMon:             healthMon,
+		validator:             validator,
+		guardrails:            guardrailsEng,
+		mcpHub:                protoDeps.mcpHub,
+		a2aRouter:             protoDeps.a2aRouter,
+		a2aSigner:             protoDeps.a2aSigner,
+		a2aStreamSub:          protoDeps.a2aStreamSub,
+		a2aPublisher:          protoDeps.a2aPublisher,
+		a2aOutboxWorker:       protoDeps.a2aOutboxWorker,
+		a2aBridge:             protoDeps.a2aBridge,
+		orchestrator:          protoDeps.toolOrchestrator,
+		uploadSem:             uploadSem,
+		uploadInFlight:        make(map[string]int64),
 	}
 	podID := ""
 	if authDeps.keyRotation != nil {
@@ -541,6 +553,7 @@ func buildAuthSubsystem(cfg *config.Config, repo storage.Repository, redisFabric
 	if err != nil {
 		return nil, err
 	}
+	vault.SetAllowLegacyAADFallback(cfg.Security.Vault.AllowLegacyAADFallbackEnabled())
 
 	authSvc := auth.NewService(repo, redisFabric, cfg.Auth.MasterAdminKey, cfg.Auth.L1CacheTTL, cfg.Auth.L2CacheTTL)
 	authSvc.SetMasterEncryptionKey(cfg.Auth.MasterEncryptionKey)
@@ -549,6 +562,7 @@ func buildAuthSubsystem(cfg *config.Config, repo storage.Repository, redisFabric
 	authSvc.SetCustomAPIKeyHeader(cfg.Auth.CustomAPIKeyHeader)
 	authSvc.SetRequireClientAppHeader(cfg.Auth.RequireClientAppHeader)
 	authSvc.SetAllowViewerControlPlaneRead(cfg.Auth.AllowViewerControlPlaneRead)
+	authSvc.SetJITRequireMembership(cfg.Auth.JITRequireMembershipEnabled())
 	jwtVerifier := auth.NewJWTVerifier(auth.JWTConfig{
 		Issuer:        cfg.Auth.JWTIssuer,
 		Audience:      cfg.Auth.JWTAudience,
@@ -605,6 +619,7 @@ func buildAuthSubsystem(cfg *config.Config, repo storage.Repository, redisFabric
 	rbac.SetRedis(redisFabric)
 	authSvc.AddInvalidationHandler(rbac.HandleInvalidation)
 
+	jitRequireMembership := cfg.Auth.JITRequireMembershipEnabled()
 	authResolver := auth.NewAuthResolver(auth.ResolverConfig{
 		Service:                                authSvc,
 		Repo:                                   repo,
@@ -613,9 +628,13 @@ func buildAuthSubsystem(cfg *config.Config, repo storage.Repository, redisFabric
 		Introspector:                           introspector,
 		EnableDataPlaneJWT:                     cfg.Auth.EnableDataPlaneJWT,
 		DefaultOrgID:                           cfg.Auth.DefaultOrgID,
+		JITRequireMembership:                   &jitRequireMembership,
 		IntrospectionAutoRegister:              cfg.Auth.Introspection.AutoRegister,
 		IntrospectionAllowUnverifiedEmail:      cfg.Auth.Introspection.AllowUnverifiedEmail,
 		IntrospectionAllowPrivilegedRoleClaims: cfg.Auth.Introspection.AllowPrivilegedRoleClaims,
+		IntrospectionDefaultOrgID:              cfg.Auth.Introspection.DefaultOrgID,
+		IntrospectionAllowedOrgIDs:             cfg.Auth.Introspection.AllowedOrgIDs,
+		IntrospectionAllowOrgClaim:             cfg.Auth.Introspection.AllowOrgClaim,
 		IntrospectionDefaultTeamID:             cfg.Auth.Introspection.DefaultTeamID,
 		IntrospectionDefaultRole:               cfg.Auth.Introspection.DefaultRole,
 	})
@@ -1055,6 +1074,8 @@ func buildMCPAndA2ASubsystem(
 	mcpHub.SetGuardrails(guardrailsEng)
 	mcpHub.SetLimiter(limiter)
 	mcpHub.SetSpendRecorder(spendWorker)
+	mcpHub.SetScopedResourcePolicy(cfg.Security.MCPScopedResourcePolicy)
+	mcpHub.SetMaxBatchSize(cfg.MCP.MaxBatchSize)
 
 	initialMCPSpec := cfg.MCP.DefaultProtocolVersion
 	if !spec.IsSupported(initialMCPSpec) {
@@ -1121,7 +1142,10 @@ func buildMCPAndA2ASubsystem(
 func (s *GatewayServer) setupRoutes() {
 	r := chi.NewRouter()
 	r.Use(middleware.Recoverer)
-	r.Use(trustedRealIPMiddleware(s.cfg.Security.Network.InboundCaller.TrustedProxyCIDRs))
+	r.Use(trustedRealIPMiddleware(
+		s.cfg.Security.Network.InboundCaller.TrustedProxyCIDRs,
+		s.cfg.Server.TrustedRealIPHeader,
+	))
 	r.Use(inboundCallerMiddleware(s.cfg.Security.Network.InboundCaller))
 	r.Use(observability.TraceMiddlewareWithTracer(s.tracer))
 	r.Use(logger.HTTPMiddleware(nil))
@@ -1251,6 +1275,7 @@ func (s *GatewayServer) registerAuthRoutes(r chi.Router) {
 		authRouter.Get("/cli/poll/{login_id}", s.handleAuthCLIPoll)
 		authRouter.Post("/cli/revoke", s.handleAuthCLIRevoke)
 		authRouter.Group(func(protected chi.Router) {
+			protected.Use(s.preAuthInvalidLimiter.middleware)
 			protected.Use(auth.AdminControlPlaneMiddleware(s.authSvc))
 			protected.Post("/logout", s.handleAuthLogout)
 			protected.Get("/me", s.handleAuthMe)
@@ -1264,6 +1289,7 @@ func (s *GatewayServer) registerDataPlaneRoutes(r chi.Router) {
 	// Keep direct v1.<Method>(...) calls inside this r.Route("/v1", ...) block so
 	// cmd/specgen AST parity checks can inspect every /v1 route directly.
 	r.Route("/v1", func(v1 chi.Router) {
+		v1.Use(s.preAuthInvalidLimiter.middleware)
 		v1.Use(auth.DataPlaneMiddleware(s.authSvc, s.rbac))
 		v1.Use(observabilityIdentityMiddleware)
 		v1.Post("/chat/completions", s.handleChatCompletions)
@@ -1304,6 +1330,7 @@ func (s *GatewayServer) registerDataPlaneRoutes(r chi.Router) {
 
 	// Governed Developer Self-Service Keys (/v1/self/*)
 	r.Route("/v1/self", func(self chi.Router) {
+		self.Use(s.preAuthInvalidLimiter.middleware)
 		self.Use(auth.SelfServiceMiddleware(s.authSvc))
 		self.Get("/keys", s.handleSelfListKeys)
 		self.Post("/keys", s.handleSelfCreateKey)
@@ -1313,6 +1340,7 @@ func (s *GatewayServer) registerDataPlaneRoutes(r chi.Router) {
 
 	// Unversioned and protocol-specific aliases for SDK compatibility
 	r.Group(func(unv chi.Router) {
+		unv.Use(s.preAuthInvalidLimiter.middleware)
 		unv.Use(auth.DataPlaneMiddleware(s.authSvc, s.rbac))
 		unv.Use(observabilityIdentityMiddleware)
 		s.registerCoreInferenceRoutes(unv)
@@ -1320,6 +1348,7 @@ func (s *GatewayServer) registerDataPlaneRoutes(r chi.Router) {
 
 	// OpenAI Direct Wire Spec (/openai/v1/*)
 	r.Route("/openai/v1", func(oai chi.Router) {
+		oai.Use(s.preAuthInvalidLimiter.middleware)
 		oai.Use(auth.DataPlaneMiddleware(s.authSvc, s.rbac))
 		oai.Use(observabilityIdentityMiddleware)
 		oai.Post("/responses", s.handleResponses)
@@ -1328,6 +1357,7 @@ func (s *GatewayServer) registerDataPlaneRoutes(r chi.Router) {
 
 	// Anthropic Native Ingress Spec (/anthropic/v1/*)
 	r.Route("/anthropic/v1", func(ant chi.Router) {
+		ant.Use(s.preAuthInvalidLimiter.middleware)
 		ant.Use(auth.DataPlaneMiddleware(s.authSvc, s.rbac))
 		ant.Use(observabilityIdentityMiddleware)
 		ant.Post("/messages", s.handleAnthropicMessages)
@@ -1373,10 +1403,11 @@ func (s *GatewayServer) registerMCPRoutes(r chi.Router) {
 		return
 	}
 	if s.cfg.MCP.SubscriptionsListenActive {
-		r.With(auth.DataPlaneMiddleware(s.authSvc, s.rbac), observabilityIdentityMiddleware).Get("/mcp/subscriptions/listen", s.handleMCPSubscriptionsListen)
+		r.With(s.preAuthInvalidLimiter.middleware, auth.DataPlaneMiddleware(s.authSvc, s.rbac), observabilityIdentityMiddleware).Get("/mcp/subscriptions/listen", s.handleMCPSubscriptionsListen)
 	}
-	r.With(auth.DataPlaneMiddleware(s.authSvc, s.rbac), observabilityIdentityMiddleware).Post("/mcp", s.handleMCPVirtualHub)
+	r.With(s.preAuthInvalidLimiter.middleware, auth.DataPlaneMiddleware(s.authSvc, s.rbac), observabilityIdentityMiddleware).Post("/mcp", s.handleMCPVirtualHub)
 	r.Route("/mcp", func(mcpRouter chi.Router) {
+		mcpRouter.Use(s.preAuthInvalidLimiter.middleware)
 		mcpRouter.Use(auth.DataPlaneMiddleware(s.authSvc, s.rbac))
 		mcpRouter.Use(observabilityIdentityMiddleware)
 		mcpRouter.Post("/", s.handleMCPVirtualHub)
@@ -1386,12 +1417,14 @@ func (s *GatewayServer) registerMCPRoutes(r chi.Router) {
 
 	restBridge := mcp.NewRESTBridge(s.mcpHub)
 	r.Route("/mcp-rest", func(restRouter chi.Router) {
+		restRouter.Use(s.preAuthInvalidLimiter.middleware)
 		restRouter.Use(auth.DataPlaneMiddleware(s.authSvc, s.rbac))
 		restRouter.Get("/tools/list", restBridge.HandleListTools)
 		restRouter.Post("/tools/call", restBridge.HandleCallTool)
 	})
 
 	r.Route("/v1/goroute/mcp", func(regRouter chi.Router) {
+		regRouter.Use(s.preAuthInvalidLimiter.middleware)
 		regRouter.Use(auth.DataPlaneMiddleware(s.authSvc, s.rbac))
 		regRouter.Get("/registry", s.handleMCPRegistryFeed)
 	})
@@ -1403,6 +1436,7 @@ func (s *GatewayServer) registerA2AAndSCIMRoutes(r chi.Router) {
 		r.Get("/.well-known/agent-card.json", s.handleA2AWellKnownCard)
 
 		r.Route("/a2a/v1/agents/{agentSlug}", func(a2aRouter chi.Router) {
+			a2aRouter.Use(s.preAuthInvalidLimiter.middleware)
 			a2aRouter.Use(auth.DataPlaneMiddleware(s.authSvc, s.rbac))
 			a2aRouter.Use(observabilityIdentityMiddleware)
 			a2aRouter.Post("/", s.handleA2AAgentMessage)
@@ -1418,6 +1452,7 @@ func (s *GatewayServer) registerA2AAndSCIMRoutes(r chi.Router) {
 
 	// SCIM v2 Provisioning (/scim/v2/*)
 	r.Route("/scim/v2", func(scim chi.Router) {
+		scim.Use(s.preAuthInvalidLimiter.middleware)
 		scim.Use(s.scimAuthMiddleware)
 		scim.Get("/Users", s.handleSCIMListUsers)
 		scim.Post("/Users", s.handleSCIMCreateUser)
@@ -1437,6 +1472,7 @@ func (s *GatewayServer) registerA2AAndSCIMRoutes(r chi.Router) {
 
 func (s *GatewayServer) registerAdminRoutes(r chi.Router) {
 	r.Route("/admin/v1", func(adm chi.Router) {
+		adm.Use(s.preAuthInvalidLimiter.middleware)
 		adm.Use(auth.AdminControlPlaneMiddleware(s.authSvc))
 		adm.Use(observabilityIdentityMiddleware)
 		adm.Use(adminStrictJSONModeMiddleware(s.cfg.Server.AdminStrictJSON))
@@ -1925,9 +1961,13 @@ func parseCIDRList(cidrs []string) []*net.IPNet {
 
 func extractRemoteIP(remoteAddr string) net.IP {
 	host := strings.TrimSpace(remoteAddr)
+	if ip := net.ParseIP(host); ip != nil {
+		return ip
+	}
 	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h
 	}
+	host = strings.TrimPrefix(strings.TrimSuffix(host, "]"), "[")
 	return net.ParseIP(host)
 }
 
@@ -1970,14 +2010,15 @@ func isFromTrustedProxy(ctx context.Context) bool {
 
 // trustedRealIPMiddleware extracts forwarded client IP headers only for requests originating
 // from configured trusted proxy CIDRs so untrusted callers cannot spoof X-Forwarded-For or X-Forwarded-Proto.
-func trustedRealIPMiddleware(trustedProxyCIDRs []string) func(http.Handler) http.Handler {
+func trustedRealIPMiddleware(trustedProxyCIDRs []string, trustedRealIPHeader string) func(http.Handler) http.Handler {
 	trustedNets := parseCIDRList(trustedProxyCIDRs)
+	realIPHeader := strings.TrimSpace(trustedRealIPHeader)
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if len(trustedNets) > 0 && ipInNets(extractRemoteIP(r.RemoteAddr), trustedNets) {
 				r = r.WithContext(context.WithValue(r.Context(), trustedProxyContextKey{}, true))
-				if realIP := extractTrustedForwardedIP(r); realIP != "" {
-					r.RemoteAddr = realIP
+				if realIP := extractTrustedForwardedIP(r, trustedNets, realIPHeader); realIP != nil {
+					r.RemoteAddr = realIP.String()
 				}
 			}
 			next.ServeHTTP(w, r)
@@ -1985,20 +2026,47 @@ func trustedRealIPMiddleware(trustedProxyCIDRs []string) func(http.Handler) http
 	}
 }
 
-func extractTrustedForwardedIP(r *http.Request) string {
-	for _, header := range []string{"True-Client-IP", "X-Real-IP"} {
-		if candidate := strings.TrimSpace(r.Header.Get(header)); candidate != "" && net.ParseIP(candidate) != nil {
-			return candidate
-		}
+func extractTrustedForwardedIP(r *http.Request, trustedNets []*net.IPNet, trustedRealIPHeader string) net.IP {
+	var realIPValues []string
+	if header := strings.TrimSpace(trustedRealIPHeader); header != "" {
+		realIPValues = r.Header.Values(header)
 	}
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		for _, part := range strings.Split(xff, ",") {
-			if candidate := strings.TrimSpace(part); candidate != "" && net.ParseIP(candidate) != nil {
-				return candidate
+	return resolveTrustedForwardedIP(realIPValues, r.Header.Values("X-Forwarded-For"), trustedNets)
+}
+
+// resolveTrustedForwardedIP extracts the originating client IP from trusted proxy headers.
+// When realIPValues is non-empty (only populated when server.trusted_real_ip_header is explicitly configured),
+// the rightmost non-empty real-IP header value is used. Otherwise, X-Forwarded-For entries across all header
+// lines are walked right-to-left, skipping trusted proxy CIDRs and returning the first untrusted client IP.
+// Malformed tokens stop the right-to-left walk so attacker-injected leftmost entries are never trusted.
+func resolveTrustedForwardedIP(realIPValues, xffValues []string, trustedNets []*net.IPNet) net.IP {
+	for _, rawVal := range slices.Backward(realIPValues) {
+		candidate := strings.TrimSpace(rawVal)
+		if candidate == "" {
+			continue
+		}
+		return net.ParseIP(candidate)
+	}
+	var hops []string
+	for _, raw := range xffValues {
+		for part := range strings.SplitSeq(raw, ",") {
+			if trimmed := strings.TrimSpace(part); trimmed != "" {
+				hops = append(hops, trimmed)
 			}
 		}
 	}
-	return ""
+	var lastTrusted net.IP
+	for _, hop := range slices.Backward(hops) {
+		ip := net.ParseIP(hop)
+		if ip == nil {
+			return lastTrusted
+		}
+		if !ipInNets(ip, trustedNets) {
+			return ip
+		}
+		lastTrusted = ip
+	}
+	return lastTrusted
 }
 
 // inboundCallerMiddleware enforces config.Security.Network.InboundCaller policies.
@@ -2063,6 +2131,8 @@ func buildOIDCIssuerConfigs(issuers []config.OIDCIssuerConfig, netPolicy *networ
 			GroupTeamMappings:   iss.GroupTeamMappings,
 			AutoRegister:        iss.AutoRegister,
 			DefaultOrgID:        iss.DefaultOrgID,
+			AllowedOrgIDs:       append([]string(nil), iss.AllowedOrgIDs...),
+			AllowOrgClaim:       iss.AllowOrgClaim,
 			DefaultTeamID:       iss.DefaultTeamID,
 			DefaultRole:         iss.DefaultRole,
 			NetworkPolicy:       netPolicy,
@@ -2096,6 +2166,8 @@ func buildSSOProviderConfigs(providers []config.SSOProviderConfig) []auth.SSOPro
 			AllowPrivilegedRoleClaims: p.AllowPrivilegedRoleClaims,
 			AutoRegister:              p.AutoRegister,
 			DefaultOrgID:              p.DefaultOrgID,
+			AllowedOrgIDs:             append([]string(nil), p.AllowedOrgIDs...),
+			AllowOrgClaim:             p.AllowOrgClaim,
 			DefaultTeamID:             p.DefaultTeamID,
 			DefaultRole:               p.DefaultRole,
 			Algorithms:                append([]string(nil), p.Algorithms...),

@@ -99,7 +99,7 @@ func ResolveMappedRole(
 	}
 
 	if role, ok := parseValidDomainRole(directRole); ok {
-		if role != domain.RolePlatformAdmin || allowPrivilegedClaims {
+		if !isPrivilegedDirectRoleClaim(role) || allowPrivilegedClaims {
 			return role
 		}
 	}
@@ -107,6 +107,126 @@ func ResolveMappedRole(
 		return role
 	}
 	return domain.RoleDeveloper
+}
+
+func isPrivilegedDirectRoleClaim(role domain.Role) bool {
+	switch role {
+	case domain.RolePlatformAdmin, domain.RoleOrgAdmin, domain.RoleTeamAdmin:
+		return true
+	default:
+		return false
+	}
+}
+
+func normalizeTrimmedSlice(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(in))
+	out := make([]string, 0, len(in))
+	for _, raw := range in {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		if _, dup := seen[trimmed]; dup {
+			continue
+		}
+		seen[trimmed] = struct{}{}
+		out = append(out, trimmed)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// ResolveAuthorizedOrgID enforces per-issuer organization binding across all federated
+// authentication paths (data-plane JWT, control-plane JWT, interactive SSO, and introspection).
+//
+// Rules:
+//   - When allowOrgClaim is false: claimOrgID is rejected unless empty or equal to defaultOrgID.
+//   - When allowOrgClaim is true: claimOrgID (or defaultOrgID fallback) is accepted only if
+//     allowedOrgIDs is empty or contains the resolved orgID.
+//   - If resolved orgID is still empty, returns 401 missing_org_id.
+func ResolveAuthorizedOrgID(claimOrgID, defaultOrgID string, allowedOrgIDs []string, allowOrgClaim bool) (string, *domain.GatewayError) {
+	claimOrgID = strings.TrimSpace(claimOrgID)
+	defaultOrgID = strings.TrimSpace(defaultOrgID)
+
+	var orgID string
+	if !allowOrgClaim {
+		if claimOrgID != "" && claimOrgID != defaultOrgID {
+			return "", &domain.GatewayError{
+				StatusCode:  403,
+				Type:        domain.ErrorTypePermission,
+				Code:        "org_claim_not_allowed",
+				Message:     "Identity provider is not permitted to select organization via org_id claim",
+				AuthFailure: false,
+			}
+		}
+		orgID = defaultOrgID
+	} else {
+		orgID = claimOrgID
+		if orgID == "" {
+			orgID = defaultOrgID
+		}
+	}
+
+	if orgID == "" {
+		return "", &domain.GatewayError{
+			StatusCode:  401,
+			Type:        domain.ErrorTypeAuthentication,
+			Code:        "missing_org_id",
+			Message:     "Authenticated identity is missing an authorized organization binding",
+			AuthFailure: true,
+		}
+	}
+
+	if len(allowedOrgIDs) > 0 {
+		allowed := false
+		for _, candidate := range allowedOrgIDs {
+			if strings.TrimSpace(candidate) == orgID {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			return "", &domain.GatewayError{
+				StatusCode:  403,
+				Type:        domain.ErrorTypePermission,
+				Code:        "org_not_allowed",
+				Message:     "Identity provider is not authorized for the target organization",
+				AuthFailure: false,
+			}
+		}
+	}
+
+	return orgID, nil
+}
+
+// CanJITProvisionOrg checks whether JIT auto-provisioning into orgID is permitted under
+// the issuer's explicit org policy when jitRequireMembership is true.
+func CanJITProvisionOrg(orgID, defaultOrgID string, allowedOrgIDs []string, allowOrgClaim, jitRequireMembership bool) bool {
+	if !jitRequireMembership {
+		return true
+	}
+	orgID = strings.TrimSpace(orgID)
+	defaultOrgID = strings.TrimSpace(defaultOrgID)
+	if orgID == "" {
+		return false
+	}
+	if orgID == defaultOrgID {
+		return true
+	}
+	if !allowOrgClaim {
+		return false
+	}
+	for _, candidate := range allowedOrgIDs {
+		if strings.TrimSpace(candidate) == orgID {
+			return true
+		}
+	}
+	return false
 }
 
 // ResolveMappedTeamID resolves the user's target team_id from explicit team_ids claims,

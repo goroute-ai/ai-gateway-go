@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 	"github.com/goroute-ai/ai-gateway-go/internal/adapter"
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
 	"github.com/goroute-ai/ai-gateway-go/internal/config"
@@ -648,6 +649,9 @@ func (s *GatewayServer) handleAdminCreateUser(w http.ResponseWriter, r *http.Req
 		user.Role = domain.RoleDeveloper
 	}
 	if err := s.repo.CreateUser(r.Context(), &user); err != nil {
+		if writeConflictIfAny(w, err, "user_already_exists", "A user with the specified email or identity already exists") {
+			return
+		}
 		domain.WriteHTTPError(w, err)
 		return
 	}
@@ -1006,6 +1010,7 @@ func (s *GatewayServer) handleAdminCreateCredential(w http.ResponseWriter, r *ht
 		return
 	}
 	cred := &domain.ProviderCredential{
+		ID:        s.resolveProviderCredentialIDForUpsert(r.Context(), req.OrgID, req.Name),
 		OrgID:     req.OrgID,
 		Provider:  req.Provider,
 		Name:      req.Name,
@@ -1028,6 +1033,20 @@ func (s *GatewayServer) handleAdminCreateCredential(w http.ResponseWriter, r *ht
 		"key_version": cred.KeyVersion,
 	}, nil, cred)
 	writeJSON(w, http.StatusCreated, sanitizeCredentialForResponse(cred))
+}
+
+func (s *GatewayServer) resolveProviderCredentialIDForUpsert(ctx context.Context, orgID, name string) string {
+	trimmedName := strings.TrimSpace(name)
+	if s != nil && s.repo != nil && trimmedName != "" {
+		if creds, err := s.repo.ListProviderCredentials(ctx, orgID); err == nil {
+			for _, existing := range creds {
+				if existing != nil && existing.Name == trimmedName && strings.TrimSpace(existing.ID) != "" {
+					return existing.ID
+				}
+			}
+		}
+	}
+	return uuid.NewString()
 }
 
 func (s *GatewayServer) handleAdminListCredentials(w http.ResponseWriter, r *http.Request) {
@@ -2850,6 +2869,8 @@ func sanitizeRuntimeConfig(cfg *config.Config) map[string]any {
 			"allowed_email_domains":  p.AllowedEmailDomains,
 			"auto_register":          p.AutoRegister,
 			"default_org_id":         p.DefaultOrgID,
+			"allowed_org_ids":        p.AllowedOrgIDs,
+			"allow_org_claim":        p.AllowOrgClaim,
 			"default_team_id":        p.DefaultTeamID,
 			"default_role":           p.DefaultRole,
 		})
@@ -2868,6 +2889,8 @@ func sanitizeRuntimeConfig(cfg *config.Config) map[string]any {
 			"allow_privileged_role_claims": iss.AllowPrivilegedRoleClaims,
 			"auto_register":                iss.AutoRegister,
 			"default_org_id":               iss.DefaultOrgID,
+			"allowed_org_ids":              iss.AllowedOrgIDs,
+			"allow_org_claim":              iss.AllowOrgClaim,
 			"default_team_id":              iss.DefaultTeamID,
 			"default_role":                 iss.DefaultRole,
 		})
@@ -2889,6 +2912,7 @@ func sanitizeRuntimeConfig(cfg *config.Config) map[string]any {
 			"cors_allowed_origins":           cfg.Server.CORSAllowedOrigins,
 			"cors_allow_credentials":         cfg.Server.CORSAllowCredentials,
 			"enable_hsts":                    cfg.Server.EnableHSTS,
+			"trusted_real_ip_header":         cfg.Server.TrustedRealIPHeader,
 			"file_storage_dir":               cfg.Server.FileStorageDir,
 			"max_file_storage_bytes_per_org": cfg.Server.MaxFileStorageBytesPerOrg,
 			"max_concurrent_file_uploads":    cfg.Server.MaxConcurrentFileUploads,
@@ -2934,6 +2958,11 @@ func sanitizeRuntimeConfig(cfg *config.Config) map[string]any {
 			"headers":       redactHeaders(cfg.OTel.Headers),
 		},
 		"security": map[string]any{
+			"mcp_scoped_resource_policy": cfg.Security.MCPScopedResourcePolicy,
+			"strict_scim_roles":          cfg.Security.IsStrictSCIMRoles(),
+			"vault": map[string]any{
+				"allow_legacy_aad_fallback": cfg.Security.Vault.AllowLegacyAADFallbackEnabled(),
+			},
 			"outbound_ssrf": map[string]any{
 				"allow_private_networks": cfg.Security.Network.OutboundSSRF.AllowPrivateNetworks,
 				"allowed_private_cidrs":  cfg.Security.Network.OutboundSSRF.AllowedPrivateCIDRs,
@@ -2984,16 +3013,20 @@ func sanitizeRuntimeConfig(cfg *config.Config) map[string]any {
 				"namespace":   cfg.Auth.KeyRotationSink.Namespace,
 				"token":       redactSecret(cfg.Auth.KeyRotationSink.Token),
 			},
-			"key_rotation_poll_interval":     cfg.Auth.KeyRotationPollInterval.String(),
-			"key_rotation_grace_period":      cfg.Auth.KeyRotationGracePeriod.String(),
-			"key_expiry_alert_poll_interval": cfg.Auth.KeyExpiryAlertPollInterval.String(),
-			"session_secret":                 redactSecret(cfg.Auth.SessionSecret),
-			"session_ttl":                    cfg.Auth.SessionTTL.String(),
-			"cli_login_default_ttl":          cfg.Auth.CLILoginDefaultTTL.String(),
-			"cli_login_max_ttl":              cfg.Auth.CLILoginMaxTTL.String(),
-			"auth_start_rate_limit_per_min":  cfg.Auth.AuthStartRateLimitPerMin,
-			"oidc_issuers":                   oidcIssuers,
-			"sso_providers":                  ssoProviders,
+			"key_rotation_poll_interval":            cfg.Auth.KeyRotationPollInterval.String(),
+			"key_rotation_grace_period":             cfg.Auth.KeyRotationGracePeriod.String(),
+			"key_expiry_alert_poll_interval":        cfg.Auth.KeyExpiryAlertPollInterval.String(),
+			"session_secret":                        redactSecret(cfg.Auth.SessionSecret),
+			"session_ttl":                           cfg.Auth.SessionTTL.String(),
+			"cli_login_default_ttl":                 cfg.Auth.CLILoginDefaultTTL.String(),
+			"cli_login_max_ttl":                     cfg.Auth.CLILoginMaxTTL.String(),
+			"auth_start_rate_limit_per_min":         cfg.Auth.AuthStartRateLimitPerMin,
+			"auth_start_fail_closed_on_redis_error": cfg.Auth.AuthStartFailClosedOnRedisError,
+			"auth_start_degraded_limit_per_min":     cfg.Auth.AuthStartDegradedLimitPerMin,
+			"pre_auth_invalid_limit_per_min":        cfg.Auth.PreAuthInvalidLimitPerMin,
+			"jit_require_membership":                cfg.Auth.JITRequireMembershipEnabled(),
+			"oidc_issuers":                          oidcIssuers,
+			"sso_providers":                         ssoProviders,
 			"introspection": map[string]any{
 				"token_info_endpoint":          cfg.Auth.Introspection.TokenInfoEndpoint,
 				"issuer":                       cfg.Auth.Introspection.Issuer,
@@ -3006,6 +3039,9 @@ func sanitizeRuntimeConfig(cfg *config.Config) map[string]any {
 				"auto_register":                cfg.Auth.Introspection.AutoRegister,
 				"allow_unverified_email":       cfg.Auth.Introspection.AllowUnverifiedEmail,
 				"allow_privileged_role_claims": cfg.Auth.Introspection.AllowPrivilegedRoleClaims,
+				"default_org_id":               cfg.Auth.Introspection.DefaultOrgID,
+				"allowed_org_ids":              cfg.Auth.Introspection.AllowedOrgIDs,
+				"allow_org_claim":              cfg.Auth.Introspection.AllowOrgClaim,
 			},
 			"external_authorizer": map[string]any{
 				"enabled":     cfg.Auth.ExternalAuthorizer.Enabled,

@@ -684,26 +684,18 @@ func (s *GatewayServer) resolveOrProvisionSSOUser(ctx context.Context, p *auth.S
 		}
 	}
 
-	orgID := strings.TrimSpace(claims.OrgID)
-	if orgID == "" {
-		orgID = p.DefaultOrgID()
+	defaultOrgID := p.DefaultOrgID()
+	if defaultOrgID == "" && s.cfg != nil {
+		defaultOrgID = strings.TrimSpace(s.cfg.Auth.DefaultOrgID)
 	}
-	if orgID == "" && s.cfg != nil {
-		orgID = strings.TrimSpace(s.cfg.Auth.DefaultOrgID)
-	}
-	if orgID == "" {
+	if defaultOrgID == "" && strings.TrimSpace(claims.OrgID) == "" && !p.AllowOrgClaim() && len(p.AllowedOrgIDs()) == 0 {
 		if org, err := s.repo.GetOrganization(ctx, "org_default"); err == nil && org != nil && org.IsActive {
-			orgID = org.ID
+			defaultOrgID = org.ID
 		}
 	}
-	if orgID == "" {
-		return nil, &domain.GatewayError{
-			StatusCode:  http.StatusUnauthorized,
-			Type:        domain.ErrorTypeAuthentication,
-			Code:        "missing_org_id",
-			Message:     "Organization could not be determined for SSO user",
-			AuthFailure: true,
-		}
+	orgID, orgErr := auth.ResolveAuthorizedOrgID(claims.OrgID, defaultOrgID, p.AllowedOrgIDs(), p.AllowOrgClaim())
+	if orgErr != nil {
+		return nil, orgErr
 	}
 
 	org, err := s.repo.GetOrganization(ctx, orgID)
@@ -779,6 +771,18 @@ func (s *GatewayServer) resolveOrProvisionSSOUser(ctx context.Context, p *auth.S
 				AuthFailure: true,
 			}
 		}
+		jitRequireMembership := true
+		if s.cfg != nil {
+			jitRequireMembership = s.cfg.Auth.JITRequireMembershipEnabled()
+		}
+		if !auth.CanJITProvisionOrg(orgID, defaultOrgID, p.AllowedOrgIDs(), p.AllowOrgClaim(), jitRequireMembership) {
+			return nil, &domain.GatewayError{
+				StatusCode: http.StatusForbidden,
+				Type:       domain.ErrorTypePermission,
+				Code:       "jit_org_membership_required",
+				Message:    "JIT provisioning is not authorized for the target organization",
+			}
+		}
 
 		teamID := mappedTeamID
 		if teamID != "" {
@@ -843,7 +847,7 @@ func (s *GatewayServer) resolveOrProvisionSSOUser(ctx context.Context, p *auth.S
 						StatusCode: http.StatusForbidden,
 						Type:       domain.ErrorTypePermission,
 						Code:       "user_provisioning_conflict",
-						Message:    jitErr.Error(),
+						Message:    "User identity conflict during provisioning",
 					}
 				}
 				return nil, &domain.GatewayError{

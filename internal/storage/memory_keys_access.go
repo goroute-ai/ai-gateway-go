@@ -705,7 +705,7 @@ func (r *MemoryRepository) ListVirtualKeysDueForRotation(ctx context.Context, no
 	defer r.mu.RUnlock()
 	var due []*domain.VirtualKey
 	for _, vk := range r.keysByID {
-		if vk == nil || !vk.IsActive {
+		if vk == nil || !vk.IsActive || vk.RevokedAt != nil {
 			continue
 		}
 		if vk.ExpiresAt != nil && !nowUTC.Before(*vk.ExpiresAt) {

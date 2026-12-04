@@ -13,6 +13,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/goroute-ai/ai-gateway-go/internal/a2a"
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/logger"
@@ -872,13 +873,13 @@ func (s *GatewayServer) handleAdminUnblockKey(w http.ResponseWriter, r *http.Req
 	keyID := strings.TrimSpace(chi.URLParam(r, "keyID"))
 	vk, err := s.repo.GetVirtualKeyByID(r.Context(), keyID)
 	if err != nil || vk == nil {
-		if _, ok := s.authorizeTeamAdmin(w, r, resolveScopedOrgID(r, r.URL.Query().Get("org_id")), resolveScopedTeamID(r, r.URL.Query().Get("team_id")), true); !ok {
+		if _, ok := s.authorizeAdmin(w, r, resolveScopedOrgID(r, r.URL.Query().Get("org_id")), true); !ok {
 			return
 		}
 		domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusNotFound, Type: domain.ErrorTypeNotFound, Code: "virtual_key_not_found", Message: "Virtual key not found"})
 		return
 	}
-	op, ok := s.authorizeTeamAdmin(w, r, vk.OrgID, vk.TeamID, true)
+	op, ok := s.authorizeAdmin(w, r, vk.OrgID, true)
 	if !ok {
 		return
 	}
@@ -901,7 +902,14 @@ func (s *GatewayServer) handleAdminUnblockKey(w http.ResponseWriter, r *http.Req
 		s.authSvc.InvalidateKeyID(r.Context(), keyID)
 	}
 	after, _ := s.repo.GetVirtualKeyByID(r.Context(), keyID)
-	s.auditWithDiff(r.Context(), vk.OrgID, "virtual_key.unblocked", "virtual_key", keyID, nil, vk, after)
+	actorID := "master_admin"
+	if op != nil && op.ActorID != "" {
+		actorID = op.ActorID
+	}
+	s.auditWithDiff(r.Context(), vk.OrgID, "virtual_key.unblocked", "virtual_key", keyID, map[string]any{
+		"unblocked_by":        actorID,
+		"previous_revoked_by": vk.RevokedBy,
+	}, vk, after)
 	if after != nil {
 		writeJSON(w, http.StatusOK, after)
 		return
@@ -1024,7 +1032,13 @@ func (s *GatewayServer) handleAdminBulkUpdateKeys(w http.ResponseWriter, r *http
 			domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusForbidden, Type: domain.ErrorTypePermission, Code: "cross_org_access_denied", Message: "All keys in bulk-update must belong to the same organization"})
 			return
 		}
-		op, authOK := s.authorizeTeamAdmin(w, r, vk.OrgID, vk.TeamID, true)
+		var op *domain.OperatorContext
+		var authOK bool
+		if req.IsActive != nil && *req.IsActive {
+			op, authOK = s.authorizeAdmin(w, r, vk.OrgID, true)
+		} else {
+			op, authOK = s.authorizeTeamAdmin(w, r, vk.OrgID, vk.TeamID, true)
+		}
 		if !authOK {
 			return
 		}
@@ -1515,11 +1529,13 @@ func (s *GatewayServer) rewrapKEKCoreResources(batch storage.KEKRotationBatch, n
 		if srv == nil || strings.TrimSpace(srv.EncryptedAuthDEK) == "" {
 			continue
 		}
-		newDEK, rErr := s.vault.ReWrapString(srv.EncryptedAuthDEK, newVault)
+		aad := auth.BuildVaultAAD("mcp_servers", "encrypted_auth_secret", srv.OrgID, srv.ID)
+		newCipher, newDEK, rErr := s.vault.ReWrapStringWithAAD(srv.EncryptedAuthSecret, srv.EncryptedAuthDEK, aad, newVault)
 		if rErr != nil {
 			return kekRewrapError(fmt.Sprintf("re-wrap MCP server %s DEK: %v", srv.ID, rErr))
 		}
 		cp := *srv
+		cp.EncryptedAuthSecret = newCipher
 		cp.EncryptedAuthDEK = newDEK
 		out.MCPServers = append(out.MCPServers, &cp)
 	}
@@ -1527,11 +1543,13 @@ func (s *GatewayServer) rewrapKEKCoreResources(batch storage.KEKRotationBatch, n
 		if ag == nil || strings.TrimSpace(ag.EncryptedAuthDEK) == "" {
 			continue
 		}
-		newDEK, rErr := s.vault.ReWrapString(ag.EncryptedAuthDEK, newVault)
+		aad := auth.BuildVaultAAD("a2a_agents", "encrypted_auth_secret", ag.OrgID, ag.ID)
+		newCipher, newDEK, rErr := s.vault.ReWrapStringWithAAD(ag.EncryptedAuthSecret, ag.EncryptedAuthDEK, aad, newVault)
 		if rErr != nil {
 			return kekRewrapError(fmt.Sprintf("re-wrap A2A agent %s DEK: %v", ag.ID, rErr))
 		}
 		cp := *ag
+		cp.EncryptedAuthSecret = newCipher
 		cp.EncryptedAuthDEK = newDEK
 		out.A2AAgents = append(out.A2AAgents, &cp)
 	}
@@ -1539,11 +1557,13 @@ func (s *GatewayServer) rewrapKEKCoreResources(batch storage.KEKRotationBatch, n
 		if gd == nil || strings.TrimSpace(gd.EncryptedDEK) == "" {
 			continue
 		}
-		newDEK, rErr := s.vault.ReWrapString(gd.EncryptedDEK, newVault)
+		aad := auth.BuildVaultAAD("guardrail_definitions", "encrypted_secrets", gd.OrgID, gd.ID)
+		newCipher, newDEK, rErr := s.vault.ReWrapStringWithAAD(gd.EncryptedSecrets, gd.EncryptedDEK, aad, newVault)
 		if rErr != nil {
 			return kekRewrapError(fmt.Sprintf("re-wrap guardrail definition %s DEK: %v", gd.ID, rErr))
 		}
 		cp := *gd
+		cp.EncryptedSecrets = newCipher
 		cp.EncryptedDEK = newDEK
 		out.Guardrails = append(out.Guardrails, &cp)
 	}
@@ -1555,11 +1575,13 @@ func (s *GatewayServer) rewrapKEKSessionAndProtocolSecrets(batch storage.KEKRota
 		if vk == nil || strings.TrimSpace(vk.StagedKeyDEK) == "" {
 			continue
 		}
-		newDEK, rErr := s.vault.ReWrapString(vk.StagedKeyDEK, newVault)
+		aad := auth.BuildVaultAAD("virtual_keys", "staged_encrypted_raw_key", vk.OrgID, vk.ID)
+		newCipher, newDEK, rErr := s.vault.ReWrapStringWithAAD(vk.StagedEncryptedRawKey, vk.StagedKeyDEK, aad, newVault)
 		if rErr != nil {
 			return kekRewrapError(fmt.Sprintf("re-wrap virtual key %s staged DEK: %v", vk.ID, rErr))
 		}
 		cp := *vk
+		cp.StagedEncryptedRawKey = newCipher
 		cp.StagedKeyDEK = newDEK
 		out.StagedVirtualKeys = append(out.StagedVirtualKeys, &cp)
 	}
@@ -1567,11 +1589,13 @@ func (s *GatewayServer) rewrapKEKSessionAndProtocolSecrets(batch storage.KEKRota
 		if sess == nil || strings.TrimSpace(sess.EncryptedIDTokenDEK) == "" {
 			continue
 		}
-		newDEK, rErr := s.vault.ReWrapString(sess.EncryptedIDTokenDEK, newVault)
+		aad := auth.BuildVaultAAD("operator_sessions", "encrypted_id_token", sess.OrgID, sess.ID)
+		newCipher, newDEK, rErr := s.vault.ReWrapStringWithAAD(sess.EncryptedIDToken, sess.EncryptedIDTokenDEK, aad, newVault)
 		if rErr != nil {
 			return kekRewrapError(fmt.Sprintf("re-wrap operator session %s DEK: %v", sess.ID, rErr))
 		}
 		cp := *sess
+		cp.EncryptedIDToken = newCipher
 		cp.EncryptedIDTokenDEK = newDEK
 		out.OperatorSessions = append(out.OperatorSessions, &cp)
 	}
@@ -1579,11 +1603,13 @@ func (s *GatewayServer) rewrapKEKSessionAndProtocolSecrets(batch storage.KEKRota
 		if cred == nil || strings.TrimSpace(cred.EncryptedDEK) == "" {
 			continue
 		}
-		newDEK, rErr := s.vault.ReWrapString(cred.EncryptedDEK, newVault)
+		aad := auth.BuildVaultAAD("mcp_user_credentials", "encrypted_token", cred.OrgID, cred.ID)
+		newCipher, newDEK, rErr := s.vault.ReWrapStringWithAAD(cred.EncryptedToken, cred.EncryptedDEK, aad, newVault)
 		if rErr != nil {
 			return kekRewrapError(fmt.Sprintf("re-wrap MCP user credential %s DEK: %v", cred.ID, rErr))
 		}
 		cp := *cred
+		cp.EncryptedToken = newCipher
 		cp.EncryptedDEK = newDEK
 		out.MCPUserCreds = append(out.MCPUserCreds, &cp)
 	}
@@ -1591,7 +1617,7 @@ func (s *GatewayServer) rewrapKEKSessionAndProtocolSecrets(batch storage.KEKRota
 		if cfg == nil || !strings.HasPrefix(strings.TrimSpace(cfg.AuthToken), "vault:") {
 			continue
 		}
-		newToken, rErr := s.vault.ReWrapVaultToken(cfg.AuthToken, newVault)
+		newToken, rErr := s.vault.ReWrapVaultTokenWithAAD(cfg.AuthToken, a2a.PushNotificationAuthAAD(cfg.TaskID), newVault)
 		if rErr != nil {
 			return kekRewrapError(fmt.Sprintf("re-wrap A2A push config %s token: %v", cfg.ID, rErr))
 		}
@@ -1642,11 +1668,13 @@ func (s *GatewayServer) rotateOrgCoreKEKsNonTx(ctx context.Context, orgID string
 		if srv == nil || strings.TrimSpace(srv.EncryptedAuthDEK) == "" {
 			continue
 		}
-		newDEK, rErr := s.vault.ReWrapString(srv.EncryptedAuthDEK, newVault)
+		aad := auth.BuildVaultAAD("mcp_servers", "encrypted_auth_secret", srv.OrgID, srv.ID)
+		newCipher, newDEK, rErr := s.vault.ReWrapStringWithAAD(srv.EncryptedAuthSecret, srv.EncryptedAuthDEK, aad, newVault)
 		if rErr != nil {
 			return kekRewrapError(fmt.Sprintf("re-wrap MCP server %s DEK: %v", srv.ID, rErr))
 		}
 		cp := *srv
+		cp.EncryptedAuthSecret = newCipher
 		cp.EncryptedAuthDEK = newDEK
 		if uErr := s.repo.UpdateMCPServer(ctx, &cp); uErr != nil {
 			return uErr
@@ -1658,11 +1686,13 @@ func (s *GatewayServer) rotateOrgCoreKEKsNonTx(ctx context.Context, orgID string
 		if ag == nil || strings.TrimSpace(ag.EncryptedAuthDEK) == "" {
 			continue
 		}
-		newDEK, rErr := s.vault.ReWrapString(ag.EncryptedAuthDEK, newVault)
+		aad := auth.BuildVaultAAD("a2a_agents", "encrypted_auth_secret", ag.OrgID, ag.ID)
+		newCipher, newDEK, rErr := s.vault.ReWrapStringWithAAD(ag.EncryptedAuthSecret, ag.EncryptedAuthDEK, aad, newVault)
 		if rErr != nil {
 			return kekRewrapError(fmt.Sprintf("re-wrap A2A agent %s DEK: %v", ag.ID, rErr))
 		}
 		cp := *ag
+		cp.EncryptedAuthSecret = newCipher
 		cp.EncryptedAuthDEK = newDEK
 		if uErr := s.repo.UpdateA2AAgent(ctx, &cp); uErr != nil {
 			return uErr
@@ -1678,11 +1708,13 @@ func (s *GatewayServer) rotateOrgGovernanceKEKsNonTx(ctx context.Context, orgID 
 		if gd == nil || strings.TrimSpace(gd.EncryptedDEK) == "" {
 			continue
 		}
-		newDEK, rErr := s.vault.ReWrapString(gd.EncryptedDEK, newVault)
+		aad := auth.BuildVaultAAD("guardrail_definitions", "encrypted_secrets", gd.OrgID, gd.ID)
+		newCipher, newDEK, rErr := s.vault.ReWrapStringWithAAD(gd.EncryptedSecrets, gd.EncryptedDEK, aad, newVault)
 		if rErr != nil {
 			return kekRewrapError(fmt.Sprintf("re-wrap guardrail definition %s DEK: %v", gd.ID, rErr))
 		}
 		cp := *gd
+		cp.EncryptedSecrets = newCipher
 		cp.EncryptedDEK = newDEK
 		if uErr := s.repo.UpdateGuardrailDefinition(ctx, &cp); uErr != nil {
 			return uErr
@@ -1694,11 +1726,13 @@ func (s *GatewayServer) rotateOrgGovernanceKEKsNonTx(ctx context.Context, orgID 
 		if vk == nil || strings.TrimSpace(vk.StagedKeyDEK) == "" {
 			continue
 		}
-		newDEK, rErr := s.vault.ReWrapString(vk.StagedKeyDEK, newVault)
+		aad := auth.BuildVaultAAD("virtual_keys", "staged_encrypted_raw_key", vk.OrgID, vk.ID)
+		newCipher, newDEK, rErr := s.vault.ReWrapStringWithAAD(vk.StagedEncryptedRawKey, vk.StagedKeyDEK, aad, newVault)
 		if rErr != nil {
 			return kekRewrapError(fmt.Sprintf("re-wrap virtual key %s staged DEK: %v", vk.ID, rErr))
 		}
 		cp := *vk
+		cp.StagedEncryptedRawKey = newCipher
 		cp.StagedKeyDEK = newDEK
 		if uErr := s.repo.UpdateVirtualKey(ctx, &cp); uErr != nil {
 			return uErr

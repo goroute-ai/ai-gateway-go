@@ -38,20 +38,33 @@ func (s *NoAuthStrategy) Type() string {
 	return "none"
 }
 
-// Apply attaches any configured static and request-scoped extra headers.
+// Apply attaches request-scoped extra headers first and configured static headers last
+// so caller-supplied headers can never override server-configured static headers.
 func (s *NoAuthStrategy) Apply(_ context.Context, req *http.Request, authCtx *UpstreamAuthContext) error {
 	if req == nil {
 		return errors.New("upstream none auth: nil request")
 	}
-	for k, v := range s.Extra {
-		req.Header.Set(k, v)
-	}
 	if authCtx != nil {
 		for k, v := range authCtx.ExtraHeaders {
+			if hasHeaderKeyFold(s.Extra, k) {
+				continue
+			}
 			req.Header.Set(k, v)
 		}
 	}
+	for k, v := range s.Extra {
+		req.Header.Set(k, v)
+	}
 	return nil
+}
+
+func hasHeaderKeyFold(headers map[string]string, target string) bool {
+	for k := range headers {
+		if strings.EqualFold(strings.TrimSpace(k), strings.TrimSpace(target)) {
+			return true
+		}
+	}
+	return false
 }
 
 // StaticStrategy applies pre-configured static tokens or headers (e.g. API keys or Bearer tokens).
@@ -87,22 +100,31 @@ func (s *StaticStrategy) Apply(ctx context.Context, req *http.Request, authCtx *
 		return errors.New("upstream static auth: empty credential and no static auth header configured")
 	}
 
+	// Apply allowlisted request-scoped extra headers FIRST, skipping any collision with
+	// configured primary auth header or server-configured static headers.
+	if authCtx != nil {
+		for k, v := range authCtx.ExtraHeaders {
+			if strings.EqualFold(strings.TrimSpace(k), strings.TrimSpace(s.HeaderName)) || hasHeaderKeyFold(s.Extra, k) {
+				continue
+			}
+			req.Header.Set(k, v)
+		}
+	}
+
+	// Apply server-configured static headers SECOND (skipping primary auth header when val != "").
+	for k, v := range s.Extra {
+		if val != "" && strings.EqualFold(strings.TrimSpace(k), strings.TrimSpace(s.HeaderName)) {
+			continue
+		}
+		req.Header.Set(k, v)
+	}
+
+	// Apply primary server-configured credential LAST so it always wins.
 	if val != "" {
 		if strings.EqualFold(s.HeaderName, "Authorization") && !strings.HasPrefix(strings.ToLower(val), "bearer ") {
 			val = "Bearer " + val
 		}
 		req.Header.Set(s.HeaderName, val)
-	}
-
-	for k, v := range s.Extra {
-		req.Header.Set(k, v)
-	}
-
-	// Apply any request-scoped extra headers from context
-	if authCtx != nil {
-		for k, v := range authCtx.ExtraHeaders {
-			req.Header.Set(k, v)
-		}
 	}
 
 	return nil

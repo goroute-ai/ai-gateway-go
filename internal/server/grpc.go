@@ -49,14 +49,15 @@ func (s *GatewayServer) NewA2AGRPCServer() *a2a.GRPCServer {
 
 func buildGRPCServerOptions(cfg *config.Config) ([]grpc.ServerOption, error) {
 	inboundCfg := cfg.Security.Network.InboundCaller
+	trustedRealIPHeader := strings.TrimSpace(cfg.Server.TrustedRealIPHeader)
 	opts := []grpc.ServerOption{
 		grpc.ChainUnaryInterceptor(
 			grpcPanicRecoveryUnaryInterceptor,
-			grpcInboundCallerUnaryInterceptor(inboundCfg),
+			grpcInboundCallerUnaryInterceptor(inboundCfg, trustedRealIPHeader),
 		),
 		grpc.ChainStreamInterceptor(
 			grpcPanicRecoveryStreamInterceptor,
-			grpcInboundCallerStreamInterceptor(inboundCfg),
+			grpcInboundCallerStreamInterceptor(inboundCfg, trustedRealIPHeader),
 		),
 	}
 
@@ -123,22 +124,24 @@ func grpcPanicRecoveryStreamInterceptor(
 	return handler(srv, ss)
 }
 
-func grpcInboundCallerUnaryInterceptor(cfg config.InboundCallerConfig) grpc.UnaryServerInterceptor {
+func grpcInboundCallerUnaryInterceptor(cfg config.InboundCallerConfig, trustedRealIPHeader string) grpc.UnaryServerInterceptor {
 	allowedNets := parseCIDRList(cfg.AllowedClientCIDRs)
 	trustedProxies := parseCIDRList(cfg.TrustedProxyCIDRs)
+	headerKey := strings.ToLower(strings.TrimSpace(trustedRealIPHeader))
 	return func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
-		if err := validateGRPCInboundCaller(ctx, cfg, allowedNets, trustedProxies); err != nil {
+		if err := validateGRPCInboundCaller(ctx, cfg, allowedNets, trustedProxies, headerKey); err != nil {
 			return nil, err
 		}
 		return handler(ctx, req)
 	}
 }
 
-func grpcInboundCallerStreamInterceptor(cfg config.InboundCallerConfig) grpc.StreamServerInterceptor {
+func grpcInboundCallerStreamInterceptor(cfg config.InboundCallerConfig, trustedRealIPHeader string) grpc.StreamServerInterceptor {
 	allowedNets := parseCIDRList(cfg.AllowedClientCIDRs)
 	trustedProxies := parseCIDRList(cfg.TrustedProxyCIDRs)
+	headerKey := strings.ToLower(strings.TrimSpace(trustedRealIPHeader))
 	return func(srv any, ss grpc.ServerStream, _ *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
-		if err := validateGRPCInboundCaller(ss.Context(), cfg, allowedNets, trustedProxies); err != nil {
+		if err := validateGRPCInboundCaller(ss.Context(), cfg, allowedNets, trustedProxies, headerKey); err != nil {
 			return err
 		}
 		return handler(srv, ss)
@@ -150,8 +153,9 @@ func validateGRPCInboundCaller(
 	cfg config.InboundCallerConfig,
 	allowedNets []*net.IPNet,
 	trustedProxies []*net.IPNet,
+	trustedRealIPHeader string,
 ) error {
-	ip, hasAddr := extractGRPCClientIP(ctx, trustedProxies)
+	ip, hasAddr := extractGRPCClientIP(ctx, trustedProxies, trustedRealIPHeader)
 	if len(allowedNets) > 0 {
 		if !ipInNets(ip, allowedNets) {
 			return status.Error(codes.PermissionDenied, "client IP is not in allowed_client_cidrs")
@@ -164,7 +168,7 @@ func validateGRPCInboundCaller(
 	return nil
 }
 
-func extractGRPCClientIP(ctx context.Context, trustedProxies []*net.IPNet) (net.IP, bool) {
+func extractGRPCClientIP(ctx context.Context, trustedProxies []*net.IPNet, trustedRealIPHeader string) (net.IP, bool) {
 	p, ok := peer.FromContext(ctx)
 	if !ok || p == nil || p.Addr == nil {
 		return nil, false
@@ -178,31 +182,21 @@ func extractGRPCClientIP(ctx context.Context, trustedProxies []*net.IPNet) (net.
 		return nil, false
 	}
 	if len(trustedProxies) > 0 && ipInNets(peerIP, trustedProxies) {
-		if forwarded := extractGRPCForwardedIP(ctx); forwarded != nil {
+		if forwarded := extractGRPCForwardedIP(ctx, trustedProxies, trustedRealIPHeader); forwarded != nil {
 			return forwarded, true
 		}
 	}
 	return peerIP, true
 }
 
-func extractGRPCForwardedIP(ctx context.Context) net.IP {
+func extractGRPCForwardedIP(ctx context.Context, trustedProxies []*net.IPNet, trustedRealIPHeader string) net.IP {
 	md, ok := metadata.FromIncomingContext(ctx)
 	if !ok {
 		return nil
 	}
-	for _, key := range []string{"true-client-ip", "x-real-ip"} {
-		for _, v := range md.Get(key) {
-			if ip := net.ParseIP(strings.TrimSpace(v)); ip != nil {
-				return ip
-			}
-		}
+	var realIPValues []string
+	if headerKey := strings.ToLower(strings.TrimSpace(trustedRealIPHeader)); headerKey != "" {
+		realIPValues = md.Get(headerKey)
 	}
-	for _, xff := range md.Get("x-forwarded-for") {
-		for part := range strings.SplitSeq(xff, ",") {
-			if ip := net.ParseIP(strings.TrimSpace(part)); ip != nil {
-				return ip
-			}
-		}
-	}
-	return nil
+	return resolveTrustedForwardedIP(realIPValues, md.Get("x-forwarded-for"), trustedProxies)
 }

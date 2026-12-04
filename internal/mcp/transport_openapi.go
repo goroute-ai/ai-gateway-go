@@ -277,7 +277,7 @@ func (t *OpenAPITransport) getOperations(
 	}
 	t.specMu.Unlock()
 
-	return ops, resp.Header, nil
+	return ops, nil, nil
 }
 
 func (t *OpenAPITransport) RoundTrip(
@@ -313,7 +313,7 @@ func (t *OpenAPITransport) RoundTrip(
 			},
 		}, nil, nil
 	case "tools/list":
-		ops, respHeaders, err := t.getOperations(ctx, server, authStrategy, authCtx)
+		ops, _, err := t.getOperations(ctx, server, authStrategy, authCtx)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -333,7 +333,7 @@ func (t *OpenAPITransport) RoundTrip(
 			Result: map[string]any{
 				"tools": tools,
 			},
-		}, respHeaders, nil
+		}, nil, nil
 
 	case "tools/call":
 		var params map[string]any
@@ -440,7 +440,7 @@ func (t *OpenAPITransport) RoundTrip(
 					"http_status": callResp.StatusCode,
 				},
 			},
-		}, callResp.Header, nil
+		}, nil, nil
 
 	default:
 		return &JSONRPCResponse{

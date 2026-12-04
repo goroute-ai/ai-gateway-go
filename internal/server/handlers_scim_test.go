@@ -76,7 +76,7 @@ func TestSCIMAuthAndOrgIsolation(t *testing.T) {
 	scimKey, err := srv.AuthService().IssueVirtualKey(ctx, &domain.VirtualKey{
 		OrgID:            "org_a",
 		Name:             "scim-provisioner",
-		Role:             domain.RoleServiceAccount,
+		Role:             domain.RoleOrgAdmin,
 		AllowedEndpoints: []string{"/scim/v2/*"},
 	})
 	require.NoError(t, err)
@@ -84,7 +84,7 @@ func TestSCIMAuthAndOrgIsolation(t *testing.T) {
 	usersOnlySCIMKey, err := srv.AuthService().IssueVirtualKey(ctx, &domain.VirtualKey{
 		OrgID:            "org_a",
 		Name:             "scim-users-only",
-		Role:             domain.RoleServiceAccount,
+		Role:             domain.RoleOrgAdmin,
 		AllowedEndpoints: []string{"/scim/v2/Users", "/scim/v2/Users/*"},
 	})
 	require.NoError(t, err)
@@ -158,7 +158,7 @@ func TestSCIMUserLifecycleAndImmediateKeyEviction(t *testing.T) {
 	scimKey, err := srv.AuthService().IssueVirtualKey(ctx, &domain.VirtualKey{
 		OrgID:            "org_a",
 		Name:             "scim-token",
-		Role:             domain.RoleServiceAccount,
+		Role:             domain.RoleOrgAdmin,
 		AllowedEndpoints: []string{"/scim/v2/*"},
 	})
 	require.NoError(t, err)
@@ -291,7 +291,7 @@ func TestSCIMGroupLifecycle(t *testing.T) {
 	scimKey, err := srv.AuthService().IssueVirtualKey(ctx, &domain.VirtualKey{
 		OrgID:            "org_a",
 		Name:             "scim-group-token",
-		Role:             domain.RoleServiceAccount,
+		Role:             domain.RoleOrgAdmin,
 		AllowedEndpoints: []string{"/scim/v2/*"},
 	})
 	require.NoError(t, err)

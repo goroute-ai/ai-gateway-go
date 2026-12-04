@@ -38,9 +38,42 @@ type Config struct {
 	ModelList  []ModelListEntry `yaml:"model_list"`
 }
 
+const (
+	// MCPScopedResourcePolicyDenyUnlessWildcard denies scoped MCP resources/prompts/completions unless effective MCP tool policy is unrestricted or server-wildcard.
+	MCPScopedResourcePolicyDenyUnlessWildcard = "deny_unless_wildcard"
+	// MCPScopedResourcePolicyAllowServerScoped permits scoped MCP resources/prompts/completions for any caller authorized on the MCP server (one-release rollback mode).
+	MCPScopedResourcePolicyAllowServerScoped = "allow_server_scoped"
+)
+
+// VaultSecurityConfig controls Vault AES-GCM additional authenticated data (AAD) migration behavior.
+type VaultSecurityConfig struct {
+	AllowLegacyAADFallback *bool `yaml:"allow_legacy_aad_fallback,omitempty"`
+}
+
+// AllowLegacyAADFallbackEnabled reports whether legacy nil-AAD decryption fallback is enabled.
+// Defaults to true for one-release zero-downtime rolling upgrades; set false to enforce strict AAD-only decryption.
+func (v VaultSecurityConfig) AllowLegacyAADFallbackEnabled() bool {
+	if v.AllowLegacyAADFallback == nil {
+		return true
+	}
+	return *v.AllowLegacyAADFallback
+}
+
 // SecurityConfig defines unified security, network egress/SSRF, and inbound controls.
 type SecurityConfig struct {
-	Network NetworkSecurityConfig `yaml:"network"`
+	Network                 NetworkSecurityConfig `yaml:"network"`
+	MCPScopedResourcePolicy string                `yaml:"mcp_scoped_resource_policy,omitempty"`
+	StrictSCIMRoles         *bool                 `yaml:"strict_scim_roles,omitempty"`
+	Vault                   VaultSecurityConfig   `yaml:"vault,omitempty"`
+}
+
+// IsStrictSCIMRoles reports whether SCIM virtual-key authentication enforces org_admin/platform_admin roles.
+// Defaults to true when unset.
+func (s SecurityConfig) IsStrictSCIMRoles() bool {
+	if s.StrictSCIMRoles == nil {
+		return true
+	}
+	return *s.StrictSCIMRoles
 }
 
 // NetworkSecurityConfig defines network perimeter policies for egress SSRF and ingress caller routing.
@@ -81,6 +114,7 @@ type MCPConfig struct {
 	SessionTTL2025            time.Duration `yaml:"session_ttl_2025"`                 // session TTL for stateful Streamable HTTP (default 15m)
 	CacheKeySecret            string        `yaml:"cache_key_secret"`                 // for HMAC-SHA256 cache keys (defaults to Auth.MasterEncryptionKey)
 	MaxPayloadBytes           int64         `yaml:"max_payload_bytes"`                // default 10MB
+	MaxBatchSize              int           `yaml:"max_batch_size,omitempty"`         // default 50 JSON-RPC items per batch
 	DefaultTimeout            time.Duration `yaml:"default_timeout"`                  // default 30s
 	SubscriptionsListenActive bool          `yaml:"subscriptions_listen_active"`      // default true
 	ToolExecutionDefault      string        `yaml:"tool_execution_default,omitempty"` // "server" (default) or "client"
@@ -328,10 +362,11 @@ type ServerConfig struct {
 	CORSAllowedOrigins        []string      `yaml:"cors_allowed_origins"`
 	CORSAllowCredentials      bool          `yaml:"cors_allow_credentials"`
 	EnableHSTS                bool          `yaml:"enable_hsts"`
-	FileStorageDir            string        `yaml:"file_storage_dir,omitempty"`     // Directory for /v1/files & /v1/batches (mount shared RWX volume in HA)
-	MaxFileStorageBytesPerOrg int64         `yaml:"max_file_storage_bytes_per_org"` // 0 = unlimited
-	MaxConcurrentFileUploads  int           `yaml:"max_concurrent_file_uploads"`    // 0 = unlimited
-	AdminStrictJSON           string        `yaml:"admin_strict_json,omitempty"`    // "off", "warn" (default), "enforce"
+	TrustedRealIPHeader       string        `yaml:"trusted_real_ip_header,omitempty"` // Optional single real-IP header trusted from trusted_proxy_cidrs (empty ignores True-Client-IP/X-Real-IP)
+	FileStorageDir            string        `yaml:"file_storage_dir,omitempty"`       // Directory for /v1/files & /v1/batches (mount shared RWX volume in HA)
+	MaxFileStorageBytesPerOrg int64         `yaml:"max_file_storage_bytes_per_org"`   // 0 = unlimited
+	MaxConcurrentFileUploads  int           `yaml:"max_concurrent_file_uploads"`      // 0 = unlimited
+	AdminStrictJSON           string        `yaml:"admin_strict_json,omitempty"`      // "off", "warn" (default), "enforce"
 }
 
 // RDSIAMConfig configures AWS RDS IAM database authentication (ambient cloud IAM remains opt-in).
@@ -390,6 +425,8 @@ type OIDCIssuerConfig struct {
 	GroupTeamMappings         map[string]string      `yaml:"group_team_mappings,omitempty"`
 	AutoRegister              bool                   `yaml:"auto_register,omitempty"`
 	DefaultOrgID              string                 `yaml:"default_org_id,omitempty"`
+	AllowedOrgIDs             []string               `yaml:"allowed_org_ids,omitempty"`
+	AllowOrgClaim             bool                   `yaml:"allow_org_claim,omitempty"`
 	DefaultTeamID             string                 `yaml:"default_team_id,omitempty"`
 	DefaultRole               string                 `yaml:"default_role,omitempty"`
 }
@@ -412,6 +449,9 @@ type IntrospectionConfig struct {
 	AutoRegister              bool          `yaml:"auto_register,omitempty"`
 	AllowUnverifiedEmail      bool          `yaml:"allow_unverified_email,omitempty"`
 	AllowPrivilegedRoleClaims bool          `yaml:"allow_privileged_role_claims,omitempty"`
+	DefaultOrgID              string        `yaml:"default_org_id,omitempty"`
+	AllowedOrgIDs             []string      `yaml:"allowed_org_ids,omitempty"`
+	AllowOrgClaim             bool          `yaml:"allow_org_claim,omitempty"`
 	DefaultTeamID             string        `yaml:"default_team_id,omitempty"`
 	DefaultRole               string        `yaml:"default_role,omitempty"`
 }
@@ -436,6 +476,8 @@ type SSOProviderConfig struct {
 	AllowPrivilegedRoleClaims bool                   `yaml:"allow_privileged_role_claims,omitempty"`
 	AutoRegister              bool                   `yaml:"auto_register,omitempty"`
 	DefaultOrgID              string                 `yaml:"default_org_id,omitempty"`
+	AllowedOrgIDs             []string               `yaml:"allowed_org_ids,omitempty"`
+	AllowOrgClaim             bool                   `yaml:"allow_org_claim,omitempty"`
 	DefaultTeamID             string                 `yaml:"default_team_id,omitempty"`
 	DefaultRole               string                 `yaml:"default_role,omitempty"`
 	Algorithms                []string               `yaml:"algorithms,omitempty"`
@@ -488,37 +530,50 @@ type KeyRotationSinkConfig struct {
 
 // AuthConfig configures virtual-key, OIDC/JWKS, SSO, introspection, and key rotation.
 type AuthConfig struct {
-	AllowAmbientCloudIAM         bool                     `yaml:"allow_ambient_cloud_iam,omitempty"`
-	MasterAdminKey               string                   `yaml:"master_admin_key"`
-	MasterEncryptionKey          string                   `yaml:"master_encryption_key"` // 32-byte hex or raw string for AES-256-GCM KEK
-	PreviousMasterEncryptionKeys []string                 `yaml:"previous_master_encryption_keys,omitempty"`
-	AllowMasterKeyDataPlane      bool                     `yaml:"allow_master_key_data_plane"`
-	EnableDataPlaneJWT           bool                     `yaml:"enable_data_plane_jwt"`
-	CustomAPIKeyHeader           string                   `yaml:"custom_api_key_header"`
-	RequireClientAppHeader       bool                     `yaml:"require_client_app_header,omitempty"`
-	AllowViewerControlPlaneRead  bool                     `yaml:"allow_viewer_control_plane_read,omitempty"`
-	JWTIssuer                    string                   `yaml:"jwt_issuer"`
-	JWTAudience                  string                   `yaml:"jwt_audience"`
-	OIDCJWKSURL                  string                   `yaml:"oidc_jwks_url"`
-	OIDCIssuers                  []OIDCIssuerConfig       `yaml:"oidc_issuers,omitempty"`
-	SSOProviders                 []SSOProviderConfig      `yaml:"sso_providers,omitempty"`
-	Introspection                IntrospectionConfig      `yaml:"introspection,omitempty"`
-	DefaultOrgID                 string                   `yaml:"default_org_id"`
-	DefaultVirtualKey            string                   `yaml:"default_virtual_key"`
-	L1CacheTTL                   time.Duration            `yaml:"l1_cache_ttl"`
-	L2CacheTTL                   time.Duration            `yaml:"l2_cache_ttl"`
-	KeyRotationDeliveryURL       string                   `yaml:"key_rotation_delivery_url,omitempty"`
-	KeyRotationDeliveryToken     string                   `yaml:"key_rotation_delivery_token,omitempty"`
-	KeyRotationSink              KeyRotationSinkConfig    `yaml:"key_rotation_sink,omitempty"`
-	KeyRotationPollInterval      time.Duration            `yaml:"key_rotation_poll_interval,omitempty"`
-	KeyRotationGracePeriod       time.Duration            `yaml:"key_rotation_grace_period,omitempty"`
-	KeyExpiryAlertPollInterval   time.Duration            `yaml:"key_expiry_alert_poll_interval,omitempty"`
-	SessionSecret                string                   `yaml:"session_secret,omitempty"`
-	SessionTTL                   time.Duration            `yaml:"session_ttl,omitempty"`
-	CLILoginDefaultTTL           time.Duration            `yaml:"cli_login_default_ttl,omitempty"`
-	CLILoginMaxTTL               time.Duration            `yaml:"cli_login_max_ttl,omitempty"`
-	AuthStartRateLimitPerMin     int                      `yaml:"auth_start_rate_limit_per_min,omitempty"`
-	ExternalAuthorizer           ExternalAuthorizerConfig `yaml:"external_authorizer,omitempty"`
+	AllowAmbientCloudIAM            bool                     `yaml:"allow_ambient_cloud_iam,omitempty"`
+	MasterAdminKey                  string                   `yaml:"master_admin_key"`
+	MasterEncryptionKey             string                   `yaml:"master_encryption_key"` // 32-byte hex or raw string for AES-256-GCM KEK
+	PreviousMasterEncryptionKeys    []string                 `yaml:"previous_master_encryption_keys,omitempty"`
+	AllowMasterKeyDataPlane         bool                     `yaml:"allow_master_key_data_plane"`
+	EnableDataPlaneJWT              bool                     `yaml:"enable_data_plane_jwt"`
+	CustomAPIKeyHeader              string                   `yaml:"custom_api_key_header"`
+	RequireClientAppHeader          bool                     `yaml:"require_client_app_header,omitempty"`
+	AllowViewerControlPlaneRead     bool                     `yaml:"allow_viewer_control_plane_read,omitempty"`
+	JWTIssuer                       string                   `yaml:"jwt_issuer"`
+	JWTAudience                     string                   `yaml:"jwt_audience"`
+	OIDCJWKSURL                     string                   `yaml:"oidc_jwks_url"`
+	OIDCIssuers                     []OIDCIssuerConfig       `yaml:"oidc_issuers,omitempty"`
+	SSOProviders                    []SSOProviderConfig      `yaml:"sso_providers,omitempty"`
+	Introspection                   IntrospectionConfig      `yaml:"introspection,omitempty"`
+	DefaultOrgID                    string                   `yaml:"default_org_id"`
+	DefaultVirtualKey               string                   `yaml:"default_virtual_key"`
+	L1CacheTTL                      time.Duration            `yaml:"l1_cache_ttl"`
+	L2CacheTTL                      time.Duration            `yaml:"l2_cache_ttl"`
+	KeyRotationDeliveryURL          string                   `yaml:"key_rotation_delivery_url,omitempty"`
+	KeyRotationDeliveryToken        string                   `yaml:"key_rotation_delivery_token,omitempty"`
+	KeyRotationSink                 KeyRotationSinkConfig    `yaml:"key_rotation_sink,omitempty"`
+	KeyRotationPollInterval         time.Duration            `yaml:"key_rotation_poll_interval,omitempty"`
+	KeyRotationGracePeriod          time.Duration            `yaml:"key_rotation_grace_period,omitempty"`
+	KeyExpiryAlertPollInterval      time.Duration            `yaml:"key_expiry_alert_poll_interval,omitempty"`
+	SessionSecret                   string                   `yaml:"session_secret,omitempty"`
+	SessionTTL                      time.Duration            `yaml:"session_ttl,omitempty"`
+	CLILoginDefaultTTL              time.Duration            `yaml:"cli_login_default_ttl,omitempty"`
+	CLILoginMaxTTL                  time.Duration            `yaml:"cli_login_max_ttl,omitempty"`
+	AuthStartRateLimitPerMin        int                      `yaml:"auth_start_rate_limit_per_min,omitempty"`
+	AuthStartFailClosedOnRedisError bool                     `yaml:"auth_start_fail_closed_on_redis_error,omitempty"`
+	AuthStartDegradedLimitPerMin    int                      `yaml:"auth_start_degraded_limit_per_min,omitempty"`
+	PreAuthInvalidLimitPerMin       int                      `yaml:"pre_auth_invalid_limit_per_min,omitempty"`
+	JITRequireMembership            *bool                    `yaml:"jit_require_membership,omitempty"`
+	ExternalAuthorizer              ExternalAuthorizerConfig `yaml:"external_authorizer,omitempty"`
+}
+
+// JITRequireMembershipEnabled reports whether JIT provisioning requires issuer org authorization or membership.
+// Defaults to true when unset.
+func (a AuthConfig) JITRequireMembershipEnabled() bool {
+	if a.JITRequireMembership == nil {
+		return true
+	}
+	return *a.JITRequireMembership
 }
 
 // RouterConfig configures intelligent model routing, retries, cooldowns, fallbacks, hedging, and scheduling.
@@ -804,6 +859,7 @@ func Default() *Config {
 			},
 		},
 		Security: SecurityConfig{
+			MCPScopedResourcePolicy: MCPScopedResourcePolicyDenyUnlessWildcard,
 			Network: NetworkSecurityConfig{
 				OutboundSSRF: OutboundSSRFConfig{
 					AllowPrivateNetworks: false,
@@ -830,6 +886,7 @@ func Default() *Config {
 			SessionTTL2025:            15 * time.Minute,
 			CacheKeySecret:            "",
 			MaxPayloadBytes:           10 * 1024 * 1024,
+			MaxBatchSize:              50,
 			DefaultTimeout:            30 * time.Second,
 			SubscriptionsListenActive: true,
 		},
@@ -1040,6 +1097,7 @@ func (c *Config) applyServerAndStorageEnvOverrides() {
 		}
 	}
 	envBool("GATEWAY_ENABLE_HSTS", &c.Server.EnableHSTS)
+	envTrimStr("GATEWAY_SERVER_TRUSTED_REAL_IP_HEADER", &c.Server.TrustedRealIPHeader)
 	envDuration("GATEWAY_SERVER_DRAIN_DELAY", &c.Server.DrainDelay)
 	envTrimStr("GATEWAY_FILE_STORAGE_DIR", &c.Server.FileStorageDir)
 	envInt64("GATEWAY_MAX_FILE_STORAGE_BYTES_PER_ORG", &c.Server.MaxFileStorageBytesPerOrg)
@@ -1202,6 +1260,10 @@ func (c *Config) applyAuthEnvOverrides() {
 	envDuration("GATEWAY_CLI_LOGIN_DEFAULT_TTL", &c.Auth.CLILoginDefaultTTL)
 	envDuration("GATEWAY_CLI_LOGIN_MAX_TTL", &c.Auth.CLILoginMaxTTL)
 	envInt("GATEWAY_AUTH_START_RATE_LIMIT_PER_MIN", &c.Auth.AuthStartRateLimitPerMin)
+	envBool("GATEWAY_AUTH_START_FAIL_CLOSED_ON_REDIS_ERROR", &c.Auth.AuthStartFailClosedOnRedisError)
+	envInt("GATEWAY_AUTH_START_DEGRADED_LIMIT_PER_MIN", &c.Auth.AuthStartDegradedLimitPerMin)
+	envInt("GATEWAY_AUTH_PRE_AUTH_INVALID_LIMIT_PER_MIN", &c.Auth.PreAuthInvalidLimitPerMin)
+	envBoolPtr("GATEWAY_AUTH_JIT_REQUIRE_MEMBERSHIP", &c.Auth.JITRequireMembership)
 	envBool("GATEWAY_AUTH_REQUIRE_CLIENT_APP_HEADER", &c.Auth.RequireClientAppHeader)
 	envBool("GATEWAY_AUTH_ALLOW_VIEWER_CONTROL_PLANE_READ", &c.Auth.AllowViewerControlPlaneRead)
 }
@@ -1280,8 +1342,12 @@ func (c *Config) applyFinOpsAndProtocolEnvOverrides() {
 	envBool("GATEWAY_SECURITY_SSRF_ALLOW_INSECURE_HTTP", &c.Security.Network.OutboundSSRF.AllowInsecureHTTP)
 	envBool("GATEWAY_ALLOW_LOOPBACK_HTTP", &c.Security.Network.OutboundSSRF.AllowLoopbackHTTP)
 	envBool("GATEWAY_SECURITY_SSRF_ALLOW_LOOPBACK_HTTP", &c.Security.Network.OutboundSSRF.AllowLoopbackHTTP)
+	envTrimStr("GATEWAY_SECURITY_MCP_SCOPED_RESOURCE_POLICY", &c.Security.MCPScopedResourcePolicy)
+	envBoolPtr("GATEWAY_SECURITY_STRICT_SCIM_ROLES", &c.Security.StrictSCIMRoles)
+	envBoolPtr("GATEWAY_SECURITY_VAULT_ALLOW_LEGACY_AAD_FALLBACK", &c.Security.Vault.AllowLegacyAADFallback)
 	envBool("GATEWAY_MCP_ENABLED", &c.MCP.Enabled)
 	envBool("GATEWAY_MCP_ALLOW_STDIO", &c.MCP.AllowStdioServers)
+	envInt("GATEWAY_MCP_MAX_BATCH_SIZE", &c.MCP.MaxBatchSize)
 	envBool("GATEWAY_A2A_ENABLED", &c.A2A.Enabled)
 	envStr("GATEWAY_A2A_SIGNING_KEY_ID", &c.A2A.SigningKeyID)
 	envDuration("GATEWAY_A2A_STREAM_IDLE_TIMEOUT", &c.A2A.StreamIdleTimeout)
@@ -1676,6 +1742,23 @@ func (c *Config) validateServer() error {
 	if c.Server.MaxConcurrentFileUploads < 0 {
 		return fmt.Errorf("invalid server.max_concurrent_file_uploads: %d", c.Server.MaxConcurrentFileUploads)
 	}
+	return validateTrustedRealIPHeader(c.Server.TrustedRealIPHeader)
+}
+
+func validateTrustedRealIPHeader(raw string) error {
+	header := strings.TrimSpace(raw)
+	if header == "" {
+		return nil
+	}
+	if strings.EqualFold(header, "X-Forwarded-For") {
+		return fmt.Errorf("invalid server.trusted_real_ip_header %q: X-Forwarded-For is already parsed right-to-left", raw)
+	}
+	for _, r := range header {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			continue
+		}
+		return fmt.Errorf("invalid server.trusted_real_ip_header %q: must be a single HTTP header token", raw)
+	}
 	return nil
 }
 
@@ -1775,6 +1858,15 @@ func (c *Config) validateAuth() error {
 	}
 	if c.Auth.AuthStartRateLimitPerMin == 0 {
 		c.Auth.AuthStartRateLimitPerMin = 30
+	}
+	if c.Auth.AuthStartDegradedLimitPerMin < 0 {
+		return errors.New("auth.auth_start_degraded_limit_per_min cannot be negative")
+	}
+	if c.Auth.PreAuthInvalidLimitPerMin < 0 {
+		return errors.New("auth.pre_auth_invalid_limit_per_min cannot be negative")
+	}
+	if c.Auth.PreAuthInvalidLimitPerMin == 0 {
+		c.Auth.PreAuthInvalidLimitPerMin = 30
 	}
 	if isUnresolvedEnvReference(c.Auth.MasterAdminKey) {
 		return fmt.Errorf("auth.master_admin_key contains an unresolved environment variable reference")
@@ -2021,6 +2113,15 @@ func validateIntrospectionConfig(cfg IntrospectionConfig) error {
 }
 
 func (c *Config) validateNetworkSecurity() error {
+	c.Security.MCPScopedResourcePolicy = strings.ToLower(strings.TrimSpace(c.Security.MCPScopedResourcePolicy))
+	switch c.Security.MCPScopedResourcePolicy {
+	case "":
+		c.Security.MCPScopedResourcePolicy = MCPScopedResourcePolicyDenyUnlessWildcard
+	case MCPScopedResourcePolicyDenyUnlessWildcard, MCPScopedResourcePolicyAllowServerScoped:
+	default:
+		return fmt.Errorf("invalid security.mcp_scoped_resource_policy %q: must be %q or %q",
+			c.Security.MCPScopedResourcePolicy, MCPScopedResourcePolicyDenyUnlessWildcard, MCPScopedResourcePolicyAllowServerScoped)
+	}
 	if c.isNonDevEnvironment() {
 		env := c.effectiveEnvironment()
 		ssrf := c.Security.Network.OutboundSSRF
@@ -2189,6 +2290,12 @@ func (c *Config) validateMCPAndA2A() error {
 		}
 		if c.MCP.MaxPayloadBytes <= 0 {
 			c.MCP.MaxPayloadBytes = 10 * 1024 * 1024
+		}
+		if c.MCP.MaxBatchSize < 0 {
+			return fmt.Errorf("invalid mcp.max_batch_size: %d", c.MCP.MaxBatchSize)
+		}
+		if c.MCP.MaxBatchSize == 0 {
+			c.MCP.MaxBatchSize = 50
 		}
 		if c.MCP.DefaultTimeout <= 0 {
 			c.MCP.DefaultTimeout = 30 * time.Second

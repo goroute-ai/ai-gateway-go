@@ -2,6 +2,7 @@ package domain
 
 import (
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -580,6 +581,50 @@ func CheckAllowlist3StateHierarchy(
 
 	for _, item := range dynamicGrants {
 		if matchFn(item, target) {
+			return true
+		}
+	}
+	return false
+}
+
+// EffectiveAllowedMCPTools resolves the governing 3-state MCP tool allowlist across
+// Key -> Project -> Team plus additive dynamic Access Group grants.
+// When all static scopes are nil, unrestricted is true (inherit org default allow).
+// An explicit empty static scope ([]string{}) overrides dynamic grants and returns ([]string{}, false).
+func (id *IdentityContext) EffectiveAllowedMCPTools() (patterns []string, unrestricted bool) {
+	if id == nil {
+		return nil, false
+	}
+	scopes := [][]string{id.KeyAllowedMCPTools, id.ProjectAllowedMCPTools, id.TeamAllowedMCPTools}
+	for _, scope := range scopes {
+		if scope == nil {
+			continue
+		}
+		if len(scope) == 0 {
+			return []string{}, false
+		}
+		out := make([]string, 0, len(scope)+len(id.DynamicAllowedMCPTools))
+		out = append(out, scope...)
+		out = append(out, id.DynamicAllowedMCPTools...)
+		return out, false
+	}
+	return nil, true
+}
+
+// AllowsScopedServerWildcard reports whether idCtx holds unrestricted MCP tool access
+// or an explicit wildcard tool grant covering all tools on serverSlug ("*", "*:*", or "<serverSlug>:*").
+func (id *IdentityContext) AllowsScopedServerWildcard(serverSlug string) bool {
+	if id == nil {
+		return false
+	}
+	patterns, unrestricted := id.EffectiveAllowedMCPTools()
+	if unrestricted {
+		return true
+	}
+	wantServerWildcard := strings.TrimSpace(serverSlug) + ":*"
+	for _, raw := range patterns {
+		p := strings.TrimSpace(raw)
+		if p == "*" || p == "*:*" || (strings.TrimSpace(serverSlug) != "" && p == wantServerWildcard) {
 			return true
 		}
 	}

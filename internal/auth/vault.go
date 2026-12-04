@@ -14,17 +14,33 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 )
+
+// BuildVaultAAD constructs canonical AES-256-GCM Additional Authenticated Data binding a ciphertext
+// and wrapped DEK to its table, column, tenant organization ID, and record identifier.
+func BuildVaultAAD(table, column, orgID, recordID string) []byte {
+	return []byte(strings.TrimSpace(table) + "|" + strings.TrimSpace(column) + "|" + strings.TrimSpace(orgID) + "|" + strings.TrimSpace(recordID))
+}
+
+func providerCredentialAAD(cred *domain.ProviderCredential) []byte {
+	if cred == nil {
+		return nil
+	}
+	return BuildVaultAAD("provider_credentials", "encrypted_api_key", cred.OrgID, cred.ID)
+}
 
 // Vault implements AES-256-GCM Envelope Encryption for Boundary 2 upstream provider API keys.
 // Each credential record receives its own randomly generated 256-bit Data Encryption Key (DEK),
 // and the DEK is encrypted using the Gateway's 256-bit Master Key Encryption Key (KEK).
 type Vault struct {
-	mu               sync.RWMutex
-	kek              []byte
-	previousKEKs     [][]byte
-	onDecryptFailure func()
+	mu                     sync.RWMutex
+	kek                    []byte
+	previousKEKs           [][]byte
+	allowLegacyAADFallback bool
+	onDecryptFailure       func()
+	onLegacyAADFallback    func()
 }
 
 // SetDecryptFailureHook registers an optional observability callback invoked
@@ -36,6 +52,38 @@ func (v *Vault) SetDecryptFailureHook(fn func()) {
 	v.mu.Lock()
 	v.onDecryptFailure = fn
 	v.mu.Unlock()
+}
+
+// SetLegacyAADFallbackHook registers an optional observability callback invoked
+// whenever Vault decrypts a pre-AAD legacy ciphertext using nil AAD fallback.
+func (v *Vault) SetLegacyAADFallbackHook(fn func()) {
+	if v == nil {
+		return
+	}
+	v.mu.Lock()
+	v.onLegacyAADFallback = fn
+	v.mu.Unlock()
+}
+
+// SetAllowLegacyAADFallback controls whether Vault may fall back to legacy nil-AAD decryption
+// for pre-existing ciphertexts created before AAD binding was enabled.
+func (v *Vault) SetAllowLegacyAADFallback(allow bool) {
+	if v == nil {
+		return
+	}
+	v.mu.Lock()
+	v.allowLegacyAADFallback = allow
+	v.mu.Unlock()
+}
+
+// AllowLegacyAADFallback reports whether legacy nil-AAD fallback is currently enabled.
+func (v *Vault) AllowLegacyAADFallback() bool {
+	if v == nil {
+		return false
+	}
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	return v.allowLegacyAADFallback
 }
 
 func deriveKEK(rawKey string) ([]byte, error) {
@@ -73,27 +121,41 @@ func NewVaultWithPreviousKeys(masterKey string, previousKeys []string) (*Vault, 
 		}
 		prev = append(prev, derived)
 	}
-	return &Vault{kek: kek, previousKEKs: prev}, nil
+	return &Vault{kek: kek, previousKEKs: prev, allowLegacyAADFallback: true}, nil
 }
 
-func (v *Vault) decryptDEKLocked(nonce, encDEK []byte) ([]byte, error) {
-	if dek, err := aesGCMDecrypt(v.kek, nonce, encDEK); err == nil {
+func (v *Vault) tryDecryptDEKLocked(nonce, encDEK, aad []byte) ([]byte, error) {
+	dek, err := aesGCMDecryptWithAAD(v.kek, nonce, encDEK, aad)
+	if err == nil {
 		return dek, nil
-	} else if len(v.previousKEKs) == 0 {
-		if v.onDecryptFailure != nil {
-			v.onDecryptFailure()
-		}
-		return nil, err
 	}
-	for i := len(v.previousKEKs) - 1; i >= 0; i-- {
-		if dek, err := aesGCMDecrypt(v.previousKEKs[i], nonce, encDEK); err == nil {
+	for _, prevKEK := range slices.Backward(v.previousKEKs) {
+		if dek, err = aesGCMDecryptWithAAD(prevKEK, nonce, encDEK, aad); err == nil {
 			return dek, nil
+		}
+	}
+	return nil, err
+}
+
+func (v *Vault) decryptDEKWithAADLocked(nonce, encDEK, aad []byte) (dek []byte, usedLegacy bool, err error) {
+	if dek, err = v.tryDecryptDEKLocked(nonce, encDEK, aad); err == nil {
+		return dek, false, nil
+	}
+	if len(aad) > 0 && v.allowLegacyAADFallback {
+		if dek, err = v.tryDecryptDEKLocked(nonce, encDEK, nil); err == nil {
+			if v.onLegacyAADFallback != nil {
+				v.onLegacyAADFallback()
+			}
+			return dek, true, nil
 		}
 	}
 	if v.onDecryptFailure != nil {
 		v.onDecryptFailure()
 	}
-	return nil, fmt.Errorf("decrypt DEK with current or previous KEKs failed")
+	if len(v.previousKEKs) == 0 && err != nil {
+		return nil, false, err
+	}
+	return nil, false, errors.New("decrypt DEK with current or previous KEKs failed")
 }
 
 // KEKProvider abstracts local environment or external KMS key sources for Vault operations.
@@ -212,19 +274,15 @@ func (v *Vault) ReWrapString(dekHex string, newVault *Vault) (string, error) {
 	encDEK := packedDEK[12:]
 
 	v.mu.RLock()
-	dek, err := v.decryptDEKLocked(dekNonce, encDEK)
+	dek, _, err := v.decryptDEKWithAADLocked(dekNonce, encDEK, nil)
 	v.mu.RUnlock()
 	if err != nil {
 		return "", fmt.Errorf("decrypt DEK with old KEK: %w", err)
 	}
-	defer func() {
-		for i := range dek {
-			dek[i] = 0
-		}
-	}()
+	defer zeroBytes(dek)
 
 	newVault.mu.RLock()
-	newEncDEK, newDEKNonce, err := aesGCMEncrypt(newVault.kek, dek)
+	newEncDEK, newDEKNonce, err := aesGCMEncryptWithAAD(newVault.kek, dek, nil)
 	newVault.mu.RUnlock()
 	if err != nil {
 		return "", fmt.Errorf("encrypt DEK with new KEK: %w", err)
@@ -233,9 +291,67 @@ func (v *Vault) ReWrapString(dekHex string, newVault *Vault) (string, error) {
 	return hex.EncodeToString(packedNew), nil
 }
 
+// ReWrapStringWithAAD re-wraps an encrypted string envelope under newVault's KEK bound to aad.
+// When the existing envelope was encrypted without AAD (legacy nil-AAD), both the data ciphertext
+// and DEK are upgraded to canonical AAD-bound AES-256-GCM envelopes.
+func (v *Vault) ReWrapStringWithAAD(encHex, dekHex string, aad []byte, newVault *Vault) (string, string, error) {
+	if v == nil || newVault == nil {
+		return "", "", errors.New("vault and newVault cannot be nil")
+	}
+	encHex = strings.TrimSpace(encHex)
+	dekHex = strings.TrimSpace(dekHex)
+	if dekHex == "" {
+		return encHex, "", nil
+	}
+	packedDEK, err := hex.DecodeString(dekHex)
+	if err != nil || len(packedDEK) < 12 {
+		return "", "", fmt.Errorf("invalid packed DEK hex: %w", err)
+	}
+	dekNonce := packedDEK[:12]
+	encDEK := packedDEK[12:]
+
+	v.mu.RLock()
+	dek, usedLegacy, err := v.decryptDEKWithAADLocked(dekNonce, encDEK, aad)
+	v.mu.RUnlock()
+	if err != nil {
+		return "", "", fmt.Errorf("decrypt DEK with old KEK: %w", err)
+	}
+	defer zeroBytes(dek)
+
+	if usedLegacy && len(aad) > 0 && encHex != "" {
+		packedData, dErr := hex.DecodeString(encHex)
+		if dErr != nil || len(packedData) < 12 {
+			return "", "", fmt.Errorf("invalid packed data hex: %w", dErr)
+		}
+		plainBytes, decErr := aesGCMDecryptWithAAD(dek, packedData[:12], packedData[12:], nil)
+		if decErr != nil {
+			return "", "", fmt.Errorf("decrypt legacy data during KEK rotation: %w", decErr)
+		}
+		defer zeroBytes(plainBytes)
+		return newVault.encryptRawBytesWithAAD(plainBytes, aad)
+	}
+
+	newVault.mu.RLock()
+	newEncDEK, newDEKNonce, err := aesGCMEncryptWithAAD(newVault.kek, dek, aad)
+	newVault.mu.RUnlock()
+	if err != nil {
+		return "", "", fmt.Errorf("encrypt DEK with new KEK: %w", err)
+	}
+	packedNew := make([]byte, 0, len(newDEKNonce)+len(newEncDEK))
+	packedNew = append(packedNew, newDEKNonce...)
+	packedNew = append(packedNew, newEncDEK...)
+	return encHex, hex.EncodeToString(packedNew), nil
+}
+
 // ReWrapVaultToken re-wraps the DEK inside a "vault:<cipherHex>:<dekHex>" token
 // string under newVault's KEK without modifying the underlying ciphertext.
 func (v *Vault) ReWrapVaultToken(token string, newVault *Vault) (string, error) {
+	return v.ReWrapVaultTokenWithAAD(token, nil, newVault)
+}
+
+// ReWrapVaultTokenWithAAD re-wraps a "vault:<cipherHex>:<dekHex>" token under newVault's KEK
+// bound to aad, upgrading legacy nil-AAD envelopes when present.
+func (v *Vault) ReWrapVaultTokenWithAAD(token string, aad []byte, newVault *Vault) (string, error) {
 	if v == nil || newVault == nil {
 		return "", errors.New("vault and newVault cannot be nil")
 	}
@@ -250,36 +366,40 @@ func (v *Vault) ReWrapVaultToken(token string, newVault *Vault) (string, error) 
 	if !ok || cipherHex == "" || dekHex == "" {
 		return "", errors.New("malformed vault token envelope")
 	}
-	newDEK, err := v.ReWrapString(dekHex, newVault)
+	newCipher, newDEK, err := v.ReWrapStringWithAAD(cipherHex, dekHex, aad, newVault)
 	if err != nil {
 		return "", err
 	}
-	return "vault:" + cipherHex + ":" + newDEK, nil
+	return "vault:" + newCipher + ":" + newDEK, nil
 }
 
-// EncryptCredential encrypts a plaintext provider API key into cred's envelope fields and clears DecryptedAPIKey.
+// EncryptCredential encrypts a plaintext provider API key into cred's envelope fields,
+// binding both the data ciphertext and wrapped DEK to cred's canonical AAD, and clears DecryptedAPIKey.
 func (v *Vault) EncryptCredential(cred *domain.ProviderCredential, rawAPIKey string) error {
+	if cred == nil {
+		return errors.New("credential cannot be nil")
+	}
+	if strings.TrimSpace(cred.ID) == "" {
+		cred.ID = uuid.NewString()
+	}
+	aad := providerCredentialAAD(cred)
 	rawAPIKey = strings.TrimSpace(rawAPIKey)
 	// 1. Generate random 32-byte DEK
 	dek := make([]byte, 32)
 	if _, err := io.ReadFull(rand.Reader, dek); err != nil {
 		return fmt.Errorf("generate DEK: %w", err)
 	}
-	defer func() {
-		for i := range dek {
-			dek[i] = 0
-		}
-	}()
+	defer zeroBytes(dek)
 
-	// 2. Encrypt plaintext API key with DEK
-	encKey, dataNonce, err := aesGCMEncrypt(dek, []byte(rawAPIKey))
+	// 2. Encrypt plaintext API key with DEK bound to canonical AAD
+	encKey, dataNonce, err := aesGCMEncryptWithAAD(dek, []byte(rawAPIKey), aad)
 	if err != nil {
 		return fmt.Errorf("encrypt api key with DEK: %w", err)
 	}
 
-	// 3. Encrypt DEK with Master KEK
+	// 3. Encrypt DEK with Master KEK bound to canonical AAD
 	v.mu.RLock()
-	encDEK, dekNonce, err := aesGCMEncrypt(v.kek, dek)
+	encDEK, dekNonce, err := aesGCMEncryptWithAAD(v.kek, dek, aad)
 	v.mu.RUnlock()
 	if err != nil {
 		return fmt.Errorf("encrypt DEK with KEK: %w", err)
@@ -299,7 +419,7 @@ func (v *Vault) EncryptCredential(cred *domain.ProviderCredential, rawAPIKey str
 // RotateCredential re-encrypts a provider credential with a fresh 256-bit DEK, increments KeyVersion, and sets LastRotatedAt.
 func (v *Vault) RotateCredential(cred *domain.ProviderCredential, newAPIKey string) error {
 	if cred == nil {
-		return fmt.Errorf("credential cannot be nil")
+		return errors.New("credential cannot be nil")
 	}
 	if err := v.EncryptCredential(cred, newAPIKey); err != nil {
 		return err
@@ -310,33 +430,44 @@ func (v *Vault) RotateCredential(cred *domain.ProviderCredential, newAPIKey stri
 	return nil
 }
 
-// ReWrapCredential re-encrypts the DEK using a new Vault's KEK, leaving data ciphertext unchanged.
-// It returns a newly rotated credential snapshot for atomic substitution, achieving zero-downtime,
-// zero-race master key rotation under high-load production.
+// ReWrapCredential re-encrypts the DEK using a new Vault's KEK, upgrading legacy nil-AAD data
+// ciphertexts to canonical AAD-bound envelopes when detected.
 func (v *Vault) ReWrapCredential(cred *domain.ProviderCredential, newVault *Vault) (*domain.ProviderCredential, error) {
 	if cred == nil || newVault == nil {
 		return nil, fmt.Errorf("credential and newVault cannot be nil")
 	}
+	aad := providerCredentialAAD(cred)
 	v.mu.RLock()
-	dek, err := v.decryptDEKLocked(cred.DEKNonce, cred.EncryptedDEK)
+	dek, usedLegacy, err := v.decryptDEKWithAADLocked(cred.DEKNonce, cred.EncryptedDEK, aad)
 	v.mu.RUnlock()
 	if err != nil {
 		return nil, fmt.Errorf("decrypt DEK with old KEK: %w", err)
 	}
-	defer func() {
-		for i := range dek {
-			dek[i] = 0
+	defer zeroBytes(dek)
+
+	rotated := *cred
+	if usedLegacy && len(aad) > 0 && len(cred.EncryptedAPIKey) > 0 {
+		rawKey, decErr := aesGCMDecryptWithAAD(dek, cred.DataNonce, cred.EncryptedAPIKey, nil)
+		if decErr != nil {
+			return nil, fmt.Errorf("decrypt legacy API key during KEK rotation: %w", decErr)
 		}
-	}()
+		defer zeroBytes(rawKey)
+		if encErr := newVault.EncryptCredential(&rotated, string(rawKey)); encErr != nil {
+			return nil, encErr
+		}
+		rotated.KeyVersion = cred.KeyVersion + 1
+		now := time.Now().UTC()
+		rotated.LastRotatedAt = &now
+		return &rotated, nil
+	}
 
 	newVault.mu.RLock()
-	newEncDEK, newDEKNonce, err := aesGCMEncrypt(newVault.kek, dek)
+	newEncDEK, newDEKNonce, err := aesGCMEncryptWithAAD(newVault.kek, dek, aad)
 	newVault.mu.RUnlock()
 	if err != nil {
 		return nil, fmt.Errorf("encrypt DEK with new KEK: %w", err)
 	}
 
-	rotated := *cred
 	rotated.EncryptedDEK = newEncDEK
 	rotated.DEKNonce = newDEKNonce
 	rotated.KeyVersion++
@@ -357,19 +488,20 @@ func (v *Vault) DecryptCredential(cred *domain.ProviderCredential) (string, erro
 		return "", nil
 	}
 
+	aad := providerCredentialAAD(cred)
 	v.mu.RLock()
-	dek, err := v.decryptDEKLocked(cred.DEKNonce, cred.EncryptedDEK)
+	dek, usedLegacy, err := v.decryptDEKWithAADLocked(cred.DEKNonce, cred.EncryptedDEK, aad)
 	v.mu.RUnlock()
 	if err != nil {
 		return "", fmt.Errorf("decrypt DEK: %w", err)
 	}
-	defer func() {
-		for i := range dek {
-			dek[i] = 0
-		}
-	}()
+	defer zeroBytes(dek)
 
-	rawKey, err := aesGCMDecrypt(dek, cred.DataNonce, cred.EncryptedAPIKey)
+	dataAAD := aad
+	if usedLegacy {
+		dataAAD = nil
+	}
+	rawKey, err := aesGCMDecryptWithAAD(dek, cred.DataNonce, cred.EncryptedAPIKey, dataAAD)
 	if err != nil {
 		return "", fmt.Errorf("decrypt API key: %w", err)
 	}
@@ -378,27 +510,31 @@ func (v *Vault) DecryptCredential(cred *domain.ProviderCredential) (string, erro
 
 // EncryptString provides generic AES-256-GCM envelope encryption for any secret string (MCP, A2A, BYOK).
 func (v *Vault) EncryptString(plaintext string) (string, string, error) {
+	return v.EncryptStringWithAAD(plaintext, nil)
+}
+
+// EncryptStringWithAAD encrypts plaintext using AES-256-GCM envelope encryption with both data and DEK bound to aad.
+func (v *Vault) EncryptStringWithAAD(plaintext string, aad []byte) (string, string, error) {
 	plaintext = strings.TrimSpace(plaintext)
 	if plaintext == "" {
 		return "", "", nil
 	}
+	return v.encryptRawBytesWithAAD([]byte(plaintext), aad)
+}
 
+func (v *Vault) encryptRawBytesWithAAD(plainBytes, aad []byte) (string, string, error) {
 	dek := make([]byte, 32)
 	if _, err := io.ReadFull(rand.Reader, dek); err != nil {
 		return "", "", fmt.Errorf("generate DEK: %w", err)
 	}
-	defer func() {
-		for i := range dek {
-			dek[i] = 0
-		}
-	}()
+	defer zeroBytes(dek)
 
-	encData, dataNonce, err := aesGCMEncrypt(dek, []byte(plaintext))
+	encData, dataNonce, err := aesGCMEncryptWithAAD(dek, plainBytes, aad)
 	if err != nil {
 		return "", "", fmt.Errorf("encrypt data: %w", err)
 	}
 	v.mu.RLock()
-	encDEK, dekNonce, err := aesGCMEncrypt(v.kek, dek)
+	encDEK, dekNonce, err := aesGCMEncryptWithAAD(v.kek, dek, aad)
 	v.mu.RUnlock()
 	if err != nil {
 		return "", "", fmt.Errorf("encrypt DEK: %w", err)
@@ -410,8 +546,14 @@ func (v *Vault) EncryptString(plaintext string) (string, string, error) {
 	return hex.EncodeToString(packedData), hex.EncodeToString(packedDEK), nil
 }
 
-// DecryptString decrypts generic AES-256-GCM envelope-encrypted secrets.
+// DecryptString decrypts generic AES-256-GCM envelope-encrypted secrets without AAD.
 func (v *Vault) DecryptString(encHex, dekHex string) (string, error) {
+	return v.DecryptStringWithAAD(encHex, dekHex, nil)
+}
+
+// DecryptStringWithAAD decrypts an AES-256-GCM envelope-encrypted secret verifying aad,
+// falling back to legacy nil AAD only when enabled on the Vault.
+func (v *Vault) DecryptStringWithAAD(encHex, dekHex string, aad []byte) (string, error) {
 	encHex = strings.TrimSpace(encHex)
 	dekHex = strings.TrimSpace(dekHex)
 	if encHex == "" || dekHex == "" {
@@ -430,20 +572,20 @@ func (v *Vault) DecryptString(encHex, dekHex string) (string, error) {
 	dekNonce := packedDEK[:12]
 	encDEK := packedDEK[12:]
 	v.mu.RLock()
-	dek, err := v.decryptDEKLocked(dekNonce, encDEK)
+	dek, usedLegacy, err := v.decryptDEKWithAADLocked(dekNonce, encDEK, aad)
 	v.mu.RUnlock()
 	if err != nil {
 		return "", fmt.Errorf("decrypt DEK: %w", err)
 	}
-	defer func() {
-		for i := range dek {
-			dek[i] = 0
-		}
-	}()
+	defer zeroBytes(dek)
 
 	dataNonce := packedData[:12]
 	encData := packedData[12:]
-	plainBytes, err := aesGCMDecrypt(dek, dataNonce, encData)
+	dataAAD := aad
+	if usedLegacy {
+		dataAAD = nil
+	}
+	plainBytes, err := aesGCMDecryptWithAAD(dek, dataNonce, encData, dataAAD)
 	if err != nil {
 		return "", fmt.Errorf("decrypt data: %w", err)
 	}
@@ -451,7 +593,13 @@ func (v *Vault) DecryptString(encHex, dekHex string) (string, error) {
 	return string(plainBytes), nil
 }
 
-func aesGCMEncrypt(key, plaintext []byte) (ciphertext, nonce []byte, err error) {
+func zeroBytes(b []byte) {
+	for i := range b {
+		b[i] = 0
+	}
+}
+
+func aesGCMEncryptWithAAD(key, plaintext, aad []byte) (ciphertext, nonce []byte, err error) {
 	block, err := aes.NewCipher(key)
 	if err != nil {
 		return nil, nil, err
@@ -464,11 +612,11 @@ func aesGCMEncrypt(key, plaintext []byte) (ciphertext, nonce []byte, err error) 
 	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
 		return nil, nil, err
 	}
-	ciphertext = gcm.Seal(nil, nonce, plaintext, nil)
+	ciphertext = gcm.Seal(nil, nonce, plaintext, aad)
 	return ciphertext, nonce, nil
 }
 
-func aesGCMDecrypt(key, nonce, ciphertext []byte) ([]byte, error) {
+func aesGCMDecryptWithAAD(key, nonce, ciphertext, aad []byte) ([]byte, error) {
 	block, err := aes.NewCipher(key)
 	if err != nil {
 		return nil, err
@@ -483,5 +631,5 @@ func aesGCMDecrypt(key, nonce, ciphertext []byte) ([]byte, error) {
 	if len(ciphertext) < gcm.Overhead() {
 		return nil, fmt.Errorf("invalid GCM ciphertext length %d (minimum %d)", len(ciphertext), gcm.Overhead())
 	}
-	return gcm.Open(nil, nonce, ciphertext, nil)
+	return gcm.Open(nil, nonce, ciphertext, aad)
 }

@@ -2649,6 +2649,14 @@ components:
           type: object
           additionalProperties:
             type: string
+        static_headers:
+          type: object
+          additionalProperties:
+            type: string
+        allowed_client_headers:
+          type: array
+          items:
+            type: string
     AdminMCPToolsetCreateRequest:
       type: object
       required:
