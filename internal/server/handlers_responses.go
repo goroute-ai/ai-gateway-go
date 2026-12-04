@@ -376,9 +376,12 @@ func (s *GatewayServer) handleResponsesStream(
 	now := time.Now().Unix()
 
 	var b []byte
-	startSSE := func() {
+	maxStreamBytes := s.maxResponseStreamBytes()
+	maxToolItems := s.maxResponseToolItems()
+	accumulatedBytes := 0
+	startSSE := func() error {
 		if streamSession.SSEStarted() {
-			return
+			return nil
 		}
 		streamSession.MarkSSEStarted()
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -396,8 +399,11 @@ func (s *GatewayServer) handleResponsesStream(
 			},
 		}
 		b, _ = json.Marshal(initialResp)
-		fmt.Fprintf(w, "event: response.created\ndata: %s\n\n", string(b))
+		if _, writeErr := fmt.Fprintf(w, "event: response.created\ndata: %s\n\n", string(b)); writeErr != nil {
+			return writeErr
+		}
 		flusher.Flush()
+		return nil
 	}
 
 	fullText := strings.Builder{}
@@ -415,9 +421,9 @@ func (s *GatewayServer) handleResponsesStream(
 	msgStarted := false
 	msgOutputIndex := 0
 
-	ensureMessageStarted := func() {
+	ensureMessageStarted := func() error {
 		if msgStarted {
-			return
+			return nil
 		}
 		msgStarted = true
 		msgOutputIndex = nextOutputIndex
@@ -434,7 +440,9 @@ func (s *GatewayServer) handleResponsesStream(
 			},
 		}
 		ib, _ := json.Marshal(itemAdded)
-		fmt.Fprintf(w, "event: response.output_item.added\ndata: %s\n\n", string(ib))
+		if _, writeErr := fmt.Fprintf(w, "event: response.output_item.added\ndata: %s\n\n", string(ib)); writeErr != nil {
+			return writeErr
+		}
 
 		partAdded := map[string]any{
 			"output_index":  msgOutputIndex,
@@ -445,16 +453,27 @@ func (s *GatewayServer) handleResponsesStream(
 			},
 		}
 		pb, _ := json.Marshal(partAdded)
-		fmt.Fprintf(w, "event: response.content_part.added\ndata: %s\n\n", string(pb))
+		if _, writeErr := fmt.Fprintf(w, "event: response.content_part.added\ndata: %s\n\n", string(pb)); writeErr != nil {
+			return writeErr
+		}
 		flusher.Flush()
+		return nil
 	}
 
-	emitDelta := func(txt string) {
+	emitDelta := func(txt string) error {
 		if txt == "" {
-			return
+			return nil
 		}
-		startSSE()
-		ensureMessageStarted()
+		if err := startSSE(); err != nil {
+			return err
+		}
+		if err := ensureMessageStarted(); err != nil {
+			return err
+		}
+		if accumulatedBytes+len(txt) > maxStreamBytes {
+			return responseStreamSizeLimitError(maxStreamBytes)
+		}
+		accumulatedBytes += len(txt)
 		fullText.WriteString(txt)
 		deltaEv := map[string]any{
 			"output_index":  msgOutputIndex,
@@ -462,16 +481,21 @@ func (s *GatewayServer) handleResponsesStream(
 			"delta":         txt,
 		}
 		db, _ := json.Marshal(deltaEv)
-		fmt.Fprintf(w, "event: response.output_text.delta\ndata: %s\n\n", string(db))
+		if _, writeErr := fmt.Fprintf(w, "event: response.output_text.delta\ndata: %s\n\n", string(db)); writeErr != nil {
+			return writeErr
+		}
 		flusher.Flush()
+		return nil
 	}
 
-	emitToolItemAdded := func(item *streamToolItem) {
+	emitToolItemAdded := func(item *streamToolItem) error {
 		if item == nil || item.addedEmitted {
-			return
+			return nil
 		}
 		item.addedEmitted = true
-		startSSE()
+		if err := startSSE(); err != nil {
+			return err
+		}
 		type fcAddedItem struct {
 			ID        string `json:"id"`
 			Type      string `json:"type"`
@@ -495,15 +519,24 @@ func (s *GatewayServer) handleResponsesStream(
 			},
 		}
 		fb, _ := json.Marshal(fcAdded)
-		_, _ = fmt.Fprintf(w, "event: response.output_item.added\ndata: %s\n\n", string(fb))
+		if _, writeErr := fmt.Fprintf(w, "event: response.output_item.added\ndata: %s\n\n", string(fb)); writeErr != nil {
+			return writeErr
+		}
 		flusher.Flush()
+		return nil
 	}
 
-	emitToolArgsDelta := func(item *streamToolItem, args string) {
+	emitToolArgsDelta := func(item *streamToolItem, args string) error {
 		if item == nil || args == "" {
-			return
+			return nil
 		}
-		emitToolItemAdded(item)
+		if err := emitToolItemAdded(item); err != nil {
+			return err
+		}
+		if accumulatedBytes+len(args) > maxStreamBytes {
+			return responseStreamSizeLimitError(maxStreamBytes)
+		}
+		accumulatedBytes += len(args)
 		item.args.WriteString(args)
 		argDelta := map[string]any{
 			"output_index": item.outputIndex,
@@ -511,8 +544,11 @@ func (s *GatewayServer) handleResponsesStream(
 			"delta":        args,
 		}
 		ab, _ := json.Marshal(argDelta)
-		_, _ = fmt.Fprintf(w, "event: response.function_call_arguments.delta\ndata: %s\n\n", string(ab))
+		if _, writeErr := fmt.Fprintf(w, "event: response.function_call_arguments.delta\ndata: %s\n\n", string(ab)); writeErr != nil {
+			return writeErr
+		}
 		flusher.Flush()
+		return nil
 	}
 
 	onChunk := func(chunk *domain.CanonicalStreamChunk) error {
@@ -534,7 +570,9 @@ func (s *GatewayServer) handleResponsesStream(
 				}
 				delta.Content = txt
 				if ch.Index == 0 {
-					emitDelta(txt)
+					if emitErr := emitDelta(txt); emitErr != nil {
+						return emitErr
+					}
 				}
 			}
 			if delta.ReasoningContent != "" {
@@ -560,6 +598,9 @@ func (s *GatewayServer) handleResponsesStream(
 				}
 				item, exists := toolItems[idx]
 				if !exists {
+					if len(toolItems) >= maxToolItems {
+						return responseStreamToolItemLimitError(maxToolItems)
+					}
 					callID := tc.ID
 					if callID == "" {
 						callID = fmt.Sprintf("call_%s_%d", respID, idx)
@@ -578,7 +619,9 @@ func (s *GatewayServer) handleResponsesStream(
 					item.name = tc.Function.Name
 				}
 				if processedArgs != "" {
-					emitToolArgsDelta(item, processedArgs)
+					if emitErr := emitToolArgsDelta(item, processedArgs); emitErr != nil {
+						return emitErr
+					}
 				}
 			}
 		}
@@ -643,17 +686,23 @@ func (s *GatewayServer) handleResponsesStream(
 		flusher.Flush()
 		return
 	}
-	startSSE()
+	if err := startSSE(); err != nil {
+		return
+	}
 	for _, fd := range flushDeltas {
 		if fd.ChoiceIdx != 0 || fd.Text == "" {
 			continue
 		}
 		switch fd.Field {
 		case streamFieldContent:
-			emitDelta(fd.Text)
+			if emitErr := emitDelta(fd.Text); emitErr != nil {
+				return
+			}
 		case streamFieldToolArgs:
 			if item, ok := toolItems[fd.ToolCallIdx]; ok {
-				emitToolArgsDelta(item, fd.Text)
+				if emitErr := emitToolArgsDelta(item, fd.Text); emitErr != nil {
+					return
+				}
 			}
 		}
 	}
@@ -745,7 +794,9 @@ func (s *GatewayServer) handleResponsesStream(
 	_ = s.persistAdditionalBillableAttempts(r.Context(), idCtx, quotaSettlement.reqID, "", "/v1/responses", domain.ModalityResponse, req.Model, true, extraAttempts)
 
 	if !msgStarted && len(toolOrder) == 0 {
-		ensureMessageStarted()
+		if err := ensureMessageStarted(); err != nil {
+			return
+		}
 	}
 
 	var completedOutput []map[string]any
@@ -755,11 +806,12 @@ func (s *GatewayServer) handleResponsesStream(
 		}
 		completedOutput[index] = item
 	}
+	fullTextStr := fullText.String()
 	if msgStarted {
 		textDone := map[string]any{
 			"output_index":  msgOutputIndex,
 			"content_index": 0,
-			"text":          fullText.String(),
+			"text":          fullTextStr,
 		}
 		b, _ = json.Marshal(textDone)
 		fmt.Fprintf(w, "event: response.output_text.done\ndata: %s\n\n", string(b))
@@ -773,7 +825,7 @@ func (s *GatewayServer) handleResponsesStream(
 			"content": []map[string]any{
 				{
 					"type": "output_text",
-					"text": fullText.String(),
+					"text": fullTextStr,
 				},
 			},
 		}
@@ -788,7 +840,9 @@ func (s *GatewayServer) handleResponsesStream(
 	}
 	for _, idx := range toolOrder {
 		item := toolItems[idx]
-		emitToolItemAdded(item)
+		if err := emitToolItemAdded(item); err != nil {
+			return
+		}
 		argsStr := item.args.String()
 		argDone := map[string]any{
 			"output_index": item.outputIndex,
@@ -1120,4 +1174,41 @@ func buildResponsesOutput(resp *domain.CanonicalChatResponse) *domain.CanonicalR
 		}
 	}
 	return out
+}
+
+func (s *GatewayServer) maxResponseStreamBytes() int {
+	const defaultMax = 4 * 1024 * 1024
+	if s == nil || s.cfg == nil || s.cfg.Server.MaxResponseStreamBytes <= 0 {
+		return defaultMax
+	}
+	if s.cfg.Server.MaxResponseStreamBytes > int64(^uint(0)>>1) {
+		return int(^uint(0) >> 1)
+	}
+	return int(s.cfg.Server.MaxResponseStreamBytes)
+}
+
+func (s *GatewayServer) maxResponseToolItems() int {
+	const defaultMax = 64
+	if s == nil || s.cfg == nil || s.cfg.Server.MaxResponseToolItems <= 0 {
+		return defaultMax
+	}
+	return s.cfg.Server.MaxResponseToolItems
+}
+
+func responseStreamSizeLimitError(limit int) *domain.GatewayError {
+	return &domain.GatewayError{
+		StatusCode: http.StatusRequestEntityTooLarge,
+		Type:       domain.ErrorTypeInvalidRequest,
+		Code:       "response_size_limit_exceeded",
+		Message:    fmt.Sprintf("streamed response exceeds the %d-byte accumulation limit", limit),
+	}
+}
+
+func responseStreamToolItemLimitError(limit int) *domain.GatewayError {
+	return &domain.GatewayError{
+		StatusCode: http.StatusRequestEntityTooLarge,
+		Type:       domain.ErrorTypeInvalidRequest,
+		Code:       "response_size_limit_exceeded",
+		Message:    fmt.Sprintf("streamed response exceeds the %d tool-item limit", limit),
+	}
 }
