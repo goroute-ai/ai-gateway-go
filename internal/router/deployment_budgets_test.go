@@ -89,7 +89,9 @@ func TestDeploymentBudgetTracker_MiniredisAndProviderCaps(t *testing.T) {
 
 	now := time.Date(2026, 11, 17, 15, 0, 0, 0, time.UTC)
 	col := observability.NewCollector()
-	tracker := NewDeploymentBudgetTracker(fabric)
+	tracker := NewDeploymentBudgetTracker(fabric, DeploymentBudgetConfig{
+		RedisTimeout: 2 * time.Second,
+	})
 	tracker.SetCollector(col)
 	tracker.nowFn = func() time.Time { return now }
 	ctx := context.Background()
@@ -161,7 +163,9 @@ func TestDeploymentBudgetTracker_DailyPeriodHintFromIsWithinBudget(t *testing.T)
 	t.Cleanup(func() { _ = fabric.Client().Close() })
 
 	now := time.Date(2026, 11, 17, 15, 0, 0, 0, time.UTC)
-	tracker := NewDeploymentBudgetTracker(fabric)
+	tracker := NewDeploymentBudgetTracker(fabric, DeploymentBudgetConfig{
+		RedisTimeout: 2 * time.Second,
+	})
 	tracker.nowFn = func() time.Time { return now }
 	ctx := context.Background()
 
@@ -189,7 +193,9 @@ func TestDeploymentBudgetTracker_ConcurrentRace(t *testing.T) {
 	fabric := storage.NewRedisFabric(mr.Addr(), "", 0)
 	t.Cleanup(func() { _ = fabric.Client().Close() })
 
-	tracker := NewDeploymentBudgetTracker(fabric)
+	tracker := NewDeploymentBudgetTracker(fabric, DeploymentBudgetConfig{
+		RedisTimeout: 2 * time.Second,
+	})
 	ctx := context.Background()
 	dep := &domain.Deployment{
 		ID:                "dep-race",
