@@ -80,7 +80,7 @@ func (rm *ReliabilityManager) recordNonIdempotentFailure(
 	activeTotal int,
 	callErr error,
 ) {
-	if errors.Is(callErr, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+	if errors.Is(callErr, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return
 	}
 	var gwErr *domain.GatewayError

@@ -1224,8 +1224,12 @@ func shouldHedgeGroup(group *domain.ModelGroup, req *domain.CanonicalChatRequest
 
 func (rm *ReliabilityManager) buildHedgeConfig(req *domain.CanonicalChatRequest) HedgeConfig {
 	stagger := time.Duration(rm.cfg.HedgeDelayMs) * time.Millisecond
-	if req != nil && req.GoRouteExtensions != nil && req.GoRouteExtensions.HedgeAfterMs > 0 {
+	if req != nil && req.GoRouteExtensions != nil && req.GoRouteExtensions.HedgeAfterMs > 0 && rm.cfg.AllowClientHedgeOverride {
 		stagger = time.Duration(req.GoRouteExtensions.HedgeAfterMs) * time.Millisecond
+		minDelay := time.Duration(rm.cfg.MinHedgeDelayMs) * time.Millisecond
+		if minDelay > 0 && stagger < minDelay {
+			stagger = minDelay
+		}
 	}
 	if stagger < 0 {
 		stagger = 0
@@ -1799,6 +1803,11 @@ func (rm *ReliabilityManager) handleAttemptErrorWithPolicy(
 	if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
 		return attemptErrorOutcome{terminalErr: err, normalizedErr: err, stopTier: true, stopGroup: true}
 	}
+	// A caller-supplied deadline is not an upstream deployment fault; never trip
+	// the deployment circuit breaker or spend retry budget on caller aborts.
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return attemptErrorOutcome{terminalErr: err, normalizedErr: err, stopTier: true, stopGroup: true}
+	}
 
 	var gwErr *domain.GatewayError
 	if !errors.As(err, &gwErr) {
@@ -1846,6 +1855,13 @@ func (rm *ReliabilityManager) handleAttemptErrorWithPolicy(
 
 	tripped := rm.recordAttemptFailure(ctx, dep, group, activeTotal, gwErr)
 
+	// Non-idempotent inference must not retry ambiguous timeouts: the upstream may
+	// already have generated (and billed) a response. Only retry when the request
+	// is known not to have been accepted or an idempotency key makes it safe.
+	if retryTracker != nil && !retryTracker.allowAmbiguousTimeoutRetry && isAmbiguousTimeoutErr(gwErr) && !isDefinitelyNotAccepted(gwErr) {
+		return attemptErrorOutcome{terminalErr: gwErr, normalizedErr: gwErr, stopTier: true, stopGroup: true, tripped: tripped}
+	}
+
 	if gwErr.AuthFailure || cat == CategoryAuth {
 		if retryTracker == nil || !retryTracker.consumeErr(gwErr) {
 			return attemptErrorOutcome{normalizedErr: gwErr, stopTier: true, tripped: tripped}
@@ -1881,6 +1897,14 @@ func (rm *ReliabilityManager) recordAttemptFailure(
 	err error,
 ) bool {
 	if dep == nil || err == nil {
+		return false
+	}
+	// Caller aborts (cancel or deadline) are not upstream deployment faults.
+	if ctx != nil && (errors.Is(ctx.Err(), context.Canceled) || errors.Is(ctx.Err(), context.DeadlineExceeded)) {
+		if dep.CircuitProbeToken != "" {
+			rm.releaseHalfOpenProbe(ctx, dep.ID, dep.CircuitProbeToken)
+			dep.CircuitProbeToken = ""
+		}
 		return false
 	}
 	var gwErr *domain.GatewayError
@@ -2242,6 +2266,49 @@ func isTimeoutErr(err error) bool {
 	return false
 }
 
+// isAmbiguousTimeoutErr reports whether a timeout may have occurred after the
+// upstream accepted and began processing the request. Explicit upstream 408/429
+// rejections are not ambiguous; transport timeouts and 504s are.
+func isAmbiguousTimeoutErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return true
+	}
+	var gwErr *domain.GatewayError
+	if errors.As(err, &gwErr) {
+		if gwErr.StatusCode == http.StatusRequestTimeout {
+			return false
+		}
+		if gwErr.StatusCode == http.StatusGatewayTimeout {
+			return true
+		}
+		return strings.Contains(strings.ToLower(strings.TrimSpace(gwErr.Code)), "timeout")
+	}
+	return false
+}
+
+// jitteredRetryAfter adds strictly positive jitter (up to min(ra/4, 1s)) so
+// fleet-wide clients honor a Retry-After without synchronizing their retries.
+func jitteredRetryAfter(ra time.Duration) time.Duration {
+	if ra <= 0 {
+		return 0
+	}
+	maxJitter := ra / 4
+	if maxJitter > time.Second {
+		maxJitter = time.Second
+	}
+	if maxJitter <= 0 {
+		return ra
+	}
+	return ra + time.Duration(rand.Int64N(int64(maxJitter))) + time.Nanosecond
+}
+
 // CalculateBackoff computes full-jitter exponential backoff or honors upstream Retry-After up to maxDelay.
 func CalculateBackoff(attempt int, retryAfterSec int, baseDelay, maxDelay time.Duration) time.Duration {
 	return CalculateBackoffWithMaxRetryAfter(attempt, retryAfterSec, baseDelay, maxDelay, maxDelay)
@@ -2257,7 +2324,7 @@ func CalculateBackoffWithMaxRetryAfter(attempt int, retryAfterSec int, baseDelay
 			honorCap = maxHonoredRetryAfter
 		}
 		if ra <= honorCap {
-			return ra
+			return jitteredRetryAfter(ra)
 		}
 	}
 	exp := float64(baseDelay) * math.Pow(2, float64(attempt))

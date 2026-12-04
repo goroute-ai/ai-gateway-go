@@ -153,8 +153,16 @@ func effectiveRetryPolicy(cfg config.RouterConfig, group *domain.ModelGroup) dom
 	if out.RateLimitRetries <= 0 {
 		out.RateLimitRetries = out.DefaultRetries
 	}
-	if out.TimeoutRetries <= 0 {
+	timeoutOverridden := group != nil && group.RetryPolicy != nil && group.RetryPolicy.TimeoutRetries > 0
+	if timeoutOverridden {
+		out.TimeoutRetries = group.RetryPolicy.TimeoutRetries
+	} else if cfg.TimeoutRetriesOverride != nil {
+		out.TimeoutRetries = *cfg.TimeoutRetriesOverride
+	} else if out.TimeoutRetries <= 0 {
 		out.TimeoutRetries = out.DefaultRetries
+	}
+	if out.TimeoutRetries < 0 {
+		out.TimeoutRetries = 0
 	}
 	if out.ServerErrorRetries <= 0 {
 		out.ServerErrorRetries = out.DefaultRetries
@@ -180,13 +188,18 @@ type retryBudgetTracker struct {
 	numDeployments int
 	used           map[string]int
 	totalRetries   int
+	// allowAmbiguousTimeoutRetry permits retrying timeouts that may have reached
+	// the upstream (non-idempotent risk). Defaults to true for compatibility;
+	// chat inference sets it false because no upstream idempotency key exists.
+	allowAmbiguousTimeoutRetry bool
 }
 
 func newRetryBudgetTracker(policy domain.RetryPolicy, numDeployments int) *retryBudgetTracker {
 	return &retryBudgetTracker{
-		policy:         policy,
-		numDeployments: numDeployments,
-		used:           make(map[string]int),
+		policy:                     policy,
+		numDeployments:             numDeployments,
+		used:                       make(map[string]int),
+		allowAmbiguousTimeoutRetry: true,
 	}
 }
 

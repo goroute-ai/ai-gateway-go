@@ -146,7 +146,11 @@ func (rm *ReliabilityManager) ExecuteChat(ctx context.Context, idCtx *domain.Ide
 	var lastErr error
 
 	routeStart := time.Now()
-	if commaAliases := ParseCommaSeparatedModels(req.Model); len(commaAliases) >= 2 {
+	commaAliases, aliasErr := ValidateCommaSeparatedModels(req.Model, rm.cfg.MaxModelAliases)
+	if aliasErr != nil {
+		return nil, nil, aliasErr
+	}
+	if len(commaAliases) >= 2 {
 		var fastResp *domain.CanonicalChatResponse
 		var fastMeta *ExecutionMeta
 		var err error
@@ -307,9 +311,6 @@ func (rm *ReliabilityManager) executeChatHedgeRace(
 	estTokens int,
 	groupForDep func(dep *domain.Deployment) (*domain.ModelGroup, int),
 ) hedgedChatRaceResult {
-	for _, r := range racers {
-		rm.hydrateCredential(r)
-	}
 	raceStart := time.Now()
 	retryCount := 0
 	fallbackAttempted := false
@@ -341,6 +342,7 @@ func (rm *ReliabilityManager) executeChatHedgeRace(
 	}
 
 	summary := raceChatAttemptsDetailed(ctx, racers, rm.buildHedgeConfig(req), func(raceCtx context.Context, dep *domain.Deployment) ChatAttemptResult {
+		rm.hydrateCredential(dep)
 		depGroup, activeTotal := groupForDep(dep)
 		adp, adpErr := rm.registry.Get(dep.GlobalModel.Provider)
 		if adpErr != nil {
@@ -667,6 +669,7 @@ func (rm *ReliabilityManager) executeChatTierSequential(
 	lastErr, groupErr *error,
 ) groupHopOutcome[*domain.CanonicalChatResponse] {
 	retryTracker := newRetryBudgetTracker(retryPolicy, len(tierDeployments))
+	retryTracker.allowAmbiguousTimeoutRetry = false // chat inference is non-idempotent: never retry ambiguous timeouts
 	triedDepIDs := make([]string, 0, len(tierDeployments))
 	trippedDepIDs := make(map[string]struct{})
 	strategy := resolveEffectiveStrategy(group, hopReq, rm.cfg.AllowStrategyOverride)
@@ -854,7 +857,11 @@ func (rm *ReliabilityManager) ExecuteStream(
 	var initialQueue []queuedHop
 
 	routeStart := time.Now()
-	if commaAliases := ParseCommaSeparatedModels(req.Model); len(commaAliases) >= 2 {
+	commaAliases, aliasErr := ValidateCommaSeparatedModels(req.Model, rm.cfg.MaxModelAliases)
+	if aliasErr != nil {
+		return nil, nil, aliasErr
+	}
+	if len(commaAliases) >= 2 {
 		var fastUsage *domain.TokenUsage
 		var fastMeta *ExecutionMeta
 		var err error
@@ -1045,9 +1052,6 @@ func (rm *ReliabilityManager) executeStreamHedgeRace(
 	onSelected func(dep *domain.Deployment),
 	groupForDep func(dep *domain.Deployment) (*domain.ModelGroup, int),
 ) hedgedStreamRaceResult {
-	for _, r := range racers {
-		rm.hydrateCredential(r)
-	}
 	raceStart := time.Now()
 	var chunkUsageThisAttempt *domain.TokenUsage
 	var clientChunkErr error
@@ -1106,6 +1110,7 @@ func (rm *ReliabilityManager) executeStreamHedgeRace(
 	}
 
 	summary := raceStreamAttemptsDetailed(ctx, racers, rm.buildHedgeConfig(req), func(racerCtx context.Context, dep *domain.Deployment, emit adapter.StreamChunkHandler, setDropped func([]string)) StreamAttemptResult {
+		rm.hydrateCredential(dep)
 		depGroup, activeTotal := groupForDep(dep)
 		adp, adpErr := rm.registry.Get(dep.GlobalModel.Provider)
 		if adpErr != nil {
@@ -1553,6 +1558,7 @@ func (rm *ReliabilityManager) executeStreamTierSequential(
 	groupErr *error,
 ) groupHopOutcome[*domain.TokenUsage] {
 	retryTracker := newRetryBudgetTracker(retryPolicy, len(tierDeployments))
+	retryTracker.allowAmbiguousTimeoutRetry = false // chat inference is non-idempotent: never retry ambiguous timeouts
 	triedDepIDs := make([]string, 0, len(tierDeployments))
 	trippedDepIDs := make(map[string]struct{})
 	strategy := resolveEffectiveStrategy(group, attemptReq, rm.cfg.AllowStrategyOverride)

@@ -48,11 +48,30 @@ type requestQuotaState struct {
 }
 
 func appendUniqueQuotaStr(dst []string, vals ...string) []string {
+	if len(vals) == 0 {
+		return dst
+	}
+	capHint := len(dst) + len(vals)
+	if capHint > maxRoutingTags {
+		capHint = maxRoutingTags
+	}
+	if dst == nil {
+		dst = make([]string, 0, min(len(vals), maxRoutingTags))
+	}
+	seen := make(map[string]struct{}, capHint)
+	for _, existing := range dst {
+		seen[strings.ToLower(strings.TrimSpace(existing))] = struct{}{}
+	}
 	for _, raw := range vals {
 		trimmed := strings.TrimSpace(raw)
-		if trimmed == "" || slices.Contains(dst, trimmed) {
+		if trimmed == "" {
 			continue
 		}
+		key := strings.ToLower(trimmed)
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
 		dst = append(dst, trimmed)
 	}
 	return dst
@@ -143,9 +162,15 @@ func withRequestQuotaState(
 		if state.SessionID == "" {
 			state.SessionID = strings.TrimSpace(r.Header.Get("X-Gateway-Session-Id"))
 		}
+		headerTags := newRoutingTagCollector(nil)
 		for _, raw := range r.Header.Values("X-Gateway-Tags") {
-			state.Tags = appendCSVQuotaTags(state.Tags, raw)
+			for _, part := range strings.Split(raw, ",") {
+				if gwErr := headerTags.add(part); gwErr != nil {
+					return ctx, nil, gwErr
+				}
+			}
 		}
+		state.Tags = appendUniqueQuotaStr(state.Tags, headerTags.tags...)
 	}
 	if err := validateQuotaAttribute("end_user_id", state.EndUserID); err != nil {
 		return ctx, nil, err
@@ -161,6 +186,16 @@ func withRequestQuotaState(
 	if id != nil {
 		state.Tags, state.TagCandidates = extractMetadataTagParts(id.KeyMetadata, state.Tags, state.TagCandidates)
 	}
+	normalizedTags, tagErr := normalizeAndDeduplicateTags(state.Tags)
+	if tagErr != nil {
+		return ctx, nil, tagErr
+	}
+	state.Tags = normalizedTags
+	normalizedCandidates, candErr := normalizeAndDeduplicateTags(state.TagCandidates)
+	if candErr != nil {
+		return ctx, nil, candErr
+	}
+	state.TagCandidates = normalizedCandidates
 	return context.WithValue(ctx, requestQuotaStateContextKey{}, state), state, nil
 }
 
