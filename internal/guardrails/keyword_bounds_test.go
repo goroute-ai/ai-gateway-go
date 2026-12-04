@@ -54,7 +54,10 @@ func TestValidateBlockedKeywordsAcceptsBoundary(t *testing.T) {
 
 func TestComputeStreamHoldbackIsClampedToHalfBuffer(t *testing.T) {
 	pol := &domain.GuardrailPolicy{
-		BlockedKeywords: []string{strings.Repeat("x", 1<<20)},
+		BlockedKeywords: []string{strings.Repeat("x", maxBlockedKeywordLength)},
+	}
+	if got := normalizeBlockedKeywords([]string{strings.Repeat("x", maxBlockedKeywordLength+1)}); len(got) != 0 {
+		t.Fatalf("oversized legacy keyword was not dropped: %#v", got)
 	}
 	if got := computeStreamHoldback(pol); got > maxStreamBufferBytes/2 {
 		t.Fatalf("computeStreamHoldback() = %d, want <= %d", got, maxStreamBufferBytes/2)
@@ -62,7 +65,7 @@ func TestComputeStreamHoldbackIsClampedToHalfBuffer(t *testing.T) {
 
 	redactor := NewStreamRedactor(pol)
 	if redactor == nil {
-		t.Fatal("expected stream redactor for oversized legacy keyword policy")
+		t.Fatal("expected stream redactor for bounded legacy keyword policy")
 	}
 	if redactor.overlapBytes > maxStreamBufferBytes/2 {
 		t.Fatalf("redactor overlapBytes = %d, want <= %d", redactor.overlapBytes, maxStreamBufferBytes/2)
