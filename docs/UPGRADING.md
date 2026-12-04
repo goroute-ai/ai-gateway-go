@@ -51,6 +51,13 @@ This guide covers safe zero-downtime upgrades, schema migration lifecycle (`55` 
    - Egress SSRF validation now blocks deprecated IPv4-compatible, IPv4-translated, RFC 6052/8215 NAT64, 6to4, Teredo, and RFC 6666 discard IPv6 prefixes by default, and extracts embedded IPv4 addresses so cloud metadata destinations (`169.254.169.254`, `169.254.170.2`, `100.100.100.200`, `fd00:ec2::254`) remain non-bypassable even when `allow_private_networks` or `allowed_private_cidrs` is configured. Operators using custom NAT64 prefixes can list them in `security.network.outbound_ssrf.nat64_prefixes` (or `GATEWAY_SECURITY_SSRF_NAT64_PREFIXES`).
    - `network.Policy.ValidateURL` continues to reject any URL containing embedded userinfo (`ErrURLUserinfoBlocked`).
 
+10. **Release Gates & Helm/Kubernetes Pod Security (Issue #258)**
+    - `release.yml` and `docker-publish.yml` now call the reusable `ci.yml` verification workflow against the exact tag ref before any build, push, release, attestation, or signing step. Manual `workflow_dispatch` runs default to `publish: false` (dry-run) and require `tag`; set `publish: true` only when you intend to create external artifacts.
+    - `make release-check` now depends on the strict, non-skippable `test-e2e-strict` target. Use `make release-gate-test` for the read-only release workflow/Helm security checks.
+    - The Helm chart and `deployments/k8s/gateway-deployment.yaml` now set `automountServiceAccountToken: false` and `seccompProfile.type: RuntimeDefault`. The chart's `NetworkPolicy` egress is destination-scoped for DNS, PostgreSQL, Redis, HTTPS, and optional OIDC; HTTPS excludes `169.254.169.254/32` and private ranges by default.
+    - Operators using in-cluster private endpoints must populate `networkPolicy.egress.{postgres,redis,https,oidc}.to` (for example `podSelector`, `namespaceSelector`, or `ipBlock`). See [Deployment Guide](./DEPLOYMENT.md#networkpolicy-egress) for examples.
+    - The Helm migration Job now runs `gateway migrate` (issue #251) instead of the legacy `-migrate-only` flag; custom images can still override `migration.command`.
+
 ---
 
 ## Upgrading from `v0.3.3` to `v0.3.4`

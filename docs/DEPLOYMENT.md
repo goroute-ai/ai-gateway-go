@@ -1,0 +1,121 @@
+# Deployment Guide
+
+This guide covers production deployment hardening for GoRoute AI Gateway. For
+upgrade sequencing and migration notes, see [UPGRADING.md](./UPGRADING.md).
+
+## Helm Chart
+
+The chart lives in [`deployments/helm/goroute`](../deployments/helm/goroute).
+
+### Pod security defaults
+
+The chart renders the following Pod Security Standards (restricted) settings by
+default:
+
+- `podSecurityContext.runAsNonRoot: true` and non-zero `runAsUser`/`runAsGroup`
+- `podSecurityContext.seccompProfile.type: RuntimeDefault`
+- `automountServiceAccountToken: false` on the gateway Deployment and migration Job
+- container `allowPrivilegeEscalation: false`, `readOnlyRootFilesystem: true`, and
+  `capabilities.drop: ["ALL"]`
+
+The gateway does not call the Kubernetes API. If you add sidecars or controllers
+that require an API token, override the pod spec explicitly rather than enabling
+token automount for the gateway.
+
+### NetworkPolicy egress
+
+`networkPolicy.enabled` defaults to `true`. Egress is destination-scoped per
+dependency: DNS, PostgreSQL, Redis, HTTPS upstreams, and an optional OIDC port.
+The built-in HTTPS rule excludes cloud metadata and private ranges:
+
+```yaml
+networkPolicy:
+  enabled: true
+  egress:
+    dns:
+      to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+    postgres:
+      to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: postgresql
+    redis:
+      to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: redis
+    https:
+      # Public upstream LLM providers.
+      to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 169.254.169.254/32
+              - 127.0.0.0/8
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+        - ipBlock:
+            cidr: "::/0"
+            except:
+              - "::1/128"
+              - "fe80::/10"
+              - "fc00::/7"
+    oidc:
+      to: []
+  egressPorts:
+    postgres: 5432
+    redis: 6379
+    https: 443
+    oidc: 0
+```
+
+Set an empty `to` list only when you intentionally allow every destination on
+that port. For an in-cluster egress proxy, private model endpoint, or internal
+OIDC IdP, replace the HTTPS/private-range exclusions with explicit `ipBlock` or
+`namespaceSelector` entries for those destinations.
+
+### Migrations
+
+The chart's optional pre-install/pre-upgrade Job runs the dedicated
+`gateway migrate` subcommand (introduced in issue #251). Production deployments
+keep `storage.auto_migrate: false` and rely on this Job, or run
+`gateway migrate -config /etc/goroute/config.yaml` as a release step:
+
+```yaml
+migration:
+  enabled: true
+  command: [] # defaults to /app/ai-gateway migrate -config <config>
+```
+
+Use `gateway migrate --dry-run` to verify checksums and pending migrations
+without applying them.
+
+## Raw Kubernetes Manifests
+
+[`deployments/k8s/gateway-deployment.yaml`](../deployments/k8s/gateway-deployment.yaml)
+mirrors the Helm hardening: `automountServiceAccountToken: false` and a
+`RuntimeDefault` seccomp profile at the pod spec, with a read-only root
+filesystem and `ALL` capability drop at the container.
+
+## Release Workflow Safety
+
+Both `release.yml` and `docker-publish.yml` verify the exact requested tag through
+the reusable `ci.yml` workflow before building or publishing anything. Manual
+`workflow_dispatch` runs default to `publish: false`, which builds and verifies
+artifacts without creating GitHub Releases, pushing images, signing with Cosign,
+publishing Helm charts, updating the Homebrew tap, or sending attestations.
+
+Dry-run a release before cutting a tag:
+
+```text
+Actions -> Release Assets -> Run workflow
+  tag: v0.3.4-rc.1
+  publish: false
+```
