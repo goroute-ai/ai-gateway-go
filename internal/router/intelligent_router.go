@@ -2,6 +2,7 @@ package router
 
 import (
 	"context"
+	"errors"
 	"math"
 	"net/http"
 	"slices"
@@ -274,14 +275,24 @@ func (ir *IntelligentRouter) ResolveExplicitModel(ctx context.Context, orgID str
 	if err == nil && mg != nil && mg.IsActive {
 		return mg, nil
 	}
+	if err != nil && !errors.Is(err, storage.ErrNotFound) {
+		return nil, routingResolutionError(err)
+	}
 
 	// 2. Dynamic provider/model resolution
-	if dynGroup := ir.resolveDynamicProviderModel(ctx, orgID, requested); dynGroup != nil {
+	dynGroup, err := ir.resolveDynamicProviderModel(ctx, orgID, requested)
+	if err != nil {
+		return nil, routingResolutionError(err)
+	}
+	if dynGroup != nil {
 		return dynGroup, nil
 	}
 
 	// 3. Fallback scan of active groups
-	groups, _ := ir.repo.ListModelGroups(ctx, orgID)
+	groups, err := ir.repo.ListModelGroups(ctx, orgID)
+	if err != nil {
+		return nil, routingResolutionError(err)
+	}
 	for _, g := range groups {
 		if g.IsActive && g.Alias == requested {
 			return g, nil
@@ -293,6 +304,26 @@ func (ir *IntelligentRouter) ResolveExplicitModel(ctx context.Context, orgID str
 		Type:       domain.ErrorTypeNotFound,
 		Code:       "model_not_found",
 		Message:    "No active model group configured for: " + requested,
+	}
+}
+
+// routingResolutionError converts repository/storage failures into an explicit
+// service-unavailable error so infrastructure outages are never masked as a
+// missing model (HTTP 404).
+func routingResolutionError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var gatewayErr *domain.GatewayError
+	if errors.As(err, &gatewayErr) {
+		return err
+	}
+	return &domain.GatewayError{
+		StatusCode: http.StatusServiceUnavailable,
+		Type:       domain.ErrorTypeServer,
+		Code:       "routing_backend_unavailable",
+		Message:    "Routing backend is unavailable",
+		Retryable:  true,
 	}
 }
 
@@ -331,13 +362,20 @@ func (ir *IntelligentRouter) ResolveGroup(ctx context.Context, orgID string, req
 		decision.ModelGroup = mg
 		return decision, nil
 	}
+	if err != nil && !errors.Is(err, storage.ErrNotFound) {
+		return nil, routingResolutionError(err)
+	}
 
 	// Dynamic `provider/model` & Catalogue Resolution (wildcard behavior):
 	// If the user requested "gemini/gemini-2.5-flash" or "gemini-2.5-flash" directly and the organization
 	// has an active credential for that provider, resolve or auto-provision the ModelGroup on the fly.
 	isSmartAlias := isVirtualAlias || slices.Contains(auth.SmartAliases, requested)
 	if !isSmartAlias {
-		if dynGroup := ir.resolveDynamicProviderModel(ctx, orgID, decision.TargetGroupAlias); dynGroup != nil {
+		dynGroup, err := ir.resolveDynamicProviderModel(ctx, orgID, decision.TargetGroupAlias)
+		if err != nil {
+			return nil, routingResolutionError(err)
+		}
+		if dynGroup != nil {
 			decision.ModelGroup = dynGroup
 			decision.TargetGroupAlias = dynGroup.Alias
 			decision.Reason = "dynamic_catalogue_model"
@@ -348,7 +386,10 @@ func (ir *IntelligentRouter) ResolveGroup(ctx context.Context, orgID string, req
 	// Fallback logic:
 	// For explicit models, we check if there's any active group whose Alias matches requested.
 	// If not, explicit model requests MUST fail immediately with 404 (NEVER fall through to groups[0] or default alias).
-	groups, _ := ir.repo.ListModelGroups(ctx, orgID)
+	groups, err := ir.repo.ListModelGroups(ctx, orgID)
+	if err != nil {
+		return nil, routingResolutionError(err)
+	}
 	for _, g := range groups {
 		if g != nil && g.IsActive && (g.Alias == requested || g.Alias == decision.TargetGroupAlias) {
 			decision.ModelGroup = g
@@ -410,17 +451,20 @@ func (ir *IntelligentRouter) routeViaPreRouter(
 // resolveDynamicProviderModel handles direct model requests (e.g. "gemini/gemini-2.5-flash"
 // or "gemini-2.5-flash") by validating Layer 2 Provider Subscriptions, Layer 3 Org Model Policies,
 // and active tenant credentials before dynamically provisioning or referencing the route.
-func (ir *IntelligentRouter) groupMatchesProvider(ctx context.Context, groupID string, prov domain.ProviderType) bool {
+func (ir *IntelligentRouter) groupMatchesProvider(ctx context.Context, groupID string, prov domain.ProviderType) (bool, error) {
 	deps, err := ir.repo.ListDeploymentsByGroup(ctx, groupID)
 	if err != nil {
-		return false
+		if errors.Is(err, storage.ErrNotFound) {
+			return false, nil
+		}
+		return false, err
 	}
 	for _, d := range deps {
 		if d != nil && d.GlobalModel != nil && d.GlobalModel.Provider == prov {
-			return true
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }
 
 const maxDynamicModelNameLen = 128
@@ -473,31 +517,47 @@ func isValidDynamicModelName(prov domain.ProviderType, bareModel string) bool {
 	return isValidDynamicModelSegment(bareModel)
 }
 
-func (ir *IntelligentRouter) resolveDynamicProviderModel(ctx context.Context, orgID, requested string) *domain.ModelGroup {
+// resolveDynamicProviderModel resolves or auto-provisions a ModelGroup for a
+// direct `provider/model` request. A nil group with a nil error means the
+// request is not eligible for dynamic resolution; a non-nil error is an
+// infrastructure failure that must not be reported as a missing model.
+func (ir *IntelligentRouter) resolveDynamicProviderModel(ctx context.Context, orgID, requested string) (*domain.ModelGroup, error) {
 	prov, bareModel, globalModelID := config.ParseProviderModel(requested)
 	if prov == "" || globalModelID == "" || !isValidDynamicModelName(prov, bareModel) {
-		return nil
+		return nil, nil
 	}
 	aliasKey := bareModel
 	if strings.Contains(requested, "/") {
-		if mg, err := ir.repo.GetModelGroupByAlias(ctx, orgID, globalModelID); err == nil && mg != nil {
-			return mg
+		mg, err := ir.repo.GetModelGroupByAlias(ctx, orgID, globalModelID)
+		if err != nil && !errors.Is(err, storage.ErrNotFound) {
+			return nil, err
+		}
+		if mg != nil {
+			return mg, nil
 		}
 	}
 	if bareModel != "" && bareModel != requested {
-		if mg, err := ir.repo.GetModelGroupByAlias(ctx, orgID, bareModel); err == nil && mg != nil {
-			if ir.groupMatchesProvider(ctx, mg.ID, prov) {
-				return mg
+		mg, err := ir.repo.GetModelGroupByAlias(ctx, orgID, bareModel)
+		if err != nil && !errors.Is(err, storage.ErrNotFound) {
+			return nil, err
+		}
+		if mg != nil {
+			matches, err := ir.groupMatchesProvider(ctx, mg.ID, prov)
+			if err != nil {
+				return nil, err
+			}
+			if matches {
+				return mg, nil
 			}
 			// bareModel alias is already claimed by another provider; use provider-qualified alias
 			aliasKey = globalModelID
 		}
 	}
 
-	// 1. Layer 2 Check: Org Provider Subscriptions (fail-closed if subscriptions are configured or repository fails)
+	// 1. Layer 2 Check: Org Provider Subscriptions (fail-closed if subscriptions are configured).
 	subs, err := ir.repo.GetOrgProviderSubscriptions(ctx, orgID)
 	if err != nil {
-		return nil // Fail closed on database/repository error
+		return nil, err
 	}
 	if len(subs) > 0 {
 		hasSubscription := false
@@ -508,19 +568,19 @@ func (ir *IntelligentRouter) resolveDynamicProviderModel(ctx context.Context, or
 			}
 		}
 		if !hasSubscription {
-			return nil
+			return nil, nil
 		}
 	}
 
-	// 2. Layer 3 Check: Org Model Policies (fail-closed if model is explicitly disabled or repository fails)
+	// 2. Layer 3 Check: Org Model Policies (fail-closed if the model is explicitly disabled).
 	pols, err := ir.repo.GetOrgModelPolicies(ctx, orgID)
 	if err != nil {
-		return nil // Fail closed on database/repository error
+		return nil, err
 	}
 	if len(pols) > 0 {
 		for _, p := range pols {
 			if p != nil && p.GlobalModelID == globalModelID && !p.IsEnabled {
-				return nil
+				return nil, nil
 			}
 		}
 	}
@@ -528,7 +588,7 @@ func (ir *IntelligentRouter) resolveDynamicProviderModel(ctx context.Context, or
 	// 3. Active Tenant Credential Check (strict multi-tenant isolation; zero env var leakage)
 	creds, err := ir.repo.ListProviderCredentials(ctx, orgID)
 	if err != nil {
-		return nil // Fail closed on database/repository error
+		return nil, err
 	}
 	var activeCred *domain.ProviderCredential
 	for _, c := range creds {
@@ -538,32 +598,39 @@ func (ir *IntelligentRouter) resolveDynamicProviderModel(ctx context.Context, or
 		}
 	}
 	if activeCred == nil {
-		return nil
+		return nil, nil
 	}
 
 	// 4. Verify the provider has a registered callable transport. A credential BaseURL
 	// alone is not enough to safely infer the wire protocol or request adaptation.
 	if ir.providerCallable == nil || !ir.providerCallable(prov) {
-		return nil
+		return nil, nil
 	}
 
 	// 5. Wildcard `<provider>/*` resolution + Model Lookup & Dynamic Catalogue Import
+	var toImport *domain.GlobalModel
 	if bareModel == "*" {
 		chosen := ir.pickWildcardProviderModel(ctx, prov, pols)
 		if chosen == nil {
-			return nil
+			return nil, nil
 		}
 		bareModel = chosen.ModelName
 		globalModelID = chosen.ID
 		aliasKey = chosen.ID
-		if mg, err := ir.repo.GetModelGroupByAlias(ctx, orgID, globalModelID); err == nil && mg != nil {
-			return mg
+		mg, err := ir.repo.GetModelGroupByAlias(ctx, orgID, globalModelID)
+		if err != nil && !errors.Is(err, storage.ErrNotFound) {
+			return nil, err
+		}
+		if mg != nil {
+			return mg, nil
 		}
 	}
 
 	gm, err := ir.repo.GetGlobalModel(ctx, globalModelID)
+	if err != nil && !errors.Is(err, storage.ErrNotFound) {
+		return nil, err
+	}
 	if err != nil || gm == nil {
-		var toImport *domain.GlobalModel
 		if catModel, ok := catalog.LookupByProviderAndModel(prov, bareModel); ok && catModel != nil {
 			catCopy := *catModel
 			toImport = &catCopy
@@ -580,22 +647,20 @@ func (ir *IntelligentRouter) resolveDynamicProviderModel(ctx context.Context, or
 		} else {
 			// Fail closed for built-in catalog providers: never synthesize or persist untrusted
 			// data-plane model names into the shared cross-tenant global_models table.
-			return nil
+			return nil, nil
 		}
 		if toImport == nil || !toImport.SupportsInference {
-			return nil // Refuse to dynamically provision non-inference models (e.g. image dimension pricing)
+			return nil, nil // Refuse to dynamically provision non-inference models (e.g. image dimension pricing)
 		}
 		toImport.LifecycleStatus = domain.ModelStatusActive
-		if err := ir.repo.UpsertGlobalModel(ctx, toImport); err == nil {
-			gm = toImport
-		}
+		gm = toImport
 	}
 
 	if gm == nil || !gm.SupportsInference || (gm.LifecycleStatus != domain.ModelStatusActive && gm.LifecycleStatus != domain.ModelStatusPreview) {
-		return nil
+		return nil, nil
 	}
 
-	// 6. Auto-provision ModelGroup & Deployment for this tenant
+	// 6. Atomically auto-provision the ModelGroup & Deployment for this tenant.
 	mg := &domain.ModelGroup{
 		OrgID:            orgID,
 		Alias:            aliasKey,
@@ -605,21 +670,20 @@ func (ir *IntelligentRouter) resolveDynamicProviderModel(ctx context.Context, or
 		FailureThreshold: ir.cfg.FailureThreshold,
 		IsActive:         true,
 	}
-	if err := ir.repo.CreateModelGroup(ctx, mg); err != nil {
-		if existing, err2 := ir.repo.GetModelGroupByAlias(ctx, orgID, aliasKey); err2 == nil && existing != nil {
-			return existing
-		}
-		return nil
-	}
-	_ = ir.repo.CreateDeployment(ctx, &domain.Deployment{
-		ModelGroupID:   mg.ID,
+	provisioned, err := ir.repo.ProvisionDynamicModelDeployment(ctx, toImport, mg, &domain.Deployment{
 		GlobalModelID:  globalModelID,
 		CredentialID:   activeCred.ID,
 		DeploymentName: bareModel + "-auto",
 		Weight:         100,
 		Status:         domain.DeploymentStatusActive,
 	})
-	return mg
+	if err != nil {
+		return nil, err
+	}
+	if provisioned != nil && provisioned.ModelGroupID != "" {
+		mg.ID = provisioned.ModelGroupID
+	}
+	return mg, nil
 }
 
 func (ir *IntelligentRouter) pickWildcardProviderModel(

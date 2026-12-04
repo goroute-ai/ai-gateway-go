@@ -15,6 +15,7 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/logger"
 	"github.com/goroute-ai/ai-gateway-go/internal/ratelimit"
 	"github.com/goroute-ai/ai-gateway-go/internal/security/network"
+	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 )
 
 type nonChatStreamFinalizeFn func(inTokens, outTokens int, ttftMs int64, streamErr error)
@@ -107,6 +108,38 @@ func estimateCharTokens(chars int) int {
 	return t
 }
 
+// classifyNonChatResolutionError preserves genuine not-found responses while
+// surfacing storage or routing infrastructure failures as HTTP 503 instead of
+// rewriting them into misleading 404 responses.
+func classifyNonChatResolutionError[T any](err error, spec nonChatSpec[T]) error {
+	if err == nil {
+		return nil
+	}
+	notFound := &domain.GatewayError{
+		StatusCode: http.StatusNotFound,
+		Type:       domain.ErrorTypeNotFound,
+		Code:       spec.NotFoundCode,
+		Message:    spec.NotFoundMessage,
+	}
+	if errors.Is(err, storage.ErrNotFound) {
+		return notFound
+	}
+	var gatewayErr *domain.GatewayError
+	if errors.As(err, &gatewayErr) && gatewayErr != nil {
+		if gatewayErr.StatusCode == http.StatusNotFound {
+			return notFound
+		}
+		return err
+	}
+	return &domain.GatewayError{
+		StatusCode: http.StatusServiceUnavailable,
+		Type:       domain.ErrorTypeServer,
+		Code:       "routing_backend_unavailable",
+		Message:    "Routing backend is unavailable",
+		Retryable:  true,
+	}
+}
+
 func executeNonChat[T any](
 	rm *ReliabilityManager,
 	ctx context.Context,
@@ -132,12 +165,7 @@ func executeNonChat[T any](
 	routeStart := time.Now()
 	mg, err := rm.intelligentRouter.ResolveExplicitModel(ctx, orgID, spec.RequestedModel)
 	if err != nil {
-		return zero, nil, &domain.GatewayError{
-			StatusCode: http.StatusNotFound,
-			Type:       domain.ErrorTypeNotFound,
-			Code:       spec.NotFoundCode,
-			Message:    spec.NotFoundMessage,
-		}
+		return zero, nil, classifyNonChatResolutionError(err, spec)
 	}
 
 	decision := &RouteDecision{
