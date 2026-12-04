@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"math"
 	"net/http"
 	"sync"
 	"time"
@@ -86,56 +85,57 @@ func (w *OutboxWorker) run(ctx context.Context) {
 		case <-w.stopCh:
 			return
 		case <-ticker.C:
-			w.ProcessPendingEvents(ctx)
+			if err := w.ProcessPendingEvents(ctx); err != nil {
+				logger.WarnContext(ctx, "A2A outbox processing failed", slog.Any("error", err))
+			}
 		}
 	}
 }
 
-type a2aOutboxUpdater interface {
-	UpdateA2AOutboxEvent(ctx context.Context, ev *domain.A2AOutboxEvent) error
-}
-
-// ProcessPendingEvents synchronously drains pending outbox events (useful for testing and deterministic batch runs).
-func (w *OutboxWorker) ProcessPendingEvents(ctx context.Context) {
+// ProcessPendingEvents synchronously drains pending outbox events and returns persistence failures.
+func (w *OutboxWorker) ProcessPendingEvents(ctx context.Context) error {
 	events, err := w.repo.ClaimPendingA2AOutboxEvents(ctx, 50)
-	if err != nil || len(events) == 0 {
-		return
+	if err != nil {
+		return fmt.Errorf("claim A2A outbox events: %w", err)
 	}
-
+	var transitionErrors []error
 	for _, ev := range events {
-		success := w.deliverEvent(ctx, ev)
-		if success {
-			_ = w.repo.UpdateA2AOutboxEventStatus(ctx, ev.ID, domain.OutboxStatusSent)
+		if w.deliverEvent(ctx, ev) {
+			ev.Status = domain.OutboxStatusSent
+			if err := w.repo.UpdateA2AOutboxEvent(ctx, ev); err != nil {
+				transitionErrors = append(transitionErrors, fmt.Errorf("mark A2A event %s sent: %w", ev.ID, err))
+			}
+			continue
+		}
+		if ev.AttemptCount >= w.maxRetries {
+			logger.WarnContext(ctx, "outbox webhook dead-lettered after max retries",
+				slog.String("event_id", ev.ID), slog.String("task_id", ev.TaskID),
+				slog.String("target_url", sanitizeOutboxTargetURL(ev.TargetURL)), slog.Int("attempts", ev.AttemptCount),
+			)
+			ev.Status = domain.OutboxStatusDeadLetter
 		} else {
-			if ev.AttemptCount == 0 {
-				ev.AttemptCount = 1
-			}
-			if ev.AttemptCount >= w.maxRetries {
-				logger.WarnContext(ctx, "outbox webhook dead-lettered after max retries",
-					slog.String("event_id", ev.ID),
-					slog.String("task_id", ev.TaskID),
-					slog.String("target_url", ev.TargetURL),
-					slog.Int("attempts", ev.AttemptCount),
-				)
-				ev.Status = domain.OutboxStatusDeadLetter
-				if updater, ok := w.repo.(a2aOutboxUpdater); ok {
-					_ = updater.UpdateA2AOutboxEvent(ctx, ev)
-				} else {
-					_ = w.repo.UpdateA2AOutboxEventStatus(ctx, ev.ID, domain.OutboxStatusDeadLetter)
-				}
-			} else {
-				// Exponential backoff: base 100ms * 2^attempt
-				backoff := time.Duration(math.Pow(2, float64(ev.AttemptCount))) * 100 * time.Millisecond
-				ev.NextAttemptAt = time.Now().UTC().Add(backoff)
-				ev.Status = domain.OutboxStatusPending
-				if updater, ok := w.repo.(a2aOutboxUpdater); ok {
-					_ = updater.UpdateA2AOutboxEvent(ctx, ev)
-				} else {
-					_ = w.repo.UpdateA2AOutboxEventStatus(ctx, ev.ID, domain.OutboxStatusPending)
-				}
-			}
+			// Claim has already incremented AttemptCount: the first retry waits 100ms.
+			exponent := min(max(ev.AttemptCount-1, 0), 20)
+			ev.NextAttemptAt = time.Now().UTC().Add((time.Duration(1) << exponent) * 100 * time.Millisecond)
+			ev.Status = domain.OutboxStatusPending
+			logger.WarnContext(ctx, "outbox webhook delivery failed; retry scheduled",
+				slog.String("event_id", ev.ID), slog.String("task_id", ev.TaskID),
+				slog.String("target_url", sanitizeOutboxTargetURL(ev.TargetURL)),
+				slog.Int("attempts", ev.AttemptCount),
+				slog.Time("next_attempt_at", ev.NextAttemptAt),
+			)
+		}
+		if err := w.repo.UpdateA2AOutboxEvent(ctx, ev); err != nil {
+			transitionErrors = append(transitionErrors, fmt.Errorf("persist A2A event %s transition: %w", ev.ID, err))
 		}
 	}
+	return errors.Join(transitionErrors...)
+}
+
+// sanitizeOutboxTargetURL strips embedded credentials, query parameters, and
+// fragments so legacy outbox rows never leak secrets into logs or SIEM.
+func sanitizeOutboxTargetURL(raw string) string {
+	return logger.SanitizeURLForLog(raw)
 }
 
 func (w *OutboxWorker) deliverEvent(ctx context.Context, ev *domain.A2AOutboxEvent) bool {
@@ -147,7 +147,8 @@ func (w *OutboxWorker) deliverEvent(ctx context.Context, ev *domain.A2AOutboxEve
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Gateway-Event-Id", ev.ID)
 	req.Header.Set("X-Gateway-Task-Id", ev.TaskID)
-	req.Header.Set("X-Gateway-Delivery-Attempt", fmt.Sprintf("%d", ev.AttemptCount+1))
+	attempt := max(ev.AttemptCount, 1)
+	req.Header.Set("X-Gateway-Delivery-Attempt", fmt.Sprintf("%d", attempt))
 	req.Header.Set("Idempotency-Key", ev.ID)
 
 	if w.repo != nil && ev.TaskID != "" {

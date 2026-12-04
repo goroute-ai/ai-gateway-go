@@ -2,6 +2,7 @@ package a2a
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -59,13 +60,18 @@ func (p *StreamPublisher) run(ctx context.Context) {
 		case <-p.stopCh:
 			return
 		case <-ticker.C:
-			p.PublishPending(ctx)
+			if err := p.PublishPending(ctx); err != nil {
+				logger.WarnContext(ctx, "A2A stream publication failed", slog.Any("error", err))
+			}
 		}
 	}
 }
 
 // PublishPending drains pending publications and broadcasts them to Redis (exported for deterministic tests).
 func (p *StreamPublisher) PublishPending(ctx context.Context) error {
+	if p.redis == nil || p.redis.Client() == nil {
+		return errors.New("A2A stream publisher requires Redis")
+	}
 	pubs, err := p.repo.ClaimPendingA2AStreamPublications(ctx, 100)
 	if err != nil {
 		return err
@@ -74,26 +80,23 @@ func (p *StreamPublisher) PublishPending(ctx context.Context) error {
 		return nil
 	}
 
+	var publishErrors []error
 	for _, pub := range pubs {
 		channel := fmt.Sprintf("gw:a2a:events:%s", pub.TaskID)
-
-		if p.redis != nil {
-			_, err := p.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
-				return rdb.Publish(ctx, channel, pub.PayloadJSON).Result()
-			})
-			if err != nil {
-				logger.WarnContext(ctx, "failed to publish A2A stream event to redis",
-					slog.String("publication_id", pub.ID),
-					slog.String("task_id", pub.TaskID),
-					slog.Int64("event_seq", pub.EventSeq),
-					slog.Any("error", err),
-				)
-				continue
-			}
+		_, err := p.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
+			return rdb.Publish(ctx, channel, pub.PayloadJSON).Result()
+		})
+		if err != nil {
+			logger.WarnContext(ctx, "failed to publish A2A stream event to redis",
+				slog.String("publication_id", pub.ID), slog.String("task_id", pub.TaskID),
+				slog.Int64("event_seq", pub.EventSeq), slog.Any("error", err),
+			)
+			publishErrors = append(publishErrors, fmt.Errorf("publish A2A event %s: %w", pub.ID, err))
+			continue
 		}
-
-		// Mark success in persistent storage
-		_ = p.repo.MarkA2AStreamPublicationSuccess(ctx, pub.ID)
+		if err := p.repo.MarkA2AStreamPublicationSuccess(ctx, pub.ID); err != nil {
+			publishErrors = append(publishErrors, fmt.Errorf("acknowledge A2A publication %s: %w", pub.ID, err))
+		}
 	}
-	return nil
+	return errors.Join(publishErrors...)
 }

@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"sort"
@@ -474,6 +475,9 @@ func (r *MemoryRepository) ListA2ATasks(ctx context.Context, agentID, virtualKey
 }
 
 func (r *MemoryRepository) AppendA2ATaskEvent(ctx context.Context, taskID, eventType, payloadJSON string) (*domain.A2ATaskEvent, error) {
+	if !json.Valid([]byte(payloadJSON)) {
+		return nil, fmt.Errorf("invalid A2A event payload JSON")
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -495,6 +499,10 @@ func (r *MemoryRepository) AppendA2ATaskEvent(ctx context.Context, taskID, event
 		CreatedAt:   time.Now().UTC(),
 	}
 
+	envelopeJSON, err := domain.MarshalA2AStreamEnvelope(event, task.State)
+	if err != nil {
+		return nil, err
+	}
 	r.a2aTaskEvents[taskID] = append(r.a2aTaskEvents[taskID], event)
 
 	// Insert into stream publications queue for Redis broadcast
@@ -502,7 +510,7 @@ func (r *MemoryRepository) AppendA2ATaskEvent(ctx context.Context, taskID, event
 		ID:            uuid.NewString(),
 		TaskID:        taskID,
 		EventSeq:      task.LastEventSeq,
-		PayloadJSON:   payloadJSON,
+		PayloadJSON:   envelopeJSON,
 		Published:     false,
 		NextAttemptAt: time.Now().UTC(),
 		CreatedAt:     time.Now().UTC(),
