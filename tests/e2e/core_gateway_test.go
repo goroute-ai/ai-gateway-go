@@ -74,6 +74,7 @@ func setupLiveGateway(t *testing.T) (*httptest.Server, *server.GatewayServer, *s
 
 	// 3. Configuration with Permissive Network for Loopback/Local Containers
 	cfg := config.Default()
+	cfg.Server.Environment = "test"
 	cfg.Auth.MasterAdminKey = "sk-gw-master-admin-live-e2e-key"
 	cfg.Auth.MasterEncryptionKey = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	cfg.Security.Network.OutboundSSRF.AllowPrivateNetworks = true
