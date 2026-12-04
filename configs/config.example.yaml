@@ -83,11 +83,19 @@ storage:
     # secret_access_key: "os.environ/AWS_SECRET_ACCESS_KEY"
     # role_arn: "os.environ/AWS_ROLE_ARN"
     # web_identity_token_file: "os.environ/AWS_WEB_IDENTITY_TOKEN_FILE"
-  redis_addr: "redis-host:6379"
+  redis_addr: "rediss://redis-host:6379"
   redis_addrs: []            # Optional list of Redis Cluster / Sentinel seed addresses (overrides redis_addr when non-empty)
   redis_master_name: ""      # Optional Redis Sentinel master name
   redis_pass: ""             # Optional Redis authentication password (or os.environ/REDIS_PASSWORD)
   redis_db: 0
+  redis_tls:
+    enabled: false           # rediss:// already negotiates TLS; set true for bare host:port or custom CA/mTLS
+    ca_file: ""              # Optional PEM CA bundle for private Redis CAs
+    cert_file: ""            # Optional PEM client certificate for mTLS
+    key_file: ""             # Optional PEM client private key for mTLS
+    server_name: ""          # Optional TLS ServerName override (defaults to the dialed host)
+  allow_insecure_redis_tls: false # Non-production-only audited opt-out; rejected in staging/production by default
+  auto_migrate: false        # Set true to run schema migrations on startup; production should run `gateway migrate` instead
 
 auth:
   # Master keys must be securely generated (e.g. openssl rand -hex 32)
@@ -414,7 +422,6 @@ security:
 mcp:
   enabled: true
   allow_stdio_servers: false       # Fail-closed: stdio subprocesses disabled
-  allowed_stdio_binaries: []       # Allowlist of canonical binary paths when stdio is enabled
   enable_session_compat_2025: true # Enable 2025-11-25 stateful compatibility adapter
   session_ttl_2025: 15m
   cache_key_secret: ""             # Optional HMAC secret for delimiter-collision-proof cache keys

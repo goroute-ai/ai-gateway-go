@@ -51,6 +51,11 @@ type Config struct {
 	Redis    *LegacyRedisConfig    `yaml:"redis,omitempty"`
 
 	envErr error
+
+	// storageRedisExplicit records that Redis was configured explicitly (YAML,
+	// env, or legacy block) rather than inherited from Default(), so non-dev TLS
+	// enforcement does not trip on the unused localhost default.
+	storageRedisExplicit bool
 }
 
 // LegacyDatabaseConfig is the deprecated top-level database: YAML compatibility block.
@@ -138,7 +143,6 @@ type MCPConfig struct {
 	DefaultProtocolVersion    string        `yaml:"default_protocol_version"`         // default "2026-07-28"
 	StrictSchemaValidation    bool          `yaml:"strict_schema_validation"`         // validate incoming JSON-RPC payloads against active schema.yaml
 	AllowStdioServers         bool          `yaml:"allow_stdio_servers"`              // default false; stdio disabled unless explicitly enabled
-	AllowedStdioBinaries      []string      `yaml:"allowed_stdio_binaries"`           // canonical path allowlist
 	EnableSessionCompat2025   bool          `yaml:"enable_session_compat_2025"`       // enables stateful Streamable HTTP upstream sessions (2025-*)
 	SessionTTL2025            time.Duration `yaml:"session_ttl_2025"`                 // session TTL for stateful Streamable HTTP (default 15m)
 	CacheKeySecret            string        `yaml:"cache_key_secret"`                 // for HMAC-SHA256 cache keys (defaults to Auth.MasterEncryptionKey)
@@ -411,16 +415,55 @@ type RDSIAMConfig struct {
 
 // StorageConfig configures the primary metadata repository (memory or postgres) and Redis state fabric.
 type StorageConfig struct {
-	Mode                          string       `yaml:"mode"` // "memory" or "postgres"
-	AllowUnsafeMemoryInProduction bool         `yaml:"allow_unsafe_memory_in_production"`
-	AllowInsecurePostgresTLS      bool         `yaml:"allow_insecure_postgres_tls"`
-	PostgresDSN                   string       `yaml:"postgres_dsn"`
-	RDSIAM                        RDSIAMConfig `yaml:"rds_iam,omitempty"`
-	RedisAddr                     string       `yaml:"redis_addr"`
-	RedisAddrs                    []string     `yaml:"redis_addrs"`
-	RedisMasterName               string       `yaml:"redis_master_name"`
-	RedisPass                     string       `yaml:"redis_pass"`
-	RedisDB                       int          `yaml:"redis_db"`
+	Mode                          string         `yaml:"mode"` // "memory" or "postgres"
+	AllowUnsafeMemoryInProduction bool           `yaml:"allow_unsafe_memory_in_production"`
+	AllowInsecurePostgresTLS      bool           `yaml:"allow_insecure_postgres_tls"`
+	PostgresDSN                   string         `yaml:"postgres_dsn"`
+	RDSIAM                        RDSIAMConfig   `yaml:"rds_iam,omitempty"`
+	RedisAddr                     string         `yaml:"redis_addr"`
+	RedisAddrs                    []string       `yaml:"redis_addrs"`
+	RedisMasterName               string         `yaml:"redis_master_name"`
+	RedisPass                     string         `yaml:"redis_pass"`
+	RedisDB                       int            `yaml:"redis_db"`
+	RedisTLS                      RedisTLSConfig `yaml:"redis_tls,omitempty"`
+	AllowInsecureRedisTLS         bool           `yaml:"allow_insecure_redis_tls"`
+	AutoMigrate                   *bool          `yaml:"auto_migrate,omitempty"`
+}
+
+// RedisTLSConfig configures verified TLS (optionally mutual TLS) for the Redis state fabric.
+type RedisTLSConfig struct {
+	Enabled    bool   `yaml:"enabled"`
+	CAFile     string `yaml:"ca_file,omitempty"`
+	CertFile   string `yaml:"cert_file,omitempty"`
+	KeyFile    string `yaml:"key_file,omitempty"`
+	ServerName string `yaml:"server_name,omitempty"`
+}
+
+// AutoMigrateEnabled reports whether startup schema migrations should run.
+// It defaults to true in development/test and false in every other environment.
+func (c *Config) AutoMigrateEnabled() bool {
+	if c == nil {
+		return false
+	}
+	if c.Storage.AutoMigrate != nil {
+		return *c.Storage.AutoMigrate
+	}
+	return !c.isNonDevEnvironment()
+}
+
+// RedisConfigured reports whether the Redis state fabric was explicitly
+// configured (YAML, env, legacy block, custom address, or TLS options). The
+// built-in localhost default alone does not count, so production never silently
+// connects to a plaintext local Redis.
+func (c *Config) RedisConfigured() bool {
+	if c == nil {
+		return false
+	}
+	if c.storageRedisExplicit || c.Storage.RedisTLS.Enabled || len(c.Storage.RedisAddrs) > 0 {
+		return true
+	}
+	addr := strings.TrimSpace(c.Storage.RedisAddr)
+	return addr != "" && addr != Default().Storage.RedisAddr
 }
 
 // OIDCClaimMapping maps custom JWT claim paths to GoRoute identity fields.
@@ -931,7 +974,6 @@ func Default() *Config {
 			DefaultProtocolVersion:    domain.MCPProtocolVersion20260728,
 			StrictSchemaValidation:    false,
 			AllowStdioServers:         false,
-			AllowedStdioBinaries:      nil,
 			EnableSessionCompat2025:   true,
 			SessionTTL2025:            15 * time.Minute,
 			CacheKeySecret:            "",
@@ -1067,6 +1109,17 @@ func loadWithDefaultEnv(path, defaultEnv string) (*Config, error) {
 		// Clear MaxEntries before YAML decode so the silent deprecated max_l1_entries
 		// alias takes effect whenever max_entries is omitted; applyDefaults restores 4096.
 		cfg.Cache.MaxEntries = 0
+		var redisProbe struct {
+			Storage struct {
+				RedisAddr  string   `yaml:"redis_addr"`
+				RedisAddrs []string `yaml:"redis_addrs"`
+			} `yaml:"storage"`
+			Redis *LegacyRedisConfig `yaml:"redis"`
+		}
+		_ = yaml.Unmarshal(data, &redisProbe)
+		if strings.TrimSpace(redisProbe.Storage.RedisAddr) != "" || len(redisProbe.Storage.RedisAddrs) > 0 || redisProbe.Redis != nil {
+			cfg.storageRedisExplicit = true
+		}
 		dec := yaml.NewDecoder(bytes.NewReader(data))
 		dec.KnownFields(true)
 		if err := dec.Decode(cfg); err != nil {
@@ -1114,6 +1167,7 @@ func (c *Config) applyLegacyCompatibilityBlocks() {
 			slog.String("deprecated_key", "database"))
 	}
 	if c.Redis != nil {
+		c.storageRedisExplicit = true
 		url := strings.TrimSpace(c.Redis.URL)
 		addr := strings.TrimSpace(c.Redis.Addr)
 		switch {
@@ -1240,6 +1294,9 @@ func (c *Config) applyServerAndStorageEnvOverrides() {
 	envStr("GATEWAY_POSTGRES_DSN", &c.Storage.PostgresDSN)
 	envStr("GATEWAY_STORAGE_REDIS_ADDR", &c.Storage.RedisAddr)
 	envStr("GATEWAY_REDIS_ADDR", &c.Storage.RedisAddr)
+	if os.Getenv("GATEWAY_STORAGE_REDIS_ADDR") != "" || os.Getenv("GATEWAY_REDIS_ADDR") != "" || os.Getenv("GATEWAY_STORAGE_REDIS_ADDRS") != "" || os.Getenv("GATEWAY_REDIS_ADDRS") != "" {
+		c.storageRedisExplicit = true
+	}
 	if v := os.Getenv("GATEWAY_STORAGE_REDIS_ADDRS"); v != "" {
 		if addrs := splitTrimCSV(v); len(addrs) > 0 {
 			c.Storage.RedisAddrs = addrs
@@ -1254,6 +1311,13 @@ func (c *Config) applyServerAndStorageEnvOverrides() {
 	envStr("GATEWAY_REDIS_MASTER_NAME", &c.Storage.RedisMasterName)
 	envStr("GATEWAY_STORAGE_REDIS_PASS", &c.Storage.RedisPass)
 	envStr("GATEWAY_REDIS_PASS", &c.Storage.RedisPass)
+	c.envBool("GATEWAY_STORAGE_REDIS_TLS_ENABLED", &c.Storage.RedisTLS.Enabled)
+	envTrimStr("GATEWAY_STORAGE_REDIS_TLS_CA_FILE", &c.Storage.RedisTLS.CAFile)
+	envTrimStr("GATEWAY_STORAGE_REDIS_TLS_CERT_FILE", &c.Storage.RedisTLS.CertFile)
+	envTrimStr("GATEWAY_STORAGE_REDIS_TLS_KEY_FILE", &c.Storage.RedisTLS.KeyFile)
+	envTrimStr("GATEWAY_STORAGE_REDIS_TLS_SERVER_NAME", &c.Storage.RedisTLS.ServerName)
+	c.envBool("GATEWAY_STORAGE_ALLOW_INSECURE_REDIS_TLS", &c.Storage.AllowInsecureRedisTLS)
+	c.envBoolPtr("GATEWAY_STORAGE_AUTO_MIGRATE", &c.Storage.AutoMigrate)
 }
 
 func (c *Config) envBoolPtr(key string, dst **bool) {
@@ -1510,6 +1574,44 @@ func (c *Config) validateStorage() error {
 		}
 	default:
 		return fmt.Errorf("unsupported storage.mode %q: expected memory or postgres", c.Storage.Mode)
+	}
+	return c.validateRedisSecurity()
+}
+
+// validateRedisSecurity enforces Redis TLS configuration shape and requires
+// verified TLS for the Redis state fabric outside development and test.
+func (c *Config) validateRedisSecurity() error {
+	tlsCfg := c.Storage.RedisTLS
+	if (strings.TrimSpace(tlsCfg.CertFile) == "") != (strings.TrimSpace(tlsCfg.KeyFile) == "") {
+		return errors.New("invalid storage.redis_tls configuration: storage.redis_tls.cert_file and storage.redis_tls.key_file must both be set")
+	}
+	addrs := append([]string(nil), c.Storage.RedisAddrs...)
+	if len(addrs) == 0 && strings.TrimSpace(c.Storage.RedisAddr) != "" {
+		addrs = []string{strings.TrimSpace(c.Storage.RedisAddr)}
+	}
+	if len(addrs) == 0 {
+		return nil
+	}
+	explicit := c.storageRedisExplicit || tlsCfg.Enabled || len(c.Storage.RedisAddrs) > 0 ||
+		(strings.TrimSpace(c.Storage.RedisAddr) != "" && strings.TrimSpace(c.Storage.RedisAddr) != Default().Storage.RedisAddr)
+	if !explicit {
+		return nil
+	}
+	if !c.isNonDevEnvironment() || c.Storage.AllowInsecureRedisTLS {
+		return nil
+	}
+	for _, addr := range addrs {
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(addr)), "redis://") {
+			return fmt.Errorf("security violation: storage Redis address %q uses plaintext redis:// in %q environment; use rediss:// or storage.redis_tls.enabled=true, or set storage.allow_insecure_redis_tls only for temporary compatibility", addr, c.effectiveEnvironment())
+		}
+	}
+	if tlsCfg.Enabled {
+		return nil
+	}
+	for _, addr := range addrs {
+		if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(addr)), "rediss://") {
+			return fmt.Errorf("security violation: storage Redis address %q requires TLS in %q environment; use rediss:// or storage.redis_tls.enabled=true (or set storage.allow_insecure_redis_tls only for temporary compatibility)", addr, c.effectiveEnvironment())
+		}
 	}
 	return nil
 }

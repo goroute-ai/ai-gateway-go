@@ -340,3 +340,28 @@ quota hardening introduced for Wave 2:
 `rate_limit.enabled: false` now disables only RPM/TPM/RPD/TPD/concurrency and
 iteration enforcement. Monetary budgets configured on keys, teams, users,
 organizations, descriptors, and agents remain strictly enforced.
+
+---
+
+## 7. Strict Configuration, Redis TLS & Migration Checksums (Issue #251)
+
+1. **Strict YAML and environment parsing**:
+   - Configuration YAML is now decoded with unknown-field rejection. Remove misspelled or unsupported keys (for example `auth.typo_field`) before upgrading; startup fails with the offending field name.
+   - Numeric, boolean, and duration environment variables (such as `GATEWAY_PORT=abc`) now fail configuration loading instead of silently retaining defaults. Fix malformed environment overrides.
+   - `server.admin_strict_json` accepts only `off`, `warn` (default), or `enforce`, and is overridable via `GATEWAY_SERVER_ADMIN_STRICT_JSON`.
+   - Outside development/test, OIDC/JWKS/introspection/SSO endpoints, SIEM and alert webhooks, and `a2a.trusted_card_jwks` URLs must use `https://`.
+2. **Legacy `database:` / `redis:` YAML blocks**:
+   - Top-level `database:` and `redis:` blocks remain accepted for `pkg/gateway/sdk.go` compatibility but are deprecated and emit a structured warning. Migrate to `storage.postgres_dsn`, `storage.redis_addr`, and `storage.redis_addrs`.
+3. **Removed inert setting**:
+   - `mcp.allowed_stdio_binaries` was never enforceable while stdio remains unsupported and has been removed from the configuration schema. Remove it from existing configuration files.
+4. **Redis TLS**:
+   - Outside development/test, the Redis state fabric now requires `rediss://` or `storage.redis_tls.enabled: true` with a TLS 1.2+ connection. `redis_tls.ca_file`, `cert_file`, `key_file`, and `server_name` support private CAs and mTLS.
+   - A temporary audited opt-out is available via `storage.allow_insecure_redis_tls: true` (`GATEWAY_STORAGE_ALLOW_INSECURE_REDIS_TLS`), but it is intended only for staged migration.
+   - The built-in `localhost:6379` default no longer causes a silent plaintext Redis connection in non-development deployments.
+5. **Opt-out startup migrations and checksum drift detection**:
+   - `storage.auto_migrate` defaults to `true` in development/test and **`false` in every other environment**; override with `GATEWAY_STORAGE_AUTO_MIGRATE`. The `-skip-migrations` flag also disables startup migrations.
+   - Production should run the dedicated subcommand before rollout: `gateway migrate` (add `--dry-run` to verify checksums and pending migrations without applying them).
+   - `schema_migrations` now records a SHA-256 checksum for each applied `*.up.sql` file. Existing rows are backfilled once; any later divergence fails fast with `migration drift detected`. No numbered migration is required because the column is added idempotently by migrator bootstrap logic.
+6. **`auth.default_virtual_key` hardening**:
+   - When configured outside development/test, `auth.default_virtual_key` must be at least 32 high-entropy characters and must not be a placeholder or low-entropy value. `master_admin_key`, `master_encryption_key`, `session_secret`, and `default_virtual_key` must all be pairwise distinct.
+   - Bootstrapped `vk_default` now receives least-privilege `RoleDeveloper` and `KeyTypeLLMAPI` (previously `RoleOrgAdmin`). Existing `vk_default` rows are not rewritten; rotate or delete them if a narrower role is required.
