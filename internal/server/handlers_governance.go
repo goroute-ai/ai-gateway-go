@@ -328,10 +328,10 @@ func (s *GatewayServer) auditWithDiff(
 		BeforeValue: redactAuditSnapshot(before),
 		AfterValue:  redactAuditSnapshot(after),
 	}
-	_ = s.repo.RecordAuditLog(ctx, rec)
+	logAuditPersistenceError(ctx, s.repo.RecordAuditLog(ctx, rec))
 	if s.auditSIEMSink != nil {
 		if _, hasObserver := s.repo.(storage.AuditLogObserverRepository); !hasObserver {
-			s.auditSIEMSink.Enqueue(rec)
+			logAuditPersistenceError(ctx, s.auditSIEMSink.Enqueue(rec))
 		}
 	}
 }

@@ -19,6 +19,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
+	"github.com/goroute-ai/ai-gateway-go/internal/redaction"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 	"github.com/redis/go-redis/v9"
 	"golang.org/x/sync/singleflight"
@@ -36,6 +37,15 @@ type cachedIdentity struct {
 	CacheEpoch   int64                  `json:"cache_epoch,omitempty"`
 	OrgEpoch     int64                  `json:"org_epoch,omitempty"`
 	TeamEpoch    int64                  `json:"team_epoch,omitempty"`
+}
+
+func recordAuthAudit(ctx context.Context, repo storage.Repository, log *domain.AuditLog) {
+	if repo == nil || log == nil {
+		return
+	}
+	if err := repo.RecordAuditLog(ctx, log); err != nil {
+		slog.WarnContext(ctx, "auth audit persistence or SIEM enqueue failed", "error", redaction.Error(err))
+	}
 }
 
 // Service manages Boundary 1 authentication (Virtual API Keys, L1/L2 caching, and Admin authentication).
@@ -2287,7 +2297,7 @@ func (s *Service) resolveOrProvisionOperatorUser(ctx context.Context, claims *JW
 		}
 		provisioned = createdUser
 		if created && provisioned != nil {
-			_ = s.repo.RecordAuditLog(ctx, &domain.AuditLog{
+			recordAuthAudit(ctx, s.repo, &domain.AuditLog{
 				OrgID:      provisioned.OrgID,
 				ActorID:    provisioned.ID,
 				Action:     "auth.oidc.jit_provisioned",

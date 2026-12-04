@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"net/http"
 	"strconv"
@@ -19,6 +20,7 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/guardrails"
 	"github.com/goroute-ai/ai-gateway-go/internal/observability"
+	"github.com/goroute-ai/ai-gateway-go/internal/redaction"
 	"github.com/goroute-ai/ai-gateway-go/internal/security/network"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 	"google.golang.org/protobuf/encoding/protojson"
@@ -1039,12 +1041,14 @@ func (s *RouterService) recordAudit(ctx context.Context, idCtx *domain.IdentityC
 			actorID = idCtx.KeyPrefix
 		}
 	}
-	_ = s.repo.RecordAuditLog(ctx, &domain.AuditLog{
+	if err := s.repo.RecordAuditLog(ctx, &domain.AuditLog{
 		OrgID:      orgID,
 		ActorID:    actorID,
 		Action:     action,
 		Resource:   resource,
 		ResourceID: resourceID,
 		Details:    details,
-	})
+	}); err != nil {
+		slog.WarnContext(ctx, "A2A audit persistence or SIEM enqueue failed", "error", redaction.Error(err))
+	}
 }
