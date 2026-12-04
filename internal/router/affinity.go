@@ -133,13 +133,15 @@ func (l *affinityLRU) len() int {
 // AffinityStore resolves and pins deployment affinity across response chains,
 // sessions, and prompt-cache prefixes using a bounded local LRU backed by Redis.
 type AffinityStore struct {
-	cfg       AffinityConfig
-	lru       *affinityLRU
-	redis     *storage.RedisFabric
-	collector atomic.Pointer[observability.Collector]
-	nowFn     func() time.Time
-	sem       chan struct{}
-	wg        sync.WaitGroup
+	cfg        AffinityConfig
+	lru        *affinityLRU
+	redis      *storage.RedisFabric
+	collector  atomic.Pointer[observability.Collector]
+	nowFn      func() time.Time
+	sem        chan struct{}
+	wg         sync.WaitGroup
+	wgMu       sync.Mutex
+	wgTerminal bool
 }
 
 // NewAffinityStore creates a new AffinityStore with a bounded process-local LRU
@@ -358,7 +360,14 @@ func (s *AffinityStore) PinAsync(orgID, key, depID string, ttl time.Duration) {
 		return
 	}
 
+	s.wgMu.Lock()
+	if s.wgTerminal {
+		s.wgMu.Unlock()
+		return
+	}
 	s.wg.Add(1)
+	s.wgMu.Unlock()
+
 	select {
 	case s.sem <- struct{}{}:
 		go func() {
@@ -384,20 +393,36 @@ func (s *AffinityStore) PinAsync(orgID, key, depID string, ttl time.Duration) {
 	}
 }
 
-// Wait blocks until all in-flight asynchronous Redis pin writes complete or ctx ends.
+// Wait blocks new asynchronous pins, waits for all in-flight Redis pin writes to
+// complete, and then reopens admission. The mutex is held across Wait so no
+// concurrent Add can race the WaitGroup; if ctx expires the gate stays closed.
 func (s *AffinityStore) Wait(ctx context.Context) error {
 	if s == nil {
 		return nil
 	}
+	s.wgMu.Lock()
+	if s.wgTerminal {
+		s.wgMu.Unlock()
+		return nil
+	}
+
 	done := make(chan struct{})
 	go func() {
 		s.wg.Wait()
 		close(done)
 	}()
+	if ctx == nil {
+		<-done
+		s.wgMu.Unlock()
+		return nil
+	}
 	select {
 	case <-done:
+		s.wgMu.Unlock()
 		return nil
 	case <-ctx.Done():
+		s.wgTerminal = true
+		s.wgMu.Unlock()
 		return ctx.Err()
 	}
 }

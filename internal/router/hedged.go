@@ -26,6 +26,59 @@ var (
 	errHedgedAllFailed      = errors.New("hedged race: all candidates failed")
 )
 
+// hedgeDrainGroup serializes WaitGroup Add calls against shutdown Wait so an
+// in-flight hedged request can never panic with "WaitGroup is reused before
+// previous Wait has returned".
+type hedgeDrainGroup struct {
+	mu     sync.Mutex
+	closed bool
+	wg     sync.WaitGroup
+}
+
+func (g *hedgeDrainGroup) tryAdd() bool {
+	if g == nil {
+		return false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.closed {
+		return false
+	}
+	g.wg.Add(1)
+	return true
+}
+
+func (g *hedgeDrainGroup) done() {
+	if g != nil {
+		g.wg.Done()
+	}
+}
+
+func (g *hedgeDrainGroup) closeAndWait(ctx context.Context) error {
+	if g == nil {
+		return nil
+	}
+	g.mu.Lock()
+	g.closed = true
+	g.mu.Unlock()
+
+	done := make(chan struct{})
+	go func() {
+		g.wg.Wait()
+		close(done)
+	}()
+	if ctx == nil {
+		<-done
+		return nil
+	}
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 // HedgeConfig configures hedged fastest-response racing across candidate deployments.
 type HedgeConfig struct {
 	// MaxConcurrency caps the number of concurrent racers (default 2, clamped to [2, 3]).
@@ -140,7 +193,7 @@ type chatRaceState struct {
 	racers         []*domain.Deployment
 	invoke         func(ctx context.Context, dep *domain.Deployment) ChatAttemptResult
 	onLateLoser    func(ChatAttemptResult)
-	drainWG        *sync.WaitGroup
+	drainWG        *hedgeDrainGroup
 	results        chan chatRaceResult
 	errs           []error
 	fallbackErrors []string
@@ -284,7 +337,7 @@ func raceChatAttemptsDetailed(
 	cfg HedgeConfig,
 	invoke func(ctx context.Context, dep *domain.Deployment) ChatAttemptResult,
 	onLateLoser func(ChatAttemptResult),
-	drainWG *sync.WaitGroup,
+	drainWG *hedgeDrainGroup,
 ) chatRaceSummary {
 	if ctx == nil {
 		ctx = context.Background()
@@ -354,16 +407,17 @@ func normalizeChatAttempt(dep *domain.Deployment, att ChatAttemptResult) ChatAtt
 	return att
 }
 
-func spawnLateChatDrain(results <-chan chatRaceResult, remaining int, onLateLoser func(ChatAttemptResult), drainWG *sync.WaitGroup) {
+func spawnLateChatDrain(results <-chan chatRaceResult, remaining int, onLateLoser func(ChatAttemptResult), drainWG *hedgeDrainGroup) {
 	if remaining <= 0 || onLateLoser == nil {
 		return
 	}
-	if drainWG != nil {
-		drainWG.Add(1)
+	tracked := drainWG != nil
+	if tracked && !drainWG.tryAdd() {
+		return
 	}
 	go func() {
-		if drainWG != nil {
-			defer drainWG.Done()
+		if tracked {
+			defer drainWG.done()
 		}
 		for range remaining {
 			res := <-results
@@ -570,7 +624,7 @@ type streamRaceState struct {
 	coord          *streamRaceCoordinator
 	invoke         func(ctx context.Context, dep *domain.Deployment, emit adapter.StreamChunkHandler, setDropped func([]string)) StreamAttemptResult
 	onLateLoser    func(StreamAttemptResult)
-	drainWG        *sync.WaitGroup
+	drainWG        *hedgeDrainGroup
 	results        chan streamRaceResult
 	errs           []error
 	fallbackErrors []string
@@ -729,7 +783,7 @@ func raceStreamAttemptsDetailed(
 	onChunk adapter.StreamChunkHandler,
 	onSelected func(*domain.Deployment, []string),
 	onLateLoser func(StreamAttemptResult),
-	drainWG *sync.WaitGroup,
+	drainWG *hedgeDrainGroup,
 ) streamRaceSummary {
 	if ctx == nil {
 		ctx = context.Background()
@@ -850,16 +904,17 @@ func waitStreamStagger(
 	}
 }
 
-func spawnLateStreamDrain(results <-chan streamRaceResult, remaining int, onLateLoser func(StreamAttemptResult), drainWG *sync.WaitGroup) {
+func spawnLateStreamDrain(results <-chan streamRaceResult, remaining int, onLateLoser func(StreamAttemptResult), drainWG *hedgeDrainGroup) {
 	if remaining <= 0 || onLateLoser == nil {
 		return
 	}
-	if drainWG != nil {
-		drainWG.Add(1)
+	tracked := drainWG != nil
+	if tracked && !drainWG.tryAdd() {
+		return
 	}
 	go func() {
-		if drainWG != nil {
-			defer drainWG.Done()
+		if tracked {
+			defer drainWG.done()
 		}
 		for range remaining {
 			res := <-results
