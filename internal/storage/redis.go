@@ -28,6 +28,7 @@ type InvalidationEvent struct {
 // RedisFabric wraps a go-redis UniversalClient with a circuit breaker so Redis degradation never blocks hot-path inference.
 type RedisFabric struct {
 	client                      redis.UniversalClient
+	mutationClient              redis.UniversalClient
 	cb                          *gobreaker.CircuitBreaker[any]
 	invalidationPublishFailures atomic.Int64
 }
@@ -48,6 +49,7 @@ func NewRedisFabric(addr, password string, db int) *RedisFabric {
 // supporting standalone Redis, Redis Cluster (multiple Addrs), and Redis Sentinel (MasterName).
 func NewRedisFabricWithOptions(opts *redis.UniversalOptions) *RedisFabric {
 	var rdb redis.UniversalClient
+	var mutationClient redis.UniversalClient
 	if opts != nil && len(opts.Addrs) > 0 {
 		o := *opts
 		if o.DialTimeout == 0 {
@@ -63,6 +65,11 @@ func NewRedisFabricWithOptions(opts *redis.UniversalOptions) *RedisFabric {
 			o.PoolSize = 128
 		}
 		rdb = redis.NewUniversalClient(&o)
+		mutationOpts := o
+		mutationOpts.MaxRetries = -1
+		// Cluster processing has its own retry loop around the node clients.
+		mutationOpts.MaxRedirects = -1
+		mutationClient = redis.NewUniversalClient(&mutationOpts)
 	}
 	cb := gobreaker.NewCircuitBreaker[any](gobreaker.Settings{
 		Name:        "redis-fabric",
@@ -76,7 +83,7 @@ func NewRedisFabricWithOptions(opts *redis.UniversalOptions) *RedisFabric {
 			return err == nil || errors.Is(err, redis.Nil)
 		},
 	})
-	return &RedisFabric{client: rdb, cb: cb}
+	return &RedisFabric{client: rdb, mutationClient: mutationClient, cb: cb}
 }
 
 // Client returns the underlying UniversalClient, or nil when Redis is disabled.
@@ -85,6 +92,23 @@ func (f *RedisFabric) Client() redis.UniversalClient {
 		return nil
 	}
 	return f.client
+}
+
+// Close closes both the ordinary and no-retry mutation clients.
+func (f *RedisFabric) Close() error {
+	if f == nil {
+		return nil
+	}
+	var firstErr error
+	if f.client != nil {
+		firstErr = f.client.Close()
+	}
+	if f.mutationClient != nil {
+		if err := f.mutationClient.Close(); firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
 }
 
 // CBState returns the Redis circuit breaker state label ("closed", "half_open", or "open").
@@ -143,6 +167,17 @@ func (f *RedisFabric) InvalidationPublishFailures() int64 {
 		return 0
 	}
 	return f.invalidationPublishFailures.Load()
+}
+
+// ExecuteMutation runs a non-idempotent write through a dedicated client with automatic retries disabled.
+// A lost response is reported to the caller instead of replaying the mutation.
+func (f *RedisFabric) ExecuteMutation(fn func(rdb redis.UniversalClient) (any, error)) (any, error) {
+	if f == nil || f.mutationClient == nil {
+		return nil, redis.Nil
+	}
+	return f.cb.Execute(func() (any, error) {
+		return fn(f.mutationClient)
+	})
 }
 
 // PublishInvalidation broadcasts a cache eviction hint to all gateway pods,

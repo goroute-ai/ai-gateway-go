@@ -125,11 +125,13 @@ type Instruments struct {
 	guardrailDuration    metric.Float64Histogram
 
 	// FinOps & Protocol Instruments
-	finopsRedisDrift        metric.Int64Counter
-	mcpRequests             metric.Int64Counter
-	a2aRequests             metric.Int64Counter
-	vaultDecryptFailures    metric.Int64Counter
-	vaultLegacyAADFallbacks metric.Int64Counter
+	finopsRedisDrift         metric.Int64Counter
+	quotaRecoveryCompensated metric.Int64Counter
+	quotaRecoveryFailed      metric.Int64Counter
+	mcpRequests              metric.Int64Counter
+	a2aRequests              metric.Int64Counter
+	vaultDecryptFailures     metric.Int64Counter
+	vaultLegacyAADFallbacks  metric.Int64Counter
 
 	regMu        sync.Mutex
 	registration metric.Registration
@@ -324,6 +326,18 @@ func (i *Instruments) initGuardrailAndProtocolInstruments(meter metric.Meter) er
 		metric.WithDescription("Guardrail evaluation duration."),
 		metric.WithUnit("ms"),
 		metric.WithExplicitBucketBoundaries(guardrailBucketsMs...),
+	); err != nil {
+		return err
+	}
+	if i.quotaRecoveryCompensated, err = meter.Int64Counter(
+		"gateway.quota.recovery.compensated",
+		metric.WithDescription("Interrupted quota admissions compensated successfully."),
+	); err != nil {
+		return err
+	}
+	if i.quotaRecoveryFailed, err = meter.Int64Counter(
+		"gateway.quota.recovery.failed",
+		metric.WithDescription("Failed attempts to recover interrupted quota admissions."),
 	); err != nil {
 		return err
 	}
@@ -798,6 +812,18 @@ func (i *Instruments) RecordRoutingSignalDegraded(ctx context.Context) {
 		ctx = context.Background()
 	}
 	i.routingSignalDegraded.Add(ctx, 1)
+}
+
+// RecordQuotaRecovery records the outcome of an interrupted quota admission recovery.
+func (i *Instruments) RecordQuotaRecovery(ctx context.Context, success bool) {
+	if i == nil {
+		return
+	}
+	if success {
+		i.quotaRecoveryCompensated.Add(ctx, 1)
+		return
+	}
+	i.quotaRecoveryFailed.Add(ctx, 1)
 }
 
 // RecordSpendRedisDrift increments gateway.finops.redis_drift.

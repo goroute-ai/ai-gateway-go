@@ -8,6 +8,11 @@ local limit_tpm  = tonumber(ARGV[3]) or 0
 local limit_conc = tonumber(ARGV[4]) or 0
 local request_id = ARGV[5] or ""
 
+local receipt_key = KEYS[3] or ""
+if receipt_key ~= "" and redis.call("EXISTS", receipt_key) == 1 then
+    return 1
+end
+
 if limit_conc > 0 and KEYS[1] ~= "" and request_id ~= "" then
     redis.call("ZREM", KEYS[1], request_id)
 end
@@ -21,4 +26,7 @@ if limit_tpm > 0 and delta ~= 0 and KEYS[2] ~= "" then
     end
 end
 
+if receipt_key ~= "" then
+    redis.call("SET", receipt_key, 1, "EX", 3660)
+end
 return 1

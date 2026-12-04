@@ -389,7 +389,7 @@ func (t *failureRateTracker) record(ctx context.Context, depID string, failed bo
 		if failed {
 			failedArg = 1
 		}
-		res, err := t.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
+		res, err := t.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
 			return recordFailureRateScript.Run(
 				ctx,
 				rdb,

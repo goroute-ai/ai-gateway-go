@@ -1,6 +1,7 @@
 package config
 
 import (
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"maps"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"gopkg.in/yaml.v3"
 )
 
@@ -382,14 +384,16 @@ type RDSIAMConfig struct {
 
 // StorageConfig configures the primary metadata repository (memory or postgres) and Redis state fabric.
 type StorageConfig struct {
-	Mode            string       `yaml:"mode"` // "memory" or "postgres"
-	PostgresDSN     string       `yaml:"postgres_dsn"`
-	RDSIAM          RDSIAMConfig `yaml:"rds_iam,omitempty"`
-	RedisAddr       string       `yaml:"redis_addr"`
-	RedisAddrs      []string     `yaml:"redis_addrs"`
-	RedisMasterName string       `yaml:"redis_master_name"`
-	RedisPass       string       `yaml:"redis_pass"`
-	RedisDB         int          `yaml:"redis_db"`
+	Mode                          string       `yaml:"mode"` // "memory" or "postgres"
+	AllowUnsafeMemoryInProduction bool         `yaml:"allow_unsafe_memory_in_production"`
+	AllowInsecurePostgresTLS      bool         `yaml:"allow_insecure_postgres_tls"`
+	PostgresDSN                   string       `yaml:"postgres_dsn"`
+	RDSIAM                        RDSIAMConfig `yaml:"rds_iam,omitempty"`
+	RedisAddr                     string       `yaml:"redis_addr"`
+	RedisAddrs                    []string     `yaml:"redis_addrs"`
+	RedisMasterName               string       `yaml:"redis_master_name"`
+	RedisPass                     string       `yaml:"redis_pass"`
+	RedisDB                       int          `yaml:"redis_db"`
 }
 
 // OIDCClaimMapping maps custom JWT claim paths to GoRoute identity fields.
@@ -674,6 +678,7 @@ type RateLimitConfig struct {
 	WindowSeconds                      int           `yaml:"window_seconds" json:"window_seconds"`
 	ConcurrencyTTLSec                  int           `yaml:"concurrency_ttl_sec" json:"concurrency_ttl_sec"`
 	DefaultEstimatedTPM                int           `yaml:"default_estimated_tpm" json:"default_estimated_tpm"`
+	QuotaRecoveryMode                  string        `yaml:"quota_recovery_mode" json:"quota_recovery_mode"`
 	RedisTimeout                       time.Duration `yaml:"redis_timeout" json:"redis_timeout"`
 	GlobalRPMLimit                     int           `yaml:"global_rpm_limit" json:"global_rpm_limit"`
 	GlobalTPMLimit                     int           `yaml:"global_tpm_limit" json:"global_tpm_limit"`
@@ -825,6 +830,7 @@ func Default() *Config {
 			WindowSeconds:       60,
 			ConcurrencyTTLSec:   300,
 			DefaultEstimatedTPM: 128,
+			QuotaRecoveryMode:   "multi_stage",
 			RedisTimeout:        50 * time.Millisecond,
 		},
 		FinOps: FinOpsConfig{
@@ -1116,6 +1122,8 @@ func (c *Config) applyServerAndStorageEnvOverrides() {
 	} else if os.Getenv("GATEWAY_POSTGRES_DSN") != "" || os.Getenv("GATEWAY_STORAGE_POSTGRES_DSN") != "" {
 		c.Storage.Mode = "postgres"
 	}
+	envBool("GATEWAY_STORAGE_ALLOW_UNSAFE_MEMORY_IN_PRODUCTION", &c.Storage.AllowUnsafeMemoryInProduction)
+	envBool("GATEWAY_STORAGE_ALLOW_INSECURE_POSTGRES_TLS", &c.Storage.AllowInsecurePostgresTLS)
 	envStr("GATEWAY_STORAGE_POSTGRES_DSN", &c.Storage.PostgresDSN)
 	envStr("GATEWAY_POSTGRES_DSN", &c.Storage.PostgresDSN)
 	envStr("GATEWAY_STORAGE_REDIS_ADDR", &c.Storage.RedisAddr)
@@ -1323,6 +1331,7 @@ func (c *Config) applyCacheEnvOverrides() {
 }
 
 func (c *Config) applyRateLimitEnvOverrides() {
+	envTrimStr("GATEWAY_RATE_LIMIT_QUOTA_RECOVERY_MODE", &c.RateLimit.QuotaRecoveryMode)
 	envBool("GATEWAY_RATELIMIT_FALLBACK_TO_LOCAL_ON_OUTAGE", &c.RateLimit.FallbackToLocalOnOutage)
 	envBool("GATEWAY_RATE_LIMIT_FALLBACK_TO_LOCAL_ON_OUTAGE", &c.RateLimit.FallbackToLocalOnOutage)
 }
@@ -1355,6 +1364,45 @@ func (c *Config) applyFinOpsAndProtocolEnvOverrides() {
 	envTrimStr("GATEWAY_A2A_STREAM_OUTBOUND_GUARDRAILS", &c.A2A.StreamOutboundGuardrails)
 }
 
+func (c *Config) validateStorage() error {
+	switch c.Storage.Mode {
+	case "memory":
+		if c.isNonDevEnvironment() && !c.Storage.AllowUnsafeMemoryInProduction {
+			return fmt.Errorf("security violation: storage.mode=memory in %q requires storage.allow_unsafe_memory_in_production=true", c.effectiveEnvironment())
+		}
+	case "postgres":
+		if strings.TrimSpace(c.Storage.PostgresDSN) == "" {
+			return fmt.Errorf("storage.mode=postgres requires storage.postgres_dsn")
+		}
+		poolConfig, err := pgxpool.ParseConfig(c.Storage.PostgresDSN)
+		if err != nil {
+			return errors.New("invalid storage.postgres_dsn: check PostgreSQL connection parameters and TLS files")
+		}
+		if c.isNonDevEnvironment() && !c.Storage.AllowInsecurePostgresTLS {
+			if !verifiesPostgresTLS(poolConfig.ConnConfig.TLSConfig) {
+				return postgresTLSRequired()
+			}
+			for _, fallback := range poolConfig.ConnConfig.Fallbacks {
+				if !verifiesPostgresTLS(fallback.TLSConfig) {
+					return postgresTLSRequired()
+				}
+			}
+		}
+	default:
+		return fmt.Errorf("unsupported storage.mode %q: expected memory or postgres", c.Storage.Mode)
+	}
+	return nil
+}
+
+// pgx uses a custom certificate-chain verifier for verify-ca.
+func verifiesPostgresTLS(cfg *tls.Config) bool {
+	return cfg != nil && (!cfg.InsecureSkipVerify || cfg.VerifyPeerCertificate != nil)
+}
+
+func postgresTLSRequired() error {
+	return errors.New("storage.postgres_dsn requires verified PostgreSQL TLS (sslmode=verify-full or verify-ca); set storage.allow_insecure_postgres_tls only for temporary compatibility")
+}
+
 // Validate normalizes defaults and checks all configuration invariants across
 // providers, routing, FinOps, server limits, authentication, network policy,
 // MCP/A2A bindings, and guardrails.
@@ -1362,6 +1410,7 @@ func (c *Config) Validate() error {
 	c.applyProviderAndCacheDefaults()
 
 	validators := []func() error{
+		c.validateStorage,
 		c.validateCache,
 		c.validateRouterAndModelList,
 		c.validateFinOpsAndTracing,
@@ -1551,6 +1600,14 @@ func (c *Config) validateRouterAndModelList() error {
 }
 
 func (c *Config) validateFinOpsAndTracing() error {
+	switch mode := strings.ToLower(strings.TrimSpace(c.RateLimit.QuotaRecoveryMode)); mode {
+	case "", "multi_stage":
+		c.RateLimit.QuotaRecoveryMode = "multi_stage"
+	case "off", "all":
+		c.RateLimit.QuotaRecoveryMode = mode
+	default:
+		return fmt.Errorf("unsupported rate_limit.quota_recovery_mode %q: expected off, multi_stage, or all", mode)
+	}
 	if rawWebhook := strings.TrimSpace(c.FinOps.SoftBudgetWebhookURL); rawWebhook != "" {
 		u, err := url.Parse(rawWebhook)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {

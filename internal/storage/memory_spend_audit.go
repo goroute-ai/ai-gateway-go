@@ -398,6 +398,7 @@ func (r *MemoryRepository) ResetExpiredBudgetsWithIDs(ctx context.Context, now t
 			event := BudgetResetEvent{ID: uuid.NewString(), Scope: "org", EntityID: o.ID, OrgID: o.ID, ResetAt: now.UTC()}
 			res.Events = append(res.Events, event)
 			r.budgetResetOutbox[event.ID] = event
+			r.budgetSpendEpochs[[3]string{event.OrgID, event.Scope, event.EntityID}] = event.ResetAt.Unix()
 		}
 	}
 	for _, t := range r.teams {
@@ -409,6 +410,7 @@ func (r *MemoryRepository) ResetExpiredBudgetsWithIDs(ctx context.Context, now t
 			event := BudgetResetEvent{ID: uuid.NewString(), Scope: "team", EntityID: t.ID, OrgID: t.OrgID, ResetAt: now.UTC()}
 			res.Events = append(res.Events, event)
 			r.budgetResetOutbox[event.ID] = event
+			r.budgetSpendEpochs[[3]string{event.OrgID, event.Scope, event.EntityID}] = event.ResetAt.Unix()
 		}
 	}
 	for _, u := range r.users {
@@ -420,6 +422,7 @@ func (r *MemoryRepository) ResetExpiredBudgetsWithIDs(ctx context.Context, now t
 			event := BudgetResetEvent{ID: uuid.NewString(), Scope: "user", EntityID: u.ID, OrgID: u.OrgID, ResetAt: now.UTC()}
 			res.Events = append(res.Events, event)
 			r.budgetResetOutbox[event.ID] = event
+			r.budgetSpendEpochs[[3]string{event.OrgID, event.Scope, event.EntityID}] = event.ResetAt.Unix()
 		}
 	}
 	for _, vk := range r.keysByID {
@@ -431,9 +434,22 @@ func (r *MemoryRepository) ResetExpiredBudgetsWithIDs(ctx context.Context, now t
 			event := BudgetResetEvent{ID: uuid.NewString(), Scope: "key", EntityID: vk.ID, OrgID: vk.OrgID, ResetAt: now.UTC()}
 			res.Events = append(res.Events, event)
 			r.budgetResetOutbox[event.ID] = event
+			r.budgetSpendEpochs[[3]string{event.OrgID, event.Scope, event.EntityID}] = event.ResetAt.Unix()
 		}
 	}
 	return res, nil
+}
+
+// GetBudgetSpendEpochs returns the last committed reset for each requested scope.
+func (r *MemoryRepository) GetBudgetSpendEpochs(_ context.Context, orgID, keyID, teamID, userID string) (BudgetSpendEpochs, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return BudgetSpendEpochs{
+		Key:  r.budgetSpendEpochs[[3]string{orgID, "key", keyID}],
+		Team: r.budgetSpendEpochs[[3]string{orgID, "team", teamID}],
+		User: r.budgetSpendEpochs[[3]string{orgID, "user", userID}],
+		Org:  r.budgetSpendEpochs[[3]string{orgID, "org", orgID}],
+	}, nil
 }
 
 func (r *MemoryRepository) ListPendingBudgetResets(ctx context.Context, limit int) ([]BudgetResetEvent, error) {

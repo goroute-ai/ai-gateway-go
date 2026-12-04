@@ -1617,9 +1617,12 @@ func (p *PostgresRepository) GetUserByOIDCSubject(ctx context.Context, subject s
 }
 
 func (p *PostgresRepository) ListUsers(ctx context.Context, orgID string) ([]*domain.User, error) {
+	if p.pool == nil {
+		return p.mem.ListUsers(ctx, orgID)
+	}
 	rows, err := p.pool.Query(ctx, `SELECT `+userSelectCols+` FROM users WHERE org_id = $1 ORDER BY created_at ASC`, orgID)
 	if err != nil {
-		return p.mem.ListUsers(ctx, orgID)
+		return nil, fmt.Errorf("list users: %w", err)
 	}
 	defer rows.Close()
 
@@ -1630,9 +1633,6 @@ func (p *PostgresRepository) ListUsers(ctx context.Context, orgID string) ([]*do
 			return nil, err
 		}
 		users = append(users, u)
-	}
-	if len(users) == 0 {
-		return p.mem.ListUsers(ctx, orgID)
 	}
 	return users, rows.Err()
 }

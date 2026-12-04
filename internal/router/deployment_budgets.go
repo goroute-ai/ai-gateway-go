@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/observability"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
@@ -28,8 +29,13 @@ local cost = tonumber(ARGV[1]) or 0
 if cost <= 0 then
 	return {}
 end
+local receipt_key = KEYS[#KEYS]
+local cached = redis.call("GET", receipt_key)
+if cached then
+	return cjson.decode(cached)
+end
 local results = {}
-for i = 1, #KEYS do
+for i = 1, #KEYS - 1 do
 	local updated = redis.call("INCRBY", KEYS[i], cost)
 	local ttlSec = tonumber(ARGV[i + 1]) or 0
 	if ttlSec > 0 and redis.call("TTL", KEYS[i]) < 0 then
@@ -37,6 +43,7 @@ for i = 1, #KEYS do
 	end
 	results[i] = updated
 end
+redis.call("SET", receipt_key, cjson.encode(results), "EX", 300)
 return results
 `)
 
@@ -240,8 +247,9 @@ func (t *DeploymentBudgetTracker) RecordSpend(ctx context.Context, orgID, depID,
 	rCtx, cancel := context.WithTimeout(ctx, t.cfg.RedisTimeout)
 	defer cancel()
 
-	res, err := t.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
-		return recordDeploymentBudgetScript.Run(rCtx, rdb, keys, args...).Result()
+	receiptKey := "gw:budget:" + orgClusterHashTag(orgID) + ":receipt:" + uuid.NewString()
+	res, err := t.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
+		return recordDeploymentBudgetScript.Run(rCtx, rdb, append(keys, receiptKey), args...).Result()
 	})
 	if err != nil {
 		t.recordDegraded()

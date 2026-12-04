@@ -238,6 +238,9 @@ func New(cfg *config.Config, repo storage.Repository, redisFabric *storage.Redis
 	}
 
 	limiter := buildRateLimiter(cfg, repo, redisFabric)
+	if inst := telemetryRuntime.Instruments(); inst != nil {
+		limiter.SetQuotaRecoveryObserver(inst.RecordQuotaRecovery)
+	}
 	modelMgmtSvc := modelmgmt.NewServiceWithRBAC(repo, authDeps.rbac)
 	discWorker := modelmgmt.NewDiscoveryWorker(repo, reg, authDeps.vault, redisFabric, cfg.Discovery.SyncInterval, cfg.Discovery.AutoApprove)
 
@@ -676,6 +679,13 @@ func buildAuthSubsystem(cfg *config.Config, repo storage.Repository, redisFabric
 
 func buildRateLimiter(cfg *config.Config, repo storage.Repository, redisFabric *storage.RedisFabric) *ratelimit.Limiter {
 	limiter := ratelimit.NewLimiter(redisFabric, cfg.RateLimit.WindowSeconds, cfg.RateLimit.ConcurrencyTTLSec)
+	limiter.SetQuotaRecoveryMode(cfg.RateLimit.QuotaRecoveryMode)
+	if epochRepo, ok := repo.(storage.BudgetSpendEpochRepository); ok {
+		limiter.SetBudgetSpendEpochRepository(epochRepo)
+	}
+	if recoveryRepo, ok := repo.(storage.QuotaRecoveryRepository); ok {
+		limiter.SetQuotaRecoveryRepository(recoveryRepo)
+	}
 	limiter.SetEnabled(cfg.RateLimit.Enabled)
 	limiter.SetFallbackToLocalOnOutage(cfg.RateLimit.FallbackToLocalOnOutage)
 	limiter.SetDefaultEstimatedTPM(cfg.RateLimit.DefaultEstimatedTPM)
@@ -992,12 +1002,13 @@ func buildRoutingSubsystem(
 		ptuShareRepo = pr
 	}
 	priorityLimiter := router.NewDynamicPriorityLimiter(redisFabric, ptuShareRepo, router.DynamicPriorityConfig{
-		Enabled:               cfg.Router.PriorityCapacity.Enabled,
-		SaturationThreshold:   cfg.Router.PriorityCapacity.SaturationThreshold,
-		ActiveCallerTTL:       cfg.Router.PriorityCapacity.ActiveCallerTTL,
-		WindowDuration:        cfg.Router.PriorityCapacity.WindowDuration,
-		DefaultWeight:         cfg.Router.PriorityCapacity.DefaultWeight,
-		DefaultBorrowMultiple: cfg.Router.PriorityCapacity.DefaultBorrowMultiple,
+		FallbackToLocalOnOutage: cfg.RateLimit.FallbackToLocalOnOutage,
+		Enabled:                 cfg.Router.PriorityCapacity.Enabled,
+		SaturationThreshold:     cfg.Router.PriorityCapacity.SaturationThreshold,
+		ActiveCallerTTL:         cfg.Router.PriorityCapacity.ActiveCallerTTL,
+		WindowDuration:          cfg.Router.PriorityCapacity.WindowDuration,
+		DefaultWeight:           cfg.Router.PriorityCapacity.DefaultWeight,
+		DefaultBorrowMultiple:   cfg.Router.PriorityCapacity.DefaultBorrowMultiple,
 	})
 	relMgr.SetPriorityCapacityLimiter(priorityLimiter)
 
@@ -1829,6 +1840,9 @@ func (s *GatewayServer) StartWorkers(ctx context.Context) {
 	if s.kekCoordinator != nil {
 		s.kekCoordinator.Start(ctx)
 	}
+	if s.limiter != nil {
+		s.limiter.StartQuotaRecovery(ctx)
+	}
 	s.spendWorker.Start(ctx)
 	go s.streamAccountingRecoveryLoop(ctx)
 	if s.cfg.Health.IsProbeEnabled() {
@@ -1930,6 +1944,11 @@ func (s *GatewayServer) Shutdown(ctx context.Context) {
 	}
 	s.healthMon.Stop()
 	s.discovery.Stop()
+	if s.limiter != nil {
+		if err := s.limiter.StopQuotaRecovery(ctx); err != nil {
+			logger.WarnContext(ctx, "Quota recovery shutdown incomplete", slog.String("error", err.Error()))
+		}
+	}
 	s.spendWorker.Stop(ctx)
 	if s.auditSIEMSink != nil {
 		s.auditSIEMSink.Close(ctx)
@@ -1940,8 +1959,8 @@ func (s *GatewayServer) Shutdown(ctx context.Context) {
 		}
 		_ = s.telemetry.Shutdown(ctx)
 	}
-	if s.ownedCacheRedis != nil && s.ownedCacheRedis.Client() != nil {
-		_ = s.ownedCacheRedis.Client().Close()
+	if s.ownedCacheRedis != nil {
+		_ = s.ownedCacheRedis.Close()
 	}
 }
 

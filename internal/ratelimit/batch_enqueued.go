@@ -35,7 +35,8 @@ func hasBatchEnqueuedLimits(idCtx *domain.IdentityContext) bool {
 
 func batchEnqueuedScopeTuple(tag, scope, entityID string) (string, string, string) {
 	if entityID == "" {
-		return "", "", ""
+		base := "gw:batch:" + tag + ":enqueued:absent:" + scope
+		return base, base + ":sum", base + ":amounts"
 	}
 	base := fmt.Sprintf("gw:batch:%s:enqueued:%s:%s", tag, scope, entityID)
 	return base, base + ":sum", base + ":amounts"
@@ -105,7 +106,7 @@ func (l *Limiter) AcquireBatchEnqueuedTokens(ctx context.Context, idCtx *domain.
 			defaultBatchEnqueuedHoldTTLSec,
 			encodeBatchHoldMeta(idCtx.VirtualKeyID, idCtx.TeamID, idCtx.UserID),
 		}
-		res, err := l.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
+		res, err := l.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
 			rCtx, cancel := l.withRedisTimeout(ctx)
 			defer cancel()
 			return l.batchAcquireScr.Run(rCtx, rdb, keys, argv...).Slice()
@@ -150,7 +151,7 @@ func (l *Limiter) ReleaseBatchEnqueuedTokens(ctx context.Context, idCtx *domain.
 
 	keyID, teamID, userID := idCtx.VirtualKeyID, idCtx.TeamID, idCtx.UserID
 	metaKey := batchEnqueuedMetaKey(idCtx.OrgID, batchID)
-	if rawRes, err := l.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
+	if rawRes, err := l.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
 		rCtx, cancel := l.withRedisTimeout(ctx)
 		defer cancel()
 		return rdb.Get(rCtx, metaKey).Result()
@@ -163,7 +164,7 @@ func (l *Limiter) ReleaseBatchEnqueuedTokens(ctx context.Context, idCtx *domain.
 	}
 
 	keys := batchEnqueuedKeys(idCtx.OrgID, keyID, teamID, userID, batchID)
-	_, err := l.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
+	_, err := l.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
 		rCtx, cancel := l.withRedisTimeout(ctx)
 		defer cancel()
 		return l.batchReleaseScr.Run(rCtx, rdb, keys, batchID).Result()

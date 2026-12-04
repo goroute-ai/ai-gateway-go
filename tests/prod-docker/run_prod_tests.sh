@@ -66,6 +66,7 @@ assert_startup_fails() {
 BASE_PROD_ENV=(
   -e GATEWAY_ENV=production
   -e GATEWAY_STORAGE_MODE=memory
+  -e GATEWAY_STORAGE_ALLOW_UNSAFE_MEMORY_IN_PRODUCTION=true
   -e GATEWAY_MASTER_ADMIN_KEY=sk-gw-prod-neg-test-master-key-123456
   -e GATEWAY_MASTER_ENCRYPTION_KEY=a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90
   -e GATEWAY_SESSION_SECRET=prod-neg-session-secret-0123456789abcdef0123456789abcdef
@@ -74,6 +75,7 @@ BASE_PROD_ENV=(
 assert_startup_fails "short session_secret in production" \
   -e GATEWAY_ENV=production \
   -e GATEWAY_STORAGE_MODE=memory \
+  -e GATEWAY_STORAGE_ALLOW_UNSAFE_MEMORY_IN_PRODUCTION=true \
   -e GATEWAY_MASTER_ADMIN_KEY=sk-gw-prod-neg-test-master-key-123456 \
   -e GATEWAY_MASTER_ENCRYPTION_KEY=a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90 \
   -e GATEWAY_SESSION_SECRET=too-short
@@ -93,6 +95,7 @@ assert_startup_fails "allow_insecure_http=true in production" \
 assert_startup_fails "unresolved os.environ reference in master_admin_key" \
   -e GATEWAY_ENV=production \
   -e GATEWAY_STORAGE_MODE=memory \
+  -e GATEWAY_STORAGE_ALLOW_UNSAFE_MEMORY_IN_PRODUCTION=true \
   -e GATEWAY_MASTER_ADMIN_KEY=os.environ/MISSING_TEST_VAR \
   -e GATEWAY_MASTER_ENCRYPTION_KEY=a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90 \
   -e GATEWAY_SESSION_SECRET=prod-neg-session-secret-0123456789abcdef0123456789abcdef

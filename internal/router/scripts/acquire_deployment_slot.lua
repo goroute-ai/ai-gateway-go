@@ -16,6 +16,9 @@ end
 
 redis.call("ZREMRANGEBYSCORE", zkey, "-inf", now)
 local cur = tonumber(redis.call("ZCARD", zkey) or "0")
+if redis.call("ZSCORE", zkey, slot_id) then
+    return {1, cur}
+end
 if cur >= max_parallel then
     return {0, cur}
 end

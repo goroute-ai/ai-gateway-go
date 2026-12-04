@@ -15,6 +15,16 @@ local ttl   = tonumber(ARGV[2])
 local request_id = ARGV[3] or ""
 local actual_cost = tonumber(ARGV[4]) or -1
 
+local receipt_key = ""
+local spend_receipt_key = KEYS[25]
+if ARGV[6] == "1" then
+    receipt_key = KEYS[25] or ""
+    spend_receipt_key = KEYS[26]
+end
+if receipt_key ~= "" and redis.call("EXISTS", receipt_key) == 1 then
+    return 1
+end
+
 local function release_conc(key)
     if key ~= "" and request_id ~= "" then
         redis.call("ZREM", key, request_id)
@@ -43,7 +53,7 @@ end
 
 if request_id ~= "" and actual_cost ~= -2 then
     local apply_spend = (actual_cost >= 0)
-    local idemp_key = KEYS[25]
+    local idemp_key = spend_receipt_key
     if apply_spend and idemp_key and idemp_key ~= "" then
         local set_res = redis.call("SET", idemp_key, "1", "NX", "EX", 86400)
         if not set_res then
@@ -73,9 +83,15 @@ if request_id ~= "" and actual_cost ~= -2 then
                 if v < 0 then
                     redis.call("SET", spend_key, 0)
                 end
+                if string.match(spend_key, ":epoch:%d+$") and redis.call("TTL", spend_key) < 0 then
+                    redis.call("EXPIRE", spend_key, 3024000)
+                end
             end
         end
     end
 end
 
+if receipt_key ~= "" then
+    redis.call("SET", receipt_key, 1, "EX", 3660)
+end
 return 1

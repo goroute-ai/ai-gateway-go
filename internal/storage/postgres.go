@@ -279,6 +279,8 @@ func RunMigrationsDirOrFS(ctx context.Context, pool *pgxpool.Pool, dir string, f
 type PostgresRepository struct {
 	pool                     *pgxpool.Pool
 	mem                      *MemoryRepository
+	auditObserverMu          sync.RWMutex
+	auditObserver            func(*domain.AuditLog)
 	lookupMu                 sync.Mutex
 	lookupCalls              map[string]*postgresLookupCall
 	pricingSummaryMu         sync.Mutex
@@ -369,11 +371,11 @@ func (p *PostgresRepository) Ping(ctx context.Context) error {
 }
 
 func (p *PostgresRepository) UpsertGlobalModel(ctx context.Context, m *domain.GlobalModel) error {
-	if err := p.mem.UpsertGlobalModel(ctx, m); err != nil {
-		return err
-	}
 	if p.pool == nil {
-		return nil
+		return p.mem.UpsertGlobalModel(ctx, m)
+	}
+	if m.ID == "" {
+		m.ID = fmt.Sprintf("%s/%s", m.Provider, m.ModelName)
 	}
 	capsJSON, _ := json.Marshal(m.ResolveCapabilities())
 	if len(capsJSON) == 0 {
@@ -440,7 +442,8 @@ func (p *PostgresRepository) UpsertGlobalModel(ctx context.Context, m *domain.Gl
 				THEN global_models.modality_pricing_json ELSE EXCLUDED.modality_pricing_json END,
 			pricing_version = CASE
 				WHEN global_models.pricing_status IN ('verified','custom') AND EXCLUDED.pricing_status NOT IN ('verified','custom')
-				THEN global_models.pricing_version ELSE EXCLUDED.pricing_version END,
+				THEN global_models.pricing_version
+				WHEN $32 THEN global_models.pricing_version ELSE EXCLUDED.pricing_version END,
 			pricing_status = CASE
 				WHEN global_models.pricing_status IN ('verified','custom') AND EXCLUDED.pricing_status NOT IN ('verified','custom')
 				THEN global_models.pricing_status ELSE EXCLUDED.pricing_status END,
@@ -459,13 +462,14 @@ func (p *PostgresRepository) UpsertGlobalModel(ctx context.Context, m *domain.Gl
 					AND jsonb_array_length(COALESCE(global_models.supported_operations, '[]'::jsonb)) > 0
 				THEN global_models.supported_operations ELSE EXCLUDED.supported_operations END,
 			supports_inference = EXCLUDED.supports_inference,
-			updated_at = NOW()`
+			updated_at = NOW()
+		RETURNING pricing_version, discovered_at, updated_at`
 	pv := m.PricingVersion
 	if pv <= 0 {
 		pv = 1
 	}
 	pricingStatus := string(domain.ResolvePricingStatus(m))
-	_, err := p.pool.Exec(ctx, q,
+	err := p.pool.QueryRow(ctx, q,
 		m.ID, string(m.Provider), m.ModelName, m.DisplayName, m.MaxInputTokens, m.MaxOutputTokens,
 		m.SupportsStreaming, m.SupportsTools, m.SupportsVision, m.SupportsReasoning, m.SupportsEmbeddings,
 		m.InputCostMicrosPer1M, m.OutputCostMicrosPer1M, m.CachedInputCostMicrosPer1M,
@@ -474,8 +478,8 @@ func (p *PostgresRepository) UpsertGlobalModel(ctx context.Context, m *domain.Gl
 		m.AudioSTTCostMicrosPerSecond, m.AudioTTSCostMicrosPer1KChars, modPricingJSON,
 		pv, pricingStatus, m.PricingProvenanceSource,
 		m.PricingEffectiveDate, m.QualityTier, string(m.LifecycleStatus), m.DeprecationDate, capsJSON, opsJSON,
-		m.SupportsInference,
-	)
+		m.SupportsInference, m.PricingVersion <= 0,
+	).Scan(&m.PricingVersion, &m.DiscoveredAt, &m.UpdatedAt)
 	if err != nil {
 		return mapUniqueViolation(err, fmt.Sprintf("global model (%s, %s)", m.Provider, m.ModelName))
 	}
@@ -828,7 +832,16 @@ func (p *PostgresRepository) ListGlobalModelsByName(ctx context.Context, provide
 }
 
 func (p *PostgresRepository) GlobalModelCatalogSize() int {
-	return p.mem.GlobalModelCatalogSize()
+	if p.pool == nil {
+		return p.mem.GlobalModelCatalogSize()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	var count int
+	if err := p.pool.QueryRow(ctx, "SELECT COUNT(*) FROM global_models").Scan(&count); err != nil {
+		return 0
+	}
+	return count
 }
 
 func (p *PostgresRepository) GetGlobalModelPricingSummary(ctx context.Context) (GlobalModelPricingSummary, error) {

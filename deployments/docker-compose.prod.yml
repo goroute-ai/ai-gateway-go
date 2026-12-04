@@ -6,12 +6,24 @@ services:
   postgres:
     image: postgres:16-alpine
     restart: unless-stopped
+    command:
+      - postgres
+      - -c
+      - ssl=on
+      - -c
+      - ssl_cert_file=/etc/postgresql/tls/server.crt
+      - -c
+      - ssl_key_file=/etc/postgresql/tls/server.key
     environment:
       POSTGRES_USER: "${POSTGRES_USER:-gateway}"
       POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?generate a unique POSTGRES_PASSWORD}"
       POSTGRES_DB: "${POSTGRES_DB:-aigateway}"
     volumes:
       - postgres_data:/var/lib/postgresql/data
+      # The certificate must cover DNS name postgres. The key must be readable
+      # by the container's postgres user and meet PostgreSQL key permissions.
+      - "${POSTGRES_TLS_CERT_FILE:?set PostgreSQL server certificate path}:/etc/postgresql/tls/server.crt:ro"
+      - "${POSTGRES_TLS_KEY_FILE:?set PostgreSQL server private key path}:/etc/postgresql/tls/server.key:ro"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-gateway} -d ${POSTGRES_DB:-aigateway}"]
       interval: 5s
@@ -43,10 +55,12 @@ services:
     environment:
       GATEWAY_ENV: "production"
       GATEWAY_STORAGE_MODE: "postgres"
-      GATEWAY_POSTGRES_DSN: "postgres://${POSTGRES_USER:-gateway}:${POSTGRES_PASSWORD:?generate a unique POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-aigateway}?sslmode=${POSTGRES_SSLMODE:-disable}"
+      GATEWAY_POSTGRES_DSN: "postgres://${POSTGRES_USER:-gateway}:${POSTGRES_PASSWORD:?generate a unique POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-aigateway}?sslmode=${POSTGRES_SSLMODE:-verify-full}&sslrootcert=/etc/goroute/certs/pg-ca.crt"
       GATEWAY_MASTER_ADMIN_KEY: "${GATEWAY_MASTER_ADMIN_KEY:?generate a unique GATEWAY_MASTER_ADMIN_KEY (>=32 chars)}"
       GATEWAY_MASTER_ENCRYPTION_KEY: "${GATEWAY_MASTER_ENCRYPTION_KEY:?generate a 64-char hex GATEWAY_MASTER_ENCRYPTION_KEY}"
       GATEWAY_SESSION_SECRET: "${GATEWAY_SESSION_SECRET:?generate a >=32-byte GATEWAY_SESSION_SECRET}"
+    volumes:
+      - "${POSTGRES_SSLROOTCERT:?set trusted PostgreSQL CA path}:/etc/goroute/certs/pg-ca.crt:ro"
     depends_on:
       postgres:
         condition: service_healthy
@@ -61,13 +75,15 @@ services:
       GATEWAY_ENV: "production"
       GATEWAY_PORT: "8080"
       GATEWAY_STORAGE_MODE: "postgres"
-      GATEWAY_POSTGRES_DSN: "postgres://${POSTGRES_USER:-gateway}:${POSTGRES_PASSWORD:?generate a unique POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-aigateway}?sslmode=${POSTGRES_SSLMODE:-disable}"
+      GATEWAY_POSTGRES_DSN: "postgres://${POSTGRES_USER:-gateway}:${POSTGRES_PASSWORD:?generate a unique POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-aigateway}?sslmode=${POSTGRES_SSLMODE:-verify-full}&sslrootcert=/etc/goroute/certs/pg-ca.crt"
       GATEWAY_REDIS_ADDR: "redis:6379"
       GATEWAY_REDIS_PASS: "${REDIS_PASSWORD:?generate a unique REDIS_PASSWORD}"
       GATEWAY_MASTER_ADMIN_KEY: "${GATEWAY_MASTER_ADMIN_KEY:?generate a unique GATEWAY_MASTER_ADMIN_KEY (>=32 chars)}"
       GATEWAY_MASTER_ENCRYPTION_KEY: "${GATEWAY_MASTER_ENCRYPTION_KEY:?generate a 64-char hex GATEWAY_MASTER_ENCRYPTION_KEY}"
       GATEWAY_SESSION_SECRET: "${GATEWAY_SESSION_SECRET:?generate a >=32-byte GATEWAY_SESSION_SECRET}"
       GATEWAY_PUBLIC_BASE_URL: "${GATEWAY_PUBLIC_BASE_URL:-}"
+    volumes:
+      - "${POSTGRES_SSLROOTCERT:?set trusted PostgreSQL CA path}:/etc/goroute/certs/pg-ca.crt:ro"
     depends_on:
       gateway-migrate:
         condition: service_completed_successfully

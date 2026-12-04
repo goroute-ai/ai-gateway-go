@@ -98,7 +98,7 @@ func (l *DeploymentSlotLimiter) AcquireDeploymentSlot(ctx context.Context, depID
 
 	if l.redis != nil && l.redis.Client() != nil {
 		key := deploymentSlotKey(depID)
-		res, err := l.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
+		res, err := l.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
 			rCtx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
 			defer cancel()
 			if ctx != nil && ctx.Err() != nil {
@@ -117,7 +117,7 @@ func (l *DeploymentSlotLimiter) AcquireDeploymentSlot(ctx context.Context, depID
 					once.Do(func() {
 						relCtx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
 						defer cancel()
-						_, _ = l.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
+						_, _ = l.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
 							return releaseDeploymentSlotScript.Run(relCtx, rdb, []string{key}, slotID).Result()
 						})
 					})
@@ -268,7 +268,7 @@ func (l *DeploymentSlotLimiter) ActiveCounts(ctx context.Context, deps []*domain
 		rCtx, cancel := context.WithTimeout(ctx, 150*time.Millisecond)
 		defer cancel()
 		cmds := make([]*redis.IntCmd, len(cappedIDs))
-		_, err := l.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
+		_, err := l.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
 			pipe := rdb.Pipeline()
 			maxScore := strconv.FormatInt(now.Unix(), 10)
 			for i, id := range cappedIDs {

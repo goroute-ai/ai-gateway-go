@@ -570,7 +570,13 @@ func New(opts ...Option) (*Client, error) {
 		cfg.RateLimit.FallbackToLocalOnOutage = *cc.localQuotaFallback
 	}
 
-	if cfg.Storage.Mode == "postgres" && strings.TrimSpace(cfg.Storage.PostgresDSN) != "" {
+	if err := cfg.Validate(); err != nil {
+		cleanupOnErr()
+		return nil, fmt.Errorf("validate embedded gateway configuration: %w", err)
+	}
+
+	switch cfg.Storage.Mode {
+	case "postgres":
 		pool, poolErr := storage.NewPostgresPool(context.Background(), cfg.Storage.PostgresDSN)
 		if poolErr != nil {
 			cleanupOnErr()
@@ -587,8 +593,11 @@ func New(opts ...Option) (*Client, error) {
 			return nil, fmt.Errorf("init postgres repository: %w", repoErr)
 		}
 		repo = pgRepo
-	} else {
+	case "memory":
 		repo = storage.NewMemoryRepository()
+	default:
+		cleanupOnErr()
+		return nil, fmt.Errorf("unsupported storage mode %q", cfg.Storage.Mode)
 	}
 
 	envRedisConfigured := strings.TrimSpace(os.Getenv("GATEWAY_REDIS_ADDR")) != "" ||
@@ -604,8 +613,7 @@ func New(opts ...Option) (*Client, error) {
 			return nil, redisErr
 		}
 		if redisFabric != nil && redisFabric.Client() != nil {
-			rdb := redisFabric.Client()
-			closeFns = append(closeFns, func() { _ = rdb.Close() })
+			closeFns = append(closeFns, func() { _ = redisFabric.Close() })
 		}
 	}
 

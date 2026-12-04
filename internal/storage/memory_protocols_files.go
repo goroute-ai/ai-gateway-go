@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"sort"
@@ -89,10 +90,13 @@ func (r *MemoryRepository) GetMCPServer(ctx context.Context, id string) (*domain
 }
 
 func (r *MemoryRepository) GetMCPServerBySlug(ctx context.Context, orgID, slug string) (*domain.MCPServer, error) {
+	if strings.TrimSpace(orgID) == "" {
+		return nil, ErrOrgIDRequired
+	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	for _, s := range r.mcpServers {
-		if (orgID == "" || s.OrgID == orgID) && s.Slug == slug {
+		if s.OrgID == orgID && s.Slug == slug {
 			return cloneMCPServer(s), nil
 		}
 	}
@@ -100,11 +104,14 @@ func (r *MemoryRepository) GetMCPServerBySlug(ctx context.Context, orgID, slug s
 }
 
 func (r *MemoryRepository) ListMCPServers(ctx context.Context, orgID string) ([]*domain.MCPServer, error) {
+	if strings.TrimSpace(orgID) == "" {
+		return nil, ErrOrgIDRequired
+	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	var out []*domain.MCPServer
 	for _, s := range r.mcpServers {
-		if orgID == "" || s.OrgID == orgID {
+		if s.OrgID == orgID {
 			out = append(out, cloneMCPServer(s))
 		}
 	}
@@ -185,10 +192,13 @@ func (r *MemoryRepository) CreateMCPToolset(ctx context.Context, toolset *domain
 }
 
 func (r *MemoryRepository) GetMCPToolsetBySlug(ctx context.Context, orgID, slug string) (*domain.MCPToolset, error) {
+	if strings.TrimSpace(orgID) == "" {
+		return nil, ErrOrgIDRequired
+	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	for _, ts := range r.mcpToolsets {
-		if (orgID == "" || ts.OrgID == orgID) && ts.Slug == slug {
+		if ts.OrgID == orgID && ts.Slug == slug {
 			cp := *ts
 			return &cp, nil
 		}
@@ -197,11 +207,14 @@ func (r *MemoryRepository) GetMCPToolsetBySlug(ctx context.Context, orgID, slug 
 }
 
 func (r *MemoryRepository) ListMCPToolsets(ctx context.Context, orgID string) ([]*domain.MCPToolset, error) {
+	if strings.TrimSpace(orgID) == "" {
+		return nil, ErrOrgIDRequired
+	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	var out []*domain.MCPToolset
 	for _, ts := range r.mcpToolsets {
-		if orgID == "" || ts.OrgID == orgID {
+		if ts.OrgID == orgID {
 			cp := *ts
 			out = append(out, &cp)
 		}
@@ -327,10 +340,13 @@ func (r *MemoryRepository) GetA2AAgent(ctx context.Context, id string) (*domain.
 }
 
 func (r *MemoryRepository) GetA2AAgentBySlug(ctx context.Context, orgID, slug string) (*domain.A2AAgent, error) {
+	if strings.TrimSpace(orgID) == "" {
+		return nil, ErrOrgIDRequired
+	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	for _, a := range r.a2aAgents {
-		if (orgID == "" || a.OrgID == orgID) && a.Slug == slug {
+		if a.OrgID == orgID && a.Slug == slug {
 			cp := *a
 			return &cp, nil
 		}
@@ -339,17 +355,40 @@ func (r *MemoryRepository) GetA2AAgentBySlug(ctx context.Context, orgID, slug st
 }
 
 func (r *MemoryRepository) ListA2AAgents(ctx context.Context, orgID string) ([]*domain.A2AAgent, error) {
+	if strings.TrimSpace(orgID) == "" {
+		return nil, ErrOrgIDRequired
+	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	var out []*domain.A2AAgent
 	for _, a := range r.a2aAgents {
-		if orgID == "" || a.OrgID == orgID {
+		if a.OrgID == orgID {
 			cp := *a
 			out = append(out, &cp)
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil
+}
+
+// ListPublicA2AAgents returns agents eligible for public discovery.
+func (r *MemoryRepository) ListPublicA2AAgents(_ context.Context) ([]*domain.A2AAgent, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	var agents []*domain.A2AAgent
+	for _, agent := range r.a2aAgents {
+		if agent.IsPublic && agent.IsActive {
+			copy := *agent
+			agents = append(agents, &copy)
+		}
+	}
+	sort.Slice(agents, func(i, j int) bool {
+		if agents[i].Name == agents[j].Name {
+			return agents[i].ID < agents[j].ID
+		}
+		return agents[i].Name < agents[j].Name
+	})
+	return agents, nil
 }
 
 func (r *MemoryRepository) SetA2AAgentKillSwitch(ctx context.Context, id string, killed bool) error {
@@ -436,6 +475,9 @@ func (r *MemoryRepository) ListA2ATasks(ctx context.Context, agentID, virtualKey
 }
 
 func (r *MemoryRepository) AppendA2ATaskEvent(ctx context.Context, taskID, eventType, payloadJSON string) (*domain.A2ATaskEvent, error) {
+	if !json.Valid([]byte(payloadJSON)) {
+		return nil, fmt.Errorf("invalid A2A event payload JSON")
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -457,6 +499,10 @@ func (r *MemoryRepository) AppendA2ATaskEvent(ctx context.Context, taskID, event
 		CreatedAt:   time.Now().UTC(),
 	}
 
+	envelopeJSON, err := domain.MarshalA2AStreamEnvelope(event, task.State)
+	if err != nil {
+		return nil, err
+	}
 	r.a2aTaskEvents[taskID] = append(r.a2aTaskEvents[taskID], event)
 
 	// Insert into stream publications queue for Redis broadcast
@@ -464,7 +510,7 @@ func (r *MemoryRepository) AppendA2ATaskEvent(ctx context.Context, taskID, event
 		ID:            uuid.NewString(),
 		TaskID:        taskID,
 		EventSeq:      task.LastEventSeq,
-		PayloadJSON:   payloadJSON,
+		PayloadJSON:   envelopeJSON,
 		Published:     false,
 		NextAttemptAt: time.Now().UTC(),
 		CreatedAt:     time.Now().UTC(),
@@ -662,10 +708,13 @@ func (r *MemoryRepository) CreateFile(ctx context.Context, file *domain.Canonica
 }
 
 func (r *MemoryRepository) GetFile(ctx context.Context, orgID, fileID string) (*domain.CanonicalFile, error) {
+	if strings.TrimSpace(orgID) == "" {
+		return nil, ErrOrgIDRequired
+	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	f, ok := r.files[fileID]
-	if !ok || (orgID != "" && f.OrgID != orgID) {
+	if !ok || f.OrgID != orgID {
 		return nil, fmt.Errorf("file %s not found", fileID)
 	}
 	cp := *f
@@ -673,11 +722,14 @@ func (r *MemoryRepository) GetFile(ctx context.Context, orgID, fileID string) (*
 }
 
 func (r *MemoryRepository) ListFiles(ctx context.Context, orgID string, purpose string) ([]*domain.CanonicalFile, error) {
+	if strings.TrimSpace(orgID) == "" {
+		return nil, ErrOrgIDRequired
+	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	var out []*domain.CanonicalFile
 	for _, f := range r.files {
-		if (orgID == "" || f.OrgID == orgID) && (purpose == "" || f.Purpose == purpose) {
+		if f.OrgID == orgID && (purpose == "" || f.Purpose == purpose) {
 			cp := *f
 			out = append(out, &cp)
 		}
@@ -687,10 +739,13 @@ func (r *MemoryRepository) ListFiles(ctx context.Context, orgID string, purpose 
 }
 
 func (r *MemoryRepository) DeleteFile(ctx context.Context, orgID, fileID string) error {
+	if strings.TrimSpace(orgID) == "" {
+		return ErrOrgIDRequired
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	f, ok := r.files[fileID]
-	if !ok || (orgID != "" && f.OrgID != orgID) {
+	if !ok || f.OrgID != orgID {
 		return fmt.Errorf("file %s not found", fileID)
 	}
 	delete(r.files, fileID)
@@ -714,10 +769,13 @@ func (r *MemoryRepository) CreateBatch(ctx context.Context, batch *domain.Canoni
 }
 
 func (r *MemoryRepository) GetBatch(ctx context.Context, orgID, batchID string) (*domain.CanonicalBatch, error) {
+	if strings.TrimSpace(orgID) == "" {
+		return nil, ErrOrgIDRequired
+	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	b, ok := r.batches[batchID]
-	if !ok || (orgID != "" && b.OrgID != orgID) {
+	if !ok || b.OrgID != orgID {
 		return nil, fmt.Errorf("batch %s not found", batchID)
 	}
 	cp := *b
@@ -725,6 +783,9 @@ func (r *MemoryRepository) GetBatch(ctx context.Context, orgID, batchID string) 
 }
 
 func (r *MemoryRepository) ListBatches(ctx context.Context, orgID string, limit int) ([]*domain.CanonicalBatch, error) {
+	if strings.TrimSpace(orgID) == "" {
+		return nil, ErrOrgIDRequired
+	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	if limit <= 0 {
@@ -732,7 +793,7 @@ func (r *MemoryRepository) ListBatches(ctx context.Context, orgID string, limit 
 	}
 	var out []*domain.CanonicalBatch
 	for _, b := range r.batches {
-		if orgID == "" || b.OrgID == orgID {
+		if b.OrgID == orgID {
 			cp := *b
 			out = append(out, &cp)
 		}

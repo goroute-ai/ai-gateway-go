@@ -780,7 +780,7 @@ func (b *BanditPreRouter) applyAndPersistDeltas(ctx context.Context, deltas map[
 	opCtx, cancel := context.WithTimeout(context.Background(), banditRedisTimeout)
 	defer cancel()
 
-	_, err := b.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
+	_, err := b.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
 		pipe := rdb.Pipeline()
 		for arm, d := range deltas {
 			rKey := banditRedisKey(arm.orgID, arm.bucket)

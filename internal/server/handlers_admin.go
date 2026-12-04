@@ -1631,7 +1631,7 @@ func (s *GatewayServer) handleAdminCreateDeployment(w http.ResponseWriter, r *ht
 		return
 	}
 	gm, gmErr := s.repo.GetGlobalModel(r.Context(), dep.GlobalModelID)
-	strictPostgres := s.cfg != nil && strings.EqualFold(s.cfg.Storage.Mode, "postgres")
+	strictPostgres := s.cfg != nil && s.cfg.Storage.Mode == "postgres"
 	if pg, ok := s.repo.(*storage.PostgresRepository); ok && pg.HasPostgresPool() {
 		strictPostgres = true
 	}

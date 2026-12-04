@@ -20,7 +20,7 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-// setupDualNodeCluster initializes two GatewayServer instances sharing the same PostgreSQL and Redis cluster.
+// setupDualNodeCluster initializes two GatewayServer instances with independent PostgreSQL pools against the same services.
 func setupDualNodeCluster(t *testing.T) (*httptest.Server, *httptest.Server, *server.GatewayServer, *server.GatewayServer, *storage.PostgresRepository, *storage.RedisFabric, func()) {
 	t.Helper()
 	ctx := context.Background()
@@ -28,13 +28,25 @@ func setupDualNodeCluster(t *testing.T) (*httptest.Server, *httptest.Server, *se
 	pgDSN := getEnvOrDefault("GATEWAY_POSTGRES_DSN", "postgres://gateway:gateway@localhost:5432/aigateway?sslmode=disable")
 	redisAddr := getEnvOrDefault("GATEWAY_REDIS_ADDR", "localhost:6379")
 
-	// 1. Shared PostgreSQL Pool
+	// 1. Independent PostgreSQL pools
 	pool, err := storage.NewPostgresPool(ctx, pgDSN)
 	if err != nil {
 		t.Skipf("skipping dual-node test: cannot connect to PostgreSQL: %v", err)
 	}
 
-	_ = storage.RunMigrationsDir(ctx, pool, "../../migrations")
+	t.Cleanup(pool.Close)
+	if err := storage.RunMigrationsDir(ctx, pool, "../../migrations"); err != nil {
+		t.Fatalf("migrate PostgreSQL: %v", err)
+	}
+	pool2, err := storage.NewPostgresPool(ctx, pgDSN)
+	if err != nil {
+		t.Fatalf("connect node 2 PostgreSQL: %v", err)
+	}
+	t.Cleanup(pool2.Close)
+	pgRepo2, err := storage.NewPostgresRepository(ctx, pool2)
+	if err != nil {
+		t.Fatalf("new node 2 repository: %v", err)
+	}
 
 	pgRepo, err := storage.NewPostgresRepository(ctx, pool)
 	if err != nil {
@@ -89,7 +101,7 @@ func setupDualNodeCluster(t *testing.T) (*httptest.Server, *httptest.Server, *se
 	cfg2.Cache.Enabled = true
 	cfg2.Cache.DefaultTTL = 10 * time.Minute
 
-	node2, err := server.New(cfg2, pgRepo, redisFabric, nil)
+	node2, err := server.New(cfg2, pgRepo2, redisFabric, nil)
 	if err != nil {
 		ts1.Close()
 		node1.Shutdown(ctx)

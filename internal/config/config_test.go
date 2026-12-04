@@ -126,6 +126,7 @@ func TestConfigValidationMatrix(t *testing.T) {
 
 	t.Run("Production and staging environments reject default master keys", func(t *testing.T) {
 		cfg := config.Default()
+		cfg.Storage.AllowUnsafeMemoryInProduction = true // This key-validation fixture intentionally uses non-durable memory storage.
 		cfg.Server.Environment = "production"
 		if err := cfg.Validate(); err == nil {
 			t.Fatalf("expected error when validating default keys in production, got nil")
@@ -991,6 +992,7 @@ server:
   environment: "production"
   public_base_url: "https://gateway.example.com/"
 storage:
+  allow_unsafe_memory_in_production: true
   redis_pass: "os.environ/TEST_REDIS_PASS"
 auth:
   master_admin_key: "os.environ/TEST_ADMIN_KEY"

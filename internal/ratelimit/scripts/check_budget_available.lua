@@ -49,7 +49,11 @@ for _, sc in ipairs(scopes) do
         local redis_spent = tonumber(redis.call("GET", spend_key) or "0")
         local cur = math.max(redis_spent, db_floor)
         if cur > redis_spent then
+            if string.match(spend_key, ":epoch:%d+$") then
+            redis.call("SET", spend_key, cur, "EX", 3024000)
+        else
             redis.call("SET", spend_key, cur)
+        end
         end
         cleanup_expired(res_zset, res_sum, res_amounts)
         local reserved = tonumber(redis.call("GET", res_sum) or "0")

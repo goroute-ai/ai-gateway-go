@@ -11,6 +11,9 @@ import (
 // ErrNotFound is returned when a requested entity does not exist in the repository.
 var ErrNotFound = errors.New("not found")
 
+// ErrOrgIDRequired indicates a tenant-scoped operation received an empty organization ID.
+var ErrOrgIDRequired = errors.New("storage: org_id is required")
+
 // BudgetResetResult lists the entity IDs whose budgets were reset.
 type BudgetResetResult struct {
 	OrgIDs        []string
@@ -44,6 +47,16 @@ type BudgetResetWithIDsRepository interface {
 type BudgetResetOutboxRepository interface {
 	ListPendingBudgetResets(ctx context.Context, limit int) ([]BudgetResetEvent, error)
 	MarkBudgetResetsDelivered(ctx context.Context, ids []string) error
+}
+
+// BudgetSpendEpochs identifies the most recent durable reset of each spend scope.
+type BudgetSpendEpochs struct {
+	Key, Team, User, Org int64
+}
+
+// BudgetSpendEpochRepository reads committed budget resets for Redis spend key selection.
+type BudgetSpendEpochRepository interface {
+	GetBudgetSpendEpochs(ctx context.Context, orgID, keyID, teamID, userID string) (BudgetSpendEpochs, error)
 }
 
 // BatchSpendEventAckRepository acknowledges delivered spend outbox events in a single batch.
@@ -211,6 +224,35 @@ type StreamAccountingRepository interface {
 	ClaimStaleStreamAccountingSessions(ctx context.Context, olderThan time.Time, limit int) ([]*domain.StreamAccountingSession, error)
 	RecoverAbandonedStreamAccounting(ctx context.Context, olderThan time.Time, limit int) ([]*domain.StreamAccountingSession, error)
 	PruneTerminalStreamAccountingSessionsBefore(ctx context.Context, before time.Time) (int64, error)
+}
+
+// QuotaCompensation is a persisted rollback script invocation used during recovery.
+type QuotaCompensation struct {
+	Script string   `json:"script"`
+	Keys   []string `json:"keys"`
+	Args   []any    `json:"args"`
+}
+
+// QuotaRecoveryOperation is a durable compensation plan for an interrupted admission operation.
+type QuotaRecoveryOperation struct {
+	OperationID   string              `json:"operation_id"`
+	RequestID     string              `json:"request_id,omitempty"`
+	OrgID         string              `json:"org_id,omitempty"`
+	Status        string              `json:"status"`
+	Compensations []QuotaCompensation `json:"compensations"`
+	LeaseUntil    time.Time           `json:"lease_until"`
+	LastError     string              `json:"last_error,omitempty"`
+	CreatedAt     time.Time           `json:"created_at"`
+	UpdatedAt     time.Time           `json:"updated_at"`
+}
+
+// QuotaRecoveryRepository persists and leases interrupted quota compensation plans.
+type QuotaRecoveryRepository interface {
+	CreateQuotaRecoveryOperation(ctx context.Context, op *QuotaRecoveryOperation) error
+	CompleteQuotaRecoveryOperation(ctx context.Context, operationID string) error
+	ClaimQuotaRecoveryOperations(ctx context.Context, limit int, lease time.Duration) ([]*QuotaRecoveryOperation, error)
+	RetryQuotaRecoveryOperation(ctx context.Context, operationID, lastError string, leaseUntil time.Time) error
+	PruneQuotaRecoveryOperations(ctx context.Context, before time.Time, limit int) (int64, error)
 }
 
 // TeamMembershipBulkSyncRepository transactionally upserts and removes team memberships in one operation.
@@ -424,6 +466,7 @@ type Repository interface {
 	GetA2AAgent(ctx context.Context, id string) (*domain.A2AAgent, error)
 	GetA2AAgentBySlug(ctx context.Context, orgID, slug string) (*domain.A2AAgent, error)
 	ListA2AAgents(ctx context.Context, orgID string) ([]*domain.A2AAgent, error)
+	ListPublicA2AAgents(ctx context.Context) ([]*domain.A2AAgent, error)
 	SetA2AAgentKillSwitch(ctx context.Context, id string, killed bool) error
 
 	CreateA2ATask(ctx context.Context, task *domain.A2ATask) error
@@ -441,6 +484,7 @@ type Repository interface {
 	ClaimPendingA2AOutboxEvents(ctx context.Context, batchSize int) ([]*domain.A2AOutboxEvent, error)
 	GetA2AOutboxEvent(ctx context.Context, id string) (*domain.A2AOutboxEvent, error)
 	UpdateA2AOutboxEventStatus(ctx context.Context, id, status string) error
+	UpdateA2AOutboxEvent(ctx context.Context, event *domain.A2AOutboxEvent) error
 
 	SetA2APushNotificationConfig(ctx context.Context, cfg *domain.A2APushNotificationConfig) error
 	GetA2APushNotificationConfig(ctx context.Context, taskID string) (*domain.A2APushNotificationConfig, error)

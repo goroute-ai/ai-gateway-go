@@ -23,6 +23,14 @@ This guide covers safe zero-downtime upgrades, schema migration lifecycle (`49` 
    - Abandonment recovery claims stale sessions via `FOR UPDATE SKIP LOCKED`, enqueues the deterministic idempotent recovery `SpendEvent` (marking `pricing_status = "unrecorded"` when cost cannot be computed) **before** marking the session `abandoned`, and periodically prunes aged terminal rows.
    - Streaming HTTP/SSE and TTS requests separate first-token/idle timeouts (`providers.stream_first_token_timeout`, `providers.stream_idle_timeout`) from optional total stream caps (`providers.stream_total_timeout`), refresh inbound HTTP write deadlines on progress so healthy long-running streams are not truncated by `server.write_timeout`, and support `providers.require_stream_done` (`GATEWAY_PROVIDERS_REQUIRE_STREAM_DONE`) to enforce strict `[DONE]` termination on legacy completion streams.
 
+5. **Production storage settings**:
+   - Use lowercase `storage.mode: postgres` with a PostgreSQL DSN and verified TLS. The production Compose example expects `POSTGRES_TLS_CERT_FILE`, `POSTGRES_TLS_KEY_FILE`, and `POSTGRES_SSLROOTCERT`. The Kubernetes example expects a `postgres-tls` secret with the server certificate, private key, and CA. For a temporary compatibility window, set `storage.allow_insecure_postgres_tls: true` explicitly.
+   - Non-development memory deployments require explicit `storage.allow_unsafe_memory_in_production: true`.
+
+6. **Durable quota recovery (migration `0052`)**
+   - Apply migration `0052_quota_reservation_recovery` before starting the new binaries. It stores pending admission compensation plans so interrupted operations can be recovered after restart.
+   - Budget admissions and spend updates consult the most recently committed reset to select the Redis spend epoch. Older counters age out independently. Complete the gateway rollout before relying on epoch isolation across replicas.
+
 ---
 
 ## Upgrading from `v0.3.3` to `v0.3.4`

@@ -171,7 +171,7 @@ func (l *authStartRateLimiter) allowWithStatus(ctx context.Context, clientIP str
 	}
 	key := "gw:auth:start_rl:" + ip
 	if l.redis != nil && l.redis.Client() != nil {
-		res, err := l.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
+		res, err := l.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
 			return authStartRateLimitLua.Run(ctx, rdb, []string{key}, authStartRateWindow.Milliseconds()).Result()
 		})
 		if err == nil {
@@ -370,7 +370,7 @@ func (l *preAuthInvalidRateLimiter) recordFailure(ctx context.Context, clientIP 
 	}
 	key := "gw:auth:invalid_rl:" + ip
 	if l.redis != nil && l.redis.Client() != nil {
-		_, err := l.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
+		_, err := l.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
 			return authStartRateLimitLua.Run(ctx, rdb, []string{key}, authStartRateWindow.Milliseconds()).Result()
 		})
 		if err == nil {

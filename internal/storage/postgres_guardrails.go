@@ -12,11 +12,11 @@ import (
 )
 
 func (p *PostgresRepository) SetGuardrailPolicy(ctx context.Context, pol *domain.GuardrailPolicy) error {
-	if err := p.mem.SetGuardrailPolicy(ctx, pol); err != nil {
-		return err
+	if pol == nil || pol.OrgID == "" {
+		return errors.New("org_id is required for guardrail policy")
 	}
 	if p.pool == nil {
-		return nil
+		return p.mem.SetGuardrailPolicy(ctx, pol)
 	}
 	const q = `
 		INSERT INTO guardrail_policies (
@@ -43,7 +43,8 @@ func (p *PostgresRepository) SetGuardrailPolicy(ctx context.Context, pol *domain
 			toxicity_threshold = EXCLUDED.toxicity_threshold,
 			enabled_content_categories = EXCLUDED.enabled_content_categories,
 			content_exceptions = EXCLUDED.content_exceptions,
-			updated_at = NOW()`
+			updated_at = NOW()
+		RETURNING updated_at`
 	mode := pol.EffectiveMode()
 	act := pol.PromptInjectionAction
 	if act == "" {
@@ -81,13 +82,13 @@ func (p *PostgresRepository) SetGuardrailPolicy(ctx context.Context, pol *domain
 	if contentExceptions == nil {
 		contentExceptions = []string{}
 	}
-	_, err := p.pool.Exec(ctx, q,
+	err := p.pool.QueryRow(ctx, q,
 		pol.OrgID, string(mode), pol.ScanAllRoles, pol.EnablePromptInjection, string(act),
 		pol.EnablePIIDetection, string(piiAct), pol.EnableSecretDetection,
 		string(secAct), blockedKeywords, blockedPatterns, pol.RedactOutputPII,
 		pol.EnableToxicityFilter, string(toxAct), toxThreshold,
 		enabledContentCategories, contentExceptions,
-	)
+	).Scan(&pol.UpdatedAt)
 	return err
 }
 

@@ -37,13 +37,14 @@ const (
 // DynamicPriorityConfig configures saturation-aware dynamic priority capacity sharing
 // and PTU team share enforcement.
 type DynamicPriorityConfig struct {
-	Enabled               bool
-	SaturationThreshold   float64
-	ActiveCallerTTL       time.Duration
-	WindowDuration        time.Duration
-	RedisTimeout          time.Duration
-	DefaultWeight         float64
-	DefaultBorrowMultiple float64
+	Enabled                 bool
+	SaturationThreshold     float64
+	ActiveCallerTTL         time.Duration
+	WindowDuration          time.Duration
+	RedisTimeout            time.Duration
+	DefaultWeight           float64
+	DefaultBorrowMultiple   float64
+	FallbackToLocalOnOutage bool
 }
 
 func normalizeDynamicPriorityConfig(cfg DynamicPriorityConfig) DynamicPriorityConfig {
@@ -292,7 +293,7 @@ func (r *ActiveTenantRegistry) Register(ctx context.Context, orgID, model, calle
 		if expireSec < 2 {
 			expireSec = 2
 		}
-		res, err := r.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
+		res, err := r.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
 			return activeCallerRegisterScript.Run(
 				rCtx,
 				rdb,
@@ -481,6 +482,7 @@ type PriorityAllowance struct {
 	UsedCallerRPM        int          `json:"used_caller_rpm"`
 	UsedCallerTPM        int          `json:"used_caller_tpm"`
 	Allowed              bool         `json:"allowed"`
+	settleTokens         func(int)
 }
 
 // PTUDeploymentAllocation summarizes a deployment's PTU team share reservations
@@ -499,12 +501,13 @@ type PTUDeploymentAllocation struct {
 
 // PTUShareCheckResult reports the outcome of per-team PTU share rate-limit enforcement.
 type PTUShareCheckResult struct {
-	HasShare    bool `json:"has_share"`
-	Allowed     bool `json:"allowed"`
-	ReservedRPM int  `json:"reserved_rpm"`
-	ReservedTPM int  `json:"reserved_tpm"`
-	UsedRPM     int  `json:"used_rpm"`
-	UsedTPM     int  `json:"used_tpm"`
+	HasShare     bool `json:"has_share"`
+	Allowed      bool `json:"allowed"`
+	ReservedRPM  int  `json:"reserved_rpm"`
+	ReservedTPM  int  `json:"reserved_tpm"`
+	UsedRPM      int  `json:"used_rpm"`
+	UsedTPM      int  `json:"used_tpm"`
+	settleTokens func(int)
 }
 
 type localWindowCounter struct {
@@ -535,6 +538,7 @@ type DynamicPriorityLimiter struct {
 	nowFn    func() time.Time
 
 	localMu            sync.Mutex
+	lastPrunedBucket   int64
 	localPriorityUsage map[string]*localWindowCounter
 	localPTUUsage      map[string]*localWindowCounter
 
@@ -839,7 +843,7 @@ func (d *DynamicPriorityLimiter) Admit(ctx context.Context, req PriorityCapacity
 		estTokens = 0
 	}
 
-	allowed, dim, usedRPM, usedTPM := d.acquireRatePair(
+	allowed, dim, usedRPM, usedTPM, settle := d.acquireRatePair(
 		ctx,
 		&d.localPriorityUsage,
 		rpmKey, tpmKey,
@@ -849,6 +853,10 @@ func (d *DynamicPriorityLimiter) Admit(ctx context.Context, req PriorityCapacity
 	allowance.UsedCallerRPM = usedRPM
 	allowance.UsedCallerTPM = usedTPM
 	allowance.Allowed = allowed
+	allowance.settleTokens = settle
+	if dim == "unavailable" {
+		return allowance, capacityStoreUnavailableError()
+	}
 	if !allowed {
 		return allowance, priorityCapacityExceededError(dim, req.Model, allowance.Mode)
 	}
@@ -1091,7 +1099,7 @@ func (d *DynamicPriorityLimiter) AcquirePTUShare(ctx context.Context, orgID, dep
 	rpmKey := PTUTeamRPMKey(orgID, depID, teamID, bucket)
 	tpmKey := PTUTeamTPMKey(orgID, depID, teamID, bucket)
 
-	allowed, dim, usedRPM, usedTPM := d.acquireRatePair(
+	allowed, dim, usedRPM, usedTPM, settle := d.acquireRatePair(
 		ctx,
 		&d.localPTUUsage,
 		rpmKey, tpmKey,
@@ -1101,6 +1109,10 @@ func (d *DynamicPriorityLimiter) AcquirePTUShare(ctx context.Context, orgID, dep
 	res.Allowed = allowed
 	res.UsedRPM = usedRPM
 	res.UsedTPM = usedTPM
+	res.settleTokens = settle
+	if dim == "unavailable" {
+		return res, capacityStoreUnavailableError()
+	}
 	if !allowed {
 		return res, &domain.GatewayError{
 			StatusCode:    http.StatusTooManyRequests,
@@ -1168,7 +1180,7 @@ func (d *DynamicPriorityLimiter) acquireRatePair(
 	rpmKey, tpmKey string,
 	limitRPM, limitTPM, estTokens int,
 	bucket, ttlSec int64,
-) (allowed bool, exceededDim string, usedRPM, usedTPM int) {
+) (allowed bool, exceededDim string, usedRPM, usedTPM int, settleTokens func(int)) {
 	if d.redis != nil && d.redis.Client() != nil {
 		if ctx == nil {
 			ctx = context.Background()
@@ -1176,7 +1188,7 @@ func (d *DynamicPriorityLimiter) acquireRatePair(
 		rCtx, cancel := context.WithTimeout(ctx, d.cfg.RedisTimeout)
 		defer cancel()
 
-		res, err := d.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
+		res, err := d.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
 			return acquireWindowRateScript.Run(
 				rCtx, rdb, []string{rpmKey, tpmKey},
 				limitRPM, limitTPM, estTokens, ttlSec,
@@ -1184,8 +1196,19 @@ func (d *DynamicPriorityLimiter) acquireRatePair(
 		})
 		if err == nil {
 			if ok, dim, rVal, tVal, parsed := parseAcquireRateScriptResult(res); parsed {
-				return ok, dim, rVal, tVal
+				if !ok {
+					return false, dim, rVal, tVal, nil
+				}
+				var once sync.Once
+				return true, dim, rVal, tVal, func(actual int) {
+					once.Do(func() {
+						d.reconcileRedisRateKey(context.WithoutCancel(ctx), tpmKey, actual-estTokens, ttlSec)
+					})
+				}
 			}
+		}
+		if !d.cfg.FallbackToLocalOnOutage {
+			return false, "unavailable", 0, 0, nil
 		}
 	}
 
@@ -1194,6 +1217,16 @@ func (d *DynamicPriorityLimiter) acquireRatePair(
 	if *localStore == nil {
 		*localStore = make(map[string]*localWindowCounter)
 	}
+	if bucket > d.lastPrunedBucket {
+		for _, counters := range []map[string]*localWindowCounter{d.localPriorityUsage, d.localPTUUsage} {
+			for key, counter := range counters {
+				if counter.bucket < bucket-1 {
+					delete(counters, key)
+				}
+			}
+		}
+		d.lastPrunedBucket = bucket
+	}
 	baseKey := rpmKey
 	c := (*localStore)[baseKey]
 	if c == nil || c.bucket != bucket {
@@ -1201,14 +1234,19 @@ func (d *DynamicPriorityLimiter) acquireRatePair(
 		(*localStore)[baseKey] = c
 	}
 	if limitRPM > 0 && c.rpm+1 > limitRPM {
-		return false, "rpm", c.rpm, c.tpm
+		return false, "rpm", c.rpm, c.tpm, nil
 	}
 	if limitTPM > 0 && ((estTokens > 0 && c.tpm+estTokens > limitTPM) || (estTokens == 0 && c.tpm >= limitTPM)) {
-		return false, "tpm", c.rpm, c.tpm
+		return false, "tpm", c.rpm, c.tpm, nil
 	}
 	c.rpm++
 	c.tpm += estTokens
-	return true, "", c.rpm, c.tpm
+	var once sync.Once
+	return true, "", c.rpm, c.tpm, func(actual int) {
+		once.Do(func() {
+			d.reconcileLocalRateKey(localStore, rpmKey, actual-estTokens, bucket)
+		})
+	}
 }
 
 func (d *DynamicPriorityLimiter) reconcileRateKey(
@@ -1218,22 +1256,31 @@ func (d *DynamicPriorityLimiter) reconcileRateKey(
 	delta int,
 	bucket, ttlSec int64,
 ) {
-	if d.redis != nil && d.redis.Client() != nil {
-		if ctx == nil {
-			ctx = context.Background()
-		}
-		rCtx, cancel := context.WithTimeout(ctx, d.cfg.RedisTimeout)
-		defer cancel()
-
-		if _, err := d.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
-			return reconcileWindowTokensScript.Run(rCtx, rdb, []string{tpmKey}, delta, ttlSec).Result()
-		}); err == nil {
-			return
-		}
+	if d.reconcileRedisRateKey(ctx, tpmKey, delta, ttlSec) {
+		return
 	}
+	d.reconcileLocalRateKey(localStore, strings.Replace(tpmKey, ":tpm:", ":rpm:", 1), delta, bucket)
+}
 
-	// Derive corresponding RPM key from ":tpm:" -> ":rpm:" for local fallback map.
-	rpmKey := strings.Replace(tpmKey, ":tpm:", ":rpm:", 1)
+func (d *DynamicPriorityLimiter) reconcileRedisRateKey(ctx context.Context, tpmKey string, delta int, ttlSec int64) bool {
+	if delta == 0 {
+		return true
+	}
+	if d.redis == nil || d.redis.Client() == nil {
+		return false
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	rCtx, cancel := context.WithTimeout(ctx, d.cfg.RedisTimeout)
+	defer cancel()
+	_, err := d.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
+		return reconcileWindowTokensScript.Run(rCtx, rdb, []string{tpmKey}, delta, ttlSec).Result()
+	})
+	return err == nil
+}
+
+func (d *DynamicPriorityLimiter) reconcileLocalRateKey(localStore *map[string]*localWindowCounter, rpmKey string, delta int, bucket int64) {
 	d.localMu.Lock()
 	defer d.localMu.Unlock()
 	if *localStore == nil {
@@ -1273,6 +1320,16 @@ func parseScriptInt(v any) (int, bool) {
 		return n, err == nil
 	default:
 		return 0, false
+	}
+}
+
+func capacityStoreUnavailableError() *domain.GatewayError {
+	return &domain.GatewayError{
+		StatusCode: http.StatusServiceUnavailable,
+		Type:       domain.ErrorTypeServer,
+		Code:       "capacity_store_unavailable",
+		Message:    "Deployment capacity could not be verified",
+		Retryable:  true,
 	}
 }
 

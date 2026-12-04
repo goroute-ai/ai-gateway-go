@@ -34,6 +34,11 @@ local function cleanup_expired(zset_key, sum_key, amounts_key)
     end
 end
 
+local existing_meta = redis.call("GET", KEYS[13])
+if existing_meta and existing_meta == meta_value then
+    return {1, "OK"}
+end
+
 local scopes = {
     {tonumber(ARGV[1]) or 0, KEYS[1],  KEYS[2],  KEYS[3],  "KEY_BATCH_ENQUEUED_TOKENS_EXCEEDED"},
     {tonumber(ARGV[2]) or 0, KEYS[4],  KEYS[5],  KEYS[6],  "TEAM_BATCH_ENQUEUED_TOKENS_EXCEEDED"},
@@ -43,7 +48,7 @@ local scopes = {
 
 for _, sc in ipairs(scopes) do
     local limit, zset_key, sum_key, amounts_key, err_code = sc[1], sc[2], sc[3], sc[4], sc[5]
-    if limit > 0 and zset_key ~= "" then
+    if limit > 0 and zset_key ~= "" and not string.find(zset_key, ":absent:", 1, true) then
         cleanup_expired(zset_key, sum_key, amounts_key)
         if redis.call("HEXISTS", amounts_key, batch_id) == 1 then
             return {0, "BATCH_ENQUEUED_CONFLICT", 0, limit}
@@ -58,7 +63,7 @@ end
 local expires = now + hold_ttl
 for _, sc in ipairs(scopes) do
     local limit, zset_key, sum_key, amounts_key = sc[1], sc[2], sc[3], sc[4]
-    if limit > 0 and zset_key ~= "" then
+    if limit > 0 and zset_key ~= "" and not string.find(zset_key, ":absent:", 1, true) then
         redis.call("ZADD", zset_key, expires, batch_id)
         redis.call("INCRBY", sum_key, est_tokens)
         redis.call("HSET", amounts_key, batch_id, est_tokens)

@@ -561,7 +561,7 @@ func TestPostgres_MigrationLifecycle_0001_to_0042(t *testing.T) {
 		}
 	}
 
-	// Exercise reverse down migrations from latest (0051) down through 0022.
+	// Exercise reverse down migrations from latest (0052) down through 0022.
 	entries, err := os.ReadDir(migrationsDir)
 	if err != nil {
 		t.Fatalf("read migrations dir: %v", err)
@@ -574,10 +574,10 @@ func TestPostgres_MigrationLifecycle_0001_to_0042(t *testing.T) {
 		}
 	}
 	sort.Sort(sort.Reverse(sort.StringSlice(waveDowns)))
-	if len(waveDowns) != 30 {
-		t.Fatalf("expected 30 down migrations for 0022..0051, got %d: %v", len(waveDowns), waveDowns)
+	if len(waveDowns) != 31 {
+		t.Fatalf("expected 31 down migrations for 0022..0052, got %d: %v", len(waveDowns), waveDowns)
 	}
-	for _, tbl := range []string{"auth_invalidation_events", "auth_invalidation_cursors", "stream_accounting_sessions"} {
+	for _, tbl := range []string{"auth_invalidation_events", "auth_invalidation_cursors", "stream_accounting_sessions", "quota_recovery_operations"} {
 		var exists bool
 		if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = $1)`, tbl).Scan(&exists); err != nil || !exists {
 			t.Fatalf("expected %s table after migrations (exists=%v, err=%v)", tbl, exists, err)
