@@ -297,3 +297,26 @@ resolve conflicting bindings explicitly before retrying rollback
 2. Confirm Control Plane `/ui/` loads with strict CSP (`script-src 'self'`) and expected OIDC SSO providers under `/auth/sso/providers`.
 3. If using AWS RDS IAM via host/pod credentials, verify `auth.allow_ambient_cloud_iam: true` is set in your config.
 4. Run `make test-postgres` and `make test-e2e-strict` against staging before production rollout; see the [Testing Guide](./TESTING.md).
+
+---
+
+## 6. Budget & Quota Hardening Compatibility Flags (Issue #280)
+
+The following process-level environment variables tune the fail-closed budget and
+quota hardening introduced for Wave 2:
+
+- `GATEWAY_FINOPS_A2A_DEFAULT_RESERVE_MICROS` (default `10000`, i.e. `$0.01`):
+  conservative per-invocation reservation for unpriced A2A agents. Unattested
+  zero-cost A2A requests never strip configured budgets; they reserve this floor
+  unless `finops.attested_zero_cost_admission: deny`, in which case they are
+  rejected.
+- `GATEWAY_MAX_AUTO_END_USERS_PER_ORG` (default `10000`): caps automatic
+  `end_users` row creation per organization. Set to `0` to disable automatic
+  provisioning entirely, or a negative value for the previous unbounded behavior.
+- `GATEWAY_RATE_LIMIT_MAX_SESSIONS_PER_KEY` (default `64`): caps the number of
+  active `X-Gateway-Session-Id` values tracked per virtual key so header rotation
+  cannot evade per-session budgets.
+
+`rate_limit.enabled: false` now disables only RPM/TPM/RPD/TPD/concurrency and
+iteration enforcement. Monetary budgets configured on keys, teams, users,
+organizations, descriptors, and agents remain strictly enforced.

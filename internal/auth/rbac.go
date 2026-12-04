@@ -42,14 +42,16 @@ type RBACEngine struct {
 	repo               storage.Repository
 	redis              *storage.RedisFabric
 	cacheTTL           time.Duration
-	subCache           sync.Map // orgID -> cachedOrgSubs
-	polCache           sync.Map // orgID -> cachedOrgPolicies
-	ruleCache          sync.Map // orgID -> cachedAccessRules
-	magCache           sync.Map // orgID -> cachedSlice[*domain.ModelAccessGroup]
-	quotaPolicyCache   sync.Map // orgID -> cachedSlice[*domain.QuotaPolicy]
-	tagCache           sync.Map // orgID -> cachedSlice[*domain.Tag]
-	budgetWindowCache  sync.Map // orgID -> cachedSlice[*domain.BudgetWindowLimit]
-	endUserCache       sync.Map // orgID+"\x00"+externalID -> cachedValue[*domain.EndUser]
+	subCache           sync.Map                     // orgID -> cachedOrgSubs
+	polCache           sync.Map                     // orgID -> cachedOrgPolicies
+	ruleCache          sync.Map                     // orgID -> cachedAccessRules
+	magCache           sync.Map                     // orgID -> cachedSlice[*domain.ModelAccessGroup]
+	quotaPolicyCache   sync.Map                     // orgID -> cachedSlice[*domain.QuotaPolicy]
+	tagCache           sync.Map                     // orgID -> cachedSlice[*domain.Tag]
+	budgetWindowCache  sync.Map                     // orgID -> cachedSlice[*domain.BudgetWindowLimit]
+	endUserCache       map[string]endUserCacheEntry // orgID+"\x00"+externalID -> cached EndUser (bounded LRU)
+	endUserCacheOrder  []string
+	endUserCacheMu     sync.Mutex
 	cacheFlight        singleflight.Group
 	invalidationMu     sync.Mutex
 	invalidationCancel context.CancelFunc
@@ -60,16 +62,71 @@ type cachedSlice[T any] struct {
 	expiresAt time.Time
 }
 
-type cachedValue[T any] struct {
-	val       T
+// maxEndUserCacheEntries bounds the per-process EndUser L1 cache so unbounded
+// client-asserted end_user identifiers cannot exhaust memory.
+const maxEndUserCacheEntries = 10_000
+
+type endUserCacheEntry struct {
+	val       *domain.EndUser
 	expiresAt time.Time
+}
+
+// getEndUserCache returns a live cached EndUser and evicts it when expired.
+func (e *RBACEngine) getEndUserCache(key string, now time.Time) (*domain.EndUser, bool) {
+	e.endUserCacheMu.Lock()
+	defer e.endUserCacheMu.Unlock()
+	entry, ok := e.endUserCache[key]
+	if !ok {
+		return nil, false
+	}
+	if !now.Before(entry.expiresAt) {
+		delete(e.endUserCache, key)
+		e.removeEndUserOrderLocked(key)
+		return nil, false
+	}
+	return entry.val, true
+}
+
+// setEndUserCache stores an EndUser and evicts the oldest entries past the bound.
+func (e *RBACEngine) setEndUserCache(key string, eu *domain.EndUser, expiresAt time.Time) {
+	e.endUserCacheMu.Lock()
+	defer e.endUserCacheMu.Unlock()
+	if e.endUserCache == nil {
+		e.endUserCache = make(map[string]endUserCacheEntry)
+	}
+	if _, exists := e.endUserCache[key]; !exists {
+		e.endUserCacheOrder = append(e.endUserCacheOrder, key)
+	}
+	e.endUserCache[key] = endUserCacheEntry{val: eu, expiresAt: expiresAt}
+	for len(e.endUserCacheOrder) > maxEndUserCacheEntries {
+		oldest := e.endUserCacheOrder[0]
+		e.endUserCacheOrder = e.endUserCacheOrder[1:]
+		delete(e.endUserCache, oldest)
+	}
+}
+
+func (e *RBACEngine) deleteEndUserCache(key string) {
+	e.endUserCacheMu.Lock()
+	defer e.endUserCacheMu.Unlock()
+	delete(e.endUserCache, key)
+	e.removeEndUserOrderLocked(key)
+}
+
+func (e *RBACEngine) removeEndUserOrderLocked(key string) {
+	for i, k := range e.endUserCacheOrder {
+		if k == key {
+			e.endUserCacheOrder = append(e.endUserCacheOrder[:i], e.endUserCacheOrder[i+1:]...)
+			return
+		}
+	}
 }
 
 // NewRBACEngine creates an RBACEngine backed by repo with a 15-second local policy cache TTL.
 func NewRBACEngine(repo storage.Repository) *RBACEngine {
 	return &RBACEngine{
-		repo:     repo,
-		cacheTTL: 15 * time.Second,
+		repo:         repo,
+		cacheTTL:     15 * time.Second,
+		endUserCache: make(map[string]endUserCacheEntry),
 	}
 }
 
@@ -158,7 +215,7 @@ func (e *RBACEngine) HandleInvalidation(ev storage.InvalidationEvent) {
 		e.budgetWindowCache.Delete(ev.OrgID)
 	case "rbac_enduser":
 		if ev.EntityID != "" {
-			e.endUserCache.Delete(ev.OrgID + "\x00" + ev.EntityID)
+			e.deleteEndUserCache(ev.OrgID + "\x00" + ev.EntityID)
 		}
 	}
 }
@@ -1127,12 +1184,8 @@ func (e *RBACEngine) GetOrCreateCachedEndUser(ctx context.Context, orgID, extern
 	externalID = strings.TrimSpace(externalID)
 	cacheKey := orgID + "\x00" + externalID
 	now := time.Now().UTC()
-	if val, hit := e.endUserCache.Load(cacheKey); hit {
-		entry := val.(cachedValue[*domain.EndUser])
-		if now.Before(entry.expiresAt) {
-			return entry.val, nil
-		}
-		e.endUserCache.Delete(cacheKey)
+	if entry, hit := e.getEndUserCache(cacheKey, now); hit {
+		return entry, nil
 	}
 	v, err, _ := e.cacheFlight.Do("eu:"+cacheKey, func() (any, error) {
 		eu, err := euRepo.GetOrCreateEndUser(ctx, orgID, externalID)
@@ -1140,10 +1193,7 @@ func (e *RBACEngine) GetOrCreateCachedEndUser(ctx context.Context, orgID, extern
 			return nil, err
 		}
 		if eu != nil {
-			e.endUserCache.Store(cacheKey, cachedValue[*domain.EndUser]{
-				val:       eu,
-				expiresAt: time.Now().UTC().Add(e.cacheTTL),
-			})
+			e.setEndUserCache(cacheKey, eu, time.Now().UTC().Add(e.cacheTTL))
 		}
 		return eu, nil
 	})
@@ -1159,7 +1209,7 @@ func (e *RBACEngine) InvalidateEndUser(ctx context.Context, orgID, externalID st
 	if e == nil || orgID == "" || externalID == "" {
 		return
 	}
-	e.endUserCache.Delete(orgID + "\x00" + strings.TrimSpace(externalID))
+	e.deleteEndUserCache(orgID + "\x00" + strings.TrimSpace(externalID))
 	if e.redis != nil {
 		e.redis.PublishInvalidation(ctx, storage.InvalidationEvent{
 			Type:     "rbac_enduser",
