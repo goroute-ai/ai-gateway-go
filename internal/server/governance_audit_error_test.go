@@ -4,12 +4,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"log/slog"
 	"strings"
 	"testing"
 
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/guardrails"
+	"github.com/goroute-ai/ai-gateway-go/internal/logger"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 )
 
@@ -19,9 +19,9 @@ func TestGovernanceAuditPersistenceFailureIsLoggedAndMetered(t *testing.T) {
 		return errors.New("synthetic audit persistence failure")
 	})
 	var logBuf bytes.Buffer
-	prev := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, nil)))
-	defer slog.SetDefault(prev)
+	prev := logger.Default()
+	logger.SetGlobal(logger.New(logger.Config{Level: "debug", Format: "text", Output: &logBuf}))
+	defer logger.SetGlobal(prev)
 
 	srv := &GatewayServer{repo: repo}
 	srv.recordGuardrailAuditHook(context.Background(), domain.GuardrailHookPreCall, guardrails.PipelineRequestContext{
@@ -35,7 +35,7 @@ func TestGovernanceAuditPersistenceFailureIsLoggedAndMetered(t *testing.T) {
 	})
 
 	logged := logBuf.String()
-	if !strings.Contains(logged, "audit persistence or durable SIEM enqueue failed") {
+	if !strings.Contains(logged, "Audit persistence or durable SIEM enqueue failed") {
 		t.Fatalf("expected surfaced audit persistence error, got: %s", logged)
 	}
 	if !strings.Contains(logged, "synthetic audit persistence failure") {

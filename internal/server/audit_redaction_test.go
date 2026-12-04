@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"log/slog"
 	"net/url"
 	"strings"
 	"testing"
@@ -150,9 +149,9 @@ func TestSIEMWebhookConfigValidationAndFailureLogSanitization(t *testing.T) {
 
 	// 3. SIEM sink delivery failure log scrubs BOTH s.url and *url.Error!
 	var logBuf bytes.Buffer
-	prev := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, nil)))
-	defer slog.SetDefault(prev)
+	prev := logger.Default()
+	logger.SetGlobal(logger.New(logger.Config{Level: "debug", Format: "text", Output: &logBuf}))
+	defer logger.SetGlobal(prev)
 
 	netPol, err := network.NewPolicy(config.OutboundSSRFConfig{AllowPrivateNetworks: true, AllowInsecureHTTP: true})
 	if err != nil {
