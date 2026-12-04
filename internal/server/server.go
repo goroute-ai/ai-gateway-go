@@ -1946,6 +1946,7 @@ func (s *GatewayServer) StartWorkers(ctx context.Context) {
 		s.limiter.StartQuotaRecovery(ctx)
 	}
 	s.spendWorker.Start(ctx)
+	s.startLedgerRetentionPruner(ctx)
 	go s.streamAccountingRecoveryLoop(ctx)
 	if s.cfg.Health.IsProbeEnabled() {
 		s.healthMon.Start(ctx)

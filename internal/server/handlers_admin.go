@@ -2633,9 +2633,14 @@ func (s *GatewayServer) handleAdminSpendSummary(w http.ResponseWriter, r *http.R
 		return
 	}
 	_ = s.spendWorker.FlushNow(r.Context())
+	window, err := s.spendSummaryWindow(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	if teamID != "" {
 		if tsRepo, ok := s.repo.(storage.TeamSpendRepository); ok && tsRepo != nil {
-			sum, err := tsRepo.GetTeamSpendSummary(r.Context(), orgID, teamID)
+			sum, err := tsRepo.GetTeamSpendSummary(r.Context(), orgID, teamID, window)
 			if err != nil {
 				domain.WriteHTTPError(w, err)
 				return
@@ -2651,12 +2656,37 @@ func (s *GatewayServer) handleAdminSpendSummary(w http.ResponseWriter, r *http.R
 		writeJSON(w, http.StatusOK, summarizeSpendEventsForTeam(logs, teamID))
 		return
 	}
-	sum, err := s.repo.GetSpendSummary(r.Context(), orgID)
+	sum, err := s.repo.GetSpendSummary(r.Context(), orgID, window)
 	if err != nil {
 		domain.WriteHTTPError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, sum)
+}
+
+// spendSummaryWindow parses optional RFC 3339 start/end query parameters and
+// clamps the range to finops.max_summary_window_days.
+func (s *GatewayServer) spendSummaryWindow(r *http.Request) (storage.SpendSummaryWindow, error) {
+	var window storage.SpendSummaryWindow
+	if raw := strings.TrimSpace(r.URL.Query().Get("start")); raw != "" {
+		start, err := time.Parse(time.RFC3339, raw)
+		if err != nil {
+			return storage.SpendSummaryWindow{}, errors.New("invalid start query parameter: must be RFC 3339")
+		}
+		window.Start = start
+	}
+	if raw := strings.TrimSpace(r.URL.Query().Get("end")); raw != "" {
+		end, err := time.Parse(time.RFC3339, raw)
+		if err != nil {
+			return storage.SpendSummaryWindow{}, errors.New("invalid end query parameter: must be RFC 3339")
+		}
+		window.End = end
+	}
+	maxDays := 0
+	if s.cfg != nil {
+		maxDays = s.cfg.FinOps.MaxSummaryWindowDays
+	}
+	return storage.NormalizeSpendSummaryWindow(window, maxDays, time.Now().UTC())
 }
 
 func summarizeSpendEventsForTeam(events []domain.SpendEvent, teamID string) *storage.SpendSummary {

@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
@@ -296,8 +297,15 @@ type TeamMembershipBulkSyncRepository interface {
 
 // TeamSpendRepository is an optional extension of Repository for team-scoped FinOps spend queries.
 type TeamSpendRepository interface {
-	GetTeamSpendSummary(ctx context.Context, orgID, teamID string) (*SpendSummary, error)
+	GetTeamSpendSummary(ctx context.Context, orgID, teamID string, windows ...SpendSummaryWindow) (*SpendSummary, error)
 	ListTeamSpendLogs(ctx context.Context, orgID, teamID string, limit int) ([]domain.SpendEvent, error)
+}
+
+// LedgerRetentionRepository prunes aged spend and audit detail rows in bounded
+// batches. Implementations must be safe for concurrent replicas to call.
+type LedgerRetentionRepository interface {
+	PruneSpendLogsBefore(ctx context.Context, before time.Time, limit int) (int64, error)
+	PruneAuditLogsBefore(ctx context.Context, before time.Time, limit int) (int64, error)
 }
 
 // GlobalModelNameLookup is an optional indexed lookup for hot inference paths.
@@ -343,6 +351,45 @@ type GlobalModelPricingSummaryMetrics interface {
 // fallback queries that occur when the in-memory projection has no value.
 type PostgresLookupMetrics interface {
 	LookupQueryStats() (subscriptionQueries, emptySubscriptionQueries, guardrailQueries, missingGuardrailQueries uint64)
+}
+
+// SpendSummary window defaults. Summaries are bounded to prevent all-time
+// table scans; explicit windows are clamped to the configured maximum.
+const (
+	DefaultSpendSummaryWindowDays    = 30
+	DefaultMaxSpendSummaryWindowDays = 90
+)
+
+// SpendSummaryWindow is the [Start, End] ledger range for a bounded spend
+// summary. A zero window defaults to the last 30 days ending now.
+type SpendSummaryWindow struct {
+	Start time.Time
+	End   time.Time
+}
+
+// NormalizeSpendSummaryWindow fills omitted bounds, rejects inverted ranges, and
+// clamps the range to maxDays. maxDays <= 0 uses the package default.
+func NormalizeSpendSummaryWindow(window SpendSummaryWindow, maxDays int, now time.Time) (SpendSummaryWindow, error) {
+	if maxDays <= 0 {
+		maxDays = DefaultMaxSpendSummaryWindowDays
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	if window.End.IsZero() {
+		window.End = now.UTC()
+	}
+	if window.Start.IsZero() {
+		window.Start = window.End.AddDate(0, 0, -DefaultSpendSummaryWindowDays)
+	}
+	if window.Start.After(window.End) {
+		return SpendSummaryWindow{}, fmt.Errorf("invalid spend summary window: start %s is after end %s", window.Start.Format(time.RFC3339), window.End.Format(time.RFC3339))
+	}
+	maxWindow := time.Duration(maxDays) * 24 * time.Hour
+	if window.End.Sub(window.Start) > maxWindow {
+		window.Start = window.End.Add(-maxWindow)
+	}
+	return window, nil
 }
 
 // SpendSummary aggregates financial metrics per organization, team, model, or provider.
@@ -562,7 +609,7 @@ type SpendRepository interface {
 	MarkSpendEventDelivered(ctx context.Context, id string) error
 	RetrySpendEvent(ctx context.Context, id string, cause error, retryAt time.Time, maxAttempts int) error
 	RecordSpendBatch(ctx context.Context, events []domain.SpendEvent) error
-	GetSpendSummary(ctx context.Context, orgID string) (*SpendSummary, error)
+	GetSpendSummary(ctx context.Context, orgID string, windows ...SpendSummaryWindow) (*SpendSummary, error)
 	ListSpendLogs(ctx context.Context, orgID string, limit int) ([]domain.SpendEvent, error)
 	ResetExpiredBudgets(ctx context.Context, now time.Time) (int, error)
 	RecordAuditLog(ctx context.Context, log *domain.AuditLog) error

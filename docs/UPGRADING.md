@@ -1,6 +1,6 @@
 # GoRoute AI Gateway — Upgrade & Rollback Guide
 
-This guide covers safe zero-downtime upgrades, schema migration lifecycle (`55` ordered files numbered `0001`–`0056`; prefix `0009` unused), and rollback precautions for GoRoute AI Gateway **`v0.3.4`+**.
+This guide covers safe zero-downtime upgrades, schema migration lifecycle (`56` ordered forward migrations numbered `0001`–`0057`; prefix `0009` unused), and rollback precautions for GoRoute AI Gateway **`v0.3.4`+**.
 
 > [!IMPORTANT]
 > Always back up your PostgreSQL database before running schema migrations, and upgrade gateway replicas in lockstep with schema migrations.
@@ -67,6 +67,13 @@ This guide covers safe zero-downtime upgrades, schema migration lifecycle (`55` 
 
 12. **Enforced Agentic Tool-Loop Spend Caps (Issue #283)**
     - `orchestrator.max_spend_micros` (`GATEWAY_ORCHESTRATOR_MAX_SPEND_MICROS`, default `0` = unlimited) is now enforced by the server-side MCP tool loop. When positive, the gateway accounts every LLM turn and every resolved MCP tool call in integer micro-dollars, aborts before dispatching a tool that would exceed the cap, and returns `429 orchestrator_spend_budget_exceeded`. Enabling the cap requires verified or custom pricing for the winning model; otherwise the loop fails closed with `503 orchestrator_pricing_unavailable` rather than charging zero. No migration is required.
+
+13. **Pricing Uniqueness, Ledger Retention & Bounded Summaries (Issue #259)**
+    - Migration `0057_pricing_uniqueness_and_ledger_indexes.up.sql` deduplicates any historical `(global_model_id, pricing_version)` rows deterministically, then adds `uq_model_pricing_history_model_version`, plus retention/range indexes on `spend_logs` and `audit_logs`. The down migration drops exactly those objects. No table rewrite or downtime is required beyond the one-time deduplication scan.
+    - `UpdateModelPricing` and `UpdateCatalogueModel` now lock the `global_models` row (`SELECT ... FOR UPDATE`) before incrementing `pricing_version`, so concurrent writers serialize instead of losing updates or creating duplicate history versions.
+    - Spend and audit retention are configurable: `finops.spend_log_retention_days` (default `90`), `audit.retention_days` (default `365`), and `finops.max_summary_window_days` (default `90`). Set a retention value to `0` to disable pruning for compliance environments that require indefinite retention. Pruning runs in bounded batches (at most `5000` rows per source per tick) under a PostgreSQL advisory lock, so replicas do not contend or generate unbounded WAL.
+    - `GET /admin/v1/spend/summary` now accepts optional RFC 3339 `start` and `end` query parameters. When omitted, it summarizes the last `30` days; ranges are clamped to `finops.max_summary_window_days`. This bounds previously unbounded all-time scans.
+    - Very large clusters that need cheaper mass deletion can replace batched pruning with declarative monthly range partitioning on `spend_logs(created_at)` and `audit_logs(created_at)` as an optional maintenance-window migration. The bundled batched pruner remains the default.
 
 ---
 

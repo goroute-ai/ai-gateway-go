@@ -301,7 +301,15 @@ func (r *MemoryRepository) RecordSpendBatch(ctx context.Context, events []domain
 	return nil
 }
 
-func (r *MemoryRepository) GetSpendSummary(ctx context.Context, orgID string) (*SpendSummary, error) {
+func (r *MemoryRepository) GetSpendSummary(ctx context.Context, orgID string, windows ...SpendSummaryWindow) (*SpendSummary, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	window, err := NormalizeSpendSummaryWindow(firstSpendSummaryWindow(windows), DefaultMaxSpendSummaryWindowDays, now)
+	if err != nil {
+		return nil, err
+	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	sum := &SpendSummary{
@@ -313,6 +321,9 @@ func (r *MemoryRepository) GetSpendSummary(ctx context.Context, orgID string) (*
 	}
 	for _, ev := range r.spendLogs {
 		if orgID != "" && ev.OrgID != orgID {
+			continue
+		}
+		if !spendEventInWindow(ev, window, now) {
 			continue
 		}
 		sum.TotalRequests++
@@ -358,7 +369,15 @@ func (r *MemoryRepository) ListSpendLogs(ctx context.Context, orgID string, limi
 	return out, nil
 }
 
-func (r *MemoryRepository) GetTeamSpendSummary(ctx context.Context, orgID, teamID string) (*SpendSummary, error) {
+func (r *MemoryRepository) GetTeamSpendSummary(ctx context.Context, orgID, teamID string, windows ...SpendSummaryWindow) (*SpendSummary, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	window, err := NormalizeSpendSummaryWindow(firstSpendSummaryWindow(windows), DefaultMaxSpendSummaryWindowDays, now)
+	if err != nil {
+		return nil, err
+	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	sum := &SpendSummary{
@@ -373,6 +392,9 @@ func (r *MemoryRepository) GetTeamSpendSummary(ctx context.Context, orgID, teamI
 			continue
 		}
 		if ev.TeamID != teamID {
+			continue
+		}
+		if !spendEventInWindow(ev, window, now) {
 			continue
 		}
 		sum.TotalRequests++
@@ -640,4 +662,77 @@ func (r *MemoryRepository) ListAuditLogsFiltered(_ context.Context, filter domai
 		nextCursor = encodeAuditLogCursor(last.CreatedAt, last.ID)
 	}
 	return matched, nextCursor, nil
+}
+
+// firstSpendSummaryWindow returns the optional caller-supplied window, if any.
+func firstSpendSummaryWindow(windows []SpendSummaryWindow) SpendSummaryWindow {
+	if len(windows) == 0 {
+		return SpendSummaryWindow{}
+	}
+	return windows[0]
+}
+
+// spendEventInWindow reports whether an event falls in the normalized window.
+// Zero timestamps are treated as "now" for legacy in-memory fixtures.
+func spendEventInWindow(ev domain.SpendEvent, window SpendSummaryWindow, now time.Time) bool {
+	created := ev.CreatedAt
+	if created.IsZero() {
+		created = now
+	}
+	return !created.Before(window.Start) && !created.After(window.End)
+}
+
+// PruneSpendLogsBefore deletes at most limit spend-log rows older than before.
+func (r *MemoryRepository) PruneSpendLogsBefore(ctx context.Context, before time.Time, limit int) (int64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	if limit <= 0 {
+		limit = 5000
+	}
+	cutoff := before.UTC()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.spendLogs) == 0 {
+		return 0, nil
+	}
+	kept := make([]domain.SpendEvent, 0, len(r.spendLogs))
+	var pruned int64
+	for _, ev := range r.spendLogs {
+		if pruned < int64(limit) && ev.CreatedAt.Before(cutoff) {
+			delete(r.spendLogIDs, ev.ID)
+			pruned++
+			continue
+		}
+		kept = append(kept, ev)
+	}
+	r.spendLogs = kept
+	return pruned, nil
+}
+
+// PruneAuditLogsBefore deletes at most limit audit-log rows older than before.
+func (r *MemoryRepository) PruneAuditLogsBefore(ctx context.Context, before time.Time, limit int) (int64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	if limit <= 0 {
+		limit = 5000
+	}
+	cutoff := before.UTC()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.auditLogs) == 0 {
+		return 0, nil
+	}
+	kept := make([]*domain.AuditLog, 0, len(r.auditLogs))
+	var pruned int64
+	for _, log := range r.auditLogs {
+		if pruned < int64(limit) && log != nil && log.CreatedAt.Before(cutoff) {
+			pruned++
+			continue
+		}
+		kept = append(kept, log)
+	}
+	r.auditLogs = kept
+	return pruned, nil
 }

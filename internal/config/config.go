@@ -592,9 +592,10 @@ type ExternalAuthorizerConfig struct {
 	HMACSecret string        `yaml:"hmac_secret,omitempty"` // Optional secret for X-GoRoute-Signature-256 (supports os.environ/...)
 }
 
-// AuditConfig configures administrative audit logging and optional SIEM export.
+// AuditConfig configures administrative audit logging, retention, and optional SIEM export.
 type AuditConfig struct {
-	SIEMWebhook AuditSIEMWebhookConfig `yaml:"siem_webhook,omitempty"`
+	RetentionDays int                    `yaml:"retention_days,omitempty"` // 0 disables pruning
+	SIEMWebhook   AuditSIEMWebhookConfig `yaml:"siem_webhook,omitempty"`
 }
 
 // AuditSIEMWebhookConfig configures async batched SIEM webhook delivery for audit records.
@@ -791,6 +792,8 @@ type FinOpsConfig struct {
 	SoftBudgetCooldownSec     int           `yaml:"soft_budget_cooldown_sec,omitempty"`
 	BudgetExceededThrottlePct float64       `yaml:"budget_exceeded_throttle_pct,omitempty"`
 	AttestedZeroCostAdmission string        `yaml:"attested_zero_cost_admission,omitempty"` // "allow" (default) or "deny"
+	SpendLogRetentionDays     int           `yaml:"spend_log_retention_days,omitempty"`     // 0 disables pruning
+	MaxSummaryWindowDays      int           `yaml:"max_summary_window_days,omitempty"`
 }
 
 // BatchConfig configures durable leased asynchronous batch workers (issue #250).
@@ -949,6 +952,9 @@ func Default() *Config {
 			QuotaRecoveryMode:   "multi_stage",
 			RedisTimeout:        50 * time.Millisecond,
 		},
+		Audit: AuditConfig{
+			RetentionDays: 365,
+		},
 		FinOps: FinOpsConfig{
 			ChannelBufferSize:         16384,
 			BatchSize:                 250,
@@ -957,6 +963,8 @@ func Default() *Config {
 			SoftBudgetCooldownSec:     3600,
 			BudgetExceededThrottlePct: 0.10,
 			AttestedZeroCostAdmission: "allow",
+			SpendLogRetentionDays:     90,
+			MaxSummaryWindowDays:      90,
 		},
 		Batch: BatchConfig{
 			DurableWorkers:      true,
@@ -1439,7 +1447,8 @@ func (c *Config) applyObservabilityAndHealthEnvOverrides() {
 	c.envBool("GATEWAY_OTEL_LOGS_ENABLED", &c.OTel.Logs.Enabled)
 	envTrimStr("GATEWAY_OTEL_LOGS_ENDPOINT", &c.OTel.Logs.Endpoint)
 
-	// Audit SIEM webhook env overrides.
+	// Audit retention and SIEM webhook env overrides.
+	c.envInt("GATEWAY_AUDIT_RETENTION_DAYS", &c.Audit.RetentionDays)
 	c.envBool("GATEWAY_AUDIT_SIEM_ENABLED", &c.Audit.SIEMWebhook.Enabled)
 	envTrimStr("GATEWAY_AUDIT_SIEM_URL", &c.Audit.SIEMWebhook.URL)
 	envStr("GATEWAY_AUDIT_SIEM_SECRET", &c.Audit.SIEMWebhook.Secret)
@@ -1567,6 +1576,8 @@ func (c *Config) applyFinOpsAndProtocolEnvOverrides() {
 	c.envInt("GATEWAY_FINOPS_SOFT_BUDGET_COOLDOWN_SEC", &c.FinOps.SoftBudgetCooldownSec)
 	c.envFloat("GATEWAY_FINOPS_BUDGET_EXCEEDED_THROTTLE_PCT", &c.FinOps.BudgetExceededThrottlePct)
 	envTrimStr("GATEWAY_FINOPS_ATTESTED_ZERO_COST_ADMISSION", &c.FinOps.AttestedZeroCostAdmission)
+	c.envInt("GATEWAY_FINOPS_SPEND_LOG_RETENTION_DAYS", &c.FinOps.SpendLogRetentionDays)
+	c.envInt("GATEWAY_FINOPS_MAX_SUMMARY_WINDOW_DAYS", &c.FinOps.MaxSummaryWindowDays)
 	c.envBool("GATEWAY_SECURITY_SSRF_ALLOW_PRIVATE", &c.Security.Network.OutboundSSRF.AllowPrivateNetworks)
 	if v := os.Getenv("GATEWAY_SECURITY_SSRF_ALLOWED_PRIVATE_CIDRS"); v != "" {
 		if cidrs := splitTrimCSV(v); len(cidrs) > 0 {
@@ -1976,6 +1987,18 @@ func (c *Config) validateFinOpsAndTracing() error {
 		c.FinOps.AttestedZeroCostAdmission = zeroCostMode
 	default:
 		return fmt.Errorf("invalid finops.attested_zero_cost_admission %q: must be allow or deny", c.FinOps.AttestedZeroCostAdmission)
+	}
+	if c.FinOps.SpendLogRetentionDays < 0 {
+		return fmt.Errorf("invalid finops.spend_log_retention_days: %d (must be >= 0; 0 disables pruning)", c.FinOps.SpendLogRetentionDays)
+	}
+	if c.FinOps.MaxSummaryWindowDays < 0 {
+		return fmt.Errorf("invalid finops.max_summary_window_days: %d (must be >= 0)", c.FinOps.MaxSummaryWindowDays)
+	}
+	if c.FinOps.MaxSummaryWindowDays == 0 {
+		c.FinOps.MaxSummaryWindowDays = 90
+	}
+	if c.Audit.RetentionDays < 0 {
+		return fmt.Errorf("invalid audit.retention_days: %d (must be >= 0; 0 disables pruning)", c.Audit.RetentionDays)
 	}
 
 	// Merge silent deprecated `tracing:` YAML alias into `otel:` when `otel:` fields are unset.
