@@ -31,6 +31,7 @@ type Config struct {
 	Router     RouterConfig     `yaml:"router"`
 	RateLimit  RateLimitConfig  `yaml:"rate_limit"`
 	FinOps     FinOpsConfig     `yaml:"finops"`
+	Batch      BatchConfig      `yaml:"batch,omitempty"`
 	Discovery  DiscoveryConfig  `yaml:"discovery"`
 	Cache      CacheConfig      `yaml:"cache"`
 	Guardrails GuardrailsConfig `yaml:"guardrails"`
@@ -701,6 +702,16 @@ type FinOpsConfig struct {
 	AttestedZeroCostAdmission string        `yaml:"attested_zero_cost_admission,omitempty"` // "allow" (default) or "deny"
 }
 
+// BatchConfig configures durable leased asynchronous batch workers (issue #250).
+type BatchConfig struct {
+	DurableWorkers                bool          `yaml:"durable_workers"`
+	WorkerCount                   int           `yaml:"worker_count"`
+	MaxConcurrentPerOrg           int           `yaml:"max_concurrent_per_org"`
+	LeaseDuration                 time.Duration `yaml:"lease_duration"`
+	MaxOutputBytes                int64         `yaml:"max_output_bytes"`
+	AllowLocalStorageMultiReplica bool          `yaml:"allow_local_storage_multi_replica"`
+}
+
 // DiscoveryConfig configures background model lifecycle and pricing discovery polling.
 type DiscoveryConfig struct {
 	Enabled      bool          `yaml:"enabled"`
@@ -841,6 +852,13 @@ func Default() *Config {
 			SoftBudgetCooldownSec:     3600,
 			BudgetExceededThrottlePct: 0.10,
 			AttestedZeroCostAdmission: "allow",
+		},
+		Batch: BatchConfig{
+			DurableWorkers:      true,
+			WorkerCount:         4,
+			MaxConcurrentPerOrg: 2,
+			LeaseDuration:       60 * time.Second,
+			MaxOutputBytes:      128 << 20, // 128 MiB streamed to disk; never buffered in RAM.
 		},
 		Discovery: DiscoveryConfig{
 			Enabled:      true,
@@ -1108,6 +1126,12 @@ func (c *Config) applyServerAndStorageEnvOverrides() {
 	envTrimStr("GATEWAY_FILE_STORAGE_DIR", &c.Server.FileStorageDir)
 	envInt64("GATEWAY_MAX_FILE_STORAGE_BYTES_PER_ORG", &c.Server.MaxFileStorageBytesPerOrg)
 	envInt("GATEWAY_MAX_CONCURRENT_FILE_UPLOADS", &c.Server.MaxConcurrentFileUploads)
+	envBool("GATEWAY_BATCH_DURABLE_WORKERS", &c.Batch.DurableWorkers)
+	envInt("GATEWAY_BATCH_WORKER_COUNT", &c.Batch.WorkerCount)
+	envInt("GATEWAY_BATCH_MAX_CONCURRENT_PER_ORG", &c.Batch.MaxConcurrentPerOrg)
+	envDuration("GATEWAY_BATCH_LEASE_DURATION", &c.Batch.LeaseDuration)
+	envInt64("GATEWAY_BATCH_MAX_OUTPUT_BYTES", &c.Batch.MaxOutputBytes)
+	envBool("GATEWAY_BATCH_ALLOW_LOCAL_STORAGE_MULTI_REPLICA", &c.Batch.AllowLocalStorageMultiReplica)
 
 	envStr("GATEWAY_LOG_LEVEL", &c.Logging.Level)
 	if v := os.Getenv("GATEWAY_LOG_FORMAT"); v != "" {
@@ -1394,6 +1418,38 @@ func (c *Config) validateStorage() error {
 	return nil
 }
 
+// validateBatch normalizes durable batch worker defaults and enforces the
+// multi-replica shared-storage requirement for durable leased workers.
+func (c *Config) validateBatch() error {
+	if c.Batch.WorkerCount <= 0 {
+		c.Batch.WorkerCount = 4
+	}
+	if c.Batch.WorkerCount > 64 {
+		c.Batch.WorkerCount = 64
+	}
+	if c.Batch.MaxConcurrentPerOrg < 0 {
+		return fmt.Errorf("invalid batch.max_concurrent_per_org: %d", c.Batch.MaxConcurrentPerOrg)
+	}
+	if c.Batch.MaxConcurrentPerOrg == 0 {
+		c.Batch.MaxConcurrentPerOrg = 2
+	}
+	if c.Batch.LeaseDuration <= 0 {
+		c.Batch.LeaseDuration = 60 * time.Second
+	}
+	if c.Batch.LeaseDuration < time.Second {
+		c.Batch.LeaseDuration = time.Second
+	}
+	if c.Batch.MaxOutputBytes <= 0 {
+		c.Batch.MaxOutputBytes = 128 << 20
+	}
+	if c.Batch.DurableWorkers && c.Storage.Mode == "postgres" && c.isNonDevEnvironment() {
+		if strings.TrimSpace(c.Server.FileStorageDir) == "" && !c.Batch.AllowLocalStorageMultiReplica {
+			return fmt.Errorf("security violation: batch.durable_workers in %q requires server.file_storage_dir on shared RWX storage (or an object-store backend); set batch.allow_local_storage_multi_replica=true only for a single-replica deployment", c.effectiveEnvironment())
+		}
+	}
+	return nil
+}
+
 // pgx uses a custom certificate-chain verifier for verify-ca.
 func verifiesPostgresTLS(cfg *tls.Config) bool {
 	return cfg != nil && (!cfg.InsecureSkipVerify || cfg.VerifyPeerCertificate != nil)
@@ -1415,6 +1471,7 @@ func (c *Config) Validate() error {
 		c.validateRouterAndModelList,
 		c.validateFinOpsAndTracing,
 		c.validateServer,
+		c.validateBatch,
 		c.validateAuth,
 		c.validateNetworkSecurity,
 		c.validateMCPAndA2A,

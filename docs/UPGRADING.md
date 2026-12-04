@@ -31,6 +31,13 @@ This guide covers safe zero-downtime upgrades, schema migration lifecycle (`49` 
    - Apply migration `0052_quota_reservation_recovery` before starting the new binaries. It stores pending admission compensation plans so interrupted operations can be recovered after restart.
    - Budget admissions and spend updates consult the most recently committed reset to select the Redis spend epoch. Older counters age out independently. Complete the gateway rollout before relying on epoch isolation across replicas.
 
+7. **Durable leased batch workers (migration `0056`)**
+   - Migration `0056_batch_job_leases.up.sql` is strictly additive: it adds `lease_owner`, `lease_until`, `attempt_count`, `checkpoint_line`, and `last_error` to `batches` plus a partial claim index. No backfill or downtime is required, and the down migration drops exactly those additions.
+   - `batch.durable_workers` defaults to `true`. Each replica runs a bounded worker pool (`batch.worker_count`, default `4`) that claims expired or validating batches with `FOR UPDATE SKIP LOCKED`, renews leases every third of `batch.lease_duration`, and enforces `batch.max_concurrent_per_org`. Restarting or SIGKILLing a replica no longer abandons `in_progress` batches: another replica reclaims them after the lease expires.
+   - Batch JSONL output is now streamed to a per-attempt temporary file and atomically renamed, bounded by `batch.max_output_bytes` (default `128 MiB`) instead of a `512 MiB` in-memory buffer. A worker panic is isolated and marks only that batch `failed`; the gateway and other workers stay alive.
+   - Multi-replica deployments using PostgreSQL must mount shared `ReadWriteMany` storage at `server.file_storage_dir` (Helm `filesStorage.enabled: true`) or provide an object-store backend before enabling batches. Startup rejects local-only ephemeral storage in non-development environments unless `batch.allow_local_storage_multi_replica: true` is set for a single-replica emergency override.
+   - For a one-release single-replica rollback, set `batch.durable_workers: false`. Do not use that mode in HA; it is scheduled for removal in R3.
+
 ---
 
 ## Upgrading from `v0.3.3` to `v0.3.4`

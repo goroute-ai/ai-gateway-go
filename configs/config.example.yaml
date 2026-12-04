@@ -329,6 +329,14 @@ finops:
   budget_exceeded_throttle_pct: 0.10
   attested_zero_cost_admission: "allow" # "allow" (default: admit attested $0 models even when monetary budget is exhausted while keeping RPM/TPM/concurrency active) or "deny"
 
+batch:
+  durable_workers: true       # Durable DB-backed leased batch workers (env: GATEWAY_BATCH_DURABLE_WORKERS). false is single-replica emergency rollback only.
+  worker_count: 4             # Bounded per-replica batch worker goroutines (env: GATEWAY_BATCH_WORKER_COUNT)
+  max_concurrent_per_org: 2   # Max simultaneously leased batches per organization (env: GATEWAY_BATCH_MAX_CONCURRENT_PER_ORG)
+  lease_duration: 60s         # Batch lease TTL, renewed every third (env: GATEWAY_BATCH_LEASE_DURATION)
+  max_output_bytes: 134217728 # 128 MiB streamed output cap per batch (env: GATEWAY_BATCH_MAX_OUTPUT_BYTES)
+  allow_local_storage_multi_replica: false # Set true only for single-replica deployments using ephemeral local file storage
+
 discovery:
   enabled: true
   sync_interval: 6h
