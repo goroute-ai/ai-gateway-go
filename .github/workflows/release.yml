@@ -166,6 +166,7 @@ jobs:
             dist/*.tar.gz
             dist/*.zip
             dist/*.tgz
+            dist/checksums.txt
 
       - name: Warm Go Proxy and pkg.go.dev Index
         if: ${{ github.event_name == 'push' || inputs.publish == true }}
