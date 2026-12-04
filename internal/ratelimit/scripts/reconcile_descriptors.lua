@@ -63,6 +63,16 @@ if actual_cost == nil then
 end
 local rolling_now_ms = tonumber(ARGV[9]) or 0
 local rolling_id = ARGV[10]
+if actual_cost ~= nil and actual_cost >= 0 then
+    -- Lua 5.1 formats large integers as scientific notation in tostring/concatenation.
+    -- Clamp to the 2^52 exact-integer boundary and force plain decimal rendering.
+    if actual_cost ~= actual_cost then
+        actual_cost = 0
+    elseif actual_cost > 4503599627370496 then
+        actual_cost = 4503599627370496
+    end
+    actual_cost = math.floor(actual_cost)
+end
 if rolling_now_ms <= 0 then
     local time_parts = redis.call("TIME")
     rolling_now_ms = tonumber(time_parts[1]) * 1000 + math.floor((tonumber(time_parts[2]) or 0) / 1000)
@@ -128,7 +138,7 @@ for idx = 0, count - 1 do
         local removed = redis.call("HDEL", res_amounts, request_id)
         redis.call("ZREM", res_zset, request_id)
         if removed > 0 and amt > 0 then
-            local new_sum = redis.call("DECRBY", res_sum, amt)
+            local new_sum = redis.call("DECRBY", res_sum, string.format("%.0f", amt))
             if new_sum < 0 then
                 redis.call("SET", res_sum, 0)
             end
@@ -136,13 +146,14 @@ for idx = 0, count - 1 do
         if removed > 0 and actual_cost >= 0 then
             if is_rolling == 1 then
                 if actual_cost > 0 then
-                    redis.call("ZADD", r24h_zset, "NX", rolling_now_ms, rolling_id .. ":" .. actual_cost)
+                    local rolling_cost = string.format("%.0f", actual_cost)
+                    redis.call("ZADD", r24h_zset, "NX", rolling_now_ms, rolling_id .. ":" .. rolling_cost)
                 end
                 if redis.call("EXISTS", r24h_zset) == 1 then
                     redis.call("EXPIRE", r24h_zset, 90000)
                 end
             elseif actual_cost > 0 then
-                redis.call("INCRBY", spend_key, actual_cost)
+                redis.call("INCRBY", spend_key, string.format("%.0f", actual_cost))
                 local epoch = tonumber(string.match(spend_key, ":epoch:(%d+)$") or "")
                 if epoch then
                     redis.call("EXPIREAT", spend_key, epoch + 86400)

@@ -33,9 +33,14 @@ for i = 1, 4 do
     local spend_key = KEYS[i]
     if apply_spend and has_entity_id(spend_key) then
         if actual_cost > 0 then
-            redis.call("INCRBY", spend_key, actual_cost)
+            redis.call("INCRBY", spend_key, string.format("%.0f", actual_cost))
             if string.match(spend_key, ":epoch:%d+$") and redis.call("TTL", spend_key) < 0 then
                 redis.call("EXPIRE", spend_key, 3024000)
+            end
+        elseif actual_cost < 0 then
+            local v = redis.call("INCRBY", spend_key, string.format("%.0f", actual_cost))
+            if v < 0 then
+                redis.call("SET", spend_key, 0)
             end
         end
     end
@@ -47,7 +52,7 @@ for i = 1, 4 do
             local removed = redis.call("HDEL", res_amounts, request_id)
             redis.call("ZREM", res_zset, request_id)
             if removed > 0 and amt > 0 then
-                local rem = redis.call("DECRBY", res_sum, amt)
+                local rem = redis.call("DECRBY", res_sum, string.format("%.0f", amt))
                 if rem < 0 then
                     redis.call("SET", res_sum, 0)
                 end

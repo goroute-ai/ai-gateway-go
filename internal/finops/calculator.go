@@ -137,7 +137,7 @@ func EstimateTokenCostUpperBound(gm *domain.GlobalModel, inputTokens, outputToke
 	if numerator == 0 {
 		return 0, true
 	}
-	return (numerator + 999_999) / 1_000_000, true
+	return minInt64((numerator+999_999)/1_000_000, domain.MaxSafeMicroDollars), true
 }
 
 // CalculateCostMicros computes the exact financial cost in micro-dollars ($1.00 = 1,000,000 micro-dollars)
@@ -146,6 +146,7 @@ func CalculateCostMicros(gm *domain.GlobalModel, usage domain.TokenUsage) int64 
 	if gm == nil {
 		return 0
 	}
+	usage, _ = domain.SanitizeTokenUsage(&usage)
 
 	promptTokens := int64(usage.PromptTokens)
 	if promptTokens < 0 {
@@ -197,14 +198,21 @@ func CalculateCostMicros(gm *domain.GlobalModel, usage domain.TokenUsage) int64 
 		overflow = overflow || itemOverflow
 	}
 	if overflow {
-		return maxInt64
+		return domain.MaxSafeMicroDollars
 	}
 	if numerator <= 0 {
 		return 0
 	}
 
 	// Ceiling division by 1,000,000 so non-zero token usage on paid models never rounds down to 0 micro-dollars
-	return ceilDivPositive(numerator, 1_000_000)
+	return minInt64(ceilDivPositive(numerator, 1_000_000), domain.MaxSafeMicroDollars)
+}
+
+func minInt64(a, b int64) int64 {
+	if a < b {
+		return a
+	}
+	return b
 }
 
 func maxInt64SafeUsage(value int) int64 {
@@ -224,9 +232,9 @@ func CalculateImageCostMicros(gm *domain.GlobalModel, quality string, size strin
 		return 0
 	}
 	if int64(count) > int64(^uint64(0)>>1)/unitCost {
-		return int64(^uint64(0) >> 1)
+		return domain.MaxSafeMicroDollars
 	}
-	return unitCost * int64(count)
+	return minInt64(unitCost*int64(count), domain.MaxSafeMicroDollars)
 }
 
 func imageCostPerUnit(gm *domain.GlobalModel, quality, size string) int64 {
@@ -279,9 +287,9 @@ func CalculateAudioSTTCostMicros(gm *domain.GlobalModel, durationMs int64) int64
 	}
 	// Integer ceiling division: (durationMs * ratePerSec + 999) / 1000
 	if durationMs > (maxInt64-999)/ratePerSec {
-		return maxInt64
+		return domain.MaxSafeMicroDollars
 	}
-	return ceilDivPositive(durationMs*ratePerSec, 1000)
+	return minInt64(ceilDivPositive(durationMs*ratePerSec, 1000), domain.MaxSafeMicroDollars)
 }
 
 // CalculateAudioTTSCostMicros calculates TTS cost based on character count.
@@ -296,9 +304,9 @@ func CalculateAudioTTSCostMicros(gm *domain.GlobalModel, charCount int) int64 {
 	// Integer ceiling division by 1,000: (chars * ratePer1K + 999) / 1000
 	amount := int64(charCount)
 	if amount > (maxInt64-999)/ratePer1K {
-		return maxInt64
+		return domain.MaxSafeMicroDollars
 	}
-	return ceilDivPositive(amount*ratePer1K, 1000)
+	return minInt64(ceilDivPositive(amount*ratePer1K, 1000), domain.MaxSafeMicroDollars)
 }
 
 // EstimateImageCostUpperBound computes a deterministic pre-dispatch budget bound for image generation.

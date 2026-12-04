@@ -28,6 +28,10 @@ const (
 // exceeds the configured high-watermark.
 var ErrOutboxBackpressure = errors.New("finops spend outbox backpressure limit exceeded")
 
+// ErrSpendEventIdentifierTooLong is returned when an outbox event or request ID
+// exceeds the bounded ledger identifier limit.
+var ErrSpendEventIdentifierTooLong = errors.New("finops spend event identifier exceeds 128 characters")
+
 // DeploymentSpendRecorder settles per-deployment and per-provider spend
 // alongside tenant-level FinOps accounting.
 type DeploymentSpendRecorder interface {
@@ -138,6 +142,9 @@ func (sw *SpendWorker) Record(ctx context.Context, ev domain.SpendEvent) error {
 	if ev.ID == "" {
 		ev.ID = uuid.NewString()
 	}
+	if len(ev.ID) > domain.MaxSpendEventIdentifierLen || len(ev.RequestID) > domain.MaxSpendEventIdentifierLen {
+		return ErrSpendEventIdentifierTooLong
+	}
 	if ev.CreatedAt.IsZero() {
 		ev.CreatedAt = time.Now().UTC()
 	}
@@ -147,14 +154,10 @@ func (sw *SpendWorker) Record(ctx context.Context, ev domain.SpendEvent) error {
 	}
 	sw.pendingOutboxDepth.Add(1)
 
-	if sw.limiter != nil && (ev.CostMicros > 0 || ev.RequestID != "") {
-		cost := ev.CostMicros
-		if cost < 0 {
-			cost = 0
-		}
+	if sw.limiter != nil && (ev.CostMicros != 0 || ev.RequestID != "") {
 		redisCtx, cancel := context.WithTimeout(context.Background(), defaultRedisSettleTimeout)
 		defer cancel()
-		if err := sw.limiter.RecordSpendIncrementForUserEvent(redisCtx, ev.ID, ev.RequestID, ev.VirtualKeyID, ev.TeamID, ev.UserID, ev.OrgID, cost); err != nil {
+		if err := sw.limiter.RecordSpendIncrementForUserEvent(redisCtx, ev.ID, ev.RequestID, ev.VirtualKeyID, ev.TeamID, ev.UserID, ev.OrgID, ev.CostMicros); err != nil {
 			logger.Warn("Immediate Redis spend settlement failed; outbox will retry", slog.String("component", "finops"), slog.String("event_id", ev.ID), slog.String("error", err.Error()))
 		}
 	}
@@ -370,10 +373,6 @@ func (sw *SpendWorker) process(ctx context.Context) error {
 		if sw.limiter != nil {
 			batch := make([]ratelimit.SpendIncrementEvent, len(events))
 			for i, ev := range events {
-				cost := ev.CostMicros
-				if cost < 0 {
-					cost = 0
-				}
 				batch[i] = ratelimit.SpendIncrementEvent{
 					EventID:      ev.ID,
 					RequestID:    ev.RequestID,
@@ -381,7 +380,7 @@ func (sw *SpendWorker) process(ctx context.Context) error {
 					TeamID:       ev.TeamID,
 					UserID:       ev.UserID,
 					OrgID:        ev.OrgID,
-					CostMicros:   cost,
+					CostMicros:   ev.CostMicros,
 				}
 			}
 			redisErrs = sw.limiter.RecordSpendIncrementsBatch(ctx, batch)
@@ -389,7 +388,7 @@ func (sw *SpendWorker) process(ctx context.Context) error {
 
 		deliveredIDs := make([]string, 0, len(events))
 		for i, ev := range events {
-			if sw.limiter != nil && (ev.CostMicros > 0 || ev.RequestID != "") && i < len(redisErrs) && redisErrs[i] != nil {
+			if sw.limiter != nil && (ev.CostMicros != 0 || ev.RequestID != "") && i < len(redisErrs) && redisErrs[i] != nil {
 				err := redisErrs[i]
 				if firstErr == nil {
 					firstErr = err

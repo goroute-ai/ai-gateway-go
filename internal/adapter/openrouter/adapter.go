@@ -372,6 +372,7 @@ func (a *Adapter) ChatCompletion(ctx context.Context, dep *domain.Deployment, re
 	if orResp.Usage.CompletionTokensDetails != nil && orResp.Usage.CompletionTokensDetails.ReasoningTokens != nil {
 		usage.ReasoningTokens = *orResp.Usage.CompletionTokensDetails.ReasoningTokens
 	}
+	usage, _ = domain.SanitizeTokenUsage(&usage)
 
 	return &domain.CanonicalChatResponse{
 		ID:                orResp.Id,
@@ -497,6 +498,7 @@ func (a *Adapter) StreamChatCompletion(ctx context.Context, dep *domain.Deployme
 		}
 		return onChunk(&chunk)
 	})
+	*finalUsage, _ = domain.SanitizeTokenUsage(finalUsage)
 	return finalUsage, err
 }
 

@@ -40,7 +40,7 @@ if delta ~= 0 then
     for i = 5, 8 do
         if KEYS[i] ~= "" then
             if not (delta < 0 and redis.call("EXISTS", KEYS[i]) == 0) then
-                local v = redis.call("INCRBY", KEYS[i], delta)
+                local v = redis.call("INCRBY", KEYS[i], string.format("%.0f", delta))
                 if v < 0 then
                     redis.call("SET", KEYS[i], 0, "EX", ttl)
                 elseif redis.call("TTL", KEYS[i]) == -1 then
@@ -73,13 +73,13 @@ if request_id ~= "" and actual_cost ~= -2 then
             local removed = redis.call("HDEL", res_amounts, request_id)
             redis.call("ZREM", res_zset, request_id)
             if removed > 0 and amt > 0 then
-                local new_sum = redis.call("DECRBY", res_sum, amt)
+                local new_sum = redis.call("DECRBY", res_sum, string.format("%.0f", amt))
                 if new_sum < 0 then
                     redis.call("SET", res_sum, 0)
                 end
             end
             if removed > 0 and apply_spend and actual_cost > 0 and spend_key ~= "" then
-                local v = redis.call("INCRBY", spend_key, actual_cost)
+                local v = redis.call("INCRBY", spend_key, string.format("%.0f", actual_cost))
                 if v < 0 then
                     redis.call("SET", spend_key, 0)
                 end

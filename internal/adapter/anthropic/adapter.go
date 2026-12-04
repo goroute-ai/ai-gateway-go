@@ -549,6 +549,13 @@ func (a *Adapter) ChatCompletion(ctx context.Context, dep *domain.Deployment, re
 
 	promptTok := antResp.Usage.InputTokens + antResp.Usage.CacheReadInputTokens
 	totalTok := promptTok + antResp.Usage.OutputTokens
+	antUsage, _ := domain.SanitizeTokenUsage(&domain.TokenUsage{
+		PromptTokens:        promptTok,
+		CompletionTokens:    antResp.Usage.OutputTokens,
+		TotalTokens:         totalTok,
+		CachedPromptTokens:  antResp.Usage.CacheReadInputTokens,
+		CacheCreationTokens: antResp.Usage.CacheCreationInputTokens,
+	})
 	return &domain.CanonicalChatResponse{
 		ID:       antResp.ID,
 		Object:   "chat.completion",
@@ -567,13 +574,7 @@ func (a *Adapter) ChatCompletion(ctx context.Context, dep *domain.Deployment, re
 				FinishReason: mapStopReason(antResp.StopReason),
 			},
 		},
-		Usage: domain.TokenUsage{
-			PromptTokens:        promptTok,
-			CompletionTokens:    antResp.Usage.OutputTokens,
-			TotalTokens:         totalTok,
-			CachedPromptTokens:  antResp.Usage.CacheReadInputTokens,
-			CacheCreationTokens: antResp.Usage.CacheCreationInputTokens,
-		},
+		Usage: antUsage,
 	}, nil
 }
 
@@ -788,6 +789,7 @@ func (a *Adapter) StreamChatCompletion(ctx context.Context, dep *domain.Deployme
 	})
 
 	usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
+	*usage, _ = domain.SanitizeTokenUsage(usage)
 	return usage, err
 }
 
