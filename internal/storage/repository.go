@@ -595,7 +595,7 @@ type ProtocolRepository interface {
 	ListBatches(ctx context.Context, orgID string, limit int) ([]*domain.CanonicalBatch, error)
 	UpdateBatchStatus(ctx context.Context, batchID string, status string, outputFileID string, counts domain.BatchCounts, completedAt *time.Time) error
 
-	// Durable leased batch workers (issue #250).
+	// Durable leased batch workers.
 	ClaimNextBatchJob(ctx context.Context, workerID string, leaseTTL time.Duration, maxPerOrgInFlight int) (*domain.CanonicalBatch, error)
 	RenewBatchJobLease(ctx context.Context, batchID, workerID string, leaseTTL time.Duration, checkpointLine int64) (bool, error)
 	CancelBatchIfNonTerminal(ctx context.Context, orgID, batchID string) (*domain.CanonicalBatch, error)

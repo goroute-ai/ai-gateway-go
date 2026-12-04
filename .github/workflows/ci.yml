@@ -127,13 +127,11 @@ jobs:
       - name: Go Vulnerability Scan (govulncheck)
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
 
-      # Baseline-aware gosec gate. The pinned rules are enforced everywhere;
-      # the path:rule baseline below records pre-existing findings owned by
-      # other remediation issues (adapters/auth/router/etc.) plus reviewed
-      # intentional patterns in this issue's packages (metrics narrowing,
-      # non-secret retry jitter, validated file paths, bounded multipart
-      # parsing, and redirects that re-validate their target). New findings in
-      # any unlisted path or rule fail the job.
+      # Baseline-aware gosec gate. Pinned security rules are enforced across the
+      # repository; the path:rule baseline below records reviewed legacy patterns
+      # and intentional constructs (metrics narrowing, non-secret retry jitter,
+      # validated file paths, bounded multipart parsing, and redirects that
+      # re-validate their target). Any new finding outside the baseline fails CI.
       - name: Go Security Scan (gosec)
         env:
           GOSEC_BASELINE: >-

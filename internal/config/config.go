@@ -797,7 +797,7 @@ type FinOpsConfig struct {
 	MaxSummaryWindowDays      int           `yaml:"max_summary_window_days,omitempty"`
 }
 
-// BatchConfig configures durable leased asynchronous batch workers (issue #250).
+// BatchConfig configures durable leased asynchronous batch workers.
 type BatchConfig struct {
 	DurableWorkers                bool          `yaml:"durable_workers"`
 	WorkerCount                   int           `yaml:"worker_count"`

@@ -115,12 +115,12 @@ func setupRoutingBenchmarkFixture(t *testing.T, ctx context.Context) (*pgxpool.P
 
 // TestRoutingBenchmarkLive measures warm-snapshot routing latency and SQL
 // calls per hop against real PostgreSQL and Redis. It is opt-in because it
-// requires live services and partner-owned fixed ports:
+// requires live services:
 //
 //	GATEWAY_BENCHMARK_LIVE=1 go test -v -race -count=1 -run TestRoutingBenchmarkLive ./tests/e2e/...
 //
-// It reports (rather than asserts) measured figures so issue #261 can reconcile
-// docs/ARCHITECTURE.md with production behavior.
+// It logs measured throughput and tail latency figures for architecture and
+// capacity documentation.
 func TestRoutingBenchmarkLive(t *testing.T) {
 	if os.Getenv("GATEWAY_BENCHMARK_LIVE") != "1" {
 		t.Skip("set GATEWAY_BENCHMARK_LIVE=1 to run the live PostgreSQL + Redis routing benchmark")
