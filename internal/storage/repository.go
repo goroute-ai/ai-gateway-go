@@ -473,6 +473,7 @@ type Repository interface {
 	UpdateModelGroup(ctx context.Context, mg *domain.ModelGroup) error
 	DeleteModelGroup(ctx context.Context, id string) error
 	CreateDeployment(ctx context.Context, dep *domain.Deployment) error
+	ProvisionDynamicModelDeployment(ctx context.Context, model *domain.GlobalModel, group *domain.ModelGroup, dep *domain.Deployment) (*domain.Deployment, error)
 	GetDeployment(ctx context.Context, id string) (*domain.Deployment, error)
 	ListDeploymentsByGroup(ctx context.Context, groupID string) ([]*domain.Deployment, error)
 	ListAllDeployments(ctx context.Context) ([]*domain.Deployment, error)

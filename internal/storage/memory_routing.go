@@ -149,7 +149,7 @@ func (r *MemoryRepository) GetModelGroupByAlias(ctx context.Context, orgID, alia
 			return cloneModelGroup(mg), nil
 		}
 	}
-	return nil, fmt.Errorf("model group %q not found for org %q", alias, orgID)
+	return nil, fmt.Errorf("model group %q for org %q: %w", alias, orgID, ErrNotFound)
 }
 
 func (r *MemoryRepository) GetModelGroupByID(ctx context.Context, id string) (*domain.ModelGroup, error) {
@@ -157,7 +157,7 @@ func (r *MemoryRepository) GetModelGroupByID(ctx context.Context, id string) (*d
 	defer r.mu.RUnlock()
 	mg, ok := r.groupsByID[id]
 	if !ok {
-		return nil, fmt.Errorf("model group %q not found", id)
+		return nil, fmt.Errorf("model group %q: %w", id, ErrNotFound)
 	}
 	return cloneModelGroup(mg), nil
 }

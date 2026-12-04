@@ -372,3 +372,17 @@ organizations, descriptors, and agents remain strictly enforced.
 6. **`auth.default_virtual_key` hardening**:
    - When configured outside development/test, `auth.default_virtual_key` must be at least 32 high-entropy characters and must not be a placeholder or low-entropy value. `master_admin_key`, `master_encryption_key`, `session_secret`, and `default_virtual_key` must all be pairwise distinct.
    - Bootstrapped `vk_default` now receives least-privilege `RoleDeveloper` and `KeyTypeLLMAPI` (previously `RoleOrgAdmin`). Existing `vk_default` rows are not rewritten; rotate or delete them if a narrower role is required.
+
+---
+
+## 8. Single-Value JSON & Truthful Routing Errors (Issue #252)
+
+1. **Exactly one JSON value per request**:
+   - All single-value JSON endpoints now reject trailing top-level values (for example `{"a":1}{"b":2}`) with HTTP `400 Bad Request`, regardless of `server.admin_strict_json` mode (`off`, `warn`, or `enforce`). Previously some admin and data-plane paths silently ignored the extra value.
+   - Oversized request bodies on admin JSON routes now consistently return HTTP `413 Request Entity Too Large`.
+2. **Routing infrastructure failures are no longer hidden as `404`**:
+   - A genuinely unknown model still returns HTTP `404 model_not_found`.
+   - Database or storage outages during model-group resolution now return HTTP `503` (`routing_backend_unavailable`) instead of a misleading `404`, so dashboards and retry policies can distinguish configuration errors from backend unavailability.
+3. **Startup and dynamic provisioning are atomic**:
+   - Bootstrap seed failures now fail startup instead of continuing with partial configuration.
+   - Dynamic `provider/model` provisioning persists the catalogue entry, tenant model group, and deployment in one transaction, so concurrent requests converge on a single `-auto` deployment.

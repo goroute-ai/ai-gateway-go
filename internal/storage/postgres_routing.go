@@ -160,6 +160,16 @@ func isJSONObjectNonEmpty(raw []byte) bool {
 	return trimmed != "" && trimmed != "{}" && trimmed != "null"
 }
 
+// mapRoutingLookupError preserves not-found semantics for genuinely missing
+// routing rows while leaving infrastructure failures (timeouts, canceled
+// contexts, broken connections) distinguishable by callers.
+func mapRoutingLookupError(err error, label string) error {
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("%s: %w", label, ErrNotFound)
+	}
+	return fmt.Errorf("query %s: %w", label, err)
+}
+
 const modelGroupSelectCols = `id, org_id, alias, description, routing_strategy, fallback_group_ids, COALESCE(context_window_fallbacks, '[]'::jsonb), COALESCE(content_policy_fallbacks, '[]'::jsonb), COALESCE(fallback_targets, '[]'::jsonb), COALESCE(saturation_fallbacks, '[]'::jsonb), drop_unsupported_params, disable_cooldowns, COALESCE(retry_policy, '{}'::jsonb), COALESCE(cooldown_policy, '{}'::jsonb), max_retries, cooldown_seconds, failure_threshold, is_active`
 
 func scanModelGroup(row rowScanner) (*domain.ModelGroup, error) {
@@ -206,12 +216,38 @@ func scanModelGroup(row rowScanner) (*domain.ModelGroup, error) {
 	return &g, nil
 }
 
-func (p *PostgresRepository) CreateModelGroup(ctx context.Context, mg *domain.ModelGroup) error {
+type modelGroupQueryRower interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+const upsertModelGroupSQL = `
+		INSERT INTO model_groups (
+			id, org_id, alias, description, routing_strategy, fallback_group_ids,
+			context_window_fallbacks, content_policy_fallbacks, fallback_targets,
+			saturation_fallbacks, drop_unsupported_params, disable_cooldowns,
+			retry_policy, cooldown_policy, max_retries, cooldown_seconds, failure_threshold, is_active
+		)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
+		ON CONFLICT (org_id, alias) DO UPDATE SET
+			routing_strategy = EXCLUDED.routing_strategy,
+			fallback_group_ids = EXCLUDED.fallback_group_ids,
+			context_window_fallbacks = EXCLUDED.context_window_fallbacks,
+			content_policy_fallbacks = EXCLUDED.content_policy_fallbacks,
+			fallback_targets = EXCLUDED.fallback_targets,
+			saturation_fallbacks = EXCLUDED.saturation_fallbacks,
+			drop_unsupported_params = EXCLUDED.drop_unsupported_params,
+			disable_cooldowns = EXCLUDED.disable_cooldowns,
+			retry_policy = EXCLUDED.retry_policy,
+			cooldown_policy = EXCLUDED.cooldown_policy,
+			updated_at = NOW()
+		RETURNING id`
+
+func upsertModelGroupWith(ctx context.Context, q modelGroupQueryRower, mg *domain.ModelGroup) error {
 	if mg.ID == "" {
 		mg.ID = uuid.NewString()
 	}
-	if p.pool == nil {
-		return p.mem.CreateModelGroup(ctx, mg)
+	if mg.RoutingStrategy == "" {
+		mg.RoutingStrategy = domain.StrategyWeightedShuffle
 	}
 	fbs := mg.FallbackGroupIDs
 	if fbs == nil {
@@ -241,34 +277,20 @@ func (p *PostgresRepository) CreateModelGroup(ctx context.Context, mg *domain.Mo
 	if err != nil {
 		return fmt.Errorf("marshal cooldown_policy: %w", err)
 	}
-	const q = `
-		INSERT INTO model_groups (
-			id, org_id, alias, description, routing_strategy, fallback_group_ids,
-			context_window_fallbacks, content_policy_fallbacks, fallback_targets,
-			saturation_fallbacks, drop_unsupported_params, disable_cooldowns,
-			retry_policy, cooldown_policy, max_retries, cooldown_seconds, failure_threshold, is_active
-		)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
-		ON CONFLICT (org_id, alias) DO UPDATE SET
-			routing_strategy = EXCLUDED.routing_strategy,
-			fallback_group_ids = EXCLUDED.fallback_group_ids,
-			context_window_fallbacks = EXCLUDED.context_window_fallbacks,
-			content_policy_fallbacks = EXCLUDED.content_policy_fallbacks,
-			fallback_targets = EXCLUDED.fallback_targets,
-			saturation_fallbacks = EXCLUDED.saturation_fallbacks,
-			drop_unsupported_params = EXCLUDED.drop_unsupported_params,
-			disable_cooldowns = EXCLUDED.disable_cooldowns,
-			retry_policy = EXCLUDED.retry_policy,
-			cooldown_policy = EXCLUDED.cooldown_policy,
-			updated_at = NOW()
-		RETURNING id`
-	if err := p.pool.QueryRow(ctx, q,
+	return q.QueryRow(ctx, upsertModelGroupSQL,
 		mg.ID, mg.OrgID, mg.Alias, mg.Description, string(mg.RoutingStrategy), fbs,
 		ctxFbsJSON, contentFbsJSON, targetsJSON,
 		satFbsJSON, mg.DropUnsupportedParams, mg.DisableCooldowns,
 		retryJSON, cooldownJSON,
 		mg.MaxRetries, mg.CooldownSeconds, mg.FailureThreshold, mg.IsActive,
-	).Scan(&mg.ID); err != nil {
+	).Scan(&mg.ID)
+}
+
+func (p *PostgresRepository) CreateModelGroup(ctx context.Context, mg *domain.ModelGroup) error {
+	if p.pool == nil {
+		return p.mem.CreateModelGroup(ctx, mg)
+	}
+	if err := upsertModelGroupWith(ctx, p.pool, mg); err != nil {
 		return err
 	}
 	return p.mem.CreateModelGroup(ctx, mg)
@@ -281,7 +303,7 @@ func (p *PostgresRepository) GetModelGroupByAlias(ctx context.Context, orgID, al
 	const q = `SELECT ` + modelGroupSelectCols + ` FROM model_groups WHERE org_id = $1 AND alias = $2`
 	g, err := scanModelGroup(p.pool.QueryRow(ctx, q, orgID, alias))
 	if err != nil {
-		return nil, fmt.Errorf("model group not found: %w", err)
+		return nil, mapRoutingLookupError(err, fmt.Sprintf("model group %q for org %q", alias, orgID))
 	}
 	_ = p.mem.CreateModelGroup(ctx, g)
 	return g, nil
@@ -294,7 +316,7 @@ func (p *PostgresRepository) GetModelGroupByID(ctx context.Context, id string) (
 	const q = `SELECT ` + modelGroupSelectCols + ` FROM model_groups WHERE id = $1`
 	g, err := scanModelGroup(p.pool.QueryRow(ctx, q, id))
 	if err != nil {
-		return nil, fmt.Errorf("model group not found: %w", err)
+		return nil, mapRoutingLookupError(err, fmt.Sprintf("model group %q", id))
 	}
 	_ = p.mem.CreateModelGroup(ctx, g)
 	return g, nil

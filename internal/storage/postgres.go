@@ -427,26 +427,11 @@ func (p *PostgresRepository) Ping(ctx context.Context) error {
 	return p.pool.Ping(ctx)
 }
 
-func (p *PostgresRepository) UpsertGlobalModel(ctx context.Context, m *domain.GlobalModel) error {
-	if p.pool == nil {
-		return p.mem.UpsertGlobalModel(ctx, m)
-	}
-	if m.ID == "" {
-		m.ID = fmt.Sprintf("%s/%s", m.Provider, m.ModelName)
-	}
-	capsJSON, _ := json.Marshal(m.ResolveCapabilities())
-	if len(capsJSON) == 0 {
-		capsJSON = []byte("{}")
-	}
-	opsJSON, _ := json.Marshal(m.SupportedOperations)
-	if len(opsJSON) == 0 || string(opsJSON) == "null" {
-		opsJSON = []byte("[]")
-	}
-	modPricingJSON, _ := json.Marshal(m.ModalityPricingJSON)
-	if len(modPricingJSON) == 0 || string(modPricingJSON) == "null" {
-		modPricingJSON = []byte("{}")
-	}
-	const q = `
+type globalModelQueryRower interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+const upsertGlobalModelSQL = `
 		INSERT INTO global_models (
 			id, provider, model_name, display_name, max_input_tokens, max_output_tokens,
 			supports_streaming, supports_tools, supports_vision, supports_reasoning, supports_embeddings,
@@ -521,12 +506,32 @@ func (p *PostgresRepository) UpsertGlobalModel(ctx context.Context, m *domain.Gl
 			supports_inference = EXCLUDED.supports_inference,
 			updated_at = NOW()
 		RETURNING pricing_version, discovered_at, updated_at`
+
+// upsertGlobalModelWith performs the shared global-model upsert against either a
+// pool or a transaction so dynamic provisioning can keep catalogue, group, and
+// deployment writes atomic.
+func upsertGlobalModelWith(ctx context.Context, q globalModelQueryRower, m *domain.GlobalModel) error {
+	if m.ID == "" {
+		m.ID = fmt.Sprintf("%s/%s", m.Provider, m.ModelName)
+	}
+	capsJSON, _ := json.Marshal(m.ResolveCapabilities())
+	if len(capsJSON) == 0 {
+		capsJSON = []byte("{}")
+	}
+	opsJSON, _ := json.Marshal(m.SupportedOperations)
+	if len(opsJSON) == 0 || string(opsJSON) == "null" {
+		opsJSON = []byte("[]")
+	}
+	modPricingJSON, _ := json.Marshal(m.ModalityPricingJSON)
+	if len(modPricingJSON) == 0 || string(modPricingJSON) == "null" {
+		modPricingJSON = []byte("{}")
+	}
 	pv := m.PricingVersion
 	if pv <= 0 {
 		pv = 1
 	}
 	pricingStatus := string(domain.ResolvePricingStatus(m))
-	err := p.pool.QueryRow(ctx, q,
+	err := q.QueryRow(ctx, upsertGlobalModelSQL,
 		m.ID, string(m.Provider), m.ModelName, m.DisplayName, m.MaxInputTokens, m.MaxOutputTokens,
 		m.SupportsStreaming, m.SupportsTools, m.SupportsVision, m.SupportsReasoning, m.SupportsEmbeddings,
 		m.InputCostMicrosPer1M, m.OutputCostMicrosPer1M, m.CachedInputCostMicrosPer1M,
@@ -539,6 +544,16 @@ func (p *PostgresRepository) UpsertGlobalModel(ctx context.Context, m *domain.Gl
 	).Scan(&m.PricingVersion, &m.DiscoveredAt, &m.UpdatedAt)
 	if err != nil {
 		return mapUniqueViolation(err, fmt.Sprintf("global model (%s, %s)", m.Provider, m.ModelName))
+	}
+	return nil
+}
+
+func (p *PostgresRepository) UpsertGlobalModel(ctx context.Context, m *domain.GlobalModel) error {
+	if p.pool == nil {
+		return p.mem.UpsertGlobalModel(ctx, m)
+	}
+	if err := upsertGlobalModelWith(ctx, p.pool, m); err != nil {
+		return err
 	}
 	p.invalidatePricingSummaryCache()
 	return nil
@@ -803,7 +818,7 @@ func (p *PostgresRepository) GetGlobalModel(ctx context.Context, id string) (*do
 	const q = `SELECT ` + globalModelSelectCols + ` FROM global_models WHERE id = $1`
 	m, err := scanGlobalModel(p.pool.QueryRow(ctx, q, id))
 	if err != nil {
-		return nil, fmt.Errorf("global model not found: %w", err)
+		return nil, mapRoutingLookupError(err, fmt.Sprintf("global model %q", id))
 	}
 	_ = p.mem.UpsertGlobalModel(ctx, m)
 	return m, nil
