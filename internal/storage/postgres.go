@@ -1098,8 +1098,7 @@ func (p *PostgresRepository) ListModelPricingHistory(ctx context.Context, modelI
 		LEFT JOIN global_models gm ON gm.id = h.global_model_id
 		WHERE h.global_model_id = $1 OR gm.model_name = $1
 		ORDER BY h.pricing_version DESC, h.effective_from DESC
-		LIMIT 1001
-		LIMIT 100`
+		LIMIT 1001`
 	rows, err := p.pool.Query(ctx, q, modelID)
 	if err != nil {
 		return nil, fmt.Errorf("query model_pricing_history %s: %w", modelID, err)
