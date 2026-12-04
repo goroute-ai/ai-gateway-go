@@ -228,7 +228,7 @@ func TestLiveStack_Rolling24hRecoveryAndDualNodeConcurrency(t *testing.T) {
 		keyPattern := fmt.Sprintf("gw:dq:{org:%s}:roll24h:v2:key:%s:*:buckets", orgID, vk.ID)
 		rKeys, err := rdb.Keys(ctx, keyPattern).Result()
 		if err != nil || len(rKeys) == 0 {
-			return nil, fmt.Errorf("expected rolling spend buckets matching %s, got %v (err=%v)", keyPattern, rKeys, err)
+			return nil, fmt.Errorf("expected rolling spend buckets matching %s, got %v (err=%w)", keyPattern, rKeys, err)
 		}
 		var total int64
 		for _, key := range rKeys {

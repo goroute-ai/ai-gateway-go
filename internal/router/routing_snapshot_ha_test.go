@@ -93,26 +93,27 @@ func requireLivePostgres(t *testing.T, ctx context.Context) {
 	pool.Close()
 }
 
-// TestRoutingSnapshotHAConvergesAcrossIndependentPools verifies that two
-// independent routers backed by separate pgx pools serve a warm snapshot
-// without repeated SQL and converge immediately when the cross-replica
-// invalidation event is applied.
-func TestRoutingSnapshotHAConvergesAcrossIndependentPools(t *testing.T) {
-	if os.Getenv("GATEWAY_ROUTING_SNAPSHOT_LIVE") != "1" {
-		t.Skip("set GATEWAY_ROUTING_SNAPSHOT_LIVE=1 to run the live two-pool routing snapshot coherence test")
-	}
-	ctx := t.Context()
-	requireLivePostgres(t, ctx)
+type routingSnapshotHAFixture struct {
+	repoA      *storage.PostgresRepository
+	countingB  *countingRoutingRepository
+	org        *domain.Organization
+	credential *domain.ProviderCredential
+	group      *domain.ModelGroup
+	dep        *domain.Deployment
+}
+
+func setupRoutingSnapshotHAFixture(t *testing.T, ctx context.Context) routingSnapshotHAFixture {
+	t.Helper()
 	poolA, err := storage.NewPostgresPool(ctx, routingSnapshotTestDSN())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer poolA.Close()
+	t.Cleanup(poolA.Close)
 	poolB, err := storage.NewPostgresPool(ctx, routingSnapshotTestDSN())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer poolB.Close()
+	t.Cleanup(poolB.Close)
 	if _, err := poolA.Exec(ctx, `DROP SCHEMA IF EXISTS `+routingSnapshotTestSchema+` CASCADE; CREATE SCHEMA `+routingSnapshotTestSchema); err != nil {
 		t.Fatal(err)
 	}
@@ -127,8 +128,6 @@ func TestRoutingSnapshotHAConvergesAcrossIndependentPools(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	countingB := &countingRoutingRepository{Repository: repoB}
-
 	org := &domain.Organization{Name: "Snapshot HA", Slug: "snapshot-ha", IsActive: true}
 	if err := repoA.CreateOrganization(ctx, org); err != nil {
 		t.Fatal(err)
@@ -137,10 +136,9 @@ func TestRoutingSnapshotHAConvergesAcrossIndependentPools(t *testing.T) {
 	if err != nil || len(models) == 0 {
 		t.Fatalf("list global models: %v (count=%d)", err, len(models))
 	}
-	globalModel := models[0]
 	credential := &domain.ProviderCredential{
 		OrgID:    org.ID,
-		Provider: globalModel.Provider,
+		Provider: models[0].Provider,
 		Name:     "ha-credential",
 		IsActive: true,
 	}
@@ -158,7 +156,7 @@ func TestRoutingSnapshotHAConvergesAcrossIndependentPools(t *testing.T) {
 	}
 	dep := &domain.Deployment{
 		ModelGroupID:   group.ID,
-		GlobalModelID:  globalModel.ID,
+		GlobalModelID:  models[0].ID,
 		CredentialID:   credential.ID,
 		DeploymentName: "ha-deployment",
 		Status:         domain.DeploymentStatusActive,
@@ -166,46 +164,56 @@ func TestRoutingSnapshotHAConvergesAcrossIndependentPools(t *testing.T) {
 	if err := repoA.CreateDeployment(ctx, dep); err != nil {
 		t.Fatal(err)
 	}
+	return routingSnapshotHAFixture{
+		repoA:      repoA,
+		countingB:  &countingRoutingRepository{Repository: repoB},
+		org:        org,
+		credential: credential,
+		group:      group,
+		dep:        dep,
+	}
+}
 
-	cfg := config.RouterConfig{RoutingSnapshotTTL: time.Minute}
-	routerA := NewIntelligentRouter(repoA, cfg)
-	routerB := NewIntelligentRouter(countingB, cfg)
-
-	if _, err := routerB.getModelGroupByAlias(ctx, org.ID, group.Alias); err != nil {
+func assertWarmSnapshotNoSQL(t *testing.T, ctx context.Context, routerB *IntelligentRouter, fx *routingSnapshotHAFixture) {
+	t.Helper()
+	if _, err := routerB.getModelGroupByAlias(ctx, fx.org.ID, fx.group.Alias); err != nil {
 		t.Fatal(err)
 	}
-	warmDeployments, err := routerB.listDeploymentsForGroup(ctx, group.ID)
+	warmDeployments, err := routerB.listDeploymentsForGroup(ctx, fx.group.ID)
 	if err != nil || len(warmDeployments) != 1 {
 		t.Fatalf("warm deployments = %d, err=%v", len(warmDeployments), err)
 	}
 
-	countingB.reset()
-	if _, err := routerB.getModelGroupByAlias(ctx, org.ID, group.Alias); err != nil {
+	fx.countingB.reset()
+	if _, err := routerB.getModelGroupByAlias(ctx, fx.org.ID, fx.group.Alias); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := routerB.listDeploymentsForGroup(ctx, group.ID); err != nil {
+	if _, err := routerB.listDeploymentsForGroup(ctx, fx.group.ID); err != nil {
 		t.Fatal(err)
 	}
-	if alias, byID, groups, deployments := countingB.counts(); alias != 0 || byID != 0 || groups != 0 || deployments != 0 {
+	if alias, byID, groups, deployments := fx.countingB.counts(); alias != 0 || byID != 0 || groups != 0 || deployments != 0 {
 		t.Fatalf("warm snapshot issued SQL: alias=%d id=%d groups=%d deployments=%d", alias, byID, groups, deployments)
 	}
+}
 
+func assertInvalidationConvergence(t *testing.T, ctx context.Context, routerB *IntelligentRouter, fx *routingSnapshotHAFixture) {
+	t.Helper()
 	// Mutate on node A: rotate the credential and disable the deployment.
-	rotated := *credential
-	rotated.KeyVersion = credential.KeyVersion + 1
+	rotated := *fx.credential
+	rotated.KeyVersion = fx.credential.KeyVersion + 1
 	rotated.EncryptedAPIKey = []byte("re-encrypted")
-	if err := repoA.UpdateProviderCredential(ctx, &rotated); err != nil {
+	if err := fx.repoA.UpdateProviderCredential(ctx, &rotated); err != nil {
 		t.Fatal(err)
 	}
-	updated := *dep
+	updated := *fx.dep
 	updated.Status = domain.DeploymentStatusDisabled
-	if err := repoA.UpdateDeployment(ctx, &updated); err != nil {
+	if err := fx.repoA.UpdateDeployment(ctx, &updated); err != nil {
 		t.Fatal(err)
 	}
 	// The auth invalidation listener delivers this to every replica; applying
 	// it here simulates that cross-replica signal on node B.
-	routerB.InvalidateCache(storage.InvalidationEvent{EntityType: "credential", EntityID: credential.ID, OrgID: org.ID})
-	converged, err := routerB.listDeploymentsForGroup(ctx, group.ID)
+	routerB.InvalidateCache(storage.InvalidationEvent{EntityType: "credential", EntityID: fx.credential.ID, OrgID: fx.org.ID})
+	converged, err := routerB.listDeploymentsForGroup(ctx, fx.group.ID)
 	if err != nil || len(converged) != 1 {
 		t.Fatalf("converged deployments = %d, err=%v", len(converged), err)
 	}
@@ -215,14 +223,34 @@ func TestRoutingSnapshotHAConvergesAcrossIndependentPools(t *testing.T) {
 	if converged[0].Credential == nil || converged[0].Credential.KeyVersion != rotated.KeyVersion {
 		t.Fatalf("node B credential version = %+v, want %d", converged[0].Credential, rotated.KeyVersion)
 	}
+}
+
+// TestRoutingSnapshotHAConvergesAcrossIndependentPools verifies that two
+// independent routers backed by separate pgx pools serve a warm snapshot
+// without repeated SQL and converge immediately when the cross-replica
+// invalidation event is applied.
+func TestRoutingSnapshotHAConvergesAcrossIndependentPools(t *testing.T) {
+	if os.Getenv("GATEWAY_ROUTING_SNAPSHOT_LIVE") != "1" {
+		t.Skip("set GATEWAY_ROUTING_SNAPSHOT_LIVE=1 to run the live two-pool routing snapshot coherence test")
+	}
+	ctx := t.Context()
+	requireLivePostgres(t, ctx)
+	fx := setupRoutingSnapshotHAFixture(t, ctx)
+
+	cfg := config.RouterConfig{RoutingSnapshotTTL: time.Minute}
+	routerA := NewIntelligentRouter(fx.repoA, cfg)
+	routerB := NewIntelligentRouter(fx.countingB, cfg)
+
+	assertWarmSnapshotNoSQL(t, ctx, routerB, &fx)
+	assertInvalidationConvergence(t, ctx, routerB, &fx)
 
 	// Deleting the deployment on node A must be observed immediately after the
 	// invalidation signal, never served from the warm snapshot.
-	if err := repoA.DeleteDeployment(ctx, dep.ID); err != nil {
+	if err := fx.repoA.DeleteDeployment(ctx, fx.dep.ID); err != nil {
 		t.Fatal(err)
 	}
-	routerB.InvalidateCache(storage.InvalidationEvent{EntityType: "deployment", EntityID: dep.ID, OrgID: org.ID})
-	afterDelete, err := routerB.listDeploymentsForGroup(ctx, group.ID)
+	routerB.InvalidateCache(storage.InvalidationEvent{EntityType: "deployment", EntityID: fx.dep.ID, OrgID: fx.org.ID})
+	afterDelete, err := routerB.listDeploymentsForGroup(ctx, fx.group.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -231,7 +259,7 @@ func TestRoutingSnapshotHAConvergesAcrossIndependentPools(t *testing.T) {
 	}
 
 	// Sanity: node A (with its own snapshot) still resolves the group.
-	if _, err := routerA.getModelGroupByAlias(ctx, org.ID, group.Alias); err != nil {
+	if _, err := routerA.getModelGroupByAlias(ctx, fx.org.ID, fx.group.Alias); err != nil {
 		t.Fatal(err)
 	}
 }

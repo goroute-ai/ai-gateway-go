@@ -663,18 +663,10 @@ func (lb *LoadBalancer) applyRequestEnd(
 	estInput, estOutput, actualInput, actualOutput int,
 	normalizeByOutput bool,
 ) (time.Time, float64, int, int, int) {
-	if estInput < 0 {
-		estInput = 0
-	}
-	if estOutput < 0 {
-		estOutput = 0
-	}
-	if actualInput < 0 {
-		actualInput = 0
-	}
-	if actualOutput < 0 {
-		actualOutput = 0
-	}
+	estInput = max(0, estInput)
+	estOutput = max(0, estOutput)
+	actualInput = max(0, actualInput)
+	actualOutput = max(0, actualOutput)
 	deltaIn := actualInput - estInput
 	deltaOut := actualOutput - estOutput
 	deltaTotal := deltaIn + deltaOut
@@ -701,23 +693,22 @@ func (lb *LoadBalancer) applyRequestEnd(
 	if sameWindow || deltaOut > 0 {
 		m.usedOTPM = max(0, m.usedOTPM+deltaOut)
 	}
-	const alpha = 0.3
-	if latMetric > 0 {
-		if m.ewmaLatencyMs == 0 {
-			m.ewmaLatencyMs = latMetric
-		} else {
-			m.ewmaLatencyMs = alpha*latMetric + (1-alpha)*m.ewmaLatencyMs
-		}
-	}
-	if ttftMs > 0 {
-		if m.ewmaTTFTMs == 0 {
-			m.ewmaTTFTMs = float64(ttftMs)
-		} else {
-			m.ewmaTTFTMs = alpha*float64(ttftMs) + (1-alpha)*m.ewmaTTFTMs
-		}
-	}
+	updateEWMA(&m.ewmaLatencyMs, latMetric)
+	updateEWMA(&m.ewmaTTFTMs, float64(ttftMs))
 	lb.mu.Unlock()
 	return now, latMetric, deltaTotal, deltaIn, deltaOut
+}
+
+func updateEWMA(dst *float64, sample float64) {
+	const alpha = 0.3
+	if sample <= 0 {
+		return
+	}
+	if *dst == 0 {
+		*dst = sample
+		return
+	}
+	*dst = alpha*sample + (1-alpha)*(*dst)
 }
 
 func (lb *LoadBalancer) writeSharedSignalEnd(depID string, now time.Time, latMetric float64, ttftMs int64, deltaTotal, deltaIn, deltaOut int) {

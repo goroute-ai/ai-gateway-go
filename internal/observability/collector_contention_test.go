@@ -11,11 +11,11 @@ import (
 func seedCollectorWindows(c *Collector, deployments, samples int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for i := 0; i < deployments; i++ {
+	for i := range deployments {
 		id := fmt.Sprintf("dep-%05d", i)
 		lat := &slidingWindow{}
 		ttft := &slidingWindow{}
-		for j := 0; j < samples; j++ {
+		for j := range samples {
 			lat.add(int64(10 + j%250))
 			ttft.add(int64(1 + j%40))
 		}
@@ -29,10 +29,10 @@ func seedCollectorWindows(c *Collector, deployments, samples int) {
 			ttftHist:    *ttft,
 		}
 	}
-	for i := 0; i < 64; i++ {
+	for i := range 64 {
 		name := fmt.Sprintf("provider-%02d", i)
 		lat := &slidingWindow{}
-		for j := 0; j < samples; j++ {
+		for j := range samples {
 			lat.add(int64(5 + j%200))
 		}
 		c.providers[name] = &providerInternal{
@@ -40,7 +40,7 @@ func seedCollectorWindows(c *Collector, deployments, samples int) {
 			latencyHist: *lat,
 		}
 	}
-	for j := 0; j < samples; j++ {
+	for j := range samples {
 		c.globalLatency.add(int64(j))
 		c.globalTTFT.add(int64(j / 4))
 		c.routingMicros.add(int64(j / 10))
@@ -58,10 +58,8 @@ func TestCollectorSnapshotVsHotPathWriters(t *testing.T) {
 	var maxRecordNs atomic.Int64
 	stop := make(chan struct{})
 
-	for w := 0; w < 8; w++ {
-		writers.Add(1)
-		go func(worker int) {
-			defer writers.Done()
+	for w := range 8 {
+		writers.Go(func() {
 			for {
 				select {
 				case <-stop:
@@ -71,7 +69,7 @@ func TestCollectorSnapshotVsHotPathWriters(t *testing.T) {
 				start := time.Now()
 				col.Record(RequestObservation{
 					Provider:       "openai",
-					DeploymentID:   fmt.Sprintf("writer-%d", worker),
+					DeploymentID:   fmt.Sprintf("writer-%d", w),
 					DeploymentName: "writer",
 					StatusCode:     200,
 					LatencyMs:      42,
@@ -87,12 +85,10 @@ func TestCollectorSnapshotVsHotPathWriters(t *testing.T) {
 					}
 				}
 			}
-		}(w)
+		})
 	}
-	for s := 0; s < 4; s++ {
-		snapshotters.Add(1)
-		go func() {
-			defer snapshotters.Done()
+	for range 4 {
+		snapshotters.Go(func() {
 			for {
 				select {
 				case <-stop:
@@ -101,7 +97,7 @@ func TestCollectorSnapshotVsHotPathWriters(t *testing.T) {
 					_ = col.Snapshot()
 				}
 			}
-		}()
+		})
 	}
 
 	time.Sleep(200 * time.Millisecond)
@@ -133,7 +129,7 @@ func BenchmarkCollectorSnapshot(b *testing.B) {
 	seedCollectorWindows(col, 1024, 128)
 	b.ReportAllocs()
 	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	for range b.N {
 		snap := col.Snapshot()
 		if len(snap.Deployments) == 0 {
 			b.Fatal("empty snapshot")

@@ -2,6 +2,7 @@ package health
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"math/rand/v2"
 	"sort"
@@ -330,10 +331,7 @@ func (m *Monitor) ProbeAllNow(ctx context.Context) ([]DeploymentHealthReport, er
 	var outcomesMu sync.Mutex
 	var probes sync.WaitGroup
 	for credentialID, group := range byCredential {
-		credentialID, group := credentialID, group
-		probes.Add(1)
-		go func() {
-			defer probes.Done()
+		probes.Go(func() {
 			if !m.acquireProbeSlot(probeCtx) {
 				return
 			}
@@ -345,7 +343,7 @@ func (m *Monitor) ProbeAllNow(ctx context.Context) ([]DeploymentHealthReport, er
 			outcomesMu.Lock()
 			outcomes[credentialID] = outcome
 			outcomesMu.Unlock()
-		}()
+		})
 	}
 	probes.Wait()
 
@@ -386,7 +384,7 @@ func (m *Monitor) waitProbeJitter(ctx context.Context) bool {
 	if m.probeJitter <= 0 {
 		return true
 	}
-	delay := time.Duration(rand.Int64N(int64(m.probeJitter)))
+	delay := time.Duration(rand.Int64N(int64(m.probeJitter))) //nolint:gosec // Non-cryptographic jitter spreads periodic health probes.
 	if delay <= 0 {
 		return ctx.Err() == nil
 	}
@@ -416,7 +414,8 @@ func (m *Monitor) probeCredential(ctx context.Context, dep *domain.Deployment) c
 	start := time.Now()
 	_, pErr := adp.ListModels(pCtx, &credCopy)
 	latency := time.Since(start).Milliseconds()
-	if gwErr, ok := pErr.(*domain.GatewayError); ok && gwErr.Code == "list_models_unsupported" {
+	var gwErr *domain.GatewayError
+	if errors.As(pErr, &gwErr) && gwErr.Code == "list_models_unsupported" {
 		// Upstream does not support /models listing probe; treat as healthy.
 		pErr = nil
 	}

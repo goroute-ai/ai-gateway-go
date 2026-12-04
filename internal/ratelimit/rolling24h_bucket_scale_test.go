@@ -3,6 +3,7 @@ package ratelimit
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"testing"
 	"time"
 
@@ -27,7 +28,7 @@ func TestRolling24hBucketsCollapseHistoricalEvents(t *testing.T) {
 	const events = 100_000
 	currentBucket := now.Unix() / 300
 	aggregated := make(map[int64]int64)
-	for i := 0; i < events; i++ {
+	for i := range events {
 		// Emulate the SQL GROUP BY hydration: 100k events spread across 288 buckets.
 		bucket := currentBucket - int64(i%288)
 		aggregated[bucket]++
@@ -95,9 +96,9 @@ func TestRolling24hBucketsMatchBucketAlignedHydration(t *testing.T) {
 	currentBucket := now.Unix() / 300
 	var history []domain.RollingSpendEntry
 	var want int64
-	for i := int64(0); i < 290; i++ {
+	for i := range int64(290) {
 		bucket := currentBucket - i
-		amount := int64(100 + i)
+		amount := 100 + i
 		// Only buckets >= currentBucket-287 belong to the admission window.
 		if bucket >= currentBucket-287 {
 			want += amount
@@ -148,13 +149,13 @@ func BenchmarkRolling24hBucketAdmission(b *testing.B) {
 	}
 	keys := buildDescriptorKeySet("org-bench", desc, now.Unix()/60, now.Format("20060102"))
 	currentBucket := now.Unix() / 300
-	for i := int64(0); i < 288; i++ {
-		mr.HSet(keys.r24hBuckets, fmt.Sprintf("%d", currentBucket-i), "1")
+	for i := range int64(288) {
+		mr.HSet(keys.r24hBuckets, strconv.FormatInt(currentBucket-i, 10), "1")
 	}
 	mr.HSet(keys.r24hBuckets, "__init__", "1")
 
 	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	for i := range b.N {
 		release, err := lim.AcquireDescriptors(context.Background(), "org-bench", fmt.Sprintf("req-%d", i), 1, 1, 1, []domain.RateLimitDescriptor{desc})
 		if err != nil {
 			b.Fatalf("AcquireDescriptors: %v", err)

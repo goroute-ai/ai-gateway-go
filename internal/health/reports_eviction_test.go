@@ -9,7 +9,7 @@ import (
 func TestMonitorReportEvictionSoak(t *testing.T) {
 	mon := NewMonitor(nil, nil, nil, time.Minute, time.Second)
 	now := time.Now().UTC()
-	for i := 0; i < 5000; i++ {
+	for i := range 5000 {
 		id := fmt.Sprintf("dep-%05d", i)
 		mon.reports[id] = &DeploymentHealthReport{
 			DeploymentID:  id,

@@ -281,7 +281,7 @@ func (s *GatewayServer) handleAdminListDeploymentPTUShares(w http.ResponseWriter
 	if !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"data": page, "total": total, "limit": limit, "offset": offset})
+	writePaginatedList(w, page, total, limit, offset)
 }
 
 func (s *GatewayServer) handleAdminDeleteDeploymentPTUShare(w http.ResponseWriter, r *http.Request) {
@@ -494,5 +494,5 @@ func (s *GatewayServer) handleAdminListPriorityClasses(w http.ResponseWriter, r 
 	if !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"data": page, "total": total, "limit": limit, "offset": offset})
+	writePaginatedList(w, page, total, limit, offset)
 }

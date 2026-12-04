@@ -323,61 +323,7 @@ func (c *ResponseCache) LookupChatWithPrincipal(
 	// Semantic mode: attempt exact KV fast-path first (zero embedding cost on identical repeat),
 	// then fall back to Redis Vector Similarity Search if eligible by max_messages.
 	if c.semantic != nil {
-		if raw, hit, err := c.backend.Get(ctx, orgID, exactKey); err == nil && hit {
-			var resp domain.CanonicalChatResponse
-			if json.Unmarshal(raw, &resp) == nil {
-				c.hits.Add(1)
-				res.Hit = true
-				res.CacheType = CacheHitTypeExact
-				res.Response = cloneResponse(&resp)
-				return res
-			}
-		} else if err != nil {
-			c.errors.Add(1)
-			slog.Warn("cache: exact lookup failed (failing open)", "backend", c.Type(), "org_id", orgID, "error", err)
-		}
-
-		if !semanticAllowed {
-			c.misses.Add(1)
-			return res
-		}
-
-		if prompt, priorTurns, ok := extractSemanticPrompt(req, c.maxMessages); ok {
-			scopeHash := computeSemanticScopeHashWithPrincipal(principal, allowedModelScope, req, priorTurns)
-			if scopeHash != "" {
-				res.scopeHash = scopeHash
-				res.prompt = prompt
-				res.semanticAllowed = true
-				outcome, err := c.semantic.SearchSemantic(ctx, SemanticLookup{
-					OrgID:             orgID,
-					ScopeHash:         scopeHash,
-					Prompt:            prompt,
-					ThresholdOverride: opts.SimilarityOverride,
-				})
-				res.embedding = outcome.Embedding
-				if err != nil {
-					c.errors.Add(1)
-					c.misses.Add(1)
-					slog.Warn("cache: semantic lookup failed (failing open)", "backend", c.Type(), "org_id", orgID, "error", err)
-					return res
-				}
-				if outcome.Hit && len(outcome.Payload) > 0 {
-					var resp domain.CanonicalChatResponse
-					// Never replay a pre-existing tool-call response through semantic matching.
-					if json.Unmarshal(outcome.Payload, &resp) == nil && !responseHasToolCalls(&resp) {
-						c.hits.Add(1)
-						c.semanticHits.Add(1)
-						res.Hit = true
-						res.CacheType = CacheHitTypeSemantic
-						res.Similarity = outcome.Similarity
-						res.Response = cloneResponse(&resp)
-						return res
-					}
-				}
-			}
-		}
-		c.misses.Add(1)
-		return res
+		return c.lookupChatSemanticMode(ctx, principal, allowedModelScope, req, opts, res, semanticAllowed)
 	}
 
 	// Exact-match mode ("local" or "redis").
@@ -489,6 +435,79 @@ func (c *ResponseCache) ComputeKeyWithPrincipal(principal PrincipalScope, allowe
 		return ""
 	}
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+// lookupChatSemanticMode handles exact KV fast-path followed by semantic vector search.
+func (c *ResponseCache) lookupChatSemanticMode(
+	ctx context.Context,
+	principal PrincipalScope,
+	allowedModelScope string,
+	req *domain.CanonicalChatRequest,
+	opts RequestCacheOptions,
+	res ChatLookupResult,
+	semanticAllowed bool,
+) ChatLookupResult {
+	orgID := principal.OrgID
+	if raw, hit, err := c.backend.Get(ctx, orgID, res.exactKey); err == nil && hit {
+		var resp domain.CanonicalChatResponse
+		if json.Unmarshal(raw, &resp) == nil {
+			c.hits.Add(1)
+			res.Hit = true
+			res.CacheType = CacheHitTypeExact
+			res.Response = cloneResponse(&resp)
+			return res
+		}
+	} else if err != nil {
+		c.errors.Add(1)
+		slog.Warn("cache: exact lookup failed (failing open)", "backend", c.Type(), "org_id", orgID, "error", err)
+	}
+
+	if !semanticAllowed {
+		c.misses.Add(1)
+		return res
+	}
+
+	prompt, priorTurns, ok := extractSemanticPrompt(req, c.maxMessages)
+	if !ok {
+		c.misses.Add(1)
+		return res
+	}
+	scopeHash := computeSemanticScopeHashWithPrincipal(principal, allowedModelScope, req, priorTurns)
+	if scopeHash == "" {
+		c.misses.Add(1)
+		return res
+	}
+	res.scopeHash = scopeHash
+	res.prompt = prompt
+	res.semanticAllowed = true
+	outcome, err := c.semantic.SearchSemantic(ctx, SemanticLookup{
+		OrgID:             orgID,
+		ScopeHash:         scopeHash,
+		Prompt:            prompt,
+		ThresholdOverride: opts.SimilarityOverride,
+	})
+	res.embedding = outcome.Embedding
+	if err != nil {
+		c.errors.Add(1)
+		c.misses.Add(1)
+		slog.Warn("cache: semantic lookup failed (failing open)", "backend", c.Type(), "org_id", orgID, "error", err)
+		return res
+	}
+	if outcome.Hit && len(outcome.Payload) > 0 {
+		var resp domain.CanonicalChatResponse
+		// Never replay a pre-existing tool-call response through semantic matching.
+		if json.Unmarshal(outcome.Payload, &resp) == nil && !responseHasToolCalls(&resp) {
+			c.hits.Add(1)
+			c.semanticHits.Add(1)
+			res.Hit = true
+			res.CacheType = CacheHitTypeSemantic
+			res.Similarity = outcome.Similarity
+			res.Response = cloneResponse(&resp)
+			return res
+		}
+	}
+	c.misses.Add(1)
+	return res
 }
 
 // CoalesceKey returns the exact tenant/principal-scoped key used to coalesce concurrent misses.

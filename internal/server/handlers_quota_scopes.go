@@ -177,7 +177,7 @@ func (s *GatewayServer) handleAdminListEndUsers(w http.ResponseWriter, r *http.R
 	if !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"data": page, "total": total, "limit": limit, "offset": offset})
+	writePaginatedList(w, page, total, limit, offset)
 }
 
 func (s *GatewayServer) resolveEndUserByIDOrExternal(r *http.Request, euRepo storage.EndUserRepository, idOrExt string) (*domain.EndUser, error) {
@@ -435,7 +435,7 @@ func (s *GatewayServer) handleAdminListTags(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"data": page, "total": total, "limit": limit, "offset": offset})
+	writePaginatedList(w, page, total, limit, offset)
 }
 
 func (s *GatewayServer) resolveTagByIDOrName(r *http.Request, tRepo storage.TagRepository, idOrName string) (*domain.Tag, error) {
@@ -726,7 +726,7 @@ func (s *GatewayServer) handleAdminListModelAccessGroups(w http.ResponseWriter, 
 	if !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"data": page, "total": total, "limit": limit, "offset": offset})
+	writePaginatedList(w, page, total, limit, offset)
 }
 
 func (s *GatewayServer) resolveModelAccessGroupByIDOrName(r *http.Request, magRepo storage.ModelAccessGroupRepository, idOrName string) (*domain.ModelAccessGroup, error) {
@@ -991,7 +991,7 @@ func (s *GatewayServer) handleAdminListModelAccessGroupMembers(w http.ResponseWr
 	if !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"data": page, "total": total, "limit": limit, "offset": offset})
+	writePaginatedList(w, page, total, limit, offset)
 }
 
 func (s *GatewayServer) handleAdminRemoveModelAccessGroupMember(w http.ResponseWriter, r *http.Request) {

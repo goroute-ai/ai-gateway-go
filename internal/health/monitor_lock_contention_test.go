@@ -81,7 +81,7 @@ func TestHealthDBWriteDoesNotHoldReadLock(t *testing.T) {
 	}
 
 	start := time.Now()
-	for i := 0; i < 1000; i++ {
+	for i := range 1000 {
 		if !mon.IsHealthyWithMaxAge(dep.ID, time.Minute) {
 			t.Fatalf("expected healthy report after successful probe, call %d", i)
 		}
@@ -106,11 +106,9 @@ func TestHealthStopCancelsAndJoinsActiveWrite(t *testing.T) {
 	mon := NewMonitor(repo, nil, nil, 10*time.Second, 50*time.Millisecond)
 	mon.dbWriteTimeout = 100 * time.Millisecond
 
-	mon.probeWG.Add(1)
-	go func() {
-		defer mon.probeWG.Done()
+	mon.probeWG.Go(func() {
 		mon.recordOutcome(dep, 5, nil)
-	}()
+	})
 
 	select {
 	case <-repo.started:

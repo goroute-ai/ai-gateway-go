@@ -268,10 +268,10 @@ func (s *GatewayServer) handleAdminListMCPServers(w http.ResponseWriter, r *http
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"servers": page,
-		"total":   total,
-		"limit":   limit,
-		"offset":  offset,
+		"servers":       page,
+		listFieldTotal:  total,
+		listFieldLimit:  limit,
+		listFieldOffset: offset,
 	})
 }
 
@@ -672,10 +672,10 @@ func (s *GatewayServer) handleAdminListMCPToolsets(w http.ResponseWriter, r *htt
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"toolsets": page,
-		"total":    total,
-		"limit":    limit,
-		"offset":   offset,
+		"toolsets":      page,
+		listFieldTotal:  total,
+		listFieldLimit:  limit,
+		listFieldOffset: offset,
 	})
 }
 
@@ -852,10 +852,10 @@ func (s *GatewayServer) handleAdminListMCPTools(w http.ResponseWriter, r *http.R
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"tools":  page,
-		"total":  total,
-		"limit":  limit,
-		"offset": offset,
+		"tools":         page,
+		listFieldTotal:  total,
+		listFieldLimit:  limit,
+		listFieldOffset: offset,
 	})
 }
 

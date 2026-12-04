@@ -12,25 +12,8 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 )
 
-// defaultRoutingSnapshotTTL bounds how long a warm routing snapshot may be
-// served without observing a mutation. Security-sensitive mutations also
-// invalidate the snapshot immediately through InvalidateCache.
-const defaultRoutingSnapshotTTL = 10 * time.Second
-
-type snapshotModelGroupEntry struct {
-	value      *domain.ModelGroup
-	expiresAt  time.Time
-	generation uint64
-}
-
-type snapshotModelGroupListEntry struct {
-	value      []*domain.ModelGroup
-	expiresAt  time.Time
-	generation uint64
-}
-
-type snapshotDeploymentsEntry struct {
-	value      []*domain.Deployment
+type snapshotEntry[T any] struct {
+	value      T
 	expiresAt  time.Time
 	generation uint64
 }
@@ -43,16 +26,16 @@ type routingSnapshot struct {
 	ttl time.Duration
 
 	groupByAliasMu sync.RWMutex
-	groupByAlias   map[string]snapshotModelGroupEntry
+	groupByAlias   map[string]snapshotEntry[*domain.ModelGroup]
 
 	groupByIDMu sync.RWMutex
-	groupByID   map[string]snapshotModelGroupEntry
+	groupByID   map[string]snapshotEntry[*domain.ModelGroup]
 
 	groupListMu sync.RWMutex
-	groupList   map[string]snapshotModelGroupListEntry
+	groupList   map[string]snapshotEntry[[]*domain.ModelGroup]
 
 	deploymentsMu sync.RWMutex
-	deployments   map[string]snapshotDeploymentsEntry
+	deployments   map[string]snapshotEntry[[]*domain.Deployment]
 
 	generation   atomic.Uint64
 	revisionFn   func() uint64
@@ -66,10 +49,10 @@ func newRoutingSnapshot(repo storage.Repository, ttl time.Duration) *routingSnap
 	}
 	s := &routingSnapshot{
 		ttl:          ttl,
-		groupByAlias: make(map[string]snapshotModelGroupEntry),
-		groupByID:    make(map[string]snapshotModelGroupEntry),
-		groupList:    make(map[string]snapshotModelGroupListEntry),
-		deployments:  make(map[string]snapshotDeploymentsEntry),
+		groupByAlias: make(map[string]snapshotEntry[*domain.ModelGroup]),
+		groupByID:    make(map[string]snapshotEntry[*domain.ModelGroup]),
+		groupList:    make(map[string]snapshotEntry[[]*domain.ModelGroup]),
+		deployments:  make(map[string]snapshotEntry[[]*domain.Deployment]),
 		now:          time.Now,
 	}
 	if rp, ok := repo.(storage.RoutingRevisionProvider); ok && rp != nil {
@@ -88,23 +71,25 @@ func (s *routingSnapshot) currentGeneration() uint64 {
 	if s == nil {
 		return 0
 	}
-	if s.revisionFn != nil {
-		if rev := s.revisionFn(); rev != s.lastRevision.Load() {
-			for {
-				previous := s.lastRevision.Load()
-				if rev == previous {
-					break
-				}
-				if s.lastRevision.CompareAndSwap(previous, rev) {
-					if rev != previous {
-						s.invalidate()
-					}
-					break
-				}
-			}
+	s.syncRevision()
+	return s.generation.Load()
+}
+
+func (s *routingSnapshot) syncRevision() {
+	if s.revisionFn == nil {
+		return
+	}
+	rev := s.revisionFn()
+	for {
+		previous := s.lastRevision.Load()
+		if rev == previous {
+			return
+		}
+		if s.lastRevision.CompareAndSwap(previous, rev) {
+			s.invalidate()
+			return
 		}
 	}
-	return s.generation.Load()
 }
 
 // invalidate drops every cached routing entry. It is called for local admin
@@ -116,122 +101,77 @@ func (s *routingSnapshot) invalidate() {
 	}
 	s.generation.Add(1)
 	s.groupByAliasMu.Lock()
-	s.groupByAlias = make(map[string]snapshotModelGroupEntry)
+	s.groupByAlias = make(map[string]snapshotEntry[*domain.ModelGroup])
 	s.groupByAliasMu.Unlock()
 	s.groupByIDMu.Lock()
-	s.groupByID = make(map[string]snapshotModelGroupEntry)
+	s.groupByID = make(map[string]snapshotEntry[*domain.ModelGroup])
 	s.groupByIDMu.Unlock()
 	s.groupListMu.Lock()
-	s.groupList = make(map[string]snapshotModelGroupListEntry)
+	s.groupList = make(map[string]snapshotEntry[[]*domain.ModelGroup])
 	s.groupListMu.Unlock()
 	s.deploymentsMu.Lock()
-	s.deployments = make(map[string]snapshotDeploymentsEntry)
+	s.deployments = make(map[string]snapshotEntry[[]*domain.Deployment])
 	s.deploymentsMu.Unlock()
+}
+
+func fetchSnapshotEntry[T any](
+	s *routingSnapshot,
+	mu *sync.RWMutex,
+	cache *map[string]snapshotEntry[T],
+	key string,
+	load func() (T, error),
+	clone func(T) T,
+) (T, error) {
+	if !s.enabled() {
+		return load()
+	}
+	generation := s.currentGeneration()
+	now := s.now()
+	mu.RLock()
+	entry, ok := (*cache)[key]
+	mu.RUnlock()
+	if ok && entry.generation == generation && now.Before(entry.expiresAt) {
+		return clone(entry.value), nil
+	}
+	val, err := load()
+	if err != nil {
+		var zero T
+		return zero, err
+	}
+	mu.Lock()
+	if s.currentGeneration() == generation {
+		(*cache)[key] = snapshotEntry[T]{
+			value:      clone(val),
+			expiresAt:  now.Add(s.ttl),
+			generation: generation,
+		}
+	}
+	mu.Unlock()
+	return clone(val), nil
 }
 
 func (s *routingSnapshot) getModelGroupByAlias(ctx context.Context, repo storage.Repository, orgID, alias string) (*domain.ModelGroup, error) {
-	if !s.enabled() {
+	return fetchSnapshotEntry(s, &s.groupByAliasMu, &s.groupByAlias, orgID+"\x00"+alias, func() (*domain.ModelGroup, error) {
 		return repo.GetModelGroupByAlias(ctx, orgID, alias)
-	}
-	generation := s.currentGeneration()
-	now := s.now()
-	key := orgID + "\x00" + alias
-	s.groupByAliasMu.RLock()
-	entry, ok := s.groupByAlias[key]
-	s.groupByAliasMu.RUnlock()
-	if ok && entry.generation == generation && now.Before(entry.expiresAt) {
-		return cloneModelGroupForSnapshot(entry.value), nil
-	}
-	group, err := repo.GetModelGroupByAlias(ctx, orgID, alias)
-	if err != nil {
-		return nil, err
-	}
-	s.groupByAliasMu.Lock()
-	s.groupByAlias[key] = snapshotModelGroupEntry{
-		value:      cloneModelGroupForSnapshot(group),
-		expiresAt:  now.Add(s.ttl),
-		generation: generation,
-	}
-	s.groupByAliasMu.Unlock()
-	return cloneModelGroupForSnapshot(group), nil
+	}, cloneModelGroupForSnapshot)
 }
 
 func (s *routingSnapshot) getModelGroupByID(ctx context.Context, repo storage.Repository, id string) (*domain.ModelGroup, error) {
-	if !s.enabled() {
+	return fetchSnapshotEntry(s, &s.groupByIDMu, &s.groupByID, id, func() (*domain.ModelGroup, error) {
 		return repo.GetModelGroupByID(ctx, id)
-	}
-	generation := s.currentGeneration()
-	now := s.now()
-	s.groupByIDMu.RLock()
-	entry, ok := s.groupByID[id]
-	s.groupByIDMu.RUnlock()
-	if ok && entry.generation == generation && now.Before(entry.expiresAt) {
-		return cloneModelGroupForSnapshot(entry.value), nil
-	}
-	group, err := repo.GetModelGroupByID(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	s.groupByIDMu.Lock()
-	s.groupByID[id] = snapshotModelGroupEntry{
-		value:      cloneModelGroupForSnapshot(group),
-		expiresAt:  now.Add(s.ttl),
-		generation: generation,
-	}
-	s.groupByIDMu.Unlock()
-	return cloneModelGroupForSnapshot(group), nil
+	}, cloneModelGroupForSnapshot)
 }
 
 func (s *routingSnapshot) listModelGroups(ctx context.Context, repo storage.Repository, orgID string) ([]*domain.ModelGroup, error) {
-	if !s.enabled() {
+	return fetchSnapshotEntry(s, &s.groupListMu, &s.groupList, orgID, func() ([]*domain.ModelGroup, error) {
 		return repo.ListModelGroups(ctx, orgID)
-	}
-	generation := s.currentGeneration()
-	now := s.now()
-	s.groupListMu.RLock()
-	entry, ok := s.groupList[orgID]
-	s.groupListMu.RUnlock()
-	if ok && entry.generation == generation && now.Before(entry.expiresAt) {
-		return cloneModelGroupsForSnapshot(entry.value), nil
-	}
-	groups, err := repo.ListModelGroups(ctx, orgID)
-	if err != nil {
-		return nil, err
-	}
-	s.groupListMu.Lock()
-	s.groupList[orgID] = snapshotModelGroupListEntry{
-		value:      cloneModelGroupsForSnapshot(groups),
-		expiresAt:  now.Add(s.ttl),
-		generation: generation,
-	}
-	s.groupListMu.Unlock()
-	return cloneModelGroupsForSnapshot(groups), nil
+	}, cloneModelGroupsForSnapshot)
 }
 
 func (s *routingSnapshot) listDeploymentsByGroup(ctx context.Context, repo storage.Repository, groupID string) ([]*domain.Deployment, error) {
-	if !s.enabled() {
+	return fetchSnapshotEntry(s, &s.deploymentsMu, &s.deployments, groupID, func() ([]*domain.Deployment, error) {
 		return repo.ListDeploymentsByGroup(ctx, groupID)
-	}
-	generation := s.currentGeneration()
-	now := s.now()
-	s.deploymentsMu.RLock()
-	entry, ok := s.deployments[groupID]
-	s.deploymentsMu.RUnlock()
-	if ok && entry.generation == generation && now.Before(entry.expiresAt) {
-		return cloneDeploymentsForSnapshot(entry.value), nil
-	}
-	deployments, err := repo.ListDeploymentsByGroup(ctx, groupID)
-	if err != nil {
-		return nil, err
-	}
-	s.deploymentsMu.Lock()
-	s.deployments[groupID] = snapshotDeploymentsEntry{
-		value:      cloneDeploymentsForSnapshot(deployments),
-		expiresAt:  now.Add(s.ttl),
-		generation: generation,
-	}
-	s.deploymentsMu.Unlock()
-	return cloneDeploymentsForSnapshot(deployments), nil
+	}, cloneDeploymentsForSnapshot)
 }
 
 func cloneModelGroupsForSnapshot(src []*domain.ModelGroup) []*domain.ModelGroup {

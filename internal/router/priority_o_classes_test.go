@@ -26,7 +26,7 @@ func TestActiveTenantRegistry_PerClassAdmission(t *testing.T) {
 	classes := []string{"critical", "high", "standard", "low"}
 	const callers = 10_000
 	counts := make(map[string]int, len(classes))
-	for i := 0; i < callers; i++ {
+	for i := range callers {
 		class := classes[i%len(classes)]
 		counts[class]++
 		if _, _, err := reg.Register(context.Background(), "org-classes", "gpt-4.1", fmt.Sprintf("team:%d", i), class); err != nil {
@@ -72,7 +72,7 @@ func TestActiveTenantRegistry_ClassCardinalityBound(t *testing.T) {
 	reg := NewActiveTenantRegistry(fabric, 30*time.Second)
 	reg.redisTimeout = 2 * time.Second
 	ctx := context.Background()
-	for i := 0; i < maxActivePriorityClasses+10; i++ {
+	for i := range maxActivePriorityClasses + 10 {
 		if _, _, err := reg.Register(ctx, "org-bound", "gpt-4.1", fmt.Sprintf("caller:%d", i), fmt.Sprintf("class-%d", i)); err != nil {
 			t.Fatalf("Register %d: %v", i, err)
 		}

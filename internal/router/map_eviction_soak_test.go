@@ -46,7 +46,7 @@ func TestRouterMapEvictionSoak(t *testing.T) {
 	dpl.localPriorityUsage["caller-current"] = &localWindowCounter{bucket: currentBucket}
 	dpl.localPTUUsage[PTUTeamRPMKey("org-1", "dep-active", "team-1", currentBucket)] = &localWindowCounter{bucket: currentBucket}
 
-	for i := 0; i < 5000; i++ {
+	for i := range 5000 {
 		depID := fmt.Sprintf("dep-%05d", i)
 		groupID := fmt.Sprintf("group-%05d", i)
 		lb.metrics[depID] = &deploymentTelemetry{lastAccess: now.Add(-time.Hour)}

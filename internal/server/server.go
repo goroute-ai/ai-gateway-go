@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -237,16 +238,16 @@ func validateRepositoryCapabilities(cfg *config.Config, repo storage.Repository)
 		mode := strings.ToLower(strings.TrimSpace(cfg.RateLimit.QuotaRecoveryMode))
 		if mode == "all" {
 			if _, ok := repo.(storage.QuotaRecoveryRepository); !ok {
-				return fmt.Errorf("rate_limit.quota_recovery_mode=all requires a repository implementing storage.QuotaRecoveryRepository")
+				return errors.New("rate_limit.quota_recovery_mode=all requires a repository implementing storage.QuotaRecoveryRepository")
 			}
 			if _, ok := repo.(storage.BudgetSpendEpochRepository); !ok {
-				return fmt.Errorf("rate_limit.quota_recovery_mode=all requires a repository implementing storage.BudgetSpendEpochRepository")
+				return errors.New("rate_limit.quota_recovery_mode=all requires a repository implementing storage.BudgetSpendEpochRepository")
 			}
 		}
 	}
 	if cfg.Audit.SIEMWebhook.Enabled && strings.TrimSpace(cfg.Audit.SIEMWebhook.URL) != "" {
 		if _, ok := repo.(storage.AuditSIEMOutboxConfigurer); !ok {
-			return fmt.Errorf("audit.siem_webhook requires a repository implementing storage.AuditSIEMOutboxConfigurer for bounded durable delivery")
+			return errors.New("audit.siem_webhook requires a repository implementing storage.AuditSIEMOutboxConfigurer for bounded durable delivery")
 		}
 	}
 	return nil

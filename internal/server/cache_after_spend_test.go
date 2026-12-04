@@ -141,11 +141,8 @@ func TestConcurrentIdenticalCacheMissesCoalesceToOneUpstreamCall(t *testing.T) {
 	const callers = 20
 	var wg sync.WaitGroup
 	recorders := make([]*httptest.ResponseRecorder, callers)
-	wg.Add(callers)
-	for i := 0; i < callers; i++ {
-		i := i
-		go func() {
-			defer wg.Done()
+	for i := range callers {
+		wg.Go(func() {
 			id := &domain.IdentityContext{
 				VirtualKeyID:        "vk-coalesce",
 				UserID:              "user-coalesce",
@@ -158,7 +155,7 @@ func TestConcurrentIdenticalCacheMissesCoalesceToOneUpstreamCall(t *testing.T) {
 			rec := httptest.NewRecorder()
 			recorders[i] = rec
 			s.handleChatCompletions(rec, req)
-		}()
+		})
 	}
 
 	<-adp.entered

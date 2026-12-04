@@ -1267,31 +1267,7 @@ func (s *GatewayServer) handleEmbeddings(w http.ResponseWriter, r *http.Request)
 			}
 			observability.FinishCacheLookupSpan(cacheSpan, hit, hitType, 0, nil)
 			if hit {
-				quotaSettlement.actualTokensReconciled = true
-				releaseQuota(0, -2)
-				s.collector.Record(observability.RequestObservation{
-					Provider:   string(cachedResp.Provider),
-					Model:      cachedResp.Model,
-					StatusCode: http.StatusOK,
-					CacheHit:   true,
-				})
-				logger.SetInferenceMeta(r.Context(), logger.InferenceMeta{
-					Model:            cachedResp.Model,
-					Provider:         string(cachedResp.Provider),
-					PromptTokens:     cachedResp.Usage.PromptTokens,
-					CompletionTokens: cachedResp.Usage.CompletionTokens,
-					CostMicros:       0,
-					CacheHit:         true,
-				})
-				setCacheHitHeaders(w, cache.CacheHitTypeExact, 0)
-				w.Header().Set("X-Gateway-Provider", string(cachedResp.Provider))
-				w.Header().Set("X-Gateway-Model", cachedResp.Model)
-				w.Header().Set("X-Gateway-Cost-Micros", "0")
-				w.Header().Set("Content-Type", "application/json")
-				if !s.recordCacheHitSpendAudit(w, r, idCtx, "/v1/embeddings", domain.ModalityEmbedding, origRequestedModel, reqID, traceID, cachedResp.Provider, cachedResp.Model, cachedResp.Usage) {
-					return
-				}
-				_ = json.NewEncoder(w).Encode(cachedResp)
+				s.serveCachedEmbedding(w, r, quotaSettlement, cachedResp)
 				return
 			}
 		}
@@ -1327,31 +1303,7 @@ func (s *GatewayServer) handleEmbeddings(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if coalesced && resp != nil {
-		quotaSettlement.actualTokensReconciled = true
-		releaseQuota(0, -2)
-		s.collector.Record(observability.RequestObservation{
-			Provider:   string(resp.Provider),
-			Model:      resp.Model,
-			StatusCode: http.StatusOK,
-			CacheHit:   true,
-		})
-		logger.SetInferenceMeta(r.Context(), logger.InferenceMeta{
-			Model:            resp.Model,
-			Provider:         string(resp.Provider),
-			PromptTokens:     resp.Usage.PromptTokens,
-			CompletionTokens: resp.Usage.CompletionTokens,
-			CostMicros:       0,
-			CacheHit:         true,
-		})
-		setCacheHitHeaders(w, cache.CacheHitTypeExact, 0)
-		w.Header().Set("X-Gateway-Provider", string(resp.Provider))
-		w.Header().Set("X-Gateway-Model", resp.Model)
-		w.Header().Set("X-Gateway-Cost-Micros", "0")
-		w.Header().Set("Content-Type", "application/json")
-		if !s.recordCacheHitSpendAudit(w, r, idCtx, "/v1/embeddings", domain.ModalityEmbedding, origRequestedModel, reqID, traceID, resp.Provider, resp.Model, resp.Usage) {
-			return
-		}
-		_ = json.NewEncoder(w).Encode(resp)
+		s.serveCachedEmbedding(w, r, quotaSettlement, resp)
 		return
 	}
 
@@ -1452,6 +1404,51 @@ func (s *GatewayServer) handleEmbeddings(w http.ResponseWriter, r *http.Request)
 		slog.Int64("cost_micros", costMicros),
 		slog.Int64("latency_ms", meta.LatencyMs),
 	)
+}
+
+func (s *GatewayServer) serveCachedEmbedding(
+	w http.ResponseWriter,
+	r *http.Request,
+	quotaSettlement *postDispatchSettlement,
+	resp *domain.CanonicalEmbeddingResponse,
+) {
+	quotaSettlement.actualTokensReconciled = true
+	quotaSettlement.releaseQuota(0, -2)
+	s.collector.Record(observability.RequestObservation{
+		Provider:   string(resp.Provider),
+		Model:      resp.Model,
+		StatusCode: http.StatusOK,
+		CacheHit:   true,
+	})
+	logger.SetInferenceMeta(r.Context(), logger.InferenceMeta{
+		Model:            resp.Model,
+		Provider:         string(resp.Provider),
+		PromptTokens:     resp.Usage.PromptTokens,
+		CompletionTokens: resp.Usage.CompletionTokens,
+		CostMicros:       0,
+		CacheHit:         true,
+	})
+	setCacheHitHeaders(w, cache.CacheHitTypeExact, 0)
+	w.Header().Set("X-Gateway-Provider", string(resp.Provider))
+	w.Header().Set("X-Gateway-Model", resp.Model)
+	w.Header().Set("X-Gateway-Cost-Micros", "0")
+	w.Header().Set("Content-Type", "application/json")
+	if !s.recordCacheHitSpendAudit(
+		w,
+		r,
+		quotaSettlement.idCtx,
+		quotaSettlement.endpoint,
+		quotaSettlement.modality,
+		quotaSettlement.requestedModel,
+		quotaSettlement.reqID,
+		quotaSettlement.traceID,
+		resp.Provider,
+		resp.Model,
+		resp.Usage,
+	) {
+		return
+	}
+	_ = json.NewEncoder(w).Encode(resp)
 }
 
 // handleListModels serves `GET /v1/models`, filtered by the caller's Organization Subscriptions, Policies, and Key Scopes.

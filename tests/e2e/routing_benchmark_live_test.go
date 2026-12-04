@@ -6,7 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"sort"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -41,19 +41,8 @@ func (r *benchmarkRoutingRepo) ListDeploymentsByGroup(ctx context.Context, group
 	return r.Repository.ListDeploymentsByGroup(ctx, groupID)
 }
 
-// TestRoutingBenchmarkLive measures warm-snapshot routing latency and SQL
-// calls per hop against real PostgreSQL and Redis. It is opt-in because it
-// requires live services and partner-owned fixed ports:
-//
-//	GATEWAY_BENCHMARK_LIVE=1 go test -v -race -count=1 -run TestRoutingBenchmarkLive ./tests/e2e/...
-//
-// It reports (rather than asserts) measured figures so issue #261 can reconcile
-// docs/ARCHITECTURE.md with production behavior.
-func TestRoutingBenchmarkLive(t *testing.T) {
-	if os.Getenv("GATEWAY_BENCHMARK_LIVE") != "1" {
-		t.Skip("set GATEWAY_BENCHMARK_LIVE=1 to run the live PostgreSQL + Redis routing benchmark")
-	}
-	ctx := t.Context()
+func setupRoutingBenchmarkFixture(t *testing.T, ctx context.Context) (*pgxpool.Pool, *storage.PostgresRepository, *domain.Organization, []*domain.ModelGroup) {
+	t.Helper()
 	pgDSN := getEnvOrDefault("GATEWAY_POSTGRES_DSN", "postgres://gateway:gateway@localhost:5432/aigateway?sslmode=disable")
 	redisAddr := getEnvOrDefault("GATEWAY_REDIS_ADDR", "localhost:6379")
 
@@ -61,15 +50,14 @@ func TestRoutingBenchmarkLive(t *testing.T) {
 	if err != nil {
 		t.Skipf("live PostgreSQL unavailable: %v", err)
 	}
-	defer pool.Close()
+	t.Cleanup(pool.Close)
 	redisFabric := storage.NewRedisFabric(redisAddr, "", 0)
-	if redisFabric.Client() != nil {
-		defer redisFabric.Client().Close()
-		if err := redisFabric.Ping(ctx); err != nil {
-			t.Skipf("live Redis unavailable: %v", err)
-		}
-	} else {
+	if redisFabric.Client() == nil {
 		t.Skip("live Redis is required for the routing benchmark")
+	}
+	t.Cleanup(func() { _ = redisFabric.Client().Close() })
+	if err := redisFabric.Ping(ctx); err != nil {
+		t.Skipf("live Redis unavailable: %v", err)
 	}
 
 	if _, err := pool.Exec(ctx, `DROP SCHEMA public CASCADE; CREATE SCHEMA public;`); err != nil {
@@ -82,14 +70,13 @@ func TestRoutingBenchmarkLive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-
 	org := &domain.Organization{Name: "Benchmark", Slug: "benchmark", IsActive: true}
 	if err := repo.CreateOrganization(ctx, org); err != nil {
 		t.Fatal(err)
 	}
 	models, err := repo.ListGlobalModels(ctx)
 	if err != nil || len(models) == 0 {
-		t.Fatalf("list global models: %v", err)
+		t.Fatalf("list global models: %v (count=%d)", err, len(models))
 	}
 	credential := &domain.ProviderCredential{
 		OrgID:    org.ID,
@@ -101,7 +88,7 @@ func TestRoutingBenchmarkLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	groups := make([]*domain.ModelGroup, 0, 2)
-	for i := 0; i < 2; i++ {
+	for i := range 2 {
 		group := &domain.ModelGroup{
 			OrgID:           org.ID,
 			Alias:           fmt.Sprintf("benchmark-%d", i),
@@ -123,6 +110,23 @@ func TestRoutingBenchmarkLive(t *testing.T) {
 		}
 		groups = append(groups, group)
 	}
+	return pool, repo, org, groups
+}
+
+// TestRoutingBenchmarkLive measures warm-snapshot routing latency and SQL
+// calls per hop against real PostgreSQL and Redis. It is opt-in because it
+// requires live services and partner-owned fixed ports:
+//
+//	GATEWAY_BENCHMARK_LIVE=1 go test -v -race -count=1 -run TestRoutingBenchmarkLive ./tests/e2e/...
+//
+// It reports (rather than asserts) measured figures so issue #261 can reconcile
+// docs/ARCHITECTURE.md with production behavior.
+func TestRoutingBenchmarkLive(t *testing.T) {
+	if os.Getenv("GATEWAY_BENCHMARK_LIVE") != "1" {
+		t.Skip("set GATEWAY_BENCHMARK_LIVE=1 to run the live PostgreSQL + Redis routing benchmark")
+	}
+	ctx := t.Context()
+	pool, repo, org, groups := setupRoutingBenchmarkFixture(t, ctx)
 
 	counting := &benchmarkRoutingRepo{Repository: repo}
 	intelligent := router.NewIntelligentRouter(counting, config.RouterConfig{RoutingSnapshotTTL: 10 * time.Second})
@@ -144,7 +148,7 @@ func TestRoutingBenchmarkLive(t *testing.T) {
 	counting.listGroups.Store(0)
 	counting.deployments.Store(0)
 
-	for i := 0; i < 50; i++ {
+	for range 50 {
 		for _, group := range groups {
 			if _, err := intelligent.ResolveGroup(ctx, org.ID, &domain.CanonicalChatRequest{Model: group.Alias}); err != nil {
 				t.Fatalf("warm resolve %s: %v", group.Alias, err)
@@ -158,11 +162,9 @@ func TestRoutingBenchmarkLive(t *testing.T) {
 	var resolveErrors atomic.Int64
 	latencies := make(chan time.Duration, workers*iterationsPerWorker)
 	start := time.Now()
-	for worker := 0; worker < workers; worker++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for iteration := 0; iteration < iterationsPerWorker; iteration++ {
+	for range workers {
+		wg.Go(func() {
+			for iteration := range iterationsPerWorker {
 				group := groups[iteration%len(groups)]
 				opStart := time.Now()
 				if _, err := intelligent.ResolveGroup(ctx, org.ID, &domain.CanonicalChatRequest{Model: group.Alias}); err != nil {
@@ -170,7 +172,7 @@ func TestRoutingBenchmarkLive(t *testing.T) {
 				}
 				latencies <- time.Since(opStart)
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	close(latencies)
@@ -181,7 +183,7 @@ func TestRoutingBenchmarkLive(t *testing.T) {
 	for latency := range latencies {
 		samples = append(samples, latency)
 	}
-	sort.Slice(samples, func(i, j int) bool { return samples[i] < samples[j] })
+	slices.Sort(samples)
 	var memory runtime.MemStats
 	runtime.ReadMemStats(&memory)
 	poolStats := pool.Stat()
@@ -197,10 +199,7 @@ func percentile(sorted []time.Duration, fraction float64) time.Duration {
 	if len(sorted) == 0 {
 		return 0
 	}
-	index := int(fraction * float64(len(sorted)-1))
-	if index < 0 {
-		index = 0
-	}
+	index := max(0, int(fraction*float64(len(sorted)-1)))
 	if index >= len(sorted) {
 		index = len(sorted) - 1
 	}

@@ -19,7 +19,7 @@ func TestAdminListUsersPaginationBounds(t *testing.T) {
 	ctx := context.Background()
 	repo := storage.NewMemoryRepository()
 	require.NoError(t, repo.CreateOrganization(ctx, &domain.Organization{ID: "org-page", Name: "Pagination Org", IsActive: true}))
-	for i := 0; i < 150; i++ {
+	for i := range 150 {
 		require.NoError(t, repo.CreateUser(ctx, &domain.User{
 			ID:       fmt.Sprintf("usr-%03d", i),
 			OrgID:    "org-page",

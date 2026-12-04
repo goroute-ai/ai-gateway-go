@@ -319,11 +319,11 @@ func (s *GatewayServer) handleListFiles(w http.ResponseWriter, r *http.Request) 
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{
-		"data":   page,
-		"object": "list",
-		"total":  total,
-		"limit":  limit,
-		"offset": offset,
+		listFieldData:   page,
+		listFieldObject: "list",
+		listFieldTotal:  total,
+		listFieldLimit:  limit,
+		listFieldOffset: offset,
 	})
 }
 

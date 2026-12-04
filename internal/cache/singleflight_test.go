@@ -37,7 +37,7 @@ func TestCoalesceCollapsesIdenticalMisses(t *testing.T) {
 	const goroutines = 20
 	var wg sync.WaitGroup
 	wg.Add(goroutines)
-	for i := 0; i < goroutines; i++ {
+	for range goroutines {
 		go func() {
 			defer wg.Done()
 			run()
@@ -66,7 +66,6 @@ func TestCoalesceDoesNotCrossPrincipalKeys(t *testing.T) {
 	var wg sync.WaitGroup
 	wg.Add(2)
 	for _, key := range []string{"principal-a", "principal-b"} {
-		key := key
 		go func() {
 			defer wg.Done()
 			_, _, _ = Coalesce(rc, key, func() (int, error) {
