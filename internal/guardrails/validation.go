@@ -73,18 +73,29 @@ func normalizeBlockedKeywords(keywords []string) []string {
 	if len(keywords) == 0 {
 		return nil
 	}
-	out := make([]string, 0, len(keywords))
-	seen := make(map[string]struct{}, len(keywords))
+	out := make([]string, 0, min(len(keywords), maxBlockedKeywords))
+	seen := make(map[string]struct{}, min(len(keywords), maxBlockedKeywords))
+	totalBytes := 0
 	for _, raw := range keywords {
+		if len(out) >= maxBlockedKeywords || totalBytes >= maxBlockedKeywordTotalBytes {
+			break
+		}
 		keyword := strings.ToLower(strings.TrimSpace(raw))
 		if keyword == "" {
 			continue
+		}
+		if len(keyword) > maxBlockedKeywordLength {
+			continue
+		}
+		if totalBytes+len(keyword) > maxBlockedKeywordTotalBytes {
+			break
 		}
 		if _, exists := seen[keyword]; exists {
 			continue
 		}
 		seen[keyword] = struct{}{}
 		out = append(out, keyword)
+		totalBytes += len(keyword)
 	}
 	return out
 }
