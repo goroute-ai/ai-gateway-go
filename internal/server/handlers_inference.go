@@ -1626,6 +1626,9 @@ func (s *GatewayServer) applyRoutingHints(r *http.Request, idCtx *domain.Identit
 	if gwErr := applyRoutingHintHeadersToExtensions(r, idCtx, extPtr, defaultPriority, allowClientHedge); gwErr != nil {
 		return gwErr
 	}
+	if !allowClientHedge && extPtr != nil && *extPtr != nil {
+		(*extPtr).HedgeAfterMs = 0
+	}
 	return enforceRoutingHintPoliciesOnExtensions(idCtx, extPtr, allowStrategyOverride)
 }
 
