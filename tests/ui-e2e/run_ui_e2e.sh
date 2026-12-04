@@ -54,7 +54,7 @@ trap cleanup EXIT INT TERM
 
 if [[ ! -d "$UI_E2E_DIR/node_modules/playwright" ]]; then
   echo "==> Installing Playwright dependencies in $UI_E2E_DIR..."
-  (cd "$UI_E2E_DIR" && npm install && npx playwright install chromium)
+  (cd "$UI_E2E_DIR" && npm ci && npx playwright install chromium)
 fi
 
 MOCK_IDP_PORT="$(pick_free_port)"

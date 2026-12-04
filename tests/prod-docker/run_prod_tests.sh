@@ -130,7 +130,7 @@ echo "==> Both replicas and HTTPS fixtures are ready over TLS 1.3!"
 
 echo "==> Step 5 (Suite 2): Running Playwright browser E2E against live Keycloak 26 & Operator UI Parity..."
 if [[ ! -d "$ROOT_DIR/tests/ui-e2e/node_modules/playwright" ]]; then
-  (cd "$ROOT_DIR/tests/ui-e2e" && npm install && npx playwright install chromium)
+  (cd "$ROOT_DIR/tests/ui-e2e" && npm ci && npx playwright install chromium)
 fi
 NODE_PATH="$ROOT_DIR/tests/ui-e2e/node_modules" \
   PROD_BASE_URL="https://gateway.prod.test:18443" \

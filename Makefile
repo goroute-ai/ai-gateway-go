@@ -44,7 +44,8 @@ lint: vet
 		echo "==> Running golangci-lint from GOPATH/bin..."; \
 		"$$(go env GOPATH)/bin/golangci-lint" run ./...; \
 	else \
-		echo "golangci-lint not installed; run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest"; \
+		echo "golangci-lint is required for make lint; install the pinned version with: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0"; \
+		exit 1; \
 	fi
 
 deadcode:
