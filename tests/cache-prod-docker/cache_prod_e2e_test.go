@@ -556,8 +556,12 @@ func TestCacheProd_SuiteC2_RedisKV_HA(t *testing.T) {
 		t.Fatalf("C2 Org B must not read Org A cache: status=%d cache=%q", rOrgB.StatusCode, rOrgB.Header.Get("X-Gateway-Cache"))
 	}
 	rTeam2, _, _ := chatCall(t, client, cachePod2Base, orgA.KeyTeam2, chatPayload, nil)
-	if rTeam2.StatusCode != http.StatusOK || rTeam2.Header.Get("X-Gateway-Cache") != "HIT" {
-		t.Fatalf("C2 Team 2 in same Org A should share explicit-model org cache: status=%d cache=%q", rTeam2.StatusCode, rTeam2.Header.Get("X-Gateway-Cache"))
+	if rTeam2.StatusCode != http.StatusOK || rTeam2.Header.Get("X-Gateway-Cache") != "MISS" {
+		t.Fatalf("C2 Team 2 must not read Team 1 cache: status=%d cache=%q", rTeam2.StatusCode, rTeam2.Header.Get("X-Gateway-Cache"))
+	}
+	rTeam2Repeat, _, _ := chatCall(t, client, cachePod2Base, orgA.KeyTeam2, chatPayload, nil)
+	if rTeam2Repeat.StatusCode != http.StatusOK || rTeam2Repeat.Header.Get("X-Gateway-Cache") != "HIT" {
+		t.Fatalf("C2 Team 2 repeat should hit its own tenant-scoped cache: status=%d cache=%q", rTeam2Repeat.StatusCode, rTeam2Repeat.Header.Get("X-Gateway-Cache"))
 	}
 	diffSysPayload := map[string]any{
 		"model":       orgA.ChatAlias,
