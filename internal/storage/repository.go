@@ -8,6 +8,13 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 )
 
+// ErrSpendOutboxCapacity indicates that durable pending spend work has reached
+// its configured bound.
+var ErrSpendOutboxCapacity = errors.New("spend outbox capacity reached")
+
+// ErrOutboxFull is an alias for ErrSpendOutboxCapacity.
+var ErrOutboxFull = ErrSpendOutboxCapacity
+
 // ErrNotFound is returned when a requested entity does not exist in the repository.
 var ErrNotFound = errors.New("not found")
 
@@ -72,6 +79,24 @@ type BatchSpendEventAckRepository interface {
 type SpendOutboxMaintenanceRepository interface {
 	CountPendingSpendEvents(ctx context.Context) (int64, error)
 	PruneDeliveredSpendEvents(ctx context.Context, olderThan time.Time, limit int) (int64, error)
+}
+
+// BoundedSpendOutboxRepository atomically enforces durable pending capacity
+// before inserting a spend outbox event.
+type BoundedSpendOutboxRepository interface {
+	EnqueueSpendEventBounded(ctx context.Context, event domain.SpendEvent, limit int64) error
+}
+
+// SpendOutboxCapacityReconciler repairs the durable capacity gauge from the
+// authoritative outbox row count after restarts or detected drift.
+type SpendOutboxCapacityReconciler interface {
+	ReconcileSpendOutboxCapacity(ctx context.Context) (int64, error)
+}
+
+// SpendOutboxPoisonObserverRepository accepts a callback invoked whenever the
+// repository quarantines an outbox row that can never be decoded or persisted.
+type SpendOutboxPoisonObserverRepository interface {
+	SetSpendOutboxPoisonObserver(func())
 }
 
 // UserLookupRepository is an optional extension of Repository for direct user lookup by ID.

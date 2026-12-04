@@ -281,6 +281,8 @@ type PostgresRepository struct {
 	mem                      *MemoryRepository
 	auditObserverMu          sync.RWMutex
 	auditObserver            func(*domain.AuditLog)
+	poisonObserverMu         sync.RWMutex
+	poisonObserver           func()
 	lookupMu                 sync.Mutex
 	lookupCalls              map[string]*postgresLookupCall
 	pricingSummaryMu         sync.Mutex
