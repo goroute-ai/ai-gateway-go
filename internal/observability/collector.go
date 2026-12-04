@@ -139,6 +139,7 @@ type TelemetrySnapshot struct {
 	GuardrailBlocks            int64                          `json:"guardrail_blocks"`
 	GuardrailRedactions        int64                          `json:"guardrail_redactions"`
 	SpendRedisDriftTotal       int64                          `json:"spend_redis_drift_total"`
+	FinOpsPoisonQuarantined    int64                          `json:"finops_spend_outbox_poison_quarantined_total"`
 	FinOpsOutboxPending        int64                          `json:"finops_outbox_pending"`
 	FinOpsOutboxDeadLetter     int64                          `json:"finops_outbox_dead_letter"`
 	FinOpsOutboxBackpressure   int64                          `json:"finops_outbox_backpressure"`
@@ -231,6 +232,7 @@ type Collector struct {
 	guardrailBlocks        int64
 	guardrailRedactions    int64
 	spendRedisDrift        int64
+	poisonQuarantined      int64
 	routingSignalDegraded  int64
 	redisCBState           int
 	redisCBStateProvider   func() int
@@ -301,6 +303,31 @@ func (c *Collector) RecordSpendRedisDrift() {
 	c.mu.Unlock()
 	if inst != nil {
 		inst.RecordSpendRedisDrift(context.Background())
+	}
+}
+
+// RecordFinOpsStage records one FinOps outbox or settlement stage duration.
+func (c *Collector) RecordFinOpsStage(stage string, duration time.Duration) {
+	if c == nil {
+		return
+	}
+	if inst := c.Instruments(); inst != nil {
+		inst.RecordFinOpsStage(context.Background(), stage, duration)
+	}
+}
+
+// RecordSpendOutboxPoisonQuarantined increments the counter for spend outbox rows
+// quarantined because their payload can never be decoded or persisted.
+func (c *Collector) RecordSpendOutboxPoisonQuarantined() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.poisonQuarantined++
+	inst := c.instruments
+	c.mu.Unlock()
+	if inst != nil {
+		inst.RecordSpendOutboxPoisonQuarantined(context.Background())
 	}
 }
 
@@ -783,6 +810,7 @@ func (c *Collector) Snapshot() TelemetrySnapshot {
 		GuardrailBlocks:            c.guardrailBlocks,
 		GuardrailRedactions:        c.guardrailRedactions,
 		SpendRedisDriftTotal:       c.spendRedisDrift,
+		FinOpsPoisonQuarantined:    c.poisonQuarantined,
 		RoutingSignalDegradedTotal: c.routingSignalDegraded,
 		RedisCBState:               cbState,
 		StreamRequests:             c.streamRequests,

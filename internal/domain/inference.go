@@ -372,43 +372,45 @@ const (
 
 // SpendEvent is durably enqueued before an inference call reports success, then delivered by the FinOps worker.
 type SpendEvent struct {
-	ID                      string         `json:"id"`
-	OutboxAttempt           int            `json:"-"`
-	RequestID               string         `json:"request_id"`
-	TraceID                 string         `json:"trace_id,omitempty"`
-	Protocol                string         `json:"protocol,omitempty"`        // "inference", "mcp", "a2a"
-	ProtocolTarget          string         `json:"protocol_target,omitempty"` // e.g. "mcp:github/search_repos" or "a2a:weather-agent"
-	OrgID                   string         `json:"org_id"`
-	TeamID                  string         `json:"team_id,omitempty"`
-	ProjectID               string         `json:"project_id,omitempty"`
-	UserID                  string         `json:"user_id,omitempty"`
-	VirtualKeyID            string         `json:"virtual_key_id"`
-	EndUserID               string         `json:"end_user_id,omitempty"`
-	Tags                    []string       `json:"tags,omitempty"`
-	ModelAccessGroupIDs     []string       `json:"model_access_group_ids,omitempty"`
-	MatchedQuotaPolicyIDs   []string       `json:"matched_quota_policy_ids,omitempty"`
-	SessionID               string         `json:"session_id,omitempty"`
-	Endpoint                string         `json:"endpoint"`
-	Modality                ModalityType   `json:"modality,omitempty"`
-	ModalityUnits           map[string]any `json:"modality_units,omitempty"`
-	RequestedModel          string         `json:"requested_model"`
-	ResolvedModel           string         `json:"resolved_model"`
-	Provider                ProviderType   `json:"provider"`
-	DeploymentID            string         `json:"deployment_id"`
-	PricingVersion          int            `json:"pricing_version,omitempty"`
-	PricingStatus           PricingStatus  `json:"pricing_status,omitempty"`
-	PricingProvenanceSource string         `json:"pricing_provenance_source,omitempty"`
-	Usage                   TokenUsage     `json:"usage"`
-	CostMicros              int64          `json:"cost_micros"`
-	LatencyMs               int64          `json:"latency_ms"`
-	TTFTMs                  int64          `json:"ttft_ms"`
-	StatusCode              int            `json:"status_code"`
-	IsStream                bool           `json:"is_stream"`
-	CacheHit                bool           `json:"cache_hit"`
-	FallbackAttempted       bool           `json:"fallback_attempted"`
-	RetryCount              int            `json:"retry_count"`
-	ErrorMessage            string         `json:"error_message,omitempty"`
-	CreatedAt               time.Time      `json:"created_at"`
+	ID                          string         `json:"id"`
+	OutboxAttempt               int            `json:"-"`
+	RequestID                   string         `json:"request_id"`
+	TraceID                     string         `json:"trace_id,omitempty"`
+	Protocol                    string         `json:"protocol,omitempty"`        // "inference", "mcp", "a2a"
+	ProtocolTarget              string         `json:"protocol_target,omitempty"` // e.g. "mcp:github/search_repos" or "a2a:weather-agent"
+	OrgID                       string         `json:"org_id"`
+	TeamID                      string         `json:"team_id,omitempty"`
+	ProjectID                   string         `json:"project_id,omitempty"`
+	UserID                      string         `json:"user_id,omitempty"`
+	VirtualKeyID                string         `json:"virtual_key_id"`
+	EndUserID                   string         `json:"end_user_id,omitempty"`
+	Tags                        []string       `json:"tags,omitempty"`
+	ModelAccessGroupIDs         []string       `json:"model_access_group_ids,omitempty"`
+	MatchedQuotaPolicyIDs       []string       `json:"matched_quota_policy_ids,omitempty"`
+	SessionID                   string         `json:"session_id,omitempty"`
+	Endpoint                    string         `json:"endpoint"`
+	Modality                    ModalityType   `json:"modality,omitempty"`
+	ModalityUnits               map[string]any `json:"modality_units,omitempty"`
+	RequestedModel              string         `json:"requested_model"`
+	ResolvedModel               string         `json:"resolved_model"`
+	Provider                    ProviderType   `json:"provider"`
+	DeploymentID                string         `json:"deployment_id"`
+	DeploymentBudgetResetPeriod string         `json:"deployment_budget_reset_period,omitempty"`
+	SettlementID                string         `json:"settlement_id,omitempty"`
+	PricingVersion              int            `json:"pricing_version,omitempty"`
+	PricingStatus               PricingStatus  `json:"pricing_status,omitempty"`
+	PricingProvenanceSource     string         `json:"pricing_provenance_source,omitempty"`
+	Usage                       TokenUsage     `json:"usage"`
+	CostMicros                  int64          `json:"cost_micros"`
+	LatencyMs                   int64          `json:"latency_ms"`
+	TTFTMs                      int64          `json:"ttft_ms"`
+	StatusCode                  int            `json:"status_code"`
+	IsStream                    bool           `json:"is_stream"`
+	CacheHit                    bool           `json:"cache_hit"`
+	FallbackAttempted           bool           `json:"fallback_attempted"`
+	RetryCount                  int            `json:"retry_count"`
+	ErrorMessage                string         `json:"error_message,omitempty"`
+	CreatedAt                   time.Time      `json:"created_at"`
 }
 
 // BillableAttempt captures immutable per-attempt usage and deployment identity

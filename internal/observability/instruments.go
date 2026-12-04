@@ -125,13 +125,17 @@ type Instruments struct {
 	guardrailDuration    metric.Float64Histogram
 
 	// FinOps & Protocol Instruments
-	finopsRedisDrift         metric.Int64Counter
-	quotaRecoveryCompensated metric.Int64Counter
-	quotaRecoveryFailed      metric.Int64Counter
-	mcpRequests              metric.Int64Counter
-	a2aRequests              metric.Int64Counter
-	vaultDecryptFailures     metric.Int64Counter
-	vaultLegacyAADFallbacks  metric.Int64Counter
+	finopsRedisDrift                   metric.Int64Counter
+	finopsOutboxDBDuration             metric.Float64Histogram
+	finopsRedisSettlementDuration      metric.Float64Histogram
+	finopsDeploymentBudgetDuration     metric.Float64Histogram
+	finopsSpendOutboxPoisonQuarantined metric.Int64Counter
+	quotaRecoveryCompensated           metric.Int64Counter
+	quotaRecoveryFailed                metric.Int64Counter
+	mcpRequests                        metric.Int64Counter
+	a2aRequests                        metric.Int64Counter
+	vaultDecryptFailures               metric.Int64Counter
+	vaultLegacyAADFallbacks            metric.Int64Counter
 
 	regMu        sync.Mutex
 	registration metric.Registration
@@ -345,6 +349,37 @@ func (i *Instruments) initGuardrailAndProtocolInstruments(meter metric.Meter) er
 		"gateway.finops.redis_drift",
 		metric.WithDescription("Total FinOps spend events that exhausted Redis reconciliation retries."),
 		metric.WithUnit("{event}"),
+	); err != nil {
+		return err
+	}
+	if i.finopsOutboxDBDuration, err = meter.Float64Histogram(
+		"gateway.finops.outbox_db_duration",
+		metric.WithDescription("FinOps outbox insertion and spend-log persistence duration."),
+		metric.WithUnit("s"),
+		metric.WithExplicitBucketBoundaries(genAIDurationBucketsSec...),
+	); err != nil {
+		return err
+	}
+	if i.finopsRedisSettlementDuration, err = meter.Float64Histogram(
+		"gateway.finops.redis_settlement_duration",
+		metric.WithDescription("FinOps Redis spend settlement duration."),
+		metric.WithUnit("s"),
+		metric.WithExplicitBucketBoundaries(genAIDurationBucketsSec...),
+	); err != nil {
+		return err
+	}
+	if i.finopsDeploymentBudgetDuration, err = meter.Float64Histogram(
+		"gateway.finops.deployment_budget_duration",
+		metric.WithDescription("FinOps deployment and provider budget settlement duration."),
+		metric.WithUnit("s"),
+		metric.WithExplicitBucketBoundaries(genAIDurationBucketsSec...),
+	); err != nil {
+		return err
+	}
+	if i.finopsSpendOutboxPoisonQuarantined, err = meter.Int64Counter(
+		"gateway.finops.spend_outbox.poison_quarantined",
+		metric.WithDescription("Spend outbox rows quarantined because their payload or row data can never be processed."),
+		metric.WithUnit("{row}"),
 	); err != nil {
 		return err
 	}
@@ -835,6 +870,39 @@ func (i *Instruments) RecordSpendRedisDrift(ctx context.Context) {
 		ctx = context.Background()
 	}
 	i.finopsRedisDrift.Add(ctx, 1)
+}
+
+// RecordFinOpsStage records one FinOps outbox or settlement stage duration.
+func (i *Instruments) RecordFinOpsStage(ctx context.Context, stage string, duration time.Duration) {
+	if i == nil || duration < 0 {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var histogram metric.Float64Histogram
+	switch stage {
+	case "outbox_db", "outbox_insert":
+		histogram = i.finopsOutboxDBDuration
+	case "redis_settlement":
+		histogram = i.finopsRedisSettlementDuration
+	case "deployment_settlement":
+		histogram = i.finopsDeploymentBudgetDuration
+	default:
+		return
+	}
+	histogram.Record(ctx, duration.Seconds(), metric.WithAttributes(attribute.String("stage", sanitizeMetricLabel(stage))))
+}
+
+// RecordSpendOutboxPoisonQuarantined increments gateway.finops.spend_outbox.poison_quarantined.
+func (i *Instruments) RecordSpendOutboxPoisonQuarantined(ctx context.Context) {
+	if i == nil {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	i.finopsSpendOutboxPoisonQuarantined.Add(ctx, 1)
 }
 
 // RecordMCPRequest increments gateway.mcp.requests by method and status.

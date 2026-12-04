@@ -24,19 +24,28 @@ type recordedDeploymentSpend struct {
 
 type mockDeploymentSpendHook struct {
 	mu    sync.Mutex
+	seen  map[string]struct{}
 	calls []recordedDeploymentSpend
 }
 
-func (m *mockDeploymentSpendHook) RecordSpend(_ context.Context, orgID, depID, provider, period string, costMicros int64) {
+func (m *mockDeploymentSpendHook) RecordSpendEvent(_ context.Context, event domain.SpendEvent) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.seen == nil {
+		m.seen = make(map[string]struct{})
+	}
+	if _, ok := m.seen[event.ID]; ok {
+		return nil
+	}
+	m.seen[event.ID] = struct{}{}
 	m.calls = append(m.calls, recordedDeploymentSpend{
-		orgID:      orgID,
-		depID:      depID,
-		provider:   provider,
-		period:     period,
-		costMicros: costMicros,
+		orgID:      event.OrgID,
+		depID:      event.DeploymentID,
+		provider:   string(event.Provider),
+		period:     event.DeploymentBudgetResetPeriod,
+		costMicros: event.CostMicros,
 	})
+	return nil
 }
 
 func TestSpendWorker_DeploymentSpendHookInvocation(t *testing.T) {
@@ -79,6 +88,9 @@ func TestSpendWorker_DeploymentSpendHookInvocation(t *testing.T) {
 		CostMicros: 750,
 	}); err != nil {
 		t.Fatalf("Record ev-prov: %v", err)
+	}
+	if err := sw.FlushNow(ctx); err != nil {
+		t.Fatalf("FlushNow: %v", err)
 	}
 
 	if len(hook.calls) != 2 {
@@ -129,6 +141,9 @@ func TestSpendWorker_SettlesDeploymentBudgetTrackerAlongsideLimiter(t *testing.T
 	}); err != nil {
 		t.Fatalf("SpendWorker.Record: %v", err)
 	}
+	if err := sw.FlushNow(ctx); err != nil {
+		t.Fatalf("FlushNow: %v", err)
+	}
 
 	if tracker.IsWithinBudget(ctx, "org-finops", dep, provCaps) {
 		t.Fatal("expected deployment budget to be exhausted after SpendWorker.Record settled 1100 > 1000")
@@ -155,6 +170,9 @@ func TestSpendWorker_SettlesDeploymentBudgetTrackerAlongsideLimiter(t *testing.T
 		StatusCode:   200,
 	}); err != nil {
 		t.Fatalf("SpendWorker.Record 2: %v", err)
+	}
+	if err := sw.FlushNow(ctx); err != nil {
+		t.Fatalf("FlushNow 2: %v", err)
 	}
 	if tracker.IsWithinBudget(ctx, "org-finops", dep2, provCaps) {
 		t.Fatal("expected provider cap to be exhausted at 1500/1500")
