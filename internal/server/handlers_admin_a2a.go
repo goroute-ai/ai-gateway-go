@@ -27,6 +27,23 @@ func (s *GatewayServer) validateAdminOutboundURL(op *domain.OperatorContext, fie
 			Message:    fmt.Sprintf("%s must be a valid URL with host", fieldName),
 		}
 	}
+	scheme := strings.ToLower(strings.TrimSpace(parsed.Scheme))
+	if scheme != "http" && scheme != "https" {
+		return "", &domain.GatewayError{
+			StatusCode: http.StatusBadRequest,
+			Type:       domain.ErrorTypeInvalidRequest,
+			Code:       "invalid_url_scheme",
+			Message:    fmt.Sprintf("%s must use http or https scheme", fieldName),
+		}
+	}
+	if parsed.User != nil {
+		return "", &domain.GatewayError{
+			StatusCode: http.StatusBadRequest,
+			Type:       domain.ErrorTypeInvalidRequest,
+			Code:       "url_userinfo_blocked",
+			Message:    fmt.Sprintf("%s must not include URL userinfo", fieldName),
+		}
+	}
 	if s.netPolicy != nil {
 		if err := s.netPolicy.ValidateURL(parsed); err != nil {
 			return "", &domain.GatewayError{
@@ -41,6 +58,43 @@ func (s *GatewayServer) validateAdminOutboundURL(op *domain.OperatorContext, fie
 		return "", gwErr
 	}
 	return parsed.String(), nil
+}
+
+func (s *GatewayServer) validateAgentCardStreamURLs(op *domain.OperatorContext, endpointURL, rawCardJSON string) *domain.GatewayError {
+	streamURLs, err := a2a.ExtractAgentCardStreamURLs(rawCardJSON)
+	if err != nil {
+		return &domain.GatewayError{
+			StatusCode: http.StatusBadRequest,
+			Type:       domain.ErrorTypeInvalidRequest,
+			Code:       "invalid_agent_card_json",
+			Message:    err.Error(),
+		}
+	}
+	var canonicalStreamURL string
+	for _, candidate := range streamURLs {
+		cleanStreamURL, gwErr := s.validateAdminOutboundURL(op, "agent_card_json.streamUrl", candidate)
+		if gwErr != nil {
+			return gwErr
+		}
+		if strings.TrimSpace(endpointURL) == "" || !a2a.SameURLOrigin(endpointURL, cleanStreamURL) {
+			return &domain.GatewayError{
+				StatusCode: http.StatusBadRequest,
+				Type:       domain.ErrorTypeInvalidRequest,
+				Code:       "cross_origin_stream_url",
+				Message:    "agent_card_json.streamUrl must share the configured endpoint origin",
+			}
+		}
+		if canonicalStreamURL != "" && canonicalStreamURL != cleanStreamURL {
+			return &domain.GatewayError{
+				StatusCode: http.StatusBadRequest,
+				Type:       domain.ErrorTypeInvalidRequest,
+				Code:       "conflicting_stream_url",
+				Message:    "agent_card_json contains conflicting streamUrl and stream_url values",
+			}
+		}
+		canonicalStreamURL = cleanStreamURL
+	}
+	return nil
 }
 
 // handleAdminCreateA2AAgent registers a new A2A agent definition.
@@ -97,6 +151,10 @@ func (s *GatewayServer) handleAdminCreateA2AAgent(w http.ResponseWriter, r *http
 	}
 	cleanAgentCardURL, gwErr := s.validateAdminOutboundURL(op, "agent_card_url", input.AgentCardURL)
 	if gwErr != nil {
+		domain.WriteHTTPError(w, gwErr)
+		return
+	}
+	if gwErr := s.validateAgentCardStreamURLs(op, cleanEndpointURL, input.AgentCardJSON); gwErr != nil {
 		domain.WriteHTTPError(w, gwErr)
 		return
 	}

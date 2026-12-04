@@ -1073,6 +1073,11 @@ func buildMCPAndA2ASubsystem(
 	mcpHub.SetRuntimeSettings(initialSettings)
 
 	a2aSigner := a2a.NewGatewayCardSigner(cfg.A2A.SigningKeyID, "ES256", nil, vault)
+	if cfg.A2A.Enabled && strings.TrimSpace(cfg.Server.PublicBaseURL) == "" && len(cfg.Server.AllowedHosts) == 0 {
+		logger.Warn("a2a signed agent card discovery has no canonical origin configured; set server.public_base_url or server.allowed_hosts",
+			slog.String("environment", cfg.EffectiveEnvironment()),
+		)
+	}
 	a2aVerifier := a2a.NewUpstreamCardVerifier(nil)
 	a2aRouter := a2a.NewRouterService(repo, vault, rbac, netPolicy, redisFabric, a2aSigner, a2aVerifier)
 	a2aRouter.SetStreamDefaults(a2a.StreamOptions{
@@ -1393,10 +1398,10 @@ func (s *GatewayServer) registerMCPRoutes(r chi.Router) {
 }
 
 func (s *GatewayServer) registerA2AAndSCIMRoutes(r chi.Router) {
-	// Well-known Agent Card discovery
-	r.Get("/.well-known/agent-card.json", s.handleA2AWellKnownCard)
-
 	if s.cfg.A2A.Enabled {
+		// Well-known Agent Card discovery
+		r.Get("/.well-known/agent-card.json", s.handleA2AWellKnownCard)
+
 		r.Route("/a2a/v1/agents/{agentSlug}", func(a2aRouter chi.Router) {
 			a2aRouter.Use(auth.DataPlaneMiddleware(s.authSvc, s.rbac))
 			a2aRouter.Use(observabilityIdentityMiddleware)

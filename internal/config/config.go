@@ -311,8 +311,9 @@ type GuardrailDefinitionConfig struct {
 
 // ServerConfig configures HTTP/gRPC listeners, timeouts, CORS, HSTS, and per-organization file upload limits.
 type ServerConfig struct {
-	Environment               string        `yaml:"environment"`     // "development", "staging", "production"
-	PublicBaseURL             string        `yaml:"public_base_url"` // Canonical external origin (e.g. "https://gateway.example.com") for SSO/CLI URLs
+	Environment               string        `yaml:"environment"`             // "development", "staging", or "production"
+	PublicBaseURL             string        `yaml:"public_base_url"`         // Canonical external origin (e.g. "https://gateway.example.com") for SSO, CLI, and signed A2A agent cards
+	AllowedHosts              []string      `yaml:"allowed_hosts,omitempty"` // Optional explicit Host allowlist (host[:port]) when public_base_url is unset
 	Host                      string        `yaml:"host"`
 	Port                      int           `yaml:"port"`
 	GRPCPort                  int           `yaml:"grpc_port"`               // 0 = disabled; >0 enables A2A gRPC server
@@ -1028,6 +1029,11 @@ func (c *Config) applyServerAndStorageEnvOverrides() {
 	envTrimStr("GATEWAY_GRPC_TLS_KEY_FILE", &c.Server.GRPCTLSKeyFile)
 	envBool("GATEWAY_GRPC_ALLOW_INSECURE_DEV", &c.Server.GRPCAllowInsecureDev)
 	envTrimStr("GATEWAY_PUBLIC_BASE_URL", &c.Server.PublicBaseURL)
+	if v := os.Getenv("GATEWAY_ALLOWED_HOSTS"); v != "" {
+		if hosts := splitTrimCSV(v); len(hosts) > 0 {
+			c.Server.AllowedHosts = hosts
+		}
+	}
 	if v := os.Getenv("GATEWAY_CORS_ALLOWED_ORIGINS"); v != "" {
 		if origins := splitTrimCSV(v); len(origins) > 0 {
 			c.Server.CORSAllowedOrigins = origins
@@ -1620,6 +1626,17 @@ func (c *Config) validateServer() error {
 		}
 		c.Server.PublicBaseURL = strings.TrimRight(rawBase, "/")
 	}
+	if len(c.Server.AllowedHosts) > 0 {
+		normalizedHosts := make([]string, 0, len(c.Server.AllowedHosts))
+		for _, rawHost := range c.Server.AllowedHosts {
+			host, err := validateAllowedHostEntry(rawHost)
+			if err != nil {
+				return fmt.Errorf("invalid server.allowed_hosts entry %q: %w", rawHost, err)
+			}
+			normalizedHosts = append(normalizedHosts, host)
+		}
+		c.Server.AllowedHosts = normalizedHosts
+	}
 	for i, rawOrigin := range c.Server.CORSAllowedOrigins {
 		origin := strings.TrimSpace(rawOrigin)
 		if origin == "" {
@@ -1660,6 +1677,30 @@ func (c *Config) validateServer() error {
 		return fmt.Errorf("invalid server.max_concurrent_file_uploads: %d", c.Server.MaxConcurrentFileUploads)
 	}
 	return nil
+}
+
+func validateAllowedHostEntry(raw string) (string, error) {
+	entry := strings.ToLower(strings.TrimSpace(raw))
+	if entry == "" {
+		return "", errors.New("must not be empty")
+	}
+	if strings.Contains(entry, "*") || strings.Contains(entry, "://") || strings.ContainsAny(entry, " \t\r\n/@\\?#") {
+		return "", errors.New("must be a bare host or host:port without wildcards, scheme, credentials, path, query, or fragment")
+	}
+	u, err := url.Parse("http://" + entry)
+	if err != nil || u.Host != entry || u.Hostname() == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+		return "", errors.New("must be a valid host or host:port")
+	}
+	if strings.HasSuffix(entry, ":") {
+		return "", errors.New("port must not be empty")
+	}
+	if portStr := u.Port(); portStr != "" {
+		port, convErr := strconv.Atoi(portStr)
+		if convErr != nil || port < 1 || port > 65535 {
+			return "", fmt.Errorf("port %q must be between 1 and 65535", portStr)
+		}
+	}
+	return entry, nil
 }
 
 func (c *Config) effectiveEnvironment() string {

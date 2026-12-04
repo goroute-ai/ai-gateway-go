@@ -1,12 +1,14 @@
 package a2a
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 
 	"github.com/goroute-ai/ai-gateway-go/internal/a2a/pb"
@@ -61,6 +63,69 @@ func containsCRLF(s string) bool {
 	return strings.ContainsAny(s, "\r\n\x00")
 }
 
+// SameURLOrigin reports whether two URLs share scheme, host, and effective port.
+func SameURLOrigin(aRaw, bRaw string) bool {
+	return sameURLOrigin(aRaw, bRaw)
+}
+
+// ExtractAgentCardStreamURLs parses rawCardJSON and returns every non-empty
+// streamUrl or stream_url value (matching keys case-insensitively in sorted key order).
+func ExtractAgentCardStreamURLs(rawCardJSON string) ([]string, error) {
+	trimmed := strings.TrimSpace(rawCardJSON)
+	if trimmed == "" {
+		return nil, nil
+	}
+	var rawObj map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(trimmed), &rawObj); err != nil {
+		return nil, fmt.Errorf("agent_card_json must be a valid JSON object: %w", err)
+	}
+	keys := make([]string, 0, len(rawObj))
+	for k := range rawObj {
+		lk := strings.ToLower(strings.TrimSpace(k))
+		if lk == "streamurl" || lk == "stream_url" {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	urls := make([]string, 0, len(keys))
+	for _, k := range keys {
+		rawVal := bytes.TrimSpace(rawObj[k])
+		if len(rawVal) == 0 || bytes.Equal(rawVal, []byte("null")) {
+			continue
+		}
+		var s string
+		if err := json.Unmarshal(rawVal, &s); err != nil {
+			return nil, fmt.Errorf("agent_card_json.%s must be a JSON string", k)
+		}
+		if u := strings.TrimSpace(s); u != "" {
+			urls = append(urls, u)
+		}
+	}
+	return urls, nil
+}
+
+func validateUpstreamTargetURL(endpointURL, targetURL string) error {
+	trimmed := strings.TrimSpace(targetURL)
+	if trimmed == "" {
+		return errors.New("a2a: upstream target URL is empty")
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || parsed == nil || parsed.Hostname() == "" {
+		return fmt.Errorf("a2a: invalid upstream target URL %q", targetURL)
+	}
+	scheme := strings.ToLower(strings.TrimSpace(parsed.Scheme))
+	if scheme != "http" && scheme != "https" {
+		return fmt.Errorf("a2a: unsupported upstream target URL scheme %q", parsed.Scheme)
+	}
+	if parsed.User != nil {
+		return errors.New("a2a: upstream target URL must not include embedded userinfo")
+	}
+	if !sameURLOrigin(endpointURL, trimmed) {
+		return fmt.Errorf("a2a: refusing upstream agent request to cross-origin URL %q", targetURL)
+	}
+	return nil
+}
+
 func sameURLOrigin(aRaw, bRaw string) bool {
 	a, errA := url.Parse(strings.TrimSpace(aRaw))
 	b, errB := url.Parse(strings.TrimSpace(bRaw))
@@ -97,12 +162,14 @@ func (s *RouterService) applyUpstreamAgentAuth(agent *domain.A2AAgent, targetURL
 	if agent == nil || req == nil {
 		return nil
 	}
+	if strings.TrimSpace(targetURL) != "" {
+		if err := validateUpstreamTargetURL(agent.EndpointURL, targetURL); err != nil {
+			return err
+		}
+	}
 	authType := strings.ToLower(strings.TrimSpace(agent.AuthType))
 	if authType == "" || authType == "none" {
 		return nil
-	}
-	if targetURL != "" && !sameURLOrigin(agent.EndpointURL, targetURL) {
-		return fmt.Errorf("a2a: refusing to send upstream agent credentials to cross-origin URL %q", targetURL)
 	}
 	secret, err := s.decryptAgentSecret(agent, authType)
 	if err != nil {
