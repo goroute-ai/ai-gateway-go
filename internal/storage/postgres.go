@@ -675,18 +675,25 @@ func (p *PostgresRepository) UpdateCatalogueModel(ctx context.Context, m *domain
 	if m == nil || strings.TrimSpace(m.ID) == "" {
 		return nil, errors.New("global model id is required")
 	}
-	before, err := p.GetGlobalModel(ctx, m.ID)
-	if err != nil || before == nil {
-		return nil, ErrNotFound
+
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin update catalogue model tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	// Serialize concurrent catalogue/pricing writers on the model row so the
+	// pricing version read below cannot be lost between transactions.
+	before, err := lockGlobalModelTx(ctx, tx, m.ID)
+	if err != nil {
+		return nil, err
 	}
 	next := *m
 	next.PricingStatus = domain.ResolvePricingStatus(&next)
 	pricingChanged := domain.PricingChanged(before, &next)
+	next.PricingVersion = before.PricingVersion
 	if next.PricingVersion <= 0 {
-		next.PricingVersion = before.PricingVersion
-		if next.PricingVersion <= 0 {
-			next.PricingVersion = 1
-		}
+		next.PricingVersion = 1
 	}
 	if pricingChanged {
 		next.PricingVersion = before.PricingVersion + 1
@@ -707,12 +714,6 @@ func (p *PostgresRepository) UpdateCatalogueModel(ctx context.Context, m *domain
 	if len(modPricingJSON) == 0 || string(modPricingJSON) == "null" {
 		modPricingJSON = []byte("{}")
 	}
-
-	tx, err := p.pool.Begin(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("begin update catalogue model tx: %w", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
 
 	const q = `
 		UPDATE global_models SET
@@ -809,6 +810,19 @@ func scanGlobalModel(row rowScanner) (*domain.GlobalModel, error) {
 		_ = json.Unmarshal(rawModPricing, &m.ModalityPricingJSON)
 	}
 	return &m, nil
+}
+
+// lockGlobalModelTx selects a global model row FOR UPDATE so concurrent
+// catalogue and pricing writers serialize their pricing_version increments.
+func lockGlobalModelTx(ctx context.Context, tx pgx.Tx, id string) (*domain.GlobalModel, error) {
+	m, err := scanGlobalModel(tx.QueryRow(ctx, `SELECT `+globalModelSelectCols+` FROM global_models WHERE id = $1 FOR UPDATE`, id))
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("lock global model %q: %w", id, err)
+	}
+	return m, nil
 }
 
 func (p *PostgresRepository) GetGlobalModel(ctx context.Context, id string) (*domain.GlobalModel, error) {
@@ -976,13 +990,28 @@ func (p *PostgresRepository) UpdateModelPricing(ctx context.Context, modelID str
 	if p.pool == nil {
 		return p.mem.UpdateModelPricing(ctx, modelID, inputMicros, outputMicros, cachedMicros, reasoningMicros, status, provenance, effectiveDate, changedBy)
 	}
-	existing, err := p.GetGlobalModel(ctx, modelID)
-	if err != nil {
+	var resolvedID string
+	if existing, err := p.GetGlobalModel(ctx, modelID); err == nil && existing != nil {
+		resolvedID = existing.ID
+	} else {
 		matches, listErr := p.ListGlobalModelsByName(ctx, "", modelID)
 		if listErr != nil || len(matches) == 0 {
 			return nil, ErrNotFound
 		}
-		existing = matches[0]
+		resolvedID = matches[0].ID
+	}
+
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin pricing update tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	// Lock the row before reading its version so concurrent writers cannot both
+	// compute the same next version or lose one another's update.
+	existing, err := lockGlobalModelTx(ctx, tx, resolvedID)
+	if err != nil {
+		return nil, err
 	}
 
 	next := *existing
@@ -1012,12 +1041,6 @@ func (p *PostgresRepository) UpdateModelPricing(ctx context.Context, modelID str
 	if changedBy == "" {
 		changedBy = "admin"
 	}
-
-	tx, err := p.pool.Begin(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("begin pricing update tx: %w", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
 
 	tag, err := tx.Exec(ctx, `
 		UPDATE global_models SET
