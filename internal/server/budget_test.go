@@ -248,6 +248,7 @@ func TestUserOnlyBudgetAdmissionAndExhaustion(t *testing.T) {
 	}
 
 	limiter := ratelimit.NewLimiter(redisFabric, 60, 300)
+	limiter.SetRedisTimeout(2 * time.Second)
 	s := &GatewayServer{
 		repo:    repo,
 		limiter: limiter,
@@ -490,6 +491,7 @@ func setupBudgetSettlementServer(t *testing.T, adp adapter.ProviderAdapter) (*Ga
 	rCfg.MaxRetryDelay = 5 * time.Millisecond
 	rbac := auth.NewRBACEngine(repo)
 	limiter := ratelimit.NewLimiter(redisFabric, 60, 300)
+	limiter.SetRedisTimeout(2 * time.Second)
 	collector := observability.NewCollector()
 	rm := router.NewReliabilityManager(repo, reg, router.NewIntelligentRouter(repo, rCfg), router.NewLoadBalancer(redisFabric), vault, rbac, redisFabric, rCfg)
 	spendWorker := finops.NewSpendWorker(repo, limiter, config.FinOpsConfig{BatchSize: 50, FlushInterval: 50 * time.Millisecond})

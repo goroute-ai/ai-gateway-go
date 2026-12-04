@@ -22,6 +22,7 @@ func TestRolling24hBucketsCollapseHistoricalEvents(t *testing.T) {
 	t.Cleanup(func() { _ = fabric.Client().Close() })
 
 	lim := NewLimiter(fabric, 60, 60)
+	lim.SetRedisTimeout(2 * time.Second)
 	now := time.Date(2026, 11, 19, 6, 0, 0, 0, time.UTC)
 	lim.SetNowFunc(func() time.Time { return now })
 
@@ -90,6 +91,7 @@ func TestRolling24hBucketsMatchBucketAlignedHydration(t *testing.T) {
 	t.Cleanup(func() { _ = fabric.Client().Close() })
 
 	lim := NewLimiter(fabric, 60, 60)
+	lim.SetRedisTimeout(2 * time.Second)
 	now := time.Date(2026, 11, 19, 6, 0, 0, 0, time.UTC)
 	lim.SetNowFunc(func() time.Time { return now })
 
@@ -139,6 +141,7 @@ func BenchmarkRolling24hBucketAdmission(b *testing.B) {
 	b.Cleanup(func() { _ = fabric.Client().Close() })
 
 	lim := NewLimiter(fabric, 60, 60)
+	lim.SetRedisTimeout(2 * time.Second)
 	now := time.Date(2026, 11, 19, 6, 0, 0, 0, time.UTC)
 	lim.SetNowFunc(func() time.Time { return now })
 	desc := domain.RateLimitDescriptor{

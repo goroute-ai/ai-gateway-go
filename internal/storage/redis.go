@@ -52,14 +52,18 @@ func NewRedisFabricWithOptions(opts *redis.UniversalOptions) *RedisFabric {
 	var mutationClient redis.UniversalClient
 	if opts != nil && len(opts.Addrs) > 0 {
 		o := *opts
+		// Honor caller context deadlines (both short per-request bounds such as
+		// rate_limit.redis_timeout=50ms and longer caller overrides) rather than
+		// silently replacing ctx with context.Background() inside go-redis.
+		o.ContextTimeoutEnabled = true
 		if o.DialTimeout == 0 {
-			o.DialTimeout = 200 * time.Millisecond
+			o.DialTimeout = 500 * time.Millisecond
 		}
 		if o.ReadTimeout == 0 {
-			o.ReadTimeout = 50 * time.Millisecond
+			o.ReadTimeout = 2 * time.Second
 		}
 		if o.WriteTimeout == 0 {
-			o.WriteTimeout = 50 * time.Millisecond
+			o.WriteTimeout = 2 * time.Second
 		}
 		if o.PoolSize == 0 {
 			o.PoolSize = 128

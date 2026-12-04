@@ -3,7 +3,9 @@ package storage
 import (
 	"context"
 	"errors"
+	"net"
 	"testing"
+	"time"
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/redis/go-redis/v9"
@@ -67,6 +69,74 @@ func TestNewRedisFabricAndOptions(t *testing.T) {
 
 		if _, ok := f.Client().(*redis.Client); !ok {
 			t.Fatalf("expected *redis.Client for sentinel failover client, got %T", f.Client())
+		}
+	})
+
+	t.Run("default transport timeouts honor caller context deadlines", func(t *testing.T) {
+		mr := miniredis.RunT(t)
+		f := NewRedisFabric(mr.Addr(), "", 0)
+		t.Cleanup(func() { _ = f.Close() })
+
+		for name, cli := range map[string]redis.UniversalClient{
+			"client":         f.client,
+			"mutationClient": f.mutationClient,
+		} {
+			rc, ok := cli.(*redis.Client)
+			if !ok {
+				t.Fatalf("%s: expected *redis.Client, got %T", name, cli)
+			}
+			opts := rc.Options()
+			if !opts.ContextTimeoutEnabled {
+				t.Fatalf("%s: expected ContextTimeoutEnabled = true", name)
+			}
+			if opts.DialTimeout < 500*time.Millisecond {
+				t.Fatalf("%s: DialTimeout = %v, want >= 500ms", name, opts.DialTimeout)
+			}
+			if opts.ReadTimeout < 2*time.Second {
+				t.Fatalf("%s: ReadTimeout = %v, want >= 2s", name, opts.ReadTimeout)
+			}
+			if opts.WriteTimeout < 2*time.Second {
+				t.Fatalf("%s: WriteTimeout = %v, want >= 2s", name, opts.WriteTimeout)
+			}
+		}
+
+		// Verify a short caller deadline aborts a stalled TCP peer well before
+		// the 2s socket fallback timeout.
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("net.Listen: %v", err)
+		}
+		done := make(chan struct{})
+		t.Cleanup(func() {
+			close(done)
+			_ = ln.Close()
+		})
+		go func() {
+			for {
+				conn, acceptErr := ln.Accept()
+				if acceptErr != nil {
+					return
+				}
+				go func(c net.Conn) {
+					defer func() { _ = c.Close() }()
+					<-done
+				}(conn)
+			}
+		}()
+
+		stalled := NewRedisFabric(ln.Addr().String(), "", 0)
+		t.Cleanup(func() { _ = stalled.Close() })
+
+		ctx, cancel := context.WithTimeout(t.Context(), 25*time.Millisecond)
+		defer cancel()
+		start := time.Now()
+		err = stalled.Ping(ctx)
+		elapsed := time.Since(start)
+		if err == nil {
+			t.Fatal("expected stalled Ping with 25ms deadline to fail")
+		}
+		if elapsed > 250*time.Millisecond {
+			t.Fatalf("expected 25ms caller context deadline to bound Ping, took %v", elapsed)
 		}
 	})
 }
