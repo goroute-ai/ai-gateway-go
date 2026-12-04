@@ -32,7 +32,7 @@ GoRoute AI Gateway is a Go service and embeddable SDK that routes inference requ
 | Headless Chromium UI E2E | `make test-ui-e2e` (requires PostgreSQL, Redis, Node.js, and Playwright Chromium; see [the testing guide](docs/TESTING.md)) |
 | Build | `go build ./cmd/gateway` |
 
-The CI workflow also builds the Docker image. `make release-check` runs formatting in write mode, so prefer the read-only formatting check above when validating an existing worktree.
+The CI workflow also builds the Docker image. `make release-check` runs `test-e2e-strict` plus a read-only `gofmt -l .` check (it does not rewrite files), so it requires live PostgreSQL and Redis; prefer the narrower checks above on a dirty worktree.
 
 ## Change Expectations
 

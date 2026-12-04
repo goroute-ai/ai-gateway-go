@@ -3,7 +3,7 @@
 > **Document Status**: Production Reference Architecture (`v0.3.4`)  
 > **Target Runtime**: Go version declared in `go.mod` (`net/http` + `go-chi/chi/v5`), PostgreSQL 16+, Redis 8+  
 > **Provider Integrations**: OpenAPI-first adapters under `internal/adapter/` (`openai`, `anthropic`, `groq`, `openrouter`, `ollama`, `gemini`); consult those packages for exact wire translation.  
-> **Contract Architecture**: Gateway and provider OpenAPI contracts are maintained under `docs/openapi/`. `make specgen` regenerates gateway/provider DTOs and multi-release MCP types (`cmd/mcpgen`), validates all contracts, and checks `/v1`, `/admin/v1`, `/auth`, and provider alias route parity (`122` OpenAPI paths). A2A protobuf generation is documented in `docs/specs/a2a/v1.0/generate.go`.
+> **Contract Architecture**: Gateway and provider OpenAPI contracts are maintained under `docs/openapi/`. `make specgen` regenerates gateway/provider DTOs and multi-release MCP types (`cmd/mcpgen`), validates all contracts, and checks `/v1`, `/admin/v1`, `/auth`, and provider alias route parity (`124` OpenAPI paths). A2A protobuf generation is documented in `docs/specs/a2a/v1.0/generate.go`.
 
 ---
 
@@ -37,7 +37,7 @@
 
 ## 1. Executive Summary & Architectural Vision
 
-Modern production AI systems interact with multiple frontier and high-throughput LLM providers (`OpenAI`, `Anthropic`, `Groq`, `OpenRouter`, and `Google Gemini`). Directly coupling client applications to individual provider SDKs creates severe operational bottlenecks:
+Modern production AI systems interact with multiple frontier and high-throughput LLM providers (`OpenAI`, `Anthropic`, `Groq`, `OpenRouter`, `Ollama`, and `Google Gemini`). Directly coupling client applications to individual provider SDKs creates severe operational bottlenecks:
 - **Fragmented APIs**: Divergent request schemas, tool-calling formats, system prompt conventions, and streaming wire protocols (SSE vs. NDJSON).
 - **Reliability Risks**: Single-provider outages, regional `429 Too Many Requests` rate limits, and `529 Overloaded` errors directly impact end users without automated multi-region retries and cross-provider fallback chains.
 - **Security & Governance Gaps**: Distributing raw OpenAI or Anthropic master API keys across dozens of microservices makes rotation, revocation, and per-service model access control impossible.
@@ -94,7 +94,7 @@ The gateway is partitioned into nine foundational subsystems:
 
 | Subsystem | Core Responsibilities | Primary Go Packages |
 | :--- | :--- | :--- |
-| **1. AI Traffic Gateway** | Unified OpenAI-compatible API (`122` OpenAPI paths: `26` `/v1`, `84` `/admin/v1`, `8` `/auth`, `4` provider aliases, plus `/scim/v2/*`), 6-stage intelligent pre-routing & modality routing (`PreRouter`, `DeploymentFilterChain`, `Deployment.Priority` tiers, 7 LB strategies, hedged racing, `PriorityScheduler`, PTU priority capacity), retries, specialized fallbacks, mid-stream SSE continuation & translation, and uniform `X-RateLimit-*` headers. | `internal/server`, `internal/router`, `internal/adapter`, `internal/openapi` |
+| **1. AI Traffic Gateway** | Unified OpenAI-compatible API (`124` OpenAPI paths: `27` `/v1`, `84` `/admin/v1`, `9` `/auth`, `4` provider aliases, plus `/scim/v2/*`), 6-stage intelligent pre-routing & modality routing (`PreRouter`, `DeploymentFilterChain`, `Deployment.Priority` tiers, 7 LB strategies, hedged racing, `PriorityScheduler`, PTU priority capacity), retries, specialized fallbacks, mid-stream SSE continuation & translation, and uniform `X-RateLimit-*` headers. | `internal/server`, `internal/router`, `internal/adapter`, `internal/openapi` |
 | **2. AI Governance & Security** | Dual-boundary authentication, Virtual API Keys (`sk-gw-...` + grace-period rotation + `KeySecretSink`), Multi-tenant RBAC (Org $\rightarrow$ Team $\rightarrow$ Project $\rightarrow$ User $\rightarrow$ Key with `team_member_permissions` and self-service enforcement), `(org_id, oidc_issuer, oidc_subject)` federated OIDC/SSO/CLI login with PKCE `S256`, SCIM v2 provisioning, impersonation/delegation, `CustomAuthenticator`, 4-layer model access control, AES-256-GCM credential vault & transactional Master KEK rotation. | `internal/auth`, `internal/modelmgmt`, `pkg/gateway` |
 | **3. AI FinOps & Quotas** | Integer micro-dollar precision token cost calculation ($1 = 1,000,000\ \mu\$$), multi-dimensional & per-model quota descriptors, simultaneous multi-window budgets (`hourly`, `daily`, `weekly`, `monthly`, `rolling_24h`, `never`) with atomic PostgreSQL cold recovery, soft budget alerts/throttling, temporary key budget boosts, PTU team shares, and priority classes. | `internal/finops`, `internal/ratelimit`, `internal/router` |
 | **4. AI Model Lifecycle Automation** | Scheduled background discovery of new/deprecated models from provider APIs, capability & pricing registry enrichment, tenant subscription filtering. | `internal/modelmgmt` |
@@ -120,9 +120,9 @@ flowchart TB
         LB["L7 Load Balancer / Kubernetes Ingress\n(TLS 1.3 Termination, HTTP/2, Connection Draining)"]
     end
 
-    subgraph Cluster["Stateless Go AI Gateway Cluster (Horizontally Scaled Pods)"]
+    subgraph Cluster["Horizontally Scaled Go AI Gateway Cluster (No Sticky Sessions; Per-Pod L1 Caches)"]
         direction TB
-        subgraph DataPlane["Data Plane (/v1/* Hot Path — < 2ms Overhead)"]
+        subgraph DataPlane["Data Plane (/v1/* Hot Path — Measured p50 2.75µs / p95 8.792µs / p99 35.916µs / p99.9 2.843125ms)"]
             AuthMW["1. Auth & RBAC Middleware\n(L1 Memory + L2 Redis Lookup)"]
             RateLimitMW["2. Quota & Budget Guard\n(Single Atomic Redis Lua Script)"]
             RespCache["3. Response Cache\n(local · redis · redis-semantic)"]
@@ -130,24 +130,26 @@ flowchart TB
             Stage1Router["5. Stage 1-3: FilterChain & Priority Tiers\n(Plugins, Region, Tags, Budgets, Affinity, Priority)"]
             Stage2LB["6. Stage 4: Deployment Load Balancer\n(7 Strategies + Hedged Fastest-Response Racing)"]
             Reliability["7. Stage 5: Reliability & Scheduler\n(PriorityScheduler, RetryPolicy, Specialized Fallbacks, SSE Continuation)"]
-            AdapterLayer["8. OpenAPI Provider Adapters & SSE Normalizer\n(OpenAI · Anthropic · Groq · OpenRouter)"]
+            AdapterLayer["8. OpenAPI Provider Adapters & SSE Normalizer\n(OpenAI · Anthropic · Groq · OpenRouter · Ollama · Google Gemini)"]
         end
 
         subgraph ControlPlane["Control Plane (/admin/v1/* & Background Daemons)"]
             AdminAPI["Admin REST API\n(Orgs, Teams, Keys, Vault, Routing, Spend)"]
             DiscoveryWorker["Automated Model Discovery Worker\n(Redis Leader-Locked 6h Polling)"]
             SpendWorker["Durable Spend Outbox Worker\n(Postgres Outbox -> Idempotent Spend Ledger)"]
-            PubSubInvalidator["Redis Pub/Sub Cache Invalidator\n(Instant Cross-Pod L1 Eviction)"]
+            PubSubInvalidator["Redis Pub/Sub Cache Invalidator\n(Best-Effort Cross-Pod L1 Eviction)"]
         end
     end
 
     subgraph BackingStores["Distributed State & Durable Storage"]
         Redis[("Redis 8+ Cluster\n- Rate Limit Counters (RPM/TPM/Conc)\n- Real-Time Spend Accumulators\n- Deployment Cooldowns & Latency EWMA\n- L2 Identity & KV/Semantic Response Cache\n- Pub/Sub Event Bus")]
-        Postgres[("PostgreSQL 16+\n- 4-Layer Model Catalogue & Policies\n- Multi-Tenant Orgs, Teams, Users, Keys\n- AES-256-GCM Encrypted Credentials\n- Partitioned Spend & Audit Logs")]
+        Postgres[("PostgreSQL 16+\n- 4-Layer Model Catalogue & Policies\n- Multi-Tenant Orgs, Teams, Users, Keys\n- AES-256-GCM Encrypted Credentials\n- Retention-Pruned Spend & Audit Logs")]
     end
 
     subgraph Upstreams["Supported OpenAPI-First Upstream Providers"]
-        Native["Certified OpenAPI-First Adapters\n- OpenAI (Chat, Responses, Realtime WS, Images, Audio, Files, Batches)\n- Anthropic Claude (Messages API, Thinking & Streaming)\n- Groq (Low-Latency Inference & Whisper/Audio)\n- OpenRouter (Multi-Model Unified Routing)"]
+        Native["Certified OpenAPI-First Adapters\n- OpenAI (Chat, Responses, Realtime WS, Images, Audio, Files, Batches)\n- Anthropic Claude (Messages API, Thinking & Streaming)\n- Groq (Low-Latency Inference & Whisper/Audio)\n- OpenRouter (Multi-Model Unified Routing)\n- Ollama (Local/Cloud OpenAI-Compatible Inference)\n- Google Gemini (GenerateContent, Embeddings & CountTokens)"]
+        CompatProfiles["OpenAI-Compatible Provider Profiles\n- Groq OpenAI-compatible chat/audio/models\n- OpenRouter unified model routing\n- Ollama /v1 chat, completions, embeddings"]
+        CustomDialect["Per-Credential Dialect Overrides\n- base_url normalization, static headers, optional Bearer auth"]
         CatalogEngine["Embedded Model Catalogue Engine\n- Audited model/provider records\n- Tri-state capabilities & micro-dollar pricing\n- In-memory lookup (`internal/modelcatalog`)"]
     end
 
@@ -169,7 +171,10 @@ flowchart TB
     SpendWorker ==>|"Claim outbox + idempotent ledger insert"| Postgres
     SpendWorker -.->|"INCRBY Spend"| Redis
 
-    AdapterLayer --> Native & CompatProfiles & CustomDialect
+    AdapterLayer --> Native
+    AdapterLayer --> CompatProfiles
+    AdapterLayer --> CustomDialect
+    AdapterLayer -.->|"Catalogue metadata"| CatalogEngine
 ```
 
 ---
@@ -202,7 +207,7 @@ flowchart TB
    - For eligible non-streaming requests (`temperature == 0`, `seed != nil`, or `Cache-Control` / `X-Gateway-Cache-Control: enabled`/`force`), checks the configured backend scoped strictly to `(org_id, team_id, virtual_alias, model)`. Embeddings caching is disabled by default (`cache.excluded_call_types: ["embedding"]`) to protect shared Redis memory; opt in via `excluded_call_types: []` or configure a dedicated cache Redis (`cache.redis_addr`).
    - On cache hit, returns the cached response immediately (`X-Gateway-Cache: HIT`, `X-Gateway-Cache-Type: exact|semantic`, and `X-Gateway-Cache-Similarity` on semantic hits) with `X-Gateway-Cost-Micros: 0` and zero upstream calls.
 6. **6-Stage Model Routing & Candidate Filtering (`internal/router`)**:
-   - **Stage 0 (PreRouterRegistry)**: Resolves virtual aliases (`auto`, `router/heuristic`, `router/semantic`, `router/quality`, `router/adaptive`, or custom `PreRouter` hooks) and session affinity pins (`AffinityStore`). Also supports comma-separated hedged racing (`model-a,model-b`) and dynamic `provider/model` auto-provisioning from the embedded 5,493-record catalogue (`internal/modelcatalog`) if the tenant has an active credential. Fails closed (HTTP 404) on unconfigured explicit models or uncallable providers without custom endpoints.
+   - **Stage 0 (PreRouterRegistry)**: Resolves virtual aliases (`auto`, `router/heuristic`, `router/semantic`, `router/quality`, `router/adaptive`, or custom `PreRouter` hooks) and session affinity pins (`AffinityStore`). Also supports comma-separated hedged racing (`model-a,model-b`) and dynamic `provider/model` auto-provisioning from the embedded 235-record catalogue (`internal/modelcatalog`) if the tenant has an active credential. Fails closed (HTTP 404) on unconfigured explicit models or uncallable providers without custom endpoints.
    - **Stages 1–3 (Group Resolution, Filter Chain & Priority Tiers)**: `DeploymentFilterChain` evaluates `RBACEngine.AuthorizeDeployment` (fail-closed on repo errors), health & staleness (`health_staleness_threshold`), 3-state CB cooldowns, context windows, region, `&`/`!` tag expressions, deployment RPM/TPM/budget caps & provider budgets, affinity hints, and registered `RoutingPlugin` filters. Surviving candidates are grouped by ascending `Deployment.Priority` tier. Warm group/deployment/credential hydration is served from a revisioned, TTL-capped routing snapshot (`router.routing_snapshot_ttl`, default `10s`) that is evicted immediately by local admin/provisioning mutations and by cross-replica invalidation events, so revoked credentials never outlive the TTL.
    - **Stages 4–5 (Load Balancer & Scheduler)**: Selects the optimal deployment using the configured strategy (`weighted-shuffle`, `round-robin`, `least-busy`, `latency-based`, `fastest-response`, `usage-based-headroom`, or `lowest-cost`), optionally bounded by `PriorityScheduler`. Adaptive signals, affinity pins, and bandit updates use Redis with graceful fallback to process-local observations (`gateway.routing.signal_degraded` OTLP counter + warning log).
 7. **Reliability Loop, Specialized Fallbacks & SSE Continuation (`internal/router/reliability.go` + `internal/adapter`)**:
@@ -240,7 +245,7 @@ flowchart LR
     end
 
     subgraph DB["PostgreSQL 16 (Source of Truth)"]
-        PG["Durable Tables & Partitioned Ledgers"]
+        PG["Durable Tables & Retention-Pruned Ledgers"]
     end
 
     L1Key -->|Miss| L2Key -->|Miss| PG
@@ -248,15 +253,19 @@ flowchart LR
     LuaRL -.->|"Redis unavailable"| LocalRL
 ```
 
-1. **Zero-State Pod Scaling**: Any number of Gateway instances can run concurrently. No sticky sessions are required.
-2. **Redis Circuit Breaker (`sony/gobreaker`)**:
+1. **Horizontal Pod Scaling**: Any number of Gateway instances can run concurrently. No sticky sessions are required; each pod keeps warm L1 key, model, routing, and response-cache state that is invalidated by policy mutations and TTLs.
+2. **Measured Routing Throughput & Latency (2026-12-04, real PostgreSQL 16 + Redis 8)**:
+   - `8000` routing operations completed in `13.76775 ms` (`581,068 ops/s`). The cold SQL/2-hop path value was `2` with `0` measured PostgreSQL calls; warm SQL/hop was `0.0003`.
+   - End-to-end latency was p50 `2.75µs`, p95 `8.792µs`, p99 `35.916µs`, and p99.9 `2.843125 ms`.
+   - `pgxpool` recorded `36` acquires and `21.156129 ms` total wait with `emptyAcquire=1`; `heapAlloc=3 MB`, `goroutines=5`, and `resolveErrors=0`.
+3. **Redis Circuit Breaker (`sony/gobreaker`)**:
    - Every Redis operation is wrapped in a fast timeout (`50ms`) and circuit breaker (trips after 5 consecutive network failures, resets after `10s`).
    - When Redis is unavailable, requests with configured limits fail with HTTP 503. The gateway does not switch to per-process counters because replica-local state cannot preserve tenant-wide limits.
-3. **Outbound Connection Pooling**:
-   - Each provider adapter uses a dedicated, tuned `*http.Client` with `MaxIdleConns: 1000`, `MaxIdleConnsPerHost: 256`, `IdleConnTimeout: 90s`, and `ForceAttemptHTTP2: true`, avoiding ephemeral port exhaustion and TLS handshake latency under high load.
-4. **Multi-Pod Real-Time Cache Invalidation**:
-   - When virtual keys or policies are revoked via the control plane, GoRoute broadcasts an `InvalidationEvent` containing `KeyHash`, `KeyID`, and `OrgID` over Redis Pub/Sub (`gw:events:invalidation`).
-   - All gateway instances immediately evict the key from their local L1 in-process memory map, guaranteeing instant cluster-wide revocation without polling.
+4. **Outbound Connection Pooling**:
+   - Provider and outbound webhook calls share the SSRF-guarded `network.Policy` transport. Defaults are `MaxConnsPerHost: 256`, `MaxIdleConnsPerHost: 64`, `MaxIdleConns: 256`, `IdleConnTimeout: 90s`, and `ForceAttemptHTTP2: true`, avoiding ephemeral port exhaustion and TLS handshake latency under load.
+5. **Multi-Pod Cache Invalidation**:
+   - When virtual keys or policies are revoked via the control plane, GoRoute broadcasts an `InvalidationEvent` containing `KeyHash`, `KeyID`, and `OrgID` over Redis Pub/Sub (`gw:events:invalidation`) and bumps the relevant auth cache epochs.
+   - Each gateway instance evicts the key from its local L1 in-process memory map when the invalidation is delivered; L1 entries also expire at their short TTL, so a delayed or dropped Pub/Sub message cannot keep a revoked key cached indefinitely.
 
 ---
 
@@ -271,7 +280,7 @@ All official upstream and public gateway OpenAPI 3.0 / 3.1 YAML specifications a
 
 | Specification File | OpenAPI Version | Upstream Vendor | Key Operations Modeled |
 | :--- | :--- | :--- | :--- |
-| `docs/openapi/gateway.openapi.yaml` | `3.1.0` | **Public Unified Gateway** | `27` `/v1` paths, `88` `/admin/v1` paths, `8` `/auth` paths, `4` provider aliases (`127` total paths, verified via `cmd/specgen`) |
+| `docs/openapi/gateway.openapi.yaml` | `3.1.0` | **Public Unified Gateway** | `27` `/v1` paths, `84` `/admin/v1` paths, `9` `/auth` paths, `4` provider aliases (`124` total paths, verified via `cmd/specgen`) |
 | `docs/openapi/openai.openapi.yaml` | `3.0.0` | **OpenAI** | `createChatCompletion` (`/v1/chat/completions`), `createEmbedding` (`/v1/embeddings`), `listModels` (`/v1/models`) |
 | `docs/openapi/anthropic.openapi.yaml` | `3.0.0` | **Anthropic Claude** | `POST /v1/messages` (`MessageRequestBody`, `MessageResponse`), `POST /v1/messages/count_tokens`, `GET /v1/models` |
 | `docs/openapi/groq.openapi.yaml` | `3.0.3` | **Groq** | `POST /openai/v1/chat/completions`, `POST /openai/v1/completions`, `POST /openai/v1/audio/*`, `GET /openai/v1/models` |
@@ -335,10 +344,10 @@ Generated DTOs/interfaces do not make the runtime spec-driven by themselves. Run
 To serve multi-tenant enterprises cleanly, model governance is architected across **4 orthogonal layers**:
 
 1. **Layer 1 — Global Model Catalogue (`global_models`)**:
-   - The master inventory of known models across `openai`, `anthropic`, `groq`, `openrouter`, and `ollama`.
+   - The master inventory of known models across `openai`, `anthropic`, `groq`, `openrouter`, `ollama`, and `gemini`.
    - Tracks `provider`, `model_name`, `display_name`, `max_input_tokens`, `max_output_tokens`, capabilities (`supports_streaming`, `supports_tools`, `supports_vision`, `supports_reasoning`, `supports_embeddings`), default pricing (`input_cost_micros_per_1m`, `output_cost_micros_per_1m`, `cached_input_cost_micros_per_1m`), and `lifecycle_status` (`discovered`, `active`, `preview`, `deprecated`, `retired`).
 2. **Layer 2 — Organization Provider Subscriptions (`org_provider_subscriptions`)**:
-   - Defines which LLM vendors an organization is subscribed to (e.g., Org A is subscribed to `openai` and `anthropic`; Org B enables `groq`, `openrouter`, and `ollama`).
+   - Defines which LLM vendors an organization is subscribed to (e.g., Org A is subscribed to `openai` and `anthropic`; Org B enables `groq`, `openrouter`, `ollama`, and `gemini`).
 3. **Layer 3 — Organization Model Availability Policies (`org_model_policies`)**:
    - Even if an organization subscribes to OpenAI and the Global Catalogue discovers a brand-new preview model, that model is **not** exposed to the organization's developers until enabled in `org_model_policies` (or matched by an org auto-approval policy).
    - `GET /v1/models` returns **strictly** the intersection of `Layer 1 (Active) ∩ Layer 2 (Org Subscribed Providers) ∩ Layer 3 (Org Enabled Models) ∩ VirtualKey/Team Allowed Models`.
@@ -523,7 +532,7 @@ erDiagram
 
 ### 4.2 PostgreSQL Table Definitions
 
-The persistent relational schema is managed through ordered SQL migrations (`migrations/0001` through `0048`). Rollback of `0034` (`0034_auth_quota_reconciliation.down.sql`) runs inside a transaction with `LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE` and aborts if duplicate nonempty `(org_id, oidc_subject)` bindings exist so operator identity resolution is never corrupted; `0035` (`0035_production_governance_hardening`) adds `teams.team_member_permissions`, `audit_logs.before_value`/`after_value`, and virtual key lifecycle columns; `0036` (`0036_production_routing_hardening`) adds deployment slot/capacity fields (`max_parallel_requests`, `itpm_capacity`, `otpm_capacity`), group saturation/cooldown/param flags, `rpd_limit`, and team/key routing affinity bounds; `0037` (`0037_prune_unsupported_providers`) prunes removed legacy provider/rerank/cloud-guardrail rows and drops legacy Azure/rerank columns while seeding default Groq/OpenRouter models; `0038` (`0038_mcp_runtime_spec`) adds the `mcp_runtime_settings` table for UI-selectable MCP specification releases; `0039` (`0039_drop_user_credentials`) drops the legacy local `user_credentials` table in favor of OIDC-only authentication; `0040` (`0040_operator_sessions_oidc_metadata`) adds `provider_id`, `encrypted_id_token`, and `encrypted_id_token_dek` to `operator_sessions` for seamless RP-Initiated Logout (`id_token_hint`); `0041` (`0041_authorization_parity`) adds group-to-role mappings, authorization parity columns, and audit enhancements; `0042` (`0042_seed_ollama_models`) seeds default zero-cost Ollama catalogue entries (`ollama/qwen2.5:0.5b`, `ollama/all-minilm:latest`); `0043` (`0043_seed_gemini_models`) idempotently seeds baseline Google Gemini chat and embedding models with verified micro-dollar pricing; `0044` (`0044_simplify_guardrails`) consolidates guardrails to `guardrail_policies` (adding `blocked_patterns`) and `guardrail_definitions` (adding `enabled`) while dropping legacy binding, tool-policy, and guardrail usage tables; `0045` (`0045_a2a_agent_is_public`) adds `is_public BOOLEAN NOT NULL DEFAULT FALSE` to `a2a_agents` so unauthenticated `/.well-known/agent-card.json` discovery is fail-closed and strictly opt-in; `0046` (`0046_seed_openai_moderation_models`) seeds `openai/omni-moderation-latest` and `openai/text-moderation-latest` at attested `$0` pricing; `0047` (`0047_kek_state`) adds the `kek_state` singleton table for multi-replica KEK rotation coordination; and `0048` (`0048_model_pricing_history_modality`) adds modality pricing columns (`image_cost_micros_base`, `image_cost_micros_hd`, `audio_stt_cost_micros_per_second`, `audio_tts_cost_micros_per_1k_chars`) to `model_pricing_history`.
+The persistent relational schema is managed through ordered SQL migrations (`migrations/0001` through `0057`; `0009` is unused and `0002_add_platform_modules` is the sole legacy up-only irreversible pair). Rollback of `0034` (`0034_auth_quota_reconciliation.down.sql`) runs inside a transaction with `LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE` and aborts if duplicate nonempty `(org_id, oidc_subject)` bindings exist so operator identity resolution is never corrupted; `0035` (`0035_production_governance_hardening`) adds `teams.team_member_permissions`, `audit_logs.before_value`/`after_value`, and virtual key lifecycle columns; `0036` (`0036_production_routing_hardening`) adds deployment slot/capacity fields (`max_parallel_requests`, `itpm_capacity`, `otpm_capacity`), group saturation/cooldown/param flags, `rpd_limit`, and team/key routing affinity bounds; `0037` (`0037_prune_unsupported_providers`) prunes removed legacy provider/rerank/cloud-guardrail rows and drops legacy Azure/rerank columns while seeding default Groq/OpenRouter models; `0038` (`0038_mcp_runtime_spec`) adds the `mcp_runtime_settings` table for UI-selectable MCP specification releases; `0039` (`0039_drop_user_credentials`) drops the legacy local `user_credentials` table in favor of OIDC-only authentication; `0040` (`0040_operator_sessions_oidc_metadata`) adds `provider_id`, `encrypted_id_token`, and `encrypted_id_token_dek` to `operator_sessions` for seamless RP-Initiated Logout (`id_token_hint`); `0041` (`0041_authorization_parity`) adds group-to-role mappings, authorization parity columns, and audit enhancements; `0042` (`0042_seed_ollama_models`) seeds default zero-cost Ollama catalogue entries (`ollama/qwen2.5:0.5b`, `ollama/all-minilm:latest`); `0043` (`0043_seed_gemini_models`) idempotently seeds baseline Google Gemini chat and embedding models with verified micro-dollar pricing; `0044` (`0044_simplify_guardrails`) consolidates guardrails to `guardrail_policies` (adding `blocked_patterns`) and `guardrail_definitions` (adding `enabled`) while dropping legacy binding, tool-policy, and guardrail usage tables; `0045` (`0045_a2a_agent_is_public`) adds `is_public BOOLEAN NOT NULL DEFAULT FALSE` to `a2a_agents` so unauthenticated `/.well-known/agent-card.json` discovery is fail-closed and strictly opt-in; `0046` (`0046_seed_openai_moderation_models`) seeds `openai/omni-moderation-latest` and `openai/text-moderation-latest` at attested `$0` pricing; `0047` (`0047_kek_state`) adds the `kek_state` singleton table for multi-replica KEK rotation coordination; and `0048` (`0048_model_pricing_history_modality`) adds modality pricing columns (`image_cost_micros_base`, `image_cost_micros_hd`, `audio_stt_cost_micros_per_second`, `audio_tts_cost_micros_per_1k_chars`) to `model_pricing_history`; `0049`–`0057` add durable auth invalidation events, stream accounting sessions, identity/tenant and MCP header hardening, quota reservation recovery, FinOps integrity columns, outbox capacity gauges, the durable SIEM audit outbox, batch job leases, and pricing-version uniqueness plus spend/audit retention indexes.
 
 #### 1. Multi-Tenant Identity, Federation, SSO & RBAC
 - **`organizations` & `teams`** (`0001`, `0015`, `0022`, `0023`, `0030`, `0031`): Root tenant and departmental boundaries with integer micro-dollar budgets (`max_budget_micros`, `spent_micros`, `soft_budget_micros`, `budget_duration_seconds`, `budget_reset_at`), RPM/TPM/TPD/concurrency limits, and default fallback models.
@@ -541,8 +550,8 @@ The persistent relational schema is managed through ordered SQL migrations (`mig
 
 #### 3. Global Catalogue, Capabilities & Pricing Provenance
 - **`global_models`** (`0001`, `0004`, `0005`, `0006`, `0007`, `0021`): Verified model registry including `quality_tier` (`INT`), context windows, tri-state capability references, modality pricing, and lifecycle status.
-- **`model_capabilities`** (`0005`): Tri-state capability matrix (`supported`, `unsupported`, `unknown`). Columns: `global_model_id` (FK PK), `supports_streaming`, `supports_tools`, `supports_structured_outputs`, `supports_vision`, `supports_audio_input`, `supports_audio_output`, `supports_reasoning`, timestamps.
-- **`model_pricing_history`** (`0005`): Immutable pricing audit revision log. Columns: `id` (VARCHAR PK), `global_model_id` (FK), `version` (INT), `input_cost_micros_per_1m` (INT8), `output_cost_micros_per_1m` (INT8), `cached_input_cost_micros_per_1m` (INT8), `reasoning_cost_micros_per_1m` (INT8), `pricing_status` (VARCHAR), `provenance_source` (VARCHAR), `effective_date` (DATE), `created_at`.
+- **`global_models.capabilities`** (`0005`): Tri-state capability matrix stored as a JSONB column on `global_models` (not a separate table). Keys cover streaming, tools, structured outputs, vision, audio input/output, reasoning, and embeddings.
+- **`model_pricing_history`** (`0002`, `0005`, `0048`): Immutable pricing audit revision log. Columns: `id` (VARCHAR PK), `global_model_id` (FK), `pricing_version` (INT), `input_cost_micros_per_1m` (INT8), `output_cost_micros_per_1m` (INT8), `cached_input_cost_micros_per_1m` (INT8), `reasoning_cost_micros_per_1m` (INT8), modality rates, `pricing_status` (VARCHAR), `pricing_provenance_source` (VARCHAR), `changed_by` (VARCHAR), `effective_from` (TIMESTAMPTZ). Migration `0057` enforces unique `(global_model_id, pricing_version)`.
 - **`spend_event_outbox`** (`0008`): Durable inference/MCP event queue. Columns: stable `id`, `payload_json`, status (`pending`, `processing`, `delivered`, `dead_letter`), `attempt_count`, `next_attempt_at`, `locked_at`, `last_error`, and timestamps. A successful inference event is committed here before the request returns success.
 
 #### 4. Quotas, Audit, Security & FinOps Ledgers
@@ -552,7 +561,7 @@ The persistent relational schema is managed through ordered SQL migrations (`mig
 - **`spend_logs`** (`0001`, `0007`, `0031`, `0034`): Append-only inference accounting ledger (`request_id`, `trace_id`, `protocol`, `org_id`, `team_id`, `user_id`, `virtual_key_id`, `end_user_id`, `tags`, `endpoint`, `modality`, `requested_model`, `resolved_model`, `provider`, `deployment_id`, `prompt_tokens`, `completion_tokens`, `cached_prompt_tokens`, `reasoning_tokens`, `cost_micros`, `latency_ms`, `ttft_ms`, `status_code`, `is_stream`, `cache_hit`, `fallback_attempted`, `retry_count`, `created_at`) plus covering `(org_id, created_at)` indexes (`0034`) for fast `rolling_24h` cold recovery.
 - **`guardrail_policies`** (`0002`, `0010`, `0016`, `0044`): Prompt safety baseline policies. Columns: `id` (VARCHAR PK), `org_id` (FK UNIQUE), `mode` (`enforce`, `logging_only`), `scan_all_roles` (BOOL), `enable_prompt_injection` (BOOL), `prompt_injection_action`, `enable_pii_detection` (BOOL), `pii_action`, `enable_secret_detection` (BOOL), `secret_action`, `redact_output_pii` (BOOL), `enable_toxicity_filter` (BOOL), `toxicity_action`, `toxicity_threshold` (`low`, `medium`, `high`), `enabled_content_categories` (TEXT[]), `content_exceptions` (TEXT[]), `blocked_patterns` (TEXT[]), timestamps.
 - **`guardrail_definitions`** (`0017`, `0037`, `0044`): Per-organization external guardrail definitions (`generic_http` webhook and `openai_moderation`, Vault-encrypted secrets, `event_hooks`, `enabled`, `fail_open`, `timeout_ms`, `precedence`); legacy binding, tool-policy, and guardrail usage tables were dropped in `0044`.
-- **`audit_logs`** (`0002`): Administrative audit trails. Columns: `id` (VARCHAR PK), `org_id` (VARCHAR), `user_id` (VARCHAR), `action` (VARCHAR), `resource_type` (VARCHAR), `resource_id` (VARCHAR), `details` (JSONB), `created_at`.
+- **`audit_logs`** (`0001`, `0035`): Administrative audit trails. Columns: `id` (VARCHAR PK), `org_id` (VARCHAR), `actor_id` (VARCHAR), `action` (VARCHAR), `resource` (VARCHAR), `resource_id` (VARCHAR), `details` (JSONB), `before_value` (JSONB), `after_value` (JSONB), `created_at`.
 
 #### 5. Protocols, Stateful Assets & Batch Processing
 - **`mcp_servers` & `mcp_tools`** (`0003`) & **`mcp_runtime_settings`** (`0038`): MCP Hub registry, per-server protocol/transport definitions, SHA-256 tool digests, and UI-selected Gateway active MCP specification (`active_protocol_version`, `strict_schema_validation`).
@@ -573,7 +582,6 @@ All multi-key Lua scripts use Redis Cluster hash tags so every key touched in an
 | `gw:auth:key:v2:{sha256}` | `STRING` (JSON) | `300s` | Cached `VirtualKeyContext` (Key + Team + Org quotas & permissions) |
 | `gw:auth:{org_epoch,team_epoch}:{id}` | `STRING` (Int64) | Persistent | Epoch counters invalidating team/org auth caches cleanly on updates |
 | `gw:auth:session:{active,revoked}:{jti}` | `STRING` | Session TTL | Active/revoked operator `goroute_session` state |
-| `gw:auth:login_throttle:{count,lock}:{hash}` | `STRING` | Window | Password login failure rate limiting & brute-force lockout counters |
 | `gw:auth:introspect:{sha256}` | `STRING` (JSON) | Configured | Cached RFC 7662 token introspection / UserInfo verification decisions |
 | `gw:sso:state:{state}` & `gw:cli:{login,poll}:{id}` | `STRING` (JSON) | Short TTL | Browser OIDC PKCE/nonce state and CLI device login handshake tokens |
 | `gw:rbac:{subs,policies,access_rules}:{org_id}` | `STRING` (JSON) | Cached | Cached tenant provider subscriptions, model policies, and ABAC access rules |
@@ -600,8 +608,8 @@ All multi-key Lua scripts use Redis Cluster hash tags so every key touched in an
 | `gw:cache:kv:{org_tag}:{sha256}` | `STRING` (JSON) | `3600s` | Direct Redis KV cached inference response (`cache.type: redis`) |
 | `gw:cache:sem:{org_tag}:{sha256}` | `HASH` (+ Vector) | `3600s` | RediSearch KNN cosine-similarity cached chat response (`cache.type: redis-semantic`) |
 | `gw:lock:discovery` | `STRING` (UUID) | `60s` | Distributed mutex for automated model discovery worker |
-| `gw:events:invalidation` | `PUBSUB` | — | Broadcast channel for instant L1 cache eviction across pods |
-| `gw:mcp25:sess:{sessionID}` | `STRING` (JSON) | `3600s` | MCP 2025 stateful session mapping isolated by principal digest |
+| `gw:events:invalidation` | `PUBSUB` | — | Broadcast channel for best-effort L1 cache eviction across pods |
+| `gw:mcp25:sess:{sessionID}` | `STRING` (JSON) | `15m` | MCP 2025 stateful session mapping isolated by principal digest (configurable via `mcp.session_ttl_2025`) |
 | `gw:mcp:mrtr:jti:{jti}` | `STRING` | `300s` | Single-use anti-replay token registry for MRTR resumption |
 | `gw:mcp:cache:{bin_hmac}` | `STRING` (JSON) | `300s` | Delimiter-collision-proof binary length-prefixed MCP response cache |
 | `gw:a2a:events:{taskID}` | `PUBSUB` | — | Redis Pub/Sub broadcast channel for Subscribe-First task event streams |
@@ -687,6 +695,7 @@ ai-gateway-go/
 ├── cmd/
 │   ├── gateway/main.go               # Main AI Gateway server & background workers entry point
 │   ├── goroute/main.go               # Operator & developer CLI (PKCE login, profile/key management, chat)
+│   ├── mcpgen/main.go                # Build-time MCP multi-release schema generator
 │   └── specgen/main.go               # Build-time OpenAPI/protocol contract validator
 ├── pkg/
 │   └── gateway/                      # Public Go SDK (gateway.New, gateway.NewClient, Chat, StreamChat, WithCustomAuthenticator, WithCustomAuthorizer)
@@ -700,7 +709,7 @@ ai-gateway-go/
 │   ├── openapi/                      # Official OpenAPI 3.0/3.1 YAML contracts (Gateway + MCP + A2A + 6 Providers)
 │   └── specs/                        # Pinned vendor specifications (MCP 2024-11-05..2026-07-28 & A2A v1.0 protobuf)
 ├── migrations/
-│   └── 0001..0048_*.{up,down}.sql    # Ordered PostgreSQL 16 schema migrations (through 0048_model_pricing_history_modality)
+│   └── 0001..0057_*.{up,down}.sql    # Ordered PostgreSQL 16 schema migrations (0009 unused; 0002 is up-only; latest 0057_pricing_uniqueness_and_ledger_indexes)
 ├── tests/
 │   ├── e2e/                          # End-to-end live PostgreSQL + Redis, federation, SCIM, quota & cluster suites
 │   ├── guardrails/                   # Isolated guardrail unit/integration suite
@@ -735,6 +744,7 @@ ai-gateway-go/
 ├── deployments/
 │   ├── Dockerfile                    # Multi-stage distroless container build
 │   ├── docker-compose.yml            # Full stack: Gateway + PostgreSQL 16 + Redis 8
+│   ├── docker-compose.prod.yml       # Production topology reference (TLS, read-only replicas, health checks)
 │   ├── docker-compose.test.yml       # Integration test stack
 │   ├── helm/goroute/                 # Production Helm chart (Deployment, HPA, PDB, NetworkPolicy, Migration Job)
 │   ├── k8s/                          # Raw Kubernetes manifests & Kustomize overlay

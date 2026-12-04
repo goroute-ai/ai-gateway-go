@@ -2,7 +2,7 @@
 
 > **Version**: `v0.3.4`\
 > **Base URL (Local)**: `http://localhost:8080`  
-> **OpenAPI Contracts**: [docs/openapi/gateway.openapi.yaml](./openapi/gateway.openapi.yaml) (`122` OpenAPI paths), [docs/openapi/mcp.openapi.yaml](./openapi/mcp.openapi.yaml), [docs/openapi/a2a.openapi.yaml](./openapi/a2a.openapi.yaml)\
+> **OpenAPI Contracts**: [docs/openapi/gateway.openapi.yaml](./openapi/gateway.openapi.yaml) (`124` OpenAPI paths), [docs/openapi/mcp.openapi.yaml](./openapi/mcp.openapi.yaml), [docs/openapi/a2a.openapi.yaml](./openapi/a2a.openapi.yaml)\
 > **Provisioning**: SCIM 2.0 `/scim/v2/*` (`12` endpoints across `/scim/v2/Users` and `/scim/v2/Groups`)
 
 ---
@@ -964,8 +964,8 @@ Admin APIs authenticate via `Authorization: Bearer <MASTER_ADMIN_KEY>`, an organ
 
 ## 6. Observability & Telemetry APIs
 
-### 6.1 OpenTelemetry (OTLP/HTTP) Export (`v0.1` LTS)
-GoRoute `v0.1` LTS supports **pure OpenTelemetry OTLP/HTTP only** for telemetry export (`otel.enabled: true`), emitting **Traces**, **Metrics**, and opt-in post-scrub **Logs** with zero vendor SDK lock-in. No non-OTLP scrape endpoints (such as Prometheus `/metrics`) or vendor-specific exporters are built into the gateway; external observability platforms integrate on top of GoRoute's standard OTLP/HTTP output directly or through an OpenTelemetry Collector.
+### 6.1 OpenTelemetry (OTLP/HTTP) Export (`v0.3.x`)
+GoRoute `v0.3.x` supports **pure OpenTelemetry OTLP/HTTP only** for telemetry export (`otel.enabled: true`), emitting **Traces**, **Metrics**, and opt-in post-scrub **Logs** with zero vendor SDK lock-in. No non-OTLP scrape endpoints (such as Prometheus `/metrics`) or vendor-specific exporters are built into the gateway; external observability platforms integrate on top of GoRoute's standard OTLP/HTTP output directly or through an OpenTelemetry Collector.
 
 Standardized OTLP metric instruments follow pure dot-separated OpenTelemetry GenAI Semantic Conventions (`gen_ai.*`) and gateway telemetry (`gateway.*`):
 - **GenAI Client & Streaming Histograms**: `gen_ai.client.operation.duration` (`s`), `gen_ai.client.token.usage` (`{token}`, `gen_ai.token.type=input|output`), `gen_ai.server.time_to_first_token` (`s`).
@@ -994,9 +994,9 @@ Performs active, deep dependency health verification. Executes a live `Ping(ctx)
   ```json
   {"status":"ready","cache_status":"ok"}
   ```
-- **HTTP 503 Service Unavailable**: Primary storage or primary Redis failed to respond.
+- **HTTP 503 Service Unavailable**: Primary storage or primary Redis failed to respond. Public bodies are static and never include driver text, hostnames, ports, or credentials; scrubbed diagnostics are emitted to the server log.
   ```json
-  {"status":"unready","error":"storage unavailable: connection refused"}
+  {"status":"unready","code":"storage_unavailable","error":"storage_unavailable"}
   ```
 
 ---

@@ -27,7 +27,7 @@ go vet ./...
 go build -o /dev/null ./cmd/gateway
 
 # OpenAPI 3.1/3.0, Multi-Release MCP YAML Schema (`cmd/mcpgen`) & A2A v1.0 Protobuf parity
-# Enforces /v1, /admin/v1, and /auth parity (122 total OpenAPI paths)
+# Enforces /v1, /admin/v1, and /auth parity (124 total OpenAPI paths: 27 /v1, 84 /admin/v1, 9 /auth, 4 provider aliases)
 make specgen && git diff --exit-code -- internal/openapi/ internal/mcp/spec/
 
 # Embedded model catalogue & curated verified_overrides.json integrity check
@@ -58,7 +58,7 @@ go test -race -count=1 ./internal/... ./pkg/... ./cmd/... ./tests/guardrails/...
 # 1. Start isolated Postgres 16 (localhost:15432) and Redis 8 (localhost:16379)
 make test-live-up
 
-# 2. Verify all 47 forward/reverse migrations (0001..0048; prefix 0009 unused), preflight checks, and Pg repositories
+# 2. Verify all 56 forward migrations (0001..0057; prefix 0009 unused; 0002 is up-only legacy), preflight checks, and Pg repositories
 make test-postgres
 
 # 3. Run full dual-node cluster E2E suite under -race:
@@ -112,7 +112,7 @@ Runs an isolated production-topology Docker Compose stack (`deployments/prod-tes
 make test-prod-docker
 ```
 
-Executes Suites `1`–`9`, `5b`, `6b`, `7b`, `11` (plus opt-in Suite `10` when ephemeral `PROD_LIVE_*_API_KEY` env vars are provided in CI/local shell — never committed) and Suite `99`, covering all 19 enterprise authorization & access-control capabilities: startup fail-closed container checks, migrations `0039`/`0040`/`0041`, asymmetric JWT (`RS256`/`ES256`/`EdDSA`), expired/wrong-aud/forged JWT rejection, positive & negative `jwt_key_mappings`, RFC 7662 introspection, multi-replica SCIM/admin session revocation, `group_role_mappings` + `sync_roles_on_login`, full 7-role RBAC matrix (`platform_admin`..`viewer`), positive/negative `team_admin` & `team_member_permissions`, CSRF cookie enforcement, Org deactivation cutoff, self-service `/v1/self/keys` isolation, wildcard models + Org Model Policy & Org Provider Subscription gates, `Team ∩ Project ∩ Key` `allowed_deployments` & mandatory `allowed_routing_tags` across chat/responses/embeddings, Project `enforce_project_model_quota`, distributed Redis RPM/TPM/concurrency limits, multi-window `rolling_24h` & temporary budget boosts, multi-server `/mcp` Virtual Hub isolation, positive `allowed_mcp_tools`/`toolsets` & unconditional `ToolPolicy`, A2A `key_strict` isolation + emergency kill-switch, positive Unified Access Group & gated `ModelAccessGroup` + Dynamic `AccessGroupRule` grants, fail-closed `ExternalAuthorizer` (`deny_models`/`deny_tools`/`deny_agents`/`deny_paths` + 503 outage), Virtual Key endpoint allowlists/expiry/rotation grace window/revocation/delegation narrowing, filtered cursor audit logs & HMAC-signed `audit.siem_webhook` (including MCP/A2A admin mutations), `cmd/goroute` CLI E2E, SSRF/secret-scrubbing log scans, resilience (Keycloak outage stale-JWKS survival, Redis restart, live KEK rotation), and Playwright Chromium browser login + seamless Keycloak RP-Initiated Logout (`id_token_hint`).
+Executes Suites `1`–`9`, `5b`, `6b`, `7b`, `11` (plus opt-in Suite `10` when ephemeral `PROD_LIVE_*_API_KEY` env vars are provided in CI/local shell — never committed) and Suite `99`, covering all 19 enterprise authorization & access-control capabilities: startup fail-closed container checks, migrations `0039`/`0040`/`0041`, asymmetric JWT (`RS256`/`ES256`/`EdDSA`), expired/wrong-aud/forged JWT rejection, positive & negative `jwt_key_mappings`, RFC 7662 introspection, multi-replica SCIM/admin session revocation, `group_role_mappings` + `sync_roles_on_login`, full 7-role RBAC matrix (`platform_admin`..`viewer`), positive/negative `team_admin` & `team_member_permissions`, CSRF cookie enforcement, Org deactivation cutoff, self-service `/v1/self/keys` isolation, wildcard models + Org Model Policy & Org Provider Subscription gates, `Team ∩ Project ∩ Key` `allowed_deployments` & mandatory `allowed_routing_tags` across chat/responses/embeddings, Project `enforce_project_model_quota`, distributed Redis RPM/TPM/concurrency limits, multi-window `rolling_24h` & temporary budget boosts, multi-server `/mcp` Virtual Hub isolation, positive `allowed_mcp_tools`/`toolsets` enforcement, A2A `key_strict` isolation + emergency kill-switch, positive Unified Access Group & gated `ModelAccessGroup` + Dynamic `AccessGroupRule` grants, fail-closed `ExternalAuthorizer` (`deny_models`/`deny_tools`/`deny_agents`/`deny_paths` + 503 outage), Virtual Key endpoint allowlists/expiry/rotation grace window/revocation/delegation narrowing, filtered cursor audit logs & HMAC-signed `audit.siem_webhook` (including MCP/A2A admin mutations), `cmd/goroute` CLI E2E, SSRF/secret-scrubbing log scans, resilience (Keycloak outage stale-JWKS survival, Redis restart, live KEK rotation), and Playwright Chromium browser login + seamless Keycloak RP-Initiated Logout (`id_token_hint`).
 
 See [AUTHORIZATION_AND_ACCESS_CONTROL.md](./AUTHORIZATION_AND_ACCESS_CONTROL.md) for the full 19-capability architectural reference and single-node `deployments/docker-compose.yml` smoke test instructions.
 
