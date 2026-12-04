@@ -262,7 +262,7 @@ func (p *PostgresRepository) ListGuardrailDefinitions(ctx context.Context, orgID
 		FROM guardrail_definitions
 		WHERE ($1 = '' OR org_id = $1)
 		  AND (NOT $2 OR enabled = TRUE)
-		ORDER BY precedence ASC, created_at ASC, id ASC`
+		ORDER BY precedence ASC, created_at ASC, id ASC LIMIT 1001`
 	rows, err := p.pool.Query(ctx, q, orgID, onlyEnabled)
 	if err != nil {
 		return nil, err

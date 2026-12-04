@@ -134,7 +134,7 @@ func (p *PostgresRepository) ListProviderCredentials(ctx context.Context, orgID 
 	if p.pool == nil {
 		return p.mem.ListProviderCredentials(ctx, orgID)
 	}
-	const q = `SELECT ` + providerCredentialSelectCols + ` FROM provider_credentials WHERE ($1 = '' OR org_id = $1) ORDER BY name ASC`
+	const q = `SELECT ` + providerCredentialSelectCols + ` FROM provider_credentials WHERE ($1 = '' OR org_id = $1) ORDER BY name ASC LIMIT 1001`
 	rows, err := p.pool.Query(ctx, q, orgID)
 	if err != nil {
 		return nil, err
@@ -326,7 +326,7 @@ func (p *PostgresRepository) ListModelGroups(ctx context.Context, orgID string) 
 	if p.pool == nil {
 		return p.mem.ListModelGroups(ctx, orgID)
 	}
-	const q = `SELECT ` + modelGroupSelectCols + ` FROM model_groups WHERE ($1 = '' OR org_id = $1) ORDER BY alias ASC`
+	const q = `SELECT ` + modelGroupSelectCols + ` FROM model_groups WHERE ($1 = '' OR org_id = $1) ORDER BY alias ASC LIMIT 1001`
 	rows, err := p.pool.Query(ctx, q, orgID)
 	if err != nil {
 		return nil, err
@@ -641,7 +641,7 @@ func (p *PostgresRepository) ListDeploymentsByGroup(ctx context.Context, groupID
 	if p.pool == nil {
 		return p.mem.ListDeploymentsByGroup(ctx, groupID)
 	}
-	const q = `SELECT ` + deploymentSelectCols + ` FROM model_deployments WHERE model_group_id = $1`
+	const q = `SELECT ` + deploymentSelectCols + ` FROM model_deployments WHERE model_group_id = $1 LIMIT 1001`
 	return p.loadAndHydrateDeployments(ctx, q, groupID)
 }
 
@@ -649,7 +649,7 @@ func (p *PostgresRepository) ListAllDeployments(ctx context.Context) ([]*domain.
 	if p.pool == nil {
 		return p.mem.ListAllDeployments(ctx)
 	}
-	const q = `SELECT ` + deploymentSelectCols + ` FROM model_deployments`
+	const q = `SELECT ` + deploymentSelectCols + ` FROM model_deployments LIMIT 1001`
 	return p.loadAndHydrateDeployments(ctx, q)
 }
 

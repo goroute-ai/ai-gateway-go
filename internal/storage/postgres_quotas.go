@@ -156,7 +156,7 @@ func (p *PostgresRepository) ListQuotaPolicies(ctx context.Context, filter Quota
 	if len(conds) > 0 {
 		q += ` WHERE ` + strings.Join(conds, " AND ")
 	}
-	q += ` ORDER BY org_id ASC, scope_type ASC, scope_id ASC, model_pattern ASC, id ASC`
+	q += ` ORDER BY org_id ASC, scope_type ASC, scope_id ASC, model_pattern ASC, id ASC LIMIT 1001`
 
 	rows, err := p.pool.Query(ctx, q, args...)
 	if err != nil {
@@ -291,7 +291,7 @@ func (p *PostgresRepository) ListDeploymentPTUShares(ctx context.Context, deploy
 		args = append(args, deploymentID)
 		q += ` WHERE deployment_id = $1`
 	}
-	q += ` ORDER BY deployment_id ASC, team_id ASC, id ASC`
+	q += ` ORDER BY deployment_id ASC, team_id ASC, id ASC LIMIT 1001`
 
 	rows, err := p.pool.Query(ctx, q, args...)
 	if err != nil {
@@ -446,7 +446,7 @@ func (p *PostgresRepository) ListBudgetWindowLimits(ctx context.Context, filter 
 	if len(conds) > 0 {
 		q += ` WHERE ` + strings.Join(conds, " AND ")
 	}
-	q += ` ORDER BY org_id ASC, scope_type ASC, scope_id ASC, window_type ASC, id ASC`
+	q += ` ORDER BY org_id ASC, scope_type ASC, scope_id ASC, window_type ASC, id ASC LIMIT 1001`
 
 	rows, err := p.pool.Query(ctx, q, args...)
 	if err != nil {
@@ -821,7 +821,7 @@ func (p *PostgresRepository) ListPriorityClasses(ctx context.Context, orgID stri
 		args = append(args, orgID)
 		q += ` WHERE org_id = $1`
 	}
-	q += ` ORDER BY priority_rank ASC, name ASC, id ASC`
+	q += ` ORDER BY priority_rank ASC, name ASC, id ASC LIMIT 1001`
 
 	rows, err := p.pool.Query(ctx, q, args...)
 	if err != nil {

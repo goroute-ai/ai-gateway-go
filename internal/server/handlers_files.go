@@ -313,10 +313,17 @@ func (s *GatewayServer) handleListFiles(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	page, total, limit, offset, ok := applyListPagination(w, r, files)
+	if !ok {
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{
-		"data":   files,
+		"data":   page,
 		"object": "list",
+		"total":  total,
+		"limit":  limit,
+		"offset": offset,
 	})
 }
 

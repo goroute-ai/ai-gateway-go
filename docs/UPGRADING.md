@@ -396,3 +396,20 @@ organizations, descriptors, and agents remain strictly enforced.
 3. **Startup and dynamic provisioning are atomic**:
    - Bootstrap seed failures now fail startup instead of continuing with partial configuration.
    - Dynamic `provider/model` provisioning persists the catalogue entry, tenant model group, and deployment in one transaction, so concurrent requests converge on a single `-auto` deployment.
+
+---
+
+## 9. Bounded Admin Pagination & Contract Parity (Issue #253)
+
+1. **Bounded list responses**:
+   - Admin list endpoints and `GET /v1/files` now accept `limit` and `offset` query parameters. When `limit` is omitted the default page size is `100`; values above `1000` are clamped to `1000`.
+   - A non-positive or non-numeric `limit`, or a negative or non-numeric `offset`, returns HTTP `400 invalid_pagination` instead of executing an unbounded query.
+   - Responses include `data` plus `total`, `limit`, and `offset` metadata. Clients that previously assumed a full collection in one response must page through results.
+2. **PostgreSQL scan bounds**:
+   - List queries now apply a hard server-side row cap so an omitted page size can never scan an entire tenant table. The storage projections remain unchanged; only the number of rows returned per page is bounded.
+3. **Tri-state allowlists on the SDK wire**:
+   - `pkg/gateway` create requests now omit neither empty allowlists nor nil allowlists: `[]string{}` always encodes as `[]` (Deny All), while `nil` encodes as `null` (Inherit). This closes a `json:",omitempty"` drift that previously turned Deny All into Inherit.
+4. **Newly documented contract surface**:
+   - `GET /v1/goroute/mcp/registry` is now part of `docs/openapi/gateway.openapi.yaml`, and `POST /v1/self/keys/{keyID}/rotate` documents its optional `grace_period_sec` / `grace_period_seconds` request body.
+5. **Fail-fast capability checks**:
+   - Starting with `rate_limit.quota_recovery_mode: all` now requires durable quota-recovery and budget-reset-epoch storage. Enabling the audit SIEM webhook requires a repository that can bound the durable outbox. Startup fails with an explicit error instead of silently degrading the feature.

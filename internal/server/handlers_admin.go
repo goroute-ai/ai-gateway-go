@@ -321,6 +321,11 @@ func (s *GatewayServer) handleAdminCreateOrg(w http.ResponseWriter, r *http.Requ
 }
 
 func (s *GatewayServer) handleAdminListOrgs(w http.ResponseWriter, r *http.Request) {
+	limit, offset, pagErr := parseListPagination(r)
+	if pagErr != nil {
+		writePaginationError(w, pagErr)
+		return
+	}
 	op := auth.OperatorFromContext(r.Context())
 	if op != nil && op.Role != domain.OperatorRolePlatformAdmin {
 		if _, ok := s.authorizeAdmin(w, r, op.OrgID, false); !ok {
@@ -331,7 +336,8 @@ func (s *GatewayServer) handleAdminListOrgs(w http.ResponseWriter, r *http.Reque
 			domain.WriteHTTPError(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"data": []*domain.Organization{org}})
+		page, total := paginateSlice([]*domain.Organization{org}, limit, offset)
+		writeJSON(w, http.StatusOK, map[string]any{"data": page, "total": total, "limit": limit, "offset": offset})
 		return
 	}
 	if _, ok := s.authorizeAdmin(w, r, "", false); !ok {
@@ -342,7 +348,8 @@ func (s *GatewayServer) handleAdminListOrgs(w http.ResponseWriter, r *http.Reque
 		domain.WriteHTTPError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"data": orgs})
+	page, total := paginateSlice(orgs, limit, offset)
+	writeJSON(w, http.StatusOK, map[string]any{"data": page, "total": total, "limit": limit, "offset": offset})
 }
 
 func (s *GatewayServer) handleAdminSetOrgSubscription(w http.ResponseWriter, r *http.Request) {
@@ -598,6 +605,11 @@ func (s *GatewayServer) handleAdminCreateTeam(w http.ResponseWriter, r *http.Req
 }
 
 func (s *GatewayServer) handleAdminListTeams(w http.ResponseWriter, r *http.Request) {
+	limit, offset, pagErr := parseListPagination(r)
+	if pagErr != nil {
+		writePaginationError(w, pagErr)
+		return
+	}
 	orgID := resolveScopedOrgID(r, r.URL.Query().Get("org_id"))
 	teamID := resolveScopedTeamID(r, r.URL.Query().Get("team_id"))
 	op, ok := s.authorizeTeamAdmin(w, r, orgID, teamID, false)
@@ -608,17 +620,18 @@ func (s *GatewayServer) handleAdminListTeams(w http.ResponseWriter, r *http.Requ
 		team, err := s.repo.GetTeam(r.Context(), op.TeamID)
 		if err != nil {
 			if errors.Is(err, storage.ErrNotFound) {
-				writeJSON(w, http.StatusOK, map[string]any{"data": []*domain.Team{}})
+				writeJSON(w, http.StatusOK, map[string]any{"data": []*domain.Team{}, "total": 0, "limit": limit, "offset": offset})
 				return
 			}
 			domain.WriteHTTPError(w, err)
 			return
 		}
 		if team == nil || team.OrgID != op.OrgID {
-			writeJSON(w, http.StatusOK, map[string]any{"data": []*domain.Team{}})
+			writeJSON(w, http.StatusOK, map[string]any{"data": []*domain.Team{}, "total": 0, "limit": limit, "offset": offset})
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"data": []*domain.Team{team}})
+		page, total := paginateSlice([]*domain.Team{team}, limit, offset)
+		writeJSON(w, http.StatusOK, map[string]any{"data": page, "total": total, "limit": limit, "offset": offset})
 		return
 	}
 	teams, err := s.repo.ListTeams(r.Context(), orgID)
@@ -635,7 +648,8 @@ func (s *GatewayServer) handleAdminListTeams(w http.ResponseWriter, r *http.Requ
 		}
 		teams = filtered
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"data": teams})
+	page, total := paginateSlice(teams, limit, offset)
+	writeJSON(w, http.StatusOK, map[string]any{"data": page, "total": total, "limit": limit, "offset": offset})
 }
 
 func (s *GatewayServer) handleAdminCreateUser(w http.ResponseWriter, r *http.Request) {
@@ -696,7 +710,11 @@ func (s *GatewayServer) handleAdminListUsers(w http.ResponseWriter, r *http.Requ
 		}
 		users = filtered
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"data": users})
+	page, total, limit, offset, ok := applyListPagination(w, r, users)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": page, "total": total, "limit": limit, "offset": offset})
 }
 
 // --- Virtual API Keys ---
@@ -906,15 +924,9 @@ func (s *GatewayServer) handleAdminListKeys(w http.ResponseWriter, r *http.Reque
 	userID := strings.TrimSpace(r.URL.Query().Get("user_id"))
 	projectID := strings.TrimSpace(r.URL.Query().Get("project_id"))
 	search := strings.TrimSpace(r.URL.Query().Get("search"))
-	limit, okLim := parseNonNegativeIntQuery(r, "limit")
-	offset, okOff := parseNonNegativeIntQuery(r, "offset")
-	if !okLim || !okOff {
-		domain.WriteHTTPError(w, &domain.GatewayError{
-			StatusCode: http.StatusBadRequest,
-			Type:       domain.ErrorTypeInvalidRequest,
-			Code:       "invalid_pagination",
-			Message:    "limit and offset must be non-negative integers",
-		})
+	limit, offset, pagErr := parseListPagination(r)
+	if pagErr != nil {
+		writePaginationError(w, pagErr)
 		return
 	}
 	if govRepo, hasGov := s.keyGovernanceRepo(); hasGov {
@@ -954,7 +966,8 @@ func (s *GatewayServer) handleAdminListKeys(w http.ResponseWriter, r *http.Reque
 		}
 		keys = filtered
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"data": keys, "total": len(keys)})
+	page, total := paginateSlice(keys, limit, offset)
+	writeJSON(w, http.StatusOK, map[string]any{"data": page, "total": total, "limit": limit, "offset": offset})
 }
 
 func (s *GatewayServer) handleAdminRevokeKey(w http.ResponseWriter, r *http.Request) {
@@ -1083,7 +1096,11 @@ func (s *GatewayServer) handleAdminListCredentials(w http.ResponseWriter, r *htt
 	for i, c := range creds {
 		safeCreds[i] = sanitizeCredentialForResponse(c)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"data": safeCreds})
+	page, total, limit, offset, ok := applyListPagination(w, r, safeCreds)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": page, "total": total, "limit": limit, "offset": offset})
 }
 
 func (s *GatewayServer) handleAdminRotateCredential(w http.ResponseWriter, r *http.Request) {
@@ -1475,7 +1492,11 @@ func (s *GatewayServer) handleAdminListModelGroups(w http.ResponseWriter, r *htt
 		domain.WriteHTTPError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"data": groups})
+	page, total, limit, offset, ok := applyListPagination(w, r, groups)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": page, "total": total, "limit": limit, "offset": offset})
 }
 
 func (s *GatewayServer) handleAdminGetModelGroup(w http.ResponseWriter, r *http.Request) {
@@ -1769,7 +1790,11 @@ func (s *GatewayServer) handleAdminListDeployments(w http.ResponseWriter, r *htt
 		domain.WriteHTTPError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"data": deps})
+	page, total, limit, offset, ok := applyListPagination(w, r, deps)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": page, "total": total, "limit": limit, "offset": offset})
 }
 
 func (s *GatewayServer) handleAdminGetDeployment(w http.ResponseWriter, r *http.Request) {
@@ -1927,7 +1952,11 @@ func (s *GatewayServer) handleAdminListCatalogue(w http.ResponseWriter, r *http.
 		domain.WriteHTTPError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"data": emptySliceIfNil(models)})
+	page, total, limit, offset, ok := applyListPagination(w, r, emptySliceIfNil(models))
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": page, "total": total, "limit": limit, "offset": offset})
 }
 
 func (s *GatewayServer) handleAdminTriggerDiscoverySync(w http.ResponseWriter, r *http.Request) {
@@ -2424,10 +2453,17 @@ func (s *GatewayServer) handleAdminListStaleCatalogueModels(w http.ResponseWrite
 			stale = append(stale, m)
 		}
 	}
+	page, total, limit, offset, ok := applyListPagination(w, r, stale)
+	if !ok {
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"threshold_days": days,
-		"count":          len(stale),
-		"data":           stale,
+		"count":          total,
+		"data":           page,
+		"total":          total,
+		"limit":          limit,
+		"offset":         offset,
 	})
 }
 
@@ -2498,7 +2534,11 @@ func (s *GatewayServer) handleAdminListModelPricingHistory(w http.ResponseWriter
 		domain.WriteHTTPError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"data": hist})
+	page, total, limit, offset, ok := applyListPagination(w, r, hist)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": page, "total": total, "limit": limit, "offset": offset})
 }
 
 // --- Observability, Active Deployment Health & Cache Invalidation ---
@@ -2514,7 +2554,11 @@ func (s *GatewayServer) handleAdminListDeploymentHealth(w http.ResponseWriter, r
 	if _, ok := s.authorizeAdmin(w, r, "", false); !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"data": s.healthMon.GetReports()})
+	page, total, limit, offset, ok := applyListPagination(w, r, s.healthMon.GetReports())
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": page, "total": total, "limit": limit, "offset": offset})
 }
 
 func (s *GatewayServer) handleAdminProbeDeployments(w http.ResponseWriter, r *http.Request) {
@@ -2661,10 +2705,18 @@ func (s *GatewayServer) handleAdminSpendLogs(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	_ = s.spendWorker.FlushNow(r.Context())
-	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	limit, offset, pagErr := parseListPagination(r)
+	if pagErr != nil {
+		writePaginationError(w, pagErr)
+		return
+	}
+	fetchLimit := limit + offset
+	if fetchLimit > MaxListLimit+MaxListLimit {
+		fetchLimit = MaxListLimit + MaxListLimit
+	}
 	if teamID != "" {
 		if tsRepo, ok := s.repo.(storage.TeamSpendRepository); ok && tsRepo != nil {
-			logs, err := tsRepo.ListTeamSpendLogs(r.Context(), orgID, teamID, limit)
+			logs, err := tsRepo.ListTeamSpendLogs(r.Context(), orgID, teamID, fetchLimit)
 			if err != nil {
 				domain.WriteHTTPError(w, err)
 				return
@@ -2672,10 +2724,11 @@ func (s *GatewayServer) handleAdminSpendLogs(w http.ResponseWriter, r *http.Requ
 			if logs == nil {
 				logs = []domain.SpendEvent{}
 			}
-			writeJSON(w, http.StatusOK, map[string]any{"data": logs})
+			page, total := paginateSlice(logs, limit, offset)
+			writeJSON(w, http.StatusOK, map[string]any{"data": page, "total": total, "limit": limit, "offset": offset})
 			return
 		}
-		logs, err := s.repo.ListSpendLogs(r.Context(), orgID, limit)
+		logs, err := s.repo.ListSpendLogs(r.Context(), orgID, fetchLimit)
 		if err != nil {
 			domain.WriteHTTPError(w, err)
 			return
@@ -2686,15 +2739,17 @@ func (s *GatewayServer) handleAdminSpendLogs(w http.ResponseWriter, r *http.Requ
 				filtered = append(filtered, ev)
 			}
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"data": filtered})
+		page, total := paginateSlice(filtered, limit, offset)
+		writeJSON(w, http.StatusOK, map[string]any{"data": page, "total": total, "limit": limit, "offset": offset})
 		return
 	}
-	logs, err := s.repo.ListSpendLogs(r.Context(), orgID, limit)
+	logs, err := s.repo.ListSpendLogs(r.Context(), orgID, fetchLimit)
 	if err != nil {
 		domain.WriteHTTPError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"data": logs})
+	page, total := paginateSlice(logs, limit, offset)
+	writeJSON(w, http.StatusOK, map[string]any{"data": page, "total": total, "limit": limit, "offset": offset})
 }
 func (s *GatewayServer) handleAdminAuditLogs(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()

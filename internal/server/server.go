@@ -203,6 +203,33 @@ func (s *GatewayServer) SetNowFunc(fn func() time.Time) {
 	}
 }
 
+// validateRepositoryCapabilities fails startup when an explicitly enabled
+// feature requires an optional repository interface that the supplied store
+// does not implement. Core protocol persistence is part of storage.Repository
+// after the domain composition refactor, so only opt-in extensions need checks.
+func validateRepositoryCapabilities(cfg *config.Config, repo storage.Repository) error {
+	if cfg == nil || repo == nil {
+		return nil
+	}
+	if cfg.RateLimit.Enabled {
+		mode := strings.ToLower(strings.TrimSpace(cfg.RateLimit.QuotaRecoveryMode))
+		if mode == "all" {
+			if _, ok := repo.(storage.QuotaRecoveryRepository); !ok {
+				return fmt.Errorf("rate_limit.quota_recovery_mode=all requires a repository implementing storage.QuotaRecoveryRepository")
+			}
+			if _, ok := repo.(storage.BudgetSpendEpochRepository); !ok {
+				return fmt.Errorf("rate_limit.quota_recovery_mode=all requires a repository implementing storage.BudgetSpendEpochRepository")
+			}
+		}
+	}
+	if cfg.Audit.SIEMWebhook.Enabled && strings.TrimSpace(cfg.Audit.SIEMWebhook.URL) != "" {
+		if _, ok := repo.(storage.AuditSIEMOutboxConfigurer); !ok {
+			return fmt.Errorf("audit.siem_webhook requires a repository implementing storage.AuditSIEMOutboxConfigurer for bounded durable delivery")
+		}
+	}
+	return nil
+}
+
 // New constructs and initializes a GatewayServer with all storage, security, routing, auth,
 // observability, MCP, and A2A subsystems wired according to cfg.
 func New(cfg *config.Config, repo storage.Repository, redisFabric *storage.RedisFabric, httpClient *http.Client) (*GatewayServer, error) {
@@ -211,6 +238,9 @@ func New(cfg *config.Config, repo storage.Repository, redisFabric *storage.Redis
 	}
 	if repo == nil {
 		repo = storage.NewMemoryRepository()
+	}
+	if err := validateRepositoryCapabilities(cfg, repo); err != nil {
+		return nil, err
 	}
 
 	netPolicy, err := network.NewPolicy(cfg.Security.Network.OutboundSSRF)

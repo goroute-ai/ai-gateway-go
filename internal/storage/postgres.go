@@ -848,7 +848,7 @@ func (p *PostgresRepository) ListGlobalModels(ctx context.Context) ([]*domain.Gl
 	if p.pool == nil {
 		return p.mem.ListGlobalModels(ctx)
 	}
-	const q = `SELECT ` + globalModelSelectCols + ` FROM global_models ORDER BY id ASC`
+	const q = `SELECT ` + globalModelSelectCols + ` FROM global_models ORDER BY id ASC LIMIT 1001`
 	rows, err := p.pool.Query(ctx, q)
 	if err != nil {
 		return nil, err
@@ -1075,6 +1075,7 @@ func (p *PostgresRepository) ListModelPricingHistory(ctx context.Context, modelI
 		LEFT JOIN global_models gm ON gm.id = h.global_model_id
 		WHERE h.global_model_id = $1 OR gm.model_name = $1
 		ORDER BY h.pricing_version DESC, h.effective_from DESC
+		LIMIT 1001
 		LIMIT 100`
 	rows, err := p.pool.Query(ctx, q, modelID)
 	if err != nil {

@@ -163,7 +163,11 @@ func (s *GatewayServer) handleAdminListAccessGroupRules(w http.ResponseWriter, r
 	if rules == nil {
 		rules = []*domain.AccessGroupRule{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"data": rules})
+	page, total, limit, offset, ok := applyListPagination(w, r, rules)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": page, "total": total, "limit": limit, "offset": offset})
 }
 
 func (s *GatewayServer) handleAdminDeleteAccessGroupRule(w http.ResponseWriter, r *http.Request) {

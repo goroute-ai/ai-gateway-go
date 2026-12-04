@@ -256,7 +256,7 @@ func (p *PostgresRepository) ListEndUsers(ctx context.Context, filter EndUserFil
 	if len(conds) > 0 {
 		q += ` WHERE ` + strings.Join(conds, " AND ")
 	}
-	q += ` ORDER BY org_id ASC, end_user_id ASC, id ASC`
+	q += ` ORDER BY org_id ASC, end_user_id ASC, id ASC LIMIT 1001`
 
 	rows, err := p.pool.Query(ctx, q, args...)
 	if err != nil {
@@ -465,7 +465,7 @@ func (p *PostgresRepository) ListTags(ctx context.Context, filter TagFilter) ([]
 	if len(conds) > 0 {
 		q += ` WHERE ` + strings.Join(conds, " AND ")
 	}
-	q += ` ORDER BY org_id ASC, tag ASC, id ASC`
+	q += ` ORDER BY org_id ASC, tag ASC, id ASC LIMIT 1001`
 
 	rows, err := p.pool.Query(ctx, q, args...)
 	if err != nil {
@@ -729,7 +729,7 @@ func (p *PostgresRepository) ListModelAccessGroups(ctx context.Context, filter M
 	if len(conds) > 0 {
 		q += ` WHERE ` + strings.Join(conds, " AND ")
 	}
-	q += ` ORDER BY org_id ASC, name ASC, id ASC`
+	q += ` ORDER BY org_id ASC, name ASC, id ASC LIMIT 1001`
 
 	rows, err := p.pool.Query(ctx, q, args...)
 	if err != nil {
@@ -846,7 +846,7 @@ func (p *PostgresRepository) ListModelAccessGroupMembers(ctx context.Context, gr
 		return p.mem.ListModelAccessGroupMembers(ctx, groupID)
 	}
 	rows, err := p.pool.Query(ctx,
-		`SELECT `+modelAccessGroupMemberSelectCols+` FROM model_access_group_members WHERE group_id = $1 ORDER BY member_type ASC, member_id ASC, id ASC`,
+		`SELECT `+modelAccessGroupMemberSelectCols+` FROM model_access_group_members WHERE group_id = $1 ORDER BY member_type ASC, member_id ASC, id ASC LIMIT 1001`,
 		strings.TrimSpace(groupID),
 	)
 	if err != nil {
@@ -869,7 +869,7 @@ func (p *PostgresRepository) ListModelAccessGroupMembersByOrg(ctx context.Contex
 		return p.mem.ListModelAccessGroupMembersByOrg(ctx, orgID)
 	}
 	rows, err := p.pool.Query(ctx,
-		`SELECT `+modelAccessGroupMemberSelectCols+` FROM model_access_group_members WHERE org_id = $1 ORDER BY group_id ASC, member_type ASC, member_id ASC, id ASC`,
+		`SELECT `+modelAccessGroupMemberSelectCols+` FROM model_access_group_members WHERE org_id = $1 ORDER BY group_id ASC, member_type ASC, member_id ASC, id ASC LIMIT 1001`,
 		strings.TrimSpace(orgID),
 	)
 	if err != nil {

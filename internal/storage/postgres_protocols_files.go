@@ -143,7 +143,7 @@ func (p *PostgresRepository) ListMCPServers(ctx context.Context, orgID string) (
 		       config_version, auth_type, encrypted_auth_secret, encrypted_auth_dek,
 		       static_headers, COALESCE(allowed_client_headers, '{}'), oauth2_endpoint, oauth2_client_id, oauth2_scopes,
 		       pinned_tool_hash, rpm_limit, is_active, created_at, updated_at
-		FROM mcp_servers WHERE org_id = $1 ORDER BY name ASC`
+		FROM mcp_servers WHERE org_id = $1 ORDER BY name ASC LIMIT 1001`
 	rows, err := p.pool.Query(ctx, q, orgID)
 	if err != nil {
 		return nil, fmt.Errorf("list MCP servers: %w", err)
@@ -222,7 +222,7 @@ func (p *PostgresRepository) ListMCPTools(ctx context.Context, serverID string) 
 	if p.pool == nil {
 		return p.mem.ListMCPTools(ctx, serverID)
 	}
-	const q = `SELECT id, server_id, org_id, name, description, input_schema, tool_def_hash, cost_per_call_micros, is_active, created_at, updated_at FROM mcp_tools WHERE server_id = $1 AND is_active = TRUE ORDER BY name ASC`
+	const q = `SELECT id, server_id, org_id, name, description, input_schema, tool_def_hash, cost_per_call_micros, is_active, created_at, updated_at FROM mcp_tools WHERE server_id = $1 AND is_active = TRUE ORDER BY name ASC LIMIT 1001`
 	rows, err := p.pool.Query(ctx, q, serverID)
 	if err != nil {
 		return nil, fmt.Errorf("list MCP tools: %w", err)
@@ -293,7 +293,7 @@ func (p *PostgresRepository) ListMCPToolsets(ctx context.Context, orgID string) 
 	if strings.TrimSpace(orgID) == "" {
 		return nil, ErrOrgIDRequired
 	}
-	const q = `SELECT id, org_id, name, slug, tool_ids, is_active, created_at, updated_at FROM mcp_toolsets WHERE org_id = $1`
+	const q = `SELECT id, org_id, name, slug, tool_ids, is_active, created_at, updated_at FROM mcp_toolsets WHERE org_id = $1 LIMIT 1001`
 	rows, err := p.pool.Query(ctx, q, orgID)
 	if err != nil {
 		return nil, fmt.Errorf("list MCP toolsets: %w", err)
@@ -510,7 +510,7 @@ func (p *PostgresRepository) listA2AAgents(ctx context.Context, condition string
 		       max_task_iterations, max_task_budget_micros, is_active, is_killed, is_public,
 		       created_at, updated_at
 		FROM a2a_agents WHERE `
-	rows, err := p.pool.Query(ctx, columns+condition+" ORDER BY name ASC, id ASC", args...)
+	rows, err := p.pool.Query(ctx, columns+condition+" ORDER BY name ASC, id ASC LIMIT 1001", args...)
 	if err != nil {
 		return nil, fmt.Errorf("list A2A agents: %w", err)
 	}
@@ -922,7 +922,7 @@ func (p *PostgresRepository) ListFiles(ctx context.Context, orgID string, purpos
 	const q = `
 		SELECT id, org_id, COALESCE(team_id::text, ''), COALESCE(user_id::text, ''), bytes, created_at, filename, purpose, status, content_sha256, storage_path, COALESCE(upstream_provider, ''), COALESCE(upstream_id, ''), expires_at
 		FROM files WHERE org_id = $1 AND ($2 = '' OR purpose = $2)
-		ORDER BY created_at DESC`
+		ORDER BY created_at DESC LIMIT 1001`
 	rows, err := p.pool.Query(ctx, q, orgID, purpose)
 	if err != nil {
 		return nil, fmt.Errorf("list files: %w", err)

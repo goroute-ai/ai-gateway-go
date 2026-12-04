@@ -173,7 +173,11 @@ func (s *GatewayServer) handleAdminListEndUsers(w http.ResponseWriter, r *http.R
 	if list == nil {
 		list = []*domain.EndUser{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"data": list})
+	page, total, limit, offset, ok := applyListPagination(w, r, list)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": page, "total": total, "limit": limit, "offset": offset})
 }
 
 func (s *GatewayServer) resolveEndUserByIDOrExternal(r *http.Request, euRepo storage.EndUserRepository, idOrExt string) (*domain.EndUser, error) {
@@ -427,7 +431,11 @@ func (s *GatewayServer) handleAdminListTags(w http.ResponseWriter, r *http.Reque
 	if list == nil {
 		list = []*domain.Tag{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"data": list})
+	page, total, limit, offset, ok := applyListPagination(w, r, list)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": page, "total": total, "limit": limit, "offset": offset})
 }
 
 func (s *GatewayServer) resolveTagByIDOrName(r *http.Request, tRepo storage.TagRepository, idOrName string) (*domain.Tag, error) {
@@ -714,7 +722,11 @@ func (s *GatewayServer) handleAdminListModelAccessGroups(w http.ResponseWriter, 
 	if list == nil {
 		list = []*domain.ModelAccessGroup{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"data": list})
+	page, total, limit, offset, ok := applyListPagination(w, r, list)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": page, "total": total, "limit": limit, "offset": offset})
 }
 
 func (s *GatewayServer) resolveModelAccessGroupByIDOrName(r *http.Request, magRepo storage.ModelAccessGroupRepository, idOrName string) (*domain.ModelAccessGroup, error) {
@@ -975,7 +987,11 @@ func (s *GatewayServer) handleAdminListModelAccessGroupMembers(w http.ResponseWr
 	if members == nil {
 		members = []*domain.ModelAccessGroupMember{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"data": members})
+	page, total, limit, offset, ok := applyListPagination(w, r, members)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": page, "total": total, "limit": limit, "offset": offset})
 }
 
 func (s *GatewayServer) handleAdminRemoveModelAccessGroupMember(w http.ResponseWriter, r *http.Request) {

@@ -129,7 +129,7 @@ func (p *PostgresRepository) ListAccessGroupRules(ctx context.Context, orgID str
 	if len(clauses) > 0 {
 		q += ` WHERE ` + strings.Join(clauses, " AND ")
 	}
-	q += ` ORDER BY priority DESC, created_at ASC, id ASC`
+	q += ` ORDER BY priority DESC, created_at ASC, id ASC LIMIT 1001`
 
 	rows, err := p.pool.Query(ctx, q, args...)
 	if err != nil {
@@ -448,7 +448,7 @@ func (p *PostgresRepository) ListVirtualKeys(ctx context.Context, orgID string) 
 	if p.pool == nil {
 		return p.mem.ListVirtualKeys(ctx, orgID)
 	}
-	rows, err := p.pool.Query(ctx, `SELECT `+virtualKeySelectCols+` FROM virtual_keys WHERE org_id = $1 ORDER BY created_at DESC`, orgID)
+	rows, err := p.pool.Query(ctx, `SELECT `+virtualKeySelectCols+` FROM virtual_keys WHERE org_id = $1 ORDER BY created_at DESC LIMIT 1001`, orgID)
 	if err != nil {
 		return nil, err
 	}
@@ -827,6 +827,8 @@ func (p *PostgresRepository) ListVirtualKeysFiltered(ctx context.Context, filter
 	if filter.Limit > 0 {
 		args = append(args, filter.Limit)
 		q += fmt.Sprintf(" LIMIT $%d", len(args))
+	} else {
+		q += " LIMIT 1001"
 	}
 	if filter.Offset > 0 {
 		args = append(args, filter.Offset)

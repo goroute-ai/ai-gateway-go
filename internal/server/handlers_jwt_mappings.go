@@ -189,7 +189,11 @@ func (s *GatewayServer) handleAdminListJWTMappings(w http.ResponseWriter, r *htt
 	if mappings == nil {
 		mappings = []*domain.JWTKeyMapping{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"data": mappings})
+	page, total, limit, offset, ok := applyListPagination(w, r, mappings)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": page, "total": total, "limit": limit, "offset": offset})
 }
 
 func (s *GatewayServer) handleAdminDeleteJWTMapping(w http.ResponseWriter, r *http.Request) {

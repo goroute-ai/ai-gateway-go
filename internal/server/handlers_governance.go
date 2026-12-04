@@ -1850,7 +1850,11 @@ func (s *GatewayServer) handleSelfListKeys(w http.ResponseWriter, r *http.Reques
 			owned = append(owned, &cp)
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"data": owned})
+	page, total, limit, offset, ok := applyListPagination(w, r, owned)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": page, "total": total, "limit": limit, "offset": offset})
 }
 
 func (s *GatewayServer) handleSelfCreateKey(w http.ResponseWriter, r *http.Request) {

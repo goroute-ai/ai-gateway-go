@@ -415,17 +415,9 @@ type AuditSIEMOutboxConfigurer interface {
 }
 
 // Repository defines the persistence contract shared across Control Plane and Data Plane services.
-type Repository interface {
-	// Health & Connectivity
-	Ping(ctx context.Context) error
-
-	// Layer 1: Global Model Catalogue & Versioned Pricing
-	UpsertGlobalModel(ctx context.Context, m *domain.GlobalModel) error
-	GetGlobalModel(ctx context.Context, id string) (*domain.GlobalModel, error)
-	ListGlobalModels(ctx context.Context) ([]*domain.GlobalModel, error)
-	UpdateModelPricing(ctx context.Context, modelID string, inputMicros, outputMicros, cachedMicros, reasoningMicros int64, status domain.PricingStatus, provenance, effectiveDate, changedBy string) (*domain.GlobalModel, error)
-	ListModelPricingHistory(ctx context.Context, modelID string) ([]*domain.ModelPricingHistory, error)
-
+// IdentityRepository groups organization, team, user, and virtual-key identity
+// persistence used by authentication and tenant administration.
+type IdentityRepository interface {
 	// Organizations (Multi-Tenant Root)
 	CreateOrganization(ctx context.Context, org *domain.Organization) error
 	GetOrganization(ctx context.Context, id string) (*domain.Organization, error)
@@ -458,6 +450,17 @@ type Repository interface {
 	GetVirtualKeyByID(ctx context.Context, id string) (*domain.VirtualKey, error)
 	ListVirtualKeys(ctx context.Context, orgID string) ([]*domain.VirtualKey, error)
 	RevokeVirtualKey(ctx context.Context, id string) error
+}
+
+// RoutingRepository groups global catalogue, provider credential, model group,
+// and deployment persistence used by the routing subsystem.
+type RoutingRepository interface {
+	// Layer 1: Global Model Catalogue & Versioned Pricing
+	UpsertGlobalModel(ctx context.Context, m *domain.GlobalModel) error
+	GetGlobalModel(ctx context.Context, id string) (*domain.GlobalModel, error)
+	ListGlobalModels(ctx context.Context) ([]*domain.GlobalModel, error)
+	UpdateModelPricing(ctx context.Context, modelID string, inputMicros, outputMicros, cachedMicros, reasoningMicros int64, status domain.PricingStatus, provenance, effectiveDate, changedBy string) (*domain.GlobalModel, error)
+	ListModelPricingHistory(ctx context.Context, modelID string) ([]*domain.ModelPricingHistory, error)
 
 	// Boundary 2 Auth: Provider Credentials Vault
 	CreateProviderCredential(ctx context.Context, cred *domain.ProviderCredential) error
@@ -480,33 +483,11 @@ type Repository interface {
 	UpdateDeployment(ctx context.Context, dep *domain.Deployment) error
 	DeleteDeployment(ctx context.Context, id string) error
 	UpdateDeploymentStatus(ctx context.Context, depID string, status domain.DeploymentStatus) error
+}
 
-	// Security Guardrail Policies & Registry
-	SetGuardrailPolicy(ctx context.Context, pol *domain.GuardrailPolicy) error
-	GetGuardrailPolicy(ctx context.Context, orgID string) (*domain.GuardrailPolicy, error)
-	GuardrailRegistryRepository
-
-	// FinOps Spend & Audit Logging
-	EnqueueSpendEvent(ctx context.Context, event domain.SpendEvent) error
-	ClaimSpendEvents(ctx context.Context, limit int, lease time.Duration) ([]domain.SpendEvent, error)
-	MarkSpendEventDelivered(ctx context.Context, id string) error
-	RetrySpendEvent(ctx context.Context, id string, cause error, retryAt time.Time, maxAttempts int) error
-	RecordSpendBatch(ctx context.Context, events []domain.SpendEvent) error
-	GetSpendSummary(ctx context.Context, orgID string) (*SpendSummary, error)
-	ListSpendLogs(ctx context.Context, orgID string, limit int) ([]domain.SpendEvent, error)
-	ResetExpiredBudgets(ctx context.Context, now time.Time) (int, error)
-	RecordAuditLog(ctx context.Context, log *domain.AuditLog) error
-	EnqueueAuditSIEMOutboxEvent(ctx context.Context, log *domain.AuditLog, limit int) error
-	ClaimAuditSIEMOutboxBatch(ctx context.Context, owner string, limit int, lease time.Duration) ([]AuditSIEMOutboxEvent, error)
-	RenewAuditSIEMOutboxLease(ctx context.Context, owner string, ids []string, lease time.Duration) error
-	MarkAuditSIEMOutboxDelivered(ctx context.Context, owner string, ids []string) error
-	MarkAuditSIEMOutboxRetry(ctx context.Context, owner string, ids []string, cause error, retryAt time.Time, maxAttempts int) error
-	MarkAuditSIEMOutboxDeadLetter(ctx context.Context, owner string, ids []string, cause error) error
-	GetAuditSIEMOutboxDepths(ctx context.Context) (pending, deadLetter int64, err error)
-	PruneDeliveredAuditSIEMOutbox(ctx context.Context, before time.Time, limit int) (int64, error)
-	ListAuditLogs(ctx context.Context, orgID string, limit int) ([]*domain.AuditLog, error)
-	ListAuditLogsFiltered(ctx context.Context, filter domain.AuditLogFilter) ([]*domain.AuditLog, string, error)
-
+// ProtocolRepository groups MCP, A2A, file, and batch persistence used by the
+// agentic protocol and stateful asset subsystems.
+type ProtocolRepository interface {
 	// MCP: Servers, Tools, Toolsets & BYOK Credentials
 	CreateMCPServer(ctx context.Context, server *domain.MCPServer) error
 	UpdateMCPServer(ctx context.Context, server *domain.MCPServer) error
@@ -572,6 +553,45 @@ type Repository interface {
 	RenewBatchJobLease(ctx context.Context, batchID, workerID string, leaseTTL time.Duration, checkpointLine int64) (bool, error)
 	CancelBatchIfNonTerminal(ctx context.Context, orgID, batchID string) (*domain.CanonicalBatch, error)
 	FinalizeBatchJob(ctx context.Context, batchID, workerID, status, outputFileID, errorFileID string, counts domain.BatchCounts, lastError string, completedAt *time.Time) error
+}
+
+// SpendRepository groups FinOps spend, audit, quota reset, and SIEM outbox persistence.
+type SpendRepository interface {
+	EnqueueSpendEvent(ctx context.Context, event domain.SpendEvent) error
+	ClaimSpendEvents(ctx context.Context, limit int, lease time.Duration) ([]domain.SpendEvent, error)
+	MarkSpendEventDelivered(ctx context.Context, id string) error
+	RetrySpendEvent(ctx context.Context, id string, cause error, retryAt time.Time, maxAttempts int) error
+	RecordSpendBatch(ctx context.Context, events []domain.SpendEvent) error
+	GetSpendSummary(ctx context.Context, orgID string) (*SpendSummary, error)
+	ListSpendLogs(ctx context.Context, orgID string, limit int) ([]domain.SpendEvent, error)
+	ResetExpiredBudgets(ctx context.Context, now time.Time) (int, error)
+	RecordAuditLog(ctx context.Context, log *domain.AuditLog) error
+	EnqueueAuditSIEMOutboxEvent(ctx context.Context, log *domain.AuditLog, limit int) error
+	ClaimAuditSIEMOutboxBatch(ctx context.Context, owner string, limit int, lease time.Duration) ([]AuditSIEMOutboxEvent, error)
+	RenewAuditSIEMOutboxLease(ctx context.Context, owner string, ids []string, lease time.Duration) error
+	MarkAuditSIEMOutboxDelivered(ctx context.Context, owner string, ids []string) error
+	MarkAuditSIEMOutboxRetry(ctx context.Context, owner string, ids []string, cause error, retryAt time.Time, maxAttempts int) error
+	MarkAuditSIEMOutboxDeadLetter(ctx context.Context, owner string, ids []string, cause error) error
+	GetAuditSIEMOutboxDepths(ctx context.Context) (pending, deadLetter int64, err error)
+	PruneDeliveredAuditSIEMOutbox(ctx context.Context, before time.Time, limit int) (int64, error)
+	ListAuditLogs(ctx context.Context, orgID string, limit int) ([]*domain.AuditLog, error)
+	ListAuditLogsFiltered(ctx context.Context, filter domain.AuditLogFilter) ([]*domain.AuditLog, string, error)
+}
+
+// Repository defines the persistence contract shared across Control Plane and Data Plane services.
+type Repository interface {
+	// Health & Connectivity
+	Ping(ctx context.Context) error
+
+	IdentityRepository
+	RoutingRepository
+	ProtocolRepository
+	SpendRepository
+
+	// Security Guardrail Policies & Registry
+	SetGuardrailPolicy(ctx context.Context, pol *domain.GuardrailPolicy) error
+	GetGuardrailPolicy(ctx context.Context, orgID string) (*domain.GuardrailPolicy, error)
+	GuardrailRegistryRepository
 }
 
 // RoutingRevisionProvider is optionally implemented by in-memory repositories to let

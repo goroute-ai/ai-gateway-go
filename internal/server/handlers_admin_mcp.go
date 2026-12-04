@@ -263,8 +263,15 @@ func (s *GatewayServer) handleAdminListMCPServers(w http.ResponseWriter, r *http
 	for i, srv := range servers {
 		safeServers[i] = sanitizeMCPServerForResponse(srv)
 	}
+	page, total, limit, offset, ok := applyListPagination(w, r, safeServers)
+	if !ok {
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"servers": safeServers,
+		"servers": page,
+		"total":   total,
+		"limit":   limit,
+		"offset":  offset,
 	})
 }
 
@@ -660,8 +667,15 @@ func (s *GatewayServer) handleAdminListMCPToolsets(w http.ResponseWriter, r *htt
 		return
 	}
 
+	page, total, limit, offset, ok := applyListPagination(w, r, toolsets)
+	if !ok {
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"toolsets": toolsets,
+		"toolsets": page,
+		"total":    total,
+		"limit":    limit,
+		"offset":   offset,
 	})
 }
 
@@ -833,8 +847,15 @@ func (s *GatewayServer) handleAdminListMCPTools(w http.ResponseWriter, r *http.R
 	if tools == nil {
 		tools = []domain.MCPTool{}
 	}
+	page, total, limit, offset, ok := applyListPagination(w, r, tools)
+	if !ok {
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"tools": tools,
+		"tools":  page,
+		"total":  total,
+		"limit":  limit,
+		"offset": offset,
 	})
 }
 

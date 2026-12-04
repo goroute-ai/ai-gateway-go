@@ -463,3 +463,48 @@ func cloneReqForPath(r *http.Request, p string) *http.Request {
 	c.RequestURI = (&url.URL{Path: p, RawQuery: r.URL.RawQuery}).RequestURI()
 	return c
 }
+
+func TestMCPRegistryFeedOpenAPIContract(t *testing.T) {
+	validator := loadSpecValidator(t, filepath.Join("docs", "openapi", "gateway.openapi.yaml"))
+	ctx := context.Background()
+	repo := storage.NewMemoryRepository()
+	cfg := config.Default()
+	cfg.Auth.MasterAdminKey = "sk-gw-contract-registry-admin"
+	cfg.Auth.MasterEncryptionKey = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+	gw, err := server.New(cfg, repo, nil, nil)
+	require.NoError(t, err)
+	require.NoError(t, repo.CreateOrganization(ctx, &domain.Organization{ID: "org-registry", Name: "RegistryOrg", Slug: "registry-org", IsActive: true}))
+	vk, err := gw.AuthService().IssueVirtualKey(ctx, &domain.VirtualKey{
+		OrgID: "org-registry", Name: "registry-caller", Role: domain.RoleDeveloper,
+	})
+	require.NoError(t, err)
+
+	req := httptest.NewRequest(http.MethodGet, "http://localhost:8080/v1/goroute/mcp/registry", nil)
+	req.Header.Set("Authorization", "Bearer "+vk.RawKey)
+	rec := httptest.NewRecorder()
+	gw.Handler().ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	validator.assertRequestResponse(t, req, nil, rec.Code, rec.Header(), rec.Body.Bytes())
+}
+
+func TestAdminListUsersPaginationOpenAPIContract(t *testing.T) {
+	validator := loadSpecValidator(t, filepath.Join("docs", "openapi", "gateway.openapi.yaml"))
+	ctx := context.Background()
+	repo := storage.NewMemoryRepository()
+	cfg := config.Default()
+	cfg.Auth.MasterAdminKey = "sk-gw-contract-pagination-admin"
+	cfg.Auth.MasterEncryptionKey = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+	gw, err := server.New(cfg, repo, nil, nil)
+	require.NoError(t, err)
+	require.NoError(t, repo.CreateOrganization(ctx, &domain.Organization{ID: "org-page-contract", Name: "PageContract", IsActive: true}))
+	require.NoError(t, repo.CreateUser(ctx, &domain.User{ID: "usr-page-contract", OrgID: "org-page-contract", Email: "page@contract.example", Role: domain.RoleDeveloper, IsActive: true}))
+
+	req := httptest.NewRequest(http.MethodGet, "http://localhost:8080/admin/v1/users?limit=25&offset=0", nil)
+	req.Header.Set("Authorization", "Bearer "+cfg.Auth.MasterAdminKey)
+	rec := httptest.NewRecorder()
+	gw.Handler().ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	validator.assertRequestResponse(t, req, nil, rec.Code, rec.Header(), rec.Body.Bytes())
+}
