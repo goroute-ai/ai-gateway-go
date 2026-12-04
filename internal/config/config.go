@@ -1,9 +1,12 @@
 package config
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net"
 	"net/netip"
@@ -40,6 +43,27 @@ type Config struct {
 	A2A        A2AConfig        `yaml:"a2a"`
 	Providers  ProvidersConfig  `yaml:"providers"`
 	ModelList  []ModelListEntry `yaml:"model_list"`
+
+	// Legacy top-level compatibility blocks retained for pkg/gateway/sdk.go and
+	// older SDK configurations that predate storage.*. They are mapped into
+	// Storage after YAML decoding with a deprecation warning.
+	Database *LegacyDatabaseConfig `yaml:"database,omitempty"`
+	Redis    *LegacyRedisConfig    `yaml:"redis,omitempty"`
+
+	envErr error
+}
+
+// LegacyDatabaseConfig is the deprecated top-level database: YAML compatibility block.
+type LegacyDatabaseConfig struct {
+	URL string `yaml:"url"`
+	DSN string `yaml:"dsn"`
+}
+
+// LegacyRedisConfig is the deprecated top-level redis: YAML compatibility block.
+type LegacyRedisConfig struct {
+	URL   string   `yaml:"url"`
+	Addr  string   `yaml:"addr"`
+	Addrs []string `yaml:"addrs"`
 }
 
 const (
@@ -961,43 +985,64 @@ func envTrimStr(key string, dst *string) {
 	}
 }
 
-func envInt(key string, dst *int) {
-	if v := os.Getenv(key); v != "" {
-		if n, err := strconv.Atoi(v); err == nil {
-			*dst = n
-		}
+func (c *Config) recordEnvError(key, raw string, err error) {
+	if c.envErr == nil {
+		c.envErr = fmt.Errorf("invalid %s=%q: %w", key, raw, err)
 	}
 }
 
-func envInt64(key string, dst *int64) {
+func (c *Config) envInt(key string, dst *int) {
 	if v := os.Getenv(key); v != "" {
-		if n, err := strconv.ParseInt(v, 10, 64); err == nil {
-			*dst = n
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			c.recordEnvError(key, v, err)
+			return
 		}
+		*dst = n
 	}
 }
 
-func envFloat(key string, dst *float64) {
+func (c *Config) envInt64(key string, dst *int64) {
 	if v := os.Getenv(key); v != "" {
-		if f, err := strconv.ParseFloat(v, 64); err == nil {
-			*dst = f
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil {
+			c.recordEnvError(key, v, err)
+			return
 		}
+		*dst = n
 	}
 }
 
-func envBool(key string, dst *bool) {
+func (c *Config) envFloat(key string, dst *float64) {
 	if v := os.Getenv(key); v != "" {
-		if b, err := strconv.ParseBool(v); err == nil {
-			*dst = b
+		f, err := strconv.ParseFloat(v, 64)
+		if err != nil {
+			c.recordEnvError(key, v, err)
+			return
 		}
+		*dst = f
 	}
 }
 
-func envDuration(key string, dst *time.Duration) {
+func (c *Config) envBool(key string, dst *bool) {
 	if v := os.Getenv(key); v != "" {
-		if d, err := time.ParseDuration(v); err == nil {
-			*dst = d
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			c.recordEnvError(key, v, err)
+			return
 		}
+		*dst = b
+	}
+}
+
+func (c *Config) envDuration(key string, dst *time.Duration) {
+	if v := os.Getenv(key); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil {
+			c.recordEnvError(key, v, err)
+			return
+		}
+		*dst = d
 	}
 }
 
@@ -1022,9 +1067,12 @@ func loadWithDefaultEnv(path, defaultEnv string) (*Config, error) {
 		// Clear MaxEntries before YAML decode so the silent deprecated max_l1_entries
 		// alias takes effect whenever max_entries is omitted; applyDefaults restores 4096.
 		cfg.Cache.MaxEntries = 0
-		if err := yaml.Unmarshal(data, cfg); err != nil {
+		dec := yaml.NewDecoder(bytes.NewReader(data))
+		dec.KnownFields(true)
+		if err := dec.Decode(cfg); err != nil {
 			return nil, fmt.Errorf("parse config yaml: %w", err)
 		}
+		cfg.applyLegacyCompatibilityBlocks()
 	}
 	if cfg.Server.Environment == "" && defaultEnv != "" {
 		cfg.Server.Environment = defaultEnv
@@ -1039,10 +1087,47 @@ func loadWithDefaultEnv(path, defaultEnv string) (*Config, error) {
 	cfg.applyFinOpsAndProtocolEnvOverrides()
 	cfg.resolveSecretEnvValues()
 
+	if cfg.envErr != nil {
+		return nil, cfg.envErr
+	}
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
 	return cfg, nil
+}
+
+// applyLegacyCompatibilityBlocks maps the deprecated top-level database: and
+// redis: YAML blocks used by pkg/gateway/sdk.go into storage.* settings.
+func (c *Config) applyLegacyCompatibilityBlocks() {
+	if c.Database != nil {
+		dsn := strings.TrimSpace(c.Database.URL)
+		if dsn == "" {
+			dsn = strings.TrimSpace(c.Database.DSN)
+		}
+		if dsn != "" {
+			c.Storage.PostgresDSN = dsn
+			if strings.TrimSpace(c.Storage.Mode) == "" || c.Storage.Mode == "memory" {
+				c.Storage.Mode = "postgres"
+			}
+		}
+		slog.Warn("deprecated top-level database: config block detected; migrate to storage.postgres_dsn",
+			slog.String("deprecated_key", "database"))
+	}
+	if c.Redis != nil {
+		url := strings.TrimSpace(c.Redis.URL)
+		addr := strings.TrimSpace(c.Redis.Addr)
+		switch {
+		case url != "":
+			c.Storage.RedisAddr = url
+		case addr != "":
+			c.Storage.RedisAddr = addr
+		}
+		if len(c.Redis.Addrs) > 0 && len(c.Storage.RedisAddrs) == 0 {
+			c.Storage.RedisAddrs = append([]string(nil), c.Redis.Addrs...)
+		}
+		slog.Warn("deprecated top-level redis: config block detected; migrate to storage.redis_addr / storage.redis_addrs",
+			slog.String("deprecated_key", "redis"))
+	}
 }
 
 func (c *Config) resolveSecretEnvValues() {
@@ -1106,11 +1191,11 @@ func isUnresolvedEnvReference(raw string) bool {
 }
 
 func (c *Config) applyServerAndStorageEnvOverrides() {
-	envInt("GATEWAY_PORT", &c.Server.Port)
-	envInt("GATEWAY_GRPC_PORT", &c.Server.GRPCPort)
+	c.envInt("GATEWAY_PORT", &c.Server.Port)
+	c.envInt("GATEWAY_GRPC_PORT", &c.Server.GRPCPort)
 	envTrimStr("GATEWAY_GRPC_TLS_CERT_FILE", &c.Server.GRPCTLSCertFile)
 	envTrimStr("GATEWAY_GRPC_TLS_KEY_FILE", &c.Server.GRPCTLSKeyFile)
-	envBool("GATEWAY_GRPC_ALLOW_INSECURE_DEV", &c.Server.GRPCAllowInsecureDev)
+	c.envBool("GATEWAY_GRPC_ALLOW_INSECURE_DEV", &c.Server.GRPCAllowInsecureDev)
 	envTrimStr("GATEWAY_PUBLIC_BASE_URL", &c.Server.PublicBaseURL)
 	if v := os.Getenv("GATEWAY_ALLOWED_HOSTS"); v != "" {
 		if hosts := splitTrimCSV(v); len(hosts) > 0 {
@@ -1122,18 +1207,19 @@ func (c *Config) applyServerAndStorageEnvOverrides() {
 			c.Server.CORSAllowedOrigins = origins
 		}
 	}
-	envBool("GATEWAY_ENABLE_HSTS", &c.Server.EnableHSTS)
+	c.envBool("GATEWAY_ENABLE_HSTS", &c.Server.EnableHSTS)
 	envTrimStr("GATEWAY_SERVER_TRUSTED_REAL_IP_HEADER", &c.Server.TrustedRealIPHeader)
-	envDuration("GATEWAY_SERVER_DRAIN_DELAY", &c.Server.DrainDelay)
+	envTrimStr("GATEWAY_SERVER_ADMIN_STRICT_JSON", &c.Server.AdminStrictJSON)
+	c.envDuration("GATEWAY_SERVER_DRAIN_DELAY", &c.Server.DrainDelay)
 	envTrimStr("GATEWAY_FILE_STORAGE_DIR", &c.Server.FileStorageDir)
-	envInt64("GATEWAY_MAX_FILE_STORAGE_BYTES_PER_ORG", &c.Server.MaxFileStorageBytesPerOrg)
-	envInt("GATEWAY_MAX_CONCURRENT_FILE_UPLOADS", &c.Server.MaxConcurrentFileUploads)
-	envBool("GATEWAY_BATCH_DURABLE_WORKERS", &c.Batch.DurableWorkers)
-	envInt("GATEWAY_BATCH_WORKER_COUNT", &c.Batch.WorkerCount)
-	envInt("GATEWAY_BATCH_MAX_CONCURRENT_PER_ORG", &c.Batch.MaxConcurrentPerOrg)
-	envDuration("GATEWAY_BATCH_LEASE_DURATION", &c.Batch.LeaseDuration)
-	envInt64("GATEWAY_BATCH_MAX_OUTPUT_BYTES", &c.Batch.MaxOutputBytes)
-	envBool("GATEWAY_BATCH_ALLOW_LOCAL_STORAGE_MULTI_REPLICA", &c.Batch.AllowLocalStorageMultiReplica)
+	c.envInt64("GATEWAY_MAX_FILE_STORAGE_BYTES_PER_ORG", &c.Server.MaxFileStorageBytesPerOrg)
+	c.envInt("GATEWAY_MAX_CONCURRENT_FILE_UPLOADS", &c.Server.MaxConcurrentFileUploads)
+	c.envBool("GATEWAY_BATCH_DURABLE_WORKERS", &c.Batch.DurableWorkers)
+	c.envInt("GATEWAY_BATCH_WORKER_COUNT", &c.Batch.WorkerCount)
+	c.envInt("GATEWAY_BATCH_MAX_CONCURRENT_PER_ORG", &c.Batch.MaxConcurrentPerOrg)
+	c.envDuration("GATEWAY_BATCH_LEASE_DURATION", &c.Batch.LeaseDuration)
+	c.envInt64("GATEWAY_BATCH_MAX_OUTPUT_BYTES", &c.Batch.MaxOutputBytes)
+	c.envBool("GATEWAY_BATCH_ALLOW_LOCAL_STORAGE_MULTI_REPLICA", &c.Batch.AllowLocalStorageMultiReplica)
 
 	envStr("GATEWAY_LOG_LEVEL", &c.Logging.Level)
 	if v := os.Getenv("GATEWAY_LOG_FORMAT"); v != "" {
@@ -1141,15 +1227,15 @@ func (c *Config) applyServerAndStorageEnvOverrides() {
 	} else if os.Getenv("ENV") == "production" || os.Getenv("GATEWAY_ENV") == "production" {
 		c.Logging.Format = "json"
 	}
-	envBool("GATEWAY_LOG_ADD_SOURCE", &c.Logging.AddSource)
+	c.envBool("GATEWAY_LOG_ADD_SOURCE", &c.Logging.AddSource)
 
 	if v := os.Getenv("GATEWAY_STORAGE_MODE"); v != "" {
 		c.Storage.Mode = v
 	} else if os.Getenv("GATEWAY_POSTGRES_DSN") != "" || os.Getenv("GATEWAY_STORAGE_POSTGRES_DSN") != "" {
 		c.Storage.Mode = "postgres"
 	}
-	envBool("GATEWAY_STORAGE_ALLOW_UNSAFE_MEMORY_IN_PRODUCTION", &c.Storage.AllowUnsafeMemoryInProduction)
-	envBool("GATEWAY_STORAGE_ALLOW_INSECURE_POSTGRES_TLS", &c.Storage.AllowInsecurePostgresTLS)
+	c.envBool("GATEWAY_STORAGE_ALLOW_UNSAFE_MEMORY_IN_PRODUCTION", &c.Storage.AllowUnsafeMemoryInProduction)
+	c.envBool("GATEWAY_STORAGE_ALLOW_INSECURE_POSTGRES_TLS", &c.Storage.AllowInsecurePostgresTLS)
 	envStr("GATEWAY_STORAGE_POSTGRES_DSN", &c.Storage.PostgresDSN)
 	envStr("GATEWAY_POSTGRES_DSN", &c.Storage.PostgresDSN)
 	envStr("GATEWAY_STORAGE_REDIS_ADDR", &c.Storage.RedisAddr)
@@ -1170,11 +1256,14 @@ func (c *Config) applyServerAndStorageEnvOverrides() {
 	envStr("GATEWAY_REDIS_PASS", &c.Storage.RedisPass)
 }
 
-func envBoolPtr(key string, dst **bool) {
+func (c *Config) envBoolPtr(key string, dst **bool) {
 	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
-		if b, err := strconv.ParseBool(v); err == nil {
-			*dst = &b
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			c.recordEnvError(key, v, err)
+			return
 		}
+		*dst = &b
 	}
 }
 
@@ -1213,7 +1302,7 @@ func (c *Config) applyObservabilityAndHealthEnvOverrides() {
 		maps.Copy(c.OTel.Headers, parseOTLPHeadersEnv(rawHeaders))
 	}
 	envTrimStr("OTEL_TRACES_SAMPLER", &c.OTel.Traces.Sampler)
-	envFloat("OTEL_TRACES_SAMPLER_ARG", &c.OTel.Traces.SamplerArg)
+	c.envFloat("OTEL_TRACES_SAMPLER_ARG", &c.OTel.Traces.SamplerArg)
 	if rawMs := strings.TrimSpace(os.Getenv("OTEL_METRIC_EXPORT_INTERVAL")); rawMs != "" {
 		if ms, err := strconv.Atoi(rawMs); err == nil && ms > 0 {
 			c.OTel.Metrics.ExportInterval = time.Duration(ms) * time.Millisecond
@@ -1221,7 +1310,7 @@ func (c *Config) applyObservabilityAndHealthEnvOverrides() {
 	}
 
 	// GoRoute-specific OTel env overrides (highest precedence).
-	envBool("GATEWAY_OTEL_ENABLED", &c.OTel.Enabled)
+	c.envBool("GATEWAY_OTEL_ENABLED", &c.OTel.Enabled)
 	envTrimStr("GATEWAY_OTEL_ENDPOINT", &c.OTel.Endpoint)
 	envTrimStr("GATEWAY_OTEL_SERVICE_NAME", &c.OTel.ServiceName)
 	envTrimStr("GATEWAY_OTEL_SERVICE_VERSION", &c.OTel.ServiceVersion)
@@ -1232,37 +1321,37 @@ func (c *Config) applyObservabilityAndHealthEnvOverrides() {
 		}
 		maps.Copy(c.OTel.Headers, parseOTLPHeadersEnv(rawHeaders))
 	}
-	envBoolPtr("GATEWAY_OTEL_TRACES_ENABLED", &c.OTel.Traces.Enabled)
+	c.envBoolPtr("GATEWAY_OTEL_TRACES_ENABLED", &c.OTel.Traces.Enabled)
 	envTrimStr("GATEWAY_OTEL_TRACES_ENDPOINT", &c.OTel.Traces.Endpoint)
 	envTrimStr("GATEWAY_OTEL_TRACES_SAMPLER", &c.OTel.Traces.Sampler)
-	envFloat("GATEWAY_OTEL_TRACES_SAMPLER_ARG", &c.OTel.Traces.SamplerArg)
-	envBool("GATEWAY_OTEL_TRACES_CAPTURE_CONTENT", &c.OTel.Traces.CaptureContent)
-	envBoolPtr("GATEWAY_OTEL_METRICS_ENABLED", &c.OTel.Metrics.Enabled)
+	c.envFloat("GATEWAY_OTEL_TRACES_SAMPLER_ARG", &c.OTel.Traces.SamplerArg)
+	c.envBool("GATEWAY_OTEL_TRACES_CAPTURE_CONTENT", &c.OTel.Traces.CaptureContent)
+	c.envBoolPtr("GATEWAY_OTEL_METRICS_ENABLED", &c.OTel.Metrics.Enabled)
 	envTrimStr("GATEWAY_OTEL_METRICS_ENDPOINT", &c.OTel.Metrics.Endpoint)
-	envDuration("GATEWAY_OTEL_METRICS_EXPORT_INTERVAL", &c.OTel.Metrics.ExportInterval)
-	envBool("GATEWAY_OTEL_LOGS_ENABLED", &c.OTel.Logs.Enabled)
+	c.envDuration("GATEWAY_OTEL_METRICS_EXPORT_INTERVAL", &c.OTel.Metrics.ExportInterval)
+	c.envBool("GATEWAY_OTEL_LOGS_ENABLED", &c.OTel.Logs.Enabled)
 	envTrimStr("GATEWAY_OTEL_LOGS_ENDPOINT", &c.OTel.Logs.Endpoint)
 
 	// Audit SIEM webhook env overrides.
-	envBool("GATEWAY_AUDIT_SIEM_ENABLED", &c.Audit.SIEMWebhook.Enabled)
+	c.envBool("GATEWAY_AUDIT_SIEM_ENABLED", &c.Audit.SIEMWebhook.Enabled)
 	envTrimStr("GATEWAY_AUDIT_SIEM_URL", &c.Audit.SIEMWebhook.URL)
 	envStr("GATEWAY_AUDIT_SIEM_SECRET", &c.Audit.SIEMWebhook.Secret)
 	envStr("GATEWAY_AUDIT_SIEM_AUTH_HEADER", &c.Audit.SIEMWebhook.AuthHeader)
-	envInt("GATEWAY_AUDIT_SIEM_BATCH_SIZE", &c.Audit.SIEMWebhook.BatchSize)
-	envDuration("GATEWAY_AUDIT_SIEM_FLUSH_INTERVAL", &c.Audit.SIEMWebhook.FlushInterval)
-	envDuration("GATEWAY_AUDIT_SIEM_TIMEOUT", &c.Audit.SIEMWebhook.Timeout)
-	envInt("GATEWAY_AUDIT_SIEM_MAX_QUEUE_SIZE", &c.Audit.SIEMWebhook.MaxQueueSize)
+	c.envInt("GATEWAY_AUDIT_SIEM_BATCH_SIZE", &c.Audit.SIEMWebhook.BatchSize)
+	c.envDuration("GATEWAY_AUDIT_SIEM_FLUSH_INTERVAL", &c.Audit.SIEMWebhook.FlushInterval)
+	c.envDuration("GATEWAY_AUDIT_SIEM_TIMEOUT", &c.Audit.SIEMWebhook.Timeout)
+	c.envInt("GATEWAY_AUDIT_SIEM_MAX_QUEUE_SIZE", &c.Audit.SIEMWebhook.MaxQueueSize)
 
 	// Active upstream health probe env overrides.
-	envBoolPtr("GATEWAY_HEALTH_PROBE_ENABLED", &c.Health.ProbeEnabled)
-	envDuration("GATEWAY_HEALTH_PROBE_INTERVAL", &c.Health.ProbeInterval)
-	envDuration("GATEWAY_HEALTH_PROBE_TIMEOUT", &c.Health.ProbeTimeout)
+	c.envBoolPtr("GATEWAY_HEALTH_PROBE_ENABLED", &c.Health.ProbeEnabled)
+	c.envDuration("GATEWAY_HEALTH_PROBE_INTERVAL", &c.Health.ProbeInterval)
+	c.envDuration("GATEWAY_HEALTH_PROBE_TIMEOUT", &c.Health.ProbeTimeout)
 
 	// Upstream provider streaming timeout env overrides.
-	envDuration("GATEWAY_PROVIDERS_STREAM_FIRST_TOKEN_TIMEOUT", &c.Providers.StreamFirstTokenTimeout)
-	envDuration("GATEWAY_PROVIDERS_STREAM_IDLE_TIMEOUT", &c.Providers.StreamIdleTimeout)
-	envDuration("GATEWAY_PROVIDERS_STREAM_TOTAL_TIMEOUT", &c.Providers.StreamTotalTimeout)
-	envBool("GATEWAY_PROVIDERS_REQUIRE_STREAM_DONE", &c.Providers.RequireStreamDone)
+	c.envDuration("GATEWAY_PROVIDERS_STREAM_FIRST_TOKEN_TIMEOUT", &c.Providers.StreamFirstTokenTimeout)
+	c.envDuration("GATEWAY_PROVIDERS_STREAM_IDLE_TIMEOUT", &c.Providers.StreamIdleTimeout)
+	c.envDuration("GATEWAY_PROVIDERS_STREAM_TOTAL_TIMEOUT", &c.Providers.StreamTotalTimeout)
+	c.envBool("GATEWAY_PROVIDERS_REQUIRE_STREAM_DONE", &c.Providers.RequireStreamDone)
 }
 
 func (c *Config) applyAuthEnvOverrides() {
@@ -1279,61 +1368,61 @@ func (c *Config) applyAuthEnvOverrides() {
 	envTrimStr("GATEWAY_KEY_ROTATION_SINK_PATH_PREFIX", &c.Auth.KeyRotationSink.PathPrefix)
 	envStr("GATEWAY_KEY_ROTATION_SINK_TOKEN", &c.Auth.KeyRotationSink.Token)
 	envTrimStr("GATEWAY_KEY_ROTATION_SINK_NAMESPACE", &c.Auth.KeyRotationSink.Namespace)
-	envBool("GATEWAY_ALLOW_MASTER_KEY_DATA_PLANE", &c.Auth.AllowMasterKeyDataPlane)
-	envBool("GATEWAY_ENABLE_DATA_PLANE_JWT", &c.Auth.EnableDataPlaneJWT)
+	c.envBool("GATEWAY_ALLOW_MASTER_KEY_DATA_PLANE", &c.Auth.AllowMasterKeyDataPlane)
+	c.envBool("GATEWAY_ENABLE_DATA_PLANE_JWT", &c.Auth.EnableDataPlaneJWT)
 	envTrimStr("GATEWAY_CUSTOM_API_KEY_HEADER", &c.Auth.CustomAPIKeyHeader)
 	envStr("GATEWAY_JWT_ISSUER", &c.Auth.JWTIssuer)
 	envStr("GATEWAY_JWT_AUDIENCE", &c.Auth.JWTAudience)
 	envStr("GATEWAY_OIDC_JWKS_URL", &c.Auth.OIDCJWKSURL)
-	envDuration("GATEWAY_KEY_ROTATION_POLL_INTERVAL", &c.Auth.KeyRotationPollInterval)
-	envDuration("GATEWAY_KEY_ROTATION_GRACE_PERIOD", &c.Auth.KeyRotationGracePeriod)
+	c.envDuration("GATEWAY_KEY_ROTATION_POLL_INTERVAL", &c.Auth.KeyRotationPollInterval)
+	c.envDuration("GATEWAY_KEY_ROTATION_GRACE_PERIOD", &c.Auth.KeyRotationGracePeriod)
 	envStr("GATEWAY_SESSION_SECRET", &c.Auth.SessionSecret)
-	envDuration("GATEWAY_SESSION_TTL", &c.Auth.SessionTTL)
+	c.envDuration("GATEWAY_SESSION_TTL", &c.Auth.SessionTTL)
 	envStr("GATEWAY_INTROSPECTION_CLIENT_ID", &c.Auth.Introspection.ClientID)
 	envStr("GATEWAY_INTROSPECTION_CLIENT_SECRET", &c.Auth.Introspection.ClientSecret)
-	envDuration("GATEWAY_CLI_LOGIN_DEFAULT_TTL", &c.Auth.CLILoginDefaultTTL)
-	envDuration("GATEWAY_CLI_LOGIN_MAX_TTL", &c.Auth.CLILoginMaxTTL)
-	envInt("GATEWAY_AUTH_START_RATE_LIMIT_PER_MIN", &c.Auth.AuthStartRateLimitPerMin)
-	envBool("GATEWAY_AUTH_START_FAIL_CLOSED_ON_REDIS_ERROR", &c.Auth.AuthStartFailClosedOnRedisError)
-	envInt("GATEWAY_AUTH_START_DEGRADED_LIMIT_PER_MIN", &c.Auth.AuthStartDegradedLimitPerMin)
-	envInt("GATEWAY_AUTH_PRE_AUTH_INVALID_LIMIT_PER_MIN", &c.Auth.PreAuthInvalidLimitPerMin)
-	envBoolPtr("GATEWAY_AUTH_JIT_REQUIRE_MEMBERSHIP", &c.Auth.JITRequireMembership)
-	envBool("GATEWAY_AUTH_REQUIRE_CLIENT_APP_HEADER", &c.Auth.RequireClientAppHeader)
-	envBool("GATEWAY_AUTH_ALLOW_VIEWER_CONTROL_PLANE_READ", &c.Auth.AllowViewerControlPlaneRead)
+	c.envDuration("GATEWAY_CLI_LOGIN_DEFAULT_TTL", &c.Auth.CLILoginDefaultTTL)
+	c.envDuration("GATEWAY_CLI_LOGIN_MAX_TTL", &c.Auth.CLILoginMaxTTL)
+	c.envInt("GATEWAY_AUTH_START_RATE_LIMIT_PER_MIN", &c.Auth.AuthStartRateLimitPerMin)
+	c.envBool("GATEWAY_AUTH_START_FAIL_CLOSED_ON_REDIS_ERROR", &c.Auth.AuthStartFailClosedOnRedisError)
+	c.envInt("GATEWAY_AUTH_START_DEGRADED_LIMIT_PER_MIN", &c.Auth.AuthStartDegradedLimitPerMin)
+	c.envInt("GATEWAY_AUTH_PRE_AUTH_INVALID_LIMIT_PER_MIN", &c.Auth.PreAuthInvalidLimitPerMin)
+	c.envBoolPtr("GATEWAY_AUTH_JIT_REQUIRE_MEMBERSHIP", &c.Auth.JITRequireMembership)
+	c.envBool("GATEWAY_AUTH_REQUIRE_CLIENT_APP_HEADER", &c.Auth.RequireClientAppHeader)
+	c.envBool("GATEWAY_AUTH_ALLOW_VIEWER_CONTROL_PLANE_READ", &c.Auth.AllowViewerControlPlaneRead)
 }
 
 func (c *Config) applyRouterEnvOverrides() {
-	envDuration("GATEWAY_ROUTER_DEFAULT_COOLDOWN", &c.Router.DefaultCooldown)
-	envDuration("GATEWAY_ROUTER_BASE_RETRY_DELAY", &c.Router.BaseRetryDelay)
-	envDuration("GATEWAY_ROUTER_MAX_RETRY_DELAY", &c.Router.MaxRetryDelay)
-	envInt("GATEWAY_ROUTER_MAX_FALLBACK_DEPTH", &c.Router.MaxFallbackDepth)
-	envBool("GATEWAY_ROUTER_ENABLE_MID_STREAM_CONTINUATION", &c.Router.EnableMidStreamContinuation)
-	envInt("GATEWAY_ROUTER_MAX_STREAM_CONTINUATIONS", &c.Router.MaxStreamContinuations)
-	envDuration("GATEWAY_ROUTER_HEALTH_STALENESS_THRESHOLD", &c.Router.HealthStalenessThreshold)
-	envBool("GATEWAY_ROUTER_STRICT_CAPACITY_FILTERING", &c.Router.StrictCapacityFiltering)
-	envDuration("GATEWAY_ROUTER_SESSION_AFFINITY_TTL", &c.Router.SessionAffinityTTL)
-	envBool("GATEWAY_ROUTER_SESSION_AFFINITY_REPIN_ON_FAILOVER", &c.Router.SessionAffinityRepinOnFailover)
-	envBool("GATEWAY_ROUTER_PROMPT_CACHE_AFFINITY", &c.Router.PromptCacheAffinity)
+	c.envDuration("GATEWAY_ROUTER_DEFAULT_COOLDOWN", &c.Router.DefaultCooldown)
+	c.envDuration("GATEWAY_ROUTER_BASE_RETRY_DELAY", &c.Router.BaseRetryDelay)
+	c.envDuration("GATEWAY_ROUTER_MAX_RETRY_DELAY", &c.Router.MaxRetryDelay)
+	c.envInt("GATEWAY_ROUTER_MAX_FALLBACK_DEPTH", &c.Router.MaxFallbackDepth)
+	c.envBool("GATEWAY_ROUTER_ENABLE_MID_STREAM_CONTINUATION", &c.Router.EnableMidStreamContinuation)
+	c.envInt("GATEWAY_ROUTER_MAX_STREAM_CONTINUATIONS", &c.Router.MaxStreamContinuations)
+	c.envDuration("GATEWAY_ROUTER_HEALTH_STALENESS_THRESHOLD", &c.Router.HealthStalenessThreshold)
+	c.envBool("GATEWAY_ROUTER_STRICT_CAPACITY_FILTERING", &c.Router.StrictCapacityFiltering)
+	c.envDuration("GATEWAY_ROUTER_SESSION_AFFINITY_TTL", &c.Router.SessionAffinityTTL)
+	c.envBool("GATEWAY_ROUTER_SESSION_AFFINITY_REPIN_ON_FAILOVER", &c.Router.SessionAffinityRepinOnFailover)
+	c.envBool("GATEWAY_ROUTER_PROMPT_CACHE_AFFINITY", &c.Router.PromptCacheAffinity)
 	envTrimStr("GATEWAY_ROUTER_PRE_ROUTER_MODE", &c.Router.PreRouterMode)
-	envInt("GATEWAY_ROUTER_HEDGE_DELAY_MS", &c.Router.HedgeDelayMs)
-	envInt("GATEWAY_ROUTER_MAX_HEDGE_CONCURRENCY", &c.Router.MaxHedgeConcurrency)
-	envFloat("GATEWAY_ROUTER_LATENCY_TOLERANCE_PCT", &c.Router.LatencyTolerancePct)
-	envDuration("GATEWAY_ROUTER_MAX_HONORED_RETRY_AFTER", &c.Router.MaxHonoredRetryAfter)
-	envBool("GATEWAY_ROUTER_DISABLE_COOLDOWNS", &c.Router.DisableCooldowns)
-	envBool("GATEWAY_ROUTER_FALLBACK_ON_SATURATION", &c.Router.FallbackOnSaturation)
-	envBool("GATEWAY_ROUTER_DROP_UNSUPPORTED_PARAMS", &c.Router.DropUnsupportedParams)
-	envBool("GATEWAY_ROUTER_FALLBACK_ON_UNSUPPORTED_PARAMS", &c.Router.FallbackOnUnsupportedParams)
-	envBool("GATEWAY_ROUTER_ALLOW_STRATEGY_OVERRIDE", &c.Router.AllowStrategyOverride)
-	envBool("GATEWAY_ROUTER_DEBUG_ROUTING_HEADERS", &c.Router.DebugRoutingHeaders)
+	c.envInt("GATEWAY_ROUTER_HEDGE_DELAY_MS", &c.Router.HedgeDelayMs)
+	c.envInt("GATEWAY_ROUTER_MAX_HEDGE_CONCURRENCY", &c.Router.MaxHedgeConcurrency)
+	c.envFloat("GATEWAY_ROUTER_LATENCY_TOLERANCE_PCT", &c.Router.LatencyTolerancePct)
+	c.envDuration("GATEWAY_ROUTER_MAX_HONORED_RETRY_AFTER", &c.Router.MaxHonoredRetryAfter)
+	c.envBool("GATEWAY_ROUTER_DISABLE_COOLDOWNS", &c.Router.DisableCooldowns)
+	c.envBool("GATEWAY_ROUTER_FALLBACK_ON_SATURATION", &c.Router.FallbackOnSaturation)
+	c.envBool("GATEWAY_ROUTER_DROP_UNSUPPORTED_PARAMS", &c.Router.DropUnsupportedParams)
+	c.envBool("GATEWAY_ROUTER_FALLBACK_ON_UNSUPPORTED_PARAMS", &c.Router.FallbackOnUnsupportedParams)
+	c.envBool("GATEWAY_ROUTER_ALLOW_STRATEGY_OVERRIDE", &c.Router.AllowStrategyOverride)
+	c.envBool("GATEWAY_ROUTER_DEBUG_ROUTING_HEADERS", &c.Router.DebugRoutingHeaders)
 }
 
 func (c *Config) applyCacheEnvOverrides() {
-	envBool("GATEWAY_CACHE_ENABLED", &c.Cache.Enabled)
+	c.envBool("GATEWAY_CACHE_ENABLED", &c.Cache.Enabled)
 	envTrimStr("GATEWAY_CACHE_TYPE", &c.Cache.Type)
-	envDuration("GATEWAY_CACHE_DEFAULT_TTL", &c.Cache.DefaultTTL)
+	c.envDuration("GATEWAY_CACHE_DEFAULT_TTL", &c.Cache.DefaultTTL)
 	envTrimStr("GATEWAY_CACHE_NAMESPACE", &c.Cache.Namespace)
-	envInt("GATEWAY_CACHE_MAX_ENTRIES", &c.Cache.MaxEntries)
-	envInt("GATEWAY_CACHE_MAX_ITEM_BYTES", &c.Cache.MaxItemBytes)
+	c.envInt("GATEWAY_CACHE_MAX_ENTRIES", &c.Cache.MaxEntries)
+	c.envInt("GATEWAY_CACHE_MAX_ITEM_BYTES", &c.Cache.MaxItemBytes)
 	if v, ok := os.LookupEnv("GATEWAY_CACHE_EXCLUDED_CALL_TYPES"); ok {
 		c.Cache.ExcludedCallTypes = splitTrimCSV(v)
 	}
@@ -1345,30 +1434,30 @@ func (c *Config) applyCacheEnvOverrides() {
 	}
 	envTrimStr("GATEWAY_CACHE_REDIS_MASTER_NAME", &c.Cache.RedisMasterName)
 	envStr("GATEWAY_CACHE_REDIS_PASS", &c.Cache.RedisPass)
-	envInt("GATEWAY_CACHE_REDIS_DB", &c.Cache.RedisDB)
-	envBool("GATEWAY_CACHE_REDIS_TLS", &c.Cache.RedisTLS)
+	c.envInt("GATEWAY_CACHE_REDIS_DB", &c.Cache.RedisDB)
+	c.envBool("GATEWAY_CACHE_REDIS_TLS", &c.Cache.RedisTLS)
 	envTrimStr("GATEWAY_CACHE_SEMANTIC_EMBEDDING_MODEL", &c.Cache.Semantic.EmbeddingModel)
-	envFloat("GATEWAY_CACHE_SEMANTIC_SIMILARITY_THRESHOLD", &c.Cache.Semantic.SimilarityThreshold)
+	c.envFloat("GATEWAY_CACHE_SEMANTIC_SIMILARITY_THRESHOLD", &c.Cache.Semantic.SimilarityThreshold)
 	envTrimStr("GATEWAY_CACHE_SEMANTIC_INDEX_NAME", &c.Cache.Semantic.IndexName)
 	envTrimStr("GATEWAY_CACHE_SEMANTIC_VECTOR_ALGORITHM", &c.Cache.Semantic.VectorAlgorithm)
-	envDuration("GATEWAY_CACHE_SEMANTIC_EMBEDDING_TIMEOUT", &c.Cache.Semantic.EmbeddingTimeout)
-	envInt("GATEWAY_CACHE_SEMANTIC_MAX_MESSAGES", &c.Cache.Semantic.MaxMessages)
-	envInt("GATEWAY_CACHE_SEMANTIC_MAX_INPUT_CHARS", &c.Cache.Semantic.MaxInputChars)
+	c.envDuration("GATEWAY_CACHE_SEMANTIC_EMBEDDING_TIMEOUT", &c.Cache.Semantic.EmbeddingTimeout)
+	c.envInt("GATEWAY_CACHE_SEMANTIC_MAX_MESSAGES", &c.Cache.Semantic.MaxMessages)
+	c.envInt("GATEWAY_CACHE_SEMANTIC_MAX_INPUT_CHARS", &c.Cache.Semantic.MaxInputChars)
 }
 
 func (c *Config) applyRateLimitEnvOverrides() {
 	envTrimStr("GATEWAY_RATE_LIMIT_QUOTA_RECOVERY_MODE", &c.RateLimit.QuotaRecoveryMode)
-	envBool("GATEWAY_RATELIMIT_FALLBACK_TO_LOCAL_ON_OUTAGE", &c.RateLimit.FallbackToLocalOnOutage)
-	envBool("GATEWAY_RATE_LIMIT_FALLBACK_TO_LOCAL_ON_OUTAGE", &c.RateLimit.FallbackToLocalOnOutage)
+	c.envBool("GATEWAY_RATELIMIT_FALLBACK_TO_LOCAL_ON_OUTAGE", &c.RateLimit.FallbackToLocalOnOutage)
+	c.envBool("GATEWAY_RATE_LIMIT_FALLBACK_TO_LOCAL_ON_OUTAGE", &c.RateLimit.FallbackToLocalOnOutage)
 }
 
 func (c *Config) applyFinOpsAndProtocolEnvOverrides() {
-	envDuration("GATEWAY_FINOPS_FLUSH_INTERVAL", &c.FinOps.FlushInterval)
+	c.envDuration("GATEWAY_FINOPS_FLUSH_INTERVAL", &c.FinOps.FlushInterval)
 	envTrimStr("GATEWAY_FINOPS_SOFT_BUDGET_WEBHOOK_URL", &c.FinOps.SoftBudgetWebhookURL)
-	envInt("GATEWAY_FINOPS_SOFT_BUDGET_COOLDOWN_SEC", &c.FinOps.SoftBudgetCooldownSec)
-	envFloat("GATEWAY_FINOPS_BUDGET_EXCEEDED_THROTTLE_PCT", &c.FinOps.BudgetExceededThrottlePct)
+	c.envInt("GATEWAY_FINOPS_SOFT_BUDGET_COOLDOWN_SEC", &c.FinOps.SoftBudgetCooldownSec)
+	c.envFloat("GATEWAY_FINOPS_BUDGET_EXCEEDED_THROTTLE_PCT", &c.FinOps.BudgetExceededThrottlePct)
 	envTrimStr("GATEWAY_FINOPS_ATTESTED_ZERO_COST_ADMISSION", &c.FinOps.AttestedZeroCostAdmission)
-	envBool("GATEWAY_SECURITY_SSRF_ALLOW_PRIVATE", &c.Security.Network.OutboundSSRF.AllowPrivateNetworks)
+	c.envBool("GATEWAY_SECURITY_SSRF_ALLOW_PRIVATE", &c.Security.Network.OutboundSSRF.AllowPrivateNetworks)
 	if v := os.Getenv("GATEWAY_SECURITY_SSRF_ALLOWED_PRIVATE_CIDRS"); v != "" {
 		if cidrs := splitTrimCSV(v); len(cidrs) > 0 {
 			c.Security.Network.OutboundSSRF.AllowedPrivateCIDRs = cidrs
@@ -1379,19 +1468,19 @@ func (c *Config) applyFinOpsAndProtocolEnvOverrides() {
 			c.Security.Network.OutboundSSRF.NAT64Prefixes = prefixes
 		}
 	}
-	envBool("GATEWAY_SECURITY_SSRF_ALLOW_INSECURE_HTTP", &c.Security.Network.OutboundSSRF.AllowInsecureHTTP)
-	envBool("GATEWAY_ALLOW_LOOPBACK_HTTP", &c.Security.Network.OutboundSSRF.AllowLoopbackHTTP)
-	envBool("GATEWAY_SECURITY_SSRF_ALLOW_LOOPBACK_HTTP", &c.Security.Network.OutboundSSRF.AllowLoopbackHTTP)
+	c.envBool("GATEWAY_SECURITY_SSRF_ALLOW_INSECURE_HTTP", &c.Security.Network.OutboundSSRF.AllowInsecureHTTP)
+	c.envBool("GATEWAY_ALLOW_LOOPBACK_HTTP", &c.Security.Network.OutboundSSRF.AllowLoopbackHTTP)
+	c.envBool("GATEWAY_SECURITY_SSRF_ALLOW_LOOPBACK_HTTP", &c.Security.Network.OutboundSSRF.AllowLoopbackHTTP)
 	envTrimStr("GATEWAY_SECURITY_MCP_SCOPED_RESOURCE_POLICY", &c.Security.MCPScopedResourcePolicy)
-	envBoolPtr("GATEWAY_SECURITY_STRICT_SCIM_ROLES", &c.Security.StrictSCIMRoles)
-	envBoolPtr("GATEWAY_SECURITY_VAULT_ALLOW_LEGACY_AAD_FALLBACK", &c.Security.Vault.AllowLegacyAADFallback)
-	envBool("GATEWAY_MCP_ENABLED", &c.MCP.Enabled)
-	envBool("GATEWAY_MCP_ALLOW_STDIO", &c.MCP.AllowStdioServers)
-	envInt("GATEWAY_MCP_MAX_BATCH_SIZE", &c.MCP.MaxBatchSize)
-	envBool("GATEWAY_A2A_ENABLED", &c.A2A.Enabled)
+	c.envBoolPtr("GATEWAY_SECURITY_STRICT_SCIM_ROLES", &c.Security.StrictSCIMRoles)
+	c.envBoolPtr("GATEWAY_SECURITY_VAULT_ALLOW_LEGACY_AAD_FALLBACK", &c.Security.Vault.AllowLegacyAADFallback)
+	c.envBool("GATEWAY_MCP_ENABLED", &c.MCP.Enabled)
+	c.envBool("GATEWAY_MCP_ALLOW_STDIO", &c.MCP.AllowStdioServers)
+	c.envInt("GATEWAY_MCP_MAX_BATCH_SIZE", &c.MCP.MaxBatchSize)
+	c.envBool("GATEWAY_A2A_ENABLED", &c.A2A.Enabled)
 	envStr("GATEWAY_A2A_SIGNING_KEY_ID", &c.A2A.SigningKeyID)
-	envDuration("GATEWAY_A2A_STREAM_IDLE_TIMEOUT", &c.A2A.StreamIdleTimeout)
-	envDuration("GATEWAY_A2A_STREAM_MAX_DURATION", &c.A2A.StreamMaxDuration)
+	c.envDuration("GATEWAY_A2A_STREAM_IDLE_TIMEOUT", &c.A2A.StreamIdleTimeout)
+	c.envDuration("GATEWAY_A2A_STREAM_MAX_DURATION", &c.A2A.StreamMaxDuration)
 	envTrimStr("GATEWAY_A2A_STREAM_OUTBOUND_GUARDRAILS", &c.A2A.StreamOutboundGuardrails)
 }
 
@@ -1677,6 +1766,9 @@ func (c *Config) validateFinOpsAndTracing() error {
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 			return fmt.Errorf("invalid finops.soft_budget_webhook_url %q: must be a valid http or https URL", c.FinOps.SoftBudgetWebhookURL)
 		}
+		if err := requireHTTPSInNonDev(rawWebhook, "finops.soft_budget_webhook_url", c.isNonDevEnvironment(), c.effectiveEnvironment()); err != nil {
+			return err
+		}
 		c.FinOps.SoftBudgetWebhookURL = rawWebhook
 	}
 	if c.FinOps.SoftBudgetCooldownSec < 0 {
@@ -1771,6 +1863,9 @@ func (c *Config) validateFinOpsAndTracing() error {
 		if u.RawQuery != "" || u.ForceQuery {
 			return errors.New("audit.siem_webhook.url must not contain query parameters; configure audit.siem_webhook.auth_header or secret instead")
 		}
+		if err := requireHTTPSInNonDev(siemURL, "audit.siem_webhook.url", c.isNonDevEnvironment(), c.effectiveEnvironment()); err != nil {
+			return err
+		}
 	}
 	if c.Providers.StreamFirstTokenTimeout < 0 {
 		return fmt.Errorf("invalid providers.stream_first_token_timeout: %v", c.Providers.StreamFirstTokenTimeout)
@@ -1797,6 +1892,15 @@ func (c *Config) validateServer() error {
 	if c.Server.Port <= 0 || c.Server.Port > 65535 {
 		return fmt.Errorf("invalid server.port: %d", c.Server.Port)
 	}
+	strictJSON := strings.ToLower(strings.TrimSpace(c.Server.AdminStrictJSON))
+	switch strictJSON {
+	case "":
+		strictJSON = "warn"
+	case "off", "warn", "enforce":
+	default:
+		return fmt.Errorf("invalid server.admin_strict_json %q: must be \"off\", \"warn\", or \"enforce\"", c.Server.AdminStrictJSON)
+	}
+	c.Server.AdminStrictJSON = strictJSON
 	if c.Server.DrainDelay < 0 {
 		return fmt.Errorf("invalid server.drain_delay %s: must be non-negative", c.Server.DrainDelay)
 	}
@@ -2038,13 +2142,45 @@ func (c *Config) validateAuth() error {
 			return fmt.Errorf("auth.jwt_audience is required when OIDC authentication is enabled")
 		}
 	}
-	if err := validateOIDCIssuers(c.Auth.OIDCIssuers); err != nil {
+	if err := validateOIDCIssuers(c.Auth.OIDCIssuers, c.isNonDevEnvironment(), c.effectiveEnvironment()); err != nil {
 		return err
 	}
-	if err := validateSSOProviders(c.Auth.SSOProviders, c.Server.PublicBaseURL, c.isNonDevEnvironment()); err != nil {
+	if err := validateSSOProviders(c.Auth.SSOProviders, c.Server.PublicBaseURL, c.isNonDevEnvironment(), c.effectiveEnvironment()); err != nil {
 		return err
 	}
-	return validateIntrospectionConfig(c.Auth.Introspection)
+	if err := validateIntrospectionConfig(c.Auth.Introspection, c.isNonDevEnvironment(), c.effectiveEnvironment()); err != nil {
+		return err
+	}
+	if err := requireHTTPSInNonDev(c.Auth.OIDCJWKSURL, "auth.oidc_jwks_url", c.isNonDevEnvironment(), c.effectiveEnvironment()); err != nil {
+		return err
+	}
+	if rawURL := strings.TrimSpace(c.Auth.ExternalAuthorizer.URL); rawURL != "" {
+		u, err := url.Parse(rawURL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return fmt.Errorf("invalid auth.external_authorizer.url %q: must be a valid http or https URL", c.Auth.ExternalAuthorizer.URL)
+		}
+		if err := requireHTTPSInNonDev(rawURL, "auth.external_authorizer.url", c.isNonDevEnvironment(), c.effectiveEnvironment()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// requireHTTPSInNonDev enforces an https:// scheme for a configured endpoint in
+// every environment other than development and test. An empty value is ignored.
+func requireHTTPSInNonDev(raw, field string, nonDev bool, env string) error {
+	if !nonDev {
+		return nil
+	}
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Hostname() == "" {
+		return fmt.Errorf("security violation: %s must use https in %q environment", field, env)
+	}
+	return nil
 }
 
 func (c *Config) validateProductionAuthSecrets() error {
@@ -2065,7 +2201,64 @@ func (c *Config) validateProductionAuthSecrets() error {
 	if len(strings.TrimSpace(c.Auth.SessionSecret)) < 32 {
 		return fmt.Errorf("security violation: auth.session_secret (GATEWAY_SESSION_SECRET) must be at least 32 bytes in %q environment", env)
 	}
+	if defaultVirtualKey := strings.TrimSpace(c.Auth.DefaultVirtualKey); defaultVirtualKey != "" {
+		if len(defaultVirtualKey) < 32 {
+			return fmt.Errorf("security violation: auth.default_virtual_key must be at least 32 high-entropy characters in %q environment", env)
+		}
+		if isWeakOrPlaceholderSecret(defaultVirtualKey) {
+			return fmt.Errorf("security violation: auth.default_virtual_key must not use a known placeholder, default, or low-entropy value in %q environment", env)
+		}
+	}
+	// Key separation: every configured bootstrap secret must be pairwise distinct.
+	// Compare SHA-256 digests so raw key material never appears in error messages.
+	secrets := []struct {
+		name string
+		val  string
+	}{
+		{"auth.master_admin_key", c.Auth.MasterAdminKey},
+		{"auth.master_encryption_key", c.Auth.MasterEncryptionKey},
+		{"auth.session_secret", c.Auth.SessionSecret},
+		{"auth.default_virtual_key", c.Auth.DefaultVirtualKey},
+	}
+	seen := make(map[[32]byte]string, len(secrets))
+	for _, secret := range secrets {
+		value := strings.TrimSpace(secret.val)
+		if value == "" {
+			continue
+		}
+		digest := sha256.Sum256([]byte(value))
+		if earlier, exists := seen[digest]; exists {
+			return fmt.Errorf("security violation: %s must be distinct from %s in %q environment", secret.name, earlier, env)
+		}
+		seen[digest] = secret.name
+	}
 	return nil
+}
+
+// isWeakOrPlaceholderSecret reports whether a bootstrap secret matches a known
+// placeholder marker or is trivially low-entropy (for example all one character).
+func isWeakOrPlaceholderSecret(value string) bool {
+	lower := strings.ToLower(strings.TrimSpace(value))
+	for _, marker := range []string{
+		"changeme", "change-me", "change_me", "placeholder", "example",
+		"default", "password", "sk-dev-", "notsecret", "insecure", "test-key",
+	} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	if lower == "" {
+		return true
+	}
+	first := lower[0]
+	allSame := true
+	for i := 1; i < len(lower); i++ {
+		if lower[i] != first {
+			allSame = false
+			break
+		}
+	}
+	return allSame
 }
 
 func isAllowedOIDCAlgorithm(alg string) bool {
@@ -2077,7 +2270,7 @@ func isAllowedOIDCAlgorithm(alg string) bool {
 	return !strings.HasPrefix(upper, "HS")
 }
 
-func validateOIDCIssuers(issuers []OIDCIssuerConfig) error {
+func validateOIDCIssuers(issuers []OIDCIssuerConfig, nonDev bool, env string) error {
 	seenIssuers := make(map[string]struct{}, len(issuers))
 	for i, iss := range issuers {
 		trimmedIss := strings.TrimSpace(iss.Issuer)
@@ -2095,6 +2288,18 @@ func validateOIDCIssuers(issuers []OIDCIssuerConfig) error {
 			u, err := url.Parse(trimmedIss)
 			if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
 				return fmt.Errorf("auth.oidc_issuers[%d] requires jwks_url, discovery_url, or an http(s) issuer URL", i)
+			}
+		}
+		for _, urlField := range []struct {
+			name string
+			val  string
+		}{
+			{"issuer", iss.Issuer},
+			{"jwks_url", iss.JWKSURL},
+			{"discovery_url", iss.DiscoveryURL},
+		} {
+			if err := requireHTTPSInNonDev(urlField.val, fmt.Sprintf("auth.oidc_issuers[%d].%s", i, urlField.name), nonDev, env); err != nil {
+				return err
 			}
 		}
 		for _, alg := range iss.Algorithms {
@@ -2127,7 +2332,7 @@ func validateGroupRoleMappings(prefix string, rules []GroupRoleMappingRule, stra
 	return nil
 }
 
-func validateSSOProviders(providers []SSOProviderConfig, publicBaseURL string, nonDev bool) error {
+func validateSSOProviders(providers []SSOProviderConfig, publicBaseURL string, nonDev bool, env string) error {
 	seenSSOProviders := make(map[string]struct{}, len(providers))
 	for i, sso := range providers {
 		id := strings.ToLower(strings.TrimSpace(sso.ID))
@@ -2161,6 +2366,9 @@ func validateSSOProviders(providers []SSOProviderConfig, publicBaseURL string, n
 				u, err := url.Parse(raw)
 				if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 					return fmt.Errorf("auth.sso_providers[%d] (%q).%s must be a valid http or https URL", i, id, urlField.name)
+				}
+				if err := requireHTTPSInNonDev(raw, fmt.Sprintf("auth.sso_providers[%d] (%q).%s", i, id, urlField.name), nonDev, env); err != nil {
+					return err
 				}
 			}
 		}
@@ -2207,7 +2415,7 @@ func validateSSOProviders(providers []SSOProviderConfig, publicBaseURL string, n
 	return nil
 }
 
-func validateIntrospectionConfig(cfg IntrospectionConfig) error {
+func validateIntrospectionConfig(cfg IntrospectionConfig, nonDev bool, env string) error {
 	for _, urlField := range []struct {
 		name string
 		val  string
@@ -2223,6 +2431,9 @@ func validateIntrospectionConfig(cfg IntrospectionConfig) error {
 		u, err := url.Parse(raw)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 			return fmt.Errorf("auth.introspection.%s must be a valid http or https URL", urlField.name)
+		}
+		if err := requireHTTPSInNonDev(raw, "auth.introspection."+urlField.name, nonDev, env); err != nil {
+			return err
 		}
 	}
 	switch strings.ToLower(strings.TrimSpace(cfg.Mode)) {
@@ -2440,6 +2651,25 @@ func (c *Config) validateMCPAndA2A() error {
 			if upperAlg == "NONE" || strings.HasPrefix(upperAlg, "HS") {
 				return fmt.Errorf("unsafe a2a.allowed_signing_algs %q: symmetric/none algorithms are forbidden for AgentCard JWS verification", alg)
 			}
+		}
+		for slug, rawJWKS := range c.A2A.TrustedCardJWKS {
+			raw := strings.TrimSpace(rawJWKS)
+			if raw == "" {
+				return fmt.Errorf("a2a.trusted_card_jwks[%q] must not be empty", slug)
+			}
+			u, err := url.Parse(raw)
+			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+				return fmt.Errorf("a2a.trusted_card_jwks[%q] must be a valid http or https URL", slug)
+			}
+			if err := requireHTTPSInNonDev(raw, fmt.Sprintf("a2a.trusted_card_jwks[%q]", slug), c.isNonDevEnvironment(), c.effectiveEnvironment()); err != nil {
+				return err
+			}
+		}
+		if c.A2A.MaxTaskLifespan < 0 {
+			return fmt.Errorf("invalid a2a.max_task_lifespan: %s", c.A2A.MaxTaskLifespan)
+		}
+		if c.A2A.MaxTaskLifespan == 0 {
+			c.A2A.MaxTaskLifespan = 24 * time.Hour
 		}
 		if strings.TrimSpace(c.A2A.SigningKeyID) == "" {
 			c.A2A.SigningKeyID = "gw-a2a-signer-v1"
