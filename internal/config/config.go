@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"strconv"
@@ -94,6 +95,7 @@ type OutboundSSRFConfig struct {
 	AllowedLoopbackTargets []string      `yaml:"allowed_loopback_targets"` // optional exact loopback origins (e.g. ["http://127.0.0.1:11434"])
 	AllowedSchemes         []string      `yaml:"allowed_schemes"`          // e.g. ["https", "http"]
 	BlockedIPs             []string      `yaml:"blocked_ips"`              // e.g. ["169.254.169.254"]
+	NAT64Prefixes          []string      `yaml:"nat64_prefixes"`           // operator NAT64 prefixes for embedded-IPv4 metadata checks
 	DialTimeout            time.Duration `yaml:"dial_timeout"`
 	MaxRedirects           int           `yaml:"max_redirects"`
 	EgressProxyURL         string        `yaml:"egress_proxy_url" json:"egress_proxy_url"`
@@ -1372,6 +1374,11 @@ func (c *Config) applyFinOpsAndProtocolEnvOverrides() {
 			c.Security.Network.OutboundSSRF.AllowedPrivateCIDRs = cidrs
 		}
 	}
+	if v := os.Getenv("GATEWAY_SECURITY_SSRF_NAT64_PREFIXES"); v != "" {
+		if prefixes := splitTrimCSV(v); len(prefixes) > 0 {
+			c.Security.Network.OutboundSSRF.NAT64Prefixes = prefixes
+		}
+	}
 	envBool("GATEWAY_SECURITY_SSRF_ALLOW_INSECURE_HTTP", &c.Security.Network.OutboundSSRF.AllowInsecureHTTP)
 	envBool("GATEWAY_ALLOW_LOOPBACK_HTTP", &c.Security.Network.OutboundSSRF.AllowLoopbackHTTP)
 	envBool("GATEWAY_SECURITY_SSRF_ALLOW_LOOPBACK_HTTP", &c.Security.Network.OutboundSSRF.AllowLoopbackHTTP)
@@ -2266,6 +2273,11 @@ func (c *Config) validateNetworkSecurity() error {
 	for _, ipStr := range c.Security.Network.OutboundSSRF.BlockedIPs {
 		if ip := net.ParseIP(strings.TrimSpace(ipStr)); ip == nil {
 			return fmt.Errorf("invalid security.network.outbound_ssrf.blocked_ips %q: must be a valid IP address", ipStr)
+		}
+	}
+	for _, rawPrefix := range c.Security.Network.OutboundSSRF.NAT64Prefixes {
+		if _, err := netip.ParsePrefix(strings.TrimSpace(rawPrefix)); err != nil {
+			return fmt.Errorf("invalid security.network.outbound_ssrf.nat64_prefixes %q: %w", rawPrefix, err)
 		}
 	}
 	if _, err := ValidateEgressProxyURL(c.Security.Network.OutboundSSRF.EgressProxyURL); err != nil {

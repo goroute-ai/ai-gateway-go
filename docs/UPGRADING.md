@@ -44,6 +44,13 @@ This guide covers safe zero-downtime upgrades, schema migration lifecycle (`55` 
    - A full durable outbox (`audit.siem_webhook.max_queue_size`) surfaces an audit persistence error and preserves the local audit row instead of silently dropping the external copy. Delivery retries use capped exponential backoff with jitter, stable `X-Gateway-Idempotency-Key` headers, and a dead-letter state after eight failed attempts.
    - Operators must alert on `goroute_audit_siem_outbox_dead_letter > 0` and sustained `goroute_audit_siem_outbox_pending` growth. Delivered rows are pruned after the retention window.
 
+9. **Guardrail Policy Bounds, Ambiguous External Decisions & IPv6/NAT64 Egress**
+   - `blocked_keywords` policies are now capped at `64` keywords, `256` bytes per keyword, and `8192` cumulative bytes, and reject empty or ASCII control-character entries. Admin updates (`POST /admin/v1/organizations/{orgID}/guardrails`) and the dry-run simulator (`/guardrails/simulate`) enforce these limits. Legacy persisted policies still load: keywords are lowercased and deduplicated at compile time, and the streaming holdback window is clamped to `2048` bytes so no policy can force unbounded stream buffers.
+   - External `generic_http` guardrails that return HTTP `200` with an empty body, `{}`, an unknown schema, or a bare `{"texts":[...]}` no longer silently allow the request. Responses must carry an explicit `decision`/`action`, `allowed`/`flagged`/`blocked` boolean, or a non-empty `violations` array (which blocks). Ambiguous responses fail closed unless the guardrail sets `fail_open: true`; legacy empty-body allow webhooks must explicitly opt in with `allow_empty_200_allow: true` in the driver config.
+   - `openai_moderation` now rejects responses whose `results` length does not match the submitted text/image input count, failing closed unless `fail_open: true`.
+   - Egress SSRF validation now blocks deprecated IPv4-compatible, IPv4-translated, RFC 6052/8215 NAT64, 6to4, Teredo, and RFC 6666 discard IPv6 prefixes by default, and extracts embedded IPv4 addresses so cloud metadata destinations (`169.254.169.254`, `169.254.170.2`, `100.100.100.200`, `fd00:ec2::254`) remain non-bypassable even when `allow_private_networks` or `allowed_private_cidrs` is configured. Operators using custom NAT64 prefixes can list them in `security.network.outbound_ssrf.nat64_prefixes` (or `GATEWAY_SECURITY_SSRF_NAT64_PREFIXES`).
+   - `network.Policy.ValidateURL` continues to reject any URL containing embedded userinfo (`ErrURLUserinfoBlocked`).
+
 ---
 
 ## Upgrading from `v0.3.3` to `v0.3.4`
