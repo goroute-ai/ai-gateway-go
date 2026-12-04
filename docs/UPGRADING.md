@@ -7,7 +7,7 @@ This guide covers safe zero-downtime upgrades, schema migration lifecycle (`56` 
 
 ---
 
-## Upcoming Hardening Release Notes
+## Release Upgrade Notes (v0.3.4 → v0.4.0)
 
 1. **Prompt Injection Guardrail Action (`block` or `audit` Only)**:
    - `prompt_injection_action: "redact"` has been removed from the OpenAPI contract and Admin API validation (`POST /admin/v1/organizations/{orgID}/guardrails` returns `400 invalid_guardrail_action`).
@@ -36,7 +36,7 @@ This guide covers safe zero-downtime upgrades, schema migration lifecycle (`56` 
    - `batch.durable_workers` defaults to `true`. Each replica runs a bounded worker pool (`batch.worker_count`, default `4`) that claims expired or validating batches with `FOR UPDATE SKIP LOCKED`, renews leases every third of `batch.lease_duration`, and enforces `batch.max_concurrent_per_org`. Restarting or SIGKILLing a replica no longer abandons `in_progress` batches: another replica reclaims them after the lease expires.
    - Batch JSONL output is now streamed to a per-attempt temporary file and atomically renamed, bounded by `batch.max_output_bytes` (default `128 MiB`) instead of a `512 MiB` in-memory buffer. A worker panic is isolated and marks only that batch `failed`; the gateway and other workers stay alive.
    - Multi-replica deployments using PostgreSQL must mount shared `ReadWriteMany` storage at `server.file_storage_dir` (Helm `filesStorage.enabled: true`) or provide an object-store backend before enabling batches. Startup rejects local-only ephemeral storage in non-development environments unless `batch.allow_local_storage_multi_replica: true` is set for a single-replica emergency override.
-   - For a one-release single-replica rollback, set `batch.durable_workers: false`. Do not use that mode in HA; it is scheduled for removal in R3.
+   - For a one-release single-replica rollback, set `batch.durable_workers: false`. Do not use that mode in HA; it is scheduled for removal in the next minor release.
 
 8. **Durable leased SIEM audit outbox (migration `0055`)**
    - Migration `0055_audit_siem_outbox.up.sql` adds a durable, leased `audit_siem_outbox` table. Local `audit_logs` remain the authoritative retention record; external SIEM delivery is an independent asynchronous copy.
@@ -51,31 +51,31 @@ This guide covers safe zero-downtime upgrades, schema migration lifecycle (`56` 
    - Egress SSRF validation now blocks deprecated IPv4-compatible, IPv4-translated, RFC 6052/8215 NAT64, 6to4, Teredo, and RFC 6666 discard IPv6 prefixes by default, and extracts embedded IPv4 addresses so cloud metadata destinations (`169.254.169.254`, `169.254.170.2`, `100.100.100.200`, `fd00:ec2::254`) remain non-bypassable even when `allow_private_networks` or `allowed_private_cidrs` is configured. Operators using custom NAT64 prefixes can list them in `security.network.outbound_ssrf.nat64_prefixes` (or `GATEWAY_SECURITY_SSRF_NAT64_PREFIXES`).
    - `network.Policy.ValidateURL` continues to reject any URL containing embedded userinfo (`ErrURLUserinfoBlocked`).
 
-10. **Release Gates & Helm/Kubernetes Pod Security (Issue #258)**
+10. **Release Gates & Helm/Kubernetes Pod Security**
     - `release.yml` and `docker-publish.yml` now call the reusable `ci.yml` verification workflow against the exact tag ref before any build, push, release, attestation, or signing step. Manual `workflow_dispatch` runs default to `publish: false` (dry-run) and require `tag`; set `publish: true` only when you intend to create external artifacts.
     - `make release-check` now depends on the strict, non-skippable `test-e2e-strict` target. Use `make release-gate-test` for the read-only release workflow/Helm security checks.
     - The Helm chart and `deployments/k8s/gateway-deployment.yaml` now set `automountServiceAccountToken: false` and `seccompProfile.type: RuntimeDefault`. The chart's `NetworkPolicy` egress is destination-scoped for DNS, PostgreSQL, Redis, HTTPS, and optional OIDC; HTTPS excludes `169.254.169.254/32` and private ranges by default.
     - Operators using in-cluster private endpoints must populate `networkPolicy.egress.{postgres,redis,https,oidc}.to` (for example `podSelector`, `namespaceSelector`, or `ipBlock`). See [Deployment Guide](./DEPLOYMENT.md#networkpolicy-egress) for examples.
-    - The Helm migration Job now runs `gateway migrate` (issue #251) instead of the legacy `-migrate-only` flag; custom images can still override `migration.command`.
+    - The Helm migration Job now runs `gateway migrate` instead of the legacy `-migrate-only` flag; custom images can still override `migration.command`.
 
-11. **Fail-Closed Installer & Digest-Pinned Images (Issue #260)**
+11. **Fail-Closed Installer & Digest-Pinned Images**
     - `install.sh` no longer falls back to the hardcoded `v0.3.4` tag when the GitHub latest-release API fails, is rate-limited, or returns an unexpected tag. It exits non-zero and asks for an explicit version (`VERSION=v0.3.4 sh install.sh` or `sh install.sh v0.3.4`), which is also the supported path for air-gapped or API-quota-limited installs.
     - Installation now requires `sha256sum` (coreutils) or `shasum` (Perl) plus a downloadable `checksums.txt`. The archive's SHA-256 must match the exact release filename entry before extraction; a missing tool, missing checksums, substring-only match, or digest mismatch aborts the install.
     - Release `checksums.txt` is now included in the `actions/attest-build-provenance` subject set. Set `VERIFY_ATTESTATION=1` to also run `gh attestation verify` during installation (requires the GitHub CLI).
     - `deployments/Dockerfile` base images are pinned to multi-arch OCI index digests (`golang:1.26-alpine@sha256:...` and `gcr.io/distroless/static-debian12:nonroot@sha256:...`), and the builder sets `GOTOOLCHAIN=local`/`CGO_ENABLED=0` so builds never fetch a live Go toolchain. Bump digests only through a reviewed dependency-update PR that resolves the new index digest with `docker buildx imagetools inspect <image>:<tag>`.
     - The new root `.dockerignore` keeps VCS metadata, `.env*` files, keys, `.tmp`/`.kilo`/`.agents`, `node_modules`, and top-level `bin/`/`dist/` out of the Docker build context while explicitly retaining `internal/ui/dist/` for `//go:embed`.
 
-12. **Enforced Agentic Tool-Loop Spend Caps (Issue #283)**
+12. **Enforced Agentic Tool-Loop Spend Caps**
     - `orchestrator.max_spend_micros` (`GATEWAY_ORCHESTRATOR_MAX_SPEND_MICROS`, default `0` = unlimited) is now enforced by the server-side MCP tool loop. When positive, the gateway accounts every LLM turn and every resolved MCP tool call in integer micro-dollars, aborts before dispatching a tool that would exceed the cap, and returns `429 orchestrator_spend_budget_exceeded`. Enabling the cap requires verified or custom pricing for the winning model; otherwise the loop fails closed with `503 orchestrator_pricing_unavailable` rather than charging zero. No migration is required.
 
-13. **Pricing Uniqueness, Ledger Retention & Bounded Summaries (Issue #259)**
+13. **Pricing Uniqueness, Ledger Retention & Bounded Summaries**
     - Migration `0057_pricing_uniqueness_and_ledger_indexes.up.sql` deduplicates any historical `(global_model_id, pricing_version)` rows deterministically, then adds `uq_model_pricing_history_model_version`, plus retention/range indexes on `spend_logs` and `audit_logs`. The down migration drops exactly those objects. No table rewrite or downtime is required beyond the one-time deduplication scan.
     - `UpdateModelPricing` and `UpdateCatalogueModel` now lock the `global_models` row (`SELECT ... FOR UPDATE`) before incrementing `pricing_version`, so concurrent writers serialize instead of losing updates or creating duplicate history versions.
     - Spend and audit retention are configurable: `finops.spend_log_retention_days` (default `90`), `audit.retention_days` (default `365`), and `finops.max_summary_window_days` (default `90`). Set a retention value to `0` to disable pruning for compliance environments that require indefinite retention. Pruning runs in bounded batches (at most `5000` rows per source per tick) under a PostgreSQL advisory lock, so replicas do not contend or generate unbounded WAL.
     - `GET /admin/v1/spend/summary` now accepts optional RFC 3339 `start` and `end` query parameters. When omitted, it summarizes the last `30` days; ranges are clamped to `finops.max_summary_window_days`. This bounds previously unbounded all-time scans.
     - Very large clusters that need cheaper mass deletion can replace batched pruning with declarative monthly range partitioning on `spend_logs(created_at)` and `audit_logs(created_at)` as an optional maintenance-window migration. The bundled batched pruner remains the default.
 
-14. **Bounded Rolling-24h Buckets, Post-Spend Cache Publication & Tool-Safe Semantic Cache (Issue #256)**
+14. **Bounded Rolling-24h Buckets, Post-Spend Cache Publication & Tool-Safe Semantic Cache**
     - Rolling-24h budget admission now sums at most 288 five-minute Redis Hash fields (`gw:dq:{org:<id>}:roll24h:v2:<scope>:buckets`) instead of scanning every spend event in the trailing window. Cold hydration from PostgreSQL uses `GROUP BY` on the same five-minute bucket, so at most 288 integer pairs are transferred. Legacy `gw:dq:{org:<id>}:r24h:<scope>` ZSET keys are no longer read and expire naturally; no migration or manual cleanup is required.
     - The rolling window is now evaluated at five-minute bucket granularity. Spend ages out when its entire bucket leaves the 288-field window, so the effective retention can extend up to five minutes past the exact 24-hour boundary.
     - Active priority-caller admission now counts per-priority-class ZSETs (`gw:cap:{org:<id>}:prio:active:<model>:<class>`) with `ZREMRANGEBYSCORE`/`ZCARD` instead of scanning every active caller; distinct class names are capped and overflow folds into `default`. Healthy Redis registrations no longer take the local fallback lock.
@@ -93,7 +93,7 @@ This guide covers safe zero-downtime upgrades, schema migration lifecycle (`56` 
 
 | Flag | Default | Permitted rollback use | Sunset |
 | --- | --- | --- | --- |
-| `batch.durable_workers` | `true` | Single-replica emergency only; never in HA. | Scheduled for removal in R3. |
+| `batch.durable_workers` | `true` | Single-replica emergency only; never in HA. | Scheduled for removal in the next minor release. |
 | `storage.allow_insecure_postgres_tls` | `false` | Temporary compatibility window while certificates are provisioned. | Remove after verified TLS rollout. |
 | `storage.allow_insecure_redis_tls` | `false` | Staged migration to `rediss://` / mTLS only. | Remove after verified TLS rollout. |
 | `cache.max_l1_entries` | — | Silent deprecated alias for `cache.max_entries`. | Migrate before the next major release. |
@@ -376,10 +376,10 @@ resolve conflicting bindings explicitly before retrying rollback
 
 ---
 
-## 6. Budget & Quota Hardening Compatibility Flags (Issue #280)
+## 6. Budget & Quota Compatibility Flags
 
-The following process-level environment variables tune the fail-closed budget and
-quota hardening introduced for Wave 2:
+The following process-level environment variables tune fail-closed budget and
+quota enforcement:
 
 - `GATEWAY_FINOPS_A2A_DEFAULT_RESERVE_MICROS` (default `10000`, i.e. `$0.01`):
   conservative per-invocation reservation for unpriced A2A agents. Unattested
@@ -399,7 +399,7 @@ organizations, descriptors, and agents remain strictly enforced.
 
 ---
 
-## 7. Strict Configuration, Redis TLS & Migration Checksums (Issue #251)
+## 7. Strict Configuration, Redis TLS & Migration Checksums
 
 1. **Strict YAML and environment parsing**:
    - Configuration YAML is now decoded with unknown-field rejection. Remove misspelled or unsupported keys (for example `auth.typo_field`) before upgrading; startup fails with the offending field name.
@@ -424,7 +424,7 @@ organizations, descriptors, and agents remain strictly enforced.
 
 ---
 
-## 8. Single-Value JSON & Truthful Routing Errors (Issue #252)
+## 8. Single-Value JSON & Truthful Routing Errors
 
 1. **Exactly one JSON value per request**:
    - All single-value JSON endpoints now reject trailing top-level values (for example `{"a":1}{"b":2}`) with HTTP `400 Bad Request`, regardless of `server.admin_strict_json` mode (`off`, `warn`, or `enforce`). Previously some admin and data-plane paths silently ignored the extra value.
@@ -438,7 +438,7 @@ organizations, descriptors, and agents remain strictly enforced.
 
 ---
 
-## 9. Bounded Admin Pagination & Contract Parity (Issue #253)
+## 9. Bounded Admin Pagination & Contract Parity
 
 1. **Bounded list responses**:
    - Admin list endpoints and `GET /v1/files` now accept `limit` and `offset` query parameters. When `limit` is omitted the default page size is `100`; values above `1000` are clamped to `1000`.

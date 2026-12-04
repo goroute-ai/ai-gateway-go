@@ -10,10 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Security
-- **Sanitized `/readyz` Failure Bodies (`P2-01`)**: Unauthenticated readiness failures now return static `storage_unavailable` / `redis_unavailable` codes instead of raw PostgreSQL/Redis driver text, hostnames, ports, or usernames. Scrubbed diagnostics are logged server-side via `redaction.ScrubString`.
+- **Sanitized `/readyz` Failure Bodies**: Unauthenticated readiness failures now return static `storage_unavailable` / `redis_unavailable` codes instead of raw PostgreSQL/Redis driver text, hostnames, ports, or usernames. Scrubbed diagnostics are logged server-side via `redaction.ScrubString`.
 
 ### Fixed
-- **Documentation and Agent-Skill Reconciliation (`P2-10`)**: Corrected OpenAPI path counts to `124` (`27` `/v1`, `84` `/admin/v1`, `9` `/auth`, `4` provider aliases), the embedded catalogue count to `235`, migration range to `0001`–`0057` (`0009` unused; `0002` up-only legacy), MCP 2025 session TTL to `15m`, outbound pool defaults to `MaxConnsPerHost: 256` / `MaxIdleConnsPerHost: 64`, and the `model_capabilities` / `model_pricing_history` / `audit_logs` schema descriptions. Added the verified 2026-12-04 PostgreSQL+Redis routing benchmark (`581,068 ops/s`; p50 `2.75µs`, p95 `8.792µs`, p99 `35.916µs`, p99.9 `2.843125 ms`).
+- **Documentation and Agent-Skill Reconciliation**: Corrected OpenAPI path counts to `124` (`27` `/v1`, `84` `/admin/v1`, `9` `/auth`, `4` provider aliases), the embedded catalogue count to `235`, migration range to `0001`–`0057` (`0009` unused; `0002` up-only legacy), MCP 2025 session TTL to `15m`, outbound pool defaults to `MaxConnsPerHost: 256` / `MaxIdleConnsPerHost: 64`, and the `model_capabilities` / `model_pricing_history` / `audit_logs` schema descriptions. Added the verified 2026-12-04 PostgreSQL+Redis routing benchmark (`581,068 ops/s`; p50 `2.75µs`, p95 `8.792µs`, p99 `35.916µs`, p99.9 `2.843125 ms`).
 - **Verification Script Parity**: `verify_tier0.sh` now fails on stale generated OpenAPI/MCP artifacts and runs `make ui-check-dist` unconditionally; documentation no longer claims `make release-check` rewrites Go files.
 
 ### Documentation

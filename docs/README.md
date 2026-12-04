@@ -9,12 +9,13 @@ Welcome to the **GoRoute AI Gateway** (`github.com/goroute-ai/ai-gateway-go`) do
 ```
 docs/
 ├── CODEBASE_MAP.md            # Package navigation and source-of-truth map
-├── CODE_QUALITY_AUDIT.md      # Code quality audit, dead-code cleanup, doc coverage & refactor summary
+├── DEVELOPMENT_STANDARDS.md   # Go conventions, structured logging, naming & verification standards
 ├── API_REFERENCE.md           # Authoritative REST, /auth, SCIM v2, MCP, A2A, Admin & Metrics API reference
 ├── AUTHORIZATION_AND_ACCESS_CONTROL.md # Authoritative guide to all 19 access-control, RBAC, quota, and audit capabilities
 ├── INTERNALS.md               # Code-level deep dive: sequence diagrams, algorithms, formulas & storage
 ├── ARCHITECTURE.md            # High-level & low-level production reference architecture
 ├── CONFIGURATION_GUIDE.md     # Configuration & developer reference (YAML, Go SDK & REST APIs)
+├── DEPLOYMENT.md              # Production Kubernetes, Helm NetworkPolicy, migration Job & release safety guide
 ├── UPGRADING.md               # Zero-downtime upgrade path, schema notes & 0034 rollback safety runbook
 ├── TESTING.md                 # 3-tier verification manual (static/contracts, unit/Postgres/Redis E2E, Chromium UI)
 ├── openapi/                   # Formal OpenAPI 3.0/3.1 contracts (Gateway + MCP + A2A + 6 providers)
@@ -74,18 +75,21 @@ docs/
    - In-process Go SDK (`pkg/gateway`, including `WithCustomAuthenticator`) integration and remote client usage.
    - Complete configuration parameters table with default values and security notes.
 
-7. **[Upgrade & Rollback Guide (`UPGRADING.md`)](./UPGRADING.md)**  
+7. **[Deployment Guide (`DEPLOYMENT.md`)](./DEPLOYMENT.md)**  
+   *Production deployment guide covering Helm `NetworkPolicy` egress overrides, Kubernetes pod security contexts, `gateway migrate` pre-upgrade Jobs, and release workflow dry-runs.*
+
+8. **[Upgrade & Rollback Guide (`UPGRADING.md`)](./UPGRADING.md)**  
    *Upgrade guidance for `v0.3.4`+, migrations `0001`–`0057` (`56` files; `0009` unused; `0002` up-only legacy), multi-replica KEK rotation (`stage -> dry-run -> rotate -> retire`), `0034` rollback duplicate-subject preflight checks, and `rolling_24h` cold recovery boundaries.*
 
-8. **[Testing & Verification Guide (`TESTING.md`)](./TESTING.md)**  
+9. **[Testing & Verification Guide (`TESTING.md`)](./TESTING.md)**  
    *Complete 3-tier testing workflow covering static/contract parity, unit/race checks, live PostgreSQL 16 & Redis 8 E2E suites, Playwright headless Chromium Web UI tests, and production Docker OIDC, Caching & OTLP Observability HA suites.*
 
-9. **[OpenAPI Specifications (`openapi/README.md`)](./openapi/README.md)**  
-   *Machine-readable API contracts:*
-   - Unified Gateway Data Plane contract (`gateway.openapi.yaml`).
-   - Model Context Protocol contract (`mcp.openapi.yaml`) and multi-release YAML schema generator (`cmd/mcpgen`).
-   - Agent-to-Agent Protocol contract (`a2a.openapi.yaml`).
-   - Official upstream provider contracts (`openai`, `anthropic`, `groq`, `openrouter`, `ollama`, `gemini`).
+10. **[OpenAPI Specifications (`openapi/README.md`)](./openapi/README.md)**  
+    *Machine-readable API contracts:*
+    - Unified Gateway Data Plane contract (`gateway.openapi.yaml`).
+    - Model Context Protocol contract (`mcp.openapi.yaml`) and multi-release YAML schema generator (`cmd/mcpgen`).
+    - Agent-to-Agent Protocol contract (`a2a.openapi.yaml`).
+    - Official upstream provider contracts (`openai`, `anthropic`, `groq`, `openrouter`, `ollama`, `gemini`).
 
-10. **[Code Quality Audit & Standards (`CODE_QUALITY_AUDIT.md`)](./CODE_QUALITY_AUDIT.md)**  
-    *Inventory of dead-code removal, static analysis fixes, Go documentation coverage (`doc.go` & exported APIs), structural decompositions, and Go tooling setup (`.golangci.yml`, `make lint`, `make deadcode`, `cc-skills-golang`).*
+11. **[Development Standards (`DEVELOPMENT_STANDARDS.md`)](./DEVELOPMENT_STANDARDS.md)**  
+    *Core architectural invariants, package/test naming conventions, structured logging architecture, godoc requirements, and local verification tooling (`.golangci.yml`, `make lint`, `make security-scan`).*

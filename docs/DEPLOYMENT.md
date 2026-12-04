@@ -84,7 +84,7 @@ OIDC IdP, replace the HTTPS/private-range exclusions with explicit `ipBlock` or
 ### Migrations
 
 The chart's optional pre-install/pre-upgrade Job runs the dedicated
-`gateway migrate` subcommand (introduced in issue #251). Production deployments
+`gateway migrate` subcommand. Production deployments
 keep `storage.auto_migrate: false` and rely on this Job, or run
 `gateway migrate -config /etc/goroute/config.yaml` as a release step:
 

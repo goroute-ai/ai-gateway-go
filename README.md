@@ -84,6 +84,9 @@ Looking for technical setup, API details, or architecture guides? Everything liv
 | **[API Reference](./docs/API_REFERENCE.md)** | REST endpoints, team keys, MCP tools, A2A agents, and metrics. |
 | **[Authorization & Access Control](./docs/AUTHORIZATION_AND_ACCESS_CONTROL.md)** | 19-capability RBAC, tri-state allowlists, SSO/JWT, quotas, and audit guide. |
 | **[System Architecture](./docs/ARCHITECTURE.md)** | System design, database schema, and scaling model. |
+| **[Deployment Guide](./docs/DEPLOYMENT.md)** | Kubernetes, Helm `NetworkPolicy`, migration Jobs, and production rollout. |
+| **[Upgrade & Rollback Guide](./docs/UPGRADING.md)** | Zero-downtime migrations, KEK rotation, and release compatibility notes. |
+| **[Development Standards](./docs/DEVELOPMENT_STANDARDS.md)** | Go conventions, structured logging, naming, and verification gates. |
 | **[Testing Guide](./docs/TESTING.md)** | Unit, database, browser UI, and Docker verification suites. |
 | **[Security Policy](./SECURITY.md)** | Vulnerability reporting and security architecture guarantees. |
 | **[Contributing Guide](./CONTRIBUTING.md)** | How to build, test, and submit pull requests. |
