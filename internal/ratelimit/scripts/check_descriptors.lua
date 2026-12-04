@@ -56,8 +56,12 @@ if count <= 0 then
 end
 
 local receipt_key = KEYS[count * 13 + 1]
-if receipt_key and receipt_key ~= "" and redis.call("EXISTS", receipt_key) == 1 then
-    return {1, "OK"}
+local decision_key = KEYS[count * 13 + 2] or ""
+if decision_key ~= "" then
+    local cached = redis.call("GET", decision_key)
+    if cached then
+        return cjson.decode(cached)
+    end
 end
 
 local est_input = tonumber(ARGV[2]) or 0
@@ -72,6 +76,7 @@ local window_ttl = tonumber(ARGV[6]) or 120
 local tpd_ttl = tonumber(ARGV[7]) or 172800
 local conc_ttl = tonumber(ARGV[8]) or 300
 local reservation_ttl = tonumber(ARGV[9]) or 3600
+local receipt_ttl = math.max(window_ttl, conc_ttl, reservation_ttl) + 60
 
 local time_parts = redis.call("TIME")
 local now = tonumber(time_parts[1])
@@ -123,313 +128,325 @@ local pending_res = {}
 local rolling_init_entries = {}
 local init_ptr = 10 + count * 14 + 1
 
-for idx = 0, count - 1 do
-    local kbase = idx * 13
-    local abase = 10 + idx * 14
+local function acquire()
+    for idx = 0, count - 1 do
+        local kbase = idx * 13
+        local abase = 10 + idx * 14
 
-    local rpm_key = KEYS[kbase + 1]
-    local tpm_key = KEYS[kbase + 2]
-    local itpm_key = KEYS[kbase + 3]
-    local otpm_key = KEYS[kbase + 4]
-    local tpd_key = KEYS[kbase + 5]
-    local zconc_key = KEYS[kbase + 6]
-    local iter_key = KEYS[kbase + 7]
-    local spend_key = KEYS[kbase + 8]
-    local res_zset = KEYS[kbase + 9]
-    local res_sum = KEYS[kbase + 10]
-    local res_amounts = KEYS[kbase + 11]
-    local r24h_zset = KEYS[kbase + 12]
-    local rpd_key = KEYS[kbase + 13]
+        local rpm_key = KEYS[kbase + 1]
+        local tpm_key = KEYS[kbase + 2]
+        local itpm_key = KEYS[kbase + 3]
+        local otpm_key = KEYS[kbase + 4]
+        local tpd_key = KEYS[kbase + 5]
+        local zconc_key = KEYS[kbase + 6]
+        local iter_key = KEYS[kbase + 7]
+        local spend_key = KEYS[kbase + 8]
+        local res_zset = KEYS[kbase + 9]
+        local res_sum = KEYS[kbase + 10]
+        local res_amounts = KEYS[kbase + 11]
+        local r24h_zset = KEYS[kbase + 12]
+        local rpd_key = KEYS[kbase + 13]
 
-    local scope = ARGV[abase + 1] or "DESCRIPTOR"
-    local rpm_limit = tonumber(ARGV[abase + 2]) or 0
-    local tpm_limit = tonumber(ARGV[abase + 3]) or 0
-    local itpm_limit = tonumber(ARGV[abase + 4]) or 0
-    local otpm_limit = tonumber(ARGV[abase + 5]) or 0
-    local tpd_limit = tonumber(ARGV[abase + 6]) or 0
-    local max_conc = tonumber(ARGV[abase + 7]) or 0
-    local max_iter = tonumber(ARGV[abase + 8]) or 0
-    local iter_ttl = tonumber(ARGV[abase + 9]) or 3600
-    local max_budget = tonumber(ARGV[abase + 10]) or 0
-    local spent_floor = tonumber(ARGV[abase + 11]) or 0
-    local is_rolling = tonumber(ARGV[abase + 12]) or 0
-    local has_rolling_init = tonumber(ARGV[abase + 13]) or 0
-    local rpd_limit = tonumber(ARGV[abase + 14]) or 0
+        local scope = ARGV[abase + 1] or "DESCRIPTOR"
+        local rpm_limit = tonumber(ARGV[abase + 2]) or 0
+        local tpm_limit = tonumber(ARGV[abase + 3]) or 0
+        local itpm_limit = tonumber(ARGV[abase + 4]) or 0
+        local otpm_limit = tonumber(ARGV[abase + 5]) or 0
+        local tpd_limit = tonumber(ARGV[abase + 6]) or 0
+        local max_conc = tonumber(ARGV[abase + 7]) or 0
+        local max_iter = tonumber(ARGV[abase + 8]) or 0
+        local iter_ttl = tonumber(ARGV[abase + 9]) or 3600
+        local max_budget = tonumber(ARGV[abase + 10]) or 0
+        local spent_floor = tonumber(ARGV[abase + 11]) or 0
+        local is_rolling = tonumber(ARGV[abase + 12]) or 0
+        local has_rolling_init = tonumber(ARGV[abase + 13]) or 0
+        local rpd_limit = tonumber(ARGV[abase + 14]) or 0
 
-    if has_rolling_init == 1 then
-        local n = tonumber(ARGV[init_ptr]) or 0
-        init_ptr = init_ptr + 1
-        local entries = {}
-        for j = 1, n do
-            local eid = ARGV[init_ptr] or ""
-            local ets = tonumber(ARGV[init_ptr + 1]) or 0
-            local eamt = tonumber(ARGV[init_ptr + 2]) or 0
-            init_ptr = init_ptr + 3
-            if eid ~= "" and eamt > 0 and ets > cutoff_ms then
-                local member = eid .. ":" .. eamt
-                entries[member] = { ts_ms = ets, amt = eamt }
+        if has_rolling_init == 1 then
+            local n = tonumber(ARGV[init_ptr]) or 0
+            init_ptr = init_ptr + 1
+            local entries = {}
+            for j = 1, n do
+                local eid = ARGV[init_ptr] or ""
+                local ets = tonumber(ARGV[init_ptr + 1]) or 0
+                local eamt = tonumber(ARGV[init_ptr + 2]) or 0
+                init_ptr = init_ptr + 3
+                if eid ~= "" and eamt > 0 and ets > cutoff_ms then
+                    local member = eid .. ":" .. eamt
+                    entries[member] = { ts_ms = ets, amt = eamt }
+                end
             end
+            rolling_init_entries[idx] = entries
         end
-        rolling_init_entries[idx] = entries
-    end
 
-    if rpm_limit > 0 then
-        local cur = tonumber(redis.call("GET", rpm_key) or "0") + (pending_add[rpm_key] or 0)
-        if (cur + 1) > rpm_limit then
-            return {0, scope .. "_RPM_EXCEEDED", cur, rpm_limit, retry_min}
-        end
-        pending_add[rpm_key] = (pending_add[rpm_key] or 0) + 1
-    end
-
-    if tpm_limit > 0 then
-        local cur = tonumber(redis.call("GET", tpm_key) or "0") + (pending_add[tpm_key] or 0)
-        if (cur + est_total) > tpm_limit or (est_total == 0 and cur >= tpm_limit) then
-            return {0, scope .. "_TPM_EXCEEDED", cur, tpm_limit, retry_min}
-        end
-        pending_add[tpm_key] = (pending_add[tpm_key] or 0) + est_total
-    end
-
-    if itpm_limit > 0 then
-        local cur = tonumber(redis.call("GET", itpm_key) or "0") + (pending_add[itpm_key] or 0)
-        if (cur + est_input) > itpm_limit or (est_input == 0 and cur >= itpm_limit) then
-            return {0, scope .. "_ITPM_EXCEEDED", cur, itpm_limit, retry_min}
-        end
-        pending_add[itpm_key] = (pending_add[itpm_key] or 0) + est_input
-    end
-
-    if otpm_limit > 0 then
-        local cur = tonumber(redis.call("GET", otpm_key) or "0") + (pending_add[otpm_key] or 0)
-        if (cur + est_output) > otpm_limit or (est_output == 0 and cur >= otpm_limit) then
-            return {0, scope .. "_OTPM_EXCEEDED", cur, otpm_limit, retry_min}
-        end
-        pending_add[otpm_key] = (pending_add[otpm_key] or 0) + est_output
-    end
-
-    if tpd_limit > 0 then
-        local cur = tonumber(redis.call("GET", tpd_key) or "0") + (pending_add[tpd_key] or 0)
-        if (cur + est_total) > tpd_limit or (est_total == 0 and cur >= tpd_limit) then
-            return {0, scope .. "_TPD_EXCEEDED", cur, tpd_limit, retry_day}
-        end
-        pending_add[tpd_key] = (pending_add[tpd_key] or 0) + est_total
-    end
-
-    if rpd_limit > 0 then
-        local cur = tonumber(redis.call("GET", rpd_key) or "0") + (pending_add[rpd_key] or 0)
-        if (cur + 1) > rpd_limit then
-            return {0, scope .. "_RPD_EXCEEDED", cur, rpd_limit, retry_day}
-        end
-        pending_add[rpd_key] = (pending_add[rpd_key] or 0) + 1
-    end
-
-    if max_conc > 0 then
-        redis.call("ZREMRANGEBYSCORE", zconc_key, "-inf", now)
-        local cur = tonumber(redis.call("ZCARD", zconc_key) or "0") + (pending_add[zconc_key] or 0)
-        if (cur + 1) > max_conc then
-            return {0, scope .. "_CONCURRENCY_EXCEEDED", cur, max_conc, 5}
-        end
-        pending_add[zconc_key] = (pending_add[zconc_key] or 0) + 1
-    end
-
-    if max_iter > 0 then
-        local cur = tonumber(redis.call("GET", iter_key) or "0") + (pending_add[iter_key] or 0)
-        if (cur + 1) > max_iter then
-            local r = tonumber(redis.call("TTL", iter_key) or "-1")
-            if r <= 0 then
-                r = iter_ttl
+        if rpm_limit > 0 then
+            local cur = tonumber(redis.call("GET", rpm_key) or "0") + (pending_add[rpm_key] or 0)
+            if (cur + 1) > rpm_limit then
+                return {0, scope .. "_RPM_EXCEEDED", cur, rpm_limit, retry_min}
             end
-            return {0, scope .. "_ITERATIONS_EXCEEDED", cur, max_iter, r}
+            pending_add[rpm_key] = (pending_add[rpm_key] or 0) + 1
         end
-        pending_add[iter_key] = (pending_add[iter_key] or 0) + 1
-    end
 
-    if max_budget > 0 then
-        local cur_spent = 0
-        if is_rolling == 1 then
-            local init_score = redis.call("ZSCORE", r24h_zset, "__init__:0")
-            local rolling_initialized = (init_score ~= false and init_score ~= nil)
-            if rolling_initialized then
-                local active_roll = redis.call("ZRANGEBYSCORE", r24h_zset, "(" .. cutoff_ms, "9007199254740990")
-                for _, m in ipairs(active_roll) do
-                    if m ~= "__init__:0" then
-                        local a = tonumber(string.match(m, ":(%d+)$") or "0")
-                        if a > 0 then
-                            cur_spent = cur_spent + a
+        if tpm_limit > 0 then
+            local cur = tonumber(redis.call("GET", tpm_key) or "0") + (pending_add[tpm_key] or 0)
+            if (cur + est_total) > tpm_limit or (est_total == 0 and cur >= tpm_limit) then
+                return {0, scope .. "_TPM_EXCEEDED", cur, tpm_limit, retry_min}
+            end
+            pending_add[tpm_key] = (pending_add[tpm_key] or 0) + est_total
+        end
+
+        if itpm_limit > 0 then
+            local cur = tonumber(redis.call("GET", itpm_key) or "0") + (pending_add[itpm_key] or 0)
+            if (cur + est_input) > itpm_limit or (est_input == 0 and cur >= itpm_limit) then
+                return {0, scope .. "_ITPM_EXCEEDED", cur, itpm_limit, retry_min}
+            end
+            pending_add[itpm_key] = (pending_add[itpm_key] or 0) + est_input
+        end
+
+        if otpm_limit > 0 then
+            local cur = tonumber(redis.call("GET", otpm_key) or "0") + (pending_add[otpm_key] or 0)
+            if (cur + est_output) > otpm_limit or (est_output == 0 and cur >= otpm_limit) then
+                return {0, scope .. "_OTPM_EXCEEDED", cur, otpm_limit, retry_min}
+            end
+            pending_add[otpm_key] = (pending_add[otpm_key] or 0) + est_output
+        end
+
+        if tpd_limit > 0 then
+            local cur = tonumber(redis.call("GET", tpd_key) or "0") + (pending_add[tpd_key] or 0)
+            if (cur + est_total) > tpd_limit or (est_total == 0 and cur >= tpd_limit) then
+                return {0, scope .. "_TPD_EXCEEDED", cur, tpd_limit, retry_day}
+            end
+            pending_add[tpd_key] = (pending_add[tpd_key] or 0) + est_total
+        end
+
+        if rpd_limit > 0 then
+            local cur = tonumber(redis.call("GET", rpd_key) or "0") + (pending_add[rpd_key] or 0)
+            if (cur + 1) > rpd_limit then
+                return {0, scope .. "_RPD_EXCEEDED", cur, rpd_limit, retry_day}
+            end
+            pending_add[rpd_key] = (pending_add[rpd_key] or 0) + 1
+        end
+
+        if max_conc > 0 then
+            redis.call("ZREMRANGEBYSCORE", zconc_key, "-inf", now)
+            local cur = tonumber(redis.call("ZCARD", zconc_key) or "0") + (pending_add[zconc_key] or 0)
+            if (cur + 1) > max_conc then
+                return {0, scope .. "_CONCURRENCY_EXCEEDED", cur, max_conc, 5}
+            end
+            pending_add[zconc_key] = (pending_add[zconc_key] or 0) + 1
+        end
+
+        if max_iter > 0 then
+            local cur = tonumber(redis.call("GET", iter_key) or "0") + (pending_add[iter_key] or 0)
+            if (cur + 1) > max_iter then
+                local r = tonumber(redis.call("TTL", iter_key) or "-1")
+                if r <= 0 then
+                    r = iter_ttl
+                end
+                return {0, scope .. "_ITERATIONS_EXCEEDED", cur, max_iter, r}
+            end
+            pending_add[iter_key] = (pending_add[iter_key] or 0) + 1
+        end
+
+        if max_budget > 0 then
+            local cur_spent = 0
+            if is_rolling == 1 then
+                local init_score = redis.call("ZSCORE", r24h_zset, "__init__:0")
+                local rolling_initialized = (init_score ~= false and init_score ~= nil)
+                if rolling_initialized then
+                    local active_roll = redis.call("ZRANGEBYSCORE", r24h_zset, "(" .. cutoff_ms, "9007199254740990")
+                    for _, m in ipairs(active_roll) do
+                        if m ~= "__init__:0" then
+                            local a = tonumber(string.match(m, ":(%d+)$") or "0")
+                            if a > 0 then
+                                cur_spent = cur_spent + a
+                            end
+                        end
+                    end
+                else
+                    if has_rolling_init == 0 then
+                        return {0, "ROLLING_WINDOW_COLD", idx, max_budget, 5}
+                    end
+                    local init_list = rolling_init_entries[idx] or {}
+                    for _, entry in pairs(init_list) do
+                        cur_spent = cur_spent + entry.amt
+                    end
+                    local unsettled_roll = redis.call("ZRANGEBYSCORE", r24h_zset, "(" .. cutoff_ms, "9007199254740990")
+                    for _, m in ipairs(unsettled_roll) do
+                        if not init_list[m] then
+                            local a = tonumber(string.match(m, ":(%d+)$") or "0")
+                            if a > 0 then
+                                cur_spent = cur_spent + a
+                            end
                         end
                     end
                 end
             else
-                if has_rolling_init == 0 then
-                    return {0, "ROLLING_WINDOW_COLD", idx, max_budget, 5}
+                local redis_spent = tonumber(redis.call("GET", spend_key) or "0")
+                cur_spent = math.max(redis_spent, spent_floor)
+            end
+            if reserve <= 0 or request_id == "" then
+                return {0, "BUDGET_ESTIMATE_REQUIRED", cur_spent, max_budget, 5}
+            end
+            if pending_res[res_zset] then
+                return {0, "BUDGET_RESERVATION_CONFLICT", cur_spent, max_budget, 5}
+            end
+
+            local expired = redis.call("ZRANGEBYSCORE", res_zset, "-inf", now)
+            local expired_sum = 0
+            local req_is_expired = false
+            for _, eid in ipairs(expired) do
+                if eid == request_id then
+                    req_is_expired = true
                 end
-                local init_list = rolling_init_entries[idx] or {}
-                for _, entry in pairs(init_list) do
-                    cur_spent = cur_spent + entry.amt
+                local eamt = tonumber(redis.call("HGET", res_amounts, eid) or "0")
+                if eamt > 0 then
+                    expired_sum = expired_sum + eamt
                 end
-                local unsettled_roll = redis.call("ZRANGEBYSCORE", r24h_zset, "(" .. cutoff_ms, "9007199254740990")
-                for _, m in ipairs(unsettled_roll) do
-                    if not init_list[m] then
-                        local a = tonumber(string.match(m, ":(%d+)$") or "0")
-                        if a > 0 then
-                            cur_spent = cur_spent + a
-                        end
+            end
+
+            if (not req_is_expired) and redis.call("HEXISTS", res_amounts, request_id) == 1 then
+                return {0, "BUDGET_RESERVATION_CONFLICT", cur_spent, max_budget, 5}
+            end
+
+            local raw_reserved = tonumber(redis.call("GET", res_sum) or "0")
+            local active_reserved = raw_reserved - expired_sum
+            if active_reserved < 0 then
+                active_reserved = 0
+            end
+
+            if (cur_spent + active_reserved + reserve) > max_budget then
+                return {0, scope .. "_BUDGET_EXCEEDED", cur_spent + active_reserved, max_budget, 60}
+            end
+            pending_res[res_zset] = true
+        end
+    end
+
+    -- Phase 2: All descriptors admitted; atomically apply all counter mutations, ZSET slots, and reservations.
+    local tight_lim_req, tight_rem_req = 0, 0
+    local tight_lim_tok, tight_rem_tok = 0, 0
+    local function track_req(limit, val)
+        if limit > 0 then
+            local rem = limit - val
+            if rem < 0 then rem = 0 end
+            if tight_lim_req == 0 or rem < tight_rem_req then
+                tight_lim_req = limit
+                tight_rem_req = rem
+            end
+        end
+    end
+    local function track_tok(limit, val)
+        if limit > 0 then
+            local rem = limit - val
+            if rem < 0 then rem = 0 end
+            if tight_lim_tok == 0 or rem < tight_rem_tok then
+                tight_lim_tok = limit
+                tight_rem_tok = rem
+            end
+        end
+    end
+
+    for idx = 0, count - 1 do
+        local kbase = idx * 13
+        local abase = 10 + idx * 14
+
+        local rpm_key = KEYS[kbase + 1]
+        local tpm_key = KEYS[kbase + 2]
+        local itpm_key = KEYS[kbase + 3]
+        local otpm_key = KEYS[kbase + 4]
+        local tpd_key = KEYS[kbase + 5]
+        local zconc_key = KEYS[kbase + 6]
+        local iter_key = KEYS[kbase + 7]
+        local spend_key = KEYS[kbase + 8]
+        local res_zset = KEYS[kbase + 9]
+        local res_sum = KEYS[kbase + 10]
+        local res_amounts = KEYS[kbase + 11]
+        local r24h_zset = KEYS[kbase + 12]
+        local rpd_key = KEYS[kbase + 13]
+
+        local scope = ARGV[abase + 1]
+        local rpm_limit = tonumber(ARGV[abase + 2]) or 0
+        local tpm_limit = tonumber(ARGV[abase + 3]) or 0
+        local itpm_limit = tonumber(ARGV[abase + 4]) or 0
+        local otpm_limit = tonumber(ARGV[abase + 5]) or 0
+        local tpd_limit = tonumber(ARGV[abase + 6]) or 0
+        local max_conc = tonumber(ARGV[abase + 7]) or 0
+        local max_iter = tonumber(ARGV[abase + 8]) or 0
+        local iter_ttl = tonumber(ARGV[abase + 9]) or 3600
+        local max_budget = tonumber(ARGV[abase + 10]) or 0
+        local spent_floor = tonumber(ARGV[abase + 11]) or 0
+        local is_rolling = tonumber(ARGV[abase + 12]) or 0
+        local rpd_limit = tonumber(ARGV[abase + 14]) or 0
+
+        if rpm_limit > 0 then
+            track_req(rpm_limit, incr_ttl(rpm_key, 1, window_ttl))
+        end
+        if tpm_limit > 0 then
+            track_tok(tpm_limit, incr_ttl(tpm_key, est_total, window_ttl))
+        end
+        if itpm_limit > 0 and est_input > 0 then
+            incr_ttl(itpm_key, est_input, window_ttl)
+        end
+        if otpm_limit > 0 and est_output > 0 then
+            incr_ttl(otpm_key, est_output, window_ttl)
+        end
+        if tpd_limit > 0 and est_total > 0 then
+            incr_ttl(tpd_key, est_total, tpd_ttl)
+        end
+        if rpd_limit > 0 then
+            incr_ttl(rpd_key, 1, tpd_ttl)
+        end
+        if max_conc > 0 and request_id ~= "" then
+            redis.call("ZADD", zconc_key, now + conc_ttl, request_id)
+            redis.call("EXPIRE", zconc_key, conc_ttl + 60)
+        end
+        if max_iter > 0 then
+            incr_ttl(iter_key, 1, iter_ttl)
+        end
+        if max_budget > 0 then
+            if is_rolling == 1 then
+                redis.call("ZREMRANGEBYSCORE", r24h_zset, "-inf", cutoff_ms)
+                local init_score = redis.call("ZSCORE", r24h_zset, "__init__:0")
+                if init_score == false or init_score == nil then
+                    redis.call("ZADD", r24h_zset, 9007199254740991, "__init__:0")
+                    local init_list = rolling_init_entries[idx] or {}
+                    for member, entry in pairs(init_list) do
+                        redis.call("ZADD", r24h_zset, entry.ts_ms, member)
+                    end
+                end
+                redis.call("EXPIRE", r24h_zset, 90000)
+            else
+                local redis_spent = tonumber(redis.call("GET", spend_key) or "0")
+                if spent_floor > redis_spent then
+                    redis.call("SET", spend_key, spent_floor)
+                    local epoch = tonumber(string.match(spend_key, ":epoch:(%d+)$") or "")
+                    if epoch then
+                        redis.call("EXPIREAT", spend_key, epoch + 86400)
                     end
                 end
             end
-        else
-            local redis_spent = tonumber(redis.call("GET", spend_key) or "0")
-            cur_spent = math.max(redis_spent, spent_floor)
-        end
-        if reserve <= 0 or request_id == "" then
-            return {0, "BUDGET_ESTIMATE_REQUIRED", cur_spent, max_budget, 5}
-        end
-        if pending_res[res_zset] then
-            return {0, "BUDGET_RESERVATION_CONFLICT", cur_spent, max_budget, 5}
-        end
-
-        local expired = redis.call("ZRANGEBYSCORE", res_zset, "-inf", now)
-        local expired_sum = 0
-        local req_is_expired = false
-        for _, eid in ipairs(expired) do
-            if eid == request_id then
-                req_is_expired = true
-            end
-            local eamt = tonumber(redis.call("HGET", res_amounts, eid) or "0")
-            if eamt > 0 then
-                expired_sum = expired_sum + eamt
+            cleanup_expired(res_zset, res_sum, res_amounts)
+            if reserve > 0 and request_id ~= "" then
+                local expires = now + reservation_ttl
+                redis.call("ZADD", res_zset, expires, request_id)
+                redis.call("INCRBY", res_sum, reserve)
+                redis.call("HSET", res_amounts, request_id, reserve)
+                redis.call("EXPIRE", res_zset, reservation_ttl + 60)
+                redis.call("EXPIRE", res_sum, reservation_ttl + 60)
+                redis.call("EXPIRE", res_amounts, reservation_ttl + 60)
             end
         end
-
-        if (not req_is_expired) and redis.call("HEXISTS", res_amounts, request_id) == 1 then
-            return {0, "BUDGET_RESERVATION_CONFLICT", cur_spent, max_budget, 5}
-        end
-
-        local raw_reserved = tonumber(redis.call("GET", res_sum) or "0")
-        local active_reserved = raw_reserved - expired_sum
-        if active_reserved < 0 then
-            active_reserved = 0
-        end
-
-        if (cur_spent + active_reserved + reserve) > max_budget then
-            return {0, scope .. "_BUDGET_EXCEEDED", cur_spent + active_reserved, max_budget, 60}
-        end
-        pending_res[res_zset] = true
     end
+
+    -- Cover Redis client's retry window without extending any quota leases.
+    if receipt_key and receipt_key ~= "" then
+        redis.call("SET", receipt_key, "1", "EX", receipt_ttl)
+    end
+    return {1, "OK", tight_lim_req, tight_rem_req, retry_min, tight_lim_tok, tight_rem_tok, retry_min}
 end
 
--- Phase 2: All descriptors admitted; atomically apply all counter mutations, ZSET slots, and reservations.
-local tight_lim_req, tight_rem_req = 0, 0
-local tight_lim_tok, tight_rem_tok = 0, 0
-local function track_req(limit, val)
-    if limit > 0 then
-        local rem = limit - val
-        if rem < 0 then rem = 0 end
-        if tight_lim_req == 0 or rem < tight_rem_req then
-            tight_lim_req = limit
-            tight_rem_req = rem
-        end
-    end
+local result = acquire()
+if decision_key ~= "" and result[2] ~= "ROLLING_WINDOW_COLD" then
+    redis.call("SET", decision_key, cjson.encode(result), "EX", receipt_ttl)
 end
-local function track_tok(limit, val)
-    if limit > 0 then
-        local rem = limit - val
-        if rem < 0 then rem = 0 end
-        if tight_lim_tok == 0 or rem < tight_rem_tok then
-            tight_lim_tok = limit
-            tight_rem_tok = rem
-        end
-    end
-end
-
-for idx = 0, count - 1 do
-    local kbase = idx * 13
-    local abase = 10 + idx * 14
-
-    local rpm_key = KEYS[kbase + 1]
-    local tpm_key = KEYS[kbase + 2]
-    local itpm_key = KEYS[kbase + 3]
-    local otpm_key = KEYS[kbase + 4]
-    local tpd_key = KEYS[kbase + 5]
-    local zconc_key = KEYS[kbase + 6]
-    local iter_key = KEYS[kbase + 7]
-    local spend_key = KEYS[kbase + 8]
-    local res_zset = KEYS[kbase + 9]
-    local res_sum = KEYS[kbase + 10]
-    local res_amounts = KEYS[kbase + 11]
-    local r24h_zset = KEYS[kbase + 12]
-    local rpd_key = KEYS[kbase + 13]
-
-    local scope = ARGV[abase + 1]
-    local rpm_limit = tonumber(ARGV[abase + 2]) or 0
-    local tpm_limit = tonumber(ARGV[abase + 3]) or 0
-    local itpm_limit = tonumber(ARGV[abase + 4]) or 0
-    local otpm_limit = tonumber(ARGV[abase + 5]) or 0
-    local tpd_limit = tonumber(ARGV[abase + 6]) or 0
-    local max_conc = tonumber(ARGV[abase + 7]) or 0
-    local max_iter = tonumber(ARGV[abase + 8]) or 0
-    local iter_ttl = tonumber(ARGV[abase + 9]) or 3600
-    local max_budget = tonumber(ARGV[abase + 10]) or 0
-    local spent_floor = tonumber(ARGV[abase + 11]) or 0
-    local is_rolling = tonumber(ARGV[abase + 12]) or 0
-    local rpd_limit = tonumber(ARGV[abase + 14]) or 0
-
-    if rpm_limit > 0 then
-        track_req(rpm_limit, incr_ttl(rpm_key, 1, window_ttl))
-    end
-    if tpm_limit > 0 then
-        track_tok(tpm_limit, incr_ttl(tpm_key, est_total, window_ttl))
-    end
-    if itpm_limit > 0 and est_input > 0 then
-        incr_ttl(itpm_key, est_input, window_ttl)
-    end
-    if otpm_limit > 0 and est_output > 0 then
-        incr_ttl(otpm_key, est_output, window_ttl)
-    end
-    if tpd_limit > 0 and est_total > 0 then
-        incr_ttl(tpd_key, est_total, tpd_ttl)
-    end
-    if rpd_limit > 0 then
-        incr_ttl(rpd_key, 1, tpd_ttl)
-    end
-    if max_conc > 0 and request_id ~= "" then
-        redis.call("ZADD", zconc_key, now + conc_ttl, request_id)
-        redis.call("EXPIRE", zconc_key, conc_ttl + 60)
-    end
-    if max_iter > 0 then
-        incr_ttl(iter_key, 1, iter_ttl)
-    end
-    if max_budget > 0 then
-        if is_rolling == 1 then
-            redis.call("ZREMRANGEBYSCORE", r24h_zset, "-inf", cutoff_ms)
-            local init_score = redis.call("ZSCORE", r24h_zset, "__init__:0")
-            if init_score == false or init_score == nil then
-                redis.call("ZADD", r24h_zset, 9007199254740991, "__init__:0")
-                local init_list = rolling_init_entries[idx] or {}
-                for member, entry in pairs(init_list) do
-                    redis.call("ZADD", r24h_zset, entry.ts_ms, member)
-                end
-            end
-            redis.call("EXPIRE", r24h_zset, 90000)
-        else
-            local redis_spent = tonumber(redis.call("GET", spend_key) or "0")
-            if spent_floor > redis_spent then
-                redis.call("SET", spend_key, spent_floor)
-            end
-        end
-        cleanup_expired(res_zset, res_sum, res_amounts)
-        if reserve > 0 and request_id ~= "" then
-            local expires = now + reservation_ttl
-            redis.call("ZADD", res_zset, expires, request_id)
-            redis.call("INCRBY", res_sum, reserve)
-            redis.call("HSET", res_amounts, request_id, reserve)
-            redis.call("EXPIRE", res_zset, reservation_ttl + 60)
-            redis.call("EXPIRE", res_sum, reservation_ttl + 60)
-            redis.call("EXPIRE", res_amounts, reservation_ttl + 60)
-        end
-    end
-end
-
--- Cover Redis client's retry window without extending any quota leases.
-if receipt_key and receipt_key ~= "" then
-    redis.call("SET", receipt_key, "1", "EX", 5)
-end
-return {1, "OK", tight_lim_req, tight_rem_req, retry_min, tight_lim_tok, tight_rem_tok, retry_min}
+return result

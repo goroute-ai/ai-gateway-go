@@ -1005,7 +1005,7 @@ func filterByPTUReservationsWithSignals(
 	var filtered []*domain.Deployment
 	for i, d := range candidates {
 		alloc, err := limiter.EvaluateDeploymentPTU(ctx, d, teamID)
-		exclude := false
+		exclude := err != nil
 		if err == nil && alloc.HasAnyShares && alloc.TeamShare == nil {
 			if d.RPMCapacity > 0 && alloc.AvailableRPMForTeam <= 0 {
 				exclude = true

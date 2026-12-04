@@ -20,6 +20,17 @@ local conc_ttl   = tonumber(ARGV[23])
 local reserve = tonumber(ARGV[24]) or 0
 local request_id = ARGV[25] or ""
 local reservation_ttl = tonumber(ARGV[26]) or 3600
+local applied_key = KEYS[29] or ""
+local operation_id = ARGV[27] or ""
+local decision_key = KEYS[30] or ""
+local receipt_ttl = math.max(window_ttl, conc_ttl, reservation_ttl) + 60
+if decision_key ~= "" then
+    local cached = redis.call("GET", decision_key)
+    if cached then
+        return cjson.decode(cached)
+    end
+end
+
 local now = tonumber(redis.call("TIME")[1])
 local retry_min = 60 - (now % 60)
 if retry_min <= 0 then retry_min = 60 end
@@ -49,7 +60,11 @@ local function check_budget(spend_key, res_zset, res_sum, res_amounts, max_b, db
     local redis_spent = tonumber(redis.call("GET", spend_key) or "0")
     local cur = math.max(redis_spent, db_floor)
     if cur > redis_spent then
-        redis.call("SET", spend_key, cur)
+        if string.match(spend_key, ":epoch:%d+$") then
+            redis.call("SET", spend_key, cur, "EX", 3024000)
+        else
+            redis.call("SET", spend_key, cur)
+        end
     end
     if max_b > 0 then
         if reserve <= 0 or request_id == "" then
@@ -88,104 +103,116 @@ local function check_conc(zkey, limit, code)
     return nil
 end
 
-local err
-err = check_budget(KEYS[4],  KEYS[17], KEYS[18], KEYS[19], tonumber(ARGV[4]) or 0,  tonumber(ARGV[5]) or 0,  "KEY_BUDGET_EXCEEDED");  if err then return err end
-err = check_budget(KEYS[8],  KEYS[20], KEYS[21], KEYS[22], tonumber(ARGV[9]) or 0,  tonumber(ARGV[10]) or 0, "TEAM_BUDGET_EXCEEDED"); if err then return err end
-err = check_budget(KEYS[12], KEYS[23], KEYS[24], KEYS[25], tonumber(ARGV[14]) or 0, tonumber(ARGV[15]) or 0, "USER_BUDGET_EXCEEDED"); if err then return err end
-err = check_budget(KEYS[16], KEYS[26], KEYS[27], KEYS[28], tonumber(ARGV[19]) or 0, tonumber(ARGV[20]) or 0, "ORG_BUDGET_EXCEEDED");  if err then return err end
+local function acquire()
+    local err
+    err = check_budget(KEYS[4],  KEYS[17], KEYS[18], KEYS[19], tonumber(ARGV[4]) or 0,  tonumber(ARGV[5]) or 0,  "KEY_BUDGET_EXCEEDED");  if err then return err end
+    err = check_budget(KEYS[8],  KEYS[20], KEYS[21], KEYS[22], tonumber(ARGV[9]) or 0,  tonumber(ARGV[10]) or 0, "TEAM_BUDGET_EXCEEDED"); if err then return err end
+    err = check_budget(KEYS[12], KEYS[23], KEYS[24], KEYS[25], tonumber(ARGV[14]) or 0, tonumber(ARGV[15]) or 0, "USER_BUDGET_EXCEEDED"); if err then return err end
+    err = check_budget(KEYS[16], KEYS[26], KEYS[27], KEYS[28], tonumber(ARGV[19]) or 0, tonumber(ARGV[20]) or 0, "ORG_BUDGET_EXCEEDED");  if err then return err end
 
-err = check_quota(KEYS[1],  1,          tonumber(ARGV[1])  or 0, "KEY_RPM_EXCEEDED");          if err then return err end
-err = check_quota(KEYS[2],  est_tokens, tonumber(ARGV[2])  or 0, "KEY_TPM_EXCEEDED");          if err then return err end
-err = check_conc (KEYS[3],              tonumber(ARGV[3])  or 0, "KEY_CONCURRENCY_EXCEEDED");  if err then return err end
-err = check_quota(KEYS[5],  1,          tonumber(ARGV[6])  or 0, "TEAM_RPM_EXCEEDED");         if err then return err end
-err = check_quota(KEYS[6],  est_tokens, tonumber(ARGV[7])  or 0, "TEAM_TPM_EXCEEDED");         if err then return err end
-err = check_conc (KEYS[7],              tonumber(ARGV[8])  or 0, "TEAM_CONCURRENCY_EXCEEDED"); if err then return err end
-err = check_quota(KEYS[9],  1,          tonumber(ARGV[11]) or 0, "USER_RPM_EXCEEDED");         if err then return err end
-err = check_quota(KEYS[10], est_tokens, tonumber(ARGV[12]) or 0, "USER_TPM_EXCEEDED");         if err then return err end
-err = check_conc (KEYS[11],             tonumber(ARGV[13]) or 0, "USER_CONCURRENCY_EXCEEDED"); if err then return err end
-err = check_quota(KEYS[13], 1,          tonumber(ARGV[16]) or 0, "ORG_RPM_EXCEEDED");          if err then return err end
-err = check_quota(KEYS[14], est_tokens, tonumber(ARGV[17]) or 0, "ORG_TPM_EXCEEDED");          if err then return err end
-err = check_conc (KEYS[15],             tonumber(ARGV[18]) or 0, "ORG_CONCURRENCY_EXCEEDED");  if err then return err end
+    err = check_quota(KEYS[1],  1,          tonumber(ARGV[1])  or 0, "KEY_RPM_EXCEEDED");          if err then return err end
+    err = check_quota(KEYS[2],  est_tokens, tonumber(ARGV[2])  or 0, "KEY_TPM_EXCEEDED");          if err then return err end
+    err = check_conc (KEYS[3],              tonumber(ARGV[3])  or 0, "KEY_CONCURRENCY_EXCEEDED");  if err then return err end
+    err = check_quota(KEYS[5],  1,          tonumber(ARGV[6])  or 0, "TEAM_RPM_EXCEEDED");         if err then return err end
+    err = check_quota(KEYS[6],  est_tokens, tonumber(ARGV[7])  or 0, "TEAM_TPM_EXCEEDED");         if err then return err end
+    err = check_conc (KEYS[7],              tonumber(ARGV[8])  or 0, "TEAM_CONCURRENCY_EXCEEDED"); if err then return err end
+    err = check_quota(KEYS[9],  1,          tonumber(ARGV[11]) or 0, "USER_RPM_EXCEEDED");         if err then return err end
+    err = check_quota(KEYS[10], est_tokens, tonumber(ARGV[12]) or 0, "USER_TPM_EXCEEDED");         if err then return err end
+    err = check_conc (KEYS[11],             tonumber(ARGV[13]) or 0, "USER_CONCURRENCY_EXCEEDED"); if err then return err end
+    err = check_quota(KEYS[13], 1,          tonumber(ARGV[16]) or 0, "ORG_RPM_EXCEEDED");          if err then return err end
+    err = check_quota(KEYS[14], est_tokens, tonumber(ARGV[17]) or 0, "ORG_TPM_EXCEEDED");          if err then return err end
+    err = check_conc (KEYS[15],             tonumber(ARGV[18]) or 0, "ORG_CONCURRENCY_EXCEEDED");  if err then return err end
 
-local function incr_ttl(key, delta, ttl)
-    local v = redis.call("INCRBY", key, delta)
-    if v == delta then
-        redis.call("EXPIRE", key, ttl)
+    local function incr_ttl(key, delta, ttl)
+        local v = redis.call("INCRBY", key, delta)
+        if v == delta then
+            redis.call("EXPIRE", key, ttl)
+        end
+        return v
     end
-    return v
-end
 
-local function acquire_conc_slot(zkey, ttl)
-    if request_id == "" then
-        return
+    local function acquire_conc_slot(zkey, ttl)
+        if request_id == "" then
+            return
+        end
+        redis.call("ZADD", zkey, now + ttl, request_id)
+        redis.call("EXPIRE", zkey, ttl + 60)
     end
-    redis.call("ZADD", zkey, now + ttl, request_id)
-    redis.call("EXPIRE", zkey, ttl + 60)
-end
 
-local tight_lim_req, tight_rem_req = 0, 0
-local tight_lim_tok, tight_rem_tok = 0, 0
-local function track_req(limit, val)
-    if limit > 0 then
-        local rem = limit - val
-        if rem < 0 then rem = 0 end
-        if tight_lim_req == 0 or rem < tight_rem_req then
-            tight_lim_req = limit
-            tight_rem_req = rem
+    local tight_lim_req, tight_rem_req = 0, 0
+    local tight_lim_tok, tight_rem_tok = 0, 0
+    local function track_req(limit, val)
+        if limit > 0 then
+            local rem = limit - val
+            if rem < 0 then rem = 0 end
+            if tight_lim_req == 0 or rem < tight_rem_req then
+                tight_lim_req = limit
+                tight_rem_req = rem
+            end
         end
     end
-end
-local function track_tok(limit, val)
-    if limit > 0 then
-        local rem = limit - val
-        if rem < 0 then rem = 0 end
-        if tight_lim_tok == 0 or rem < tight_rem_tok then
-            tight_lim_tok = limit
-            tight_rem_tok = rem
+    local function track_tok(limit, val)
+        if limit > 0 then
+            local rem = limit - val
+            if rem < 0 then rem = 0 end
+            if tight_lim_tok == 0 or rem < tight_rem_tok then
+                tight_lim_tok = limit
+                tight_rem_tok = rem
+            end
         end
     end
-end
 
-local lim_k_rpm, lim_k_tpm, lim_k_conc = tonumber(ARGV[1]) or 0, tonumber(ARGV[2]) or 0, tonumber(ARGV[3]) or 0
-local new_rpm = incr_ttl(KEYS[1], 1, window_ttl)
-local new_tpm = incr_ttl(KEYS[2], est_tokens, window_ttl)
-track_req(lim_k_rpm, new_rpm)
-track_tok(lim_k_tpm, new_tpm)
-if lim_k_conc > 0 then acquire_conc_slot(KEYS[3], conc_ttl) end
+    local lim_k_rpm, lim_k_tpm, lim_k_conc = tonumber(ARGV[1]) or 0, tonumber(ARGV[2]) or 0, tonumber(ARGV[3]) or 0
+    local new_rpm = incr_ttl(KEYS[1], 1, window_ttl)
+    local new_tpm = incr_ttl(KEYS[2], est_tokens, window_ttl)
+    track_req(lim_k_rpm, new_rpm)
+    track_tok(lim_k_tpm, new_tpm)
+    if lim_k_conc > 0 then acquire_conc_slot(KEYS[3], conc_ttl) end
 
-local lim_t_rpm, lim_t_tpm, lim_t_conc = tonumber(ARGV[6]) or 0, tonumber(ARGV[7]) or 0, tonumber(ARGV[8]) or 0
-if lim_t_rpm > 0 then track_req(lim_t_rpm, incr_ttl(KEYS[5], 1, window_ttl)) end
-if lim_t_tpm > 0 then track_tok(lim_t_tpm, incr_ttl(KEYS[6], est_tokens, window_ttl)) end
-if lim_t_conc > 0 then acquire_conc_slot(KEYS[7], conc_ttl) end
+    local lim_t_rpm, lim_t_tpm, lim_t_conc = tonumber(ARGV[6]) or 0, tonumber(ARGV[7]) or 0, tonumber(ARGV[8]) or 0
+    if lim_t_rpm > 0 then track_req(lim_t_rpm, incr_ttl(KEYS[5], 1, window_ttl)) end
+    if lim_t_tpm > 0 then track_tok(lim_t_tpm, incr_ttl(KEYS[6], est_tokens, window_ttl)) end
+    if lim_t_conc > 0 then acquire_conc_slot(KEYS[7], conc_ttl) end
 
-local lim_u_rpm, lim_u_tpm, lim_u_conc = tonumber(ARGV[11]) or 0, tonumber(ARGV[12]) or 0, tonumber(ARGV[13]) or 0
-if lim_u_rpm > 0 then track_req(lim_u_rpm, incr_ttl(KEYS[9], 1, window_ttl)) end
-if lim_u_tpm > 0 then track_tok(lim_u_tpm, incr_ttl(KEYS[10], est_tokens, window_ttl)) end
-if lim_u_conc > 0 then acquire_conc_slot(KEYS[11], conc_ttl) end
+    local lim_u_rpm, lim_u_tpm, lim_u_conc = tonumber(ARGV[11]) or 0, tonumber(ARGV[12]) or 0, tonumber(ARGV[13]) or 0
+    if lim_u_rpm > 0 then track_req(lim_u_rpm, incr_ttl(KEYS[9], 1, window_ttl)) end
+    if lim_u_tpm > 0 then track_tok(lim_u_tpm, incr_ttl(KEYS[10], est_tokens, window_ttl)) end
+    if lim_u_conc > 0 then acquire_conc_slot(KEYS[11], conc_ttl) end
 
-local lim_o_rpm, lim_o_tpm, lim_o_conc = tonumber(ARGV[16]) or 0, tonumber(ARGV[17]) or 0, tonumber(ARGV[18]) or 0
-if lim_o_rpm > 0 then track_req(lim_o_rpm, incr_ttl(KEYS[13], 1, window_ttl)) end
-if lim_o_tpm > 0 then track_tok(lim_o_tpm, incr_ttl(KEYS[14], est_tokens, window_ttl)) end
-if lim_o_conc > 0 then acquire_conc_slot(KEYS[15], conc_ttl) end
+    local lim_o_rpm, lim_o_tpm, lim_o_conc = tonumber(ARGV[16]) or 0, tonumber(ARGV[17]) or 0, tonumber(ARGV[18]) or 0
+    if lim_o_rpm > 0 then track_req(lim_o_rpm, incr_ttl(KEYS[13], 1, window_ttl)) end
+    if lim_o_tpm > 0 then track_tok(lim_o_tpm, incr_ttl(KEYS[14], est_tokens, window_ttl)) end
+    if lim_o_conc > 0 then acquire_conc_slot(KEYS[15], conc_ttl) end
 
-if reserve > 0 and request_id ~= "" then
-    local expires = now + reservation_ttl
-    local scopes = {
-        {tonumber(ARGV[4])  or 0, KEYS[17], KEYS[18], KEYS[19]},
-        {tonumber(ARGV[9])  or 0, KEYS[20], KEYS[21], KEYS[22]},
-        {tonumber(ARGV[14]) or 0, KEYS[23], KEYS[24], KEYS[25]},
-        {tonumber(ARGV[19]) or 0, KEYS[26], KEYS[27], KEYS[28]},
-    }
-    for _, sc in ipairs(scopes) do
-        if sc[1] > 0 then
-            redis.call("ZADD", sc[2], expires, request_id)
-            redis.call("INCRBY", sc[3], reserve)
-            redis.call("HSET", sc[4], request_id, reserve)
-            redis.call("EXPIRE", sc[2], reservation_ttl + 60)
-            redis.call("EXPIRE", sc[3], reservation_ttl + 60)
-            redis.call("EXPIRE", sc[4], reservation_ttl + 60)
+    if reserve > 0 and request_id ~= "" then
+        local expires = now + reservation_ttl
+        local scopes = {
+            {tonumber(ARGV[4])  or 0, KEYS[17], KEYS[18], KEYS[19]},
+            {tonumber(ARGV[9])  or 0, KEYS[20], KEYS[21], KEYS[22]},
+            {tonumber(ARGV[14]) or 0, KEYS[23], KEYS[24], KEYS[25]},
+            {tonumber(ARGV[19]) or 0, KEYS[26], KEYS[27], KEYS[28]},
+        }
+        for _, sc in ipairs(scopes) do
+            if sc[1] > 0 then
+                redis.call("ZADD", sc[2], expires, request_id)
+                redis.call("INCRBY", sc[3], reserve)
+                redis.call("HSET", sc[4], request_id, reserve)
+                redis.call("EXPIRE", sc[2], reservation_ttl + 60)
+                redis.call("EXPIRE", sc[3], reservation_ttl + 60)
+                redis.call("EXPIRE", sc[4], reservation_ttl + 60)
+            end
         end
     end
+
+    if applied_key ~= "" and operation_id ~= "" then
+        redis.call("SET", applied_key, operation_id, "EX", receipt_ttl)
+    end
+
+    return {1, "OK", tight_lim_req, tight_rem_req, retry_min, tight_lim_tok, tight_rem_tok, retry_min}
 end
 
-return {1, "OK", tight_lim_req, tight_rem_req, retry_min, tight_lim_tok, tight_rem_tok, retry_min}
+local result = acquire()
+if decision_key ~= "" then
+    redis.call("SET", decision_key, cjson.encode(result), "EX", receipt_ttl)
+end
+return result

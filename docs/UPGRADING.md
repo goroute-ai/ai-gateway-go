@@ -27,6 +27,10 @@ This guide covers safe zero-downtime upgrades, schema migration lifecycle (`49` 
    - Use lowercase `storage.mode: postgres` with a PostgreSQL DSN and verified TLS. The production Compose example expects `POSTGRES_TLS_CERT_FILE`, `POSTGRES_TLS_KEY_FILE`, and `POSTGRES_SSLROOTCERT`. The Kubernetes example expects a `postgres-tls` secret with the server certificate, private key, and CA. For a temporary compatibility window, set `storage.allow_insecure_postgres_tls: true` explicitly.
    - Non-development memory deployments require explicit `storage.allow_unsafe_memory_in_production: true`.
 
+6. **Durable quota recovery (migration `0052`)**
+   - Apply migration `0052_quota_reservation_recovery` before starting the new binaries. It stores pending admission compensation plans so interrupted operations can be recovered after restart.
+   - Budget admissions and spend updates consult the most recently committed reset to select the Redis spend epoch. Older counters age out independently. Complete the gateway rollout before relying on epoch isolation across replicas.
+
 ---
 
 ## Upgrading from `v0.3.3` to `v0.3.4`

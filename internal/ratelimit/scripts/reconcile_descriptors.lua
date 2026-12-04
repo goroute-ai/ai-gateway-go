@@ -40,6 +40,17 @@ if count <= 0 then
     return 1
 end
 
+local compensated_receipt = ARGV[10 + count * 7 + 1] or ""
+local compensated_key = KEYS[#KEYS] or ""
+local applied_receipt = ARGV[10 + count * 7 + 2] or ""
+local applied_key = KEYS[#KEYS - 1] or ""
+if compensated_receipt ~= "" and compensated_key ~= "" and redis.call("GET", compensated_key) == compensated_receipt then
+    return 2
+end
+if applied_receipt ~= "" and applied_key ~= "" and redis.call("GET", applied_key) ~= applied_receipt then
+    return 3
+end
+
 local input_delta = tonumber(ARGV[2]) or 0
 local output_delta = tonumber(ARGV[3]) or 0
 local total_delta = tonumber(ARGV[4]) or 0
@@ -132,9 +143,17 @@ for idx = 0, count - 1 do
                 end
             elseif actual_cost > 0 then
                 redis.call("INCRBY", spend_key, actual_cost)
+                local epoch = tonumber(string.match(spend_key, ":epoch:(%d+)$") or "")
+                if epoch then
+                    redis.call("EXPIREAT", spend_key, epoch + 86400)
+                end
             end
         end
     end
+end
+
+if compensated_receipt ~= "" and compensated_key ~= "" then
+    redis.call("SET", compensated_key, compensated_receipt, "PX", 86400000)
 end
 
 return 1

@@ -70,6 +70,7 @@ type MemoryRepository struct {
 	spendOutbox                    map[string]*spendOutboxEntry
 	spendLogIDs                    map[string]struct{}
 	budgetResetOutbox              map[string]BudgetResetEvent
+	budgetSpendEpochs              map[[3]string]int64
 	auditLogs                      []*domain.AuditLog
 
 	mcpServers                      map[string]*domain.MCPServer
@@ -92,6 +93,7 @@ type MemoryRepository struct {
 	authInvalidationCursors         map[string]int64
 	authInvalidationCursorUpdatedAt map[string]time.Time
 	streamAccounting                map[string]*domain.StreamAccountingSession
+	quotaRecovery                   map[string]*QuotaRecoveryOperation
 }
 
 // RoutingRevision returns the monotonically increasing routing topology revision for MemoryRepository.
@@ -164,6 +166,7 @@ func NewMemoryRepository() *MemoryRepository {
 		spendOutbox:                     make(map[string]*spendOutboxEntry),
 		spendLogIDs:                     make(map[string]struct{}),
 		budgetResetOutbox:               make(map[string]BudgetResetEvent),
+		budgetSpendEpochs:               make(map[[3]string]int64),
 		files:                           make(map[string]*domain.CanonicalFile),
 		batches:                         make(map[string]*domain.CanonicalBatch),
 		mcpServers:                      make(map[string]*domain.MCPServer),
@@ -178,6 +181,7 @@ func NewMemoryRepository() *MemoryRepository {
 		authInvalidationCursors:         make(map[string]int64),
 		authInvalidationCursorUpdatedAt: make(map[string]time.Time),
 		streamAccounting:                make(map[string]*domain.StreamAccountingSession),
+		quotaRecovery:                   make(map[string]*QuotaRecoveryOperation),
 	}
 	r.seedDefaultGlobalCatalogue()
 	return r

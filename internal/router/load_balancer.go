@@ -489,7 +489,7 @@ func (lb *LoadBalancer) OnRequestStartWithTokens(depID string, estInput, estOutp
 	if lb.redis != nil && lb.redis.Client() != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 		defer cancel()
-		if _, err := lb.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
+		if _, err := lb.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
 			return startRoutingSignalScript.Run(ctx, rdb, []string{routingSignalKey(depID)}, now.Unix(), routingSignalTTLSeconds, estInput, estOutput).Result()
 		}); err != nil {
 			lb.setSharedDegraded(true, "signal_update")
@@ -567,7 +567,7 @@ func (lb *LoadBalancer) OnRequestFailure(depID string, latencyMs int64, isTimeou
 		if isTimeout {
 			ttftArg = -1
 		}
-		if _, err := lb.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
+		if _, err := lb.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
 			return endRoutingSignalScript.Run(ctx, rdb, []string{routingSignalKey(depID)}, now.Unix(), deltaTotal, penalty, ttftArg, routingSignalTTLSeconds, deltaIn, deltaOut).Result()
 		}); err != nil {
 			lb.setSharedDegraded(true, "signal_update")
@@ -638,7 +638,7 @@ func (lb *LoadBalancer) recordRequestEndWithUsage(
 	if lb.redis != nil && lb.redis.Client() != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 		defer cancel()
-		if _, err := lb.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
+		if _, err := lb.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
 			return endRoutingSignalScript.Run(ctx, rdb, []string{routingSignalKey(depID)}, now.Unix(), deltaTotal, latMetric, ttftMs, routingSignalTTLSeconds, deltaIn, deltaOut).Result()
 		}); err != nil {
 			lb.setSharedDegraded(true, "signal_update")

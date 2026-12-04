@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -214,8 +215,11 @@ func TestAcquireDescriptors_AllOrNothingZeroMutationOnIthFailure(t *testing.T) {
 	if gwErr.RetryAfterSec <= 0 || gwErr.RetryAfterSec > 60 {
 		t.Fatalf("expected RetryAfterSec in [1,60], got %d", gwErr.RetryAfterSec)
 	}
-	if keys := mr.Keys(); len(keys) != 0 {
-		t.Fatalf("expected ZERO Redis keys written on rejected acquire, found %d: %v", len(keys), keys)
+	// A denied decision may be stored for replay, but quota state stays unchanged.
+	for _, key := range mr.Keys() {
+		if !strings.HasPrefix(key, "gw:quota:") || !strings.HasSuffix(key, ":decision") || mr.TTL(key) <= 0 {
+			t.Fatalf("rejected admission changed Redis quota state: %s", key)
+		}
 	}
 
 	// Admit one valid request first, snapshot every key's state, then trigger failure on descriptor 3
@@ -229,6 +233,7 @@ func TestAcquireDescriptors_AllOrNothingZeroMutationOnIthFailure(t *testing.T) {
 	defer rel1(200, 50, 500)
 
 	snapshot := mr.Dump()
+	beforeKeys := mr.Keys()
 
 	// Second request tries to reserve 300 -> 500+300 > 700 on descriptor 3.
 	_, err = limiter.AcquireDescriptors(ctx, orgID, "req-fail-budget", 100, 25, 300, descs)
@@ -239,6 +244,14 @@ func TestAcquireDescriptors_AllOrNothingZeroMutationOnIthFailure(t *testing.T) {
 		t.Fatalf("expected budget_exceeded_error with RetryAfterSec=60, got type=%q retry=%d", gwErr.Type, gwErr.RetryAfterSec)
 	}
 
+	for _, key := range mr.Keys() {
+		if !slices.Contains(beforeKeys, key) && strings.HasPrefix(key, "gw:quota:") && strings.HasSuffix(key, ":decision") {
+			if mr.TTL(key) <= 0 {
+				t.Fatalf("decision has no expiration: %s", key)
+			}
+			mr.Del(key)
+		}
+	}
 	if after := mr.Dump(); after != snapshot {
 		t.Fatalf("Redis state mutated on i-th descriptor failure!\nBEFORE:\n%s\nAFTER:\n%s", snapshot, after)
 	}

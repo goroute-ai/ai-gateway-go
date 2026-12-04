@@ -1,0 +1,46 @@
+name: goroute-redis-cluster-test
+
+# Six independent Redis processes form a real cluster in one network namespace.
+# Sharing the namespace keeps 127.0.0.1 valid for both the cluster bus and host port mappings.
+services:
+  redis-cluster:
+    image: redis:8-alpine
+    command:
+      - sh
+      - -ec
+      - |
+        for port in 17001 17002 17003 17004 17005 17006; do
+          bus_port=$((port + 10000))
+          redis-server \
+            --port "$$port" \
+            --cluster-enabled yes \
+            --cluster-config-file "nodes-$$port.conf" \
+            --appendonly no \
+            --save '' \
+            --cluster-bus-port-protected-mode no \
+            --cluster-announce-ip 127.0.0.1 \
+            --cluster-announce-port "$$port" \
+            --cluster-announce-bus-port "$$bus_port" &
+        done
+        for port in 17001 17002 17003 17004 17005 17006; do
+          until redis-cli -p "$$port" ping >/dev/null 2>&1; do
+            sleep 0.1
+          done
+        done
+        echo yes | redis-cli --cluster create \
+          127.0.0.1:17001 127.0.0.1:17002 127.0.0.1:17003 \
+          127.0.0.1:17004 127.0.0.1:17005 127.0.0.1:17006 \
+          --cluster-replicas 1
+        wait
+    ports:
+      - "127.0.0.1:17001:17001"
+      - "127.0.0.1:17002:17002"
+      - "127.0.0.1:17003:17003"
+      - "127.0.0.1:17004:17004"
+      - "127.0.0.1:17005:17005"
+      - "127.0.0.1:17006:17006"
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -p 17001 cluster info | grep -q cluster_state:ok"]
+      interval: 1s
+      timeout: 1s
+      retries: 60

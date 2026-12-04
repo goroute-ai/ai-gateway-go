@@ -136,6 +136,7 @@ type RateLimitDescriptor struct {
 	ScopeID              string              `json:"scope_id"`
 	ModelPattern         string              `json:"model_pattern,omitempty"`
 	WindowType           BudgetWindowType    `json:"window_type,omitempty"`
+	BudgetEpoch          int64               `json:"budget_epoch,omitempty"`
 	RPMLimit             int                 `json:"rpm_limit,omitempty"`
 	RPDLimit             int64               `json:"rpd_limit,omitempty"`
 	TPMLimit             int                 `json:"tpm_limit,omitempty"`
@@ -220,12 +221,17 @@ func (b *BudgetWindowLimit) ToDescriptor() RateLimitDescriptor {
 	if b == nil {
 		return RateLimitDescriptor{}
 	}
+	var epoch int64
+	if b.WindowType != BudgetWindowRolling24h && !b.WindowResetAt.IsZero() {
+		epoch = b.WindowResetAt.Unix()
+	}
 	return RateLimitDescriptor{
 		PolicyID:         b.ID,
 		ScopeType:        b.ScopeType,
 		ScopeID:          b.ScopeID,
 		ModelPattern:     "*",
 		WindowType:       b.WindowType,
+		BudgetEpoch:      epoch,
 		MaxBudgetMicros:  b.MaxBudgetMicros,
 		SpentFloorMicros: b.SpentMicros,
 	}

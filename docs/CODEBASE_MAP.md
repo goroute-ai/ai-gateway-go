@@ -44,6 +44,8 @@ Use this page to find the implementation and the source of truth for a change. P
 - **Build and CI behavior:** `Makefile` and `.github/workflows/ci.yml`.
 - **Coding-agent rules & skills:** `.agents/rules/` (domain-scoped invariants) and `.agents/skills/` (task runbooks and validation scripts), linked from root `AGENTS.md` and `CLAUDE.md`.
 
+Migration `0052_quota_reservation_recovery` stores leased quota admission compensation in PostgreSQL. The Redis recovery worker lives in `internal/ratelimit/recovery.go`.
+
 ## Change paths
 
 - **Add or modify a provider adapter:**

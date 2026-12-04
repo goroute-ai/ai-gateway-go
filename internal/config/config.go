@@ -678,6 +678,7 @@ type RateLimitConfig struct {
 	WindowSeconds                      int           `yaml:"window_seconds" json:"window_seconds"`
 	ConcurrencyTTLSec                  int           `yaml:"concurrency_ttl_sec" json:"concurrency_ttl_sec"`
 	DefaultEstimatedTPM                int           `yaml:"default_estimated_tpm" json:"default_estimated_tpm"`
+	QuotaRecoveryMode                  string        `yaml:"quota_recovery_mode" json:"quota_recovery_mode"`
 	RedisTimeout                       time.Duration `yaml:"redis_timeout" json:"redis_timeout"`
 	GlobalRPMLimit                     int           `yaml:"global_rpm_limit" json:"global_rpm_limit"`
 	GlobalTPMLimit                     int           `yaml:"global_tpm_limit" json:"global_tpm_limit"`
@@ -829,6 +830,7 @@ func Default() *Config {
 			WindowSeconds:       60,
 			ConcurrencyTTLSec:   300,
 			DefaultEstimatedTPM: 128,
+			QuotaRecoveryMode:   "multi_stage",
 			RedisTimeout:        50 * time.Millisecond,
 		},
 		FinOps: FinOpsConfig{
@@ -1329,6 +1331,7 @@ func (c *Config) applyCacheEnvOverrides() {
 }
 
 func (c *Config) applyRateLimitEnvOverrides() {
+	envTrimStr("GATEWAY_RATE_LIMIT_QUOTA_RECOVERY_MODE", &c.RateLimit.QuotaRecoveryMode)
 	envBool("GATEWAY_RATELIMIT_FALLBACK_TO_LOCAL_ON_OUTAGE", &c.RateLimit.FallbackToLocalOnOutage)
 	envBool("GATEWAY_RATE_LIMIT_FALLBACK_TO_LOCAL_ON_OUTAGE", &c.RateLimit.FallbackToLocalOnOutage)
 }
@@ -1597,6 +1600,14 @@ func (c *Config) validateRouterAndModelList() error {
 }
 
 func (c *Config) validateFinOpsAndTracing() error {
+	switch mode := strings.ToLower(strings.TrimSpace(c.RateLimit.QuotaRecoveryMode)); mode {
+	case "", "multi_stage":
+		c.RateLimit.QuotaRecoveryMode = "multi_stage"
+	case "off", "all":
+		c.RateLimit.QuotaRecoveryMode = mode
+	default:
+		return fmt.Errorf("unsupported rate_limit.quota_recovery_mode %q: expected off, multi_stage, or all", mode)
+	}
 	if rawWebhook := strings.TrimSpace(c.FinOps.SoftBudgetWebhookURL); rawWebhook != "" {
 		u, err := url.Parse(rawWebhook)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {

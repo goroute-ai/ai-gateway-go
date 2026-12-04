@@ -5,8 +5,10 @@ import (
 	_ "embed"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -60,6 +62,15 @@ type SpendIncrementEvent struct {
 // active migration holds from durable storage when a rolling_24h counter is cold.
 type RollingWindowSpendLoader func(ctx context.Context, orgID string, descriptor domain.RateLimitDescriptor, now time.Time) ([]domain.RollingSpendEntry, error)
 
+const (
+	// QuotaRecoveryModeOff disables the durable compensation journal.
+	QuotaRecoveryModeOff = "off"
+	// QuotaRecoveryModeMultiStage journals only admissions that span multiple Redis scripts.
+	QuotaRecoveryModeMultiStage = "multi_stage"
+	// QuotaRecoveryModeAll journals single-script and multi-stage admissions.
+	QuotaRecoveryModeAll = "all"
+)
+
 // Limiter enforces RPM, TPM, Concurrency, and Budget limits across Virtual Key, Team, User, Organization, and Global scopes.
 // Uses atomic Redis Lua scripts; configured quotas fail closed when Redis is unavailable.
 type Limiter struct {
@@ -82,6 +93,13 @@ type Limiter struct {
 	windowSec               int
 	concTTLSec              int
 	nowFunc                 func() time.Time
+	recoveryMu              sync.Mutex
+	recoveryRepo            storage.QuotaRecoveryRepository
+	recoveryObserver        func(context.Context, bool)
+	recoveryCancel          context.CancelFunc
+	recoveryDone            chan struct{}
+	recoveryPruneCounter    atomic.Uint64
+	quotaRecoveryMode       string
 
 	mu                      sync.RWMutex
 	enabled                 bool
@@ -92,6 +110,7 @@ type Limiter struct {
 	globalTPM               int
 	globalMaxConc           int
 	rollingLoader           RollingWindowSpendLoader
+	budgetEpochRepo         storage.BudgetSpendEpochRepository
 
 	localMu               sync.Mutex
 	localWindowMin        int64
@@ -99,6 +118,7 @@ type Limiter struct {
 	localTPM              map[string]int
 	localConc             map[string]int
 	localSpent            map[string]int64
+	localResetEvents      map[string]storage.BudgetResetEvent
 	localReservations     map[string]map[string]int64
 	localBatchSum         map[string]int64
 	localBatchHolds       map[string]localBatchHold
@@ -145,6 +165,7 @@ func NewLimiter(redisFabric *storage.RedisFabric, windowSec, concTTLSec int) *Li
 		renewDescriptorsScr:     redis.NewScript(renewDescriptorsLua),
 		windowSec:               windowSec,
 		concTTLSec:              concTTLSec,
+		quotaRecoveryMode:       QuotaRecoveryModeMultiStage,
 		enabled:                 true,
 		localRPM:                make(map[string]int),
 		localTPM:                make(map[string]int),
@@ -342,9 +363,36 @@ func (l *Limiter) checkBudgetHeadroom(ctx context.Context, idCtx *domain.Identit
 	return l.checkBudgetHeadroomWithReserve(ctx, idCtx, fallbackLocal, 0, "")
 }
 
+// SetBudgetSpendEpochRepository configures authoritative reset lookup before Redis spend operations.
+func (l *Limiter) SetBudgetSpendEpochRepository(repo storage.BudgetSpendEpochRepository) {
+	l.mu.Lock()
+	l.budgetEpochRepo = repo
+	l.mu.Unlock()
+}
+
+func (l *Limiter) budgetSpendEpochs(ctx context.Context, orgID, keyID, teamID, userID string) (storage.BudgetSpendEpochs, error) {
+	l.mu.RLock()
+	repo := l.budgetEpochRepo
+	l.mu.RUnlock()
+	if repo == nil || orgID == "" {
+		return storage.BudgetSpendEpochs{}, nil
+	}
+	return repo.GetBudgetSpendEpochs(ctx, orgID, keyID, teamID, userID)
+}
+
+func spendEpochKey(key string, epoch int64) string {
+	if epoch == 0 {
+		return key
+	}
+	return fmt.Sprintf("%s:epoch:%d", key, epoch)
+}
+
 func (l *Limiter) checkBudgetHeadroomWithReserve(ctx context.Context, idCtx *domain.IdentityContext, fallbackLocal bool, reserveMicros int64, requestID string) error {
 	if l.redis != nil && l.redis.Client() != nil {
-		keys := spendKeys(idCtx.VirtualKeyID, idCtx.TeamID, idCtx.UserID, idCtx.OrgID)
+		keys, err := l.currentSpendKeys(ctx, idCtx.VirtualKeyID, idCtx.TeamID, idCtx.UserID, idCtx.OrgID)
+		if err != nil {
+			return limiterUnavailableError()
+		}
 		argv := []any{
 			idCtx.KeyMaxBudgetMicros, idCtx.KeySpentMicros,
 			idCtx.TeamMaxBudgetMicros, idCtx.TeamSpentMicros,
@@ -562,6 +610,19 @@ func spendKeys(keyID, teamID, userID, orgID string) []string {
 	}
 }
 
+func (l *Limiter) currentSpendKeys(ctx context.Context, keyID, teamID, userID, orgID string) ([]string, error) {
+	epochs, err := l.budgetSpendEpochs(ctx, orgID, keyID, teamID, userID)
+	if err != nil {
+		return nil, err
+	}
+	keys := spendKeys(keyID, teamID, userID, orgID)
+	keys[0] = spendEpochKey(keys[0], epochs.Key)
+	keys[1] = spendEpochKey(keys[1], epochs.Team)
+	keys[2] = spendEpochKey(keys[2], epochs.User)
+	keys[3] = spendEpochKey(keys[3], epochs.Org)
+	return keys, nil
+}
+
 func (l *Limiter) acquireInternal(ctx context.Context, idCtx *domain.IdentityContext, estimatedTokens int, reserveMicros int64, requestID string) (func(int, int64), func(), *domain.RateLimitHeaderMetadata, error) {
 	return l.acquireInternalWithSettlementID(ctx, idCtx, estimatedTokens, reserveMicros, requestID, "")
 }
@@ -589,16 +650,42 @@ func (l *Limiter) acquireInternalWithSettlementID(ctx context.Context, idCtx *do
 
 	// Try Redis Atomic Lua script first if Redis is configured
 	if l.redis != nil && l.redis.Client() != nil {
-		keys := acquireKeys(idCtx, nowMin)
+		operationID := "quota-recovery-" + uuid.NewString()
+		appliedLegacyKey := quotaRecoveryReceiptKey(idCtx.OrgID, operationID, "legacy:applied")
+		keys := append(acquireKeys(idCtx, nowMin), appliedLegacyKey, quotaRecoveryReceiptKey(idCtx.OrgID, operationID, "legacy:decision"))
+		if hasBudget(idCtx) {
+			epochs, err := l.budgetSpendEpochs(ctx, idCtx.OrgID, idCtx.VirtualKeyID, idCtx.TeamID, idCtx.UserID)
+			if err != nil {
+				return nil, nil, nil, limiterUnavailableError()
+			}
+			keys[3] = spendEpochKey(keys[3], epochs.Key)
+			keys[7] = spendEpochKey(keys[7], epochs.Team)
+			keys[11] = spendEpochKey(keys[11], epochs.User)
+			keys[15] = spendEpochKey(keys[15], epochs.Org)
+		}
 		argv := []any{
 			idCtx.KeyRPMLimit, idCtx.KeyTPMLimit, idCtx.KeyMaxConcurrent, idCtx.KeyMaxBudgetMicros, idCtx.KeySpentMicros,
 			idCtx.TeamRPMLimit, idCtx.TeamTPMLimit, idCtx.TeamMaxConcurrent, idCtx.TeamMaxBudgetMicros, idCtx.TeamSpentMicros,
 			idCtx.UserRPMLimit, idCtx.UserTPMLimit, idCtx.UserMaxConcurrent, idCtx.UserMaxBudgetMicros, idCtx.UserSpentMicros,
 			idCtx.OrgRPMLimit, idCtx.OrgTPMLimit, idCtx.OrgMaxConcurrent, idCtx.OrgMaxBudgetMicros, idCtx.OrgSpentMicros,
-			estimatedTokens, l.windowSec * 2, l.concTTLSec, reserveMicros, slotID, 3600,
+			estimatedTokens, l.windowSec * 2, l.concTTLSec, reserveMicros, slotID, 3600, operationID,
 		}
 
-		res, err := l.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
+		gKeys := globalAcquireKeys(nowMin)
+		if hasGlobal {
+			gKeys = append(gKeys, globalQuotaRecoveryReceiptKey(operationID, "applied"), globalQuotaRecoveryReceiptKey(operationID, "decision"))
+		}
+		recoverySteps := legacyQuotaRecoverySteps(idCtx, estimatedTokens, slotID, operationID, keys, gKeys, hasGlobal, gRPM, gTPM, gConc)
+		journalID := ""
+		if l.quotaRecoveryMode == QuotaRecoveryModeAll || (l.quotaRecoveryMode == QuotaRecoveryModeMultiStage && hasGlobal) {
+			var recoveryErr error
+			journalID, recoveryErr = l.beginQuotaRecovery(ctx, operationID, requestID, idCtx.OrgID, recoverySteps)
+			if recoveryErr != nil {
+				return nil, nil, nil, recoveryErr
+			}
+		}
+
+		res, err := l.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
 			rCtx, cancel := l.withRedisTimeout(ctx)
 			defer cancel()
 			return l.checkScript.Run(rCtx, rdb, keys, argv...).Slice()
@@ -608,30 +695,35 @@ func (l *Limiter) acquireInternalWithSettlementID(ctx context.Context, idCtx *do
 				allowed, _ := slice[0].(int64)
 				reason, _ := slice[1].(string)
 				if allowed == 0 {
+					if completeErr := l.completeQuotaRecovery(ctx, journalID); completeErr != nil {
+						return nil, nil, nil, completeErr
+					}
 					return nil, nil, nil, parseLuaDenyError(reason, slice, now)
 				}
 				meta := parseLuaAllowMeta(slice)
 
-				gKeys := globalAcquireKeys(nowMin)
-				rollbackOrg := func() {
-					rbKeys := rollbackKeys(keys)
-					rbArgv := []any{
+				rollbackOrg := func() error {
+					rbKeys := append(rollbackKeys(keys),
+						quotaRecoveryReceiptKey(idCtx.OrgID, operationID, "legacy:applied"),
+						quotaRecoveryReceiptKey(idCtx.OrgID, operationID, "legacy:compensated"))
+					rbArgv := append([]any{
 						estimatedTokens, slotID,
 						idCtx.TeamRPMLimit, idCtx.TeamTPMLimit, idCtx.TeamMaxConcurrent,
 						idCtx.UserRPMLimit, idCtx.UserTPMLimit, idCtx.UserMaxConcurrent,
 						idCtx.OrgRPMLimit, idCtx.OrgTPMLimit, idCtx.OrgMaxConcurrent,
-					}
-					_, _ = l.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
+					}, operationID)
+					_, err := l.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
 						rCtx, cancel := l.withRedisTimeout(context.Background())
 						defer cancel()
 						return l.rollbackScr.Run(rCtx, rdb, rbKeys, rbArgv...).Result()
 					})
+					return err
 				}
 				if hasGlobal {
-					gRes, gErr := l.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
+					gRes, gErr := l.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
 						rCtx, cancel := l.withRedisTimeout(ctx)
 						defer cancel()
-						return l.checkGlobalScript.Run(rCtx, rdb, gKeys, gRPM, gTPM, gConc, estimatedTokens, l.windowSec*2, l.concTTLSec, slotID).Slice()
+						return l.checkGlobalScript.Run(rCtx, rdb, gKeys, gRPM, gTPM, gConc, estimatedTokens, l.windowSec*2, l.concTTLSec, slotID, operationID).Slice()
 					})
 					if gErr != nil {
 						rollbackOrg()
@@ -644,7 +736,11 @@ func (l *Limiter) acquireInternalWithSettlementID(ctx context.Context, idCtx *do
 						gAllowed, _ := gSlice[0].(int64)
 						gReason, _ := gSlice[1].(string)
 						if gAllowed == 0 {
-							rollbackOrg()
+							if rollbackOrg() == nil {
+								if completeErr := l.completeQuotaRecovery(ctx, journalID); completeErr != nil {
+									return nil, nil, nil, completeErr
+								}
+							}
 							return nil, nil, nil, parseLuaDenyError(gReason, gSlice, now)
 						}
 						meta = MergeRateLimitMetadata(meta, parseLuaAllowMeta(gSlice))
@@ -662,43 +758,51 @@ func (l *Limiter) acquireInternalWithSettlementID(ctx context.Context, idCtx *do
 					settledOrRolledBack.Do(func() {
 						rollbackOrg()
 						if hasGlobal {
-							_, _ = l.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
+							_, _ = l.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
 								rCtx, cancel := l.withRedisTimeout(context.Background())
 								defer cancel()
-								return l.rollbackGlobalScr.Run(rCtx, rdb, gKeys, gRPM, gTPM, gConc, estimatedTokens, slotID).Result()
+								return l.rollbackGlobalScr.Run(rCtx, rdb, append(slices.Clone(gKeys[:4]), globalQuotaRecoveryReceiptKey(operationID, "compensated")), gRPM, gTPM, gConc, estimatedTokens, slotID, operationID).Result()
 							})
 						}
 					})
 				}
+				if completeErr := l.completeQuotaRecovery(ctx, journalID); completeErr != nil {
+					rollbackAll()
+					return nil, nil, nil, completeErr
+				}
 				return func(actualTokens int, actualCostMicros int64) {
 					settledOrRolledBack.Do(func() {
 						delta := actualTokens - estimatedTokens
-						resKeys := reconcileKeys(keys)
-						settle := []any{delta, l.windowSec * 2, slotID, actualCostMicros, reserveMicros}
+						resKeys := append(reconcileKeys(keys), quotaRecoveryReceiptKey(idCtx.OrgID, operationID, "legacy:settled"))
+						settle := []any{delta, l.windowSec * 2, slotID, actualCostMicros, reserveMicros, "1"}
 						if actualTokens < 0 {
 							settle[3] = int64(-1)
 						} else if reserveMicros > 0 {
+							// Keep the reservation available to the durable spend worker unless
+							// the fast path can settle it in the committed budget epoch.
+							settle[3] = int64(-2)
 							if actualCostMicros >= 0 && settlementID != "" {
-								// Atomically swap reservation -> actual spend immediately using the
-								// exact same idempotency key that SpendWorker uses in record_spend.lua.
-								tag := orgHashTag(idCtx.OrgID)
-								resKeys = append(resKeys, fmt.Sprintf("gw:spend:applied:%s:%s", tag, settlementID))
-								settle[3] = actualCostMicros
-							} else {
-								// Legacy callers without a shared settlementID defer settlement to SpendEvent.
-								settle[3] = int64(-2)
+								settleCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+								current, err := l.currentSpendKeys(settleCtx, idCtx.VirtualKeyID, idCtx.TeamID, idCtx.UserID, idCtx.OrgID)
+								cancel()
+								if err == nil {
+									copy(resKeys[20:24], current[:4])
+									tag := orgHashTag(idCtx.OrgID)
+									resKeys = append(resKeys, fmt.Sprintf("gw:spend:applied:%s:%s", tag, settlementID))
+									settle[3] = actualCostMicros
+								}
 							}
 						}
-						_, _ = l.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
+						_, _ = l.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
 							rCtx, cancel := l.withRedisTimeout(context.Background())
 							defer cancel()
 							return l.reconcileScr.Run(rCtx, rdb, resKeys, settle...).Result()
 						})
 						if hasGlobal {
-							_, _ = l.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
+							_, _ = l.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
 								rCtx, cancel := l.withRedisTimeout(context.Background())
 								defer cancel()
-								return l.reconcileGlobalScr.Run(rCtx, rdb, []string{gKeys[2], gKeys[1]}, delta, l.windowSec*2, gTPM, gConc, slotID).Result()
+								return l.reconcileGlobalScr.Run(rCtx, rdb, []string{gKeys[2], gKeys[1], globalQuotaRecoveryReceiptKey(operationID, "settled")}, delta, l.windowSec*2, gTPM, gConc, slotID).Result()
 							})
 						}
 					})
@@ -1033,7 +1137,7 @@ func (l *Limiter) RecordSpendIncrementForUserEvent(ctx context.Context, eventID,
 	if l.redis == nil || l.redis.Client() == nil {
 		return nil
 	}
-	keys, argv := buildSpendEventArgs(SpendIncrementEvent{
+	keys, argv, err := l.buildSpendEventArgs(ctx, SpendIncrementEvent{
 		EventID:      eventID,
 		RequestID:    requestID,
 		VirtualKeyID: keyID,
@@ -1042,7 +1146,10 @@ func (l *Limiter) RecordSpendIncrementForUserEvent(ctx context.Context, eventID,
 		OrgID:        orgID,
 		CostMicros:   costMicros,
 	})
-	_, err := l.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
+	if err != nil {
+		return err
+	}
+	_, err = l.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
 		rCtx, cancel := l.withRedisTimeout(ctx)
 		defer cancel()
 		return l.spendScr.Run(rCtx, rdb, keys, argv...).Result()
@@ -1050,17 +1157,20 @@ func (l *Limiter) RecordSpendIncrementForUserEvent(ctx context.Context, eventID,
 	return err
 }
 
-func buildSpendEventArgs(ev SpendIncrementEvent) ([]string, []any) {
+func (l *Limiter) buildSpendEventArgs(ctx context.Context, ev SpendIncrementEvent) ([]string, []any, error) {
 	effectiveEventID := ev.EventID
 	if effectiveEventID == "" {
 		effectiveEventID = ev.RequestID
 	}
-	keys := spendKeys(ev.VirtualKeyID, ev.TeamID, ev.UserID, ev.OrgID)
+	keys, err := l.currentSpendKeys(ctx, ev.VirtualKeyID, ev.TeamID, ev.UserID, ev.OrgID)
+	if err != nil {
+		return nil, nil, err
+	}
 	if effectiveEventID != "" {
 		tag := orgHashTag(ev.OrgID)
 		keys = append(keys, fmt.Sprintf("gw:spend:applied:%s:%s", tag, effectiveEventID))
 	}
-	return keys, []any{ev.RequestID, ev.CostMicros, effectiveEventID}
+	return keys, []any{ev.RequestID, ev.CostMicros, effectiveEventID}, nil
 }
 
 // RecordSpendIncrementsBatch pipelines multiple spend settlement scripts over Redis
@@ -1070,7 +1180,18 @@ func (l *Limiter) RecordSpendIncrementsBatch(ctx context.Context, events []Spend
 	if len(events) == 0 || l == nil || l.redis == nil || l.redis.Client() == nil {
 		return errs
 	}
-	_, execErr := l.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
+	type spendArgs struct {
+		keys []string
+		args []any
+	}
+	calls := make([]spendArgs, len(events))
+	for i, event := range events {
+		if event.CostMicros <= 0 && event.RequestID == "" {
+			continue
+		}
+		calls[i].keys, calls[i].args, errs[i] = l.buildSpendEventArgs(ctx, event)
+	}
+	_, execErr := l.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
 		rCtx, cancel := l.withRedisTimeout(ctx)
 		defer cancel()
 		if err := l.spendScr.Load(rCtx, rdb).Err(); err != nil {
@@ -1078,12 +1199,11 @@ func (l *Limiter) RecordSpendIncrementsBatch(ctx context.Context, events []Spend
 		}
 		cmds := make([]*redis.Cmd, len(events))
 		_, pipeErr := rdb.Pipelined(rCtx, func(pipe redis.Pipeliner) error {
-			for i, ev := range events {
-				if ev.CostMicros <= 0 && ev.RequestID == "" {
+			for i, call := range calls {
+				if len(call.keys) == 0 {
 					continue
 				}
-				keys, argv := buildSpendEventArgs(ev)
-				cmds[i] = l.spendScr.EvalSha(rCtx, pipe, keys, argv...)
+				cmds[i] = l.spendScr.EvalSha(rCtx, pipe, call.keys, call.args...)
 			}
 			return nil
 		})
@@ -1093,8 +1213,8 @@ func (l *Limiter) RecordSpendIncrementsBatch(ctx context.Context, events []Spend
 			}
 			if err := cmd.Err(); err != nil {
 				if strings.Contains(err.Error(), "NOSCRIPT") {
-					keys, argv := buildSpendEventArgs(events[i])
-					errs[i] = l.spendScr.Run(rCtx, rdb, keys, argv...).Err()
+					call := calls[i]
+					errs[i] = l.spendScr.Run(rCtx, rdb, call.keys, call.args...).Err()
 					continue
 				}
 				errs[i] = err
@@ -1140,7 +1260,7 @@ func (l *Limiter) RenewReservationLease(ctx context.Context, idCtx *domain.Ident
 		userResZ, userResS, userResA,
 		orgResZ, orgResS, orgResA,
 	}
-	_, err := l.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
+	_, err := l.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
 		rCtx, cancel := l.withRedisTimeout(ctx)
 		defer cancel()
 		return l.renewScr.Run(rCtx, rdb, keys, requestID, ttlSec).Result()
@@ -1151,21 +1271,41 @@ func (l *Limiter) RenewReservationLease(ctx context.Context, idCtx *domain.Ident
 // ResetSpendCounters deletes live Redis spend counters for the given entity IDs
 // after their budget reset period rolls over.
 func (l *Limiter) ResetSpendCounters(ctx context.Context, events []storage.BudgetResetEvent) error {
-	if l == nil || l.redis == nil || l.redis.Client() == nil {
+	if l == nil || len(events) == 0 {
 		return nil
 	}
-	if len(events) == 0 {
+	for _, event := range events {
+		if event.ID == "" || event.EntityID == "" || event.OrgID == "" {
+			return fmt.Errorf("invalid budget reset event")
+		}
+		switch event.Scope {
+		case "org", "team", "user", "key":
+		default:
+			return fmt.Errorf("invalid budget reset scope %q", event.Scope)
+		}
+	}
+
+	l.localMu.Lock()
+	if l.localResetEvents == nil {
+		l.localResetEvents = make(map[string]storage.BudgetResetEvent)
+	}
+	for _, event := range events {
+		key := event.Scope + ":" + event.EntityID
+		last := l.localResetEvents[key]
+		if last.ID == event.ID || (!event.ResetAt.IsZero() && !event.ResetAt.After(last.ResetAt)) {
+			continue
+		}
+		delete(l.localSpent, key)
+		l.localResetEvents[key] = event
+	}
+	l.localMu.Unlock()
+
+	if l.redis == nil || l.redis.Client() == nil {
 		return nil
 	}
-	_, err := l.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
+	_, err := l.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
 		for _, event := range events {
-			if event.ID == "" || event.EntityID == "" || event.OrgID == "" {
-				return nil, fmt.Errorf("invalid budget reset event")
-			}
 			scope := event.Scope
-			if scope != "org" && scope != "team" && scope != "user" && scope != "key" {
-				return nil, fmt.Errorf("invalid budget reset scope %q", scope)
-			}
 			tag := orgHashTag(event.OrgID)
 			spendKey := fmt.Sprintf("gw:spend:%s:%s:%s", tag, scope, event.EntityID)
 			markerKey := fmt.Sprintf("gw:spend-reset:%s:%s:%s:%s", tag, scope, event.EntityID, event.ID)
@@ -1236,8 +1376,12 @@ func (l *Limiter) ClearEntitySpend(ctx context.Context, scope storage.EntitySpen
 	var keys []string
 	switch scope {
 	case storage.EntitySpendScopeKey:
+		epochs, err := l.budgetSpendEpochs(ctx, orgID, entityID, "", "")
+		if err != nil {
+			return err
+		}
 		keys = []string{
-			fmt.Sprintf("gw:spend:%s:key:%s", tag, entityID),
+			spendEpochKey(fmt.Sprintf("gw:spend:%s:key:%s", tag, entityID), epochs.Key),
 			fmt.Sprintf("gw:dq:%s:spend:key:%s", tag, entityID),
 		}
 		l.localMu.Lock()
@@ -1258,7 +1402,7 @@ func (l *Limiter) ClearEntitySpend(ctx context.Context, scope storage.EntitySpen
 	if len(keys) == 0 || l.redis == nil || l.redis.Client() == nil {
 		return nil
 	}
-	_, err := l.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
+	_, err := l.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
 		rCtx, cancel := l.withRedisTimeout(ctx)
 		defer cancel()
 		return rdb.Del(rCtx, keys...).Result()
@@ -1278,7 +1422,7 @@ func (l *Limiter) MarkUpstream429Throttle(ctx context.Context, orgID, keyID stri
 		cooldown = 15 * time.Second
 	}
 	k := fmt.Sprintf("gw:rl:%s:dyn_throttle:%s", orgHashTag(orgID), keyID)
-	_, _ = l.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
+	_, _ = l.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
 		rCtx, cancel := l.withRedisTimeout(ctx)
 		defer cancel()
 		return rdb.Set(rCtx, k, "1", cooldown).Result()
@@ -1291,7 +1435,7 @@ func (l *Limiter) CheckUpstream429Throttle(ctx context.Context, orgID, keyID str
 		return 0, false
 	}
 	k := fmt.Sprintf("gw:rl:%s:dyn_throttle:%s", orgHashTag(orgID), keyID)
-	res, err := l.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
+	res, err := l.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
 		rCtx, cancel := l.withRedisTimeout(ctx)
 		defer cancel()
 		return rdb.TTL(rCtx, k).Result()

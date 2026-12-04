@@ -130,6 +130,7 @@ func main() {
 			Password:   cfg.Storage.RedisPass,
 			DB:         cfg.Storage.RedisDB,
 		})
+		defer func() { _ = redisFabric.Close() }()
 	}
 
 	gw, err := server.New(cfg, repo, redisFabric, nil)

@@ -573,6 +573,8 @@ func (rm *ReliabilityManager) executeChatGroupHop(
 		return groupHopOutcome[*domain.CanonicalChatResponse]{handled: true, meta: meta, err: prioErr}
 	}
 
+	defer reconcilePriority(0)
+
 	tiers := partitionByPriority(deployments)
 	retryPolicy := rm.effectiveGroupRetryPolicy(group)
 	var groupErr error
@@ -729,6 +731,7 @@ func (rm *ReliabilityManager) executeChatTierSequential(
 		hasUntriedSibling := len(filterOutDepIDs(filterUntried(tierDeployments, triedDepIDs), trippedDepIDs)) > 0
 		relSlot, slotOK := rm.acquireDeploymentSlot(ctx, dep, requestPriorityRank(idCtx, hopReq), !hasUntriedSibling)
 		if !slotOK {
+			reconcilePTU(0)
 			satErr := saturationGatewayError()
 			*lastErr = satErr
 			*groupErr = satErr
@@ -770,6 +773,7 @@ func (rm *ReliabilityManager) executeChatTierSequential(
 			return groupHopOutcome[*domain.CanonicalChatResponse]{handled: true, result: resp, meta: meta}
 		}
 
+		reconcilePTU(0)
 		rm.loadBalancer.OnRequestFailure(dep.ID, depLatency, isTimeoutErr(callErr), estTokens, estOut)
 		if rm.collector != nil {
 			rm.collector.RecordDeploymentAttempt(dep.ID, dep.DeploymentName, string(dep.GlobalModel.Provider), dep.GlobalModel.ModelName, depLatency, true)
@@ -1400,6 +1404,8 @@ func (rm *ReliabilityManager) executeStreamGroupHop(
 		return rm.streamErrorOutcome(state, meta, orgID, decision, start, prioErr)
 	}
 
+	defer reconcilePriority(0)
+
 	tiers := partitionByPriority(deployments)
 	retryPolicy := rm.effectiveGroupRetryPolicy(group)
 	var groupErr error
@@ -1611,6 +1617,7 @@ func (rm *ReliabilityManager) executeStreamTierSequential(
 		hasUntriedSibling := len(filterOutDepIDs(filterUntried(tierDeployments, triedDepIDs), trippedDepIDs)) > 0
 		relSlot, slotOK := rm.acquireDeploymentSlot(ctx, dep, requestPriorityRank(idCtx, attemptReq), !hasUntriedSibling)
 		if !slotOK {
+			reconcilePTU(0)
 			satErr := saturationGatewayError()
 			state.lastErr = satErr
 			*groupErr = satErr
@@ -1715,6 +1722,8 @@ func (rm *ReliabilityManager) executeStreamTierSequential(
 
 		rm.loadBalancer.OnRequestFailure(dep.ID, depLatency, isTimeoutErr(callErr), estTokens, estOut)
 		appendFallbackError(meta, group.Alias, dep.ID, callErr)
+
+		reconcilePTU(effectiveStreamAttemptUsage(usage, chunkUsageThisAttempt).TotalTokens)
 
 		if clientChunkErr != nil {
 			rm.releaseUnusedProbes(ctx, allDeployments, []*domain.Deployment{dep})

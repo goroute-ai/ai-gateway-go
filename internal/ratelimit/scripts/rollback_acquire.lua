@@ -12,6 +12,16 @@
 -- ARGV[6]: limit_user_rpm, ARGV[7]: limit_user_tpm, ARGV[8]: limit_user_conc
 -- ARGV[9]: limit_org_rpm,  ARGV[10]: limit_org_tpm, ARGV[11]: limit_org_conc
 
+local operation_id = ARGV[#ARGV] or ""
+local compensated_key = KEYS[#KEYS] or ""
+local applied_key = KEYS[#KEYS - 1] or ""
+if operation_id ~= "" and compensated_key ~= "" and redis.call("GET", compensated_key) == operation_id then
+    return 2
+end
+if operation_id ~= "" and applied_key ~= "" and redis.call("GET", applied_key) ~= operation_id then
+    return 3
+end
+
 local est_tokens = tonumber(ARGV[1]) or 1
 local request_id = ARGV[2] or ""
 
@@ -65,6 +75,10 @@ if request_id ~= "" then
             end
         end
     end
+end
+
+if operation_id ~= "" and compensated_key ~= "" then
+    redis.call("SET", compensated_key, operation_id, "PX", 86400000)
 end
 
 return 1

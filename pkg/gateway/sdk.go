@@ -613,8 +613,7 @@ func New(opts ...Option) (*Client, error) {
 			return nil, redisErr
 		}
 		if redisFabric != nil && redisFabric.Client() != nil {
-			rdb := redisFabric.Client()
-			closeFns = append(closeFns, func() { _ = rdb.Close() })
+			closeFns = append(closeFns, func() { _ = redisFabric.Close() })
 		}
 	}
 

@@ -304,6 +304,7 @@ router:
   debug_routing_headers: false       # Allow opt-in redacted X-Gateway-Fallback-Errors when caller sends X-Gateway-Debug-Routing: true
 
 rate_limit:
+  quota_recovery_mode: "multi_stage" # Durable compensation for multi-stage admission. Also supports "all" and "off".
   enabled: true
   fallback_to_local_on_outage: false # Degrade to in-memory rate-limit/budget tracking if Redis is unreachable (default false = fail-closed; env: GATEWAY_RATE_LIMIT_FALLBACK_TO_LOCAL_ON_OUTAGE)
   window_seconds: 60

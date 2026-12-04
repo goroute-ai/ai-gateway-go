@@ -439,7 +439,7 @@ func (rm *ReliabilityManager) acquireDynamicPriorityCapacityWithSignals(
 	if rm.loadBalancer != nil {
 		usedRPM, usedTPM, capRPM, capTPM = rm.loadBalancer.AggregateWindowUsageWithSignals(deployments, snap, time.Now())
 	}
-	if _, err := dpl.Admit(ctx, PriorityCapacityRequest{
+	allowance, err := dpl.Admit(ctx, PriorityCapacityRequest{
 		OrgID:           orgID,
 		Model:           model,
 		CallerID:        callerID,
@@ -452,12 +452,14 @@ func (rm *ReliabilityManager) acquireDynamicPriorityCapacityWithSignals(
 		UsedTPM:         usedTPM,
 		EstimatedTokens: estTokens,
 		KnownClasses:    known,
-	}); err != nil {
+	})
+	if err != nil {
 		return nil, err
 	}
-	return func(actualTokens int) {
-		dpl.ReconcileTokens(ctx, orgID, model, callerID, estTokens, actualTokens)
-	}, nil
+	if allowance.settleTokens == nil {
+		return func(int) {}, nil
+	}
+	return allowance.settleTokens, nil
 }
 
 func (rm *ReliabilityManager) acquireDeploymentPTU(
@@ -474,12 +476,10 @@ func (rm *ReliabilityManager) acquireDeploymentPTU(
 	if err != nil {
 		return nil, err
 	}
-	if res == nil || !res.HasShare {
+	if res == nil || res.settleTokens == nil {
 		return func(int) {}, nil
 	}
-	return func(actualTokens int) {
-		dpl.ReconcilePTUShare(ctx, idCtx.OrgID, dep.ID, idCtx.TeamID, estTokens, actualTokens)
-	}, nil
+	return res.settleTokens, nil
 }
 
 func (rm *ReliabilityManager) tracerFor(ctx context.Context) trace.Tracer {
@@ -1759,7 +1759,7 @@ func (rm *ReliabilityManager) IsInCooldown(ctx context.Context, depID string) bo
 func (rm *ReliabilityManager) allowDeploymentRequest(ctx context.Context, depID string) (bool, string) {
 	if rm.redis != nil && rm.redis.Client() != nil {
 		token := uuid.NewString()
-		res, err := rm.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
+		res, err := rm.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
 			return allowCircuitProbeScript.Run(ctx, rdb, circuitKeys(depID), token, circuitProbeLeaseTTL.Milliseconds()).Int64()
 		})
 		if err == nil {
@@ -2018,7 +2018,7 @@ func (rm *ReliabilityManager) recordFailureWithDuration(ctx context.Context, dep
 	}
 
 	if rm.redis != nil && rm.redis.Client() != nil {
-		res, err := rm.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
+		res, err := rm.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
 			return recordCircuitFailureScript.Run(ctx, rdb, circuitKeys(depID), threshold, windowMs, cooldownDur.Milliseconds(), dep.CircuitProbeToken).Int64()
 		})
 		if err == nil {
@@ -2108,7 +2108,7 @@ func (rm *ReliabilityManager) tripCooldownDuration(ctx context.Context, depID st
 	rm.mu.Unlock()
 
 	if rm.redis != nil && rm.redis.Client() != nil {
-		_, _ = rm.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
+		_, _ = rm.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
 			return tripCircuitScript.Run(ctx, rdb, circuitKeys(depID), dur.Milliseconds()).Result()
 		})
 	}
@@ -2146,7 +2146,7 @@ func (rm *ReliabilityManager) recordSuccess(ctx context.Context, dep *domain.Dep
 	rm.mu.Unlock()
 
 	if rm.redis != nil && rm.redis.Client() != nil {
-		_, _ = rm.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
+		_, _ = rm.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
 			if dep.CircuitProbeToken != "" {
 				return closeCircuitScript.Run(ctx, rdb, circuitKeys(depID), dep.CircuitProbeToken).Result()
 			}
@@ -2160,7 +2160,7 @@ func (rm *ReliabilityManager) releaseHalfOpenProbe(ctx context.Context, depID, p
 		return
 	}
 	if rm.redis != nil && rm.redis.Client() != nil {
-		_, _ = rm.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
+		_, _ = rm.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
 			return rdb.Eval(ctx, "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) else return 0 end", []string{circuitProbeKey(depID)}, probeToken).Result()
 		})
 	}
@@ -2179,7 +2179,7 @@ func (rm *ReliabilityManager) reopenHalfOpenDuration(ctx context.Context, depID,
 	if dur <= 0 {
 		dur = rm.cfg.DefaultCooldown
 	}
-	_, _ = rm.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
+	_, _ = rm.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
 		return reopenHalfOpenScript.Run(ctx, rdb, circuitKeys(depID), dur.Milliseconds(), probeToken).Result()
 	})
 }

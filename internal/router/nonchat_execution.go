@@ -311,6 +311,7 @@ func executeNonChat[T any](
 				hasUntriedSibling := len(filterOutDepIDs(filterUntried(tierDeployments, triedDepIDs), trippedDepIDs)) > 0
 				relSlot, slotOK := rm.acquireDeploymentSlot(ctx, dep, prioRank, !hasUntriedSibling)
 				if !slotOK {
+					reconcilePTU(0)
 					satErr := saturationGatewayError()
 					lastErr = satErr
 					groupErr = satErr
@@ -415,8 +416,9 @@ func executeNonChat[T any](
 					rm.collector.RecordDeploymentAttempt(dep.ID, dep.DeploymentName, string(dep.GlobalModel.Provider), dep.GlobalModel.ModelName, depLatency, true)
 				}
 
+				reconcilePTU(0)
+
 				if spec.NonIdempotentNoRetryTransport && !canSafelyRetryNonIdempotent(ctx, callErr, adp, spec.Operation, spec.IdempotencyKey) {
-					reconcilePTU(0)
 					reconcilePriority(0)
 					rm.recordNonIdempotentFailure(ctx, dep, group, activeTotal, callErr)
 					appendFallbackError(meta, group.Alias, dep.ID, callErr)
@@ -451,6 +453,7 @@ func executeNonChat[T any](
 			}
 		}
 
+		reconcilePriority(0)
 		rm.releaseUnusedProbes(ctx, deployments, nil)
 		if isPrioritySaturationErr(groupErr) {
 			if !rm.cfg.FallbackOnSaturation {

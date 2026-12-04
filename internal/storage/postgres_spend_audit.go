@@ -906,6 +906,30 @@ func (p *PostgresRepository) ResetExpiredBudgetsWithIDs(ctx context.Context, now
 	return res, nil
 }
 
+// GetBudgetSpendEpochs returns the last committed reset for each requested scope.
+func (p *PostgresRepository) GetBudgetSpendEpochs(ctx context.Context, orgID, keyID, teamID, userID string) (BudgetSpendEpochs, error) {
+	if p.pool == nil {
+		return p.mem.GetBudgetSpendEpochs(ctx, orgID, keyID, teamID, userID)
+	}
+	const query = `
+		SELECT COALESCE(MAX(epoch) FILTER (WHERE requested.scope = 'key'), 0),
+		       COALESCE(MAX(epoch) FILTER (WHERE requested.scope = 'team'), 0),
+		       COALESCE(MAX(epoch) FILTER (WHERE requested.scope = 'user'), 0),
+		       COALESCE(MAX(epoch) FILTER (WHERE requested.scope = 'org'), 0)
+		FROM (VALUES ('key', $2::text), ('team', $3::text), ('user', $4::text), ('org', $1::text)) AS requested(scope, entity_id)
+		LEFT JOIN LATERAL (
+		    SELECT FLOOR(EXTRACT(EPOCH FROM reset_at))::bigint AS epoch
+		    FROM budget_reset_outbox
+		    WHERE org_id = $1 AND scope = requested.scope AND entity_id = requested.entity_id
+		    ORDER BY reset_at DESC LIMIT 1
+		) AS latest ON true`
+	var epochs BudgetSpendEpochs
+	if err := p.pool.QueryRow(ctx, query, orgID, keyID, teamID, userID).Scan(&epochs.Key, &epochs.Team, &epochs.User, &epochs.Org); err != nil {
+		return BudgetSpendEpochs{}, fmt.Errorf("read budget spend epochs: %w", err)
+	}
+	return epochs, nil
+}
+
 func (p *PostgresRepository) ListPendingBudgetResets(ctx context.Context, limit int) ([]BudgetResetEvent, error) {
 	if limit <= 0 {
 		limit = 250
