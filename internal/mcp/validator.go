@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"mime"
 	"net/http"
 	"strings"
 
@@ -161,14 +162,29 @@ func CompareNumericValues(a, b string) bool {
 }
 
 // ValidateHTTPRequest validates incoming HTTP transport level constraints for MCP:
-// Returns HTTP status code and error if invalid (405 Method Not Allowed, 406 Not Acceptable, 403 Forbidden).
+// Returns HTTP status code and error if invalid (405 Method Not Allowed, 415 Unsupported Media Type,
+// 406 Not Acceptable, 403 Forbidden).
 func ValidateHTTPRequest(r *http.Request, allowedOrigins []string) (int, error) {
 	// 1. Method check: POST is required for MCP Streamable HTTP RPC
 	if r.Method != http.MethodPost {
 		return http.StatusMethodNotAllowed, fmt.Errorf("method %s not allowed: MCP Streamable HTTP requires POST", r.Method)
 	}
 
-	// 2. Accept header check
+	// 2. Content-Type check: require application/json or application/mcp+json
+	rawCT := strings.TrimSpace(r.Header.Get("Content-Type"))
+	if rawCT == "" {
+		return http.StatusUnsupportedMediaType, errors.New("content-type header is required: expected application/json or application/mcp+json")
+	}
+	mediaType, _, err := mime.ParseMediaType(rawCT)
+	if err != nil {
+		return http.StatusUnsupportedMediaType, fmt.Errorf("invalid content-type header %q: expected application/json or application/mcp+json", rawCT)
+	}
+	mediaType = strings.ToLower(strings.TrimSpace(mediaType))
+	if mediaType != "application/json" && mediaType != "application/mcp+json" {
+		return http.StatusUnsupportedMediaType, fmt.Errorf("unsupported content-type %q: expected application/json or application/mcp+json", mediaType)
+	}
+
+	// 3. Accept header check
 	accept := r.Header.Get("Accept")
 	if accept != "" {
 		accept = strings.ToLower(accept)
@@ -180,12 +196,19 @@ func ValidateHTTPRequest(r *http.Request, allowedOrigins []string) (int, error) 
 		}
 	}
 
-	// 3. Origin check (CORS / CSRF protection)
-	origin := r.Header.Get("Origin")
-	if origin != "" && len(allowedOrigins) > 0 {
+	// 4. Origin check (fail closed when browser Origin header is present)
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin != "" {
+		if strings.EqualFold(origin, "null") {
+			return http.StatusForbidden, fmt.Errorf("origin %q not allowed", origin)
+		}
+		if len(allowedOrigins) == 0 {
+			return http.StatusForbidden, fmt.Errorf("origin %q not allowed: no allowed origins configured", origin)
+		}
 		matched := false
 		for _, allowed := range allowedOrigins {
-			if allowed == "*" || strings.EqualFold(origin, allowed) {
+			a := strings.TrimSpace(allowed)
+			if a == "*" || strings.EqualFold(origin, a) {
 				matched = true
 				break
 			}

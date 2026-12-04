@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"maps"
 	"math/big"
 	"net/http"
 	"net/url"
@@ -61,24 +62,48 @@ func (r *AuthResolver) ResolveStrategy(
 	userCred *domain.MCPUserCredential,
 	clientHeaders http.Header,
 ) (upstream.Strategy, map[string]string) {
-	extraHeaders := make(map[string]string)
+	staticHeaders := make(map[string]string, len(server.StaticHeaders))
+	staticHeaderCanon := make(map[string]struct{}, len(server.StaticHeaders))
 
-	// 1. Process server static headers
+	// 1. Process server static headers (authoritative; never overridable by callers).
 	for k, v := range server.StaticHeaders {
-		extraHeaders[k] = v
+		staticHeaders[k] = v
+		staticHeaderCanon[http.CanonicalHeaderKey(strings.TrimSpace(k))] = struct{}{}
 	}
 
-	// 2. Process x-mcp-{slug}-{header} overrides from client
-	slugPrefix := "x-mcp-" + strings.ToLower(server.Slug) + "-"
-	for k, v := range clientHeaders {
-		lower := strings.ToLower(k)
-		// Mask / filter out debug headers
-		if strings.HasPrefix(lower, "x-mcp-debug-") {
+	// 2. Process x-mcp-{slug}-{header} overrides strictly against server.AllowedClientHeaders.
+	extraHeaders := make(map[string]string, len(staticHeaders))
+	maps.Copy(extraHeaders, staticHeaders)
+	allowedClientCanon := make(map[string]struct{}, len(server.AllowedClientHeaders))
+	for _, h := range server.AllowedClientHeaders {
+		if IsForbiddenClientMCPHeader(h) {
 			continue
 		}
-		if strings.HasPrefix(lower, slugPrefix) && len(v) > 0 {
-			targetHeader := k[len(slugPrefix):]
-			extraHeaders[targetHeader] = v[0]
+		allowedClientCanon[http.CanonicalHeaderKey(strings.TrimSpace(h))] = struct{}{}
+	}
+	if len(allowedClientCanon) > 0 && len(clientHeaders) > 0 {
+		slugPrefix := "x-mcp-" + strings.ToLower(server.Slug) + "-"
+		for k, v := range clientHeaders {
+			lower := strings.ToLower(k)
+			if !strings.HasPrefix(lower, slugPrefix) || len(v) == 0 {
+				continue
+			}
+			targetHeader := strings.TrimSpace(k[len(slugPrefix):])
+			if targetHeader == "" || IsForbiddenClientMCPHeader(targetHeader) {
+				continue
+			}
+			canon := http.CanonicalHeaderKey(targetHeader)
+			if _, ok := allowedClientCanon[canon]; !ok {
+				continue
+			}
+			if _, collidesStatic := staticHeaderCanon[canon]; collidesStatic {
+				continue
+			}
+			val := v[0]
+			if containsHeaderControlChars(val) {
+				continue
+			}
+			extraHeaders[canon] = val
 		}
 	}
 
@@ -90,7 +115,11 @@ func (r *AuthResolver) ResolveStrategy(
 				err:      errors.New("mcp byok auth: vault not configured"),
 			}, extraHeaders
 		}
-		decrypted, err := r.vault.DecryptString(userCred.EncryptedToken, userCred.EncryptedDEK)
+		decrypted, err := r.vault.DecryptStringWithAAD(
+			userCred.EncryptedToken,
+			userCred.EncryptedDEK,
+			auth.BuildVaultAAD("mcp_user_credentials", "encrypted_token", userCred.OrgID, userCred.ID),
+		)
 		if err != nil {
 			return &failingStrategy{
 				authType: "byok",
@@ -98,7 +127,7 @@ func (r *AuthResolver) ResolveStrategy(
 			}, extraHeaders
 		}
 		if decrypted != "" {
-			return upstream.NewStaticStrategy("Authorization", decrypted, extraHeaders), extraHeaders
+			return upstream.NewStaticStrategy("Authorization", decrypted, staticHeaders), extraHeaders
 		}
 		return &failingStrategy{
 			authType: "byok",
@@ -115,7 +144,11 @@ func (r *AuthResolver) ResolveStrategy(
 		if r.vault == nil {
 			secretDecryptErr = fmt.Errorf("mcp auth %q: vault not configured", server.AuthType)
 		} else {
-			decrypted, err := r.vault.DecryptString(server.EncryptedAuthSecret, server.EncryptedAuthDEK)
+			decrypted, err := r.vault.DecryptStringWithAAD(
+				server.EncryptedAuthSecret,
+				server.EncryptedAuthDEK,
+				auth.BuildVaultAAD("mcp_servers", "encrypted_auth_secret", server.OrgID, server.ID),
+			)
 			if err != nil {
 				secretDecryptErr = fmt.Errorf("mcp auth %q: decrypt server secret: %w", server.AuthType, err)
 			} else {
@@ -135,7 +168,7 @@ func (r *AuthResolver) ResolveStrategy(
 				err:      errors.New("mcp static auth: auth_secret or static authentication header is required"),
 			}, extraHeaders
 		}
-		return upstream.NewStaticStrategy("Authorization", secret, extraHeaders), extraHeaders
+		return upstream.NewStaticStrategy("Authorization", secret, staticHeaders), extraHeaders
 	case "oauth2":
 		if secretDecryptErr != nil {
 			return &failingStrategy{authType: "oauth2", err: secretDecryptErr}, extraHeaders
@@ -205,7 +238,7 @@ func (r *AuthResolver) ResolveStrategy(
 		}
 		return s, extraHeaders
 	case "", "none":
-		return upstream.NewNoAuthStrategy(extraHeaders), extraHeaders
+		return upstream.NewNoAuthStrategy(staticHeaders), extraHeaders
 	default:
 		return &failingStrategy{authType: server.AuthType, err: fmt.Errorf("unsupported mcp auth_type %q", server.AuthType)}, extraHeaders
 	}
@@ -1035,14 +1068,6 @@ func extractIncomingBearerToken(req *http.Request, authCtx *upstream.UpstreamAut
 	if authCtx != nil && strings.TrimSpace(authCtx.DelegatedToken) != "" {
 		return authCtx.DelegatedToken
 	}
-	if authCtx != nil && len(authCtx.ExtraHeaders) > 0 {
-		for k, v := range authCtx.ExtraHeaders {
-			lk := strings.ToLower(k)
-			if (lk == "x-goroute-end-user-token" || lk == "x-end-user-token") && strings.TrimSpace(v) != "" {
-				return v
-			}
-		}
-	}
 	if req != nil {
 		for _, hdr := range []string{"X-GoRoute-End-User-Token", "X-End-User-Token"} {
 			if val := strings.TrimSpace(req.Header.Get(hdr)); val != "" {
@@ -1164,16 +1189,9 @@ func resolveEndUserSub(source string, verifiedClaims map[string]any, authCtx *up
 	}
 }
 
-func resolveEndUserEmail(defaultEmail string, verifiedClaims map[string]any, authCtx *upstream.UpstreamAuthContext) string {
+func resolveEndUserEmail(defaultEmail string, verifiedClaims map[string]any, _ *upstream.UpstreamAuthContext) string {
 	if email, ok := verifiedClaims["email"].(string); ok && strings.TrimSpace(email) != "" {
 		return strings.TrimSpace(email)
-	}
-	if authCtx != nil {
-		for k, v := range authCtx.ExtraHeaders {
-			if strings.EqualFold(k, "X-GoRoute-User-Email") && strings.TrimSpace(v) != "" {
-				return strings.TrimSpace(v)
-			}
-		}
 	}
 	return strings.TrimSpace(defaultEmail)
 }

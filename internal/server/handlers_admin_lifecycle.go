@@ -790,6 +790,9 @@ func (s *GatewayServer) handleAdminUpdateUser(w http.ResponseWriter, r *http.Req
 	}
 
 	if err := s.repo.UpdateUser(r.Context(), &updated); err != nil {
+		if writeConflictIfAny(w, err, "user_already_exists", "A user with the specified email or identity already exists") {
+			return
+		}
 		domain.WriteHTTPError(w, err)
 		return
 	}
@@ -1253,6 +1256,15 @@ func (s *GatewayServer) applyVirtualKeyAccessAndLimitsPatch(
 		updated.CanImpersonate = *req.CanImpersonate
 	}
 	if req.IsActive != nil {
+		if *req.IsActive && (!updated.IsActive || updated.RevokedAt != nil) && op != nil && op.Role == domain.OperatorRoleTeamAdmin {
+			domain.WriteHTTPError(w, &domain.GatewayError{
+				StatusCode: http.StatusForbidden,
+				Type:       domain.ErrorTypePermission,
+				Code:       "insufficient_permissions",
+				Message:    "team_admin cannot unblock or reactivate a revoked virtual key; org_admin or platform_admin is required",
+			})
+			return false
+		}
 		updated.IsActive = *req.IsActive
 		if !*req.IsActive {
 			if updated.RevokedAt == nil {

@@ -186,6 +186,7 @@ paths:
                 endpoint_url: {type: string, format: uri}
                 auth_type: {type: string, enum: ['none', 'static', 'byok']}
                 auth_secret: {type: string}
+                allowed_client_headers: {type: array, items: {type: string}}
       responses:
         '201':
           description: MCP Server registered successfully

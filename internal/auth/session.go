@@ -90,8 +90,13 @@ func (m *SessionManager) SetVault(v *Vault) {
 	m.mu.Unlock()
 }
 
-// ReWrapLocalSessions re-wraps encrypted OIDC id_token_hint DEKs held in the
-// fallback localSessions map so in-memory sessions survive master KEK rotation.
+func operatorSessionIDTokenAAD(orgID, sessionID string) []byte {
+	return BuildVaultAAD("operator_sessions", "encrypted_id_token", orgID, sessionID)
+}
+
+// ReWrapLocalSessions re-wraps encrypted OIDC id_token_hint envelopes held in the
+// fallback localSessions map so in-memory sessions survive master KEK rotation
+// and upgrade legacy nil-AAD ciphertexts to canonical AAD.
 func (m *SessionManager) ReWrapLocalSessions(oldVault, newVault *Vault) (int, error) {
 	if m == nil || oldVault == nil || newVault == nil {
 		return 0, nil
@@ -101,19 +106,25 @@ func (m *SessionManager) ReWrapLocalSessions(oldVault, newVault *Vault) (int, er
 	if len(m.localSessions) == 0 {
 		return 0, nil
 	}
-	updated := make(map[string]string, len(m.localSessions))
+	type rotatedPair struct {
+		cipher string
+		dek    string
+	}
+	updated := make(map[string]rotatedPair, len(m.localSessions))
 	for id, sess := range m.localSessions {
 		if sess == nil || strings.TrimSpace(sess.EncryptedIDTokenDEK) == "" {
 			continue
 		}
-		newDEK, err := oldVault.ReWrapString(sess.EncryptedIDTokenDEK, newVault)
+		aad := operatorSessionIDTokenAAD(sess.OrgID, sess.ID)
+		newCipher, newDEK, err := oldVault.ReWrapStringWithAAD(sess.EncryptedIDToken, sess.EncryptedIDTokenDEK, aad, newVault)
 		if err != nil {
 			return 0, fmt.Errorf("re-wrap local operator session %s DEK: %w", id, err)
 		}
-		updated[id] = newDEK
+		updated[id] = rotatedPair{cipher: newCipher, dek: newDEK}
 	}
-	for id, newDEK := range updated {
-		m.localSessions[id].EncryptedIDTokenDEK = newDEK
+	for id, pair := range updated {
+		m.localSessions[id].EncryptedIDToken = pair.cipher
+		m.localSessions[id].EncryptedIDTokenDEK = pair.dek
 	}
 	return len(updated), nil
 }
@@ -278,7 +289,7 @@ func (m *SessionManager) issueSessionInternal(ctx context.Context, userID, orgID
 	vault := m.vault
 	m.mu.RUnlock()
 	if rawIDToken != "" && vault != nil {
-		if ct, dek, encErr := vault.EncryptString(rawIDToken); encErr == nil {
+		if ct, dek, encErr := vault.EncryptStringWithAAD(rawIDToken, operatorSessionIDTokenAAD(orgID, jti)); encErr == nil {
 			encIDToken = ct
 			encIDTokenDEK = dek
 		}
@@ -508,7 +519,7 @@ func (m *SessionManager) DecryptIDTokenHint(sess *domain.OperatorSession) string
 	if vault == nil {
 		return ""
 	}
-	raw, err := vault.DecryptString(sess.EncryptedIDToken, sess.EncryptedIDTokenDEK)
+	raw, err := vault.DecryptStringWithAAD(sess.EncryptedIDToken, sess.EncryptedIDTokenDEK, operatorSessionIDTokenAAD(sess.OrgID, sess.ID))
 	if err != nil {
 		return ""
 	}

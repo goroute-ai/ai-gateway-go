@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"strings"
@@ -69,12 +70,29 @@ func (p SpecProfile) SupportsMethod(method string) bool {
 	return false
 }
 
-// ParseAndValidateBody parses single or batched JSON-RPC payloads and validates transport/header rules for this release.
+// DefaultMaxBatchSize caps JSON-RPC batch arrays accepted on MCP HTTP endpoints.
+const DefaultMaxBatchSize = 50
+
+// ParseAndValidateBody parses single or batched JSON-RPC payloads using DefaultMaxBatchSize.
 func (p SpecProfile) ParseAndValidateBody(
 	r *http.Request,
 	body []byte,
 	strictSchema bool,
 ) ([]ParsedRPCMessage, bool, *JSONRPCError) {
+	return p.ParseAndValidateBodyWithLimit(r, body, strictSchema, DefaultMaxBatchSize)
+}
+
+// ParseAndValidateBodyWithLimit parses single or batched JSON-RPC payloads enforcing maxBatchSize
+// in a streaming fashion before decoding unbounded arrays.
+func (p SpecProfile) ParseAndValidateBodyWithLimit(
+	r *http.Request,
+	body []byte,
+	strictSchema bool,
+	maxBatchSize int,
+) ([]ParsedRPCMessage, bool, *JSONRPCError) {
+	if maxBatchSize <= 0 {
+		maxBatchSize = DefaultMaxBatchSize
+	}
 	trimmed := bytes.TrimSpace(body)
 	if len(trimmed) == 0 {
 		return nil, false, &JSONRPCError{
@@ -90,26 +108,54 @@ func (p SpecProfile) ParseAndValidateBody(
 				Message: fmt.Sprintf("JSON-RPC batching is not supported in MCP specification %s", p.info.Version),
 			}
 		}
-		var rawItems []json.RawMessage
-		if err := json.Unmarshal(trimmed, &rawItems); err != nil {
+		dec := json.NewDecoder(bytes.NewReader(trimmed))
+		tok, err := dec.Token()
+		if err != nil || tok != json.Delim('[') {
 			return nil, true, &JSONRPCError{
 				Code:    CodeParseError,
 				Message: fmt.Sprintf("invalid JSON-RPC batch array: %v", err),
 			}
 		}
-		if len(rawItems) == 0 {
-			return nil, true, &JSONRPCError{
-				Code:    CodeInvalidRequest,
-				Message: "empty JSON-RPC batch array",
+		msgs := make([]ParsedRPCMessage, 0, min(maxBatchSize, 16))
+		for dec.More() {
+			if len(msgs) >= maxBatchSize {
+				return nil, true, &JSONRPCError{
+					Code:    CodeInvalidRequest,
+					Message: fmt.Sprintf("JSON-RPC batch size exceeds maximum allowed limit of %d", maxBatchSize),
+				}
 			}
-		}
-		msgs := make([]ParsedRPCMessage, 0, len(rawItems))
-		for _, item := range rawItems {
+			var item json.RawMessage
+			if err := dec.Decode(&item); err != nil {
+				return nil, true, &JSONRPCError{
+					Code:    CodeParseError,
+					Message: fmt.Sprintf("invalid JSON-RPC batch array: %v", err),
+				}
+			}
 			parsed, rpcErr := p.parseSingleMessage(r, item, strictSchema)
 			if rpcErr != nil {
 				return nil, true, rpcErr
 			}
 			msgs = append(msgs, parsed)
+		}
+		endTok, err := dec.Token()
+		if err != nil || endTok != json.Delim(']') {
+			return nil, true, &JSONRPCError{
+				Code:    CodeParseError,
+				Message: fmt.Sprintf("invalid JSON-RPC batch array: %v", err),
+			}
+		}
+		var trailing any
+		if err := dec.Decode(&trailing); err != io.EOF {
+			return nil, true, &JSONRPCError{
+				Code:    CodeParseError,
+				Message: "unexpected trailing tokens after JSON-RPC batch array",
+			}
+		}
+		if len(msgs) == 0 {
+			return nil, true, &JSONRPCError{
+				Code:    CodeInvalidRequest,
+				Message: "empty JSON-RPC batch array",
+			}
 		}
 		return msgs, true, nil
 	}

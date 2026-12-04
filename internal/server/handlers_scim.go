@@ -31,14 +31,77 @@ type scimContextKey int
 const scimOrgContextKey scimContextKey = 1
 
 type scimScope struct {
-	OrgID string
+	OrgID        string
+	CallerUserID string
+}
+
+func scimScopeFromContext(ctx context.Context) scimScope {
+	if s, ok := ctx.Value(scimOrgContextKey).(scimScope); ok {
+		return s
+	}
+	return scimScope{}
 }
 
 func scimOrgFromContext(ctx context.Context) string {
-	if s, ok := ctx.Value(scimOrgContextKey).(scimScope); ok {
-		return s.OrgID
+	return scimScopeFromContext(ctx).OrgID
+}
+
+func isSCIMSelfTarget(ctx context.Context, target *domain.User) bool {
+	if target == nil {
+		return false
 	}
-	return ""
+	scope := scimScopeFromContext(ctx)
+	if scope.CallerUserID != "" && scope.CallerUserID == target.ID {
+		return true
+	}
+	op := auth.OperatorFromContext(ctx)
+	if op == nil || op.AuthMethod == "master_key" || strings.TrimSpace(op.ActorID) == "" {
+		return false
+	}
+	actor := strings.TrimSpace(op.ActorID)
+	return actor == target.ID || (target.Email != "" && strings.EqualFold(actor, target.Email))
+}
+
+func scimOperatorRoleRank(role domain.OperatorRole) int {
+	switch role {
+	case domain.OperatorRolePlatformAdmin:
+		return 50
+	case domain.OperatorRoleOrgAdmin:
+		return 40
+	case domain.OperatorRoleTeamAdmin:
+		return 30
+	case domain.OperatorRole(domain.RoleServiceAccount):
+		return 25
+	case domain.OperatorRole(domain.RoleDeveloper):
+		return 20
+	case domain.OperatorRoleOrgViewer:
+		return 15
+	case domain.OperatorRole(domain.RoleViewer):
+		return 10
+	default:
+		return 0
+	}
+}
+
+func scimUserRoleRank(role domain.Role) int {
+	switch role {
+	case domain.RolePlatformAdmin:
+		return 50
+	case domain.RoleOrgAdmin:
+		return 40
+	case domain.RoleTeamAdmin:
+		return 30
+	case domain.RoleServiceAccount:
+		return 25
+	case domain.RoleDeveloper:
+		return 20
+	case domain.RoleOrgViewer:
+		return 15
+	case domain.RoleViewer:
+		return 10
+	default:
+		return 0
+	}
 }
 
 func writeSCIMJSON(w http.ResponseWriter, status int, payload any) {
@@ -223,6 +286,7 @@ func (s *GatewayServer) scimAuthMiddleware(next http.Handler) http.Handler {
 				return
 			}
 
+			strictSCIMRoles := s.cfg == nil || s.cfg.Security.IsStrictSCIMRoles()
 			isPrivilegedAdmin := idCtx.Role == domain.RoleOrgAdmin || idCtx.Role == domain.RolePlatformAdmin
 			hasExplicitSCIMScope := hasSCIMEndpointPattern(idCtx.AllowedEndpoints) && idCtx.TeamID == ""
 			endpointAllowed := s.rbac == nil || s.rbac.AuthorizeEndpoint(idCtx, r.URL.Path) == nil
@@ -230,8 +294,29 @@ func (s *GatewayServer) scimAuthMiddleware(next http.Handler) http.Handler {
 			managementAdmin := isPrivilegedAdmin && idCtx.KeyType == domain.KeyTypeManagement &&
 				auth.MatchAllowedEndpoints(idCtx.AllowedEndpoints, "/admin/v1/*")
 
-			if !((hasExplicitSCIMScope && endpointAllowed) || (isPrivilegedAdmin && (endpointAllowed || managementAdmin))) {
+			var allowed bool
+			if isPrivilegedAdmin {
+				allowed = endpointAllowed || managementAdmin
+			} else if !strictSCIMRoles && idCtx.Role == domain.RoleServiceAccount {
+				// One-release rollback mode: permit org-level SCIM-scoped service_account keys only.
+				// Developer, viewer, org_viewer, and team_admin keys remain denied regardless of flag.
+				allowed = hasExplicitSCIMScope && endpointAllowed
+			}
+			if !allowed {
 				writeSCIMError(w, http.StatusForbidden, "", "Virtual key is not authorized to access SCIM v2 endpoints")
+				return
+			}
+
+			var opRole domain.OperatorRole
+			switch idCtx.Role {
+			case domain.RolePlatformAdmin:
+				opRole = domain.OperatorRolePlatformAdmin
+			case domain.RoleOrgAdmin:
+				opRole = domain.OperatorRoleOrgAdmin
+			case domain.RoleServiceAccount:
+				opRole = domain.OperatorRole(domain.RoleServiceAccount)
+			default:
+				writeSCIMError(w, http.StatusForbidden, "", "Virtual key role is not authorized to access SCIM v2 endpoints")
 				return
 			}
 
@@ -257,10 +342,6 @@ func (s *GatewayServer) scimAuthMiddleware(next http.Handler) http.Handler {
 			if idCtx.UserID != "" {
 				actorID = idCtx.UserID
 			}
-			opRole := domain.OperatorRoleOrgAdmin
-			if idCtx.Role == domain.RolePlatformAdmin {
-				opRole = domain.OperatorRolePlatformAdmin
-			}
 			op := &domain.OperatorContext{
 				ActorID:    actorID,
 				Role:       opRole,
@@ -269,7 +350,10 @@ func (s *GatewayServer) scimAuthMiddleware(next http.Handler) http.Handler {
 				AuthMethod: "virtual_key",
 			}
 			ctx := auth.WithOperator(r.Context(), op)
-			ctx = context.WithValue(ctx, scimOrgContextKey, scimScope{OrgID: targetOrg})
+			ctx = context.WithValue(ctx, scimOrgContextKey, scimScope{
+				OrgID:        targetOrg,
+				CallerUserID: strings.TrimSpace(idCtx.UserID),
+			})
 			next.ServeHTTP(w, r.WithContext(ctx))
 			return
 		}
@@ -417,7 +501,15 @@ func (s *GatewayServer) handleSCIMCreateUser(w http.ResponseWriter, r *http.Requ
 	if req.Active != nil {
 		active = *req.Active
 	}
-	role := resolveSCIMUserRole(req.Roles, auth.OperatorFromContext(r.Context()), domain.RoleDeveloper)
+	role, roleErr := resolveSCIMUserRole(req.Roles, auth.OperatorFromContext(r.Context()), nil, domain.RoleDeveloper, false)
+	if roleErr != nil {
+		if gwErr, ok := errors.AsType[*domain.GatewayError](roleErr); ok {
+			writeSCIMError(w, gwErr.StatusCode, "", gwErr.Message)
+			return
+		}
+		writeSCIMError(w, http.StatusForbidden, "", roleErr.Error())
+		return
+	}
 	displayName := extractSCIMDisplayName(req.DisplayName, req.Name, email)
 
 	user := &domain.User{
@@ -431,6 +523,10 @@ func (s *GatewayServer) handleSCIMCreateUser(w http.ResponseWriter, r *http.Requ
 		BudgetResetPeriod: domain.BudgetResetMonthly,
 	}
 	if err := s.repo.CreateUser(r.Context(), user); err != nil {
+		if errors.Is(err, storage.ErrConflict) {
+			writeSCIMError(w, http.StatusConflict, "uniqueness", "user already exists in this organization")
+			return
+		}
 		writeSCIMError(w, http.StatusBadRequest, "", err.Error())
 		return
 	}
@@ -455,12 +551,24 @@ func (s *GatewayServer) handleSCIMGetUser(w http.ResponseWriter, r *http.Request
 }
 
 func canSCIMMutateUser(w http.ResponseWriter, r *http.Request, existing *domain.User) bool {
-	if existing != nil && existing.Role == domain.RolePlatformAdmin {
-		op := auth.OperatorFromContext(r.Context())
-		if op == nil || op.Role != domain.OperatorRolePlatformAdmin {
-			writeSCIMError(w, http.StatusForbidden, "", "Only platform_admin can modify or deprovision platform_admin users")
-			return false
-		}
+	if existing == nil {
+		return true
+	}
+	op := auth.OperatorFromContext(r.Context())
+	if op == nil {
+		writeSCIMError(w, http.StatusForbidden, "", "Authenticated SCIM operator context is required")
+		return false
+	}
+	if op.Role == domain.OperatorRolePlatformAdmin {
+		return true
+	}
+	if existing.Role == domain.RolePlatformAdmin {
+		writeSCIMError(w, http.StatusForbidden, "", "Only platform_admin can modify or deprovision platform_admin users")
+		return false
+	}
+	if scimUserRoleRank(existing.Role) > scimOperatorRoleRank(op.Role) {
+		writeSCIMError(w, http.StatusForbidden, "", fmt.Sprintf("Role %q cannot modify or deprovision a %q user", op.Role, existing.Role))
+		return false
 	}
 	return true
 }
@@ -499,11 +607,25 @@ func (s *GatewayServer) handleSCIMReplaceUser(w http.ResponseWriter, r *http.Req
 	updated.SCIMExternalID = strings.TrimSpace(req.ExternalID)
 	updated.SCIMActive = active
 	updated.IsActive = active
+	isSelf := isSCIMSelfTarget(r.Context(), existing)
 	if len(req.Roles) > 0 {
-		updated.Role = resolveSCIMUserRole(req.Roles, auth.OperatorFromContext(r.Context()), existing.Role)
+		nextRole, roleErr := resolveSCIMUserRole(req.Roles, auth.OperatorFromContext(r.Context()), existing, existing.Role, isSelf)
+		if roleErr != nil {
+			if gwErr, ok := errors.AsType[*domain.GatewayError](roleErr); ok {
+				writeSCIMError(w, gwErr.StatusCode, "", gwErr.Message)
+				return
+			}
+			writeSCIMError(w, http.StatusForbidden, "", roleErr.Error())
+			return
+		}
+		updated.Role = nextRole
 	}
 
 	if err := s.repo.UpdateUser(r.Context(), &updated); err != nil {
+		if errors.Is(err, storage.ErrConflict) {
+			writeSCIMError(w, http.StatusConflict, "uniqueness", "user already exists in this organization")
+			return
+		}
 		writeSCIMError(w, http.StatusBadRequest, "", err.Error())
 		return
 	}
@@ -529,15 +651,24 @@ func (s *GatewayServer) handleSCIMPatchUser(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	isSelf := isSCIMSelfTarget(r.Context(), existing)
 	updated := *existing
 	for _, op := range patch.Operations {
-		if err := applySCIMUserPatchOp(&updated, op, auth.OperatorFromContext(r.Context())); err != nil {
+		if err := applySCIMUserPatchOp(&updated, existing, op, auth.OperatorFromContext(r.Context()), isSelf); err != nil {
+			if gwErr, ok := errors.AsType[*domain.GatewayError](err); ok {
+				writeSCIMError(w, gwErr.StatusCode, "", gwErr.Message)
+				return
+			}
 			writeSCIMError(w, http.StatusBadRequest, "invalidValue", err.Error())
 			return
 		}
 	}
 
 	if err := s.repo.UpdateUser(r.Context(), &updated); err != nil {
+		if errors.Is(err, storage.ErrConflict) {
+			writeSCIMError(w, http.StatusConflict, "uniqueness", "user already exists in this organization")
+			return
+		}
 		writeSCIMError(w, http.StatusBadRequest, "", err.Error())
 		return
 	}
@@ -1203,7 +1334,7 @@ func (s *GatewayServer) syncSCIMGroupMembers(ctx context.Context, orgID, teamID 
 	return nil
 }
 
-func applySCIMUserPatchOp(u *domain.User, op scimPatchOpDetail, caller *domain.OperatorContext) error {
+func applySCIMUserPatchOp(u, existing *domain.User, op scimPatchOpDetail, caller *domain.OperatorContext, isSelf bool) error {
 	opName := strings.ToLower(strings.TrimSpace(op.Op))
 	if opName != "replace" && opName != "add" && opName != "remove" {
 		return fmt.Errorf("unsupported patch op %q", op.Op)
@@ -1268,7 +1399,11 @@ func applySCIMUserPatchOp(u *domain.User, op scimPatchOpDetail, caller *domain.O
 			if err := json.Unmarshal(rawRoles, &roles); err != nil {
 				return fmt.Errorf("invalid roles")
 			}
-			u.Role = resolveSCIMUserRole(roles, caller, u.Role)
+			nextRole, roleErr := resolveSCIMUserRole(roles, caller, existing, u.Role, isSelf)
+			if roleErr != nil {
+				return roleErr
+			}
+			u.Role = nextRole
 		}
 		return nil
 	}
@@ -1335,7 +1470,11 @@ func applySCIMUserPatchOp(u *domain.User, op scimPatchOpDetail, caller *domain.O
 		if err := json.Unmarshal(op.Value, &roles); err != nil {
 			return fmt.Errorf("invalid roles")
 		}
-		u.Role = resolveSCIMUserRole(roles, caller, u.Role)
+		nextRole, roleErr := resolveSCIMUserRole(roles, caller, existing, u.Role, isSelf)
+		if roleErr != nil {
+			return roleErr
+		}
+		u.Role = nextRole
 	default:
 		return fmt.Errorf("unsupported patch path %q", path)
 	}
@@ -1389,22 +1528,58 @@ func extractSCIMDisplayName(displayName string, name *scimName, fallback string)
 	return strings.TrimSpace(fallback)
 }
 
-func resolveSCIMUserRole(roles []scimRoleRef, caller *domain.OperatorContext, fallback domain.Role) domain.Role {
+func resolveSCIMUserRole(
+	roles []scimRoleRef,
+	caller *domain.OperatorContext,
+	existing *domain.User,
+	fallback domain.Role,
+	isSelf bool,
+) (domain.Role, error) {
 	for _, r := range roles {
 		candidate := domain.Role(strings.ToLower(strings.TrimSpace(r.Value)))
+		if candidate == "" {
+			continue
+		}
 		switch candidate {
-		case domain.RolePlatformAdmin:
-			if caller != nil && caller.Role == domain.OperatorRolePlatformAdmin {
-				return candidate
+		case domain.RolePlatformAdmin, domain.RoleOrgAdmin, domain.RoleOrgViewer, domain.RoleTeamAdmin, domain.RoleDeveloper, domain.RoleServiceAccount, domain.RoleViewer:
+			if isSelf && (existing == nil || candidate != existing.Role) {
+				return "", &domain.GatewayError{
+					StatusCode: http.StatusForbidden,
+					Type:       domain.ErrorTypePermission,
+					Code:       "scim_self_role_change_forbidden",
+					Message:    "SCIM callers cannot change their own role",
+				}
 			}
-		case domain.RoleOrgAdmin, domain.RoleOrgViewer, domain.RoleTeamAdmin, domain.RoleDeveloper, domain.RoleServiceAccount, domain.RoleViewer:
-			return candidate
+			if caller == nil {
+				return "", &domain.GatewayError{
+					StatusCode: http.StatusForbidden,
+					Type:       domain.ErrorTypePermission,
+					Code:       "scim_role_assignment_forbidden",
+					Message:    "Authenticated SCIM operator context is required to assign roles",
+				}
+			}
+			// Preserve existing role on full-resource PUT when unchanged; enforce hierarchy on all new assignments/changes.
+			if existing != nil && candidate == existing.Role {
+				return candidate, nil
+			}
+			if caller.Role == domain.OperatorRolePlatformAdmin {
+				return candidate, nil
+			}
+			if scimUserRoleRank(candidate) >= scimOperatorRoleRank(caller.Role) {
+				return "", &domain.GatewayError{
+					StatusCode: http.StatusForbidden,
+					Type:       domain.ErrorTypePermission,
+					Code:       "scim_role_assignment_forbidden",
+					Message:    fmt.Sprintf("SCIM caller with role %q cannot assign role %q", caller.Role, candidate),
+				}
+			}
+			return candidate, nil
 		}
 	}
 	if fallback != "" {
-		return fallback
+		return fallback, nil
 	}
-	return domain.RoleDeveloper
+	return domain.RoleDeveloper, nil
 }
 
 func formatSCIMTime(t time.Time) string {

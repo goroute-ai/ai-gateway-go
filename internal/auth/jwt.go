@@ -115,6 +115,8 @@ type OIDCIssuerConfig struct {
 	GroupTeamMappings         map[string]string
 	AutoRegister              bool
 	DefaultOrgID              string
+	AllowedOrgIDs             []string
+	AllowOrgClaim             bool
 	DefaultTeamID             string
 	DefaultRole               string
 	CacheTTL                  time.Duration
@@ -155,6 +157,8 @@ type JWTConfig struct {
 	ClaimMapping        OIDCClaimMapping
 	AutoRegister        bool
 	DefaultOrgID        string
+	AllowedOrgIDs       []string
+	AllowOrgClaim       bool
 	DefaultTeamID       string
 	DefaultRole         string
 	Issuers             []OIDCIssuerConfig
@@ -193,6 +197,8 @@ type OIDCVerifier struct {
 	groupTeamMappings         map[string]string
 	autoRegister              bool
 	defaultOrgID              string
+	allowedOrgIDs             []string
+	allowOrgClaim             bool
 	defaultTeamID             string
 	defaultRole               string
 	httpClient                *http.Client
@@ -317,6 +323,8 @@ func newOIDCVerifier(cfg OIDCIssuerConfig, defaultAttempts int) *OIDCVerifier {
 		groupTeamMappings:         cloneStringMap(cfg.GroupTeamMappings),
 		autoRegister:              cfg.AutoRegister,
 		defaultOrgID:              strings.TrimSpace(cfg.DefaultOrgID),
+		allowedOrgIDs:             normalizeTrimmedSlice(cfg.AllowedOrgIDs),
+		allowOrgClaim:             cfg.AllowOrgClaim,
 		defaultTeamID:             strings.TrimSpace(cfg.DefaultTeamID),
 		defaultRole:               strings.TrimSpace(cfg.DefaultRole),
 		httpClient:                client,
@@ -414,6 +422,19 @@ func (o *OIDCVerifier) DefaultOrgID() string {
 	return o.defaultOrgID
 }
 
+// AllowedOrgIDs returns the allowlist of organization IDs permitted for this issuer.
+func (o *OIDCVerifier) AllowedOrgIDs() []string {
+	if o == nil || len(o.allowedOrgIDs) == 0 {
+		return nil
+	}
+	return slices.Clone(o.allowedOrgIDs)
+}
+
+// AllowOrgClaim reports whether this issuer allows caller-supplied org_id claims to select an organization.
+func (o *OIDCVerifier) AllowOrgClaim() bool {
+	return o != nil && o.allowOrgClaim
+}
+
 // DefaultTeamID returns the fallback team ID configured for this issuer.
 func (o *OIDCVerifier) DefaultTeamID() string {
 	if o == nil {
@@ -465,6 +486,8 @@ func NewJWTVerifier(cfg JWTConfig) *JWTVerifier {
 			ClaimMapping:        cfg.ClaimMapping,
 			AutoRegister:        cfg.AutoRegister,
 			DefaultOrgID:        cfg.DefaultOrgID,
+			AllowedOrgIDs:       cfg.AllowedOrgIDs,
+			AllowOrgClaim:       cfg.AllowOrgClaim,
 			DefaultTeamID:       cfg.DefaultTeamID,
 			DefaultRole:         cfg.DefaultRole,
 			CacheTTL:            cfg.CacheTTL,

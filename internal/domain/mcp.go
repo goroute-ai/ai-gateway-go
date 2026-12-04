@@ -48,26 +48,27 @@ func IsSupportedMCPTransportType(transportType string) bool {
 
 // MCPServer defines an upstream Model Context Protocol server definition and connection parameters.
 type MCPServer struct {
-	ID                  string            `json:"id"`
-	OrgID               string            `json:"org_id"`
-	Name                string            `json:"name"`
-	Slug                string            `json:"slug"`
-	ProtocolVersion     string            `json:"protocol_version"` // "2026-07-28" (stateless primary) or "2025-11-25" (compat)
-	TransportType       string            `json:"transport_type"`   // "streamable_http"
-	EndpointURL         string            `json:"endpoint_url"`
-	ConfigVersion       int64             `json:"config_version"`
-	AuthType            string            `json:"auth_type"` // "none", "static", "oauth2", "delegation", "vault_jwt"
-	EncryptedAuthSecret string            `json:"-"`         // AES-256-GCM Vault encrypted
-	EncryptedAuthDEK    string            `json:"-"`         // AES-256-GCM Vault encrypted
-	StaticHeaders       map[string]string `json:"static_headers,omitempty"`
-	OAuth2Endpoint      string            `json:"oauth2_endpoint,omitempty"`
-	OAuth2ClientID      string            `json:"oauth2_client_id,omitempty"`
-	OAuth2Scopes        []string          `json:"oauth2_scopes,omitempty"`
-	PinnedToolHash      string            `json:"pinned_tool_hash,omitempty"` // Expected hash for tool integrity check
-	RPMLimit            int               `json:"rpm_limit,omitempty"`        // 0 = unlimited
-	IsActive            bool              `json:"is_active"`
-	CreatedAt           time.Time         `json:"created_at"`
-	UpdatedAt           time.Time         `json:"updated_at"`
+	ID                   string            `json:"id"`
+	OrgID                string            `json:"org_id"`
+	Name                 string            `json:"name"`
+	Slug                 string            `json:"slug"`
+	ProtocolVersion      string            `json:"protocol_version"` // "2026-07-28" (stateless primary) or "2025-11-25" (compat)
+	TransportType        string            `json:"transport_type"`   // "streamable_http"
+	EndpointURL          string            `json:"endpoint_url"`
+	ConfigVersion        int64             `json:"config_version"`
+	AuthType             string            `json:"auth_type"` // "none", "static", "oauth2", "delegation", "vault_jwt"
+	EncryptedAuthSecret  string            `json:"-"`         // AES-256-GCM Vault encrypted
+	EncryptedAuthDEK     string            `json:"-"`         // AES-256-GCM Vault encrypted
+	StaticHeaders        map[string]string `json:"static_headers,omitempty"`
+	AllowedClientHeaders []string          `json:"allowed_client_headers,omitempty"`
+	OAuth2Endpoint       string            `json:"oauth2_endpoint,omitempty"`
+	OAuth2ClientID       string            `json:"oauth2_client_id,omitempty"`
+	OAuth2Scopes         []string          `json:"oauth2_scopes,omitempty"`
+	PinnedToolHash       string            `json:"pinned_tool_hash,omitempty"` // Expected hash for tool integrity check
+	RPMLimit             int               `json:"rpm_limit,omitempty"`        // 0 = unlimited
+	IsActive             bool              `json:"is_active"`
+	CreatedAt            time.Time         `json:"created_at"`
+	UpdatedAt            time.Time         `json:"updated_at"`
 }
 
 // MCPTool defines a registered tool exposed by an MCP Server.

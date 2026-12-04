@@ -26,6 +26,7 @@ server:
   cors_allowed_origins: []   # Keep [] for same-origin BFF UI; production rejects "*", "null", and http:// origins (override: GATEWAY_CORS_ALLOWED_ORIGINS)
   cors_allow_credentials: false
   enable_hsts: false
+  trusted_real_ip_header: "" # Optional single real-IP header (e.g. "X-Real-IP", "CF-Connecting-IP") trusted from trusted_proxy_cidrs; empty ignores True-Client-IP/X-Real-IP and uses right-to-left X-Forwarded-For (env: GATEWAY_SERVER_TRUSTED_REAL_IP_HEADER)
   file_storage_dir: ""       # Shared directory for /v1/files and /v1/batches payloads (env: GATEWAY_FILE_STORAGE_DIR; mount shared RWX PVC in HA)
   max_file_storage_bytes_per_org: 5368709120 # Max per-org file storage quota in bytes (default 5 GiB; 0 = unlimited)
   max_concurrent_file_uploads: 8             # Max concurrent /v1/files uploads per instance (default 8; 0 = unlimited)
@@ -129,6 +130,8 @@ auth:
   #    allow_privileged_role_claims: false # Keep false unless IdP role claim is authorized to JIT platform_admin
   #    auto_register: false
   #    default_org_id: "org_default"
+  #    allowed_org_ids: ["org_default"]    # Explicit tenant org allowlist for this issuer (when allow_org_claim: true)
+  #    allow_org_claim: false              # Require explicit opt-in before honoring token org_id claims
   #    default_team_id: ""
   #    default_role: "developer"
   #    claim_mapping:
@@ -156,6 +159,8 @@ auth:
   #    allow_privileged_role_claims: false
   #    auto_register: true
   #    default_org_id: "org_default"
+  #    allowed_org_ids: ["org_default"]    # Explicit tenant org allowlist when allow_org_claim is enabled
+  #    allow_org_claim: false              # Require explicit opt-in before honoring token org_id claims
   #    default_role: "org_viewer"
   #    claim_mapping:
   #      groups: "realm_access.roles"
@@ -188,11 +193,18 @@ auth:
   #  client_secret: "os.environ/INTROSPECT_CLIENT_SECRET"
   #  mode: "introspect"               # "auto", "introspect" (RFC 7662), or "userinfo"
   #  cache_ttl: 5m
+  #  default_org_id: "org_default"
+  #  allowed_org_ids: ["org_default"]
+  #  allow_org_claim: false
   session_secret: "os.environ/GATEWAY_SESSION_SECRET" # Required >=32 bytes in production for goroute_session HMAC
   session_ttl: 24h
   cli_login_default_ttl: 24h         # Default expiration for CLI-minted Virtual Keys
   cli_login_max_ttl: 720h            # Maximum expiration (30d) for CLI-minted Virtual Keys
   auth_start_rate_limit_per_min: 30  # Per-IP rate limit on /auth/sso/*/login and /auth/cli/start
+  auth_start_fail_closed_on_redis_error: false # Set true to return 503 instead of reduced local cap when Redis is unreachable
+  auth_start_degraded_limit_per_min: 0         # Optional per-pod degraded cap during Redis outage (0 = max(1, auth_start_rate_limit_per_min/4))
+  pre_auth_invalid_limit_per_min: 30 # Per-IP limit on HTTP 401 failed auth attempts before auth/DB execution
+  jit_require_membership: true       # Require explicit issuer org authorization before JIT user provisioning
   default_org_id: "org_default"
   default_virtual_key: "os.environ/GATEWAY_DEFAULT_KEY"
   l1_cache_ttl: 15s
@@ -361,6 +373,10 @@ guardrails:
 # Security & Network Egress (SSRF Hardening)
 # ------------------------------------------------------------------------------
 security:
+  mcp_scoped_resource_policy: "deny_unless_wildcard" # "deny_unless_wildcard" (default) or "allow_server_scoped" (one-release rollback)
+  strict_scim_roles: true            # Require org_admin/platform_admin role on SCIM virtual keys (false allows org-scoped service_account rollback)
+  vault:
+    allow_legacy_aad_fallback: true  # One-release rolling-upgrade fallback for pre-AAD ciphertexts; set false after KEK rotation
   network:
     outbound_ssrf:
       # In production, private networks and insecure HTTP must be disabled
@@ -392,6 +408,7 @@ mcp:
   session_ttl_2025: 15m
   cache_key_secret: ""             # Optional HMAC secret for delimiter-collision-proof cache keys
   max_payload_bytes: 10485760      # 10 MB payload limit
+  max_batch_size: 50               # Maximum JSON-RPC items per batch request
   default_timeout: 30s
   subscriptions_listen_active: true
 

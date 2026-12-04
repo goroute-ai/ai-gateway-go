@@ -10,6 +10,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/goroute-ai/ai-gateway-go/internal/a2a"
+	"github.com/goroute-ai/ai-gateway-go/internal/auth"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 )
 
@@ -196,7 +197,7 @@ func (s *GatewayServer) handleAdminCreateA2AAgent(w http.ResponseWriter, r *http
 
 	// Encrypt auth secret if provided
 	if input.AuthSecret != "" {
-		cipher, dek, err := s.vault.EncryptString(strings.TrimSpace(input.AuthSecret))
+		cipher, dek, err := s.vault.EncryptStringWithAAD(strings.TrimSpace(input.AuthSecret), auth.BuildVaultAAD("a2a_agents", "encrypted_auth_secret", agent.OrgID, agent.ID))
 		if err != nil {
 			domain.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusInternalServerError,
@@ -405,7 +406,7 @@ func (s *GatewayServer) handleAdminSetA2APushConfig(w http.ResponseWriter, r *ht
 
 	encryptedAuthToken := ""
 	if trimmedToken := strings.TrimSpace(input.AuthToken); trimmedToken != "" {
-		cipher, dek, err := s.vault.EncryptString(trimmedToken)
+		cipher, dek, err := s.vault.EncryptStringWithAAD(trimmedToken, a2a.PushNotificationAuthAAD(input.TaskID))
 		if err != nil {
 			domain.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusInternalServerError,

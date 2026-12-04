@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
@@ -82,7 +83,7 @@ func (s *GatewayServer) handleMCPHTTPDispatch(w http.ResponseWriter, r *http.Req
 		w.Header().Set("MCP-Protocol-Version", s.mcpHub.ActiveSpec())
 	}
 
-	if status, err := mcp.ValidateHTTPRequest(r, nil); err != nil {
+	if status, err := mcp.ValidateHTTPRequest(r, s.cfg.Server.CORSAllowedOrigins); err != nil {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
 		_ = json.NewEncoder(w).Encode(map[string]any{
@@ -169,12 +170,25 @@ func (s *GatewayServer) handleMCPHTTPDispatch(w http.ResponseWriter, r *http.Req
 }
 
 func applyExtraHeaders(w http.ResponseWriter, extraHeaders http.Header) {
-	for k, v := range extraHeaders {
-		if stringsEqualFold(k, "Content-Type") || stringsEqualFold(k, "Content-Length") {
+	for k, vals := range extraHeaders {
+		if len(vals) == 0 {
 			continue
 		}
-		for _, val := range v {
-			w.Header().Add(k, val)
+		val := strings.TrimSpace(vals[0])
+		if val == "" || strings.ContainsAny(val, "\r\n\x00") {
+			continue
+		}
+		switch {
+		case strings.EqualFold(k, "Mcp-Session-Id"):
+			w.Header().Set("Mcp-Session-Id", val)
+		case strings.EqualFold(k, "MCP-Protocol-Version"):
+			if w.Header().Get("MCP-Protocol-Version") == "" {
+				w.Header().Set("MCP-Protocol-Version", val)
+			}
+		case strings.EqualFold(k, "X-Gateway-Guardrail-Action"):
+			w.Header().Set("X-Gateway-Guardrail-Action", val)
+		case strings.EqualFold(k, "X-Gateway-Output-Redacted"):
+			w.Header().Set("X-Gateway-Output-Redacted", val)
 		}
 	}
 }
@@ -184,10 +198,6 @@ func writeJSONRPC(w http.ResponseWriter, status int, resp *mcp.JSONRPCResponse, 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(resp)
-}
-
-func stringsEqualFold(a, b string) bool {
-	return len(a) == len(b) && (a == b || (len(a) > 0 && len(b) > 0 && (a[0]|0x20) == (b[0]|0x20)))
 }
 
 // handleMCPRegistryFeed serves `GET /v1/goroute/mcp/registry` — Enterprise catalog feed with progressive handles.

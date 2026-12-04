@@ -712,6 +712,12 @@ func TestHub_CallTool_RateLimitsPerServerKeyAndTeam(t *testing.T) {
 		AuthType:      domain.MCPAuthNone,
 		IsActive:      true,
 	}))
+	require.NoError(t, repo.UpsertMCPTools(ctx, "srv-rl-1", "org-mcp", []*domain.MCPTool{
+		{ID: "tool-rl-1-echo", ServerID: "srv-rl-1", OrgID: "org-mcp", Name: "echo", IsActive: true},
+	}))
+	require.NoError(t, repo.UpsertMCPTools(ctx, "srv-rl-2", "org-mcp", []*domain.MCPTool{
+		{ID: "tool-rl-2-echo", ServerID: "srv-rl-2", OrgID: "org-mcp", Name: "echo", IsActive: true},
+	}))
 
 	netPolicy, err := network.NewPolicy(config.OutboundSSRFConfig{
 		AllowPrivateNetworks: true,

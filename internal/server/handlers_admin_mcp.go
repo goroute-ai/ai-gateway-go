@@ -11,6 +11,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/goroute-ai/ai-gateway-go/internal/auth"
 	"github.com/goroute-ai/ai-gateway-go/internal/auth/upstream"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/guardrails"
@@ -28,26 +29,30 @@ func sanitizeMCPServerForResponse(srv *domain.MCPServer) *domain.MCPServer {
 	if len(srv.StaticHeaders) > 0 {
 		cp.StaticHeaders = redactHeaders(srv.StaticHeaders)
 	}
+	if len(srv.AllowedClientHeaders) > 0 {
+		cp.AllowedClientHeaders = append([]string(nil), srv.AllowedClientHeaders...)
+	}
 	return &cp
 }
 
 // handleAdminCreateMCPServer registers a new upstream MCP server.
 func (s *GatewayServer) handleAdminCreateMCPServer(w http.ResponseWriter, r *http.Request) {
 	var input struct {
-		OrgID           string            `json:"org_id"`
-		Name            string            `json:"name"`
-		Slug            string            `json:"slug"`
-		ProtocolVersion string            `json:"protocol_version"` // "2026-07-28" or "2025-11-25"
-		TransportType   string            `json:"transport_type"`   // "streamable_http"
-		EndpointURL     string            `json:"endpoint_url"`
-		AuthType        string            `json:"auth_type"` // "none", "static", "oauth2", "delegation", "vault_jwt"
-		AuthSecret      string            `json:"auth_secret,omitempty"`
-		StaticHeaders   map[string]string `json:"static_headers,omitempty"`
-		OAuth2Endpoint  string            `json:"oauth2_endpoint,omitempty"`
-		OAuth2ClientID  string            `json:"oauth2_client_id,omitempty"`
-		OAuth2Scopes    []string          `json:"oauth2_scopes,omitempty"`
-		PinnedToolHash  string            `json:"pinned_tool_hash,omitempty"`
-		RPMLimit        int               `json:"rpm_limit,omitempty"`
+		OrgID                string            `json:"org_id"`
+		Name                 string            `json:"name"`
+		Slug                 string            `json:"slug"`
+		ProtocolVersion      string            `json:"protocol_version"` // "2026-07-28" or "2025-11-25"
+		TransportType        string            `json:"transport_type"`   // "streamable_http"
+		EndpointURL          string            `json:"endpoint_url"`
+		AuthType             string            `json:"auth_type"` // "none", "static", "oauth2", "delegation", "vault_jwt"
+		AuthSecret           string            `json:"auth_secret,omitempty"`
+		StaticHeaders        map[string]string `json:"static_headers,omitempty"`
+		AllowedClientHeaders []string          `json:"allowed_client_headers,omitempty"`
+		OAuth2Endpoint       string            `json:"oauth2_endpoint,omitempty"`
+		OAuth2ClientID       string            `json:"oauth2_client_id,omitempty"`
+		OAuth2Scopes         []string          `json:"oauth2_scopes,omitempty"`
+		PinnedToolHash       string            `json:"pinned_tool_hash,omitempty"`
+		RPMLimit             int               `json:"rpm_limit,omitempty"`
 	}
 
 	if err := decodeAdminJSON(w, r, &input); err != nil {
@@ -118,6 +123,16 @@ func (s *GatewayServer) handleAdminCreateMCPServer(w http.ResponseWriter, r *htt
 			return
 		}
 	}
+	allowedClientHeaders, allowHdrErr := mcp.ValidateAndNormalizeAllowedClientHeaders(input.AllowedClientHeaders)
+	if allowHdrErr != nil {
+		domain.WriteHTTPError(w, &domain.GatewayError{
+			StatusCode: http.StatusBadRequest,
+			Type:       domain.ErrorTypeInvalidRequest,
+			Code:       "invalid_allowed_client_header",
+			Message:    allowHdrErr.Error(),
+		})
+		return
+	}
 	cleanEndpointURL := strings.TrimSpace(input.EndpointURL)
 	if input.TransportType != domain.MCPTransportStdio {
 		var gwErr *domain.GatewayError
@@ -155,29 +170,30 @@ func (s *GatewayServer) handleAdminCreateMCPServer(w http.ResponseWriter, r *htt
 	}
 
 	server := &domain.MCPServer{
-		ID:              "mcp_srv_" + uuid.NewString(),
-		OrgID:           input.OrgID,
-		Name:            input.Name,
-		Slug:            input.Slug,
-		ProtocolVersion: input.ProtocolVersion,
-		TransportType:   input.TransportType,
-		EndpointURL:     cleanEndpointURL,
-		ConfigVersion:   1,
-		AuthType:        input.AuthType,
-		StaticHeaders:   input.StaticHeaders,
-		OAuth2Endpoint:  cleanOAuth2Endpoint,
-		OAuth2ClientID:  input.OAuth2ClientID,
-		OAuth2Scopes:    input.OAuth2Scopes,
-		PinnedToolHash:  input.PinnedToolHash,
-		RPMLimit:        input.RPMLimit,
-		IsActive:        true,
-		CreatedAt:       time.Now().UTC(),
-		UpdatedAt:       time.Now().UTC(),
+		ID:                   "mcp_srv_" + uuid.NewString(),
+		OrgID:                input.OrgID,
+		Name:                 input.Name,
+		Slug:                 input.Slug,
+		ProtocolVersion:      input.ProtocolVersion,
+		TransportType:        input.TransportType,
+		EndpointURL:          cleanEndpointURL,
+		ConfigVersion:        1,
+		AuthType:             input.AuthType,
+		StaticHeaders:        input.StaticHeaders,
+		AllowedClientHeaders: allowedClientHeaders,
+		OAuth2Endpoint:       cleanOAuth2Endpoint,
+		OAuth2ClientID:       input.OAuth2ClientID,
+		OAuth2Scopes:         input.OAuth2Scopes,
+		PinnedToolHash:       input.PinnedToolHash,
+		RPMLimit:             input.RPMLimit,
+		IsActive:             true,
+		CreatedAt:            time.Now().UTC(),
+		UpdatedAt:            time.Now().UTC(),
 	}
 
 	// Encrypt auth secret if provided
 	if input.AuthSecret != "" {
-		cipher, dek, err := s.vault.EncryptString(input.AuthSecret)
+		cipher, dek, err := s.vault.EncryptStringWithAAD(input.AuthSecret, auth.BuildVaultAAD("mcp_servers", "encrypted_auth_secret", server.OrgID, server.ID))
 		if err != nil {
 			domain.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusInternalServerError,
@@ -446,13 +462,23 @@ func (s *GatewayServer) handleAdminSyncMCPServer(w http.ResponseWriter, r *http.
 				})
 				return
 			}
+		}
 
-			// If server has a PinnedToolHash configured, verify integrity
-			if server.PinnedToolHash != "" {
+		// If server has a PinnedToolHash configured, fail closed even when guardrails engine is nil.
+		if server.PinnedToolHash != "" {
+			if s.guardrails != nil {
 				if err := s.guardrails.VerifyToolPinning(tool, server.PinnedToolHash); err != nil {
 					domain.WriteHTTPError(w, err)
 					return
 				}
+			} else if tool.ToolDefHash != server.PinnedToolHash {
+				domain.WriteHTTPError(w, &domain.GatewayError{
+					StatusCode: http.StatusForbidden,
+					Type:       domain.ErrorTypePermission,
+					Code:       "tool_hash_mismatch",
+					Message:    fmt.Sprintf("Tool %q definition hash (%s) does not match pinned security hash (%s)", tool.Name, tool.ToolDefHash, server.PinnedToolHash),
+				})
+				return
 			}
 		}
 
@@ -701,7 +727,15 @@ func (s *GatewayServer) handleAdminSetMCPUserCredential(w http.ResponseWriter, r
 		return
 	}
 
-	cipher, dek, err := s.vault.EncryptString(strings.TrimSpace(input.Token))
+	credID := "cred_" + uuid.NewString()
+	if existingCred, exErr := s.repo.GetMCPUserCredential(r.Context(), input.ServerID, input.UserID); exErr == nil && existingCred != nil && strings.TrimSpace(existingCred.ID) != "" {
+		credID = existingCred.ID
+	}
+
+	cipher, dek, err := s.vault.EncryptStringWithAAD(
+		strings.TrimSpace(input.Token),
+		auth.BuildVaultAAD("mcp_user_credentials", "encrypted_token", input.OrgID, credID),
+	)
 	if err != nil {
 		domain.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusInternalServerError,
@@ -713,7 +747,7 @@ func (s *GatewayServer) handleAdminSetMCPUserCredential(w http.ResponseWriter, r
 	}
 
 	cred := &domain.MCPUserCredential{
-		ID:             "cred_" + uuid.NewString(),
+		ID:             credID,
 		ServerID:       input.ServerID,
 		UserID:         input.UserID,
 		OrgID:          input.OrgID,
@@ -924,16 +958,17 @@ func (s *GatewayServer) handleAdminUpdateMCPServer(w http.ResponseWriter, r *htt
 	before := *existing
 
 	var input struct {
-		Name            *string           `json:"name,omitempty"`
-		ProtocolVersion *string           `json:"protocol_version,omitempty"`
-		TransportType   *string           `json:"transport_type,omitempty"`
-		EndpointURL     *string           `json:"endpoint_url,omitempty"`
-		AuthType        *string           `json:"auth_type,omitempty"`
-		AuthSecret      *string           `json:"auth_secret,omitempty"`
-		StaticHeaders   map[string]string `json:"static_headers,omitempty"`
-		PinnedToolHash  *string           `json:"pinned_tool_hash,omitempty"`
-		RPMLimit        *int              `json:"rpm_limit,omitempty"`
-		IsActive        *bool             `json:"is_active,omitempty"`
+		Name                 *string           `json:"name,omitempty"`
+		ProtocolVersion      *string           `json:"protocol_version,omitempty"`
+		TransportType        *string           `json:"transport_type,omitempty"`
+		EndpointURL          *string           `json:"endpoint_url,omitempty"`
+		AuthType             *string           `json:"auth_type,omitempty"`
+		AuthSecret           *string           `json:"auth_secret,omitempty"`
+		StaticHeaders        map[string]string `json:"static_headers,omitempty"`
+		AllowedClientHeaders *[]string         `json:"allowed_client_headers,omitempty"`
+		PinnedToolHash       *string           `json:"pinned_tool_hash,omitempty"`
+		RPMLimit             *int              `json:"rpm_limit,omitempty"`
+		IsActive             *bool             `json:"is_active,omitempty"`
 	}
 	if err := decodeAdminJSON(w, r, &input); err != nil {
 		domain.WriteHTTPError(w, &domain.GatewayError{
@@ -1005,6 +1040,19 @@ func (s *GatewayServer) handleAdminUpdateMCPServer(w http.ResponseWriter, r *htt
 		}
 		existing.StaticHeaders = input.StaticHeaders
 	}
+	if input.AllowedClientHeaders != nil {
+		normalized, allowHdrErr := mcp.ValidateAndNormalizeAllowedClientHeaders(*input.AllowedClientHeaders)
+		if allowHdrErr != nil {
+			domain.WriteHTTPError(w, &domain.GatewayError{
+				StatusCode: http.StatusBadRequest,
+				Type:       domain.ErrorTypeInvalidRequest,
+				Code:       "invalid_allowed_client_header",
+				Message:    allowHdrErr.Error(),
+			})
+			return
+		}
+		existing.AllowedClientHeaders = normalized
+	}
 	if input.PinnedToolHash != nil {
 		existing.PinnedToolHash = strings.TrimSpace(*input.PinnedToolHash)
 	}
@@ -1024,7 +1072,7 @@ func (s *GatewayServer) handleAdminUpdateMCPServer(w http.ResponseWriter, r *htt
 		existing.IsActive = *input.IsActive
 	}
 	if input.AuthSecret != nil && *input.AuthSecret != "" {
-		cipher, dek, encErr := s.vault.EncryptString(*input.AuthSecret)
+		cipher, dek, encErr := s.vault.EncryptStringWithAAD(*input.AuthSecret, auth.BuildVaultAAD("mcp_servers", "encrypted_auth_secret", existing.OrgID, existing.ID))
 		if encErr != nil {
 			domain.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusInternalServerError,

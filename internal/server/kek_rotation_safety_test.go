@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
+	"github.com/goroute-ai/ai-gateway-go/internal/a2a"
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
 	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
@@ -118,16 +119,18 @@ func seedAllEightEncryptedTables(t *testing.T, ctx context.Context, repo *storag
 	}
 }
 
-func assertVaultStringDecrypts(t *testing.T, v *auth.Vault, label, cipherHex, dekHex, want string) {
+func assertVaultStringDecryptsWithAAD(t *testing.T, v *auth.Vault, label, cipherHex, dekHex string, aad []byte, want string) {
 	t.Helper()
-	got, err := v.DecryptString(cipherHex, dekHex)
+	got, err := v.DecryptStringWithAAD(cipherHex, dekHex, aad)
 	if err != nil || got != want {
-		t.Fatalf("%s decrypt under new KEK failed: got=%q want=%q err=%v", label, got, want, err)
+		t.Fatalf("%s decrypt under new KEK with AAD failed: got=%q want=%q err=%v", label, got, want, err)
 	}
 }
 
 func assertAllEightTablesDecryptUnderNewKEKOnly(t *testing.T, ctx context.Context, repo *storage.MemoryRepository, newOnlyVault *auth.Vault) {
 	t.Helper()
+	// Strict AAD-only mode proves KEK rotation upgraded legacy nil-AAD rows to canonical AAD-bound envelopes.
+	newOnlyVault.SetAllowLegacyAADFallback(false)
 
 	cred, err := repo.GetProviderCredential(ctx, "cred-rot-1")
 	if err != nil {
@@ -141,37 +144,43 @@ func assertAllEightTablesDecryptUnderNewKEKOnly(t *testing.T, ctx context.Contex
 	if err != nil {
 		t.Fatalf("GetMCPServer: %v", err)
 	}
-	assertVaultStringDecrypts(t, newOnlyVault, "mcp_servers", mcpSrv.EncryptedAuthSecret, mcpSrv.EncryptedAuthDEK, "mcp-server-secret-plain")
+	assertVaultStringDecryptsWithAAD(t, newOnlyVault, "mcp_servers", mcpSrv.EncryptedAuthSecret, mcpSrv.EncryptedAuthDEK,
+		auth.BuildVaultAAD("mcp_servers", "encrypted_auth_secret", mcpSrv.OrgID, mcpSrv.ID), "mcp-server-secret-plain")
 
 	ag, err := repo.GetA2AAgent(ctx, "a2a-rot-1")
 	if err != nil {
 		t.Fatalf("GetA2AAgent: %v", err)
 	}
-	assertVaultStringDecrypts(t, newOnlyVault, "a2a_agents", ag.EncryptedAuthSecret, ag.EncryptedAuthDEK, "a2a-agent-secret-plain")
+	assertVaultStringDecryptsWithAAD(t, newOnlyVault, "a2a_agents", ag.EncryptedAuthSecret, ag.EncryptedAuthDEK,
+		auth.BuildVaultAAD("a2a_agents", "encrypted_auth_secret", ag.OrgID, ag.ID), "a2a-agent-secret-plain")
 
 	gd, err := repo.GetGuardrailDefinition(ctx, "gr-rot-1")
 	if err != nil {
 		t.Fatalf("GetGuardrailDefinition: %v", err)
 	}
-	assertVaultStringDecrypts(t, newOnlyVault, "guardrail_definitions", gd.EncryptedSecrets, gd.EncryptedDEK, `{"token":"gr-secret-plain"}`)
+	assertVaultStringDecryptsWithAAD(t, newOnlyVault, "guardrail_definitions", gd.EncryptedSecrets, gd.EncryptedDEK,
+		auth.BuildVaultAAD("guardrail_definitions", "encrypted_secrets", gd.OrgID, gd.ID), `{"token":"gr-secret-plain"}`)
 
 	vk, err := repo.GetVirtualKeyByID(ctx, "vk-rot-1")
 	if err != nil {
 		t.Fatalf("GetVirtualKeyByID: %v", err)
 	}
-	assertVaultStringDecrypts(t, newOnlyVault, "virtual_keys", vk.StagedEncryptedRawKey, vk.StagedKeyDEK, "staged-vk-secret-plain")
+	assertVaultStringDecryptsWithAAD(t, newOnlyVault, "virtual_keys", vk.StagedEncryptedRawKey, vk.StagedKeyDEK,
+		auth.BuildVaultAAD("virtual_keys", "staged_encrypted_raw_key", vk.OrgID, vk.ID), "staged-vk-secret-plain")
 
 	sess, err := repo.GetOperatorSession(ctx, "sess-rot-1")
 	if err != nil {
 		t.Fatalf("GetOperatorSession: %v", err)
 	}
-	assertVaultStringDecrypts(t, newOnlyVault, "operator_sessions", sess.EncryptedIDToken, sess.EncryptedIDTokenDEK, "oidc-id-token-plain")
+	assertVaultStringDecryptsWithAAD(t, newOnlyVault, "operator_sessions", sess.EncryptedIDToken, sess.EncryptedIDTokenDEK,
+		auth.BuildVaultAAD("operator_sessions", "encrypted_id_token", sess.OrgID, sess.ID), "oidc-id-token-plain")
 
 	byok, err := repo.GetMCPUserCredential(ctx, "mcp-rot-1", "usr-rot-1")
 	if err != nil {
 		t.Fatalf("GetMCPUserCredential: %v", err)
 	}
-	assertVaultStringDecrypts(t, newOnlyVault, "mcp_user_credentials", byok.EncryptedToken, byok.EncryptedDEK, "mcp-byok-secret-plain")
+	assertVaultStringDecryptsWithAAD(t, newOnlyVault, "mcp_user_credentials", byok.EncryptedToken, byok.EncryptedDEK,
+		auth.BuildVaultAAD("mcp_user_credentials", "encrypted_token", byok.OrgID, byok.ID), "mcp-byok-secret-plain")
 
 	pushCfg, err := repo.GetA2APushNotificationConfig(ctx, "task-rot-1")
 	if err != nil {
@@ -182,7 +191,8 @@ func assertAllEightTablesDecryptUnderNewKEKOnly(t *testing.T, ctx context.Contex
 	if !ok {
 		t.Fatalf("malformed push AuthToken: %q", pushCfg.AuthToken)
 	}
-	assertVaultStringDecrypts(t, newOnlyVault, "a2a_push_notification_configs", pCipher, pDEK, "a2a-push-token-plain")
+	assertVaultStringDecryptsWithAAD(t, newOnlyVault, "a2a_push_notification_configs", pCipher, pDEK,
+		a2a.PushNotificationAuthAAD(pushCfg.TaskID), "a2a-push-token-plain")
 }
 
 func TestRotateKEK_RewrapsAllEightTablesAndPersistsAuthoritativeState(t *testing.T) {

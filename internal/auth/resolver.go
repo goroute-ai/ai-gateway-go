@@ -22,9 +22,13 @@ type ResolverConfig struct {
 	Introspector                           *OAuthIntrospector
 	EnableDataPlaneJWT                     bool
 	DefaultOrgID                           string
+	JITRequireMembership                   *bool
 	IntrospectionAutoRegister              bool
 	IntrospectionAllowUnverifiedEmail      bool
 	IntrospectionAllowPrivilegedRoleClaims bool
+	IntrospectionDefaultOrgID              string
+	IntrospectionAllowedOrgIDs             []string
+	IntrospectionAllowOrgClaim             bool
 	IntrospectionDefaultTeamID             string
 	IntrospectionDefaultRole               string
 }
@@ -44,9 +48,13 @@ type AuthResolver struct {
 	introspector                           *OAuthIntrospector
 	enableDataPlaneJWT                     bool
 	defaultOrgID                           string
+	jitRequireMembership                   bool
 	introspectionAutoRegister              bool
 	introspectionAllowUnverifiedEmail      bool
 	introspectionAllowPrivilegedRoleClaims bool
+	introspectionDefaultOrgID              string
+	introspectionAllowedOrgIDs             []string
+	introspectionAllowOrgClaim             bool
 	introspectionDefaultTeamID             string
 	introspectionDefaultRole               string
 }
@@ -61,6 +69,10 @@ func NewAuthResolver(cfg ResolverConfig) *AuthResolver {
 	if jwtVerifier == nil && cfg.Service != nil {
 		jwtVerifier = cfg.Service.JWTVerifier()
 	}
+	jitReq := true
+	if cfg.JITRequireMembership != nil {
+		jitReq = *cfg.JITRequireMembership
+	}
 	return &AuthResolver{
 		authSvc:                                cfg.Service,
 		repo:                                   repo,
@@ -69,9 +81,13 @@ func NewAuthResolver(cfg ResolverConfig) *AuthResolver {
 		introspector:                           cfg.Introspector,
 		enableDataPlaneJWT:                     cfg.EnableDataPlaneJWT,
 		defaultOrgID:                           strings.TrimSpace(cfg.DefaultOrgID),
+		jitRequireMembership:                   jitReq,
 		introspectionAutoRegister:              cfg.IntrospectionAutoRegister,
 		introspectionAllowUnverifiedEmail:      cfg.IntrospectionAllowUnverifiedEmail,
 		introspectionAllowPrivilegedRoleClaims: cfg.IntrospectionAllowPrivilegedRoleClaims,
+		introspectionDefaultOrgID:              strings.TrimSpace(cfg.IntrospectionDefaultOrgID),
+		introspectionAllowedOrgIDs:             normalizeTrimmedSlice(cfg.IntrospectionAllowedOrgIDs),
+		introspectionAllowOrgClaim:             cfg.IntrospectionAllowOrgClaim,
 		introspectionDefaultTeamID:             strings.TrimSpace(cfg.IntrospectionDefaultTeamID),
 		introspectionDefaultRole:               strings.TrimSpace(cfg.IntrospectionDefaultRole),
 	}
@@ -265,8 +281,43 @@ func (r *AuthResolver) resolveJWTBearer(ctx context.Context, rawToken string) (*
 		RawClaims:     cloneClaimsMap(claims.RawClaims),
 	}
 
+	var (
+		issuerDefaultOrgID   string
+		issuerAllowedOrgIDs  []string
+		issuerAllowOrgClaim  bool
+		autoRegister         bool
+		allowUnverifiedEmail bool
+		allowPrivilegedRoles bool
+		defaultTeamID        string
+		defaultRole          string
+		roleMappingStrategy  string
+		groupRoleMappings    []GroupRoleMappingRule
+		groupTeamMappings    map[string]string
+	)
+	if ov != nil {
+		issuerDefaultOrgID = ov.DefaultOrgID()
+		issuerAllowedOrgIDs = ov.AllowedOrgIDs()
+		issuerAllowOrgClaim = ov.AllowOrgClaim()
+		autoRegister = ov.AutoRegister()
+		allowUnverifiedEmail = ov.AllowUnverifiedEmail()
+		allowPrivilegedRoles = ov.AllowPrivilegedRoleClaims()
+		defaultTeamID = ov.DefaultTeamID()
+		defaultRole = ov.DefaultRole()
+		groupRoleMappings = ov.GroupRoleMappings()
+		roleMappingStrategy = ov.RoleMappingStrategy()
+		groupTeamMappings = ov.GroupTeamMappings()
+	}
+	if issuerDefaultOrgID == "" && r.jwtVerifier.SingleIdentityIssuer() {
+		issuerDefaultOrgID = r.defaultOrgID
+	}
+
+	orgID, orgErr := ResolveAuthorizedOrgID(claims.OrgID, issuerDefaultOrgID, issuerAllowedOrgIDs, issuerAllowOrgClaim)
+	if orgErr != nil {
+		return nil, orgErr
+	}
+
 	if mappingRepo, ok := r.repo.(storage.JWTMappingRepository); ok && mappingRepo != nil {
-		mapping, found, err := r.findJWTKeyMapping(ctx, mappingRepo, effectiveIssuer, claims)
+		mapping, found, err := r.findJWTKeyMapping(ctx, mappingRepo, orgID, effectiveIssuer, claims)
 		if err != nil {
 			return nil, &domain.GatewayError{
 				StatusCode: http.StatusServiceUnavailable,
@@ -284,12 +335,12 @@ func (r *AuthResolver) resolveJWTBearer(ctx context.Context, rawToken string) (*
 			if err != nil {
 				return nil, err
 			}
-			if vkCtx.OrgID != mapping.OrgID {
+			if mapping.OrgID != orgID || vkCtx.OrgID != orgID {
 				return nil, &domain.GatewayError{
 					StatusCode: http.StatusForbidden,
 					Type:       domain.ErrorTypePermission,
 					Code:       "cross_org_access_denied",
-					Message:    "JWT key mapping organization does not match target virtual key",
+					Message:    "JWT key mapping organization does not match token or target virtual key organization",
 				}
 			}
 			out := *vkCtx
@@ -300,32 +351,9 @@ func (r *AuthResolver) resolveJWTBearer(ctx context.Context, rawToken string) (*
 		}
 	}
 
-	orgID := strings.TrimSpace(claims.OrgID)
-	if orgID == "" && ov != nil {
-		orgID = ov.DefaultOrgID()
-	}
-	if orgID == "" {
-		orgID = r.defaultOrgID
-	}
-
 	var claimTeamID string
 	if len(claims.TeamIDs) > 0 {
 		claimTeamID = strings.TrimSpace(claims.TeamIDs[0])
-	}
-
-	var autoRegister, allowUnverifiedEmail, allowPrivilegedRoles bool
-	var defaultTeamID, defaultRole, roleMappingStrategy string
-	var groupRoleMappings []GroupRoleMappingRule
-	var groupTeamMappings map[string]string
-	if ov != nil {
-		autoRegister = ov.AutoRegister()
-		allowUnverifiedEmail = ov.AllowUnverifiedEmail()
-		allowPrivilegedRoles = ov.AllowPrivilegedRoleClaims()
-		defaultTeamID = ov.DefaultTeamID()
-		defaultRole = ov.DefaultRole()
-		groupRoleMappings = ov.GroupRoleMappings()
-		roleMappingStrategy = ov.RoleMappingStrategy()
-		groupTeamMappings = ov.GroupTeamMappings()
 	}
 
 	resolvedRole := ResolveMappedRole(claims.Role, claims.Groups, groupRoleMappings, roleMappingStrategy, defaultRole, allowPrivilegedRoles)
@@ -336,6 +364,9 @@ func (r *AuthResolver) resolveJWTBearer(ctx context.Context, rawToken string) (*
 
 	return r.resolveOrProvisionUser(ctx, userResolutionParams{
 		orgID:                     orgID,
+		issuerDefaultOrgID:        issuerDefaultOrgID,
+		issuerAllowedOrgIDs:       issuerAllowedOrgIDs,
+		issuerAllowOrgClaim:       issuerAllowOrgClaim,
 		jwt:                       true,
 		issuer:                    effectiveIssuer,
 		subject:                   claims.Subject,
@@ -345,7 +376,8 @@ func (r *AuthResolver) resolveJWTBearer(ctx context.Context, rawToken string) (*
 		allowPrivilegedRoleClaims: allowPrivilegedRoles,
 		displayName:               extractRawDisplayName(claims.RawClaims, claims.Email, claims.Subject),
 		claimTeamID:               claimTeamID,
-		claimRole:                 string(resolvedRole),
+		claimRole:                 claims.Role,
+		resolvedRole:              resolvedRole,
 		autoRegister:              autoRegister,
 		defaultTeamID:             defaultTeamID,
 		defaultRole:               defaultRole,
@@ -358,14 +390,15 @@ type claimPair struct {
 	value string
 }
 
-func (r *AuthResolver) findJWTKeyMapping(ctx context.Context, repo storage.JWTMappingRepository, issuer string, claims *JWTClaims) (*domain.JWTKeyMapping, bool, error) {
-	if issuer == "" || claims == nil {
+func (r *AuthResolver) findJWTKeyMapping(ctx context.Context, repo storage.JWTMappingRepository, orgID, issuer string, claims *JWTClaims) (*domain.JWTKeyMapping, bool, error) {
+	orgID = strings.TrimSpace(orgID)
+	if orgID == "" || issuer == "" || claims == nil {
 		return nil, false, nil
 	}
 
 	candidates := collectJWTClaimCandidates(claims)
 	for _, c := range candidates {
-		mapping, err := repo.ResolveJWTKeyMapping(ctx, issuer, c.name, c.value)
+		mapping, err := repo.ResolveJWTKeyMapping(ctx, orgID, issuer, c.name, c.value)
 		if err == nil && mapping != nil {
 			return mapping, true, nil
 		}
@@ -448,9 +481,13 @@ func (r *AuthResolver) resolveIntrospectedBearer(ctx context.Context, rawToken s
 		return nil, invalidIntrospectionTokenError("Introspected token has no subject or email")
 	}
 
-	orgID := strings.TrimSpace(res.OrgID)
-	if orgID == "" {
-		orgID = r.defaultOrgID
+	introDefaultOrgID := r.introspectionDefaultOrgID
+	if introDefaultOrgID == "" {
+		introDefaultOrgID = r.defaultOrgID
+	}
+	orgID, orgErr := ResolveAuthorizedOrgID(res.OrgID, introDefaultOrgID, r.introspectionAllowedOrgIDs, r.introspectionAllowOrgClaim)
+	if orgErr != nil {
+		return nil, orgErr
 	}
 
 	principal := &domain.Principal{
@@ -464,6 +501,9 @@ func (r *AuthResolver) resolveIntrospectedBearer(ctx context.Context, rawToken s
 
 	return r.resolveOrProvisionUser(ctx, userResolutionParams{
 		orgID:                     orgID,
+		issuerDefaultOrgID:        introDefaultOrgID,
+		issuerAllowedOrgIDs:       r.introspectionAllowedOrgIDs,
+		issuerAllowOrgClaim:       r.introspectionAllowOrgClaim,
 		subject:                   subject,
 		email:                     email,
 		emailVerified:             res.EmailVerified,
@@ -479,33 +519,74 @@ func (r *AuthResolver) resolveIntrospectedBearer(ctx context.Context, rawToken s
 	})
 }
 
-func (r *AuthResolver) resolveMemberTeamIDOverride(ctx context.Context, orgID string, user *domain.User, requestedTeamID string) string {
+func (r *AuthResolver) resolveMemberTeamIDOverride(ctx context.Context, orgID string, user *domain.User, requestedTeamID string) (string, error) {
 	requestedTeamID = strings.TrimSpace(requestedTeamID)
 	if user == nil {
-		return requestedTeamID
+		return "", nil
 	}
-	if pmRepo, ok := r.repo.(storage.ProjectAndMembershipRepository); ok && pmRepo != nil {
-		if requestedTeamID != "" && requestedTeamID != user.TeamID {
-			if m, err := pmRepo.GetTeamMembership(ctx, requestedTeamID, user.ID); err == nil && m != nil && m.OrgID == orgID {
-				return requestedTeamID
+	pmRepo, hasPM := r.repo.(storage.ProjectAndMembershipRepository)
+	if requestedTeamID != "" && requestedTeamID != user.TeamID {
+		if !hasPM || pmRepo == nil {
+			return "", &domain.GatewayError{
+				StatusCode: http.StatusForbidden,
+				Type:       domain.ErrorTypePermission,
+				Code:       "team_membership_required",
+				Message:    "User is not a verified member of the requested team",
 			}
 		}
-		if user.TeamID == "" && requestedTeamID == "" {
-			if ms, err := pmRepo.ListTeamMemberships(ctx, orgID, "", user.ID); err == nil && len(ms) > 0 {
-				return ms[0].TeamID
+		m, err := pmRepo.GetTeamMembership(ctx, requestedTeamID, user.ID)
+		if err != nil {
+			if errors.Is(err, storage.ErrNotFound) {
+				return "", &domain.GatewayError{
+					StatusCode: http.StatusForbidden,
+					Type:       domain.ErrorTypePermission,
+					Code:       "team_membership_required",
+					Message:    "User is not a verified member of the requested team",
+				}
+			}
+			return "", &domain.GatewayError{
+				StatusCode: http.StatusServiceUnavailable,
+				Type:       domain.ErrorTypeServer,
+				Code:       "team_membership_unavailable",
+				Message:    "Unable to verify team membership",
+				Retryable:  true,
 			}
 		}
+		if m == nil || m.OrgID != orgID {
+			return "", &domain.GatewayError{
+				StatusCode: http.StatusForbidden,
+				Type:       domain.ErrorTypePermission,
+				Code:       "team_membership_required",
+				Message:    "User is not a verified member of the requested team",
+			}
+		}
+		return requestedTeamID, nil
 	}
-	if user.TeamID == "" && requestedTeamID != "" {
-		return requestedTeamID
+	if user.TeamID == "" && requestedTeamID == "" && hasPM && pmRepo != nil {
+		ms, err := pmRepo.ListTeamMemberships(ctx, orgID, "", user.ID)
+		if err != nil && !errors.Is(err, storage.ErrNotFound) {
+			return "", &domain.GatewayError{
+				StatusCode: http.StatusServiceUnavailable,
+				Type:       domain.ErrorTypeServer,
+				Code:       "team_membership_unavailable",
+				Message:    "Unable to resolve user team memberships",
+				Retryable:  true,
+			}
+		}
+		if len(ms) > 0 {
+			return ms[0].TeamID, nil
+		}
 	}
-	return ""
+	return "", nil
 }
 
 type userResolutionParams struct {
 	jwt                       bool
 	issuer                    string
 	orgID                     string
+	issuerDefaultOrgID        string
+	issuerAllowedOrgIDs       []string
+	issuerAllowOrgClaim       bool
 	subject                   string
 	email                     string
 	emailVerified             bool
@@ -514,6 +595,7 @@ type userResolutionParams struct {
 	displayName               string
 	claimTeamID               string
 	claimRole                 string
+	resolvedRole              domain.Role
 	autoRegister              bool
 	defaultTeamID             string
 	defaultRole               string
@@ -556,6 +638,14 @@ func (r *AuthResolver) resolveOrProvisionUser(ctx context.Context, p userResolut
 			user, err = r.lookupUserByOrgAndSubject(ctx, p.orgID, p.subject)
 		}
 		if err != nil && !errors.Is(err, storage.ErrNotFound) {
+			if errors.Is(err, storage.ErrConflict) {
+				return nil, &domain.GatewayError{
+					StatusCode: http.StatusConflict,
+					Type:       domain.ErrorTypeInvalidRequest,
+					Code:       "ambiguous_oidc_identity",
+					Message:    "Multiple OIDC users share this subject without a bound issuer; contact an administrator to bind oidc_issuer",
+				}
+			}
 			return nil, &domain.GatewayError{
 				StatusCode: http.StatusServiceUnavailable,
 				Type:       domain.ErrorTypeServer,
@@ -605,6 +695,14 @@ func (r *AuthResolver) resolveOrProvisionUser(ctx context.Context, p userResolut
 				AuthFailure: true,
 			}
 		}
+		if !CanJITProvisionOrg(p.orgID, p.issuerDefaultOrgID, p.issuerAllowedOrgIDs, p.issuerAllowOrgClaim, r.jitRequireMembership) {
+			return nil, &domain.GatewayError{
+				StatusCode: http.StatusForbidden,
+				Type:       domain.ErrorTypePermission,
+				Code:       "jit_org_membership_required",
+				Message:    "JIT provisioning is not authorized for the target organization",
+			}
+		}
 
 		teamID := firstNonEmpty(p.claimTeamID, p.defaultTeamID)
 		if teamID != "" {
@@ -622,12 +720,16 @@ func (r *AuthResolver) resolveOrProvisionUser(ctx context.Context, p userResolut
 			email = synthesizeOIDCEmail(p.orgID, subject)
 		}
 
+		jitRole := p.resolvedRole
+		if jitRole == "" {
+			jitRole = resolveJITRole(p.claimRole, p.defaultRole, p.allowPrivilegedRoleClaims)
+		}
 		jitUser := &domain.User{
 			OrgID:             p.orgID,
 			TeamID:            teamID,
 			Email:             email,
 			Name:              firstNonEmpty(p.displayName, email, p.subject),
-			Role:              resolveJITRole(p.claimRole, p.defaultRole, p.allowPrivilegedRoleClaims),
+			Role:              jitRole,
 			OIDCIssuer:        p.issuer,
 			OIDCSubject:       p.subject,
 			BudgetResetPeriod: domain.BudgetResetMonthly,
@@ -643,7 +745,7 @@ func (r *AuthResolver) resolveOrProvisionUser(ctx context.Context, p userResolut
 						StatusCode: http.StatusForbidden,
 						Type:       domain.ErrorTypePermission,
 						Code:       "user_provisioning_conflict",
-						Message:    jitErr.Error(),
+						Message:    "User identity conflict during provisioning",
 					}
 				}
 				return nil, &domain.GatewayError{
@@ -689,7 +791,10 @@ func (r *AuthResolver) resolveOrProvisionUser(ctx context.Context, p userResolut
 		}
 	}
 
-	teamIDOverride := r.resolveMemberTeamIDOverride(ctx, org.ID, user, p.claimTeamID)
+	teamIDOverride, teamErr := r.resolveMemberTeamIDOverride(ctx, org.ID, user, p.claimTeamID)
+	if teamErr != nil {
+		return nil, teamErr
+	}
 	return r.projectUserIdentity(ctx, org, user, p.principal, teamIDOverride)
 }
 
@@ -728,20 +833,12 @@ func (r *AuthResolver) lookupUserByOrgAndSubject(ctx context.Context, orgID, sub
 
 func (r *AuthResolver) lookupUserByOrgAndEmail(ctx context.Context, orgID, email string) (*domain.User, error) {
 	if oidcRepo, ok := r.repo.(storage.OIDCUserRepository); ok && oidcRepo != nil {
-		u, err := oidcRepo.GetUserByEmail(ctx, email)
+		u, err := oidcRepo.GetUserByOrgAndEmail(ctx, orgID, email)
 		if err != nil {
 			return nil, err
 		}
 		if u == nil {
 			return nil, storage.ErrNotFound
-		}
-		if u.OrgID != orgID {
-			return nil, &domain.GatewayError{
-				StatusCode: http.StatusForbidden,
-				Type:       domain.ErrorTypePermission,
-				Code:       "cross_org_access_denied",
-				Message:    "User email belongs to a different organization",
-			}
 		}
 		return u, nil
 	}
@@ -907,7 +1004,7 @@ func (r *AuthResolver) projectUserIdentity(
 
 func resolveJITRole(claimRole, defaultRole string, allowPrivilegedClaims bool) domain.Role {
 	if role, ok := parseValidDomainRole(claimRole); ok {
-		if role != domain.RolePlatformAdmin || allowPrivilegedClaims {
+		if !isPrivilegedDirectRoleClaim(role) || allowPrivilegedClaims {
 			return role
 		}
 	}

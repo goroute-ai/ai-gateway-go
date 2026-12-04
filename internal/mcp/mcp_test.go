@@ -162,8 +162,21 @@ func TestHTTPTransportConstraints(t *testing.T) {
 	assert.Equal(t, http.StatusMethodNotAllowed, status)
 	assert.Error(t, err)
 
+	// Rejection of missing or non-JSON Content-Type (415)
+	missingCTReq := httptest.NewRequest(http.MethodPost, "/mcp", nil)
+	status, err = ValidateHTTPRequest(missingCTReq, nil)
+	assert.Equal(t, http.StatusUnsupportedMediaType, status)
+	assert.Error(t, err)
+
+	wrongCTReq := httptest.NewRequest(http.MethodPost, "/mcp", nil)
+	wrongCTReq.Header.Set("Content-Type", "text/plain")
+	status, err = ValidateHTTPRequest(wrongCTReq, nil)
+	assert.Equal(t, http.StatusUnsupportedMediaType, status)
+	assert.Error(t, err)
+
 	// Rejection of unacceptable Accept header (406)
 	badAcceptReq := httptest.NewRequest(http.MethodPost, "/mcp", nil)
+	badAcceptReq.Header.Set("Content-Type", "application/json")
 	badAcceptReq.Header.Set("Accept", "text/plain")
 	status, err = ValidateHTTPRequest(badAcceptReq, nil)
 	assert.Equal(t, http.StatusNotAcceptable, status)
@@ -171,21 +184,35 @@ func TestHTTPTransportConstraints(t *testing.T) {
 
 	// Valid Accept headers
 	validAcceptReq := httptest.NewRequest(http.MethodPost, "/mcp", nil)
+	validAcceptReq.Header.Set("Content-Type", "application/json; charset=utf-8")
 	validAcceptReq.Header.Set("Accept", "application/json")
 	status, err = ValidateHTTPRequest(validAcceptReq, nil)
 	assert.Equal(t, http.StatusOK, status)
 	assert.NoError(t, err)
 
 	validMCPReq := httptest.NewRequest(http.MethodPost, "/mcp", nil)
+	validMCPReq.Header.Set("Content-Type", "application/mcp+json")
 	validMCPReq.Header.Set("Accept", "application/mcp+json")
 	status, err = ValidateHTTPRequest(validMCPReq, nil)
 	assert.Equal(t, http.StatusOK, status)
 	assert.NoError(t, err)
 
-	// Origin check
+	// Origin check (fail closed when allowedOrigins is empty or unmatched, and reject "null")
 	originReq := httptest.NewRequest(http.MethodPost, "/mcp", nil)
+	originReq.Header.Set("Content-Type", "application/json")
 	originReq.Header.Set("Origin", "https://malicious.com")
 	status, err = ValidateHTTPRequest(originReq, []string{"https://app.example.com"})
+	assert.Equal(t, http.StatusForbidden, status)
+	assert.Error(t, err)
+
+	status, err = ValidateHTTPRequest(originReq, nil)
+	assert.Equal(t, http.StatusForbidden, status)
+	assert.Error(t, err)
+
+	nullOriginReq := httptest.NewRequest(http.MethodPost, "/mcp", nil)
+	nullOriginReq.Header.Set("Content-Type", "application/json")
+	nullOriginReq.Header.Set("Origin", "null")
+	status, err = ValidateHTTPRequest(nullOriginReq, []string{"*"})
 	assert.Equal(t, http.StatusForbidden, status)
 	assert.Error(t, err)
 

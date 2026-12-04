@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"fmt"
+	"maps"
 	"sort"
 	"strings"
 	"time"
@@ -14,6 +15,24 @@ import (
 // -----------------------------------------------------------------------------
 // MCP: Servers, Tools, Toolsets & BYOK Credentials
 // -----------------------------------------------------------------------------
+
+func cloneMCPServer(s *domain.MCPServer) *domain.MCPServer {
+	if s == nil {
+		return nil
+	}
+	cp := *s
+	if s.StaticHeaders != nil {
+		cp.StaticHeaders = make(map[string]string, len(s.StaticHeaders))
+		maps.Copy(cp.StaticHeaders, s.StaticHeaders)
+	}
+	if s.AllowedClientHeaders != nil {
+		cp.AllowedClientHeaders = append([]string(nil), s.AllowedClientHeaders...)
+	}
+	if s.OAuth2Scopes != nil {
+		cp.OAuth2Scopes = append([]string(nil), s.OAuth2Scopes...)
+	}
+	return &cp
+}
 
 func (r *MemoryRepository) CreateMCPServer(ctx context.Context, server *domain.MCPServer) error {
 	r.mu.Lock()
@@ -35,8 +54,7 @@ func (r *MemoryRepository) CreateMCPServer(ctx context.Context, server *domain.M
 	if server.ConfigVersion <= 0 {
 		server.ConfigVersion = 1
 	}
-	cp := *server
-	r.mcpServers[server.ID] = &cp
+	r.mcpServers[server.ID] = cloneMCPServer(server)
 	return nil
 }
 
@@ -56,8 +74,7 @@ func (r *MemoryRepository) UpdateMCPServer(ctx context.Context, server *domain.M
 	}
 	server.ConfigVersion = existing.ConfigVersion + 1
 	server.UpdatedAt = time.Now().UTC()
-	cp := *server
-	r.mcpServers[server.ID] = &cp
+	r.mcpServers[server.ID] = cloneMCPServer(server)
 	return nil
 }
 
@@ -68,8 +85,7 @@ func (r *MemoryRepository) GetMCPServer(ctx context.Context, id string) (*domain
 	if !ok {
 		return nil, fmt.Errorf("mcp server %s not found", id)
 	}
-	cp := *s
-	return &cp, nil
+	return cloneMCPServer(s), nil
 }
 
 func (r *MemoryRepository) GetMCPServerBySlug(ctx context.Context, orgID, slug string) (*domain.MCPServer, error) {
@@ -77,8 +93,7 @@ func (r *MemoryRepository) GetMCPServerBySlug(ctx context.Context, orgID, slug s
 	defer r.mu.RUnlock()
 	for _, s := range r.mcpServers {
 		if (orgID == "" || s.OrgID == orgID) && s.Slug == slug {
-			cp := *s
-			return &cp, nil
+			return cloneMCPServer(s), nil
 		}
 	}
 	return nil, fmt.Errorf("mcp server with slug %q not found", slug)
@@ -90,8 +105,7 @@ func (r *MemoryRepository) ListMCPServers(ctx context.Context, orgID string) ([]
 	var out []*domain.MCPServer
 	for _, s := range r.mcpServers {
 		if orgID == "" || s.OrgID == orgID {
-			cp := *s
-			out = append(out, &cp)
+			out = append(out, cloneMCPServer(s))
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })

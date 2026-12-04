@@ -94,6 +94,8 @@ type SSOProviderConfig struct {
 	AllowPrivilegedRoleClaims bool
 	AutoRegister              bool
 	DefaultOrgID              string
+	AllowedOrgIDs             []string
+	AllowOrgClaim             bool
 	DefaultTeamID             string
 	DefaultRole               string
 	Algorithms                []string
@@ -206,6 +208,8 @@ type SSOProvider struct {
 	allowPrivilegedRoleClaims bool
 	autoRegister              bool
 	defaultOrgID              string
+	allowedOrgIDs             []string
+	allowOrgClaim             bool
 	defaultTeamID             string
 	defaultRole               string
 	derivedDiscovery          bool
@@ -245,6 +249,24 @@ func (p *SSOProvider) AutoRegister() bool { return p.autoRegister }
 
 // DefaultOrgID returns the fallback organization ID configured for this provider.
 func (p *SSOProvider) DefaultOrgID() string { return p.defaultOrgID }
+
+// AllowedOrgIDs returns the configured allowlist of organization IDs permitted for this provider.
+func (p *SSOProvider) AllowedOrgIDs() []string {
+	if p == nil || len(p.allowedOrgIDs) == 0 {
+		return nil
+	}
+	out := make([]string, len(p.allowedOrgIDs))
+	copy(out, p.allowedOrgIDs)
+	return out
+}
+
+// AllowOrgClaim reports whether this provider allows caller-supplied org_id claims to select an organization.
+func (p *SSOProvider) AllowOrgClaim() bool {
+	if p == nil {
+		return false
+	}
+	return p.allowOrgClaim
+}
 
 // DefaultTeamID returns the fallback team ID configured for this provider.
 func (p *SSOProvider) DefaultTeamID() string { return p.defaultTeamID }
@@ -431,6 +453,8 @@ func (m *SSOProviderManager) buildProvider(cfg SSOProviderConfig) (*SSOProvider,
 		allowPrivilegedRoleClaims: cfg.AllowPrivilegedRoleClaims,
 		autoRegister:              cfg.AutoRegister,
 		defaultOrgID:              strings.TrimSpace(cfg.DefaultOrgID),
+		allowedOrgIDs:             normalizeTrimmedSlice(cfg.AllowedOrgIDs),
+		allowOrgClaim:             cfg.AllowOrgClaim,
 		defaultTeamID:             strings.TrimSpace(cfg.DefaultTeamID),
 		defaultRole:               strings.TrimSpace(cfg.DefaultRole),
 		derivedDiscovery:          derivedDiscovery,
@@ -1824,14 +1848,15 @@ func (s *CLILoginStore) Complete(ctx context.Context, loginID, orgID, teamID, us
 		return nil, ErrCLILoginAlreadyCompleted
 	}
 
-	encKey, encDEK, err := s.vault.EncryptString(rawKey)
+	normOrgID := strings.TrimSpace(orgID)
+	encKey, encDEK, err := s.vault.EncryptStringWithAAD(rawKey, BuildVaultAAD("cli_login_sessions", "encrypted_key", normOrgID, loginID))
 	if err != nil {
 		return nil, fmt.Errorf("encrypt transient cli virtual key: %w", err)
 	}
 
 	now := s.currentTime()
 	sess.Status = CLILoginStatusCompleted
-	sess.OrgID = strings.TrimSpace(orgID)
+	sess.OrgID = normOrgID
 	sess.TeamID = strings.TrimSpace(teamID)
 	sess.UserID = strings.TrimSpace(userID)
 	sess.KeyID = strings.TrimSpace(keyID)
@@ -1893,7 +1918,7 @@ func (s *CLILoginStore) Poll(ctx context.Context, loginID string) (*CLILoginPoll
 	if s.vault == nil {
 		return nil, errors.New("cli login store vault is unavailable")
 	}
-	rawKey, err := s.vault.DecryptString(consumed.EncryptedKey, consumed.EncryptedDEK)
+	rawKey, err := s.vault.DecryptStringWithAAD(consumed.EncryptedKey, consumed.EncryptedDEK, BuildVaultAAD("cli_login_sessions", "encrypted_key", consumed.OrgID, loginID))
 	if err != nil || rawKey == "" {
 		return nil, fmt.Errorf("decrypt transient cli virtual key: %w", err)
 	}

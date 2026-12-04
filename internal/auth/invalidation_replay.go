@@ -246,18 +246,30 @@ func (s *Service) SetInvalidationPollInterval(d time.Duration) {
 
 // SetNegativeCacheConfig configures the bounded LRU negative cache for unknown/revoked virtual keys.
 func (s *Service) SetNegativeCacheConfig(maxEntries int, ttl time.Duration) {
-	if s == nil || s.negCache == nil {
+	if s == nil {
 		return
 	}
-	s.negCache.Configure(maxEntries, ttl)
+	if s.negCache != nil {
+		s.negCache.Configure(maxEntries, ttl)
+	}
+	if s.unknownKeyNegCache != nil {
+		s.unknownKeyNegCache.Configure(maxEntries, ttl)
+	}
 }
 
 // NegativeCacheLen reports the current number of entries held in the negative invalid-key cache.
 func (s *Service) NegativeCacheLen() int {
-	if s == nil || s.negCache == nil {
+	if s == nil {
 		return 0
 	}
-	return s.negCache.Len()
+	n := 0
+	if s.negCache != nil {
+		n = s.negCache.Len()
+	}
+	if s.unknownKeyNegCache != nil && s.unknownKeyNegCache.Len() > n {
+		n = s.unknownKeyNegCache.Len()
+	}
+	return n
 }
 
 // InvalidationDeleteFailures returns the count of failed Redis L2 invalidation delete/epoch operations.

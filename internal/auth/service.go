@@ -49,6 +49,7 @@ type Service struct {
 	customAPIKeyHeader          string
 	requireClientAppHeader      atomic.Bool
 	allowViewerControlPlaneRead atomic.Bool
+	jitRequireMembership        atomic.Bool
 	jwtVerifier                 *JWTVerifier
 	sessionManager              *SessionManager
 	dataPlaneResolver           *AuthResolver
@@ -56,6 +57,7 @@ type Service struct {
 	l2TTL                       time.Duration
 	l1Cache                     sync.Map // keyHash -> l1CacheEntry
 	negCache                    *negativeKeyCache
+	unknownKeyNegCache          *negativeKeyCache
 	authFlight                  singleflight.Group
 	invalidationSeq             atomic.Uint64
 	invalidationMu              sync.Mutex
@@ -86,16 +88,27 @@ func NewService(repo storage.Repository, redisFabric *storage.RedisFabric, maste
 	if l2TTL <= 0 {
 		l2TTL = 5 * time.Minute
 	}
-	return &Service{
+	svc := &Service{
 		repo:                     repo,
 		redis:                    redisFabric,
 		masterAdminKey:           masterAdminKey,
 		l1TTL:                    l1TTL,
 		l2TTL:                    l2TTL,
 		negCache:                 newNegativeKeyCache(defaultNegativeCacheMaxEntries, defaultNegativeCacheTTL),
+		unknownKeyNegCache:       newNegativeKeyCache(defaultNegativeCacheMaxEntries, defaultNegativeCacheTTL),
 		replicaID:                defaultReplicaID(),
 		invalidationPollInterval: defaultInvalidationPollInterval,
 		invalidationWakeup:       make(chan struct{}, 1),
+	}
+	svc.jitRequireMembership.Store(true)
+	return svc
+}
+
+// SetJITRequireMembership controls whether control-plane JWT JIT provisioning requires
+// explicit issuer org authorization (default true).
+func (s *Service) SetJITRequireMembership(require bool) {
+	if s != nil {
+		s.jitRequireMembership.Store(require)
 	}
 }
 
@@ -375,6 +388,7 @@ func (s *Service) IssueVirtualKeyWithOptions(ctx context.Context, req *domain.Vi
 		return nil, err
 	}
 	s.negCache.Delete(vk.KeyHash)
+	s.unknownKeyNegCache.Delete(vk.KeyHash)
 	vk.RawKey = rawKey
 	return &vk, nil
 }
@@ -552,6 +566,7 @@ func (s *Service) InvalidateKeyHash(ctx context.Context, keyHash string) {
 	s.invalidationSeq.Add(1)
 	s.l1Cache.Delete(keyHash)
 	s.negCache.Delete(keyHash)
+	s.unknownKeyNegCache.Delete(keyHash)
 	if s.redis != nil {
 		_ = s.deleteL2Key(ctx, keyHash)
 		if err := s.redis.PublishInvalidationWithErr(ctx, storage.InvalidationEvent{
@@ -838,7 +853,10 @@ func (s *Service) AuthenticateVirtualKey(ctx context.Context, rawToken string) (
 	keyHash := HashKey(rawToken)
 	now := s.now()
 
-	// 1. Check L1 In-Memory Cache & bounded negative cache when replica replay is healthy.
+	// 1. Check disconnect-safe negative cache for unknown nonexistent keys first, then L1 & revoked negative cache.
+	if s.unknownKeyNegCache.Contains(keyHash, now) {
+		return nil, invalidAPIKeyError()
+	}
 	if s.canUseL1Cache() {
 		if idCtx, err, hit := s.loadL1Identity(keyHash, now); hit {
 			return idCtx, err
@@ -862,6 +880,9 @@ func (s *Service) AuthenticateVirtualKey(ctx context.Context, rawToken string) (
 
 	val, err, _ := s.authFlight.Do(keyHash, func() (any, error) {
 		now := s.now()
+		if s.unknownKeyNegCache.Contains(keyHash, now) {
+			return nil, invalidAPIKeyError()
+		}
 		if s.canUseL1Cache() {
 			if idCtx, l1Err, hit := s.loadL1Identity(keyHash, now); hit {
 				if l1Err != nil {
@@ -978,8 +999,11 @@ func (s *Service) AuthenticateVirtualKey(ctx context.Context, rawToken string) (
 			}
 			if !s.ValidateAdminKey(rawToken) &&
 				(errors.Is(lookupErr, storage.ErrNotFound) || strings.Contains(strings.ToLower(lookupErr.Error()), "not found")) &&
-				s.invalidationSeq.Load() == preSeq && s.canUseL1Cache() {
-				s.negCache.Put(keyHash, now)
+				s.invalidationSeq.Load() == preSeq {
+				s.unknownKeyNegCache.Put(keyHash, now)
+				if s.canUseL1Cache() {
+					s.negCache.Put(keyHash, now)
+				}
 			}
 			return nil, invalidAPIKeyError()
 		}
@@ -2187,12 +2211,17 @@ func (s *Service) resolveOrProvisionOperatorUser(ctx context.Context, claims *JW
 	if effectiveIssuer == "" {
 		effectiveIssuer = strings.TrimSpace(ov.Issuer())
 	}
-	orgID := strings.TrimSpace(claims.OrgID)
-	if orgID == "" {
-		orgID = strings.TrimSpace(ov.DefaultOrgID())
+	orgID, orgErr := ResolveAuthorizedOrgID(claims.OrgID, ov.DefaultOrgID(), ov.AllowedOrgIDs(), ov.AllowOrgClaim())
+	if orgErr != nil {
+		return nil, orgErr
 	}
-	if orgID == "" {
-		return nil, err
+	if !CanJITProvisionOrg(orgID, ov.DefaultOrgID(), ov.AllowedOrgIDs(), ov.AllowOrgClaim(), s.jitRequireMembership.Load()) {
+		return nil, &domain.GatewayError{
+			StatusCode: http.StatusForbidden,
+			Type:       domain.ErrorTypePermission,
+			Code:       "jit_org_membership_required",
+			Message:    "JIT provisioning is not authorized for the target organization",
+		}
 	}
 
 	resolvedRole := ResolveMappedRole(
@@ -2245,7 +2274,7 @@ func (s *Service) resolveOrProvisionOperatorUser(ctx context.Context, claims *JW
 					StatusCode: http.StatusForbidden,
 					Type:       domain.ErrorTypePermission,
 					Code:       "user_provisioning_conflict",
-					Message:    jitErr.Error(),
+					Message:    "User identity conflict during provisioning",
 				}
 			}
 			return nil, &domain.GatewayError{
@@ -2297,80 +2326,69 @@ func (s *Service) resolveOIDCUserForClaims(ctx context.Context, claims *JWTClaim
 	}
 
 	effectiveIssuer := strings.TrimSpace(claims.Issuer)
-	orgID := strings.TrimSpace(claims.OrgID)
 	singleIssuer := s.jwtVerifier != nil && s.jwtVerifier.SingleIdentityIssuer()
+	var (
+		issuerDefaultOrgID  string
+		issuerAllowedOrgIDs []string
+		issuerAllowOrgClaim bool
+	)
 	if s.jwtVerifier != nil {
 		if ov := s.jwtVerifier.VerifierForIssuer(effectiveIssuer); ov != nil {
 			if effectiveIssuer == "" {
 				effectiveIssuer = strings.TrimSpace(ov.Issuer())
 			}
-			if orgID == "" {
-				orgID = strings.TrimSpace(ov.DefaultOrgID())
-			}
+			issuerDefaultOrgID = ov.DefaultOrgID()
+			issuerAllowedOrgIDs = ov.AllowedOrgIDs()
+			issuerAllowOrgClaim = ov.AllowOrgClaim()
 		}
 	}
 
-	if orgID != "" {
-		if oidcRepo, ok := s.repo.(storage.OIDCUserRepository); ok && oidcRepo != nil {
-			user, err := oidcRepo.GetUserByOIDCIdentity(ctx, orgID, effectiveIssuer, claims.Subject)
-			if errors.Is(err, storage.ErrNotFound) && singleIssuer {
-				user, err = oidcRepo.GetUserByOIDCIdentity(ctx, orgID, "", claims.Subject)
-			}
-			if errors.Is(err, storage.ErrConflict) {
-				return nil, &domain.GatewayError{
-					StatusCode: http.StatusConflict,
-					Type:       domain.ErrorTypeInvalidRequest,
-					Code:       "ambiguous_oidc_identity",
-					Message:    "Multiple OIDC users share this subject without a bound issuer; contact an administrator to bind oidc_issuer",
-				}
-			}
-			if err == nil && user != nil {
-				return user, nil
-			}
-			if !errors.Is(err, storage.ErrNotFound) {
-				return nil, &domain.GatewayError{
-					StatusCode: http.StatusServiceUnavailable,
-					Type:       domain.ErrorTypeServer,
-					Code:       "user_lookup_unavailable",
-					Message:    "Unable to resolve OIDC user identity",
-					Retryable:  true,
-				}
-			}
-			return nil, &domain.GatewayError{
-				StatusCode: http.StatusUnauthorized,
-				Type:       domain.ErrorTypeAuthentication,
-				Code:       notFoundCode,
-				Message:    "No user mapped to JWT subject",
-			}
+	orgID, orgErr := ResolveAuthorizedOrgID(claims.OrgID, issuerDefaultOrgID, issuerAllowedOrgIDs, issuerAllowOrgClaim)
+	if orgErr != nil {
+		return nil, orgErr
+	}
+
+	oidcRepo, ok := s.repo.(storage.OIDCUserRepository)
+	if !ok || oidcRepo == nil {
+		return nil, &domain.GatewayError{
+			StatusCode: http.StatusServiceUnavailable,
+			Type:       domain.ErrorTypeServer,
+			Code:       "user_lookup_unavailable",
+			Message:    "Tenant-scoped OIDC user lookup is unavailable",
+			Retryable:  true,
 		}
 	}
 
-	user, err := s.repo.GetUserByOIDCSubject(ctx, claims.Subject)
-	if err != nil || user == nil {
-		return nil, &domain.GatewayError{
-			StatusCode: http.StatusUnauthorized,
-			Type:       domain.ErrorTypeAuthentication,
-			Code:       notFoundCode,
-			Message:    "No user mapped to JWT subject",
-		}
+	user, err := oidcRepo.GetUserByOIDCIdentity(ctx, orgID, effectiveIssuer, claims.Subject)
+	if errors.Is(err, storage.ErrNotFound) && singleIssuer {
+		user, err = oidcRepo.GetUserByOIDCIdentity(ctx, orgID, "", claims.Subject)
 	}
-	if user.OIDCIssuer != "" && effectiveIssuer != "" && user.OIDCIssuer != effectiveIssuer {
-		return nil, &domain.GatewayError{
-			StatusCode: http.StatusUnauthorized,
-			Type:       domain.ErrorTypeAuthentication,
-			Code:       notFoundCode,
-			Message:    "JWT issuer does not match mapped OIDC user issuer",
-		}
-	}
-	if user.OIDCIssuer == "" && !singleIssuer {
+	if errors.Is(err, storage.ErrConflict) {
 		return nil, &domain.GatewayError{
 			StatusCode: http.StatusConflict,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "ambiguous_oidc_identity",
-			Message:    "User has no bound oidc_issuer while multiple OIDC issuers are configured",
+			Message:    "Multiple OIDC users share this subject without a bound issuer; contact an administrator to bind oidc_issuer",
 		}
 	}
-	return user, nil
+	if err == nil && user != nil {
+		return user, nil
+	}
+	if !errors.Is(err, storage.ErrNotFound) {
+		return nil, &domain.GatewayError{
+			StatusCode: http.StatusServiceUnavailable,
+			Type:       domain.ErrorTypeServer,
+			Code:       "user_lookup_unavailable",
+			Message:    "Unable to resolve OIDC user identity",
+			Retryable:  true,
+		}
+	}
+	return nil, &domain.GatewayError{
+		StatusCode: http.StatusUnauthorized,
+		Type:       domain.ErrorTypeAuthentication,
+		Code:       notFoundCode,
+		Message:    "No user mapped to JWT subject",
+	}
 }
 
 func (s *Service) resolveDefaultActiveOrg(ctx context.Context) *domain.Organization {

@@ -172,10 +172,16 @@ func (m *ProgressiveDiscoveryManager) ResolveHandle(ctx context.Context, handle 
 		return nil, nil, ErrHandleNotFound
 	}
 
-	// 3. Fetch tool from repository to check freshness (Fail-Closed verification)
+	// 3. Fetch tool from repository to check freshness & active status (Fail-Closed verification)
 	tool, err := m.repo.GetMCPTool(ctx, record.ToolID)
-	if err != nil {
-		return nil, nil, fmt.Errorf("%w: tool not found in repository", ErrHandleNotFound)
+	if err != nil || tool == nil || !tool.IsActive {
+		return nil, nil, fmt.Errorf("%w: tool not found or inactive in repository", ErrHandleNotFound)
+	}
+	if record.ServerID != "" {
+		srv, srvErr := m.repo.GetMCPServer(ctx, record.ServerID)
+		if srvErr != nil || srv == nil || !srv.IsActive {
+			return nil, nil, fmt.Errorf("%w: owning mcp server not found or inactive", ErrHandleNotFound)
+		}
 	}
 
 	if tool.ToolDefHash != record.SchemaHash {
@@ -313,7 +319,7 @@ type RegistryFeedEntry struct {
 	ServerName      string        `json:"server_name"`
 	TransportType   string        `json:"transport_type"`
 	ProtocolVersion string        `json:"protocol_version"`
-	EndpointURL     string        `json:"endpoint_url"`
+	GatewayPath     string        `json:"gateway_path"`
 	ToolCount       int           `json:"tool_count"`
 	Tools           []ToolSummary `json:"tools,omitempty"`
 }
@@ -364,7 +370,7 @@ func (m *ProgressiveDiscoveryManager) BuildRegistryFeed(ctx context.Context, idC
 			ServerName:      srv.Name,
 			TransportType:   srv.TransportType,
 			ProtocolVersion: srv.ProtocolVersion,
-			EndpointURL:     srv.EndpointURL,
+			GatewayPath:     "/mcp/" + srv.Slug,
 			ToolCount:       activeToolCount,
 			Tools:           summaries,
 		})

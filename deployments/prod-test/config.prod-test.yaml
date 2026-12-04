@@ -58,7 +58,9 @@ auth:
       allowed_email_domains:
         - "tenantb.local"
       auto_register: false
-      org_claim: "org_id"
+      allow_org_claim: true
+      allowed_org_ids:
+        - "org_tenant_b"
   introspection:
     issuer: "https://auth.prod.test:18443/realms/goroute-prod"
     endpoint: "https://auth.prod.test:18443/realms/goroute-prod/protocol/openid-connect/token/introspect"

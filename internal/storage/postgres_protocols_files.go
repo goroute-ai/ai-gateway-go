@@ -24,17 +24,21 @@ func (p *PostgresRepository) CreateMCPServer(ctx context.Context, server *domain
 		return p.mem.CreateMCPServer(ctx, server)
 	}
 	headersJSON, _ := json.Marshal(server.StaticHeaders)
+	allowedClientHeaders := server.AllowedClientHeaders
+	if allowedClientHeaders == nil {
+		allowedClientHeaders = []string{}
+	}
 	const q = `
 		INSERT INTO mcp_servers (
 			id, org_id, name, slug, protocol_version, transport_type, endpoint_url,
 			config_version, auth_type, encrypted_auth_secret, encrypted_auth_dek,
-			static_headers, oauth2_endpoint, oauth2_client_id, oauth2_scopes,
+			static_headers, allowed_client_headers, oauth2_endpoint, oauth2_client_id, oauth2_scopes,
 			pinned_tool_hash, rpm_limit, is_active
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)`
 	if _, err := p.pool.Exec(ctx, q,
 		server.ID, server.OrgID, server.Name, server.Slug, server.ProtocolVersion, server.TransportType, server.EndpointURL,
 		server.ConfigVersion, server.AuthType, server.EncryptedAuthSecret, server.EncryptedAuthDEK,
-		headersJSON, server.OAuth2Endpoint, server.OAuth2ClientID, server.OAuth2Scopes,
+		headersJSON, allowedClientHeaders, server.OAuth2Endpoint, server.OAuth2ClientID, server.OAuth2Scopes,
 		server.PinnedToolHash, server.RPMLimit, server.IsActive,
 	); err != nil {
 		return mapUniqueViolation(err, fmt.Sprintf("mcp server slug %q", server.Slug))
@@ -47,18 +51,22 @@ func (p *PostgresRepository) UpdateMCPServer(ctx context.Context, server *domain
 		return p.mem.UpdateMCPServer(ctx, server)
 	}
 	headersJSON, _ := json.Marshal(server.StaticHeaders)
+	allowedClientHeaders := server.AllowedClientHeaders
+	if allowedClientHeaders == nil {
+		allowedClientHeaders = []string{}
+	}
 	const q = `
 		UPDATE mcp_servers SET
 			name = $2, slug = $3, protocol_version = $4, transport_type = $5, endpoint_url = $6,
 			config_version = config_version + 1, auth_type = $7, encrypted_auth_secret = $8, encrypted_auth_dek = $9,
-			static_headers = $10, oauth2_endpoint = $11, oauth2_client_id = $12, oauth2_scopes = $13,
-			pinned_tool_hash = $14, rpm_limit = $15, is_active = $16, updated_at = NOW()
+			static_headers = $10, allowed_client_headers = $11, oauth2_endpoint = $12, oauth2_client_id = $13, oauth2_scopes = $14,
+			pinned_tool_hash = $15, rpm_limit = $16, is_active = $17, updated_at = NOW()
 		WHERE id = $1 RETURNING config_version`
 	var newVersion int64
 	if err := p.pool.QueryRow(ctx, q,
 		server.ID, server.Name, server.Slug, server.ProtocolVersion, server.TransportType, server.EndpointURL,
 		server.AuthType, server.EncryptedAuthSecret, server.EncryptedAuthDEK,
-		headersJSON, server.OAuth2Endpoint, server.OAuth2ClientID, server.OAuth2Scopes,
+		headersJSON, allowedClientHeaders, server.OAuth2Endpoint, server.OAuth2ClientID, server.OAuth2Scopes,
 		server.PinnedToolHash, server.RPMLimit, server.IsActive,
 	).Scan(&newVersion); err != nil {
 		return mapUniqueViolation(err, fmt.Sprintf("mcp server slug %q", server.Slug))
@@ -77,7 +85,7 @@ func (p *PostgresRepository) GetMCPServer(ctx context.Context, id string) (*doma
 	const q = `
 		SELECT id, org_id, name, slug, protocol_version, transport_type, endpoint_url,
 		       config_version, auth_type, encrypted_auth_secret, encrypted_auth_dek,
-		       static_headers, oauth2_endpoint, oauth2_client_id, oauth2_scopes,
+		       static_headers, COALESCE(allowed_client_headers, '{}'), oauth2_endpoint, oauth2_client_id, oauth2_scopes,
 		       pinned_tool_hash, rpm_limit, is_active, created_at, updated_at
 		FROM mcp_servers WHERE id = $1`
 	var s domain.MCPServer
@@ -85,7 +93,7 @@ func (p *PostgresRepository) GetMCPServer(ctx context.Context, id string) (*doma
 	if err := p.pool.QueryRow(ctx, q, id).Scan(
 		&s.ID, &s.OrgID, &s.Name, &s.Slug, &s.ProtocolVersion, &s.TransportType, &s.EndpointURL,
 		&s.ConfigVersion, &s.AuthType, &s.EncryptedAuthSecret, &s.EncryptedAuthDEK,
-		&headersJSON, &s.OAuth2Endpoint, &s.OAuth2ClientID, &s.OAuth2Scopes,
+		&headersJSON, &s.AllowedClientHeaders, &s.OAuth2Endpoint, &s.OAuth2ClientID, &s.OAuth2Scopes,
 		&s.PinnedToolHash, &s.RPMLimit, &s.IsActive, &s.CreatedAt, &s.UpdatedAt,
 	); err != nil {
 		return nil, fmt.Errorf("mcp server %s not found: %w", id, err)
@@ -104,7 +112,7 @@ func (p *PostgresRepository) GetMCPServerBySlug(ctx context.Context, orgID, slug
 	const q = `
 		SELECT id, org_id, name, slug, protocol_version, transport_type, endpoint_url,
 		       config_version, auth_type, encrypted_auth_secret, encrypted_auth_dek,
-		       static_headers, oauth2_endpoint, oauth2_client_id, oauth2_scopes,
+		       static_headers, COALESCE(allowed_client_headers, '{}'), oauth2_endpoint, oauth2_client_id, oauth2_scopes,
 		       pinned_tool_hash, rpm_limit, is_active, created_at, updated_at
 		FROM mcp_servers WHERE (org_id = $1 OR $1 = '') AND slug = $2 LIMIT 1`
 	var s domain.MCPServer
@@ -112,7 +120,7 @@ func (p *PostgresRepository) GetMCPServerBySlug(ctx context.Context, orgID, slug
 	if err := p.pool.QueryRow(ctx, q, orgID, slug).Scan(
 		&s.ID, &s.OrgID, &s.Name, &s.Slug, &s.ProtocolVersion, &s.TransportType, &s.EndpointURL,
 		&s.ConfigVersion, &s.AuthType, &s.EncryptedAuthSecret, &s.EncryptedAuthDEK,
-		&headersJSON, &s.OAuth2Endpoint, &s.OAuth2ClientID, &s.OAuth2Scopes,
+		&headersJSON, &s.AllowedClientHeaders, &s.OAuth2Endpoint, &s.OAuth2ClientID, &s.OAuth2Scopes,
 		&s.PinnedToolHash, &s.RPMLimit, &s.IsActive, &s.CreatedAt, &s.UpdatedAt,
 	); err != nil {
 		return nil, fmt.Errorf("mcp server %q not found: %w", slug, err)
@@ -131,7 +139,7 @@ func (p *PostgresRepository) ListMCPServers(ctx context.Context, orgID string) (
 	const q = `
 		SELECT id, org_id, name, slug, protocol_version, transport_type, endpoint_url,
 		       config_version, auth_type, encrypted_auth_secret, encrypted_auth_dek,
-		       static_headers, oauth2_endpoint, oauth2_client_id, oauth2_scopes,
+		       static_headers, COALESCE(allowed_client_headers, '{}'), oauth2_endpoint, oauth2_client_id, oauth2_scopes,
 		       pinned_tool_hash, rpm_limit, is_active, created_at, updated_at
 		FROM mcp_servers WHERE org_id = $1 OR $1 = '' ORDER BY name ASC`
 	rows, err := p.pool.Query(ctx, q, orgID)
@@ -147,7 +155,7 @@ func (p *PostgresRepository) ListMCPServers(ctx context.Context, orgID string) (
 		if err := rows.Scan(
 			&s.ID, &s.OrgID, &s.Name, &s.Slug, &s.ProtocolVersion, &s.TransportType, &s.EndpointURL,
 			&s.ConfigVersion, &s.AuthType, &s.EncryptedAuthSecret, &s.EncryptedAuthDEK,
-			&headersJSON, &s.OAuth2Endpoint, &s.OAuth2ClientID, &s.OAuth2Scopes,
+			&headersJSON, &s.AllowedClientHeaders, &s.OAuth2Endpoint, &s.OAuth2ClientID, &s.OAuth2Scopes,
 			&s.PinnedToolHash, &s.RPMLimit, &s.IsActive, &s.CreatedAt, &s.UpdatedAt,
 		); err == nil {
 			if len(headersJSON) > 0 {

@@ -42,25 +42,35 @@ func TestAuthStartRateLimiter_HardBoundedLRUAndDegradedFallbackMetric(t *testing
 		t.Fatalf("expected request %d for hot IP to be throttled with positive retryAfter, got allowed=%v retryAfter=%v", limitPerMin+1, allowed, retryAfter)
 	}
 
-	// Degraded Redis fallback must increment RedisFallbackCount and still enforce local limits.
+	// Degraded Redis fallback must increment RedisFallbackCount and enforce the reduced per-pod degraded cap (max(1, limit/4)).
 	mr := miniredis.RunT(t)
 	rf := storage.NewRedisFabric(mr.Addr(), "", 0)
 	defer rf.Client().Close()
 	mr.Close() // Force Redis errors.
 
-	redisLimiter := newAuthStartRateLimiterWithCap(rf, 2, 16)
+	redisLimiter := newAuthStartRateLimiterWithCap(rf, 8, 16)
 	redisLimiter.now = func() time.Time { return now }
 
 	if allowed, _ := redisLimiter.allow(ctx, "203.0.113.99"); !allowed {
-		t.Fatal("first request on degraded Redis fallback should be allowed")
+		t.Fatal("first request on degraded Redis fallback should be allowed (degraded cap=2)")
 	}
 	if allowed, _ := redisLimiter.allow(ctx, "203.0.113.99"); !allowed {
-		t.Fatal("second request on degraded Redis fallback should be allowed")
+		t.Fatal("second request on degraded Redis fallback should be allowed (degraded cap=2)")
 	}
 	if allowed, _ := redisLimiter.allow(ctx, "203.0.113.99"); allowed {
-		t.Fatal("third request on degraded Redis fallback should be rate-limited locally")
+		t.Fatal("third request on degraded Redis fallback should be rate-limited at reduced degraded cap (2 vs full 8)")
 	}
 	if got := redisLimiter.RedisFallbackCount(); got != 3 {
 		t.Fatalf("expected RedisFallbackCount == 3, got %d", got)
+	}
+
+	// Explicit fail-closed mode must reject immediately when Redis is unavailable.
+	failClosedLimiter := newAuthStartRateLimiterWithOptions(rf, 30, 0, true, 16)
+	failClosedLimiter.now = func() time.Time { return now }
+	if allowed, retryAfter, unavailable := failClosedLimiter.allowWithStatus(ctx, "203.0.113.100"); allowed || !unavailable || retryAfter <= 0 {
+		t.Fatalf("expected fail-closed limiter to deny with unavailable=true on Redis error, got allowed=%v unavailable=%v retryAfter=%v", allowed, unavailable, retryAfter)
+	}
+	if got := failClosedLimiter.RedisFallbackCount(); got != 1 {
+		t.Fatalf("expected failClosedLimiter RedisFallbackCount == 1, got %d", got)
 	}
 }

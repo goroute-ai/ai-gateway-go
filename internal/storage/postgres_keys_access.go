@@ -1193,6 +1193,7 @@ func (p *PostgresRepository) ListVirtualKeysDueForRotation(ctx context.Context, 
 		SELECT ` + virtualKeySelectCols + `
 		FROM virtual_keys
 		WHERE is_active = TRUE
+		  AND revoked_at IS NULL
 		  AND rotation_interval_sec > 0
 		  AND key_rotation_at IS NOT NULL
 		  AND key_rotation_at <= $1

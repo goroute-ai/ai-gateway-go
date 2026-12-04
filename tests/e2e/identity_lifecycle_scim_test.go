@@ -196,14 +196,17 @@ func TestE2E_Identity_TeamAdminRBACAndDynamicAccessGroupRules(t *testing.T) {
 	upstream := newMockDeterministicLLMUpstream(t)
 	cluster := setupConfigurableDualNodeCluster(t, func(cfg *config.Config) {
 		cfg.Auth.EnableDataPlaneJWT = true
+		jitRequireMembership := false
+		cfg.Auth.JITRequireMembership = &jitRequireMembership
 		cfg.Auth.OIDCIssuers = []config.OIDCIssuerConfig{
 			{
-				Issuer:       idp.IssuerA(),
-				Audience:     "goroute-rbac",
-				DiscoveryURL: idp.IssuerA() + "/.well-known/openid-configuration",
-				Algorithms:   []string{"RS256"},
-				AutoRegister: true,
-				DefaultRole:  "developer",
+				Issuer:        idp.IssuerA(),
+				Audience:      "goroute-rbac",
+				DiscoveryURL:  idp.IssuerA() + "/.well-known/openid-configuration",
+				Algorithms:    []string{"RS256"},
+				AutoRegister:  true,
+				AllowOrgClaim: true,
+				DefaultRole:   "developer",
 			},
 		}
 	})
@@ -412,7 +415,7 @@ func TestE2E_Identity_SCIMv2AtomicGroupsImpersonationAndAgentNarrowing(t *testin
 	cluster.seedOpenAIModel(ctx, org.ID, modelExtra, upstream.OpenAIBaseURL(), 2_000_000, 8_000_000, 0, 0)
 
 	scimKey := cluster.issueKey(map[string]any{
-		"org_id": org.ID, "name": cluster.uniqueID("scim-svc"), "role": "service_account", "allowed_endpoints": []string{"/scim/v2/*"},
+		"org_id": org.ID, "name": cluster.uniqueID("scim-svc"), "role": "org_admin", "allowed_endpoints": []string{"/scim/v2/*"},
 	})
 	scimHdrs := map[string]string{
 		"Authorization": "Bearer " + scimKey.RawKey,

@@ -551,6 +551,13 @@ func (r *simulatedConflictRaceRepo) GetUserByOrgAndOIDCSubject(ctx context.Conte
 	return r.MemoryRepository.GetUserByOrgAndOIDCSubject(ctx, orgID, subject)
 }
 
+func (r *simulatedConflictRaceRepo) GetUserByOrgAndEmail(ctx context.Context, orgID, email string) (*domain.User, error) {
+	if !r.raced.Load() {
+		return nil, storage.ErrNotFound
+	}
+	return r.MemoryRepository.GetUserByOrgAndEmail(ctx, orgID, email)
+}
+
 func (r *simulatedConflictRaceRepo) GetUserByEmail(ctx context.Context, email string) (*domain.User, error) {
 	if !r.raced.Load() {
 		return nil, storage.ErrNotFound
