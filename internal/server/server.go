@@ -40,6 +40,7 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/observability"
 	"github.com/goroute-ai/ai-gateway-go/internal/orchestrator"
 	"github.com/goroute-ai/ai-gateway-go/internal/ratelimit"
+	"github.com/goroute-ai/ai-gateway-go/internal/redaction"
 	"github.com/goroute-ai/ai-gateway-go/internal/router"
 	"github.com/goroute-ai/ai-gateway-go/internal/security/network"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
@@ -1290,19 +1291,13 @@ func (s *GatewayServer) registerHealthAndMetricsRoutes(r chi.Router) {
 
 		if s.repo != nil {
 			if err := s.repo.Ping(ctx); err != nil {
-				writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-					"status": "unready",
-					"error":  fmt.Sprintf("storage unavailable: %v", err),
-				})
+				writeReadinessFailure(w, r, "storage", err)
 				return
 			}
 		}
 		if s.redisFabric != nil && s.redisFabric.Client() != nil {
 			if err := s.redisFabric.Ping(ctx); err != nil {
-				writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-					"status": "unready",
-					"error":  fmt.Sprintf("redis unavailable: %v", err),
-				})
+				writeReadinessFailure(w, r, "redis", err)
 				return
 			}
 		}
@@ -1325,6 +1320,22 @@ func (s *GatewayServer) registerHealthAndMetricsRoutes(r chi.Router) {
 			}
 		}
 		writeJSON(w, http.StatusOK, resp)
+	})
+}
+
+// writeReadinessFailure returns a static public 503 body while logging scrubbed
+// internal diagnostics for operators. Public readiness responses must never expose
+// storage or Redis driver text, hostnames, ports, or credentials.
+func writeReadinessFailure(w http.ResponseWriter, r *http.Request, component string, err error) {
+	slog.WarnContext(r.Context(), "readiness check failed",
+		slog.String("component", component),
+		slog.String("error", redaction.ScrubString(err.Error())),
+	)
+	code := component + "_unavailable"
+	writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+		"status": "unready",
+		"code":   code,
+		"error":  code,
 	})
 }
 

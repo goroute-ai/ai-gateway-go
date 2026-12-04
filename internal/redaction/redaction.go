@@ -61,6 +61,11 @@ func ScrubSecrets(s string) string {
 	return ssnPattern.ReplaceAllString(s, "[REDACTED_SSN]")
 }
 
+// ScrubString masks recognized credential and PII patterns in a free-form diagnostic string.
+func ScrubString(s string) string {
+	return ScrubSecrets(s)
+}
+
 func scrubSecretMatch(match string) string {
 	lower := strings.ToLower(match)
 	if strings.HasPrefix(lower, "x-goog-api-key") {
