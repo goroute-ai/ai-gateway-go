@@ -1,4 +1,4 @@
-.PHONY: all build fmt vet lint deadcode test test-unit test-guardrails test-e2e test-live-up test-live-down test-keycloak-up test-keycloak-down test-postgres test-e2e-strict test-ui-e2e test-prod-docker test-cache-prod-docker test-obs-prod-docker test-security specgen catalog-sync run docker-build docker-up docker-down clean release-assets release-check ui-install ui-build ui-check-dist ui-dev
+.PHONY: all build fmt vet lint deadcode test test-unit test-guardrails test-e2e test-live-up test-live-down test-keycloak-up test-keycloak-down test-postgres test-e2e-strict test-ui-e2e test-prod-docker test-cache-prod-docker test-obs-prod-docker test-security specgen catalog-sync run docker-build docker-up docker-down clean release-assets release-check release-gate-test ui-install ui-build ui-check-dist ui-dev
 
 VERSION ?= v0.3.4
 COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo dev)
@@ -229,7 +229,7 @@ release-assets:
 	(cd dist && if command -v sha256sum >/dev/null 2>&1; then sha256sum * > .checksums.txt.tmp; else shasum -a 256 * > .checksums.txt.tmp; fi && mv .checksums.txt.tmp checksums.txt); \
 	ls -lh dist/
 
-release-check: vet specgen ui-check-dist test-unit test-guardrails test-e2e
+release-check: vet specgen ui-check-dist test-unit test-guardrails test-e2e-strict
 	@test -z "$$(gofmt -l .)" || (echo "❌ Unformatted Go files detected; run 'make fmt' or 'gofmt -w ...'" && exit 1)
 	@test -z "$$(go mod tidy -diff)" || (echo "❌ go.mod/go.sum out of sync; run 'go mod tidy'" && exit 1)
 	go run ./cmd/catalog-sync -check
@@ -238,3 +238,11 @@ release-check: vet specgen ui-check-dist test-unit test-guardrails test-e2e
 	@echo "======================================================================"
 	@echo "  GoRoute AI Gateway $(VERSION) — All Release Checks Passed!          "
 	@echo "======================================================================"
+
+# Read-only release gate checks for CI templates and Helm/K8s security posture.
+# Unlike release-check, this target never regenerates source artifacts or runs gofmt -w.
+release-gate-test:
+	@echo "==> Validating release workflow gates and Helm security hardening..."
+	@sh -n tests/release/release_gate_test.sh
+	@bash tests/release/release_gate_test.sh
+	@bash tests/release/helm_security_test.sh
