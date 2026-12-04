@@ -46,6 +46,7 @@ type StreamRedactor struct {
 // NewStreamRedactor returns a StreamRedactor when any output guardrail policy is
 // active, or nil when streaming inspection is not needed.
 func NewStreamRedactor(pol *domain.GuardrailPolicy) *StreamRedactor {
+	pol = normalizeGuardrailPolicy(pol)
 	if !hasActiveOutputPolicy(pol) {
 		return nil
 	}
@@ -138,6 +139,9 @@ func computeStreamHoldback(pol *domain.GuardrailPolicy) int {
 	}
 	if n := longestToxicityPatternLen(pol); n > longest {
 		longest = n
+	}
+	if longest > maxStreamBufferBytes/2 {
+		longest = maxStreamBufferBytes / 2
 	}
 	return longest
 }

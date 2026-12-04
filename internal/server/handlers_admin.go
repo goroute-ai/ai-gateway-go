@@ -520,6 +520,14 @@ func validateGuardrailPolicy(pol *domain.GuardrailPolicy) *domain.GatewayError {
 			Message:    err.Error(),
 		}
 	}
+	if err := guardrails.ValidateBlockedKeywords(pol.BlockedKeywords); err != nil {
+		return &domain.GatewayError{
+			StatusCode: http.StatusBadRequest,
+			Type:       domain.ErrorTypeInvalidRequest,
+			Code:       "invalid_guardrail_keyword",
+			Message:    err.Error(),
+		}
+	}
 	return nil
 }
 
