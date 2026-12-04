@@ -248,6 +248,14 @@ export async function streamChatCompletion(
       if (drainBuffer(false)) return;
     }
   } finally {
-    reader.releaseLock();
+    // Cancel the underlying response body before releasing the lock so early
+    // [DONE] frames, gateway errors, and aborted signals do not leave the HTTP
+    // stream dangling.
+    await reader.cancel().catch(() => {});
+    try {
+      reader.releaseLock();
+    } catch {
+      // The stream may already be released after a cancellation race.
+    }
   }
 }

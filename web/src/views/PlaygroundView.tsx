@@ -4,6 +4,7 @@ import { useAuth } from '../context/AuthContext';
 import { adminApi } from '../api/admin';
 import { isPlatformAdminForbidden } from '../components/common/ErrorAlert';
 import { streamChatCompletion, sendChatCompletion, ChatStreamChunk, ChatStreamHeaders } from '../api/sse';
+import { mergeToolCallDeltas } from '../utils/toolCallAccumulator';
 import type { GoRouteExtensions } from '../types';
 import { Badge } from '../components/common/Badge';
 import { CodeBlock } from '../components/common/CodeBlock';
@@ -104,6 +105,8 @@ export const PlaygroundView: React.FC = () => {
   // Streaming Controller Ref
   const abortControllerRef = useRef<AbortController | null>(null);
   const chatBottomRef = useRef<HTMLDivElement | null>(null);
+  const scrollFrameRef = useRef<number | null>(null);
+  const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Fetch dynamic aliases & catalogue models when admin key is unlocked
   const { data: modelGroupsData } = useQuery({
@@ -144,10 +147,39 @@ export const PlaygroundView: React.FC = () => {
     }
   }, [lastIssuedKey]);
 
-  // Scroll to bottom when messages update
+  // Coalesce scroll-to-bottom work into a single animation frame per update.
   useEffect(() => {
-    chatBottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+    if (scrollFrameRef.current !== null) {
+      cancelAnimationFrame(scrollFrameRef.current);
+    }
+    scrollFrameRef.current = requestAnimationFrame(() => {
+      scrollFrameRef.current = null;
+      chatBottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+    });
+    return () => {
+      if (scrollFrameRef.current !== null) {
+        cancelAnimationFrame(scrollFrameRef.current);
+        scrollFrameRef.current = null;
+      }
+    };
   }, [messages, isStreaming]);
+
+  // Tear down in-flight streams and pending timers when the view unmounts.
+  useEffect(
+    () => () => {
+      abortControllerRef.current?.abort();
+      abortControllerRef.current = null;
+      if (scrollFrameRef.current !== null) {
+        cancelAnimationFrame(scrollFrameRef.current);
+        scrollFrameRef.current = null;
+      }
+      if (copiedTimerRef.current !== null) {
+        clearTimeout(copiedTimerRef.current);
+        copiedTimerRef.current = null;
+      }
+    },
+    []
+  );
 
   const activeModel = customModelInput.trim() || selectedModel;
 
@@ -258,33 +290,34 @@ export const PlaygroundView: React.FC = () => {
               firstTokenTime = performance.now() - startTime;
             }
 
-            setMessages((prev) =>
-              prev.map((msg) => {
-                if (msg.id !== assistantMsgId) return msg;
+            setMessages((prev) => {
+              const index = prev.findIndex((msg) => msg.id === assistantMsgId);
+              if (index === -1) return prev;
+              const msg = prev[index];
 
-                let updatedContent = msg.content;
-                if (chunk.content) {
-                  updatedContent += chunk.content;
-                }
+              let updatedContent = msg.content;
+              if (chunk.content) {
+                updatedContent += chunk.content;
+              }
 
-                let updatedReasoning = msg.reasoning_content;
-                if (chunk.reasoning_content) {
-                  updatedReasoning = (updatedReasoning || '') + chunk.reasoning_content;
-                }
+              let updatedReasoning = msg.reasoning_content;
+              if (chunk.reasoning_content) {
+                updatedReasoning = (updatedReasoning || '') + chunk.reasoning_content;
+              }
 
-                let updatedToolCalls = msg.tool_calls;
-                if (chunk.tool_calls) {
-                  updatedToolCalls = chunk.tool_calls;
-                }
+              const updatedToolCalls = chunk.tool_calls
+                ? mergeToolCallDeltas(msg.tool_calls, chunk.tool_calls)
+                : msg.tool_calls;
 
-                return {
-                  ...msg,
-                  content: updatedContent,
-                  reasoning_content: updatedReasoning,
-                  tool_calls: updatedToolCalls,
-                };
-              })
-            );
+              const next = [...prev];
+              next[index] = {
+                ...msg,
+                content: updatedContent,
+                reasoning_content: updatedReasoning,
+                tool_calls: updatedToolCalls,
+              };
+              return next;
+            });
           },
           controller.signal,
           (headers) => {
@@ -450,7 +483,11 @@ ${goHdrs}  resp, err := http.DefaultClient.Do(req); if err != nil { panic(err) }
   const copyToClipboard = (text: string) => {
     navigator.clipboard.writeText(text);
     setCopiedSnippet(true);
-    setTimeout(() => setCopiedSnippet(false), 2000);
+    if (copiedTimerRef.current !== null) clearTimeout(copiedTimerRef.current);
+    copiedTimerRef.current = setTimeout(() => {
+      copiedTimerRef.current = null;
+      setCopiedSnippet(false);
+    }, 2000);
   };
 
   return (
@@ -510,6 +547,7 @@ ${goHdrs}  resp, err := http.DefaultClient.Do(req); if err != nil { panic(err) }
             <div className="px-4 pb-3">
               <textarea
                 rows={2}
+                aria-label="System instructions"
                 value={systemPrompt}
                 onChange={(e) => setSystemPrompt(e.target.value)}
                 placeholder="Define role or behavior constraints..."
@@ -529,7 +567,12 @@ ${goHdrs}  resp, err := http.DefaultClient.Do(req); if err != nil { panic(err) }
                 {streamError}
               </div>
             </div>
-            <button onClick={() => setStreamError(null)} className="text-status-danger hover:opacity-80 ml-2">
+            <button
+              type="button"
+              aria-label="Dismiss error"
+              onClick={() => setStreamError(null)}
+              className="text-status-danger hover:opacity-80 ml-2"
+            >
               ×
             </button>
           </div>
@@ -642,6 +685,7 @@ ${goHdrs}  resp, err := http.DefaultClient.Do(req); if err != nil { panic(err) }
               <Key className="w-3.5 h-3.5 text-brand-muted shrink-0" />
               <input
                 type={showKeyInput ? 'text' : 'password'}
+                aria-label="Virtual key"
                 value={virtualKey}
                 onChange={(e) => setVirtualKey(e.target.value)}
                 placeholder="Virtual Key: paste sk-gw-..."
@@ -670,6 +714,7 @@ ${goHdrs}  resp, err := http.DefaultClient.Do(req); if err != nil { panic(err) }
           <div className="flex gap-2">
             <textarea
               rows={2}
+              aria-label="Chat message"
               value={userInput}
               onChange={(e) => setUserInput(e.target.value)}
               onKeyDown={(e) => {
@@ -745,6 +790,7 @@ ${goHdrs}  resp, err := http.DefaultClient.Do(req); if err != nil { panic(err) }
               <input
                 type="text"
                 list="playground-models-list"
+                aria-label="Exact model ID"
                 value={customModelInput}
                 onChange={(e) => setCustomModelInput(e.target.value)}
                 placeholder="Or specify exact model ID..."
@@ -806,6 +852,7 @@ ${goHdrs}  resp, err := http.DefaultClient.Do(req); if err != nil { panic(err) }
                 </div>
                 <input
                   type="range"
+                  aria-label={s.label}
                   min={s.min}
                   max={s.max}
                   step={s.step}
@@ -903,12 +950,12 @@ ${goHdrs}  resp, err := http.DefaultClient.Do(req); if err != nil { panic(err) }
               const hc = 'w-full px-2 py-1 text-[11px] bg-surface-input border border-border-subtle rounded text-brand-body placeholder-brand-muted focus:outline-none focus:border-accent-primary';
               return (
                 <div className="space-y-2 pt-2">
-                  <input type="text" value={hintRegion} onChange={(e) => setHintRegion(e.target.value)} placeholder="Allowed region (e.g. us-east-1)" className={hc} />
-                  <input type="text" value={hintTags} onChange={(e) => setHintTags(e.target.value)} placeholder="Tags (comma-sep: tier:fast, eu)" className={hc} />
-                  <input type="text" value={hintSessionId} onChange={(e) => setHintSessionId(e.target.value)} placeholder="Session ID (sticky affinity)" className={hc} />
+                  <input type="text" aria-label="Allowed region" value={hintRegion} onChange={(e) => setHintRegion(e.target.value)} placeholder="Allowed region (e.g. us-east-1)" className={hc} />
+                  <input type="text" aria-label="Routing tags" value={hintTags} onChange={(e) => setHintTags(e.target.value)} placeholder="Tags (comma-sep: tier:fast, eu)" className={hc} />
+                  <input type="text" aria-label="Session ID" value={hintSessionId} onChange={(e) => setHintSessionId(e.target.value)} placeholder="Session ID (sticky affinity)" className={hc} />
                   <div className="grid grid-cols-2 gap-1.5">
-                    <input type="number" value={hintPriority} onChange={(e) => setHintPriority(e.target.value)} placeholder="Priority" className={hc} />
-                    <input type="number" min={0} value={hintHedgeMs} onChange={(e) => setHintHedgeMs(e.target.value)} placeholder="Hedge (ms)" className={hc} />
+                    <input type="number" aria-label="Priority" value={hintPriority} onChange={(e) => setHintPriority(e.target.value)} placeholder="Priority" className={hc} />
+                    <input type="number" aria-label="Hedge delay milliseconds" min={0} value={hintHedgeMs} onChange={(e) => setHintHedgeMs(e.target.value)} placeholder="Hedge (ms)" className={hc} />
                   </div>
                 </div>
               );
