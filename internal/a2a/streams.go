@@ -108,16 +108,27 @@ func DecodeA2AStreamEnvelope(raw []byte) (*domain.A2AStreamEnvelope, bool, error
 
 // StreamSubscriber implements the robust "Subscribe-First" SSE protocol for A2A tasks.
 type StreamSubscriber struct {
-	repo  storage.Repository
-	redis *storage.RedisFabric
+	repo           storage.Repository
+	redis          *storage.RedisFabric
+	bufferCapacity int
 }
 
 // NewStreamSubscriber constructs a StreamSubscriber.
 func NewStreamSubscriber(repo storage.Repository, redis *storage.RedisFabric) *StreamSubscriber {
 	return &StreamSubscriber{
-		repo:  repo,
-		redis: redis,
+		repo:           repo,
+		redis:          redis,
+		bufferCapacity: 256,
 	}
+}
+
+// SetBufferCapacity overrides the live-event buffer size. Non-positive values
+// are ignored so the built-in default remains in effect.
+func (s *StreamSubscriber) SetBufferCapacity(capacity int) {
+	if s == nil || capacity <= 0 {
+		return
+	}
+	s.bufferCapacity = capacity
 }
 
 // SubscribeTaskStream handles `GET /a2a/v1/agents/{agentSlug}/tasks/{taskID}:subscribe`.
@@ -191,7 +202,11 @@ func (s *StreamSubscriber) SubscribeTaskStreamForAgent(
 
 	// 1. Subscribe to Redis FIRST (buffer incoming events while backfilling)
 	channelName := fmt.Sprintf("gw:a2a:events:%s", taskID)
-	liveEventCh := make(chan []byte, 256)
+	bufferCapacity := s.bufferCapacity
+	if bufferCapacity <= 0 {
+		bufferCapacity = 256
+	}
+	liveEventCh := make(chan []byte, bufferCapacity)
 	var pubsub *redis.PubSub
 
 	if s.redis != nil {

@@ -75,6 +75,15 @@ func NewStreamableHTTP2025Adapter(netPolicy *network.Policy, redisFabric *storag
 	return NewStatefulStreamableTransport(netPolicy, redisFabric)
 }
 
+// SetSessionTTL overrides the default 15m stateful session TTL. Non-positive
+// values are ignored so the built-in default remains in effect.
+func (a *StatefulStreamableTransport) SetSessionTTL(ttl time.Duration) {
+	if a == nil || ttl <= 0 {
+		return
+	}
+	a.sessionTTL = ttl
+}
+
 func (a *StatefulStreamableTransport) RoundTrip(
 	ctx context.Context,
 	server *domain.MCPServer,

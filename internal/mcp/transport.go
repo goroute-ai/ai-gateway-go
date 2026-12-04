@@ -145,23 +145,50 @@ func prepare2026OutboundRequest(reqBytes []byte) ([]byte, string, string) {
 
 // TransportDispatcher routes MCP calls to the appropriate protocol-release transport driver.
 type TransportDispatcher struct {
-	transport2026     *StreamableHTTP2026Transport
-	statefulTransport *StatefulStreamableTransport
-	adapter2024       *HTTPSSEServer2024Transport
-	transportOpenAPI  *OpenAPITransport
-	transportStdio    *StdioTransport
-	allowStdio        bool
+	transport2026         *StreamableHTTP2026Transport
+	statefulTransport     *StatefulStreamableTransport
+	adapter2024           *HTTPSSEServer2024Transport
+	transportOpenAPI      *OpenAPITransport
+	transportStdio        *StdioTransport
+	allowStdio            bool
+	enableStateful2025    bool
+	defaultRequestTimeout time.Duration
 }
 
 // NewTransportDispatcher creates a new TransportDispatcher covering all official MCP releases.
 func NewTransportDispatcher(netPolicy *network.Policy, redisFabric *storage.RedisFabric, allowStdio bool) *TransportDispatcher {
 	return &TransportDispatcher{
-		transport2026:     NewStreamableHTTP2026Transport(netPolicy),
-		statefulTransport: NewStatefulStreamableTransport(netPolicy, redisFabric),
-		adapter2024:       NewHTTPSSEServer2024Transport(netPolicy),
-		transportOpenAPI:  NewOpenAPITransport(netPolicy),
-		transportStdio:    NewStdioTransport(StdioSecurityPolicy{AllowedBinaries: []string{}, DefaultTimeout: 30 * time.Second}),
-		allowStdio:        allowStdio,
+		transport2026:      NewStreamableHTTP2026Transport(netPolicy),
+		statefulTransport:  NewStatefulStreamableTransport(netPolicy, redisFabric),
+		adapter2024:        NewHTTPSSEServer2024Transport(netPolicy),
+		transportOpenAPI:   NewOpenAPITransport(netPolicy),
+		transportStdio:     NewStdioTransport(StdioSecurityPolicy{AllowedBinaries: []string{}, DefaultTimeout: 30 * time.Second}),
+		allowStdio:         allowStdio,
+		enableStateful2025: true,
+	}
+}
+
+// SetStatefulSessionOptions configures the 2025 stateful Streamable HTTP
+// compatibility toggle and session TTL. A non-positive TTL keeps the default.
+func (d *TransportDispatcher) SetStatefulSessionOptions(enabled bool, ttl time.Duration) {
+	if d == nil {
+		return
+	}
+	d.enableStateful2025 = enabled
+	if d.statefulTransport != nil {
+		d.statefulTransport.SetSessionTTL(ttl)
+	}
+}
+
+// SetDefaultTimeout configures the maximum round-trip duration applied to
+// upstream MCP calls. A non-positive value disables the dispatcher-level timeout.
+func (d *TransportDispatcher) SetDefaultTimeout(timeout time.Duration) {
+	if d == nil {
+		return
+	}
+	d.defaultRequestTimeout = timeout
+	if d.transportStdio != nil && timeout > 0 {
+		d.transportStdio.policy.DefaultTimeout = timeout
 	}
 }
 
@@ -183,6 +210,12 @@ func (d *TransportDispatcher) Dispatch(
 		return nil, nil, errors.New("mcp: nil server")
 	}
 
+	if d.defaultRequestTimeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, d.defaultRequestTimeout)
+		defer cancel()
+	}
+
 	if server.TransportType == domain.MCPTransportStdio {
 		if !d.allowStdio {
 			return nil, nil, ErrStdioDisabled
@@ -200,6 +233,9 @@ func (d *TransportDispatcher) Dispatch(
 
 	switch server.ProtocolVersion {
 	case domain.MCPProtocolVersion20250326, domain.MCPProtocolVersion20250618, domain.MCPProtocolVersion20251125:
+		if !d.enableStateful2025 {
+			return nil, nil, errors.New("mcp: 2025 stateful session compatibility is disabled by mcp.enable_session_compat_2025")
+		}
 		return d.statefulTransport.RoundTrip(ctx, server, authStrategy, authCtx, reqBytes, clientHeaders)
 	case "", domain.MCPProtocolVersion20260728:
 		return d.transport2026.RoundTrip(ctx, server, authStrategy, authCtx, reqBytes, clientHeaders)

@@ -103,6 +103,7 @@ func canonicalizeValue(v any) ([]byte, error) {
 // UpstreamCardVerifier validates upstream AgentCard signatures against trusted JWKS keys.
 type UpstreamCardVerifier struct {
 	trustedPublicKeys map[string]any // kid -> *ecdsa.PublicKey, *rsa.PublicKey, or ed25519.PublicKey
+	allowedAlgorithms map[string]struct{}
 }
 
 // NewUpstreamCardVerifier creates a new verifier with an initial map of trusted public keys.
@@ -111,6 +112,26 @@ func NewUpstreamCardVerifier(trustedKeys map[string]any) *UpstreamCardVerifier {
 		trustedKeys = make(map[string]any)
 	}
 	return &UpstreamCardVerifier{trustedPublicKeys: trustedKeys}
+}
+
+// SetAllowedAlgorithms restricts JWS verification to the configured
+// a2a.allowed_signing_algs values. An empty slice leaves verification unset.
+func (v *UpstreamCardVerifier) SetAllowedAlgorithms(algs []string) {
+	if v == nil {
+		return
+	}
+	if len(algs) == 0 {
+		v.allowedAlgorithms = nil
+		return
+	}
+	allowed := make(map[string]struct{}, len(algs))
+	for _, alg := range algs {
+		trimmed := strings.TrimSpace(alg)
+		if trimmed != "" {
+			allowed[trimmed] = struct{}{}
+		}
+	}
+	v.allowedAlgorithms = allowed
 }
 
 // AddTrustedKey registers a trusted public key for an upstream agent's key ID.
@@ -144,6 +165,11 @@ func (v *UpstreamCardVerifier) VerifyAgentCard(card *pb.AgentCard, rawJWS string
 
 	if header.Kid == "" {
 		return errors.New("a2a: jws header missing mandatory kid")
+	}
+	if len(v.allowedAlgorithms) > 0 {
+		if _, ok := v.allowedAlgorithms[header.Alg]; !ok {
+			return fmt.Errorf("a2a: signing algorithm %q is not permitted by a2a.allowed_signing_algs", header.Alg)
+		}
 	}
 
 	pubKey, ok := v.trustedPublicKeys[header.Kid]

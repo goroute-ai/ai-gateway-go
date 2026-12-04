@@ -29,19 +29,20 @@ import (
 // RouterService orchestrates A2A protocol message routing, state machine validation,
 // durable event sequencing, and push notification outbox management.
 type RouterService struct {
-	repo           storage.Repository
-	vault          *auth.Vault
-	rbac           *auth.RBACEngine
-	netPolicy      *network.Policy
-	httpClient     *http.Client
-	streamClient   *http.Client
-	redisFabric    *storage.RedisFabric
-	signer         *GatewayCardSigner
-	verifier       *UpstreamCardVerifier
-	guardrails     *guardrails.Engine
-	pipeline       *guardrails.Pipeline
-	instruments    *observability.Instruments
-	streamDefaults StreamOptions
+	repo            storage.Repository
+	vault           *auth.Vault
+	rbac            *auth.RBACEngine
+	netPolicy       *network.Policy
+	httpClient      *http.Client
+	streamClient    *http.Client
+	redisFabric     *storage.RedisFabric
+	signer          *GatewayCardSigner
+	verifier        *UpstreamCardVerifier
+	guardrails      *guardrails.Engine
+	pipeline        *guardrails.Pipeline
+	instruments     *observability.Instruments
+	streamDefaults  StreamOptions
+	maxTaskLifespan time.Duration
 }
 
 // SetInstruments attaches OpenTelemetry metric instruments to the A2A RouterService.
@@ -83,6 +84,15 @@ func NewRouterService(
 func (s *RouterService) SetGuardrails(g *guardrails.Engine) {
 	if s != nil {
 		s.guardrails = g
+	}
+}
+
+// SetMaxTaskLifespan configures the maximum age of an existing task before
+// further messages are rejected. Non-positive values restore the default 24h
+// a2a.max_task_lifespan behavior at the config layer.
+func (s *RouterService) SetMaxTaskLifespan(lifespan time.Duration) {
+	if s != nil {
+		s.maxTaskLifespan = lifespan
 	}
 }
 
@@ -187,6 +197,14 @@ func (s *RouterService) dispatchPrepare(
 			return nil, &A2AError{
 				Code:    CodeTaskNotFound,
 				Message: fmt.Sprintf("Task %q not found", req.Message.TaskId),
+			}
+		}
+
+		// Task lifespan enforcement
+		if s.maxTaskLifespan > 0 && !existingTask.CreatedAt.IsZero() && now.Sub(existingTask.CreatedAt) > s.maxTaskLifespan {
+			return nil, &A2AError{
+				Code:    CodeTaskStateTransitionInvalid,
+				Message: fmt.Sprintf("Task %q has exceeded the maximum task lifespan of %s", req.Message.TaskId, s.maxTaskLifespan),
 			}
 		}
 

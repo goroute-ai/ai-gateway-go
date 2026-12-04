@@ -3226,7 +3226,6 @@ func sanitizeRuntimeConfig(cfg *config.Config) map[string]any {
 			"default_protocol_version":    cfg.MCP.DefaultProtocolVersion,
 			"strict_schema_validation":    cfg.MCP.StrictSchemaValidation,
 			"allow_stdio_servers":         cfg.MCP.AllowStdioServers,
-			"allowed_stdio_binaries":      cfg.MCP.AllowedStdioBinaries,
 			"enable_session_compat_2025":  cfg.MCP.EnableSessionCompat2025,
 			"session_ttl_2025":            cfg.MCP.SessionTTL2025.String(),
 			"cache_key_secret":            redactSecret(cfg.MCP.CacheKeySecret),
