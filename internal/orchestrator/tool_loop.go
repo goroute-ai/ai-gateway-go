@@ -3,15 +3,129 @@ package orchestrator
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
 	"github.com/goroute-ai/ai-gateway-go/internal/adapter"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
+	"github.com/goroute-ai/ai-gateway-go/internal/finops"
 	"github.com/goroute-ai/ai-gateway-go/internal/mcp"
 	"github.com/goroute-ai/ai-gateway-go/internal/router"
 )
+
+// Sentinel errors returned by the tool loop when a configured spend cap cannot be
+// enforced safely or has been reached.
+var (
+	// ErrOrchestratorSpendBudgetExceeded reports that the loop reached the configured MaxSpendMicros cap.
+	ErrOrchestratorSpendBudgetExceeded = errors.New("orchestrator spend budget exceeded")
+	// ErrOrchestratorPricingUnavailable reports that a spend cap was configured but the winning model has no usable pricing.
+	ErrOrchestratorPricingUnavailable = errors.New("orchestrator pricing unavailable")
+)
+
+// orchestratorError carries a structured GatewayError while preserving errors.Is
+// compatibility with the orchestrator sentinel errors.
+type orchestratorError struct {
+	gw    *domain.GatewayError
+	cause error
+}
+
+func (e *orchestratorError) Error() string { return e.gw.Error() }
+
+func (e *orchestratorError) Unwrap() error { return e.cause }
+
+func (e *orchestratorError) As(target any) bool {
+	if p, ok := target.(**domain.GatewayError); ok {
+		*p = e.gw
+		return true
+	}
+	return false
+}
+
+func newSpendBudgetExceededError(spent, limit int64) error {
+	return &orchestratorError{
+		cause: ErrOrchestratorSpendBudgetExceeded,
+		gw: &domain.GatewayError{
+			StatusCode:    http.StatusTooManyRequests,
+			Type:          domain.ErrorTypeBudgetExceeded,
+			Code:          "orchestrator_spend_budget_exceeded",
+			Message:       fmt.Sprintf("Orchestrator spend budget exceeded: spent %d micro-dollars of %d micro-dollar limit", spent, limit),
+			RetryAfterSec: 60,
+		},
+	}
+}
+
+func newPricingUnavailableError() error {
+	return &orchestratorError{
+		cause: ErrOrchestratorPricingUnavailable,
+		gw: &domain.GatewayError{
+			StatusCode: http.StatusServiceUnavailable,
+			Type:       domain.ErrorTypeServer,
+			Code:       "orchestrator_pricing_unavailable",
+			Message:    "Orchestrator spend cap requires verified model pricing, but the winning deployment has no usable pricing",
+		},
+	}
+}
+
+// addSaturatedInt64 adds two non-negative micro-dollar amounts without overflowing.
+func addSaturatedInt64(base, delta int64) int64 {
+	return domain.AddSafeMicroDollars(base, delta)
+}
+
+// normalizeToolName strips the mcp_/mcp__ namespacing prefixes used on tool calls.
+func normalizeToolName(name string) string {
+	clean := strings.TrimPrefix(name, "mcp__")
+	return strings.TrimPrefix(clean, "mcp_")
+}
+
+// resolveToolCost returns the declared per-call cost for a resolved tool, or zero
+// when the tool is unknown or declares no cost.
+func resolveToolCost(tools map[string]domain.MCPTool, name string) int64 {
+	if t, ok := tools[name]; ok {
+		if t.CostPerCallMicros > 0 {
+			return t.CostPerCallMicros
+		}
+		return 0
+	}
+	if t, ok := tools[normalizeToolName(name)]; ok && t.CostPerCallMicros > 0 {
+		return t.CostPerCallMicros
+	}
+	return 0
+}
+
+// modelFromMeta resolves the canonical model of the winning deployment.
+func modelFromMeta(meta *router.ExecutionMeta) *domain.GlobalModel {
+	if meta == nil || meta.WinningDeployment == nil {
+		return nil
+	}
+	return meta.WinningDeployment.GlobalModel
+}
+
+func (o *ToolLoopOrchestrator) recordBudgetExceeded(reason string) {
+	if o != nil && o.onBudgetExceeded != nil {
+		o.onBudgetExceeded(reason)
+	}
+}
+
+// turnSpendMicros computes the exact integer micro-dollar cost for one LLM turn,
+// failing closed when the winning model has no usable pricing.
+func turnSpendMicros(gm *domain.GlobalModel, usage domain.TokenUsage) (int64, error) {
+	if gm == nil {
+		return 0, newPricingUnavailableError()
+	}
+	status := domain.ResolvePricingStatus(gm)
+	if status == domain.PricingStatusUnknown || status == domain.PricingStatusUnrecorded {
+		return 0, newPricingUnavailableError()
+	}
+	sanitized, _ := domain.SanitizeTokenUsage(&usage)
+	cost := finops.CalculateCostMicros(gm, sanitized)
+	if cost == 0 && (sanitized.PromptTokens > 0 || sanitized.CompletionTokens > 0) && !finops.IsAttestedZeroCost(gm) {
+		return 0, newPricingUnavailableError()
+	}
+	return cost, nil
+}
 
 // InferenceApplication abstracts the inference engine for executing chat completions.
 type InferenceApplication interface {
@@ -58,10 +172,11 @@ type TurnInputGuardrail func(
 
 // ToolLoopOrchestrator coordinates multi-turn model tool execution server-side.
 type ToolLoopOrchestrator struct {
-	inferenceApp  InferenceApplication
-	mcpHub        MCPHubApplication
-	budget        ExecutionBudgetPolicy
-	turnGuardrail TurnInputGuardrail
+	inferenceApp     InferenceApplication
+	mcpHub           MCPHubApplication
+	budget           ExecutionBudgetPolicy
+	turnGuardrail    TurnInputGuardrail
+	onBudgetExceeded func(reason string)
 }
 
 // SetTurnInputGuardrail configures an input guardrail callback invoked on newly
@@ -69,6 +184,14 @@ type ToolLoopOrchestrator struct {
 func (o *ToolLoopOrchestrator) SetTurnInputGuardrail(fn TurnInputGuardrail) {
 	if o != nil {
 		o.turnGuardrail = fn
+	}
+}
+
+// SetBudgetExceededObserver configures a callback invoked whenever the loop
+// rejects a turn because a configured budget was exhausted.
+func (o *ToolLoopOrchestrator) SetBudgetExceededObserver(fn func(reason string)) {
+	if o != nil {
+		o.onBudgetExceeded = fn
 	}
 }
 
@@ -110,11 +233,13 @@ func (o *ToolLoopOrchestrator) ExecuteLoop(
 	copy(currMessages, req.Messages)
 
 	// Fetch authorized MCP tools for caller to detect server-side eligible tools
-	mcpToolMap := make(map[string]bool)
+	// and resolve their declared per-call cost for spend budgeting.
+	mcpTools := make(map[string]domain.MCPTool)
 	if o.mcpHub != nil {
 		if tools, err := o.mcpHub.ListTools(ctx, idCtx, ""); err == nil {
 			for _, t := range tools {
-				mcpToolMap[t.Name] = true
+				mcpTools[t.Name] = t
+				mcpTools[normalizeToolName(t.Name)] = t
 			}
 		}
 	}
@@ -126,6 +251,8 @@ func (o *ToolLoopOrchestrator) ExecuteLoop(
 	accumulatedUsage := domain.TokenUsage{}
 	var lastMeta *router.ExecutionMeta
 	var lastResp *domain.CanonicalChatResponse
+	cumulativeSpendMicros := int64(0)
+	spendCapEnabled := o.budget.MaxSpendMicros > 0
 
 	for round < o.budget.MaxLoopRounds {
 		round++
@@ -144,6 +271,18 @@ func (o *ToolLoopOrchestrator) ExecuteLoop(
 		accumulatedUsage.PromptTokens += resp.Usage.PromptTokens
 		accumulatedUsage.CompletionTokens += resp.Usage.CompletionTokens
 		accumulatedUsage.TotalTokens += resp.Usage.TotalTokens
+
+		if spendCapEnabled {
+			turnCost, costErr := turnSpendMicros(modelFromMeta(meta), resp.Usage)
+			if costErr != nil {
+				return nil, meta, costErr
+			}
+			cumulativeSpendMicros = addSaturatedInt64(cumulativeSpendMicros, turnCost)
+			if cumulativeSpendMicros >= o.budget.MaxSpendMicros {
+				o.recordBudgetExceeded("spend")
+				return nil, meta, newSpendBudgetExceededError(cumulativeSpendMicros, o.budget.MaxSpendMicros)
+			}
+		}
 
 		if len(resp.Choices) == 0 {
 			resp.Usage = accumulatedUsage
@@ -171,10 +310,12 @@ func (o *ToolLoopOrchestrator) ExecuteLoop(
 
 		for _, tc := range choice.Message.ToolCalls {
 			toolName := tc.Function.Name
-			cleanName := strings.TrimPrefix(toolName, "mcp__")
-			cleanName = strings.TrimPrefix(cleanName, "mcp_")
 
-			if mcpToolMap[toolName] || mcpToolMap[cleanName] || strings.HasPrefix(toolName, "mcp_") || strings.HasPrefix(toolName, "mcp__") {
+			_, listed := mcpTools[toolName]
+			if !listed {
+				_, listed = mcpTools[normalizeToolName(toolName)]
+			}
+			if listed || strings.HasPrefix(toolName, "mcp_") {
 				serverSideCalls = append(serverSideCalls, tc)
 			} else {
 				clientSideCalls = append(clientSideCalls, tc)
@@ -194,8 +335,8 @@ func (o *ToolLoopOrchestrator) ExecuteLoop(
 		for _, tc := range serverSideCalls {
 			totalToolCalls++
 			toolName := tc.Function.Name
-			cleanName := strings.TrimPrefix(toolName, "mcp__")
-			cleanName = strings.TrimPrefix(cleanName, "mcp_")
+			cleanName := normalizeToolName(toolName)
+			toolCost := resolveToolCost(mcpTools, toolName)
 			executedTools = append(executedTools, cleanName)
 
 			// Validate JSON arguments
@@ -223,6 +364,14 @@ func (o *ToolLoopOrchestrator) ExecuteLoop(
 			}
 
 			// Execute tool via MCP Hub with per-tool timeout
+			if spendCapEnabled {
+				projected := addSaturatedInt64(cumulativeSpendMicros, toolCost)
+				if projected > o.budget.MaxSpendMicros {
+					o.recordBudgetExceeded("spend")
+					return nil, meta, newSpendBudgetExceededError(projected, o.budget.MaxSpendMicros)
+				}
+			}
+
 			toolCtx := ctx
 			var cancelTool context.CancelFunc
 			if o.budget.PerToolTimeout > 0 {
@@ -241,6 +390,9 @@ func (o *ToolLoopOrchestrator) ExecuteLoop(
 			toolResp, callErr := o.mcpHub.CallTool(toolCtx, idCtx, callInput, callMeta)
 			if cancelTool != nil {
 				cancelTool()
+			}
+			if spendCapEnabled {
+				cumulativeSpendMicros = addSaturatedInt64(cumulativeSpendMicros, toolCost)
 			}
 
 			var resultText string
