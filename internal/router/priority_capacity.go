@@ -23,6 +23,7 @@ const (
 	defaultBorrowMultiple       = 2.0
 	defaultPriorityClassWeight  = 1.0
 	defaultPriorityClassName    = "default"
+	maxActivePriorityClasses    = 32
 )
 
 // CapacityMode describes whether dynamic priority capacity sharing is currently
@@ -75,58 +76,116 @@ local minScoreMs = tonumber(ARGV[2]) or 0
 local callerID = ARGV[3]
 local className = ARGV[4]
 local ttlSec = tonumber(ARGV[5]) or 120
+local classPrefix = ARGV[6] or ""
+local maxClasses = tonumber(ARGV[7]) or 32
 
 local expired = redis.call("ZRANGEBYSCORE", KEYS[1], "-inf", minScoreMs)
 for i = 1, #expired, 1000 do
 	local last = math.min(i + 999, #expired)
+	for j = i, last do
+		local c = redis.call("HGET", KEYS[2], expired[j])
+		if c and c ~= "" and classPrefix ~= "" then
+			redis.call("ZREM", classPrefix .. c, expired[j])
+		end
+	end
 	redis.call("ZREM", KEYS[1], unpack(expired, i, last))
 	redis.call("HDEL", KEYS[2], unpack(expired, i, last))
+end
+
+local previous = redis.call("HGET", KEYS[2], callerID)
+if previous and previous ~= "" and previous ~= className and classPrefix ~= "" then
+	redis.call("ZREM", classPrefix .. previous, callerID)
+end
+
+-- Bound attacker-controlled class cardinality: unknown overflow classes fold into "default".
+if redis.call("SISMEMBER", KEYS[3], className) == 0 and redis.call("SCARD", KEYS[3]) >= maxClasses then
+	className = "default"
 end
 
 redis.call("ZADD", KEYS[1], nowMs, callerID)
 redis.call("HSET", KEYS[2], callerID, className)
+if classPrefix ~= "" then
+	redis.call("ZADD", classPrefix .. className, nowMs, callerID)
+	if ttlSec > 0 then
+		redis.call("EXPIRE", classPrefix .. className, ttlSec)
+	end
+end
+redis.call("SADD", KEYS[3], className)
 if ttlSec > 0 then
 	redis.call("EXPIRE", KEYS[1], ttlSec)
 	redis.call("EXPIRE", KEYS[2], ttlSec)
+	redis.call("EXPIRE", KEYS[3], ttlSec)
 end
 
-local members = redis.call("ZRANGE", KEYS[1], 0, -1)
-if #members == 0 then
-	return {}
-end
-local out = {}
-for i = 1, #members, 1000 do
-	local last = math.min(i + 999, #members)
-	local vals = redis.call("HMGET", KEYS[2], unpack(members, i, last))
-	for j = 1, #vals do
-		out[#out + 1] = vals[j] or ""
+local function active_class_counts(minScoreMs, classPrefix)
+	local classes = redis.call("SMEMBERS", KEYS[3])
+	local flat = {}
+	local total = 0
+	if classPrefix ~= "" then
+		for _, c in ipairs(classes) do
+			redis.call("ZREMRANGEBYSCORE", classPrefix .. c, "-inf", minScoreMs)
+			local n = redis.call("ZCARD", classPrefix .. c)
+			if n > 0 then
+				flat[#flat + 1] = c
+				flat[#flat + 1] = n
+				total = total + n
+			elseif c ~= "default" then
+				redis.call("SREM", KEYS[3], c)
+			end
+		end
 	end
+	local res = {total}
+	for i = 1, #flat do
+		res[#res + 1] = flat[i]
+	end
+	return res
 end
-return out
+
+return active_class_counts(minScoreMs, classPrefix)
 `)
 
 var activeCallerReadScript = redis.NewScript(`
 local minScoreMs = tonumber(ARGV[1]) or 0
+local classPrefix = ARGV[2] or ""
+
 local expired = redis.call("ZRANGEBYSCORE", KEYS[1], "-inf", minScoreMs)
 for i = 1, #expired, 1000 do
 	local last = math.min(i + 999, #expired)
+	for j = i, last do
+		local c = redis.call("HGET", KEYS[2], expired[j])
+		if c and c ~= "" and classPrefix ~= "" then
+			redis.call("ZREM", classPrefix .. c, expired[j])
+		end
+	end
 	redis.call("ZREM", KEYS[1], unpack(expired, i, last))
 	redis.call("HDEL", KEYS[2], unpack(expired, i, last))
 end
 
-local members = redis.call("ZRANGE", KEYS[1], 0, -1)
-if #members == 0 then
-	return {}
-end
-local out = {}
-for i = 1, #members, 1000 do
-	local last = math.min(i + 999, #members)
-	local vals = redis.call("HMGET", KEYS[2], unpack(members, i, last))
-	for j = 1, #vals do
-		out[#out + 1] = vals[j] or ""
+local function active_class_counts(minScoreMs, classPrefix)
+	local classes = redis.call("SMEMBERS", KEYS[3])
+	local flat = {}
+	local total = 0
+	if classPrefix ~= "" then
+		for _, c in ipairs(classes) do
+			redis.call("ZREMRANGEBYSCORE", classPrefix .. c, "-inf", minScoreMs)
+			local n = redis.call("ZCARD", classPrefix .. c)
+			if n > 0 then
+				flat[#flat + 1] = c
+				flat[#flat + 1] = n
+				total = total + n
+			elseif c ~= "default" then
+				redis.call("SREM", KEYS[3], c)
+			end
+		end
 	end
+	local res = {total}
+	for i = 1, #flat do
+		res[#res + 1] = flat[i]
+	end
+	return res
 end
-return out
+
+return active_class_counts(minScoreMs, classPrefix)
 `)
 
 var acquireWindowRateScript = redis.NewScript(`
@@ -185,6 +244,18 @@ func ActiveCallersKey(orgID, model string) string {
 
 func activeCallerClassesKey(orgID, model string) string {
 	return fmt.Sprintf("gw:cap:%s:active_classes:%s", orgClusterHashTag(orgID), normalizeCapKeySegment(model))
+}
+
+func activeCallerClassSetKey(orgID, model string) string {
+	return fmt.Sprintf("gw:cap:%s:prio:classes:%s", orgClusterHashTag(orgID), normalizeCapKeySegment(model))
+}
+
+func activeCallerClassPrefix(orgID, model string) string {
+	return fmt.Sprintf("gw:cap:%s:prio:active:%s:", orgClusterHashTag(orgID), normalizeCapKeySegment(model))
+}
+
+func activeCallerClassZSetKey(orgID, model, className string) string {
+	return activeCallerClassPrefix(orgID, model) + normalizeCapKeySegment(className)
 }
 
 // PriorityCallerRPMKey returns the Redis Cluster slot-aligned RPM usage key for dynamic priority limiting.
@@ -297,13 +368,14 @@ func (r *ActiveTenantRegistry) Register(ctx context.Context, orgID, model, calle
 			return activeCallerRegisterScript.Run(
 				rCtx,
 				rdb,
-				[]string{ActiveCallersKey(orgID, model), activeCallerClassesKey(orgID, model)},
-				nowMs, minScoreMs, callerID, priorityClass, expireSec,
+				[]string{ActiveCallersKey(orgID, model), activeCallerClassesKey(orgID, model), activeCallerClassSetKey(orgID, model)},
+				nowMs, minScoreMs, callerID, priorityClass, expireSec, activeCallerClassPrefix(orgID, model), maxActivePriorityClasses,
 			).Result()
 		})
 		if err == nil {
-			total, byClass := parseActiveClassList(res)
-			r.registerLocal(orgID, model, callerID, priorityClass, now)
+			total, byClass := parseActiveClassCounts(res)
+			// Healthy Redis already holds the authoritative active callers; avoid
+			// taking the local mutex and pruning the full map on every request.
 			return total, byClass, nil
 		}
 	}
@@ -333,12 +405,12 @@ func (r *ActiveTenantRegistry) ActiveCounts(ctx context.Context, orgID, model st
 			return activeCallerReadScript.Run(
 				rCtx,
 				rdb,
-				[]string{ActiveCallersKey(orgID, model), activeCallerClassesKey(orgID, model)},
-				minScoreMs,
+				[]string{ActiveCallersKey(orgID, model), activeCallerClassesKey(orgID, model), activeCallerClassSetKey(orgID, model)},
+				minScoreMs, activeCallerClassPrefix(orgID, model),
 			).Result()
 		})
 		if err == nil {
-			total, byClass := parseActiveClassList(res)
+			total, byClass := parseActiveClassCounts(res)
 			return total, byClass, nil
 		}
 	}
@@ -405,21 +477,29 @@ func summarizeActiveMap(m map[string]activeCallerEntry) (int, map[string]int) {
 	return len(m), byClass
 }
 
-func parseActiveClassList(res any) (int, map[string]int) {
+func parseActiveClassCounts(res any) (int, map[string]int) {
 	byClass := make(map[string]int)
 	slice, ok := res.([]any)
-	if !ok {
+	if !ok || len(slice) < 1 {
 		return 0, byClass
 	}
 	total := 0
-	for _, item := range slice {
-		cls := ""
-		if s, ok := item.(string); ok {
-			cls = s
+	if v, ok := parseScriptInt(slice[0]); ok {
+		total = v
+	}
+	for i := 1; i+1 < len(slice); i += 2 {
+		cls, _ := slice[i].(string)
+		count, ok := parseScriptInt(slice[i+1])
+		if !ok || count <= 0 {
+			continue
 		}
 		cls = normalizeClassName(cls)
-		byClass[cls]++
-		total++
+		byClass[cls] += count
+	}
+	if total == 0 {
+		for _, n := range byClass {
+			total += n
+		}
 	}
 	return total, byClass
 }

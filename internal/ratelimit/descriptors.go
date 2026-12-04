@@ -54,19 +54,19 @@ type localRollingSpendEntry struct {
 
 // descriptorKeySet holds all Redis Cluster slot-aligned keys for a single descriptor.
 type descriptorKeySet struct {
-	rpm        string
-	rpd        string
-	tpm        string
-	itpm       string
-	otpm       string
-	tpd        string
-	conc       string
-	iter       string
-	spend      string
-	resZSet    string
-	resSum     string
-	resAmounts string
-	r24hZSet   string
+	rpm         string
+	rpd         string
+	tpm         string
+	itpm        string
+	otpm        string
+	tpd         string
+	conc        string
+	iter        string
+	spend       string
+	resZSet     string
+	resSum      string
+	resAmounts  string
+	r24hBuckets string
 }
 
 func descriptorEntityKey(d domain.RateLimitDescriptor) string {
@@ -92,19 +92,19 @@ func buildDescriptorKeySet(orgID string, d domain.RateLimitDescriptor, nowMin in
 	resBase := fmt.Sprintf("gw:dq:%s:res:%s", tag, entity)
 	resZ, resS, resA := reservationTuple(resBase)
 	return descriptorKeySet{
-		rpm:        fmt.Sprintf("gw:dq:%s:rpm:%s:%d", tag, entity, nowMin),
-		rpd:        fmt.Sprintf("gw:dq:%s:rpd:%s:%s", tag, entity, utcDay),
-		tpm:        fmt.Sprintf("gw:dq:%s:tpm:%s:%d", tag, entity, nowMin),
-		itpm:       fmt.Sprintf("gw:dq:%s:itpm:%s:%d", tag, entity, nowMin),
-		otpm:       fmt.Sprintf("gw:dq:%s:otpm:%s:%d", tag, entity, nowMin),
-		tpd:        fmt.Sprintf("gw:dq:%s:tpd:%s:%s", tag, entity, utcDay),
-		conc:       fmt.Sprintf("gw:dq:%s:zconc:%s", tag, entity),
-		iter:       fmt.Sprintf("gw:dq:%s:iter:%s", tag, entity),
-		spend:      fmt.Sprintf("gw:dq:%s:spend:%s", tag, entity),
-		resZSet:    resZ,
-		resSum:     resS,
-		resAmounts: resA,
-		r24hZSet:   fmt.Sprintf("gw:dq:%s:r24h:%s", tag, entity),
+		rpm:         fmt.Sprintf("gw:dq:%s:rpm:%s:%d", tag, entity, nowMin),
+		rpd:         fmt.Sprintf("gw:dq:%s:rpd:%s:%s", tag, entity, utcDay),
+		tpm:         fmt.Sprintf("gw:dq:%s:tpm:%s:%d", tag, entity, nowMin),
+		itpm:        fmt.Sprintf("gw:dq:%s:itpm:%s:%d", tag, entity, nowMin),
+		otpm:        fmt.Sprintf("gw:dq:%s:otpm:%s:%d", tag, entity, nowMin),
+		tpd:         fmt.Sprintf("gw:dq:%s:tpd:%s:%s", tag, entity, utcDay),
+		conc:        fmt.Sprintf("gw:dq:%s:zconc:%s", tag, entity),
+		iter:        fmt.Sprintf("gw:dq:%s:iter:%s", tag, entity),
+		spend:       fmt.Sprintf("gw:dq:%s:spend:%s", tag, entity),
+		resZSet:     resZ,
+		resSum:      resS,
+		resAmounts:  resA,
+		r24hBuckets: fmt.Sprintf("gw:dq:%s:roll24h:v2:%s:buckets", tag, entity),
 	}
 }
 
@@ -130,7 +130,7 @@ func descriptorCheckKeys(orgID string, descriptors []domain.RateLimitDescriptor,
 			ks.resZSet,
 			ks.resSum,
 			ks.resAmounts,
-			ks.r24hZSet,
+			ks.r24hBuckets,
 			ks.rpd,
 		)
 	}
@@ -157,7 +157,7 @@ func descriptorReconcileKeys(orgID string, descriptors []domain.RateLimitDescrip
 			ks.resZSet,
 			ks.resSum,
 			ks.resAmounts,
-			ks.r24hZSet,
+			ks.r24hBuckets,
 		)
 	}
 	return keys
@@ -1079,7 +1079,7 @@ func (l *Limiter) ResetBudgetWindowSpend(ctx context.Context, windows []*domain.
 		delete(l.localDescSpent, lk)
 		delete(l.localDescRolling, lk)
 		ks := buildDescriptorKeySet(w.OrgID, desc, nowMin, utcDay)
-		redisKeysByOrg[w.OrgID] = append(redisKeysByOrg[w.OrgID], ks.spend, ks.r24hZSet)
+		redisKeysByOrg[w.OrgID] = append(redisKeysByOrg[w.OrgID], ks.spend, ks.r24hBuckets)
 	}
 	l.localMu.Unlock()
 

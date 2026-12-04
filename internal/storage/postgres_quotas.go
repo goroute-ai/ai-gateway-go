@@ -551,8 +551,16 @@ func (p *PostgresRepository) ListRollingWindowHistory(ctx context.Context, orgID
 	if !ok {
 		return nil, nil
 	}
-	cutoff := nowUTC.Add(-24 * time.Hour)
-	q := `SELECT id, created_at, cost_micros FROM spend_logs WHERE created_at > $1 AND cost_micros > 0 AND ` + condSQL + ` ORDER BY created_at ASC, id ASC`
+	// Hydrate at most 288 five-minute buckets matching the Lua admission window
+	// (internal/ratelimit/scripts/check_descriptors.lua). This bounds the transfer
+	// to ~288 integer pairs instead of every raw spend row in the last 24 hours.
+	const rollingBucketSeconds int64 = 300
+	bucket := nowUTC.Unix() / rollingBucketSeconds
+	oldestBucket := bucket - 287
+	cutoff := time.Unix(oldestBucket*rollingBucketSeconds, 0).UTC()
+	q := `SELECT FLOOR(EXTRACT(EPOCH FROM created_at) / 300)::BIGINT AS bucket, COALESCE(SUM(cost_micros), 0)
+		FROM spend_logs WHERE created_at >= $1 AND cost_micros > 0 AND ` + condSQL + `
+		GROUP BY bucket ORDER BY bucket ASC`
 	args := append([]any{cutoff}, scopeArgs...)
 
 	rows, err := p.pool.Query(ctx, q, args...)
@@ -563,19 +571,17 @@ func (p *PostgresRepository) ListRollingWindowHistory(ctx context.Context, orgID
 
 	var out []domain.RollingSpendEntry
 	for rows.Next() {
-		var id string
-		var createdAt time.Time
-		var costMicros int64
-		if scanErr := rows.Scan(&id, &createdAt, &costMicros); scanErr != nil {
+		var bucketID, amountMicros int64
+		if scanErr := rows.Scan(&bucketID, &amountMicros); scanErr != nil {
 			return nil, scanErr
 		}
-		if costMicros <= 0 {
+		if amountMicros <= 0 {
 			continue
 		}
 		out = append(out, domain.RollingSpendEntry{
-			ID:           "db:" + id,
-			TimestampMs:  createdAt.UTC().UnixMilli(),
-			AmountMicros: costMicros,
+			ID:           fmt.Sprintf("bucket:%d", bucketID),
+			TimestampMs:  bucketID * rollingBucketSeconds * 1000,
+			AmountMicros: amountMicros,
 		})
 	}
 	if err := rows.Err(); err != nil {

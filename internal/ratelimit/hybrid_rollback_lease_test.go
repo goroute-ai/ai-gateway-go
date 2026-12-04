@@ -201,14 +201,14 @@ func TestLimiter_Rolling24hColdRecovery_HoldConcurrentAndFailClosed(t *testing.T
 
 			// Seed repository history with:
 			//   - db:c1 (400) recorded at t0 - 20h (expires at t0 + 4h)
-			//   - db:c2 (300) recorded at t0 - 10h + 250ms (expires at t0 + 14h + 250ms)
+			//   - db:c2 (300) recorded at t0 - 10h (expires at t0 + 14h)
 			//   - hold:bw1 (200) expiring at t0 + 6h
 			var loaderCalls atomic.Int32
 			lim.SetRollingWindowLoader(func(_ context.Context, _ string, _ domain.RateLimitDescriptor, _ time.Time) ([]domain.RollingSpendEntry, error) {
 				loaderCalls.Add(1)
 				return []domain.RollingSpendEntry{
 					{ID: "db:c1", TimestampMs: t0.Add(-20 * time.Hour).UnixMilli(), AmountMicros: 400},
-					{ID: "db:c2", TimestampMs: t0.Add(-10*time.Hour + 250*time.Millisecond).UnixMilli(), AmountMicros: 300},
+					{ID: "db:c2", TimestampMs: t0.Add(-10 * time.Hour).UnixMilli(), AmountMicros: 300},
 					{ID: "hold:bw1", TimestampMs: t0.Add(6*time.Hour - 24*time.Hour).UnixMilli(), AmountMicros: 200},
 				}, nil
 			})
@@ -229,11 +229,11 @@ func TestLimiter_Rolling24hColdRecovery_HoldConcurrentAndFailClosed(t *testing.T
 				t.Fatalf("expected 1 loader call on cold init, got %d", loaderCalls.Load())
 			}
 
-			// Simulate losing ONLY r24hZSet (while an init/spend marker or res_* survives).
+			// Simulate losing ONLY the rolling-24h bucket hash (while an init/spend marker or res_* survives).
 			if withRedis {
 				ks := buildDescriptorKeySet("org-rec", desc, curTime.Unix()/60, curTime.Format("20060102"))
 				mr.Set(ks.spend, "1")
-				mr.Del(ks.r24hZSet)
+				mr.Del(ks.r24hBuckets)
 			} else {
 				lim.localMu.Lock()
 				delete(lim.localDescRolling, orgHashTag("org-rec")+":"+descriptorEntityKey(desc))
@@ -268,17 +268,17 @@ func TestLimiter_Rolling24hColdRecovery_HoldConcurrentAndFailClosed(t *testing.T
 			}
 			rel4(-1, -1, -1)
 
-			// At t0 + 14h + 100ms (150ms BEFORE db:c2 expires), db:c2 (300) still counts.
-			setClock(t0.Add(14*time.Hour + 100*time.Millisecond))
+			// Bucket-aligned semantics: db:c2 (300) still counts 1s before its 5-minute bucket rolls out of the 24h window.
+			setClock(t0.Add(14*time.Hour - time.Second))
 			if _, err := lim.AcquireDescriptors(ctx, "org-rec", "req-before-c2-ms", 10, 10, 950, []domain.RateLimitDescriptor{desc}); err == nil {
-				t.Fatal("expected db:c2 to remain active 150ms before millisecond expiry")
+				t.Fatal("expected db:c2 to remain active before its bucket expiry")
 			}
 
-			// At t0 + 14h + 250ms, db:c2 expires at exact millisecond boundary -> full 1200 available.
-			setClock(t0.Add(14*time.Hour + 250*time.Millisecond))
+			// At t0 + 14h, the db:c2 bucket falls out of the 288-bucket window -> full 1200 available.
+			setClock(t0.Add(14 * time.Hour))
 			rel5, err := lim.AcquireDescriptors(ctx, "org-rec", "req-at-c2-ms", 10, 10, 1200, []domain.RateLimitDescriptor{desc})
 			if err != nil {
-				t.Fatalf("expected db:c2 expiry at exact millisecond boundary: %v", err)
+				t.Fatalf("expected db:c2 bucket expiry at 24h boundary: %v", err)
 			}
 			rel5(-1, -1, -1)
 		}
@@ -402,7 +402,7 @@ func TestRollingColdRecoveryCountsRedisAndDurableSettlementOnce(t *testing.T) {
 		}
 		if redisMode {
 			key := buildDescriptorKeySet("org-overlap", desc, now.Unix()/60, now.Format("20060102"))
-			mr.Del(key.r24hZSet)
+			mr.Del(key.r24hBuckets)
 		} else {
 			lim.localMu.Lock()
 			delete(lim.localDescRolling, orgHashTag("org-overlap")+":"+descriptorEntityKey(desc))

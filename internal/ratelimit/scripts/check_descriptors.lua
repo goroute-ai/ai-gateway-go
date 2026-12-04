@@ -13,7 +13,7 @@
 --   KEYS[kbase + 9]:  res_zset_key    (reservation expiration sorted set)
 --   KEYS[kbase + 10]: res_sum_key     (O(1) active reserved micro-dollars sum)
 --   KEYS[kbase + 11]: res_amounts_key (request_id -> reserved micro-dollars hash)
---   KEYS[kbase + 12]: r24h_zset_key   (trailing 24h timestamped spend sorted set)
+--   KEYS[kbase + 12]: r24h_buckets_key (trailing 24h 5-minute spend buckets hash)
 --   KEYS[kbase + 13]: rpd_key         (86,400s UTC day request count bucket)
 --
 -- KEYS[count * 13 + 1]: unique admission receipt for Redis command retries.
@@ -49,6 +49,14 @@
 -- Trailing cold-init payload after fixed table (starting at 10 + count * 14 + 1):
 --   For each descriptor in order with has_rolling_init == 1:
 --     entry_count, followed by entry_count triples of (entry_id, ts_ms, amount_micros)
+--
+-- The trailing-24h window is represented as at most 288 fixed five-minute Hash
+-- fields (floor(unix_ms / 300000)). Admission therefore performs a bounded
+-- O(288) scan regardless of how many spend events the tenant generated.
+
+local ROLLING_BUCKET_MS = 300000
+local ROLLING_BUCKET_COUNT = 288
+local ROLLING_INIT_FIELD = "__init__"
 
 local count = tonumber(ARGV[1]) or 0
 if count <= 0 then
@@ -84,7 +92,9 @@ local rolling_now_ms = tonumber(ARGV[10]) or 0
 if rolling_now_ms <= 0 then
     rolling_now_ms = now * 1000 + math.floor((tonumber(time_parts[2]) or 0) / 1000)
 end
-local cutoff_ms = rolling_now_ms - 86400000
+local current_bucket = math.floor(rolling_now_ms / ROLLING_BUCKET_MS)
+local oldest_bucket = current_bucket - (ROLLING_BUCKET_COUNT - 1)
+local oldest_bucket_ms = oldest_bucket * ROLLING_BUCKET_MS
 local window_sec = math.max(1, math.floor(window_ttl / 2))
 local retry_min = window_sec - (now % window_sec)
 if retry_min <= 0 then retry_min = window_sec end
@@ -127,6 +137,7 @@ end
 local pending_add = {}
 local pending_res = {}
 local rolling_init_entries = {}
+local rolling_initialized = {}
 local init_ptr = 10 + count * 14 + 1
 
 local function acquire()
@@ -145,7 +156,7 @@ local function acquire()
         local res_zset = KEYS[kbase + 9]
         local res_sum = KEYS[kbase + 10]
         local res_amounts = KEYS[kbase + 11]
-        local r24h_zset = KEYS[kbase + 12]
+        local r24h_buckets = KEYS[kbase + 12]
         local rpd_key = KEYS[kbase + 13]
 
         local scope = ARGV[abase + 1] or "DESCRIPTOR"
@@ -172,7 +183,7 @@ local function acquire()
                 local ets = tonumber(ARGV[init_ptr + 1]) or 0
                 local eamt = tonumber(ARGV[init_ptr + 2]) or 0
                 init_ptr = init_ptr + 3
-                if eid ~= "" and eamt > 0 and ets > cutoff_ms then
+                if eid ~= "" and eamt > 0 and ets >= oldest_bucket_ms then
                     local member = eid .. ":" .. eamt
                     entries[member] = { ts_ms = ets, amt = eamt }
                 end
@@ -252,15 +263,19 @@ local function acquire()
         if max_budget > 0 then
             local cur_spent = 0
             if is_rolling == 1 then
-                local init_score = redis.call("ZSCORE", r24h_zset, "__init__:0")
-                local rolling_initialized = (init_score ~= false and init_score ~= nil)
-                if rolling_initialized then
-                    local active_roll = redis.call("ZRANGEBYSCORE", r24h_zset, "(" .. cutoff_ms, "9007199254740990")
-                    for _, m in ipairs(active_roll) do
-                        if m ~= "__init__:0" then
-                            local a = tonumber(string.match(m, ":(%d+)$") or "0")
-                            if a > 0 then
-                                cur_spent = cur_spent + a
+                local initialized = redis.call("HEXISTS", r24h_buckets, ROLLING_INIT_FIELD) == 1
+                rolling_initialized[idx] = initialized
+                if initialized then
+                    local flat = redis.call("HGETALL", r24h_buckets)
+                    for j = 1, #flat, 2 do
+                        local field = flat[j]
+                        if field ~= ROLLING_INIT_FIELD then
+                            local bucket = tonumber(field)
+                            if bucket and bucket >= oldest_bucket then
+                                local a = tonumber(flat[j + 1]) or 0
+                                if a > 0 then
+                                    cur_spent = cur_spent + a
+                                end
                             end
                         end
                     end
@@ -270,15 +285,9 @@ local function acquire()
                     end
                     local init_list = rolling_init_entries[idx] or {}
                     for _, entry in pairs(init_list) do
-                        cur_spent = cur_spent + entry.amt
-                    end
-                    local unsettled_roll = redis.call("ZRANGEBYSCORE", r24h_zset, "(" .. cutoff_ms, "9007199254740990")
-                    for _, m in ipairs(unsettled_roll) do
-                        if not init_list[m] then
-                            local a = tonumber(string.match(m, ":(%d+)$") or "0")
-                            if a > 0 then
-                                cur_spent = cur_spent + a
-                            end
+                        local bucket = math.floor(entry.ts_ms / ROLLING_BUCKET_MS)
+                        if bucket >= oldest_bucket then
+                            cur_spent = cur_spent + entry.amt
                         end
                     end
                 end
@@ -362,7 +371,7 @@ local function acquire()
         local res_zset = KEYS[kbase + 9]
         local res_sum = KEYS[kbase + 10]
         local res_amounts = KEYS[kbase + 11]
-        local r24h_zset = KEYS[kbase + 12]
+        local r24h_buckets = KEYS[kbase + 12]
         local rpd_key = KEYS[kbase + 13]
 
         local scope = ARGV[abase + 1]
@@ -406,16 +415,26 @@ local function acquire()
         end
         if max_budget > 0 then
             if is_rolling == 1 then
-                redis.call("ZREMRANGEBYSCORE", r24h_zset, "-inf", cutoff_ms)
-                local init_score = redis.call("ZSCORE", r24h_zset, "__init__:0")
-                if init_score == false or init_score == nil then
-                    redis.call("ZADD", r24h_zset, 9007199254740991, "__init__:0")
+                if not rolling_initialized[idx] then
+                    redis.call("HSET", r24h_buckets, ROLLING_INIT_FIELD, "1")
                     local init_list = rolling_init_entries[idx] or {}
-                    for member, entry in pairs(init_list) do
-                        redis.call("ZADD", r24h_zset, entry.ts_ms, member)
+                    for _, entry in pairs(init_list) do
+                        local bucket = math.floor(entry.ts_ms / ROLLING_BUCKET_MS)
+                        if bucket >= oldest_bucket then
+                            redis.call("HINCRBY", r24h_buckets, string.format("%.0f", bucket), string.format("%.0f", entry.amt))
+                        end
                     end
                 end
-                redis.call("EXPIRE", r24h_zset, 90000)
+                local fields = redis.call("HKEYS", r24h_buckets)
+                for _, field in ipairs(fields) do
+                    if field ~= ROLLING_INIT_FIELD then
+                        local bucket = tonumber(field)
+                        if bucket and bucket < oldest_bucket then
+                            redis.call("HDEL", r24h_buckets, field)
+                        end
+                    end
+                end
+                redis.call("EXPIRE", r24h_buckets, 90000)
             else
                 local redis_spent = tonumber(redis.call("GET", spend_key) or "0")
                 if spent_floor > redis_spent then
