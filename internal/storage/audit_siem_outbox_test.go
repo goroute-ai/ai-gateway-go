@@ -1,0 +1,137 @@
+package storage
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/goroute-ai/ai-gateway-go/internal/domain"
+)
+
+func TestAuditSIEMOutboxMemoryCapacityLeaseRecoveryAndOwnership(t *testing.T) {
+	ctx := context.Background()
+	repo := NewMemoryRepository()
+	for _, id := range []string{"a", "b"} {
+		if err := repo.EnqueueAuditSIEMOutboxEvent(ctx, &domain.AuditLog{ID: id, Action: "key.created"}, 2); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := repo.EnqueueAuditSIEMOutboxEvent(ctx, &domain.AuditLog{ID: "overflow"}, 2); !errors.Is(err, ErrAuditSIEMOutboxCapacity) {
+		t.Fatalf("overflow error=%v", err)
+	}
+	claimed, err := repo.ClaimAuditSIEMOutboxBatch(ctx, "owner-a", 1, 25*time.Millisecond)
+	if err != nil || len(claimed) != 1 || claimed[0].AttemptCount != 1 {
+		t.Fatalf("claim=%+v err=%v", claimed, err)
+	}
+	if err := repo.RenewAuditSIEMOutboxLease(ctx, "owner-a", []string{claimed[0].ID}, 25*time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	other, err := repo.ClaimAuditSIEMOutboxBatch(ctx, "owner-b", 10, 25*time.Millisecond)
+	if err != nil || len(other) != 1 || other[0].ID == claimed[0].ID {
+		t.Fatalf("unexpired lease was stolen or wrong row claimed: %+v err=%v", other, err)
+	}
+	if err := repo.RenewAuditSIEMOutboxLease(ctx, "owner-b", []string{other[0].ID}, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(35 * time.Millisecond)
+	recovered, err := repo.ClaimAuditSIEMOutboxBatch(ctx, "owner-c", 10, 25*time.Millisecond)
+	if err != nil || len(recovered) != 1 || recovered[0].ID != claimed[0].ID || recovered[0].AttemptCount != 2 {
+		t.Fatalf("expired lease recovery=%+v err=%v", recovered, err)
+	}
+	if err := repo.RenewAuditSIEMOutboxLease(ctx, "owner-a", []string{claimed[0].ID}, time.Minute); err == nil {
+		t.Fatal("former owner renewed a stolen lease")
+	}
+	if err := repo.MarkAuditSIEMOutboxDelivered(ctx, "owner-c", []string{claimed[0].ID}); err != nil {
+		t.Fatal(err)
+	}
+	pending, dead, err := repo.GetAuditSIEMOutboxDepths(ctx)
+	if err != nil || pending != 1 || dead != 0 {
+		t.Fatalf("pending=%d dead=%d err=%v", pending, dead, err)
+	}
+}
+
+func TestAuditSIEMOutboxRedactsPayloadAndDeadLetterError(t *testing.T) {
+	ctx := context.Background()
+	repo := NewMemoryRepository()
+	if err := repo.EnqueueAuditSIEMOutboxEvent(ctx, &domain.AuditLog{
+		ID: "redact", Action: "key.created",
+		Details: map[string]any{
+			"nested": map[string]any{
+				"authorization": "Bearer synthetic-raw-token",
+				"api_key":       "synthetic-secret-value",
+			},
+		},
+	}, 10); err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := repo.ClaimAuditSIEMOutboxBatch(ctx, "owner-redact", 1, time.Minute)
+	if err != nil || len(claimed) != 1 || claimed[0].Log == nil {
+		t.Fatalf("claim=%+v err=%v", claimed, err)
+	}
+	raw := fmt.Sprintf("%v", claimed[0].Log.Details["nested"])
+	if strings.Contains(raw, "synthetic-raw-token") || strings.Contains(raw, "synthetic-secret-value") {
+		t.Fatalf("redacted outbox payload leaked a secret: %v", claimed[0].Log.Details["nested"])
+	}
+	if err := repo.MarkAuditSIEMOutboxDeadLetter(ctx, "owner-redact", []string{claimed[0].ID}, errors.New("synthetic failure with Bearer raw-failure-token")); err != nil {
+		t.Fatal(err)
+	}
+	pending, dead, err := repo.GetAuditSIEMOutboxDepths(ctx)
+	if err != nil || pending != 0 || dead != 1 {
+		t.Fatalf("pending=%d dead=%d err=%v", pending, dead, err)
+	}
+}
+
+func TestAuditSIEMOutboxNilPoolDelegatesToMemory(t *testing.T) {
+	ctx := context.Background()
+	repo := &PostgresRepository{mem: NewMemoryRepository()}
+	repo.ConfigureAuditSIEMOutbox(10)
+	if err := repo.EnqueueAuditSIEMOutboxEvent(ctx, &domain.AuditLog{ID: "nil-pool", Action: "key.created"}, 10); err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := repo.ClaimAuditSIEMOutboxBatch(ctx, "owner", 1, time.Minute)
+	if err != nil || len(claimed) != 1 {
+		t.Fatalf("claim=%+v err=%v", claimed, err)
+	}
+	if err := repo.MarkAuditSIEMOutboxDelivered(ctx, "owner", []string{claimed[0].ID}); err != nil {
+		t.Fatal(err)
+	}
+	removed, err := repo.PruneDeliveredAuditSIEMOutbox(ctx, time.Now().UTC().Add(time.Second), 10)
+	if err != nil || removed != 1 {
+		t.Fatalf("removed=%d err=%v", removed, err)
+	}
+}
+
+func TestPruneDeliveredAuditSIEMOutboxPreservesPendingAndDeadLetter(t *testing.T) {
+	ctx := context.Background()
+	repo := NewMemoryRepository()
+	for _, id := range []string{"delivered", "pending", "dead"} {
+		if err := repo.EnqueueAuditSIEMOutboxEvent(ctx, &domain.AuditLog{ID: id, Action: "key.created"}, 10); err != nil {
+			t.Fatal(err)
+		}
+	}
+	delivered, err := repo.ClaimAuditSIEMOutboxBatch(ctx, "owner", 1, time.Minute)
+	if err != nil || len(delivered) != 1 {
+		t.Fatalf("delivered claim=%+v err=%v", delivered, err)
+	}
+	if err := repo.MarkAuditSIEMOutboxDelivered(ctx, "owner", []string{delivered[0].ID}); err != nil {
+		t.Fatal(err)
+	}
+	dead, err := repo.ClaimAuditSIEMOutboxBatch(ctx, "owner", 1, time.Minute)
+	if err != nil || len(dead) != 1 {
+		t.Fatalf("dead claim=%+v err=%v", dead, err)
+	}
+	if err := repo.MarkAuditSIEMOutboxDeadLetter(ctx, "owner", []string{dead[0].ID}, errors.New("terminal")); err != nil {
+		t.Fatal(err)
+	}
+	removed, err := repo.PruneDeliveredAuditSIEMOutbox(ctx, time.Now().UTC().Add(time.Second), 10)
+	if err != nil || removed != 1 {
+		t.Fatalf("removed=%d err=%v, want 1", removed, err)
+	}
+	pending, deadCount, err := repo.GetAuditSIEMOutboxDepths(ctx)
+	if err != nil || pending != 1 || deadCount != 1 {
+		t.Fatalf("pending=%d dead=%d err=%v, want pending and dead-letter rows preserved", pending, deadCount, err)
+	}
+}

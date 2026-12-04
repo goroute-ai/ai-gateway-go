@@ -280,7 +280,10 @@ type PostgresRepository struct {
 	pool                     *pgxpool.Pool
 	mem                      *MemoryRepository
 	auditObserverMu          sync.RWMutex
-	auditObserver            func(*domain.AuditLog)
+	auditObserver            func(*domain.AuditLog) error
+	auditSIEMConfigureMu     sync.RWMutex
+	auditSIEMOutboxEnabled   bool
+	auditSIEMOutboxLimit     int
 	poisonObserverMu         sync.RWMutex
 	poisonObserver           func()
 	lookupMu                 sync.Mutex

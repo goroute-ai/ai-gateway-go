@@ -146,6 +146,10 @@ type TelemetrySnapshot struct {
 	AuditSIEMDelivered         int64                          `json:"audit_siem_delivered"`
 	AuditSIEMFailed            int64                          `json:"audit_siem_failed"`
 	AuditSIEMDropped           int64                          `json:"audit_siem_dropped"`
+	AuditSIEMPending           int64                          `json:"audit_siem_pending"`
+	AuditSIEMDeadLetter        int64                          `json:"audit_siem_dead_letter"`
+	AuditSIEMOutboxHealthy     bool                           `json:"audit_siem_outbox_healthy"`
+	AuditSIEMWriteErrors       int64                          `json:"audit_siem_write_errors"`
 	RoutingSignalDegradedTotal int64                          `json:"routing_signal_degraded_total"`
 	RedisCBState               int                            `json:"redis_cb_state"`
 	StreamRequests             int64                          `json:"stream_requests"`
@@ -220,41 +224,43 @@ type RequestObservation struct {
 // (`GET /admin/v1/observability/metrics`) and forwards observations to OpenTelemetry
 // Instruments for OTLP/HTTP export.
 type Collector struct {
-	mu                     sync.RWMutex
-	instruments            *Instruments
-	totalRequests          int64
-	totalErrors            int64
-	totalFallbacks         int64
-	totalRetries           int64
-	cacheHits              int64
-	cacheMisses            int64
-	rateLimitRejections    int64
-	guardrailBlocks        int64
-	guardrailRedactions    int64
-	spendRedisDrift        int64
-	poisonQuarantined      int64
-	routingSignalDegraded  int64
-	redisCBState           int
-	redisCBStateProvider   func() int
-	cacheMetricsProvider   func() (hits, misses int64)
-	cacheTelemetryProvider func() CacheTelemetry
-	finopsOutboxProvider   func() (pending, deadLetter, backpressure int64)
-	auditSIEMProvider      func() (delivered, failed, dropped int64)
-	otelStatusProvider     func() OTelStatus
-	streamRequests         int64
-	streamErrors           int64
-	streamDuration         slidingWindow
-	streamTTFT             slidingWindow
-	globalLatency          slidingWindow
-	globalTTFT             slidingWindow
-	routingMicros          slidingWindow
-	providers              map[string]*providerInternal
-	maxProviders           int
-	deployments            map[string]*deploymentInternal
-	maxDeployments         int
-	guardrails             map[GuardrailMetricKey]*guardrailInternal
-	maxGuardrails          int
-	accessSeq              uint64
+	mu                      sync.RWMutex
+	instruments             *Instruments
+	totalRequests           int64
+	totalErrors             int64
+	totalFallbacks          int64
+	totalRetries            int64
+	cacheHits               int64
+	cacheMisses             int64
+	rateLimitRejections     int64
+	guardrailBlocks         int64
+	guardrailRedactions     int64
+	spendRedisDrift         int64
+	poisonQuarantined       int64
+	routingSignalDegraded   int64
+	redisCBState            int
+	redisCBStateProvider    func() int
+	cacheMetricsProvider    func() (hits, misses int64)
+	cacheTelemetryProvider  func() CacheTelemetry
+	finopsOutboxProvider    func() (pending, deadLetter, backpressure int64)
+	auditSIEMProvider       func() (delivered, failed, dropped int64)
+	auditSIEMOutboxProvider func() (pending, deadLetter int64, err error)
+	auditSIEMWriteErrors    func() int64
+	otelStatusProvider      func() OTelStatus
+	streamRequests          int64
+	streamErrors            int64
+	streamDuration          slidingWindow
+	streamTTFT              slidingWindow
+	globalLatency           slidingWindow
+	globalTTFT              slidingWindow
+	routingMicros           slidingWindow
+	providers               map[string]*providerInternal
+	maxProviders            int
+	deployments             map[string]*deploymentInternal
+	maxDeployments          int
+	guardrails              map[GuardrailMetricKey]*guardrailInternal
+	maxGuardrails           int
+	accessSeq               uint64
 }
 
 // NewCollector creates a bounded, concurrency-safe telemetry Collector.
@@ -407,6 +413,27 @@ func (c *Collector) SetAuditSIEMProvider(provider func() (delivered, failed, dro
 	}
 	c.mu.Lock()
 	c.auditSIEMProvider = provider
+	c.mu.Unlock()
+}
+
+// SetAuditSIEMOutboxProvider attaches live durable SIEM depth and health state.
+func (c *Collector) SetAuditSIEMOutboxProvider(provider func() (pending, deadLetter int64, err error)) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.auditSIEMOutboxProvider = provider
+	c.mu.Unlock()
+}
+
+// SetAuditSIEMWriteErrorsProvider attaches a callback returning cumulative durable
+// SIEM enqueue failures.
+func (c *Collector) SetAuditSIEMWriteErrorsProvider(provider func() int64) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.auditSIEMWriteErrors = provider
 	c.mu.Unlock()
 }
 
@@ -778,6 +805,8 @@ func (c *Collector) Snapshot() TelemetrySnapshot {
 	cacheTelemetryProvider := c.cacheTelemetryProvider
 	outboxProvider := c.finopsOutboxProvider
 	siemProvider := c.auditSIEMProvider
+	siemOutboxProvider := c.auditSIEMOutboxProvider
+	siemWriteErrors := c.auditSIEMWriteErrors
 	otelStatusProvider := c.otelStatusProvider
 
 	cacheHits := c.cacheHits
@@ -840,6 +869,14 @@ func (c *Collector) Snapshot() TelemetrySnapshot {
 	}
 	if siemProvider != nil {
 		snap.AuditSIEMDelivered, snap.AuditSIEMFailed, snap.AuditSIEMDropped = siemProvider()
+	}
+	if siemWriteErrors != nil {
+		snap.AuditSIEMWriteErrors = siemWriteErrors()
+	}
+	if siemOutboxProvider != nil {
+		pending, deadLetter, err := siemOutboxProvider()
+		snap.AuditSIEMPending, snap.AuditSIEMDeadLetter = pending, deadLetter
+		snap.AuditSIEMOutboxHealthy = err == nil
 	}
 	if cacheTelemetryProvider != nil {
 		ct := cacheTelemetryProvider()

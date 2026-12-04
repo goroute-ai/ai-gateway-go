@@ -8,6 +8,10 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 )
 
+// ErrAuditSIEMOutboxCapacity indicates that durable pending SIEM work reached
+// its configured bound.
+var ErrAuditSIEMOutboxCapacity = errors.New("audit SIEM outbox capacity reached")
+
 // ErrSpendOutboxCapacity indicates that durable pending spend work has reached
 // its configured bound.
 var ErrSpendOutboxCapacity = errors.New("spend outbox capacity reached")
@@ -381,10 +385,33 @@ type GuardrailRegistryRepository interface {
 	RotateGuardrailSecrets(ctx context.Context, orgID, id, encryptedSecrets, encryptedDEK string) error
 }
 
+// AuditSIEMOutboxEvent is one leased durable SIEM delivery unit.
+type AuditSIEMOutboxEvent struct {
+	ID             string
+	AuditLogID     string
+	IdempotencyKey string
+	Log            *domain.AuditLog
+	Status         string
+	LeaseOwner     string
+	LeaseUntil     *time.Time
+	AttemptCount   int
+	NextAttemptAt  time.Time
+	LastError      string
+	DeliveredAt    *time.Time
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
+}
+
 // AuditLogObserverRepository is optionally implemented by stores that stream every
 // persisted audit event (admin, MCP, A2A, key rotation, guardrails) to a SIEM observer.
 type AuditLogObserverRepository interface {
-	SetAuditLogObserver(fn func(*domain.AuditLog))
+	SetAuditLogObserver(fn func(*domain.AuditLog) error)
+}
+
+// AuditSIEMOutboxConfigurer enables transactional SIEM outbox persistence alongside
+// RecordAuditLog. A non-positive limit leaves the durable outbox unbounded.
+type AuditSIEMOutboxConfigurer interface {
+	ConfigureAuditSIEMOutbox(limit int)
 }
 
 // Repository defines the persistence contract shared across Control Plane and Data Plane services.
@@ -468,6 +495,14 @@ type Repository interface {
 	ListSpendLogs(ctx context.Context, orgID string, limit int) ([]domain.SpendEvent, error)
 	ResetExpiredBudgets(ctx context.Context, now time.Time) (int, error)
 	RecordAuditLog(ctx context.Context, log *domain.AuditLog) error
+	EnqueueAuditSIEMOutboxEvent(ctx context.Context, log *domain.AuditLog, limit int) error
+	ClaimAuditSIEMOutboxBatch(ctx context.Context, owner string, limit int, lease time.Duration) ([]AuditSIEMOutboxEvent, error)
+	RenewAuditSIEMOutboxLease(ctx context.Context, owner string, ids []string, lease time.Duration) error
+	MarkAuditSIEMOutboxDelivered(ctx context.Context, owner string, ids []string) error
+	MarkAuditSIEMOutboxRetry(ctx context.Context, owner string, ids []string, cause error, retryAt time.Time, maxAttempts int) error
+	MarkAuditSIEMOutboxDeadLetter(ctx context.Context, owner string, ids []string, cause error) error
+	GetAuditSIEMOutboxDepths(ctx context.Context) (pending, deadLetter int64, err error)
+	PruneDeliveredAuditSIEMOutbox(ctx context.Context, before time.Time, limit int) (int64, error)
 	ListAuditLogs(ctx context.Context, orgID string, limit int) ([]*domain.AuditLog, error)
 	ListAuditLogsFiltered(ctx context.Context, filter domain.AuditLogFilter) ([]*domain.AuditLog, string, error)
 

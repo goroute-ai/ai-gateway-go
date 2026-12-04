@@ -427,11 +427,18 @@ func New(cfg *config.Config, repo storage.Repository, redisFabric *storage.Redis
 			FlushInterval: cfg.Audit.SIEMWebhook.FlushInterval,
 			Timeout:       cfg.Audit.SIEMWebhook.Timeout,
 			MaxQueueSize:  cfg.Audit.SIEMWebhook.MaxQueueSize,
-		}, netPolicy)
-		collector.SetAuditSIEMProvider(s.auditSIEMSink.Stats)
-		if obsRepo, ok := repo.(storage.AuditLogObserverRepository); ok && obsRepo != nil {
-			obsRepo.SetAuditLogObserver(s.auditSIEMSink.Enqueue)
+		}, netPolicy, repo)
+		if s.auditSIEMSink == nil {
+			return cleanupOnErr(fmt.Errorf("initialize durable audit SIEM sink: repository is required"))
 		}
+		if configurer, ok := repo.(storage.AuditSIEMOutboxConfigurer); ok && configurer != nil {
+			configurer.ConfigureAuditSIEMOutbox(cfg.Audit.SIEMWebhook.MaxQueueSize)
+		}
+		collector.SetAuditSIEMProvider(s.auditSIEMSink.Stats)
+		collector.SetAuditSIEMWriteErrorsProvider(s.auditSIEMSink.WriteErrors)
+		collector.SetAuditSIEMOutboxProvider(func() (int64, int64, error) {
+			return s.auditSIEMSink.OutboxStats(context.Background())
+		})
 	}
 	if err := registerObservabilityProviders(
 		collector,
@@ -803,6 +810,10 @@ func registerObservabilityProviders(
 	}
 	if auditSIEM != nil {
 		providers.AuditSIEM = auditSIEM.Stats
+		providers.AuditSIEMWriteErrors = auditSIEM.WriteErrors
+		providers.AuditSIEMOutbox = func() (int64, int64, error) {
+			return auditSIEM.OutboxStats(context.Background())
+		}
 	}
 	if healthMon != nil {
 		providers.DeploymentHealth = func() []observability.DeploymentHealthMetric {
@@ -1978,7 +1989,7 @@ func (s *GatewayServer) Shutdown(ctx context.Context) error {
 	}
 	shutdownErr := s.spendWorker.Stop(ctx)
 	if s.auditSIEMSink != nil {
-		s.auditSIEMSink.Close(ctx)
+		logAuditPersistenceError(ctx, s.auditSIEMSink.Close(ctx))
 	}
 	if s.telemetry != nil {
 		if s.telemetry.LogHandler() != nil {

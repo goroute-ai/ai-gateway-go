@@ -1,6 +1,6 @@
 # GoRoute AI Gateway — Upgrade & Rollback Guide
 
-This guide covers safe zero-downtime upgrades, schema migration lifecycle (`49` ordered files numbered `0001`–`0050`; prefix `0009` unused), and rollback precautions for GoRoute AI Gateway **`v0.3.4`+**.
+This guide covers safe zero-downtime upgrades, schema migration lifecycle (`55` ordered files numbered `0001`–`0056`; prefix `0009` unused), and rollback precautions for GoRoute AI Gateway **`v0.3.4`+**.
 
 > [!IMPORTANT]
 > Always back up your PostgreSQL database before running schema migrations, and upgrade gateway replicas in lockstep with schema migrations.
@@ -37,6 +37,12 @@ This guide covers safe zero-downtime upgrades, schema migration lifecycle (`49` 
    - Batch JSONL output is now streamed to a per-attempt temporary file and atomically renamed, bounded by `batch.max_output_bytes` (default `128 MiB`) instead of a `512 MiB` in-memory buffer. A worker panic is isolated and marks only that batch `failed`; the gateway and other workers stay alive.
    - Multi-replica deployments using PostgreSQL must mount shared `ReadWriteMany` storage at `server.file_storage_dir` (Helm `filesStorage.enabled: true`) or provide an object-store backend before enabling batches. Startup rejects local-only ephemeral storage in non-development environments unless `batch.allow_local_storage_multi_replica: true` is set for a single-replica emergency override.
    - For a one-release single-replica rollback, set `batch.durable_workers: false`. Do not use that mode in HA; it is scheduled for removal in R3.
+
+8. **Durable leased SIEM audit outbox (migration `0055`)**
+   - Migration `0055_audit_siem_outbox.up.sql` adds a durable, leased `audit_siem_outbox` table. Local `audit_logs` remain the authoritative retention record; external SIEM delivery is an independent asynchronous copy.
+   - When `audit.siem_webhook.enabled` is true, accepted audit events are inserted into the outbox in the same transaction as `audit_logs` (or atomically under the memory repository mutex). Events survive channel overflow, retries, process restart, and shutdown until delivered or explicitly dead-lettered.
+   - A full durable outbox (`audit.siem_webhook.max_queue_size`) surfaces an audit persistence error and preserves the local audit row instead of silently dropping the external copy. Delivery retries use capped exponential backoff with jitter, stable `X-Gateway-Idempotency-Key` headers, and a dead-letter state after eight failed attempts.
+   - Operators must alert on `goroute_audit_siem_outbox_dead_letter > 0` and sustained `goroute_audit_siem_outbox_pending` growth. Delivered rows are pruned after the retention window.
 
 ---
 

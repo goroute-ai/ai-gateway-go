@@ -1268,7 +1268,7 @@ func (p *PostgresRepository) MarkBudgetResetsDelivered(ctx context.Context, ids 
 }
 
 // SetAuditLogObserver forwards audit log events recorded through PostgresRepository to fn.
-func (p *PostgresRepository) SetAuditLogObserver(fn func(*domain.AuditLog)) {
+func (p *PostgresRepository) SetAuditLogObserver(fn func(*domain.AuditLog) error) {
 	if p.pool == nil {
 		p.mem.SetAuditLogObserver(fn)
 		return
@@ -1300,17 +1300,43 @@ func (p *PostgresRepository) RecordAuditLog(ctx context.Context, log *domain.Aud
 	if cp.AfterValue != nil {
 		afterJSON, _ = json.Marshal(cp.AfterValue)
 	}
-	if err := p.pool.QueryRow(ctx, `INSERT INTO audit_logs (id, org_id, actor_id, action, resource, resource_id, details, before_value, after_value) VALUES ($1, NULLIF($2, ''), $3, $4, $5, $6, $7, $8, $9) RETURNING created_at`,
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin audit log tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := tx.QueryRow(ctx, `INSERT INTO audit_logs (id, org_id, actor_id, action, resource, resource_id, details, before_value, after_value) VALUES ($1, NULLIF($2, ''), $3, $4, $5, $6, $7, $8, $9) RETURNING created_at`,
 		cp.ID, cp.OrgID, cp.ActorID, cp.Action, cp.Resource, cp.ResourceID, detailsJSON, beforeJSON, afterJSON,
 	).Scan(&cp.CreatedAt); err != nil {
 		return fmt.Errorf("insert audit log: %w", err)
+	}
+	durable, limit := p.auditSIEMOutboxConfig()
+	var outboxErr error
+	if durable {
+		if _, err := tx.Exec(ctx, "SAVEPOINT audit_siem_outbox"); err != nil {
+			return fmt.Errorf("begin audit SIEM outbox savepoint: %w", err)
+		}
+		outboxErr = p.enqueueAuditSIEMOutboxTx(ctx, tx, &cp, limit)
+		if outboxErr != nil {
+			if _, err := tx.Exec(ctx, "ROLLBACK TO SAVEPOINT audit_siem_outbox"); err != nil {
+				return fmt.Errorf("roll back audit SIEM outbox savepoint: %w", err)
+			}
+		} else if _, err := tx.Exec(ctx, "RELEASE SAVEPOINT audit_siem_outbox"); err != nil {
+			return fmt.Errorf("release audit SIEM outbox savepoint: %w", err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit audit log: %w", err)
 	}
 	log.CreatedAt = cp.CreatedAt
 	p.auditObserverMu.RLock()
 	observer := p.auditObserver
 	p.auditObserverMu.RUnlock()
-	if observer != nil {
-		observer(&cp)
+	if outboxErr != nil {
+		return outboxErr
+	}
+	if observer != nil && !durable {
+		return observer(&cp)
 	}
 	return nil
 }

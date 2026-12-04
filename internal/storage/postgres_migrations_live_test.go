@@ -574,8 +574,8 @@ func TestPostgres_MigrationLifecycle_0001_to_0042(t *testing.T) {
 		}
 	}
 	sort.Sort(sort.Reverse(sort.StringSlice(waveDowns)))
-	if len(waveDowns) != 34 {
-		t.Fatalf("expected 34 down migrations for 0022..0056, got %d: %v", len(waveDowns), waveDowns)
+	if len(waveDowns) != 35 {
+		t.Fatalf("expected 35 down migrations for 0022..0056 plus 0055, got %d: %v", len(waveDowns), waveDowns)
 	}
 	for _, tbl := range []string{"auth_invalidation_events", "auth_invalidation_cursors", "stream_accounting_sessions", "quota_recovery_operations"} {
 		var exists bool
