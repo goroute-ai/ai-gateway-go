@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -93,10 +95,11 @@ func (s *RouterService) SetGuardrailPipeline(p *guardrails.Pipeline) {
 }
 
 type a2aDispatchState struct {
-	agent *domain.A2AAgent
-	task  *domain.A2ATask
-	orgID string
-	prc   guardrails.PipelineRequestContext
+	agent           *domain.A2AAgent
+	task            *domain.A2ATask
+	orgID           string
+	prc             guardrails.PipelineRequestContext
+	costDeltaMicros int64
 }
 
 // dispatchPrepare enforces RBAC, kill-switch, inbound guardrails, task resolution,
@@ -239,7 +242,7 @@ func (s *RouterService) dispatchPrepare(
 	task.LastEventSeq = taskEvent.EventSeq
 	task.State = domain.A2ATaskStateWorking
 	task.UpdatedAt = now
-	_ = s.repo.UpdateA2ATaskState(ctx, task.ID, task.State, task.OutputMessageJSON, task.TotalCostMicros)
+	_ = s.repo.UpdateA2ATaskState(ctx, task.ID, task.State, task.OutputMessageJSON, 0)
 
 	return &a2aDispatchState{
 		agent: agent,
@@ -254,9 +257,10 @@ func (s *RouterService) finalizeTaskAndAudit(
 	idCtx *domain.IdentityContext,
 	agentSlug string,
 	task *domain.A2ATask,
+	costDeltaMicros int64,
 ) {
 	task.UpdatedAt = time.Now().UTC()
-	_ = s.repo.UpdateA2ATaskState(ctx, task.ID, task.State, task.OutputMessageJSON, task.TotalCostMicros)
+	_ = s.repo.UpdateA2ATaskState(ctx, task.ID, task.State, task.OutputMessageJSON, costDeltaMicros)
 
 	// Queue outbox notifications if registered
 	cfg, _ := s.repo.GetA2APushNotificationConfig(ctx, task.ID)
@@ -295,14 +299,16 @@ func (s *RouterService) dispatchFinalizeUnary(
 	upstreamResp *pb.SendMessageResponse,
 ) (*pb.SendMessageResponse, error) {
 	task := st.task
-	task.TotalCostMicros += extractA2AInvocationCostMicros(upstreamResp)
+	costDelta := extractA2AInvocationCostMicros(upstreamResp)
+	task.TotalCostMicros = domain.AddSafeMicroDollars(task.TotalCostMicros, costDelta)
+	st.costDeltaMicros = domain.AddSafeMicroDollars(st.costDeltaMicros, costDelta)
 
 	// 6b. Outbound Guardrails Sanitization on text parts
 	if (s.pipeline != nil || s.guardrails != nil) && upstreamResp != nil {
 		if err := s.sanitizeOutboundResponse(ctx, st.prc, st.orgID, upstreamResp); err != nil {
 			task.State = domain.A2ATaskStateFailed
 			task.UpdatedAt = time.Now().UTC()
-			_ = s.repo.UpdateA2ATaskState(ctx, task.ID, task.State, task.OutputMessageJSON, task.TotalCostMicros)
+			_ = s.repo.UpdateA2ATaskState(ctx, task.ID, task.State, task.OutputMessageJSON, st.costDeltaMicros)
 			return nil, err
 		}
 	}
@@ -329,7 +335,7 @@ func (s *RouterService) dispatchFinalizeUnary(
 		task.CompletedAt = &cTime
 	}
 
-	s.finalizeTaskAndAudit(ctx, idCtx, agentSlug, task)
+	s.finalizeTaskAndAudit(ctx, idCtx, agentSlug, task, st.costDeltaMicros)
 	return upstreamResp, nil
 }
 
@@ -351,7 +357,7 @@ func (s *RouterService) SendMessage(
 	if err != nil {
 		st.task.State = domain.A2ATaskStateFailed
 		st.task.UpdatedAt = time.Now().UTC()
-		_ = s.repo.UpdateA2ATaskState(ctx, st.task.ID, st.task.State, st.task.OutputMessageJSON, st.task.TotalCostMicros)
+		_ = s.repo.UpdateA2ATaskState(ctx, st.task.ID, st.task.State, st.task.OutputMessageJSON, 0)
 		return nil, err
 	}
 
@@ -489,7 +495,7 @@ func (s *RouterService) CancelTask(
 	task.UpdatedAt = time.Now().UTC()
 	cTime := time.Now().UTC()
 	task.CompletedAt = &cTime
-	_ = s.repo.UpdateA2ATaskState(ctx, task.ID, task.State, task.OutputMessageJSON, task.TotalCostMicros)
+	_ = s.repo.UpdateA2ATaskState(ctx, task.ID, task.State, task.OutputMessageJSON, 0)
 
 	// Record cancellation event
 	cancelEvent, _ := s.repo.AppendA2ATaskEvent(ctx, task.ID, "status", `{"state":"canceled"}`)
@@ -960,21 +966,60 @@ func (s *RouterService) sanitizeSingleText(
 
 const defaultA2AInvocationCostMicros int64 = 100
 
+// sanitizeA2ACostValue converts a decoded metadata value into a safe integer
+// micro-dollar amount, rejecting NaN, +Inf, negatives, fractions, and overflow.
+func sanitizeA2ACostValue(raw any) (int64, bool) {
+	switch v := raw.(type) {
+	case int64:
+		if v < 0 || v > domain.MaxSafeMicroDollars {
+			return 0, false
+		}
+		return v, true
+	case int:
+		if v < 0 || int64(v) > domain.MaxSafeMicroDollars {
+			return 0, false
+		}
+		return int64(v), true
+	case json.Number:
+		parsed, err := strconv.ParseInt(string(v), 10, 64)
+		if err != nil || parsed < 0 || parsed > domain.MaxSafeMicroDollars {
+			return 0, false
+		}
+		return parsed, true
+	case float64:
+		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+			return 0, false
+		}
+		if v != math.Trunc(v) || v > float64(domain.MaxSafeMicroDollars) {
+			return 0, false
+		}
+		return int64(v), true
+	default:
+		return 0, false
+	}
+}
+
 func extractA2AInvocationCostMicros(resp *pb.SendMessageResponse) int64 {
 	if resp == nil {
 		return defaultA2AInvocationCostMicros
 	}
 	if t := resp.GetTask(); t != nil && t.GetMetadata() != nil {
-		if v, ok := t.GetMetadata().AsMap()["cost_micros"].(float64); ok && v > 0 {
-			return int64(v)
+		if cost, ok := sanitizeA2ACostValue(t.GetMetadata().AsMap()["cost_micros"]); ok {
+			return cost
 		}
 	}
 	if m := resp.GetMessage(); m != nil && m.GetMetadata() != nil {
-		if v, ok := m.GetMetadata().AsMap()["cost_micros"].(float64); ok && v > 0 {
-			return int64(v)
+		if cost, ok := sanitizeA2ACostValue(m.GetMetadata().AsMap()["cost_micros"]); ok {
+			return cost
 		}
 	}
 	return defaultA2AInvocationCostMicros
+}
+
+// InvocationCostMicros exposes the sanitized per-invocation A2A cost so transport
+// handlers can settle the exact observed amount against the admitted reservation.
+func InvocationCostMicros(resp *pb.SendMessageResponse) int64 {
+	return extractA2AInvocationCostMicros(resp)
 }
 
 func (s *RouterService) recordAudit(ctx context.Context, idCtx *domain.IdentityContext, action, resource, resourceID string, details map[string]any) {

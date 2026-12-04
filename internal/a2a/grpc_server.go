@@ -92,17 +92,20 @@ func (s *GRPCServer) admitOperation(ctx context.Context, idCtx *domain.IdentityC
 			return nil, MapErrorToGRPC(err)
 		}
 		if lease == nil {
-			return &AdmissionLease{Identity: idCtx, Release: func() {}}, nil
+			return &AdmissionLease{Identity: idCtx, Release: func() {}, Settle: func(int64) {}}, nil
 		}
 		if lease.Release == nil {
 			lease.Release = func() {}
+		}
+		if lease.Settle == nil {
+			lease.Settle = func(int64) {}
 		}
 		return lease, nil
 	}
 	if err := s.authorizeFallbackRBAC(idCtx, req); err != nil {
 		return nil, MapErrorToGRPC(err)
 	}
-	return &AdmissionLease{Identity: idCtx, Release: func() {}}, nil
+	return &AdmissionLease{Identity: idCtx, Release: func() {}, Settle: func(int64) {}}, nil
 }
 
 func (s *GRPCServer) authorizeFallbackRBAC(idCtx *domain.IdentityContext, req AdmissionRequest) error {
@@ -197,8 +200,10 @@ func (s *GRPCServer) SendMessage(ctx context.Context, req *pb.SendMessageRequest
 
 	resp, err := s.router.SendMessage(ctx, lease.Identity, agentSlug, req)
 	if err != nil {
+		lease.Settle(0)
 		return nil, MapErrorToGRPC(err)
 	}
+	lease.Settle(InvocationCostMicros(resp))
 
 	return resp, nil
 }
@@ -353,9 +358,12 @@ func (s *GRPCServer) SendStreamingMessage(req *pb.SendMessageRequest, stream grp
 	}
 	defer lease.Release()
 
+	var streamCost int64
 	_, err = s.router.SendStreamingMessage(ctx, lease.Identity, agentSlug, req, StreamOptions{}, func(ev *pb.StreamResponse) error {
+		streamCost = domain.AddSafeMicroDollars(streamCost, StreamFrameCostMicros(ev))
 		return stream.Send(ev)
 	})
+	lease.Settle(streamCost)
 	if err != nil {
 		return MapErrorToGRPC(err)
 	}

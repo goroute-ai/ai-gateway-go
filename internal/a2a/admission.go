@@ -29,11 +29,13 @@ type AdmissionRequest struct {
 	RequestID         string
 }
 
-// AdmissionLease holds the admitted caller identity and a release callback for
-// any acquired rate-limit or budget lease.
+// AdmissionLease holds the admitted caller identity and release/settlement
+// callbacks for any acquired rate-limit or budget lease. Settle records the actual
+// observed cost; Release settles with zero cost when no explicit settlement ran.
 type AdmissionLease struct {
 	Identity *domain.IdentityContext
 	Release  func()
+	Settle   func(costMicros int64)
 }
 
 // ProtocolAdmitter enforces transport-neutral Data Plane admission shared between
