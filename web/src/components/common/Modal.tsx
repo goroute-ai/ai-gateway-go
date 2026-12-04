@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useCallback, useEffect, useId, useRef } from 'react';
 import { X } from 'lucide-react';
 
 export const INPUT_CLS =
@@ -17,12 +17,38 @@ export const BTN_ACC =
 export const BTN_ELEV =
   'flex items-center gap-1.5 px-3 py-1.5 bg-surface-elevated hover:bg-surface-hover border border-border-subtle text-brand-body hover:text-brand-title rounded text-xs font-medium transition';
 
-export const Field: React.FC<{ label: string; children: React.ReactNode }> = ({ label, children }) => (
-  <div>
-    <label className="block text-xs font-medium text-brand-body mb-1">{label}</label>
-    {children}
-  </div>
-);
+const FORM_CONTROL_TAGS = new Set(['input', 'select', 'textarea']);
+
+export const Field: React.FC<{ label: string; children: React.ReactNode }> = ({ label, children }) => {
+  const generatedId = useId();
+  const childList = React.Children.toArray(children);
+  const controlIndex = childList.findIndex(
+    (child) =>
+      React.isValidElement(child) &&
+      typeof child.type === 'string' &&
+      FORM_CONTROL_TAGS.has(child.type)
+  );
+  const control = controlIndex >= 0 ? childList[controlIndex] : undefined;
+  const controlId = React.isValidElement(control)
+    ? (control.props as { id?: string }).id || generatedId
+    : undefined;
+  const labelledChildren = controlId
+    ? childList.map((child, index) =>
+        index === controlIndex
+          ? React.cloneElement(child as React.ReactElement<{ id?: string }>, { id: controlId })
+          : child
+      )
+    : children;
+
+  return (
+    <div>
+      <label htmlFor={controlId} className="block text-xs font-medium text-brand-body mb-1">
+        {label}
+      </label>
+      {labelledChildren}
+    </div>
+  );
+};
 
 interface ModalProps {
   isOpen: boolean;
@@ -44,15 +70,89 @@ export const Modal: React.FC<ModalProps> = ({
   size,
 }) => {
   const effectiveSize = size || maxWidth || 'md';
+  const titleId = useId();
+  const descriptionId = useId();
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const previouslyFocusedRef = useRef<HTMLElement | null>(null);
+
+  const getFocusableElements = useCallback((): HTMLElement[] => {
+    const root = dialogRef.current;
+    if (!root) return [];
+    const selector = [
+      'a[href]',
+      'button:not([disabled])',
+      'textarea:not([disabled])',
+      'input:not([disabled])',
+      'select:not([disabled])',
+      '[tabindex]:not([tabindex="-1"])',
+    ].join(',');
+    return Array.from(root.querySelectorAll<HTMLElement>(selector));
+  }, []);
+
   useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && isOpen) {
-        onClose();
+    if (!isOpen) return undefined;
+
+    previouslyFocusedRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+
+    const frame = requestAnimationFrame(() => {
+      const focusable = getFocusableElements();
+      if (focusable.length > 0) {
+        focusable[0].focus();
+      } else {
+        dialogRef.current?.focus();
+      }
+    });
+
+    return () => {
+      cancelAnimationFrame(frame);
+      const previous = previouslyFocusedRef.current;
+      previouslyFocusedRef.current = null;
+      if (previous && document.contains(previous)) {
+        previous.focus();
       }
     };
+  }, [isOpen, getFocusableElements]);
+
+  useEffect(() => {
+    if (!isOpen) return undefined;
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        onClose();
+        return;
+      }
+      if (event.key !== 'Tab') return;
+
+      const focusable = getFocusableElements();
+      const root = dialogRef.current;
+      if (!root) return;
+
+      if (focusable.length === 0) {
+        event.preventDefault();
+        root.focus();
+        return;
+      }
+
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      const active = document.activeElement;
+
+      if (event.shiftKey) {
+        if (active === first || !root.contains(active)) {
+          event.preventDefault();
+          last.focus();
+        }
+      } else if (active === last || !root.contains(active)) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, onClose]);
+  }, [isOpen, onClose, getFocusableElements]);
 
   if (!isOpen) return null;
 
@@ -67,15 +167,23 @@ export const Modal: React.FC<ModalProps> = ({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-md animate-in fade-in duration-150">
       <div
-        className={`w-full ${widthClasses[effectiveSize]} bg-surface-base border border-border rounded-xl shadow-2xl overflow-hidden animate-in zoom-in-95 duration-150`}
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        aria-describedby={description ? descriptionId : undefined}
+        tabIndex={-1}
+        className={`w-full ${widthClasses[effectiveSize]} bg-surface-base border border-border rounded-xl shadow-2xl overflow-hidden animate-in zoom-in-95 duration-150 focus:outline-none`}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between px-6 py-4 border-b border-border bg-surface-elevated/60">
           <div>
-            <h3 className="text-base font-semibold text-brand-title tracking-tight">{title}</h3>
-            {description && <p className="text-xs text-brand-muted mt-0.5 leading-relaxed">{description}</p>}
+            <h3 id={titleId} className="text-base font-semibold text-brand-title tracking-tight">{title}</h3>
+            {description && <p id={descriptionId} className="text-xs text-brand-muted mt-0.5 leading-relaxed">{description}</p>}
           </div>
           <button
+            type="button"
+            aria-label="Close dialog"
             onClick={onClose}
             className="text-brand-muted hover:text-brand-title p-1.5 rounded-md hover:bg-surface-elevated transition-colors"
           >
