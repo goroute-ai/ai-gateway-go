@@ -1642,6 +1642,7 @@ func (s *GatewayServer) handleAdminDeleteModelGroup(w http.ResponseWriter, r *ht
 		return
 	}
 	s.invalidateRoutingCaches(r.Context(), storage.InvalidationEvent{EntityType: "model_group", EntityID: groupID, OrgID: existing.OrgID})
+	s.evictDeletedGroup(groupID)
 	s.auditWithDiff(r.Context(), existing.OrgID, "model_group.deleted", "model_group", groupID, map[string]any{"alias": existing.Alias}, existing, nil)
 	writeJSON(w, http.StatusOK, map[string]any{"status": "deleted", "id": groupID})
 }
@@ -1936,6 +1937,7 @@ func (s *GatewayServer) handleAdminDeleteDeployment(w http.ResponseWriter, r *ht
 		s.depBudgets.ForgetDeploymentPeriod(depID)
 	}
 	s.invalidateRoutingCaches(r.Context(), storage.InvalidationEvent{EntityType: "deployment", EntityID: depID, OrgID: targetOrgID})
+	s.evictDeletedDeployment(depID)
 	s.auditWithDiff(r.Context(), targetOrgID, "deployment.deleted", "deployment", depID, map[string]any{
 		"model_group_id":  existing.ModelGroupID,
 		"global_model_id": existing.GlobalModelID,

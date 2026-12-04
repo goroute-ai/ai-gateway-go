@@ -148,6 +148,27 @@ func (s *GatewayServer) nowUTC() time.Time {
 	return time.Now().UTC()
 }
 
+func (s *GatewayServer) evictDeletedDeployment(depID string) {
+	if s == nil || depID == "" {
+		return
+	}
+	if s.healthMon != nil {
+		s.healthMon.EvictDeployment(depID)
+	}
+	if s.reliability != nil {
+		s.reliability.EvictDeployment(depID)
+	}
+}
+
+func (s *GatewayServer) evictDeletedGroup(groupID string) {
+	if s == nil || groupID == "" {
+		return
+	}
+	if s.reliability != nil {
+		s.reliability.EvictGroup(groupID)
+	}
+}
+
 func (s *GatewayServer) invalidateLocalRoutingCaches(ev storage.InvalidationEvent) {
 	if s == nil {
 		return
@@ -1950,6 +1971,9 @@ func (s *GatewayServer) StartWorkers(ctx context.Context) {
 	go s.streamAccountingRecoveryLoop(ctx)
 	if s.cfg.Health.IsProbeEnabled() {
 		s.healthMon.Start(ctx)
+	}
+	if s.reliability != nil {
+		s.reliability.StartMapEviction(ctx)
 	}
 	if s.cfg.Discovery.Enabled {
 		s.discovery.Start(ctx)

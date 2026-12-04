@@ -1162,6 +1162,48 @@ func (d *DynamicPriorityLimiter) windowTTLSeconds() int64 {
 	return winSec * 2
 }
 
+// CleanupExpiredBuckets evicts local minute-bucket counters older than the
+// current bucket minus two, bounding both fallback maps even when no new
+// admissions arrive for that entity.
+func (d *DynamicPriorityLimiter) CleanupExpiredBuckets(now time.Time) int {
+	if d == nil {
+		return 0
+	}
+	bucket := d.windowBucket(now)
+	removed := 0
+	d.localMu.Lock()
+	for _, counters := range []map[string]*localWindowCounter{d.localPriorityUsage, d.localPTUUsage} {
+		for key, counter := range counters {
+			if counter == nil || counter.bucket < bucket-2 {
+				delete(counters, key)
+				removed++
+			}
+		}
+	}
+	if bucket > d.lastPrunedBucket {
+		d.lastPrunedBucket = bucket
+	}
+	d.localMu.Unlock()
+	return removed
+}
+
+// EvictDeployment removes local PTU fallback counters scoped to a deleted
+// deployment. Caller-based priority counters are bucket-scoped and age out via
+// CleanupExpiredBuckets.
+func (d *DynamicPriorityLimiter) EvictDeployment(depID string) {
+	if d == nil || depID == "" {
+		return
+	}
+	segment := ":dep:" + normalizeCapKeySegment(depID) + ":"
+	d.localMu.Lock()
+	for key := range d.localPTUUsage {
+		if strings.Contains(key, segment) {
+			delete(d.localPTUUsage, key)
+		}
+	}
+	d.localMu.Unlock()
+}
+
 func (d *DynamicPriorityLimiter) retryAfterSeconds(now time.Time) int {
 	winSec := int64(d.cfg.WindowDuration.Seconds())
 	if winSec <= 0 {

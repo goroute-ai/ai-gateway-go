@@ -26,6 +26,7 @@ type deploymentTelemetry struct {
 	windowStart        time.Time
 	reservations       []time.Time
 	sharedReservations []time.Time
+	lastAccess         time.Time
 }
 
 func pruneReservationSlice(s []time.Time, now time.Time) ([]time.Time, int) {
@@ -761,7 +762,72 @@ func (lb *LoadBalancer) getOrCreate(depID string) *deploymentTelemetry {
 		m = &deploymentTelemetry{}
 		lb.metrics[depID] = m
 	}
+	m.lastAccess = time.Now()
 	return m
+}
+
+// EvictDeployment removes process-local telemetry for a deleted deployment so
+// long-lived load balancers do not retain unbounded per-entity state.
+func (lb *LoadBalancer) EvictDeployment(depID string) {
+	if lb == nil || depID == "" {
+		return
+	}
+	lb.mu.Lock()
+	delete(lb.metrics, depID)
+	lb.mu.Unlock()
+}
+
+// EvictGroup removes the round-robin counter for a deleted model group.
+func (lb *LoadBalancer) EvictGroup(groupID string) {
+	if lb == nil || groupID == "" {
+		return
+	}
+	lb.rrCounters.Delete(groupID)
+}
+
+// PruneTelemetry removes telemetry for deployments that are absent from the
+// active routing snapshot or have been inactive beyond ttl. In-flight entries
+// are always retained so request completion can reconcile its counters.
+func (lb *LoadBalancer) PruneTelemetry(active map[string]struct{}, ttl time.Duration, now time.Time) int {
+	if lb == nil {
+		return 0
+	}
+	removed := 0
+	lb.mu.Lock()
+	for id, m := range lb.metrics {
+		if m.inFlight > 0 {
+			continue
+		}
+		_, isActive := active[id]
+		stale := ttl > 0 && !m.lastAccess.IsZero() && now.Sub(m.lastAccess) > ttl
+		if (len(active) > 0 && !isActive) || stale {
+			delete(lb.metrics, id)
+			removed++
+		}
+	}
+	lb.mu.Unlock()
+	return removed
+}
+
+// PruneRoundRobin removes round-robin counters for model groups that are no
+// longer present in the active routing snapshot.
+func (lb *LoadBalancer) PruneRoundRobin(activeGroups map[string]struct{}) int {
+	if lb == nil || len(activeGroups) == 0 {
+		return 0
+	}
+	removed := 0
+	lb.rrCounters.Range(func(key, _ any) bool {
+		groupID, ok := key.(string)
+		if !ok {
+			return true
+		}
+		if _, active := activeGroups[groupID]; !active {
+			lb.rrCounters.Delete(groupID)
+			removed++
+		}
+		return true
+	})
+	return removed
 }
 
 // DeploymentWindowUsage returns the current 1-minute window (usedRPM, usedTPM)
