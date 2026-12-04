@@ -200,8 +200,9 @@ async function runFullSuite2(browser) {
     await keyModal.locator('input[placeholder="5.00"]').fill('1.00');
     await keyModal.getByRole('button', { name: 'Issue', exact: true }).click();
     await keyModal.waitFor({ state: 'hidden' });
-    // Dismiss newly issued key modal if shown
-    const closeReveal = page.getByRole('button', { name: /Close|Done/i });
+    // Dismiss newly issued key reveal modal if it appears after the issue modal closes.
+    const closeReveal = page.getByRole('button', { name: 'Done', exact: true });
+    await closeReveal.waitFor({ state: 'visible', timeout: 3000 }).catch(() => {});
     if (await closeReveal.isVisible().catch(() => false)) {
       await closeReveal.click();
     }
