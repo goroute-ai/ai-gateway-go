@@ -562,12 +562,15 @@ func (s *GatewayServer) checkFallbackModelQuota(ctx context.Context, idCtx *doma
 	if s.limiter == nil || len(modelDescs) == 0 {
 		return nil
 	}
-	rel, _, err := s.limiter.AcquireDescriptorsWithMeta(ctx, effID.OrgID, uuid.NewString(), estTokens, 0, fallbackCost, modelDescs)
-	if err != nil {
+	fallbackReqID := "fallback-" + uuid.NewString()
+	if _, _, err := s.limiter.AcquireDescriptorsWithMeta(ctx, effID.OrgID, fallbackReqID, estTokens, 0, fallbackCost, modelDescs); err != nil {
 		return err
 	}
-	// Release immediately after preflight verification so fallback probing never leaks concurrency slots.
-	rel(-1, -1, -1)
+	// Explicitly roll back the preflight hold so fallback probing never leaks RPM,
+	// RPD, iteration, token, concurrency, or budget reservation state.
+	if err := s.limiter.RollbackDescriptorAcquire(ctx, effID.OrgID, fallbackReqID, estTokens, 0, modelDescs); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -733,6 +736,9 @@ func (s *GatewayServer) handleAdminUpdateOrg(w http.ResponseWriter, r *http.Requ
 			return
 		}
 		updated.TPMLimit = *req.TPMLimit
+	}
+	if !validateThrottleRequiresRateLimit(w, updated.ThrottleOnBudgetExceeded, updated.RPMLimit, updated.TPMLimit) {
+		return
 	}
 	if req.MaxConcurrentRequests != nil {
 		if *req.MaxConcurrentRequests < 0 {

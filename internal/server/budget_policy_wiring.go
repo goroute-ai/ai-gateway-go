@@ -107,25 +107,29 @@ func markScopeBudgetExhausted(id *domain.IdentityContext, err error) (*domain.Id
 	clone := *id
 	switch strings.ToLower(strings.TrimSpace(gwErr.Code)) {
 	case "key_budget_exceeded":
-		if !clone.KeyThrottleOnBudgetExceeded || clone.KeyMaxBudgetMicros <= 0 {
+		if !clone.KeyThrottleOnBudgetExceeded || clone.KeyMaxBudgetMicros <= 0 ||
+			(clone.KeyRPMLimit <= 0 && clone.KeyTPMLimit <= 0) {
 			return id, false
 		}
 		clone.KeySpentMicros = clone.KeyMaxBudgetMicros
 		return &clone, true
 	case "team_budget_exceeded":
-		if !clone.TeamThrottleOnBudgetExceeded || clone.TeamMaxBudgetMicros <= 0 {
+		if !clone.TeamThrottleOnBudgetExceeded || clone.TeamMaxBudgetMicros <= 0 ||
+			(clone.TeamRPMLimit <= 0 && clone.TeamTPMLimit <= 0) {
 			return id, false
 		}
 		clone.TeamSpentMicros = clone.TeamMaxBudgetMicros
 		return &clone, true
 	case "user_budget_exceeded":
-		if !clone.UserThrottleOnBudgetExceeded || clone.UserMaxBudgetMicros <= 0 {
+		if !clone.UserThrottleOnBudgetExceeded || clone.UserMaxBudgetMicros <= 0 ||
+			(clone.UserRPMLimit <= 0 && clone.UserTPMLimit <= 0) {
 			return id, false
 		}
 		clone.UserSpentMicros = clone.UserMaxBudgetMicros
 		return &clone, true
 	case "org_budget_exceeded":
-		if !clone.OrgThrottleOnBudgetExceeded || clone.OrgMaxBudgetMicros <= 0 {
+		if !clone.OrgThrottleOnBudgetExceeded || clone.OrgMaxBudgetMicros <= 0 ||
+			(clone.OrgRPMLimit <= 0 && clone.OrgTPMLimit <= 0) {
 			return id, false
 		}
 		clone.OrgSpentMicros = clone.OrgMaxBudgetMicros
@@ -231,11 +235,20 @@ func (s *GatewayServer) acquireQuotaWithoutThrottle(ctx context.Context, id *dom
 	return s.acquireQuotaUsingEstimator(ctx, id, model, rateTokens, requestedOutput, requestID, s.textBudgetEstimator(model, budgetInputTokens, requestedOutput))
 }
 
-type requestBudgetEstimator func(ctx context.Context, orgID string) (int64, error)
+type requestBudgetEstimator func(ctx context.Context, orgID string) (reserveMicros int64, attestedZeroCost bool, err error)
 
 func (s *GatewayServer) textBudgetEstimator(model string, budgetInputTokens, requestedOutput int) requestBudgetEstimator {
-	return func(ctx context.Context, orgID string) (int64, error) {
-		return s.tokenBudgetUpperBound(ctx, orgID, model, budgetInputTokens, requestedOutput)
+	return func(ctx context.Context, orgID string) (int64, bool, error) {
+		bound, err := s.tokenBudgetUpperBound(ctx, orgID, model, budgetInputTokens, requestedOutput)
+		if err != nil {
+			return 0, false, err
+		}
+		// tokenBudgetUpperBound returns 0 only for attested all-zero-rate models
+		// permitted by zero-cost admission policy; every other model reserves >= 1.
+		if bound == 0 {
+			return 0, true, nil
+		}
+		return bound, false, nil
 	}
 }
 
@@ -258,6 +271,7 @@ func (s *GatewayServer) acquireQuotaUsingEstimator(ctx context.Context, id *doma
 	needsBudget := legacyHasBudget || extHasBudget
 
 	var reserve int64
+	var attestedZeroCost bool
 	var settlementID string
 	if needsBudget {
 		if s.budgetStats != nil {
@@ -268,17 +282,28 @@ func (s *GatewayServer) acquireQuotaUsingEstimator(ctx context.Context, id *doma
 			orgID = effID.OrgID
 		}
 		var err error
-		reserve, err = estimate(ctx, orgID)
+		reserve, attestedZeroCost, err = estimate(ctx, orgID)
 		if err != nil {
 			return quotaSettlementHandle{}, nil, requestBudgetEstimateError(err)
 		}
-		if reserve == 0 && s.zeroCostAdmissionAllowed() {
-			// Budget-neutral admission for attested all-zero-rate models: strip monetary
-			// budget ceilings while continuing to enforce RPM, TPM, concurrency, and RBAC.
-			effID = finops.WithoutBudgetLimits(effID)
-			extDescriptors = finops.WithoutDescriptorBudgets(extDescriptors)
-			legacyHasBudget = false
-			needsBudget = false
+		if reserve == 0 {
+			if attestedZeroCost {
+				if !s.zeroCostAdmissionAllowed() {
+					return quotaSettlementHandle{}, nil, requestBudgetEstimateError(nil)
+				}
+				// Budget-neutral admission for attested all-zero-rate models: strip monetary
+				// budget ceilings while continuing to enforce RPM, TPM, concurrency, and RBAC.
+				effID = finops.WithoutBudgetLimits(effID)
+				extDescriptors = finops.WithoutDescriptorBudgets(extDescriptors)
+				legacyHasBudget = false
+				needsBudget = false
+			} else if s.zeroCostAdmissionAllowed() {
+				// Unpriced/unattested requests (e.g. custom A2A agents) must never strip
+				// budgets; reserve a conservative positive floor instead.
+				reserve = finops.A2ADefaultReserveMicros()
+			} else {
+				return quotaSettlementHandle{}, nil, requestBudgetEstimateError(nil)
+			}
 		}
 	}
 	if needsBudget {
@@ -521,27 +546,27 @@ func (s *GatewayServer) reserveExtendedQuotaWithMeta(ctx context.Context, orgID,
 }
 
 func (s *GatewayServer) acquireModalityQuotaWithThrottle(ctx context.Context, id *domain.IdentityContext, model string, rateTokens int, requestID string, estimator func(*domain.GlobalModel) (int64, bool)) (func(int, int64), *domain.RateLimitHeaderMetadata, bool, error) {
-	estimate := func(ctx context.Context, orgID string) (int64, error) {
+	estimate := func(ctx context.Context, orgID string) (int64, bool, error) {
 		if estimator == nil {
-			return 0, errors.New("no safe upper-bound estimator for this modality")
+			return 0, false, errors.New("no safe upper-bound estimator for this modality")
 		}
 		gm, sawUnverified, err := s.resolveMatchedVerifiedModel(ctx, orgID, model)
 		if err != nil || gm == nil {
 			if sawUnverified {
-				return 0, errBudgetPricingUnverified
+				return 0, false, errBudgetPricingUnverified
 			}
-			return 0, errors.New("verified model pricing unavailable")
+			return 0, false, errors.New("verified model pricing unavailable")
 		}
 		reserve, ok := estimator(gm)
 		if !ok {
-			return 0, fmt.Errorf("%w: model %q lacks verified modality pricing (configure via POST /admin/v1/catalogue/pricing)", errModalityPricingMissing, model)
+			return 0, false, fmt.Errorf("%w: model %q lacks verified modality pricing (configure via POST /admin/v1/catalogue/pricing)", errModalityPricingMissing, model)
 		}
 		if reserve == 0 && finops.IsAttestedZeroCost(gm) && s.zeroCostAdmissionAllowed() {
-			return 0, nil
+			return 0, true, nil
 		}
 		// Non-zero-rate modalities (or zero-cost when attested_zero_cost_admission=deny)
 		// reserve at least 1 micro-dollar to exercise the budget admission path.
-		return max(1, reserve), nil
+		return max(1, reserve), false, nil
 	}
 	handle, meta, throttled, err := s.acquireQuotaWithThrottleUsingEstimator(ctx, id, model, rateTokens, 0, requestID, estimate)
 	if err != nil {

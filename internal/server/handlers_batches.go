@@ -715,7 +715,19 @@ func (s *GatewayServer) processBatchAsync(
 			continue
 		}
 
-		itemCtx, quotaState := withRequestQuotaState(ctx, itemReq, idCtx, item.Body.User, item.Body.Metadata, item.Body.GoRouteExtensions)
+		itemCtx, quotaState, quotaStateErr := withRequestQuotaState(ctx, itemReq, idCtx, item.Body.User, item.Body.Metadata, item.Body.GoRouteExtensions)
+		if quotaStateErr != nil {
+			counts.Failed++
+			status, code := http.StatusBadRequest, "invalid_quota_attribute"
+			var gwErr *domain.GatewayError
+			if errors.As(quotaStateErr, &gwErr) {
+				status, code = gwErr.StatusCode, gwErr.Code
+			}
+			if !appendOutput(marshalBatchErrorEntry(item.CustomID, status, code, quotaStateErr.Error())) {
+				break
+			}
+			continue
+		}
 		itemRequestID := "batch_item_" + uuid.NewString()
 		item.Body.RequestID = itemRequestID
 		prc.RequestID = itemRequestID

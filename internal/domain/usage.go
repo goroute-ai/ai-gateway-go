@@ -78,3 +78,18 @@ func SanitizeCostMicros(cost int64) (int64, bool) {
 	}
 	return cost, false
 }
+
+// AddSafeMicroDollars saturating-adds two non-negative micro-dollar amounts,
+// clamping at MaxSafeMicroDollars and treating negative inputs as zero.
+func AddSafeMicroDollars(base, delta int64) int64 {
+	if base < 0 {
+		base = 0
+	}
+	if delta < 0 {
+		delta = 0
+	}
+	if base > MaxSafeMicroDollars-delta {
+		return MaxSafeMicroDollars
+	}
+	return base + delta
+}

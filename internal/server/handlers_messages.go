@@ -161,7 +161,11 @@ func (s *GatewayServer) handleAnthropicMessages(w http.ResponseWriter, r *http.R
 	}
 	chatReq.User = msgUser
 	chatReq.Metadata = payload.Metadata
-	qCtx, _ := withRequestQuotaState(r.Context(), r, idCtx, msgUser, payload.Metadata, chatReq.GoRouteExtensions)
+	qCtx, _, qErr := withRequestQuotaState(r.Context(), r, idCtx, msgUser, payload.Metadata, chatReq.GoRouteExtensions)
+	if qErr != nil {
+		domain.WriteAnthropicHTTPError(w, qErr)
+		return
+	}
 	r = r.WithContext(qCtx)
 	estTokens := ratelimit.EstimateRequestTokens(&chatReq)
 	budgetInputTokens := estTokens

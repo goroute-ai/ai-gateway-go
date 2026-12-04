@@ -315,7 +315,11 @@ func (rs *realtimeSession) handleResponseCreate(ev *realtimeClientEvent) {
 	turnIDCtx.UserMaxConcurrent = 0
 	turnIDCtx.OrgMaxConcurrent = 0
 
-	turnCtx, _ := withRequestQuotaState(rs.sessionCtx, rs.req, rs.idCtx, rs.req.URL.Query().Get("user"), nil, chatReq.GoRouteExtensions)
+	turnCtx, _, turnQuotaErr := withRequestQuotaState(rs.sessionCtx, rs.req, rs.idCtx, rs.req.URL.Query().Get("user"), nil, chatReq.GoRouteExtensions)
+	if turnQuotaErr != nil {
+		rs.emitExecutionError(turnQuotaErr)
+		return
+	}
 	resp, err := rs.server.executeRealtimeTurn(turnCtx, &turnIDCtx, rs.sessionID, origTurnModel, turnReqID, prc, chatReq, estTokens, budgetInputTokens, maxOutput, onAdmitted)
 	if err != nil {
 		rs.emitExecutionError(err)
@@ -532,7 +536,11 @@ func (s *GatewayServer) handleRealtimeWebSocket(w http.ResponseWriter, r *http.R
 		sessionConfig.GoRouteExtensions.SessionID = sessionID
 	}
 
-	rtQCtx, _ := withRequestQuotaState(r.Context(), r, idCtx, r.URL.Query().Get("user"), nil, sessionConfig.GoRouteExtensions)
+	rtQCtx, _, rtQuotaErr := withRequestQuotaState(r.Context(), r, idCtx, r.URL.Query().Get("user"), nil, sessionConfig.GoRouteExtensions)
+	if rtQuotaErr != nil {
+		_ = conn.Close(websocket.StatusPolicyViolation, "invalid end user or session id")
+		return
+	}
 	sessionCtx, sessionCancel := context.WithCancel(rtQCtx)
 	defer sessionCancel()
 

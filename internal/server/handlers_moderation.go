@@ -101,7 +101,11 @@ func (s *GatewayServer) handleModerations(w http.ResponseWriter, r *http.Request
 	if estTokens <= 0 && len(parts) > 0 {
 		estTokens = len(parts) * 4
 	}
-	quotaCtx, _ := withRequestQuotaState(r.Context(), r, idCtx, "", nil, raw.GoRouteExtensions)
+	quotaCtx, _, qErr := withRequestQuotaState(r.Context(), r, idCtx, "", nil, raw.GoRouteExtensions)
+	if qErr != nil {
+		domain.WriteHTTPError(w, qErr)
+		return
+	}
 	r = r.WithContext(quotaCtx)
 	releaseQuota, err := s.acquireModalityBudgetWithHeaders(w, r.Context(), idCtx, model, estTokens, reqID, func(gm *domain.GlobalModel) (int64, bool) {
 		return finops.EstimateModerationCostUpperBound(gm, estTokens)

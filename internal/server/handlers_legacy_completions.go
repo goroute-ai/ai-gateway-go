@@ -91,7 +91,11 @@ func (s *GatewayServer) handleLegacyCompletions(w http.ResponseWriter, r *http.R
 	if req.MaxTokens != nil {
 		maxOutput = *req.MaxTokens
 	}
-	qCtx, _ := withRequestQuotaState(r.Context(), r, idCtx, req.User, req.Metadata, req.GoRouteExtensions)
+	qCtx, _, qErr := withRequestQuotaState(r.Context(), r, idCtx, req.User, req.Metadata, req.GoRouteExtensions)
+	if qErr != nil {
+		domain.WriteHTTPError(w, qErr)
+		return
+	}
 	r = r.WithContext(qCtx)
 	origRequestedModel := req.Model
 	acq, err := s.acquireQuotaWithBudgetPolicy(r.Context(), idCtx, req.Model, estTokens, totalPromptChars, maxOutput, reqID)

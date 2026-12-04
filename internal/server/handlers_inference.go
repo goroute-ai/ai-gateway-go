@@ -381,7 +381,7 @@ func (s *GatewayServer) dispatchA2ACompatChat(
 	if !ok {
 		return
 	}
-	defer releaseQuota()
+	defer releaseQuota(0)
 	if s.a2aBridge != nil {
 		s.a2aBridge.HandleChatCompletion(w, r, idCtx, agentSlug, chatReq)
 		return
@@ -402,7 +402,11 @@ func (s *GatewayServer) acquireChatQuotaAndSettlement(
 	reqID, traceID string,
 	estTokens int,
 ) (*http.Request, *postDispatchSettlement, bool) {
-	qCtx, _ := withRequestQuotaState(r.Context(), r, idCtx, chatReq.User, chatReq.Metadata, chatReq.GoRouteExtensions)
+	qCtx, _, qErr := withRequestQuotaState(r.Context(), r, idCtx, chatReq.User, chatReq.Metadata, chatReq.GoRouteExtensions)
+	if qErr != nil {
+		domain.WriteHTTPError(w, qErr)
+		return r, nil, false
+	}
 	r = r.WithContext(qCtx)
 	maxOutput := 0
 	if chatReq.MaxTokens != nil {
@@ -1171,7 +1175,11 @@ func (s *GatewayServer) handleEmbeddings(w http.ResponseWriter, r *http.Request)
 		inputByteBound += len(input)
 	}
 	origRequestedModel := raw.Model
-	qCtx, _ := withRequestQuotaState(r.Context(), r, idCtx, raw.User, raw.Metadata, raw.GoRouteExtensions)
+	qCtx, _, qErr := withRequestQuotaState(r.Context(), r, idCtx, raw.User, raw.Metadata, raw.GoRouteExtensions)
+	if qErr != nil {
+		domain.WriteHTTPError(w, qErr)
+		return
+	}
 	r = r.WithContext(qCtx)
 	acq, err := s.acquireQuotaWithBudgetPolicy(r.Context(), idCtx, raw.Model, estTokens, inputByteBound, -1, reqID)
 	if err != nil {

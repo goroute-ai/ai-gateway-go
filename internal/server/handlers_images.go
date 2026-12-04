@@ -141,7 +141,11 @@ func (s *GatewayServer) handleImageGenerations(w http.ResponseWriter, r *http.Re
 
 	// Include the prompt size as well as each generated image's work allowance.
 	estTokens := ratelimit.EstimateImageGenerationTokens(req.Model, req.Prompt, req.N)
-	quotaCtx, _ := withRequestQuotaState(r.Context(), r, idCtx, req.User, nil, req.GoRouteExtensions)
+	quotaCtx, _, qErr := withRequestQuotaState(r.Context(), r, idCtx, req.User, nil, req.GoRouteExtensions)
+	if qErr != nil {
+		domain.WriteHTTPError(w, qErr)
+		return
+	}
 	r = r.WithContext(quotaCtx)
 	releaseQuota, err := s.acquireModalityBudgetWithHeaders(w, r.Context(), idCtx, req.Model, estTokens, reqID, func(gm *domain.GlobalModel) (int64, bool) {
 		return finops.EstimateImageCostUpperBound(gm, req.Quality, req.Size, req.N)
@@ -346,7 +350,11 @@ func (s *GatewayServer) handleImageEdits(w http.ResponseWriter, r *http.Request)
 		MaskFilename:      maskName,
 	}
 	estTokens := ratelimit.EstimateImageGenerationTokens(req.Model, req.Prompt, req.N)
-	quotaCtx, _ := withRequestQuotaState(r.Context(), r, idCtx, "", nil, req.GoRouteExtensions)
+	quotaCtx, _, qErr := withRequestQuotaState(r.Context(), r, idCtx, "", nil, req.GoRouteExtensions)
+	if qErr != nil {
+		domain.WriteHTTPError(w, qErr)
+		return
+	}
 	r = r.WithContext(quotaCtx)
 	releaseQuota, err := s.acquireModalityBudgetWithHeaders(w, r.Context(), idCtx, req.Model, estTokens, reqID, func(gm *domain.GlobalModel) (int64, bool) {
 		return finops.EstimateImageCostUpperBound(gm, "standard", req.Size, req.N)
@@ -496,7 +504,11 @@ func (s *GatewayServer) handleImageVariations(w http.ResponseWriter, r *http.Req
 		ImageFilename:     imageName,
 	}
 	estTokens := ratelimit.EstimateImageGenerationTokens(req.Model, req.Prompt, req.N)
-	quotaCtx, _ := withRequestQuotaState(r.Context(), r, idCtx, "", nil, req.GoRouteExtensions)
+	quotaCtx, _, qErr := withRequestQuotaState(r.Context(), r, idCtx, "", nil, req.GoRouteExtensions)
+	if qErr != nil {
+		domain.WriteHTTPError(w, qErr)
+		return
+	}
 	r = r.WithContext(quotaCtx)
 	releaseQuota, err := s.acquireModalityBudgetWithHeaders(w, r.Context(), idCtx, req.Model, estTokens, reqID, func(gm *domain.GlobalModel) (int64, bool) {
 		return finops.EstimateImageCostUpperBound(gm, "standard", req.Size, req.N)
