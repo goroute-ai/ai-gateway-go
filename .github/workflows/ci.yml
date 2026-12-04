@@ -99,7 +99,7 @@ jobs:
           args: --new-from-rev=${{ github.event.pull_request.base.sha || 'HEAD~1' }}
 
   security-scan:
-    name: Security Scan (Gitleaks, Govulncheck & Gosec)
+    name: Security Scan (Gitleaks & Govulncheck)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
