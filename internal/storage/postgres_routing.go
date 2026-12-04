@@ -584,7 +584,8 @@ func (p *PostgresRepository) loadAndHydrateDeployments(ctx context.Context, q st
 		var d domain.Deployment
 		var status string
 		if err := rows.Scan(&d.ID, &d.ModelGroupID, &d.GlobalModelID, &d.CredentialID, &d.DeploymentName, &d.Region, &d.Weight, &d.RPMCapacity, &d.TPMCapacity, &d.ITPMCapacity, &d.OTPMCapacity, &d.MaxParallelRequests, &d.TimeoutMs, &d.Priority, &status, &d.Tags, &d.MaxBudgetMicros, &d.BudgetResetPeriod); err != nil {
-			continue
+			rows.Close()
+			return nil, fmt.Errorf("scan deployment row: %w", err)
 		}
 		if d.Tags == nil {
 			d.Tags = []string{}
@@ -616,10 +617,14 @@ func (p *PostgresRepository) loadAndHydrateDeployments(ctx context.Context, q st
 	}
 
 	if len(credIDs) > 0 {
-		_ = p.hydrateProviderCredentials(ctx, credIDs)
+		if err := p.hydrateProviderCredentials(ctx, credIDs); err != nil {
+			return nil, fmt.Errorf("hydrate deployment credentials: %w", err)
+		}
 	}
 	if len(modelIDs) > 0 {
-		_ = p.hydrateGlobalModels(ctx, modelIDs)
+		if err := p.hydrateGlobalModels(ctx, modelIDs); err != nil {
+			return nil, fmt.Errorf("hydrate deployment global models: %w", err)
+		}
 	}
 	for _, d := range deps {
 		if d.CredentialID != "" {
@@ -632,7 +637,9 @@ func (p *PostgresRepository) loadAndHydrateDeployments(ctx context.Context, q st
 				d.GlobalModel = gm
 			}
 		}
-		_ = p.mem.CreateDeployment(ctx, d)
+		if err := p.mem.CreateDeployment(ctx, d); err != nil {
+			return nil, fmt.Errorf("project deployment %q: %w", d.ID, err)
+		}
 	}
 	return deps, nil
 }

@@ -701,6 +701,7 @@ Validates parameters (`temperature` in `[0, 2]`, `top_p` in `[0, 1]`), model cap
 | `router.enable_mid_stream_continuation` | `GATEWAY_ROUTER_ENABLE_MID_STREAM_CONTINUATION` | `false` | Enables seamless SSE assistant-prefill recovery on plain-text mid-stream drops. |
 | `router.max_stream_continuations` | `GATEWAY_ROUTER_MAX_STREAM_CONTINUATIONS` | `1` | Maximum mid-stream continuation retries permitted per request. |
 | `router.health_staleness_threshold` | `GATEWAY_ROUTER_HEALTH_STALENESS_THRESHOLD` | `0s` | Rejects deployments whose last health heartbeat exceeds this age (`0` disables staleness filter). |
+| `router.routing_snapshot_ttl` | `GATEWAY_ROUTER_ROUTING_SNAPSHOT_TTL` | `10s` | Maximum age of the revisioned, pre-hydrated routing snapshot. Admin/provisioning mutations and cross-replica invalidation events evict it immediately; `0s` disables snapshot caching so every hop reads PostgreSQL directly. |
 | `router.strict_capacity_filtering` | `GATEWAY_ROUTER_STRICT_CAPACITY_FILTERING` | `false` | Enforces strict per-deployment RPM/TPM filtering before load balancer selection. |
 | `router.provider_budgets` | — | `{}` | Map of `provider -> max_budget_micros` spending ceiling across deployments. |
 | `router.session_affinity_ttl` | `GATEWAY_ROUTER_SESSION_AFFINITY_TTL` | `30m` | TTL for `AffinityStore` session and response deployment pins. |

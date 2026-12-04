@@ -689,6 +689,7 @@ type RouterConfig struct {
 	EnableMidStreamContinuation    bool                    `yaml:"enable_mid_stream_continuation" json:"enable_mid_stream_continuation"`
 	MaxStreamContinuations         int                     `yaml:"max_stream_continuations" json:"max_stream_continuations"`
 	HealthStalenessThreshold       time.Duration           `yaml:"health_staleness_threshold" json:"health_staleness_threshold"`
+	RoutingSnapshotTTL             time.Duration           `yaml:"routing_snapshot_ttl,omitempty" json:"routing_snapshot_ttl,omitempty"`
 	StrictCapacityFiltering        bool                    `yaml:"strict_capacity_filtering" json:"strict_capacity_filtering"`
 	ProviderBudgets                map[string]int64        `yaml:"provider_budgets,omitempty" json:"provider_budgets,omitempty"`
 	SessionAffinityTTL             time.Duration           `yaml:"session_affinity_ttl" json:"session_affinity_ttl"`
@@ -931,6 +932,7 @@ func Default() *Config {
 			MaxStreamContinuations:         1,
 			SessionAffinityTTL:             30 * time.Minute,
 			SessionAffinityRepinOnFailover: true,
+			RoutingSnapshotTTL:             10 * time.Second,
 			MaxHedgeConcurrency:            2,
 			LatencyTolerancePct:            0.10,
 			MaxHonoredRetryAfter:           60 * time.Second,
@@ -1515,6 +1517,7 @@ func (c *Config) applyRouterEnvOverrides() {
 	c.envBool("GATEWAY_ROUTER_ENABLE_MID_STREAM_CONTINUATION", &c.Router.EnableMidStreamContinuation)
 	c.envInt("GATEWAY_ROUTER_MAX_STREAM_CONTINUATIONS", &c.Router.MaxStreamContinuations)
 	c.envDuration("GATEWAY_ROUTER_HEALTH_STALENESS_THRESHOLD", &c.Router.HealthStalenessThreshold)
+	c.envDuration("GATEWAY_ROUTER_ROUTING_SNAPSHOT_TTL", &c.Router.RoutingSnapshotTTL)
 	c.envBool("GATEWAY_ROUTER_STRICT_CAPACITY_FILTERING", &c.Router.StrictCapacityFiltering)
 	c.envDuration("GATEWAY_ROUTER_SESSION_AFFINITY_TTL", &c.Router.SessionAffinityTTL)
 	c.envBool("GATEWAY_ROUTER_SESSION_AFFINITY_REPIN_ON_FAILOVER", &c.Router.SessionAffinityRepinOnFailover)
@@ -1889,6 +1892,9 @@ func (c *Config) validateRouterAndModelList() error {
 	}
 	if c.Router.HealthStalenessThreshold < 0 {
 		return fmt.Errorf("invalid router.health_staleness_threshold: %s", c.Router.HealthStalenessThreshold)
+	}
+	if c.Router.RoutingSnapshotTTL < 0 {
+		return fmt.Errorf("invalid router.routing_snapshot_ttl: %s", c.Router.RoutingSnapshotTTL)
 	}
 	if c.Router.SessionAffinityTTL < 0 {
 		return fmt.Errorf("invalid router.session_affinity_ttl: %s", c.Router.SessionAffinityTTL)

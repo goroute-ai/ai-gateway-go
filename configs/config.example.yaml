@@ -267,6 +267,7 @@ router:
   enable_mid_stream_continuation: false
   max_stream_continuations: 1
   health_staleness_threshold: 0s     # 0s = disable health staleness check
+  routing_snapshot_ttl: 10s          # Revisioned routing snapshot TTL (0s = disable; env: GATEWAY_ROUTER_ROUTING_SNAPSHOT_TTL)
   strict_capacity_filtering: false   # Exclude deployments with exhausted local RPM/TPM capacity windows
   provider_budgets: {}               # Optional per-provider budget cap in micro-USD (e.g. openai: 100000000)
   session_affinity_ttl: 30m
