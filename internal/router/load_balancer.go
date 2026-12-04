@@ -26,6 +26,7 @@ type deploymentTelemetry struct {
 	windowStart        time.Time
 	reservations       []time.Time
 	sharedReservations []time.Time
+	lastAccess         time.Time
 }
 
 func pruneReservationSlice(s []time.Time, now time.Time) ([]time.Time, int) {
@@ -100,12 +101,39 @@ type LoadBalancer struct {
 	sharedDegraded      atomic.Bool
 	sharedChecked       atomic.Bool
 	latencyTolerancePct atomic.Uint64
+	signalQueue         chan sharedSignalUpdate
+	signalOnce          sync.Once
+	asyncSignalWrites   atomic.Uint64
+	droppedSignalWrites atomic.Uint64
 }
+
+type sharedSignalUpdate struct {
+	start       bool
+	depID       string
+	nowUnix     int64
+	latency     float64
+	ttftMs      int64
+	deltaTotal  int
+	deltaInput  int
+	deltaOutput int
+}
+
+// AsyncSignalStats returns the number of shared signal writes completed
+// asynchronously and the number dropped because the bounded queue was full.
+func (lb *LoadBalancer) AsyncSignalStats() (written, dropped uint64) {
+	if lb == nil {
+		return 0, 0
+	}
+	return lb.asyncSignalWrites.Load(), lb.droppedSignalWrites.Load()
+}
+
+const sharedSignalQueueSize = 4096
 
 // NewLoadBalancer creates a Stage 2 deployment LoadBalancer optionally backed by RedisFabric telemetry.
 func NewLoadBalancer(redisFabric ...*storage.RedisFabric) *LoadBalancer {
 	lb := &LoadBalancer{
-		metrics: make(map[string]*deploymentTelemetry),
+		metrics:     make(map[string]*deploymentTelemetry),
+		signalQueue: make(chan sharedSignalUpdate, sharedSignalQueueSize),
 	}
 	lb.SetLatencyTolerancePct(0.10)
 	if len(redisFabric) > 0 {
@@ -468,6 +496,28 @@ func (lb *LoadBalancer) OnRequestStart(depID string) {
 // OnRequestStartWithTokens increments in-flight/RPM counters and pre-reserves
 // estimated input/output tokens so concurrent bursts do not overshoot TPM/ITPM/OTPM caps.
 func (lb *LoadBalancer) OnRequestStartWithTokens(depID string, estInput, estOutput int) {
+	now := lb.applyRequestStart(depID, estInput, estOutput)
+	if lb.redis != nil && lb.redis.Client() != nil {
+		lb.writeSharedSignalStart(depID, estInput, estOutput, now)
+	}
+}
+
+// OnRequestStartWithTokensCoalesced applies the local in-flight/token update
+// synchronously but defers the non-security shared Redis update to a bounded
+// asynchronous coalescer. Used for static routing strategies whose selection
+// does not depend on adaptive cross-replica telemetry.
+func (lb *LoadBalancer) OnRequestStartWithTokensCoalesced(depID string, estInput, estOutput int) {
+	now := lb.applyRequestStart(depID, estInput, estOutput)
+	lb.enqueueSharedSignal(sharedSignalUpdate{
+		start:       true,
+		depID:       depID,
+		nowUnix:     now.Unix(),
+		deltaInput:  max(0, estInput),
+		deltaOutput: max(0, estOutput),
+	})
+}
+
+func (lb *LoadBalancer) applyRequestStart(depID string, estInput, estOutput int) time.Time {
 	if estInput < 0 {
 		estInput = 0
 	}
@@ -486,14 +536,16 @@ func (lb *LoadBalancer) OnRequestStartWithTokens(depID string, estInput, estOutp
 	m.usedITPM += estInput
 	m.usedOTPM += estOutput
 	lb.mu.Unlock()
-	if lb.redis != nil && lb.redis.Client() != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-		defer cancel()
-		if _, err := lb.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
-			return startRoutingSignalScript.Run(ctx, rdb, []string{routingSignalKey(depID)}, now.Unix(), routingSignalTTLSeconds, estInput, estOutput).Result()
-		}); err != nil {
-			lb.setSharedDegraded(true, "signal_update")
-		}
+	return now
+}
+
+func (lb *LoadBalancer) writeSharedSignalStart(depID string, estInput, estOutput int, now time.Time) {
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	if _, err := lb.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
+		return startRoutingSignalScript.Run(ctx, rdb, []string{routingSignalKey(depID)}, now.Unix(), routingSignalTTLSeconds, estInput, estOutput).Result()
+	}); err != nil {
+		lb.setSharedDegraded(true, "signal_update")
 	}
 }
 
@@ -510,7 +562,25 @@ func (lb *LoadBalancer) OnStreamRequestEnd(depID string, latencyMs, ttftMs int64
 // OnRequestEndWithUsage reconciles pre-reserved tokens against actual input/output usage and
 // records token-normalized latency (ms per 100 output tokens for non-TTFT calls with completion tokens).
 func (lb *LoadBalancer) OnRequestEndWithUsage(depID string, latencyMs, ttftMs int64, estInput, estOutput, actualInput, actualOutput int) {
-	lb.recordRequestEndWithUsage(depID, latencyMs, ttftMs, estInput, estOutput, actualInput, actualOutput, true)
+	now, latMetric, deltaTotal, deltaIn, deltaOut := lb.applyRequestEnd(depID, latencyMs, ttftMs, estInput, estOutput, actualInput, actualOutput, true)
+	if lb.redis != nil && lb.redis.Client() != nil {
+		lb.writeSharedSignalEnd(depID, now, latMetric, ttftMs, deltaTotal, deltaIn, deltaOut)
+	}
+}
+
+// OnRequestEndWithUsageCoalesced applies the local telemetry update immediately
+// and defers the shared Redis reconciliation to the bounded async coalescer.
+func (lb *LoadBalancer) OnRequestEndWithUsageCoalesced(depID string, latencyMs, ttftMs int64, estInput, estOutput, actualInput, actualOutput int) {
+	now, latMetric, deltaTotal, deltaIn, deltaOut := lb.applyRequestEnd(depID, latencyMs, ttftMs, estInput, estOutput, actualInput, actualOutput, true)
+	lb.enqueueSharedSignal(sharedSignalUpdate{
+		depID:       depID,
+		nowUnix:     now.Unix(),
+		latency:     latMetric,
+		ttftMs:      ttftMs,
+		deltaTotal:  deltaTotal,
+		deltaInput:  deltaIn,
+		deltaOutput: deltaOut,
+	})
 }
 
 // OnRequestFailure decrements in-flight counters, refunds pre-reserved tokens, and penalizes EWMA latency.
@@ -581,18 +651,22 @@ func (lb *LoadBalancer) recordRequestEndWithUsage(
 	estInput, estOutput, actualInput, actualOutput int,
 	normalizeByOutput bool,
 ) {
-	if estInput < 0 {
-		estInput = 0
+	now, latMetric, deltaTotal, deltaIn, deltaOut := lb.applyRequestEnd(depID, latencyMs, ttftMs, estInput, estOutput, actualInput, actualOutput, normalizeByOutput)
+	if lb.redis != nil && lb.redis.Client() != nil {
+		lb.writeSharedSignalEnd(depID, now, latMetric, ttftMs, deltaTotal, deltaIn, deltaOut)
 	}
-	if estOutput < 0 {
-		estOutput = 0
-	}
-	if actualInput < 0 {
-		actualInput = 0
-	}
-	if actualOutput < 0 {
-		actualOutput = 0
-	}
+}
+
+func (lb *LoadBalancer) applyRequestEnd(
+	depID string,
+	latencyMs, ttftMs int64,
+	estInput, estOutput, actualInput, actualOutput int,
+	normalizeByOutput bool,
+) (time.Time, float64, int, int, int) {
+	estInput = max(0, estInput)
+	estOutput = max(0, estOutput)
+	actualInput = max(0, actualInput)
+	actualOutput = max(0, actualOutput)
 	deltaIn := actualInput - estInput
 	deltaOut := actualOutput - estOutput
 	deltaTotal := deltaIn + deltaOut
@@ -619,30 +693,57 @@ func (lb *LoadBalancer) recordRequestEndWithUsage(
 	if sameWindow || deltaOut > 0 {
 		m.usedOTPM = max(0, m.usedOTPM+deltaOut)
 	}
-	const alpha = 0.3
-	if latMetric > 0 {
-		if m.ewmaLatencyMs == 0 {
-			m.ewmaLatencyMs = latMetric
-		} else {
-			m.ewmaLatencyMs = alpha*latMetric + (1-alpha)*m.ewmaLatencyMs
-		}
-	}
-	if ttftMs > 0 {
-		if m.ewmaTTFTMs == 0 {
-			m.ewmaTTFTMs = float64(ttftMs)
-		} else {
-			m.ewmaTTFTMs = alpha*float64(ttftMs) + (1-alpha)*m.ewmaTTFTMs
-		}
-	}
+	updateEWMA(&m.ewmaLatencyMs, latMetric)
+	updateEWMA(&m.ewmaTTFTMs, float64(ttftMs))
 	lb.mu.Unlock()
-	if lb.redis != nil && lb.redis.Client() != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-		defer cancel()
-		if _, err := lb.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
-			return endRoutingSignalScript.Run(ctx, rdb, []string{routingSignalKey(depID)}, now.Unix(), deltaTotal, latMetric, ttftMs, routingSignalTTLSeconds, deltaIn, deltaOut).Result()
-		}); err != nil {
-			lb.setSharedDegraded(true, "signal_update")
+	return now, latMetric, deltaTotal, deltaIn, deltaOut
+}
+
+func updateEWMA(dst *float64, sample float64) {
+	const alpha = 0.3
+	if sample <= 0 {
+		return
+	}
+	if *dst == 0 {
+		*dst = sample
+		return
+	}
+	*dst = alpha*sample + (1-alpha)*(*dst)
+}
+
+func (lb *LoadBalancer) writeSharedSignalEnd(depID string, now time.Time, latMetric float64, ttftMs int64, deltaTotal, deltaIn, deltaOut int) {
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	if _, err := lb.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
+		return endRoutingSignalScript.Run(ctx, rdb, []string{routingSignalKey(depID)}, now.Unix(), deltaTotal, latMetric, ttftMs, routingSignalTTLSeconds, deltaIn, deltaOut).Result()
+	}); err != nil {
+		lb.setSharedDegraded(true, "signal_update")
+	}
+}
+
+func (lb *LoadBalancer) enqueueSharedSignal(update sharedSignalUpdate) {
+	if lb == nil || lb.redis == nil || lb.redis.Client() == nil || update.depID == "" {
+		return
+	}
+	lb.signalOnce.Do(func() {
+		go lb.runSharedSignalWorker()
+	})
+	select {
+	case lb.signalQueue <- update:
+	default:
+		lb.droppedSignalWrites.Add(1)
+	}
+}
+
+func (lb *LoadBalancer) runSharedSignalWorker() {
+	for update := range lb.signalQueue {
+		now := time.Unix(update.nowUnix, 0)
+		if update.start {
+			lb.writeSharedSignalStart(update.depID, update.deltaInput, update.deltaOutput, now)
+		} else {
+			lb.writeSharedSignalEnd(update.depID, now, update.latency, update.ttftMs, update.deltaTotal, update.deltaInput, update.deltaOutput)
 		}
+		lb.asyncSignalWrites.Add(1)
 	}
 }
 
@@ -652,7 +753,72 @@ func (lb *LoadBalancer) getOrCreate(depID string) *deploymentTelemetry {
 		m = &deploymentTelemetry{}
 		lb.metrics[depID] = m
 	}
+	m.lastAccess = time.Now()
 	return m
+}
+
+// EvictDeployment removes process-local telemetry for a deleted deployment so
+// long-lived load balancers do not retain unbounded per-entity state.
+func (lb *LoadBalancer) EvictDeployment(depID string) {
+	if lb == nil || depID == "" {
+		return
+	}
+	lb.mu.Lock()
+	delete(lb.metrics, depID)
+	lb.mu.Unlock()
+}
+
+// EvictGroup removes the round-robin counter for a deleted model group.
+func (lb *LoadBalancer) EvictGroup(groupID string) {
+	if lb == nil || groupID == "" {
+		return
+	}
+	lb.rrCounters.Delete(groupID)
+}
+
+// PruneTelemetry removes telemetry for deployments that are absent from the
+// active routing snapshot or have been inactive beyond ttl. In-flight entries
+// are always retained so request completion can reconcile its counters.
+func (lb *LoadBalancer) PruneTelemetry(active map[string]struct{}, ttl time.Duration, now time.Time) int {
+	if lb == nil {
+		return 0
+	}
+	removed := 0
+	lb.mu.Lock()
+	for id, m := range lb.metrics {
+		if m.inFlight > 0 {
+			continue
+		}
+		_, isActive := active[id]
+		stale := ttl > 0 && !m.lastAccess.IsZero() && now.Sub(m.lastAccess) > ttl
+		if (len(active) > 0 && !isActive) || stale {
+			delete(lb.metrics, id)
+			removed++
+		}
+	}
+	lb.mu.Unlock()
+	return removed
+}
+
+// PruneRoundRobin removes round-robin counters for model groups that are no
+// longer present in the active routing snapshot.
+func (lb *LoadBalancer) PruneRoundRobin(activeGroups map[string]struct{}) int {
+	if lb == nil || len(activeGroups) == 0 {
+		return 0
+	}
+	removed := 0
+	lb.rrCounters.Range(func(key, _ any) bool {
+		groupID, ok := key.(string)
+		if !ok {
+			return true
+		}
+		if _, active := activeGroups[groupID]; !active {
+			lb.rrCounters.Delete(groupID)
+			removed++
+		}
+		return true
+	})
+	return removed
 }
 
 // DeploymentWindowUsage returns the current 1-minute window (usedRPM, usedTPM)

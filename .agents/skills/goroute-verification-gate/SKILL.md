@@ -3,7 +3,7 @@ name: goroute-verification-gate
 description: >-
   Run GoRoute's multi-tier verification gates (formatting, static analysis, OpenAPI/MCP specgen, Web UI bundle parity, race unit/guardrails tests, and optional live Postgres/Redis/Playwright/Docker E2E).
   Use before committing, opening a pull request, or claiming a fix is complete.
-  Do not use to run destructive make release-check on a dirty worktree without checking prerequisites first.
+  Do not use to run `make release-check` on a dirty worktree without checking prerequisites first: it requires live PostgreSQL/Redis and runs the strict E2E suite (formatting itself is read-only).
 ---
 
 # GoRoute Multi-Tier Verification Gate
@@ -21,9 +21,9 @@ bash .agents/skills/goroute-verification-gate/scripts/verify_tier0.sh
 This script runs (in read-only mode on your working tree):
 1. `gofmt -l .` (fails if any Go file is unformatted)
 2. `go vet ./...`
-3. `make specgen` + parity check on generated OpenAPI/MCP outputs
-4. `make ui-check-dist` and `node web/scripts/check-budget.mjs`
-5. `go build -o /dev/null ./cmd/gateway` and `go build -o /dev/null ./cmd/goroute`
+3. `make specgen` + `git diff --exit-code internal/openapi internal/mcp/spec` parity check on generated OpenAPI/MCP outputs
+4. `make ui-check-dist` unconditionally (verifies `web/dist` ↔ `internal/ui/dist` parity when built, otherwise the committed bundle and bundle budget)
+5. `CGO_ENABLED=0 go build -trimpath -o /dev/null ./cmd/gateway` and `... ./cmd/goroute`
 6. `go test -race -count=1 ./internal/... ./pkg/... ./cmd/... ./tests/guardrails/...`
 7. Optional `gitleaks` secret hygiene scan (if `gitleaks` is installed)
 

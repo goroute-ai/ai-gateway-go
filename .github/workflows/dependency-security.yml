@@ -1,0 +1,129 @@
+name: Dependency & Image Security
+
+on:
+  schedule:
+    - cron: '0 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  govulncheck:
+    name: Go Vulnerability Scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        with:
+          go-version-file: 'go.mod'
+          cache: true
+
+      - name: Run govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+
+  npm-audit:
+    name: npm audit (${{ matrix.package }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        package:
+          - web
+          - tests/ui-e2e
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: '${{ matrix.package }}/package-lock.json'
+
+      - name: Install locked dependencies
+        working-directory: ${{ matrix.package }}
+        run: npm ci
+
+      - name: Audit high and critical vulnerabilities
+        working-directory: ${{ matrix.package }}
+        run: npm audit --audit-level=high
+
+  container-scan:
+    name: Container Image Scan (Trivy)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+
+      - name: Build local image for scanning
+        run: docker build -f deployments/Dockerfile -t goroute/ai-gateway:dependency-scan .
+
+      - name: Materialize non-expired Trivy exceptions
+        run: |
+          python3 - <<'PY'
+          import datetime
+          import pathlib
+          import re
+          import sys
+
+          path = pathlib.Path('.github/security-exceptions.yml')
+          if not path.exists():
+              pathlib.Path('.trivyignore').write_text('')
+              raise SystemExit(0)
+
+          entries = []
+          current = {}
+          for line in path.read_text().splitlines():
+              id_match = re.match(r'\s*-\s+id:\s*(\S+)', line)
+              if id_match:
+                  if current:
+                      entries.append(current)
+                  current = {'id': id_match.group(1)}
+                  continue
+              expires_match = re.match(r'\s+expires:\s*(\d{4}-\d{2}-\d{2})', line)
+              if expires_match and current:
+                  current['expires'] = expires_match.group(1)
+          if current:
+              entries.append(current)
+
+          today = datetime.date.today()
+          ignore = []
+          expired = []
+          for entry in entries:
+              expires = entry.get('expires')
+              if not expires:
+                  print(f"security exception {entry.get('id')} is missing expires", file=sys.stderr)
+                  raise SystemExit(1)
+              expiry = datetime.date.fromisoformat(expires)
+              if expiry < today:
+                  expired.append((entry.get('id'), expires))
+                  continue
+              ignore.append(entry['id'])
+          if expired:
+              for vuln_id, expires in expired:
+                  print(f"security exception {vuln_id} expired on {expires}", file=sys.stderr)
+              raise SystemExit(1)
+          pathlib.Path('.trivyignore').write_text('\n'.join(ignore) + ('\n' if ignore else ''))
+          PY
+
+      - name: Scan image for high and critical vulnerabilities
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: goroute/ai-gateway:dependency-scan
+          format: table
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
+          trivyignores: .trivyignore

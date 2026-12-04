@@ -180,6 +180,23 @@ func TestPostgresSpendOutboxCapacityGaugeAndPoisonQuarantine(t *testing.T) {
 	if _, err := pool.Exec(ctx, `ALTER TABLE spend_logs DROP COLUMN virtual_key_id`); err != nil {
 		t.Fatal(err)
 	}
+	// Restore the schema mutation so later tests in this package see the
+	// migrated spend_logs shape.
+	t.Cleanup(func() {
+		cleanupCtx := context.Background()
+		cleanupPool, err := NewPostgresPool(cleanupCtx, livePostgresDSN())
+		if err != nil {
+			t.Logf("restore spend_logs schema: open cleanup pool: %v", err)
+			return
+		}
+		defer cleanupPool.Close()
+		if _, err := cleanupPool.Exec(cleanupCtx, `ALTER TABLE spend_logs ADD COLUMN IF NOT EXISTS virtual_key_id VARCHAR(64)`); err != nil {
+			t.Logf("restore spend_logs.virtual_key_id: %v", err)
+		}
+		if _, err := cleanupPool.Exec(cleanupCtx, `CREATE INDEX IF NOT EXISTS idx_spend_logs_key_created ON spend_logs(virtual_key_id, created_at DESC)`); err != nil {
+			t.Logf("restore idx_spend_logs_key_created: %v", err)
+		}
+	})
 	if summary, err := first.GetSpendSummary(ctx, "org"); err == nil || summary != nil {
 		t.Fatalf("organization breakdown failure returned summary=%+v err=%v", summary, err)
 	}

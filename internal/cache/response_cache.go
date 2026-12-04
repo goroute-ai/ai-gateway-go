@@ -16,7 +16,10 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
+	"golang.org/x/sync/singleflight"
 )
+
+const defaultMaxCacheMissFlights = 512
 
 // RequestCacheOptions captures normalized per-request cache control directives parsed from
 // HTTP Cache-Control, X-Gateway-Cache-Control, and X-Gateway-Cache-Similarity headers.
@@ -66,6 +69,17 @@ func ParseCacheControl(cacheControl, gatewayCacheControl, similarityHeader strin
 	return opts
 }
 
+// PrincipalScope identifies the exact tenant principal a cache entry belongs to.
+// Semantic and exact chat cache keys bind every field so users, projects, or
+// virtual keys on the same team can never cross-hit each other's entries.
+type PrincipalScope struct {
+	OrgID        string
+	TeamID       string
+	ProjectID    string
+	UserID       string
+	VirtualKeyID string
+}
+
 // ChatLookupResult captures the outcome of a chat cache lookup, carrying pre-computed keys
 // and (for semantic mode) the prompt embedding so a miss can be stored with zero extra embeds.
 type ChatLookupResult struct {
@@ -75,11 +89,12 @@ type ChatLookupResult struct {
 	Similarity float64
 	Response   *domain.CanonicalChatResponse
 
-	exactKey       string
-	requestedModel string
-	scopeHash      string
-	prompt         string
-	embedding      []float32
+	exactKey        string
+	requestedModel  string
+	scopeHash       string
+	prompt          string
+	embedding       []float32
+	semanticAllowed bool
 }
 
 // MetricsSnapshot captures backend-agnostic response cache counters and local occupancy stats.
@@ -109,6 +124,10 @@ type ResponseCache struct {
 	misses       atomic.Uint64
 	semanticHits atomic.Uint64
 	errors       atomic.Uint64
+
+	missFlights   singleflight.Group
+	missInFlight  atomic.Int64
+	maxMissFlight int64
 }
 
 // NewResponseCacheFromConfig constructs a ResponseCache with the configured backend type
@@ -165,12 +184,13 @@ func NewResponseCacheFromConfig(cfg config.CacheConfig, redisFabric *storage.Red
 	}
 
 	return &ResponseCache{
-		enabled:     cfg.Enabled,
-		ttl:         ttl,
-		backend:     backend,
-		semantic:    semBackend,
-		excluded:    excluded,
-		maxMessages: cfg.Semantic.MaxMessages,
+		enabled:       cfg.Enabled,
+		ttl:           ttl,
+		backend:       backend,
+		semantic:      semBackend,
+		excluded:      excluded,
+		maxMessages:   cfg.Semantic.MaxMessages,
+		maxMissFlight: defaultMaxCacheMissFlights,
 	}
 }
 
@@ -187,12 +207,13 @@ func NewResponseCacheWithBackend(enabled bool, ttl time.Duration, backend Backen
 	}
 	sem, _ := backend.(SemanticBackend)
 	return &ResponseCache{
-		enabled:     enabled,
-		ttl:         ttl,
-		backend:     backend,
-		semantic:    sem,
-		excluded:    excluded,
-		maxMessages: maxMessages,
+		enabled:       enabled,
+		ttl:           ttl,
+		backend:       backend,
+		semantic:      sem,
+		excluded:      excluded,
+		maxMessages:   maxMessages,
+		maxMissFlight: defaultMaxCacheMissFlights,
 	}
 }
 
@@ -268,11 +289,24 @@ func (c *ResponseCache) LookupChat(
 	req *domain.CanonicalChatRequest,
 	opts RequestCacheOptions,
 ) ChatLookupResult {
+	return c.LookupChatWithPrincipal(ctx, PrincipalScope{OrgID: orgID, TeamID: teamID}, allowedModelScope, req, opts)
+}
+
+// LookupChatWithPrincipal behaves like LookupChat and binds the full principal identity
+// (project, user, and virtual key) into both exact and semantic cache scopes.
+func (c *ResponseCache) LookupChatWithPrincipal(
+	ctx context.Context,
+	principal PrincipalScope,
+	allowedModelScope string,
+	req *domain.CanonicalChatRequest,
+	opts RequestCacheOptions,
+) ChatLookupResult {
 	if !c.IsCacheable(req, opts) {
 		return ChatLookupResult{}
 	}
 
-	exactKey := c.ComputeKeyWithScope(orgID, teamID, allowedModelScope, req)
+	orgID := principal.OrgID
+	exactKey := c.ComputeKeyWithPrincipal(principal, allowedModelScope, req)
 	if exactKey == "" {
 		return ChatLookupResult{}
 	}
@@ -282,57 +316,14 @@ func (c *ResponseCache) LookupChat(
 		requestedModel: req.Model,
 	}
 
+	// Semantic matching is strictly forbidden for tool-bearing requests: it could
+	// replay a parameterized tool invocation onto a paraphrased prompt.
+	semanticAllowed := !requestHasTools(req)
+
 	// Semantic mode: attempt exact KV fast-path first (zero embedding cost on identical repeat),
 	// then fall back to Redis Vector Similarity Search if eligible by max_messages.
 	if c.semantic != nil {
-		if raw, hit, err := c.backend.Get(ctx, orgID, exactKey); err == nil && hit {
-			var resp domain.CanonicalChatResponse
-			if json.Unmarshal(raw, &resp) == nil {
-				c.hits.Add(1)
-				res.Hit = true
-				res.CacheType = CacheHitTypeExact
-				res.Response = cloneResponse(&resp)
-				return res
-			}
-		} else if err != nil {
-			c.errors.Add(1)
-			slog.Warn("cache: exact lookup failed (failing open)", "backend", c.Type(), "org_id", orgID, "error", err)
-		}
-
-		if prompt, priorTurns, ok := extractSemanticPrompt(req, c.maxMessages); ok {
-			scopeHash := computeSemanticScopeHash(orgID, teamID, allowedModelScope, req, priorTurns)
-			if scopeHash != "" {
-				res.scopeHash = scopeHash
-				res.prompt = prompt
-				outcome, err := c.semantic.SearchSemantic(ctx, SemanticLookup{
-					OrgID:             orgID,
-					ScopeHash:         scopeHash,
-					Prompt:            prompt,
-					ThresholdOverride: opts.SimilarityOverride,
-				})
-				res.embedding = outcome.Embedding
-				if err != nil {
-					c.errors.Add(1)
-					c.misses.Add(1)
-					slog.Warn("cache: semantic lookup failed (failing open)", "backend", c.Type(), "org_id", orgID, "error", err)
-					return res
-				}
-				if outcome.Hit && len(outcome.Payload) > 0 {
-					var resp domain.CanonicalChatResponse
-					if json.Unmarshal(outcome.Payload, &resp) == nil {
-						c.hits.Add(1)
-						c.semanticHits.Add(1)
-						res.Hit = true
-						res.CacheType = CacheHitTypeSemantic
-						res.Similarity = outcome.Similarity
-						res.Response = cloneResponse(&resp)
-						return res
-					}
-				}
-			}
-		}
-		c.misses.Add(1)
-		return res
+		return c.lookupChatSemanticMode(ctx, principal, allowedModelScope, req, opts, res, semanticAllowed)
 	}
 
 	// Exact-match mode ("local" or "redis").
@@ -379,7 +370,7 @@ func (c *ResponseCache) StoreChat(ctx context.Context, lookup ChatLookupResult, 
 		c.errors.Add(1)
 		slog.Warn("cache: exact store failed", "backend", c.Type(), "org_id", orgID, "error", err)
 	}
-	if c.semantic != nil && lookup.scopeHash != "" && lookup.prompt != "" {
+	if c.semantic != nil && lookup.semanticAllowed && lookup.scopeHash != "" && lookup.prompt != "" && !responseHasToolCalls(resp) {
 		if err := c.semantic.StoreSemantic(ctx, SemanticStore{
 			OrgID:          orgID,
 			Model:          resp.Model,
@@ -405,9 +396,18 @@ func (c *ResponseCache) ComputeKey(orgID string, req *domain.CanonicalChatReques
 // and when allowedModelScope is provided (or for virtual router aliases), also scoped to
 // allowedModelScope so distinct keys and teams never share cache entries across isolation boundaries.
 func (c *ResponseCache) ComputeKeyWithScope(orgID, teamID, allowedModelScope string, req *domain.CanonicalChatRequest) string {
+	return c.ComputeKeyWithPrincipal(PrincipalScope{OrgID: orgID, TeamID: teamID}, allowedModelScope, req)
+}
+
+// ComputeKeyWithPrincipal generates a collision-resistant SHA-256 cache key scoped to the
+// full principal identity, the effective model scope, and the exact request.
+func (c *ResponseCache) ComputeKeyWithPrincipal(principal PrincipalScope, allowedModelScope string, req *domain.CanonicalChatRequest) string {
 	type keyPayload struct {
 		OrgID          string                       `json:"org_id"`
 		TeamID         string                       `json:"team_id,omitempty"`
+		ProjectID      string                       `json:"project_id,omitempty"`
+		UserID         string                       `json:"user_id,omitempty"`
+		VirtualKeyID   string                       `json:"virtual_key_id,omitempty"`
 		EffectiveModel string                       `json:"effective_model,omitempty"`
 		Request        *domain.CanonicalChatRequest `json:"request"`
 	}
@@ -418,9 +418,12 @@ func (c *ResponseCache) ComputeKeyWithScope(orgID, teamID, allowedModelScope str
 	canonical.RequestID = ""
 	canonical.Stream = false
 	payload := keyPayload{
-		OrgID:   orgID,
-		TeamID:  teamID,
-		Request: &canonical,
+		OrgID:        principal.OrgID,
+		TeamID:       principal.TeamID,
+		ProjectID:    principal.ProjectID,
+		UserID:       principal.UserID,
+		VirtualKeyID: principal.VirtualKeyID,
+		Request:      &canonical,
 	}
 	if allowedModelScope != "" {
 		payload.EffectiveModel = allowedModelScope
@@ -432,6 +435,122 @@ func (c *ResponseCache) ComputeKeyWithScope(orgID, teamID, allowedModelScope str
 		return ""
 	}
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+// lookupChatSemanticMode handles exact KV fast-path followed by semantic vector search.
+func (c *ResponseCache) lookupChatSemanticMode(
+	ctx context.Context,
+	principal PrincipalScope,
+	allowedModelScope string,
+	req *domain.CanonicalChatRequest,
+	opts RequestCacheOptions,
+	res ChatLookupResult,
+	semanticAllowed bool,
+) ChatLookupResult {
+	orgID := principal.OrgID
+	if raw, hit, err := c.backend.Get(ctx, orgID, res.exactKey); err == nil && hit {
+		var resp domain.CanonicalChatResponse
+		if json.Unmarshal(raw, &resp) == nil {
+			c.hits.Add(1)
+			res.Hit = true
+			res.CacheType = CacheHitTypeExact
+			res.Response = cloneResponse(&resp)
+			return res
+		}
+	} else if err != nil {
+		c.errors.Add(1)
+		slog.Warn("cache: exact lookup failed (failing open)", "backend", c.Type(), "org_id", orgID, "error", err)
+	}
+
+	if !semanticAllowed {
+		c.misses.Add(1)
+		return res
+	}
+
+	prompt, priorTurns, ok := extractSemanticPrompt(req, c.maxMessages)
+	if !ok {
+		c.misses.Add(1)
+		return res
+	}
+	scopeHash := computeSemanticScopeHashWithPrincipal(principal, allowedModelScope, req, priorTurns)
+	if scopeHash == "" {
+		c.misses.Add(1)
+		return res
+	}
+	res.scopeHash = scopeHash
+	res.prompt = prompt
+	res.semanticAllowed = true
+	outcome, err := c.semantic.SearchSemantic(ctx, SemanticLookup{
+		OrgID:             orgID,
+		ScopeHash:         scopeHash,
+		Prompt:            prompt,
+		ThresholdOverride: opts.SimilarityOverride,
+	})
+	res.embedding = outcome.Embedding
+	if err != nil {
+		c.errors.Add(1)
+		c.misses.Add(1)
+		slog.Warn("cache: semantic lookup failed (failing open)", "backend", c.Type(), "org_id", orgID, "error", err)
+		return res
+	}
+	if outcome.Hit && len(outcome.Payload) > 0 {
+		var resp domain.CanonicalChatResponse
+		// Never replay a pre-existing tool-call response through semantic matching.
+		if json.Unmarshal(outcome.Payload, &resp) == nil && !responseHasToolCalls(&resp) {
+			c.hits.Add(1)
+			c.semanticHits.Add(1)
+			res.Hit = true
+			res.CacheType = CacheHitTypeSemantic
+			res.Similarity = outcome.Similarity
+			res.Response = cloneResponse(&resp)
+			return res
+		}
+	}
+	c.misses.Add(1)
+	return res
+}
+
+// CoalesceKey returns the exact tenant/principal-scoped key used to coalesce concurrent misses.
+func (r ChatLookupResult) CoalesceKey() string {
+	return r.exactKey
+}
+
+// Coalesce collapses concurrent identical cache misses for the same tenant/principal
+// scoped key onto a single upstream execution. The second return value is true only
+// for coalesced followers that reused the leader's result, ensuring the leader always
+// bills upstream spend and populates the cache. The number of participating callers is
+// bounded; overflow callers execute directly (fail open) rather than waiting.
+func Coalesce[T any](c *ResponseCache, key string, fn func() (T, error)) (T, bool, error) {
+	var zero T
+	if c == nil || key == "" {
+		v, err := fn()
+		return v, false, err
+	}
+	limit := c.maxMissFlight
+	if limit <= 0 {
+		limit = defaultMaxCacheMissFlights
+	}
+	if c.missInFlight.Add(1) > limit {
+		c.missInFlight.Add(-1)
+		v, err := fn()
+		return v, false, err
+	}
+	defer c.missInFlight.Add(-1)
+
+	isLeader := false
+	raw, err, shared := c.missFlights.Do(key, func() (any, error) {
+		isLeader = true
+		return fn()
+	})
+	follower := shared && !isLeader
+	if err != nil {
+		return zero, follower, err
+	}
+	v, ok := raw.(T)
+	if !ok {
+		return zero, follower, nil
+	}
+	return v, follower, nil
 }
 
 // IsVirtualModelAlias reports whether model uses a built-in virtual router alias ("auto" or "router/*").
@@ -519,9 +638,18 @@ func extractMessageText(msg domain.CanonicalMessage) string {
 // conversation context, tools, extra provider params, and generation parameters into a hex TAG
 // so vector similarity never leaks across scopes or conversation contexts.
 func computeSemanticScopeHash(orgID, teamID, allowedModelScope string, req *domain.CanonicalChatRequest, priorTurns []domain.CanonicalMessage) string {
+	return computeSemanticScopeHashWithPrincipal(PrincipalScope{OrgID: orgID, TeamID: teamID}, allowedModelScope, req, priorTurns)
+}
+
+// computeSemanticScopeHashWithPrincipal additionally binds project, user, and virtual-key
+// identity so two principals on the same team can never share a semantic entry.
+func computeSemanticScopeHashWithPrincipal(principal PrincipalScope, allowedModelScope string, req *domain.CanonicalChatRequest, priorTurns []domain.CanonicalMessage) string {
 	type scopePayload struct {
 		OrgID             string                    `json:"org_id"`
 		TeamID            string                    `json:"team_id,omitempty"`
+		ProjectID         string                    `json:"project_id,omitempty"`
+		UserID            string                    `json:"user_id,omitempty"`
+		VirtualKeyID      string                    `json:"virtual_key_id,omitempty"`
 		AllowedModelScope string                    `json:"allowed_model_scope,omitempty"`
 		Model             string                    `json:"model"`
 		SystemMessages    []string                  `json:"system_messages,omitempty"`
@@ -548,8 +676,11 @@ func computeSemanticScopeHash(orgID, teamID, allowedModelScope string, req *doma
 		}
 	}
 	sp := scopePayload{
-		OrgID:             orgID,
-		TeamID:            teamID,
+		OrgID:             principal.OrgID,
+		TeamID:            principal.TeamID,
+		ProjectID:         principal.ProjectID,
+		UserID:            principal.UserID,
+		VirtualKeyID:      principal.VirtualKeyID,
 		AllowedModelScope: allowedModelScope,
 		Model:             req.Model,
 		SystemMessages:    sysMsgs,
@@ -570,6 +701,31 @@ func computeSemanticScopeHash(orgID, teamID, allowedModelScope string, req *doma
 		return ""
 	}
 	return hex.EncodeToString(h.Sum(nil))[:32]
+}
+
+// requestHasTools reports whether the request carries tool/function definitions or a tool choice.
+func requestHasTools(req *domain.CanonicalChatRequest) bool {
+	if req == nil {
+		return false
+	}
+	return len(req.Tools) > 0 || req.ToolChoice != nil
+}
+
+// responseHasToolCalls reports whether any choice contains tool calls or a tool-call finish reason.
+func responseHasToolCalls(resp *domain.CanonicalChatResponse) bool {
+	if resp == nil {
+		return false
+	}
+	for _, ch := range resp.Choices {
+		if len(ch.Message.ToolCalls) > 0 {
+			return true
+		}
+		switch strings.ToLower(strings.TrimSpace(ch.FinishReason)) {
+		case "tool_calls", "function_call":
+			return true
+		}
+	}
+	return false
 }
 
 // IsCompletionCacheable reports whether a synchronous legacy completion request is cacheable.

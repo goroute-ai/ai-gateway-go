@@ -49,10 +49,15 @@ const qs = (params: Record<string, string | number | undefined>) => {
   return s ? `?${s}` : '';
 };
 
+// Admin list endpoints are bounded server-side. Preserve the Operator UI's
+// full-collection behavior by requesting the maximum supported page size.
+const pageQs = (params: Record<string, string | number | undefined>) =>
+  qs({ limit: 1000, ...params });
+
 export const adminApi = {
   // Organizations
   listOrgs: (key: string) =>
-    apiFetch<{ data: Organization[] }>('/admin/v1/organizations', {}, key),
+    apiFetch<{ data: Organization[] }>(`/admin/v1/organizations${pageQs({})}`, {}, key),
   createOrg: (key: string, data: Partial<Organization>) =>
     apiFetch<Organization>('/admin/v1/organizations', { method: 'POST', body: JSON.stringify(data) }, key),
   updateOrg: (key: string, orgId: string, data: Partial<Organization>) =>
@@ -68,7 +73,7 @@ export const adminApi = {
 
   // Teams & Users
   listTeams: (key: string, orgId?: string) =>
-    apiFetch<{ data: Team[] }>(`/admin/v1/teams${qs({ org_id: orgId })}`, {}, key),
+    apiFetch<{ data: Team[] }>(`/admin/v1/teams${pageQs({ org_id: orgId })}`, {}, key),
   createTeam: (key: string, data: Partial<Team>) =>
     apiFetch<Team>('/admin/v1/teams', { method: 'POST', body: JSON.stringify(data) }, key),
   updateTeam: (key: string, teamId: string, data: Partial<Team>) =>
@@ -76,7 +81,7 @@ export const adminApi = {
   deleteTeam: (key: string, teamId: string) =>
     apiFetch<{ status: string; id: string }>(`/admin/v1/teams/${enc(teamId)}`, { method: 'DELETE' }, key),
   listTeamMembers: (key: string, teamId: string, orgId?: string) =>
-    apiFetch<{ data: Array<{ user_id: string; role: string; max_budget_micros?: number; spent_micros?: number; rpm_limit?: number; tpm_limit?: number; allowed_models?: string[] }> }>(`/admin/v1/teams/${enc(teamId)}/members${qs({ org_id: orgId })}`, {}, key),
+    apiFetch<{ data: Array<{ user_id: string; role: string; max_budget_micros?: number; spent_micros?: number; rpm_limit?: number; tpm_limit?: number; allowed_models?: string[] }> }>(`/admin/v1/teams/${enc(teamId)}/members${pageQs({ org_id: orgId })}`, {}, key),
   bulkSyncTeamMembers: (
     key: string,
     teamId: string,
@@ -121,7 +126,7 @@ export const adminApi = {
       key
     ),
   listUsers: (key: string, orgId?: string) =>
-    apiFetch<{ data: User[] }>(`/admin/v1/users${qs({ org_id: orgId })}`, {}, key),
+    apiFetch<{ data: User[] }>(`/admin/v1/users${pageQs({ org_id: orgId })}`, {}, key),
   createUser: (key: string, data: Partial<User>) =>
     apiFetch<User>('/admin/v1/users', { method: 'POST', body: JSON.stringify(data) }, key),
   updateUser: (key: string, userId: string, data: Partial<User>) =>
@@ -131,7 +136,7 @@ export const adminApi = {
 
   // Virtual Keys
   listKeys: (key: string, params?: string | Record<string, string | number | undefined>) =>
-    apiFetch<{ data: VirtualKey[]; total?: number }>(`/admin/v1/keys${qs(typeof params === 'string' ? { org_id: params } : params || {})}`, {}, key),
+    apiFetch<{ data: VirtualKey[]; total?: number }>(`/admin/v1/keys${pageQs(typeof params === 'string' ? { org_id: params } : params || {})}`, {}, key),
   issueKey: (key: string, data: Partial<VirtualKey>) =>
     apiFetch<VirtualKey>('/admin/v1/keys', { method: 'POST', body: JSON.stringify(data) }, key),
   updateKey: (key: string, keyId: string, data: Partial<VirtualKey>) =>
@@ -170,7 +175,7 @@ export const adminApi = {
 
   // Provider Credentials
   listCredentials: (key: string, orgId?: string) =>
-    apiFetch<{ data: ProviderCredential[] }>(`/admin/v1/credentials${qs({ org_id: orgId })}`, {}, key),
+    apiFetch<{ data: ProviderCredential[] }>(`/admin/v1/credentials${pageQs({ org_id: orgId })}`, {}, key),
   createCredential: (
     key: string,
     data: {
@@ -206,7 +211,7 @@ export const adminApi = {
 
   // Model Groups & Deployments
   listModelGroups: (key: string, orgId?: string) =>
-    apiFetch<{ data: ModelGroup[] }>(`/admin/v1/model-groups${qs({ org_id: orgId })}`, {}, key),
+    apiFetch<{ data: ModelGroup[] }>(`/admin/v1/model-groups${pageQs({ org_id: orgId })}`, {}, key),
   getModelGroup: (key: string, groupId: string) =>
     apiFetch<ModelGroup>(`/admin/v1/model-groups/${enc(groupId)}`, {}, key),
   createModelGroup: (key: string, data: Partial<ModelGroup>) =>
@@ -216,7 +221,7 @@ export const adminApi = {
   deleteModelGroup: (key: string, groupId: string) =>
     apiFetch<{ status: string; id: string }>(`/admin/v1/model-groups/${enc(groupId)}`, { method: 'DELETE' }, key),
   listDeployments: (key: string, groupId?: string) =>
-    apiFetch<{ data: Deployment[] }>(`/admin/v1/deployments${qs({ model_group_id: groupId })}`, {}, key),
+    apiFetch<{ data: Deployment[] }>(`/admin/v1/deployments${pageQs({ model_group_id: groupId })}`, {}, key),
   getDeployment: (key: string, depId: string) =>
     apiFetch<Deployment>(`/admin/v1/deployments/${enc(depId)}`, {}, key),
   createDeployment: (key: string, data: Partial<Deployment>) =>
@@ -228,7 +233,7 @@ export const adminApi = {
 
   // Global Catalogue & Pricing
   listCatalogue: (key: string) =>
-    apiFetch<{ data: GlobalModel[] }>('/admin/v1/catalogue', {}, key),
+    apiFetch<{ data: GlobalModel[] }>(`/admin/v1/catalogue${pageQs({})}`, {}, key),
   syncDiscovery: (key: string) =>
     apiFetch<any>('/admin/v1/catalogue/sync', { method: 'POST' }, key),
   importCatalogue: (key: string, provider?: string) =>
@@ -241,7 +246,7 @@ export const adminApi = {
     apiFetch<any>('/admin/v1/catalogue/pricing', { method: 'POST', body: JSON.stringify(data) }, key),
   listPricingHistory: (key: string, globalModelId?: string) =>
     apiFetch<{ data: PricingHistoryEntry[] }>(
-      `/admin/v1/catalogue/pricing${qs({ global_model_id: globalModelId })}`,
+      `/admin/v1/catalogue/pricing${pageQs({ global_model_id: globalModelId })}`,
       {},
       key
     ),
@@ -253,7 +258,7 @@ export const adminApi = {
     apiFetch<{ status: string; id: string }>(`/admin/v1/catalogue/models/${enc(id)}`, { method: 'DELETE' }, key),
   listStaleCatalogue: (key: string, days = 30) =>
     apiFetch<{ data: GlobalModel[]; days: number; count: number }>(
-      `/admin/v1/catalogue/stale${qs({ days })}`,
+      `/admin/v1/catalogue/stale${pageQs({ days })}`,
       {},
       key
     ),
@@ -262,7 +267,7 @@ export const adminApi = {
   getTelemetryMetrics: (key: string) =>
     apiFetch<TelemetrySnapshot>('/admin/v1/observability/metrics', {}, key),
   listDeploymentHealth: (key: string) =>
-    apiFetch<{ data: DeploymentHealthReport[] }>('/admin/v1/health/deployments', {}, key),
+    apiFetch<{ data: DeploymentHealthReport[] }>(`/admin/v1/health/deployments${pageQs({})}`, {}, key),
   probeHealth: (key: string) =>
     apiFetch<{ data: DeploymentHealthReport[] }>('/admin/v1/health/probe', { method: 'POST' }, key),
   invalidateCache: (key: string, data: { org_id?: string; model?: string }) =>
@@ -322,7 +327,7 @@ export const adminApi = {
     params?: { enabled?: boolean }
   ) =>
     apiFetch<{ data: GuardrailDefinition[] }>(
-      `/admin/v1/organizations/${enc(orgId)}/guardrail-definitions${qs(
+      `/admin/v1/organizations/${enc(orgId)}/guardrail-definitions${pageQs(
         params?.enabled ? { enabled: 'true' } : {}
       )}`,
       {},
@@ -371,7 +376,7 @@ export const adminApi = {
     ),
   listMCPServers: (key: string, orgId?: string) =>
     apiFetch<{ servers?: MCPServer[]; data?: MCPServer[] }>(
-      `/admin/v1/mcp/servers${qs({ org_id: orgId })}`,
+      `/admin/v1/mcp/servers${pageQs({ org_id: orgId })}`,
       {},
       key
     ),
@@ -421,7 +426,7 @@ export const adminApi = {
     apiFetch<any>(`/admin/v1/mcp/servers/${enc(serverId)}/sync`, { method: 'POST' }, key),
   listMCPToolsets: (key: string, orgId?: string) =>
     apiFetch<{ toolsets?: MCPToolset[]; data?: MCPToolset[] }>(
-      `/admin/v1/mcp/toolsets${qs({ org_id: orgId })}`,
+      `/admin/v1/mcp/toolsets${pageQs({ org_id: orgId })}`,
       {},
       key
     ),
@@ -436,7 +441,7 @@ export const adminApi = {
     ),
   listMCPTools: (key: string, orgId?: string, serverSlug?: string) =>
     apiFetch<{ tools: MCPTool[] }>(
-      `/admin/v1/mcp/tools${qs({ org_id: orgId, server_slug: serverSlug })}`,
+      `/admin/v1/mcp/tools${pageQs({ org_id: orgId, server_slug: serverSlug })}`,
       {},
       key
     ),
@@ -451,7 +456,7 @@ export const adminApi = {
     ),
   listA2AAgents: (key: string, orgId?: string) =>
     apiFetch<{ agents?: A2AAgent[]; data?: A2AAgent[] }>(
-      `/admin/v1/a2a/agents${qs({ org_id: orgId })}`,
+      `/admin/v1/a2a/agents${pageQs({ org_id: orgId })}`,
       {},
       key
     ),
@@ -501,19 +506,19 @@ export const adminApi = {
       model_pattern?: string;
       active_only?: string;
     }
-  ) => apiFetch<{ data: QuotaPolicy[] }>(`/admin/v1/quotas${qs(params || {})}`, {}, key),
+  ) => apiFetch<{ data: QuotaPolicy[] }>(`/admin/v1/quotas${pageQs(params || {})}`, {}, key),
   upsertQuota: (key: string, data: Partial<QuotaPolicy>) =>
     apiFetch<QuotaPolicy>('/admin/v1/quotas', { method: 'PUT', body: JSON.stringify(data) }, key),
   deleteQuota: (key: string, policyId: string, orgId?: string) =>
     apiFetch<{ status: string; id: string }>(
-      `/admin/v1/quotas/${enc(policyId)}${qs({ org_id: orgId })}`,
+      `/admin/v1/quotas/${enc(policyId)}${pageQs({ org_id: orgId })}`,
       { method: 'DELETE' },
       key
     ),
   listBudgetWindows: (
     key: string,
     params?: { org_id?: string; scope_type?: string; scope_id?: string; window_type?: string }
-  ) => apiFetch<{ data: BudgetWindowLimit[] }>(`/admin/v1/budget-windows${qs(params || {})}`, {}, key),
+  ) => apiFetch<{ data: BudgetWindowLimit[] }>(`/admin/v1/budget-windows${pageQs(params || {})}`, {}, key),
   upsertBudgetWindow: (key: string, data: Partial<BudgetWindowLimit>) =>
     apiFetch<BudgetWindowLimit>(
       '/admin/v1/budget-windows',
@@ -523,7 +528,7 @@ export const adminApi = {
 
   // Projects
   listProjects: (key: string, orgId?: string, teamId?: string) =>
-    apiFetch<{ data: Project[] }>(`/admin/v1/projects${qs({ org_id: orgId, team_id: teamId })}`, {}, key),
+    apiFetch<{ data: Project[] }>(`/admin/v1/projects${pageQs({ org_id: orgId, team_id: teamId })}`, {}, key),
   createProject: (key: string, data: Partial<Project>) =>
     apiFetch<Project>('/admin/v1/projects', { method: 'POST', body: JSON.stringify(data) }, key),
   updateProject: (key: string, projectId: string, data: Partial<Project>) =>
@@ -533,7 +538,7 @@ export const adminApi = {
 
   // Unified Access Groups & Dynamic Access Rules
   listAccessGroups: (key: string, orgId?: string) =>
-    apiFetch<{ data: AccessGroup[] }>(`/admin/v1/access-groups${qs({ org_id: orgId })}`, {}, key),
+    apiFetch<{ data: AccessGroup[] }>(`/admin/v1/access-groups${pageQs({ org_id: orgId })}`, {}, key),
   upsertAccessGroup: (key: string, data: Partial<AccessGroup>) =>
     apiFetch<AccessGroup>('/admin/v1/access-groups', { method: 'PUT', body: JSON.stringify(data) }, key),
   deleteAccessGroup: (key: string, groupId: string) =>
@@ -543,7 +548,7 @@ export const adminApi = {
   removeAccessGroupMember: (key: string, groupId: string, memberId: string) =>
     apiFetch<{ deleted?: boolean; id: string }>(`/admin/v1/access-groups/${enc(groupId)}/members/${enc(memberId)}`, { method: 'DELETE' }, key),
   listAccessGroupRules: (key: string, orgId?: string) =>
-    apiFetch<{ data: AccessGroupRule[] }>(`/admin/v1/access-group-rules${qs({ org_id: orgId })}`, {}, key),
+    apiFetch<{ data: AccessGroupRule[] }>(`/admin/v1/access-group-rules${pageQs({ org_id: orgId })}`, {}, key),
   createAccessGroupRule: (key: string, data: Partial<AccessGroupRule>) =>
     apiFetch<AccessGroupRule>('/admin/v1/access-group-rules', { method: 'POST', body: JSON.stringify(data) }, key),
   deleteAccessGroupRule: (key: string, ruleId: string) =>
@@ -551,7 +556,7 @@ export const adminApi = {
 
   // JWT Key Mappings
   listJWTMappings: (key: string, orgId?: string) =>
-    apiFetch<{ data: JWTKeyMapping[] }>(`/admin/v1/jwt-mappings${qs({ org_id: orgId })}`, {}, key),
+    apiFetch<{ data: JWTKeyMapping[] }>(`/admin/v1/jwt-mappings${pageQs({ org_id: orgId })}`, {}, key),
   createJWTMapping: (key: string, data: Partial<JWTKeyMapping>) =>
     apiFetch<JWTKeyMapping>('/admin/v1/jwt-mappings', { method: 'POST', body: JSON.stringify(data) }, key),
   deleteJWTMapping: (key: string, mappingId: string) =>

@@ -363,7 +363,7 @@ func executeNonChat[T any](
 				}
 
 				depStart := time.Now()
-				rm.loadBalancer.OnRequestStartWithTokens(dep.ID, spec.EstInputTokens, spec.EstOutputTokens)
+				rm.onRequestStart(group, spec.RouterReq, dep.ID, spec.EstInputTokens, spec.EstOutputTokens)
 				if spec.OnSelected != nil {
 					snap := *meta
 					snap.WinningDeployment = dep
@@ -382,7 +382,7 @@ func executeNonChat[T any](
 						}
 						reconcilePTU(totalTok)
 						reconcilePriority(totalTok)
-						rm.loadBalancer.OnRequestEndWithUsage(dep.ID, endLatencyMs, ttftMs, spec.EstInputTokens, spec.EstOutputTokens, inTok, outTok)
+						rm.onRequestEnd(group, spec.RouterReq, dep.ID, endLatencyMs, ttftMs, spec.EstInputTokens, spec.EstOutputTokens, inTok, outTok)
 						rm.recordSuccess(context.WithoutCancel(ctx), dep)
 						if rm.collector != nil {
 							rm.collector.RecordDeploymentAttempt(dep.ID, dep.DeploymentName, string(dep.GlobalModel.Provider), dep.GlobalModel.ModelName, endLatencyMs, false)

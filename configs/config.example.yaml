@@ -39,6 +39,9 @@ realtime:
   write_timeout: 10s         # Per-frame write deadline before the session is torn down (env: GATEWAY_REALTIME_WRITE_TIMEOUT)
   ping_interval: 30s         # Keepalive ping cadence for realtime sessions (env: GATEWAY_REALTIME_PING_INTERVAL)
 
+orchestrator:
+  max_spend_micros: 0        # Per-loop agentic tool-call spend cap in micro-dollars ($1.00 = 1,000,000); 0 = unlimited (env: GATEWAY_ORCHESTRATOR_MAX_SPEND_MICROS)
+
 logging:
   level: "info"              # "debug", "info", "warn", "error"
   format: "json"             # "json" for structured production logging, "text" for local dev
@@ -264,6 +267,7 @@ router:
   enable_mid_stream_continuation: false
   max_stream_continuations: 1
   health_staleness_threshold: 0s     # 0s = disable health staleness check
+  routing_snapshot_ttl: 10s          # Revisioned routing snapshot TTL (0s = disable; env: GATEWAY_ROUTER_ROUTING_SNAPSHOT_TTL)
   strict_capacity_filtering: false   # Exclude deployments with exhausted local RPM/TPM capacity windows
   provider_budgets: {}               # Optional per-provider budget cap in micro-USD (e.g. openai: 100000000)
   session_affinity_ttl: 30m

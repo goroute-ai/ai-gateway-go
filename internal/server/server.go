@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -40,6 +41,7 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/observability"
 	"github.com/goroute-ai/ai-gateway-go/internal/orchestrator"
 	"github.com/goroute-ai/ai-gateway-go/internal/ratelimit"
+	"github.com/goroute-ai/ai-gateway-go/internal/redaction"
 	"github.com/goroute-ai/ai-gateway-go/internal/router"
 	"github.com/goroute-ai/ai-gateway-go/internal/security/network"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
@@ -148,6 +150,27 @@ func (s *GatewayServer) nowUTC() time.Time {
 	return time.Now().UTC()
 }
 
+func (s *GatewayServer) evictDeletedDeployment(depID string) {
+	if s == nil || depID == "" {
+		return
+	}
+	if s.healthMon != nil {
+		s.healthMon.EvictDeployment(depID)
+	}
+	if s.reliability != nil {
+		s.reliability.EvictDeployment(depID)
+	}
+}
+
+func (s *GatewayServer) evictDeletedGroup(groupID string) {
+	if s == nil || groupID == "" {
+		return
+	}
+	if s.reliability != nil {
+		s.reliability.EvictGroup(groupID)
+	}
+}
+
 func (s *GatewayServer) invalidateLocalRoutingCaches(ev storage.InvalidationEvent) {
 	if s == nil {
 		return
@@ -203,6 +226,33 @@ func (s *GatewayServer) SetNowFunc(fn func() time.Time) {
 	}
 }
 
+// validateRepositoryCapabilities fails startup when an explicitly enabled
+// feature requires an optional repository interface that the supplied store
+// does not implement. Core protocol persistence is part of storage.Repository
+// after the domain composition refactor, so only opt-in extensions need checks.
+func validateRepositoryCapabilities(cfg *config.Config, repo storage.Repository) error {
+	if cfg == nil || repo == nil {
+		return nil
+	}
+	if cfg.RateLimit.Enabled {
+		mode := strings.ToLower(strings.TrimSpace(cfg.RateLimit.QuotaRecoveryMode))
+		if mode == "all" {
+			if _, ok := repo.(storage.QuotaRecoveryRepository); !ok {
+				return errors.New("rate_limit.quota_recovery_mode=all requires a repository implementing storage.QuotaRecoveryRepository")
+			}
+			if _, ok := repo.(storage.BudgetSpendEpochRepository); !ok {
+				return errors.New("rate_limit.quota_recovery_mode=all requires a repository implementing storage.BudgetSpendEpochRepository")
+			}
+		}
+	}
+	if cfg.Audit.SIEMWebhook.Enabled && strings.TrimSpace(cfg.Audit.SIEMWebhook.URL) != "" {
+		if _, ok := repo.(storage.AuditSIEMOutboxConfigurer); !ok {
+			return errors.New("audit.siem_webhook requires a repository implementing storage.AuditSIEMOutboxConfigurer for bounded durable delivery")
+		}
+	}
+	return nil
+}
+
 // New constructs and initializes a GatewayServer with all storage, security, routing, auth,
 // observability, MCP, and A2A subsystems wired according to cfg.
 func New(cfg *config.Config, repo storage.Repository, redisFabric *storage.RedisFabric, httpClient *http.Client) (*GatewayServer, error) {
@@ -211,6 +261,9 @@ func New(cfg *config.Config, repo storage.Repository, redisFabric *storage.Redis
 	}
 	if repo == nil {
 		repo = storage.NewMemoryRepository()
+	}
+	if err := validateRepositoryCapabilities(cfg, repo); err != nil {
+		return nil, err
 	}
 
 	netPolicy, err := network.NewPolicy(cfg.Security.Network.OutboundSSRF)
@@ -407,6 +460,7 @@ func New(cfg *config.Config, repo storage.Repository, redisFabric *storage.Redis
 	protoDeps.a2aRouter.SetGuardrailPipeline(pipeline)
 	protoDeps.mcpHub.SetGuardrailPipeline(pipeline)
 	protoDeps.toolOrchestrator.SetTurnInputGuardrail(s.evaluateOrchestratorToolTurnGuardrails)
+	protoDeps.toolOrchestrator.SetBudgetExceededObserver(s.collector.RecordOrchestratorBudgetExceeded)
 	if cfg.Auth.ExternalAuthorizer.Enabled {
 		extAuthz, extErr := auth.NewExternalAuthorizer(auth.ExternalAuthorizerConfig{
 			Mode:       cfg.Auth.ExternalAuthorizer.Mode,
@@ -1078,6 +1132,14 @@ func buildRoutingSubsystem(
 	}
 }
 
+func orchestratorBudgetPolicy(cfg *config.Config) orchestrator.ExecutionBudgetPolicy {
+	policy := orchestrator.DefaultBudgetPolicy()
+	if cfg != nil {
+		policy.MaxSpendMicros = cfg.Orchestrator.MaxSpendMicros
+	}
+	return policy
+}
+
 func buildMCPAndA2ASubsystem(
 	cfg *config.Config,
 	repo storage.Repository,
@@ -1172,7 +1234,7 @@ func buildMCPAndA2ASubsystem(
 	a2aOutboxWorker := a2a.NewOutboxWorker(repo, a2aPushPolicy, cfg.A2A.MaxPushRetries, 200*time.Millisecond)
 	a2aOutboxWorker.SetVault(vault)
 	a2aBridge := a2a.NewOpenAIBridge(a2aRouter, a2aStreamSub, repo, rbac)
-	toolOrchestrator := orchestrator.NewToolLoopOrchestrator(relMgr, mcpHub, orchestrator.DefaultBudgetPolicy())
+	toolOrchestrator := orchestrator.NewToolLoopOrchestrator(relMgr, mcpHub, orchestratorBudgetPolicy(cfg))
 
 	return &serverProtocolDeps{
 		mcpHub:           mcpHub,
@@ -1230,19 +1292,13 @@ func (s *GatewayServer) registerHealthAndMetricsRoutes(r chi.Router) {
 
 		if s.repo != nil {
 			if err := s.repo.Ping(ctx); err != nil {
-				writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-					"status": "unready",
-					"error":  fmt.Sprintf("storage unavailable: %v", err),
-				})
+				writeReadinessFailure(w, r, "storage", err)
 				return
 			}
 		}
 		if s.redisFabric != nil && s.redisFabric.Client() != nil {
 			if err := s.redisFabric.Ping(ctx); err != nil {
-				writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-					"status": "unready",
-					"error":  fmt.Sprintf("redis unavailable: %v", err),
-				})
+				writeReadinessFailure(w, r, "redis", err)
 				return
 			}
 		}
@@ -1265,6 +1321,22 @@ func (s *GatewayServer) registerHealthAndMetricsRoutes(r chi.Router) {
 			}
 		}
 		writeJSON(w, http.StatusOK, resp)
+	})
+}
+
+// writeReadinessFailure returns a static public 503 body while logging scrubbed
+// internal diagnostics for operators. Public readiness responses must never expose
+// storage or Redis driver text, hostnames, ports, or credentials.
+func writeReadinessFailure(w http.ResponseWriter, r *http.Request, component string, err error) {
+	slog.WarnContext(r.Context(), "readiness check failed",
+		slog.String("component", component),
+		slog.String("error", redaction.ScrubString(err.Error())),
+	)
+	code := component + "_unavailable"
+	writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+		"status": "unready",
+		"code":   code,
+		"error":  code,
 	})
 }
 
@@ -1907,9 +1979,13 @@ func (s *GatewayServer) StartWorkers(ctx context.Context) {
 		s.limiter.StartQuotaRecovery(ctx)
 	}
 	s.spendWorker.Start(ctx)
+	s.startLedgerRetentionPruner(ctx)
 	go s.streamAccountingRecoveryLoop(ctx)
 	if s.cfg.Health.IsProbeEnabled() {
 		s.healthMon.Start(ctx)
+	}
+	if s.reliability != nil {
+		s.reliability.StartMapEviction(ctx)
 	}
 	if s.cfg.Discovery.Enabled {
 		s.discovery.Start(ctx)

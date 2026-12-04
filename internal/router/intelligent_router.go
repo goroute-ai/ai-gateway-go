@@ -53,6 +53,7 @@ type IntelligentRouter struct {
 	semantic       *SemanticPreRouter
 	quality        *QualityPreRouter
 	orgGroupsCache map[string]cachedOrgModelGroups
+	snapshot       *routingSnapshot
 }
 
 // NewIntelligentRouter initializes a Stage 1 IntelligentRouter with default alias fallbacks.
@@ -77,6 +78,7 @@ func NewIntelligentRouter(repo storage.Repository, cfg config.RouterConfig) *Int
 		repo:             repo,
 		cfg:              cfg,
 		providerCallable: catalog.IsCallableProvider,
+		snapshot:         newRoutingSnapshot(repo, cfg.RoutingSnapshotTTL),
 	}
 
 	reg := NewPreRouterRegistry(cfg.PreRouterMode)
@@ -252,9 +254,43 @@ func (ir *IntelligentRouter) InvalidateCache(ev storage.InvalidationEvent) {
 	}
 	qual := ir.quality
 	ir.mu.Unlock()
+	ir.snapshot.invalidate()
 	if qual != nil {
 		qual.InvalidateCache(ev)
 	}
+}
+
+// getModelGroupByAlias resolves an alias through the revisioned routing
+// snapshot so warm requests avoid a synchronous PostgreSQL round-trip.
+func (ir *IntelligentRouter) getModelGroupByAlias(ctx context.Context, orgID, alias string) (*domain.ModelGroup, error) {
+	if ir == nil || ir.repo == nil {
+		return nil, storage.ErrNotFound
+	}
+	return ir.snapshot.getModelGroupByAlias(ctx, ir.repo, orgID, alias)
+}
+
+// getModelGroupByID resolves a group id through the routing snapshot.
+func (ir *IntelligentRouter) getModelGroupByID(ctx context.Context, id string) (*domain.ModelGroup, error) {
+	if ir == nil || ir.repo == nil {
+		return nil, storage.ErrNotFound
+	}
+	return ir.snapshot.getModelGroupByID(ctx, ir.repo, id)
+}
+
+// listModelGroupsForRouting lists all groups for an org through the snapshot.
+func (ir *IntelligentRouter) listModelGroupsForRouting(ctx context.Context, orgID string) ([]*domain.ModelGroup, error) {
+	if ir == nil || ir.repo == nil {
+		return nil, nil
+	}
+	return ir.snapshot.listModelGroups(ctx, ir.repo, orgID)
+}
+
+// listDeploymentsForGroup lists hydrated deployments through the snapshot.
+func (ir *IntelligentRouter) listDeploymentsForGroup(ctx context.Context, groupID string) ([]*domain.Deployment, error) {
+	if ir == nil || ir.repo == nil {
+		return nil, storage.ErrNotFound
+	}
+	return ir.snapshot.listDeploymentsByGroup(ctx, ir.repo, groupID)
 }
 
 // ResolveExplicitModel resolves a specific model name or alias for an organization,
@@ -271,7 +307,7 @@ func (ir *IntelligentRouter) ResolveExplicitModel(ctx context.Context, orgID str
 	}
 
 	// 1. Exact alias lookup
-	mg, err := ir.repo.GetModelGroupByAlias(ctx, orgID, requested)
+	mg, err := ir.getModelGroupByAlias(ctx, orgID, requested)
 	if err == nil && mg != nil && mg.IsActive {
 		return mg, nil
 	}
@@ -289,7 +325,7 @@ func (ir *IntelligentRouter) ResolveExplicitModel(ctx context.Context, orgID str
 	}
 
 	// 3. Fallback scan of active groups
-	groups, err := ir.repo.ListModelGroups(ctx, orgID)
+	groups, err := ir.listModelGroupsForRouting(ctx, orgID)
 	if err != nil {
 		return nil, routingResolutionError(err)
 	}
@@ -357,7 +393,7 @@ func (ir *IntelligentRouter) ResolveGroup(ctx context.Context, orgID string, req
 	}
 
 	// Lookup the resolved ModelGroup for the Organization
-	mg, err := ir.repo.GetModelGroupByAlias(ctx, orgID, decision.TargetGroupAlias)
+	mg, err := ir.getModelGroupByAlias(ctx, orgID, decision.TargetGroupAlias)
 	if err == nil && mg != nil {
 		decision.ModelGroup = mg
 		return decision, nil
@@ -386,7 +422,7 @@ func (ir *IntelligentRouter) ResolveGroup(ctx context.Context, orgID string, req
 	// Fallback logic:
 	// For explicit models, we check if there's any active group whose Alias matches requested.
 	// If not, explicit model requests MUST fail immediately with 404 (NEVER fall through to groups[0] or default alias).
-	groups, err := ir.repo.ListModelGroups(ctx, orgID)
+	groups, err := ir.listModelGroupsForRouting(ctx, orgID)
 	if err != nil {
 		return nil, routingResolutionError(err)
 	}
@@ -452,7 +488,7 @@ func (ir *IntelligentRouter) routeViaPreRouter(
 // or "gemini-2.5-flash") by validating Layer 2 Provider Subscriptions, Layer 3 Org Model Policies,
 // and active tenant credentials before dynamically provisioning or referencing the route.
 func (ir *IntelligentRouter) groupMatchesProvider(ctx context.Context, groupID string, prov domain.ProviderType) (bool, error) {
-	deps, err := ir.repo.ListDeploymentsByGroup(ctx, groupID)
+	deps, err := ir.listDeploymentsForGroup(ctx, groupID)
 	if err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
 			return false, nil
@@ -528,7 +564,7 @@ func (ir *IntelligentRouter) resolveDynamicProviderModel(ctx context.Context, or
 	}
 	aliasKey := bareModel
 	if strings.Contains(requested, "/") {
-		mg, err := ir.repo.GetModelGroupByAlias(ctx, orgID, globalModelID)
+		mg, err := ir.getModelGroupByAlias(ctx, orgID, globalModelID)
 		if err != nil && !errors.Is(err, storage.ErrNotFound) {
 			return nil, err
 		}
@@ -537,7 +573,7 @@ func (ir *IntelligentRouter) resolveDynamicProviderModel(ctx context.Context, or
 		}
 	}
 	if bareModel != "" && bareModel != requested {
-		mg, err := ir.repo.GetModelGroupByAlias(ctx, orgID, bareModel)
+		mg, err := ir.getModelGroupByAlias(ctx, orgID, bareModel)
 		if err != nil && !errors.Is(err, storage.ErrNotFound) {
 			return nil, err
 		}
@@ -617,7 +653,7 @@ func (ir *IntelligentRouter) resolveDynamicProviderModel(ctx context.Context, or
 		bareModel = chosen.ModelName
 		globalModelID = chosen.ID
 		aliasKey = chosen.ID
-		mg, err := ir.repo.GetModelGroupByAlias(ctx, orgID, globalModelID)
+		mg, err := ir.getModelGroupByAlias(ctx, orgID, globalModelID)
 		if err != nil && !errors.Is(err, storage.ErrNotFound) {
 			return nil, err
 		}

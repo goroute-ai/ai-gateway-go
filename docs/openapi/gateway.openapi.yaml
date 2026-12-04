@@ -1785,6 +1785,11 @@ components:
           format: int64
           minimum: 0
           description: Optional dual-active grace window in seconds during which the previous key remains valid with deprecation headers
+        grace_period_sec:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Alias for grace_period_seconds accepted by the self-service key rotation endpoint
     AdminDeleteStatusResponse:
       type: object
       required:
@@ -3377,6 +3382,25 @@ components:
           type: integer
           format: int64
   parameters:
+    ListLimit:
+      name: limit
+      in: query
+      required: false
+      description: Maximum number of records to return. Defaults to 100; values above 1000 are clamped to 1000.
+      schema:
+        type: integer
+        default: 100
+        minimum: 1
+        maximum: 1000
+    ListOffset:
+      name: offset
+      in: query
+      required: false
+      description: Number of records to skip before returning the page.
+      schema:
+        type: integer
+        default: 0
+        minimum: 0
     FileID:
       name: file_id
       in: path
@@ -3947,6 +3971,9 @@ paths:
     get:
       operationId: listFiles
       summary: List uploaded files for tenant
+      parameters:
+        - $ref: '#/components/parameters/ListLimit'
+        - $ref: '#/components/parameters/ListOffset'
       responses:
         '200':
           description: List of files
@@ -4185,6 +4212,8 @@ paths:
           required: false
           schema:
             type: string
+        - $ref: '#/components/parameters/ListLimit'
+        - $ref: '#/components/parameters/ListOffset'
       responses:
         '200':
           description: List of users
@@ -4311,6 +4340,8 @@ paths:
           required: false
           schema:
             type: string
+        - $ref: '#/components/parameters/ListLimit'
+        - $ref: '#/components/parameters/ListOffset'
       responses:
         '200':
           description: List of deployments
@@ -4434,6 +4465,8 @@ paths:
           required: false
           schema:
             type: string
+        - $ref: '#/components/parameters/ListLimit'
+        - $ref: '#/components/parameters/ListOffset'
       responses:
         '200':
           description: List of deployment PTU shares
@@ -4520,6 +4553,8 @@ paths:
           required: false
           schema:
             type: string
+        - $ref: '#/components/parameters/ListLimit'
+        - $ref: '#/components/parameters/ListOffset'
       responses:
         '200':
           description: List of priority classes
@@ -4655,6 +4690,8 @@ paths:
           required: false
           schema:
             type: string
+        - $ref: '#/components/parameters/ListLimit'
+        - $ref: '#/components/parameters/ListOffset'
       responses:
         '200':
           description: List of team memberships
@@ -4727,6 +4764,8 @@ paths:
           required: false
           schema:
             type: string
+        - $ref: '#/components/parameters/ListLimit'
+        - $ref: '#/components/parameters/ListOffset'
       responses:
         '200':
           description: List of projects
@@ -4934,6 +4973,9 @@ paths:
     get:
       operationId: listOrganizations
       summary: List organizations
+      parameters:
+        - $ref: '#/components/parameters/ListLimit'
+        - $ref: '#/components/parameters/ListOffset'
       responses:
         '200':
           description: List of organizations
@@ -5011,6 +5053,8 @@ paths:
           required: false
           schema:
             type: string
+        - $ref: '#/components/parameters/ListLimit'
+        - $ref: '#/components/parameters/ListOffset'
       responses:
         '200':
           description: List of teams
@@ -5080,11 +5124,16 @@ paths:
           required: false
           schema:
             type: integer
+            default: 100
+            minimum: 1
+            maximum: 1000
         - name: offset
           in: query
           required: false
           schema:
             type: integer
+            default: 0
+            minimum: 0
       responses:
         '200':
           description: List of virtual API keys
@@ -5177,6 +5226,8 @@ paths:
           required: false
           schema:
             type: string
+        - $ref: '#/components/parameters/ListLimit'
+        - $ref: '#/components/parameters/ListOffset'
       responses:
         '200':
           description: List of JWT key mappings
@@ -5241,6 +5292,8 @@ paths:
           required: false
           schema:
             type: boolean
+        - $ref: '#/components/parameters/ListLimit'
+        - $ref: '#/components/parameters/ListOffset'
       responses:
         '200':
           description: List of access group rules
@@ -5296,6 +5349,8 @@ paths:
           required: false
           schema:
             type: string
+        - $ref: '#/components/parameters/ListLimit'
+        - $ref: '#/components/parameters/ListOffset'
       responses:
         '200':
           description: List of provider credentials
@@ -5374,6 +5429,8 @@ paths:
           required: false
           schema:
             type: string
+        - $ref: '#/components/parameters/ListLimit'
+        - $ref: '#/components/parameters/ListOffset'
       responses:
         '200':
           description: List of model groups
@@ -5460,6 +5517,9 @@ paths:
     get:
       operationId: listCatalogue
       summary: List global model catalogue entries
+      parameters:
+        - $ref: '#/components/parameters/ListLimit'
+        - $ref: '#/components/parameters/ListOffset'
       responses:
         '200':
           description: Global model catalogue entries
@@ -5590,6 +5650,8 @@ paths:
             type: integer
             minimum: 1
             default: 90
+        - $ref: '#/components/parameters/ListLimit'
+        - $ref: '#/components/parameters/ListOffset'
       responses:
         '200':
           description: Stale catalogue models
@@ -5637,6 +5699,8 @@ paths:
           required: true
           schema:
             type: string
+        - $ref: '#/components/parameters/ListLimit'
+        - $ref: '#/components/parameters/ListOffset'
       responses:
         '200':
           description: Model pricing history entries
@@ -5745,6 +5809,9 @@ paths:
     get:
       operationId: listDeploymentHealth
       summary: List health status of active deployments
+      parameters:
+        - $ref: '#/components/parameters/ListLimit'
+        - $ref: '#/components/parameters/ListOffset'
       responses:
         '200':
           description: Deployment health statuses
@@ -5850,6 +5917,8 @@ paths:
           required: false
           schema:
             type: boolean
+        - $ref: '#/components/parameters/ListLimit'
+        - $ref: '#/components/parameters/ListOffset'
       responses:
         '200':
           description: List of quota policies
@@ -5926,6 +5995,8 @@ paths:
           required: false
           schema:
             type: string
+        - $ref: '#/components/parameters/ListLimit'
+        - $ref: '#/components/parameters/ListOffset'
       responses:
         '200':
           description: List of budget window limits
@@ -5998,6 +6069,8 @@ paths:
           required: false
           schema:
             type: boolean
+        - $ref: '#/components/parameters/ListLimit'
+        - $ref: '#/components/parameters/ListOffset'
       responses:
         '200':
           description: List of end user profiles
@@ -6117,6 +6190,8 @@ paths:
           required: false
           schema:
             type: boolean
+        - $ref: '#/components/parameters/ListLimit'
+        - $ref: '#/components/parameters/ListOffset'
       responses:
         '200':
           description: List of tag profiles
@@ -6236,6 +6311,8 @@ paths:
           required: false
           schema:
             type: boolean
+        - $ref: '#/components/parameters/ListLimit'
+        - $ref: '#/components/parameters/ListOffset'
       responses:
         '200':
           description: List of model access groups
@@ -6336,6 +6413,8 @@ paths:
           required: false
           schema:
             type: string
+        - $ref: '#/components/parameters/ListLimit'
+        - $ref: '#/components/parameters/ListOffset'
       responses:
         '200':
           description: List of model access group members
@@ -6443,6 +6522,8 @@ paths:
           required: false
           schema:
             type: boolean
+        - $ref: '#/components/parameters/ListLimit'
+        - $ref: '#/components/parameters/ListOffset'
       responses:
         '200':
           description: List of unified access groups
@@ -6543,6 +6624,8 @@ paths:
           required: false
           schema:
             type: string
+        - $ref: '#/components/parameters/ListLimit'
+        - $ref: '#/components/parameters/ListOffset'
       responses:
         '200':
           description: List of access group members
@@ -6617,11 +6700,8 @@ paths:
           required: false
           schema:
             type: string
-        - name: limit
-          in: query
-          required: false
-          schema:
-            type: integer
+        - $ref: '#/components/parameters/ListLimit'
+        - $ref: '#/components/parameters/ListOffset'
       responses:
         '200':
           description: Spend log records
@@ -6761,6 +6841,8 @@ paths:
           required: false
           schema:
             type: string
+        - $ref: '#/components/parameters/ListLimit'
+        - $ref: '#/components/parameters/ListOffset'
       responses:
         '200':
           description: List of MCP servers
@@ -6867,6 +6949,8 @@ paths:
           required: false
           schema:
             type: string
+        - $ref: '#/components/parameters/ListLimit'
+        - $ref: '#/components/parameters/ListOffset'
       responses:
         '200':
           description: List of MCP toolsets
@@ -6895,6 +6979,8 @@ paths:
           required: false
           schema:
             type: string
+        - $ref: '#/components/parameters/ListLimit'
+        - $ref: '#/components/parameters/ListOffset'
       responses:
         '200':
           description: List of MCP tools
@@ -6962,6 +7048,8 @@ paths:
           required: false
           schema:
             type: string
+        - $ref: '#/components/parameters/ListLimit'
+        - $ref: '#/components/parameters/ListOffset'
       responses:
         '200':
           description: List of A2A agents
@@ -7085,6 +7173,8 @@ paths:
           in: query
           schema:
             type: boolean
+        - $ref: '#/components/parameters/ListLimit'
+        - $ref: '#/components/parameters/ListOffset'
       responses:
         '200':
           description: Guardrail definitions in the organization
@@ -7163,10 +7253,53 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AdminVirtualKey'
+  /v1/goroute/mcp/registry:
+    get:
+      operationId: getMCPRegistryFeed
+      summary: Retrieve the progressive MCP server registry visible to the calling identity
+      responses:
+        '200':
+          description: Registry feed entries authorized for the caller
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [servers]
+                properties:
+                  servers:
+                    type: array
+                    items:
+                      type: object
+                      required: [server_slug, server_name, transport_type, protocol_version, gateway_path, tool_count]
+                      properties:
+                        server_slug:
+                          type: string
+                        server_name:
+                          type: string
+                        transport_type:
+                          type: string
+                        protocol_version:
+                          type: string
+                        gateway_path:
+                          type: string
+                        tool_count:
+                          type: integer
+                        tools:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              name:
+                                type: string
+                              description:
+                                type: string
   /v1/self/keys:
     get:
       operationId: listSelfServiceKeys
       summary: List virtual API keys owned by the authenticated developer
+      parameters:
+        - $ref: '#/components/parameters/ListLimit'
+        - $ref: '#/components/parameters/ListOffset'
       responses:
         '200':
           description: Owned virtual API keys
@@ -7263,6 +7396,12 @@ paths:
           required: true
           schema:
             type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AdminVirtualKeyRotateRequest'
       responses:
         '200':
           description: Rotated self-service virtual API key

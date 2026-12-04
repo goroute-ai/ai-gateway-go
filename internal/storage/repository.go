@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
@@ -296,8 +297,15 @@ type TeamMembershipBulkSyncRepository interface {
 
 // TeamSpendRepository is an optional extension of Repository for team-scoped FinOps spend queries.
 type TeamSpendRepository interface {
-	GetTeamSpendSummary(ctx context.Context, orgID, teamID string) (*SpendSummary, error)
+	GetTeamSpendSummary(ctx context.Context, orgID, teamID string, windows ...SpendSummaryWindow) (*SpendSummary, error)
 	ListTeamSpendLogs(ctx context.Context, orgID, teamID string, limit int) ([]domain.SpendEvent, error)
+}
+
+// LedgerRetentionRepository prunes aged spend and audit detail rows in bounded
+// batches. Implementations must be safe for concurrent replicas to call.
+type LedgerRetentionRepository interface {
+	PruneSpendLogsBefore(ctx context.Context, before time.Time, limit int) (int64, error)
+	PruneAuditLogsBefore(ctx context.Context, before time.Time, limit int) (int64, error)
 }
 
 // GlobalModelNameLookup is an optional indexed lookup for hot inference paths.
@@ -343,6 +351,45 @@ type GlobalModelPricingSummaryMetrics interface {
 // fallback queries that occur when the in-memory projection has no value.
 type PostgresLookupMetrics interface {
 	LookupQueryStats() (subscriptionQueries, emptySubscriptionQueries, guardrailQueries, missingGuardrailQueries uint64)
+}
+
+// SpendSummary window defaults. Summaries are bounded to prevent all-time
+// table scans; explicit windows are clamped to the configured maximum.
+const (
+	DefaultSpendSummaryWindowDays    = 30
+	DefaultMaxSpendSummaryWindowDays = 90
+)
+
+// SpendSummaryWindow is the [Start, End] ledger range for a bounded spend
+// summary. A zero window defaults to the last 30 days ending now.
+type SpendSummaryWindow struct {
+	Start time.Time
+	End   time.Time
+}
+
+// NormalizeSpendSummaryWindow fills omitted bounds, rejects inverted ranges, and
+// clamps the range to maxDays. maxDays <= 0 uses the package default.
+func NormalizeSpendSummaryWindow(window SpendSummaryWindow, maxDays int, now time.Time) (SpendSummaryWindow, error) {
+	if maxDays <= 0 {
+		maxDays = DefaultMaxSpendSummaryWindowDays
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	if window.End.IsZero() {
+		window.End = now.UTC()
+	}
+	if window.Start.IsZero() {
+		window.Start = window.End.AddDate(0, 0, -DefaultSpendSummaryWindowDays)
+	}
+	if window.Start.After(window.End) {
+		return SpendSummaryWindow{}, fmt.Errorf("invalid spend summary window: start %s is after end %s", window.Start.Format(time.RFC3339), window.End.Format(time.RFC3339))
+	}
+	maxWindow := time.Duration(maxDays) * 24 * time.Hour
+	if window.End.Sub(window.Start) > maxWindow {
+		window.Start = window.End.Add(-maxWindow)
+	}
+	return window, nil
 }
 
 // SpendSummary aggregates financial metrics per organization, team, model, or provider.
@@ -415,17 +462,9 @@ type AuditSIEMOutboxConfigurer interface {
 }
 
 // Repository defines the persistence contract shared across Control Plane and Data Plane services.
-type Repository interface {
-	// Health & Connectivity
-	Ping(ctx context.Context) error
-
-	// Layer 1: Global Model Catalogue & Versioned Pricing
-	UpsertGlobalModel(ctx context.Context, m *domain.GlobalModel) error
-	GetGlobalModel(ctx context.Context, id string) (*domain.GlobalModel, error)
-	ListGlobalModels(ctx context.Context) ([]*domain.GlobalModel, error)
-	UpdateModelPricing(ctx context.Context, modelID string, inputMicros, outputMicros, cachedMicros, reasoningMicros int64, status domain.PricingStatus, provenance, effectiveDate, changedBy string) (*domain.GlobalModel, error)
-	ListModelPricingHistory(ctx context.Context, modelID string) ([]*domain.ModelPricingHistory, error)
-
+// IdentityRepository groups organization, team, user, and virtual-key identity
+// persistence used by authentication and tenant administration.
+type IdentityRepository interface {
 	// Organizations (Multi-Tenant Root)
 	CreateOrganization(ctx context.Context, org *domain.Organization) error
 	GetOrganization(ctx context.Context, id string) (*domain.Organization, error)
@@ -458,6 +497,17 @@ type Repository interface {
 	GetVirtualKeyByID(ctx context.Context, id string) (*domain.VirtualKey, error)
 	ListVirtualKeys(ctx context.Context, orgID string) ([]*domain.VirtualKey, error)
 	RevokeVirtualKey(ctx context.Context, id string) error
+}
+
+// RoutingRepository groups global catalogue, provider credential, model group,
+// and deployment persistence used by the routing subsystem.
+type RoutingRepository interface {
+	// Layer 1: Global Model Catalogue & Versioned Pricing
+	UpsertGlobalModel(ctx context.Context, m *domain.GlobalModel) error
+	GetGlobalModel(ctx context.Context, id string) (*domain.GlobalModel, error)
+	ListGlobalModels(ctx context.Context) ([]*domain.GlobalModel, error)
+	UpdateModelPricing(ctx context.Context, modelID string, inputMicros, outputMicros, cachedMicros, reasoningMicros int64, status domain.PricingStatus, provenance, effectiveDate, changedBy string) (*domain.GlobalModel, error)
+	ListModelPricingHistory(ctx context.Context, modelID string) ([]*domain.ModelPricingHistory, error)
 
 	// Boundary 2 Auth: Provider Credentials Vault
 	CreateProviderCredential(ctx context.Context, cred *domain.ProviderCredential) error
@@ -480,33 +530,11 @@ type Repository interface {
 	UpdateDeployment(ctx context.Context, dep *domain.Deployment) error
 	DeleteDeployment(ctx context.Context, id string) error
 	UpdateDeploymentStatus(ctx context.Context, depID string, status domain.DeploymentStatus) error
+}
 
-	// Security Guardrail Policies & Registry
-	SetGuardrailPolicy(ctx context.Context, pol *domain.GuardrailPolicy) error
-	GetGuardrailPolicy(ctx context.Context, orgID string) (*domain.GuardrailPolicy, error)
-	GuardrailRegistryRepository
-
-	// FinOps Spend & Audit Logging
-	EnqueueSpendEvent(ctx context.Context, event domain.SpendEvent) error
-	ClaimSpendEvents(ctx context.Context, limit int, lease time.Duration) ([]domain.SpendEvent, error)
-	MarkSpendEventDelivered(ctx context.Context, id string) error
-	RetrySpendEvent(ctx context.Context, id string, cause error, retryAt time.Time, maxAttempts int) error
-	RecordSpendBatch(ctx context.Context, events []domain.SpendEvent) error
-	GetSpendSummary(ctx context.Context, orgID string) (*SpendSummary, error)
-	ListSpendLogs(ctx context.Context, orgID string, limit int) ([]domain.SpendEvent, error)
-	ResetExpiredBudgets(ctx context.Context, now time.Time) (int, error)
-	RecordAuditLog(ctx context.Context, log *domain.AuditLog) error
-	EnqueueAuditSIEMOutboxEvent(ctx context.Context, log *domain.AuditLog, limit int) error
-	ClaimAuditSIEMOutboxBatch(ctx context.Context, owner string, limit int, lease time.Duration) ([]AuditSIEMOutboxEvent, error)
-	RenewAuditSIEMOutboxLease(ctx context.Context, owner string, ids []string, lease time.Duration) error
-	MarkAuditSIEMOutboxDelivered(ctx context.Context, owner string, ids []string) error
-	MarkAuditSIEMOutboxRetry(ctx context.Context, owner string, ids []string, cause error, retryAt time.Time, maxAttempts int) error
-	MarkAuditSIEMOutboxDeadLetter(ctx context.Context, owner string, ids []string, cause error) error
-	GetAuditSIEMOutboxDepths(ctx context.Context) (pending, deadLetter int64, err error)
-	PruneDeliveredAuditSIEMOutbox(ctx context.Context, before time.Time, limit int) (int64, error)
-	ListAuditLogs(ctx context.Context, orgID string, limit int) ([]*domain.AuditLog, error)
-	ListAuditLogsFiltered(ctx context.Context, filter domain.AuditLogFilter) ([]*domain.AuditLog, string, error)
-
+// ProtocolRepository groups MCP, A2A, file, and batch persistence used by the
+// agentic protocol and stateful asset subsystems.
+type ProtocolRepository interface {
 	// MCP: Servers, Tools, Toolsets & BYOK Credentials
 	CreateMCPServer(ctx context.Context, server *domain.MCPServer) error
 	UpdateMCPServer(ctx context.Context, server *domain.MCPServer) error
@@ -572,6 +600,45 @@ type Repository interface {
 	RenewBatchJobLease(ctx context.Context, batchID, workerID string, leaseTTL time.Duration, checkpointLine int64) (bool, error)
 	CancelBatchIfNonTerminal(ctx context.Context, orgID, batchID string) (*domain.CanonicalBatch, error)
 	FinalizeBatchJob(ctx context.Context, batchID, workerID, status, outputFileID, errorFileID string, counts domain.BatchCounts, lastError string, completedAt *time.Time) error
+}
+
+// SpendRepository groups FinOps spend, audit, quota reset, and SIEM outbox persistence.
+type SpendRepository interface {
+	EnqueueSpendEvent(ctx context.Context, event domain.SpendEvent) error
+	ClaimSpendEvents(ctx context.Context, limit int, lease time.Duration) ([]domain.SpendEvent, error)
+	MarkSpendEventDelivered(ctx context.Context, id string) error
+	RetrySpendEvent(ctx context.Context, id string, cause error, retryAt time.Time, maxAttempts int) error
+	RecordSpendBatch(ctx context.Context, events []domain.SpendEvent) error
+	GetSpendSummary(ctx context.Context, orgID string, windows ...SpendSummaryWindow) (*SpendSummary, error)
+	ListSpendLogs(ctx context.Context, orgID string, limit int) ([]domain.SpendEvent, error)
+	ResetExpiredBudgets(ctx context.Context, now time.Time) (int, error)
+	RecordAuditLog(ctx context.Context, log *domain.AuditLog) error
+	EnqueueAuditSIEMOutboxEvent(ctx context.Context, log *domain.AuditLog, limit int) error
+	ClaimAuditSIEMOutboxBatch(ctx context.Context, owner string, limit int, lease time.Duration) ([]AuditSIEMOutboxEvent, error)
+	RenewAuditSIEMOutboxLease(ctx context.Context, owner string, ids []string, lease time.Duration) error
+	MarkAuditSIEMOutboxDelivered(ctx context.Context, owner string, ids []string) error
+	MarkAuditSIEMOutboxRetry(ctx context.Context, owner string, ids []string, cause error, retryAt time.Time, maxAttempts int) error
+	MarkAuditSIEMOutboxDeadLetter(ctx context.Context, owner string, ids []string, cause error) error
+	GetAuditSIEMOutboxDepths(ctx context.Context) (pending, deadLetter int64, err error)
+	PruneDeliveredAuditSIEMOutbox(ctx context.Context, before time.Time, limit int) (int64, error)
+	ListAuditLogs(ctx context.Context, orgID string, limit int) ([]*domain.AuditLog, error)
+	ListAuditLogsFiltered(ctx context.Context, filter domain.AuditLogFilter) ([]*domain.AuditLog, string, error)
+}
+
+// Repository defines the persistence contract shared across Control Plane and Data Plane services.
+type Repository interface {
+	// Health & Connectivity
+	Ping(ctx context.Context) error
+
+	IdentityRepository
+	RoutingRepository
+	ProtocolRepository
+	SpendRepository
+
+	// Security Guardrail Policies & Registry
+	SetGuardrailPolicy(ctx context.Context, pol *domain.GuardrailPolicy) error
+	GetGuardrailPolicy(ctx context.Context, orgID string) (*domain.GuardrailPolicy, error)
+	GuardrailRegistryRepository
 }
 
 // RoutingRevisionProvider is optionally implemented by in-memory repositories to let

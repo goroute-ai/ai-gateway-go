@@ -1,0 +1,14 @@
+# Expiring container-image security exceptions.
+#
+# Every entry must name a vulnerability or package advisory and an expiry date.
+# `.github/workflows/dependency-security.yml` converts non-expired entries into
+# a Trivy ignore file and fails the job when an entry has expired, forcing a
+# reviewed renewal or an upgrade.
+#
+# Schema:
+#   exceptions:
+#     - id: CVE-YYYY-NNNNN   # Trivy vulnerability ID (or GHSA ID)
+#       package: <name>      # Optional package/image component name
+#       reason: <text>       # Why the risk is accepted
+#       expires: YYYY-MM-DD  # Required; the job fails after this date
+exceptions: []

@@ -281,7 +281,7 @@ func (s *GatewayServer) handleChatCompletions(w http.ResponseWriter, r *http.Req
 	}
 
 	cacheSpanCtx, cacheSpan := observability.StartCacheLookupSpan(r.Context(), s.tracer, s.respCache.Type(), chatReq.Model)
-	cacheLookup := s.respCache.LookupChat(cacheSpanCtx, idCtx.OrgID, idCtx.TeamID, s.chatCacheModelScope(idCtx, chatReq.Model), chatReq, requestCacheOptions(r))
+	cacheLookup := s.respCache.LookupChatWithPrincipal(cacheSpanCtx, cachePrincipalScope(idCtx), s.chatCacheModelScope(idCtx, chatReq.Model), chatReq, requestCacheOptions(r))
 	observability.FinishCacheLookupSpan(cacheSpan, cacheLookup.Hit, cacheLookup.CacheType, cacheLookup.Similarity, nil)
 	if cacheLookup.Eligible {
 		if cacheLookup.Hit && cacheLookup.Response != nil {
@@ -687,7 +687,8 @@ func (s *GatewayServer) handleChatStreamError(
 	streamGuardrailBlocked, guardrailRedacted, legacyStreamBlocked bool,
 ) {
 	statusCode := http.StatusBadGateway
-	if gwErr, ok := err.(*domain.GatewayError); ok && gwErr.StatusCode > 0 {
+	var gwErr *domain.GatewayError
+	if errors.As(err, &gwErr) && gwErr.StatusCode > 0 {
 		statusCode = gwErr.StatusCode
 	}
 	var depID, depName string
@@ -727,6 +728,10 @@ func (s *GatewayServer) handleChatStreamError(
 	}
 	// Mid-stream failure or stream output guardrail block:
 	// emit structured error SSE event before [DONE] instead of restarting stream.
+	if errors.As(err, &gwErr) {
+		_ = sseWriter.WriteError(gwErr)
+		return
+	}
 	_ = sseWriter.WriteError(err)
 }
 
@@ -880,17 +885,44 @@ func (s *GatewayServer) handleChatCompletionsSync(
 	var err error
 
 	upstreamCtx := quotaSettlement.trackDispatch(r.Context())
-	toolExecMode, _ := s.resolveToolExecutionMode(r, chatReq)
-	if s.orchestrator != nil && len(chatReq.Tools) > 0 && toolExecMode == "server" {
-		resp, meta, err = s.orchestrator.ExecuteLoop(upstreamCtx, idCtx, chatReq)
+	runUpstream := func() (*domain.CanonicalChatResponse, *router.ExecutionMeta, error) {
+		toolExecMode, _ := s.resolveToolExecutionMode(r, chatReq)
+		if s.orchestrator != nil && len(chatReq.Tools) > 0 && toolExecMode == "server" {
+			return s.orchestrator.ExecuteLoop(upstreamCtx, idCtx, chatReq)
+		}
+		return s.reliability.ExecuteChat(upstreamCtx, idCtx, chatReq)
+	}
+
+	// Coalesce identical cold misses for the same tenant/principal onto one upstream call.
+	// Tool-bearing requests are never coalesced because their execution can have side effects.
+	if cacheLookup.Eligible && cacheLookup.CoalesceKey() != "" && len(chatReq.Tools) == 0 && chatReq.ToolChoice == nil {
+		type chatMissResult struct {
+			resp *domain.CanonicalChatResponse
+			meta *router.ExecutionMeta
+		}
+		got, shared, coalesceErr := cache.Coalesce(s.respCache, cacheLookup.CoalesceKey(), func() (chatMissResult, error) {
+			rr, mm, ee := runUpstream()
+			return chatMissResult{resp: rr, meta: mm}, ee
+		})
+		resp, meta, err = got.resp, got.meta, coalesceErr
+		if shared && err == nil && resp != nil {
+			hitLookup := cacheLookup
+			hitLookup.Hit = true
+			hitLookup.CacheType = cache.CacheHitTypeExact
+			hitLookup.Response = resp
+			if s.tryServeCachedChatCompletion(w, r, idCtx, prc, chatReq, origRequestedModel, reqID, traceID, hitLookup, quotaSettlement, guardrailRedacted) {
+				return
+			}
+		}
 	} else {
-		resp, meta, err = s.reliability.ExecuteChat(upstreamCtx, idCtx, chatReq)
+		resp, meta, err = runUpstream()
 	}
 	quotaSettlement.meta = meta
 	quotaSettlement.dispatchErr = err
 	if err != nil {
 		statusCode := http.StatusBadGateway
-		if gwErr, ok := err.(*domain.GatewayError); ok && gwErr.StatusCode > 0 {
+		var gwErr *domain.GatewayError
+		if errors.As(err, &gwErr) && gwErr.StatusCode > 0 {
 			statusCode = gwErr.StatusCode
 		}
 		var latMs, routeMicros int64
@@ -948,9 +980,6 @@ func (s *GatewayServer) handleChatCompletionsSync(
 		guardrailRedacted = true
 	}
 
-	if cacheLookup.Eligible && guardrailOutputErr == nil {
-		s.respCache.StoreChat(r.Context(), cacheLookup, idCtx.OrgID, resp)
-	}
 	responseStatus := http.StatusOK
 	if guardrailOutputErr != nil {
 		responseStatus = http.StatusServiceUnavailable
@@ -1037,6 +1066,11 @@ func (s *GatewayServer) handleChatCompletionsSync(
 	if err := s.persistAdditionalBillableAttempts(r.Context(), idCtx, reqID, traceID, "/v1/chat/completions", domain.ModalityChat, origRequestedModel, false, extraAttempts); err != nil {
 		domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusServiceUnavailable, Type: domain.ErrorTypeServer, Code: errCodeSpendPersistenceUnavailable, Message: errMsgSpendPersistenceUnavailable})
 		return
+	}
+	// Publish to the response cache only after durable spend persistence succeeds so an
+	// unbilled 503 response can never be served from cache.
+	if cacheLookup.Eligible && guardrailOutputErr == nil {
+		s.respCache.StoreChat(r.Context(), cacheLookup, idCtx.OrgID, resp)
 	}
 	if guardrailOutputErr != nil {
 		domain.WriteHTTPError(w, guardrailOutputErr)
@@ -1233,31 +1267,7 @@ func (s *GatewayServer) handleEmbeddings(w http.ResponseWriter, r *http.Request)
 			}
 			observability.FinishCacheLookupSpan(cacheSpan, hit, hitType, 0, nil)
 			if hit {
-				quotaSettlement.actualTokensReconciled = true
-				releaseQuota(0, -2)
-				s.collector.Record(observability.RequestObservation{
-					Provider:   string(cachedResp.Provider),
-					Model:      cachedResp.Model,
-					StatusCode: http.StatusOK,
-					CacheHit:   true,
-				})
-				logger.SetInferenceMeta(r.Context(), logger.InferenceMeta{
-					Model:            cachedResp.Model,
-					Provider:         string(cachedResp.Provider),
-					PromptTokens:     cachedResp.Usage.PromptTokens,
-					CompletionTokens: cachedResp.Usage.CompletionTokens,
-					CostMicros:       0,
-					CacheHit:         true,
-				})
-				setCacheHitHeaders(w, cache.CacheHitTypeExact, 0)
-				w.Header().Set("X-Gateway-Provider", string(cachedResp.Provider))
-				w.Header().Set("X-Gateway-Model", cachedResp.Model)
-				w.Header().Set("X-Gateway-Cost-Micros", "0")
-				w.Header().Set("Content-Type", "application/json")
-				if !s.recordCacheHitSpendAudit(w, r, idCtx, "/v1/embeddings", domain.ModalityEmbedding, origRequestedModel, reqID, traceID, cachedResp.Provider, cachedResp.Model, cachedResp.Usage) {
-					return
-				}
-				_ = json.NewEncoder(w).Encode(cachedResp)
+				s.serveCachedEmbedding(w, r, quotaSettlement, cachedResp)
 				return
 			}
 		}
@@ -1265,12 +1275,35 @@ func (s *GatewayServer) handleEmbeddings(w http.ResponseWriter, r *http.Request)
 	}
 
 	upstreamCtx := quotaSettlement.trackDispatch(r.Context())
-	resp, meta, err := s.reliability.ExecuteEmbeddings(upstreamCtx, idCtx, embReq)
+	runUpstream := func() (*domain.CanonicalEmbeddingResponse, *router.ExecutionMeta, error) {
+		return s.reliability.ExecuteEmbeddings(upstreamCtx, idCtx, embReq)
+	}
+	var resp *domain.CanonicalEmbeddingResponse
+	var meta *router.ExecutionMeta
+	coalesced := false
+	if cacheKey != "" {
+		type embeddingMissResult struct {
+			resp *domain.CanonicalEmbeddingResponse
+			meta *router.ExecutionMeta
+		}
+		got, shared, coalesceErr := cache.Coalesce(s.respCache, "emb:"+cacheKey, func() (embeddingMissResult, error) {
+			rr, mm, ee := runUpstream()
+			return embeddingMissResult{resp: rr, meta: mm}, ee
+		})
+		resp, meta, err = got.resp, got.meta, coalesceErr
+		coalesced = shared
+	} else {
+		resp, meta, err = runUpstream()
+	}
 	quotaSettlement.meta = meta
 	quotaSettlement.dispatchErr = err
 	if err != nil {
 		s.emitRoutingTelemetryAndDebugHeaders(w, r, meta)
 		domain.WriteHTTPError(w, err)
+		return
+	}
+	if coalesced && resp != nil {
+		s.serveCachedEmbedding(w, r, quotaSettlement, resp)
 		return
 	}
 
@@ -1298,9 +1331,6 @@ func (s *GatewayServer) handleEmbeddings(w http.ResponseWriter, r *http.Request)
 		releaseUsage(resp.Usage.PromptTokens, resp.Usage.CompletionTokens, costMicros)
 	} else {
 		releaseQuota(resp.Usage.TotalTokens, -2)
-	}
-	if cacheKey != "" {
-		s.respCache.SetEmbeddingWithMeta(r.Context(), cacheKey, idCtx.OrgID, resp, origRequestedModel)
 	}
 
 	s.collector.Record(observability.RequestObservation{
@@ -1360,6 +1390,10 @@ func (s *GatewayServer) handleEmbeddings(w http.ResponseWriter, r *http.Request)
 	}) {
 		return
 	}
+	// Publish only after durable spend persistence so unbilled embeddings are never cached.
+	if cacheKey != "" {
+		s.respCache.SetEmbeddingWithMeta(r.Context(), cacheKey, idCtx.OrgID, resp, origRequestedModel)
+	}
 	_ = json.NewEncoder(w).Encode(resp)
 	logger.InfoContext(r.Context(), "Embeddings request completed",
 		slog.String("component", "inference"),
@@ -1370,6 +1404,51 @@ func (s *GatewayServer) handleEmbeddings(w http.ResponseWriter, r *http.Request)
 		slog.Int64("cost_micros", costMicros),
 		slog.Int64("latency_ms", meta.LatencyMs),
 	)
+}
+
+func (s *GatewayServer) serveCachedEmbedding(
+	w http.ResponseWriter,
+	r *http.Request,
+	quotaSettlement *postDispatchSettlement,
+	resp *domain.CanonicalEmbeddingResponse,
+) {
+	quotaSettlement.actualTokensReconciled = true
+	quotaSettlement.releaseQuota(0, -2)
+	s.collector.Record(observability.RequestObservation{
+		Provider:   string(resp.Provider),
+		Model:      resp.Model,
+		StatusCode: http.StatusOK,
+		CacheHit:   true,
+	})
+	logger.SetInferenceMeta(r.Context(), logger.InferenceMeta{
+		Model:            resp.Model,
+		Provider:         string(resp.Provider),
+		PromptTokens:     resp.Usage.PromptTokens,
+		CompletionTokens: resp.Usage.CompletionTokens,
+		CostMicros:       0,
+		CacheHit:         true,
+	})
+	setCacheHitHeaders(w, cache.CacheHitTypeExact, 0)
+	w.Header().Set("X-Gateway-Provider", string(resp.Provider))
+	w.Header().Set("X-Gateway-Model", resp.Model)
+	w.Header().Set("X-Gateway-Cost-Micros", "0")
+	w.Header().Set("Content-Type", "application/json")
+	if !s.recordCacheHitSpendAudit(
+		w,
+		r,
+		quotaSettlement.idCtx,
+		quotaSettlement.endpoint,
+		quotaSettlement.modality,
+		quotaSettlement.requestedModel,
+		quotaSettlement.reqID,
+		quotaSettlement.traceID,
+		resp.Provider,
+		resp.Model,
+		resp.Usage,
+	) {
+		return
+	}
+	_ = json.NewEncoder(w).Encode(resp)
 }
 
 // handleListModels serves `GET /v1/models`, filtered by the caller's Organization Subscriptions, Policies, and Key Scopes.
@@ -1388,6 +1467,21 @@ func (s *GatewayServer) handleListModels(w http.ResponseWriter, r *http.Request)
 // resolves through a virtual router alias (built-in "auto"/"router/*" or any custom
 // alias registered on the PreRouterRegistry), ensuring keys with distinct allowlists
 // never share cached entries on dynamically routed aliases.
+// cachePrincipalScope captures the full caller identity used to isolate both exact
+// and semantic response cache entries.
+func cachePrincipalScope(idCtx *domain.IdentityContext) cache.PrincipalScope {
+	if idCtx == nil {
+		return cache.PrincipalScope{}
+	}
+	return cache.PrincipalScope{
+		OrgID:        idCtx.OrgID,
+		TeamID:       idCtx.TeamID,
+		ProjectID:    idCtx.ProjectID,
+		UserID:       idCtx.UserID,
+		VirtualKeyID: idCtx.VirtualKeyID,
+	}
+}
+
 func (s *GatewayServer) chatCacheModelScope(idCtx *domain.IdentityContext, requestedModel string) string {
 	if s != nil && s.intelligentRouter != nil && s.intelligentRouter.PreRouters().IsVirtualAlias(requestedModel) {
 		return cacheAllowedModelScope(idCtx)

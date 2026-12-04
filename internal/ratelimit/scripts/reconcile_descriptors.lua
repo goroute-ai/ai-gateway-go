@@ -11,7 +11,7 @@
 --   KEYS[kbase + 7]: res_zset_key
 --   KEYS[kbase + 8]: res_sum_key
 --   KEYS[kbase + 9]: res_amounts_key
---   KEYS[kbase + 10]: r24h_zset_key
+--   KEYS[kbase + 10]: r24h_buckets_key (trailing 24h 5-minute spend buckets hash)
 --
 -- Fixed header ARGV[1..10]:
 --   ARGV[1]: count (number of descriptors)
@@ -63,6 +63,8 @@ if actual_cost == nil then
 end
 local rolling_now_ms = tonumber(ARGV[9]) or 0
 local rolling_id = ARGV[10]
+local ROLLING_BUCKET_MS = 300000
+local ROLLING_INIT_FIELD = "__init__"
 if actual_cost ~= nil and actual_cost >= 0 then
     -- Lua 5.1 formats large integers as scientific notation in tostring/concatenation.
     -- Clamp to the 2^52 exact-integer boundary and force plain decimal rendering.
@@ -106,7 +108,7 @@ for idx = 0, count - 1 do
     local res_zset = KEYS[kbase + 7]
     local res_sum = KEYS[kbase + 8]
     local res_amounts = KEYS[kbase + 9]
-    local r24h_zset = KEYS[kbase + 10]
+    local r24h_buckets = KEYS[kbase + 10]
 
     local has_tpm = tonumber(ARGV[abase + 1]) or 0
     local has_itpm = tonumber(ARGV[abase + 2]) or 0
@@ -146,11 +148,12 @@ for idx = 0, count - 1 do
         if removed > 0 and actual_cost >= 0 then
             if is_rolling == 1 then
                 if actual_cost > 0 then
-                    local rolling_cost = string.format("%.0f", actual_cost)
-                    redis.call("ZADD", r24h_zset, "NX", rolling_now_ms, rolling_id .. ":" .. rolling_cost)
+                    local bucket = math.floor(rolling_now_ms / ROLLING_BUCKET_MS)
+                    redis.call("HSET", r24h_buckets, ROLLING_INIT_FIELD, "1")
+                    redis.call("HINCRBY", r24h_buckets, string.format("%.0f", bucket), string.format("%.0f", actual_cost))
                 end
-                if redis.call("EXISTS", r24h_zset) == 1 then
-                    redis.call("EXPIRE", r24h_zset, 90000)
+                if redis.call("EXISTS", r24h_buckets) == 1 then
+                    redis.call("EXPIRE", r24h_buckets, 90000)
                 end
             elseif actual_cost > 0 then
                 redis.call("INCRBY", spend_key, string.format("%.0f", actual_cost))

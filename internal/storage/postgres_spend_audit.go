@@ -543,10 +543,8 @@ func (p *PostgresRepository) RecordSpendBatch(ctx context.Context, events []doma
 		fastErr = p.applySpendAggregates(ctx, tx, agg)
 	}
 	if fastErr == nil {
-		if commitErr := tx.Commit(ctx); commitErr == nil {
+		if err := tx.Commit(ctx); err == nil {
 			return nil
-		} else {
-			fastErr = fmt.Errorf("commit spend batch: %w", commitErr)
 		}
 	}
 	_ = tx.Rollback(ctx)
@@ -784,9 +782,65 @@ func (p *PostgresRepository) applySpendAggregates(ctx context.Context, tx pgx.Tx
 	return nil
 }
 
-func (p *PostgresRepository) GetSpendSummary(ctx context.Context, orgID string) (*SpendSummary, error) {
+// spendSummaryWhereClause builds the parameterized org/team/time predicate for
+// bounded spend summaries.
+func spendSummaryWhereClause(orgID, teamID string, window SpendSummaryWindow) (string, []any) {
+	parts := make([]string, 0, 4)
+	args := make([]any, 0, 4)
+	if orgID != "" {
+		parts = append(parts, fmt.Sprintf("org_id = $%d", len(args)+1))
+		args = append(args, orgID)
+	}
+	if teamID != "" {
+		parts = append(parts, fmt.Sprintf("team_id = $%d", len(args)+1))
+		args = append(args, teamID)
+	}
+	parts = append(parts, fmt.Sprintf("created_at >= $%d", len(args)+1))
+	args = append(args, window.Start)
+	parts = append(parts, fmt.Sprintf("created_at <= $%d", len(args)+1))
+	args = append(args, window.End)
+	return "WHERE " + strings.Join(parts, " AND "), args
+}
+
+// applySpendBreakdownRows folds grouped spend rows into the summary maps.
+func applySpendBreakdownRows(rows pgx.Rows, sum *SpendSummary) error {
+	for rows.Next() {
+		var prov, model, teamID, vkID, userID string
+		var grp int
+		var cost int64
+		if err := rows.Scan(&prov, &model, &teamID, &vkID, &userID, &grp, &cost); err != nil {
+			return err
+		}
+		switch grp {
+		case 15: // 0b01111 -> provider
+			sum.SpendByProvider[prov] = cost
+		case 23: // 0b10111 -> resolved_model
+			sum.SpendByModel[model] = cost
+		case 27: // 0b11011 -> team_id
+			if teamID != "" {
+				sum.SpendByTeam[teamID] = cost
+			}
+		case 29: // 0b11101 -> virtual_key_id
+			if vkID != "" {
+				sum.SpendByVirtualKey[vkID] = cost
+			}
+		case 30: // 0b11110 -> user_id
+			if userID != "" {
+				sum.SpendByUser[userID] = cost
+			}
+		}
+	}
+	return rows.Err()
+}
+
+func (p *PostgresRepository) GetSpendSummary(ctx context.Context, orgID string, windows ...SpendSummaryWindow) (*SpendSummary, error) {
 	if p.pool == nil {
-		return p.mem.GetSpendSummary(ctx, orgID)
+		return p.mem.GetSpendSummary(ctx, orgID, windows...)
+	}
+	now := time.Now().UTC()
+	window, err := NormalizeSpendSummaryWindow(firstSpendSummaryWindow(windows), DefaultMaxSpendSummaryWindowDays, now)
+	if err != nil {
+		return nil, err
 	}
 	sum := &SpendSummary{
 		SpendByProvider:   make(map[string]int64),
@@ -795,12 +849,7 @@ func (p *PostgresRepository) GetSpendSummary(ctx context.Context, orgID string) 
 		SpendByUser:       make(map[string]int64),
 		SpendByVirtualKey: make(map[string]int64),
 	}
-	var whereClause string
-	var args []any
-	if orgID != "" {
-		whereClause = "WHERE org_id = $1"
-		args = append(args, orgID)
-	}
+	whereClause, args := spendSummaryWhereClause(orgID, "", window)
 
 	qTotals := `SELECT COUNT(*), COALESCE(SUM(total_tokens), 0), COALESCE(SUM(cost_micros), 0),
 		COUNT(*) FILTER (WHERE pricing_status IN ('unknown', 'unrecorded')),
@@ -849,36 +898,9 @@ func (p *PostgresRepository) GetSpendSummary(ctx context.Context, orgID string) 
 		return nil, fmt.Errorf("spend summary breakdown: %w", err)
 	}
 	defer rows.Close()
-	for rows.Next() {
-		var prov, model, teamID, vkID, userID string
-		var grp int
-		var cost int64
-		if err := rows.Scan(&prov, &model, &teamID, &vkID, &userID, &grp, &cost); err != nil {
-			return nil, fmt.Errorf("spend summary breakdown scan: %w", err)
-		}
-		switch grp {
-		case 15: // 0b01111 -> provider
-			sum.SpendByProvider[prov] = cost
-		case 23: // 0b10111 -> resolved_model
-			sum.SpendByModel[model] = cost
-		case 27: // 0b11011 -> team_id
-			if teamID != "" {
-				sum.SpendByTeam[teamID] = cost
-			}
-		case 29: // 0b11101 -> virtual_key_id
-			if vkID != "" {
-				sum.SpendByVirtualKey[vkID] = cost
-			}
-		case 30: // 0b11110 -> user_id
-			if userID != "" {
-				sum.SpendByUser[userID] = cost
-			}
-		}
-	}
-	if err := rows.Err(); err != nil {
+	if err := applySpendBreakdownRows(rows, sum); err != nil {
 		return nil, fmt.Errorf("spend summary breakdown iteration: %w", err)
 	}
-
 	return sum, nil
 }
 
@@ -939,9 +961,14 @@ func (p *PostgresRepository) ListSpendLogs(ctx context.Context, orgID string, li
 	return out, rows.Err()
 }
 
-func (p *PostgresRepository) GetTeamSpendSummary(ctx context.Context, orgID, teamID string) (*SpendSummary, error) {
+func (p *PostgresRepository) GetTeamSpendSummary(ctx context.Context, orgID, teamID string, windows ...SpendSummaryWindow) (*SpendSummary, error) {
 	if p.pool == nil {
-		return p.mem.GetTeamSpendSummary(ctx, orgID, teamID)
+		return p.mem.GetTeamSpendSummary(ctx, orgID, teamID, windows...)
+	}
+	now := time.Now().UTC()
+	window, err := NormalizeSpendSummaryWindow(firstSpendSummaryWindow(windows), DefaultMaxSpendSummaryWindowDays, now)
+	if err != nil {
+		return nil, err
 	}
 	sum := &SpendSummary{
 		SpendByProvider:   make(map[string]int64),
@@ -950,15 +977,7 @@ func (p *PostgresRepository) GetTeamSpendSummary(ctx context.Context, orgID, tea
 		SpendByUser:       make(map[string]int64),
 		SpendByVirtualKey: make(map[string]int64),
 	}
-	var whereClause string
-	var args []any
-	if orgID != "" {
-		whereClause = "WHERE org_id = $1 AND team_id = $2"
-		args = []any{orgID, teamID}
-	} else {
-		whereClause = "WHERE team_id = $1"
-		args = []any{teamID}
-	}
+	whereClause, args := spendSummaryWhereClause(orgID, teamID, window)
 
 	qTotals := `SELECT COUNT(*), COALESCE(SUM(total_tokens), 0), COALESCE(SUM(cost_micros), 0),
 		COUNT(*) FILTER (WHERE pricing_status IN ('unknown', 'unrecorded')),
@@ -1007,33 +1026,7 @@ func (p *PostgresRepository) GetTeamSpendSummary(ctx context.Context, orgID, tea
 		return nil, fmt.Errorf("team spend summary breakdown: %w", err)
 	}
 	defer rows.Close()
-	for rows.Next() {
-		var prov, model, tid, vkID, userID string
-		var grp int
-		var cost int64
-		if err := rows.Scan(&prov, &model, &tid, &vkID, &userID, &grp, &cost); err != nil {
-			return nil, fmt.Errorf("team spend summary breakdown scan: %w", err)
-		}
-		switch grp {
-		case 15:
-			sum.SpendByProvider[prov] = cost
-		case 23:
-			sum.SpendByModel[model] = cost
-		case 27:
-			if tid != "" {
-				sum.SpendByTeam[tid] = cost
-			}
-		case 29:
-			if vkID != "" {
-				sum.SpendByVirtualKey[vkID] = cost
-			}
-		case 30:
-			if userID != "" {
-				sum.SpendByUser[userID] = cost
-			}
-		}
-	}
-	if err := rows.Err(); err != nil {
+	if err := applySpendBreakdownRows(rows, sum); err != nil {
 		return nil, fmt.Errorf("team spend summary breakdown iteration: %w", err)
 	}
 	return sum, nil
@@ -1440,4 +1433,63 @@ func (p *PostgresRepository) ListAuditLogsFiltered(ctx context.Context, filter d
 		nextCursor = encodeAuditLogCursor(last.CreatedAt, last.ID)
 	}
 	return logs, nextCursor, nil
+}
+
+// ledgerRetentionAdvisoryLockKey serializes bounded retention pruning across
+// gateway replicas without blocking normal ledger appends.
+const ledgerRetentionAdvisoryLockKey int64 = 684201125
+
+// PruneSpendLogsBefore deletes at most limit spend-log rows older than before.
+// A transaction-scoped advisory lock ensures only one replica prunes at a time;
+// replicas that lose the race return (0, nil) without deleting anything.
+func (p *PostgresRepository) PruneSpendLogsBefore(ctx context.Context, before time.Time, limit int) (int64, error) {
+	if p.pool == nil {
+		return p.mem.PruneSpendLogsBefore(ctx, before, limit)
+	}
+	return p.pruneLedgerRowsBefore(ctx, "spend_logs", before, limit)
+}
+
+// PruneAuditLogsBefore deletes at most limit audit-log rows older than before.
+func (p *PostgresRepository) PruneAuditLogsBefore(ctx context.Context, before time.Time, limit int) (int64, error) {
+	if p.pool == nil {
+		return p.mem.PruneAuditLogsBefore(ctx, before, limit)
+	}
+	return p.pruneLedgerRowsBefore(ctx, "audit_logs", before, limit)
+}
+
+func (p *PostgresRepository) pruneLedgerRowsBefore(ctx context.Context, table string, before time.Time, limit int) (int64, error) {
+	if limit <= 0 {
+		limit = 5000
+	}
+	if table != "spend_logs" && table != "audit_logs" {
+		return 0, fmt.Errorf("unsupported ledger table %q", table)
+	}
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("begin retention prune tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var locked bool
+	if err := tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock($1)`, ledgerRetentionAdvisoryLockKey).Scan(&locked); err != nil {
+		return 0, fmt.Errorf("acquire retention advisory lock: %w", err)
+	}
+	if !locked {
+		return 0, nil
+	}
+	q := fmt.Sprintf(`
+		DELETE FROM %s
+		WHERE id IN (
+			SELECT id FROM %s
+			WHERE created_at < $1
+			ORDER BY created_at ASC
+			LIMIT $2
+		)`, table, table)
+	tag, err := tx.Exec(ctx, q, before.UTC(), limit)
+	if err != nil {
+		return 0, fmt.Errorf("prune %s: %w", table, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, fmt.Errorf("commit retention prune %s: %w", table, err)
+	}
+	return tag.RowsAffected(), nil
 }

@@ -258,8 +258,15 @@ func (s *GatewayServer) handleAdminListA2AAgents(w http.ResponseWriter, r *http.
 		return
 	}
 
+	page, total, limit, offset, ok := applyListPagination(w, r, agents)
+	if !ok {
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"agents": agents,
+		"agents":        page,
+		listFieldTotal:  total,
+		listFieldLimit:  limit,
+		listFieldOffset: offset,
 	})
 }
 

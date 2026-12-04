@@ -11,6 +11,7 @@ import (
 
 	"github.com/goroute-ai/ai-gateway-go/internal/adapter/sse"
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
+	"github.com/goroute-ai/ai-gateway-go/internal/cache"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/finops"
 	"github.com/goroute-ai/ai-gateway-go/internal/logger"
@@ -187,7 +188,26 @@ func (s *GatewayServer) handleLegacyCompletions(w http.ResponseWriter, r *http.R
 	}
 
 	upstreamCtx := quotaSettlement.trackDispatch(r.Context())
-	resp, meta, err := s.reliability.ExecuteCompletion(upstreamCtx, idCtx, &req)
+	runUpstream := func() (*domain.CanonicalCompletionResponse, *router.ExecutionMeta, error) {
+		return s.reliability.ExecuteCompletion(upstreamCtx, idCtx, &req)
+	}
+	var resp *domain.CanonicalCompletionResponse
+	var meta *router.ExecutionMeta
+	coalesced := false
+	if cacheKey != "" {
+		type completionMissResult struct {
+			resp *domain.CanonicalCompletionResponse
+			meta *router.ExecutionMeta
+		}
+		got, shared, coalesceErr := cache.Coalesce(s.respCache, "cmpl:"+cacheKey, func() (completionMissResult, error) {
+			rr, mm, ee := runUpstream()
+			return completionMissResult{resp: rr, meta: mm}, ee
+		})
+		resp, meta, err = got.resp, got.meta, coalesceErr
+		coalesced = shared
+	} else {
+		resp, meta, err = runUpstream()
+	}
 	quotaSettlement.meta = meta
 	quotaSettlement.dispatchErr = err
 	if err != nil {
@@ -198,6 +218,44 @@ func (s *GatewayServer) handleLegacyCompletions(w http.ResponseWriter, r *http.R
 		domain.WriteHTTPError(w, err)
 		return
 	}
+	if coalesced && resp != nil {
+		for i := range resp.Choices {
+			var sanitizeErr error
+			resp.Choices[i].Text, sanitizeErr = s.sanitizeGuardrailText(r.Context(), idCtx.OrgID, resp.Choices[i].Text)
+			if sanitizeErr != nil {
+				quotaSettlement.actualTokensReconciled = true
+				releaseUsage(0, 0, -2)
+				domain.WriteHTTPError(w, sanitizeErr)
+				return
+			}
+		}
+		quotaSettlement.actualTokensReconciled = true
+		releaseUsage(0, 0, -2)
+		s.collector.Record(observability.RequestObservation{
+			Provider:   string(resp.Provider),
+			Model:      resp.Model,
+			StatusCode: http.StatusOK,
+			CacheHit:   true,
+		})
+		logger.SetInferenceMeta(r.Context(), logger.InferenceMeta{
+			Model:            resp.Model,
+			Provider:         string(resp.Provider),
+			PromptTokens:     resp.Usage.PromptTokens,
+			CompletionTokens: resp.Usage.CompletionTokens,
+			CostMicros:       0,
+			CacheHit:         true,
+		})
+		setCacheHitHeaders(w, cache.CacheHitTypeExact, 0)
+		w.Header().Set("X-Gateway-Provider", string(resp.Provider))
+		w.Header().Set("X-Gateway-Model", resp.Model)
+		w.Header().Set("X-Gateway-Cost-Micros", "0")
+		w.Header().Set("Content-Type", "application/json")
+		if !s.recordCacheHitSpendAudit(w, r, idCtx, "/v1/completions", domain.ModalityCompletion, origRequestedModel, reqID, traceID, resp.Provider, resp.Model, resp.Usage) {
+			return
+		}
+		_ = json.NewEncoder(w).Encode(resp)
+		return
+	}
 	for i := range resp.Choices {
 		resp.Choices[i].Text, err = s.sanitizeGuardrailText(r.Context(), idCtx.OrgID, resp.Choices[i].Text)
 		if err != nil {
@@ -205,10 +263,6 @@ func (s *GatewayServer) handleLegacyCompletions(w http.ResponseWriter, r *http.R
 			return
 		}
 	}
-	if cacheKey != "" {
-		s.respCache.SetCompletionWithMeta(r.Context(), cacheKey, idCtx.OrgID, resp, origRequestedModel)
-	}
-
 	var gm *domain.GlobalModel
 	var depID, depName string
 	var pricingVer int
@@ -282,6 +336,10 @@ func (s *GatewayServer) handleLegacyCompletions(w http.ResponseWriter, r *http.R
 		CreatedAt:               time.Now().UTC(),
 	}) {
 		return
+	}
+	// Publish only after durable spend persistence so unbilled completions are never cached.
+	if cacheKey != "" {
+		s.respCache.SetCompletionWithMeta(r.Context(), cacheKey, idCtx.OrgID, resp, origRequestedModel)
 	}
 	_ = json.NewEncoder(w).Encode(resp)
 

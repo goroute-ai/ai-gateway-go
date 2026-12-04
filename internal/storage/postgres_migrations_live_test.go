@@ -547,7 +547,7 @@ func TestPostgres_MigrationLifecycle_0001_to_0042(t *testing.T) {
 				SELECT 1 FROM information_schema.columns
 				WHERE table_schema = 'public' AND table_name = $1 AND column_name = $2
 			)`, tc.table, tc.col).Scan(&exists); err != nil || !exists {
-			t.Fatalf("expected column %s.%s after 0001..0035 (exists=%v, err=%v)", tc.table, tc.col, exists, err)
+			t.Fatalf("expected column %s.%s after 0001..0057 (exists=%v, err=%v)", tc.table, tc.col, exists, err)
 		}
 	}
 
@@ -557,7 +557,7 @@ func TestPostgres_MigrationLifecycle_0001_to_0042(t *testing.T) {
 			SELECT EXISTS (
 				SELECT 1 FROM pg_indexes WHERE schemaname = 'public' AND indexname = $1
 			)`, idx).Scan(&exists); err != nil || !exists {
-			t.Fatalf("expected index %s after 0001..0035 (exists=%v, err=%v)", idx, exists, err)
+			t.Fatalf("expected index %s after 0001..0057 (exists=%v, err=%v)", idx, exists, err)
 		}
 	}
 
@@ -574,8 +574,8 @@ func TestPostgres_MigrationLifecycle_0001_to_0042(t *testing.T) {
 		}
 	}
 	sort.Sort(sort.Reverse(sort.StringSlice(waveDowns)))
-	if len(waveDowns) != 35 {
-		t.Fatalf("expected 35 down migrations for 0022..0056 plus 0055, got %d: %v", len(waveDowns), waveDowns)
+	if len(waveDowns) != 36 {
+		t.Fatalf("expected 36 down migrations for 0022..0057, got %d: %v", len(waveDowns), waveDowns)
 	}
 	for _, tbl := range []string{"auth_invalidation_events", "auth_invalidation_cursors", "stream_accounting_sessions", "quota_recovery_operations"} {
 		var exists bool
@@ -640,9 +640,9 @@ func TestPostgres_MigrationLifecycle_0001_to_0042(t *testing.T) {
 		}
 	}
 
-	// Reapply 0022..0049 cleanly and verify idempotency.
+	// Reapply 0022..0057 cleanly and verify idempotency.
 	if err := RunMigrationsDir(ctx, pool, migrationsDir); err != nil {
-		t.Fatalf("RunMigrationsDir reapply 0022..0045 failed: %v", err)
+		t.Fatalf("RunMigrationsDir reapply 0022..0057 failed: %v", err)
 	}
 	if err := RunMigrationsDir(ctx, pool, migrationsDir); err != nil {
 		t.Fatalf("RunMigrationsDir second idempotent reapply failed: %v", err)

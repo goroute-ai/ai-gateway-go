@@ -1,6 +1,6 @@
 # GoRoute AI Gateway — Upgrade & Rollback Guide
 
-This guide covers safe zero-downtime upgrades, schema migration lifecycle (`55` ordered files numbered `0001`–`0056`; prefix `0009` unused), and rollback precautions for GoRoute AI Gateway **`v0.3.4`+**.
+This guide covers safe zero-downtime upgrades, schema migration lifecycle (`56` ordered forward migrations numbered `0001`–`0057`; prefix `0009` unused and `0002_add_platform_modules` is the sole legacy up-only irreversible pair), and rollback precautions for GoRoute AI Gateway **`v0.3.4`+**.
 
 > [!IMPORTANT]
 > Always back up your PostgreSQL database before running schema migrations, and upgrade gateway replicas in lockstep with schema migrations.
@@ -65,12 +65,45 @@ This guide covers safe zero-downtime upgrades, schema migration lifecycle (`55` 
     - `deployments/Dockerfile` base images are pinned to multi-arch OCI index digests (`golang:1.26-alpine@sha256:...` and `gcr.io/distroless/static-debian12:nonroot@sha256:...`), and the builder sets `GOTOOLCHAIN=local`/`CGO_ENABLED=0` so builds never fetch a live Go toolchain. Bump digests only through a reviewed dependency-update PR that resolves the new index digest with `docker buildx imagetools inspect <image>:<tag>`.
     - The new root `.dockerignore` keeps VCS metadata, `.env*` files, keys, `.tmp`/`.kilo`/`.agents`, `node_modules`, and top-level `bin/`/`dist/` out of the Docker build context while explicitly retaining `internal/ui/dist/` for `//go:embed`.
 
+12. **Enforced Agentic Tool-Loop Spend Caps (Issue #283)**
+    - `orchestrator.max_spend_micros` (`GATEWAY_ORCHESTRATOR_MAX_SPEND_MICROS`, default `0` = unlimited) is now enforced by the server-side MCP tool loop. When positive, the gateway accounts every LLM turn and every resolved MCP tool call in integer micro-dollars, aborts before dispatching a tool that would exceed the cap, and returns `429 orchestrator_spend_budget_exceeded`. Enabling the cap requires verified or custom pricing for the winning model; otherwise the loop fails closed with `503 orchestrator_pricing_unavailable` rather than charging zero. No migration is required.
+
+13. **Pricing Uniqueness, Ledger Retention & Bounded Summaries (Issue #259)**
+    - Migration `0057_pricing_uniqueness_and_ledger_indexes.up.sql` deduplicates any historical `(global_model_id, pricing_version)` rows deterministically, then adds `uq_model_pricing_history_model_version`, plus retention/range indexes on `spend_logs` and `audit_logs`. The down migration drops exactly those objects. No table rewrite or downtime is required beyond the one-time deduplication scan.
+    - `UpdateModelPricing` and `UpdateCatalogueModel` now lock the `global_models` row (`SELECT ... FOR UPDATE`) before incrementing `pricing_version`, so concurrent writers serialize instead of losing updates or creating duplicate history versions.
+    - Spend and audit retention are configurable: `finops.spend_log_retention_days` (default `90`), `audit.retention_days` (default `365`), and `finops.max_summary_window_days` (default `90`). Set a retention value to `0` to disable pruning for compliance environments that require indefinite retention. Pruning runs in bounded batches (at most `5000` rows per source per tick) under a PostgreSQL advisory lock, so replicas do not contend or generate unbounded WAL.
+    - `GET /admin/v1/spend/summary` now accepts optional RFC 3339 `start` and `end` query parameters. When omitted, it summarizes the last `30` days; ranges are clamped to `finops.max_summary_window_days`. This bounds previously unbounded all-time scans.
+    - Very large clusters that need cheaper mass deletion can replace batched pruning with declarative monthly range partitioning on `spend_logs(created_at)` and `audit_logs(created_at)` as an optional maintenance-window migration. The bundled batched pruner remains the default.
+
+14. **Bounded Rolling-24h Buckets, Post-Spend Cache Publication & Tool-Safe Semantic Cache (Issue #256)**
+    - Rolling-24h budget admission now sums at most 288 five-minute Redis Hash fields (`gw:dq:{org:<id>}:roll24h:v2:<scope>:buckets`) instead of scanning every spend event in the trailing window. Cold hydration from PostgreSQL uses `GROUP BY` on the same five-minute bucket, so at most 288 integer pairs are transferred. Legacy `gw:dq:{org:<id>}:r24h:<scope>` ZSET keys are no longer read and expire naturally; no migration or manual cleanup is required.
+    - The rolling window is now evaluated at five-minute bucket granularity. Spend ages out when its entire bucket leaves the 288-field window, so the effective retention can extend up to five minutes past the exact 24-hour boundary.
+    - Active priority-caller admission now counts per-priority-class ZSETs (`gw:cap:{org:<id>}:prio:active:<model>:<class>`) with `ZREMRANGEBYSCORE`/`ZCARD` instead of scanning every active caller; distinct class names are capped and overflow folds into `default`. Healthy Redis registrations no longer take the local fallback lock.
+    - Response cache publication on `/v1/chat/completions`, `/v1/embeddings`, `/v1/completions`, `/v1/responses`, and `/v1/messages` now occurs strictly after durable spend persistence succeeds. A `503` spend-persistence failure never leaves an unbilled response cached. Concurrent identical cold misses for the same principal are coalesced by singleflight; followers settle as `$0` cache hits.
+    - Semantic cache lookup and storage are disabled for tool-bearing requests and tool-call responses. Exact-match chat cache keys and semantic scope hashes now bind `ProjectID`, `UserID`, and `VirtualKeyID` in addition to `OrgID`/`TeamID`, so principals on the same team cannot cross-hit each other's entries. Expect a one-time cold warmup for chat cache entries after upgrading; no Redis index rebuild is required.
+
+### Rolling Upgrade Sequence (`0051`–`0057`)
+
+1. Back up PostgreSQL, then run `gateway migrate --dry-run` to verify checksums and pending migrations without applying them.
+2. Run `gateway migrate` before rolling new replicas. `0056_batch_job_leases` is strictly additive; `0057` performs a one-time deduplication scan before adding its unique constraint. `0051` locks `users` briefly for its duplicate-email preflight.
+3. Roll replicas with `server.drain_delay` configured so `/readyz` returns `503 server_draining` before listeners close. Old and new binaries remain compatible across the `0051`–`0057` rollout; replicas without a promoted KEK still report `503 kek_not_staged`.
+4. For batches, mount shared `ReadWriteMany` storage at `server.file_storage_dir` (or configure an object store) before enabling multi-replica workers. For PostgreSQL/Redis, finish TLS verification migration before removing the temporary insecure overrides.
+
+### Rollback Flag Sunset Schedule
+
+| Flag | Default | Permitted rollback use | Sunset |
+| --- | --- | --- | --- |
+| `batch.durable_workers` | `true` | Single-replica emergency only; never in HA. | Scheduled for removal in R3. |
+| `storage.allow_insecure_postgres_tls` | `false` | Temporary compatibility window while certificates are provisioned. | Remove after verified TLS rollout. |
+| `storage.allow_insecure_redis_tls` | `false` | Staged migration to `rediss://` / mTLS only. | Remove after verified TLS rollout. |
+| `cache.max_l1_entries` | — | Silent deprecated alias for `cache.max_entries`. | Migrate before the next major release. |
+
 ---
 
 ## Upgrading from `v0.3.3` to `v0.3.4`
 
 1. **No New Database Migrations**:
-   - Schema migrations remain at `47` ordered `*.up.sql` files numbered `0001`–`0048` (prefix `0009` is historically unused, so `SELECT COUNT(*) FROM schema_migrations` returns `47` with `MAX(filename) = 0048_model_pricing_history_modality.up.sql`).
+   - Schema migrations remain at `56` ordered `*.up.sql` files numbered `0001`–`0057` (prefix `0009` is historically unused and `0002_add_platform_modules` is the sole legacy up-only irreversible pair, so `SELECT COUNT(*) FROM schema_migrations` returns `56` with `MAX(filename) = 0057_pricing_uniqueness_and_ledger_indexes.up.sql`).
 2. **MCP Scalar Leaf DLP, `json.Number` Precision & Guardrail Telemetry Parity**:
    - MCP tool call/result guardrails (built-in `Engine` and external driver `Pipeline`) and all MCP transport decoders now use `dec.UseNumber()` so 64-bit integers (`> 2^53`, such as Snowflake or transaction IDs) never lose precision through `float64` rounding.
    - Unquoted JSON numeric leaves (such as Luhn-valid 16-digit PANs or numeric `blocked_patterns`) are now scanned across `block`, `audit`, and `redact` modes. In `redact` mode, matched numeric leaves are replaced with valid redacted JSON strings (e.g., `"[REDACTED_CARD]"`), while unmatched numbers remain exact JSON numeric literals.
@@ -87,7 +120,7 @@ This guide covers safe zero-downtime upgrades, schema migration lifecycle (`55` 
 ## Upgrading from `v0.3.2` to `v0.3.3`
 
 1. **No New Database Migrations (Embedded SQL Fallback)**:
-   - Schema migrations remain at `0001`–`0048`.
+   - Schema migrations remain at `0001`–`0057` (`0009` unused; `0002` is up-only legacy).
    - `migrations/embed.go` now embeds all `migrations/*.up.sql` files into `migrations.UpFS`. Both `gateway.WithPostgres(dsn)` and the standalone `ai-gateway` binary (`-migrate-only` and startup) automatically fall back to `migrations.UpFS` when no on-disk `migrations/` directory exists, and fail fast if migrations cannot be applied.
 2. **Exact-Match & Semantic Cache Multi-Tenant Isolation**:
    - Exact-match response cache keys now unconditionally include `TeamID` (closing cross-team cache sharing on direct model aliases) and bind the caller's effective model allowlist (`allowedModelScope`) in both exact and semantic cache scopes across `/v1/chat/completions`, `/v1/messages`, and `/v1/responses`.
@@ -122,7 +155,7 @@ This guide covers safe zero-downtime upgrades, schema migration lifecycle (`55` 
 ## Upgrading from `v0.3.1` to `v0.3.2`
 
 1. **No New Database Migrations**:
-   - Schema migrations remain at `0001`–`0048`. If upgrading directly from `v0.3.0`, follow the `v0.3.0` to `v0.3.1` migration runbook below (`0046`–`0048`) first.
+   - Schema migrations remain at `0001`–`0057` (`0009` unused; `0002` is up-only legacy). If upgrading directly from `v0.3.0`, follow the `v0.3.0` to `v0.3.1` migration runbook below (`0046`–`0048`) first.
 2. **Embedded Go SDK (`pkg/gateway`) Security Hardening Changes**:
    - **`Client.WithKey(virtualKey)` Privilege Isolation**: Derived clients created with `WithKey` clear any inherited `masterKey` and receive `403` on `/admin/v1/*` routes. Use `Client.WithAdminKey(adminKey)` only when intentionally creating a privileged admin client, and `Client.AdminKey()` to read the root client's admin credential.
    - **Ephemeral Default Embedded `MasterAdminKey`**: Embedded `gateway.New()` generates a 256-bit `crypto/rand` ephemeral key (`sk-gw-admin-<hex>`) by default instead of activating `"sk-gw-master-admin-default-key-change-me"`. Retrieve it via `gw.AdminKey()`, or pin an explicit key with `WithMasterAdminKey(...)`, `GATEWAY_MASTER_ADMIN_KEY`, or `WithConfigFile(...)`.
@@ -219,7 +252,7 @@ This guide covers safe zero-downtime upgrades, schema migration lifecycle (`55` 
    - When `storage.rds_iam.enabled: true`, every PostgreSQL connection candidate must verify the server certificate. Use `sslmode=verify-full` or `verify-ca`. The gateway rejects unverified TLS or plaintext fallback before dialing.
 7. **Authorization Parity & Hardening (Migration `0041_authorization_parity`)**:
    - **Mandatory `allowed_routing_tags` & `allowed_deployments` Filtering**: Non-empty `allowed_routing_tags` on a Virtual Key, Project, or Team now unconditionally prune candidate deployments in `FilterPipeline` even when a request omits routing tag headers (returning `403 deployment_restricted` when no active deployments qualify). Explicit `allowed_deployments` allowlists intersect across Key, Project, and Team scopes.
-   - **Unconditional Direct `/mcp` `ToolPolicy` & Positive Tool Allowlists**: Stored `ToolPolicy` rules (`input_policy: blocked`) are now enforced automatically on direct `/mcp`, `/mcp/{serverSlug}`, `/mcp/toolsets/{slug}`, and progressive discovery (`tools/list` hides blocked tools; `tools/call` blocks them with `403 violated_tool_policy`) without requiring a separate `GuardrailBinding`. Keys, Projects, and Teams also support 3-state `allowed_mcp_tools` and `allowed_mcp_toolsets`.
+   - **Direct `/mcp` Tool Allowlists**: Keys, Projects, and Teams support 3-state `allowed_mcp_servers`, `allowed_mcp_tools`, and `allowed_mcp_toolsets`, enforced on direct `/mcp`, `/mcp/{serverSlug}`, `/mcp/toolsets/{slug}`, and progressive discovery (`tools/list` hides denied tools; `tools/call` returns `403 mcp_tool_restricted`). The legacy `tool_policies` table was dropped in `0044_simplify_guardrails`.
    - **Unified Access Groups & SSO Group-to-Role Sync**: Access Groups (`/admin/v1/access-groups` and `/admin/v1/model-access-groups`) and `AccessGroupRule` now grant `allowed_mcp_servers`, `allowed_mcp_tools`, and `allowed_a2a_agents` alongside models. SSO providers and OIDC issuers support `claim_mapping.groups`, `group_role_mappings`, `group_team_mappings`, `role_mapping_strategy`, and opt-in `sync_roles_on_login: true` (revoking stale sessions on role change/demotion).
    - **Custom Post-Auth Authorization & Audit SIEM Sink**: Embedded SDK callers can attach `gateway.WithCustomAuthorizer`; standalone deployments can configure `auth.external_authorizer` (`webhook` or `opa`, fail-closed by default) and `audit.siem_webhook` (async HMAC-signed batch export), both strictly guarded by `internal/security/network`. All A2A endpoints (`SendMessage`, `GetTask`, `ListTasks`, `CancelTask`, `SubscribeTask`) enforce both A2A RBAC and `CustomAuthorizer`, and MCP/A2A admin mutations record redacted `before`/`after` audit diffs.
    - **Least-Privilege `viewer` Separation, `X-Gateway-Client-App`, and Deterministic Org-Policy `403`s**: `role: "viewer"` is now restricted to Data Plane and Self-Service routes by default (`org_viewer` remains the dedicated org-scoped Control Plane read-only auditor role; set `auth.allow_viewer_control_plane_read: true` only if legacy `viewer` Control Plane reads are required). `allowed_client_apps` is enforced via `X-Gateway-Client-App` (fallback `X-Client-App`), requiring the header (`403 client_app_required`) whenever an explicit non-wildcard allowlist is configured or `auth.require_client_app_header: true`. When an organization provider subscription or model availability policy disables all active deployments in a group, routing now returns deterministic `403 provider_not_subscribed` / `403 model_disabled_by_org_policy` instead of `503 all_deployments_unavailable`.
@@ -227,11 +260,11 @@ This guide covers safe zero-downtime upgrades, schema migration lifecycle (`55` 
    - **Clean Single-Backend Config (`cache.type`)**: Dual-tier L1+L2 response caching with Redis Lua epochs, `router.cache_aware_routing`, and `v0.1` raw SSE chunk-array stream caching have been removed. Configure one backend per deployment via `cache.type`: `"local"` (default), `"redis"`, or `"redis-semantic"`. Legacy `cache.max_l1_entries` remains supported as a silent deprecated YAML alias for `cache.max_entries`.
    - **Embeddings Excluded by Default**: `cache.excluded_call_types` defaults to `["embedding"]` so batched embeddings cannot evict shared Redis rate-limit or budget keys. Set `cache.excluded_call_types: []` (and optionally a dedicated `cache.redis_addr` + `cache.redis_tls: true`) to opt in.
    - **Redis 8+ for Semantic Vector Search**: `cache.type: "redis-semantic"` requires Redis 8+ (or Redis Stack with RediSearch). If you change `cache.semantic.embedding_model` to a model with a different vector dimension, rotate `cache.semantic.index_name` or run `FT.DROPINDEX <index_name> DD` (GoRoute detects dimension mismatches via `FT.INFO` and logs an actionable error instead of corrupting the index).
-   - **OpenTelemetry (OTLP/HTTP) Only & Pure Dot-Separated Metrics (`v0.1` LTS)**: Prometheus `/metrics` scraping, `deployments/prometheus/prometheus.yml`, and legacy `gw_*` / `gateway_*_total` metric names have been removed. GoRoute `v0.1` LTS supports **pure OpenTelemetry OTLP/HTTP only** for telemetry export — emitting **Traces**, **Metrics**, and opt-in post-scrub **Logs** (`otel:` config block, honoring standard `OTEL_*` and `GATEWAY_OTEL_*` env vars; legacy `tracing:` YAML remains a silent deprecated alias). All metrics use standard OpenTelemetry dot-separated names (`gen_ai.client.operation.duration`, `gen_ai.client.token.usage`, `gen_ai.server.time_to_first_token`, `gateway.cache.hits`, `gateway.cache.misses`, `gateway.cache.semantic_hits`, `gateway.cache.errors`, `gateway.cache.entries`, `gateway.cache.evictions`, `gateway.redis.circuit_breaker.state`, `gateway.routing.signal_degraded`, etc.). Connect any external observability platform on top of OTLP/HTTP directly or via an OpenTelemetry Collector. `GET /admin/v1/observability/metrics` remains available strictly for the embedded Operator Web UI.
+   - **OpenTelemetry (OTLP/HTTP) Only & Pure Dot-Separated Metrics (`v0.3.x`)**: Prometheus `/metrics` scraping, `deployments/prometheus/prometheus.yml`, and legacy `gw_*` / `gateway_*_total` metric names have been removed. GoRoute `v0.3.x` supports **pure OpenTelemetry OTLP/HTTP only** for telemetry export — emitting **Traces**, **Metrics**, and opt-in post-scrub **Logs** (`otel:` config block, honoring standard `OTEL_*` and `GATEWAY_OTEL_*` env vars; legacy `tracing:` YAML remains a silent deprecated alias). All metrics use standard OpenTelemetry dot-separated names (`gen_ai.client.operation.duration`, `gen_ai.client.token.usage`, `gen_ai.server.time_to_first_token`, `gateway.cache.hits`, `gateway.cache.misses`, `gateway.cache.semantic_hits`, `gateway.cache.errors`, `gateway.cache.entries`, `gateway.cache.evictions`, `gateway.redis.circuit_breaker.state`, `gateway.routing.signal_degraded`, etc.). Connect any external observability platform on top of OTLP/HTTP directly or via an OpenTelemetry Collector. `GET /admin/v1/observability/metrics` remains available strictly for the embedded Operator Web UI.
 
 ---
 
-## 2. Database Migrations (`0022`–`0048`)
+## 2. Database Migrations (`0022`–`0057`)
 
 Run migrations with the `-migrate-only` flag before rolling gateway pods:
 
@@ -268,6 +301,15 @@ ai-gateway -config /etc/goroute/config.yaml -migrate-only
 | `0046_seed_openai_moderation_models` | Idempotently seeds `openai/omni-moderation-latest` and `openai/text-moderation-latest` at attested `0 µ$` pricing (`ON CONFLICT (id) DO NOTHING`). |
 | `0047_kek_state` | Creates singleton `kek_state` table (`id = 1`) persisting the authoritative master KEK SHA-256 fingerprint and rotation version across multi-replica pods. |
 | `0048_model_pricing_history_modality` | Adds modality cost columns (`image_cost_micros_base`, `image_cost_micros_hd`, `audio_stt_cost_micros_per_second`, `audio_tts_cost_micros_per_1k_chars`) to `model_pricing_history`. |
+| `0049_auth_invalidation_events` | Creates `auth_invalidation_events` and per-replica `auth_invalidation_cursors` so security mutations replay durably after Redis outage, Pub/Sub disconnect, or restart. |
+| `0050_stream_accounting_sessions` | Creates `stream_accounting_sessions` to persist `request_started` before streaming content and recover abandoned streams as `abandoned`. |
+| `0051_identity_tenant_and_mcp_hardening` | Enforces tenant-scoped uniqueness for user email and JWT key mapping tuples, and adds per-server MCP client header allowlists. |
+| `0052_quota_reservation_recovery` | Creates `quota_recovery_operations` so interrupted quota admission compensation can be recovered after restart. |
+| `0053_finops_integrity` | Widens spend ledger identifiers to `TEXT` (metadata-only) and adds exactly-once stream settlement bookkeeping. |
+| `0054_outbox_capacity_gauges` | Creates `outbox_capacity_gauges` for O(1) durable spend-outbox capacity admission instead of scanning the outbox. |
+| `0055_audit_siem_outbox` | Creates the durable, leased `audit_siem_outbox` table used as the crash-safe external SIEM delivery queue. |
+| `0056_batch_job_leases` | Adds `lease_owner`, `lease_until`, `attempt_count`, `checkpoint_line`, and `last_error` to `batches` plus a partial claim index. |
+| `0057_pricing_uniqueness_and_ledger_indexes` | Deduplicates `(global_model_id, pricing_version)` and adds `uq_model_pricing_history_model_version`, plus retention/range indexes on `spend_logs` and `audit_logs`. |
 
 > [!IMPORTANT]
 > **Security Hardening Default Changes (`0045`):**
@@ -393,3 +435,20 @@ organizations, descriptors, and agents remain strictly enforced.
 3. **Startup and dynamic provisioning are atomic**:
    - Bootstrap seed failures now fail startup instead of continuing with partial configuration.
    - Dynamic `provider/model` provisioning persists the catalogue entry, tenant model group, and deployment in one transaction, so concurrent requests converge on a single `-auto` deployment.
+
+---
+
+## 9. Bounded Admin Pagination & Contract Parity (Issue #253)
+
+1. **Bounded list responses**:
+   - Admin list endpoints and `GET /v1/files` now accept `limit` and `offset` query parameters. When `limit` is omitted the default page size is `100`; values above `1000` are clamped to `1000`.
+   - A non-positive or non-numeric `limit`, or a negative or non-numeric `offset`, returns HTTP `400 invalid_pagination` instead of executing an unbounded query.
+   - Responses include `data` plus `total`, `limit`, and `offset` metadata. Clients that previously assumed a full collection in one response must page through results.
+2. **PostgreSQL scan bounds**:
+   - List queries now apply a hard server-side row cap so an omitted page size can never scan an entire tenant table. The storage projections remain unchanged; only the number of rows returned per page is bounded.
+3. **Tri-state allowlists on the SDK wire**:
+   - `pkg/gateway` create requests now omit neither empty allowlists nor nil allowlists: `[]string{}` always encodes as `[]` (Deny All), while `nil` encodes as `null` (Inherit). This closes a `json:",omitempty"` drift that previously turned Deny All into Inherit.
+4. **Newly documented contract surface**:
+   - `GET /v1/goroute/mcp/registry` is now part of `docs/openapi/gateway.openapi.yaml`, and `POST /v1/self/keys/{keyID}/rotate` documents its optional `grace_period_sec` / `grace_period_seconds` request body.
+5. **Fail-fast capability checks**:
+   - Starting with `rate_limit.quota_recovery_mode: all` now requires durable quota-recovery and budget-reset-epoch storage. Enabling the audit SIEM webhook requires a repository that can bound the durable outbox. Startup fails with an explicit error instead of silently degrading the feature.

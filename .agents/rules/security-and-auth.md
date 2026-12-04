@@ -12,7 +12,7 @@ description: "Security boundaries, OIDC-only federation, RBAC tri-state allowlis
   - Production startup (`ENV=production` or `GATEWAY_ENV=production`) must reject default admin/encryption keys, weak `< 32`-byte `auth.session_secret`, missing `audience` on `auth.oidc_issuers[]`, wildcard/HTTP CORS origins, and global `allow_private_networks` / `allow_insecure_http` / `allow_loopback_http`.
 - **Tri-State Allowlists & Fail-Closed Authorization**:
   - Preserve tri-state JSON allowlist semantics (`null` = Inherit vs `[]` = Deny All) using `optionalStringSlice` and explicit JSON tags **without `,omitempty`** on `IdentityContext`, `Team`, `Project`, and `VirtualKey`.
-  - Keep `ExternalAuthorizer` (`auth.external_authorizer` / `WithCustomAuthorizer`), `team_admin` role-hierarchy boundaries, `allowed_routing_tags` / `allowed_deployments` filtering, and direct `/mcp` `ToolPolicy` checks fail-closed.
+  - Keep `ExternalAuthorizer` (`auth.external_authorizer` / `WithCustomAuthorizer`), `team_admin` role-hierarchy boundaries, `allowed_routing_tags` / `allowed_deployments` filtering, and direct `/mcp` 3-state `allowed_mcp_servers` / `allowed_mcp_tools` / `allowed_mcp_toolsets` checks fail-closed.
 - **Egress SSRF, BaseURL & Media Isolation**:
   - Validate admin credential `BaseURL` inputs and adapter `ListModels` targets via `adapter.ValidateAndResolveBaseURL`.
   - Keep private-network preflight probes restricted to `platform_admin`.

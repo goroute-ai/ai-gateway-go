@@ -15,4 +15,4 @@ These repository-wide invariants apply to every change in `goroute-ai/ai-gateway
    - A2A protobufs (`internal/a2a/pb/*`) → regenerate via `docs/specs/a2a/v1.0/generate.go`.
    - Embedded Web UI (`internal/ui/dist/*`) → rebuild and sync with `make ui-build`.
 6. **Secret & Repo Hygiene**: Never commit real or realistic API keys, tokens, or credentials—even in tests (construct synthetic fixtures dynamically to pass `.gitleaks.toml`).
-7. **Honest Verification Reporting**: Always state exact commands executed and explicitly note any integration suites skipped due to unavailable services (PostgreSQL, Redis, Docker, Playwright). Never run `make release-check` blindly on a dirty worktree (it runs `gofmt -w`).
+7. **Honest Verification Reporting**: Always state exact commands executed and explicitly note any integration suites skipped due to unavailable services (PostgreSQL, Redis, Docker, Playwright). Do not run `make release-check` blindly on a dirty worktree: it requires live services, runs the strict E2E suite, and performs a read-only formatting check.

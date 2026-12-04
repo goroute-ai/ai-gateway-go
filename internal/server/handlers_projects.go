@@ -277,7 +277,11 @@ func (s *GatewayServer) handleAdminListProjects(w http.ResponseWriter, r *http.R
 	if projects == nil {
 		projects = []*domain.Project{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"data": projects})
+	page, total, limit, offset, ok := applyListPagination(w, r, projects)
+	if !ok {
+		return
+	}
+	writePaginatedList(w, page, total, limit, offset)
 }
 
 func (s *GatewayServer) handleAdminUpdateProject(w http.ResponseWriter, r *http.Request) {
@@ -821,7 +825,11 @@ func (s *GatewayServer) handleAdminListTeamMembers(w http.ResponseWriter, r *htt
 	if members == nil {
 		members = []*domain.TeamMembership{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"data": members})
+	page, total, limit, offset, ok := applyListPagination(w, r, members)
+	if !ok {
+		return
+	}
+	writePaginatedList(w, page, total, limit, offset)
 }
 
 func (s *GatewayServer) handleAdminDeleteTeamMember(w http.ResponseWriter, r *http.Request) {

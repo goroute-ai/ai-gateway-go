@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
+import AxeBuilder from '@axe-core/playwright';
 
 const BASE_URL = process.env.UI_E2E_BASE_URL;
 const ADMIN_KEY = process.env.UI_E2E_ADMIN_KEY;
@@ -41,6 +42,32 @@ function modalByTitle(page, titleText) {
     .locator('div.fixed.inset-0')
     .filter({ has: page.locator('h3', { hasText: titleText }) })
     .first();
+}
+
+async function assertNoSeriousA11y(page, label) {
+  const results = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
+    .analyze();
+  const severe = results.violations.filter(
+    (violation) => violation.impact === 'serious' || violation.impact === 'critical'
+  );
+  assert.deepEqual(
+    severe.map((violation) => ({
+      id: violation.id,
+      impact: violation.impact,
+      nodes: violation.nodes.map((node) => node.target.join(' ')),
+    })),
+    [],
+    `serious/critical axe violations on ${label}`
+  );
+}
+
+function sseFrame(payload) {
+  return `data: ${JSON.stringify(payload)}\n\n`;
+}
+
+function toolDelta(toolCalls) {
+  return sseFrame({ choices: [{ delta: { tool_calls: toolCalls } }] });
 }
 
 async function run() {
@@ -156,6 +183,7 @@ async function run() {
       'LoginView must not render password input in OIDC-only mode'
     );
     await page.getByRole('button', { name: /Continue with Corporate OIDC/i }).waitFor({ state: 'visible' });
+    await assertNoSeriousA11y(page, 'LoginView');
 
     // Check 2: Full Browser OIDC Authorization Code + PKCE Flow (platform_admin)
     const callbackRespPromise = page.waitForResponse(
@@ -185,6 +213,7 @@ async function run() {
     await page.locator('aside').getByText('GoRoute v0.3.4', { exact: true }).waitFor({ state: 'visible' });
     const loginHeadingCountAfterReload = await page.getByRole('heading', { name: 'Control Plane Sign In' }).count();
     assert.equal(loginHeadingCountAfterReload, 0, 'reload with HttpOnly cookie must keep session authenticated');
+    await assertNoSeriousA11y(page, 'authenticated overview shell');
 
     // Switch Header org selector to our freshly provisioned test org
     const orgSelect = page.locator('header select');
@@ -561,6 +590,66 @@ async function run() {
     await page.getByLabel('MCP Tool Execution').waitFor({ state: 'visible' });
     await page.getByLabel('Seed').fill('42');
     await page.getByLabel('Semantic Similarity').fill('0.90');
+
+    // Check 5d-stream: mock SSE stream assembles split/parallel tool calls and stays accessible
+    const sseHandler = async (route) => {
+      const request = route.request();
+      const postData = request.postData() || '';
+      if (request.method() !== 'POST' || !postData.includes('"stream":true')) {
+        await route.continue();
+        return;
+      }
+      const body = [
+        toolDelta([
+          {
+            index: 0,
+            id: 'call_0',
+            type: 'function',
+            function: { name: 'get_weather', arguments: '{"city":' },
+          },
+        ]),
+        toolDelta([
+          {
+            index: 1,
+            id: 'call_1',
+            type: 'function',
+            function: { name: 'get_time', arguments: '{"tz":' },
+          },
+        ]),
+        toolDelta([{ index: 0, function: { arguments: '"Paris"}' } }]),
+        toolDelta([{ index: 1, function: { arguments: '"UTC"}' } }]),
+        'data: [DONE]\n\n',
+      ].join('');
+      await route.fulfill({
+        status: 200,
+        headers: {
+          'content-type': 'text/event-stream',
+          'cache-control': 'no-cache',
+        },
+        body,
+      });
+    };
+    await page.route('**/v1/chat/completions', sseHandler);
+
+    await page.getByRole('button', { name: 'Stream SSE' }).click();
+    await page.getByLabel('Virtual key').fill('sk-gw-ui-e2e-playground');
+    await page.getByLabel('Chat message').fill('weather and time');
+    await page.getByRole('button', { name: 'Send' }).click();
+    await page.getByText('Tool Invocation Delta:').waitFor({ state: 'visible' });
+    await page.getByText(/get_weather/).first().waitFor({ state: 'visible' });
+    await page.getByText(/get_time/).first().waitFor({ state: 'visible' });
+    const playgroundText = await page.locator('main').innerText();
+    assert(playgroundText.includes('Paris'), `expected assembled weather arguments, got: ${playgroundText}`);
+    assert(playgroundText.includes('UTC'), `expected assembled time arguments, got: ${playgroundText}`);
+
+    await assertNoSeriousA11y(page, 'Playground streaming tool calls');
+    await page.getByRole('button', { name: /Export Code/i }).click();
+    const exportDialog = page.getByRole('dialog', { name: 'Export Inference Request Code' });
+    await exportDialog.waitFor({ state: 'visible' });
+    await assertNoSeriousA11y(page, 'Export Code modal');
+    await page.getByRole('button', { name: 'Close dialog' }).click();
+    assert.equal(await page.getByRole('dialog', { name: 'Export Inference Request Code' }).count(), 0);
+    await page.unroute('**/v1/chat/completions', sseHandler);
 
     await page.locator('aside button', { hasText: 'FinOps & Spend' }).click();
     await page.getByRole('button', { name: 'Cache Hits', exact: true }).click();

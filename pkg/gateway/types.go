@@ -167,8 +167,8 @@ type VirtualKeyRequest struct {
 	RPMLimit              int               `json:"rpm_limit,omitempty"`
 	TPMLimit              int               `json:"tpm_limit,omitempty"`
 	MaxConcurrentRequests int               `json:"max_concurrent_requests,omitempty"`
-	AllowedModels         []string          `json:"allowed_models,omitempty"`
-	AllowedEndpoints      []string          `json:"allowed_endpoints,omitempty"`
+	AllowedModels         []string          `json:"allowed_models"`
+	AllowedEndpoints      []string          `json:"allowed_endpoints"`
 	AllowedMCPServers     []string          `json:"allowed_mcp_servers"`
 	AllowedMCPTools       []string          `json:"allowed_mcp_tools"`
 	AllowedMCPToolsets    []string          `json:"allowed_mcp_toolsets"`
@@ -830,7 +830,7 @@ type TeamCreateRequest struct {
 	RPMLimit                 int      `json:"rpm_limit,omitempty"`
 	TPMLimit                 int      `json:"tpm_limit,omitempty"`
 	MaxConcurrentRequests    int      `json:"max_concurrent_requests,omitempty"`
-	AllowedModels            []string `json:"allowed_models,omitempty"`
+	AllowedModels            []string `json:"allowed_models"`
 	AllowedMCPServers        []string `json:"allowed_mcp_servers"`
 	AllowedA2AAgents         []string `json:"allowed_a2a_agents"`
 	AllowedClientApps        []string `json:"allowed_client_apps"`
@@ -968,7 +968,7 @@ type EndUserUpsertRequest struct {
 	OTPMLimit         int               `json:"otpm_limit,omitempty"`
 	TPDLimit          int64             `json:"tpd_limit,omitempty"`
 	MaxConcurrent     int               `json:"max_concurrent,omitempty"`
-	AllowedModels     []string          `json:"allowed_models,omitempty"`
+	AllowedModels     []string          `json:"allowed_models"`
 	IsActive          *bool             `json:"is_active,omitempty"`
 	IsBlocked         *bool             `json:"is_blocked,omitempty"`
 	Metadata          map[string]string `json:"metadata,omitempty"`

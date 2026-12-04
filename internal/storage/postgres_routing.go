@@ -134,7 +134,7 @@ func (p *PostgresRepository) ListProviderCredentials(ctx context.Context, orgID 
 	if p.pool == nil {
 		return p.mem.ListProviderCredentials(ctx, orgID)
 	}
-	const q = `SELECT ` + providerCredentialSelectCols + ` FROM provider_credentials WHERE ($1 = '' OR org_id = $1) ORDER BY name ASC`
+	const q = `SELECT ` + providerCredentialSelectCols + ` FROM provider_credentials WHERE ($1 = '' OR org_id = $1) ORDER BY name ASC LIMIT 1001`
 	rows, err := p.pool.Query(ctx, q, orgID)
 	if err != nil {
 		return nil, err
@@ -326,7 +326,7 @@ func (p *PostgresRepository) ListModelGroups(ctx context.Context, orgID string) 
 	if p.pool == nil {
 		return p.mem.ListModelGroups(ctx, orgID)
 	}
-	const q = `SELECT ` + modelGroupSelectCols + ` FROM model_groups WHERE ($1 = '' OR org_id = $1) ORDER BY alias ASC`
+	const q = `SELECT ` + modelGroupSelectCols + ` FROM model_groups WHERE ($1 = '' OR org_id = $1) ORDER BY alias ASC LIMIT 1001`
 	rows, err := p.pool.Query(ctx, q, orgID)
 	if err != nil {
 		return nil, err
@@ -584,7 +584,8 @@ func (p *PostgresRepository) loadAndHydrateDeployments(ctx context.Context, q st
 		var d domain.Deployment
 		var status string
 		if err := rows.Scan(&d.ID, &d.ModelGroupID, &d.GlobalModelID, &d.CredentialID, &d.DeploymentName, &d.Region, &d.Weight, &d.RPMCapacity, &d.TPMCapacity, &d.ITPMCapacity, &d.OTPMCapacity, &d.MaxParallelRequests, &d.TimeoutMs, &d.Priority, &status, &d.Tags, &d.MaxBudgetMicros, &d.BudgetResetPeriod); err != nil {
-			continue
+			rows.Close()
+			return nil, fmt.Errorf("scan deployment row: %w", err)
 		}
 		if d.Tags == nil {
 			d.Tags = []string{}
@@ -616,10 +617,14 @@ func (p *PostgresRepository) loadAndHydrateDeployments(ctx context.Context, q st
 	}
 
 	if len(credIDs) > 0 {
-		_ = p.hydrateProviderCredentials(ctx, credIDs)
+		if err := p.hydrateProviderCredentials(ctx, credIDs); err != nil {
+			return nil, fmt.Errorf("hydrate deployment credentials: %w", err)
+		}
 	}
 	if len(modelIDs) > 0 {
-		_ = p.hydrateGlobalModels(ctx, modelIDs)
+		if err := p.hydrateGlobalModels(ctx, modelIDs); err != nil {
+			return nil, fmt.Errorf("hydrate deployment global models: %w", err)
+		}
 	}
 	for _, d := range deps {
 		if d.CredentialID != "" {
@@ -632,7 +637,9 @@ func (p *PostgresRepository) loadAndHydrateDeployments(ctx context.Context, q st
 				d.GlobalModel = gm
 			}
 		}
-		_ = p.mem.CreateDeployment(ctx, d)
+		if err := p.mem.CreateDeployment(ctx, d); err != nil {
+			return nil, fmt.Errorf("project deployment %q: %w", d.ID, err)
+		}
 	}
 	return deps, nil
 }
@@ -641,7 +648,7 @@ func (p *PostgresRepository) ListDeploymentsByGroup(ctx context.Context, groupID
 	if p.pool == nil {
 		return p.mem.ListDeploymentsByGroup(ctx, groupID)
 	}
-	const q = `SELECT ` + deploymentSelectCols + ` FROM model_deployments WHERE model_group_id = $1`
+	const q = `SELECT ` + deploymentSelectCols + ` FROM model_deployments WHERE model_group_id = $1 LIMIT 1001`
 	return p.loadAndHydrateDeployments(ctx, q, groupID)
 }
 
@@ -649,7 +656,7 @@ func (p *PostgresRepository) ListAllDeployments(ctx context.Context) ([]*domain.
 	if p.pool == nil {
 		return p.mem.ListAllDeployments(ctx)
 	}
-	const q = `SELECT ` + deploymentSelectCols + ` FROM model_deployments`
+	const q = `SELECT ` + deploymentSelectCols + ` FROM model_deployments LIMIT 1001`
 	return p.loadAndHydrateDeployments(ctx, q)
 }
 

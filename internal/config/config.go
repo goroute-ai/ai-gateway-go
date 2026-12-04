@@ -23,27 +23,28 @@ import (
 
 // Config holds the complete runtime configuration for the Enterprise AI Gateway.
 type Config struct {
-	Server     ServerConfig     `yaml:"server"`
-	Logging    LogConfig        `yaml:"logging"`
-	OTel       OTelConfig       `yaml:"otel"`
-	Tracing    TracingConfig    `yaml:"tracing,omitempty"` // Deprecated YAML alias for otel
-	Health     HealthConfig     `yaml:"health,omitempty"`
-	Security   SecurityConfig   `yaml:"security"`
-	Storage    StorageConfig    `yaml:"storage"`
-	Auth       AuthConfig       `yaml:"auth"`
-	Audit      AuditConfig      `yaml:"audit,omitempty"`
-	Router     RouterConfig     `yaml:"router"`
-	RateLimit  RateLimitConfig  `yaml:"rate_limit"`
-	FinOps     FinOpsConfig     `yaml:"finops"`
-	Batch      BatchConfig      `yaml:"batch,omitempty"`
-	Discovery  DiscoveryConfig  `yaml:"discovery"`
-	Cache      CacheConfig      `yaml:"cache"`
-	Guardrails GuardrailsConfig `yaml:"guardrails"`
-	MCP        MCPConfig        `yaml:"mcp"`
-	A2A        A2AConfig        `yaml:"a2a"`
-	Realtime   RealtimeConfig   `yaml:"realtime,omitempty"`
-	Providers  ProvidersConfig  `yaml:"providers"`
-	ModelList  []ModelListEntry `yaml:"model_list"`
+	Server       ServerConfig       `yaml:"server"`
+	Logging      LogConfig          `yaml:"logging"`
+	OTel         OTelConfig         `yaml:"otel"`
+	Tracing      TracingConfig      `yaml:"tracing,omitempty"` // Deprecated YAML alias for otel
+	Health       HealthConfig       `yaml:"health,omitempty"`
+	Security     SecurityConfig     `yaml:"security"`
+	Storage      StorageConfig      `yaml:"storage"`
+	Auth         AuthConfig         `yaml:"auth"`
+	Audit        AuditConfig        `yaml:"audit,omitempty"`
+	Router       RouterConfig       `yaml:"router"`
+	RateLimit    RateLimitConfig    `yaml:"rate_limit"`
+	FinOps       FinOpsConfig       `yaml:"finops"`
+	Batch        BatchConfig        `yaml:"batch,omitempty"`
+	Discovery    DiscoveryConfig    `yaml:"discovery"`
+	Cache        CacheConfig        `yaml:"cache"`
+	Guardrails   GuardrailsConfig   `yaml:"guardrails"`
+	MCP          MCPConfig          `yaml:"mcp"`
+	A2A          A2AConfig          `yaml:"a2a"`
+	Realtime     RealtimeConfig     `yaml:"realtime,omitempty"`
+	Orchestrator OrchestratorConfig `yaml:"orchestrator,omitempty"`
+	Providers    ProvidersConfig    `yaml:"providers"`
+	ModelList    []ModelListEntry   `yaml:"model_list"`
 
 	// Legacy top-level compatibility blocks retained for pkg/gateway/sdk.go and
 	// older SDK configurations that predate storage.*. They are mapped into
@@ -414,6 +415,11 @@ type RealtimeConfig struct {
 	PingInterval       time.Duration `yaml:"ping_interval" json:"ping_interval"`
 }
 
+// OrchestratorConfig bounds the server-side multi-turn MCP tool orchestration loop.
+type OrchestratorConfig struct {
+	MaxSpendMicros int64 `yaml:"max_spend_micros" json:"max_spend_micros"` // 0 = unlimited
+}
+
 // RDSIAMConfig configures AWS RDS IAM database authentication (ambient cloud IAM remains opt-in).
 type RDSIAMConfig struct {
 	Enabled         bool   `yaml:"enabled"`
@@ -586,9 +592,10 @@ type ExternalAuthorizerConfig struct {
 	HMACSecret string        `yaml:"hmac_secret,omitempty"` // Optional secret for X-GoRoute-Signature-256 (supports os.environ/...)
 }
 
-// AuditConfig configures administrative audit logging and optional SIEM export.
+// AuditConfig configures administrative audit logging, retention, and optional SIEM export.
 type AuditConfig struct {
-	SIEMWebhook AuditSIEMWebhookConfig `yaml:"siem_webhook,omitempty"`
+	RetentionDays int                    `yaml:"retention_days,omitempty"` // 0 disables pruning
+	SIEMWebhook   AuditSIEMWebhookConfig `yaml:"siem_webhook,omitempty"`
 }
 
 // AuditSIEMWebhookConfig configures async batched SIEM webhook delivery for audit records.
@@ -682,6 +689,7 @@ type RouterConfig struct {
 	EnableMidStreamContinuation    bool                    `yaml:"enable_mid_stream_continuation" json:"enable_mid_stream_continuation"`
 	MaxStreamContinuations         int                     `yaml:"max_stream_continuations" json:"max_stream_continuations"`
 	HealthStalenessThreshold       time.Duration           `yaml:"health_staleness_threshold" json:"health_staleness_threshold"`
+	RoutingSnapshotTTL             time.Duration           `yaml:"routing_snapshot_ttl,omitempty" json:"routing_snapshot_ttl,omitempty"`
 	StrictCapacityFiltering        bool                    `yaml:"strict_capacity_filtering" json:"strict_capacity_filtering"`
 	ProviderBudgets                map[string]int64        `yaml:"provider_budgets,omitempty" json:"provider_budgets,omitempty"`
 	SessionAffinityTTL             time.Duration           `yaml:"session_affinity_ttl" json:"session_affinity_ttl"`
@@ -785,6 +793,8 @@ type FinOpsConfig struct {
 	SoftBudgetCooldownSec     int           `yaml:"soft_budget_cooldown_sec,omitempty"`
 	BudgetExceededThrottlePct float64       `yaml:"budget_exceeded_throttle_pct,omitempty"`
 	AttestedZeroCostAdmission string        `yaml:"attested_zero_cost_admission,omitempty"` // "allow" (default) or "deny"
+	SpendLogRetentionDays     int           `yaml:"spend_log_retention_days,omitempty"`     // 0 disables pruning
+	MaxSummaryWindowDays      int           `yaml:"max_summary_window_days,omitempty"`
 }
 
 // BatchConfig configures durable leased asynchronous batch workers (issue #250).
@@ -873,6 +883,9 @@ func Default() *Config {
 			WriteTimeout:       10 * time.Second,
 			PingInterval:       30 * time.Second,
 		},
+		Orchestrator: OrchestratorConfig{
+			MaxSpendMicros: 0,
+		},
 		Logging: LogConfig{
 			Level:     "info",
 			Format:    "text",
@@ -919,6 +932,7 @@ func Default() *Config {
 			MaxStreamContinuations:         1,
 			SessionAffinityTTL:             30 * time.Minute,
 			SessionAffinityRepinOnFailover: true,
+			RoutingSnapshotTTL:             10 * time.Second,
 			MaxHedgeConcurrency:            2,
 			LatencyTolerancePct:            0.10,
 			MaxHonoredRetryAfter:           60 * time.Second,
@@ -940,6 +954,9 @@ func Default() *Config {
 			QuotaRecoveryMode:   "multi_stage",
 			RedisTimeout:        50 * time.Millisecond,
 		},
+		Audit: AuditConfig{
+			RetentionDays: 365,
+		},
 		FinOps: FinOpsConfig{
 			ChannelBufferSize:         16384,
 			BatchSize:                 250,
@@ -948,6 +965,8 @@ func Default() *Config {
 			SoftBudgetCooldownSec:     3600,
 			BudgetExceededThrottlePct: 0.10,
 			AttestedZeroCostAdmission: "allow",
+			SpendLogRetentionDays:     90,
+			MaxSummaryWindowDays:      90,
 		},
 		Batch: BatchConfig{
 			DurableWorkers:      true,
@@ -1301,6 +1320,7 @@ func (c *Config) applyServerAndStorageEnvOverrides() {
 	c.envDuration("GATEWAY_REALTIME_IDLE_TIMEOUT", &c.Realtime.IdleTimeout)
 	c.envDuration("GATEWAY_REALTIME_WRITE_TIMEOUT", &c.Realtime.WriteTimeout)
 	c.envDuration("GATEWAY_REALTIME_PING_INTERVAL", &c.Realtime.PingInterval)
+	c.envInt64("GATEWAY_ORCHESTRATOR_MAX_SPEND_MICROS", &c.Orchestrator.MaxSpendMicros)
 	c.envBool("GATEWAY_BATCH_DURABLE_WORKERS", &c.Batch.DurableWorkers)
 	c.envInt("GATEWAY_BATCH_WORKER_COUNT", &c.Batch.WorkerCount)
 	c.envInt("GATEWAY_BATCH_MAX_CONCURRENT_PER_ORG", &c.Batch.MaxConcurrentPerOrg)
@@ -1429,7 +1449,8 @@ func (c *Config) applyObservabilityAndHealthEnvOverrides() {
 	c.envBool("GATEWAY_OTEL_LOGS_ENABLED", &c.OTel.Logs.Enabled)
 	envTrimStr("GATEWAY_OTEL_LOGS_ENDPOINT", &c.OTel.Logs.Endpoint)
 
-	// Audit SIEM webhook env overrides.
+	// Audit retention and SIEM webhook env overrides.
+	c.envInt("GATEWAY_AUDIT_RETENTION_DAYS", &c.Audit.RetentionDays)
 	c.envBool("GATEWAY_AUDIT_SIEM_ENABLED", &c.Audit.SIEMWebhook.Enabled)
 	envTrimStr("GATEWAY_AUDIT_SIEM_URL", &c.Audit.SIEMWebhook.URL)
 	envStr("GATEWAY_AUDIT_SIEM_SECRET", &c.Audit.SIEMWebhook.Secret)
@@ -1496,6 +1517,7 @@ func (c *Config) applyRouterEnvOverrides() {
 	c.envBool("GATEWAY_ROUTER_ENABLE_MID_STREAM_CONTINUATION", &c.Router.EnableMidStreamContinuation)
 	c.envInt("GATEWAY_ROUTER_MAX_STREAM_CONTINUATIONS", &c.Router.MaxStreamContinuations)
 	c.envDuration("GATEWAY_ROUTER_HEALTH_STALENESS_THRESHOLD", &c.Router.HealthStalenessThreshold)
+	c.envDuration("GATEWAY_ROUTER_ROUTING_SNAPSHOT_TTL", &c.Router.RoutingSnapshotTTL)
 	c.envBool("GATEWAY_ROUTER_STRICT_CAPACITY_FILTERING", &c.Router.StrictCapacityFiltering)
 	c.envDuration("GATEWAY_ROUTER_SESSION_AFFINITY_TTL", &c.Router.SessionAffinityTTL)
 	c.envBool("GATEWAY_ROUTER_SESSION_AFFINITY_REPIN_ON_FAILOVER", &c.Router.SessionAffinityRepinOnFailover)
@@ -1557,6 +1579,8 @@ func (c *Config) applyFinOpsAndProtocolEnvOverrides() {
 	c.envInt("GATEWAY_FINOPS_SOFT_BUDGET_COOLDOWN_SEC", &c.FinOps.SoftBudgetCooldownSec)
 	c.envFloat("GATEWAY_FINOPS_BUDGET_EXCEEDED_THROTTLE_PCT", &c.FinOps.BudgetExceededThrottlePct)
 	envTrimStr("GATEWAY_FINOPS_ATTESTED_ZERO_COST_ADMISSION", &c.FinOps.AttestedZeroCostAdmission)
+	c.envInt("GATEWAY_FINOPS_SPEND_LOG_RETENTION_DAYS", &c.FinOps.SpendLogRetentionDays)
+	c.envInt("GATEWAY_FINOPS_MAX_SUMMARY_WINDOW_DAYS", &c.FinOps.MaxSummaryWindowDays)
 	c.envBool("GATEWAY_SECURITY_SSRF_ALLOW_PRIVATE", &c.Security.Network.OutboundSSRF.AllowPrivateNetworks)
 	if v := os.Getenv("GATEWAY_SECURITY_SSRF_ALLOWED_PRIVATE_CIDRS"); v != "" {
 		if cidrs := splitTrimCSV(v); len(cidrs) > 0 {
@@ -1652,6 +1676,14 @@ func (c *Config) validateRedisSecurity() error {
 	return nil
 }
 
+// validateOrchestrator rejects invalid tool-loop spend caps.
+func (c *Config) validateOrchestrator() error {
+	if c.Orchestrator.MaxSpendMicros < 0 {
+		return fmt.Errorf("invalid orchestrator.max_spend_micros: %d (must be >= 0)", c.Orchestrator.MaxSpendMicros)
+	}
+	return nil
+}
+
 // validateBatch normalizes durable batch worker defaults and enforces the
 // multi-replica shared-storage requirement for durable leased workers.
 func (c *Config) validateBatch() error {
@@ -1710,6 +1742,7 @@ func (c *Config) Validate() error {
 		c.validateNetworkSecurity,
 		c.validateMCPAndA2A,
 		c.validateGuardrails,
+		c.validateOrchestrator,
 	}
 	for _, fn := range validators {
 		if err := fn(); err != nil {
@@ -1860,6 +1893,9 @@ func (c *Config) validateRouterAndModelList() error {
 	if c.Router.HealthStalenessThreshold < 0 {
 		return fmt.Errorf("invalid router.health_staleness_threshold: %s", c.Router.HealthStalenessThreshold)
 	}
+	if c.Router.RoutingSnapshotTTL < 0 {
+		return fmt.Errorf("invalid router.routing_snapshot_ttl: %s", c.Router.RoutingSnapshotTTL)
+	}
 	if c.Router.SessionAffinityTTL < 0 {
 		return fmt.Errorf("invalid router.session_affinity_ttl: %s", c.Router.SessionAffinityTTL)
 	}
@@ -1957,6 +1993,18 @@ func (c *Config) validateFinOpsAndTracing() error {
 		c.FinOps.AttestedZeroCostAdmission = zeroCostMode
 	default:
 		return fmt.Errorf("invalid finops.attested_zero_cost_admission %q: must be allow or deny", c.FinOps.AttestedZeroCostAdmission)
+	}
+	if c.FinOps.SpendLogRetentionDays < 0 {
+		return fmt.Errorf("invalid finops.spend_log_retention_days: %d (must be >= 0; 0 disables pruning)", c.FinOps.SpendLogRetentionDays)
+	}
+	if c.FinOps.MaxSummaryWindowDays < 0 {
+		return fmt.Errorf("invalid finops.max_summary_window_days: %d (must be >= 0)", c.FinOps.MaxSummaryWindowDays)
+	}
+	if c.FinOps.MaxSummaryWindowDays == 0 {
+		c.FinOps.MaxSummaryWindowDays = 90
+	}
+	if c.Audit.RetentionDays < 0 {
+		return fmt.Errorf("invalid audit.retention_days: %d (must be >= 0; 0 disables pruning)", c.Audit.RetentionDays)
 	}
 
 	// Merge silent deprecated `tracing:` YAML alias into `otel:` when `otel:` fields are unset.

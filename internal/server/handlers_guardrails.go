@@ -753,7 +753,11 @@ func (s *GatewayServer) handleAdminListGuardrailDefinitions(w http.ResponseWrite
 	for _, d := range defs {
 		out = append(out, toGuardrailDefinitionDTO(d))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"data": out})
+	page, total, limit, offset, ok := applyListPagination(w, r, out)
+	if !ok {
+		return
+	}
+	writePaginatedList(w, page, total, limit, offset)
 }
 
 func (s *GatewayServer) handleAdminGetGuardrailDefinition(w http.ResponseWriter, r *http.Request) {

@@ -17,18 +17,17 @@ go vet ./...
 
 echo "==> [3/6] Validating OpenAPI & 5-release MCP contracts (make specgen)..."
 make specgen
-
-echo "==> [4/6] Checking embedded Operator Web UI dist parity & bundle budget..."
-if [ -d "web/dist" ]; then
-  make ui-check-dist
-  node web/scripts/check-budget.mjs
-else
-  echo "    Skipping web/dist budget check (web/dist not built locally; internal/ui/dist verified via go test ./internal/ui/...)"
+if ! git diff --exit-code -- internal/openapi internal/mcp/spec; then
+  echo "❌ Generated OpenAPI/MCP artifacts are stale; run 'make specgen' and commit the regenerated files."
+  exit 1
 fi
 
+echo "==> [4/6] Checking embedded Operator Web UI dist parity & bundle budget..."
+make ui-check-dist
+
 echo "==> [5/6] Compiling gateway and goroute CLI binaries..."
-go build -o /dev/null ./cmd/gateway
-go build -o /dev/null ./cmd/goroute
+CGO_ENABLED=0 go build -trimpath -o /dev/null ./cmd/gateway
+CGO_ENABLED=0 go build -trimpath -o /dev/null ./cmd/goroute
 
 echo "==> [6/6] Running unit & guardrail test suites with -race..."
 go test -race -count=1 ./internal/... ./pkg/... ./cmd/... ./tests/guardrails/...

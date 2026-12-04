@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -209,7 +210,7 @@ func TestLiveStack_Rolling24hRecoveryAndDualNodeConcurrency(t *testing.T) {
 	}
 
 	// Wait for the outbox worker to persist the t0 call into PostgreSQL spend_logs, then delete
-	// ONLY the rolling spend sorted set and verify admission reloads persisted spend and still rejects.
+	// ONLY the rolling spend buckets and verify admission reloads persisted spend and still rejects.
 	var settledEntry domain.RollingSpendEntry
 	flushDeadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(flushDeadline) {
@@ -223,35 +224,43 @@ func TestLiveStack_Rolling24hRecoveryAndDualNodeConcurrency(t *testing.T) {
 	if settledEntry.ID == "" {
 		t.Fatal("outbox did not persist the admitted charge")
 	}
-	settledMember := fmt.Sprintf("%s:%d", settledEntry.ID, settledEntry.AmountMicros)
-	var spendKey string
 	if _, err := redisFabric.Execute(func(rdb redis.UniversalClient) (any, error) {
-		keyPattern := fmt.Sprintf("gw:dq:{org:%s}:r24h:key:%s:*", orgID, vk.ID)
+		keyPattern := fmt.Sprintf("gw:dq:{org:%s}:roll24h:v2:key:%s:*:buckets", orgID, vk.ID)
 		rKeys, err := rdb.Keys(ctx, keyPattern).Result()
 		if err != nil || len(rKeys) == 0 {
-			return nil, fmt.Errorf("expected rolling spend ZSET matching %s, got %v (err=%v)", keyPattern, rKeys, err)
+			return nil, fmt.Errorf("expected rolling spend buckets matching %s, got %v (err=%w)", keyPattern, rKeys, err)
 		}
-		spendKey = rKeys[0]
-		if err := rdb.ZScore(ctx, spendKey, settledMember).Err(); err != nil {
-			return nil, fmt.Errorf("Redis and PostgreSQL must share the admitted charge ID: %w", err)
+		var total int64
+		for _, key := range rKeys {
+			vals, err := rdb.HGetAll(ctx, key).Result()
+			if err != nil {
+				return nil, fmt.Errorf("read rolling buckets %s: %w", key, err)
+			}
+			for field, rawAmt := range vals {
+				if field == "__init__" {
+					continue
+				}
+				amt, err := strconv.ParseInt(rawAmt, 10, 64)
+				if err != nil {
+					return nil, fmt.Errorf("parse rolling bucket %s=%s: %w", field, rawAmt, err)
+				}
+				total += amt
+			}
+		}
+		if total != 150_000 {
+			return nil, fmt.Errorf("expected rolling buckets to total 150000, got %d", total)
 		}
 		return rdb.Del(ctx, rKeys...).Result()
 	}); err != nil {
-		t.Fatalf("delete only rolling ZSET: %v", err)
+		t.Fatalf("delete only rolling buckets: %v", err)
 	}
 	if got := callChat(ts1.URL, vk.RawKey); got != http.StatusTooManyRequests {
-		t.Fatalf("expected 429 after deleting only rolling spend ZSET (reload from Postgres), got %d", got)
+		t.Fatalf("expected 429 after deleting only rolling buckets (reload from Postgres), got %d", got)
 	}
 
-	// Model a settlement recreating the sorted set before recovery. The same
-	// charge now exists in both stores and must consume the budget only once.
-	if err := redisFabric.Client().ZAdd(ctx, spendKey, redis.Z{Score: float64(settledEntry.TimestampMs), Member: settledMember}).Err(); err != nil {
-		t.Fatalf("restore overlapping Redis settlement: %v", err)
-	}
-
-	// At t0 + 4h: charge 1 (t0-20h) has aged out (100,000 active out of 150,000).
-	// Room for 1 more 50,000-micro request, then next request rejects.
-	setClock(t0.Add(4 * time.Hour))
+	// At t0 + 4h + 5m: charge 1 (t0-20h) has aged out. The extra five minutes
+	// accounts for the documented five-minute bucket granularity.
+	setClock(t0.Add(4*time.Hour + 5*time.Minute))
 	if got := callChat(ts1.URL, vk.RawKey); got != http.StatusOK {
 		t.Fatalf("expected 200 at +4h after first charge expired, got %d", got)
 	}
@@ -259,8 +268,9 @@ func TestLiveStack_Rolling24hRecoveryAndDualNodeConcurrency(t *testing.T) {
 		t.Fatalf("expected 429 after filling freed +4h capacity, got %d", got)
 	}
 
-	// At t0 + 14h: charge 2 (t0-10h) has aged out (100,000 active: t0 req + t0+4h req).
-	setClock(t0.Add(14 * time.Hour))
+	// At t0 + 14h + 5m: charge 2 (t0-10h) has aged out. Bucket granularity
+	// extends retention by up to five minutes, so allow the extra bucket.
+	setClock(t0.Add(14*time.Hour + 5*time.Minute))
 	if got := callChat(ts2.URL, vk.RawKey); got != http.StatusOK {
 		t.Fatalf("expected 200 at +14h after second charge expired, got %d", got)
 	}

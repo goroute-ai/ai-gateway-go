@@ -167,7 +167,7 @@ func (p *PostgresRepository) ListOrganizations(ctx context.Context) ([]*domain.O
 	if p.pool == nil {
 		return p.mem.ListOrganizations(ctx)
 	}
-	const q = `SELECT ` + orgSelectCols + ` FROM organizations ORDER BY name ASC`
+	const q = `SELECT ` + orgSelectCols + ` FROM organizations ORDER BY name ASC LIMIT 1001`
 	rows, err := p.pool.Query(ctx, q)
 	if err != nil {
 		return nil, err
@@ -469,7 +469,7 @@ func (p *PostgresRepository) GetTeamByName(ctx context.Context, orgID, name stri
 }
 
 func (p *PostgresRepository) ListTeams(ctx context.Context, orgID string) ([]*domain.Team, error) {
-	const q = `SELECT ` + teamSelectCols + ` FROM teams WHERE org_id = $1 ORDER BY created_at ASC`
+	const q = `SELECT ` + teamSelectCols + ` FROM teams WHERE org_id = $1 ORDER BY created_at ASC LIMIT 1001`
 	rows, err := p.pool.Query(ctx, q, orgID)
 	if err != nil {
 		return nil, err
@@ -641,7 +641,7 @@ func (p *PostgresRepository) ListTeamMemberships(ctx context.Context, orgID, tea
 	if len(conds) > 0 {
 		q += ` WHERE ` + strings.Join(conds, " AND ")
 	}
-	q += ` ORDER BY created_at ASC, id ASC`
+	q += ` ORDER BY created_at ASC, id ASC LIMIT 1001`
 
 	rows, err := p.pool.Query(ctx, q, args...)
 	if err != nil {
@@ -1347,7 +1347,7 @@ func (p *PostgresRepository) ListProjects(ctx context.Context, orgID, teamID str
 	if len(conds) > 0 {
 		q += ` WHERE ` + strings.Join(conds, " AND ")
 	}
-	q += ` ORDER BY created_at ASC, id ASC`
+	q += ` ORDER BY created_at ASC, id ASC LIMIT 1001`
 
 	rows, err := p.pool.Query(ctx, q, args...)
 	if err != nil {
@@ -1620,7 +1620,7 @@ func (p *PostgresRepository) ListUsers(ctx context.Context, orgID string) ([]*do
 	if p.pool == nil {
 		return p.mem.ListUsers(ctx, orgID)
 	}
-	rows, err := p.pool.Query(ctx, `SELECT `+userSelectCols+` FROM users WHERE org_id = $1 ORDER BY created_at ASC`, orgID)
+	rows, err := p.pool.Query(ctx, `SELECT `+userSelectCols+` FROM users WHERE org_id = $1 ORDER BY created_at ASC LIMIT 1001`, orgID)
 	if err != nil {
 		return nil, fmt.Errorf("list users: %w", err)
 	}
@@ -1908,9 +1908,9 @@ func (p *PostgresRepository) ListJWTKeyMappings(ctx context.Context, orgID strin
 		err  error
 	)
 	if orgID != "" {
-		rows, err = p.pool.Query(ctx, `SELECT `+jwtKeyMappingSelectCols+` FROM jwt_key_mappings WHERE org_id = $1 ORDER BY created_at ASC, id ASC`, orgID)
+		rows, err = p.pool.Query(ctx, `SELECT `+jwtKeyMappingSelectCols+` FROM jwt_key_mappings WHERE org_id = $1 ORDER BY created_at ASC, id ASC LIMIT 1001`, orgID)
 	} else {
-		rows, err = p.pool.Query(ctx, `SELECT `+jwtKeyMappingSelectCols+` FROM jwt_key_mappings ORDER BY created_at ASC, id ASC`)
+		rows, err = p.pool.Query(ctx, `SELECT `+jwtKeyMappingSelectCols+` FROM jwt_key_mappings ORDER BY created_at ASC, id ASC LIMIT 1001`)
 	}
 	if err != nil {
 		return nil, err

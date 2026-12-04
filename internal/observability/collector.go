@@ -37,20 +37,27 @@ func (w *slidingWindow) add(val int64) {
 	w.nextIdx = (w.nextIdx + 1) % maxWindowSamples
 }
 
-func (w *slidingWindow) stats() (avg float64, p50, p95, p99 int64) {
+func (w *slidingWindow) snapshotSamples() []int64 {
 	if w.count == 0 || len(w.samples) == 0 {
+		return nil
+	}
+	return slices.Clone(w.samples)
+}
+
+// statsFromSamples computes average and percentiles from a caller-owned sample
+// slice. It sorts the slice in place; callers must pass an isolated copy.
+func statsFromSamples(samples []int64) (avg float64, p50, p95, p99 int64) {
+	if len(samples) == 0 {
 		return 0, 0, 0, 0
 	}
 	var winSum int64
-	sorted := make([]int64, len(w.samples))
-	for i, v := range w.samples {
-		sorted[i] = v
+	for _, v := range samples {
 		winSum += v
 	}
-	slices.Sort(sorted)
-	n := len(sorted)
+	slices.Sort(samples)
+	n := len(samples)
 	avg = float64(winSum) / float64(n)
-	p50 = sorted[(n*50)/100]
+	p50 = samples[(n*50)/100]
 	p95Idx := (n * 95) / 100
 	if p95Idx >= n {
 		p95Idx = n - 1
@@ -59,7 +66,7 @@ func (w *slidingWindow) stats() (avg float64, p50, p95, p99 int64) {
 	if p99Idx >= n {
 		p99Idx = n - 1
 	}
-	return avg, p50, sorted[p95Idx], sorted[p99Idx]
+	return avg, p50, samples[p95Idx], samples[p99Idx]
 }
 
 // ProviderTelemetry summarizes latency, TTFT, error rate, and spend for an upstream provider.
@@ -334,6 +341,17 @@ func (c *Collector) RecordSpendOutboxPoisonQuarantined() {
 	c.mu.Unlock()
 	if inst != nil {
 		inst.RecordSpendOutboxPoisonQuarantined(context.Background())
+	}
+}
+
+// RecordOrchestratorBudgetExceeded increments the orchestrator budget-exceeded
+// counter with the provided reason label.
+func (c *Collector) RecordOrchestratorBudgetExceeded(reason string) {
+	if c == nil {
+		return
+	}
+	if inst := c.Instruments(); inst != nil {
+		inst.RecordOrchestratorBudgetExceeded(context.Background(), reason)
 	}
 }
 
@@ -698,35 +716,137 @@ func (c *Collector) RecordDeploymentAttempt(depID, depName, provider, model stri
 }
 
 // Snapshot computes the full operational telemetry snapshot for the Operator Web UI.
+type providerSnapshot struct {
+	name        string
+	totalReqs   int64
+	errors      int64
+	tokens      int64
+	costMicros  int64
+	latencyHist []int64
+	ttftHist    []int64
+}
+
+type deploymentSnapshot struct {
+	id          string
+	name        string
+	provider    string
+	model       string
+	totalReqs   int64
+	errors      int64
+	latencyHist []int64
+	ttftHist    []int64
+}
+
 func (c *Collector) Snapshot() TelemetrySnapshot {
 	c.mu.RLock()
 
-	avgLat, p50Lat, p95Lat, p99Lat := c.globalLatency.stats()
-	avgTTFT, _, p95TTFT, _ := c.globalTTFT.stats()
-	avgRoute, _, p95Route, _ := c.routingMicros.stats()
+	globalLatency := c.globalLatency.snapshotSamples()
+	globalTTFT := c.globalTTFT.snapshotSamples()
+	routingMicros := c.routingMicros.snapshotSamples()
 
-	var errRate, fbRate float64
-	if c.totalRequests > 0 {
-		errRate = float64(c.totalErrors) / float64(c.totalRequests)
-		fbRate = float64(c.totalFallbacks) / float64(c.totalRequests)
+	totalRequests := c.totalRequests
+	totalErrors := c.totalErrors
+	totalFallbacks := c.totalFallbacks
+	totalRetries := c.totalRetries
+	cacheHits := c.cacheHits
+	cacheMisses := c.cacheMisses
+	rateLimitRejections := c.rateLimitRejections
+	guardrailBlocks := c.guardrailBlocks
+	guardrailRedactions := c.guardrailRedactions
+	spendRedisDrift := c.spendRedisDrift
+	poisonQuarantined := c.poisonQuarantined
+	routingSignalDegraded := c.routingSignalDegraded
+	streamRequests := c.streamRequests
+	streamErrors := c.streamErrors
+	streamDurationSum := c.streamDuration.sum
+	streamDurationCount := c.streamDuration.count
+	streamTTFTSum := c.streamTTFT.sum
+	streamTTFTCount := c.streamTTFT.count
+
+	providers := make([]providerSnapshot, 0, len(c.providers))
+	for name, p := range c.providers {
+		providers = append(providers, providerSnapshot{
+			name:        name,
+			totalReqs:   p.totalReqs,
+			errors:      p.errors,
+			tokens:      p.tokens,
+			costMicros:  p.costMicros,
+			latencyHist: p.latencyHist.snapshotSamples(),
+			ttftHist:    p.ttftHist.snapshotSamples(),
+		})
 	}
 
-	provMap := make(map[string]ProviderTelemetry, len(c.providers))
+	deployments := make([]deploymentSnapshot, 0, len(c.deployments))
+	for id, d := range c.deployments {
+		deployments = append(deployments, deploymentSnapshot{
+			id:          id,
+			name:        d.name,
+			provider:    d.provider,
+			model:       d.model,
+			totalReqs:   d.totalReqs,
+			errors:      d.errors,
+			latencyHist: d.latencyHist.snapshotSamples(),
+			ttftHist:    d.ttftHist.snapshotSamples(),
+		})
+	}
+
+	guardrailList := make([]GuardrailMetricSummary, 0, len(c.guardrails))
+	for _, g := range c.guardrails {
+		decCopy := make(map[string]int64, len(g.decisionCounts))
+		maps.Copy(decCopy, g.decisionCounts)
+		bucketsCopy := make([]int64, len(g.buckets))
+		copy(bucketsCopy, g.buckets)
+		guardrailList = append(guardrailList, GuardrailMetricSummary{
+			Guardrail:        g.guardrail,
+			Hook:             g.hook,
+			Evaluations:      g.evaluations,
+			Errors:           g.errors,
+			DecisionCounts:   decCopy,
+			DurationSumMs:    g.durationSumMs,
+			DurationCount:    g.durationCount,
+			HistogramBuckets: bucketsCopy,
+		})
+	}
+
+	cbState := c.redisCBState
+	cbProvider := c.redisCBStateProvider
+	cacheProvider := c.cacheMetricsProvider
+	cacheTelemetryProvider := c.cacheTelemetryProvider
+	outboxProvider := c.finopsOutboxProvider
+	siemProvider := c.auditSIEMProvider
+	siemOutboxProvider := c.auditSIEMOutboxProvider
+	siemWriteErrors := c.auditSIEMWriteErrors
+	otelStatusProvider := c.otelStatusProvider
+	c.mu.RUnlock()
+
+	// All sorting, percentile calculation, aggregation, and struct assembly run
+	// outside the lock so hot-path Record/RecordStream writers are not blocked.
+	avgLat, p50Lat, p95Lat, p99Lat := statsFromSamples(globalLatency)
+	avgTTFT, _, p95TTFT, _ := statsFromSamples(globalTTFT)
+	avgRoute, _, p95Route, _ := statsFromSamples(routingMicros)
+
+	var errRate, fbRate float64
+	if totalRequests > 0 {
+		errRate = float64(totalErrors) / float64(totalRequests)
+		fbRate = float64(totalFallbacks) / float64(totalRequests)
+	}
+
+	provMap := make(map[string]ProviderTelemetry, len(providers))
 	var slowestProv string
 	var maxProvLat float64
-	for name, p := range c.providers {
-		pAvgLat, pP50, pP95, pP99 := p.latencyHist.stats()
-		pAvgTTFT, _, pP95TTFT, _ := p.ttftHist.stats()
+	for _, p := range providers {
+		pAvgLat, pP50, pP95, pP99 := statsFromSamples(p.latencyHist)
+		pAvgTTFT, _, pP95TTFT, _ := statsFromSamples(p.ttftHist)
 		var pErrRate float64
 		if p.totalReqs > 0 {
 			pErrRate = float64(p.errors) / float64(p.totalReqs)
 		}
 		if pAvgLat > maxProvLat {
 			maxProvLat = pAvgLat
-			slowestProv = name
+			slowestProv = p.name
 		}
-		provMap[name] = ProviderTelemetry{
-			Provider:        name,
+		provMap[p.name] = ProviderTelemetry{
+			Provider:        p.name,
 			TotalRequests:   p.totalReqs,
 			ErrorCount:      p.errors,
 			ErrorRate:       pErrRate,
@@ -741,12 +861,12 @@ func (c *Collector) Snapshot() TelemetrySnapshot {
 		}
 	}
 
-	depMap := make(map[string]DeploymentTelemetry, len(c.deployments))
+	depMap := make(map[string]DeploymentTelemetry, len(deployments))
 	var highestFailDep string
 	var maxFailRate float64
-	for id, d := range c.deployments {
-		dAvgLat, _, dP95, _ := d.latencyHist.stats()
-		dAvgTTFT, _, _, _ := d.ttftHist.stats()
+	for _, d := range deployments {
+		dAvgLat, _, dP95, _ := statsFromSamples(d.latencyHist)
+		dAvgTTFT, _, _, _ := statsFromSamples(d.ttftHist)
 		var dErrRate float64
 		if d.totalReqs > 0 {
 			dErrRate = float64(d.errors) / float64(d.totalReqs)
@@ -755,11 +875,11 @@ func (c *Collector) Snapshot() TelemetrySnapshot {
 			maxFailRate = dErrRate
 			highestFailDep = d.name
 			if highestFailDep == "" {
-				highestFailDep = id
+				highestFailDep = d.id
 			}
 		}
-		depMap[id] = DeploymentTelemetry{
-			DeploymentID:   id,
+		depMap[d.id] = DeploymentTelemetry{
+			DeploymentID:   d.id,
 			DeploymentName: d.name,
 			Provider:       d.provider,
 			Model:          d.model,
@@ -772,25 +892,10 @@ func (c *Collector) Snapshot() TelemetrySnapshot {
 		}
 	}
 
-	guardrailList := make([]GuardrailMetricSummary, 0, len(c.guardrails))
-	for _, g := range c.guardrails {
-		decCopy := make(map[string]int64, len(g.decisionCounts))
-		maps.Copy(decCopy, g.decisionCounts)
-		bucketsCopy := make([]int64, len(g.buckets))
-		copy(bucketsCopy, g.buckets)
-		boundsCopy := make([]int64, len(guardrailLatencyBoundsMs))
-		copy(boundsCopy, guardrailLatencyBoundsMs)
-		guardrailList = append(guardrailList, GuardrailMetricSummary{
-			Guardrail:        g.guardrail,
-			Hook:             g.hook,
-			Evaluations:      g.evaluations,
-			Errors:           g.errors,
-			DecisionCounts:   decCopy,
-			DurationSumMs:    g.durationSumMs,
-			DurationCount:    g.durationCount,
-			HistogramBuckets: bucketsCopy,
-			HistogramBoundMs: boundsCopy,
-		})
+	boundsCopy := make([]int64, len(guardrailLatencyBoundsMs))
+	copy(boundsCopy, guardrailLatencyBoundsMs)
+	for i := range guardrailList {
+		guardrailList[i].HistogramBoundMs = boundsCopy
 	}
 	sort.Slice(guardrailList, func(i, j int) bool {
 		if guardrailList[i].Guardrail != guardrailList[j].Guardrail {
@@ -799,18 +904,6 @@ func (c *Collector) Snapshot() TelemetrySnapshot {
 		return guardrailList[i].Hook < guardrailList[j].Hook
 	})
 
-	cbState := c.redisCBState
-	cbProvider := c.redisCBStateProvider
-	cacheProvider := c.cacheMetricsProvider
-	cacheTelemetryProvider := c.cacheTelemetryProvider
-	outboxProvider := c.finopsOutboxProvider
-	siemProvider := c.auditSIEMProvider
-	siemOutboxProvider := c.auditSIEMOutboxProvider
-	siemWriteErrors := c.auditSIEMWriteErrors
-	otelStatusProvider := c.otelStatusProvider
-
-	cacheHits := c.cacheHits
-	cacheMisses := c.cacheMisses
 	cacheHitRate := 0.0
 	if totalCache := cacheHits + cacheMisses; totalCache > 0 {
 		cacheHitRate = float64(cacheHits) / float64(totalCache)
@@ -818,8 +911,8 @@ func (c *Collector) Snapshot() TelemetrySnapshot {
 
 	snap := TelemetrySnapshot{
 		GeneratedAt:                time.Now().UTC(),
-		TotalRequests:              c.totalRequests,
-		TotalErrors:                c.totalErrors,
+		TotalRequests:              totalRequests,
+		TotalErrors:                totalErrors,
 		GlobalErrorRate:            errRate,
 		AvgLatencyMs:               avgLat,
 		P50LatencyMs:               p50Lat,
@@ -829,32 +922,31 @@ func (c *Collector) Snapshot() TelemetrySnapshot {
 		P95TTFTMs:                  p95TTFT,
 		AvgRoutingOverheadMicros:   avgRoute,
 		P95RoutingOverheadMicros:   p95Route,
-		TotalFallbacks:             c.totalFallbacks,
+		TotalFallbacks:             totalFallbacks,
 		FallbackRate:               fbRate,
-		TotalRetries:               c.totalRetries,
+		TotalRetries:               totalRetries,
 		CacheHits:                  cacheHits,
 		CacheMisses:                cacheMisses,
 		CacheHitRate:               cacheHitRate,
-		RateLimitRejections:        c.rateLimitRejections,
-		GuardrailBlocks:            c.guardrailBlocks,
-		GuardrailRedactions:        c.guardrailRedactions,
-		SpendRedisDriftTotal:       c.spendRedisDrift,
-		FinOpsPoisonQuarantined:    c.poisonQuarantined,
-		RoutingSignalDegradedTotal: c.routingSignalDegraded,
+		RateLimitRejections:        rateLimitRejections,
+		GuardrailBlocks:            guardrailBlocks,
+		GuardrailRedactions:        guardrailRedactions,
+		SpendRedisDriftTotal:       spendRedisDrift,
+		FinOpsPoisonQuarantined:    poisonQuarantined,
+		RoutingSignalDegradedTotal: routingSignalDegraded,
 		RedisCBState:               cbState,
-		StreamRequests:             c.streamRequests,
-		StreamErrors:               c.streamErrors,
-		StreamDurationSumMs:        c.streamDuration.sum,
-		StreamDurationCount:        c.streamDuration.count,
-		StreamTTFTSumMs:            c.streamTTFT.sum,
-		StreamTTFTCount:            c.streamTTFT.count,
+		StreamRequests:             streamRequests,
+		StreamErrors:               streamErrors,
+		StreamDurationSumMs:        streamDurationSum,
+		StreamDurationCount:        streamDurationCount,
+		StreamTTFTSumMs:            streamTTFTSum,
+		StreamTTFTCount:            streamTTFTCount,
 		SlowestProvider:            slowestProv,
 		HighestFailureDeployment:   highestFailDep,
 		Providers:                  provMap,
 		Deployments:                depMap,
 		GuardrailMetrics:           guardrailList,
 	}
-	c.mu.RUnlock()
 
 	if cbProvider != nil {
 		snap.RedisCBState = cbProvider()

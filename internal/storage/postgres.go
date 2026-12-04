@@ -364,39 +364,71 @@ func (p *PostgresRepository) HasPostgresPool() bool {
 }
 
 type postgresLookupCall struct {
-	done  chan struct{}
-	value any
-	err   error
+	done    chan struct{}
+	value   any
+	err     error
+	cancel  context.CancelFunc
+	waiters int
 }
 
 // coalesceLookup shares only concurrent reads; missing rows are not retained,
 // so policy changes on another replica become visible on the next lookup.
+//
+// Each in-flight lookup tracks its callers. When the last waiter cancels, the
+// derived work context is canceled immediately so the underlying PostgreSQL
+// query stops and releases its pooled connection instead of pinning it for the
+// full lease timeout.
 func (p *PostgresRepository) coalesceLookup(ctx context.Context, key string, fn func(context.Context) (any, error)) (any, error) {
 	p.lookupMu.Lock()
 	if p.lookupCalls == nil {
 		p.lookupCalls = make(map[string]*postgresLookupCall)
 	}
 	if call := p.lookupCalls[key]; call != nil {
+		call.waiters++
 		p.lookupMu.Unlock()
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-call.done:
-			return call.value, call.err
-		}
+		return p.awaitLookupCall(ctx, key, call)
 	}
-	call := &postgresLookupCall{done: make(chan struct{})}
+	workCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	call := &postgresLookupCall{
+		done:    make(chan struct{}),
+		cancel:  cancel,
+		waiters: 1,
+	}
 	p.lookupCalls[key] = call
 	p.lookupMu.Unlock()
 
-	lookupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
-	call.value, call.err = fn(lookupCtx)
-	cancel()
-	p.lookupMu.Lock()
-	delete(p.lookupCalls, key)
-	close(call.done)
-	p.lookupMu.Unlock()
-	return call.value, call.err
+	go func() {
+		value, err := fn(workCtx)
+		p.lookupMu.Lock()
+		call.value = value
+		call.err = err
+		if p.lookupCalls[key] == call {
+			delete(p.lookupCalls, key)
+		}
+		close(call.done)
+		p.lookupMu.Unlock()
+		cancel()
+	}()
+
+	return p.awaitLookupCall(ctx, key, call)
+}
+
+func (p *PostgresRepository) awaitLookupCall(ctx context.Context, key string, call *postgresLookupCall) (any, error) {
+	select {
+	case <-call.done:
+		return call.value, call.err
+	case <-ctx.Done():
+		p.lookupMu.Lock()
+		call.waiters--
+		if call.waiters <= 0 {
+			if p.lookupCalls[key] == call {
+				delete(p.lookupCalls, key)
+			}
+			call.cancel()
+		}
+		p.lookupMu.Unlock()
+		return nil, ctx.Err()
+	}
 }
 
 func (p *PostgresRepository) LookupQueryStats() (uint64, uint64, uint64, uint64) {
@@ -675,18 +707,25 @@ func (p *PostgresRepository) UpdateCatalogueModel(ctx context.Context, m *domain
 	if m == nil || strings.TrimSpace(m.ID) == "" {
 		return nil, errors.New("global model id is required")
 	}
-	before, err := p.GetGlobalModel(ctx, m.ID)
-	if err != nil || before == nil {
-		return nil, ErrNotFound
+
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin update catalogue model tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	// Serialize concurrent catalogue/pricing writers on the model row so the
+	// pricing version read below cannot be lost between transactions.
+	before, err := lockGlobalModelTx(ctx, tx, m.ID)
+	if err != nil {
+		return nil, err
 	}
 	next := *m
 	next.PricingStatus = domain.ResolvePricingStatus(&next)
 	pricingChanged := domain.PricingChanged(before, &next)
+	next.PricingVersion = before.PricingVersion
 	if next.PricingVersion <= 0 {
-		next.PricingVersion = before.PricingVersion
-		if next.PricingVersion <= 0 {
-			next.PricingVersion = 1
-		}
+		next.PricingVersion = 1
 	}
 	if pricingChanged {
 		next.PricingVersion = before.PricingVersion + 1
@@ -707,12 +746,6 @@ func (p *PostgresRepository) UpdateCatalogueModel(ctx context.Context, m *domain
 	if len(modPricingJSON) == 0 || string(modPricingJSON) == "null" {
 		modPricingJSON = []byte("{}")
 	}
-
-	tx, err := p.pool.Begin(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("begin update catalogue model tx: %w", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
 
 	const q = `
 		UPDATE global_models SET
@@ -811,6 +844,19 @@ func scanGlobalModel(row rowScanner) (*domain.GlobalModel, error) {
 	return &m, nil
 }
 
+// lockGlobalModelTx selects a global model row FOR UPDATE so concurrent
+// catalogue and pricing writers serialize their pricing_version increments.
+func lockGlobalModelTx(ctx context.Context, tx pgx.Tx, id string) (*domain.GlobalModel, error) {
+	m, err := scanGlobalModel(tx.QueryRow(ctx, `SELECT `+globalModelSelectCols+` FROM global_models WHERE id = $1 FOR UPDATE`, id))
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("lock global model %q: %w", id, err)
+	}
+	return m, nil
+}
+
 func (p *PostgresRepository) GetGlobalModel(ctx context.Context, id string) (*domain.GlobalModel, error) {
 	if p.pool == nil {
 		return p.mem.GetGlobalModel(ctx, id)
@@ -848,7 +894,7 @@ func (p *PostgresRepository) ListGlobalModels(ctx context.Context) ([]*domain.Gl
 	if p.pool == nil {
 		return p.mem.ListGlobalModels(ctx)
 	}
-	const q = `SELECT ` + globalModelSelectCols + ` FROM global_models ORDER BY id ASC`
+	const q = `SELECT ` + globalModelSelectCols + ` FROM global_models ORDER BY id ASC LIMIT 1001`
 	rows, err := p.pool.Query(ctx, q)
 	if err != nil {
 		return nil, err
@@ -976,13 +1022,28 @@ func (p *PostgresRepository) UpdateModelPricing(ctx context.Context, modelID str
 	if p.pool == nil {
 		return p.mem.UpdateModelPricing(ctx, modelID, inputMicros, outputMicros, cachedMicros, reasoningMicros, status, provenance, effectiveDate, changedBy)
 	}
-	existing, err := p.GetGlobalModel(ctx, modelID)
-	if err != nil {
+	var resolvedID string
+	if existing, err := p.GetGlobalModel(ctx, modelID); err == nil && existing != nil {
+		resolvedID = existing.ID
+	} else {
 		matches, listErr := p.ListGlobalModelsByName(ctx, "", modelID)
 		if listErr != nil || len(matches) == 0 {
 			return nil, ErrNotFound
 		}
-		existing = matches[0]
+		resolvedID = matches[0].ID
+	}
+
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin pricing update tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	// Lock the row before reading its version so concurrent writers cannot both
+	// compute the same next version or lose one another's update.
+	existing, err := lockGlobalModelTx(ctx, tx, resolvedID)
+	if err != nil {
+		return nil, err
 	}
 
 	next := *existing
@@ -1012,12 +1073,6 @@ func (p *PostgresRepository) UpdateModelPricing(ctx context.Context, modelID str
 	if changedBy == "" {
 		changedBy = "admin"
 	}
-
-	tx, err := p.pool.Begin(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("begin pricing update tx: %w", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
 
 	tag, err := tx.Exec(ctx, `
 		UPDATE global_models SET
@@ -1075,7 +1130,7 @@ func (p *PostgresRepository) ListModelPricingHistory(ctx context.Context, modelI
 		LEFT JOIN global_models gm ON gm.id = h.global_model_id
 		WHERE h.global_model_id = $1 OR gm.model_name = $1
 		ORDER BY h.pricing_version DESC, h.effective_from DESC
-		LIMIT 100`
+		LIMIT 1001`
 	rows, err := p.pool.Query(ctx, q, modelID)
 	if err != nil {
 		return nil, fmt.Errorf("query model_pricing_history %s: %w", modelID, err)

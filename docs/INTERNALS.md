@@ -52,9 +52,9 @@ flowchart TB
         LB["L7 Load Balancer / Kubernetes Ingress\n(TLS 1.3 Termination, HTTP/2)"]
     end
 
-    subgraph Cluster["Stateless GoRoute Gateway Pods"]
+    subgraph Cluster["Horizontally Scaled GoRoute Gateway Pods (No Sticky Sessions)"]
         direction TB
-        subgraph DataPlane["Data Plane (/v1/* — < 0.5ms Routing Overhead)"]
+        subgraph DataPlane["Data Plane (/v1/* — Measured p50 2.75µs / p99.9 2.843125ms)"]
             TraceMW["1. W3C Tracing & RealIP Middleware"]
             AuthMW["2. Virtual Key Auth & 4-Tier RBAC\n(L1 Memory + L2 Redis Lookup)"]
             ValidMW["3. Pre-Flight Validator & Token Estimator"]
@@ -64,21 +64,21 @@ flowchart TB
             Stage1["7. Stage 0-1: PreRouter & Intelligent Router\n(Heuristic / Semantic / Quality / Bandit + Affinity)"]
             Stage2["8. Stage 2-4: FilterChain, Tiers & Load Balancer\n(Plugins, Region/Tags, Budgets, 7 LB Strategies)"]
             RelMgr["9. Stage 5: PriorityScheduler & Reliability Manager\n(RetryPolicy, Adaptive CB, Specialized Fallbacks, SSE Continuation)"]
-            Adapters["10. Provider Adapters & SSE Normalizer\n(OpenAI · Anthropic · Groq · OpenRouter · Ollama)"]
+            Adapters["10. Provider Adapters & SSE Normalizer\n(OpenAI · Anthropic · Groq · OpenRouter · Ollama · Google Gemini)"]
         end
 
         subgraph ControlPlane["Control Plane (/admin/v1/* & Background Daemons)"]
             AdminAPI["Admin REST API\n(Orgs, Teams, Keys, Vault, Routing, FinOps)"]
             DiscoveryWorker["Automated Model Discovery Worker\n(Redis Leader-Locked 6h Polling)"]
             HealthMon["Active Upstream Health Monitor\n(Background Probing Daemon)"]
-            SpendWorker["Async Spend Batch Worker\n(16k Buffered Channel -> Redis + Postgres)"]
-            PubSub["Redis Pub/Sub Invalidator\n(Instant Cross-Pod L1 Eviction)"]
+            SpendWorker["Durable Spend Outbox Worker\n(Outbox -> Redis + Postgres)"]
+            PubSub["Redis Pub/Sub Invalidator\n(Best-Effort Cross-Pod L1 Eviction)"]
         end
     end
 
     subgraph BackingStores["Distributed State & Durable Persistence"]
         Redis[("Redis 8+ Cluster\n- Atomic Rate Limit Counters (RPM/TPM/Conc)\n- Real-Time Spend Accumulators\n- Deployment Cooldowns & Latency EWMA\n- L2 Auth & KV/Semantic Response Cache\n- Distributed Mutexes & Pub/Sub Bus")]
-        Postgres[("PostgreSQL 16+\n- 4-Layer Model Catalogue & Policies\n- Multi-Tenant Orgs, Teams, Users, Keys\n- AES-256-GCM Encrypted Credentials\n- Partitioned Spend & Governance Audit Logs")]
+        Postgres[("PostgreSQL 16+\n- 4-Layer Model Catalogue & Policies\n- Multi-Tenant Orgs, Teams, Users, Keys\n- AES-256-GCM Encrypted Credentials\n- Retention-Pruned Spend & Governance Audit Logs")]
     end
 
     subgraph Upstreams["Upstream LLM Providers"]
@@ -87,6 +87,7 @@ flowchart TB
         Groq["Groq"]
         OpenRouter["OpenRouter"]
         Ollama["Ollama (Local / Self-Hosted)"]
+        Gemini["Google Gemini"]
     end
 
     App1 & App2 -->|"POST /v1/chat/completions\nBearer sk-gw-..."| LB
@@ -97,7 +98,7 @@ flowchart TB
     AuthMW <-->|"L1 Miss -> L2 Read"| Redis
     RateMW <-->|"Single Lua EVAL"| Redis
     Stage2 <-->|"EWMA Latency & Cooldowns"| Redis
-    Adapters -.->|"Non-blocking chan push"| SpendWorker
+    Adapters -.->|"Commit durable outbox"| SpendWorker
     SpendWorker ==>|"Batch INSERT / COPY"| Postgres
     SpendWorker -.->|"INCRBY Spend"| Redis
     DiscoveryWorker ==>|"Sync Catalogue"| Postgres
@@ -373,7 +374,7 @@ GoRoute implements OpenAPI-first provider adapters and pure-Go protocol helpers 
    - Spec-driven adapter targeting Ollama OpenAI-compatible inference (`/v1/chat/completions`, `/v1/completions`, `/v1/embeddings`) and native `/api/tags` discovery (with `/v1/models` fallback) using `ollama_types.gen.go`, optional Bearer auth, root or `/v1` base URL normalization, and `keep_alive` extra-parameter stripping.
 
 ### 6.5 Embedded Model Catalogue Engine (`internal/modelcatalog/`)
-- Curates 5,493 model/provider records derived from the upstream model catalog snapshot, compressed into a 216 KB embedded binary (`catalog.json.gz`).
+- Curates 235 callable model/provider records derived from the upstream model catalog snapshot, compressed into an embedded binary (`catalog.json.gz`).
 - Unpacks at initialization using a single `sync.Once` into lock-free in-memory lookup hash tables (`modelsByID`, `modelsByPN`, `modelsByName`).
 - Distinguishes **callable inference routes** (`catalog.IsCallableProvider(prov)`) from metadata-only catalogue entries.
 - Lookup benchmark latency: **66.41 ns/op** with zero heap allocations on the hit path.
@@ -412,7 +413,7 @@ CostMicros = floor((picos + 500000) / 1000000)
 
 ### Asynchronous Persistence Queue (`SpendWorker`)
 1. On request completion, `SpendWorker.Enqueue()` performs a **non-blocking channel push** into a `16,384`-slot buffered Go channel.
-2. The caller's HTTP response is returned immediately with **0 ms database latency overhead**.
+2. The caller's HTTP response is returned after the durable outbox row is committed; the buffered channel handoff does not wait for the background batch flush to PostgreSQL. Live routing measured `581,068 ops/s` on real PostgreSQL 16 + Redis 8 (p50 `2.75µs`, p95 `8.792µs`, p99 `35.916µs`, p99.9 `2.843125 ms`).
 3. Background workers:
    - Increment atomic real-time Redis spend accumulators: `INCRBY gw:spend:{scope}:{id} <CostMicros>`.
    - Batch insert records into PostgreSQL `spend_logs` and update entity `spent_micros` counters every **250 records** or every **500 ms**.
@@ -491,7 +492,7 @@ Validates request structures before consuming upstream quota:
 - Automatically excludes failing backends from load balancing before client traffic is affected.
 
 ### 10.4 OpenTelemetry (OTLP/HTTP) Observability & Distributed Tracing (`internal/observability`)
-- **Unified 3-Signal OTLP/HTTP Runtime (`otel.go`, `instruments.go`, `genai_spans.go`)**: GoRoute `v0.1` LTS supports **pure OpenTelemetry OTLP/HTTP only** for telemetry export, emitting **Traces** (`otlptracehttp`), **Metrics** (`otlpmetrichttp`), and opt-in post-scrub **Logs** (`otelslog` + `otlploghttp`) strictly over GoRoute's SSRF-governed outbound transport (`internal/security/network`). Non-OTLP scrape endpoints (such as Prometheus `/metrics`) and vendor-specific exporters are intentionally excluded; external observability stacks integrate on top of OTLP/HTTP directly or via an OpenTelemetry Collector.
+- **Unified 3-Signal OTLP/HTTP Runtime (`otel.go`, `instruments.go`, `genai_spans.go`)**: GoRoute `v0.3.x` supports **pure OpenTelemetry OTLP/HTTP only** for telemetry export, emitting **Traces** (`otlptracehttp`), **Metrics** (`otlpmetrichttp`), and opt-in post-scrub **Logs** (`otelslog` + `otlploghttp`) strictly over GoRoute's SSRF-governed outbound transport (`internal/security/network`). Non-OTLP scrape endpoints (such as Prometheus `/metrics`) and vendor-specific exporters are intentionally excluded; external observability stacks integrate on top of OTLP/HTTP directly or via an OpenTelemetry Collector.
 - **GenAI Semantic Conventions & Dot-Separated Metrics**: Emits `gen_ai.client.operation.duration`, `gen_ai.client.token.usage`, `gen_ai.server.time_to_first_token`, plus pure dot-separated `gateway.*` counters, histograms, and observable gauges (`gateway.requests`, `gateway.cache.*`, `gateway.guardrail.*`, `gateway.mcp.requests`, `gateway.a2a.requests`, `gateway.finops.outbox.*`, `gateway.audit.siem.*`, `gateway.redis.circuit_breaker.state`, `gateway.deployment.healthy`, `gateway.routing.signal_degraded`, upstream HTTP connection-pool telemetry, and non-STW `runtime/metrics` Go runtime memory/GC gauges).
 - **JSON Telemetry Snapshot (`GET /admin/v1/observability/metrics`)**: Admin-authenticated snapshot strictly powering the embedded Operator Web UI (`OverviewView`), using a bounded 1,024-sample sliding latency window (`slidingWindow`) alongside live OTLP 3-signal status, FinOps outbox depth, SIEM delivery counters, and Redis circuit-breaker state.
 - **W3C Distributed Tracing & Child Spans**: Generates or propagates standard `traceparent` / `tracestate` headers (using real `spanContext.TraceFlags()`) across all 6 upstream provider adapters (`openai`, `anthropic`, `groq`, `openrouter`, `ollama`, `gemini`), correlates `trace_id`/`span_id`/`org_id`/`virtual_key_id` across structured logs and spend records, and emits low-cardinality route spans plus GenAI (`chat`, `embeddings`, `execute_tool`, `invoke_agent`), `cache.lookup`, and scrubbed `guardrail.evaluate` child spans (`capture_content: false` default).
@@ -501,7 +502,7 @@ Validates request structures before consuming upstream quota:
 ## 11. Storage Architecture: PostgreSQL Schema & Redis Keyspace Matrix
 
 ### 11.1 PostgreSQL Relational Hierarchy & Production Durability
-All entity operations across migrations `0001` through `0048` (`organizations`, `teams`, `team_memberships`, `projects`, `users`, `operator_sessions` — with legacy `user_credentials` dropped in `0039`, `0040` OIDC session metadata, `0041` authorization parity, `0042` Ollama catalogue seeding, `0043` Gemini catalogue seeding, `0044` guardrails simplification, `0045` opt-in `a2a_agents.is_public` discovery, `0046` OpenAI moderation seeding, `0047` multi-replica `kek_state` singleton, and `0048` modality pricing columns on `model_pricing_history` — `virtual_keys`, `virtual_key_deprecated_hashes`, `jwt_key_mappings`, `access_group_rules`, `quota_policies`, `budget_window_limits`, `end_users`, `tags`, `model_access_groups`, `model_access_group_members`, `deployment_ptu_shares`, `priority_classes`, `spend_summaries`, `spend_logs`, `spend_event_outbox`, `budget_resets`, `guardrail_policies`, `guardrail_definitions`, `kek_state`, and `audit_logs`) execute parameterized SQL queries against PostgreSQL using connection pooling via `jackc/pgx/v5`. Rollback of `0034` (`0034_auth_quota_reconciliation.down.sql`) acquires `LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE` and blocks downgrades if duplicate nonempty `(org_id, oidc_subject)` bindings exist. High-throughput spend flushes execute via `pgx.Batch`, with comprehensive error checking per queued statement to guarantee that constraint violations and connection failures are captured and surfaced rather than silently dropped.
+All entity operations across migrations `0001` through `0057` (`0009` unused; `0002_add_platform_modules` is the sole legacy up-only irreversible pair; `organizations`, `teams`, `team_memberships`, `projects`, `users`, `operator_sessions` — with legacy `user_credentials` dropped in `0039`, `0040` OIDC session metadata, `0041` authorization parity, `0042` Ollama catalogue seeding, `0043` Gemini catalogue seeding, `0044` guardrails simplification, `0045` opt-in `a2a_agents.is_public` discovery, `0046` OpenAI moderation seeding, `0047` multi-replica `kek_state` singleton, `0048` modality pricing columns on `model_pricing_history`, `0049` durable auth invalidation events, `0050` stream accounting sessions, `0051` identity/tenant and MCP header hardening, `0052` quota reservation recovery, `0053` FinOps integrity columns, `0054` outbox capacity gauges, `0055` durable SIEM audit outbox, `0056` batch job leases, and `0057` pricing uniqueness plus retention indexes — `virtual_keys`, `virtual_key_deprecated_hashes`, `jwt_key_mappings`, `access_group_rules`, `quota_policies`, `budget_window_limits`, `end_users`, `tags`, `model_access_groups`, `model_access_group_members`, `deployment_ptu_shares`, `priority_classes`, `spend_summaries`, `spend_logs`, `spend_event_outbox`, `budget_resets`, `guardrail_policies`, `guardrail_definitions`, `kek_state`, and `audit_logs`) execute parameterized SQL queries against PostgreSQL using connection pooling via `jackc/pgx/v5`. Rollback of `0034` (`0034_auth_quota_reconciliation.down.sql`) acquires `LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE` and blocks downgrades if duplicate nonempty `(org_id, oidc_subject)` bindings exist. High-throughput spend flushes execute via `pgx.Batch`, with comprehensive error checking per queued statement to guarantee that constraint violations and connection failures are captured and surfaced rather than silently dropped.
 
 ```
 [organizations] (+ soft_budget/throttle/reset/windows, 0022-0034)
@@ -520,7 +521,7 @@ All entity operations across migrations `0001` through `0048` (`organizations`, 
    |-- [provider_credentials] (AES-256-GCM encrypted)
    |-- [model_groups] (+ specialized_fallbacks & retry/cooldown policies, 0020)
          |-- [model_deployments] (+ tags/budgets, 0021) ---> [deployment_ptu_shares] (0032)
-               |-- references [global_models] (+ quality_tier, 0021; moderation seed, 0046) ---> [model_pricing_history] (+ modality rates, 0048)
+               |-- references [global_models] (+ quality_tier, 0021; moderation seed, 0046) ---> [model_pricing_history] (+ modality rates, 0048; unique model+version, 0057)
 [kek_state] (singleton multi-replica KEK fingerprint & version, 0047)
 ```
 
@@ -532,7 +533,6 @@ All entity operations across migrations `0001` through `0048` (`organizations`, 
 | `gw:auth:key:v2:{sha256}` | `STRING` (JSON) | `300s` | Cached `VirtualKeyContext` (Key, Team, Org quotas & permissions). |
 | `gw:auth:{org_epoch,team_epoch}:{id}` | `STRING` (Int64) | Persistent | Tenant/team auth cache invalidation epochs. |
 | `gw:auth:session:{active,revoked}:{jti}` | `STRING` | Session TTL | Signed `goroute_session` active & revocation tracking. |
-| `gw:auth:login_throttle:{count,lock}:{hash}` | `STRING` | Window | Password login brute-force throttling & lockout counters. |
 | `gw:auth:introspect:{sha256}` | `STRING` (JSON) | Configured | Cached RFC 7662 token introspection / UserInfo results. |
 | `gw:sso:state:{state}` & `gw:cli:{login,poll}:{id}` | `STRING` (JSON) | Short TTL | OIDC PKCE/state correlation & CLI device login flow state. |
 | `gw:rbac:{subs,policies,access_rules}:{org_id}` | `STRING` (JSON) | Cached | Cached tenant provider subscriptions, model policies, and ABAC rules. |
@@ -558,8 +558,8 @@ All entity operations across migrations `0001` through `0048` (`organizations`, 
 | `gw:cache:kv:{org_tag}:{sha256}` | `STRING` (JSON) | `3600s` | Direct Redis KV cached inference response (`cache.type: redis`). |
 | `gw:cache:sem:{org_tag}:{sha256}` | `HASH` (+ Vector) | `3600s` | RediSearch KNN cosine-similarity cached chat response (`cache.type: redis-semantic`). |
 | `gw:lock:discovery` | `STRING` (UUID) | `60s` | Distributed mutex for model discovery synchronization. |
-| `gw:events:invalidation` | `PUBSUB` | — | Broadcast channel for instant multi-pod L1 cache eviction (propagates `KeyHash`, `KeyID`, and `OrgID`). |
-| `gw:mcp25:sess:{sessionID}` | `STRING` (JSON) | `3600s` | MCP 2025 stateful session mapping isolated by principal digest. |
+| `gw:events:invalidation` | `PUBSUB` | — | Broadcast channel for best-effort multi-pod L1 cache eviction (propagates `KeyHash`, `KeyID`, and `OrgID`). |
+| `gw:mcp25:sess:{sessionID}` | `STRING` (JSON) | `15m` | MCP 2025 stateful session mapping isolated by principal digest (configurable via `mcp.session_ttl_2025`). |
 | `gw:mcp:mrtr:jti:{jti}` | `STRING` | `300s` | Single-use anti-replay token registry for MRTR resumption. |
 | `gw:mcp:cache:{bin_hmac}` | `STRING` (JSON) | `300s` | Length-prefixed binary HMAC-SHA256 cache entry. |
 | `gw:a2a:events:{taskID}` | `PUBSUB` | — | Redis Pub/Sub broadcast channel for Subscribe-First task event streams. |

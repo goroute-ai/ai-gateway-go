@@ -878,6 +878,9 @@ func filterByCapacityWithSlots(
 	slotCounts map[string]int,
 	now time.Time,
 ) ([]*domain.Deployment, bool) {
+	if !hasCapacityConstraints(candidates) {
+		return candidates, false
+	}
 	var signals map[string]deploymentTelemetry
 	if snap != nil && snap.signals != nil {
 		signals = snap.signals

@@ -221,7 +221,11 @@ func (s *GatewayServer) handleAdminListQuotaPolicies(w http.ResponseWriter, r *h
 	if list == nil {
 		list = []*domain.QuotaPolicy{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"data": list})
+	page, total, limit, offset, ok := applyListPagination(w, r, list)
+	if !ok {
+		return
+	}
+	writePaginatedList(w, page, total, limit, offset)
 }
 
 // handleAdminDeleteQuotaPolicy handles `DELETE /admin/v1/quotas/{policyID}`.
@@ -419,7 +423,11 @@ func (s *GatewayServer) handleAdminListBudgetWindows(w http.ResponseWriter, r *h
 	if list == nil {
 		list = []*domain.BudgetWindowLimit{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"data": list})
+	page, total, limit, offset, ok := applyListPagination(w, r, list)
+	if !ok {
+		return
+	}
+	writePaginatedList(w, page, total, limit, offset)
 }
 
 // handleAdminSetKeyTempBudget handles `POST /admin/v1/keys/{keyID}/temp-budget`.

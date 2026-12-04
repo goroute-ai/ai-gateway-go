@@ -436,6 +436,39 @@ func (t *failureRateTracker) record(ctx context.Context, depID string, failed bo
 	return w.reqs, w.fails
 }
 
+// EvictDeployment removes process-local failure-rate state for a deleted deployment.
+func (t *failureRateTracker) EvictDeployment(depID string) {
+	if t == nil || depID == "" {
+		return
+	}
+	t.mu.Lock()
+	delete(t.local, depID)
+	t.mu.Unlock()
+}
+
+// PruneStale removes local failure windows whose observation window is older
+// than ttl, bounding map growth when deployments churn or disappear.
+func (t *failureRateTracker) PruneStale(now time.Time, ttl time.Duration) int {
+	if t == nil || ttl <= 0 {
+		return 0
+	}
+	removed := 0
+	t.mu.Lock()
+	for depID, w := range t.local {
+		if w == nil {
+			delete(t.local, depID)
+			removed++
+			continue
+		}
+		if now.Sub(w.windowStart) > ttl {
+			delete(t.local, depID)
+			removed++
+		}
+	}
+	t.mu.Unlock()
+	return removed
+}
+
 // shouldTripByFailureRate reports whether observed 1m request/failure counts
 // meet both MinRequestsPerMinute and FailureRateThreshold.
 func shouldTripByFailureRate(policy domain.CooldownPolicy, reqs, fails int) bool {
