@@ -398,6 +398,8 @@ Supports DALL-E 2/3 and Imagen models, returning `url` or `b64_json` payloads wi
 
 Files are stored securely on disk (`0700` directory mode, `0600` file mode) with automated streaming SHA-256 deduplication indexing, multi-tenant isolation, explicit multipart temporary-file cleanup, per-organization storage quotas (`server.max_file_storage_bytes_per_org`, returning `413 storage_quota_exceeded` when exceeded), and bounded upload concurrency (`server.max_concurrent_file_uploads`, returning `429 upload_concurrency_limit` when saturated).
 
+The Go SDK streams multipart file, image, and audio uploads from an `io.Reader` without buffering the whole payload in memory. Use `UploadFileStream(ctx, filename, purpose, reader)` for explicit streaming uploads (`UploadFile` delegates to it), and `DownloadFileToWriter(ctx, fileID, writer)` or `OpenFileContent(ctx, fileID)` for streaming downloads. Ordinary JSON and control-plane responses are bounded (default `32 MiB`, configurable with `WithMaxResponseBytes`) and return `ErrResponseTooLarge` when exceeded; `GetFileContent` remains a bounded convenience helper. Embedded clients should call `CloseContext(ctx)`, which closes the HTTP listener before shutting down workers and returns joined shutdown errors; `Close()` retains a bounded 15-second fallback.
+
 ### 2.13 Asynchronous Batch Processing
 - `POST /v1/batches` (Create batch job)
 - `GET /v1/batches` (List batch jobs)
