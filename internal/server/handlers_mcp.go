@@ -213,6 +213,9 @@ func (s *GatewayServer) handleMCPRegistryFeed(w http.ResponseWriter, r *http.Req
 		domain.WriteHTTPError(w, err)
 		return
 	}
+	if feed == nil {
+		feed = []mcp.RegistryFeedEntry{}
+	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"servers": feed,

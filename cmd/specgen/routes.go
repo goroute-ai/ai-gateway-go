@@ -48,7 +48,7 @@ func checkRouteGroupCoverage(serverFile, groupPrefix string, specPaths map[strin
 			return true
 		}
 		prefix, ok := stringLiteral(call.Args[0])
-		if !ok || (prefix != groupPrefix && !(groupPrefix == "/v1" && prefix == "/v1/self")) {
+		if !ok || (prefix != groupPrefix && !(groupPrefix == "/v1" && (prefix == "/v1/self" || prefix == "/v1/goroute/mcp"))) {
 			return true
 		}
 		callback, ok := call.Args[1].(*ast.FuncLit)

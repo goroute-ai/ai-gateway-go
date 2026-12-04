@@ -2748,6 +2748,9 @@ type AdminVirtualKeyRole string
 
 // AdminVirtualKeyRotateRequest defines model for AdminVirtualKeyRotateRequest.
 type AdminVirtualKeyRotateRequest struct {
+	// GracePeriodSec Alias for grace_period_seconds accepted by the self-service key rotation endpoint
+	GracePeriodSec *int64 `json:"grace_period_sec,omitempty"`
+
 	// GracePeriodSeconds Optional dual-active grace window in seconds during which the previous key remains valid with deprecation headers
 	GracePeriodSeconds *int64  `json:"grace_period_seconds,omitempty"`
 	OrgId              *string `json:"org_id,omitempty"`
@@ -3687,15 +3690,33 @@ type BatchID = string
 // FileID defines model for FileID.
 type FileID = string
 
+// ListLimit defines model for ListLimit.
+type ListLimit = int
+
+// ListOffset defines model for ListOffset.
+type ListOffset = int
+
 // ListA2AAgentsParams defines parameters for ListA2AAgents.
 type ListA2AAgentsParams struct {
 	OrgId *string `form:"org_id,omitempty" json:"org_id,omitempty"`
+
+	// Limit Maximum number of records to return. Defaults to 100; values above 1000 are clamped to 1000.
+	Limit *ListLimit `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Offset Number of records to skip before returning the page.
+	Offset *ListOffset `form:"offset,omitempty" json:"offset,omitempty"`
 }
 
 // ListAccessGroupRulesParams defines parameters for ListAccessGroupRules.
 type ListAccessGroupRulesParams struct {
 	OrgId      *string `form:"org_id,omitempty" json:"org_id,omitempty"`
 	ActiveOnly *bool   `form:"active_only,omitempty" json:"active_only,omitempty"`
+
+	// Limit Maximum number of records to return. Defaults to 100; values above 1000 are clamped to 1000.
+	Limit *ListLimit `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Offset Number of records to skip before returning the page.
+	Offset *ListOffset `form:"offset,omitempty" json:"offset,omitempty"`
 }
 
 // ListAccessGroupsParams defines parameters for ListAccessGroups.
@@ -3703,6 +3724,12 @@ type ListAccessGroupsParams struct {
 	OrgId      *string `form:"org_id,omitempty" json:"org_id,omitempty"`
 	Name       *string `form:"name,omitempty" json:"name,omitempty"`
 	ActiveOnly *bool   `form:"active_only,omitempty" json:"active_only,omitempty"`
+
+	// Limit Maximum number of records to return. Defaults to 100; values above 1000 are clamped to 1000.
+	Limit *ListLimit `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Offset Number of records to skip before returning the page.
+	Offset *ListOffset `form:"offset,omitempty" json:"offset,omitempty"`
 }
 
 // DeleteAccessGroupParams defines parameters for DeleteAccessGroup.
@@ -3718,6 +3745,12 @@ type GetAccessGroupParams struct {
 // ListAccessGroupMembersParams defines parameters for ListAccessGroupMembers.
 type ListAccessGroupMembersParams struct {
 	OrgId *string `form:"org_id,omitempty" json:"org_id,omitempty"`
+
+	// Limit Maximum number of records to return. Defaults to 100; values above 1000 are clamped to 1000.
+	Limit *ListLimit `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Offset Number of records to skip before returning the page.
+	Offset *ListOffset `form:"offset,omitempty" json:"offset,omitempty"`
 }
 
 // RemoveAccessGroupMemberParams defines parameters for RemoveAccessGroupMember.
@@ -3748,6 +3781,21 @@ type ListBudgetWindowsParams struct {
 	ScopeType  *string `form:"scope_type,omitempty" json:"scope_type,omitempty"`
 	ScopeId    *string `form:"scope_id,omitempty" json:"scope_id,omitempty"`
 	WindowType *string `form:"window_type,omitempty" json:"window_type,omitempty"`
+
+	// Limit Maximum number of records to return. Defaults to 100; values above 1000 are clamped to 1000.
+	Limit *ListLimit `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Offset Number of records to skip before returning the page.
+	Offset *ListOffset `form:"offset,omitempty" json:"offset,omitempty"`
+}
+
+// ListCatalogueParams defines parameters for ListCatalogue.
+type ListCatalogueParams struct {
+	// Limit Maximum number of records to return. Defaults to 100; values above 1000 are clamped to 1000.
+	Limit *ListLimit `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Offset Number of records to skip before returning the page.
+	Offset *ListOffset `form:"offset,omitempty" json:"offset,omitempty"`
 }
 
 // ImportCatalogueParams defines parameters for ImportCatalogue.
@@ -3758,27 +3806,57 @@ type ImportCatalogueParams struct {
 // ListModelPricingHistoryParams defines parameters for ListModelPricingHistory.
 type ListModelPricingHistoryParams struct {
 	GlobalModelId string `form:"global_model_id" json:"global_model_id"`
+
+	// Limit Maximum number of records to return. Defaults to 100; values above 1000 are clamped to 1000.
+	Limit *ListLimit `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Offset Number of records to skip before returning the page.
+	Offset *ListOffset `form:"offset,omitempty" json:"offset,omitempty"`
 }
 
 // ListStaleCatalogueModelsParams defines parameters for ListStaleCatalogueModels.
 type ListStaleCatalogueModelsParams struct {
 	// Days Age threshold in days (default 90)
 	Days *int `form:"days,omitempty" json:"days,omitempty"`
+
+	// Limit Maximum number of records to return. Defaults to 100; values above 1000 are clamped to 1000.
+	Limit *ListLimit `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Offset Number of records to skip before returning the page.
+	Offset *ListOffset `form:"offset,omitempty" json:"offset,omitempty"`
 }
 
 // ListCredentialsParams defines parameters for ListCredentials.
 type ListCredentialsParams struct {
 	OrgId *string `form:"org_id,omitempty" json:"org_id,omitempty"`
+
+	// Limit Maximum number of records to return. Defaults to 100; values above 1000 are clamped to 1000.
+	Limit *ListLimit `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Offset Number of records to skip before returning the page.
+	Offset *ListOffset `form:"offset,omitempty" json:"offset,omitempty"`
 }
 
 // ListDeploymentsParams defines parameters for ListDeployments.
 type ListDeploymentsParams struct {
 	ModelGroupId *string `form:"model_group_id,omitempty" json:"model_group_id,omitempty"`
+
+	// Limit Maximum number of records to return. Defaults to 100; values above 1000 are clamped to 1000.
+	Limit *ListLimit `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Offset Number of records to skip before returning the page.
+	Offset *ListOffset `form:"offset,omitempty" json:"offset,omitempty"`
 }
 
 // ListDeploymentPTUSharesParams defines parameters for ListDeploymentPTUShares.
 type ListDeploymentPTUSharesParams struct {
 	OrgId *string `form:"org_id,omitempty" json:"org_id,omitempty"`
+
+	// Limit Maximum number of records to return. Defaults to 100; values above 1000 are clamped to 1000.
+	Limit *ListLimit `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Offset Number of records to skip before returning the page.
+	Offset *ListOffset `form:"offset,omitempty" json:"offset,omitempty"`
 }
 
 // DeleteDeploymentPTUShareParams defines parameters for DeleteDeploymentPTUShare.
@@ -3791,6 +3869,12 @@ type ListEndUsersParams struct {
 	OrgId       *string `form:"org_id,omitempty" json:"org_id,omitempty"`
 	EndUserId   *string `form:"end_user_id,omitempty" json:"end_user_id,omitempty"`
 	BlockedOnly *bool   `form:"blocked_only,omitempty" json:"blocked_only,omitempty"`
+
+	// Limit Maximum number of records to return. Defaults to 100; values above 1000 are clamped to 1000.
+	Limit *ListLimit `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Offset Number of records to skip before returning the page.
+	Offset *ListOffset `form:"offset,omitempty" json:"offset,omitempty"`
 }
 
 // DeleteEndUserParams defines parameters for DeleteEndUser.
@@ -3803,9 +3887,24 @@ type GetEndUserParams struct {
 	OrgId *string `form:"org_id,omitempty" json:"org_id,omitempty"`
 }
 
+// ListDeploymentHealthParams defines parameters for ListDeploymentHealth.
+type ListDeploymentHealthParams struct {
+	// Limit Maximum number of records to return. Defaults to 100; values above 1000 are clamped to 1000.
+	Limit *ListLimit `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Offset Number of records to skip before returning the page.
+	Offset *ListOffset `form:"offset,omitempty" json:"offset,omitempty"`
+}
+
 // ListJWTKeyMappingsParams defines parameters for ListJWTKeyMappings.
 type ListJWTKeyMappingsParams struct {
 	OrgId *string `form:"org_id,omitempty" json:"org_id,omitempty"`
+
+	// Limit Maximum number of records to return. Defaults to 100; values above 1000 are clamped to 1000.
+	Limit *ListLimit `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Offset Number of records to skip before returning the page.
+	Offset *ListOffset `form:"offset,omitempty" json:"offset,omitempty"`
 }
 
 // ListVirtualKeysParams defines parameters for ListVirtualKeys.
@@ -3842,6 +3941,12 @@ type BlockVirtualKeyJSONBody struct {
 // ListMCPServersParams defines parameters for ListMCPServers.
 type ListMCPServersParams struct {
 	OrgId *string `form:"org_id,omitempty" json:"org_id,omitempty"`
+
+	// Limit Maximum number of records to return. Defaults to 100; values above 1000 are clamped to 1000.
+	Limit *ListLimit `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Offset Number of records to skip before returning the page.
+	Offset *ListOffset `form:"offset,omitempty" json:"offset,omitempty"`
 }
 
 // UpdateMCPServerJSONBody defines parameters for UpdateMCPServer.
@@ -3851,11 +3956,23 @@ type UpdateMCPServerJSONBody map[string]interface{}
 type ListMCPToolsParams struct {
 	OrgId      *string `form:"org_id,omitempty" json:"org_id,omitempty"`
 	ServerSlug *string `form:"server_slug,omitempty" json:"server_slug,omitempty"`
+
+	// Limit Maximum number of records to return. Defaults to 100; values above 1000 are clamped to 1000.
+	Limit *ListLimit `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Offset Number of records to skip before returning the page.
+	Offset *ListOffset `form:"offset,omitempty" json:"offset,omitempty"`
 }
 
 // ListMCPToolsetsParams defines parameters for ListMCPToolsets.
 type ListMCPToolsetsParams struct {
 	OrgId *string `form:"org_id,omitempty" json:"org_id,omitempty"`
+
+	// Limit Maximum number of records to return. Defaults to 100; values above 1000 are clamped to 1000.
+	Limit *ListLimit `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Offset Number of records to skip before returning the page.
+	Offset *ListOffset `form:"offset,omitempty" json:"offset,omitempty"`
 }
 
 // ListModelAccessGroupsParams defines parameters for ListModelAccessGroups.
@@ -3863,6 +3980,12 @@ type ListModelAccessGroupsParams struct {
 	OrgId      *string `form:"org_id,omitempty" json:"org_id,omitempty"`
 	Name       *string `form:"name,omitempty" json:"name,omitempty"`
 	ActiveOnly *bool   `form:"active_only,omitempty" json:"active_only,omitempty"`
+
+	// Limit Maximum number of records to return. Defaults to 100; values above 1000 are clamped to 1000.
+	Limit *ListLimit `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Offset Number of records to skip before returning the page.
+	Offset *ListOffset `form:"offset,omitempty" json:"offset,omitempty"`
 }
 
 // DeleteModelAccessGroupParams defines parameters for DeleteModelAccessGroup.
@@ -3878,6 +4001,12 @@ type GetModelAccessGroupParams struct {
 // ListModelAccessGroupMembersParams defines parameters for ListModelAccessGroupMembers.
 type ListModelAccessGroupMembersParams struct {
 	OrgId *string `form:"org_id,omitempty" json:"org_id,omitempty"`
+
+	// Limit Maximum number of records to return. Defaults to 100; values above 1000 are clamped to 1000.
+	Limit *ListLimit `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Offset Number of records to skip before returning the page.
+	Offset *ListOffset `form:"offset,omitempty" json:"offset,omitempty"`
 }
 
 // RemoveModelAccessGroupMemberParams defines parameters for RemoveModelAccessGroupMember.
@@ -3892,6 +4021,12 @@ type RemoveModelAccessGroupMemberParamsMemberType string
 // ListModelGroupsParams defines parameters for ListModelGroups.
 type ListModelGroupsParams struct {
 	OrgId *string `form:"org_id,omitempty" json:"org_id,omitempty"`
+
+	// Limit Maximum number of records to return. Defaults to 100; values above 1000 are clamped to 1000.
+	Limit *ListLimit `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Offset Number of records to skip before returning the page.
+	Offset *ListOffset `form:"offset,omitempty" json:"offset,omitempty"`
 }
 
 // GetObservabilityMetrics200JSONResponseBodyCacheStatus defines parameters for GetObservabilityMetrics.
@@ -3967,20 +4102,47 @@ type GetObservabilityMetrics200JSONResponseBody struct {
 	AdditionalProperties       map[string]interface{} `json:"-"`
 }
 
+// ListOrganizationsParams defines parameters for ListOrganizations.
+type ListOrganizationsParams struct {
+	// Limit Maximum number of records to return. Defaults to 100; values above 1000 are clamped to 1000.
+	Limit *ListLimit `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Offset Number of records to skip before returning the page.
+	Offset *ListOffset `form:"offset,omitempty" json:"offset,omitempty"`
+}
+
 // ListGuardrailDefinitionsParams defines parameters for ListGuardrailDefinitions.
 type ListGuardrailDefinitionsParams struct {
 	Enabled *bool `form:"enabled,omitempty" json:"enabled,omitempty"`
+
+	// Limit Maximum number of records to return. Defaults to 100; values above 1000 are clamped to 1000.
+	Limit *ListLimit `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Offset Number of records to skip before returning the page.
+	Offset *ListOffset `form:"offset,omitempty" json:"offset,omitempty"`
 }
 
 // ListPriorityClassesParams defines parameters for ListPriorityClasses.
 type ListPriorityClassesParams struct {
 	OrgId *string `form:"org_id,omitempty" json:"org_id,omitempty"`
+
+	// Limit Maximum number of records to return. Defaults to 100; values above 1000 are clamped to 1000.
+	Limit *ListLimit `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Offset Number of records to skip before returning the page.
+	Offset *ListOffset `form:"offset,omitempty" json:"offset,omitempty"`
 }
 
 // ListProjectsParams defines parameters for ListProjects.
 type ListProjectsParams struct {
 	OrgId  *string `form:"org_id,omitempty" json:"org_id,omitempty"`
 	TeamId *string `form:"team_id,omitempty" json:"team_id,omitempty"`
+
+	// Limit Maximum number of records to return. Defaults to 100; values above 1000 are clamped to 1000.
+	Limit *ListLimit `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Offset Number of records to skip before returning the page.
+	Offset *ListOffset `form:"offset,omitempty" json:"offset,omitempty"`
 }
 
 // DeleteProjectParams defines parameters for DeleteProject.
@@ -3995,6 +4157,12 @@ type ListQuotaPoliciesParams struct {
 	ScopeId      *string `form:"scope_id,omitempty" json:"scope_id,omitempty"`
 	ModelPattern *string `form:"model_pattern,omitempty" json:"model_pattern,omitempty"`
 	ActiveOnly   *bool   `form:"active_only,omitempty" json:"active_only,omitempty"`
+
+	// Limit Maximum number of records to return. Defaults to 100; values above 1000 are clamped to 1000.
+	Limit *ListLimit `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Offset Number of records to skip before returning the page.
+	Offset *ListOffset `form:"offset,omitempty" json:"offset,omitempty"`
 }
 
 // RotateMasterKEKJSONBody defines parameters for RotateMasterKEK.
@@ -4031,7 +4199,12 @@ type RotateMasterKEK200JSONResponseBody struct {
 // ListSpendLogsParams defines parameters for ListSpendLogs.
 type ListSpendLogsParams struct {
 	OrgId *string `form:"org_id,omitempty" json:"org_id,omitempty"`
-	Limit *int    `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Limit Maximum number of records to return. Defaults to 100; values above 1000 are clamped to 1000.
+	Limit *ListLimit `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Offset Number of records to skip before returning the page.
+	Offset *ListOffset `form:"offset,omitempty" json:"offset,omitempty"`
 }
 
 // GetSpendSummaryParams defines parameters for GetSpendSummary.
@@ -4044,6 +4217,12 @@ type ListTagsParams struct {
 	OrgId      *string `form:"org_id,omitempty" json:"org_id,omitempty"`
 	Tag        *string `form:"tag,omitempty" json:"tag,omitempty"`
 	ActiveOnly *bool   `form:"active_only,omitempty" json:"active_only,omitempty"`
+
+	// Limit Maximum number of records to return. Defaults to 100; values above 1000 are clamped to 1000.
+	Limit *ListLimit `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Offset Number of records to skip before returning the page.
+	Offset *ListOffset `form:"offset,omitempty" json:"offset,omitempty"`
 }
 
 // DeleteTagParams defines parameters for DeleteTag.
@@ -4059,12 +4238,24 @@ type GetTagParams struct {
 // ListTeamsParams defines parameters for ListTeams.
 type ListTeamsParams struct {
 	OrgId *string `form:"org_id,omitempty" json:"org_id,omitempty"`
+
+	// Limit Maximum number of records to return. Defaults to 100; values above 1000 are clamped to 1000.
+	Limit *ListLimit `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Offset Number of records to skip before returning the page.
+	Offset *ListOffset `form:"offset,omitempty" json:"offset,omitempty"`
 }
 
 // ListTeamMembersParams defines parameters for ListTeamMembers.
 type ListTeamMembersParams struct {
 	OrgId  *string `form:"org_id,omitempty" json:"org_id,omitempty"`
 	UserId *string `form:"user_id,omitempty" json:"user_id,omitempty"`
+
+	// Limit Maximum number of records to return. Defaults to 100; values above 1000 are clamped to 1000.
+	Limit *ListLimit `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Offset Number of records to skip before returning the page.
+	Offset *ListOffset `form:"offset,omitempty" json:"offset,omitempty"`
 }
 
 // BulkUpsertTeamMembersJSONBody defines parameters for BulkUpsertTeamMembers.
@@ -4082,6 +4273,12 @@ type DeleteTeamMemberParams struct {
 // ListUsersParams defines parameters for ListUsers.
 type ListUsersParams struct {
 	OrgId *string `form:"org_id,omitempty" json:"org_id,omitempty"`
+
+	// Limit Maximum number of records to return. Defaults to 100; values above 1000 are clamped to 1000.
+	Limit *ListLimit `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Offset Number of records to skip before returning the page.
+	Offset *ListOffset `form:"offset,omitempty" json:"offset,omitempty"`
 }
 
 // CompleteAuthCLILoginJSONBody defines parameters for CompleteAuthCLILogin.
@@ -4126,6 +4323,15 @@ type CreateAudioTranslationMultipartBody struct {
 	Model *string             `json:"model,omitempty"`
 }
 
+// ListFilesParams defines parameters for ListFiles.
+type ListFilesParams struct {
+	// Limit Maximum number of records to return. Defaults to 100; values above 1000 are clamped to 1000.
+	Limit *ListLimit `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Offset Number of records to skip before returning the page.
+	Offset *ListOffset `form:"offset,omitempty" json:"offset,omitempty"`
+}
+
 // UploadFileMultipartBody defines parameters for UploadFile.
 type UploadFileMultipartBody struct {
 	File    openapi_types.File `json:"file"`
@@ -4150,6 +4356,15 @@ type CreateImageVariationMultipartBody struct {
 	N              *int               `json:"n,omitempty"`
 	ResponseFormat *string            `json:"response_format,omitempty"`
 	Size           *string            `json:"size,omitempty"`
+}
+
+// ListSelfServiceKeysParams defines parameters for ListSelfServiceKeys.
+type ListSelfServiceKeysParams struct {
+	// Limit Maximum number of records to return. Defaults to 100; values above 1000 are clamped to 1000.
+	Limit *ListLimit `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Offset Number of records to skip before returning the page.
+	Offset *ListOffset `form:"offset,omitempty" json:"offset,omitempty"`
 }
 
 // CreateSelfServiceKeyJSONBody defines parameters for CreateSelfServiceKey.
@@ -4408,6 +4623,9 @@ type CreateResponseJSONRequestBody = ResponsesAPIRequest
 
 // CreateSelfServiceKeyJSONRequestBody defines body for CreateSelfServiceKey for application/json ContentType.
 type CreateSelfServiceKeyJSONRequestBody CreateSelfServiceKeyJSONBody
+
+// RotateSelfServiceKeyJSONRequestBody defines body for RotateSelfServiceKey for application/json ContentType.
+type RotateSelfServiceKeyJSONRequestBody = AdminVirtualKeyRotateRequest
 
 // CountTokensJSONRequestBody defines body for CountTokens for application/json ContentType.
 type CountTokensJSONRequestBody = TokenizeRequest
@@ -5992,7 +6210,7 @@ type ServerInterface interface {
 	InvalidateCache(w http.ResponseWriter, r *http.Request)
 	// ListCatalogue List global model catalogue entries
 	// (GET /admin/v1/catalogue)
-	ListCatalogue(w http.ResponseWriter, r *http.Request)
+	ListCatalogue(w http.ResponseWriter, r *http.Request, params ListCatalogueParams)
 	// ImportCatalogue Import model catalogue entries from provider registries (non-destructive merge; does not accept a custom model body)
 	// (POST /admin/v1/catalogue/import)
 	ImportCatalogue(w http.ResponseWriter, r *http.Request, params ImportCatalogueParams)
@@ -6085,7 +6303,7 @@ type ServerInterface interface {
 	UpdateGuardrailDefinition(w http.ResponseWriter, r *http.Request, guardrailID string)
 	// ListDeploymentHealth List health status of active deployments
 	// (GET /admin/v1/health/deployments)
-	ListDeploymentHealth(w http.ResponseWriter, r *http.Request)
+	ListDeploymentHealth(w http.ResponseWriter, r *http.Request, params ListDeploymentHealthParams)
 	// ProbeDeployments Probe provider deployments for liveness and latency
 	// (POST /admin/v1/health/probe)
 	ProbeDeployments(w http.ResponseWriter, r *http.Request)
@@ -6208,7 +6426,7 @@ type ServerInterface interface {
 	GetObservabilityMetrics(w http.ResponseWriter, r *http.Request)
 	// ListOrganizations List organizations
 	// (GET /admin/v1/organizations)
-	ListOrganizations(w http.ResponseWriter, r *http.Request)
+	ListOrganizations(w http.ResponseWriter, r *http.Request, params ListOrganizationsParams)
 	// CreateOrganization Create an organization
 	// (POST /admin/v1/organizations)
 	CreateOrganization(w http.ResponseWriter, r *http.Request)
@@ -6403,7 +6621,7 @@ type ServerInterface interface {
 	CreateEmbedding(w http.ResponseWriter, r *http.Request)
 	// ListFiles List uploaded files for tenant
 	// (GET /v1/files)
-	ListFiles(w http.ResponseWriter, r *http.Request)
+	ListFiles(w http.ResponseWriter, r *http.Request, params ListFilesParams)
 	// UploadFile Upload a tenant-scoped file
 	// (POST /v1/files)
 	UploadFile(w http.ResponseWriter, r *http.Request)
@@ -6416,6 +6634,9 @@ type ServerInterface interface {
 	// GetFileContent Stream file raw content bytes
 	// (GET /v1/files/{file_id}/content)
 	GetFileContent(w http.ResponseWriter, r *http.Request, fileId FileID)
+	// GetMCPRegistryFeed Retrieve the progressive MCP server registry visible to the calling identity
+	// (GET /v1/goroute/mcp/registry)
+	GetMCPRegistryFeed(w http.ResponseWriter, r *http.Request)
 	// CreateImageEdit Edit a PNG image with a prompt
 	// (POST /v1/images/edits)
 	CreateImageEdit(w http.ResponseWriter, r *http.Request)
@@ -6448,7 +6669,7 @@ type ServerInterface interface {
 	CreateResponse(w http.ResponseWriter, r *http.Request)
 	// ListSelfServiceKeys List virtual API keys owned by the authenticated developer
 	// (GET /v1/self/keys)
-	ListSelfServiceKeys(w http.ResponseWriter, r *http.Request)
+	ListSelfServiceKeys(w http.ResponseWriter, r *http.Request, params ListSelfServiceKeysParams)
 	// CreateSelfServiceKey Issue a governed self-service virtual API key bound to the authenticated user
 	// (POST /v1/self/keys)
 	CreateSelfServiceKey(w http.ResponseWriter, r *http.Request)
@@ -6490,6 +6711,32 @@ func (siw *ServerInterfaceWrapper) ListA2AAgents(w http.ResponseWriter, r *http.
 			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "org_id"})
 		} else {
 			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "org_id", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "offset" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "offset", r.URL.Query(), &params.Offset, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "offset"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "offset", Err: err})
 		}
 		return
 	}
@@ -6620,6 +6867,32 @@ func (siw *ServerInterfaceWrapper) ListAccessGroupRules(w http.ResponseWriter, r
 		return
 	}
 
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "offset" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "offset", r.URL.Query(), &params.Offset, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "offset"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "offset", Err: err})
+		}
+		return
+	}
+
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.ListAccessGroupRules(w, r, params)
 	}))
@@ -6715,6 +6988,32 @@ func (siw *ServerInterfaceWrapper) ListAccessGroups(w http.ResponseWriter, r *ht
 			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "active_only"})
 		} else {
 			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "active_only", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "offset" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "offset", r.URL.Query(), &params.Offset, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "offset"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "offset", Err: err})
 		}
 		return
 	}
@@ -6869,6 +7168,32 @@ func (siw *ServerInterfaceWrapper) ListAccessGroupMembers(w http.ResponseWriter,
 			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "org_id"})
 		} else {
 			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "org_id", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "offset" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "offset", r.URL.Query(), &params.Offset, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "offset"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "offset", Err: err})
 		}
 		return
 	}
@@ -7172,6 +7497,32 @@ func (siw *ServerInterfaceWrapper) ListBudgetWindows(w http.ResponseWriter, r *h
 		return
 	}
 
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "offset" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "offset", r.URL.Query(), &params.Offset, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "offset"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "offset", Err: err})
+		}
+		return
+	}
+
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.ListBudgetWindows(w, r, params)
 	}))
@@ -7214,8 +7565,40 @@ func (siw *ServerInterfaceWrapper) InvalidateCache(w http.ResponseWriter, r *htt
 // ListCatalogue operation middleware
 func (siw *ServerInterfaceWrapper) ListCatalogue(w http.ResponseWriter, r *http.Request) {
 
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListCatalogueParams
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "offset" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "offset", r.URL.Query(), &params.Offset, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "offset"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "offset", Err: err})
+		}
+		return
+	}
+
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.ListCatalogue(w, r)
+		siw.Handler.ListCatalogue(w, r, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -7346,6 +7729,32 @@ func (siw *ServerInterfaceWrapper) ListModelPricingHistory(w http.ResponseWriter
 		return
 	}
 
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "offset" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "offset", r.URL.Query(), &params.Offset, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "offset"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "offset", Err: err})
+		}
+		return
+	}
+
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.ListModelPricingHistory(w, r, params)
 	}))
@@ -7389,6 +7798,32 @@ func (siw *ServerInterfaceWrapper) ListStaleCatalogueModels(w http.ResponseWrite
 			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "days"})
 		} else {
 			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "days", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "offset" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "offset", r.URL.Query(), &params.Offset, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "offset"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "offset", Err: err})
 		}
 		return
 	}
@@ -7450,6 +7885,32 @@ func (siw *ServerInterfaceWrapper) ListCredentials(w http.ResponseWriter, r *htt
 			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "org_id"})
 		} else {
 			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "org_id", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "offset" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "offset", r.URL.Query(), &params.Offset, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "offset"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "offset", Err: err})
 		}
 		return
 	}
@@ -7563,6 +8024,32 @@ func (siw *ServerInterfaceWrapper) ListDeployments(w http.ResponseWriter, r *htt
 			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "model_group_id"})
 		} else {
 			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "model_group_id", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "offset" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "offset", r.URL.Query(), &params.Offset, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "offset"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "offset", Err: err})
 		}
 		return
 	}
@@ -7701,6 +8188,32 @@ func (siw *ServerInterfaceWrapper) ListDeploymentPTUShares(w http.ResponseWriter
 		return
 	}
 
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "offset" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "offset", r.URL.Query(), &params.Offset, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "offset"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "offset", Err: err})
+		}
+		return
+	}
+
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.ListDeploymentPTUShares(w, r, depID, params)
 	}))
@@ -7833,6 +8346,32 @@ func (siw *ServerInterfaceWrapper) ListEndUsers(w http.ResponseWriter, r *http.R
 			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "blocked_only"})
 		} else {
 			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "blocked_only", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "offset" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "offset", r.URL.Query(), &params.Offset, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "offset"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "offset", Err: err})
 		}
 		return
 	}
@@ -8041,8 +8580,40 @@ func (siw *ServerInterfaceWrapper) UpdateGuardrailDefinition(w http.ResponseWrit
 // ListDeploymentHealth operation middleware
 func (siw *ServerInterfaceWrapper) ListDeploymentHealth(w http.ResponseWriter, r *http.Request) {
 
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListDeploymentHealthParams
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "offset" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "offset", r.URL.Query(), &params.Offset, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "offset"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "offset", Err: err})
+		}
+		return
+	}
+
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.ListDeploymentHealth(w, r)
+		siw.Handler.ListDeploymentHealth(w, r, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -8084,6 +8655,32 @@ func (siw *ServerInterfaceWrapper) ListJWTKeyMappings(w http.ResponseWriter, r *
 			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "org_id"})
 		} else {
 			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "org_id", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "offset" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "offset", r.URL.Query(), &params.Offset, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "offset"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "offset", Err: err})
 		}
 		return
 	}
@@ -8561,6 +9158,32 @@ func (siw *ServerInterfaceWrapper) ListMCPServers(w http.ResponseWriter, r *http
 		return
 	}
 
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "offset" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "offset", r.URL.Query(), &params.Offset, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "offset"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "offset", Err: err})
+		}
+		return
+	}
+
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.ListMCPServers(w, r, params)
 	}))
@@ -8701,6 +9324,32 @@ func (siw *ServerInterfaceWrapper) ListMCPTools(w http.ResponseWriter, r *http.R
 		return
 	}
 
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "offset" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "offset", r.URL.Query(), &params.Offset, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "offset"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "offset", Err: err})
+		}
+		return
+	}
+
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.ListMCPTools(w, r, params)
 	}))
@@ -8730,6 +9379,32 @@ func (siw *ServerInterfaceWrapper) ListMCPToolsets(w http.ResponseWriter, r *htt
 			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "org_id"})
 		} else {
 			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "org_id", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "offset" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "offset", r.URL.Query(), &params.Offset, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "offset"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "offset", Err: err})
 		}
 		return
 	}
@@ -8803,6 +9478,32 @@ func (siw *ServerInterfaceWrapper) ListModelAccessGroups(w http.ResponseWriter, 
 			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "active_only"})
 		} else {
 			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "active_only", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "offset" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "offset", r.URL.Query(), &params.Offset, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "offset"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "offset", Err: err})
 		}
 		return
 	}
@@ -8961,6 +9662,32 @@ func (siw *ServerInterfaceWrapper) ListModelAccessGroupMembers(w http.ResponseWr
 		return
 	}
 
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "offset" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "offset", r.URL.Query(), &params.Offset, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "offset"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "offset", Err: err})
+		}
+		return
+	}
+
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.ListModelAccessGroupMembers(w, r, id, params)
 	}))
@@ -9080,6 +9807,32 @@ func (siw *ServerInterfaceWrapper) ListModelGroups(w http.ResponseWriter, r *htt
 			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "org_id"})
 		} else {
 			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "org_id", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "offset" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "offset", r.URL.Query(), &params.Offset, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "offset"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "offset", Err: err})
 		}
 		return
 	}
@@ -9204,8 +9957,40 @@ func (siw *ServerInterfaceWrapper) GetObservabilityMetrics(w http.ResponseWriter
 // ListOrganizations operation middleware
 func (siw *ServerInterfaceWrapper) ListOrganizations(w http.ResponseWriter, r *http.Request) {
 
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListOrganizationsParams
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "offset" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "offset", r.URL.Query(), &params.Offset, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "offset"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "offset", Err: err})
+		}
+		return
+	}
+
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.ListOrganizations(w, r)
+		siw.Handler.ListOrganizations(w, r, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -9282,6 +10067,32 @@ func (siw *ServerInterfaceWrapper) ListGuardrailDefinitions(w http.ResponseWrite
 			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "enabled"})
 		} else {
 			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "enabled", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "offset" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "offset", r.URL.Query(), &params.Offset, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "offset"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "offset", Err: err})
 		}
 		return
 	}
@@ -9527,6 +10338,32 @@ func (siw *ServerInterfaceWrapper) ListPriorityClasses(w http.ResponseWriter, r 
 		return
 	}
 
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "offset" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "offset", r.URL.Query(), &params.Offset, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "offset"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "offset", Err: err})
+		}
+		return
+	}
+
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.ListPriorityClasses(w, r, params)
 	}))
@@ -9583,6 +10420,32 @@ func (siw *ServerInterfaceWrapper) ListProjects(w http.ResponseWriter, r *http.R
 			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "team_id"})
 		} else {
 			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "team_id", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "offset" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "offset", r.URL.Query(), &params.Offset, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "offset"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "offset", Err: err})
 		}
 		return
 	}
@@ -9754,6 +10617,32 @@ func (siw *ServerInterfaceWrapper) ListQuotaPolicies(w http.ResponseWriter, r *h
 		return
 	}
 
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "offset" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "offset", r.URL.Query(), &params.Offset, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "offset"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "offset", Err: err})
+		}
+		return
+	}
+
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.ListQuotaPolicies(w, r, params)
 	}))
@@ -9873,6 +10762,19 @@ func (siw *ServerInterfaceWrapper) ListSpendLogs(w http.ResponseWriter, r *http.
 		return
 	}
 
+	// ------------- Optional query parameter "offset" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "offset", r.URL.Query(), &params.Offset, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "offset"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "offset", Err: err})
+		}
+		return
+	}
+
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.ListSpendLogs(w, r, params)
 	}))
@@ -9961,6 +10863,32 @@ func (siw *ServerInterfaceWrapper) ListTags(w http.ResponseWriter, r *http.Reque
 			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "active_only"})
 		} else {
 			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "active_only", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "offset" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "offset", r.URL.Query(), &params.Offset, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "offset"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "offset", Err: err})
 		}
 		return
 	}
@@ -10110,6 +11038,32 @@ func (siw *ServerInterfaceWrapper) ListTeams(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "offset" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "offset", r.URL.Query(), &params.Offset, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "offset"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "offset", Err: err})
+		}
+		return
+	}
+
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.ListTeams(w, r, params)
 	}))
@@ -10227,6 +11181,32 @@ func (siw *ServerInterfaceWrapper) ListTeamMembers(w http.ResponseWriter, r *htt
 			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "user_id"})
 		} else {
 			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "user_id", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "offset" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "offset", r.URL.Query(), &params.Offset, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "offset"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "offset", Err: err})
 		}
 		return
 	}
@@ -10398,6 +11378,32 @@ func (siw *ServerInterfaceWrapper) ListUsers(w http.ResponseWriter, r *http.Requ
 			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "org_id"})
 		} else {
 			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "org_id", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "offset" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "offset", r.URL.Query(), &params.Offset, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "offset"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "offset", Err: err})
 		}
 		return
 	}
@@ -10927,8 +11933,40 @@ func (siw *ServerInterfaceWrapper) CreateEmbedding(w http.ResponseWriter, r *htt
 // ListFiles operation middleware
 func (siw *ServerInterfaceWrapper) ListFiles(w http.ResponseWriter, r *http.Request) {
 
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListFilesParams
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "offset" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "offset", r.URL.Query(), &params.Offset, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "offset"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "offset", Err: err})
+		}
+		return
+	}
+
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.ListFiles(w, r)
+		siw.Handler.ListFiles(w, r, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -11021,6 +12059,20 @@ func (siw *ServerInterfaceWrapper) GetFileContent(w http.ResponseWriter, r *http
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.GetFileContent(w, r, fileId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetMCPRegistryFeed operation middleware
+func (siw *ServerInterfaceWrapper) GetMCPRegistryFeed(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetMCPRegistryFeed(w, r)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -11173,8 +12225,40 @@ func (siw *ServerInterfaceWrapper) CreateResponse(w http.ResponseWriter, r *http
 // ListSelfServiceKeys operation middleware
 func (siw *ServerInterfaceWrapper) ListSelfServiceKeys(w http.ResponseWriter, r *http.Request) {
 
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListSelfServiceKeysParams
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "offset" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "offset", r.URL.Query(), &params.Offset, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "offset"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "offset", Err: err})
+		}
+		return
+	}
+
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.ListSelfServiceKeys(w, r)
+		siw.Handler.ListSelfServiceKeys(w, r, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -11549,6 +12633,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/admin/v1/guardrail-definitions/{guardrailID}", wrapper.GetGuardrailDefinition)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/admin/v1/guardrail-definitions/{guardrailID}", wrapper.UpdateGuardrailDefinition)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/v1/key/info", wrapper.GetVirtualKeySelfInfo)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/v1/goroute/mcp/registry", wrapper.GetMCPRegistryFeed)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/v1/self/keys", wrapper.ListSelfServiceKeys)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/v1/self/keys", wrapper.CreateSelfServiceKey)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/v1/self/keys/{keyID}", wrapper.RevokeSelfServiceKey)
@@ -12146,6 +13231,7 @@ func (response InvalidateCache200JSONResponse) VisitInvalidateCacheResponse(w ht
 }
 
 type ListCatalogueRequestObject struct {
+	Params ListCatalogueParams
 }
 
 type ListCatalogueResponseObject interface {
@@ -13041,6 +14127,7 @@ func (response UpdateGuardrailDefinition200JSONResponse) VisitUpdateGuardrailDef
 }
 
 type ListDeploymentHealthRequestObject struct {
+	Params ListDeploymentHealthParams
 }
 
 type ListDeploymentHealthResponseObject interface {
@@ -14142,6 +15229,7 @@ func (response GetObservabilityMetrics200JSONResponse) VisitGetObservabilityMetr
 }
 
 type ListOrganizationsRequestObject struct {
+	Params ListOrganizationsParams
 }
 
 type ListOrganizationsResponseObject interface {
@@ -16104,6 +17192,7 @@ func (response CreateEmbedding200JSONResponse) VisitCreateEmbeddingResponse(w ht
 }
 
 type ListFilesRequestObject struct {
+	Params ListFilesParams
 }
 
 type ListFilesResponseObject interface {
@@ -16215,6 +17304,40 @@ func (response GetFileContent200ApplicationoctetStreamResponse) VisitGetFileCont
 		defer closer.Close()
 	}
 	_, err := io.Copy(w, response.Body)
+	return err
+}
+
+type GetMCPRegistryFeedRequestObject struct {
+}
+
+type GetMCPRegistryFeedResponseObject interface {
+	VisitGetMCPRegistryFeedResponse(w http.ResponseWriter) error
+}
+
+type GetMCPRegistryFeed200JSONResponse struct {
+	Servers []struct {
+		GatewayPath     string `json:"gateway_path"`
+		ProtocolVersion string `json:"protocol_version"`
+		ServerName      string `json:"server_name"`
+		ServerSlug      string `json:"server_slug"`
+		ToolCount       int    `json:"tool_count"`
+		Tools           *[]struct {
+			Description *string `json:"description,omitempty"`
+			Name        *string `json:"name,omitempty"`
+		} `json:"tools,omitempty"`
+		TransportType string `json:"transport_type"`
+	} `json:"servers"`
+}
+
+func (response GetMCPRegistryFeed200JSONResponse) VisitGetMCPRegistryFeedResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
 	return err
 }
 
@@ -16552,6 +17675,7 @@ func (response CreateResponse200JSONResponse) VisitCreateResponseResponse(w http
 }
 
 type ListSelfServiceKeysRequestObject struct {
+	Params ListSelfServiceKeysParams
 }
 
 type ListSelfServiceKeysResponseObject interface {
@@ -16620,6 +17744,7 @@ func (response RevokeSelfServiceKey200JSONResponse) VisitRevokeSelfServiceKeyRes
 
 type RotateSelfServiceKeyRequestObject struct {
 	KeyID string `json:"keyID"`
+	Body  *RotateSelfServiceKeyJSONRequestBody
 }
 
 type RotateSelfServiceKeyResponseObject interface {
@@ -17150,6 +18275,9 @@ type StrictServerInterface interface {
 	// GetFileContent Stream file raw content bytes
 	// (GET /v1/files/{file_id}/content)
 	GetFileContent(ctx context.Context, request GetFileContentRequestObject) (GetFileContentResponseObject, error)
+	// GetMCPRegistryFeed Retrieve the progressive MCP server registry visible to the calling identity
+	// (GET /v1/goroute/mcp/registry)
+	GetMCPRegistryFeed(ctx context.Context, request GetMCPRegistryFeedRequestObject) (GetMCPRegistryFeedResponseObject, error)
 	// CreateImageEdit Edit a PNG image with a prompt
 	// (POST /v1/images/edits)
 	CreateImageEdit(ctx context.Context, request CreateImageEditRequestObject) (CreateImageEditResponseObject, error)
@@ -17814,8 +18942,10 @@ func (sh *strictHandler) InvalidateCache(w http.ResponseWriter, r *http.Request)
 }
 
 // ListCatalogue operation middleware
-func (sh *strictHandler) ListCatalogue(w http.ResponseWriter, r *http.Request) {
+func (sh *strictHandler) ListCatalogue(w http.ResponseWriter, r *http.Request, params ListCatalogueParams) {
 	var request ListCatalogueRequestObject
+
+	request.Params = params
 
 	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
 		return sh.ssi.ListCatalogue(ctx, request.(ListCatalogueRequestObject))
@@ -18689,8 +19819,10 @@ func (sh *strictHandler) UpdateGuardrailDefinition(w http.ResponseWriter, r *htt
 }
 
 // ListDeploymentHealth operation middleware
-func (sh *strictHandler) ListDeploymentHealth(w http.ResponseWriter, r *http.Request) {
+func (sh *strictHandler) ListDeploymentHealth(w http.ResponseWriter, r *http.Request, params ListDeploymentHealthParams) {
 	var request ListDeploymentHealthRequestObject
+
+	request.Params = params
 
 	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
 		return sh.ssi.ListDeploymentHealth(ctx, request.(ListDeploymentHealthRequestObject))
@@ -19857,8 +20989,10 @@ func (sh *strictHandler) GetObservabilityMetrics(w http.ResponseWriter, r *http.
 }
 
 // ListOrganizations operation middleware
-func (sh *strictHandler) ListOrganizations(w http.ResponseWriter, r *http.Request) {
+func (sh *strictHandler) ListOrganizations(w http.ResponseWriter, r *http.Request, params ListOrganizationsParams) {
 	var request ListOrganizationsRequestObject
+
+	request.Params = params
 
 	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
 		return sh.ssi.ListOrganizations(ctx, request.(ListOrganizationsRequestObject))
@@ -21733,8 +22867,10 @@ func (sh *strictHandler) CreateEmbedding(w http.ResponseWriter, r *http.Request)
 }
 
 // ListFiles operation middleware
-func (sh *strictHandler) ListFiles(w http.ResponseWriter, r *http.Request) {
+func (sh *strictHandler) ListFiles(w http.ResponseWriter, r *http.Request, params ListFilesParams) {
 	var request ListFilesRequestObject
+
+	request.Params = params
 
 	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
 		return sh.ssi.ListFiles(ctx, request.(ListFilesRequestObject))
@@ -21858,6 +22994,30 @@ func (sh *strictHandler) GetFileContent(w http.ResponseWriter, r *http.Request, 
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(GetFileContentResponseObject); ok {
 		if err := validResponse.VisitGetFileContentResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetMCPRegistryFeed operation middleware
+func (sh *strictHandler) GetMCPRegistryFeed(w http.ResponseWriter, r *http.Request) {
+	var request GetMCPRegistryFeedRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.GetMCPRegistryFeed(ctx, request.(GetMCPRegistryFeedRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetMCPRegistryFeed")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetMCPRegistryFeedResponseObject); ok {
+		if err := validResponse.VisitGetMCPRegistryFeedResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {
@@ -22155,8 +23315,10 @@ func (sh *strictHandler) CreateResponse(w http.ResponseWriter, r *http.Request) 
 }
 
 // ListSelfServiceKeys operation middleware
-func (sh *strictHandler) ListSelfServiceKeys(w http.ResponseWriter, r *http.Request) {
+func (sh *strictHandler) ListSelfServiceKeys(w http.ResponseWriter, r *http.Request, params ListSelfServiceKeysParams) {
 	var request ListSelfServiceKeysRequestObject
+
+	request.Params = params
 
 	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
 		return sh.ssi.ListSelfServiceKeys(ctx, request.(ListSelfServiceKeysRequestObject))
@@ -22240,6 +23402,16 @@ func (sh *strictHandler) RotateSelfServiceKey(w http.ResponseWriter, r *http.Req
 	var request RotateSelfServiceKeyRequestObject
 
 	request.KeyID = keyID
+
+	var body RotateSelfServiceKeyJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		if !errors.Is(err, io.EOF) {
+			sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+			return
+		}
+	} else {
+		request.Body = &body
+	}
 
 	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
 		return sh.ssi.RotateSelfServiceKey(ctx, request.(RotateSelfServiceKeyRequestObject))
