@@ -1,0 +1,22 @@
+# Keep the Docker build context minimal and free of secrets/VCS metadata.
+# NOTE: internal/ui/dist/ is embedded into the Go binary via //go:embed and
+# MUST remain in the build context; the negated entries below re-include it.
+
+.git
+.github
+.agents
+.tmp
+.kilo
+.env
+.env.*
+*.pem
+*.key
+bin/
+dist/
+web/node_modules/
+tests/ui-e2e/node_modules/
+tests/prod-docker/node_modules/
+coverage*.out
+
+!internal/ui/dist/
+!internal/ui/dist/**

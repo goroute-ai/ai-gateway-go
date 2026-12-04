@@ -58,6 +58,13 @@ This guide covers safe zero-downtime upgrades, schema migration lifecycle (`55` 
     - Operators using in-cluster private endpoints must populate `networkPolicy.egress.{postgres,redis,https,oidc}.to` (for example `podSelector`, `namespaceSelector`, or `ipBlock`). See [Deployment Guide](./DEPLOYMENT.md#networkpolicy-egress) for examples.
     - The Helm migration Job now runs `gateway migrate` (issue #251) instead of the legacy `-migrate-only` flag; custom images can still override `migration.command`.
 
+11. **Fail-Closed Installer & Digest-Pinned Images (Issue #260)**
+    - `install.sh` no longer falls back to the hardcoded `v0.3.4` tag when the GitHub latest-release API fails, is rate-limited, or returns an unexpected tag. It exits non-zero and asks for an explicit version (`VERSION=v0.3.4 sh install.sh` or `sh install.sh v0.3.4`), which is also the supported path for air-gapped or API-quota-limited installs.
+    - Installation now requires `sha256sum` (coreutils) or `shasum` (Perl) plus a downloadable `checksums.txt`. The archive's SHA-256 must match the exact release filename entry before extraction; a missing tool, missing checksums, substring-only match, or digest mismatch aborts the install.
+    - Release `checksums.txt` is now included in the `actions/attest-build-provenance` subject set. Set `VERIFY_ATTESTATION=1` to also run `gh attestation verify` during installation (requires the GitHub CLI).
+    - `deployments/Dockerfile` base images are pinned to multi-arch OCI index digests (`golang:1.26-alpine@sha256:...` and `gcr.io/distroless/static-debian12:nonroot@sha256:...`), and the builder sets `GOTOOLCHAIN=local`/`CGO_ENABLED=0` so builds never fetch a live Go toolchain. Bump digests only through a reviewed dependency-update PR that resolves the new index digest with `docker buildx imagetools inspect <image>:<tag>`.
+    - The new root `.dockerignore` keeps VCS metadata, `.env*` files, keys, `.tmp`/`.kilo`/`.agents`, `node_modules`, and top-level `bin/`/`dist/` out of the Docker build context while explicitly retaining `internal/ui/dist/` for `//go:embed`.
+
 ---
 
 ## Upgrading from `v0.3.3` to `v0.3.4`
