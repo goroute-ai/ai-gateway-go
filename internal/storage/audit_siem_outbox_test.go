@@ -53,6 +53,47 @@ func TestAuditSIEMOutboxMemoryCapacityLeaseRecoveryAndOwnership(t *testing.T) {
 	}
 }
 
+func TestAuditSIEMOutboxRetainsBacklogBeyondLegacyChannelCapacity(t *testing.T) {
+	ctx := context.Background()
+	repo := NewMemoryRepository()
+	const total = 5000
+	for i := 0; i < total; i++ {
+		id := fmt.Sprintf("event-%d", i)
+		if err := repo.EnqueueAuditSIEMOutboxEvent(ctx, &domain.AuditLog{ID: id, Action: "key.created"}, 0); err != nil {
+			t.Fatalf("enqueue %s: %v", id, err)
+		}
+	}
+	pending, dead, err := repo.GetAuditSIEMOutboxDepths(ctx)
+	if err != nil || pending != total || dead != 0 {
+		t.Fatalf("pending=%d dead=%d err=%v, want %d retained events", pending, dead, err, total)
+	}
+	delivered := 0
+	for {
+		batch, err := repo.ClaimAuditSIEMOutboxBatch(ctx, "owner", 500, time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(batch) == 0 {
+			break
+		}
+		ids := make([]string, len(batch))
+		for i := range batch {
+			ids[i] = batch[i].ID
+		}
+		if err := repo.MarkAuditSIEMOutboxDelivered(ctx, "owner", ids); err != nil {
+			t.Fatal(err)
+		}
+		delivered += len(batch)
+	}
+	if delivered != total {
+		t.Fatalf("delivered=%d, want %d", delivered, total)
+	}
+	pending, dead, err = repo.GetAuditSIEMOutboxDepths(ctx)
+	if err != nil || pending != 0 || dead != 0 {
+		t.Fatalf("after drain pending=%d dead=%d err=%v", pending, dead, err)
+	}
+}
+
 func TestAuditSIEMOutboxRedactsPayloadAndDeadLetterError(t *testing.T) {
 	ctx := context.Background()
 	repo := NewMemoryRepository()
