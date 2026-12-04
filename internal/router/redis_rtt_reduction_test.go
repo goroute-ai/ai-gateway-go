@@ -15,10 +15,23 @@ import (
 
 type redisRoundTripHook struct {
 	mu            sync.Mutex
+	gate          <-chan struct{}
 	pipelines     int
 	evalPipelines int
 	commands      int
 	names         []string
+}
+
+func (h *redisRoundTripHook) waitGate(ctx context.Context) error {
+	if h.gate == nil {
+		return nil
+	}
+	select {
+	case <-h.gate:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func (h *redisRoundTripHook) DialHook(next redis.DialHook) redis.DialHook {
@@ -27,6 +40,9 @@ func (h *redisRoundTripHook) DialHook(next redis.DialHook) redis.DialHook {
 
 func (h *redisRoundTripHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
 	return func(ctx context.Context, cmd redis.Cmder) error {
+		if err := h.waitGate(ctx); err != nil {
+			return err
+		}
 		h.mu.Lock()
 		h.commands++
 		h.names = append(h.names, cmd.Name())
@@ -37,6 +53,9 @@ func (h *redisRoundTripHook) ProcessHook(next redis.ProcessHook) redis.ProcessHo
 
 func (h *redisRoundTripHook) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
 	return func(ctx context.Context, cmds []redis.Cmder) error {
+		if err := h.waitGate(ctx); err != nil {
+			return err
+		}
 		h.mu.Lock()
 		h.pipelines++
 		hasEval := false
@@ -147,17 +166,25 @@ func countCommand(hook *redisRoundTripHook, name string) int {
 func TestStaticStrategySignalWritesAreAsynchronous(t *testing.T) {
 	server := miniredis.RunT(t)
 	redisFabric := storage.NewRedisFabric(server.Addr(), "", 0)
-	t.Cleanup(func() { _ = redisFabric.Client().Close() })
-	hook := &redisRoundTripHook{}
+	t.Cleanup(func() { _ = redisFabric.Close() })
+	gate := make(chan struct{})
+	var openOnce sync.Once
+	openGate := func() { openOnce.Do(func() { close(gate) }) }
+	t.Cleanup(openGate)
+	hook := &redisRoundTripHook{gate: gate}
 	redisFabric.AddHook(hook)
 	lb := NewLoadBalancer(redisFabric)
 
 	hook.reset()
+	// Both calls must return immediately even while all Redis I/O is blocked
+	// behind gate, proving static-strategy signal writes never block the
+	// request path synchronously.
 	lb.OnRequestStartWithTokensCoalesced("dep-static", 10, 5)
 	lb.OnRequestEndWithUsageCoalesced("dep-static", 25, 0, 10, 5, 11, 6)
 	if _, _, commands, _ := hook.snapshot(); commands != 0 {
 		t.Fatalf("static strategy request path issued %d synchronous Redis commands, want 0", commands)
 	}
+	openGate()
 
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {

@@ -116,6 +116,7 @@ func TestDescriptorKeysAlignToSameRedisClusterSlot(t *testing.T) {
 	fabric := storage.NewRedisFabric(mr.Addr(), "", 0)
 	t.Cleanup(func() { _ = fabric.Client().Close() })
 	limiter := NewLimiter(fabric, 60, 300)
+	limiter.SetRedisTimeout(2 * time.Second)
 
 	orgID := "org_live_slots"
 	tag := "{org:" + orgID + "}"
@@ -158,6 +159,7 @@ func TestAcquireDescriptors_AllOrNothingZeroMutationOnIthFailure(t *testing.T) {
 	fabric := storage.NewRedisFabric(mr.Addr(), "", 0)
 	t.Cleanup(func() { _ = fabric.Client().Close() })
 	limiter := NewLimiter(fabric, 60, 300)
+	limiter.SetRedisTimeout(2 * time.Second)
 	ctx := context.Background()
 
 	orgID := "org_atomic"
@@ -264,6 +266,7 @@ func TestAcquireDescriptors_SeparateITPMOTPMTPDAndReconciliation(t *testing.T) {
 	fabric := storage.NewRedisFabric(mr.Addr(), "", 0)
 	t.Cleanup(func() { _ = fabric.Client().Close() })
 	limiter := NewLimiter(fabric, 60, 300)
+	limiter.SetRedisTimeout(2 * time.Second)
 	limiter.nowFunc = func() time.Time { return fixedNow }
 	ctx := context.Background()
 
@@ -365,6 +368,7 @@ func TestAcquireDescriptors_MaxIterationsSessionTTL(t *testing.T) {
 	fabric := storage.NewRedisFabric(mr.Addr(), "", 0)
 	t.Cleanup(func() { _ = fabric.Client().Close() })
 	limiter := NewLimiter(fabric, 60, 300)
+	limiter.SetRedisTimeout(2 * time.Second)
 	ctx := context.Background()
 
 	orgID := "org_agent"
@@ -676,6 +680,7 @@ func TestAcquireDescriptors_RPMTPMConcurrencyAndNegativeClamp(t *testing.T) {
 	fabric := storage.NewRedisFabric(mr.Addr(), "", 0)
 	t.Cleanup(func() { _ = fabric.Client().Close() })
 	limiter := NewLimiter(fabric, 60, 300)
+	limiter.SetRedisTimeout(2 * time.Second)
 	limiter.nowFunc = func() time.Time { return fixedNow }
 	ctx := context.Background()
 

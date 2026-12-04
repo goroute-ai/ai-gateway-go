@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/redis/go-redis/v9"
@@ -67,6 +68,32 @@ func TestNewRedisFabricAndOptions(t *testing.T) {
 
 		if _, ok := f.Client().(*redis.Client); !ok {
 			t.Fatalf("expected *redis.Client for sentinel failover client, got %T", f.Client())
+		}
+	})
+
+	t.Run("default transport timeouts do not truncate caller deadlines above 50ms", func(t *testing.T) {
+		mr := miniredis.RunT(t)
+		f := NewRedisFabric(mr.Addr(), "", 0)
+		t.Cleanup(func() { _ = f.Close() })
+
+		for name, cli := range map[string]redis.UniversalClient{
+			"client":         f.client,
+			"mutationClient": f.mutationClient,
+		} {
+			rc, ok := cli.(*redis.Client)
+			if !ok {
+				t.Fatalf("%s: expected *redis.Client, got %T", name, cli)
+			}
+			opts := rc.Options()
+			if opts.DialTimeout < 500*time.Millisecond {
+				t.Fatalf("%s: DialTimeout = %v, want >= 500ms", name, opts.DialTimeout)
+			}
+			if opts.ReadTimeout < 500*time.Millisecond {
+				t.Fatalf("%s: ReadTimeout = %v, want >= 500ms", name, opts.ReadTimeout)
+			}
+			if opts.WriteTimeout < 500*time.Millisecond {
+				t.Fatalf("%s: WriteTimeout = %v, want >= 500ms", name, opts.WriteTimeout)
+			}
 		}
 	})
 }

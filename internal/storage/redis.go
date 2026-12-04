@@ -53,13 +53,13 @@ func NewRedisFabricWithOptions(opts *redis.UniversalOptions) *RedisFabric {
 	if opts != nil && len(opts.Addrs) > 0 {
 		o := *opts
 		if o.DialTimeout == 0 {
-			o.DialTimeout = 200 * time.Millisecond
+			o.DialTimeout = 500 * time.Millisecond
 		}
 		if o.ReadTimeout == 0 {
-			o.ReadTimeout = 50 * time.Millisecond
+			o.ReadTimeout = 500 * time.Millisecond
 		}
 		if o.WriteTimeout == 0 {
-			o.WriteTimeout = 50 * time.Millisecond
+			o.WriteTimeout = 500 * time.Millisecond
 		}
 		if o.PoolSize == 0 {
 			o.PoolSize = 128
