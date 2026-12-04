@@ -115,6 +115,8 @@ type GatewayServer struct {
 	workersMu             sync.Mutex
 	workersCtx            context.Context
 	workersCancel         context.CancelFunc
+	lifecycleCtx          context.Context
+	lifecycleCancel       context.CancelFunc
 	batchPool             *BatchWorkerPool
 }
 
@@ -318,8 +320,11 @@ func New(cfg *config.Config, repo storage.Repository, redisFabric *storage.Redis
 		uploadSem = make(chan struct{}, cfg.Server.MaxConcurrentFileUploads)
 	}
 
+	lifecycleCtx, lifecycleCancel := context.WithCancel(context.Background())
 	s := &GatewayServer{
 		cfg:             cfg,
+		lifecycleCtx:    lifecycleCtx,
+		lifecycleCancel: lifecycleCancel,
 		netPolicy:       netPolicy,
 		repo:            repo,
 		redisFabric:     redisFabric,
@@ -505,6 +510,7 @@ func buildOutboundClients(cfg *config.Config, netPolicy *network.Policy, httpCli
 			StreamIdleTimeout:     cfg.Providers.StreamIdleTimeout,
 			MaxIdleConns:          cfg.Providers.MaxIdleConns,
 			MaxIdleConnsPerHost:   cfg.Providers.MaxIdleConnsPerHost,
+			MaxConnsPerHost:       cfg.Providers.MaxConnsPerHost,
 		}, outboundMetrics)
 	} else {
 		outboundMetrics = nil
@@ -1976,6 +1982,9 @@ func (s *GatewayServer) warmupSemanticPreRouter(ctx context.Context) {
 // Shutdown cancels background warmup/work, drains bounded workers, and returns
 // any caller-context or worker-shutdown failure.
 func (s *GatewayServer) Shutdown(ctx context.Context) error {
+	if s.lifecycleCancel != nil {
+		s.lifecycleCancel()
+	}
 	s.workersMu.Lock()
 	cancelWorkers := s.workersCancel
 	s.workersMu.Unlock()
