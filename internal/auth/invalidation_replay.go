@@ -432,7 +432,11 @@ func (s *Service) tryFlushPendingCacheEpochBump(ctx context.Context) bool {
 func (s *Service) recordRedisInvalidationFailure(ctx context.Context, op string, err error) {
 	s.invalidationDeleteFailures.Add(1)
 	s.l2EpochBumpPending.Store(true)
-	slog.WarnContext(ctx, "auth: "+op+" failed; bypassing L2 auth cache until epoch bump succeeds", "error", err)
+	slog.WarnContext(ctx, "Auth cache invalidation operation failed; bypassing L2 auth cache until epoch bump succeeds",
+		slog.String("component", "auth_invalidation"),
+		slog.String("operation", op),
+		slog.String("error", err.Error()),
+	)
 }
 
 func (s *Service) fetchAuthCacheEpoch(ctx context.Context) (int64, error) {
@@ -818,10 +822,12 @@ func (s *Service) replayInvalidationLogLocked(ctx context.Context, invRepo stora
 }
 
 func (s *Service) handleInvalidationRetentionGapLocked(ctx context.Context, invRepo storage.AuthInvalidationRepository, latestSeq int64) error {
-	slog.WarnContext(ctx, "auth: durable invalidation log retention gap detected; clearing L1 and bumping shared auth cache epoch",
-		"replica_id", s.replicaID,
-		"cursor_seq", s.invalidationCursor,
-		"latest_seq", latestSeq)
+	slog.WarnContext(ctx, "Durable invalidation log retention gap detected; clearing L1 and bumping shared auth cache epoch",
+		slog.String("component", "auth_invalidation"),
+		slog.String("replica_id", s.replicaID),
+		slog.Int64("cursor_seq", s.invalidationCursor),
+		slog.Int64("latest_seq", latestSeq),
+	)
 	s.invalidationSeq.Add(1)
 	s.clearL1Cache()
 	s.negCache.Clear()
@@ -865,16 +871,25 @@ func (s *Service) runDurableInvalidationLoop(ctx context.Context, pollInterval t
 			return
 		case <-s.invalidationWakeup:
 			if err := s.SyncInvalidationsOnce(ctx); err != nil && ctx.Err() == nil {
-				slog.WarnContext(ctx, "auth: durable invalidation wakeup sync failed; keeping caches bypassed", "error", err)
+				slog.WarnContext(ctx, "Durable invalidation wakeup sync failed; keeping caches bypassed",
+					slog.String("component", "auth_invalidation"),
+					slog.String("error", err.Error()),
+				)
 			}
 		case <-ticker.C:
 			if err := s.SyncInvalidationsOnce(ctx); err != nil && ctx.Err() == nil {
-				slog.WarnContext(ctx, "auth: durable invalidation poll failed; keeping caches bypassed", "error", err)
+				slog.WarnContext(ctx, "Durable invalidation poll failed; keeping caches bypassed",
+					slog.String("component", "auth_invalidation"),
+					slog.String("error", err.Error()),
+				)
 			}
 		case <-pruneTicker.C:
 			now := time.Now().UTC()
 			if err := s.PruneInvalidationHistoryOnce(ctx, now.Add(-invalidationCursorRetention), now.Add(-invalidationEventRetention)); err != nil && ctx.Err() == nil {
-				slog.WarnContext(ctx, "auth: invalidation history prune failed", "error", err)
+				slog.WarnContext(ctx, "Invalidation history prune failed",
+					slog.String("component", "auth_invalidation"),
+					slog.String("error", err.Error()),
+				)
 			}
 		}
 	}
@@ -905,7 +920,10 @@ func (s *Service) runPubSubInvalidationLoop(ctx context.Context, initialSub *red
 			// are never missed while keeping invalidationCaughtUp=false until sync completes.
 			s.pubsubConnected.Store(true)
 			if err := s.SyncInvalidationsOnce(ctx); err != nil && ctx.Err() == nil {
-				slog.WarnContext(ctx, "auth: post-reconnect invalidation catch-up failed; keeping caches bypassed", "error", err)
+				slog.WarnContext(ctx, "Post-reconnect invalidation catch-up failed; keeping caches bypassed",
+					slog.String("component", "auth_invalidation"),
+					slog.String("error", err.Error()),
+				)
 			}
 		}
 
@@ -957,7 +975,10 @@ func (s *Service) onPubSubDisconnected(ctx context.Context, err error) {
 	s.invalidationSeq.Add(1)
 	s.clearL1Cache()
 	if ctx.Err() == nil {
-		slog.WarnContext(ctx, "auth: redis pubsub invalidation listener disconnected; bypassing auth caches until reconnected and caught up", "error", err)
+		slog.WarnContext(ctx, "Redis pubsub invalidation listener disconnected; bypassing auth caches until reconnected and caught up",
+			slog.String("component", "auth_invalidation"),
+			slog.String("error", err.Error()),
+		)
 	}
 }
 

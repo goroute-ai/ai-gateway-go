@@ -2197,7 +2197,10 @@ func (h *Hub) recordAudit(ctx context.Context, idCtx *domain.IdentityContext, ac
 		ResourceID: resourceID,
 		Details:    details,
 	}); err != nil {
-		slog.WarnContext(ctx, "MCP audit persistence or SIEM enqueue failed", "error", redaction.Error(err))
+		logger.WarnContext(ctx, "MCP audit persistence or SIEM enqueue failed",
+			slog.String("component", "mcp"),
+			slog.String("error", redaction.Error(err)),
+		)
 	}
 }
 

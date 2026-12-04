@@ -160,7 +160,10 @@ func NewResponseCacheFromConfig(cfg config.CacheConfig, redisFabric *storage.Red
 		if redisFabric != nil && redisFabric.Client() != nil {
 			backend = NewRedisBackend(redisFabric, cfg.Namespace, maxItemBytes)
 		} else {
-			slog.Warn("cache: cache.type=redis configured without active Redis client; falling back to local in-memory cache")
+			slog.Warn("Redis cache configured without active Redis client; falling back to local in-memory cache",
+				slog.String("component", "cache"),
+				slog.String("configured_type", "redis"),
+			)
 			backend = NewLocalBackend(maxEntries, maxItemBytes)
 		}
 	case config.CacheTypeRedisSemantic:
@@ -169,7 +172,10 @@ func NewResponseCacheFromConfig(cfg config.CacheConfig, redisFabric *storage.Red
 			backend = sb
 			semBackend = sb
 		} else {
-			slog.Warn("cache: cache.type=redis-semantic configured without active Redis client; falling back to local in-memory cache")
+			slog.Warn("Redis semantic cache configured without active Redis client; falling back to local in-memory cache",
+				slog.String("component", "cache"),
+				slog.String("configured_type", "redis-semantic"),
+			)
 			backend = NewLocalBackend(maxEntries, maxItemBytes)
 		}
 	default:
@@ -331,7 +337,12 @@ func (c *ResponseCache) LookupChatWithPrincipal(
 	if err != nil {
 		c.errors.Add(1)
 		c.misses.Add(1)
-		slog.Warn("cache: exact lookup failed (failing open)", "backend", c.Type(), "org_id", orgID, "error", err)
+		slog.WarnContext(ctx, "Exact cache lookup failed; failing open",
+			slog.String("component", "cache"),
+			slog.String("backend", c.Type()),
+			slog.String("org_id", orgID),
+			slog.String("error", err.Error()),
+		)
 		return res
 	}
 	if !hit || len(raw) == 0 {
@@ -368,7 +379,12 @@ func (c *ResponseCache) StoreChat(ctx context.Context, lookup ChatLookupResult, 
 	}
 	if err := c.backend.Set(ctx, orgID, lookup.exactKey, raw, meta, c.ttl); err != nil {
 		c.errors.Add(1)
-		slog.Warn("cache: exact store failed", "backend", c.Type(), "org_id", orgID, "error", err)
+		slog.WarnContext(ctx, "Exact cache store failed",
+			slog.String("component", "cache"),
+			slog.String("backend", c.Type()),
+			slog.String("org_id", orgID),
+			slog.String("error", err.Error()),
+		)
 	}
 	if c.semantic != nil && lookup.semanticAllowed && lookup.scopeHash != "" && lookup.prompt != "" && !responseHasToolCalls(resp) {
 		if err := c.semantic.StoreSemantic(ctx, SemanticStore{
@@ -382,7 +398,12 @@ func (c *ResponseCache) StoreChat(ctx context.Context, lookup ChatLookupResult, 
 			TTL:            c.ttl,
 		}); err != nil {
 			c.errors.Add(1)
-			slog.Warn("cache: semantic store failed", "backend", c.Type(), "org_id", orgID, "error", err)
+			slog.WarnContext(ctx, "Semantic cache store failed",
+				slog.String("component", "cache"),
+				slog.String("backend", c.Type()),
+				slog.String("org_id", orgID),
+				slog.String("error", err.Error()),
+			)
 		}
 	}
 }
@@ -459,7 +480,12 @@ func (c *ResponseCache) lookupChatSemanticMode(
 		}
 	} else if err != nil {
 		c.errors.Add(1)
-		slog.Warn("cache: exact lookup failed (failing open)", "backend", c.Type(), "org_id", orgID, "error", err)
+		slog.WarnContext(ctx, "Exact cache lookup failed; failing open",
+			slog.String("component", "cache"),
+			slog.String("backend", c.Type()),
+			slog.String("org_id", orgID),
+			slog.String("error", err.Error()),
+		)
 	}
 
 	if !semanticAllowed {
@@ -490,7 +516,12 @@ func (c *ResponseCache) lookupChatSemanticMode(
 	if err != nil {
 		c.errors.Add(1)
 		c.misses.Add(1)
-		slog.Warn("cache: semantic lookup failed (failing open)", "backend", c.Type(), "org_id", orgID, "error", err)
+		slog.WarnContext(ctx, "Semantic cache lookup failed; failing open",
+			slog.String("component", "cache"),
+			slog.String("backend", c.Type()),
+			slog.String("org_id", orgID),
+			slog.String("error", err.Error()),
+		)
 		return res
 	}
 	if outcome.Hit && len(outcome.Payload) > 0 {
@@ -783,7 +814,12 @@ func (c *ResponseCache) GetCompletion(ctx context.Context, orgID, key string) (*
 	if err != nil {
 		c.errors.Add(1)
 		c.misses.Add(1)
-		slog.Warn("cache: completion lookup failed (failing open)", "backend", c.Type(), "org_id", orgID, "error", err)
+		slog.WarnContext(ctx, "Completion cache lookup failed; failing open",
+			slog.String("component", "cache"),
+			slog.String("backend", c.Type()),
+			slog.String("org_id", orgID),
+			slog.String("error", err.Error()),
+		)
 		return nil, false
 	}
 	if !hit || len(raw) == 0 {
@@ -820,7 +856,12 @@ func (c *ResponseCache) SetCompletionWithMeta(ctx context.Context, key, orgID st
 		Modality:       "completion",
 	}, c.ttl); err != nil {
 		c.errors.Add(1)
-		slog.Warn("cache: completion store failed", "backend", c.Type(), "org_id", orgID, "error", err)
+		slog.WarnContext(ctx, "Completion cache store failed",
+			slog.String("component", "cache"),
+			slog.String("backend", c.Type()),
+			slog.String("org_id", orgID),
+			slog.String("error", err.Error()),
+		)
 	}
 }
 
@@ -876,7 +917,12 @@ func (c *ResponseCache) GetEmbedding(ctx context.Context, orgID, key string) (*d
 	if err != nil {
 		c.errors.Add(1)
 		c.misses.Add(1)
-		slog.Warn("cache: embedding lookup failed (failing open)", "backend", c.Type(), "org_id", orgID, "error", err)
+		slog.WarnContext(ctx, "Embedding cache lookup failed; failing open",
+			slog.String("component", "cache"),
+			slog.String("backend", c.Type()),
+			slog.String("org_id", orgID),
+			slog.String("error", err.Error()),
+		)
 		return nil, false
 	}
 	if !hit || len(raw) == 0 {
@@ -913,7 +959,12 @@ func (c *ResponseCache) SetEmbeddingWithMeta(ctx context.Context, key, orgID str
 		Modality:       "embedding",
 	}, c.ttl); err != nil {
 		c.errors.Add(1)
-		slog.Warn("cache: embedding store failed", "backend", c.Type(), "org_id", orgID, "error", err)
+		slog.WarnContext(ctx, "Embedding cache store failed",
+			slog.String("component", "cache"),
+			slog.String("backend", c.Type()),
+			slog.String("org_id", orgID),
+			slog.String("error", err.Error()),
+		)
 	}
 }
 

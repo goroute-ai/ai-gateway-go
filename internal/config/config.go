@@ -1209,8 +1209,10 @@ func (c *Config) applyLegacyCompatibilityBlocks() {
 				c.Storage.Mode = "postgres"
 			}
 		}
-		slog.Warn("deprecated top-level database: config block detected; migrate to storage.postgres_dsn",
-			slog.String("deprecated_key", "database"))
+		slog.Warn("Deprecated top-level database config block detected; migrate to storage.postgres_dsn",
+			slog.String("component", "config"),
+			slog.String("deprecated_key", "database"),
+		)
 	}
 	if c.Redis != nil {
 		c.storageRedisExplicit = true
@@ -1225,8 +1227,10 @@ func (c *Config) applyLegacyCompatibilityBlocks() {
 		if len(c.Redis.Addrs) > 0 && len(c.Storage.RedisAddrs) == 0 {
 			c.Storage.RedisAddrs = append([]string(nil), c.Redis.Addrs...)
 		}
-		slog.Warn("deprecated top-level redis: config block detected; migrate to storage.redis_addr / storage.redis_addrs",
-			slog.String("deprecated_key", "redis"))
+		slog.Warn("Deprecated top-level redis config block detected; migrate to storage.redis_addr or storage.redis_addrs",
+			slog.String("component", "config"),
+			slog.String("deprecated_key", "redis"),
+		)
 	}
 }
 

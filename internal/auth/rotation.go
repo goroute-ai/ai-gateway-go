@@ -638,7 +638,11 @@ func (m *KeyRotationManager) RunOnce(ctx context.Context) (KeyRotationSweepResul
 
 	acquired, err := m.acquireLock(ctx)
 	if err != nil {
-		slog.WarnContext(ctx, "auth: failed to acquire key rotation pod lock", "pod_id", m.podID, "error", err)
+		slog.WarnContext(ctx, "Failed to acquire key rotation pod lock",
+			slog.String("component", "key_rotation"),
+			slog.String("pod_id", m.podID),
+			slog.String("error", err.Error()),
+		)
 		return result, err
 	}
 	if !acquired {
@@ -657,7 +661,10 @@ func (m *KeyRotationManager) RunOnce(ctx context.Context) (KeyRotationSweepResul
 	// 1. Purge expired deprecated hashes
 	purged, err := rotRepo.DeleteExpiredDeprecatedVirtualKeyHashes(ctx, now)
 	if err != nil {
-		slog.WarnContext(ctx, "auth: failed to purge expired deprecated virtual key hashes", "error", err)
+		slog.WarnContext(ctx, "Failed to purge expired deprecated virtual key hashes",
+			slog.String("component", "key_rotation"),
+			slog.String("error", err.Error()),
+		)
 		result.Errors++
 	} else {
 		result.PurgedHashes = purged
@@ -671,7 +678,10 @@ func (m *KeyRotationManager) RunOnce(ctx context.Context) (KeyRotationSweepResul
 	// 2. Rotate virtual keys due for scheduled rotation
 	dueKeys, err := rotRepo.ListVirtualKeysDueForRotation(ctx, now, m.batchSize)
 	if err != nil {
-		slog.WarnContext(ctx, "auth: failed to list virtual keys due for rotation", "error", err)
+		slog.WarnContext(ctx, "Failed to list virtual keys due for rotation",
+			slog.String("component", "key_rotation"),
+			slog.String("error", err.Error()),
+		)
 		result.Errors++
 		return result, err
 	}
@@ -709,16 +719,18 @@ func (m *KeyRotationManager) RunOnce(ctx context.Context) (KeyRotationSweepResul
 		if rotErr != nil {
 			var gwErr *domain.GatewayError
 			if errors.As(rotErr, &gwErr) && gwErr.Code == "key_revoked" {
-				slog.InfoContext(ctx, "auth: skipping scheduled rotation for concurrently revoked virtual key",
-					"virtual_key_id", vk.ID,
-					"org_id", vk.OrgID,
+				slog.InfoContext(ctx, "Skipping scheduled rotation for concurrently revoked virtual key",
+					slog.String("component", "key_rotation"),
+					slog.String("virtual_key_id", vk.ID),
+					slog.String("org_id", vk.OrgID),
 				)
 				continue
 			}
-			slog.WarnContext(ctx, "auth: scheduled virtual key auto-rotation failed",
-				"virtual_key_id", vk.ID,
-				"org_id", vk.OrgID,
-				"error", rotErr,
+			slog.WarnContext(ctx, "Scheduled virtual key auto-rotation failed",
+				slog.String("component", "key_rotation"),
+				slog.String("virtual_key_id", vk.ID),
+				slog.String("org_id", vk.OrgID),
+				slog.String("error", rotErr.Error()),
 			)
 			// Record one sanitized failure event on initial staging so prolonged outages do not flood audit_logs.
 			if !alreadyStaged {
@@ -783,8 +795,12 @@ func (m *KeyRotationManager) RunOnce(ctx context.Context) (KeyRotationSweepResul
 				RotatedAt:             now,
 			}); sinkErr != nil {
 				m.deliveryFailuresTotal.Add(1)
-				slog.WarnContext(ctx, "auth: failed to deliver rotated key secret to sink",
-					"org_id", rotated.OrgID, "virtual_key_id", rotated.ID, "error", sinkErr)
+				slog.WarnContext(ctx, "Failed to deliver rotated key secret to sink",
+					slog.String("component", "key_rotation"),
+					slog.String("org_id", rotated.OrgID),
+					slog.String("virtual_key_id", rotated.ID),
+					slog.String("error", sinkErr.Error()),
+				)
 				result.Errors++
 			} else {
 				m.deliveriesTotal.Add(1)
@@ -805,8 +821,12 @@ func (m *KeyRotationManager) RunOnce(ctx context.Context) (KeyRotationSweepResul
 					NextRotationAt:        rotated.KeyRotationAt,
 					Timestamp:             now,
 				}); sendErr != nil {
-					slog.WarnContext(ctx, "auth: failed to dispatch key auto-rotation webhook",
-						"org_id", rotated.OrgID, "virtual_key_id", rotated.ID, "error", sendErr)
+					slog.WarnContext(ctx, "Failed to dispatch key auto-rotation webhook",
+						slog.String("component", "key_rotation"),
+						slog.String("org_id", rotated.OrgID),
+						slog.String("virtual_key_id", rotated.ID),
+						slog.String("error", sendErr.Error()),
+					)
 					result.Errors++
 				} else {
 					result.WebhooksSent++

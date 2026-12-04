@@ -34,7 +34,10 @@ func (s *GatewayServer) recordAuditLog(ctx context.Context, log *domain.AuditLog
 
 func logAuditPersistenceError(ctx context.Context, err error) {
 	if err != nil {
-		slog.WarnContext(ctx, "audit persistence or durable SIEM enqueue failed", "error", redaction.Error(err))
+		logger.WarnContext(ctx, "Audit persistence or durable SIEM enqueue failed",
+			slog.String("component", "audit_siem"),
+			slog.String("error", redaction.Error(err)),
+		)
 	}
 }
 
@@ -188,7 +191,10 @@ func (s *AuditSIEMSink) Flush(ctx context.Context) error {
 			retention = 7 * 24 * time.Hour
 		}
 		if _, err := s.repo.PruneDeliveredAuditSIEMOutbox(pruneCtx, time.Now().UTC().Add(-retention), 1000); err != nil {
-			slog.Warn("audit SIEM retention prune failed", "error", redaction.Error(err))
+			logger.WarnContext(pruneCtx, "Audit SIEM retention prune failed",
+				slog.String("component", "audit_siem"),
+				slog.String("error", redaction.Error(err)),
+			)
 		}
 		cancel()
 	}
@@ -265,7 +271,10 @@ func (s *AuditSIEMSink) renewLeaseDuringDelivery(ctx context.Context, ids []stri
 			case <-ticker.C:
 				renewCtx, cancel := context.WithTimeout(context.Background(), max(s.timeout, time.Second))
 				if err := s.repo.RenewAuditSIEMOutboxLease(renewCtx, s.owner, ids, lease); err != nil {
-					slog.Warn("audit SIEM lease renewal failed", "error", redaction.Error(err))
+					logger.WarnContext(renewCtx, "Audit SIEM lease renewal failed",
+						slog.String("component", "audit_siem"),
+						slog.String("error", redaction.Error(err)),
+					)
 				}
 				cancel()
 			case <-ctx.Done():
@@ -322,11 +331,17 @@ func (s *AuditSIEMSink) loop() {
 		select {
 		case <-s.notify:
 			if err := s.Flush(context.Background()); err != nil {
-				slog.Warn("audit SIEM durable flush failed", "error", redaction.Error(err))
+				logger.Warn("Audit SIEM durable flush failed",
+					slog.String("component", "audit_siem"),
+					slog.String("error", redaction.Error(err)),
+				)
 			}
 		case <-ticker.C:
 			if err := s.Flush(context.Background()); err != nil {
-				slog.Warn("audit SIEM durable flush failed", "error", redaction.Error(err))
+				logger.Warn("Audit SIEM durable flush failed",
+					slog.String("component", "audit_siem"),
+					slog.String("error", redaction.Error(err)),
+				)
 			}
 		case <-s.stopCh:
 			return
@@ -336,9 +351,10 @@ func (s *AuditSIEMSink) loop() {
 
 func (s *AuditSIEMSink) deliveryFailure(err error) error {
 	safeErr := errors.New(redaction.Error(err))
-	slog.Warn("audit SIEM webhook batch delivery failed",
-		"url", logger.SanitizeURLForLog(s.url),
-		"error", logger.SanitizeError(err),
+	logger.Warn("Audit SIEM webhook batch delivery failed",
+		slog.String("component", "audit_siem"),
+		slog.String("url", logger.SanitizeURLForLog(s.url)),
+		slog.String("error", logger.SanitizeError(err)),
 	)
 	return safeErr
 }

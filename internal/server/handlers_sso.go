@@ -19,6 +19,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
+	"github.com/goroute-ai/ai-gateway-go/internal/logger"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 )
 
@@ -461,12 +462,13 @@ func (s *GatewayServer) handleAuthSSOCallback(w http.ResponseWriter, r *http.Req
 	providerID := strings.TrimSpace(chi.URLParam(r, "provider"))
 	if idpErr := strings.TrimSpace(r.URL.Query().Get("error")); idpErr != "" {
 		mappedCode := mapIDPErrorCode(idpErr)
-		slog.WarnContext(
+		logger.WarnContext(
 			r.Context(),
-			"oidc callback returned provider error",
-			"provider", sanitizeLogString(providerID, 64),
-			"idp_error", sanitizeLogString(idpErr, 64),
-			"idp_error_description", sanitizeLogString(r.URL.Query().Get("error_description"), 256),
+			"OIDC callback returned provider error",
+			slog.String("component", "sso"),
+			slog.String("provider", sanitizeLogString(providerID, 64)),
+			slog.String("idp_error", sanitizeLogString(idpErr, 64)),
+			slog.String("idp_error_description", sanitizeLogString(r.URL.Query().Get("error_description"), 256)),
 		)
 		writeSSOCallbackError(w, r, "", mappedCode, &domain.GatewayError{
 			StatusCode:  http.StatusUnauthorized,

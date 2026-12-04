@@ -213,10 +213,10 @@ func (f *RedisFabric) PublishInvalidationWithErr(ctx context.Context, ev Invalid
 	b, err := json.Marshal(ev)
 	if err != nil {
 		f.invalidationPublishFailures.Add(1)
-		slog.WarnContext(ctx, "redis: failed to marshal invalidation event",
-			"component", "redis",
-			"event_type", ev.Type,
-			"error", err.Error(),
+		slog.WarnContext(ctx, "Failed to marshal Redis invalidation event",
+			slog.String("component", "redis"),
+			slog.String("event_type", ev.Type),
+			slog.String("error", err.Error()),
 		)
 		return err
 	}
@@ -225,10 +225,10 @@ func (f *RedisFabric) PublishInvalidationWithErr(ctx context.Context, ev Invalid
 	})
 	if err != nil {
 		f.invalidationPublishFailures.Add(1)
-		slog.WarnContext(ctx, "redis: failed to publish invalidation event",
-			"component", "redis",
-			"event_type", ev.Type,
-			"error", err.Error(),
+		slog.WarnContext(ctx, "Failed to publish Redis invalidation event",
+			slog.String("component", "redis"),
+			slog.String("event_type", ev.Type),
+			slog.String("error", err.Error()),
 		)
 		return err
 	}
