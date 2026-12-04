@@ -13,10 +13,13 @@ spec:
       labels:
         app: gateway
     spec:
+      automountServiceAccountToken: false
       terminationGracePeriodSeconds: 30
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
       volumes:
         - name: postgres-ca
           secret:

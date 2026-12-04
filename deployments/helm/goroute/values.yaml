@@ -12,6 +12,8 @@ fullnameOverride: ""
 serviceAccount:
   create: false
   name: ""
+  # The gateway does not call the Kubernetes API; never mount a service account token by default.
+  automountServiceAccountToken: false
 
 podAnnotations: {}
 
@@ -20,6 +22,8 @@ podSecurityContext:
   runAsUser: 65532
   runAsGroup: 65532
   fsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault
 
 securityContext:
   allowPrivilegeEscalation: false
@@ -133,6 +137,43 @@ podDisruptionBudget:
 networkPolicy:
   enabled: true
   ingressFrom: []
+  # Destination-scoped egress. An empty `to` list keeps the historical
+  # "any destination on this port" behavior for that dependency; populate
+  # podSelector/namespaceSelector/ipBlock entries to restrict egress.
+  egress:
+    dns:
+      to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+    postgres:
+      to: []
+    redis:
+      to: []
+    https:
+      # Public upstream LLM providers only. Cloud metadata and private ranges
+      # are excluded by default; override with explicit CIDRs for in-cluster
+      # egress proxies or private model endpoints.
+      to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 169.254.169.254/32
+              - 127.0.0.0/8
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+        - ipBlock:
+            cidr: "::/0"
+            except:
+              - "::1/128"
+              - "fe80::/10"
+              - "fc00::/7"
+    oidc:
+      to: []
   egressPorts:
     postgres: 5432
     redis: 6379
@@ -146,7 +187,9 @@ migration:
     repository: ghcr.io/goroute-ai/ai-gateway-go
     tag: ""
     pullPolicy: IfNotPresent
-  command: ["/app/ai-gateway", "-config", "/app/configs/config.yaml", "-migrate-only"]
+  # Leave empty to run the preferred `gateway migrate -config ...` entrypoint.
+  # Set to a full argv list to override it for custom images.
+  command: []
   backoffLimit: 3
   activeDeadlineSeconds: 300
   resources:

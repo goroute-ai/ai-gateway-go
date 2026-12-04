@@ -51,16 +51,17 @@ var sensitiveRequestHeaders = map[string]struct{}{
 // GenericHTTPDriver evaluates guardrail checks against an external HTTP webhook
 // endpoint using an SSRF-enforced HTTP client and structured request/response schemas.
 type GenericHTTPDriver struct {
-	guardrailName     string
-	guardrailID       string
-	url               string
-	method            string
-	timeout           time.Duration
-	hooks             []domain.GuardrailHook
-	headers           map[string]string
-	allowedReqHeaders map[string]struct{}
-	redactAuthHeaders bool
-	client            *http.Client
+	guardrailName      string
+	guardrailID        string
+	url                string
+	method             string
+	timeout            time.Duration
+	hooks              []domain.GuardrailHook
+	headers            map[string]string
+	allowedReqHeaders  map[string]struct{}
+	redactAuthHeaders  bool
+	allowEmpty200Allow bool
+	client             *http.Client
 }
 
 // GenericHTTPRequest is the structured JSON payload dispatched to generic_http webhooks.
@@ -88,9 +89,12 @@ type GenericHTTPRequest struct {
 type genericHTTPWireResponse struct {
 	Decision         string                    `json:"decision"`
 	Action           string                    `json:"action"`
+	Allowed          *bool                     `json:"allowed"`
 	Blocked          *bool                     `json:"blocked"`
+	Flagged          *bool                     `json:"flagged"`
 	BlockedReason    string                    `json:"blocked_reason"`
 	SanitizedText    *string                   `json:"sanitized_text"`
+	RedactedText     *string                   `json:"redacted_text"`
 	ModifiedContent  *string                   `json:"modified_content"`
 	ModifiedTexts    []string                  `json:"modified_texts"`
 	Texts            []string                  `json:"texts"`
@@ -166,16 +170,17 @@ func NewGenericHTTPDriver(cfg guardrails.DriverConfig, httpClient *http.Client) 
 	redactAuth := boolFromMap(cfgMap, "redact_auth_headers") || boolFromMap(cfgMap, "include_auth_presence")
 
 	return &GenericHTTPDriver{
-		guardrailName:     guardrailName,
-		guardrailID:       guardrailID,
-		url:               rawURL,
-		method:            method,
-		timeout:           timeout,
-		hooks:             hooks,
-		headers:           headers,
-		allowedReqHeaders: allowedHeaders,
-		redactAuthHeaders: redactAuth,
-		client:            httpClient,
+		guardrailName:      guardrailName,
+		guardrailID:        guardrailID,
+		url:                rawURL,
+		method:             method,
+		timeout:            timeout,
+		hooks:              hooks,
+		headers:            headers,
+		allowedReqHeaders:  allowedHeaders,
+		redactAuthHeaders:  redactAuth,
+		allowEmpty200Allow: boolFromMap(cfgMap, "allow_empty_200_allow"),
+		client:             httpClient,
 	}, nil
 }
 
@@ -311,10 +316,13 @@ func (d *GenericHTTPDriver) sanitizeIncomingHeaders(headers map[string]string) m
 func (d *GenericHTTPDriver) parseResponse(respBytes []byte) (*domain.GuardrailEvalResult, error) {
 	trimmed := bytes.TrimSpace(respBytes)
 	if len(trimmed) == 0 {
-		return &domain.GuardrailEvalResult{
-			Decision:          domain.GuardrailDecisionAllow,
-			AppliedGuardrails: []string{d.guardrailName},
-		}, nil
+		if d.allowEmpty200Allow {
+			return &domain.GuardrailEvalResult{
+				Decision:          domain.GuardrailDecisionAllow,
+				AppliedGuardrails: []string{d.guardrailName},
+			}, nil
+		}
+		return nil, fmt.Errorf("generic_http %q returned empty HTTP 200 body without an explicit decision (set allow_empty_200_allow: true only for legacy empty-body allow webhooks)", d.guardrailName)
 	}
 
 	var wire genericHTTPWireResponse
@@ -342,6 +350,8 @@ func (d *GenericHTTPDriver) parseResponse(respBytes []byte) (*domain.GuardrailEv
 			res.ModifiedTexts = []string{*wire.ModifiedContent}
 		case wire.SanitizedText != nil:
 			res.ModifiedTexts = []string{*wire.SanitizedText}
+		case wire.RedactedText != nil:
+			res.ModifiedTexts = []string{*wire.RedactedText}
 		}
 
 		res.ModifiedMessages = wire.ModifiedMessages
@@ -370,10 +380,17 @@ func (d *GenericHTTPDriver) resolveDecision(wire *genericHTTPWireResponse) (doma
 	if wire.Blocked != nil && *wire.Blocked {
 		return domain.GuardrailDecisionBlock, nil
 	}
+	if wire.Allowed != nil && !*wire.Allowed {
+		return domain.GuardrailDecisionBlock, nil
+	}
+	if wire.Flagged != nil && *wire.Flagged {
+		return domain.GuardrailDecisionBlock, nil
+	}
+
 	hasModifications := wire.SanitizedText != nil ||
+		wire.RedactedText != nil ||
 		wire.ModifiedContent != nil ||
 		len(wire.ModifiedTexts) > 0 ||
-		len(wire.Texts) > 0 ||
 		len(wire.ModifiedMessages) > 0
 	rawDecision := firstNonEmptyString(wire.Decision, wire.Action)
 	if rawDecision != "" {
@@ -387,7 +404,7 @@ func (d *GenericHTTPDriver) resolveDecision(wire *genericHTTPWireResponse) (doma
 		case "modify", "redact", "mask", "sanitize":
 			return domain.GuardrailDecisionModify, nil
 		case "guardrail_intervened":
-			if hasModifications {
+			if hasModifications || len(wire.Texts) > 0 {
 				return domain.GuardrailDecisionModify, nil
 			}
 			return domain.GuardrailDecisionBlock, nil
@@ -396,13 +413,25 @@ func (d *GenericHTTPDriver) resolveDecision(wire *genericHTTPWireResponse) (doma
 		}
 	}
 
-	if wire.SanitizedText != nil ||
-		wire.ModifiedContent != nil ||
-		len(wire.ModifiedTexts) > 0 ||
-		len(wire.ModifiedMessages) > 0 {
+	// A response carrying rewritten text is an explicit modification signal, but a
+	// bare {"texts":[...]} object without a decision is ambiguous and must not
+	// silently allow the request.
+	if hasModifications {
 		return domain.GuardrailDecisionModify, nil
 	}
-	return domain.GuardrailDecisionAllow, nil
+	if len(wire.Violations) > 0 {
+		return domain.GuardrailDecisionBlock, nil
+	}
+	if wire.Blocked != nil && !*wire.Blocked {
+		return domain.GuardrailDecisionAllow, nil
+	}
+	if wire.Allowed != nil && *wire.Allowed {
+		return domain.GuardrailDecisionAllow, nil
+	}
+	if wire.Flagged != nil && !*wire.Flagged {
+		return domain.GuardrailDecisionAllow, nil
+	}
+	return "", fmt.Errorf("generic_http %q returned ambiguous HTTP 200 response without an explicit decision", d.guardrailName)
 }
 
 func (d *GenericHTTPDriver) parseViolations(raw []json.RawMessage, decision domain.GuardrailDecision) []domain.GuardrailViolation {

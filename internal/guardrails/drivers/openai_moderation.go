@@ -143,6 +143,13 @@ func (d *OpenAIModerationDriver) Evaluate(ctx context.Context, input *domain.Gua
 			AppliedGuardrails: []string{d.name},
 		}, nil
 	}
+	expectedResults := moderationResultCount(texts, images)
+	if expectedResults == 0 {
+		return &domain.GuardrailEvalResult{
+			Decision:          domain.GuardrailDecisionAllow,
+			AppliedGuardrails: []string{d.name},
+		}, nil
+	}
 
 	var payloadInput any
 	if len(images) > 0 {
@@ -204,6 +211,9 @@ func (d *OpenAIModerationDriver) Evaluate(ctx context.Context, input *domain.Gua
 	var parsed openAIModerationResponse
 	if err := json.Unmarshal(body, &parsed); err != nil {
 		return nil, fmt.Errorf("decode openai_moderation response: %w", err)
+	}
+	if len(parsed.Results) != expectedResults {
+		return nil, fmt.Errorf("openai_moderation returned %d results for %d inputs: malformed moderation response", len(parsed.Results), expectedResults)
 	}
 
 	violations := d.collectViolations(parsed.Results)
@@ -298,6 +308,29 @@ func (d *OpenAIModerationDriver) collectViolations(results []openAIModerationRes
 		}
 	}
 	return violations
+}
+
+func moderationResultCount(texts []string, images []domain.ImageURL) int {
+	count := 0
+	if len(images) > 0 {
+		for _, text := range texts {
+			if strings.TrimSpace(text) != "" {
+				count++
+			}
+		}
+		for _, image := range images {
+			if strings.TrimSpace(image.URL) != "" {
+				count++
+			}
+		}
+		return count
+	}
+	for _, text := range texts {
+		if text != "" {
+			count++
+		}
+	}
+	return count
 }
 
 func lookupScoreCaseInsensitive(m map[string]float64, key string) (float64, bool) {

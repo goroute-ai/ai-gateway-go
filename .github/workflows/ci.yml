@@ -6,6 +6,13 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        description: 'Exact git ref (tag or commit SHA) to verify; defaults to the caller ref'
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: read
@@ -22,6 +29,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.ref || github.ref }}
 
       - name: Set up Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
@@ -70,6 +79,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.ref || github.ref }}
 
       - name: Set up Go (Latest Patched >= 1.26.0)
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
@@ -97,6 +108,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.ref || github.ref }}
 
       - name: Set up Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
@@ -137,6 +150,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.ref || github.ref }}
 
       - name: Set up Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
@@ -165,6 +180,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.ref || github.ref }}
 
       - name: Set up Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -224,6 +241,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.ref || github.ref }}
 
       - name: Set up Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
@@ -255,6 +274,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.ref || github.ref }}
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
@@ -267,4 +288,57 @@ jobs:
           context: .
           file: deployments/Dockerfile
           push: false
+          load: true
           tags: goroute/ai-gateway:ci
+
+      - name: Container Smoke Test (version + /healthz)
+        run: |
+          docker run --rm goroute/ai-gateway:ci -version
+          docker run -d --name goroute-ci-smoke \
+            -p 18080:8080 \
+            -e GATEWAY_ENV=development \
+            -e GATEWAY_STORAGE_MODE=memory \
+            -e GATEWAY_PORT=8080 \
+            goroute/ai-gateway:ci -config ""
+          trap 'docker rm -f goroute-ci-smoke >/dev/null 2>&1 || true' EXIT
+          attempt=0
+          while [ "${attempt}" -lt 30 ]; do
+            if curl -fsS http://127.0.0.1:18080/healthz >/dev/null; then
+              echo "Container /healthz returned 200"
+              exit 0
+            fi
+            attempt=$((attempt + 1))
+            sleep 1
+          done
+          echo "Container failed to become healthy; logs follow:"
+          docker logs goroute-ci-smoke || true
+          exit 1
+
+  helm-lint:
+    name: Helm Lint & Security Assertions
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+
+      - name: Verify Helm availability
+        run: |
+          if ! command -v helm >/dev/null 2>&1; then
+            echo "::error::helm is required for the helm-lint job but was not found on the runner"
+            exit 1
+          fi
+          helm version
+
+      - name: Helm Lint, Template Security & Raw Manifest Assertions
+        run: bash tests/release/helm_security_test.sh
+
+      - name: Redis Cluster Slot Verification (optional deployment fixture)
+        run: |
+          if [ -f deployments/docker-compose.redis-cluster.test.yml ]; then
+            echo "Redis Cluster fixture present; live slot checks are owned by the integrator."
+          else
+            echo "Redis Cluster fixture absent; skipping optional slot verification."
+          fi

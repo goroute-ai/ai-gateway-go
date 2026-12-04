@@ -521,7 +521,8 @@ func TestRouter_ZeroDelaySiblingFailoverAndMaxHonoredRetryAfter(t *testing.T) {
 	// Verify CalculateBackoffWithMaxRetryAfter honors Retry-After: 3 even when MaxRetryDelay=500ms,
 	// while falling back to exponential jitter <= MaxRetryDelay for Retry-After: 600 (> MaxHonoredRetryAfter=60s).
 	honored := CalculateBackoffWithMaxRetryAfter(0, 3, 50*time.Millisecond, 500*time.Millisecond, 60*time.Second)
-	assert.Equal(t, 3*time.Second, honored)
+	assert.GreaterOrEqual(t, honored, 3*time.Second, "Retry-After jitter must never shorten the upstream-requested wait")
+	assert.LessOrEqual(t, honored, 3*time.Second+time.Second)
 
 	excessive := CalculateBackoffWithMaxRetryAfter(1, 600, 50*time.Millisecond, 500*time.Millisecond, 60*time.Second)
 	assert.LessOrEqual(t, excessive, 500*time.Millisecond)

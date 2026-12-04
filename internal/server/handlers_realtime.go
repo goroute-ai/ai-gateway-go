@@ -43,13 +43,14 @@ type realtimeClientEvent struct {
 }
 
 type realtimeSession struct {
-	server     *GatewayServer
-	req        *http.Request
-	idCtx      *domain.IdentityContext
-	model      string
-	sessionID  string
-	sessionCtx context.Context
-	conn       *websocket.Conn
+	server        *GatewayServer
+	req           *http.Request
+	idCtx         *domain.IdentityContext
+	model         string
+	sessionID     string
+	sessionCtx    context.Context
+	sessionCancel context.CancelFunc
+	conn          *websocket.Conn
 
 	mu           sync.Mutex
 	writeMu      sync.Mutex
@@ -87,18 +88,45 @@ func (rs *realtimeSession) appendHistoryBounded(msg domain.CanonicalMessage) err
 	return nil
 }
 
+func (rs *realtimeSession) writeTimeout() time.Duration {
+	if rs == nil || rs.server == nil || rs.server.cfg == nil {
+		return 0
+	}
+	return rs.server.cfg.Realtime.WriteTimeout
+}
+
 func (rs *realtimeSession) sendEvent(ctx context.Context, ev map[string]any) error {
 	b, err := json.Marshal(ev)
 	if err != nil {
 		return err
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if timeout := rs.writeTimeout(); timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	if err := ctx.Err(); err != nil {
+		if rs.sessionCancel != nil {
+			rs.sessionCancel()
+		}
+		return err
+	}
 	rs.writeMu.Lock()
 	defer rs.writeMu.Unlock()
-	return rs.conn.Write(ctx, websocket.MessageText, b)
+	writeErr := rs.conn.Write(ctx, websocket.MessageText, b)
+	if writeErr != nil && rs.sessionCancel != nil {
+		// A failed frame means the peer is gone or too slow; tear down the session
+		// immediately so we stop billing upstream work for an unread stream.
+		rs.sessionCancel()
+	}
+	return writeErr
 }
 
 func (rs *realtimeSession) sendTypedError(errType, message string) {
-	_ = rs.sendEvent(rs.req.Context(), map[string]any{
+	_ = rs.sendEvent(rs.sessionCtx, map[string]any{
 		"event_id": "event_" + uuid.NewString(),
 		"type":     "error",
 		"error":    map[string]any{"type": errType, "message": message},
@@ -164,10 +192,10 @@ func (rs *realtimeSession) handleSessionUpdate(ev *realtimeClientEvent) {
 	rs.mu.Unlock()
 
 	if hintErr != nil {
-		_ = rs.sendEvent(rs.req.Context(), realtimeGatewayErrorEvent(hintErr))
+		_ = rs.sendEvent(rs.sessionCtx, realtimeGatewayErrorEvent(hintErr))
 		return
 	}
-	_ = rs.sendEvent(rs.req.Context(), map[string]any{
+	_ = rs.sendEvent(rs.sessionCtx, map[string]any{
 		"event_id": "event_" + uuid.NewString(),
 		"type":     "session.updated",
 		"session":  payload,
@@ -202,7 +230,7 @@ func (rs *realtimeSession) handleConversationItemCreate(ev *realtimeClientEvent)
 		itemID = ev.Item.ID
 	}
 
-	_ = rs.sendEvent(rs.req.Context(), map[string]any{
+	_ = rs.sendEvent(rs.sessionCtx, map[string]any{
 		"event_id": "event_" + uuid.NewString(),
 		"type":     "conversation.item.created",
 		"item": map[string]any{
@@ -265,7 +293,7 @@ func (rs *realtimeSession) handleResponseCreate(ev *realtimeClientEvent) {
 
 	if gwErr := rs.server.applyChatRoutingHints(rs.req, rs.idCtx, chatReq); gwErr != nil {
 		rs.server.collector.Record(admissionFailureObservation(gwErr))
-		_ = rs.sendEvent(rs.req.Context(), realtimeGatewayErrorEvent(gwErr))
+		_ = rs.sendEvent(rs.sessionCtx, realtimeGatewayErrorEvent(gwErr))
 		return
 	}
 	origTurnModel := chatReq.Model
@@ -273,7 +301,7 @@ func (rs *realtimeSession) handleResponseCreate(ev *realtimeClientEvent) {
 	if guardrailErr != nil {
 		var gwErr *domain.GatewayError
 		if errors.As(guardrailErr, &gwErr) {
-			_ = rs.sendEvent(rs.req.Context(), realtimeGatewayErrorEvent(gwErr))
+			_ = rs.sendEvent(rs.sessionCtx, realtimeGatewayErrorEvent(gwErr))
 		} else {
 			rs.sendTypedError("guardrail_error", "Request rejected by organization guardrail policy")
 		}
@@ -285,7 +313,7 @@ func (rs *realtimeSession) handleResponseCreate(ev *realtimeClientEvent) {
 	if rs.server.requestHasBudget(rs.sessionCtx, rs.idCtx, chatReq.Model) {
 		encoded, encodeErr := json.Marshal(chatReq)
 		if encodeErr != nil {
-			_ = rs.sendEvent(rs.req.Context(), map[string]any{
+			_ = rs.sendEvent(rs.sessionCtx, map[string]any{
 				"event_id": "event_" + uuid.NewString(),
 				"type":     "error",
 				"error": map[string]any{
@@ -326,10 +354,10 @@ func (rs *realtimeSession) handleResponseCreate(ev *realtimeClientEvent) {
 		return
 	}
 
-	if _, sanitizeErr := rs.server.evaluateChatOutputGuardrails(rs.req.Context(), nil, prc, resp, "realtime"); sanitizeErr != nil {
+	if _, sanitizeErr := rs.server.evaluateChatOutputGuardrails(rs.sessionCtx, nil, prc, resp, "realtime"); sanitizeErr != nil {
 		var gwErr *domain.GatewayError
 		if errors.As(sanitizeErr, &gwErr) {
-			_ = rs.sendEvent(rs.req.Context(), realtimeGatewayErrorEvent(gwErr))
+			_ = rs.sendEvent(rs.sessionCtx, realtimeGatewayErrorEvent(gwErr))
 		} else {
 			rs.sendTypedError("guardrail_error", "Response withheld by organization guardrail policy")
 		}
@@ -350,7 +378,7 @@ func (rs *realtimeSession) handleResponseCreate(ev *realtimeClientEvent) {
 }
 
 func (rs *realtimeSession) emitResponseStarted(respID, itemMsgID string) {
-	_ = rs.sendEvent(rs.req.Context(), map[string]any{
+	_ = rs.sendEvent(rs.sessionCtx, map[string]any{
 		"event_id": "event_" + uuid.NewString(),
 		"type":     "response.created",
 		"response": map[string]any{
@@ -359,7 +387,7 @@ func (rs *realtimeSession) emitResponseStarted(respID, itemMsgID string) {
 			"status": "in_progress",
 		},
 	})
-	_ = rs.sendEvent(rs.req.Context(), map[string]any{
+	_ = rs.sendEvent(rs.sessionCtx, map[string]any{
 		"event_id":     "event_" + uuid.NewString(),
 		"type":         "response.output_item.added",
 		"output_index": 0,
@@ -371,7 +399,7 @@ func (rs *realtimeSession) emitResponseStarted(respID, itemMsgID string) {
 			"content": []any{},
 		},
 	})
-	_ = rs.sendEvent(rs.req.Context(), map[string]any{
+	_ = rs.sendEvent(rs.sessionCtx, map[string]any{
 		"event_id":      "event_" + uuid.NewString(),
 		"type":          "response.content_part.added",
 		"output_index":  0,
@@ -400,7 +428,7 @@ func (rs *realtimeSession) emitExecutionError(err error) {
 			errPayload["message"] = gwErr.Message
 		}
 	}
-	_ = rs.sendEvent(rs.req.Context(), map[string]any{
+	_ = rs.sendEvent(rs.sessionCtx, map[string]any{
 		"event_id": "event_" + uuid.NewString(),
 		"type":     "error",
 		"error":    errPayload,
@@ -408,21 +436,21 @@ func (rs *realtimeSession) emitExecutionError(err error) {
 }
 
 func (rs *realtimeSession) emitResponseCompleted(respID, itemMsgID, replyContent string) {
-	_ = rs.sendEvent(rs.req.Context(), map[string]any{
+	_ = rs.sendEvent(rs.sessionCtx, map[string]any{
 		"event_id":      "event_" + uuid.NewString(),
 		"type":          "response.text.delta",
 		"output_index":  0,
 		"content_index": 0,
 		"delta":         replyContent,
 	})
-	_ = rs.sendEvent(rs.req.Context(), map[string]any{
+	_ = rs.sendEvent(rs.sessionCtx, map[string]any{
 		"event_id":      "event_" + uuid.NewString(),
 		"type":          "response.text.done",
 		"output_index":  0,
 		"content_index": 0,
 		"text":          replyContent,
 	})
-	_ = rs.sendEvent(rs.req.Context(), map[string]any{
+	_ = rs.sendEvent(rs.sessionCtx, map[string]any{
 		"event_id":     "event_" + uuid.NewString(),
 		"type":         "response.output_item.done",
 		"output_index": 0,
@@ -434,7 +462,7 @@ func (rs *realtimeSession) emitResponseCompleted(respID, itemMsgID, replyContent
 			"content": []map[string]any{{"type": "text", "text": replyContent}},
 		},
 	})
-	_ = rs.sendEvent(rs.req.Context(), map[string]any{
+	_ = rs.sendEvent(rs.sessionCtx, map[string]any{
 		"event_id": "event_" + uuid.NewString(),
 		"type":     "response.done",
 		"response": map[string]any{
@@ -511,6 +539,10 @@ func (s *GatewayServer) handleRealtimeWebSocket(w http.ResponseWriter, r *http.R
 		acceptOpts.Subprotocols = subprotocols
 	}
 
+	// The HTTP server arms a fixed Server.WriteTimeout on the connection. That
+	// deadline would kill a healthy long-lived WebSocket, so clear it before the
+	// upgrade and manage per-frame write deadlines inside the session.
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 	conn, err := websocket.Accept(w, r, acceptOpts)
 	if err != nil {
 		logger.Error("Failed to accept realtime websocket connection", "err", err)
@@ -541,19 +573,25 @@ func (s *GatewayServer) handleRealtimeWebSocket(w http.ResponseWriter, r *http.R
 		_ = conn.Close(websocket.StatusPolicyViolation, "invalid end user or session id")
 		return
 	}
-	sessionCtx, sessionCancel := context.WithCancel(rtQCtx)
+	maxSessionDuration, idleTimeout, writeTimeout, pingInterval := s.realtimeSessionLimits()
+	sessionCtx, sessionCancel := context.WithTimeout(context.WithoutCancel(rtQCtx), maxSessionDuration)
 	defer sessionCancel()
+	if s.lifecycleCtx != nil {
+		stopOnShutdown := context.AfterFunc(s.lifecycleCtx, sessionCancel)
+		defer stopOnShutdown()
+	}
 
 	rs := &realtimeSession{
-		server:     s,
-		req:        r,
-		idCtx:      idCtx,
-		model:      model,
-		sessionID:  sessionID,
-		sessionCtx: sessionCtx,
-		conn:       conn,
-		config:     sessionConfig,
-		history:    make([]domain.CanonicalMessage, 0),
+		server:        s,
+		req:           r,
+		idCtx:         idCtx,
+		model:         model,
+		sessionID:     sessionID,
+		sessionCtx:    sessionCtx,
+		sessionCancel: sessionCancel,
+		conn:          conn,
+		config:        sessionConfig,
+		history:       make([]domain.CanonicalMessage, 0),
 	}
 
 	_ = rs.sendEvent(sessionCtx, map[string]any{
@@ -568,8 +606,17 @@ func (s *GatewayServer) handleRealtimeWebSocket(w http.ResponseWriter, r *http.R
 	go func() {
 		defer close(msgCh)
 		for {
-			msgType, data, readErr := conn.Read(sessionCtx)
+			readCtx := sessionCtx
+			var cancelRead context.CancelFunc
+			if idleTimeout > 0 {
+				readCtx, cancelRead = context.WithTimeout(sessionCtx, idleTimeout)
+			}
+			msgType, data, readErr := conn.Read(readCtx)
+			if cancelRead != nil {
+				cancelRead()
+			}
 			if readErr != nil {
+				// Read error, idle timeout, session deadline, or shutdown: reap the peer.
 				sessionCancel()
 				return
 			}
@@ -583,6 +630,33 @@ func (s *GatewayServer) handleRealtimeWebSocket(w http.ResponseWriter, r *http.R
 			}
 		}
 	}()
+
+	if pingInterval > 0 {
+		go func() {
+			ticker := time.NewTicker(pingInterval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-sessionCtx.Done():
+					return
+				case <-ticker.C:
+					pingCtx := sessionCtx
+					var cancelPing context.CancelFunc
+					if writeTimeout > 0 {
+						pingCtx, cancelPing = context.WithTimeout(sessionCtx, writeTimeout)
+					}
+					pingErr := conn.Ping(pingCtx)
+					if cancelPing != nil {
+						cancelPing()
+					}
+					if pingErr != nil {
+						sessionCancel()
+						return
+					}
+				}
+			}
+		}()
+	}
 
 	for data := range msgCh {
 		if sessionCtx.Err() != nil {
@@ -613,6 +687,28 @@ func (s *GatewayServer) handleRealtimeWebSocket(w http.ResponseWriter, r *http.R
 		"model", model,
 		"duration", sessionDuration.String(),
 	)
+}
+
+func (s *GatewayServer) realtimeSessionLimits() (maxSession, idle, write, ping time.Duration) {
+	maxSession = 30 * time.Minute
+	idle = 5 * time.Minute
+	write = 10 * time.Second
+	ping = 30 * time.Second
+	if s != nil && s.cfg != nil {
+		if s.cfg.Realtime.MaxSessionDuration > 0 {
+			maxSession = s.cfg.Realtime.MaxSessionDuration
+		}
+		if s.cfg.Realtime.IdleTimeout > 0 {
+			idle = s.cfg.Realtime.IdleTimeout
+		}
+		if s.cfg.Realtime.WriteTimeout > 0 {
+			write = s.cfg.Realtime.WriteTimeout
+		}
+		if s.cfg.Realtime.PingInterval > 0 {
+			ping = s.cfg.Realtime.PingInterval
+		}
+	}
+	return maxSession, idle, write, ping
 }
 
 func (s *GatewayServer) executeRealtimeTurn(

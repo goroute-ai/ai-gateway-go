@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"strings"
 	"time"
@@ -49,24 +50,38 @@ var (
 	ecsIPv4B            = net.ParseIP("169.254.170.23")
 	alibabaMetadataIPv4 = net.ParseIP("100.100.100.200")
 
+	// IPv6 special/transition prefixes that embed or translate IPv4 destinations.
+	ipv4CompatiblePrefix = netip.MustParsePrefix("::/96")           // Deprecated IPv4-compatible IPv6
+	ipv4TranslatedPrefix = netip.MustParsePrefix("::ffff:0:0:0/96") // SIIT IPv4-translated
+	nat64WellKnownPrefix = netip.MustParsePrefix("64:ff9b::/96")    // RFC 6052 well-known NAT64
+	nat64LocalUsePrefix  = netip.MustParsePrefix("64:ff9b:1::/48")  // RFC 8215 local-use NAT64
+	sixToFourPrefix      = netip.MustParsePrefix("2002::/16")       // 6to4
+	teredoPrefix         = netip.MustParsePrefix("2001::/32")       // Teredo
+
 	// Standard private/local IP CIDR ranges
 	privateCIDRs []*net.IPNet
 )
 
 func init() {
 	ranges := []string{
-		"127.0.0.0/8",    // Loopback IPv4
-		"::1/128",        // Loopback IPv6
-		"10.0.0.0/8",     // RFC 1918
-		"172.16.0.0/12",  // RFC 1918
-		"192.168.0.0/16", // RFC 1918
-		"169.254.0.0/16", // Link-local IPv4
-		"fe80::/10",      // Link-local IPv6
-		"fc00::/7",       // Unique local IPv6 (ULA)
-		"100.64.0.0/10",  // Carrier-grade NAT
-		"0.0.0.0/8",      // Current network
-		"::/128",         // Unspecified IPv6
-		"64:ff9b::/96",   // NAT64 well-known prefix
+		"127.0.0.0/8",     // Loopback IPv4
+		"::1/128",         // Loopback IPv6
+		"10.0.0.0/8",      // RFC 1918
+		"172.16.0.0/12",   // RFC 1918
+		"192.168.0.0/16",  // RFC 1918
+		"169.254.0.0/16",  // Link-local IPv4
+		"fe80::/10",       // Link-local IPv6
+		"fc00::/7",        // Unique local IPv6 (ULA)
+		"100.64.0.0/10",   // Carrier-grade NAT
+		"0.0.0.0/8",       // Current network
+		"::/128",          // Unspecified IPv6
+		"::/96",           // IPv4-compatible IPv6 (::a.b.c.d)
+		"::ffff:0:0:0/96", // SIIT IPv4-translated
+		"64:ff9b::/96",    // NAT64 well-known prefix
+		"64:ff9b:1::/48",  // RFC 8215 local-use NAT64
+		"2002::/16",       // 6to4
+		"2001::/32",       // Teredo
+		"100::/64",        // RFC 6666 discard-only
 	}
 	for _, r := range ranges {
 		_, ipNet, err := net.ParseCIDR(r)
@@ -91,6 +106,7 @@ type Policy struct {
 	allowedLoopbackOrigins map[string]struct{}
 	allowedLoopbackPorts   map[string]struct{}
 	egressProxyURL         *url.URL
+	customNAT64Prefixes    []netip.Prefix
 
 	// allowCloudMetadata is unexported and may ONLY be enabled via NewAmbientIAMPolicy
 	// when the caller has explicitly opted into AllowAmbientCloudIAM == true.
@@ -142,6 +158,14 @@ func NewPolicy(cfg config.OutboundSSRFConfig) (*Policy, error) {
 		if ip != nil {
 			p.BlockedIPs = append(p.BlockedIPs, ip)
 		}
+	}
+
+	for _, rawPrefix := range cfg.NAT64Prefixes {
+		prefix, err := netip.ParsePrefix(strings.TrimSpace(rawPrefix))
+		if err != nil {
+			return nil, fmt.Errorf("parse nat64 prefix %q: %w", rawPrefix, err)
+		}
+		p.customNAT64Prefixes = append(p.customNAT64Prefixes, prefix.Masked())
 	}
 
 	if len(cfg.AllowedLoopbackTargets) > 0 {
@@ -344,6 +368,122 @@ func (p *Policy) isAllowedPrivateCIDR(cleanIP net.IP) bool {
 	return false
 }
 
+func isCloudMetadataIP(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	return ip.Equal(metadataIPv4) ||
+		ip.Equal(metadataIPv6) ||
+		ip.Equal(ecsIPv4A) ||
+		ip.Equal(ecsIPv4B) ||
+		ip.Equal(alibabaMetadataIPv4)
+}
+
+// embeddedIPv4s extracts every IPv4 address reachable through an IPv6
+// transition, translation, or NAT64 form so metadata protection cannot be
+// bypassed by re-encoding a forbidden destination.
+func (p *Policy) embeddedIPv4s(ip net.IP) []netip.Addr {
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return nil
+	}
+	var customNAT64 []netip.Prefix
+	if p != nil {
+		customNAT64 = p.customNAT64Prefixes
+	}
+	return extractEmbeddedIPv4s(addr, customNAT64)
+}
+
+func extractEmbeddedIPv4s(addr netip.Addr, customNAT64 []netip.Prefix) []netip.Addr {
+	if !addr.IsValid() {
+		return nil
+	}
+	var out []netip.Addr
+	seen := make(map[netip.Addr]struct{}, 4)
+	add := func(v4 netip.Addr) {
+		if !v4.IsValid() || !v4.Is4() {
+			return
+		}
+		if _, exists := seen[v4]; exists {
+			return
+		}
+		seen[v4] = struct{}{}
+		out = append(out, v4)
+	}
+	if addr.Is4In6() {
+		add(addr.Unmap())
+		return out
+	}
+	if !addr.Is6() {
+		return nil
+	}
+	bytes16 := addr.As16()
+
+	if ipv4CompatiblePrefix.Contains(addr) && addr != netip.IPv6Unspecified() && addr != netip.IPv6Loopback() {
+		add(addrFrom4Bytes(bytes16[12:16]))
+	}
+	if ipv4TranslatedPrefix.Contains(addr) {
+		add(addrFrom4Bytes(bytes16[12:16]))
+	}
+	if nat64WellKnownPrefix.Contains(addr) {
+		add(addrFrom4Bytes(bytes16[12:16]))
+	}
+	if nat64LocalUsePrefix.Contains(addr) {
+		if embedded, ok := rfc6052EmbeddedIPv4(addr, nat64LocalUsePrefix); ok {
+			add(embedded)
+		}
+		add(addrFrom4Bytes(bytes16[12:16]))
+	}
+	for _, prefix := range customNAT64 {
+		if !prefix.Contains(addr) {
+			continue
+		}
+		if embedded, ok := rfc6052EmbeddedIPv4(addr, prefix); ok {
+			add(embedded)
+		}
+		if prefix.Bits() == 96 {
+			add(addrFrom4Bytes(bytes16[12:16]))
+		}
+	}
+	if sixToFourPrefix.Contains(addr) {
+		add(addrFrom4Bytes(bytes16[2:6]))
+	}
+	if teredoPrefix.Contains(addr) {
+		var client [4]byte
+		for i := 0; i < 4; i++ {
+			client[i] = bytes16[12+i] ^ 0xff
+		}
+		add(netip.AddrFrom4(client))
+	}
+	return out
+}
+
+func rfc6052EmbeddedIPv4(addr netip.Addr, prefix netip.Prefix) (netip.Addr, bool) {
+	if !prefix.IsValid() || !prefix.Contains(addr) {
+		return netip.Addr{}, false
+	}
+	prefixBits := prefix.Bits()
+	bytes16 := addr.As16()
+	if prefixBits == 96 {
+		return addrFrom4Bytes(bytes16[12:16]), true
+	}
+	switch prefixBits {
+	case 32, 40, 48, 56, 64:
+	default:
+		return netip.Addr{}, false
+	}
+	first := (64 - prefixBits) / 8
+	last := (prefixBits - 32) / 8
+	var v4 [4]byte
+	copy(v4[:first], bytes16[prefixBits/8:prefixBits/8+first])
+	copy(v4[first:], bytes16[9:9+last])
+	return netip.AddrFrom4(v4), true
+}
+
+func addrFrom4Bytes(b []byte) netip.Addr {
+	return netip.AddrFrom4([4]byte(b[0:4]))
+}
+
 // ValidateResolvedHostPort verifies whether an IP address resolved for hostname and port
 // is permitted under the policy, enforcing loopback hostname binding for scoped loopback targets.
 func (p *Policy) ValidateResolvedHostPort(hostname, port string, ip net.IP) error {
@@ -400,13 +540,21 @@ func (p *Policy) ValidateIP(ip net.IP) error {
 	if unmapped := ip.To4(); unmapped != nil {
 		cleanIP = unmapped
 	}
+	embedded := p.embeddedIPv4s(ip)
 
 	// Cloud metadata check is absolute and non-bypassable unless explicitly opted into ambient cloud IAM.
-	if cleanIP.Equal(metadataIPv4) || cleanIP.Equal(metadataIPv6) || cleanIP.Equal(ecsIPv4A) || cleanIP.Equal(ecsIPv4B) || cleanIP.Equal(alibabaMetadataIPv4) {
+	if isCloudMetadataIP(cleanIP) || isCloudMetadataIP(ip) {
 		if p.allowCloudMetadata {
 			return nil
 		}
 		return ErrCloudMetadataBlocked
+	}
+	if !p.allowCloudMetadata {
+		for _, v4 := range embedded {
+			if isCloudMetadataIP(net.IP(v4.AsSlice())) {
+				return ErrCloudMetadataBlocked
+			}
+		}
 	}
 	if p.allowCloudMetadata && cleanIP.IsLoopback() {
 		return nil
@@ -442,33 +590,40 @@ func (p *Policy) ValidateIP(ip net.IP) error {
 	}
 
 	// Check non-global-unicast, private, link-local, loopback, and standard private/NAT64 CIDR ranges.
-	isPrivate := !cleanIP.IsGlobalUnicast() || cleanIP.IsPrivate() || cleanIP.IsLinkLocalUnicast() || cleanIP.IsLoopback()
-	if !isPrivate {
-		for _, ipNet := range privateCIDRs {
-			if ipNet.Contains(cleanIP) {
-				isPrivate = true
-				break
-			}
-		}
+	if isPrivateOrSpecialIP(cleanIP) && !p.AllowPrivateNetworks && !p.isAllowedPrivateCIDR(cleanIP) {
+		return fmt.Errorf("%w: %s is in private IP space", ErrPrivateNetworkBlocked, cleanIP.String())
 	}
 
-	if isPrivate {
-		// If private networks are globally disallowed, check if explicitly allowlisted in AllowedPrivateCIDRs
-		if !p.AllowPrivateNetworks {
-			allowed := false
-			for _, allowedCIDR := range p.AllowedPrivateCIDRs {
-				if allowedCIDR.Contains(cleanIP) {
-					allowed = true
-					break
-				}
+	// Apply the same private/loopback/link-local checks to IPv4 addresses embedded
+	// in transition or NAT64 encodings when private networks are not allowed.
+	if !p.AllowPrivateNetworks {
+		for _, v4 := range embedded {
+			embeddedIP := net.IP(v4.AsSlice())
+			if isCloudMetadataIP(embeddedIP) {
+				return ErrCloudMetadataBlocked
 			}
-			if !allowed {
-				return fmt.Errorf("%w: %s is in private IP space", ErrPrivateNetworkBlocked, cleanIP.String())
+			if isPrivateOrSpecialIP(embeddedIP) && !p.isAllowedPrivateCIDR(embeddedIP) {
+				return fmt.Errorf("%w: embedded IPv4 %s is in private IP space", ErrPrivateNetworkBlocked, embeddedIP.String())
 			}
 		}
 	}
 
 	return nil
+}
+
+func isPrivateOrSpecialIP(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLoopback() {
+		return true
+	}
+	for _, ipNet := range privateCIDRs {
+		if ipNet.Contains(ip) {
+			return true
+		}
+	}
+	return false
 }
 
 // EgressProxyParsedURL validates and returns the parsed egress proxy URL configured on p.
@@ -499,8 +654,13 @@ func (p *Policy) ValidateProxyIP(ip net.IP) error {
 	if unmapped := ip.To4(); unmapped != nil {
 		cleanIP = unmapped
 	}
-	if cleanIP.Equal(metadataIPv4) || cleanIP.Equal(metadataIPv6) || cleanIP.Equal(ecsIPv4A) || cleanIP.Equal(ecsIPv4B) || cleanIP.Equal(alibabaMetadataIPv4) {
+	if isCloudMetadataIP(cleanIP) || isCloudMetadataIP(ip) {
 		return ErrCloudMetadataBlocked
+	}
+	for _, v4 := range p.embeddedIPv4s(ip) {
+		if isCloudMetadataIP(net.IP(v4.AsSlice())) {
+			return ErrCloudMetadataBlocked
+		}
 	}
 	if cleanIP.IsMulticast() || cleanIP.IsUnspecified() {
 		return fmt.Errorf("%w: proxy IP %s is multicast or unspecified", ErrPrivateNetworkBlocked, cleanIP.String())

@@ -139,16 +139,29 @@ func TestOpenAIModerationDriver(t *testing.T) {
 		raw, _ := io.ReadAll(r.Body)
 		_ = json.Unmarshal(raw, &seenBody)
 
+		resultCount := 1
+		if items, ok := seenBody["input"].([]any); ok {
+			resultCount = len(items)
+		}
+		results := make([]map[string]any, 0, resultCount)
+		for i := 0; i < resultCount; i++ {
+			harassment := 0.10
+			if i == 0 {
+				harassment = 0.72
+			}
+			results = append(results, map[string]any{
+				"flagged":         false,
+				"categories":      map[string]bool{"harassment": false, "violence": false},
+				"category_scores": map[string]float64{"harassment": harassment, "violence": 0.10},
+			})
+		}
+
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{
-			"id": "modr-123",
-			"model": "omni-moderation-latest",
-			"results": [{
-				"flagged": false,
-				"categories": {"harassment": false, "violence": false},
-				"category_scores": {"harassment": 0.72, "violence": 0.10}
-			}]
-		}`))
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id":      "modr-123",
+			"model":   "omni-moderation-latest",
+			"results": results,
+		})
 	}))
 	defer srv.Close()
 

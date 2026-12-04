@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -34,10 +36,15 @@ func main() {
 }
 
 func run() int {
+	if len(os.Args) > 1 && os.Args[1] == "migrate" {
+		return runMigrateCommand(os.Args[2:])
+	}
+
 	configPath := flag.String("config", "", "Path to YAML configuration file")
 	showVersion := flag.Bool("version", false, "Print version information and exit")
 	healthcheck := flag.Bool("healthcheck", false, "Probe local /readyz endpoint and exit")
 	migrateOnly := flag.Bool("migrate-only", false, "run database migrations and exit")
+	skipMigrations := flag.Bool("skip-migrations", false, "skip startup database migrations even when storage.auto_migrate is enabled")
 	flag.Parse()
 
 	if *showVersion {
@@ -105,7 +112,12 @@ func run() int {
 			return 1
 		}
 		defer pool.Close()
-		if err := storage.RunMigrationsDirOrFS(ctx, pool, "migrations", migrations.UpFS); err != nil {
+		if *skipMigrations || !cfg.AutoMigrateEnabled() {
+			logger.Info("Skipping startup PostgreSQL migrations; run `gateway migrate` before starting this replica",
+				slog.Bool("auto_migrate", cfg.AutoMigrateEnabled()),
+				slog.Bool("skip_migrations_flag", *skipMigrations),
+			)
+		} else if err := storage.RunMigrationsDirOrFS(ctx, pool, "migrations", migrations.UpFS); err != nil {
 			logger.Error("Failed to run PostgreSQL migrations", slog.String("error", err.Error()))
 			return 1
 		}
@@ -123,17 +135,13 @@ func run() int {
 	}
 
 	var redisFabric *storage.RedisFabric
-	if len(cfg.Storage.RedisAddrs) > 0 || cfg.Storage.RedisAddr != "" {
-		addrs := cfg.Storage.RedisAddrs
-		if len(addrs) == 0 {
-			addrs = []string{cfg.Storage.RedisAddr}
+	if cfg.RedisConfigured() {
+		redisOpts, err := storageRedisOptions(cfg)
+		if err != nil {
+			logger.Error("Invalid Redis configuration", slog.String("error", err.Error()))
+			return 1
 		}
-		redisFabric = storage.NewRedisFabricWithOptions(&redis.UniversalOptions{
-			Addrs:      addrs,
-			MasterName: cfg.Storage.RedisMasterName,
-			Password:   cfg.Storage.RedisPass,
-			DB:         cfg.Storage.RedisDB,
-		})
+		redisFabric = storage.NewRedisFabricWithOptions(redisOpts)
 		defer func() { _ = redisFabric.Close() }()
 	}
 
@@ -311,6 +319,106 @@ func postgresPoolOptions(cfg *config.Config) (storage.PostgresPoolOptions, error
 		WebIdentityTokenFile: config.ResolveEnvValue(iam.WebIdentityFile),
 		NetPolicy:            policy,
 	}}, nil
+}
+
+// storageRedisOptions builds Redis universal options, honoring rediss:// URLs and
+// storage.redis_tls (custom CA, client mTLS, and server name).
+func storageRedisOptions(cfg *config.Config) (*redis.UniversalOptions, error) {
+	addrs := append([]string(nil), cfg.Storage.RedisAddrs...)
+	if len(addrs) == 0 {
+		if addr := strings.TrimSpace(cfg.Storage.RedisAddr); addr != "" {
+			addrs = []string{addr}
+		}
+	}
+	if len(addrs) == 0 {
+		return nil, nil
+	}
+
+	var tlsConfig *tls.Config
+	if cfg.Storage.RedisTLS.Enabled {
+		built, err := storage.BuildRedisTLSConfig(
+			cfg.Storage.RedisTLS.CAFile,
+			cfg.Storage.RedisTLS.CertFile,
+			cfg.Storage.RedisTLS.KeyFile,
+			cfg.Storage.RedisTLS.ServerName,
+		)
+		if err != nil {
+			return nil, err
+		}
+		tlsConfig = built
+	}
+
+	if len(addrs) == 1 {
+		lower := strings.ToLower(strings.TrimSpace(addrs[0]))
+		if strings.HasPrefix(lower, "redis://") || strings.HasPrefix(lower, "rediss://") {
+			parsed, err := redis.ParseURL(addrs[0])
+			if err != nil {
+				return nil, fmt.Errorf("parse Redis URL: %w", err)
+			}
+			if tlsConfig != nil {
+				parsed.TLSConfig = tlsConfig
+			}
+			return &redis.UniversalOptions{
+				Addrs:      []string{parsed.Addr},
+				Username:   parsed.Username,
+				Password:   parsed.Password,
+				DB:         parsed.DB,
+				TLSConfig:  parsed.TLSConfig,
+				MasterName: cfg.Storage.RedisMasterName,
+			}, nil
+		}
+	}
+
+	return &redis.UniversalOptions{
+		Addrs:      addrs,
+		MasterName: cfg.Storage.RedisMasterName,
+		Password:   cfg.Storage.RedisPass,
+		DB:         cfg.Storage.RedisDB,
+		TLSConfig:  tlsConfig,
+	}, nil
+}
+
+// runMigrateCommand implements `gateway migrate [-config path] [-dry-run]`.
+func runMigrateCommand(args []string) int {
+	fs := flag.NewFlagSet("gateway migrate", flag.ContinueOnError)
+	configPath := fs.String("config", "", "Path to YAML configuration file")
+	dryRun := fs.Bool("dry-run", false, "verify migration checksums and report pending migrations without applying them")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	cfg, err := config.Load(*configPath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "[ai-gateway] failed to load config: %v\n", err)
+		return 1
+	}
+	l := logger.Init(logger.Config{
+		Level:     cfg.Logging.Level,
+		Format:    cfg.Logging.Format,
+		AddSource: cfg.Logging.AddSource,
+	})
+	if cfg.Storage.Mode != "postgres" {
+		l.Error("Migration mode requires storage.mode=postgres")
+		return 1
+	}
+	poolOptions, err := postgresPoolOptions(cfg)
+	if err != nil {
+		l.Error("Invalid PostgreSQL configuration", slog.String("error", err.Error()))
+		return 1
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+	defer cancel()
+	pool, err := storage.NewPostgresPoolWithOptions(ctx, cfg.Storage.PostgresDSN, poolOptions)
+	if err != nil {
+		l.Error("Failed to connect to PostgreSQL", slog.String("error", err.Error()))
+		return 1
+	}
+	defer pool.Close()
+	if err := storage.RunMigrationsDirOrFSWithOptions(ctx, pool, "migrations", migrations.UpFS, storage.MigrationOptions{DryRun: *dryRun}); err != nil {
+		l.Error("Database migration failed", slog.String("error", err.Error()), slog.Bool("dry_run", *dryRun))
+		return 1
+	}
+	l.Info("Database migrations completed successfully", slog.Bool("dry_run", *dryRun))
+	return 0
 }
 
 // runMigrationsOnly connects to PostgreSQL using dsn, runs all pending migrations in migrationsDir,

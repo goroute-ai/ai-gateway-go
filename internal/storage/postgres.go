@@ -2,7 +2,9 @@ package storage
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -123,7 +125,14 @@ func NewPostgresPoolWithOptions(ctx context.Context, dsn string, opts PostgresPo
 
 const schemaMigrationsAdvisoryLockID int64 = 0x676f726f75746501
 
-func withMigrationLock(ctx context.Context, pool *pgxpool.Pool, fn func(conn *pgxpool.Conn) error) error {
+// MigrationOptions controls schema migration execution.
+type MigrationOptions struct {
+	// DryRun verifies applied migration checksums and identifies pending
+	// migrations without applying any migration SQL.
+	DryRun bool
+}
+
+func withMigrationLock(ctx context.Context, pool *pgxpool.Pool, dryRun bool, fn func(conn *pgxpool.Conn) error) error {
 	if pool == nil {
 		return errors.New("postgres pool is nil")
 	}
@@ -150,16 +159,44 @@ func withMigrationLock(ctx context.Context, pool *pgxpool.Pool, fn func(conn *pg
 	`); err != nil {
 		return fmt.Errorf("ensure schema_migrations table: %w", err)
 	}
+	if _, err := conn.Exec(ctx, `
+		ALTER TABLE schema_migrations ADD COLUMN IF NOT EXISTS checksum TEXT NOT NULL DEFAULT ''
+	`); err != nil {
+		return fmt.Errorf("ensure schema_migrations checksum column: %w", err)
+	}
 
 	return fn(conn)
 }
 
-func applyMigrationSQL(ctx context.Context, conn *pgxpool.Conn, filename string, sqlBytes []byte) error {
-	var applied bool
-	if err := conn.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE filename = $1)`, filename).Scan(&applied); err != nil {
+func migrationChecksum(sqlBytes []byte) string {
+	sum := sha256.Sum256(sqlBytes)
+	return hex.EncodeToString(sum[:])
+}
+
+func applyMigrationSQL(ctx context.Context, conn *pgxpool.Conn, filename string, sqlBytes []byte, options MigrationOptions) error {
+	checksum := migrationChecksum(sqlBytes)
+	var appliedChecksum string
+	err := conn.QueryRow(ctx, `SELECT checksum FROM schema_migrations WHERE filename = $1`, filename).Scan(&appliedChecksum)
+	switch {
+	case err == nil:
+		if strings.TrimSpace(appliedChecksum) == "" {
+			// One-time backfill for rows recorded before checksum tracking existed.
+			if options.DryRun {
+				return nil
+			}
+			if _, updateErr := conn.Exec(ctx, `UPDATE schema_migrations SET checksum = $1 WHERE filename = $2 AND checksum = ''`, checksum, filename); updateErr != nil {
+				return fmt.Errorf("backfill checksum for migration %s: %w", filename, updateErr)
+			}
+			return nil
+		}
+		if appliedChecksum != checksum {
+			return fmt.Errorf("migration drift detected for %s: stored checksum %s does not match embedded checksum %s", filename, appliedChecksum, checksum)
+		}
+		return nil
+	case !errors.Is(err, pgx.ErrNoRows):
 		return fmt.Errorf("check migration %s: %w", filename, err)
 	}
-	if applied {
+	if options.DryRun {
 		return nil
 	}
 
@@ -171,7 +208,7 @@ func applyMigrationSQL(ctx context.Context, conn *pgxpool.Conn, filename string,
 		_ = tx.Rollback(ctx)
 		return fmt.Errorf("execute migration %s: %w", filename, err)
 	}
-	if _, err := tx.Exec(ctx, `INSERT INTO schema_migrations (filename) VALUES ($1)`, filename); err != nil {
+	if _, err := tx.Exec(ctx, `INSERT INTO schema_migrations (filename, checksum) VALUES ($1, $2)`, filename, checksum); err != nil {
 		_ = tx.Rollback(ctx)
 		return fmt.Errorf("record migration %s: %w", filename, err)
 	}
@@ -181,27 +218,32 @@ func applyMigrationSQL(ctx context.Context, conn *pgxpool.Conn, filename string,
 	return nil
 }
 
-func applyMigrationFile(ctx context.Context, conn *pgxpool.Conn, migrationFilePath string) error {
+func applyMigrationFile(ctx context.Context, conn *pgxpool.Conn, migrationFilePath string, options MigrationOptions) error {
 	cleanPath := filepath.Clean(migrationFilePath)
 	filename := filepath.Base(cleanPath)
 	sqlBytes, err := fs.ReadFile(os.DirFS(filepath.Dir(cleanPath)), filename)
 	if err != nil {
 		return fmt.Errorf("read migration file %s: %w", migrationFilePath, err)
 	}
-	return applyMigrationSQL(ctx, conn, filename, sqlBytes)
+	return applyMigrationSQL(ctx, conn, filename, sqlBytes, options)
 }
 
 // RunMigrations executes a single SQL schema migration file on the PostgreSQL pool
 // under a PostgreSQL advisory lock, skipping it if already recorded in schema_migrations.
 func RunMigrations(ctx context.Context, pool *pgxpool.Pool, migrationFilePath string) error {
-	return withMigrationLock(ctx, pool, func(conn *pgxpool.Conn) error {
-		return applyMigrationFile(ctx, conn, migrationFilePath)
+	return withMigrationLock(ctx, pool, false, func(conn *pgxpool.Conn) error {
+		return applyMigrationFile(ctx, conn, migrationFilePath, MigrationOptions{})
 	})
 }
 
 // RunMigrationsDir executes all unapplied *.up.sql migration files in dir in alphabetical order
 // under a PostgreSQL advisory lock, recording each applied file in schema_migrations.
 func RunMigrationsDir(ctx context.Context, pool *pgxpool.Pool, dir string) error {
+	return RunMigrationsDirWithOptions(ctx, pool, dir, MigrationOptions{})
+}
+
+// RunMigrationsDirWithOptions is RunMigrationsDir with explicit MigrationOptions.
+func RunMigrationsDirWithOptions(ctx context.Context, pool *pgxpool.Pool, dir string, options MigrationOptions) error {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return fmt.Errorf("read migrations dir %s: %w", dir, err)
@@ -214,9 +256,9 @@ func RunMigrationsDir(ctx context.Context, pool *pgxpool.Pool, dir string) error
 	}
 	sort.Strings(upFiles)
 
-	return withMigrationLock(ctx, pool, func(conn *pgxpool.Conn) error {
+	return withMigrationLock(ctx, pool, options.DryRun, func(conn *pgxpool.Conn) error {
 		for _, file := range upFiles {
-			if err := applyMigrationFile(ctx, conn, file); err != nil {
+			if err := applyMigrationFile(ctx, conn, file, options); err != nil {
 				return err
 			}
 		}
@@ -227,6 +269,11 @@ func RunMigrationsDir(ctx context.Context, pool *pgxpool.Pool, dir string) error
 // RunMigrationsFS executes all unapplied *.up.sql migration files from fsys in alphabetical order
 // under a PostgreSQL advisory lock, recording each applied file in schema_migrations.
 func RunMigrationsFS(ctx context.Context, pool *pgxpool.Pool, fsys fs.FS) error {
+	return RunMigrationsFSWithOptions(ctx, pool, fsys, MigrationOptions{})
+}
+
+// RunMigrationsFSWithOptions is RunMigrationsFS with explicit MigrationOptions.
+func RunMigrationsFSWithOptions(ctx context.Context, pool *pgxpool.Pool, fsys fs.FS, options MigrationOptions) error {
 	if fsys == nil {
 		return errors.New("migrations filesystem is nil")
 	}
@@ -242,13 +289,13 @@ func RunMigrationsFS(ctx context.Context, pool *pgxpool.Pool, fsys fs.FS) error 
 	}
 	sort.Strings(upFiles)
 
-	return withMigrationLock(ctx, pool, func(conn *pgxpool.Conn) error {
+	return withMigrationLock(ctx, pool, options.DryRun, func(conn *pgxpool.Conn) error {
 		for _, name := range upFiles {
 			sqlBytes, readErr := fs.ReadFile(fsys, name)
 			if readErr != nil {
 				return fmt.Errorf("read embedded migration %s: %w", name, readErr)
 			}
-			if err := applyMigrationSQL(ctx, conn, name, sqlBytes); err != nil {
+			if err := applyMigrationSQL(ctx, conn, name, sqlBytes, options); err != nil {
 				return err
 			}
 		}
@@ -259,10 +306,15 @@ func RunMigrationsFS(ctx context.Context, pool *pgxpool.Pool, fsys fs.FS) error 
 // RunMigrationsDirOrFS applies migrations from on-disk dir when present, falling back to
 // embedded fallback when dir does not exist on disk. All other errors fail closed.
 func RunMigrationsDirOrFS(ctx context.Context, pool *pgxpool.Pool, dir string, fallback fs.FS) error {
+	return RunMigrationsDirOrFSWithOptions(ctx, pool, dir, fallback, MigrationOptions{})
+}
+
+// RunMigrationsDirOrFSWithOptions is RunMigrationsDirOrFS with explicit MigrationOptions.
+func RunMigrationsDirOrFSWithOptions(ctx context.Context, pool *pgxpool.Pool, dir string, fallback fs.FS, options MigrationOptions) error {
 	if strings.TrimSpace(dir) != "" {
 		info, err := os.Stat(dir)
 		if err == nil && info.IsDir() {
-			return RunMigrationsDir(ctx, pool, dir)
+			return RunMigrationsDirWithOptions(ctx, pool, dir, options)
 		}
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("stat migrations dir %s: %w", dir, err)
@@ -271,7 +323,7 @@ func RunMigrationsDirOrFS(ctx context.Context, pool *pgxpool.Pool, dir string, f
 	if fallback == nil {
 		return fmt.Errorf("migrations dir %s not found: %w", dir, os.ErrNotExist)
 	}
-	return RunMigrationsFS(ctx, pool, fallback)
+	return RunMigrationsFSWithOptions(ctx, pool, fallback, options)
 }
 
 // PostgresRepository implements Repository backed by PostgreSQL 16+ with a synchronized write-through
@@ -375,26 +427,11 @@ func (p *PostgresRepository) Ping(ctx context.Context) error {
 	return p.pool.Ping(ctx)
 }
 
-func (p *PostgresRepository) UpsertGlobalModel(ctx context.Context, m *domain.GlobalModel) error {
-	if p.pool == nil {
-		return p.mem.UpsertGlobalModel(ctx, m)
-	}
-	if m.ID == "" {
-		m.ID = fmt.Sprintf("%s/%s", m.Provider, m.ModelName)
-	}
-	capsJSON, _ := json.Marshal(m.ResolveCapabilities())
-	if len(capsJSON) == 0 {
-		capsJSON = []byte("{}")
-	}
-	opsJSON, _ := json.Marshal(m.SupportedOperations)
-	if len(opsJSON) == 0 || string(opsJSON) == "null" {
-		opsJSON = []byte("[]")
-	}
-	modPricingJSON, _ := json.Marshal(m.ModalityPricingJSON)
-	if len(modPricingJSON) == 0 || string(modPricingJSON) == "null" {
-		modPricingJSON = []byte("{}")
-	}
-	const q = `
+type globalModelQueryRower interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+const upsertGlobalModelSQL = `
 		INSERT INTO global_models (
 			id, provider, model_name, display_name, max_input_tokens, max_output_tokens,
 			supports_streaming, supports_tools, supports_vision, supports_reasoning, supports_embeddings,
@@ -469,12 +506,32 @@ func (p *PostgresRepository) UpsertGlobalModel(ctx context.Context, m *domain.Gl
 			supports_inference = EXCLUDED.supports_inference,
 			updated_at = NOW()
 		RETURNING pricing_version, discovered_at, updated_at`
+
+// upsertGlobalModelWith performs the shared global-model upsert against either a
+// pool or a transaction so dynamic provisioning can keep catalogue, group, and
+// deployment writes atomic.
+func upsertGlobalModelWith(ctx context.Context, q globalModelQueryRower, m *domain.GlobalModel) error {
+	if m.ID == "" {
+		m.ID = fmt.Sprintf("%s/%s", m.Provider, m.ModelName)
+	}
+	capsJSON, _ := json.Marshal(m.ResolveCapabilities())
+	if len(capsJSON) == 0 {
+		capsJSON = []byte("{}")
+	}
+	opsJSON, _ := json.Marshal(m.SupportedOperations)
+	if len(opsJSON) == 0 || string(opsJSON) == "null" {
+		opsJSON = []byte("[]")
+	}
+	modPricingJSON, _ := json.Marshal(m.ModalityPricingJSON)
+	if len(modPricingJSON) == 0 || string(modPricingJSON) == "null" {
+		modPricingJSON = []byte("{}")
+	}
 	pv := m.PricingVersion
 	if pv <= 0 {
 		pv = 1
 	}
 	pricingStatus := string(domain.ResolvePricingStatus(m))
-	err := p.pool.QueryRow(ctx, q,
+	err := q.QueryRow(ctx, upsertGlobalModelSQL,
 		m.ID, string(m.Provider), m.ModelName, m.DisplayName, m.MaxInputTokens, m.MaxOutputTokens,
 		m.SupportsStreaming, m.SupportsTools, m.SupportsVision, m.SupportsReasoning, m.SupportsEmbeddings,
 		m.InputCostMicrosPer1M, m.OutputCostMicrosPer1M, m.CachedInputCostMicrosPer1M,
@@ -487,6 +544,16 @@ func (p *PostgresRepository) UpsertGlobalModel(ctx context.Context, m *domain.Gl
 	).Scan(&m.PricingVersion, &m.DiscoveredAt, &m.UpdatedAt)
 	if err != nil {
 		return mapUniqueViolation(err, fmt.Sprintf("global model (%s, %s)", m.Provider, m.ModelName))
+	}
+	return nil
+}
+
+func (p *PostgresRepository) UpsertGlobalModel(ctx context.Context, m *domain.GlobalModel) error {
+	if p.pool == nil {
+		return p.mem.UpsertGlobalModel(ctx, m)
+	}
+	if err := upsertGlobalModelWith(ctx, p.pool, m); err != nil {
+		return err
 	}
 	p.invalidatePricingSummaryCache()
 	return nil
@@ -751,7 +818,7 @@ func (p *PostgresRepository) GetGlobalModel(ctx context.Context, id string) (*do
 	const q = `SELECT ` + globalModelSelectCols + ` FROM global_models WHERE id = $1`
 	m, err := scanGlobalModel(p.pool.QueryRow(ctx, q, id))
 	if err != nil {
-		return nil, fmt.Errorf("global model not found: %w", err)
+		return nil, mapRoutingLookupError(err, fmt.Sprintf("global model %q", id))
 	}
 	_ = p.mem.UpsertGlobalModel(ctx, m)
 	return m, nil

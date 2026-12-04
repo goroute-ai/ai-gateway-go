@@ -12,12 +12,16 @@ logging:
   level: "info"
   format: "json"
 
+batch:
+  durable_workers: false
+
 storage:
   mode: "postgres"
   postgres_dsn: "os.environ/GATEWAY_POSTGRES_DSN"
   redis_addr: "redis:6379"
   redis_pass: "os.environ/GATEWAY_REDIS_PASS"
   redis_db: 0
+  allow_insecure_redis_tls: true
 
 auth:
   master_admin_key: "os.environ/GATEWAY_MASTER_ADMIN_KEY"
@@ -28,8 +32,7 @@ auth:
   default_org_id: "org_default"
   auth_start_rate_limit_per_min: 30
   oidc_issuers:
-    - name: "keycloak-prod"
-      issuer: "https://auth.prod.test:18443/realms/goroute-prod"
+    - issuer: "https://auth.prod.test:18443/realms/goroute-prod"
       audience: "goroute-gateway"
       allowed_email_domains:
         - "goroute.local"
@@ -52,8 +55,7 @@ auth:
       group_team_mappings:
         goroute-team-alpha: "team-prod-alpha"
       default_role: "developer"
-    - name: "keycloak-tenant-b"
-      issuer: "https://auth.prod.test:18443/realms/tenant-b"
+    - issuer: "https://auth.prod.test:18443/realms/tenant-b"
       audience: "goroute-gateway"
       allowed_email_domains:
         - "tenantb.local"
@@ -63,7 +65,7 @@ auth:
         - "org_tenant_b"
   introspection:
     issuer: "https://auth.prod.test:18443/realms/goroute-prod"
-    endpoint: "https://auth.prod.test:18443/realms/goroute-prod/protocol/openid-connect/token/introspect"
+    token_info_endpoint: "https://auth.prod.test:18443/realms/goroute-prod/protocol/openid-connect/token/introspect"
     audience: "goroute-gateway"
     client_id: "os.environ/GATEWAY_INTROSPECTION_CLIENT_ID"
     client_secret: "os.environ/GATEWAY_INTROSPECTION_CLIENT_SECRET"

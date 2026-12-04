@@ -44,6 +44,27 @@ This guide covers safe zero-downtime upgrades, schema migration lifecycle (`55` 
    - A full durable outbox (`audit.siem_webhook.max_queue_size`) surfaces an audit persistence error and preserves the local audit row instead of silently dropping the external copy. Delivery retries use capped exponential backoff with jitter, stable `X-Gateway-Idempotency-Key` headers, and a dead-letter state after eight failed attempts.
    - Operators must alert on `goroute_audit_siem_outbox_dead_letter > 0` and sustained `goroute_audit_siem_outbox_pending` growth. Delivered rows are pruned after the retention window.
 
+9. **Guardrail Policy Bounds, Ambiguous External Decisions & IPv6/NAT64 Egress**
+   - `blocked_keywords` policies are now capped at `64` keywords, `256` bytes per keyword, and `8192` cumulative bytes, and reject empty or ASCII control-character entries. Admin updates (`POST /admin/v1/organizations/{orgID}/guardrails`) and the dry-run simulator (`/guardrails/simulate`) enforce these limits. Legacy persisted policies still load: keywords are lowercased and deduplicated at compile time, and the streaming holdback window is clamped to `2048` bytes so no policy can force unbounded stream buffers.
+   - External `generic_http` guardrails that return HTTP `200` with an empty body, `{}`, an unknown schema, or a bare `{"texts":[...]}` no longer silently allow the request. Responses must carry an explicit `decision`/`action`, `allowed`/`flagged`/`blocked` boolean, or a non-empty `violations` array (which blocks). Ambiguous responses fail closed unless the guardrail sets `fail_open: true`; legacy empty-body allow webhooks must explicitly opt in with `allow_empty_200_allow: true` in the driver config.
+   - `openai_moderation` now rejects responses whose `results` length does not match the submitted text/image input count, failing closed unless `fail_open: true`.
+   - Egress SSRF validation now blocks deprecated IPv4-compatible, IPv4-translated, RFC 6052/8215 NAT64, 6to4, Teredo, and RFC 6666 discard IPv6 prefixes by default, and extracts embedded IPv4 addresses so cloud metadata destinations (`169.254.169.254`, `169.254.170.2`, `100.100.100.200`, `fd00:ec2::254`) remain non-bypassable even when `allow_private_networks` or `allowed_private_cidrs` is configured. Operators using custom NAT64 prefixes can list them in `security.network.outbound_ssrf.nat64_prefixes` (or `GATEWAY_SECURITY_SSRF_NAT64_PREFIXES`).
+   - `network.Policy.ValidateURL` continues to reject any URL containing embedded userinfo (`ErrURLUserinfoBlocked`).
+
+10. **Release Gates & Helm/Kubernetes Pod Security (Issue #258)**
+    - `release.yml` and `docker-publish.yml` now call the reusable `ci.yml` verification workflow against the exact tag ref before any build, push, release, attestation, or signing step. Manual `workflow_dispatch` runs default to `publish: false` (dry-run) and require `tag`; set `publish: true` only when you intend to create external artifacts.
+    - `make release-check` now depends on the strict, non-skippable `test-e2e-strict` target. Use `make release-gate-test` for the read-only release workflow/Helm security checks.
+    - The Helm chart and `deployments/k8s/gateway-deployment.yaml` now set `automountServiceAccountToken: false` and `seccompProfile.type: RuntimeDefault`. The chart's `NetworkPolicy` egress is destination-scoped for DNS, PostgreSQL, Redis, HTTPS, and optional OIDC; HTTPS excludes `169.254.169.254/32` and private ranges by default.
+    - Operators using in-cluster private endpoints must populate `networkPolicy.egress.{postgres,redis,https,oidc}.to` (for example `podSelector`, `namespaceSelector`, or `ipBlock`). See [Deployment Guide](./DEPLOYMENT.md#networkpolicy-egress) for examples.
+    - The Helm migration Job now runs `gateway migrate` (issue #251) instead of the legacy `-migrate-only` flag; custom images can still override `migration.command`.
+
+11. **Fail-Closed Installer & Digest-Pinned Images (Issue #260)**
+    - `install.sh` no longer falls back to the hardcoded `v0.3.4` tag when the GitHub latest-release API fails, is rate-limited, or returns an unexpected tag. It exits non-zero and asks for an explicit version (`VERSION=v0.3.4 sh install.sh` or `sh install.sh v0.3.4`), which is also the supported path for air-gapped or API-quota-limited installs.
+    - Installation now requires `sha256sum` (coreutils) or `shasum` (Perl) plus a downloadable `checksums.txt`. The archive's SHA-256 must match the exact release filename entry before extraction; a missing tool, missing checksums, substring-only match, or digest mismatch aborts the install.
+    - Release `checksums.txt` is now included in the `actions/attest-build-provenance` subject set. Set `VERIFY_ATTESTATION=1` to also run `gh attestation verify` during installation (requires the GitHub CLI).
+    - `deployments/Dockerfile` base images are pinned to multi-arch OCI index digests (`golang:1.26-alpine@sha256:...` and `gcr.io/distroless/static-debian12:nonroot@sha256:...`), and the builder sets `GOTOOLCHAIN=local`/`CGO_ENABLED=0` so builds never fetch a live Go toolchain. Bump digests only through a reviewed dependency-update PR that resolves the new index digest with `docker buildx imagetools inspect <image>:<tag>`.
+    - The new root `.dockerignore` keeps VCS metadata, `.env*` files, keys, `.tmp`/`.kilo`/`.agents`, `node_modules`, and top-level `bin/`/`dist/` out of the Docker build context while explicitly retaining `internal/ui/dist/` for `//go:embed`.
+
 ---
 
 ## Upgrading from `v0.3.3` to `v0.3.4`
@@ -333,3 +354,42 @@ quota hardening introduced for Wave 2:
 `rate_limit.enabled: false` now disables only RPM/TPM/RPD/TPD/concurrency and
 iteration enforcement. Monetary budgets configured on keys, teams, users,
 organizations, descriptors, and agents remain strictly enforced.
+
+---
+
+## 7. Strict Configuration, Redis TLS & Migration Checksums (Issue #251)
+
+1. **Strict YAML and environment parsing**:
+   - Configuration YAML is now decoded with unknown-field rejection. Remove misspelled or unsupported keys (for example `auth.typo_field`) before upgrading; startup fails with the offending field name.
+   - Numeric, boolean, and duration environment variables (such as `GATEWAY_PORT=abc`) now fail configuration loading instead of silently retaining defaults. Fix malformed environment overrides.
+   - `server.admin_strict_json` accepts only `off`, `warn` (default), or `enforce`, and is overridable via `GATEWAY_SERVER_ADMIN_STRICT_JSON`.
+   - Outside development/test, OIDC/JWKS/introspection/SSO endpoints, SIEM and alert webhooks, and `a2a.trusted_card_jwks` URLs must use `https://`.
+2. **Legacy `database:` / `redis:` YAML blocks**:
+   - Top-level `database:` and `redis:` blocks remain accepted for `pkg/gateway/sdk.go` compatibility but are deprecated and emit a structured warning. Migrate to `storage.postgres_dsn`, `storage.redis_addr`, and `storage.redis_addrs`.
+3. **Removed inert setting**:
+   - `mcp.allowed_stdio_binaries` was never enforceable while stdio remains unsupported and has been removed from the configuration schema. Remove it from existing configuration files.
+4. **Redis TLS**:
+   - Outside development/test, the Redis state fabric now requires `rediss://` or `storage.redis_tls.enabled: true` with a TLS 1.2+ connection. `redis_tls.ca_file`, `cert_file`, `key_file`, and `server_name` support private CAs and mTLS.
+   - A temporary audited opt-out is available via `storage.allow_insecure_redis_tls: true` (`GATEWAY_STORAGE_ALLOW_INSECURE_REDIS_TLS`), but it is intended only for staged migration.
+   - The built-in `localhost:6379` default no longer causes a silent plaintext Redis connection in non-development deployments.
+5. **Opt-out startup migrations and checksum drift detection**:
+   - `storage.auto_migrate` defaults to `true` in development/test and **`false` in every other environment**; override with `GATEWAY_STORAGE_AUTO_MIGRATE`. The `-skip-migrations` flag also disables startup migrations.
+   - Production should run the dedicated subcommand before rollout: `gateway migrate` (add `--dry-run` to verify checksums and pending migrations without applying them).
+   - `schema_migrations` now records a SHA-256 checksum for each applied `*.up.sql` file. Existing rows are backfilled once; any later divergence fails fast with `migration drift detected`. No numbered migration is required because the column is added idempotently by migrator bootstrap logic.
+6. **`auth.default_virtual_key` hardening**:
+   - When configured outside development/test, `auth.default_virtual_key` must be at least 32 high-entropy characters and must not be a placeholder or low-entropy value. `master_admin_key`, `master_encryption_key`, `session_secret`, and `default_virtual_key` must all be pairwise distinct.
+   - Bootstrapped `vk_default` now receives least-privilege `RoleDeveloper` and `KeyTypeLLMAPI` (previously `RoleOrgAdmin`). Existing `vk_default` rows are not rewritten; rotate or delete them if a narrower role is required.
+
+---
+
+## 8. Single-Value JSON & Truthful Routing Errors (Issue #252)
+
+1. **Exactly one JSON value per request**:
+   - All single-value JSON endpoints now reject trailing top-level values (for example `{"a":1}{"b":2}`) with HTTP `400 Bad Request`, regardless of `server.admin_strict_json` mode (`off`, `warn`, or `enforce`). Previously some admin and data-plane paths silently ignored the extra value.
+   - Oversized request bodies on admin JSON routes now consistently return HTTP `413 Request Entity Too Large`.
+2. **Routing infrastructure failures are no longer hidden as `404`**:
+   - A genuinely unknown model still returns HTTP `404 model_not_found`.
+   - Database or storage outages during model-group resolution now return HTTP `503` (`routing_backend_unavailable`) instead of a misleading `404`, so dashboards and retry policies can distinguish configuration errors from backend unavailability.
+3. **Startup and dynamic provisioning are atomic**:
+   - Bootstrap seed failures now fail startup instead of continuing with partial configuration.
+   - Dynamic `provider/model` provisioning persists the catalogue entry, tenant model group, and deployment in one transaction, so concurrent requests converge on a single `-auto` deployment.

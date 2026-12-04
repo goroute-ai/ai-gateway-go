@@ -618,6 +618,12 @@ Validates parameters (`temperature` in `[0, 2]`, `top_p` in `[0, 1]`), model cap
 | `server.file_storage_dir` | `GATEWAY_FILE_STORAGE_DIR` (legacy: `GOROUTE_FILES_DIR`) | `os.TempDir()/goroute-files` | Directory for `/v1/files` and `/v1/batches` payloads (`0700` dir / `0600` file permissions). Mount a shared RWX volume across replicas in HA deployments. |
 | `server.max_file_storage_bytes_per_org` | `GATEWAY_MAX_FILE_STORAGE_BYTES_PER_ORG` | `5368709120` | Per-organization file storage quota in bytes (`5 GiB` default; `0` = unlimited). |
 | `server.max_concurrent_file_uploads` | `GATEWAY_MAX_CONCURRENT_FILE_UPLOADS` | `8` | Maximum concurrent `/v1/files` uploads (`0` = unlimited). |
+| `server.max_response_stream_bytes` | `GATEWAY_MAX_RESPONSE_STREAM_BYTES` | `4194304` | Cumulative text + tool-argument accumulation cap for a `/v1/responses` stream (`4 MiB` default). On breach the upstream stream is canceled and a terminal `response_size_limit_exceeded` error is emitted. |
+| `server.max_response_tool_items` | `GATEWAY_MAX_RESPONSE_TOOL_ITEMS` | `64` | Maximum distinct tool-call items accumulated on a `/v1/responses` stream. |
+| `realtime.max_session_duration` | `GATEWAY_REALTIME_MAX_SESSION_DURATION` | `30m` | Hard upper bound on a realtime WebSocket session lifetime. |
+| `realtime.idle_timeout` | `GATEWAY_REALTIME_IDLE_TIMEOUT` | `5m` | Reaps half-open realtime peers that send no inbound frame within this window. |
+| `realtime.write_timeout` | `GATEWAY_REALTIME_WRITE_TIMEOUT` | `10s` | Per-frame write deadline; a failed frame tears down the session and cancels in-flight billing. |
+| `realtime.ping_interval` | `GATEWAY_REALTIME_PING_INTERVAL` | `30s` | Keepalive ping cadence for realtime sessions. |
 | `server.read_timeout` | — | `30s` | Maximum duration for reading the entire request. |
 | `server.write_timeout` | — | `300s` | Maximum duration before timing out writes of the response (sized for reasoning streams). |
 | `server.idle_timeout` | — | `120s` | Maximum amount of time to wait for the next request when keep-alives are enabled. |
@@ -627,7 +633,8 @@ Validates parameters (`temperature` in `[0, 2]`, `top_p` in `[0, 1]`), model cap
 | `providers.response_header_timeout` | — | `2m` | Maximum wait for upstream response headers, including model prefill/TTFT. |
 | `providers.stream_idle_timeout` | — | `2m` | Maximum gap between upstream response-body chunks, including streams. |
 | `providers.max_idle_conns` | — | `256` | Maximum retained idle provider connections across all hosts. Tune using dial and connection-reuse metrics. |
-| `providers.max_idle_conns_per_host` | — | `16` | Maximum retained idle connections per host. Tune using protocol, dial, and connection-reuse metrics. |
+| `providers.max_idle_conns_per_host` | — | `64` | Maximum retained idle connections per host. Tune using protocol, dial, and connection-reuse metrics. |
+| `providers.max_conns_per_host` | — | `256` | Hard cap on active upstream connections per host (including queued/dialing), bounding connection amplification. |
 | `logging.level` | `GATEWAY_LOG_LEVEL` | `"info"` | Log verbosity: `"debug"`, `"info"`, `"warn"`, `"error"`. |
 | `logging.format` | `GATEWAY_LOG_FORMAT` | `"text"` | Log encoding: `"json"` (cloud structured) or `"text"` (human readable). Auto-switches to `"json"` if `ENV=production`. |
 | `logging.add_source` | `GATEWAY_LOG_ADD_SOURCE` | `false` | When true, annotates log records with caller `file:line`. |
@@ -642,6 +649,10 @@ Validates parameters (`temperature` in `[0, 2]`, `top_p` in `[0, 1]`), model cap
 | `storage.redis_master_name` | `GATEWAY_REDIS_MASTER_NAME` (alias `GATEWAY_STORAGE_REDIS_MASTER_NAME`) | `""` | Redis Sentinel master name when using Sentinel topology. |
 | `storage.redis_pass` | `GATEWAY_REDIS_PASS` (alias `GATEWAY_STORAGE_REDIS_PASS`) | `""` | Optional Redis authentication password. |
 | `storage.redis_db` | — | `0` | Redis logical database index. |
+| `storage.redis_tls.enabled` | `GATEWAY_STORAGE_REDIS_TLS_ENABLED` | `false` | Enables verified TLS 1.2+ for bare `host:port` Redis addresses (or adds custom CA/mTLS to `rediss://`). |
+| `storage.redis_tls.ca_file` / `cert_file` / `key_file` / `server_name` | `GATEWAY_STORAGE_REDIS_TLS_*` | `""` | Optional PEM CA bundle, client certificate/key for mTLS, and TLS ServerName override. |
+| `storage.allow_insecure_redis_tls` | `GATEWAY_STORAGE_ALLOW_INSECURE_REDIS_TLS` | `false` | Temporary audited opt-out permitting plaintext Redis outside development/test. |
+| `storage.auto_migrate` | `GATEWAY_STORAGE_AUTO_MIGRATE` | `true` in dev/test, `false` elsewhere | Runs schema migrations on gateway startup. Production should run `gateway migrate` (add `--dry-run` to verify checksums) instead. |
 | `auth.master_admin_key` | `GATEWAY_MASTER_ADMIN_KEY` | `sk-gw-master-...` | Control plane bearer token (min 12 chars; must be changed in `production`). |
 | `auth.master_encryption_key` | `GATEWAY_MASTER_ENCRYPTION_KEY` | 64-char hex | 32-byte AES-256-GCM Master Key Encryption Key (must be changed in `production`). |
 | `auth.previous_master_encryption_keys` | `GATEWAY_PREVIOUS_MASTER_ENCRYPTION_KEYS` | `[]` | Ordered list (or comma-separated env list) of prior 32-byte KEKs accepted read-only during rolling restarts after KEK rotation. |
@@ -710,6 +721,10 @@ Validates parameters (`temperature` in `[0, 2]`, `top_p` in `[0, 1]`), model cap
 | `router.bandit.candidate_models[]` | — | `[]` | Candidate model aliases eligible for adaptive bandit selection. |
 | `router.hedge_delay_ms` | `GATEWAY_ROUTER_HEDGE_DELAY_MS` | `0` | Default stagger delay in milliseconds before firing secondary hedged requests (`fastest-response`). |
 | `router.max_hedge_concurrency` | `GATEWAY_ROUTER_MAX_HEDGE_CONCURRENCY` | `2` | Maximum parallel hedged attempts per request. |
+| `router.max_model_aliases` | `GATEWAY_ROUTER_MAX_MODEL_ALIASES` | `8` | Maximum distinct aliases accepted in a comma-separated `model` list before any database resolution or credential decryption. Aliases are trimmed and case-insensitively deduplicated first. |
+| `router.allow_client_hedge_override` | `GATEWAY_ROUTER_ALLOW_CLIENT_HEDGE_OVERRIDE` | `false` | Opt-in gate before honoring caller `X-Gateway-Hedge-After-Ms` or `goroute_extensions.hedge_after_ms`. |
+| `router.min_hedge_delay_ms` | `GATEWAY_ROUTER_MIN_HEDGE_DELAY_MS` | `250` | Minimum hedge stagger applied to caller-supplied delays, preventing `1ms` amplification. |
+| `router.timeout_retries` | — | `null` | Explicit timeout retry budget. `0` disables timeout retries instead of inheriting `default_retries`; `null` inherits. Ambiguous timeouts are never retried for non-idempotent chat inference. |
 | `router.scheduler.enabled` | — | `false` | Enables bounded `PriorityScheduler` request queueing. |
 | `router.scheduler.max_queue_depth` | — | `0` | Maximum queued requests before rejecting overflow with `503`. |
 | `router.scheduler.max_wait_time` | — | `0s` | Maximum queue wait timeout before failing a queued request. |
@@ -764,19 +779,18 @@ Validates parameters (`temperature` in `[0, 2]`, `top_p` in `[0, 1]`), model cap
 | `mcp.default_protocol_version` | — | `"2026-07-28"` | Default active Gateway MCP specification (`2024-11-05`, `2025-03-26`, `2025-06-18`, `2025-11-25`, or `2026-07-28`; overridable at runtime via `PUT /admin/v1/mcp/spec` / Web UI). |
 | `mcp.strict_schema_validation` | — | `false` | Validates incoming `/mcp` JSON-RPC payloads against the active release's embedded `schema.yaml` via `jsonschema/v6`. |
 | `mcp.allow_stdio_servers` | `GATEWAY_MCP_ALLOW_STDIO` | `false` | Enables local stdio subprocess MCP transport (requires explicit opt-in). |
-| `mcp.allowed_stdio_binaries` | — | `[]` | Explicit allowlist of absolute binary paths permitted for stdio transport. |
 | `mcp.enable_session_compat_2025` | — | `true` | Enables `StatefulStreamableTransport` session translation for `2025-03-26`, `2025-06-18`, and `2025-11-25` MCP servers. |
 | `mcp.session_ttl_2025` | — | `15m` | Session expiration TTL for legacy 2025 MCP connections. |
 | `mcp.cache_key_secret` | — | — | HMAC-SHA256 secret for delimiter-collision-proof MCP cache keys (defaults to `auth.master_encryption_key`). |
 | `mcp.max_payload_bytes` | — | `10485760` | Maximum allowed payload size for MCP requests (10 MB). |
-| `mcp.default_timeout` | — | `30s` | Default execution timeout for upstream MCP tool calls. |
+| `mcp.default_timeout` | — | `30s` | Default round-trip timeout for upstream MCP tool calls (also applied to the stdio transport policy). |
 | `mcp.subscriptions_listen_active` | — | `true` | Enables multiplexed SSE subscriptions endpoint (`/mcp/subscriptions/listen`). |
 | `a2a.enabled` | `GATEWAY_A2A_ENABLED` | `true` | Enables Agent-to-Agent (A2A v1.0) protocol service. |
 | `a2a.enable_jsonrpc` | — | `true` | Enables JSON-RPC 2.0 transport for A2A message exchange. |
 | `a2a.enable_http_json` | — | `true` | Enables REST/HTTP+JSON transport for A2A message exchange. |
 | `a2a.enable_subscribe_post_compat` | — | `false` | Allows legacy `POST /tasks/{id}:subscribe` in addition to canonical `GET`. |
-| `a2a.allow_legacy_card_discovery` | — | `false` | Allows unsigned or legacy uncanonicalized agent card discovery. |
-| `a2a.max_task_lifespan` | — | `24h` | Maximum durability lifespan for active A2A task records. |
+| `a2a.allow_legacy_card_discovery` | — | `false` | Opt-in mount of the pre-v1 `/.well-known/agent.json` discovery alias (canonical `/.well-known/agent-card.json` is always served when A2A is enabled). |
+| `a2a.max_task_lifespan` | — | `24h` | Maximum age of an existing A2A task before further messages are rejected. |
 | `a2a.stream_buffer_capacity` | — | `256` | Per-task SSE event streaming buffer capacity. |
 | `a2a.stream_publish_interval` | — | `50ms` | Interval for background task stream publication daemon. |
 | `a2a.stream_idle_timeout` | `GATEWAY_A2A_STREAM_IDLE_TIMEOUT` | `120s` | Maximum silence between upstream A2A SSE frames before aborting the stream. |

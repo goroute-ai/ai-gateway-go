@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -1634,11 +1635,22 @@ func shouldInitEmbeddedRedis(sc config.StorageConfig, explicit bool) bool {
 }
 
 func initEmbeddedRedisFabric(sc config.StorageConfig) (*storage.RedisFabric, error) {
+	var tlsConfig *tls.Config
+	if sc.RedisTLS.Enabled {
+		built, err := storage.BuildRedisTLSConfig(sc.RedisTLS.CAFile, sc.RedisTLS.CertFile, sc.RedisTLS.KeyFile, sc.RedisTLS.ServerName)
+		if err != nil {
+			return nil, err
+		}
+		tlsConfig = built
+	}
 	rawAddr := strings.TrimSpace(sc.RedisAddr)
 	if len(sc.RedisAddrs) == 0 && (strings.HasPrefix(rawAddr, "redis://") || strings.HasPrefix(rawAddr, "rediss://")) {
 		opt, parseErr := redis.ParseURL(rawAddr)
 		if parseErr != nil {
 			return nil, fmt.Errorf("parse redis url: %w", parseErr)
+		}
+		if tlsConfig != nil {
+			opt.TLSConfig = tlsConfig
 		}
 		return storage.NewRedisFabricWithOptions(&redis.UniversalOptions{
 			Addrs:      []string{opt.Addr},
@@ -1658,6 +1670,7 @@ func initEmbeddedRedisFabric(sc config.StorageConfig) (*storage.RedisFabric, err
 		MasterName: sc.RedisMasterName,
 		Password:   sc.RedisPass,
 		DB:         sc.RedisDB,
+		TLSConfig:  tlsConfig,
 	}), nil
 }
 

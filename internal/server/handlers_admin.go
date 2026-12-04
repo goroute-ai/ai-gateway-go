@@ -520,6 +520,14 @@ func validateGuardrailPolicy(pol *domain.GuardrailPolicy) *domain.GatewayError {
 			Message:    err.Error(),
 		}
 	}
+	if err := guardrails.ValidateBlockedKeywords(pol.BlockedKeywords); err != nil {
+		return &domain.GatewayError{
+			StatusCode: http.StatusBadRequest,
+			Type:       domain.ErrorTypeInvalidRequest,
+			Code:       "invalid_guardrail_keyword",
+			Message:    err.Error(),
+		}
+	}
 	return nil
 }
 
@@ -2805,6 +2813,17 @@ func redactURLPasswordSlice(raw []string) []string {
 	return out
 }
 
+func redactURLPasswordMap(raw map[string]string) map[string]string {
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(raw))
+	for k, v := range raw {
+		out[k] = redactURLPassword(v)
+	}
+	return out
+}
+
 func redactHeaders(headers map[string]string) map[string]string {
 	if len(headers) == 0 {
 		return nil
@@ -2934,6 +2953,7 @@ func sanitizeRuntimeConfig(cfg *config.Config) map[string]any {
 			"file_storage_dir":               cfg.Server.FileStorageDir,
 			"max_file_storage_bytes_per_org": cfg.Server.MaxFileStorageBytesPerOrg,
 			"max_concurrent_file_uploads":    cfg.Server.MaxConcurrentFileUploads,
+			"admin_strict_json":              cfg.Server.AdminStrictJSON,
 		},
 		"logging": map[string]any{
 			"level":      cfg.Logging.Level,
@@ -3006,6 +3026,15 @@ func sanitizeRuntimeConfig(cfg *config.Config) map[string]any {
 			"redis_master_name": cfg.Storage.RedisMasterName,
 			"redis_pass":        redactSecret(cfg.Storage.RedisPass),
 			"redis_db":          cfg.Storage.RedisDB,
+			"redis_tls": map[string]any{
+				"enabled":     cfg.Storage.RedisTLS.Enabled,
+				"ca_file":     cfg.Storage.RedisTLS.CAFile,
+				"cert_file":   cfg.Storage.RedisTLS.CertFile,
+				"key_file":    cfg.Storage.RedisTLS.KeyFile,
+				"server_name": cfg.Storage.RedisTLS.ServerName,
+			},
+			"allow_insecure_redis_tls": cfg.Storage.AllowInsecureRedisTLS,
+			"auto_migrate":             cfg.AutoMigrateEnabled(),
 		},
 		"auth": map[string]any{
 			"master_admin_key":                    redactSecret(cfg.Auth.MasterAdminKey),
@@ -3206,7 +3235,6 @@ func sanitizeRuntimeConfig(cfg *config.Config) map[string]any {
 			"default_protocol_version":    cfg.MCP.DefaultProtocolVersion,
 			"strict_schema_validation":    cfg.MCP.StrictSchemaValidation,
 			"allow_stdio_servers":         cfg.MCP.AllowStdioServers,
-			"allowed_stdio_binaries":      cfg.MCP.AllowedStdioBinaries,
 			"enable_session_compat_2025":  cfg.MCP.EnableSessionCompat2025,
 			"session_ttl_2025":            cfg.MCP.SessionTTL2025.String(),
 			"cache_key_secret":            redactSecret(cfg.MCP.CacheKeySecret),
@@ -3226,7 +3254,7 @@ func sanitizeRuntimeConfig(cfg *config.Config) map[string]any {
 			"max_push_retries":             cfg.A2A.MaxPushRetries,
 			"signing_key_id":               cfg.A2A.SigningKeyID,
 			"allowed_signing_algs":         cfg.A2A.AllowedSigningAlgs,
-			"trusted_card_jwks":            cfg.A2A.TrustedCardJWKS,
+			"trusted_card_jwks":            redactURLPasswordMap(cfg.A2A.TrustedCardJWKS),
 		},
 		"providers": map[string]any{
 			"request_timeout":         cfg.Providers.RequestTimeout.String(),

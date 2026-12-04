@@ -3,6 +3,7 @@ package router
 import (
 	"context"
 	"errors"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -140,16 +141,56 @@ func ParseCommaSeparatedModels(model string) []string {
 	}
 	parts := strings.Split(model, ",")
 	aliases := make([]string, 0, len(parts))
+	seen := make(map[string]struct{}, len(parts))
 	for _, part := range parts {
 		trimmed := strings.TrimSpace(part)
-		if trimmed != "" {
-			aliases = append(aliases, trimmed)
+		if trimmed == "" {
+			continue
 		}
+		key := strings.ToLower(trimmed)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		aliases = append(aliases, trimmed)
 	}
 	if len(aliases) < 2 {
 		return nil
 	}
 	return aliases
+}
+
+// maxCommaSeparatedModelBytes bounds the raw model string before splitting so a
+// caller cannot force unbounded request parsing/allocation.
+const maxCommaSeparatedModelBytes = 512
+
+// ValidateCommaSeparatedModels bounds and deduplicates a comma-separated model
+// alias list before any database resolution or credential decryption occurs.
+func ValidateCommaSeparatedModels(model string, maxAliases int) ([]string, error) {
+	if len(model) > maxCommaSeparatedModelBytes {
+		return nil, &domain.GatewayError{
+			StatusCode: http.StatusBadRequest,
+			Type:       domain.ErrorTypeInvalidRequest,
+			Code:       "model_too_long",
+			Message:    "model name exceeds maximum length",
+		}
+	}
+	aliases := ParseCommaSeparatedModels(model)
+	if len(aliases) == 0 {
+		return aliases, nil
+	}
+	if maxAliases <= 0 {
+		maxAliases = 8
+	}
+	if len(aliases) > maxAliases {
+		return nil, &domain.GatewayError{
+			StatusCode: http.StatusBadRequest,
+			Type:       domain.ErrorTypeInvalidRequest,
+			Code:       "too_many_model_aliases",
+			Message:    "comma-separated model list exceeds the configured alias limit",
+		}
+	}
+	return aliases, nil
 }
 
 type chatRaceResult struct {

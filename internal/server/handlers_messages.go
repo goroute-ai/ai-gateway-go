@@ -428,9 +428,9 @@ func (s *GatewayServer) streamAnthropicMessages(
 	}
 	quotaSettlement.streamAccounting = accounting
 
-	startSSE := func() {
+	startSSE := func() error {
 		if streamSession.SSEStarted() {
-			return
+			return nil
 		}
 		streamSession.MarkSSEStarted()
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -439,21 +439,28 @@ func (s *GatewayServer) streamAnthropicMessages(
 		w.WriteHeader(http.StatusOK)
 
 		// Send message_start
-		fmt.Fprintf(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":%q,\"type\":\"message\",\"role\":\"assistant\",\"model\":%q,\"content\":[],\"stop_reason\":null,\"stop_sequence\":null,\"usage\":{\"input_tokens\":%d,\"output_tokens\":0}}}\n\n",
-			reqID, chatReq.Model, estTokens)
+		if _, writeErr := fmt.Fprintf(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":%q,\"type\":\"message\",\"role\":\"assistant\",\"model\":%q,\"content\":[],\"stop_reason\":null,\"stop_sequence\":null,\"usage\":{\"input_tokens\":%d,\"output_tokens\":0}}}\n\n",
+			reqID, chatReq.Model, estTokens); writeErr != nil {
+			return writeErr
+		}
 		// Send content_block_start
-		fmt.Fprintf(w, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n")
+		if _, writeErr := fmt.Fprintf(w, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n"); writeErr != nil {
+			return writeErr
+		}
 		flusher.Flush()
+		return nil
 	}
 
 	var outputTokens int
 	var winningDep *domain.Deployment
 
-	emitDelta := func(txt string) {
+	emitDelta := func(txt string) error {
 		if txt == "" {
-			return
+			return nil
 		}
-		startSSE()
+		if err := startSSE(); err != nil {
+			return err
+		}
 		outputTokens++
 		deltaBytes, _ := json.Marshal(map[string]any{
 			"type":  "content_block_delta",
@@ -463,8 +470,11 @@ func (s *GatewayServer) streamAnthropicMessages(
 				"text": txt,
 			},
 		})
-		fmt.Fprintf(w, "event: content_block_delta\ndata: %s\n\n", string(deltaBytes))
+		if _, writeErr := fmt.Fprintf(w, "event: content_block_delta\ndata: %s\n\n", string(deltaBytes)); writeErr != nil {
+			return writeErr
+		}
 		flusher.Flush()
+		return nil
 	}
 
 	onChunk := func(chunk *domain.CanonicalStreamChunk) error {
@@ -482,7 +492,9 @@ func (s *GatewayServer) streamAnthropicMessages(
 				}
 				ch.Delta.Content = txt
 				if txt != "" {
-					emitDelta(txt)
+					if emitErr := emitDelta(txt); emitErr != nil {
+						return emitErr
+					}
 				}
 			}
 			if ch.Delta.ReasoningContent != "" {
@@ -566,10 +578,14 @@ func (s *GatewayServer) streamAnthropicMessages(
 		flusher.Flush()
 		return
 	}
-	startSSE()
+	if err := startSSE(); err != nil {
+		return
+	}
 	for _, fd := range flushDeltas {
 		if fd.Field == streamFieldContent && fd.Text != "" {
-			emitDelta(fd.Text)
+			if emitErr := emitDelta(fd.Text); emitErr != nil {
+				return
+			}
 		}
 	}
 

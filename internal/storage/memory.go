@@ -722,7 +722,7 @@ func (r *MemoryRepository) GetGlobalModel(ctx context.Context, id string) (*doma
 			}
 		}
 	}
-	return nil, fmt.Errorf("global model %q not found", id)
+	return nil, fmt.Errorf("global model %q: %w", id, ErrNotFound)
 }
 
 func (r *MemoryRepository) ListGlobalModels(ctx context.Context) ([]*domain.GlobalModel, error) {

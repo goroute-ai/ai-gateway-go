@@ -190,7 +190,7 @@ func (e *Engine) Policy(ctx context.Context, orgID string) (*domain.GuardrailPol
 	if err := unsupportedPromptInjectionActionError(pol); err != nil {
 		return nil, err
 	}
-	return pol, nil
+	return normalizeGuardrailPolicy(pol), nil
 }
 
 func unsupportedPromptInjectionActionError(pol *domain.GuardrailPolicy) *domain.GatewayError {
@@ -463,6 +463,7 @@ func (e *Engine) EvaluateInputWithPolicy(ctx context.Context, pol *domain.Guardr
 	if err := unsupportedPromptInjectionActionError(pol); err != nil {
 		return outcome, err
 	}
+	pol = normalizeGuardrailPolicy(pol)
 	loggingOnly := pol.EffectiveMode() == domain.GuardrailModeLoggingOnly
 	useCache := !useUncachedPatterns(ctx)
 
@@ -608,6 +609,7 @@ func (e *Engine) EvaluateOutputWithPolicy(ctx context.Context, pol *domain.Guard
 	if e == nil || pol == nil || resp == nil {
 		return outcome, nil
 	}
+	pol = normalizeGuardrailPolicy(pol)
 	loggingOnly := pol.EffectiveMode() == domain.GuardrailModeLoggingOnly
 	useCache := !useUncachedPatterns(ctx)
 

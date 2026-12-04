@@ -1069,9 +1069,8 @@ const (
 
 func decodeBoundedJSON(w http.ResponseWriter, r *http.Request, maxBytes int64, dst any, parseErrPrefix string) *domain.GatewayError {
 	r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
-	if err := json.NewDecoder(r.Body).Decode(dst); err != nil {
-		var maxBytesErr *http.MaxBytesError
-		if errors.As(err, &maxBytesErr) {
+	if err := decodeSingleJSONValue(r.Body, dst, false); err != nil {
+		if isMaxBytesError(err) {
 			return &domain.GatewayError{
 				StatusCode: http.StatusRequestEntityTooLarge,
 				Type:       domain.ErrorTypeInvalidRequest,
@@ -1080,6 +1079,9 @@ func decodeBoundedJSON(w http.ResponseWriter, r *http.Request, maxBytes int64, d
 			}
 		}
 		msg := err.Error()
+		if errors.Is(err, ErrTrailingJSONData) {
+			msg = ErrTrailingJSONData.Error()
+		}
 		if parseErrPrefix != "" {
 			msg = parseErrPrefix + ": " + msg
 		}
@@ -1501,13 +1503,101 @@ func isAllASCIIDigits(s string) bool {
 	return true
 }
 
+const (
+	maxRoutingTags     = 64
+	maxRoutingTagBytes = 128
+)
+
 func appendUniqueRoutingTag(tags []string, tag string) []string {
+	tag = strings.TrimSpace(tag)
+	if tag == "" || len(tag) > maxRoutingTagBytes {
+		return tags
+	}
 	for _, existing := range tags {
 		if strings.EqualFold(strings.TrimSpace(existing), tag) {
 			return tags
 		}
 	}
 	return append(tags, tag)
+}
+
+// normalizeAndDeduplicateTags validates tag count/byte bounds and deduplicates
+// case-insensitively in O(n) so caller-supplied tags cannot trigger O(n^2) scans.
+func normalizeAndDeduplicateTags(tags []string) ([]string, *domain.GatewayError) {
+	out := make([]string, 0, min(len(tags), maxRoutingTags))
+	seen := make(map[string]struct{}, len(tags))
+	for _, raw := range tags {
+		tag := strings.TrimSpace(raw)
+		if tag == "" {
+			continue
+		}
+		if len(tag) > maxRoutingTagBytes {
+			return nil, &domain.GatewayError{
+				StatusCode: http.StatusBadRequest,
+				Type:       domain.ErrorTypeInvalidRequest,
+				Code:       "routing_tag_too_long",
+				Message:    fmt.Sprintf("routing tag exceeds %d bytes", maxRoutingTagBytes),
+			}
+		}
+		key := strings.ToLower(tag)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, tag)
+	}
+	if len(out) > maxRoutingTags {
+		return nil, &domain.GatewayError{
+			StatusCode: http.StatusBadRequest,
+			Type:       domain.ErrorTypeInvalidRequest,
+			Code:       "too_many_routing_tags",
+			Message:    fmt.Sprintf("at most %d routing tags are allowed", maxRoutingTags),
+		}
+	}
+	return out, nil
+}
+
+type routingTagCollector struct {
+	tags []string
+	seen map[string]struct{}
+}
+
+func newRoutingTagCollector(initial []string) *routingTagCollector {
+	c := &routingTagCollector{seen: make(map[string]struct{}, min(len(initial)+1, maxRoutingTags+1))}
+	for _, tag := range initial {
+		_ = c.add(tag)
+	}
+	return c
+}
+
+func (c *routingTagCollector) add(raw string) *domain.GatewayError {
+	tag := strings.TrimSpace(raw)
+	if tag == "" {
+		return nil
+	}
+	if len(tag) > maxRoutingTagBytes {
+		return &domain.GatewayError{
+			StatusCode: http.StatusBadRequest,
+			Type:       domain.ErrorTypeInvalidRequest,
+			Code:       "routing_tag_too_long",
+			Message:    fmt.Sprintf("routing tag exceeds %d bytes", maxRoutingTagBytes),
+		}
+	}
+	key := strings.ToLower(tag)
+	if _, dup := c.seen[key]; dup {
+		return nil
+	}
+	if len(c.tags) >= maxRoutingTags {
+		return &domain.GatewayError{
+			StatusCode: http.StatusBadRequest,
+			Type:       domain.ErrorTypeInvalidRequest,
+			Code:       "too_many_routing_tags",
+			Message:    fmt.Sprintf("at most %d routing tags are allowed", maxRoutingTags),
+		}
+	}
+	c.seen[key] = struct{}{}
+	c.tags = append(c.tags, tag)
+	return nil
 }
 
 func (s *GatewayServer) applyChatRoutingHints(r *http.Request, idCtx *domain.IdentityContext, chatReq *domain.CanonicalChatRequest) *domain.GatewayError {
@@ -1518,21 +1608,35 @@ func (s *GatewayServer) applyChatRoutingHints(r *http.Request, idCtx *domain.Ide
 }
 
 func (s *GatewayServer) applyRoutingHints(r *http.Request, idCtx *domain.IdentityContext, extPtr **domain.GoRouteExtensions) *domain.GatewayError {
+	if extPtr != nil && *extPtr != nil && len((*extPtr).Tags) > 0 {
+		normalized, gwErr := normalizeAndDeduplicateTags((*extPtr).Tags)
+		if gwErr != nil {
+			return gwErr
+		}
+		(*extPtr).Tags = normalized
+	}
 	defaultPriority := 0
 	allowStrategyOverride := false
+	allowClientHedge := false
 	if s != nil && s.cfg != nil {
 		if s.cfg.Router.Scheduler.Enabled {
 			defaultPriority = s.cfg.Router.Scheduler.DefaultPriority
 		}
 		allowStrategyOverride = s.cfg.Router.AllowStrategyOverride
+		allowClientHedge = s.cfg.Router.AllowClientHedgeOverride
 	}
-	applyRoutingHintHeadersToExtensions(r, extPtr, defaultPriority)
+	if gwErr := applyRoutingHintHeadersToExtensions(r, idCtx, extPtr, defaultPriority, allowClientHedge); gwErr != nil {
+		return gwErr
+	}
+	if !allowClientHedge && extPtr != nil && *extPtr != nil {
+		(*extPtr).HedgeAfterMs = 0
+	}
 	return enforceRoutingHintPoliciesOnExtensions(idCtx, extPtr, allowStrategyOverride)
 }
 
-func applyRoutingHintHeadersToExtensions(r *http.Request, extPtr **domain.GoRouteExtensions, defaultPriority int) {
+func applyRoutingHintHeadersToExtensions(r *http.Request, idCtx *domain.IdentityContext, extPtr **domain.GoRouteExtensions, defaultPriority int, allowClientHedge bool) *domain.GatewayError {
 	if r == nil || extPtr == nil {
-		return
+		return nil
 	}
 	ensureExt := func() *domain.GoRouteExtensions {
 		if *extPtr == nil {
@@ -1561,16 +1665,36 @@ func applyRoutingHintHeadersToExtensions(r *http.Request, extPtr **domain.GoRout
 	}
 	if v := strings.TrimSpace(r.Header.Get("X-Gateway-Priority")); v != "" {
 		if p, err := strconv.Atoi(v); err == nil {
-			ext := ensureExt()
-			if ext.Priority == 0 {
-				ext.Priority = p
+			if p > 0 {
+				ext := ensureExt()
+				if ext.Priority == 0 {
+					ext.Priority = p
+				}
+			} else {
+				// Explicit non-positive priority would otherwise rank a caller above
+				// every other request (lower value wins). Prefer the configured
+				// default, honor an explicit key/team floor, or reject the bypass.
+				floor := effectiveMinPriorityRank(idCtx)
+				if floor <= 0 {
+					if defaultPriority > 0 {
+						ext := ensureExt()
+						ext.Priority = defaultPriority
+					} else {
+						return &domain.GatewayError{
+							StatusCode: http.StatusBadRequest,
+							Type:       domain.ErrorTypeInvalidRequest,
+							Code:       "invalid_priority",
+							Message:    "X-Gateway-Priority must be a positive integer",
+						}
+					}
+				}
 			}
 		}
 	} else if defaultPriority > 0 && (*extPtr == nil || (*extPtr).Priority == 0) {
 		ext := ensureExt()
 		ext.Priority = defaultPriority
 	}
-	if v := strings.TrimSpace(r.Header.Get("X-Gateway-Hedge-After-Ms")); v != "" {
+	if v := strings.TrimSpace(r.Header.Get("X-Gateway-Hedge-After-Ms")); v != "" && allowClientHedge {
 		if ms, err := strconv.Atoi(v); err == nil && ms > 0 {
 			ext := ensureExt()
 			if ext.HedgeAfterMs == 0 {
@@ -1593,11 +1717,16 @@ func applyRoutingHintHeadersToExtensions(r *http.Request, extPtr **domain.GoRout
 		}
 	}
 
+	var initialTags []string
+	if *extPtr != nil {
+		initialTags = (*extPtr).Tags
+	}
+	tags := newRoutingTagCollector(initialTags)
+
 	for _, raw := range r.Header.Values("X-Gateway-Tags") {
 		for _, part := range strings.Split(raw, ",") {
-			if tag := strings.TrimSpace(part); tag != "" {
-				ext := ensureExt()
-				ext.Tags = appendUniqueRoutingTag(ext.Tags, tag)
+			if err := tags.add(part); err != nil {
+				return err
 			}
 		}
 	}
@@ -1617,18 +1746,28 @@ func applyRoutingHintHeadersToExtensions(r *http.Request, extPtr **domain.GoRout
 				if item == "" {
 					continue
 				}
-				ext := ensureExt()
 				if strings.HasPrefix(item, "&") || strings.HasPrefix(item, "!") || strings.Contains(item, ":") || suffix == "" || isAllASCIIDigits(suffix) {
-					ext.Tags = appendUniqueRoutingTag(ext.Tags, item)
+					if err := tags.add(item); err != nil {
+						return err
+					}
 					continue
 				}
 				if !strings.EqualFold(suffix, item) {
-					ext.Tags = appendUniqueRoutingTag(ext.Tags, suffix+":"+item)
+					if err := tags.add(suffix + ":" + item); err != nil {
+						return err
+					}
 				}
-				ext.Tags = appendUniqueRoutingTag(ext.Tags, item)
+				if err := tags.add(item); err != nil {
+					return err
+				}
 			}
 		}
 	}
+	if len(tags.tags) > 0 || (*extPtr != nil && len((*extPtr).Tags) > 0) {
+		ext := ensureExt()
+		ext.Tags = tags.tags
+	}
+	return nil
 }
 
 func enforceRoutingHintPoliciesOnExtensions(idCtx *domain.IdentityContext, extPtr **domain.GoRouteExtensions, allowStrategyOverride bool) *domain.GatewayError {

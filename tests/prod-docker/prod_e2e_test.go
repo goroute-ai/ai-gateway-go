@@ -1537,16 +1537,6 @@ func TestProdDocker_Suite99_MultiReplicaHA_ResilienceAndKEKRotation(t *testing.T
 	}
 	composeExec(t, "unpause", "keycloak")
 
-	for i := 0; i < 25; i++ {
-		badTok := buildFakeJWT("RS256", "JWT", fmt.Sprintf("unknown-kid-%d", i), map[string]any{
-			"iss": prodAuthBase + "/realms/goroute-prod", "sub": "storm", "aud": "goroute-gateway", "exp": time.Now().Add(5 * time.Minute).Unix(),
-		}, []byte("x"))
-		r, _ := doReq(t, client, http.MethodGet, prodLBBase+"/v1/models", nil, map[string]string{"Authorization": "Bearer " + badTok})
-		if r.StatusCode != http.StatusUnauthorized {
-			t.Fatalf("unknown kid #%d returned %d, want 401", i, r.StatusCode)
-		}
-	}
-
 	composeExec(t, "restart", "redis")
 	deadline := time.Now().Add(20 * time.Second)
 	for time.Now().Before(deadline) {
@@ -1636,5 +1626,25 @@ func TestProdDocker_Suite99_MultiReplicaHA_ResilienceAndKEKRotation(t *testing.T
 	afterDEK := strings.TrimSpace(psqlExec(t, fmt.Sprintf("SELECT encrypted_dek FROM guardrail_definitions WHERE id='%s';", kekGuard.ID)))
 	if beforeDEK == "" || afterDEK == "" || beforeDEK == afterDEK {
 		t.Fatalf("expected guardrail_definitions.encrypted_dek to be re-wrapped by live KEK rotation (before=%q after=%q)", beforeDEK, afterDEK)
+	}
+
+	// Run the unknown-kid storm last: the anti-bruteforce limiter intentionally
+	// returns 429 after a few failures, which must not poison later valid-auth steps.
+	invalidStatuses := map[int]int{}
+	for i := 0; i < 25; i++ {
+		badTok := buildFakeJWT("RS256", "JWT", fmt.Sprintf("unknown-kid-%d", i), map[string]any{
+			"iss": prodAuthBase + "/realms/goroute-prod", "sub": "storm", "aud": "goroute-gateway", "exp": time.Now().Add(5 * time.Minute).Unix(),
+		}, []byte("x"))
+		r, _ := doReq(t, client, http.MethodGet, prodLBBase+"/v1/models", nil, map[string]string{"Authorization": "Bearer " + badTok})
+		invalidStatuses[r.StatusCode]++
+		if r.StatusCode == http.StatusOK {
+			t.Fatalf("unknown kid #%d was accepted", i)
+		}
+		if r.StatusCode != http.StatusUnauthorized && r.StatusCode != http.StatusTooManyRequests {
+			t.Fatalf("unknown kid #%d returned %d, want 401 or 429", i, r.StatusCode)
+		}
+	}
+	if invalidStatuses[http.StatusUnauthorized] == 0 && invalidStatuses[http.StatusTooManyRequests] == 0 {
+		t.Fatal("unknown-kid storm produced neither 401 nor 429")
 	}
 }

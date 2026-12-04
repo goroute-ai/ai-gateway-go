@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -13,6 +14,8 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/logger"
 	catalog "github.com/goroute-ai/ai-gateway-go/internal/modelcatalog"
 	"github.com/goroute-ai/ai-gateway-go/internal/modelmgmt"
+	"github.com/goroute-ai/ai-gateway-go/internal/storage"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // bootstrap automatically seeds the default Organization, Provider Subscriptions, Encrypted Vault Credentials,
@@ -59,13 +62,15 @@ func (s *GatewayServer) bootstrap(ctx context.Context) error {
 
 	// 1. Ensure Default Organization exists
 	if _, err := s.repo.GetOrganization(ctx, orgID); err != nil {
-		_ = s.repo.CreateOrganization(ctx, &domain.Organization{
+		if createErr := s.repo.CreateOrganization(ctx, &domain.Organization{
 			ID:              orgID,
 			Name:            "Default Organization",
 			Slug:            "default",
 			MaxBudgetMicros: 0, // unlimited unless configured
 			IsActive:        true,
-		})
+		}); createErr != nil {
+			return fmt.Errorf("bootstrap: create default organization %q: %w", orgID, createErr)
+		}
 	}
 
 	defaultVKey := config.ResolveEnvValue(s.cfg.Auth.DefaultVirtualKey)
@@ -88,19 +93,26 @@ func (s *GatewayServer) bootstrap(ctx context.Context) error {
 			if len(prefix) > 14 {
 				prefix = prefix[:14]
 			}
-			_ = s.repo.CreateVirtualKey(ctx, &domain.VirtualKey{
+			if createErr := s.repo.CreateVirtualKey(ctx, &domain.VirtualKey{
 				ID:                "vk_default",
 				OrgID:             orgID,
 				Name:              "default-virtual-key",
 				KeyPrefix:         prefix,
 				KeyHash:           keyHash,
-				Role:              domain.RoleOrgAdmin,
+				Role:              domain.RoleDeveloper,
+				KeyType:           domain.KeyTypeLLMAPI,
 				AllowedEndpoints:  []string{"/v1/chat/completions", "/v1/embeddings", "/v1/models", "/mcp", "/mcp/*", "/a2a/*"},
 				AllowedMCPServers: []string{"*"},
 				AllowedA2AAgents:  []string{"*"},
 				AllowedClientApps: []string{"*"},
 				IsActive:          true,
-			})
+			}); createErr != nil {
+				var pgErr *pgconn.PgError
+				if !errors.As(createErr, &pgErr) || pgErr.Code != "23505" {
+					return fmt.Errorf("bootstrap: create default virtual key: %w", createErr)
+				}
+				logger.WarnContext(ctx, "default virtual key was created concurrently by another replica", "org_id", orgID)
+			}
 		}
 	}
 
@@ -128,15 +140,19 @@ func (s *GatewayServer) bootstrap(ctx context.Context) error {
 					DisplayName: bareModel,
 				}, true)
 			}
-			_ = s.repo.UpsertGlobalModel(ctx, enriched)
+			if err := s.repo.UpsertGlobalModel(ctx, enriched); err != nil {
+				return fmt.Errorf("bootstrap: upsert global model %q: %w", globalModelID, err)
+			}
 		}
 
 		// 4. Enable Layer 2 Organization Provider Subscription
-		_ = s.repo.SetOrgProviderSubscription(ctx, &domain.OrgProviderSubscription{
+		if err := s.repo.SetOrgProviderSubscription(ctx, &domain.OrgProviderSubscription{
 			OrgID:     orgID,
 			Provider:  prov,
 			IsEnabled: true,
-		})
+		}); err != nil {
+			return fmt.Errorf("bootstrap: enable %s provider subscription: %w", prov, err)
+		}
 
 		// 5. Encrypt & Store Layer 4 Provider Credential in AES-256-GCM Vault
 		apiBase := config.ResolveEnvValue(entry.ModelParams.APIBase)
@@ -164,7 +180,9 @@ func (s *GatewayServer) bootstrap(ctx context.Context) error {
 					return err
 				}
 			} else {
-				_ = s.vault.EncryptCredential(cred, "none")
+				if err := s.vault.EncryptCredential(cred, "none"); err != nil {
+					return fmt.Errorf("bootstrap: encrypt placeholder credential %q: %w", credName, err)
+				}
 			}
 			if err := s.repo.CreateProviderCredential(ctx, cred); err != nil {
 				return err
@@ -220,12 +238,17 @@ func (s *GatewayServer) bootstrap(ctx context.Context) error {
 			if entry.DisableCooldowns {
 				mg.DisableCooldowns = true
 			}
-			_ = s.repo.CreateModelGroup(ctx, mg)
+			if err := s.repo.CreateModelGroup(ctx, mg); err != nil {
+				return fmt.Errorf("bootstrap: update model group %q: %w", alias, err)
+			}
 		}
 
 		// 7. Create Layer 4 Deployment inside the ModelGroup (skip if already exists on restart)
 		depName := fmt.Sprintf("%s-%s-%d", alias, bareModel, idx+1)
-		existingDeps, _ := s.repo.ListDeploymentsByGroup(ctx, mg.ID)
+		existingDeps, err := s.repo.ListDeploymentsByGroup(ctx, mg.ID)
+		if err != nil && !errors.Is(err, storage.ErrNotFound) {
+			return fmt.Errorf("bootstrap: list deployments for model group %q: %w", mg.ID, err)
+		}
 		var depExists bool
 		for _, ed := range existingDeps {
 			if ed != nil && ed.DeploymentName == depName {

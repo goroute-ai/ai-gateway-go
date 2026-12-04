@@ -48,3 +48,35 @@ func TestPostgresPoolOptions_RDSIAM(t *testing.T) {
 		t.Fatalf("unexpected RDSIAM options: %+v", opts.RDSIAM)
 	}
 }
+
+func TestStorageRedisOptionsParsesRedissURL(t *testing.T) {
+	cfg := config.Default()
+	cfg.Storage.RedisAddr = "rediss://redis-user:redis-pass@redis.example.com:6380/2"
+
+	opts, err := storageRedisOptions(cfg)
+	if err != nil {
+		t.Fatalf("storageRedisOptions: %v", err)
+	}
+	if len(opts.Addrs) != 1 || opts.Addrs[0] != "redis.example.com:6380" {
+		t.Fatalf("unexpected addrs: %v", opts.Addrs)
+	}
+	if opts.Username != "redis-user" || opts.Password != "redis-pass" || opts.DB != 2 {
+		t.Fatalf("unexpected credentials/db: %+v", opts)
+	}
+	if opts.TLSConfig == nil {
+		t.Fatal("expected rediss:// to produce a TLS config")
+	}
+}
+
+func TestStorageRedisOptionsPlainRedis(t *testing.T) {
+	cfg := config.Default()
+	cfg.Storage.RedisAddr = "redis.example.com:6379"
+
+	opts, err := storageRedisOptions(cfg)
+	if err != nil {
+		t.Fatalf("storageRedisOptions: %v", err)
+	}
+	if opts.TLSConfig != nil {
+		t.Fatal("expected plain redis:// without storage.redis_tls.enabled to have no TLS config")
+	}
+}

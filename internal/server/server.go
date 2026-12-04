@@ -115,6 +115,8 @@ type GatewayServer struct {
 	workersMu             sync.Mutex
 	workersCtx            context.Context
 	workersCancel         context.CancelFunc
+	lifecycleCtx          context.Context
+	lifecycleCancel       context.CancelFunc
 	batchPool             *BatchWorkerPool
 }
 
@@ -318,8 +320,11 @@ func New(cfg *config.Config, repo storage.Repository, redisFabric *storage.Redis
 		uploadSem = make(chan struct{}, cfg.Server.MaxConcurrentFileUploads)
 	}
 
+	lifecycleCtx, lifecycleCancel := context.WithCancel(context.Background())
 	s := &GatewayServer{
 		cfg:             cfg,
+		lifecycleCtx:    lifecycleCtx,
+		lifecycleCancel: lifecycleCancel,
 		netPolicy:       netPolicy,
 		repo:            repo,
 		redisFabric:     redisFabric,
@@ -505,6 +510,7 @@ func buildOutboundClients(cfg *config.Config, netPolicy *network.Policy, httpCli
 			StreamIdleTimeout:     cfg.Providers.StreamIdleTimeout,
 			MaxIdleConns:          cfg.Providers.MaxIdleConns,
 			MaxIdleConnsPerHost:   cfg.Providers.MaxIdleConnsPerHost,
+			MaxConnsPerHost:       cfg.Providers.MaxConnsPerHost,
 		}, outboundMetrics)
 	} else {
 		outboundMetrics = nil
@@ -1085,6 +1091,8 @@ func buildMCPAndA2ASubsystem(
 	relMgr *router.ReliabilityManager,
 ) (*serverProtocolDeps, error) {
 	mcpDispatcher := mcp.NewTransportDispatcher(netPolicy, redisFabric, cfg.MCP.AllowStdioServers)
+	mcpDispatcher.SetStatefulSessionOptions(cfg.MCP.EnableSessionCompat2025, cfg.MCP.SessionTTL2025)
+	mcpDispatcher.SetDefaultTimeout(cfg.MCP.DefaultTimeout)
 	mcpAuthResolver := mcp.NewAuthResolver(vault, netPolicy)
 	mcpAuthResolver.SetTokenCache(upstream.NewDistributedTokenCache(redisFabric, upstream.DistributedTokenCacheConfig{
 		EncryptionKey: cfg.Auth.MasterEncryptionKey,
@@ -1127,7 +1135,18 @@ func buildMCPAndA2ASubsystem(
 		)
 	}
 	a2aVerifier := a2a.NewUpstreamCardVerifier(nil)
+	a2aVerifier.SetAllowedAlgorithms(cfg.A2A.AllowedSigningAlgs)
+	if len(cfg.A2A.TrustedCardJWKS) > 0 {
+		trustedKeys, err := a2a.FetchTrustedJWKS(context.Background(), network.NewHTTPClient(netPolicy), cfg.A2A.TrustedCardJWKS)
+		if err != nil {
+			return nil, fmt.Errorf("load a2a.trusted_card_jwks: %w", err)
+		}
+		for kid, pubKey := range trustedKeys {
+			a2aVerifier.AddTrustedKey(kid, pubKey)
+		}
+	}
 	a2aRouter := a2a.NewRouterService(repo, vault, rbac, netPolicy, redisFabric, a2aSigner, a2aVerifier)
+	a2aRouter.SetMaxTaskLifespan(cfg.A2A.MaxTaskLifespan)
 	a2aRouter.SetStreamDefaults(a2a.StreamOptions{
 		IdleTimeout:        cfg.A2A.StreamIdleTimeout,
 		MaxDuration:        cfg.A2A.StreamMaxDuration,
@@ -1135,6 +1154,7 @@ func buildMCPAndA2ASubsystem(
 	})
 	a2aRouter.SetGuardrails(guardrailsEng)
 	a2aStreamSub := a2a.NewStreamSubscriber(repo, redisFabric)
+	a2aStreamSub.SetBufferCapacity(cfg.A2A.StreamBufferCapacity)
 	a2aPublisher := a2a.NewStreamPublisher(repo, redisFabric, cfg.A2A.StreamPublishInterval)
 	a2aPushPolicy, err := network.NewPolicy(config.OutboundSSRFConfig{
 		AllowPrivateNetworks: false,
@@ -1461,19 +1481,29 @@ func (s *GatewayServer) registerA2AAndSCIMRoutes(r chi.Router) {
 	if s.cfg.A2A.Enabled {
 		// Well-known Agent Card discovery
 		r.Get("/.well-known/agent-card.json", s.handleA2AWellKnownCard)
+		if s.cfg.A2A.AllowLegacyCardDiscovery {
+			// Pre-v1 A2A discovery path, opt-in only.
+			r.Get("/.well-known/agent.json", s.handleA2AWellKnownCard)
+		}
 
 		r.Route("/a2a/v1/agents/{agentSlug}", func(a2aRouter chi.Router) {
 			a2aRouter.Use(s.preAuthInvalidLimiter.middleware)
 			a2aRouter.Use(auth.DataPlaneMiddleware(s.authSvc, s.rbac))
 			a2aRouter.Use(observabilityIdentityMiddleware)
-			a2aRouter.Post("/", s.handleA2AAgentMessage)
-			a2aRouter.Post("/message:send", s.handleA2ASendMessageHTTP)
-			a2aRouter.Post("/message:stream", s.handleA2AStreamMessageHTTP)
-			a2aRouter.Get("/tasks", s.handleA2AListTasks)
-			a2aRouter.Get("/tasks/{taskID}", s.handleA2AGetTask)
-			a2aRouter.Post("/tasks/{taskID}:cancel", s.handleA2ACancelTask)
-			a2aRouter.Get("/tasks/{taskID}:subscribe", s.handleA2ASubscribeTask)
-			a2aRouter.Post("/tasks/{taskID}:subscribe", s.handleA2ASubscribeTask)
+			if s.cfg.A2A.EnableJSONRPC {
+				a2aRouter.Post("/", s.handleA2AAgentMessage)
+			}
+			if s.cfg.A2A.EnableHTTPJSON {
+				a2aRouter.Post("/message:send", s.handleA2ASendMessageHTTP)
+				a2aRouter.Post("/message:stream", s.handleA2AStreamMessageHTTP)
+				a2aRouter.Get("/tasks", s.handleA2AListTasks)
+				a2aRouter.Get("/tasks/{taskID}", s.handleA2AGetTask)
+				a2aRouter.Post("/tasks/{taskID}:cancel", s.handleA2ACancelTask)
+				a2aRouter.Get("/tasks/{taskID}:subscribe", s.handleA2ASubscribeTask)
+				if s.cfg.A2A.EnableSubscribePostCompat {
+					a2aRouter.Post("/tasks/{taskID}:subscribe", s.handleA2ASubscribeTask)
+				}
+			}
 		})
 	}
 
@@ -1952,6 +1982,9 @@ func (s *GatewayServer) warmupSemanticPreRouter(ctx context.Context) {
 // Shutdown cancels background warmup/work, drains bounded workers, and returns
 // any caller-context or worker-shutdown failure.
 func (s *GatewayServer) Shutdown(ctx context.Context) error {
+	if s.lifecycleCancel != nil {
+		s.lifecycleCancel()
+	}
 	s.workersMu.Lock()
 	cancelWorkers := s.workersCancel
 	s.workersMu.Unlock()
