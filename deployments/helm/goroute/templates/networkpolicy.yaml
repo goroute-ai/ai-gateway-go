@@ -30,14 +30,38 @@ spec:
           port: 53
         - protocol: TCP
           port: 53
+      {{- with .Values.networkPolicy.egress.dns.to }}
+      to:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    - ports:
         - protocol: TCP
           port: {{ .Values.networkPolicy.egressPorts.postgres }}
+      {{- with .Values.networkPolicy.egress.postgres.to }}
+      to:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    - ports:
         - protocol: TCP
           port: {{ .Values.networkPolicy.egressPorts.redis }}
+      {{- with .Values.networkPolicy.egress.redis.to }}
+      to:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    - ports:
         - protocol: TCP
           port: {{ .Values.networkPolicy.egressPorts.https }}
-        {{- if gt (int (.Values.networkPolicy.egressPorts.oidc | default 0)) 0 }}
+      {{- with .Values.networkPolicy.egress.https.to }}
+      to:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    {{- if gt (int (.Values.networkPolicy.egressPorts.oidc | default 0)) 0 }}
+    - ports:
         - protocol: TCP
           port: {{ .Values.networkPolicy.egressPorts.oidc }}
-        {{- end }}
+      {{- with .Values.networkPolicy.egress.oidc.to }}
+      to:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    {{- end }}
 {{- end }}
