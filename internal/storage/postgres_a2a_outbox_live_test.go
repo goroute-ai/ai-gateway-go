@@ -11,14 +11,14 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 )
 
-func TestAuditM20PostgresOutboxBackoffAndEnvelope(t *testing.T) {
+func TestPostgresA2AOutboxBackoffAndEnvelope(t *testing.T) {
 	ctx := context.Background()
 	pool, err := NewPostgresPool(ctx, livePostgresDSN())
 	if err != nil {
 		if os.Getenv("GATEWAY_REQUIRE_LIVE_DEPS") == "1" {
 			t.Fatalf("PostgreSQL is required: %v", err)
 		}
-		t.Skipf("skipping live PostgreSQL M20 test: %v", err)
+		t.Skipf("skipping live PostgreSQL A2A outbox test: %v", err)
 	}
 	defer pool.Close()
 	if _, err := pool.Exec(ctx, `DROP SCHEMA public CASCADE; CREATE SCHEMA public;`); err != nil {

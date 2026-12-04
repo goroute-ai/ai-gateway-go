@@ -16,7 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestAdminSecurityHardening_MCPHeadersGuardrailsAndRedaction(t *testing.T) {
+func TestAdminMCPHeadersGuardrailsAndRedaction(t *testing.T) {
 	ctx := context.Background()
 	repo := storage.NewMemoryRepository()
 	cfg := config.Default()

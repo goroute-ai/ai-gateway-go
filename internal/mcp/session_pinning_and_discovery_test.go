@@ -308,7 +308,7 @@ func TestStdioTransport_DefaultDenyAndEnvAllowlist(t *testing.T) {
 	assert.Equal(t, "", resMap["secret"])
 }
 
-func TestMCP2025AndCacheAndOpenAPIHardening(t *testing.T) {
+func TestMCP2025SessionCacheAndOpenAPIBoundaries(t *testing.T) {
 	ctx := context.Background()
 
 	// NewMCPCacheStrict requires configured secret

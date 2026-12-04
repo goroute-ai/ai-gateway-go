@@ -16,7 +16,7 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 )
 
-func TestServer_SSOHardening_PublicBaseURL_ViewerCLIBlock_RateLimit_CORS_AndRevocation(t *testing.T) {
+func TestServer_SSOPolicy_PublicBaseURL_ViewerCLIBlock_RateLimit_CORS_AndRevocation(t *testing.T) {
 	ctx := context.Background()
 	idp := newMockOIDCIdP(t)
 

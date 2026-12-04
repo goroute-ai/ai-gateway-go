@@ -363,7 +363,7 @@ func TestEvaluateOutputWithPolicyBlockingAndRedaction(t *testing.T) {
 	}
 }
 
-func TestEvaluateMCPToolCallHardening(t *testing.T) {
+func TestEvaluateMCPToolCallBoundaries(t *testing.T) {
 	ctx := context.Background()
 	repo := storage.NewMemoryRepository()
 	eng := NewEngine(repo)
@@ -412,7 +412,7 @@ func TestEvaluateMCPToolCallHardening(t *testing.T) {
 	}
 }
 
-func TestEvaluateMCPToolResultHardening(t *testing.T) {
+func TestEvaluateMCPToolResultBoundaries(t *testing.T) {
 	ctx := context.Background()
 	repo := storage.NewMemoryRepository()
 	eng := NewEngine(repo)

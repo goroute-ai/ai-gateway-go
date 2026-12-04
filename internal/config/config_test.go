@@ -979,7 +979,7 @@ func TestConfig_PreviousKEKsAndKeyRotationSinkValidation(t *testing.T) {
 	})
 }
 
-func TestConfig_SecretEnvResolutionAndProductionHardening(t *testing.T) {
+func TestConfig_SecretEnvResolutionAndProductionValidation(t *testing.T) {
 	t.Setenv("TEST_ADMIN_KEY", "sk-gw-resolved-admin-key-123456")
 	t.Setenv("TEST_ENC_KEY", "1111222233334444555566667777888899990000aaaabbbbccccddddeeeeffff")
 	t.Setenv("TEST_SESS_SECRET", "session-secret-resolved-from-env-0123456789")

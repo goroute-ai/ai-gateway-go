@@ -18,7 +18,7 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 )
 
-func TestE2E_ProductionRoutingHardening_Migration0036AndAdminCRUD(t *testing.T) {
+func TestE2E_RoutingPolicy_Migration0036AndAdminCRUD(t *testing.T) {
 	cluster := setupConfigurableDualNodeCluster(t, func(cfg *config.Config) {
 		cfg.Router.DropUnsupportedParams = true
 		cfg.Router.FallbackOnSaturation = true
@@ -61,7 +61,7 @@ func TestE2E_ProductionRoutingHardening_Migration0036AndAdminCRUD(t *testing.T) 
 		}
 	}
 
-	org := cluster.createOrg("Hardening0036 Org")
+	org := cluster.createOrg("RoutingPolicy0036 Org")
 	modelSlug := cluster.uniqueID("h36-mini")
 	gmID := "openai/" + modelSlug
 	if err := cluster.pgRepo.UpsertGlobalModel(ctx, &domain.GlobalModel{
@@ -156,7 +156,7 @@ func TestE2E_ProductionRoutingHardening_Migration0036AndAdminCRUD(t *testing.T) 
 	}
 }
 
-func TestE2E_ProductionRoutingHardening_MaxParallelSaturationRPDAndGuardrailRoute(t *testing.T) {
+func TestE2E_RoutingPolicy_MaxParallelSaturationRPDAndGuardrailRoute(t *testing.T) {
 	slowStarted := make(chan struct{})
 	releaseSlow := make(chan struct{})
 	var closeSlowOnce sync.Once
@@ -208,7 +208,7 @@ func TestE2E_ProductionRoutingHardening_MaxParallelSaturationRPDAndGuardrailRout
 	})
 
 	ctx := context.Background()
-	org := cluster.createOrg("Hardening Live E2E Org")
+	org := cluster.createOrg("RoutingPolicy Live E2E Org")
 
 	seedGroup := func(alias, baseURL string, maxParallel int, satFBs []string, tags []string, dropParams bool) {
 		gmID := "openai/" + alias
