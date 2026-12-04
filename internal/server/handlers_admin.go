@@ -2877,6 +2877,7 @@ func sanitizeRuntimeConfig(cfg *config.Config) map[string]any {
 		"server": map[string]any{
 			"environment":                    cfg.Server.Environment,
 			"public_base_url":                cfg.Server.PublicBaseURL,
+			"allowed_hosts":                  cfg.Server.AllowedHosts,
 			"host":                           cfg.Server.Host,
 			"port":                           cfg.Server.Port,
 			"grpc_port":                      cfg.Server.GRPCPort,

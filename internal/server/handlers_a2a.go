@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -20,7 +23,12 @@ import (
 
 // handleA2AWellKnownCard serves `GET /.well-known/agent-card.json`.
 func (s *GatewayServer) handleA2AWellKnownCard(w http.ResponseWriter, r *http.Request) {
-	a2a.ServeWellKnownAgentCard(w, r, s.repo, s.a2aSigner, s.serverBaseURL(r), "")
+	baseURL, gwErr := s.resolveAgentCardBaseURL(r)
+	if gwErr != nil {
+		domain.WriteHTTPError(w, gwErr)
+		return
+	}
+	a2a.ServeWellKnownAgentCard(w, r, s.repo, s.a2aSigner, baseURL, "")
 }
 
 // authorizeA2AEndpoint enforces identity presence, optional A2A agent RBAC, and post-auth CustomAuthorizer
@@ -627,10 +635,103 @@ func (s *GatewayServer) writeA2AError(w http.ResponseWriter, err error) {
 	})
 }
 
-func (s *GatewayServer) serverBaseURL(r *http.Request) string {
+func (s *GatewayServer) resolveAgentCardBaseURL(r *http.Request) (string, *domain.GatewayError) {
+	if s != nil && s.cfg != nil {
+		if pub := strings.TrimSpace(s.cfg.Server.PublicBaseURL); pub != "" {
+			return strings.TrimRight(pub, "/"), nil
+		}
+	}
+	if r == nil {
+		return "", &domain.GatewayError{
+			StatusCode: http.StatusServiceUnavailable,
+			Type:       domain.ErrorTypeServer,
+			Code:       "agent_card_origin_unconfigured",
+			Message:    "Agent card canonical origin is not configured",
+		}
+	}
+	host := strings.TrimSpace(r.Host)
+	parsedHost, err := parseStrictHostHeader(host)
+	if err != nil {
+		return "", &domain.GatewayError{
+			StatusCode: http.StatusBadRequest,
+			Type:       domain.ErrorTypeInvalidRequest,
+			Code:       "invalid_host",
+			Message:    "Invalid Host header",
+		}
+	}
 	scheme := "http"
-	if r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https" {
+	if r.TLS != nil {
+		scheme = "https"
+	} else if isFromTrustedProxy(r.Context()) && strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https") {
 		scheme = "https"
 	}
-	return fmt.Sprintf("%s://%s", scheme, r.Host)
+	if s != nil && s.cfg != nil && len(s.cfg.Server.AllowedHosts) > 0 {
+		if !hostMatchesAllowlist(parsedHost, scheme, s.cfg.Server.AllowedHosts) {
+			return "", &domain.GatewayError{
+				StatusCode: http.StatusForbidden,
+				Type:       domain.ErrorTypeInvalidRequest,
+				Code:       "untrusted_host",
+				Message:    "Host header is not permitted for agent card discovery",
+			}
+		}
+	} else if s != nil && s.cfg != nil && s.cfg.IsNonDevEnvironment() {
+		return "", &domain.GatewayError{
+			StatusCode: http.StatusServiceUnavailable,
+			Type:       domain.ErrorTypeServer,
+			Code:       "agent_card_origin_unconfigured",
+			Message:    "Configure server.public_base_url or server.allowed_hosts to enable signed agent card discovery",
+		}
+	}
+	return scheme + "://" + strings.ToLower(host), nil
+}
+
+func parseStrictHostHeader(raw string) (*url.URL, error) {
+	host := strings.TrimSpace(raw)
+	if host == "" || strings.ContainsAny(host, " \t\r\n/@\\?#*") {
+		return nil, errors.New("invalid host characters")
+	}
+	u, err := url.Parse("http://" + host)
+	if err != nil || !strings.EqualFold(u.Host, host) || u.Hostname() == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+		return nil, errors.New("invalid host syntax")
+	}
+	if strings.HasSuffix(host, ":") {
+		return nil, errors.New("empty port")
+	}
+	if portStr := u.Port(); portStr != "" {
+		port, convErr := strconv.Atoi(portStr)
+		if convErr != nil || port < 1 || port > 65535 {
+			return nil, errors.New("invalid port")
+		}
+	}
+	return u, nil
+}
+
+func hostMatchesAllowlist(parsedHost *url.URL, scheme string, allowed []string) bool {
+	reqHostname := strings.TrimSuffix(strings.ToLower(parsedHost.Hostname()), ".")
+	reqPort := parsedHost.Port()
+	defaultPort := "80"
+	if scheme == "https" {
+		defaultPort = "443"
+	}
+	for _, rawEntry := range allowed {
+		entry, err := parseStrictHostHeader(rawEntry)
+		if err != nil {
+			continue
+		}
+		entryHostname := strings.TrimSuffix(strings.ToLower(entry.Hostname()), ".")
+		if reqHostname != entryHostname {
+			continue
+		}
+		entryPort := entry.Port()
+		if entryPort != "" {
+			if reqPort == entryPort {
+				return true
+			}
+			continue
+		}
+		if reqPort == "" || reqPort == defaultPort {
+			return true
+		}
+	}
+	return false
 }

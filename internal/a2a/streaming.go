@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -119,32 +120,39 @@ func agentSupportsStreaming(agent *domain.A2AAgent) bool {
 	return card.Capabilities.Streaming
 }
 
-func resolveUpstreamStreamURL(agent *domain.A2AAgent) string {
+func resolveUpstreamStreamURL(agent *domain.A2AAgent) (string, error) {
 	if agent == nil {
-		return ""
+		return "", errors.New("a2a: nil agent")
 	}
-	if strings.TrimSpace(agent.AgentCardJSON) != "" {
-		var card struct {
-			StreamURL      string `json:"streamUrl"`
-			StreamURLSnake string `json:"stream_url"`
-		}
-		if err := json.Unmarshal([]byte(agent.AgentCardJSON), &card); err == nil {
-			if u := strings.TrimSpace(card.StreamURL); u != "" {
-				return u
-			}
-			if u := strings.TrimSpace(card.StreamURLSnake); u != "" {
-				return u
+	cardURLs, err := ExtractAgentCardStreamURLs(agent.AgentCardJSON)
+	if err != nil {
+		return "", fmt.Errorf("a2a: invalid agent card stream URL: %w", err)
+	}
+	if len(cardURLs) > 0 {
+		candidate := cardURLs[0]
+		for _, other := range cardURLs[1:] {
+			if other != candidate {
+				return "", errors.New("a2a: conflicting streamUrl and stream_url values in agent card")
 			}
 		}
+		if err := validateUpstreamTargetURL(agent.EndpointURL, candidate); err != nil {
+			return "", err
+		}
+		return candidate, nil
 	}
 	ep := strings.TrimSpace(agent.EndpointURL)
+	var derived string
 	if before, ok := strings.CutSuffix(ep, "/message:send"); ok {
-		return before + "/message:stream"
+		derived = before + "/message:stream"
+	} else if strings.Contains(ep, "/message:stream") {
+		derived = ep
+	} else {
+		derived = strings.TrimRight(ep, "/") + "/message:stream"
 	}
-	if strings.Contains(ep, "/message:stream") {
-		return ep
+	if err := validateUpstreamTargetURL(agent.EndpointURL, derived); err != nil {
+		return "", err
 	}
-	return strings.TrimRight(ep, "/") + "/message:stream"
+	return derived, nil
 }
 
 // BuildStreamResponsesFromUnary converts a unary SendMessageResponse into ordered
@@ -223,7 +231,13 @@ func (s *RouterService) SendStreamingMessage(
 	}
 
 	// True incremental upstream streaming path.
-	streamURL := resolveUpstreamStreamURL(st.agent)
+	streamURL, streamURLErr := resolveUpstreamStreamURL(st.agent)
+	if streamURLErr != nil {
+		st.task.State = domain.A2ATaskStateFailed
+		st.task.UpdatedAt = time.Now().UTC()
+		_ = s.repo.UpdateA2ATaskState(ctx, st.task.ID, st.task.State, st.task.OutputMessageJSON, st.task.TotalCostMicros)
+		return "", streamURLErr
+	}
 	streamCtx, cancelMax := context.WithTimeout(ctx, resolved.MaxDuration)
 	defer cancelMax()
 
@@ -456,6 +470,10 @@ func (s *RouterService) invokeUpstreamAgentStream(
 		return idleTimedOut
 	}
 
+	if err := validateUpstreamTargetURL(agent.EndpointURL, streamURL); err != nil {
+		finishAgent(err, "a2a_origin_error")
+		return err
+	}
 	httpReq, err := http.NewRequestWithContext(reqCtx, http.MethodPost, streamURL, bytes.NewReader(reqJSON))
 	if err != nil {
 		rErr := fmt.Errorf("create upstream stream request: %w", err)

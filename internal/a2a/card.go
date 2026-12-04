@@ -14,7 +14,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -235,6 +237,42 @@ func NewGatewayCardSigner(keyID, alg string, privKey any, vault *auth.Vault) *Ga
 	}
 }
 
+// ValidateGatewayBaseURL validates that raw is a canonical http or https origin
+// (scheme://host[:port]) with no userinfo, path, query, or fragment.
+func ValidateGatewayBaseURL(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", errors.New("a2a: gateway base URL is required")
+	}
+	if strings.ContainsAny(trimmed, " \t\r\n") {
+		return "", errors.New("a2a: gateway base URL must not contain whitespace")
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u == nil {
+		return "", errors.New("a2a: invalid gateway base URL")
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	if scheme != "http" && scheme != "https" {
+		return "", fmt.Errorf("a2a: unsupported gateway base URL scheme %q", u.Scheme)
+	}
+	if u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return "", errors.New("a2a: gateway base URL must be a bare http or https origin without credentials, query, or fragment")
+	}
+	if u.Path != "" && u.Path != "/" {
+		return "", errors.New("a2a: gateway base URL must not include a path")
+	}
+	if strings.HasSuffix(u.Host, ":") {
+		return "", errors.New("a2a: gateway base URL port must not be empty")
+	}
+	if portStr := u.Port(); portStr != "" {
+		port, convErr := strconv.Atoi(portStr)
+		if convErr != nil || port < 1 || port > 65535 {
+			return "", fmt.Errorf("a2a: invalid gateway base URL port %q", portStr)
+		}
+	}
+	return strings.TrimRight(trimmed, "/"), nil
+}
+
 // RewriteAndSignAgentCard strips upstream signatures, rewrites interface URLs to the gateway namespace,
 // canonicalizes via JCS, and signs the card with Gateway credentials.
 func (s *GatewayCardSigner) RewriteAndSignAgentCard(
@@ -244,6 +282,10 @@ func (s *GatewayCardSigner) RewriteAndSignAgentCard(
 ) (*pb.AgentCard, string, error) {
 	if card == nil {
 		return nil, "", errors.New("a2a: nil agent card")
+	}
+	cleanBaseURL, err := ValidateGatewayBaseURL(gatewayBaseURL)
+	if err != nil {
+		return nil, "", err
 	}
 
 	// Clone card by marshalling and unmarshalling
@@ -258,7 +300,7 @@ func (s *GatewayCardSigner) RewriteAndSignAgentCard(
 	delete(cardMap, "signatures")
 
 	// Rewrite interface endpoints to point to the Gateway's namespaced proxy
-	namespacedBase := fmt.Sprintf("%s/a2a/v1/agents/%s", strings.TrimRight(gatewayBaseURL, "/"), agentSlug)
+	namespacedBase := fmt.Sprintf("%s/a2a/v1/agents/%s", cleanBaseURL, agentSlug)
 	if ifaces, ok := cardMap["supportedInterfaces"].([]any); ok {
 		for _, ifaceRaw := range ifaces {
 			if ifaceMap, ok := ifaceRaw.(map[string]any); ok {
@@ -354,6 +396,16 @@ func ServeWellKnownAgentCard(
 	gatewayBaseURL string,
 	defaultAgentSlug string,
 ) {
+	cleanBaseURL, baseErr := ValidateGatewayBaseURL(gatewayBaseURL)
+	if baseErr != nil {
+		domain.WriteHTTPError(w, &domain.GatewayError{
+			StatusCode: http.StatusServiceUnavailable,
+			Type:       domain.ErrorTypeServer,
+			Code:       "agent_card_origin_unconfigured",
+			Message:    "Agent card canonical origin is invalid or not configured",
+		})
+		return
+	}
 	agentSlug := strings.TrimSpace(r.URL.Query().Get("agent"))
 	if agentSlug == "" {
 		agentSlug = strings.TrimSpace(r.URL.Query().Get("slug"))
@@ -369,11 +421,11 @@ func ServeWellKnownAgentCard(
 			SupportedInterfaces: []*pb.AgentInterface{
 				{
 					ProtocolBinding: "HTTP+JSON",
-					Url:             gatewayBaseURL + "/a2a/v1/agents",
+					Url:             cleanBaseURL + "/a2a/v1/agents",
 				},
 				{
 					ProtocolBinding: "JSON-RPC",
-					Url:             gatewayBaseURL + "/a2a/v1/agents",
+					Url:             cleanBaseURL + "/a2a/v1/agents",
 				},
 			},
 		}
@@ -411,7 +463,7 @@ func ServeWellKnownAgentCard(
 	}
 
 	// Rewrite & Sign using Gateway key
-	signedCard, _, err := signer.RewriteAndSignAgentCard(&card, gatewayBaseURL, agent.Slug)
+	signedCard, _, err := signer.RewriteAndSignAgentCard(&card, cleanBaseURL, agent.Slug)
 	if err != nil {
 		http.Error(w, fmt.Sprintf("Failed to sign agent card: %v", err), http.StatusInternalServerError)
 		return

@@ -1261,3 +1261,45 @@ func TestRateLimitFallbackToLocalOnOutageEnvOverrides(t *testing.T) {
 		}
 	})
 }
+
+func TestServerAllowedHostsValidationAndEnvOverride(t *testing.T) {
+	t.Run("env CSV override normalizes valid hosts", func(t *testing.T) {
+		t.Setenv("GATEWAY_ALLOWED_HOSTS", "GW.Example.com, api.example.com:8443, [::1]:8080")
+		cfg, err := config.LoadWithDefaultEnvironment("", "development")
+		if err != nil {
+			t.Fatalf("expected valid GATEWAY_ALLOWED_HOSTS to load, got: %v", err)
+		}
+		want := []string{"gw.example.com", "api.example.com:8443", "[::1]:8080"}
+		if len(cfg.Server.AllowedHosts) != len(want) {
+			t.Fatalf("expected %v, got %v", want, cfg.Server.AllowedHosts)
+		}
+		for i := range want {
+			if cfg.Server.AllowedHosts[i] != want[i] {
+				t.Fatalf("allowed_hosts[%d]: want %q, got %q", i, want[i], cfg.Server.AllowedHosts[i])
+			}
+		}
+	})
+
+	t.Run("rejects unsafe allowed_hosts entries", func(t *testing.T) {
+		for _, badHost := range []string{
+			"",
+			"*",
+			"*.example.com",
+			"https://gw.example.com",
+			"gw.example.com/path",
+			"user@gw.example.com",
+			"gw.example.com?x=1",
+			"gw.example.com#frag",
+			"gw.example.com:",
+			"gw.example.com:0",
+			"gw.example.com:70000",
+			"gw example.com",
+		} {
+			cfg := config.Default()
+			cfg.Server.AllowedHosts = []string{badHost}
+			if err := cfg.Validate(); err == nil {
+				t.Fatalf("expected Validate() to reject unsafe server.allowed_hosts entry %q", badHost)
+			}
+		}
+	})
+}

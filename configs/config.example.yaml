@@ -10,7 +10,8 @@
 
 server:
   environment: "production"  # "development", "staging", or "production"
-  public_base_url: "https://gateway.example.com" # Canonical external origin for OIDC redirect/logout & CLI URLs
+  public_base_url: "https://gateway.example.com" # Canonical external origin for OIDC redirect/logout, CLI & signed A2A agent card URLs
+  allowed_hosts: []                              # Optional explicit Host allowlist (host[:port]) when public_base_url is unset (env: GATEWAY_ALLOWED_HOSTS)
   host: "0.0.0.0"
   port: 8080
   grpc_port: 0               # Optional A2A gRPC server port (0 = disabled, e.g. 9090; requires a2a.enabled: true)
