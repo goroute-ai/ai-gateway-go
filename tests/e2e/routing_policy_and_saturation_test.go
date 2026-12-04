@@ -18,15 +18,19 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 )
 
-func TestE2E_RoutingPolicy_Migration0036AndAdminCRUD(t *testing.T) {
-	cluster := setupConfigurableDualNodeCluster(t, func(cfg *config.Config) {
-		cfg.Router.DropUnsupportedParams = true
-		cfg.Router.FallbackOnSaturation = true
-		cfg.Router.AllowStrategyOverride = true
-		cfg.Router.DebugRoutingHeaders = true
-	})
+func doRoutingJSON(h *httpClientHelper, method, path string, headers map[string]string, body, out any) (int, http.Header, []byte) {
+	resp, raw := h.doJSON(method, path, headers, body, out)
+	if resp == nil {
+		return 0, nil, raw
+	}
+	if resp.Body != nil {
+		_ = resp.Body.Close()
+	}
+	return resp.StatusCode, resp.Header, raw
+}
 
-	ctx := context.Background()
+func assertMigration0036ColumnsAndConfig(t *testing.T, ctx context.Context, cluster *dualNodeTestCluster) {
+	t.Helper()
 	assertCols := func(table string, cols []string) {
 		t.Helper()
 		for _, col := range cols {
@@ -60,6 +64,85 @@ func TestE2E_RoutingPolicy_Migration0036AndAdminCRUD(t *testing.T) {
 			t.Fatalf("expected router config key %q in GET /admin/v1/config", k)
 		}
 	}
+}
+
+func assertDeploymentCredentialResolution(t *testing.T, ctx context.Context, cluster *dualNodeTestCluster, orgID, groupID, gmID string) {
+	t.Helper()
+	// 0 credentials for provider -> 400 provider_credential_required (never 500 FK violation).
+	if r, b := cluster.c1.doJSON(http.MethodPost, "/admin/v1/deployments", cluster.adminHdrs, map[string]any{
+		"model_group_id":  groupID,
+		"global_model_id": gmID,
+		"deployment_name": "zero-cred-dep",
+	}, nil); r.StatusCode != http.StatusBadRequest || !strings.Contains(string(b), "provider_credential_required") {
+		t.Fatalf("expected 400 provider_credential_required, got %d: %s", r.StatusCode, string(b))
+	}
+
+	// Create 1 OpenAI credential -> auto-resolve succeeds and records org_id in audit log.
+	var cred1 map[string]any
+	if r, b := cluster.c1.doJSON(http.MethodPost, "/admin/v1/credentials", cluster.adminHdrs, map[string]any{
+		"org_id": orgID, "provider": "openai", "name": "c1", "api_key": "sk-c1", "base_url": "https://api.openai.com/v1",
+	}, &cred1); r.StatusCode != http.StatusCreated {
+		t.Fatalf("create cred1 (%d): %s", r.StatusCode, string(b))
+	}
+
+	var dep domain.Deployment
+	if r, b := cluster.c1.doJSON(http.MethodPost, "/admin/v1/deployments", cluster.adminHdrs, map[string]any{
+		"model_group_id":        groupID,
+		"global_model_id":       gmID,
+		"deployment_name":       "auto-dep",
+		"max_parallel_requests": 5,
+		"itpm_capacity":         10000,
+		"otpm_capacity":         5000,
+	}, &dep); r.StatusCode != http.StatusCreated {
+		t.Fatalf("auto-resolve create deployment (%d): %s", r.StatusCode, string(b))
+	}
+	if dep.CredentialID != cred1["id"] {
+		t.Fatalf("expected auto-resolved credential %v, got %q", cred1["id"], dep.CredentialID)
+	}
+	if dep.MaxParallelRequests != 5 || dep.ITPMCapacity != 10000 || dep.OTPMCapacity != 5000 {
+		t.Fatalf("capacity fields not persisted: %+v", dep)
+	}
+
+	logs, err := cluster.pgRepo.ListAuditLogs(ctx, orgID, 50)
+	if err != nil {
+		t.Fatalf("ListAuditLogs(%s): %v", orgID, err)
+	}
+	foundDepCreated := false
+	for _, lg := range logs {
+		if lg != nil && lg.Action == "deployment.created" && lg.ResourceID == dep.ID {
+			foundDepCreated = true
+			break
+		}
+	}
+	if !foundDepCreated {
+		t.Fatalf("expected deployment.created audit log under org %s (len=%d)", orgID, len(logs))
+	}
+
+	// Second OpenAI credential -> 400 ambiguous_provider_credential when omitted.
+	if r, b := cluster.c1.doJSON(http.MethodPost, "/admin/v1/credentials", cluster.adminHdrs, map[string]any{
+		"org_id": orgID, "provider": "openai", "name": "c2", "api_key": "sk-c2", "base_url": "https://api.openai.com/v1",
+	}, nil); r.StatusCode != http.StatusCreated {
+		t.Fatalf("create cred2 (%d): %s", r.StatusCode, string(b))
+	}
+	if r, b := cluster.c1.doJSON(http.MethodPost, "/admin/v1/deployments", cluster.adminHdrs, map[string]any{
+		"model_group_id":  groupID,
+		"global_model_id": gmID,
+		"deployment_name": "ambig-dep",
+	}, nil); r.StatusCode != http.StatusBadRequest || !strings.Contains(string(b), "ambiguous_provider_credential") {
+		t.Fatalf("expected 400 ambiguous_provider_credential, got %d: %s", r.StatusCode, string(b))
+	}
+}
+
+func TestE2E_RoutingPolicy_Migration0036AndAdminCRUD(t *testing.T) {
+	cluster := setupConfigurableDualNodeCluster(t, func(cfg *config.Config) {
+		cfg.Router.DropUnsupportedParams = true
+		cfg.Router.FallbackOnSaturation = true
+		cfg.Router.AllowStrategyOverride = true
+		cfg.Router.DebugRoutingHeaders = true
+	})
+
+	ctx := t.Context()
+	assertMigration0036ColumnsAndConfig(t, ctx, cluster)
 
 	org := cluster.createOrg("RoutingPolicy0036 Org")
 	modelSlug := cluster.uniqueID("h36-mini")
@@ -80,79 +163,226 @@ func TestE2E_RoutingPolicy_Migration0036AndAdminCRUD(t *testing.T) {
 	}
 
 	var mg domain.ModelGroup
-	if r, b := cluster.c1.doJSON(http.MethodPost, "/admin/v1/model-groups", cluster.adminHdrs, map[string]any{
+	if code, _, b := doRoutingJSON(cluster.c1, http.MethodPost, "/admin/v1/model-groups", cluster.adminHdrs, map[string]any{
 		"org_id":                  org.ID,
 		"alias":                   cluster.uniqueID("h36-group"),
 		"routing_strategy":        "weighted-shuffle",
 		"drop_unsupported_params": true,
 		"disable_cooldowns":       true,
 		"saturation_fallbacks":    []map[string]any{{"target": "sat-fb"}},
-	}, &mg); r.StatusCode != http.StatusCreated {
-		t.Fatalf("create model group (%d): %s", r.StatusCode, string(b))
+	}, &mg); code != http.StatusCreated {
+		t.Fatalf("create model group (%d): %s", code, string(b))
 	}
 
-	// 0 credentials for provider -> 400 provider_credential_required (never 500 FK violation).
-	if r, b := cluster.c1.doJSON(http.MethodPost, "/admin/v1/deployments", cluster.adminHdrs, map[string]any{
-		"model_group_id":  mg.ID,
-		"global_model_id": gmID,
-		"deployment_name": "zero-cred-dep",
-	}, nil); r.StatusCode != http.StatusBadRequest || !strings.Contains(string(b), "provider_credential_required") {
-		t.Fatalf("expected 400 provider_credential_required, got %d: %s", r.StatusCode, string(b))
-	}
+	assertDeploymentCredentialResolution(t, ctx, cluster, org.ID, mg.ID, gmID)
+}
 
-	// Create 1 OpenAI credential -> auto-resolve succeeds and records org_id in audit log.
-	var cred1 map[string]any
-	if r, b := cluster.c1.doJSON(http.MethodPost, "/admin/v1/credentials", cluster.adminHdrs, map[string]any{
-		"org_id": org.ID, "provider": "openai", "name": "c1", "api_key": "sk-c1", "base_url": "https://api.openai.com/v1",
-	}, &cred1); r.StatusCode != http.StatusCreated {
-		t.Fatalf("create cred1 (%d): %s", r.StatusCode, string(b))
+func seedRoutingPolicyGroup(t *testing.T, ctx context.Context, cluster *dualNodeTestCluster, orgID, alias, baseURL string, maxParallel int, satFBs, tags []string, dropParams bool) {
+	t.Helper()
+	gmID := "openai/" + alias
+	caps := domain.ModelCapabilities{
+		Streaming:  domain.CapabilitySupported,
+		Embeddings: domain.CapabilitySupported,
+		Tools:      domain.CapabilityUnsupported,
 	}
-
-	var dep domain.Deployment
-	if r, b := cluster.c1.doJSON(http.MethodPost, "/admin/v1/deployments", cluster.adminHdrs, map[string]any{
-		"model_group_id":        mg.ID,
+	if err := cluster.pgRepo.UpsertGlobalModel(ctx, &domain.GlobalModel{
+		ID: gmID, Provider: domain.ProviderOpenAI, ModelName: alias, SupportsInference: true,
+		LifecycleStatus: domain.ModelStatusActive, PricingStatus: domain.PricingStatusVerified,
+		MaxOutputTokens: 2048, Capabilities: caps,
+		SupportedOperations: []domain.OperationType{domain.OperationChat, domain.OperationEmbedding, domain.OperationCompletion},
+	}); err != nil {
+		t.Fatalf("UpsertGlobalModel(%s): %v", gmID, err)
+	}
+	var cred, grp map[string]any
+	doRoutingJSON(cluster.c1, http.MethodPost, "/admin/v1/credentials", cluster.adminHdrs, map[string]any{
+		"org_id": orgID, "provider": "openai", "name": cluster.uniqueID("c"), "api_key": "sk-test", "base_url": baseURL,
+	}, &cred)
+	var fbTargets []map[string]any
+	for _, tAlias := range satFBs {
+		fbTargets = append(fbTargets, map[string]any{"target": tAlias})
+	}
+	doRoutingJSON(cluster.c1, http.MethodPost, "/admin/v1/model-groups", cluster.adminHdrs, map[string]any{
+		"org_id":                  orgID,
+		"alias":                   alias,
+		"routing_strategy":        "weighted-shuffle",
+		"saturation_fallbacks":    fbTargets,
+		"drop_unsupported_params": dropParams,
+	}, &grp)
+	doRoutingJSON(cluster.c1, http.MethodPost, "/admin/v1/deployments", cluster.adminHdrs, map[string]any{
+		"model_group_id":        grp["id"],
 		"global_model_id":       gmID,
-		"deployment_name":       "auto-dep",
-		"max_parallel_requests": 5,
-		"itpm_capacity":         10000,
-		"otpm_capacity":         5000,
-	}, &dep); r.StatusCode != http.StatusCreated {
-		t.Fatalf("auto-resolve create deployment (%d): %s", r.StatusCode, string(b))
-	}
-	if dep.CredentialID != cred1["id"] {
-		t.Fatalf("expected auto-resolved credential %v, got %q", cred1["id"], dep.CredentialID)
-	}
-	if dep.MaxParallelRequests != 5 || dep.ITPMCapacity != 10000 || dep.OTPMCapacity != 5000 {
-		t.Fatalf("capacity fields not persisted: %+v", dep)
-	}
+		"credential_id":         cred["id"],
+		"deployment_name":       "dep-" + alias,
+		"weight":                100,
+		"max_parallel_requests": maxParallel,
+		"tags":                  tags,
+	}, nil)
+}
 
-	logs, err := cluster.pgRepo.ListAuditLogs(ctx, org.ID, 50)
+func assertLiveBatchGuardrailAndRoutingTags(t *testing.T, ctx context.Context, cluster *dualNodeTestCluster, orgID, satAlias, privAlias string) {
+	t.Helper()
+	batchKeyRes, batchKeyBody := cluster.c1.doJSON(http.MethodPost, "/admin/v1/keys", cluster.adminHdrs, map[string]any{
+		"org_id":               orgID,
+		"name":                 "p3-batch-key",
+		"allowed_models":       []string{satAlias, privAlias},
+		"allowed_routing_tags": []string{"tier:public", "tier:private"},
+	}, nil)
+	if batchKeyRes.StatusCode != http.StatusCreated {
+		t.Fatalf("create batch key (%d): %s", batchKeyRes.StatusCode, string(batchKeyBody))
+	}
+	var batchVK struct {
+		RawKey string `json:"raw_key"`
+	}
+	if err := json.Unmarshal(batchKeyBody, &batchVK); err != nil {
+		t.Fatalf("decode batch key: %v", err)
+	}
+	batchJSONL := fmt.Sprintf(
+		"{\"custom_id\":\"e2e-b1\",\"method\":\"POST\",\"url\":\"/v1/chat/completions\",\"body\":{\"model\":%q,\"messages\":[{\"role\":\"user\",\"content\":\"Email dave@example.com\"}]}}\n"+
+			"{\"custom_id\":\"e2e-b2\",\"method\":\"POST\",\"url\":\"/v1/chat/completions\",\"body\":{\"model\":%q,\"messages\":[{\"role\":\"user\",\"content\":\"blocked\"}],\"goroute_extensions\":{\"tags\":[\"tier:secret\"]}}}\n",
+		satAlias, satAlias,
+	)
+	var mp bytes.Buffer
+	mw := multipart.NewWriter(&mp)
+	_ = mw.WriteField("purpose", "batch")
+	fw, err := mw.CreateFormFile("file", "e2e_batch.jsonl")
 	if err != nil {
-		t.Fatalf("ListAuditLogs(%s): %v", org.ID, err)
+		t.Fatalf("create multipart file: %v", err)
 	}
-	foundDepCreated := false
-	for _, lg := range logs {
-		if lg != nil && lg.Action == "deployment.created" && lg.ResourceID == dep.ID {
-			foundDepCreated = true
-			break
+	_, _ = fw.Write([]byte(batchJSONL))
+	_ = mw.Close()
+
+	upReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, cluster.c1.ts.URL+"/v1/files", &mp)
+	upReq.Header.Set("Authorization", "Bearer "+batchVK.RawKey)
+	upReq.Header.Set("Content-Type", mw.FormDataContentType())
+	upResp, err := http.DefaultClient.Do(upReq)
+	if err != nil {
+		t.Fatalf("upload batch file: %v", err)
+	}
+	defer func() { _ = upResp.Body.Close() }()
+	if upResp.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 batch file upload, got %d", upResp.StatusCode)
+	}
+	var uploaded struct {
+		ID string `json:"id"`
+	}
+	_ = json.NewDecoder(upResp.Body).Decode(&uploaded)
+
+	batchHdrs := map[string]string{"Authorization": "Bearer " + batchVK.RawKey}
+	bRes, bBody := cluster.c1.doJSON(http.MethodPost, "/v1/batches", batchHdrs, map[string]any{
+		"input_file_id":     uploaded.ID,
+		"endpoint":          "/v1/chat/completions",
+		"completion_window": "24h",
+	}, nil)
+	if bRes.StatusCode != http.StatusCreated {
+		t.Fatalf("create batch (%d): %s", bRes.StatusCode, string(bBody))
+	}
+	var batchObj struct {
+		ID           string `json:"id"`
+		Status       string `json:"status"`
+		OutputFileID string `json:"output_file_id"`
+	}
+	_ = json.Unmarshal(bBody, &batchObj)
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		gRes, gBody := cluster.c1.doJSON(http.MethodGet, "/v1/batches/"+batchObj.ID, batchHdrs, nil, nil)
+		if gRes.StatusCode == http.StatusOK {
+			_ = json.Unmarshal(gBody, &batchObj)
+			if batchObj.Status == "completed" || batchObj.Status == "failed" {
+				break
+			}
 		}
+		time.Sleep(50 * time.Millisecond)
 	}
-	if !foundDepCreated {
-		t.Fatalf("expected deployment.created audit log under org %s (len=%d)", org.ID, len(logs))
+	if batchObj.Status != "completed" || batchObj.OutputFileID == "" {
+		t.Fatalf("expected live batch completed, got status=%q output=%q", batchObj.Status, batchObj.OutputFileID)
+	}
+	cRes, cBody := cluster.c1.doJSON(http.MethodGet, "/v1/files/"+batchObj.OutputFileID+"/content", batchHdrs, nil, nil)
+	if cRes.StatusCode != http.StatusOK {
+		t.Fatalf("get batch output (%d): %s", cRes.StatusCode, string(cBody))
+	}
+	if !strings.Contains(string(cBody), "e2e-b1") || !strings.Contains(string(cBody), "routing_tag_not_allowed") {
+		t.Fatalf("unexpected live batch output content: %s", string(cBody))
+	}
+}
+
+func assertSaturationAndRPDLimits(
+	t *testing.T,
+	cluster *dualNodeTestCluster,
+	vkHdrs map[string]string,
+	satAlias, fbAlias string,
+	slowStarted <-chan struct{},
+	releaseSlow func(),
+	fbHits *atomic.Int32,
+) {
+	t.Helper()
+	// 1. Disallowed routing tag rejected with 403 on non-chat /v1/embeddings too.
+	if code, _, _ := doRoutingJSON(cluster.c1, http.MethodPost, "/v1/embeddings", vkHdrs, map[string]any{
+		"model":              satAlias,
+		"input":              "hello",
+		"goroute_extensions": map[string]any{"tags": []string{"tier:secret"}},
+	}, nil); code != http.StatusForbidden {
+		t.Fatalf("expected 403 for disallowed routing tag on /v1/embeddings, got %d", code)
 	}
 
-	// Second OpenAI credential -> 400 ambiguous_provider_credential when omitted.
-	if r, b := cluster.c1.doJSON(http.MethodPost, "/admin/v1/credentials", cluster.adminHdrs, map[string]any{
-		"org_id": org.ID, "provider": "openai", "name": "c2", "api_key": "sk-c2", "base_url": "https://api.openai.com/v1",
-	}, nil); r.StatusCode != http.StatusCreated {
-		t.Fatalf("create cred2 (%d): %s", r.StatusCode, string(b))
+	// 2. Concurrent max_parallel_requests=1 saturation: Node 1 holds slow call while Node 2 fails over to sat-fb.
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		code, _, b := doRoutingJSON(cluster.c1, http.MethodPost, "/v1/chat/completions", vkHdrs, map[string]any{
+			"model":    satAlias,
+			"messages": []map[string]string{{"role": "user", "content": "hold slow"}},
+		}, nil)
+		if code != http.StatusOK {
+			t.Errorf("slow call failed (%d): %s", code, string(b))
+		}
+	})
+	select {
+	case <-slowStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for slow request to hold slot")
 	}
-	if r, b := cluster.c1.doJSON(http.MethodPost, "/admin/v1/deployments", cluster.adminHdrs, map[string]any{
-		"model_group_id":  mg.ID,
-		"global_model_id": gmID,
-		"deployment_name": "ambig-dep",
-	}, nil); r.StatusCode != http.StatusBadRequest || !strings.Contains(string(b), "ambiguous_provider_credential") {
-		t.Fatalf("expected 400 ambiguous_provider_credential, got %d: %s", r.StatusCode, string(b))
+
+	codeFB, hdrFB, bFB := doRoutingJSON(cluster.c2, http.MethodPost, "/v1/chat/completions", vkHdrs, map[string]any{
+		"model":    satAlias,
+		"messages": []map[string]string{{"role": "user", "content": "saturate failover"}},
+		"tools":    []map[string]any{{"type": "function", "function": map[string]any{"name": "t", "parameters": map[string]any{"type": "object"}}}},
+	}, nil)
+	if codeFB != http.StatusOK {
+		t.Fatalf("expected Node 2 saturation failover 200, got %d: %s", codeFB, string(bFB))
+	}
+	if !strings.Contains(hdrFB.Get("X-Gateway-Dropped-Params"), "tools") {
+		t.Fatalf("expected X-Gateway-Dropped-Params to contain tools, got %q", hdrFB.Get("X-Gateway-Dropped-Params"))
+	}
+	releaseSlow()
+	wg.Wait()
+	if fbHits.Load() < 1 {
+		t.Fatalf("expected saturation fallback hit on %s", fbAlias)
+	}
+
+	// 3. Guardrail PII redaction on /v1/embeddings (3rd RPD request) & /v1/completions (4th RPD request).
+	codeEmb, _, bEmb := doRoutingJSON(cluster.c1, http.MethodPost, "/v1/embeddings", vkHdrs, map[string]any{
+		"model": satAlias,
+		"input": "Email alice@example.com for invoice",
+	}, nil)
+	if codeEmb != http.StatusOK {
+		t.Fatalf("expected /v1/embeddings 200 with PII redaction (got %d body=%s)", codeEmb, string(bEmb))
+	}
+
+	codeCmp, _, bCmp := doRoutingJSON(cluster.c2, http.MethodPost, "/v1/completions", vkHdrs, map[string]any{
+		"model":  satAlias,
+		"prompt": "Call bob@example.com immediately",
+	}, nil)
+	if codeCmp != http.StatusOK {
+		t.Fatalf("expected /v1/completions 200 with PII redaction (got %d body=%s)", codeCmp, string(bCmp))
+	}
+
+	// 4. 5th request exceeds RPD=4 -> 429 across nodes.
+	var errResp map[string]any
+	codeRPD, _, bRPD := doRoutingJSON(cluster.c2, http.MethodPost, "/v1/chat/completions", vkHdrs, map[string]any{
+		"model":    satAlias,
+		"messages": []map[string]string{{"role": "user", "content": "over RPD limit"}},
+	}, &errResp)
+	if codeRPD != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 RPD limit exceeded on 5th call, got %d: %s", codeRPD, string(bRPD))
 	}
 }
 
@@ -160,6 +390,7 @@ func TestE2E_RoutingPolicy_MaxParallelSaturationRPDAndGuardrailRoute(t *testing.
 	slowStarted := make(chan struct{})
 	releaseSlow := make(chan struct{})
 	var closeSlowOnce sync.Once
+	releaseSlowFn := func() { closeSlowOnce.Do(func() { close(releaseSlow) }) }
 	var satHits, fbHits, privHits atomic.Int32
 
 	satUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -174,7 +405,7 @@ func TestE2E_RoutingPolicy_MaxParallelSaturationRPDAndGuardrailRoute(t *testing.
 		_, _ = w.Write([]byte(`{"id":"slow-ok","model":"sat-m","choices":[{"index":0,"message":{"role":"assistant","content":"slow"},"finish_reason":"stop"}],"usage":{"prompt_tokens":4,"completion_tokens":2,"total_tokens":6}}`))
 	}))
 	defer func() {
-		closeSlowOnce.Do(func() { close(releaseSlow) })
+		releaseSlowFn()
 		satUpstream.Close()
 	}()
 
@@ -207,63 +438,20 @@ func TestE2E_RoutingPolicy_MaxParallelSaturationRPDAndGuardrailRoute(t *testing.
 		cfg.Router.DebugRoutingHeaders = true
 	})
 
-	ctx := context.Background()
+	ctx := t.Context()
 	org := cluster.createOrg("RoutingPolicy Live E2E Org")
-
-	seedGroup := func(alias, baseURL string, maxParallel int, satFBs []string, tags []string, dropParams bool) {
-		gmID := "openai/" + alias
-		caps := domain.ModelCapabilities{
-			Streaming:  domain.CapabilitySupported,
-			Embeddings: domain.CapabilitySupported,
-			Tools:      domain.CapabilityUnsupported,
-		}
-		if err := cluster.pgRepo.UpsertGlobalModel(ctx, &domain.GlobalModel{
-			ID: gmID, Provider: domain.ProviderOpenAI, ModelName: alias, SupportsInference: true,
-			LifecycleStatus: domain.ModelStatusActive, PricingStatus: domain.PricingStatusVerified,
-			MaxOutputTokens: 2048, Capabilities: caps,
-			SupportedOperations: []domain.OperationType{domain.OperationChat, domain.OperationEmbedding, domain.OperationCompletion},
-		}); err != nil {
-			t.Fatalf("UpsertGlobalModel(%s): %v", gmID, err)
-		}
-		var cred, grp map[string]any
-		cluster.c1.doJSON(http.MethodPost, "/admin/v1/credentials", cluster.adminHdrs, map[string]any{
-			"org_id": org.ID, "provider": "openai", "name": cluster.uniqueID("c"), "api_key": "sk-test", "base_url": baseURL,
-		}, &cred)
-		var fbTargets []map[string]any
-		for _, tAlias := range satFBs {
-			fbTargets = append(fbTargets, map[string]any{"target": tAlias})
-		}
-		cluster.c1.doJSON(http.MethodPost, "/admin/v1/model-groups", cluster.adminHdrs, map[string]any{
-			"org_id":                  org.ID,
-			"alias":                   alias,
-			"routing_strategy":        "weighted-shuffle",
-			"saturation_fallbacks":    fbTargets,
-			"drop_unsupported_params": dropParams,
-		}, &grp)
-		cluster.c1.doJSON(http.MethodPost, "/admin/v1/deployments", cluster.adminHdrs, map[string]any{
-			"model_group_id":        grp["id"],
-			"global_model_id":       gmID,
-			"credential_id":         cred["id"],
-			"deployment_name":       "dep-" + alias,
-			"weight":                100,
-			"max_parallel_requests": maxParallel,
-			"tags":                  tags,
-		}, nil)
-	}
-
 	satAlias := cluster.uniqueID("sat-pri")
 	fbAlias := cluster.uniqueID("sat-fb")
 	privAlias := cluster.uniqueID("priv-local")
-	seedGroup(satAlias, satUpstream.URL, 1, []string{fbAlias}, []string{"tier:public"}, true)
-	seedGroup(fbAlias, fbUpstream.URL, 10, nil, []string{"tier:public"}, true)
-	seedGroup(privAlias, privUpstream.URL, 10, nil, []string{"tier:private"}, true)
+	seedRoutingPolicyGroup(t, ctx, cluster, org.ID, satAlias, satUpstream.URL, 1, []string{fbAlias}, []string{"tier:public"}, true)
+	seedRoutingPolicyGroup(t, ctx, cluster, org.ID, fbAlias, fbUpstream.URL, 10, nil, []string{"tier:public"}, true)
+	seedRoutingPolicyGroup(t, ctx, cluster, org.ID, privAlias, privUpstream.URL, 10, nil, []string{"tier:private"}, true)
 
-	// Guardrail PII redaction policy
-	if r, b := cluster.c1.doJSON(http.MethodPost, "/admin/v1/organizations/"+org.ID+"/guardrails", cluster.adminHdrs, map[string]any{
+	if code, _, b := doRoutingJSON(cluster.c1, http.MethodPost, "/admin/v1/organizations/"+org.ID+"/guardrails", cluster.adminHdrs, map[string]any{
 		"enable_pii_detection": true,
 		"pii_action":           "redact",
-	}, nil); r.StatusCode != http.StatusOK {
-		t.Fatalf("set guardrails (%d): %s", r.StatusCode, string(b))
+	}, nil); code != http.StatusOK {
+		t.Fatalf("set guardrails (%d): %s", code, string(b))
 	}
 
 	vk := cluster.issueKey(map[string]any{
@@ -276,170 +464,13 @@ func TestE2E_RoutingPolicy_MaxParallelSaturationRPDAndGuardrailRoute(t *testing.
 	})
 	vkHdrs := map[string]string{"Authorization": "Bearer " + vk.RawKey}
 
-	// QuotaPolicy with rpd_limit=4 on satAlias/fbAlias across cluster.
-	if r, b := cluster.c1.doJSON(http.MethodPut, "/admin/v1/quotas", cluster.adminHdrs, map[string]any{
+	if code, _, b := doRoutingJSON(cluster.c1, http.MethodPut, "/admin/v1/quotas", cluster.adminHdrs, map[string]any{
 		"org_id": org.ID, "scope_type": "key", "scope_id": vk.ID, "model_pattern": "*", "rpd_limit": 4, "is_active": true,
-	}, nil); r.StatusCode != http.StatusOK && r.StatusCode != http.StatusCreated {
-		t.Fatalf("upsert RPD quota (%d): %s", r.StatusCode, string(b))
+	}, nil); code != http.StatusOK && code != http.StatusCreated {
+		t.Fatalf("upsert RPD quota (%d): %s", code, string(b))
 	}
 
-	// 1. Disallowed routing tag rejected with 403 on non-chat /v1/embeddings too.
-	if r, _ := cluster.c1.doJSON(http.MethodPost, "/v1/embeddings", vkHdrs, map[string]any{
-		"model":              satAlias,
-		"input":              "hello",
-		"goroute_extensions": map[string]any{"tags": []string{"tier:secret"}},
-	}, nil); r.StatusCode != http.StatusForbidden {
-		t.Fatalf("expected 403 for disallowed routing tag on /v1/embeddings, got %d", r.StatusCode)
-	}
-
-	// 2. Concurrent max_parallel_requests=1 saturation: Node 1 holds slow call while Node 2 fails over to sat-fb!
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		r, b := cluster.c1.doJSON(http.MethodPost, "/v1/chat/completions", vkHdrs, map[string]any{
-			"model":    satAlias,
-			"messages": []map[string]string{{"role": "user", "content": "hold slow"}},
-		}, nil)
-		if r.StatusCode != http.StatusOK {
-			t.Errorf("slow call failed (%d): %s", r.StatusCode, string(b))
-		}
-	}()
-	select {
-	case <-slowStarted:
-	case <-time.After(3 * time.Second):
-		t.Fatal("timed out waiting for slow request to hold slot")
-	}
-
-	rFB, bFB := cluster.c2.doJSON(http.MethodPost, "/v1/chat/completions", vkHdrs, map[string]any{
-		"model":    satAlias,
-		"messages": []map[string]string{{"role": "user", "content": "saturate failover"}},
-		"tools":    []map[string]any{{"type": "function", "function": map[string]any{"name": "t", "parameters": map[string]any{"type": "object"}}}},
-	}, nil)
-	if rFB.StatusCode != http.StatusOK {
-		t.Fatalf("expected Node 2 saturation failover 200, got %d: %s", rFB.StatusCode, string(bFB))
-	}
-	if !strings.Contains(rFB.Header.Get("X-Gateway-Dropped-Params"), "tools") {
-		t.Fatalf("expected X-Gateway-Dropped-Params to contain tools, got %q", rFB.Header.Get("X-Gateway-Dropped-Params"))
-	}
-	closeSlowOnce.Do(func() { close(releaseSlow) })
-	wg.Wait()
-	if fbHits.Load() < 1 {
-		t.Fatalf("expected saturation fallback hit on %s", fbAlias)
-	}
-
-	// 3. Guardrail PII redaction on /v1/embeddings (3rd RPD request) & /v1/completions (4th RPD request).
-	rEmb, bEmb := cluster.c1.doJSON(http.MethodPost, "/v1/embeddings", vkHdrs, map[string]any{
-		"model": satAlias,
-		"input": "Email alice@example.com for invoice",
-	}, nil)
-	if rEmb.StatusCode != http.StatusOK {
-		t.Fatalf("expected /v1/embeddings 200 with PII redaction (got %d body=%s)", rEmb.StatusCode, string(bEmb))
-	}
-
-	rCmp, bCmp := cluster.c2.doJSON(http.MethodPost, "/v1/completions", vkHdrs, map[string]any{
-		"model":  satAlias,
-		"prompt": "Call bob@example.com immediately",
-	}, nil)
-	if rCmp.StatusCode != http.StatusOK {
-		t.Fatalf("expected /v1/completions 200 with PII redaction (got %d body=%s)", rCmp.StatusCode, string(bCmp))
-	}
+	assertSaturationAndRPDLimits(t, cluster, vkHdrs, satAlias, fbAlias, slowStarted, releaseSlowFn, &fbHits)
+	assertLiveBatchGuardrailAndRoutingTags(t, ctx, cluster, org.ID, satAlias, privAlias)
 	_ = privHits.Load()
-
-	// 4. 5th request exceeds RPD=4 -> 429 across nodes.
-	var errResp map[string]any
-	rRPD, bRPD := cluster.c2.doJSON(http.MethodPost, "/v1/chat/completions", vkHdrs, map[string]any{
-		"model":    satAlias,
-		"messages": []map[string]string{{"role": "user", "content": "over RPD limit"}},
-	}, &errResp)
-	if rRPD.StatusCode != http.StatusTooManyRequests {
-		t.Fatalf("expected 429 RPD limit exceeded on 5th call, got %d: %s", rRPD.StatusCode, string(bRPD))
-	}
-	_ = json.RawMessage(bRPD)
-
-	// 5. Async Batch items enforce GuardrailActionRoute + routing_tag_not_allowed with live Postgres & Redis.
-	batchKeyRes, batchKeyBody := cluster.c1.doJSON(http.MethodPost, "/admin/v1/keys", cluster.adminHdrs, map[string]any{
-		"org_id":               org.ID,
-		"name":                 "p3-batch-key",
-		"allowed_models":       []string{satAlias, privAlias},
-		"allowed_routing_tags": []string{"tier:public", "tier:private"},
-	}, nil)
-	if batchKeyRes.StatusCode != http.StatusCreated {
-		t.Fatalf("create batch key (%d): %s", batchKeyRes.StatusCode, string(batchKeyBody))
-	}
-	var batchVK struct {
-		RawKey string `json:"raw_key"`
-	}
-	if err := json.Unmarshal(batchKeyBody, &batchVK); err != nil {
-		t.Fatalf("decode batch key: %v", err)
-	}
-	batchJSONL := fmt.Sprintf(
-		"{\"custom_id\":\"e2e-b1\",\"method\":\"POST\",\"url\":\"/v1/chat/completions\",\"body\":{\"model\":%q,\"messages\":[{\"role\":\"user\",\"content\":\"Email dave@example.com\"}]}}\n"+
-			"{\"custom_id\":\"e2e-b2\",\"method\":\"POST\",\"url\":\"/v1/chat/completions\",\"body\":{\"model\":%q,\"messages\":[{\"role\":\"user\",\"content\":\"blocked\"}],\"goroute_extensions\":{\"tags\":[\"tier:secret\"]}}}\n",
-		satAlias, satAlias,
-	)
-	var mp bytes.Buffer
-	mw := multipart.NewWriter(&mp)
-	_ = mw.WriteField("purpose", "batch")
-	fw, err := mw.CreateFormFile("file", "e2e_batch.jsonl")
-	if err != nil {
-		t.Fatalf("create multipart file: %v", err)
-	}
-	_, _ = fw.Write([]byte(batchJSONL))
-	_ = mw.Close()
-
-	upReq, _ := http.NewRequest(http.MethodPost, cluster.c1.ts.URL+"/v1/files", &mp)
-	upReq.Header.Set("Authorization", "Bearer "+batchVK.RawKey)
-	upReq.Header.Set("Content-Type", mw.FormDataContentType())
-	upResp, err := http.DefaultClient.Do(upReq)
-	if err != nil {
-		t.Fatalf("upload batch file: %v", err)
-	}
-	defer upResp.Body.Close()
-	if upResp.StatusCode != http.StatusCreated {
-		t.Fatalf("expected 201 batch file upload, got %d", upResp.StatusCode)
-	}
-	var uploaded struct {
-		ID string `json:"id"`
-	}
-	_ = json.NewDecoder(upResp.Body).Decode(&uploaded)
-
-	batchHdrs := map[string]string{"Authorization": "Bearer " + batchVK.RawKey}
-	bRes, bBody := cluster.c1.doJSON(http.MethodPost, "/v1/batches", batchHdrs, map[string]any{
-		"input_file_id":     uploaded.ID,
-		"endpoint":          "/v1/chat/completions",
-		"completion_window": "24h",
-	}, nil)
-	if bRes.StatusCode != http.StatusCreated {
-		t.Fatalf("create batch (%d): %s", bRes.StatusCode, string(bBody))
-	}
-	var batchObj struct {
-		ID           string `json:"id"`
-		Status       string `json:"status"`
-		OutputFileID string `json:"output_file_id"`
-	}
-	_ = json.Unmarshal(bBody, &batchObj)
-	privBeforeBatch := privHits.Load()
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		gRes, gBody := cluster.c1.doJSON(http.MethodGet, "/v1/batches/"+batchObj.ID, batchHdrs, nil, nil)
-		if gRes.StatusCode == http.StatusOK {
-			_ = json.Unmarshal(gBody, &batchObj)
-			if batchObj.Status == "completed" || batchObj.Status == "failed" {
-				break
-			}
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	if batchObj.Status != "completed" || batchObj.OutputFileID == "" {
-		t.Fatalf("expected live batch completed, got status=%q output=%q", batchObj.Status, batchObj.OutputFileID)
-	}
-	cRes, cBody := cluster.c1.doJSON(http.MethodGet, "/v1/files/"+batchObj.OutputFileID+"/content", batchHdrs, nil, nil)
-	if cRes.StatusCode != http.StatusOK {
-		t.Fatalf("get batch output (%d): %s", cRes.StatusCode, string(cBody))
-	}
-	if !strings.Contains(string(cBody), "e2e-b1") || !strings.Contains(string(cBody), "routing_tag_not_allowed") {
-		t.Fatalf("unexpected live batch output content: %s", string(cBody))
-	}
-	_ = privBeforeBatch
 }

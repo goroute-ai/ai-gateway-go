@@ -5,13 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/goroute-ai/ai-gateway-go/internal/config"
+	"github.com/goroute-ai/ai-gateway-go/internal/logger"
 	"github.com/goroute-ai/ai-gateway-go/internal/server"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 )
@@ -45,7 +45,7 @@ func TestReadyzSanitizesStorageError(t *testing.T) {
 			t.Fatalf("public /readyz body leaked %q: %s", leak, rec.Body.String())
 		}
 	}
-	if !strings.Contains(logs.String(), "readiness check failed") || !strings.Contains(logs.String(), "component=storage") {
+	if !strings.Contains(logs.String(), "Readiness check failed") || !strings.Contains(logs.String(), "component=storage") {
 		t.Fatalf("expected scrubbed storage diagnostic in logs, got %q", logs.String())
 	}
 }
@@ -73,7 +73,7 @@ func TestReadyzSanitizesRedisError(t *testing.T) {
 			t.Fatalf("public /readyz body leaked %q: %s", leak, rec.Body.String())
 		}
 	}
-	if !strings.Contains(logs.String(), "readiness check failed") || !strings.Contains(logs.String(), "component=redis") {
+	if !strings.Contains(logs.String(), "Readiness check failed") || !strings.Contains(logs.String(), "component=redis") {
 		t.Fatalf("expected scrubbed redis diagnostic in logs, got %q", logs.String())
 	}
 }
@@ -82,9 +82,13 @@ func captureSlog(t *testing.T) *bytes.Buffer {
 	t.Helper()
 
 	var logs bytes.Buffer
-	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
-	t.Cleanup(func() { slog.SetDefault(previous) })
+	previous := logger.Default()
+	logger.SetGlobal(logger.New(logger.Config{
+		Level:  "debug",
+		Format: "text",
+		Output: &logs,
+	}))
+	t.Cleanup(func() { logger.SetGlobal(previous) })
 	return &logs
 }
 
