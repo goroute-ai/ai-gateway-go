@@ -108,6 +108,12 @@ func (rs *realtimeSession) sendEvent(ctx context.Context, ev map[string]any) err
 		ctx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
 	}
+	if err := ctx.Err(); err != nil {
+		if rs.sessionCancel != nil {
+			rs.sessionCancel()
+		}
+		return err
+	}
 	rs.writeMu.Lock()
 	defer rs.writeMu.Unlock()
 	writeErr := rs.conn.Write(ctx, websocket.MessageText, b)
