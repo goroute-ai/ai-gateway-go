@@ -985,6 +985,13 @@ func (s *GatewayServer) settleQuotaOnReturn(p *postDispatchSettlement) {
 			RetryCount:              retries,
 			CreatedAt:               time.Now().UTC(),
 		})
+		if settleEvent.DeploymentBudgetResetPeriod == "" {
+			if p.meta != nil && p.meta.WinningDeployment != nil {
+				settleEvent.DeploymentBudgetResetPeriod = string(p.meta.WinningDeployment.BudgetResetPeriod)
+			} else if p.selectedDep != nil {
+				settleEvent.DeploymentBudgetResetPeriod = string(p.selectedDep.BudgetResetPeriod)
+			}
+		}
 		if p.streamAccounting != nil {
 			_ = s.recordStreamSettlement(settleCtx, settlement, settleEvent)
 		} else {

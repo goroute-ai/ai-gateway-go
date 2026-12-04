@@ -637,6 +637,8 @@ type CanonicalBatch struct {
 	ID                 string         `json:"id"`
 	OrgID              string         `json:"org_id"`
 	TeamID             string         `json:"team_id,omitempty"`
+	VirtualKeyID       string         `json:"virtual_key_id,omitempty"`
+	UserID             string         `json:"user_id,omitempty"`
 	InputFileID        string         `json:"input_file_id"`
 	OutputFileID       string         `json:"output_file_id,omitempty"`
 	ErrorFileID        string         `json:"error_file_id,omitempty"`

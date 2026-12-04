@@ -717,7 +717,7 @@ func (s *GatewayServer) executeRealtimeTurn(
 			retries = meta.RetryCount
 			fb = meta.FallbackAttempted
 		}
-		if recErr := s.spendWorker.Record(context.WithoutCancel(ctx), enrichSpendEventFromContext(ctx, domain.SpendEvent{
+		if recErr := s.spendWorker.Record(context.WithoutCancel(ctx), s.enrichSpendEvent(ctx, domain.SpendEvent{
 			ID:                      "sp_" + uuid.NewString(),
 			RequestID:               turnReqID,
 			OrgID:                   idCtx.OrgID,

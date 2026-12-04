@@ -1866,6 +1866,9 @@ func (s *GatewayServer) handleAdminPatchDeployment(w http.ResponseWriter, r *htt
 		writeStorageLookupError(w, err, "deployment_not_found", "Deployment not found")
 		return
 	}
+	if s.depBudgets != nil {
+		s.depBudgets.ForgetDeploymentPeriod(updated.ID)
+	}
 	s.invalidateRoutingCaches(r.Context(), storage.InvalidationEvent{EntityType: "deployment", EntityID: updated.ID, OrgID: targetOrgID})
 	s.auditWithDiff(r.Context(), targetOrgID, "deployment.updated", "deployment", updated.ID, map[string]any{
 		"status":                updated.Status,
@@ -1893,6 +1896,9 @@ func (s *GatewayServer) handleAdminDeleteDeployment(w http.ResponseWriter, r *ht
 	if err := s.repo.DeleteDeployment(r.Context(), depID); err != nil {
 		writeStorageLookupError(w, err, "deployment_not_found", "Deployment not found")
 		return
+	}
+	if s.depBudgets != nil {
+		s.depBudgets.ForgetDeploymentPeriod(depID)
 	}
 	s.invalidateRoutingCaches(r.Context(), storage.InvalidationEvent{EntityType: "deployment", EntityID: depID, OrgID: targetOrgID})
 	s.auditWithDiff(r.Context(), targetOrgID, "deployment.deleted", "deployment", depID, map[string]any{

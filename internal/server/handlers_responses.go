@@ -711,7 +711,7 @@ func (s *GatewayServer) handleResponsesStream(
 		streamProvenance = gm.PricingProvenanceSource
 	}
 	if s.spendWorker != nil {
-		settleEvent := enrichSpendEventFromContext(r.Context(), domain.SpendEvent{
+		settleEvent := s.enrichSpendEvent(r.Context(), domain.SpendEvent{
 			RequestID:               quotaSettlement.reqID,
 			SessionID:               respID,
 			OrgID:                   idCtx.OrgID,

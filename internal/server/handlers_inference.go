@@ -813,7 +813,7 @@ func (s *GatewayServer) finalizeChatStreamSuccess(
 		provenance = gm.PricingProvenanceSource
 	}
 	if s.spendWorker != nil {
-		settleEvent := enrichSpendEventFromContext(r.Context(), domain.SpendEvent{
+		settleEvent := s.enrichSpendEvent(r.Context(), domain.SpendEvent{
 			RequestID:               reqID,
 			TraceID:                 traceID,
 			OrgID:                   idCtx.OrgID,

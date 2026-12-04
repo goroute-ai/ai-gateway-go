@@ -166,6 +166,8 @@ func (s *GatewayServer) handleCreateBatch(w http.ResponseWriter, r *http.Request
 		ID:                 batchID,
 		OrgID:              idCtx.OrgID,
 		TeamID:             idCtx.TeamID,
+		VirtualKeyID:       idCtx.VirtualKeyID,
+		UserID:             idCtx.UserID,
 		InputFileID:        inputFile.ID,
 		Endpoint:           payload.Endpoint,
 		Status:             "validating",
@@ -581,7 +583,17 @@ func (s *GatewayServer) runLocalBatchJob(ctx context.Context, batch *domain.Cano
 func (s *GatewayServer) processBatchJob(ctx context.Context, batch *domain.CanonicalBatch, job batchJobOverride, local bool) {
 	idCtx := job.idCtx
 	if idCtx == nil {
-		idCtx = &domain.IdentityContext{OrgID: batch.OrgID, TeamID: batch.TeamID}
+		idCtx = &domain.IdentityContext{
+			OrgID:        batch.OrgID,
+			TeamID:       batch.TeamID,
+			VirtualKeyID: batch.VirtualKeyID,
+			UserID:       batch.UserID,
+		}
+	}
+	if job.releaseBudget == nil && batch.ReservedCostMicros > 0 {
+		finishedAt := time.Now().UTC()
+		_ = s.finalizeBatchJob(batch, local, "failed", "", "", batch.RequestCounts, "batch budget settlement context unavailable after replica restart", &finishedAt)
+		return
 	}
 	inputFile := job.inputFile
 	if inputFile == nil {
@@ -892,7 +904,7 @@ func (s *GatewayServer) processBatchJob(ctx context.Context, batch *domain.Canon
 				if gm != nil {
 					batchProvenance = gm.PricingProvenanceSource
 				}
-				spendPersistErr = s.spendWorker.Record(itemCtx, enrichSpendEventFromContext(itemCtx, domain.SpendEvent{
+				spendPersistErr = s.spendWorker.Record(itemCtx, s.enrichSpendEvent(itemCtx, domain.SpendEvent{
 					ID:                      "sp_" + uuid.NewString(),
 					RequestID:               spendRequestID,
 					OrgID:                   idCtx.OrgID,

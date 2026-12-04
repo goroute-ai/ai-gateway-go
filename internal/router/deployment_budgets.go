@@ -377,6 +377,15 @@ func (t *DeploymentBudgetTracker) ForgetDeploymentPeriod(depID string) {
 	t.localMu.Unlock()
 }
 
+// PeriodForDeployment returns the cached reset period for a deployment, or an
+// empty string when the deployment has not been seen on this replica.
+func (t *DeploymentBudgetTracker) PeriodForDeployment(depID string) string {
+	if t == nil {
+		return ""
+	}
+	return t.lookupDepPeriod(strings.TrimSpace(depID))
+}
+
 func (t *DeploymentBudgetTracker) readRedisSpend(ctx context.Context, keys []string) ([]int64, bool) {
 	if t.redis == nil || t.redis.Client() == nil {
 		return nil, false

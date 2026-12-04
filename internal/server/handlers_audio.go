@@ -494,7 +494,7 @@ func (s *GatewayServer) handleAudioSpeech(w http.ResponseWriter, r *http.Request
 		}
 		spendCtx, spendCancel := context.WithTimeout(context.WithoutCancel(r.Context()), 2*time.Second)
 		defer spendCancel()
-		if spendErr := s.spendWorker.Record(spendCtx, enrichSpendEventFromContext(r.Context(), domain.SpendEvent{
+		if spendErr := s.spendWorker.Record(spendCtx, s.enrichSpendEvent(r.Context(), domain.SpendEvent{
 			RequestID:               reqID,
 			TraceID:                 traceID,
 			OrgID:                   idCtx.OrgID,

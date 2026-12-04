@@ -12,7 +12,7 @@ import (
 )
 
 // batchJobColumns is the canonical column list used by the durable batch lease APIs.
-const batchJobColumns = `id, org_id, COALESCE(team_id::text, ''), input_file_id, COALESCE(output_file_id, ''), COALESCE(error_file_id, ''), endpoint, status, completion_window, created_at, completed_at, metadata, request_counts, estimated_tokens, reserved_cost_micros, COALESCE(upstream_provider, ''), COALESCE(upstream_id, ''), COALESCE(lease_owner, ''), lease_until, attempt_count, checkpoint_line, last_error`
+const batchJobColumns = `id, org_id, COALESCE(team_id::text, ''), virtual_key_id, user_id, input_file_id, COALESCE(output_file_id, ''), COALESCE(error_file_id, ''), endpoint, status, completion_window, created_at, completed_at, metadata, request_counts, estimated_tokens, reserved_cost_micros, COALESCE(upstream_provider, ''), COALESCE(upstream_id, ''), COALESCE(lease_owner, ''), lease_until, attempt_count, checkpoint_line, last_error`
 
 type batchRowScanner interface {
 	Scan(dest ...any) error
@@ -22,7 +22,7 @@ func scanBatchRow(row batchRowScanner) (*domain.CanonicalBatch, error) {
 	var b domain.CanonicalBatch
 	var metaJSON, countsJSON []byte
 	if err := row.Scan(
-		&b.ID, &b.OrgID, &b.TeamID, &b.InputFileID, &b.OutputFileID, &b.ErrorFileID,
+		&b.ID, &b.OrgID, &b.TeamID, &b.VirtualKeyID, &b.UserID, &b.InputFileID, &b.OutputFileID, &b.ErrorFileID,
 		&b.Endpoint, &b.Status, &b.CompletionWindow, &b.CreatedAt, &b.CompletedAt,
 		&metaJSON, &countsJSON, &b.EstimatedTokens, &b.ReservedCostMicros,
 		&b.UpstreamProvider, &b.UpstreamID, &b.LeaseOwner, &b.LeaseUntil,
@@ -100,7 +100,7 @@ SET status = 'in_progress',
     last_error = CASE WHEN b.status = 'validating' THEN '' ELSE b.last_error END
 FROM claimable c
 WHERE b.id = c.id
-RETURNING ` + batchJobColumns
+RETURNING b.id, b.org_id, COALESCE(b.team_id::text, ''), b.virtual_key_id, b.user_id, b.input_file_id, COALESCE(b.output_file_id, ''), COALESCE(b.error_file_id, ''), b.endpoint, b.status, b.completion_window, b.created_at, b.completed_at, b.metadata, b.request_counts, b.estimated_tokens, b.reserved_cost_micros, COALESCE(b.upstream_provider, ''), COALESCE(b.upstream_id, ''), COALESCE(b.lease_owner, ''), b.lease_until, b.attempt_count, b.checkpoint_line, b.last_error`
 	row := p.pool.QueryRow(ctx, q, workerID, leaseIntervalMillis(leaseTTL), maxPerOrgInFlight)
 	b, err := scanBatchRow(row)
 	if err != nil {

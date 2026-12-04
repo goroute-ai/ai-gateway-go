@@ -1672,12 +1672,20 @@ func (s *GatewayServer) persistSpendEvent(w http.ResponseWriter, r *http.Request
 	if s.spendWorker == nil {
 		return true
 	}
-	ev = enrichSpendEventFromContext(r.Context(), ev)
+	ev = s.enrichSpendEvent(r.Context(), ev)
 	if err := s.spendWorker.Record(r.Context(), ev); err != nil {
 		domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusServiceUnavailable, Type: domain.ErrorTypeServer, Code: "spend_persistence_unavailable", Message: "unable to persist request accounting"})
 		return false
 	}
 	return true
+}
+
+func (s *GatewayServer) enrichSpendEvent(ctx context.Context, ev domain.SpendEvent) domain.SpendEvent {
+	ev = enrichSpendEventFromContext(ctx, ev)
+	if ev.DeploymentBudgetResetPeriod == "" && ev.DeploymentID != "" && s.depBudgets != nil {
+		ev.DeploymentBudgetResetPeriod = s.depBudgets.PeriodForDeployment(ev.DeploymentID)
+	}
+	return ev
 }
 
 // Limiter returns the server's rate and budget Limiter.
