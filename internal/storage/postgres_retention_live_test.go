@@ -13,6 +13,8 @@ import (
 
 // TestRetentionPruningBoundedPostgres verifies the live bounded DELETE path and
 // its advisory-lock behavior against PostgreSQL.
+//
+//nolint:gocyclo // sequential live database assertions are clearer inline.
 func TestRetentionPruningBoundedPostgres(t *testing.T) {
 	ctx := context.Background()
 	pool, err := NewPostgresPool(ctx, livePostgresDSN())
@@ -38,7 +40,8 @@ func TestRetentionPruningBoundedPostgres(t *testing.T) {
 		t.Fatalf("new repository: %v", err)
 	}
 	now := time.Now().UTC()
-	old := now.AddDate(0, 0, -120)
+	old := time.Date(2000, 1, 2, 0, 0, 0, 0, time.UTC)
+	cutoff := time.Date(2000, 6, 1, 0, 0, 0, 0, time.UTC)
 	orgID := fmt.Sprintf("org-retention-live-%d", now.UnixNano())
 	events := []domain.SpendEvent{
 		{ID: orgID + "-old-1", OrgID: orgID, Endpoint: "/v1/chat/completions", RequestedModel: "m", ResolvedModel: "m", Provider: domain.ProviderOpenAI, CreatedAt: old},
@@ -63,14 +66,14 @@ func TestRetentionPruningBoundedPostgres(t *testing.T) {
 		_, _ = pool.Exec(context.Background(), `DELETE FROM audit_logs WHERE org_id = $1`, orgID)
 	})
 
-	pruned, err := repo.PruneSpendLogsBefore(ctx, now.AddDate(0, 0, -90), 1)
+	pruned, err := repo.PruneSpendLogsBefore(ctx, cutoff, 1)
 	if err != nil {
 		t.Fatalf("prune spend logs: %v", err)
 	}
 	if pruned != 1 {
 		t.Fatalf("expected one bounded spend row pruned, got %d", pruned)
 	}
-	pruned, err = repo.PruneAuditLogsBefore(ctx, now.AddDate(0, 0, -90), 2)
+	pruned, err = repo.PruneAuditLogsBefore(ctx, cutoff, 2)
 	if err != nil {
 		t.Fatalf("prune audit logs: %v", err)
 	}
