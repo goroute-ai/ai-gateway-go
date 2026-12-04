@@ -236,7 +236,7 @@ func (r *MemoryRepository) GetVirtualKeyByID(ctx context.Context, id string) (*d
 	defer r.mu.RUnlock()
 	vk, ok := r.keysByID[id]
 	if !ok {
-		return nil, fmt.Errorf("virtual key %q not found", id)
+		return nil, fmt.Errorf("%w: virtual key %q", ErrNotFound, id)
 	}
 	return cloneVirtualKey(vk), nil
 }

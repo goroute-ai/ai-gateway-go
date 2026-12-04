@@ -751,6 +751,10 @@ func (s *GatewayServer) handleAdminIssueKey(w http.ResponseWriter, r *http.Reque
 		issueOpts.InheritClientApps = payload.AllowedClientApps.Value == nil
 	}
 	req.OrgID = resolveScopedOrgID(r, req.OrgID)
+	if strings.TrimSpace(req.OrgID) == "" {
+		domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusBadRequest, Type: domain.ErrorTypeInvalidRequest, Code: "invalid_org_id", Message: "org_id is required"})
+		return
+	}
 	req.TeamID = strings.TrimSpace(req.TeamID)
 	req.ProjectID = strings.TrimSpace(req.ProjectID)
 	req.UserID = strings.TrimSpace(req.UserID)
@@ -977,7 +981,7 @@ func (s *GatewayServer) handleAdminRevokeKey(w http.ResponseWriter, r *http.Requ
 		if _, ok := s.authorizeTeamAdmin(w, r, resolveScopedOrgID(r, r.URL.Query().Get("org_id")), resolveScopedTeamID(r, r.URL.Query().Get("team_id")), true); !ok {
 			return
 		}
-		domain.WriteHTTPError(w, err)
+		writeStorageLookupError(w, err, "key_not_found", "Virtual key not found")
 		return
 	}
 	op, ok := s.authorizeTeamAdmin(w, r, vk.OrgID, vk.TeamID, true)
