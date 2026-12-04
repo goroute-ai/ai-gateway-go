@@ -337,6 +337,17 @@ func (c *Collector) RecordSpendOutboxPoisonQuarantined() {
 	}
 }
 
+// RecordOrchestratorBudgetExceeded increments the orchestrator budget-exceeded
+// counter with the provided reason label.
+func (c *Collector) RecordOrchestratorBudgetExceeded(reason string) {
+	if c == nil {
+		return
+	}
+	if inst := c.Instruments(); inst != nil {
+		inst.RecordOrchestratorBudgetExceeded(context.Background(), reason)
+	}
+}
+
 // RecordRoutingSignalDegraded increments the counter for routing operations that
 // fell back to process-local state because shared Redis signals were unavailable.
 func (c *Collector) RecordRoutingSignalDegraded() {

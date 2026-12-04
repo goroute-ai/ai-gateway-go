@@ -23,27 +23,28 @@ import (
 
 // Config holds the complete runtime configuration for the Enterprise AI Gateway.
 type Config struct {
-	Server     ServerConfig     `yaml:"server"`
-	Logging    LogConfig        `yaml:"logging"`
-	OTel       OTelConfig       `yaml:"otel"`
-	Tracing    TracingConfig    `yaml:"tracing,omitempty"` // Deprecated YAML alias for otel
-	Health     HealthConfig     `yaml:"health,omitempty"`
-	Security   SecurityConfig   `yaml:"security"`
-	Storage    StorageConfig    `yaml:"storage"`
-	Auth       AuthConfig       `yaml:"auth"`
-	Audit      AuditConfig      `yaml:"audit,omitempty"`
-	Router     RouterConfig     `yaml:"router"`
-	RateLimit  RateLimitConfig  `yaml:"rate_limit"`
-	FinOps     FinOpsConfig     `yaml:"finops"`
-	Batch      BatchConfig      `yaml:"batch,omitempty"`
-	Discovery  DiscoveryConfig  `yaml:"discovery"`
-	Cache      CacheConfig      `yaml:"cache"`
-	Guardrails GuardrailsConfig `yaml:"guardrails"`
-	MCP        MCPConfig        `yaml:"mcp"`
-	A2A        A2AConfig        `yaml:"a2a"`
-	Realtime   RealtimeConfig   `yaml:"realtime,omitempty"`
-	Providers  ProvidersConfig  `yaml:"providers"`
-	ModelList  []ModelListEntry `yaml:"model_list"`
+	Server       ServerConfig       `yaml:"server"`
+	Logging      LogConfig          `yaml:"logging"`
+	OTel         OTelConfig         `yaml:"otel"`
+	Tracing      TracingConfig      `yaml:"tracing,omitempty"` // Deprecated YAML alias for otel
+	Health       HealthConfig       `yaml:"health,omitempty"`
+	Security     SecurityConfig     `yaml:"security"`
+	Storage      StorageConfig      `yaml:"storage"`
+	Auth         AuthConfig         `yaml:"auth"`
+	Audit        AuditConfig        `yaml:"audit,omitempty"`
+	Router       RouterConfig       `yaml:"router"`
+	RateLimit    RateLimitConfig    `yaml:"rate_limit"`
+	FinOps       FinOpsConfig       `yaml:"finops"`
+	Batch        BatchConfig        `yaml:"batch,omitempty"`
+	Discovery    DiscoveryConfig    `yaml:"discovery"`
+	Cache        CacheConfig        `yaml:"cache"`
+	Guardrails   GuardrailsConfig   `yaml:"guardrails"`
+	MCP          MCPConfig          `yaml:"mcp"`
+	A2A          A2AConfig          `yaml:"a2a"`
+	Realtime     RealtimeConfig     `yaml:"realtime,omitempty"`
+	Orchestrator OrchestratorConfig `yaml:"orchestrator,omitempty"`
+	Providers    ProvidersConfig    `yaml:"providers"`
+	ModelList    []ModelListEntry   `yaml:"model_list"`
 
 	// Legacy top-level compatibility blocks retained for pkg/gateway/sdk.go and
 	// older SDK configurations that predate storage.*. They are mapped into
@@ -412,6 +413,11 @@ type RealtimeConfig struct {
 	IdleTimeout        time.Duration `yaml:"idle_timeout" json:"idle_timeout"`
 	WriteTimeout       time.Duration `yaml:"write_timeout" json:"write_timeout"`
 	PingInterval       time.Duration `yaml:"ping_interval" json:"ping_interval"`
+}
+
+// OrchestratorConfig bounds the server-side multi-turn MCP tool orchestration loop.
+type OrchestratorConfig struct {
+	MaxSpendMicros int64 `yaml:"max_spend_micros" json:"max_spend_micros"` // 0 = unlimited
 }
 
 // RDSIAMConfig configures AWS RDS IAM database authentication (ambient cloud IAM remains opt-in).
@@ -873,6 +879,9 @@ func Default() *Config {
 			WriteTimeout:       10 * time.Second,
 			PingInterval:       30 * time.Second,
 		},
+		Orchestrator: OrchestratorConfig{
+			MaxSpendMicros: 0,
+		},
 		Logging: LogConfig{
 			Level:     "info",
 			Format:    "text",
@@ -1301,6 +1310,7 @@ func (c *Config) applyServerAndStorageEnvOverrides() {
 	c.envDuration("GATEWAY_REALTIME_IDLE_TIMEOUT", &c.Realtime.IdleTimeout)
 	c.envDuration("GATEWAY_REALTIME_WRITE_TIMEOUT", &c.Realtime.WriteTimeout)
 	c.envDuration("GATEWAY_REALTIME_PING_INTERVAL", &c.Realtime.PingInterval)
+	c.envInt64("GATEWAY_ORCHESTRATOR_MAX_SPEND_MICROS", &c.Orchestrator.MaxSpendMicros)
 	c.envBool("GATEWAY_BATCH_DURABLE_WORKERS", &c.Batch.DurableWorkers)
 	c.envInt("GATEWAY_BATCH_WORKER_COUNT", &c.Batch.WorkerCount)
 	c.envInt("GATEWAY_BATCH_MAX_CONCURRENT_PER_ORG", &c.Batch.MaxConcurrentPerOrg)
@@ -1652,6 +1662,14 @@ func (c *Config) validateRedisSecurity() error {
 	return nil
 }
 
+// validateOrchestrator rejects invalid tool-loop spend caps.
+func (c *Config) validateOrchestrator() error {
+	if c.Orchestrator.MaxSpendMicros < 0 {
+		return fmt.Errorf("invalid orchestrator.max_spend_micros: %d (must be >= 0)", c.Orchestrator.MaxSpendMicros)
+	}
+	return nil
+}
+
 // validateBatch normalizes durable batch worker defaults and enforces the
 // multi-replica shared-storage requirement for durable leased workers.
 func (c *Config) validateBatch() error {
@@ -1710,6 +1728,7 @@ func (c *Config) Validate() error {
 		c.validateNetworkSecurity,
 		c.validateMCPAndA2A,
 		c.validateGuardrails,
+		c.validateOrchestrator,
 	}
 	for _, fn := range validators {
 		if err := fn(); err != nil {

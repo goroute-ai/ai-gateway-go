@@ -136,6 +136,7 @@ type Instruments struct {
 	quotaRecoveryFailed                metric.Int64Counter
 	mcpRequests                        metric.Int64Counter
 	a2aRequests                        metric.Int64Counter
+	orchestratorBudgetExceeded         metric.Int64Counter
 	vaultDecryptFailures               metric.Int64Counter
 	vaultLegacyAADFallbacks            metric.Int64Counter
 
@@ -410,6 +411,13 @@ func (i *Instruments) initGuardrailAndProtocolInstruments(meter metric.Meter) er
 		"vault_legacy_aad_fallback_total",
 		metric.WithDescription("Total Vault decryptions that fell back to legacy nil-AAD envelopes during rolling AAD upgrade."),
 		metric.WithUnit("{fallback}"),
+	); err != nil {
+		return err
+	}
+	if i.orchestratorBudgetExceeded, err = meter.Int64Counter(
+		"gateway.orchestrator.budget_exceeded",
+		metric.WithDescription("Total orchestrator tool-loop rejections caused by an exhausted execution budget."),
+		metric.WithUnit("{rejection}"),
 	); err != nil {
 		return err
 	}
@@ -925,6 +933,17 @@ func (i *Instruments) RecordSpendOutboxPoisonQuarantined(ctx context.Context) {
 		ctx = context.Background()
 	}
 	i.finopsSpendOutboxPoisonQuarantined.Add(ctx, 1)
+}
+
+// RecordOrchestratorBudgetExceeded increments gateway.orchestrator.budget_exceeded by reason.
+func (i *Instruments) RecordOrchestratorBudgetExceeded(ctx context.Context, reason string) {
+	if i == nil {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	i.orchestratorBudgetExceeded.Add(ctx, 1, metric.WithAttributes(attribute.String("reason", sanitizeMetricLabel(reason))))
 }
 
 // RecordMCPRequest increments gateway.mcp.requests by method and status.

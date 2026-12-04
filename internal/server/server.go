@@ -407,6 +407,7 @@ func New(cfg *config.Config, repo storage.Repository, redisFabric *storage.Redis
 	protoDeps.a2aRouter.SetGuardrailPipeline(pipeline)
 	protoDeps.mcpHub.SetGuardrailPipeline(pipeline)
 	protoDeps.toolOrchestrator.SetTurnInputGuardrail(s.evaluateOrchestratorToolTurnGuardrails)
+	protoDeps.toolOrchestrator.SetBudgetExceededObserver(s.collector.RecordOrchestratorBudgetExceeded)
 	if cfg.Auth.ExternalAuthorizer.Enabled {
 		extAuthz, extErr := auth.NewExternalAuthorizer(auth.ExternalAuthorizerConfig{
 			Mode:       cfg.Auth.ExternalAuthorizer.Mode,
@@ -1078,6 +1079,14 @@ func buildRoutingSubsystem(
 	}
 }
 
+func orchestratorBudgetPolicy(cfg *config.Config) orchestrator.ExecutionBudgetPolicy {
+	policy := orchestrator.DefaultBudgetPolicy()
+	if cfg != nil {
+		policy.MaxSpendMicros = cfg.Orchestrator.MaxSpendMicros
+	}
+	return policy
+}
+
 func buildMCPAndA2ASubsystem(
 	cfg *config.Config,
 	repo storage.Repository,
@@ -1172,7 +1181,7 @@ func buildMCPAndA2ASubsystem(
 	a2aOutboxWorker := a2a.NewOutboxWorker(repo, a2aPushPolicy, cfg.A2A.MaxPushRetries, 200*time.Millisecond)
 	a2aOutboxWorker.SetVault(vault)
 	a2aBridge := a2a.NewOpenAIBridge(a2aRouter, a2aStreamSub, repo, rbac)
-	toolOrchestrator := orchestrator.NewToolLoopOrchestrator(relMgr, mcpHub, orchestrator.DefaultBudgetPolicy())
+	toolOrchestrator := orchestrator.NewToolLoopOrchestrator(relMgr, mcpHub, orchestratorBudgetPolicy(cfg))
 
 	return &serverProtocolDeps{
 		mcpHub:           mcpHub,

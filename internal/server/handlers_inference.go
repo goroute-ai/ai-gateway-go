@@ -687,7 +687,8 @@ func (s *GatewayServer) handleChatStreamError(
 	streamGuardrailBlocked, guardrailRedacted, legacyStreamBlocked bool,
 ) {
 	statusCode := http.StatusBadGateway
-	if gwErr, ok := err.(*domain.GatewayError); ok && gwErr.StatusCode > 0 {
+	var gwErr *domain.GatewayError
+	if errors.As(err, &gwErr) && gwErr.StatusCode > 0 {
 		statusCode = gwErr.StatusCode
 	}
 	var depID, depName string
@@ -727,6 +728,10 @@ func (s *GatewayServer) handleChatStreamError(
 	}
 	// Mid-stream failure or stream output guardrail block:
 	// emit structured error SSE event before [DONE] instead of restarting stream.
+	if errors.As(err, &gwErr) {
+		_ = sseWriter.WriteError(gwErr)
+		return
+	}
 	_ = sseWriter.WriteError(err)
 }
 
@@ -890,7 +895,8 @@ func (s *GatewayServer) handleChatCompletionsSync(
 	quotaSettlement.dispatchErr = err
 	if err != nil {
 		statusCode := http.StatusBadGateway
-		if gwErr, ok := err.(*domain.GatewayError); ok && gwErr.StatusCode > 0 {
+		var gwErr *domain.GatewayError
+		if errors.As(err, &gwErr) && gwErr.StatusCode > 0 {
 			statusCode = gwErr.StatusCode
 		}
 		var latMs, routeMicros int64
