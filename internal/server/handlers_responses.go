@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
+	"github.com/goroute-ai/ai-gateway-go/internal/cache"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/finops"
 	"github.com/goroute-ai/ai-gateway-go/internal/guardrails"
@@ -206,7 +207,7 @@ func (s *GatewayServer) handleResponsesSync(
 	quotaSettlement *postDispatchSettlement,
 ) {
 	cacheSpanCtx, cacheSpan := observability.StartCacheLookupSpan(r.Context(), s.tracer, s.respCache.Type(), chatReq.Model)
-	cacheLookup := s.respCache.LookupChat(cacheSpanCtx, idCtx.OrgID, idCtx.TeamID, s.chatCacheModelScope(idCtx, chatReq.Model), chatReq, requestCacheOptions(r))
+	cacheLookup := s.respCache.LookupChatWithPrincipal(cacheSpanCtx, cachePrincipalScope(idCtx), s.chatCacheModelScope(idCtx, chatReq.Model), chatReq, requestCacheOptions(r))
 	observability.FinishCacheLookupSpan(cacheSpan, cacheLookup.Hit, cacheLookup.CacheType, cacheLookup.Similarity, nil)
 	if cacheLookup.Eligible {
 		if cacheLookup.Hit && cacheLookup.Response != nil {
@@ -249,12 +250,67 @@ func (s *GatewayServer) handleResponsesSync(
 	}
 
 	upstreamCtx := quotaSettlement.trackDispatch(r.Context())
-	resp, meta, err := s.reliability.ExecuteChat(upstreamCtx, idCtx, chatReq)
+	runUpstream := func() (*domain.CanonicalChatResponse, *router.ExecutionMeta, error) {
+		return s.reliability.ExecuteChat(upstreamCtx, idCtx, chatReq)
+	}
+	var resp *domain.CanonicalChatResponse
+	var meta *router.ExecutionMeta
+	var err error
+	coalesced := false
+	if cacheLookup.Eligible && cacheLookup.CoalesceKey() != "" && len(chatReq.Tools) == 0 && chatReq.ToolChoice == nil {
+		type responseMissResult struct {
+			resp *domain.CanonicalChatResponse
+			meta *router.ExecutionMeta
+		}
+		got, shared, coalesceErr := cache.Coalesce(s.respCache, cacheLookup.CoalesceKey(), func() (responseMissResult, error) {
+			rr, mm, ee := runUpstream()
+			return responseMissResult{resp: rr, meta: mm}, ee
+		})
+		resp, meta, err = got.resp, got.meta, coalesceErr
+		coalesced = shared
+	} else {
+		resp, meta, err = runUpstream()
+	}
 	quotaSettlement.meta = meta
 	quotaSettlement.dispatchErr = err
 	if err != nil {
 		s.emitRoutingTelemetryAndDebugHeaders(w, r, meta)
 		domain.WriteHTTPError(w, err)
+		return
+	}
+
+	if coalesced && resp != nil {
+		// Followers settle as $0 cache hits after their own auth/RBAC/quota admission.
+		_, sanitizeErr := s.evaluateChatOutputGuardrails(r.Context(), w, prc, resp, "responses")
+		quotaSettlement.actualTokensReconciled = true
+		quotaSettlement.releaseQuota(0, -2)
+		if sanitizeErr != nil {
+			domain.WriteHTTPError(w, sanitizeErr)
+			return
+		}
+		s.collector.Record(observability.RequestObservation{
+			Provider:   string(resp.Provider),
+			Model:      resp.Model,
+			StatusCode: http.StatusOK,
+			CacheHit:   true,
+		})
+		logger.SetInferenceMeta(r.Context(), logger.InferenceMeta{
+			Model:            resp.Model,
+			Provider:         string(resp.Provider),
+			PromptTokens:     resp.Usage.PromptTokens,
+			CompletionTokens: resp.Usage.CompletionTokens,
+			CostMicros:       0,
+			CacheHit:         true,
+		})
+		w.Header().Set("X-Gateway-Provider", string(resp.Provider))
+		w.Header().Set("X-Gateway-Model", resp.Model)
+		w.Header().Set("X-Gateway-Cost-Micros", "0")
+		setCacheHitHeaders(w, cache.CacheHitTypeExact, 0)
+		w.Header().Set("Content-Type", "application/json")
+		if !s.recordCacheHitSpendAudit(w, r, idCtx, "/v1/responses", domain.ModalityResponse, quotaSettlement.requestedModel, quotaSettlement.reqID, quotaSettlement.traceID, resp.Provider, resp.Model, resp.Usage) {
+			return
+		}
+		_ = json.NewEncoder(w).Encode(buildResponsesOutput(resp))
 		return
 	}
 
@@ -281,9 +337,6 @@ func (s *GatewayServer) handleResponsesSync(
 	if _, sanitizeErr := s.evaluateChatOutputGuardrails(r.Context(), w, prc, resp, "responses"); sanitizeErr != nil {
 		domain.WriteHTTPError(w, sanitizeErr)
 		return
-	}
-	if cacheLookup.Eligible {
-		s.respCache.StoreChat(r.Context(), cacheLookup, idCtx.OrgID, resp)
 	}
 
 	out := buildResponsesOutput(resp)
@@ -330,6 +383,10 @@ func (s *GatewayServer) handleResponsesSync(
 	if err := s.persistAdditionalBillableAttempts(r.Context(), idCtx, quotaSettlement.reqID, "", "/v1/responses", domain.ModalityResponse, req.Model, false, extraAttempts); err != nil {
 		domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusServiceUnavailable, Type: domain.ErrorTypeServer, Code: errCodeSpendPersistenceUnavailable, Message: errMsgSpendPersistenceUnavailable})
 		return
+	}
+	// Publish only after durable spend persistence so unbilled responses are never cached.
+	if cacheLookup.Eligible {
+		s.respCache.StoreChat(r.Context(), cacheLookup, idCtx.OrgID, resp)
 	}
 
 	if resp.Provider != "" {

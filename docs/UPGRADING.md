@@ -75,6 +75,13 @@ This guide covers safe zero-downtime upgrades, schema migration lifecycle (`56` 
     - `GET /admin/v1/spend/summary` now accepts optional RFC 3339 `start` and `end` query parameters. When omitted, it summarizes the last `30` days; ranges are clamped to `finops.max_summary_window_days`. This bounds previously unbounded all-time scans.
     - Very large clusters that need cheaper mass deletion can replace batched pruning with declarative monthly range partitioning on `spend_logs(created_at)` and `audit_logs(created_at)` as an optional maintenance-window migration. The bundled batched pruner remains the default.
 
+14. **Bounded Rolling-24h Buckets, Post-Spend Cache Publication & Tool-Safe Semantic Cache (Issue #256)**
+    - Rolling-24h budget admission now sums at most 288 five-minute Redis Hash fields (`gw:dq:{org:<id>}:roll24h:v2:<scope>:buckets`) instead of scanning every spend event in the trailing window. Cold hydration from PostgreSQL uses `GROUP BY` on the same five-minute bucket, so at most 288 integer pairs are transferred. Legacy `gw:dq:{org:<id>}:r24h:<scope>` ZSET keys are no longer read and expire naturally; no migration or manual cleanup is required.
+    - The rolling window is now evaluated at five-minute bucket granularity. Spend ages out when its entire bucket leaves the 288-field window, so the effective retention can extend up to five minutes past the exact 24-hour boundary.
+    - Active priority-caller admission now counts per-priority-class ZSETs (`gw:cap:{org:<id>}:prio:active:<model>:<class>`) with `ZREMRANGEBYSCORE`/`ZCARD` instead of scanning every active caller; distinct class names are capped and overflow folds into `default`. Healthy Redis registrations no longer take the local fallback lock.
+    - Response cache publication on `/v1/chat/completions`, `/v1/embeddings`, `/v1/completions`, `/v1/responses`, and `/v1/messages` now occurs strictly after durable spend persistence succeeds. A `503` spend-persistence failure never leaves an unbilled response cached. Concurrent identical cold misses for the same principal are coalesced by singleflight; followers settle as `$0` cache hits.
+    - Semantic cache lookup and storage are disabled for tool-bearing requests and tool-call responses. Exact-match chat cache keys and semantic scope hashes now bind `ProjectID`, `UserID`, and `VirtualKeyID` in addition to `OrgID`/`TeamID`, so principals on the same team cannot cross-hit each other's entries. Expect a one-time cold warmup for chat cache entries after upgrading; no Redis index rebuild is required.
+
 ---
 
 ## Upgrading from `v0.3.3` to `v0.3.4`
