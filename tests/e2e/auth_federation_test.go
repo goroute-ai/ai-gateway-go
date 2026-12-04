@@ -503,6 +503,9 @@ func TestE2E_Auth_RFC7662IntrospectionUserInfoAndCache(t *testing.T) {
 			Mode:              "userinfo",
 			CacheTTL:          30 * time.Second,
 			AutoRegister:      true,
+			DefaultOrgID:      orgIDContainer,
+			AllowedOrgIDs:     []string{orgIDContainer},
+			AllowOrgClaim:     true,
 			DefaultRole:       "developer",
 		}
 	})
