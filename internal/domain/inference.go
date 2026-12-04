@@ -649,6 +649,11 @@ type CanonicalBatch struct {
 	ReservedCostMicros int64          `json:"reserved_cost_micros,omitempty"`
 	UpstreamID         string         `json:"upstream_id,omitempty"`
 	UpstreamProvider   string         `json:"upstream_provider,omitempty"`
+	LeaseOwner         string         `json:"lease_owner,omitempty"`
+	LeaseUntil         *time.Time     `json:"lease_until,omitempty"`
+	AttemptCount       int            `json:"attempt_count,omitempty"`
+	CheckpointLine     int64          `json:"checkpoint_line,omitempty"`
+	LastError          string         `json:"last_error,omitempty"`
 }
 
 // --- RESPONSES API ---

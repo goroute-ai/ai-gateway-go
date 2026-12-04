@@ -14,6 +14,10 @@ var ErrNotFound = errors.New("not found")
 // ErrOrgIDRequired indicates a tenant-scoped operation received an empty organization ID.
 var ErrOrgIDRequired = errors.New("storage: org_id is required")
 
+// ErrBatchAlreadyTerminal indicates a batch cancellation or finalization was attempted
+// after the batch reached a terminal status.
+var ErrBatchAlreadyTerminal = errors.New("storage: batch is already terminal")
+
 // BudgetResetResult lists the entity IDs whose budgets were reset.
 type BudgetResetResult struct {
 	OrgIDs        []string
@@ -501,6 +505,12 @@ type Repository interface {
 	GetBatch(ctx context.Context, orgID, batchID string) (*domain.CanonicalBatch, error)
 	ListBatches(ctx context.Context, orgID string, limit int) ([]*domain.CanonicalBatch, error)
 	UpdateBatchStatus(ctx context.Context, batchID string, status string, outputFileID string, counts domain.BatchCounts, completedAt *time.Time) error
+
+	// Durable leased batch workers (issue #250).
+	ClaimNextBatchJob(ctx context.Context, workerID string, leaseTTL time.Duration, maxPerOrgInFlight int) (*domain.CanonicalBatch, error)
+	RenewBatchJobLease(ctx context.Context, batchID, workerID string, leaseTTL time.Duration, checkpointLine int64) (bool, error)
+	CancelBatchIfNonTerminal(ctx context.Context, orgID, batchID string) (*domain.CanonicalBatch, error)
+	FinalizeBatchJob(ctx context.Context, batchID, workerID, status, outputFileID, errorFileID string, counts domain.BatchCounts, lastError string, completedAt *time.Time) error
 }
 
 // RoutingRevisionProvider is optionally implemented by in-memory repositories to let
