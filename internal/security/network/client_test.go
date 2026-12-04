@@ -61,8 +61,8 @@ func TestNewHTTPClientUsesIdleAndHeaderTimeoutsInsteadOfTotalTimeout(t *testing.
 	if transport.ResponseHeaderTimeout != 2*time.Minute {
 		t.Fatalf("response header timeout = %s, want 2m", transport.ResponseHeaderTimeout)
 	}
-	if transport.MaxIdleConnsPerHost != 16 || transport.MaxIdleConns != 256 {
-		t.Fatalf("unexpected bounded idle pool: global=%d per-host=%d", transport.MaxIdleConns, transport.MaxIdleConnsPerHost)
+	if transport.MaxIdleConnsPerHost != 64 || transport.MaxIdleConns != 256 || transport.MaxConnsPerHost != 256 {
+		t.Fatalf("unexpected bounded pool: global=%d per-host=%d max-conns=%d", transport.MaxIdleConns, transport.MaxIdleConnsPerHost, transport.MaxConnsPerHost)
 	}
 }
 
@@ -73,11 +73,12 @@ func TestNewHTTPClientUsesConfiguredPoolSizes(t *testing.T) {
 		StreamIdleTimeout:     30 * time.Second,
 		MaxIdleConns:          73,
 		MaxIdleConnsPerHost:   9,
+		MaxConnsPerHost:       23,
 	}, nil)
 	rt := client.Transport.(idleTimeoutRoundTripper)
 	transport := rt.base.(*http.Transport)
-	if transport.MaxIdleConns != 73 || transport.MaxIdleConnsPerHost != 9 {
-		t.Fatalf("configured pool sizes = (%d,%d), want (73,9)", transport.MaxIdleConns, transport.MaxIdleConnsPerHost)
+	if transport.MaxIdleConns != 73 || transport.MaxIdleConnsPerHost != 9 || transport.MaxConnsPerHost != 23 {
+		t.Fatalf("configured pool sizes = (%d,%d,%d), want (73,9,23)", transport.MaxIdleConns, transport.MaxIdleConnsPerHost, transport.MaxConnsPerHost)
 	}
 	if transport.ResponseHeaderTimeout != 45*time.Second || rt.requestTimeout != time.Minute || rt.idleTimeout != 30*time.Second {
 		t.Fatalf("configured timeouts = (%s,%s,%s)", rt.requestTimeout, transport.ResponseHeaderTimeout, rt.idleTimeout)

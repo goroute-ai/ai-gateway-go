@@ -35,6 +35,7 @@ type HTTPClientOptions struct {
 	StreamIdleTimeout     time.Duration
 	MaxIdleConns          int
 	MaxIdleConnsPerHost   int
+	MaxConnsPerHost       int
 	TLSClientConfig       *tls.Config
 	LookupIP              func(ctx context.Context, host string) ([]net.IP, error)
 }
@@ -46,7 +47,8 @@ func DefaultHTTPClientOptions() HTTPClientOptions {
 		ResponseHeaderTimeout: 2 * time.Minute,
 		StreamIdleTimeout:     2 * time.Minute,
 		MaxIdleConns:          256,
-		MaxIdleConnsPerHost:   16,
+		MaxIdleConnsPerHost:   64,
+		MaxConnsPerHost:       256,
 	}
 }
 
@@ -61,6 +63,8 @@ type HTTPClientMetrics struct {
 	http2Responses     atomic.Uint64
 	firstByteWaitNanos atomic.Uint64
 	firstByteWaitCount atomic.Uint64
+	connWaitNanos      atomic.Uint64
+	connWaitCount      atomic.Uint64
 	idleTimeouts       atomic.Uint64
 }
 
@@ -75,6 +79,8 @@ type HTTPClientMetricsSnapshot struct {
 	HTTP2Responses     uint64
 	FirstByteWaitNanos uint64
 	FirstByteWaitCount uint64
+	ConnWaitNanos      uint64
+	ConnWaitCount      uint64
 	IdleTimeouts       uint64
 }
 
@@ -96,6 +102,8 @@ func (m *HTTPClientMetrics) Snapshot() HTTPClientMetricsSnapshot {
 		HTTP2Responses:     m.http2Responses.Load(),
 		FirstByteWaitNanos: m.firstByteWaitNanos.Load(),
 		FirstByteWaitCount: m.firstByteWaitCount.Load(),
+		ConnWaitNanos:      m.connWaitNanos.Load(),
+		ConnWaitCount:      m.connWaitCount.Load(),
 		IdleTimeouts:       m.idleTimeouts.Load(),
 	}
 }
@@ -255,6 +263,9 @@ func normalizeHTTPClientOptions(options HTTPClientOptions) HTTPClientOptions {
 	if options.MaxIdleConnsPerHost <= 0 {
 		options.MaxIdleConnsPerHost = defaults.MaxIdleConnsPerHost
 	}
+	if options.MaxConnsPerHost <= 0 {
+		options.MaxConnsPerHost = defaults.MaxConnsPerHost
+	}
 	return options
 }
 
@@ -355,6 +366,7 @@ func buildDirectTransport(policy *Policy, resolver *SafeResolver, options HTTPCl
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          options.MaxIdleConns,
 		MaxIdleConnsPerHost:   options.MaxIdleConnsPerHost,
+		MaxConnsPerHost:       options.MaxConnsPerHost,
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
 		ResponseHeaderTimeout: options.ResponseHeaderTimeout,
@@ -596,6 +608,7 @@ func buildProxyTransport(policy *Policy, resolver *SafeResolver, proxyURL *url.U
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          options.MaxIdleConns,
 		MaxIdleConnsPerHost:   options.MaxIdleConnsPerHost,
+		MaxConnsPerHost:       options.MaxConnsPerHost,
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
 		ResponseHeaderTimeout: options.ResponseHeaderTimeout,
@@ -836,6 +849,10 @@ func (rt idleTimeoutRoundTripper) RoundTrip(req *http.Request) (*http.Response, 
 					rt.stats.reusedConnections.Add(1)
 				} else {
 					rt.stats.freshConnections.Add(1)
+				}
+				if wait := time.Since(started); wait > 0 {
+					rt.stats.connWaitNanos.Add(uint64(wait))
+					rt.stats.connWaitCount.Add(1)
 				}
 			},
 			GotFirstResponseByte: func() {
