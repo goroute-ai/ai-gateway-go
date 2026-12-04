@@ -94,6 +94,20 @@ func (f *RedisFabric) Client() redis.UniversalClient {
 	return f.client
 }
 
+// AddHook registers an observability hook on both the read and no-retry
+// mutation clients so callers can account for every Redis round-trip.
+func (f *RedisFabric) AddHook(hook redis.Hook) {
+	if f == nil || hook == nil {
+		return
+	}
+	if f.client != nil {
+		f.client.AddHook(hook)
+	}
+	if f.mutationClient != nil {
+		f.mutationClient.AddHook(hook)
+	}
+}
+
 // Close closes both the ordinary and no-retry mutation clients.
 func (f *RedisFabric) Close() error {
 	if f == nil {

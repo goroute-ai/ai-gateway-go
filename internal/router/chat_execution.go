@@ -376,7 +376,7 @@ func (rm *ReliabilityManager) executeChatHedgeRace(
 
 		estOut := requestEstimatedOutputTokens(&reqCopy)
 		depStart := time.Now()
-		rm.loadBalancer.OnRequestStartWithTokens(dep.ID, estTokens, estOut)
+		rm.onRequestStart(depGroup, req, dep.ID, estTokens, estOut)
 		capture := rm.shouldCaptureContent()
 		spanCtx, span := rm.startGenAIClientSpan(raceCtx, "chat", dep, buildChatStartOpts(&reqCopy, capture))
 		depCtx, depCancel := withDeploymentTimeout(spanCtx, dep)
@@ -391,7 +391,7 @@ func (rm *ReliabilityManager) executeChatHedgeRace(
 			usage = r.Usage
 		}
 		if callErr == nil && r != nil {
-			rm.loadBalancer.OnRequestEndWithUsage(dep.ID, depLatency, 0, estTokens, estOut, r.Usage.PromptTokens, r.Usage.CompletionTokens)
+			rm.onRequestEnd(depGroup, req, dep.ID, depLatency, 0, estTokens, estOut, r.Usage.PromptTokens, r.Usage.CompletionTokens)
 			rm.recordSuccess(ctx, dep)
 			if rm.collector != nil {
 				rm.collector.RecordDeploymentAttempt(dep.ID, dep.DeploymentName, string(dep.GlobalModel.Provider), dep.GlobalModel.ModelName, depLatency, false)
@@ -748,7 +748,7 @@ func (rm *ReliabilityManager) executeChatTierSequential(
 
 		estOut := requestEstimatedOutputTokens(&reqCopy)
 		depStart := time.Now()
-		rm.loadBalancer.OnRequestStartWithTokens(dep.ID, estTokens, estOut)
+		rm.onRequestStart(group, hopReq, dep.ID, estTokens, estOut)
 		capture := rm.shouldCaptureContent()
 		spanCtx, span := rm.startGenAIClientSpan(ctx, "chat", dep, buildChatStartOpts(&reqCopy, capture))
 		depCtx, depCancel := withDeploymentTimeout(spanCtx, dep)
@@ -762,7 +762,7 @@ func (rm *ReliabilityManager) executeChatTierSequential(
 		if callErr == nil && resp != nil {
 			reconcilePTU(resp.Usage.TotalTokens)
 			reconcilePriority(resp.Usage.TotalTokens)
-			rm.loadBalancer.OnRequestEndWithUsage(dep.ID, depLatency, 0, estTokens, estOut, resp.Usage.PromptTokens, resp.Usage.CompletionTokens)
+			rm.onRequestEnd(group, hopReq, dep.ID, depLatency, 0, estTokens, estOut, resp.Usage.PromptTokens, resp.Usage.CompletionTokens)
 			rm.recordSuccess(ctx, dep)
 			rm.releaseUnusedProbes(ctx, allDeployments, []*domain.Deployment{dep})
 			rm.pinAffinityOnSuccess(aff, orgID, affinityKey, affinityDepID, dep.ID)
@@ -1147,7 +1147,7 @@ func (rm *ReliabilityManager) executeStreamHedgeRace(
 
 		estOut := requestEstimatedOutputTokens(&reqCopy)
 		depStart := time.Now()
-		rm.loadBalancer.OnRequestStartWithTokens(dep.ID, estTokens, estOut)
+		rm.onRequestStart(depGroup, req, dep.ID, estTokens, estOut)
 		capture := rm.shouldCaptureContent()
 		spanCtx, span := rm.startGenAIClientSpan(racerCtx, "chat", dep, buildChatStartOpts(&reqCopy, capture))
 		depCtx, depCancel := rm.withStreamDeploymentTimeouts(spanCtx, dep)
@@ -1195,7 +1195,7 @@ func (rm *ReliabilityManager) executeStreamHedgeRace(
 		}
 
 		if callErr == nil {
-			rm.loadBalancer.OnRequestEndWithUsage(dep.ID, depLatency, racerTTFTMs, estTokens, estOut, effUsage.PromptTokens, effUsage.CompletionTokens)
+			rm.onRequestEnd(depGroup, req, dep.ID, depLatency, racerTTFTMs, estTokens, estOut, effUsage.PromptTokens, effUsage.CompletionTokens)
 			rm.recordSuccess(ctx, dep)
 			return StreamAttemptResult{
 				Deployment:    dep,
@@ -1715,7 +1715,7 @@ func (rm *ReliabilityManager) executeStreamTierSequential(
 			if state.continuationCount > 0 {
 				meta.StreamContinued = true
 			}
-			rm.loadBalancer.OnRequestEndWithUsage(dep.ID, depLatency, meta.TTFTMs, estTokens, estOut, inTok, outTok)
+			rm.onRequestEnd(group, attemptReq, dep.ID, depLatency, meta.TTFTMs, estTokens, estOut, inTok, outTok)
 			rm.recordSuccess(ctx, dep)
 			rm.releaseUnusedProbes(ctx, allDeployments, []*domain.Deployment{dep})
 			rm.pinAffinityOnSuccess(aff, orgID, affinityKey, affinityDepID, dep.ID)

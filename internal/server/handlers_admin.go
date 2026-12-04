@@ -1065,6 +1065,7 @@ func (s *GatewayServer) handleAdminCreateCredential(w http.ResponseWriter, r *ht
 		"name":        cred.Name,
 		"key_version": cred.KeyVersion,
 	}, nil, cred)
+	s.invalidateRoutingCaches(r.Context(), storage.InvalidationEvent{EntityType: "credential", EntityID: cred.ID, OrgID: cred.OrgID})
 	writeJSON(w, http.StatusCreated, sanitizeCredentialForResponse(cred))
 }
 
@@ -1160,6 +1161,7 @@ func (s *GatewayServer) handleAdminRotateCredential(w http.ResponseWriter, r *ht
 		"provider":    cred.Provider,
 		"key_version": cred.KeyVersion,
 	}, &beforeCred, cred)
+	s.invalidateRoutingCaches(r.Context(), storage.InvalidationEvent{EntityType: "credential", EntityID: cred.ID, OrgID: cred.OrgID})
 	writeJSON(w, http.StatusOK, sanitizeCredentialForResponse(cred))
 }
 

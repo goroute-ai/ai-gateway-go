@@ -51,6 +51,23 @@ type cooldownState struct {
 	probeToken            string
 }
 
+// failureHintTTL bounds how long a process-local failure hint justifies an
+// extra Redis DEL when a request succeeds. Healthy deployments that never
+// failed skip the redundant DEL entirely.
+const failureHintTTL = 2 * time.Minute
+
+func (rm *ReliabilityManager) markFailureHint(depID string) {
+	if rm == nil || depID == "" {
+		return
+	}
+	rm.mu.Lock()
+	if rm.failureHints == nil {
+		rm.failureHints = make(map[string]time.Time)
+	}
+	rm.failureHints[depID] = time.Now()
+	rm.mu.Unlock()
+}
+
 // ExecutionMeta captures telemetry about retries, fallbacks, TTFT, routing overhead, and the winning deployment.
 type ExecutionMeta struct {
 	RouteDecision              *RouteDecision
@@ -99,6 +116,7 @@ type ReliabilityManager struct {
 	cfg                     config.RouterConfig
 	mu                      sync.Mutex
 	cooldowns               map[string]*cooldownState
+	failureHints            map[string]time.Time
 	collabMu                sync.RWMutex
 	plugins                 []RoutingPlugin
 	affinity                *AffinityStore
@@ -164,6 +182,7 @@ func NewReliabilityManager(
 		redis:             redisFabric,
 		cfg:               cfg,
 		cooldowns:         make(map[string]*cooldownState),
+		failureHints:      make(map[string]time.Time),
 		failureRates:      newFailureRateTracker(redisFabric),
 		slotLimiter:       NewDeploymentSlotLimiter(redisFabric, defaultDeploymentSlotTTLSec),
 	}
@@ -1407,6 +1426,29 @@ func (rm *ReliabilityManager) resolveCommaSeparatedCandidates(
 	return pool, nil
 }
 
+// listDeploymentsByGroup prefers the shared revisioned routing snapshot and
+// falls back to direct repository reads when no IntelligentRouter is wired.
+func (rm *ReliabilityManager) listDeploymentsByGroup(ctx context.Context, groupID string) ([]*domain.Deployment, error) {
+	if rm != nil && rm.intelligentRouter != nil {
+		return rm.intelligentRouter.listDeploymentsForGroup(ctx, groupID)
+	}
+	return rm.repo.ListDeploymentsByGroup(ctx, groupID)
+}
+
+func (rm *ReliabilityManager) getModelGroupByID(ctx context.Context, id string) (*domain.ModelGroup, error) {
+	if rm != nil && rm.intelligentRouter != nil {
+		return rm.intelligentRouter.getModelGroupByID(ctx, id)
+	}
+	return rm.repo.GetModelGroupByID(ctx, id)
+}
+
+func (rm *ReliabilityManager) getModelGroupByAlias(ctx context.Context, orgID, alias string) (*domain.ModelGroup, error) {
+	if rm != nil && rm.intelligentRouter != nil {
+		return rm.intelligentRouter.getModelGroupByAlias(ctx, orgID, alias)
+	}
+	return rm.repo.GetModelGroupByAlias(ctx, orgID, alias)
+}
+
 func (rm *ReliabilityManager) buildGroupChain(ctx context.Context, primary *domain.ModelGroup) []*domain.ModelGroup {
 	if primary == nil {
 		return nil
@@ -1419,9 +1461,9 @@ func (rm *ReliabilityManager) buildGroupChain(ctx context.Context, primary *doma
 			return
 		}
 		for _, fallbackID := range current.FallbackGroupIDs {
-			fbGroup, err := rm.repo.GetModelGroupByID(ctx, fallbackID)
+			fbGroup, err := rm.getModelGroupByID(ctx, fallbackID)
 			if err != nil || fbGroup == nil {
-				fbGroup, err = rm.repo.GetModelGroupByAlias(ctx, primary.OrgID, fallbackID)
+				fbGroup, err = rm.getModelGroupByAlias(ctx, primary.OrgID, fallbackID)
 			}
 			if err != nil || fbGroup == nil || !fbGroup.IsActive || fbGroup.OrgID != primary.OrgID {
 				continue
@@ -1439,7 +1481,7 @@ func (rm *ReliabilityManager) buildGroupChain(ctx context.Context, primary *doma
 }
 
 func (rm *ReliabilityManager) getHealthyDeployments(ctx context.Context, orgID string, group *domain.ModelGroup) ([]*domain.Deployment, error) {
-	all, err := rm.repo.ListDeploymentsByGroup(ctx, group.ID)
+	all, err := rm.listDeploymentsByGroup(ctx, group.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -1481,6 +1523,21 @@ func (rm *ReliabilityManager) getHealthyDeployments(ctx context.Context, orgID s
 		return nil, newOrgPolicyDeniedError(firstPolicyErr)
 	}
 	return rm.admitThroughCircuitBreakerForGroup(ctx, group, eligible), nil
+}
+
+// hasCapacityConstraints reports whether any candidate enforces a capacity
+// limit that requires shared usage signals. Purely static routes without
+// capacity limits can skip the signal snapshot Redis round-trip.
+func hasCapacityConstraints(candidates []*domain.Deployment) bool {
+	for _, d := range candidates {
+		if d == nil {
+			continue
+		}
+		if d.RPMCapacity > 0 || d.TPMCapacity > 0 || d.ITPMCapacity > 0 || d.OTPMCapacity > 0 || d.MaxParallelRequests > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func (rm *ReliabilityManager) getEligibleDeploymentsForRequest(
@@ -1539,7 +1596,7 @@ func (rm *ReliabilityManager) getEligibleDeploymentsDetailed(
 	if group == nil {
 		return nil, 0, nil, false, nil
 	}
-	all, err := rm.repo.ListDeploymentsByGroup(ctx, group.ID)
+	all, err := rm.listDeploymentsByGroup(ctx, group.ID)
 	if err != nil {
 		return nil, 0, nil, false, err
 	}
@@ -1589,7 +1646,8 @@ func (rm *ReliabilityManager) getEligibleDeploymentsDetailed(
 	}
 
 	var snap *SignalSnapshot
-	if rm.loadBalancer != nil {
+	needsSignals := isAdaptiveStrategy(resolveEffectiveStrategy(group, req, rm.cfg.AllowStrategyOverride)) || hasCapacityConstraints(authorized)
+	if needsSignals && rm.loadBalancer != nil {
 		snap = rm.loadBalancer.SnapshotSignals(authorized)
 	}
 	fp := rm.getFilterPipeline()
@@ -1600,7 +1658,7 @@ func (rm *ReliabilityManager) getEligibleDeploymentsDetailed(
 	if len(eligible) == 0 && saturated && rm.slotLimiter != nil && rm.cfg.Scheduler.MaxParallelWaitMs > 0 && hasParallelLimits(authorized) {
 		waitDur := time.Duration(rm.cfg.Scheduler.MaxParallelWaitMs) * time.Millisecond
 		if rm.slotLimiter.WaitForAnySlot(ctx, authorized, priorityRank, waitDur) {
-			if rm.loadBalancer != nil {
+			if needsSignals && rm.loadBalancer != nil {
 				snap = rm.loadBalancer.SnapshotSignals(authorized)
 			}
 			eligible, saturated, err = fp.FilterEligibleDeploymentsForGroup(ctx, orgID, group.Alias, group.DropUnsupportedParams, req, authorized, estTokens, snap)
@@ -1656,6 +1714,79 @@ func (rm *ReliabilityManager) admitThroughCircuitBreaker(ctx context.Context, ca
 	if len(candidates) == 0 {
 		return nil
 	}
+	if rm.redis != nil && rm.redis.Client() != nil {
+		if healthy, probes, ok := rm.admitThroughCircuitBreakerPipelined(ctx, candidates); ok {
+			if len(healthy) > 0 {
+				for _, p := range probes {
+					rm.releaseHalfOpenProbe(ctx, p.ID, p.CircuitProbeToken)
+					p.CircuitProbeToken = ""
+				}
+				return healthy
+			}
+			if len(probes) > 0 {
+				for _, p := range probes[1:] {
+					rm.releaseHalfOpenProbe(ctx, p.ID, p.CircuitProbeToken)
+					p.CircuitProbeToken = ""
+				}
+				return probes[:1]
+			}
+			return nil
+		}
+	}
+	return rm.admitThroughCircuitBreakerSerialLocal(ctx, candidates)
+}
+
+// admitThroughCircuitBreakerPipelined evaluates every candidate's circuit
+// admission state in a single Redis pipeline round-trip, bounded by the caller
+// deadline and a tight 100ms per-hop ceiling.
+func (rm *ReliabilityManager) admitThroughCircuitBreakerPipelined(ctx context.Context, candidates []*domain.Deployment) ([]*domain.Deployment, []*domain.Deployment, bool) {
+	workCtx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer cancel()
+	tokens := make([]string, len(candidates))
+	res, err := rm.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
+		pipe := rdb.Pipeline()
+		commands := make([]*redis.Cmd, len(candidates))
+		for i, d := range candidates {
+			tokens[i] = uuid.NewString()
+			commands[i] = pipe.Eval(workCtx, allowCircuitProbeLua, circuitKeys(d.ID), tokens[i], circuitProbeLeaseTTL.Milliseconds())
+		}
+		if _, err := pipe.Exec(workCtx); err != nil {
+			return nil, err
+		}
+		codes := make([]int64, len(commands))
+		for i, command := range commands {
+			code, err := command.Int64()
+			if err != nil {
+				return nil, err
+			}
+			codes[i] = code
+		}
+		return codes, nil
+	})
+	if err != nil {
+		return nil, nil, false
+	}
+	codes, ok := res.([]int64)
+	if !ok || len(codes) != len(candidates) {
+		return nil, nil, false
+	}
+	healthy := make([]*domain.Deployment, 0, len(candidates))
+	probes := make([]*domain.Deployment, 0, len(candidates))
+	for i, d := range candidates {
+		if codes[i] == 0 {
+			continue
+		}
+		d.CircuitProbeToken = tokenIfProbe(codes[i], tokens[i])
+		if d.CircuitProbeToken != "" {
+			probes = append(probes, d)
+			continue
+		}
+		healthy = append(healthy, d)
+	}
+	return healthy, probes, true
+}
+
+func (rm *ReliabilityManager) admitThroughCircuitBreakerSerialLocal(ctx context.Context, candidates []*domain.Deployment) []*domain.Deployment {
 	var healthy []*domain.Deployment
 	var probes []*domain.Deployment
 	for _, d := range candidates {
@@ -1694,6 +1825,32 @@ func (rm *ReliabilityManager) hydrateCredential(dep *domain.Deployment) {
 			dep.Credential.DecryptedAPIKey = dec
 		}
 	}
+}
+
+// onRequestStart applies routing telemetry. Adaptive strategies maintain the
+// shared Redis counters synchronously (their selection consumes them); static
+// strategies keep local counters synchronous and coalesce the non-security
+// shared update asynchronously to remove a request-path Redis round-trip.
+func (rm *ReliabilityManager) onRequestStart(group *domain.ModelGroup, req *domain.CanonicalChatRequest, depID string, estInput, estOutput int) {
+	if rm == nil || rm.loadBalancer == nil {
+		return
+	}
+	if isAdaptiveStrategy(resolveEffectiveStrategy(group, req, rm.cfg.AllowStrategyOverride)) {
+		rm.loadBalancer.OnRequestStartWithTokens(depID, estInput, estOutput)
+		return
+	}
+	rm.loadBalancer.OnRequestStartWithTokensCoalesced(depID, estInput, estOutput)
+}
+
+func (rm *ReliabilityManager) onRequestEnd(group *domain.ModelGroup, req *domain.CanonicalChatRequest, depID string, latencyMs, ttftMs int64, estInput, estOutput, actualInput, actualOutput int) {
+	if rm == nil || rm.loadBalancer == nil {
+		return
+	}
+	if isAdaptiveStrategy(resolveEffectiveStrategy(group, req, rm.cfg.AllowStrategyOverride)) {
+		rm.loadBalancer.OnRequestEndWithUsage(depID, latencyMs, ttftMs, estInput, estOutput, actualInput, actualOutput)
+		return
+	}
+	rm.loadBalancer.OnRequestEndWithUsageCoalesced(depID, latencyMs, ttftMs, estInput, estOutput, actualInput, actualOutput)
 }
 
 // GetCircuitState returns the 3-state circuit breaker status (Closed, Open, or Half-Open) for a deployment.
@@ -2011,6 +2168,7 @@ func (rm *ReliabilityManager) recordFailureWithDuration(ctx context.Context, dep
 		return false
 	}
 	depID := dep.ID
+	rm.markFailureHint(depID)
 	if threshold <= 0 {
 		threshold = rm.cfg.FailureThreshold
 	}
@@ -2106,6 +2264,7 @@ func (rm *ReliabilityManager) tripCooldownDuration(ctx context.Context, depID st
 	if dur <= 0 {
 		dur = defaultCooldownDuration
 	}
+	rm.markFailureHint(depID)
 	rm.mu.Lock()
 	st, ok := rm.cooldowns[depID]
 	if !ok {
@@ -2145,6 +2304,13 @@ func (rm *ReliabilityManager) recordSuccess(ctx context.Context, dep *domain.Dep
 		rm.mu.Unlock()
 		return
 	}
+	hasRecentFailure := false
+	if hintedAt, hinted := rm.failureHints[depID]; hinted {
+		if time.Since(hintedAt) <= failureHintTTL {
+			hasRecentFailure = true
+		}
+		delete(rm.failureHints, depID)
+	}
 	if ok {
 		if st.tripped {
 			logger.Info("Circuit breaker reset to CLOSED",
@@ -2160,6 +2326,9 @@ func (rm *ReliabilityManager) recordSuccess(ctx context.Context, dep *domain.Dep
 		_, _ = rm.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
 			if dep.CircuitProbeToken != "" {
 				return closeCircuitScript.Run(ctx, rdb, circuitKeys(depID), dep.CircuitProbeToken).Result()
+			}
+			if !hasRecentFailure {
+				return int64(0), nil
 			}
 			return rdb.Del(ctx, circuitFailureKey(depID)).Result()
 		})

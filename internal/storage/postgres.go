@@ -364,39 +364,71 @@ func (p *PostgresRepository) HasPostgresPool() bool {
 }
 
 type postgresLookupCall struct {
-	done  chan struct{}
-	value any
-	err   error
+	done    chan struct{}
+	value   any
+	err     error
+	cancel  context.CancelFunc
+	waiters int
 }
 
 // coalesceLookup shares only concurrent reads; missing rows are not retained,
 // so policy changes on another replica become visible on the next lookup.
+//
+// Each in-flight lookup tracks its callers. When the last waiter cancels, the
+// derived work context is canceled immediately so the underlying PostgreSQL
+// query stops and releases its pooled connection instead of pinning it for the
+// full lease timeout.
 func (p *PostgresRepository) coalesceLookup(ctx context.Context, key string, fn func(context.Context) (any, error)) (any, error) {
 	p.lookupMu.Lock()
 	if p.lookupCalls == nil {
 		p.lookupCalls = make(map[string]*postgresLookupCall)
 	}
 	if call := p.lookupCalls[key]; call != nil {
+		call.waiters++
 		p.lookupMu.Unlock()
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-call.done:
-			return call.value, call.err
-		}
+		return p.awaitLookupCall(ctx, key, call)
 	}
-	call := &postgresLookupCall{done: make(chan struct{})}
+	workCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	call := &postgresLookupCall{
+		done:    make(chan struct{}),
+		cancel:  cancel,
+		waiters: 1,
+	}
 	p.lookupCalls[key] = call
 	p.lookupMu.Unlock()
 
-	lookupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
-	call.value, call.err = fn(lookupCtx)
-	cancel()
-	p.lookupMu.Lock()
-	delete(p.lookupCalls, key)
-	close(call.done)
-	p.lookupMu.Unlock()
-	return call.value, call.err
+	go func() {
+		value, err := fn(workCtx)
+		p.lookupMu.Lock()
+		call.value = value
+		call.err = err
+		if p.lookupCalls[key] == call {
+			delete(p.lookupCalls, key)
+		}
+		close(call.done)
+		p.lookupMu.Unlock()
+		cancel()
+	}()
+
+	return p.awaitLookupCall(ctx, key, call)
+}
+
+func (p *PostgresRepository) awaitLookupCall(ctx context.Context, key string, call *postgresLookupCall) (any, error) {
+	select {
+	case <-call.done:
+		return call.value, call.err
+	case <-ctx.Done():
+		p.lookupMu.Lock()
+		call.waiters--
+		if call.waiters <= 0 {
+			if p.lookupCalls[key] == call {
+				delete(p.lookupCalls, key)
+			}
+			call.cancel()
+		}
+		p.lookupMu.Unlock()
+		return nil, ctx.Err()
+	}
 }
 
 func (p *PostgresRepository) LookupQueryStats() (uint64, uint64, uint64, uint64) {
