@@ -388,7 +388,7 @@ func (p *PostgresRepository) coalesceLookup(ctx context.Context, key string, fn 
 		p.lookupMu.Unlock()
 		return p.awaitLookupCall(ctx, key, call)
 	}
-	workCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	workCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 	call := &postgresLookupCall{
 		done:    make(chan struct{}),
 		cancel:  cancel,
