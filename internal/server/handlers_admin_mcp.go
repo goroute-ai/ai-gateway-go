@@ -21,6 +21,10 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 )
 
+// maxAdminMCPSyncResponseBytes bounds the fallback upstream MCP sync response
+// decoded into memory so an oversized upstream cannot exhaust gateway memory.
+const maxAdminMCPSyncResponseBytes = 16 << 20
+
 func sanitizeMCPServerForResponse(srv *domain.MCPServer) *domain.MCPServer {
 	if srv == nil {
 		return nil
@@ -371,8 +375,28 @@ func (s *GatewayServer) handleAdminSyncMCPServer(w http.ResponseWriter, r *http.
 			return
 		}
 
+		respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxAdminMCPSyncResponseBytes+1))
+		if err != nil {
+			domain.WriteHTTPError(w, &domain.GatewayError{
+				StatusCode: http.StatusBadGateway,
+				Type:       domain.ErrorTypeUpstream,
+				Code:       "sync_read_error",
+				Message:    "Failed to read upstream JSON-RPC response: " + err.Error(),
+			})
+			return
+		}
+		if len(respBody) > maxAdminMCPSyncResponseBytes {
+			domain.WriteHTTPError(w, &domain.GatewayError{
+				StatusCode: http.StatusBadGateway,
+				Type:       domain.ErrorTypeUpstream,
+				Code:       "sync_response_too_large",
+				Message:    fmt.Sprintf("Upstream JSON-RPC response exceeds %d bytes", maxAdminMCPSyncResponseBytes),
+			})
+			return
+		}
+
 		var parsedResp mcp.JSONRPCResponse
-		if err := json.NewDecoder(resp.Body).Decode(&parsedResp); err != nil {
+		if err := json.Unmarshal(respBody, &parsedResp); err != nil {
 			domain.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusBadGateway,
 				Type:       domain.ErrorTypeUpstream,

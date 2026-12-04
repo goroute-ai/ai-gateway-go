@@ -31,9 +31,9 @@ func (r *failingStreamAccountingRepo) StartStreamAccounting(ctx context.Context,
 	return r.MemoryRepository.StartStreamAccounting(ctx, session)
 }
 
-func (r *failingStreamAccountingRepo) SettleStreamAccounting(ctx context.Context, session *domain.StreamAccountingSession) error {
+func (r *failingStreamAccountingRepo) SettleStreamAccounting(ctx context.Context, session *domain.StreamAccountingSession) (domain.StreamSettlement, error) {
 	if r.failSettle {
-		return errors.New("stream accounting settle unavailable")
+		return domain.StreamSettlement{}, errors.New("stream accounting settle unavailable")
 	}
 	return r.MemoryRepository.SettleStreamAccounting(ctx, session)
 }
@@ -357,7 +357,7 @@ func TestStreamAccounting_RecoveryEnqueuesBeforeMarkingAbandoned(t *testing.T) {
 	if err != nil || len(logs) != 1 {
 		t.Fatalf("expected 1 delivered recovery spend log, got %d err=%v", len(logs), err)
 	}
-	if logs[0].ID != "stream-accounting-recovery:"+session.RequestID || logs[0].PricingStatus != domain.PricingStatusUnrecorded {
+	if logs[0].ID != session.RequestID+":rec" || logs[0].PricingStatus != domain.PricingStatusUnrecorded {
 		t.Fatalf("unexpected recovery spend log: %+v", logs[0])
 	}
 }

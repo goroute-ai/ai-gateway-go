@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/goroute-ai/ai-gateway-go/pkg/gateway"
@@ -541,6 +542,7 @@ func TestSDK_FilesBatchesTokenizeImagesAndAdminLifecycle(t *testing.T) {
 		case "/v1/images/variations":
 			fmt.Fprint(w, `{"created":1730000002,"data":[{"b64_json":"aGVsbG8="}]}`)
 		case "/v1/chat/completions", "/chat/completions":
+			time.Sleep(500 * time.Millisecond)
 			fmt.Fprint(w, `{"id":"chatcmpl_batch","object":"chat.completion","created":1730000003,"model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":"batch ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}`)
 		default:
 			http.NotFound(w, r)
@@ -555,6 +557,8 @@ server:
   environment: "development"
 auth:
   master_admin_key: "sk-gw-master-admin-sdk-test-key"
+batch:
+  durable_workers: false
 `
 	if err := os.WriteFile(cfgPath, []byte(cfgYAML), 0o600); err != nil {
 		t.Fatalf("write config: %v", err)

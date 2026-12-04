@@ -111,16 +111,19 @@ func (p *ProtocolAdmission) AuthorizeAndAcquireA2A(
 		}
 	}
 	release := func() {}
+	settle := func(int64) {}
 	if req.AcquireQuota && p.srv.limiter != nil {
-		qLease, _, _, err := p.acquireQuotaInternal(ctx, idCtx, req, nil, "", nil, nil)
+		qSettle, _, _, err := p.acquireQuotaInternal(ctx, idCtx, req, nil, "", nil, nil)
 		if err != nil {
 			return nil, err
 		}
-		release = qLease
+		settle = qSettle
+		release = func() { qSettle(0) }
 	}
 	return &a2a.AdmissionLease{
 		Identity: idCtx,
 		Release:  release,
+		Settle:   settle,
 	}, nil
 }
 
@@ -149,9 +152,9 @@ func (p *ProtocolAdmission) acquireQuotaInternal(
 	endUser string,
 	metadata map[string]string,
 	ext *domain.GoRouteExtensions,
-) (func(), *domain.RateLimitHeaderMetadata, bool, error) {
+) (func(costMicros int64), *domain.RateLimitHeaderMetadata, bool, error) {
 	if p == nil || p.srv == nil || p.srv.limiter == nil || idCtx == nil {
-		return func() {}, nil, false, nil
+		return func(int64) {}, nil, false, nil
 	}
 	model := "a2a/" + req.AgentSlug
 	if httpReq == nil {
@@ -164,24 +167,27 @@ func (p *ProtocolAdmission) acquireQuotaInternal(
 			httpReq.Header = make(http.Header)
 		}
 	}
-	qCtx, _ := withRequestQuotaState(ctx, httpReq, idCtx, endUser, metadata, ext)
+	qCtx, _, qStateErr := withRequestQuotaState(ctx, httpReq, idCtx, endUser, metadata, ext)
+	if qStateErr != nil {
+		return nil, nil, false, qStateErr
+	}
 	estTokens := max(1, req.EstimatedChars/4)
 	reqID := strings.TrimSpace(req.RequestID)
 	if reqID == "" {
 		reqID = "grpc-" + uuid.NewString()
 	}
-	releaseQuota, rlMeta, throttled, qErr := p.srv.acquireQuotaWithThrottleUsingEstimator(
+	handle, rlMeta, throttled, qErr := p.srv.acquireQuotaWithThrottleUsingEstimator(
 		qCtx,
 		idCtx,
 		model,
 		estTokens,
 		0,
 		reqID,
-		func(context.Context, string) (int64, error) { return 0, nil },
+		func(context.Context, string) (int64, bool, error) { return 0, false, nil },
 	)
 	if qErr != nil {
 		p.srv.collector.Record(admissionFailureObservation(qErr))
 		return nil, nil, false, qErr
 	}
-	return func() { releaseQuota(estTokens, 0, 0) }, rlMeta, throttled, nil
+	return func(costMicros int64) { handle.Reconcile(estTokens, 0, costMicros) }, rlMeta, throttled, nil
 }

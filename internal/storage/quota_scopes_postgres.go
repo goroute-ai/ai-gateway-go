@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -13,6 +15,42 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
+
+const defaultMaxAutoEndUsersPerOrg = 10_000
+
+// maxAutoEndUsersPerOrg returns the per-org auto-provisioned end_user cap.
+// Unset defaults to 10,000; 0 disables auto-creation; a negative value is unlimited.
+func maxAutoEndUsersPerOrg() int {
+	raw := strings.TrimSpace(os.Getenv("GATEWAY_MAX_AUTO_END_USERS_PER_ORG"))
+	if raw == "" {
+		return defaultMaxAutoEndUsersPerOrg
+	}
+	parsed, err := strconv.Atoi(raw)
+	if err != nil {
+		return defaultMaxAutoEndUsersPerOrg
+	}
+	return parsed
+}
+
+// enforceAutoEndUserCap prevents unbounded client-asserted end_user rows from being
+// auto-provisioned for an organization.
+func (p *PostgresRepository) enforceAutoEndUserCap(ctx context.Context, orgID string) error {
+	maxUsers := maxAutoEndUsersPerOrg()
+	if maxUsers < 0 {
+		return nil
+	}
+	if maxUsers == 0 {
+		return fmt.Errorf("automatic end_user provisioning is disabled for org %s", orgID)
+	}
+	var count int64
+	if err := p.pool.QueryRow(ctx, `SELECT COUNT(*) FROM end_users WHERE org_id = $1`, orgID).Scan(&count); err != nil {
+		return err
+	}
+	if count >= int64(maxUsers) {
+		return fmt.Errorf("auto-provisioned end_user cap (%d) reached for org %s", maxUsers, orgID)
+	}
+	return nil
+}
 
 func marshalStringMapJSON(m map[string]string) []byte {
 	if len(m) == 0 {
@@ -53,24 +91,6 @@ func scanEndUser(row rowScanner) (*domain.EndUser, error) {
 	eu.BudgetResetPeriod = domain.BudgetResetPeriod(period)
 	eu.Metadata = unmarshalStringMapJSON(rawMeta)
 	return &eu, nil
-}
-
-func (p *PostgresRepository) syncEndUserMem(eu *domain.EndUser) {
-	if p == nil || p.mem == nil || eu == nil {
-		return
-	}
-	p.mem.mu.Lock()
-	tupleKey := endUserTupleKey(eu.OrgID, eu.EndUserID)
-	if oldID, ok := p.mem.endUsersByTuple[tupleKey]; ok && oldID != eu.ID {
-		delete(p.mem.endUsers, oldID)
-	}
-	if existing, ok := p.mem.endUsers[eu.ID]; ok {
-		delete(p.mem.endUsersByTuple, endUserTupleKey(existing.OrgID, existing.EndUserID))
-	}
-	cp := eu.Clone()
-	p.mem.endUsers[cp.ID] = cp
-	p.mem.endUsersByTuple[tupleKey] = cp.ID
-	p.mem.mu.Unlock()
 }
 
 func (p *PostgresRepository) UpsertEndUser(ctx context.Context, eu *domain.EndUser) error {
@@ -126,7 +146,6 @@ func (p *PostgresRepository) UpsertEndUser(ctx context.Context, eu *domain.EndUs
 		}
 		return err
 	}
-	p.syncEndUserMem(eu)
 	return nil
 }
 
@@ -145,10 +164,12 @@ func (p *PostgresRepository) GetOrCreateEndUser(ctx context.Context, orgID, endU
 		orgID, endUserID,
 	))
 	if err == nil {
-		p.syncEndUserMem(eu)
 		return eu, nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
+	if err := p.enforceAutoEndUserCap(ctx, orgID); err != nil {
 		return nil, err
 	}
 
@@ -178,7 +199,6 @@ func (p *PostgresRepository) GetOrCreateEndUser(ctx context.Context, orgID, endU
 	if err != nil {
 		return nil, err
 	}
-	p.syncEndUserMem(eu)
 	return eu, nil
 }
 
@@ -193,7 +213,6 @@ func (p *PostgresRepository) GetEndUser(ctx context.Context, id string) (*domain
 		}
 		return nil, err
 	}
-	p.syncEndUserMem(eu)
 	return eu, nil
 }
 
@@ -211,7 +230,6 @@ func (p *PostgresRepository) GetEndUserByExternalID(ctx context.Context, orgID, 
 		}
 		return nil, err
 	}
-	p.syncEndUserMem(eu)
 	return eu, nil
 }
 

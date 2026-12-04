@@ -435,6 +435,7 @@ func (a *Adapter) ChatCompletion(ctx context.Context, dep *domain.Deployment, re
 	if groqResp.Usage.CompletionTokensDetails != nil && groqResp.Usage.CompletionTokensDetails.ReasoningTokens != nil {
 		usage.ReasoningTokens = *groqResp.Usage.CompletionTokensDetails.ReasoningTokens
 	}
+	usage, _ = domain.SanitizeTokenUsage(&usage)
 
 	return &domain.CanonicalChatResponse{
 		ID:                groqResp.Id,
@@ -555,6 +556,7 @@ func (a *Adapter) StreamChatCompletion(ctx context.Context, dep *domain.Deployme
 		}
 		return onChunk(&chunk)
 	})
+	*finalUsage, _ = domain.SanitizeTokenUsage(finalUsage)
 	return finalUsage, err
 }
 

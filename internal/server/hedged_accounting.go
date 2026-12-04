@@ -141,7 +141,7 @@ func (s *GatewayServer) persistAdditionalBillableAttempts(
 			item.attempt, item.costMicros,
 		)
 		if ctx != nil {
-			ev = enrichSpendEventFromContext(ctx, ev)
+			ev = s.enrichSpendEvent(ctx, ev)
 		}
 		if s.collector != nil {
 			s.collector.Record(observability.RequestObservation{
@@ -195,7 +195,7 @@ func (s *GatewayServer) recordLateHedgeUsage(ctx context.Context, ev router.Late
 		costMicros,
 	)
 	if ctx != nil {
-		spendEv = enrichSpendEventFromContext(ctx, spendEv)
+		spendEv = s.enrichSpendEvent(ctx, spendEv)
 	}
 	if s.collector != nil {
 		s.collector.Record(observability.RequestObservation{

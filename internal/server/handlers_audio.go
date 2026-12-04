@@ -138,7 +138,11 @@ func (s *GatewayServer) processAudioSTT(w http.ResponseWriter, r *http.Request, 
 	sttPrompt = guardedPrompt[0]
 
 	estTokens := ratelimit.EstimateAudioUploadTokens(model, header.Size, sttPrompt)
-	quotaCtx, _ := withRequestQuotaState(r.Context(), r, idCtx, "", nil, sttExt)
+	quotaCtx, _, qErr := withRequestQuotaState(r.Context(), r, idCtx, "", nil, sttExt)
+	if qErr != nil {
+		domain.WriteHTTPError(w, qErr)
+		return
+	}
 	r = r.WithContext(quotaCtx)
 	releaseQuota, err := s.acquireModalityBudgetWithHeaders(w, r.Context(), idCtx, model, estTokens, reqID, func(gm *domain.GlobalModel) (int64, bool) {
 		return finops.EstimateAudioSTTCostUpperBound(gm, header.Size)
@@ -170,36 +174,9 @@ func (s *GatewayServer) processAudioSTT(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
-	releaseQuota(estTokens, 0)
-	resp.Text, err = s.sanitizeGuardrailText(r.Context(), idCtx.OrgID, resp.Text)
-	if err != nil {
-		domain.WriteHTTPError(w, err)
-		return
-	}
-	if resp.Raw != nil {
-		updated, _, sanitizeErr := s.sanitizeGuardrailValue(r.Context(), idCtx.OrgID, resp.Raw)
-		if sanitizeErr != nil {
-			domain.WriteHTTPError(w, sanitizeErr)
-			return
-		}
-		resp.Raw = updated.(map[string]any)
-	}
-	if len(resp.Segments) > 0 {
-		updated, _, sanitizeErr := s.sanitizeGuardrailValue(r.Context(), idCtx.OrgID, resp.Segments)
-		if sanitizeErr != nil {
-			domain.WriteHTTPError(w, sanitizeErr)
-			return
-		}
-		resp.Segments = updated.([]any)
-	}
-	if len(resp.Words) > 0 {
-		updated, _, sanitizeErr := s.sanitizeGuardrailValue(r.Context(), idCtx.OrgID, resp.Words)
-		if sanitizeErr != nil {
-			domain.WriteHTTPError(w, sanitizeErr)
-			return
-		}
-		resp.Words = updated.([]any)
-	}
+	// Derive the winning deployment and authoritative STT cost immediately after
+	// upstream success so post-upstream output-guardrail rejections still settle the
+	// real observed spend instead of releasing the reservation for $0.
 	var gm *domain.GlobalModel
 	var depID, depName string
 	var pricingVer int
@@ -211,30 +188,8 @@ func (s *GatewayServer) processAudioSTT(w http.ResponseWriter, r *http.Request, 
 			pricingVer = gm.PricingVersion
 		}
 	}
-
 	costMicros := finops.CalculateAudioSTTCostMicros(gm, resp.DurationMs)
 	pricingStatus := domain.ResolvePricingStatus(gm)
-
-	s.collector.Record(observability.RequestObservation{
-		Provider:       string(meta.WinningDeployment.GlobalModel.Provider),
-		DeploymentID:   depID,
-		DeploymentName: depName,
-		Model:          model,
-		StatusCode:     http.StatusOK,
-		LatencyMs:      meta.LatencyMs,
-		RoutingMicros:  meta.RoutingMicros,
-		CostMicros:     costMicros,
-	})
-	logger.SetInferenceMeta(r.Context(), logger.InferenceMeta{
-		Model:      model,
-		Provider:   string(meta.WinningDeployment.GlobalModel.Provider),
-		CostMicros: costMicros,
-	})
-
-	w.Header().Set("X-Gateway-Provider", string(meta.WinningDeployment.GlobalModel.Provider))
-	w.Header().Set("X-Gateway-Cost-Micros", strconv.FormatInt(costMicros, 10))
-	w.Header().Set("X-Gateway-Pricing-Status", string(pricingStatus))
-	s.emitRoutingTelemetryAndDebugHeaders(w, r, meta)
 
 	var provenance string
 	resolvedModel := strings.TrimSpace(sttReq.ResolvedModel)
@@ -247,29 +202,101 @@ func (s *GatewayServer) processAudioSTT(w http.ResponseWriter, r *http.Request, 
 	if resolvedModel == "" {
 		resolvedModel = model
 	}
+	provider := domain.ProviderType("")
+	if gm != nil {
+		provider = gm.Provider
+	}
 
-	if !s.persistSpendEvent(w, r, domain.SpendEvent{
-		RequestID:               reqID,
-		TraceID:                 traceID,
-		OrgID:                   idCtx.OrgID,
-		TeamID:                  idCtx.TeamID,
-		UserID:                  idCtx.UserID,
-		VirtualKeyID:            idCtx.VirtualKeyID,
-		Endpoint:                r.URL.Path,
-		RequestedModel:          model,
-		ResolvedModel:           resolvedModel,
-		Provider:                meta.WinningDeployment.GlobalModel.Provider,
-		DeploymentID:            depID,
-		PricingVersion:          pricingVer,
-		PricingStatus:           pricingStatus,
-		PricingProvenanceSource: provenance,
-		CostMicros:              costMicros,
-		LatencyMs:               meta.LatencyMs,
-		StatusCode:              http.StatusOK,
-		Modality:                domain.ModalityAudioSTT,
-		ModalityUnits:           map[string]any{"duration_ms": resp.DurationMs},
-		CreatedAt:               time.Now().UTC(),
-	}) {
+	settled := false
+	settleSTT := func(statusCode int) bool {
+		if settled {
+			return true
+		}
+		settled = true
+		releaseQuota(estTokens, costMicros)
+		return s.persistSpendEvent(w, r, domain.SpendEvent{
+			RequestID:               reqID,
+			TraceID:                 traceID,
+			OrgID:                   idCtx.OrgID,
+			TeamID:                  idCtx.TeamID,
+			UserID:                  idCtx.UserID,
+			VirtualKeyID:            idCtx.VirtualKeyID,
+			Endpoint:                r.URL.Path,
+			RequestedModel:          model,
+			ResolvedModel:           resolvedModel,
+			Provider:                provider,
+			DeploymentID:            depID,
+			PricingVersion:          pricingVer,
+			PricingStatus:           pricingStatus,
+			PricingProvenanceSource: provenance,
+			CostMicros:              costMicros,
+			LatencyMs:               meta.LatencyMs,
+			StatusCode:              statusCode,
+			Modality:                domain.ModalityAudioSTT,
+			ModalityUnits:           map[string]any{"duration_ms": resp.DurationMs},
+			CreatedAt:               time.Now().UTC(),
+		})
+	}
+
+	resp.Text, err = s.sanitizeGuardrailText(r.Context(), idCtx.OrgID, resp.Text)
+	if err != nil {
+		settleSTT(modalityResponseStatus(err))
+		domain.WriteHTTPError(w, err)
+		return
+	}
+	if resp.Raw != nil {
+		updated, _, sanitizeErr := s.sanitizeGuardrailValue(r.Context(), idCtx.OrgID, resp.Raw)
+		if sanitizeErr != nil {
+			settleSTT(modalityResponseStatus(sanitizeErr))
+			domain.WriteHTTPError(w, sanitizeErr)
+			return
+		}
+		resp.Raw = updated.(map[string]any)
+	}
+	if len(resp.Segments) > 0 {
+		updated, _, sanitizeErr := s.sanitizeGuardrailValue(r.Context(), idCtx.OrgID, resp.Segments)
+		if sanitizeErr != nil {
+			settleSTT(modalityResponseStatus(sanitizeErr))
+			domain.WriteHTTPError(w, sanitizeErr)
+			return
+		}
+		resp.Segments = updated.([]any)
+	}
+	if len(resp.Words) > 0 {
+		updated, _, sanitizeErr := s.sanitizeGuardrailValue(r.Context(), idCtx.OrgID, resp.Words)
+		if sanitizeErr != nil {
+			settleSTT(modalityResponseStatus(sanitizeErr))
+			domain.WriteHTTPError(w, sanitizeErr)
+			return
+		}
+		resp.Words = updated.([]any)
+	}
+
+	var latencyMs int64
+	if meta != nil {
+		latencyMs = meta.LatencyMs
+	}
+	s.collector.Record(observability.RequestObservation{
+		Provider:       string(provider),
+		DeploymentID:   depID,
+		DeploymentName: depName,
+		Model:          model,
+		StatusCode:     http.StatusOK,
+		LatencyMs:      latencyMs,
+		CostMicros:     costMicros,
+	})
+	logger.SetInferenceMeta(r.Context(), logger.InferenceMeta{
+		Model:      model,
+		Provider:   string(provider),
+		CostMicros: costMicros,
+	})
+
+	w.Header().Set("X-Gateway-Provider", string(provider))
+	w.Header().Set("X-Gateway-Cost-Micros", strconv.FormatInt(costMicros, 10))
+	w.Header().Set("X-Gateway-Pricing-Status", string(pricingStatus))
+	s.emitRoutingTelemetryAndDebugHeaders(w, r, meta)
+
+	if !settleSTT(http.StatusOK) {
 		return
 	}
 	if sttReq.ResponseFormat == "text" {
@@ -354,7 +381,11 @@ func (s *GatewayServer) handleAudioSpeech(w http.ResponseWriter, r *http.Request
 	}
 	raw.Input = guardedInput[0]
 
-	quotaCtx, _ := withRequestQuotaState(r.Context(), r, idCtx, "", nil, raw.GoRouteExtensions)
+	quotaCtx, _, qErr := withRequestQuotaState(r.Context(), r, idCtx, "", nil, raw.GoRouteExtensions)
+	if qErr != nil {
+		domain.WriteHTTPError(w, qErr)
+		return
+	}
 	r = r.WithContext(quotaCtx)
 	// TTS quota follows the target model's text token profile.
 	estTokens := ratelimit.EstimateTextTokens(raw.Input, ratelimit.ResolveTokenizerProfile(raw.Model))
@@ -463,7 +494,7 @@ func (s *GatewayServer) handleAudioSpeech(w http.ResponseWriter, r *http.Request
 		}
 		spendCtx, spendCancel := context.WithTimeout(context.WithoutCancel(r.Context()), 2*time.Second)
 		defer spendCancel()
-		if spendErr := s.spendWorker.Record(spendCtx, enrichSpendEventFromContext(r.Context(), domain.SpendEvent{
+		if spendErr := s.spendWorker.Record(spendCtx, s.enrichSpendEvent(r.Context(), domain.SpendEvent{
 			RequestID:               reqID,
 			TraceID:                 traceID,
 			OrgID:                   idCtx.OrgID,

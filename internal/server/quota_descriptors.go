@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -13,6 +15,20 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 )
+
+const defaultMaxSessionsPerKey = 64
+
+func maxSessionsPerKey() int {
+	raw := strings.TrimSpace(os.Getenv("GATEWAY_RATE_LIMIT_MAX_SESSIONS_PER_KEY"))
+	if raw == "" {
+		return defaultMaxSessionsPerKey
+	}
+	parsed, err := strconv.Atoi(raw)
+	if err != nil || parsed <= 0 {
+		return defaultMaxSessionsPerKey
+	}
+	return parsed
+}
 
 type requestQuotaStateContextKey struct{}
 
@@ -70,8 +86,38 @@ func extractMetadataTagParts(md map[string]string, explicit []string, candidates
 	return explicit, candidates
 }
 
+const maxQuotaAttributeLen = 128
+
+func validateQuotaAttribute(name, value string) error {
+	if value == "" {
+		return nil
+	}
+	if len(value) > maxQuotaAttributeLen {
+		return &domain.GatewayError{
+			StatusCode: http.StatusBadRequest,
+			Type:       domain.ErrorTypeInvalidRequest,
+			Code:       "invalid_" + name,
+			Message:    fmt.Sprintf("%s exceeds maximum length of %d bytes", name, maxQuotaAttributeLen),
+		}
+	}
+	for _, r := range value {
+		if r < 0x20 || r == 0x7f {
+			return &domain.GatewayError{
+				StatusCode: http.StatusBadRequest,
+				Type:       domain.ErrorTypeInvalidRequest,
+				Code:       "invalid_" + name,
+				Message:    fmt.Sprintf("%s contains control characters", name),
+			}
+		}
+	}
+	return nil
+}
+
 // withRequestQuotaState extracts end-user, tag, and session quota attributes from the
 // request headers, identity context, and parsed request payload, attaching them to ctx.
+// Client-asserted end_user and X-Gateway-Session-Id values are length- and
+// control-character-validated so unbounded values cannot poison spend batches or
+// bypass per-entity caps.
 func withRequestQuotaState(
 	ctx context.Context,
 	r *http.Request,
@@ -79,7 +125,7 @@ func withRequestQuotaState(
 	bodyUser string,
 	bodyMetadata map[string]string,
 	ext *domain.GoRouteExtensions,
-) (context.Context, *requestQuotaState) {
+) (context.Context, *requestQuotaState, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -101,6 +147,12 @@ func withRequestQuotaState(
 			state.Tags = appendCSVQuotaTags(state.Tags, raw)
 		}
 	}
+	if err := validateQuotaAttribute("end_user_id", state.EndUserID); err != nil {
+		return ctx, nil, err
+	}
+	if err := validateQuotaAttribute("session_id", state.SessionID); err != nil {
+		return ctx, nil, err
+	}
 	if id != nil {
 		state.Tags = appendUniqueQuotaStr(state.Tags, id.KeyTags...)
 	}
@@ -109,7 +161,7 @@ func withRequestQuotaState(
 	if id != nil {
 		state.Tags, state.TagCandidates = extractMetadataTagParts(id.KeyMetadata, state.Tags, state.TagCandidates)
 	}
-	return context.WithValue(ctx, requestQuotaStateContextKey{}, state), state
+	return context.WithValue(ctx, requestQuotaStateContextKey{}, state), state, nil
 }
 
 func requestQuotaStateFromContext(ctx context.Context) *requestQuotaState {
@@ -228,6 +280,47 @@ func matchesQuotaModelPattern(pattern, requestedModel string) bool {
 	return false
 }
 
+// quotaModelCandidates resolves the caller-visible alias to the canonical
+// GlobalModel names/IDs of its active routed deployments so model-scoped quota
+// policies match the actual model that will be invoked.
+func (s *GatewayServer) quotaModelCandidates(ctx context.Context, orgID, model string) []string {
+	candidates := appendUniqueQuotaStr(nil, model)
+	if s == nil || s.repo == nil || orgID == "" {
+		return candidates
+	}
+	mg, err := s.repo.GetModelGroupByAlias(ctx, orgID, model)
+	if err != nil || mg == nil {
+		return candidates
+	}
+	deps, err := s.repo.ListDeploymentsByGroup(ctx, mg.ID)
+	if err != nil {
+		return candidates
+	}
+	for _, dep := range deps {
+		if dep == nil || dep.Status == domain.DeploymentStatusDisabled {
+			continue
+		}
+		gm := dep.GlobalModel
+		if gm == nil && dep.GlobalModelID != "" {
+			gm, _ = s.repo.GetGlobalModel(ctx, dep.GlobalModelID)
+		}
+		if gm == nil {
+			continue
+		}
+		candidates = appendUniqueQuotaStr(candidates, gm.ModelName, gm.ID)
+	}
+	return candidates
+}
+
+func matchesQuotaModelCandidates(pattern string, candidates []string) bool {
+	for _, candidate := range candidates {
+		if matchesQuotaModelPattern(pattern, candidate) {
+			return true
+		}
+	}
+	return false
+}
+
 // buildExtendedQuotaDescriptors builds descriptors not covered by the legacy 4-scope
 // limiter: team_member, project, end_user, tag, model_access_group, agent_session,
 // active QuotaPolicy entries (including per-model ITPM/OTPM/TPD/RPM/TPM/concurrency/budget
@@ -276,6 +369,11 @@ func (s *GatewayServer) buildExtendedQuotaDescriptors(ctx context.Context, effID
 	}
 
 	if state != nil && state.SessionID != "" {
+		if s.limiter != nil {
+			if err := s.limiter.RegisterSession(ctx, effID.OrgID, effID.VirtualKeyID, state.SessionID, maxSessionsPerKey(), 24*time.Hour); err != nil {
+				return nil, err
+			}
+		}
 		maxIter := minPositiveInt(effID.KeyMaxIterations, effID.TeamMaxIterations, effID.OrgMaxIterations)
 		maxSessBudget := minPositiveInt64(effID.KeyMaxBudgetPerSessionMicros, effID.TeamMaxBudgetPerSessionMicros, effID.OrgMaxBudgetPerSessionMicros)
 		ttlSec := 0
@@ -304,6 +402,7 @@ func (s *GatewayServer) buildExtendedQuotaDescriptors(ctx context.Context, effID
 	if s == nil || s.repo == nil || effID.OrgID == "" {
 		return mergeExtendedDescriptors(out), nil
 	}
+	modelCandidates := s.quotaModelCandidates(ctx, effID.OrgID, model)
 
 	// EndUser auto-create / lookup strictly scoped by (org_id, end_user_id) via L1 cache when available.
 	if state != nil && state.EndUserID != "" {
@@ -328,7 +427,7 @@ func (s *GatewayServer) buildExtendedQuotaDescriptors(ctx context.Context, effID
 					Message:    fmt.Sprintf("End user %q is blocked", eu.EndUserID),
 				}
 			}
-			if len(eu.AllowedModels) > 0 && !matchesQuotaModelList(eu.AllowedModels, model) {
+			if len(eu.AllowedModels) > 0 && !matchesQuotaModelListCandidates(eu.AllowedModels, modelCandidates) {
 				return nil, &domain.GatewayError{
 					StatusCode: http.StatusForbidden,
 					Type:       domain.ErrorTypePermission,
@@ -367,7 +466,7 @@ func (s *GatewayServer) buildExtendedQuotaDescriptors(ctx context.Context, effID
 				continue
 			}
 			state.Tags = appendUniqueQuotaStr(state.Tags, t.Tag)
-			if len(t.AllowedModels) > 0 && !matchesQuotaModelList(t.AllowedModels, model) {
+			if len(t.AllowedModels) > 0 && !matchesQuotaModelListCandidates(t.AllowedModels, modelCandidates) {
 				return nil, &domain.GatewayError{
 					StatusCode: http.StatusForbidden,
 					Type:       domain.ErrorTypePermission,
@@ -424,7 +523,7 @@ func (s *GatewayServer) buildExtendedQuotaDescriptors(ctx context.Context, effID
 		if qp == nil || !qp.IsActive {
 			continue
 		}
-		if !matchesQuotaModelPattern(qp.ModelPattern, model) {
+		if !matchesQuotaModelCandidates(qp.ModelPattern, modelCandidates) {
 			continue
 		}
 		desc := qp.ToDescriptor()
@@ -475,6 +574,15 @@ func (s *GatewayServer) buildExtendedQuotaDescriptors(ctx context.Context, effID
 func matchesQuotaModelList(allowed []string, model string) bool {
 	for _, pat := range allowed {
 		if matchesQuotaModelPattern(pat, model) {
+			return true
+		}
+	}
+	return false
+}
+
+func matchesQuotaModelListCandidates(allowed []string, candidates []string) bool {
+	for _, pat := range allowed {
+		if matchesQuotaModelCandidates(pat, candidates) {
 			return true
 		}
 	}

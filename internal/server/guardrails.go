@@ -190,7 +190,7 @@ func (s *GatewayServer) evaluateChatInputGuardrails(
 			setGuardrailActionHeader(w, action)
 		}
 		if s.repo != nil && prc.OrgID != "" {
-			_ = s.repo.RecordAuditLog(ctx, &domain.AuditLog{
+			logAuditPersistenceError(ctx, s.repo.RecordAuditLog(ctx, &domain.AuditLog{
 				OrgID:      prc.OrgID,
 				ActorID:    prc.VirtualKeyID,
 				Action:     "guardrail.triggered",
@@ -206,7 +206,7 @@ func (s *GatewayServer) evaluateChatInputGuardrails(
 					"",
 					out.Violations,
 				),
-			})
+			}))
 		}
 	}
 	if err != nil {
@@ -252,7 +252,7 @@ func (s *GatewayServer) evaluateOrchestratorToolTurnGuardrails(
 			action = domain.GuardrailActionBlock
 		}
 		if s.repo != nil && prc.OrgID != "" {
-			_ = s.repo.RecordAuditLog(ctx, &domain.AuditLog{
+			logAuditPersistenceError(ctx, s.repo.RecordAuditLog(ctx, &domain.AuditLog{
 				OrgID:      prc.OrgID,
 				ActorID:    prc.VirtualKeyID,
 				Action:     "guardrail.triggered",
@@ -268,7 +268,7 @@ func (s *GatewayServer) evaluateOrchestratorToolTurnGuardrails(
 					"",
 					out.Violations,
 				),
-			})
+			}))
 		}
 	}
 	if err != nil {
@@ -312,7 +312,7 @@ func (s *GatewayServer) evaluateChatOutputGuardrails(
 				setGuardrailActionHeader(w, action)
 			}
 			if s.repo != nil && prc.OrgID != "" && (err != nil || len(out.Violations) > 0) {
-				_ = s.repo.RecordAuditLog(ctx, &domain.AuditLog{
+				logAuditPersistenceError(ctx, s.repo.RecordAuditLog(ctx, &domain.AuditLog{
 					OrgID:      prc.OrgID,
 					ActorID:    prc.VirtualKeyID,
 					Action:     "guardrail.triggered",
@@ -328,7 +328,7 @@ func (s *GatewayServer) evaluateChatOutputGuardrails(
 						"",
 						out.Violations,
 					),
-				})
+				}))
 			}
 		}
 	}
@@ -809,7 +809,7 @@ func (ss *streamGuardrailSession) recordStreamPipelineAudit(
 		}
 		violations = fresh
 	}
-	_ = ss.server.repo.RecordAuditLog(ctx, &domain.AuditLog{
+	logAuditPersistenceError(ctx, ss.server.repo.RecordAuditLog(ctx, &domain.AuditLog{
 		OrgID:      ss.prc.OrgID,
 		ActorID:    ss.prc.VirtualKeyID,
 		Action:     "guardrail.triggered",
@@ -825,7 +825,7 @@ func (ss *streamGuardrailSession) recordStreamPipelineAudit(
 			"",
 			violations,
 		),
-	})
+	}))
 }
 
 func computeStreamPipelineEmitEnd(buf string, overlapBytes, maxBufBytes int) int {

@@ -2,13 +2,13 @@ package server
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -25,6 +25,7 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/logger"
 	"github.com/goroute-ai/ai-gateway-go/internal/ratelimit"
 	"github.com/goroute-ai/ai-gateway-go/internal/router"
+	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 )
 
 const maxBatchJSONLRecordBytes = 4 << 20
@@ -165,6 +166,8 @@ func (s *GatewayServer) handleCreateBatch(w http.ResponseWriter, r *http.Request
 		ID:                 batchID,
 		OrgID:              idCtx.OrgID,
 		TeamID:             idCtx.TeamID,
+		VirtualKeyID:       idCtx.VirtualKeyID,
+		UserID:             idCtx.UserID,
 		InputFileID:        inputFile.ID,
 		Endpoint:           payload.Endpoint,
 		Status:             "validating",
@@ -203,14 +206,27 @@ func (s *GatewayServer) handleCreateBatch(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	// Launch background processor only after snapshotting the initial batch response
-	// so background field mutations cannot race with JSON serialization.
+	// Persist the batch in validating state, then nudge the durable local worker
+	// pool. The database claim/poll path recovers the job on any replica even if
+	// this replica dies before processing it.
 	quotaHeaders := cloneBatchRoutingHeaders(r.Header)
 	batchCtx := context.Background()
 	if idCtx != nil {
 		batchCtx = auth.WithIdentity(batchCtx, idCtx)
 	}
-	go s.processBatchAsync(batchCtx, idCtx, batch, inputFile, releaseBudget, quotaHeaders)
+	job := batchJobOverride{
+		idCtx:         idCtx,
+		inputFile:     inputFile,
+		releaseBudget: releaseBudget,
+		quotaHeaders:  quotaHeaders,
+	}
+	if s.batchPool != nil && s.cfg != nil && s.cfg.Batch.DurableWorkers {
+		s.batchPool.registerOverride(batch.ID, job)
+		s.batchPool.Nudge()
+	} else {
+		job.local = true
+		go s.runLocalBatchJob(batchCtx, batch, job)
+	}
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
@@ -291,8 +307,17 @@ func (s *GatewayServer) handleCancelBatch(w http.ResponseWriter, r *http.Request
 	}
 
 	batchID := chi.URLParam(r, "batch_id")
-	b, err := s.repo.GetBatch(r.Context(), idCtx.OrgID, batchID)
-	if err != nil || b == nil {
+	b, err := s.repo.CancelBatchIfNonTerminal(r.Context(), idCtx.OrgID, batchID)
+	if err != nil {
+		if errors.Is(err, storage.ErrBatchAlreadyTerminal) {
+			domain.WriteHTTPError(w, &domain.GatewayError{
+				StatusCode: http.StatusConflict,
+				Type:       domain.ErrorTypeInvalidRequest,
+				Code:       "batch_already_terminal",
+				Message:    "Batch has already reached a terminal status and cannot be cancelled",
+			})
+			return
+		}
 		domain.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotFound,
 			Type:       domain.ErrorTypeNotFound,
@@ -302,13 +327,6 @@ func (s *GatewayServer) handleCancelBatch(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	now := time.Now().UTC()
-	b.Status = "cancelled"
-	b.CompletedAt = &now
-	if err := s.repo.UpdateBatchStatus(r.Context(), batchID, "cancelled", "", b.RequestCounts, &now); err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusInternalServerError, Type: domain.ErrorTypeServer, Code: "batch_update_failed", Message: "Failed to persist batch cancellation"})
-		return
-	}
 	if s.limiter != nil {
 		if relErr := s.limiter.ReleaseBatchEnqueuedTokens(r.Context(), idCtx, b.ID); relErr != nil {
 			logger.Warn("Failed to release batch enqueued token hold on cancel", "batch_id", b.ID, "error", relErr.Error())
@@ -544,74 +562,165 @@ func (s *GatewayServer) acquireBatchItemQuota(ctx context.Context, id *domain.Id
 	}, nil
 }
 
-func (s *GatewayServer) processBatchAsync(
-	ctx context.Context,
-	idCtx *domain.IdentityContext,
-	batch *domain.CanonicalBatch,
-	inputFile *domain.CanonicalFile,
-	releaseBudget func(actualTokens int, overrideCostMicros int64),
-	quotaHeaders http.Header,
-) {
+func (s *GatewayServer) runLocalBatchJob(ctx context.Context, batch *domain.CanonicalBatch, job batchJobOverride) {
+	defer func() {
+		if r := recover(); r != nil {
+			if s.batchPool != nil {
+				s.batchPool.panics.Add(1)
+			}
+			logger.Error("Batch worker panic recovered", "batch_id", batch.ID, "panic", r)
+			now := time.Now().UTC()
+			_ = s.repo.UpdateBatchStatus(context.Background(), batch.ID, "failed", "", batch.RequestCounts, &now)
+		}
+	}()
+	_ = s.repo.UpdateBatchStatus(ctx, batch.ID, "in_progress", "", batch.RequestCounts, nil)
+	s.processBatchJob(ctx, batch, job, true)
+}
+
+// processBatchJob executes one claimed batch, streaming JSONL output to a
+// per-attempt temporary file and atomically renaming it on success. It never
+// buffers the full output in memory.
+func (s *GatewayServer) processBatchJob(ctx context.Context, batch *domain.CanonicalBatch, job batchJobOverride, local bool) {
+	idCtx := job.idCtx
+	if idCtx == nil {
+		idCtx = &domain.IdentityContext{
+			OrgID:        batch.OrgID,
+			TeamID:       batch.TeamID,
+			VirtualKeyID: batch.VirtualKeyID,
+			UserID:       batch.UserID,
+		}
+	}
+	if job.releaseBudget == nil && batch.ReservedCostMicros > 0 {
+		finishedAt := time.Now().UTC()
+		_ = s.finalizeBatchJob(batch, local, "failed", "", "", batch.RequestCounts, "batch budget settlement context unavailable after replica restart", &finishedAt)
+		return
+	}
+	inputFile := job.inputFile
+	if inputFile == nil {
+		fetched, err := s.repo.GetFile(ctx, batch.OrgID, batch.InputFileID)
+		if err != nil || fetched == nil {
+			finishedAt := time.Now().UTC()
+			_ = s.finalizeBatchJob(batch, local, "failed", "", "", batch.RequestCounts, "batch input file is no longer available", &finishedAt)
+			return
+		}
+		inputFile = fetched
+	}
+	quotaHeaders := job.quotaHeaders
+	if quotaHeaders == nil {
+		quotaHeaders = make(http.Header)
+	}
+	leaseTTL := 60 * time.Second
+	maxOutputBytes := int64(128 << 20)
+	if s.cfg != nil {
+		if s.cfg.Batch.LeaseDuration > 0 {
+			leaseTTL = s.cfg.Batch.LeaseDuration
+		}
+		if s.cfg.Batch.MaxOutputBytes > 0 {
+			maxOutputBytes = s.cfg.Batch.MaxOutputBytes
+		}
+	}
+	maxOutputBytes = min(maxOutputBytes, maxBatchOutputBytes)
+	workerID := batch.LeaseOwner
+	if workerID == "" {
+		workerID = "local-batch-worker"
+	}
 	totalActualTokens := 0
 	totalCostMicros := int64(0)
 	defer func() {
 		if s.limiter != nil {
 			_ = s.limiter.ReleaseBatchEnqueuedTokens(context.Background(), idCtx, batch.ID)
 		}
-		if releaseBudget != nil {
+		if job.releaseBudget != nil {
 			if s.spendWorker != nil {
-				releaseBudget(-1, -1)
+				job.releaseBudget(-1, -1)
 			} else if totalActualTokens > 0 || totalCostMicros > 0 {
-				releaseBudget(totalActualTokens, totalCostMicros)
+				job.releaseBudget(totalActualTokens, totalCostMicros)
 			} else {
-				releaseBudget(-1, -1)
+				job.releaseBudget(-1, -1)
 			}
 		}
 	}()
 
 	now := time.Now().UTC()
-	_ = s.repo.UpdateBatchStatus(ctx, batch.ID, "in_progress", "", batch.RequestCounts, nil)
-
 	if batch.CompletionWindow == "24h" && !batch.CreatedAt.IsZero() && now.Sub(batch.CreatedAt) > 24*time.Hour {
-		_ = s.repo.UpdateBatchStatus(ctx, batch.ID, "expired", "", batch.RequestCounts, &now)
+		_ = s.finalizeBatchJob(batch, local, "expired", "", "", batch.RequestCounts, "batch completion window expired", &now)
 		return
 	}
 
 	diskFile, err := os.Open(inputFile.StoragePath)
 	if err != nil {
-		_ = s.repo.UpdateBatchStatus(ctx, batch.ID, "failed", "", batch.RequestCounts, &now)
+		_ = s.finalizeBatchJob(batch, local, "failed", "", "", batch.RequestCounts, "failed to open batch input file", &now)
 		return
 	}
 	defer diskFile.Close()
 
-	outBuf := &bytes.Buffer{}
+	tmp, err := os.CreateTemp(s.fileStorageDir(), ".batch-output-*")
+	if err != nil {
+		_ = s.finalizeBatchJob(batch, local, "failed", "", "", batch.RequestCounts, "failed to create batch output staging file", &now)
+		return
+	}
+	tmpPath := tmp.Name()
+	_ = tmp.Chmod(0600)
+	defer func() {
+		if tmpPath != "" {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	out := &batchOutputWriter{w: bufio.NewWriterSize(tmp, 64*1024), maxBytes: maxOutputBytes}
+
 	scanner := bufio.NewScanner(diskFile)
 	scanner.Buffer(make([]byte, 64*1024), maxBatchJSONLRecordBytes)
 	counts := domain.BatchCounts{}
-	outputOverflow := false
+	checkpoint := int64(0)
+	abortReason := ""
 	var spendPersistErr error
 	appendOutput := func(line []byte) bool {
-		if outBuf.Len()+len(line)+1 > maxBatchOutputBytes {
-			outputOverflow = true
+		if err := out.Append(line); err != nil {
+			if errors.Is(err, errBatchOutputLimit) {
+				abortReason = "output_limit"
+			} else {
+				abortReason = "output_write"
+			}
 			return false
 		}
-		_, _ = outBuf.Write(line)
-		_ = outBuf.WriteByte('\n')
 		return true
 	}
+	cancelled := false
 
 	for scanner.Scan() {
+		if ctx.Err() != nil {
+			abortReason = "shutdown"
+			break
+		}
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" {
 			continue
 		}
-
-		// 1. Check if batch has been cancelled
-		currBatch, getErr := s.repo.GetBatch(ctx, batch.OrgID, batch.ID)
-		if getErr == nil && currBatch != nil && currBatch.Status == "cancelled" {
-			logger.Info("Batch processing aborted due to cancellation", "batch_id", batch.ID)
+		if batch.CompletionWindow == "24h" && !batch.CreatedAt.IsZero() && time.Now().UTC().Sub(batch.CreatedAt) > 24*time.Hour {
+			finishedAt := time.Now().UTC()
+			_ = s.finalizeBatchJob(batch, local, "expired", "", "", counts, "batch completion window expired", &finishedAt)
 			return
 		}
+		if local {
+			cur, getErr := s.repo.GetBatch(ctx, batch.OrgID, batch.ID)
+			if getErr != nil || cur == nil || cur.Status != "in_progress" {
+				cancelled = true
+				abortReason = "cancelled"
+				break
+			}
+		} else {
+			ok, renewErr := s.repo.RenewBatchJobLease(ctx, batch.ID, workerID, leaseTTL, checkpoint)
+			if renewErr != nil {
+				logger.WarnContext(ctx, "Batch lease renewal failed", "batch_id", batch.ID, "error", renewErr.Error())
+				abortReason = "lease_lost"
+				break
+			}
+			if !ok {
+				abortReason = "cancelled"
+				break
+			}
+		}
+		checkpoint++
 
 		counts.Total++
 
@@ -715,7 +824,19 @@ func (s *GatewayServer) processBatchAsync(
 			continue
 		}
 
-		itemCtx, quotaState := withRequestQuotaState(ctx, itemReq, idCtx, item.Body.User, item.Body.Metadata, item.Body.GoRouteExtensions)
+		itemCtx, quotaState, quotaStateErr := withRequestQuotaState(ctx, itemReq, idCtx, item.Body.User, item.Body.Metadata, item.Body.GoRouteExtensions)
+		if quotaStateErr != nil {
+			counts.Failed++
+			status, code := http.StatusBadRequest, "invalid_quota_attribute"
+			var gwErr *domain.GatewayError
+			if errors.As(quotaStateErr, &gwErr) {
+				status, code = gwErr.StatusCode, gwErr.Code
+			}
+			if !appendOutput(marshalBatchErrorEntry(item.CustomID, status, code, quotaStateErr.Error())) {
+				break
+			}
+			continue
+		}
 		itemRequestID := "batch_item_" + uuid.NewString()
 		item.Body.RequestID = itemRequestID
 		prc.RequestID = itemRequestID
@@ -733,7 +854,7 @@ func (s *GatewayServer) processBatchAsync(
 			continue
 		}
 
-		spendRequestID := batch.ID + "_" + item.CustomID
+		spendRequestID := "bt_" + uuid.NewSHA1(uuid.NameSpaceOID, []byte(batch.ID+"\x00"+item.CustomID)).String()
 		quotaState.SettlementRequestID = spendRequestID
 		resp, meta, err := s.executeBatchItemChat(itemCtx, ctx, idCtx, prc, &item.Body)
 		if err != nil {
@@ -783,7 +904,7 @@ func (s *GatewayServer) processBatchAsync(
 				if gm != nil {
 					batchProvenance = gm.PricingProvenanceSource
 				}
-				spendPersistErr = s.spendWorker.Record(itemCtx, enrichSpendEventFromContext(itemCtx, domain.SpendEvent{
+				spendPersistErr = s.spendWorker.Record(itemCtx, s.enrichSpendEvent(itemCtx, domain.SpendEvent{
 					ID:                      "sp_" + uuid.NewString(),
 					RequestID:               spendRequestID,
 					OrgID:                   idCtx.OrgID,
@@ -844,64 +965,100 @@ func (s *GatewayServer) processBatchAsync(
 			}
 		}
 	}
-	if scanner.Err() != nil || outputOverflow || spendPersistErr != nil {
-		finishedAt := time.Now().UTC()
-		message := "batch input contains a JSONL record larger than the supported limit"
+
+	finishedAt := time.Now().UTC()
+	if abortReason == "cancelled" || abortReason == "shutdown" || abortReason == "lease_lost" {
+		if !cancelled && abortReason == "lease_lost" && !local {
+			// Another replica owns the lease; do not overwrite its state.
+			logger.Info("Batch job lease lost during processing", "batch_id", batch.ID)
+		}
+		return
+	}
+	if abortReason == "output_limit" {
+		message := fmt.Sprintf("batch output exceeds the configured limit of %d bytes", maxOutputBytes)
+		_ = s.finalizeBatchJob(batch, local, "failed", "", "", counts, message, &finishedAt)
+		logger.Error("Batch output limit exceeded", "batch_id", batch.ID, "limit_bytes", maxOutputBytes)
+		return
+	}
+	if abortReason == "output_write" {
+		_ = s.finalizeBatchJob(batch, local, "failed", "", "", counts, "failed to persist batch output", &finishedAt)
+		return
+	}
+	if scanner.Err() != nil || spendPersistErr != nil {
+		message := "failed to scan batch input"
 		if scanner.Err() != nil {
 			message = "failed to scan batch input: " + scanner.Err().Error()
 		} else if spendPersistErr != nil {
 			message = "failed to persist spend event: " + spendPersistErr.Error()
 		}
-		_ = s.repo.UpdateBatchStatus(ctx, batch.ID, "failed", "", counts, &finishedAt)
+		_ = s.finalizeBatchJob(batch, local, "failed", "", "", counts, message, &finishedAt)
 		logger.Error("Batch processing failed", "batch_id", batch.ID, "error", message)
 		return
 	}
 
-	// Create Output File
-	outBytes := outBuf.Bytes()
-	outHasher := sha256.New()
-	outHasher.Write(outBytes)
-	outSHA := hex.EncodeToString(outHasher.Sum(nil))
+	if err := out.Flush(); err != nil {
+		_ = s.finalizeBatchJob(batch, local, "failed", "", "", counts, "failed to flush batch output", &finishedAt)
+		return
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = s.finalizeBatchJob(batch, local, "failed", "", "", counts, "failed to sync batch output", &finishedAt)
+		return
+	}
+	if err := tmp.Close(); err != nil {
+		_ = s.finalizeBatchJob(batch, local, "failed", "", "", counts, "failed to close batch output", &finishedAt)
+		return
+	}
 
 	outID := "file-" + uuid.NewString()
-	outPath := filepath.Join(s.fileStorageDir(), outID)
-	if err := os.WriteFile(outPath, outBytes, 0600); err != nil {
-		finishedAt := time.Now().UTC()
-		_ = s.repo.UpdateBatchStatus(ctx, batch.ID, "failed", "", counts, &finishedAt)
-		logger.Error("Failed to persist batch output", "batch_id", batch.ID, "error", err)
+	finalPath := filepath.Join(s.fileStorageDir(), outID)
+	if err := os.Rename(tmpPath, finalPath); err != nil {
+		_ = s.finalizeBatchJob(batch, local, "failed", "", "", counts, "failed to stage batch output", &finishedAt)
 		return
+	}
+	tmpPath = ""
+
+	if local {
+		cur, getErr := s.repo.GetBatch(context.Background(), batch.OrgID, batch.ID)
+		if getErr != nil || cur == nil || cur.Status != "in_progress" {
+			_ = os.Remove(finalPath)
+			return
+		}
+	} else {
+		ok, renewErr := s.repo.RenewBatchJobLease(context.Background(), batch.ID, workerID, leaseTTL, checkpoint)
+		if renewErr != nil || !ok {
+			_ = os.Remove(finalPath)
+			return
+		}
 	}
 
 	outFile := &domain.CanonicalFile{
 		ID:            outID,
 		OrgID:         batch.OrgID,
 		TeamID:        batch.TeamID,
-		Bytes:         int64(len(outBytes)),
+		Bytes:         out.bytesWritten,
 		CreatedAt:     time.Now().UTC(),
 		Filename:      batch.ID + "_output.jsonl",
 		Purpose:       "batch_output",
 		Status:        "processed",
-		ContentSHA256: outSHA,
-		StoragePath:   outPath,
+		ContentSHA256: out.SHA256(),
+		StoragePath:   finalPath,
 	}
-	if err := s.repo.CreateFile(ctx, outFile); err != nil {
-		_ = os.Remove(outPath)
-		finishedAt := time.Now().UTC()
-		_ = s.repo.UpdateBatchStatus(ctx, batch.ID, "failed", "", counts, &finishedAt)
+	if err := s.repo.CreateFile(context.Background(), outFile); err != nil {
+		_ = os.Remove(finalPath)
+		_ = s.finalizeBatchJob(batch, local, "failed", "", "", counts, "failed to persist batch output metadata", &finishedAt)
 		logger.Error("Failed to persist batch output metadata", "batch_id", batch.ID, "error", err)
 		return
 	}
 
-	finishedAt := time.Now().UTC()
-	if cur, curErr := s.repo.GetBatch(ctx, batch.OrgID, batch.ID); curErr == nil && cur != nil && cur.Status == "cancelled" {
-		_ = os.Remove(outPath)
-		return
-	}
-	batch.Status = "completed"
-	batch.OutputFileID = outID
-	batch.RequestCounts = counts
-	batch.CompletedAt = &finishedAt
-	if err := s.repo.UpdateBatchStatus(ctx, batch.ID, "completed", outID, counts, &finishedAt); err != nil {
+	if err := s.finalizeBatchJob(batch, local, "completed", outID, "", counts, "", &finishedAt); err != nil {
+		// A late cancel or lease takeover must not leave an orphaned files row
+		// or an unreferenced on-disk output.
+		_ = s.repo.DeleteFile(context.Background(), batch.OrgID, outID)
+		_ = os.Remove(finalPath)
+		if errors.Is(err, storage.ErrBatchAlreadyTerminal) {
+			logger.Info("Batch reached a terminal state before output finalization", "batch_id", batch.ID)
+			return
+		}
 		logger.Error("Failed to persist batch completion", "batch_id", batch.ID, "error", err)
 		return
 	}
@@ -915,6 +1072,65 @@ func (s *GatewayServer) processBatchAsync(
 	)
 }
 
+func (s *GatewayServer) finalizeBatchJob(batch *domain.CanonicalBatch, local bool, status, outputFileID, errorFileID string, counts domain.BatchCounts, lastErr string, completedAt *time.Time) error {
+	if local {
+		cur, err := s.repo.GetBatch(context.Background(), batch.OrgID, batch.ID)
+		if err == nil && cur != nil && batchStatusIsTerminal(cur.Status) {
+			return storage.ErrBatchAlreadyTerminal
+		}
+		return s.repo.UpdateBatchStatus(context.Background(), batch.ID, status, outputFileID, counts, completedAt)
+	}
+	return s.repo.FinalizeBatchJob(context.Background(), batch.ID, batch.LeaseOwner, status, outputFileID, errorFileID, counts, lastErr, completedAt)
+}
+
+func batchStatusIsTerminal(status string) bool {
+	switch status {
+	case "completed", "failed", "expired", "cancelled":
+		return true
+	default:
+		return false
+	}
+}
+
+type batchOutputWriter struct {
+	w            *bufio.Writer
+	hasher       hash.Hash
+	maxBytes     int64
+	bytesWritten int64
+}
+
+var errBatchOutputLimit = errors.New("batch output limit exceeded")
+
+func (w *batchOutputWriter) Append(line []byte) error {
+	need := int64(len(line)) + 1
+	if w.bytesWritten+need > w.maxBytes {
+		return errBatchOutputLimit
+	}
+	if _, err := w.w.Write(line); err != nil {
+		return err
+	}
+	if err := w.w.WriteByte('\n'); err != nil {
+		return err
+	}
+	if w.hasher == nil {
+		w.hasher = sha256.New()
+	}
+	_, _ = w.hasher.Write(line)
+	_, _ = w.hasher.Write([]byte{'\n'})
+	w.bytesWritten += need
+	return nil
+}
+
+func (w *batchOutputWriter) Flush() error {
+	return w.w.Flush()
+}
+
+func (w *batchOutputWriter) SHA256() string {
+	if w.hasher == nil {
+		return ""
+	}
+	return hex.EncodeToString(w.hasher.Sum(nil))
+}
 func (s *GatewayServer) executeBatchItemChat(
 	itemCtx context.Context,
 	_ context.Context,

@@ -13,6 +13,7 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/finops"
+	"github.com/goroute-ai/ai-gateway-go/internal/logger"
 	"github.com/goroute-ai/ai-gateway-go/internal/ratelimit"
 )
 
@@ -22,21 +23,42 @@ type budgetPolicyAcquisition struct {
 	EffectiveModel  string
 	ReleaseQuota    func(actualTokens int, overrideCostMicros int64)
 	ReleaseUsage    func(actualInput, actualOutput int, overrideCostMicros int64)
+	CancelQuota     func()
 	RateLimitMeta   *domain.RateLimitHeaderMetadata
 	Throttled       bool
 	FallbackApplied bool
 }
 
-func legacyReleaseFromUsage(releaseUsage func(actualInput, actualOutput int, overrideCostMicros int64)) func(actualTokens int, overrideCostMicros int64) {
-	if releaseUsage == nil {
+// quotaSettlementHandle settles an admitted quota reservation exactly once.
+// Reconcile applies authoritative usage; Cancel releases the reservation after a
+// pre-dispatch failure without treating negative upstream usage as a refund sentinel.
+type quotaSettlementHandle struct {
+	reconcile func(actualInput, actualOutput int, overrideCostMicros int64)
+	cancel    func()
+}
+
+func (h quotaSettlementHandle) Reconcile(actualInput, actualOutput int, overrideCostMicros int64) {
+	if h.reconcile != nil {
+		h.reconcile(actualInput, actualOutput, overrideCostMicros)
+	}
+}
+
+func (h quotaSettlementHandle) Cancel() {
+	if h.cancel != nil {
+		h.cancel()
+	}
+}
+
+func legacyReleaseFromUsage(handle quotaSettlementHandle) func(actualTokens int, overrideCostMicros int64) {
+	if handle.reconcile == nil && handle.cancel == nil {
 		return nil
 	}
 	return func(actualTokens int, overrideCostMicros int64) {
 		if actualTokens < 0 {
-			releaseUsage(-1, -1, -1)
+			handle.Cancel()
 			return
 		}
-		releaseUsage(actualTokens, 0, overrideCostMicros)
+		handle.Reconcile(actualTokens, 0, overrideCostMicros)
 	}
 }
 
@@ -85,25 +107,29 @@ func markScopeBudgetExhausted(id *domain.IdentityContext, err error) (*domain.Id
 	clone := *id
 	switch strings.ToLower(strings.TrimSpace(gwErr.Code)) {
 	case "key_budget_exceeded":
-		if !clone.KeyThrottleOnBudgetExceeded || clone.KeyMaxBudgetMicros <= 0 {
+		if !clone.KeyThrottleOnBudgetExceeded || clone.KeyMaxBudgetMicros <= 0 ||
+			(clone.KeyRPMLimit <= 0 && clone.KeyTPMLimit <= 0) {
 			return id, false
 		}
 		clone.KeySpentMicros = clone.KeyMaxBudgetMicros
 		return &clone, true
 	case "team_budget_exceeded":
-		if !clone.TeamThrottleOnBudgetExceeded || clone.TeamMaxBudgetMicros <= 0 {
+		if !clone.TeamThrottleOnBudgetExceeded || clone.TeamMaxBudgetMicros <= 0 ||
+			(clone.TeamRPMLimit <= 0 && clone.TeamTPMLimit <= 0) {
 			return id, false
 		}
 		clone.TeamSpentMicros = clone.TeamMaxBudgetMicros
 		return &clone, true
 	case "user_budget_exceeded":
-		if !clone.UserThrottleOnBudgetExceeded || clone.UserMaxBudgetMicros <= 0 {
+		if !clone.UserThrottleOnBudgetExceeded || clone.UserMaxBudgetMicros <= 0 ||
+			(clone.UserRPMLimit <= 0 && clone.UserTPMLimit <= 0) {
 			return id, false
 		}
 		clone.UserSpentMicros = clone.UserMaxBudgetMicros
 		return &clone, true
 	case "org_budget_exceeded":
-		if !clone.OrgThrottleOnBudgetExceeded || clone.OrgMaxBudgetMicros <= 0 {
+		if !clone.OrgThrottleOnBudgetExceeded || clone.OrgMaxBudgetMicros <= 0 ||
+			(clone.OrgRPMLimit <= 0 && clone.OrgTPMLimit <= 0) {
 			return id, false
 		}
 		clone.OrgSpentMicros = clone.OrgMaxBudgetMicros
@@ -205,30 +231,39 @@ func (s *GatewayServer) checkDynamicUpstream429(ctx context.Context, id *domain.
 	return nil
 }
 
-func (s *GatewayServer) acquireQuotaWithoutThrottle(ctx context.Context, id *domain.IdentityContext, model string, rateTokens, budgetInputTokens, requestedOutput int, requestID string) (func(actualInput, actualOutput int, overrideCostMicros int64), *domain.RateLimitHeaderMetadata, error) {
+func (s *GatewayServer) acquireQuotaWithoutThrottle(ctx context.Context, id *domain.IdentityContext, model string, rateTokens, budgetInputTokens, requestedOutput int, requestID string) (quotaSettlementHandle, *domain.RateLimitHeaderMetadata, error) {
 	return s.acquireQuotaUsingEstimator(ctx, id, model, rateTokens, requestedOutput, requestID, s.textBudgetEstimator(model, budgetInputTokens, requestedOutput))
 }
 
-type requestBudgetEstimator func(ctx context.Context, orgID string) (int64, error)
+type requestBudgetEstimator func(ctx context.Context, orgID string) (reserveMicros int64, attestedZeroCost bool, err error)
 
 func (s *GatewayServer) textBudgetEstimator(model string, budgetInputTokens, requestedOutput int) requestBudgetEstimator {
-	return func(ctx context.Context, orgID string) (int64, error) {
-		return s.tokenBudgetUpperBound(ctx, orgID, model, budgetInputTokens, requestedOutput)
+	return func(ctx context.Context, orgID string) (int64, bool, error) {
+		bound, err := s.tokenBudgetUpperBound(ctx, orgID, model, budgetInputTokens, requestedOutput)
+		if err != nil {
+			return 0, false, err
+		}
+		// tokenBudgetUpperBound returns 0 only for attested all-zero-rate models
+		// permitted by zero-cost admission policy; every other model reserves >= 1.
+		if bound == 0 {
+			return 0, true, nil
+		}
+		return bound, false, nil
 	}
 }
 
-func (s *GatewayServer) acquireQuotaUsingEstimator(ctx context.Context, id *domain.IdentityContext, model string, rateTokens, requestedOutput int, requestID string, estimate requestBudgetEstimator) (func(int, int, int64), *domain.RateLimitHeaderMetadata, error) {
+func (s *GatewayServer) acquireQuotaUsingEstimator(ctx context.Context, id *domain.IdentityContext, model string, rateTokens, requestedOutput int, requestID string, estimate requestBudgetEstimator) (quotaSettlementHandle, *domain.RateLimitHeaderMetadata, error) {
 	if s == nil {
-		return func(int, int, int64) {}, nil, nil
+		return quotaSettlementHandle{}, nil, nil
 	}
 	if err := s.checkDynamicUpstream429(ctx, id); err != nil {
-		return nil, nil, err
+		return quotaSettlementHandle{}, nil, err
 	}
 	now := s.nowUTC()
 	effID := applyEffectiveTempBudgets(id, now)
 	extDescriptors, descErr := s.buildExtendedQuotaDescriptors(ctx, effID, model, now)
 	if descErr != nil {
-		return nil, nil, descriptorLookupError(descErr)
+		return quotaSettlementHandle{}, nil, descriptorLookupError(descErr)
 	}
 
 	legacyHasBudget := hasLegacyBudget(effID)
@@ -236,6 +271,7 @@ func (s *GatewayServer) acquireQuotaUsingEstimator(ctx context.Context, id *doma
 	needsBudget := legacyHasBudget || extHasBudget
 
 	var reserve int64
+	var attestedZeroCost bool
 	var settlementID string
 	if needsBudget {
 		if s.budgetStats != nil {
@@ -246,17 +282,28 @@ func (s *GatewayServer) acquireQuotaUsingEstimator(ctx context.Context, id *doma
 			orgID = effID.OrgID
 		}
 		var err error
-		reserve, err = estimate(ctx, orgID)
+		reserve, attestedZeroCost, err = estimate(ctx, orgID)
 		if err != nil {
-			return nil, nil, requestBudgetEstimateError(err)
+			return quotaSettlementHandle{}, nil, requestBudgetEstimateError(err)
 		}
-		if reserve == 0 && s.zeroCostAdmissionAllowed() {
-			// Budget-neutral admission for attested all-zero-rate models: strip monetary
-			// budget ceilings while continuing to enforce RPM, TPM, concurrency, and RBAC.
-			effID = finops.WithoutBudgetLimits(effID)
-			extDescriptors = finops.WithoutDescriptorBudgets(extDescriptors)
-			legacyHasBudget = false
-			needsBudget = false
+		if reserve == 0 {
+			if attestedZeroCost {
+				if !s.zeroCostAdmissionAllowed() {
+					return quotaSettlementHandle{}, nil, requestBudgetEstimateError(nil)
+				}
+				// Budget-neutral admission for attested all-zero-rate models: strip monetary
+				// budget ceilings while continuing to enforce RPM, TPM, concurrency, and RBAC.
+				effID = finops.WithoutBudgetLimits(effID)
+				extDescriptors = finops.WithoutDescriptorBudgets(extDescriptors)
+				legacyHasBudget = false
+				needsBudget = false
+			} else if s.zeroCostAdmissionAllowed() {
+				// Unpriced/unattested requests (e.g. custom A2A agents) must never strip
+				// budgets; reserve a conservative positive floor instead.
+				reserve = finops.A2ADefaultReserveMicros()
+			} else {
+				return quotaSettlementHandle{}, nil, requestBudgetEstimateError(nil)
+			}
 		}
 	}
 	if needsBudget {
@@ -279,7 +326,7 @@ func (s *GatewayServer) acquireQuotaUsingEstimator(ctx context.Context, id *doma
 		qState.MaxOutputTokens = requestedOutput
 	}
 	if s.limiter == nil {
-		return func(int, int, int64) {}, nil, nil
+		return quotaSettlementHandle{}, nil, nil
 	}
 
 	var legacyRawRel func(actualTokens int, overrideCostMicros int64)
@@ -288,7 +335,7 @@ func (s *GatewayServer) acquireQuotaUsingEstimator(ctx context.Context, id *doma
 	if legacyHasBudget {
 		rel, rb, m, err := s.limiter.AcquireWithBudgetAndSettlementIDWithMeta(ctx, effID, rateTokens, reserve, requestID, settlementID)
 		if err != nil {
-			return nil, nil, err
+			return quotaSettlementHandle{}, nil, err
 		}
 		legacyRawRel = rel
 		legacyRollback = rb
@@ -296,7 +343,7 @@ func (s *GatewayServer) acquireQuotaUsingEstimator(ctx context.Context, id *doma
 	} else {
 		rel, rb, m, err := s.limiter.AcquireWithRollbackWithMeta(ctx, effID, rateTokens)
 		if err != nil {
-			return nil, nil, err
+			return quotaSettlementHandle{}, nil, err
 		}
 		legacyRollback = rb
 		meta = m
@@ -326,7 +373,7 @@ func (s *GatewayServer) acquireQuotaUsingEstimator(ctx context.Context, id *doma
 			if legacyRollback != nil {
 				legacyRollback()
 			}
-			return nil, nil, err
+			return quotaSettlementHandle{}, nil, err
 		}
 		meta = ratelimit.MergeRateLimitMetadata(meta, descMeta)
 	}
@@ -346,21 +393,33 @@ func (s *GatewayServer) acquireQuotaUsingEstimator(ctx context.Context, id *doma
 	}
 
 	var once sync.Once
-	return func(actualInput, actualOutput int, overrideCostMicros int64) {
+	cancel := func() {
 		once.Do(func() {
 			stopRenewer()
-			if actualInput < 0 {
-				if legacyRel != nil {
-					legacyRel(-1, -1)
-				}
-				if descRel != nil {
-					descRel(-1, -1, -1)
-				}
-				return
+			if legacyRel != nil {
+				legacyRel(-1, -1)
 			}
-			if actualOutput < 0 {
-				actualOutput = 0
+			if descRel != nil {
+				descRel(-1, -1, -1)
 			}
+		})
+	}
+	reconcile := func(actualInput, actualOutput int, overrideCostMicros int64) {
+		once.Do(func() {
+			stopRenewer()
+			usage, anomaly := domain.SanitizeTokenUsage(&domain.TokenUsage{
+				PromptTokens:     actualInput,
+				CompletionTokens: actualOutput,
+			})
+			if anomaly {
+				logger.WarnContext(ctx, "sanitized anomalous upstream token usage before quota reconciliation",
+					"component", "finops",
+					"prompt_tokens", actualInput,
+					"completion_tokens", actualOutput,
+				)
+			}
+			actualInput, actualOutput = usage.PromptTokens, usage.CompletionTokens
+			overrideCostMicros, _ = domain.SanitizeCostMicros(overrideCostMicros)
 			totalTokens := actualInput + actualOutput
 			if legacyRel != nil {
 				legacyCost := overrideCostMicros
@@ -370,24 +429,21 @@ func (s *GatewayServer) acquireQuotaUsingEstimator(ctx context.Context, id *doma
 				legacyRel(totalTokens, legacyCost)
 			}
 			if descRel != nil {
-				descCost := overrideCostMicros
-				if descCost < 0 {
-					descCost = 0
-				}
-				descRel(actualInput, actualOutput, descCost)
+				descRel(actualInput, actualOutput, overrideCostMicros)
 			}
 			if s.spendWorker == nil && overrideCostMicros > 0 {
 				s.incrementBudgetWindowSpendBestEffort(ctx, effID, overrideCostMicros)
 			}
 		})
-	}, meta, nil
+	}
+	return quotaSettlementHandle{reconcile: reconcile, cancel: cancel}, meta, nil
 }
 
-func (s *GatewayServer) acquireQuotaWithThrottle(ctx context.Context, id *domain.IdentityContext, model string, rateTokens, budgetInputTokens, requestedOutput int, requestID string) (func(actualInput, actualOutput int, overrideCostMicros int64), *domain.RateLimitHeaderMetadata, bool, error) {
+func (s *GatewayServer) acquireQuotaWithThrottle(ctx context.Context, id *domain.IdentityContext, model string, rateTokens, budgetInputTokens, requestedOutput int, requestID string) (quotaSettlementHandle, *domain.RateLimitHeaderMetadata, bool, error) {
 	return s.acquireQuotaWithThrottleUsingEstimator(ctx, id, model, rateTokens, requestedOutput, requestID, s.textBudgetEstimator(model, budgetInputTokens, requestedOutput))
 }
 
-func (s *GatewayServer) acquireQuotaWithThrottleUsingEstimator(ctx context.Context, id *domain.IdentityContext, model string, rateTokens, requestedOutput int, requestID string, estimate requestBudgetEstimator) (func(int, int, int64), *domain.RateLimitHeaderMetadata, bool, error) {
+func (s *GatewayServer) acquireQuotaWithThrottleUsingEstimator(ctx context.Context, id *domain.IdentityContext, model string, rateTokens, requestedOutput int, requestID string, estimate requestBudgetEstimator) (quotaSettlementHandle, *domain.RateLimitHeaderMetadata, bool, error) {
 	pct := s.budgetExceededThrottlePct()
 	currID := applyEffectiveTempBudgets(id, s.nowUTC())
 	throttled := false
@@ -397,17 +453,17 @@ func (s *GatewayServer) acquireQuotaWithThrottleUsingEstimator(ctx context.Conte
 		if applied {
 			throttled = true
 		}
-		release, meta, err := s.acquireQuotaUsingEstimator(ctx, effID, model, rateTokens, requestedOutput, requestID, estimate)
+		handle, meta, err := s.acquireQuotaUsingEstimator(ctx, effID, model, rateTokens, requestedOutput, requestID, estimate)
 		if err == nil {
-			return release, meta, throttled, nil
+			return handle, meta, throttled, nil
 		}
 		nextID, canThrottle := markScopeBudgetExhausted(currID, err)
 		if !canThrottle {
-			return nil, nil, throttled, err
+			return quotaSettlementHandle{}, nil, throttled, err
 		}
 		currID = nextID
 	}
-	return nil, nil, throttled, &domain.GatewayError{
+	return quotaSettlementHandle{}, nil, throttled, &domain.GatewayError{
 		StatusCode: http.StatusTooManyRequests,
 		Type:       domain.ErrorTypeBudgetExceeded,
 		Code:       "budget_exceeded",
@@ -490,33 +546,33 @@ func (s *GatewayServer) reserveExtendedQuotaWithMeta(ctx context.Context, orgID,
 }
 
 func (s *GatewayServer) acquireModalityQuotaWithThrottle(ctx context.Context, id *domain.IdentityContext, model string, rateTokens int, requestID string, estimator func(*domain.GlobalModel) (int64, bool)) (func(int, int64), *domain.RateLimitHeaderMetadata, bool, error) {
-	estimate := func(ctx context.Context, orgID string) (int64, error) {
+	estimate := func(ctx context.Context, orgID string) (int64, bool, error) {
 		if estimator == nil {
-			return 0, errors.New("no safe upper-bound estimator for this modality")
+			return 0, false, errors.New("no safe upper-bound estimator for this modality")
 		}
 		gm, sawUnverified, err := s.resolveMatchedVerifiedModel(ctx, orgID, model)
 		if err != nil || gm == nil {
 			if sawUnverified {
-				return 0, errBudgetPricingUnverified
+				return 0, false, errBudgetPricingUnverified
 			}
-			return 0, errors.New("verified model pricing unavailable")
+			return 0, false, errors.New("verified model pricing unavailable")
 		}
 		reserve, ok := estimator(gm)
 		if !ok {
-			return 0, fmt.Errorf("%w: model %q lacks verified modality pricing (configure via POST /admin/v1/catalogue/pricing)", errModalityPricingMissing, model)
+			return 0, false, fmt.Errorf("%w: model %q lacks verified modality pricing (configure via POST /admin/v1/catalogue/pricing)", errModalityPricingMissing, model)
 		}
 		if reserve == 0 && finops.IsAttestedZeroCost(gm) && s.zeroCostAdmissionAllowed() {
-			return 0, nil
+			return 0, true, nil
 		}
 		// Non-zero-rate modalities (or zero-cost when attested_zero_cost_admission=deny)
 		// reserve at least 1 micro-dollar to exercise the budget admission path.
-		return max(1, reserve), nil
+		return max(1, reserve), false, nil
 	}
-	release, meta, throttled, err := s.acquireQuotaWithThrottleUsingEstimator(ctx, id, model, rateTokens, 0, requestID, estimate)
+	handle, meta, throttled, err := s.acquireQuotaWithThrottleUsingEstimator(ctx, id, model, rateTokens, 0, requestID, estimate)
 	if err != nil {
 		return nil, meta, throttled, err
 	}
-	return func(tokens int, cost int64) { release(tokens, 0, cost) }, meta, throttled, nil
+	return func(tokens int, cost int64) { handle.Reconcile(tokens, 0, cost) }, meta, throttled, nil
 }
 
 func (s *GatewayServer) acquireQuotaWithBudgetPolicy(
@@ -535,12 +591,13 @@ func (s *GatewayServer) acquireQuotaWithBudgetPolicy(
 		}
 		depErr := s.checkModelDeploymentBudget(ctx, orgID, requestedModel)
 		if depErr == nil {
-			release, meta, err := s.acquireQuotaWithoutThrottle(ctx, id, requestedModel, rateTokens, budgetInputTokens, requestedOutput, requestID)
+			handle, meta, err := s.acquireQuotaWithoutThrottle(ctx, id, requestedModel, rateTokens, budgetInputTokens, requestedOutput, requestID)
 			if err == nil {
 				return budgetPolicyAcquisition{
 					EffectiveModel: requestedModel,
-					ReleaseQuota:   legacyReleaseFromUsage(release),
-					ReleaseUsage:   release,
+					ReleaseQuota:   legacyReleaseFromUsage(handle),
+					ReleaseUsage:   handle.Reconcile,
+					CancelQuota:    handle.Cancel,
 					RateLimitMeta:  meta,
 				}, nil
 			}
@@ -549,7 +606,7 @@ func (s *GatewayServer) acquireQuotaWithBudgetPolicy(
 			}
 		}
 
-		var winningRelease func(int, int, int64)
+		var winningHandle quotaSettlementHandle
 		var winningMeta *domain.RateLimitHeaderMetadata
 		if fbModel, ok := finops.ResolveBudgetFallbackModel(ctx, id, requestedModel, func(checkCtx context.Context, candidate string) error {
 			if s.rbac != nil {
@@ -560,32 +617,34 @@ func (s *GatewayServer) acquireQuotaWithBudgetPolicy(
 			if err := s.checkModelDeploymentBudget(checkCtx, orgID, candidate); err != nil {
 				return err
 			}
-			rel, m, err := s.acquireQuotaWithoutThrottle(checkCtx, id, candidate, rateTokens, budgetInputTokens, requestedOutput, requestID)
+			h, m, err := s.acquireQuotaWithoutThrottle(checkCtx, id, candidate, rateTokens, budgetInputTokens, requestedOutput, requestID)
 			if err != nil {
 				return err
 			}
-			winningRelease = rel
+			winningHandle = h
 			winningMeta = m
 			return nil
 		}); ok {
 			return budgetPolicyAcquisition{
 				EffectiveModel:  fbModel,
-				ReleaseQuota:    legacyReleaseFromUsage(winningRelease),
-				ReleaseUsage:    winningRelease,
+				ReleaseQuota:    legacyReleaseFromUsage(winningHandle),
+				ReleaseUsage:    winningHandle.Reconcile,
+				CancelQuota:     winningHandle.Cancel,
 				RateLimitMeta:   winningMeta,
 				FallbackApplied: true,
 			}, nil
 		}
 	}
 
-	release, meta, throttled, err := s.acquireQuotaWithThrottle(ctx, id, requestedModel, rateTokens, budgetInputTokens, requestedOutput, requestID)
+	handle, meta, throttled, err := s.acquireQuotaWithThrottle(ctx, id, requestedModel, rateTokens, budgetInputTokens, requestedOutput, requestID)
 	if err != nil {
 		return budgetPolicyAcquisition{}, err
 	}
 	return budgetPolicyAcquisition{
 		EffectiveModel: requestedModel,
-		ReleaseQuota:   legacyReleaseFromUsage(release),
-		ReleaseUsage:   release,
+		ReleaseQuota:   legacyReleaseFromUsage(handle),
+		ReleaseUsage:   handle.Reconcile,
+		CancelQuota:    handle.Cancel,
 		RateLimitMeta:  meta,
 		Throttled:      throttled,
 	}, nil

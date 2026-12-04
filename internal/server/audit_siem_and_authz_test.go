@@ -105,10 +105,16 @@ func TestAuditLogFilteredPagination_AndSIEMSink(t *testing.T) {
 		BatchSize:     2,
 		FlushInterval: 50 * time.Millisecond,
 		Timeout:       2 * time.Second,
-	}, pol)
-	sink.Enqueue(&domain.AuditLog{ID: "e1", OrgID: "org-1", Action: "key.created"})
-	sink.Enqueue(&domain.AuditLog{ID: "e2", OrgID: "org-1", Action: "key.revoked"})
-	sink.Close(context.Background())
+	}, pol, repo)
+	if err := sink.Enqueue(&domain.AuditLog{ID: "e1", OrgID: "org-1", Action: "key.created"}); err != nil {
+		t.Fatalf("enqueue e1: %v", err)
+	}
+	if err := sink.Enqueue(&domain.AuditLog{ID: "e2", OrgID: "org-1", Action: "key.revoked"}); err != nil {
+		t.Fatalf("enqueue e2: %v", err)
+	}
+	if err := sink.Close(context.Background()); err != nil {
+		t.Fatalf("close sink: %v", err)
+	}
 
 	delivered, failed, dropped := sink.Stats()
 	if delivered != 2 || failed != 0 || dropped != 0 || receivedEvents.Load() != 2 {

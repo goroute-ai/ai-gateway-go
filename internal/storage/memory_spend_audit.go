@@ -35,6 +35,45 @@ func (r *MemoryRepository) EnqueueSpendEvent(ctx context.Context, ev domain.Spen
 	return nil
 }
 
+// EnqueueSpendEventBounded enforces the pending-outbox capacity under the
+// repository mutex so concurrent callers cannot overshoot the configured limit.
+func (r *MemoryRepository) EnqueueSpendEventBounded(ctx context.Context, ev domain.SpendEvent, limit int64) error {
+	if limit <= 0 {
+		return r.EnqueueSpendEvent(ctx, ev)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if ev.ID == "" {
+		ev.ID = uuid.NewString()
+	}
+	if ev.CreatedAt.IsZero() {
+		ev.CreatedAt = time.Now().UTC()
+	}
+	if ev.PricingStatus == "" {
+		ev.PricingStatus = domain.PricingStatusUnrecorded
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, delivered := r.spendLogIDs[ev.ID]; delivered {
+		return nil
+	}
+	if _, exists := r.spendOutbox[ev.ID]; exists {
+		return nil
+	}
+	var pending int64
+	for _, entry := range r.spendOutbox {
+		if entry.status == "pending" || entry.status == "processing" {
+			pending++
+		}
+	}
+	if pending >= limit {
+		return ErrSpendOutboxCapacity
+	}
+	r.spendOutbox[ev.ID] = &spendOutboxEntry{event: ev, status: "pending", nextAttempt: time.Now().UTC()}
+	return nil
+}
+
 func (r *MemoryRepository) ClaimSpendEvents(ctx context.Context, limit int, lease time.Duration) ([]domain.SpendEvent, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -478,7 +517,7 @@ func (r *MemoryRepository) MarkBudgetResetsDelivered(ctx context.Context, ids []
 }
 
 // SetAuditLogObserver registers a synchronous callback invoked after each RecordAuditLog write.
-func (r *MemoryRepository) SetAuditLogObserver(fn func(*domain.AuditLog)) {
+func (r *MemoryRepository) SetAuditLogObserver(fn func(*domain.AuditLog) error) {
 	r.mu.Lock()
 	r.auditObserver = fn
 	r.mu.Unlock()
@@ -497,10 +536,18 @@ func (r *MemoryRepository) RecordAuditLog(ctx context.Context, log *domain.Audit
 	cp.BeforeValue = redaction.Map(log.BeforeValue)
 	cp.AfterValue = redaction.Map(log.AfterValue)
 	r.auditLogs = append(r.auditLogs, &cp)
+	durable := r.auditSIEMOutboxEnabled
+	var outboxErr error
+	if durable {
+		_, outboxErr = r.enqueueAuditSIEMOutboxLocked(&cp, r.auditSIEMOutboxLimit)
+	}
 	obs := r.auditObserver
 	r.mu.Unlock()
-	if obs != nil {
-		obs(&cp)
+	if outboxErr != nil {
+		return outboxErr
+	}
+	if obs != nil && !durable {
+		return obs(&cp)
 	}
 	return nil
 }

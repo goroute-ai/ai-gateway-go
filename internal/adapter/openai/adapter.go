@@ -333,6 +333,7 @@ func (a *Adapter) ChatCompletion(ctx context.Context, dep *domain.Deployment, re
 	if oaiResp.Usage.CompletionTokensDetails != nil {
 		usage.ReasoningTokens = oaiResp.Usage.CompletionTokensDetails.ReasoningTokens
 	}
+	usage, _ = domain.SanitizeTokenUsage(&usage)
 
 	return &domain.CanonicalChatResponse{
 		ID:                oaiResp.ID,
@@ -402,6 +403,7 @@ func (a *Adapter) StreamChatCompletion(ctx context.Context, dep *domain.Deployme
 		}
 		return onChunk(&chunk)
 	})
+	*finalUsage, _ = domain.SanitizeTokenUsage(finalUsage)
 	return finalUsage, err
 }
 
@@ -463,15 +465,16 @@ func (a *Adapter) Embeddings(ctx context.Context, dep *domain.Deployment, req *d
 			Embedding: d.Embedding,
 		})
 	}
+	embeddingUsage, _ := domain.SanitizeTokenUsage(&domain.TokenUsage{
+		PromptTokens: oaiResp.Usage.PromptTokens,
+		TotalTokens:  oaiResp.Usage.TotalTokens,
+	})
 	return &domain.CanonicalEmbeddingResponse{
 		Object:   "list",
 		Data:     data,
 		Model:    oaiResp.Model,
 		Provider: domain.ProviderOpenAI,
-		Usage: domain.TokenUsage{
-			PromptTokens: oaiResp.Usage.PromptTokens,
-			TotalTokens:  oaiResp.Usage.TotalTokens,
-		},
+		Usage:    embeddingUsage,
 	}, nil
 }
 
@@ -719,16 +722,17 @@ func (a *Adapter) TextCompletion(ctx context.Context, dep *domain.Deployment, re
 		}
 	}
 
+	completionUsage, _ := domain.SanitizeTokenUsage(&domain.TokenUsage{
+		PromptTokens:     rawResp.Usage.PromptTokens,
+		CompletionTokens: rawResp.Usage.CompletionTokens,
+		TotalTokens:      rawResp.Usage.TotalTokens,
+	})
 	return &domain.CanonicalCompletionResponse{
 		ID:       rawResp.ID,
 		Model:    rawResp.Model,
 		Provider: domain.ProviderOpenAI,
 		Choices:  choices,
-		Usage: domain.TokenUsage{
-			PromptTokens:     rawResp.Usage.PromptTokens,
-			CompletionTokens: rawResp.Usage.CompletionTokens,
-			TotalTokens:      rawResp.Usage.TotalTokens,
-		},
+		Usage:    completionUsage,
 	}, nil
 }
 

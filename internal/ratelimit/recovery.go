@@ -242,8 +242,11 @@ func legacyQuotaRecoverySteps(idCtx *domain.IdentityContext, estimatedTokens int
 	return steps
 }
 
-func descriptorQuotaRecoveryStep(orgID string, active []domain.RateLimitDescriptor, now time.Time, slotID, operationID, admissionKey string, estInput, estOutput int) storage.QuotaCompensation {
-	windowTTL := 120
+func descriptorQuotaRecoveryStep(orgID string, active []domain.RateLimitDescriptor, now time.Time, windowSec int64, slotID, operationID, admissionKey string, estInput, estOutput int) storage.QuotaCompensation {
+	if windowSec <= 0 {
+		windowSec = 60
+	}
+	windowTTL := int(windowSec * 2)
 	flags := make([]any, 0, len(active)*7)
 	for _, d := range active {
 		flags = append(flags,
@@ -257,5 +260,5 @@ func descriptorQuotaRecoveryStep(orgID string, active []domain.RateLimitDescript
 	// The descriptor admission script stores "1" as its applied marker; the
 	// compensated marker is the operation ID.
 	args = append(args, operationID, "1")
-	return storage.QuotaCompensation{Script: reconcileDescriptorsLua, Keys: append(descriptorReconcileKeys(orgID, active, now), admissionKey, quotaRecoveryReceiptKey(orgID, operationID, "descriptors:compensated")), Args: args}
+	return storage.QuotaCompensation{Script: reconcileDescriptorsLua, Keys: append(descriptorReconcileKeys(orgID, active, now, windowSec), admissionKey, quotaRecoveryReceiptKey(orgID, operationID, "descriptors:compensated")), Args: args}
 }

@@ -15,6 +15,49 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+const spendOutboxGaugeName = "spend"
+
+const reserveSpendOutboxCapacitySQL = `
+	INSERT INTO outbox_capacity_gauges (outbox_name, pending_count)
+	VALUES ('spend', 1)
+	ON CONFLICT (outbox_name) DO UPDATE
+	SET pending_count = outbox_capacity_gauges.pending_count + 1,
+	    updated_at = NOW()
+	WHERE outbox_capacity_gauges.pending_count < $1
+	RETURNING pending_count`
+
+const incrementSpendOutboxCapacitySQL = `
+	INSERT INTO outbox_capacity_gauges (outbox_name, pending_count)
+	VALUES ('spend', 1)
+	ON CONFLICT (outbox_name) DO UPDATE
+	SET pending_count = outbox_capacity_gauges.pending_count + 1,
+	    updated_at = NOW()`
+
+const releaseSpendOutboxCapacitySQL = `
+	UPDATE outbox_capacity_gauges
+	SET pending_count = GREATEST(pending_count - $1, 0), updated_at = NOW()
+	WHERE outbox_name = 'spend'`
+
+// SetSpendOutboxPoisonObserver registers a callback invoked whenever the
+// repository quarantines a permanently undecodable spend outbox row.
+func (p *PostgresRepository) SetSpendOutboxPoisonObserver(fn func()) {
+	if p == nil {
+		return
+	}
+	p.poisonObserverMu.Lock()
+	p.poisonObserver = fn
+	p.poisonObserverMu.Unlock()
+}
+
+func (p *PostgresRepository) notifySpendOutboxPoison() {
+	p.poisonObserverMu.RLock()
+	observer := p.poisonObserver
+	p.poisonObserverMu.RUnlock()
+	if observer != nil {
+		observer()
+	}
+}
+
 func (p *PostgresRepository) EnqueueSpendEvent(ctx context.Context, ev domain.SpendEvent) error {
 	if ev.ID == "" {
 		ev.ID = uuid.NewString()
@@ -29,9 +72,64 @@ func (p *PostgresRepository) EnqueueSpendEvent(ctx context.Context, ev domain.Sp
 	if err != nil {
 		return fmt.Errorf("marshal spend event: %w", err)
 	}
-	_, err = p.pool.Exec(ctx, `INSERT INTO spend_event_outbox (id, payload_json) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING`, ev.ID, payload)
+	tag, err := p.pool.Exec(ctx, `INSERT INTO spend_event_outbox (id, payload_json) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING`, ev.ID, payload)
 	if err != nil {
 		return fmt.Errorf("persist spend event outbox: %w", err)
+	}
+	if tag.RowsAffected() > 0 {
+		// The gauge is best-effort on the unbounded path; reconciliation repairs drift.
+		_, _ = p.pool.Exec(ctx, incrementSpendOutboxCapacitySQL)
+	}
+	return nil
+}
+
+// EnqueueSpendEventBounded atomically reserves one unit of cluster-wide outbox
+// capacity before inserting the event, so concurrent replicas cannot exceed limit.
+func (p *PostgresRepository) EnqueueSpendEventBounded(ctx context.Context, ev domain.SpendEvent, limit int64) error {
+	if p.pool == nil {
+		return p.mem.EnqueueSpendEventBounded(ctx, ev, limit)
+	}
+	if limit <= 0 {
+		return p.EnqueueSpendEvent(ctx, ev)
+	}
+	if ev.ID == "" {
+		ev.ID = uuid.NewString()
+	}
+	if ev.CreatedAt.IsZero() {
+		ev.CreatedAt = time.Now().UTC()
+	}
+	if ev.PricingStatus == "" {
+		ev.PricingStatus = domain.PricingStatusUnrecorded
+	}
+	payload, err := json.Marshal(ev)
+	if err != nil {
+		return fmt.Errorf("marshal spend event: %w", err)
+	}
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	// Insert first so an already-durable duplicate succeeds even at capacity; the
+	// row and the reservation are committed together or rolled back together.
+	tag, err := tx.Exec(ctx, `INSERT INTO spend_event_outbox (id, payload_json) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING`, ev.ID, payload)
+	if err != nil {
+		return fmt.Errorf("persist bounded spend event: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return nil
+	}
+	var pending int64
+	if err := tx.QueryRow(ctx, reserveSpendOutboxCapacitySQL, limit).Scan(&pending); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			// Rolling back removes the just-inserted row, preserving the bound.
+			return ErrSpendOutboxCapacity
+		}
+		return fmt.Errorf("reserve spend outbox capacity: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
 	}
 	return nil
 }
@@ -57,21 +155,29 @@ func (p *PostgresRepository) ClaimSpendEvents(ctx context.Context, limit int, le
 			LIMIT $1 FOR UPDATE SKIP LOCKED
 		)
 		UPDATE spend_event_outbox o SET status='processing', locked_at=NOW(), attempt_count=o.attempt_count+1, updated_at=NOW()
-		FROM candidates c WHERE o.id=c.id RETURNING o.payload_json, o.attempt_count`, limit, lease.Seconds())
+		FROM candidates c WHERE o.id=c.id RETURNING o.id, o.payload_json, o.attempt_count`, limit, lease.Seconds())
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var events []domain.SpendEvent
+	type poisonedRow struct {
+		id  string
+		err error
+	}
+	var poisoned []poisonedRow
 	for rows.Next() {
+		var id string
 		var raw []byte
 		var attempt int
-		if err := rows.Scan(&raw, &attempt); err != nil {
+		if err := rows.Scan(&id, &raw, &attempt); err != nil {
 			return nil, err
 		}
 		var ev domain.SpendEvent
 		if err := json.Unmarshal(raw, &ev); err != nil {
-			return nil, fmt.Errorf("decode spend outbox payload: %w", err)
+			// Quarantine only the corrupt row; healthy co-claimed rows must still drain.
+			poisoned = append(poisoned, poisonedRow{id: id, err: err})
+			continue
 		}
 		ev.OutboxAttempt = attempt
 		events = append(events, ev)
@@ -80,29 +186,73 @@ func (p *PostgresRepository) ClaimSpendEvents(ctx context.Context, limit int, le
 		return nil, err
 	}
 	rows.Close()
+	for _, row := range poisoned {
+		message := "corrupt payload_json: " + row.err.Error()
+		if _, err := tx.Exec(ctx, `UPDATE spend_event_outbox SET status='dead_letter', locked_at=NULL, last_error=$2, updated_at=NOW() WHERE id=$1`, row.id, message); err != nil {
+			return nil, fmt.Errorf("quarantine corrupt spend outbox row: %w", err)
+		}
+		if _, err := tx.Exec(ctx, releaseSpendOutboxCapacitySQL, int64(1)); err != nil {
+			return nil, fmt.Errorf("release quarantined spend outbox capacity: %w", err)
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
+	}
+	for range poisoned {
+		p.notifySpendOutboxPoison()
 	}
 	return events, nil
 }
 
 func (p *PostgresRepository) MarkSpendEventDelivered(ctx context.Context, id string) error {
-	_, err := p.pool.Exec(ctx, `UPDATE spend_event_outbox SET status='delivered', locked_at=NULL, last_error=NULL, updated_at=NOW() WHERE id=$1`, id)
-	return err
+	return p.MarkSpendEventsDelivered(ctx, []string{id})
 }
 
 func (p *PostgresRepository) MarkSpendEventsDelivered(ctx context.Context, ids []string) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	_, err := p.pool.Exec(ctx, `UPDATE spend_event_outbox SET status='delivered', locked_at=NULL, last_error=NULL, updated_at=NOW() WHERE id = ANY($1)`, ids)
-	return err
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	tag, err := tx.Exec(ctx, `UPDATE spend_event_outbox SET status='delivered', locked_at=NULL, last_error=NULL, updated_at=NOW() WHERE id = ANY($1) AND status IN ('pending', 'processing')`, ids)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() > 0 {
+		if _, err := tx.Exec(ctx, releaseSpendOutboxCapacitySQL, tag.RowsAffected()); err != nil {
+			return fmt.Errorf("release delivered spend outbox capacity: %w", err)
+		}
+	}
+	return tx.Commit(ctx)
 }
 
 func (p *PostgresRepository) CountPendingSpendEvents(ctx context.Context) (int64, error) {
 	var count int64
 	if err := p.pool.QueryRow(ctx, `SELECT COUNT(*) FROM spend_event_outbox WHERE status IN ('pending', 'processing')`).Scan(&count); err != nil {
 		return 0, err
+	}
+	return count, nil
+}
+
+// ReconcileSpendOutboxCapacity rewrites the durable gauge from the authoritative
+// outbox row count so restart/drift cannot leave admission permanently skewed.
+func (p *PostgresRepository) ReconcileSpendOutboxCapacity(ctx context.Context) (int64, error) {
+	if p.pool == nil {
+		return p.mem.CountPendingSpendEvents(ctx)
+	}
+	var count int64
+	if err := p.pool.QueryRow(ctx, `SELECT COUNT(*) FROM spend_event_outbox WHERE status IN ('pending', 'processing')`).Scan(&count); err != nil {
+		return 0, err
+	}
+	if _, err := p.pool.Exec(ctx, `
+		INSERT INTO outbox_capacity_gauges (outbox_name, pending_count)
+		VALUES ('spend', $1)
+		ON CONFLICT (outbox_name) DO UPDATE
+		SET pending_count = EXCLUDED.pending_count, updated_at = NOW()`, count); err != nil {
+		return count, fmt.Errorf("reconcile spend outbox capacity: %w", err)
 	}
 	return count, nil
 }
@@ -130,8 +280,29 @@ func (p *PostgresRepository) RetrySpendEvent(ctx context.Context, id string, cau
 	if cause != nil {
 		message = cause.Error()
 	}
-	_, err := p.pool.Exec(ctx, `UPDATE spend_event_outbox SET status=CASE WHEN attempt_count >= $4 THEN 'dead_letter' ELSE 'pending' END, next_attempt_at=$3, locked_at=NULL, last_error=$2, updated_at=NOW() WHERE id=$1`, id, message, retryAt, maxAttempts)
-	return err
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var status string
+	err = tx.QueryRow(ctx, `UPDATE spend_event_outbox
+		SET status=CASE WHEN attempt_count >= $4 THEN 'dead_letter' ELSE 'pending' END,
+		    next_attempt_at=$3, locked_at=NULL, last_error=$2, updated_at=NOW()
+		WHERE id=$1 AND status <> 'dead_letter'
+		RETURNING status`, id, message, retryAt, maxAttempts).Scan(&status)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if status == "dead_letter" {
+		if _, err := tx.Exec(ctx, releaseSpendOutboxCapacitySQL, int64(1)); err != nil {
+			return fmt.Errorf("release dead-lettered spend outbox capacity: %w", err)
+		}
+	}
+	return tx.Commit(ctx)
 }
 
 type spendDelta struct {
@@ -157,114 +328,258 @@ func sortedSpendDeltas(m map[string]int64) []spendDelta {
 	return out
 }
 
+const spendLogInsertSQL = `
+	INSERT INTO spend_logs (
+		id, request_id, trace_id, org_id, team_id, user_id, virtual_key_id,
+		project_id, end_user_id, tags, session_id, model_access_group_ids, matched_quota_policy_ids,
+		endpoint, modality, modality_units, requested_model, resolved_model, provider, deployment_id,
+		prompt_tokens, completion_tokens, cached_tokens, reasoning_tokens, total_tokens,
+		cost_micros, pricing_version, pricing_status, pricing_provenance_source,
+		latency_ms, ttft_ms, status_code, is_stream, cache_hit, fallback_attempted, retry_count, created_at
+	) VALUES (
+		$1,$2,$3,$4,NULLIF($5,''),NULLIF($6,''),NULLIF($7,''),
+		COALESCE(NULLIF($8,''), (SELECT project_id FROM virtual_keys WHERE id = NULLIF($7,''))),
+		NULLIF($9,''),$10,NULLIF($11,''),$12,$13,
+		$14,$15,$16,$17,$18,$19,NULLIF($20,''),
+		$21,$22,$23,$24,$25,
+		$26,$27,$28,$29,
+		$30,$31,$32,$33,$34,$35,$36,$37
+	)
+	ON CONFLICT (id) DO NOTHING
+	RETURNING org_id, COALESCE(team_id, ''), COALESCE(user_id, ''), COALESCE(virtual_key_id, ''),
+		COALESCE(project_id, ''), model_access_group_ids, matched_quota_policy_ids, cost_micros`
+
+func spendLogInsertArgs(ev domain.SpendEvent, nowFallback time.Time) []any {
+	id := ev.ID
+	if id == "" {
+		id = uuid.NewString()
+	}
+	pv := ev.PricingVersion
+	if pv <= 0 {
+		pv = 1
+	}
+	pricingStatus := string(ev.PricingStatus)
+	if pricingStatus == "" {
+		pricingStatus = string(domain.PricingStatusUnrecorded)
+	}
+	orgID := ev.OrgID
+	if orgID == "" {
+		orgID = "00000000-0000-0000-0000-000000000000"
+	}
+	modality := string(ev.Modality)
+	if modality == "" {
+		modality = string(domain.ModalityChat)
+	}
+	modUnitsJSON, _ := json.Marshal(ev.ModalityUnits)
+	if len(ev.ModalityUnits) == 0 {
+		modUnitsJSON = []byte("{}")
+	}
+	evTags := ev.Tags
+	if evTags == nil {
+		evTags = []string{}
+	}
+	evMAGs := ev.ModelAccessGroupIDs
+	if evMAGs == nil {
+		evMAGs = []string{}
+	}
+	evPolicyIDs := ev.MatchedQuotaPolicyIDs
+	if evPolicyIDs == nil {
+		evPolicyIDs = []string{}
+	}
+	createdAt := ev.CreatedAt.UTC()
+	if createdAt.IsZero() {
+		createdAt = nowFallback
+	}
+	return []any{
+		id, ev.RequestID, ev.TraceID, orgID, ev.TeamID, ev.UserID, ev.VirtualKeyID,
+		ev.ProjectID, ev.EndUserID, evTags, ev.SessionID, evMAGs, evPolicyIDs,
+		ev.Endpoint, modality, modUnitsJSON, ev.RequestedModel, ev.ResolvedModel, string(ev.Provider), ev.DeploymentID,
+		ev.Usage.PromptTokens, ev.Usage.CompletionTokens, ev.Usage.CachedPromptTokens, ev.Usage.ReasoningTokens, ev.Usage.TotalTokens,
+		ev.CostMicros, pv, pricingStatus, ev.PricingProvenanceSource,
+		ev.LatencyMs, ev.TTFTMs, ev.StatusCode, ev.IsStream, ev.CacheHit, ev.FallbackAttempted, ev.RetryCount, createdAt,
+	}
+}
+
+type teamMemberSpendKey struct {
+	teamID string
+	userID string
+}
+
+type orgTupleSpendKey struct {
+	orgID string
+	id    string
+}
+
+type budgetWindowSpendKey struct {
+	orgID     string
+	scopeType domain.QuotaScopeType
+	scopeID   string
+}
+
+type spendBatchAggregates struct {
+	orgTotals     map[string]int64
+	teamTotals    map[string]int64
+	userTotals    map[string]int64
+	keyTotals     map[string]int64
+	projectTotals map[string]int64
+	memberTotals  map[teamMemberSpendKey]int64
+	endUserTotals map[orgTupleSpendKey]int64
+	tagTotals     map[orgTupleSpendKey]int64
+	magTotals     map[string]int64
+	policyTotals  map[string]int64
+	bwTotals      map[budgetWindowSpendKey]int64
+}
+
+func newSpendBatchAggregates() *spendBatchAggregates {
+	return &spendBatchAggregates{
+		orgTotals:     make(map[string]int64),
+		teamTotals:    make(map[string]int64),
+		userTotals:    make(map[string]int64),
+		keyTotals:     make(map[string]int64),
+		projectTotals: make(map[string]int64),
+		memberTotals:  make(map[teamMemberSpendKey]int64),
+		endUserTotals: make(map[orgTupleSpendKey]int64),
+		tagTotals:     make(map[orgTupleSpendKey]int64),
+		magTotals:     make(map[string]int64),
+		policyTotals:  make(map[string]int64),
+		bwTotals:      make(map[budgetWindowSpendKey]int64),
+	}
+}
+
+func (a *spendBatchAggregates) add(ev domain.SpendEvent, orgID, teamID, userID, keyID, projectID string, magIDs, policyIDs []string, costMicros int64) {
+	if costMicros <= 0 {
+		return
+	}
+	if orgID != "" {
+		a.orgTotals[orgID] += costMicros
+		a.bwTotals[budgetWindowSpendKey{orgID: orgID, scopeType: domain.QuotaScopeOrg, scopeID: orgID}] += costMicros
+	}
+	if teamID != "" {
+		a.teamTotals[teamID] += costMicros
+		if orgID != "" {
+			a.bwTotals[budgetWindowSpendKey{orgID: orgID, scopeType: domain.QuotaScopeTeam, scopeID: teamID}] += costMicros
+		}
+	}
+	if userID != "" {
+		a.userTotals[userID] += costMicros
+		if orgID != "" {
+			a.bwTotals[budgetWindowSpendKey{orgID: orgID, scopeType: domain.QuotaScopeUser, scopeID: userID}] += costMicros
+		}
+	}
+	if keyID != "" {
+		a.keyTotals[keyID] += costMicros
+		if orgID != "" {
+			a.bwTotals[budgetWindowSpendKey{orgID: orgID, scopeType: domain.QuotaScopeKey, scopeID: keyID}] += costMicros
+		}
+	}
+	if projectID != "" {
+		a.projectTotals[projectID] += costMicros
+		if orgID != "" {
+			a.bwTotals[budgetWindowSpendKey{orgID: orgID, scopeType: domain.QuotaScopeProject, scopeID: projectID}] += costMicros
+		}
+	}
+	if teamID != "" && userID != "" {
+		a.memberTotals[teamMemberSpendKey{teamID: teamID, userID: userID}] += costMicros
+		if orgID != "" {
+			a.bwTotals[budgetWindowSpendKey{orgID: orgID, scopeType: domain.QuotaScopeTeamMember, scopeID: teamID + ":" + userID}] += costMicros
+		}
+	}
+	if orgID != "" && ev.EndUserID != "" {
+		a.endUserTotals[orgTupleSpendKey{orgID: orgID, id: ev.EndUserID}] += costMicros
+		a.bwTotals[budgetWindowSpendKey{orgID: orgID, scopeType: domain.QuotaScopeEndUser, scopeID: ev.EndUserID}] += costMicros
+	}
+	for _, tagName := range ev.Tags {
+		tagName = strings.TrimSpace(tagName)
+		if tagName == "" || orgID == "" {
+			continue
+		}
+		a.tagTotals[orgTupleSpendKey{orgID: orgID, id: tagName}] += costMicros
+		a.bwTotals[budgetWindowSpendKey{orgID: orgID, scopeType: domain.QuotaScopeTag, scopeID: tagName}] += costMicros
+	}
+	seenMAGs := make(map[string]struct{}, len(magIDs))
+	for _, magID := range magIDs {
+		magID = strings.TrimSpace(magID)
+		if magID == "" {
+			continue
+		}
+		if _, dup := seenMAGs[magID]; dup {
+			continue
+		}
+		seenMAGs[magID] = struct{}{}
+		a.magTotals[magID] += costMicros
+		if orgID != "" {
+			a.bwTotals[budgetWindowSpendKey{orgID: orgID, scopeType: domain.QuotaScopeModelAccessGroup, scopeID: magID}] += costMicros
+		}
+	}
+	seenPolicies := make(map[string]struct{}, len(policyIDs))
+	for _, qpID := range policyIDs {
+		qpID = strings.TrimSpace(qpID)
+		if qpID == "" {
+			continue
+		}
+		if _, dup := seenPolicies[qpID]; dup {
+			continue
+		}
+		seenPolicies[qpID] = struct{}{}
+		a.policyTotals[qpID] += costMicros
+	}
+}
+
 func (p *PostgresRepository) RecordSpendBatch(ctx context.Context, events []domain.SpendEvent) error {
 	if len(events) == 0 {
 		return nil
 	}
-	const insertQ = `
-		INSERT INTO spend_logs (
-			id, request_id, trace_id, org_id, team_id, user_id, virtual_key_id,
-			project_id, end_user_id, tags, session_id, model_access_group_ids, matched_quota_policy_ids,
-			endpoint, modality, modality_units, requested_model, resolved_model, provider,
-			prompt_tokens, completion_tokens, cached_tokens, reasoning_tokens, total_tokens,
-			cost_micros, pricing_version, pricing_status, pricing_provenance_source,
-			latency_ms, ttft_ms, status_code, is_stream, cache_hit, fallback_attempted, retry_count, created_at
-		) VALUES (
-			$1,$2,$3,$4,NULLIF($5,''),NULLIF($6,''),NULLIF($7,''),
-			COALESCE(NULLIF($8,''), (SELECT project_id FROM virtual_keys WHERE id = NULLIF($7,''))),
-			NULLIF($9,''),$10,NULLIF($11,''),$12,$13,
-			$14,$15,$16,$17,$18,$19,
-			$20,$21,$22,$23,$24,
-			$25,$26,$27,$28,
-			$29,$30,$31,$32,$33,$34,$35,$36
-		)
-		ON CONFLICT (id) DO NOTHING
-		RETURNING org_id, COALESCE(team_id, ''), COALESCE(user_id, ''), COALESCE(virtual_key_id, ''),
-			COALESCE(project_id, ''), model_access_group_ids, matched_quota_policy_ids, cost_micros`
+	if p.pool == nil {
+		return p.mem.RecordSpendBatch(ctx, events)
+	}
+	nowFallback := time.Now().UTC()
 
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin spend batch tx: %w", err)
 	}
-	defer tx.Rollback(ctx)
+	agg, fastErr := p.insertSpendEventsBulk(ctx, tx, events, nowFallback)
+	if fastErr == nil {
+		fastErr = p.applySpendAggregates(ctx, tx, agg)
+	}
+	if fastErr == nil {
+		if commitErr := tx.Commit(ctx); commitErr == nil {
+			return nil
+		} else {
+			fastErr = fmt.Errorf("commit spend batch: %w", commitErr)
+		}
+	}
+	_ = tx.Rollback(ctx)
 
-	nowFallback := time.Now().UTC()
+	// The bulk insert is all-or-nothing. Replay event-by-event so one malformed
+	// row cannot dead-letter healthy co-batched spend events.
+	fallbackTx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin spend fallback tx: %w", err)
+	}
+	defer func() { _ = fallbackTx.Rollback(ctx) }()
+	agg, quarantined, err := p.insertSpendEventsIsolated(ctx, fallbackTx, events, nowFallback)
+	if err != nil {
+		return err
+	}
+	if err := p.applySpendAggregates(ctx, fallbackTx, agg); err != nil {
+		return err
+	}
+	if err := fallbackTx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit spend fallback batch: %w", err)
+	}
+	for i := 0; i < quarantined; i++ {
+		p.notifySpendOutboxPoison()
+	}
+	return nil
+}
+
+func (p *PostgresRepository) insertSpendEventsBulk(ctx context.Context, tx pgx.Tx, events []domain.SpendEvent, nowFallback time.Time) (*spendBatchAggregates, error) {
+	agg := newSpendBatchAggregates()
 	batch := &pgx.Batch{}
 	for _, ev := range events {
-		id := ev.ID
-		if id == "" {
-			id = uuid.NewString()
-		}
-		pv := ev.PricingVersion
-		if pv <= 0 {
-			pv = 1
-		}
-		pricingStatus := string(ev.PricingStatus)
-		if pricingStatus == "" {
-			pricingStatus = string(domain.PricingStatusUnrecorded)
-		}
-		orgID := ev.OrgID
-		if orgID == "" {
-			orgID = "00000000-0000-0000-0000-000000000000"
-		}
-		modality := string(ev.Modality)
-		if modality == "" {
-			modality = string(domain.ModalityChat)
-		}
-		modUnitsJSON, _ := json.Marshal(ev.ModalityUnits)
-		if len(ev.ModalityUnits) == 0 {
-			modUnitsJSON = []byte("{}")
-		}
-		evTags := ev.Tags
-		if evTags == nil {
-			evTags = []string{}
-		}
-		evMAGs := ev.ModelAccessGroupIDs
-		if evMAGs == nil {
-			evMAGs = []string{}
-		}
-		evPolicyIDs := ev.MatchedQuotaPolicyIDs
-		if evPolicyIDs == nil {
-			evPolicyIDs = []string{}
-		}
-		createdAt := ev.CreatedAt.UTC()
-		if createdAt.IsZero() {
-			createdAt = nowFallback
-		}
-		batch.Queue(insertQ,
-			id, ev.RequestID, ev.TraceID, orgID, ev.TeamID, ev.UserID, ev.VirtualKeyID,
-			ev.ProjectID, ev.EndUserID, evTags, ev.SessionID, evMAGs, evPolicyIDs,
-			ev.Endpoint, modality, modUnitsJSON, ev.RequestedModel, ev.ResolvedModel, string(ev.Provider),
-			ev.Usage.PromptTokens, ev.Usage.CompletionTokens, ev.Usage.CachedPromptTokens, ev.Usage.ReasoningTokens, ev.Usage.TotalTokens,
-			ev.CostMicros, pv, pricingStatus, ev.PricingProvenanceSource,
-			ev.LatencyMs, ev.TTFTMs, ev.StatusCode, ev.IsStream, ev.CacheHit, ev.FallbackAttempted, ev.RetryCount, createdAt,
-		)
+		batch.Queue(spendLogInsertSQL, spendLogInsertArgs(ev, nowFallback)...)
 	}
-	orgTotals := make(map[string]int64)
-	teamTotals := make(map[string]int64)
-	userTotals := make(map[string]int64)
-	keyTotals := make(map[string]int64)
-	projectTotals := make(map[string]int64)
-	type teamMemberKey struct {
-		teamID string
-		userID string
-	}
-	memberTotals := make(map[teamMemberKey]int64)
-	type orgTupleKey struct {
-		orgID string
-		id    string
-	}
-	endUserTotals := make(map[orgTupleKey]int64)
-	tagTotals := make(map[orgTupleKey]int64)
-	magTotals := make(map[string]int64)
-	policyTotals := make(map[string]int64)
-	type bwSpendKey struct {
-		orgID     string
-		scopeType domain.QuotaScopeType
-		scopeID   string
-	}
-	bwTotals := make(map[bwSpendKey]int64)
-
 	br := tx.SendBatch(ctx, batch)
 	for i := range events {
 		var orgID, teamID, userID, keyID, projectID string
@@ -276,115 +591,100 @@ func (p *PostgresRepository) RecordSpendBatch(ctx context.Context, events []doma
 		}
 		if err != nil {
 			_ = br.Close()
-			return fmt.Errorf("execute spend batch: %w", err)
+			return nil, fmt.Errorf("execute spend batch: %w", err)
 		}
-		if costMicros > 0 {
-			ev := events[i]
-			if orgID != "" {
-				orgTotals[orgID] += costMicros
-				bwTotals[bwSpendKey{orgID: orgID, scopeType: domain.QuotaScopeOrg, scopeID: orgID}] += costMicros
-			}
-			if teamID != "" {
-				teamTotals[teamID] += costMicros
-				if orgID != "" {
-					bwTotals[bwSpendKey{orgID: orgID, scopeType: domain.QuotaScopeTeam, scopeID: teamID}] += costMicros
-				}
-			}
-			if userID != "" {
-				userTotals[userID] += costMicros
-				if orgID != "" {
-					bwTotals[bwSpendKey{orgID: orgID, scopeType: domain.QuotaScopeUser, scopeID: userID}] += costMicros
-				}
-			}
-			if keyID != "" {
-				keyTotals[keyID] += costMicros
-				if orgID != "" {
-					bwTotals[bwSpendKey{orgID: orgID, scopeType: domain.QuotaScopeKey, scopeID: keyID}] += costMicros
-				}
-			}
-			if projectID != "" {
-				projectTotals[projectID] += costMicros
-				if orgID != "" {
-					bwTotals[bwSpendKey{orgID: orgID, scopeType: domain.QuotaScopeProject, scopeID: projectID}] += costMicros
-				}
-			}
-			if teamID != "" && userID != "" {
-				memberTotals[teamMemberKey{teamID: teamID, userID: userID}] += costMicros
-				if orgID != "" {
-					bwTotals[bwSpendKey{orgID: orgID, scopeType: domain.QuotaScopeTeamMember, scopeID: teamID + ":" + userID}] += costMicros
-				}
-			}
-			if orgID != "" && ev.EndUserID != "" {
-				endUserTotals[orgTupleKey{orgID: orgID, id: ev.EndUserID}] += costMicros
-				bwTotals[bwSpendKey{orgID: orgID, scopeType: domain.QuotaScopeEndUser, scopeID: ev.EndUserID}] += costMicros
-			}
-			for _, tagName := range ev.Tags {
-				tagName = strings.TrimSpace(tagName)
-				if tagName == "" || orgID == "" {
-					continue
-				}
-				tagTotals[orgTupleKey{orgID: orgID, id: tagName}] += costMicros
-				bwTotals[bwSpendKey{orgID: orgID, scopeType: domain.QuotaScopeTag, scopeID: tagName}] += costMicros
-			}
-			seenMAGs := make(map[string]struct{}, len(magIDs))
-			for _, magID := range magIDs {
-				magID = strings.TrimSpace(magID)
-				if magID == "" {
-					continue
-				}
-				if _, dup := seenMAGs[magID]; dup {
-					continue
-				}
-				seenMAGs[magID] = struct{}{}
-				magTotals[magID] += costMicros
-				if orgID != "" {
-					bwTotals[bwSpendKey{orgID: orgID, scopeType: domain.QuotaScopeModelAccessGroup, scopeID: magID}] += costMicros
-				}
-			}
-			seenPolicies := make(map[string]struct{}, len(policyIDs))
-			for _, qpID := range policyIDs {
-				qpID = strings.TrimSpace(qpID)
-				if qpID == "" {
-					continue
-				}
-				if _, dup := seenPolicies[qpID]; dup {
-					continue
-				}
-				seenPolicies[qpID] = struct{}{}
-				policyTotals[qpID] += costMicros
-			}
-		}
+		agg.add(events[i], orgID, teamID, userID, keyID, projectID, magIDs, policyIDs, costMicros)
 	}
 	if err := br.Close(); err != nil {
-		return fmt.Errorf("close spend batch: %w", err)
+		return nil, fmt.Errorf("close spend batch: %w", err)
 	}
+	return agg, nil
+}
 
+func (p *PostgresRepository) insertSpendEventsIsolated(ctx context.Context, tx pgx.Tx, events []domain.SpendEvent, nowFallback time.Time) (*spendBatchAggregates, int, error) {
+	agg := newSpendBatchAggregates()
+	quarantined := 0
+	for i, ev := range events {
+		savepoint := fmt.Sprintf("sp_spend_%d", i)
+		if _, err := tx.Exec(ctx, "SAVEPOINT "+savepoint); err != nil {
+			return nil, 0, fmt.Errorf("begin spend savepoint: %w", err)
+		}
+		var orgID, teamID, userID, keyID, projectID string
+		var magIDs, policyIDs []string
+		var costMicros int64
+		err := tx.QueryRow(ctx, spendLogInsertSQL, spendLogInsertArgs(ev, nowFallback)...).Scan(
+			&orgID, &teamID, &userID, &keyID, &projectID, &magIDs, &policyIDs, &costMicros,
+		)
+		if errors.Is(err, pgx.ErrNoRows) {
+			if _, releaseErr := tx.Exec(ctx, "RELEASE SAVEPOINT "+savepoint); releaseErr != nil {
+				return nil, 0, fmt.Errorf("release spend savepoint: %w", releaseErr)
+			}
+			continue
+		}
+		if err != nil {
+			if _, rollbackErr := tx.Exec(ctx, "ROLLBACK TO SAVEPOINT "+savepoint); rollbackErr != nil {
+				return nil, 0, fmt.Errorf("roll back spend savepoint: %w", rollbackErr)
+			}
+			if quarantineErr := p.quarantineSpendEvent(ctx, tx, ev, err); quarantineErr != nil {
+				return nil, 0, quarantineErr
+			}
+			quarantined++
+			continue
+		}
+		if _, err := tx.Exec(ctx, "RELEASE SAVEPOINT "+savepoint); err != nil {
+			return nil, 0, fmt.Errorf("release spend savepoint: %w", err)
+		}
+		agg.add(ev, orgID, teamID, userID, keyID, projectID, magIDs, policyIDs, costMicros)
+	}
+	return agg, quarantined, nil
+}
+
+func (p *PostgresRepository) quarantineSpendEvent(ctx context.Context, tx pgx.Tx, ev domain.SpendEvent, cause error) error {
+	if strings.TrimSpace(ev.ID) == "" {
+		return nil
+	}
+	message := "quarantine spend event: " + cause.Error()
+	tag, err := tx.Exec(ctx, `UPDATE spend_event_outbox
+		SET status='dead_letter', locked_at=NULL, last_error=$2, updated_at=NOW()
+		WHERE id=$1 AND status <> 'dead_letter'`, ev.ID, message)
+	if err != nil {
+		return fmt.Errorf("quarantine spend event %s: %w", ev.ID, err)
+	}
+	if tag.RowsAffected() > 0 {
+		if _, err := tx.Exec(ctx, releaseSpendOutboxCapacitySQL, int64(1)); err != nil {
+			return fmt.Errorf("release quarantined spend event capacity: %w", err)
+		}
+	}
+	return nil
+}
+
+func (p *PostgresRepository) applySpendAggregates(ctx context.Context, tx pgx.Tx, a *spendBatchAggregates) error {
 	// Pre-aggregated updates in deterministic ID order prevent row-lock contention and deadlocks.
 	updateBatch := &pgx.Batch{}
 	updateCount := 0
-	for _, d := range sortedSpendDeltas(orgTotals) {
+	for _, d := range sortedSpendDeltas(a.orgTotals) {
 		updateBatch.Queue(`UPDATE organizations SET spent_micros = spent_micros + $2, updated_at = NOW() WHERE id = $1`, d.id, d.costMicros)
 		updateCount++
 	}
-	for _, d := range sortedSpendDeltas(teamTotals) {
+	for _, d := range sortedSpendDeltas(a.teamTotals) {
 		updateBatch.Queue(`UPDATE teams SET spent_micros = spent_micros + $2, updated_at = NOW() WHERE id = $1`, d.id, d.costMicros)
 		updateCount++
 	}
-	for _, d := range sortedSpendDeltas(userTotals) {
+	for _, d := range sortedSpendDeltas(a.userTotals) {
 		updateBatch.Queue(`UPDATE users SET spent_micros = spent_micros + $2, updated_at = NOW() WHERE id = $1`, d.id, d.costMicros)
 		updateCount++
 	}
-	for _, d := range sortedSpendDeltas(keyTotals) {
+	for _, d := range sortedSpendDeltas(a.keyTotals) {
 		updateBatch.Queue(`UPDATE virtual_keys SET spent_micros = spent_micros + $2, updated_at = NOW() WHERE id = $1`, d.id, d.costMicros)
 		updateCount++
 	}
-	for _, d := range sortedSpendDeltas(projectTotals) {
+	for _, d := range sortedSpendDeltas(a.projectTotals) {
 		updateBatch.Queue(`UPDATE projects SET spent_micros = spent_micros + $2, updated_at = NOW() WHERE id = $1`, d.id, d.costMicros)
 		updateCount++
 	}
-	if len(memberTotals) > 0 {
-		mKeys := make([]teamMemberKey, 0, len(memberTotals))
-		for k := range memberTotals {
+	if len(a.memberTotals) > 0 {
+		mKeys := make([]teamMemberSpendKey, 0, len(a.memberTotals))
+		for k := range a.memberTotals {
 			mKeys = append(mKeys, k)
 		}
 		sort.Slice(mKeys, func(i, j int) bool {
@@ -396,14 +696,14 @@ func (p *PostgresRepository) RecordSpendBatch(ctx context.Context, events []doma
 		for _, k := range mKeys {
 			updateBatch.Queue(
 				`UPDATE team_memberships SET spent_micros = spent_micros + $3, updated_at = NOW() WHERE team_id = $1 AND user_id = $2`,
-				k.teamID, k.userID, memberTotals[k],
+				k.teamID, k.userID, a.memberTotals[k],
 			)
 			updateCount++
 		}
 	}
-	if len(endUserTotals) > 0 {
-		euKeys := make([]orgTupleKey, 0, len(endUserTotals))
-		for k := range endUserTotals {
+	if len(a.endUserTotals) > 0 {
+		euKeys := make([]orgTupleSpendKey, 0, len(a.endUserTotals))
+		for k := range a.endUserTotals {
 			euKeys = append(euKeys, k)
 		}
 		sort.Slice(euKeys, func(i, j int) bool {
@@ -415,14 +715,14 @@ func (p *PostgresRepository) RecordSpendBatch(ctx context.Context, events []doma
 		for _, k := range euKeys {
 			updateBatch.Queue(
 				`UPDATE end_users SET spent_micros = spent_micros + $3, updated_at = NOW() WHERE org_id = $1 AND end_user_id = $2`,
-				k.orgID, k.id, endUserTotals[k],
+				k.orgID, k.id, a.endUserTotals[k],
 			)
 			updateCount++
 		}
 	}
-	if len(tagTotals) > 0 {
-		tKeys := make([]orgTupleKey, 0, len(tagTotals))
-		for k := range tagTotals {
+	if len(a.tagTotals) > 0 {
+		tKeys := make([]orgTupleSpendKey, 0, len(a.tagTotals))
+		for k := range a.tagTotals {
 			tKeys = append(tKeys, k)
 		}
 		sort.Slice(tKeys, func(i, j int) bool {
@@ -434,22 +734,22 @@ func (p *PostgresRepository) RecordSpendBatch(ctx context.Context, events []doma
 		for _, k := range tKeys {
 			updateBatch.Queue(
 				`UPDATE tags SET spent_micros = spent_micros + $3, updated_at = NOW() WHERE org_id = $1 AND tag = $2`,
-				k.orgID, k.id, tagTotals[k],
+				k.orgID, k.id, a.tagTotals[k],
 			)
 			updateCount++
 		}
 	}
-	for _, d := range sortedSpendDeltas(magTotals) {
+	for _, d := range sortedSpendDeltas(a.magTotals) {
 		updateBatch.Queue(`UPDATE model_access_groups SET spent_micros = spent_micros + $2, updated_at = NOW() WHERE id = $1`, d.id, d.costMicros)
 		updateCount++
 	}
-	for _, d := range sortedSpendDeltas(policyTotals) {
+	for _, d := range sortedSpendDeltas(a.policyTotals) {
 		updateBatch.Queue(`UPDATE quota_policies SET spent_micros = spent_micros + $2, updated_at = NOW() WHERE id = $1`, d.id, d.costMicros)
 		updateCount++
 	}
-	if len(bwTotals) > 0 {
-		bwKeys := make([]bwSpendKey, 0, len(bwTotals))
-		for k := range bwTotals {
+	if len(a.bwTotals) > 0 {
+		bwKeys := make([]budgetWindowSpendKey, 0, len(a.bwTotals))
+		for k := range a.bwTotals {
 			bwKeys = append(bwKeys, k)
 		}
 		sort.Slice(bwKeys, func(i, j int) bool {
@@ -464,7 +764,7 @@ func (p *PostgresRepository) RecordSpendBatch(ctx context.Context, events []doma
 		for _, k := range bwKeys {
 			updateBatch.Queue(
 				`UPDATE budget_window_limits SET spent_micros = spent_micros + $4, updated_at = NOW() WHERE org_id = $1 AND scope_type = $2 AND scope_id = $3 AND window_type <> 'rolling_24h'`,
-				k.orgID, string(k.scopeType), k.scopeID, bwTotals[k],
+				k.orgID, string(k.scopeType), k.scopeID, a.bwTotals[k],
 			)
 			updateCount++
 		}
@@ -480,10 +780,6 @@ func (p *PostgresRepository) RecordSpendBatch(ctx context.Context, events []doma
 		if err := ubr.Close(); err != nil {
 			return fmt.Errorf("close aggregated spend batch: %w", err)
 		}
-	}
-
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("commit spend batch: %w", err)
 	}
 	return nil
 }
@@ -518,7 +814,7 @@ func (p *PostgresRepository) GetSpendSummary(ctx context.Context, orgID string) 
 		&sum.UnpricedRequests, &sum.UnpricedTokens,
 		&unpricedUnknown, &unpricedUnrecorded,
 	); err != nil {
-		return nil, fmt.Errorf("get spend summary: %w", err)
+		return nil, fmt.Errorf("spend summary totals: %w", err)
 	}
 	if unpricedUnknown > 0 || unpricedUnrecorded > 0 {
 		sum.UnpricedByReason = make(map[string]int64)
@@ -548,34 +844,39 @@ func (p *PostgresRepository) GetSpendSummary(ctx context.Context, orgID string) 
 			(virtual_key_id),
 			(user_id)
 		)`
-	if rows, err := p.pool.Query(ctx, qBreakdown, args...); err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var prov, model, teamID, vkID, userID string
-			var grp int
-			var cost int64
-			if err := rows.Scan(&prov, &model, &teamID, &vkID, &userID, &grp, &cost); err != nil {
-				continue
+	rows, err := p.pool.Query(ctx, qBreakdown, args...)
+	if err != nil {
+		return nil, fmt.Errorf("spend summary breakdown: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var prov, model, teamID, vkID, userID string
+		var grp int
+		var cost int64
+		if err := rows.Scan(&prov, &model, &teamID, &vkID, &userID, &grp, &cost); err != nil {
+			return nil, fmt.Errorf("spend summary breakdown scan: %w", err)
+		}
+		switch grp {
+		case 15: // 0b01111 -> provider
+			sum.SpendByProvider[prov] = cost
+		case 23: // 0b10111 -> resolved_model
+			sum.SpendByModel[model] = cost
+		case 27: // 0b11011 -> team_id
+			if teamID != "" {
+				sum.SpendByTeam[teamID] = cost
 			}
-			switch grp {
-			case 15: // 0b01111 -> provider
-				sum.SpendByProvider[prov] = cost
-			case 23: // 0b10111 -> resolved_model
-				sum.SpendByModel[model] = cost
-			case 27: // 0b11011 -> team_id
-				if teamID != "" {
-					sum.SpendByTeam[teamID] = cost
-				}
-			case 29: // 0b11101 -> virtual_key_id
-				if vkID != "" {
-					sum.SpendByVirtualKey[vkID] = cost
-				}
-			case 30: // 0b11110 -> user_id
-				if userID != "" {
-					sum.SpendByUser[userID] = cost
-				}
+		case 29: // 0b11101 -> virtual_key_id
+			if vkID != "" {
+				sum.SpendByVirtualKey[vkID] = cost
+			}
+		case 30: // 0b11110 -> user_id
+			if userID != "" {
+				sum.SpendByUser[userID] = cost
 			}
 		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("spend summary breakdown iteration: %w", err)
 	}
 
 	return sum, nil
@@ -671,7 +972,7 @@ func (p *PostgresRepository) GetTeamSpendSummary(ctx context.Context, orgID, tea
 		&sum.UnpricedRequests, &sum.UnpricedTokens,
 		&unpricedUnknown, &unpricedUnrecorded,
 	); err != nil {
-		return nil, fmt.Errorf("get team spend summary: %w", err)
+		return nil, fmt.Errorf("team spend summary totals: %w", err)
 	}
 	if unpricedUnknown > 0 || unpricedUnrecorded > 0 {
 		sum.UnpricedByReason = make(map[string]int64)
@@ -701,34 +1002,39 @@ func (p *PostgresRepository) GetTeamSpendSummary(ctx context.Context, orgID, tea
 			(virtual_key_id),
 			(user_id)
 		)`
-	if rows, err := p.pool.Query(ctx, qBreakdown, args...); err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var prov, model, tid, vkID, userID string
-			var grp int
-			var cost int64
-			if err := rows.Scan(&prov, &model, &tid, &vkID, &userID, &grp, &cost); err != nil {
-				continue
+	rows, err := p.pool.Query(ctx, qBreakdown, args...)
+	if err != nil {
+		return nil, fmt.Errorf("team spend summary breakdown: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var prov, model, tid, vkID, userID string
+		var grp int
+		var cost int64
+		if err := rows.Scan(&prov, &model, &tid, &vkID, &userID, &grp, &cost); err != nil {
+			return nil, fmt.Errorf("team spend summary breakdown scan: %w", err)
+		}
+		switch grp {
+		case 15:
+			sum.SpendByProvider[prov] = cost
+		case 23:
+			sum.SpendByModel[model] = cost
+		case 27:
+			if tid != "" {
+				sum.SpendByTeam[tid] = cost
 			}
-			switch grp {
-			case 15:
-				sum.SpendByProvider[prov] = cost
-			case 23:
-				sum.SpendByModel[model] = cost
-			case 27:
-				if tid != "" {
-					sum.SpendByTeam[tid] = cost
-				}
-			case 29:
-				if vkID != "" {
-					sum.SpendByVirtualKey[vkID] = cost
-				}
-			case 30:
-				if userID != "" {
-					sum.SpendByUser[userID] = cost
-				}
+		case 29:
+			if vkID != "" {
+				sum.SpendByVirtualKey[vkID] = cost
+			}
+		case 30:
+			if userID != "" {
+				sum.SpendByUser[userID] = cost
 			}
 		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("team spend summary breakdown iteration: %w", err)
 	}
 	return sum, nil
 }
@@ -962,7 +1268,7 @@ func (p *PostgresRepository) MarkBudgetResetsDelivered(ctx context.Context, ids 
 }
 
 // SetAuditLogObserver forwards audit log events recorded through PostgresRepository to fn.
-func (p *PostgresRepository) SetAuditLogObserver(fn func(*domain.AuditLog)) {
+func (p *PostgresRepository) SetAuditLogObserver(fn func(*domain.AuditLog) error) {
 	if p.pool == nil {
 		p.mem.SetAuditLogObserver(fn)
 		return
@@ -994,17 +1300,43 @@ func (p *PostgresRepository) RecordAuditLog(ctx context.Context, log *domain.Aud
 	if cp.AfterValue != nil {
 		afterJSON, _ = json.Marshal(cp.AfterValue)
 	}
-	if err := p.pool.QueryRow(ctx, `INSERT INTO audit_logs (id, org_id, actor_id, action, resource, resource_id, details, before_value, after_value) VALUES ($1, NULLIF($2, ''), $3, $4, $5, $6, $7, $8, $9) RETURNING created_at`,
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin audit log tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := tx.QueryRow(ctx, `INSERT INTO audit_logs (id, org_id, actor_id, action, resource, resource_id, details, before_value, after_value) VALUES ($1, NULLIF($2, ''), $3, $4, $5, $6, $7, $8, $9) RETURNING created_at`,
 		cp.ID, cp.OrgID, cp.ActorID, cp.Action, cp.Resource, cp.ResourceID, detailsJSON, beforeJSON, afterJSON,
 	).Scan(&cp.CreatedAt); err != nil {
 		return fmt.Errorf("insert audit log: %w", err)
+	}
+	durable, limit := p.auditSIEMOutboxConfig()
+	var outboxErr error
+	if durable {
+		if _, err := tx.Exec(ctx, "SAVEPOINT audit_siem_outbox"); err != nil {
+			return fmt.Errorf("begin audit SIEM outbox savepoint: %w", err)
+		}
+		outboxErr = p.enqueueAuditSIEMOutboxTx(ctx, tx, &cp, limit)
+		if outboxErr != nil {
+			if _, err := tx.Exec(ctx, "ROLLBACK TO SAVEPOINT audit_siem_outbox"); err != nil {
+				return fmt.Errorf("roll back audit SIEM outbox savepoint: %w", err)
+			}
+		} else if _, err := tx.Exec(ctx, "RELEASE SAVEPOINT audit_siem_outbox"); err != nil {
+			return fmt.Errorf("release audit SIEM outbox savepoint: %w", err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit audit log: %w", err)
 	}
 	log.CreatedAt = cp.CreatedAt
 	p.auditObserverMu.RLock()
 	observer := p.auditObserver
 	p.auditObserverMu.RUnlock()
-	if observer != nil {
-		observer(&cp)
+	if outboxErr != nil {
+		return outboxErr
+	}
+	if observer != nil && !durable {
+		return observer(&cp)
 	}
 	return nil
 }

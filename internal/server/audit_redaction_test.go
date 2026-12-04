@@ -163,7 +163,7 @@ func TestSIEMWebhookConfigValidationAndFailureLogSanitization(t *testing.T) {
 		timeout:    100 * time.Millisecond,
 		httpClient: network.NewNoRedirectHTTPClient(netPol),
 	}
-	sink.deliverBatch([]*domain.AuditLog{{ID: "aud-1", OrgID: "org-1", Action: "test"}})
+	sink.deliverBatch(context.Background(), []*domain.AuditLog{{ID: "aud-1", OrgID: "org-1", Action: "test"}}, []string{"aud-1"})
 
 	logged := logBuf.String()
 	for _, forbidden := range []string{"siemuser", "siempass", "siemquerysecret"} {

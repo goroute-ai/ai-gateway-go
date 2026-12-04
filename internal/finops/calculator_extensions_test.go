@@ -66,8 +66,8 @@ func TestImageBudgetUpperBoundRejectsOverflow(t *testing.T) {
 	if _, ok := EstimateImageCostUpperBound(gm, "standard", "1024x1024", 2); ok {
 		t.Fatal("expected image budget estimator to reject an overflowing amount")
 	}
-	if got := CalculateImageCostMicros(gm, "standard", "1024x1024", 2); got != int64(^uint64(0)>>1) {
-		t.Fatalf("overflowed image cost = %d, want saturated MaxInt64", got)
+	if got := CalculateImageCostMicros(gm, "standard", "1024x1024", 2); got != domain.MaxSafeMicroDollars {
+		t.Fatalf("overflowed image cost = %d, want saturated MaxSafeMicroDollars", got)
 	}
 }
 
@@ -95,14 +95,14 @@ func TestSettlementCalculatorsSaturateOnOverflow(t *testing.T) {
 		AudioSTTCostMicrosPerSecond:  maxInt64,
 		AudioTTSCostMicrosPer1KChars: maxInt64,
 	}
-	if got := CalculateCostMicros(gm, domain.TokenUsage{PromptTokens: 2}); got != maxInt64 {
-		t.Fatalf("token cost = %d, want saturated MaxInt64", got)
+	if got := CalculateCostMicros(gm, domain.TokenUsage{PromptTokens: 2}); got != domain.MaxSafeMicroDollars {
+		t.Fatalf("token cost = %d, want saturated MaxSafeMicroDollars", got)
 	}
-	if got := CalculateAudioSTTCostMicros(gm, maxInt64); got != maxInt64 {
-		t.Fatalf("STT cost = %d, want saturated MaxInt64", got)
+	if got := CalculateAudioSTTCostMicros(gm, maxInt64); got != domain.MaxSafeMicroDollars {
+		t.Fatalf("STT cost = %d, want saturated MaxSafeMicroDollars", got)
 	}
-	if got := CalculateAudioTTSCostMicros(gm, int(^uint(0)>>1)); got != maxInt64 {
-		t.Fatalf("TTS cost = %d, want saturated MaxInt64", got)
+	if got := CalculateAudioTTSCostMicros(gm, int(^uint(0)>>1)); got != domain.MaxSafeMicroDollars {
+		t.Fatalf("TTS cost = %d, want saturated MaxSafeMicroDollars", got)
 	}
 }
 

@@ -381,7 +381,7 @@ func (s *GatewayServer) dispatchA2ACompatChat(
 	if !ok {
 		return
 	}
-	defer releaseQuota()
+	defer releaseQuota(0)
 	if s.a2aBridge != nil {
 		s.a2aBridge.HandleChatCompletion(w, r, idCtx, agentSlug, chatReq)
 		return
@@ -402,7 +402,11 @@ func (s *GatewayServer) acquireChatQuotaAndSettlement(
 	reqID, traceID string,
 	estTokens int,
 ) (*http.Request, *postDispatchSettlement, bool) {
-	qCtx, _ := withRequestQuotaState(r.Context(), r, idCtx, chatReq.User, chatReq.Metadata, chatReq.GoRouteExtensions)
+	qCtx, _, qErr := withRequestQuotaState(r.Context(), r, idCtx, chatReq.User, chatReq.Metadata, chatReq.GoRouteExtensions)
+	if qErr != nil {
+		domain.WriteHTTPError(w, qErr)
+		return r, nil, false
+	}
 	r = r.WithContext(qCtx)
 	maxOutput := 0
 	if chatReq.MaxTokens != nil {
@@ -448,6 +452,7 @@ func (s *GatewayServer) acquireChatQuotaAndSettlement(
 		reqCtx:         r.Context(),
 		releaseQuota:   acq.ReleaseQuota,
 		releaseUsage:   acq.ReleaseUsage,
+		cancelQuota:    acq.CancelQuota,
 	}, true
 }
 
@@ -768,6 +773,11 @@ func (s *GatewayServer) finalizeChatStreamSuccess(
 	costMicros := finops.CalculateCostMicros(gm, usageVal)
 	extraAttempts := aggregateAdditionalBillableAttempts(meta)
 	totalCostMicros := costMicros + extraAttempts.costMicros
+	settlement, settleErr := quotaSettlement.streamAccounting.Finish(&usageVal, meta, http.StatusOK, nil)
+	if settleErr != nil {
+		_ = sseWriter.WriteError(&domain.GatewayError{StatusCode: http.StatusServiceUnavailable, Type: domain.ErrorTypeServer, Code: errCodeSpendPersistenceUnavailable, Message: errMsgSpendPersistenceUnavailable})
+		return
+	}
 	quotaSettlement.actualTokensReconciled = true
 	if quotaSettlement.releaseUsage != nil {
 		quotaSettlement.releaseUsage(usageVal.PromptTokens+extraAttempts.promptTokens, usageVal.CompletionTokens+extraAttempts.completionTokens, totalCostMicros)
@@ -803,7 +813,7 @@ func (s *GatewayServer) finalizeChatStreamSuccess(
 		provenance = gm.PricingProvenanceSource
 	}
 	if s.spendWorker != nil {
-		if err := s.spendWorker.Record(r.Context(), enrichSpendEventFromContext(r.Context(), domain.SpendEvent{
+		settleEvent := s.enrichSpendEvent(r.Context(), domain.SpendEvent{
 			RequestID:               reqID,
 			TraceID:                 traceID,
 			OrgID:                   idCtx.OrgID,
@@ -827,14 +837,11 @@ func (s *GatewayServer) finalizeChatStreamSuccess(
 			FallbackAttempted:       meta.FallbackAttempted,
 			RetryCount:              meta.RetryCount,
 			CreatedAt:               time.Now().UTC(),
-		})); err != nil {
+		})
+		if err := s.recordStreamSettlement(r.Context(), settlement, settleEvent); err != nil {
 			_ = sseWriter.WriteError(&domain.GatewayError{StatusCode: http.StatusServiceUnavailable, Type: domain.ErrorTypeServer, Code: errCodeSpendPersistenceUnavailable, Message: errMsgSpendPersistenceUnavailable})
 			return
 		}
-	}
-	if err := quotaSettlement.streamAccounting.Finish(&usageVal, meta, http.StatusOK, nil); err != nil {
-		_ = sseWriter.WriteError(&domain.GatewayError{StatusCode: http.StatusServiceUnavailable, Type: domain.ErrorTypeServer, Code: errCodeSpendPersistenceUnavailable, Message: errMsgSpendPersistenceUnavailable})
-		return
 	}
 	_ = s.persistAdditionalBillableAttempts(r.Context(), idCtx, reqID, traceID, "/v1/chat/completions", domain.ModalityChat, origRequestedModel, true, extraAttempts)
 	_ = sseWriter.WriteDone()
@@ -1168,7 +1175,11 @@ func (s *GatewayServer) handleEmbeddings(w http.ResponseWriter, r *http.Request)
 		inputByteBound += len(input)
 	}
 	origRequestedModel := raw.Model
-	qCtx, _ := withRequestQuotaState(r.Context(), r, idCtx, raw.User, raw.Metadata, raw.GoRouteExtensions)
+	qCtx, _, qErr := withRequestQuotaState(r.Context(), r, idCtx, raw.User, raw.Metadata, raw.GoRouteExtensions)
+	if qErr != nil {
+		domain.WriteHTTPError(w, qErr)
+		return
+	}
 	r = r.WithContext(qCtx)
 	acq, err := s.acquireQuotaWithBudgetPolicy(r.Context(), idCtx, raw.Model, estTokens, inputByteBound, -1, reqID)
 	if err != nil {

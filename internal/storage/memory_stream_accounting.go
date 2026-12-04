@@ -46,6 +46,9 @@ func (r *MemoryRepository) StartStreamAccounting(_ context.Context, session *dom
 	if cp.CreatedAt.IsZero() {
 		cp.CreatedAt = now
 	}
+	if strings.TrimSpace(cp.SettlementID) == "" {
+		cp.SettlementID = cp.RequestID
+	}
 	cp.UpdatedAt = now
 	cp.Status = domain.StreamAccountingStarted
 	r.streamAccounting[cp.RequestID] = cp
@@ -74,29 +77,87 @@ func (r *MemoryRepository) UpdateStreamAccounting(_ context.Context, session *do
 	return nil
 }
 
-// SettleStreamAccounting transitions an active stream accounting session to a terminal status in memory.
-func (r *MemoryRepository) SettleStreamAccounting(_ context.Context, session *domain.StreamAccountingSession) error {
+// SettleStreamAccounting atomically transitions a session and returns the exactly-once billing decision.
+func (r *MemoryRepository) SettleStreamAccounting(_ context.Context, session *domain.StreamAccountingSession) (domain.StreamSettlement, error) {
 	if err := validateStreamAccountingSession(session); err != nil {
-		return err
+		return domain.StreamSettlement{}, err
 	}
 	if session.Status != domain.StreamAccountingSettled && session.Status != domain.StreamAccountingAbandoned {
-		return fmt.Errorf("invalid terminal stream accounting status %q", session.Status)
+		return domain.StreamSettlement{}, fmt.Errorf("invalid terminal stream accounting status %q", session.Status)
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	existing, ok := r.streamAccounting[session.RequestID]
 	if !ok {
-		return fmt.Errorf("stream accounting session %q: %w", session.RequestID, ErrNotFound)
+		return domain.StreamSettlement{}, fmt.Errorf("stream accounting session %q: %w", session.RequestID, ErrNotFound)
 	}
-	if existing.Status != domain.StreamAccountingStarted {
-		return fmt.Errorf("stream accounting session %q is already terminal", session.RequestID)
+	settlementID := strings.TrimSpace(session.SettlementID)
+	if settlementID == "" {
+		settlementID = existing.SettlementID
 	}
+	if settlementID == "" {
+		settlementID = session.RequestID
+	}
+	now := time.Now().UTC()
 	cp := cloneStreamAccountingSession(session)
 	cp.CreatedAt = existing.CreatedAt
-	now := time.Now().UTC()
 	cp.UpdatedAt = now
+	cp.SettlementID = settlementID
 	cp.SettledAt = &now
-	r.streamAccounting[cp.RequestID] = cp
+
+	if session.Status == domain.StreamAccountingAbandoned {
+		if existing.Status != domain.StreamAccountingStarted {
+			return domain.StreamSettlement{Action: domain.StreamSettlementAlreadySettled}, nil
+		}
+		cp.Status = domain.StreamAccountingAbandoned
+		cp.RecoveredEstimatedMicros = session.CostMicros
+		r.streamAccounting[cp.RequestID] = cp
+		return domain.StreamSettlement{
+			Action:          domain.StreamSettlementFullCharge,
+			SettlementID:    settlementID,
+			DeltaMicros:     session.CostMicros,
+			RecoveredMicros: session.CostMicros,
+		}, nil
+	}
+
+	switch existing.Status {
+	case domain.StreamAccountingStarted:
+		cp.Status = domain.StreamAccountingSettled
+		r.streamAccounting[cp.RequestID] = cp
+		return domain.StreamSettlement{
+			Action:       domain.StreamSettlementFullCharge,
+			SettlementID: settlementID,
+			DeltaMicros:  session.CostMicros,
+		}, nil
+	case domain.StreamAccountingAbandoned:
+		delta := session.CostMicros - existing.RecoveredEstimatedMicros
+		cp.Status = domain.StreamAccountingSettledAdjusted
+		cp.RecoveredEstimatedMicros = existing.RecoveredEstimatedMicros
+		cp.SettlementID = settlementID + ":adj"
+		r.streamAccounting[cp.RequestID] = cp
+		return domain.StreamSettlement{
+			Action:          domain.StreamSettlementAdjustment,
+			SettlementID:    cp.SettlementID,
+			DeltaMicros:     delta,
+			RecoveredMicros: existing.RecoveredEstimatedMicros,
+		}, nil
+	default:
+		return domain.StreamSettlement{Action: domain.StreamSettlementAlreadySettled}, nil
+	}
+}
+
+// TouchStreamAccountingSession refreshes an active session's heartbeat in memory.
+func (r *MemoryRepository) TouchStreamAccountingSession(_ context.Context, requestID string, now time.Time) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	session, ok := r.streamAccounting[strings.TrimSpace(requestID)]
+	if !ok {
+		return nil
+	}
+	if session.Status != domain.StreamAccountingStarted {
+		return nil
+	}
+	session.UpdatedAt = now.UTC()
 	return nil
 }
 
@@ -178,7 +239,7 @@ func (r *MemoryRepository) PruneTerminalStreamAccountingSessionsBefore(_ context
 	defer r.mu.Unlock()
 	var removed int64
 	for id, session := range r.streamAccounting {
-		if session == nil || (session.Status != domain.StreamAccountingSettled && session.Status != domain.StreamAccountingAbandoned) {
+		if session == nil || (session.Status != domain.StreamAccountingSettled && session.Status != domain.StreamAccountingSettledAdjusted && session.Status != domain.StreamAccountingAbandoned) {
 			continue
 		}
 		ts := session.UpdatedAt

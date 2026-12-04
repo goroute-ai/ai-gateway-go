@@ -112,7 +112,7 @@ type ReliabilityManager struct {
 	fallbackQuotaChecker    func(context.Context, *domain.IdentityContext, string, int) error
 	filterPipeline          atomic.Pointer[FilterPipeline]
 	lateHedgeRecorder       func(context.Context, LateHedgeUsageEvent)
-	hedgeDrainWG            sync.WaitGroup
+	hedgeDrainGate          hedgeDrainGroup
 	streamFirstTokenTimeout time.Duration
 	streamTotalTimeout      time.Duration
 	requireStreamDone       bool
@@ -1135,25 +1135,12 @@ func (rm *ReliabilityManager) getLateHedgeUsageRecorder() func(context.Context, 
 }
 
 // WaitHedgeDrains waits until all background hedged-loser drain goroutines complete or ctx expires.
+// It closes the drain gate first so no concurrent Add can race the Wait.
 func (rm *ReliabilityManager) WaitHedgeDrains(ctx context.Context) error {
 	if rm == nil {
 		return nil
 	}
-	done := make(chan struct{})
-	go func() {
-		rm.hedgeDrainWG.Wait()
-		close(done)
-	}()
-	if ctx == nil {
-		<-done
-		return nil
-	}
-	select {
-	case <-done:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+	return rm.hedgeDrainGate.closeAndWait(ctx)
 }
 
 func (rm *ReliabilityManager) classifyErr(err error) FailureCategory {

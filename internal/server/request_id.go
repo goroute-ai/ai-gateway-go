@@ -1,10 +1,13 @@
 package server
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"net/http"
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/logger"
 )
 
@@ -17,8 +20,22 @@ func gatewayRequestID(r *http.Request) string {
 	if id := logger.RequestIDFromContext(r.Context()); id != "" {
 		return id
 	}
-	if id := strings.TrimSpace(r.Header.Get("X-Request-Id")); id != "" {
+	if id := boundedRequestID(r.Header.Get("X-Request-Id")); id != "" {
 		return id
 	}
 	return "req_" + uuid.NewString()
+}
+
+// boundedRequestID keeps caller-supplied request IDs within the bounded ledger
+// identifier limit, hashing oversized values deterministically.
+func boundedRequestID(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if len(raw) <= domain.MaxSpendEventIdentifierLen {
+		return raw
+	}
+	sum := sha256.Sum256([]byte(raw))
+	return "req_" + hex.EncodeToString(sum[:16])
 }

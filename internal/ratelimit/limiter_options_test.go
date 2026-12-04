@@ -14,30 +14,46 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 )
 
-func TestLimiterSetEnabledFalseBypassesLimits(t *testing.T) {
-	limiter := ratelimit.NewLimiter(nil, 60, 300)
+func TestLimiterSetEnabledFalseBypassesRateLimitsButEnforcesBudgets(t *testing.T) {
+	mr := miniredis.RunT(t)
+	fabric := storage.NewRedisFabric(mr.Addr(), "", 0)
+	defer func() { _ = fabric.Client().Close() }()
+
+	limiter := ratelimit.NewLimiter(fabric, 60, 300)
 	limiter.SetGlobalLimits(1, 1, 1)
 	limiter.SetEnabled(false)
 
-	idCtx := &domain.IdentityContext{
-		VirtualKeyID:       "vk-disabled",
-		OrgID:              "org-disabled",
-		KeyRPMLimit:        1,
-		KeyTPMLimit:        1,
+	rateOnly := &domain.IdentityContext{
+		VirtualKeyID: "vk-disabled",
+		OrgID:        "org-disabled",
+		KeyRPMLimit:  1,
+		KeyTPMLimit:  1,
+	}
+	// RPM/TPM must be bypassed when rate limiting is disabled.
+	for i := 0; i < 3; i++ {
+		release, err := limiter.Acquire(context.Background(), rateOnly, 50)
+		if err != nil {
+			t.Fatalf("expected disabled limiter to bypass rate limits, got err: %v", err)
+		}
+		release(50)
+	}
+
+	budgeted := &domain.IdentityContext{
+		VirtualKeyID:       "vk-budget",
+		OrgID:              "org-budget",
 		KeyMaxBudgetMicros: 100,
 	}
-
-	release, err := limiter.Acquire(context.Background(), idCtx, 50)
+	releaseBudget, err := limiter.AcquireWithBudget(context.Background(), budgeted, 50, 60, "req-disabled-1")
 	if err != nil {
-		t.Fatalf("expected disabled limiter to bypass limits, got err: %v", err)
+		t.Fatalf("reservation within budget should be admitted while rate limits are disabled: %v", err)
 	}
-	release(50)
+	releaseBudget(50, 60)
 
-	releaseBudget, err := limiter.AcquireWithBudget(context.Background(), idCtx, 50, 500, "req-disabled-1")
-	if err != nil {
-		t.Fatalf("expected disabled limiter to bypass budget limits, got err: %v", err)
+	_, err = limiter.AcquireWithBudget(context.Background(), budgeted, 50, 100, "req-disabled-2")
+	var gwErr *domain.GatewayError
+	if !errors.As(err, &gwErr) || gwErr.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("expected monetary budget to remain enforced while rate limits are disabled, got %v", err)
 	}
-	releaseBudget(50, 500)
 }
 
 func TestLimiterSetDefaultEstimatedTPM(t *testing.T) {

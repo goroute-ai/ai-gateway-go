@@ -112,6 +112,10 @@ type GatewayServer struct {
 	draining              atomic.Bool
 	nowMu                 sync.RWMutex
 	nowFunc               func() time.Time
+	workersMu             sync.Mutex
+	workersCtx            context.Context
+	workersCancel         context.CancelFunc
+	batchPool             *BatchWorkerPool
 }
 
 // SetDraining toggles the server's graceful drain state. When true, GET /readyz
@@ -379,6 +383,7 @@ func New(cfg *config.Config, repo storage.Repository, redisFabric *storage.Redis
 	}
 	kekCoord := auth.NewKEKCoordinator(podID, authDeps.vault, repo, redisFabric)
 	s.kekCoordinator = kekCoord
+	s.batchPool = newBatchWorkerPool(s)
 	routingDeps.relMgr.SetDeploymentSlotTTL(cfg.RateLimit.ConcurrencyTTLSec)
 	routingDeps.relMgr.SetFallbackQuotaChecker(s.checkFallbackModelQuota)
 	routingDeps.relMgr.SetLateHedgeUsageRecorder(s.recordLateHedgeUsage)
@@ -422,11 +427,18 @@ func New(cfg *config.Config, repo storage.Repository, redisFabric *storage.Redis
 			FlushInterval: cfg.Audit.SIEMWebhook.FlushInterval,
 			Timeout:       cfg.Audit.SIEMWebhook.Timeout,
 			MaxQueueSize:  cfg.Audit.SIEMWebhook.MaxQueueSize,
-		}, netPolicy)
-		collector.SetAuditSIEMProvider(s.auditSIEMSink.Stats)
-		if obsRepo, ok := repo.(storage.AuditLogObserverRepository); ok && obsRepo != nil {
-			obsRepo.SetAuditLogObserver(s.auditSIEMSink.Enqueue)
+		}, netPolicy, repo)
+		if s.auditSIEMSink == nil {
+			return cleanupOnErr(fmt.Errorf("initialize durable audit SIEM sink: repository is required"))
 		}
+		if configurer, ok := repo.(storage.AuditSIEMOutboxConfigurer); ok && configurer != nil {
+			configurer.ConfigureAuditSIEMOutbox(cfg.Audit.SIEMWebhook.MaxQueueSize)
+		}
+		collector.SetAuditSIEMProvider(s.auditSIEMSink.Stats)
+		collector.SetAuditSIEMWriteErrorsProvider(s.auditSIEMSink.WriteErrors)
+		collector.SetAuditSIEMOutboxProvider(func() (int64, int64, error) {
+			return s.auditSIEMSink.OutboxStats(context.Background())
+		})
 	}
 	if err := registerObservabilityProviders(
 		collector,
@@ -798,6 +810,10 @@ func registerObservabilityProviders(
 	}
 	if auditSIEM != nil {
 		providers.AuditSIEM = auditSIEM.Stats
+		providers.AuditSIEMWriteErrors = auditSIEM.WriteErrors
+		providers.AuditSIEMOutbox = func() (int64, int64, error) {
+			return auditSIEM.OutboxStats(context.Background())
+		}
 	}
 	if healthMon != nil {
 		providers.DeploymentHealth = func() []observability.DeploymentHealthMetric {
@@ -1656,12 +1672,20 @@ func (s *GatewayServer) persistSpendEvent(w http.ResponseWriter, r *http.Request
 	if s.spendWorker == nil {
 		return true
 	}
-	ev = enrichSpendEventFromContext(r.Context(), ev)
+	ev = s.enrichSpendEvent(r.Context(), ev)
 	if err := s.spendWorker.Record(r.Context(), ev); err != nil {
 		domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusServiceUnavailable, Type: domain.ErrorTypeServer, Code: "spend_persistence_unavailable", Message: "unable to persist request accounting"})
 		return false
 	}
 	return true
+}
+
+func (s *GatewayServer) enrichSpendEvent(ctx context.Context, ev domain.SpendEvent) domain.SpendEvent {
+	ev = enrichSpendEventFromContext(ctx, ev)
+	if ev.DeploymentBudgetResetPeriod == "" && ev.DeploymentID != "" && s.depBudgets != nil {
+		ev.DeploymentBudgetResetPeriod = s.depBudgets.PeriodForDeployment(ev.DeploymentID)
+	}
+	return ev
 }
 
 // Limiter returns the server's rate and budget Limiter.
@@ -1830,6 +1854,15 @@ func (s *GatewayServer) RBAC() *auth.RBACEngine {
 
 // StartWorkers starts background daemons (Async Spend Batch Writer, Key Rotation Manager, Automated Model Discovery, Active Health Monitor, A2A Stream Publisher & Outbox Worker).
 func (s *GatewayServer) StartWorkers(ctx context.Context) {
+	workersCtx, cancelWorkers := context.WithCancel(ctx)
+	s.workersMu.Lock()
+	if s.workersCancel != nil {
+		s.workersCancel()
+	}
+	s.workersCancel = cancelWorkers
+	s.workersCtx = workersCtx
+	s.workersMu.Unlock()
+	ctx = workersCtx
 	s.authSvc.StartInvalidationListener(ctx)
 	if s.keyRotation != nil {
 		s.keyRotation.Start(ctx)
@@ -1864,6 +1897,9 @@ func (s *GatewayServer) StartWorkers(ctx context.Context) {
 	}
 	if s.a2aOutboxWorker != nil {
 		s.a2aOutboxWorker.Start(ctx)
+	}
+	if s.batchPool != nil && s.cfg != nil && s.cfg.Batch.DurableWorkers {
+		s.batchPool.Start(ctx)
 	}
 }
 
@@ -1913,8 +1949,15 @@ func (s *GatewayServer) warmupSemanticPreRouter(ctx context.Context) {
 	}
 }
 
-// Shutdown drains background workers cleanly.
-func (s *GatewayServer) Shutdown(ctx context.Context) {
+// Shutdown cancels background warmup/work, drains bounded workers, and returns
+// any caller-context or worker-shutdown failure.
+func (s *GatewayServer) Shutdown(ctx context.Context) error {
+	s.workersMu.Lock()
+	cancelWorkers := s.workersCancel
+	s.workersMu.Unlock()
+	if cancelWorkers != nil {
+		cancelWorkers()
+	}
 	if s.keyRotation != nil {
 		s.keyRotation.Stop()
 	}
@@ -1930,6 +1973,9 @@ func (s *GatewayServer) Shutdown(ctx context.Context) {
 	}
 	if s.a2aOutboxWorker != nil {
 		s.a2aOutboxWorker.Stop()
+	}
+	if s.batchPool != nil {
+		s.batchPool.Stop(ctx)
 	}
 	if s.intelligentRouter != nil {
 		if b := s.intelligentRouter.Bandit(); b != nil {
@@ -1949,9 +1995,9 @@ func (s *GatewayServer) Shutdown(ctx context.Context) {
 			logger.WarnContext(ctx, "Quota recovery shutdown incomplete", slog.String("error", err.Error()))
 		}
 	}
-	s.spendWorker.Stop(ctx)
+	shutdownErr := s.spendWorker.Stop(ctx)
 	if s.auditSIEMSink != nil {
-		s.auditSIEMSink.Close(ctx)
+		logAuditPersistenceError(ctx, s.auditSIEMSink.Close(ctx))
 	}
 	if s.telemetry != nil {
 		if s.telemetry.LogHandler() != nil {
@@ -1962,6 +2008,13 @@ func (s *GatewayServer) Shutdown(ctx context.Context) {
 	if s.ownedCacheRedis != nil {
 		_ = s.ownedCacheRedis.Close()
 	}
+	if shutdownErr != nil {
+		return shutdownErr
+	}
+	if ctx != nil {
+		return ctx.Err()
+	}
+	return nil
 }
 
 func parseCIDRList(cidrs []string) []*net.IPNet {

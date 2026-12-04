@@ -37,11 +37,11 @@ func TestMemoryStreamAccountingLifecycleAndRecovery(t *testing.T) {
 	session.Status = domain.StreamAccountingSettled
 	session.Usage = domain.TokenUsage{PromptTokens: 50, CompletionTokens: 25, TotalTokens: 75}
 	session.CostMicros = 500
-	if err := repo.SettleStreamAccounting(ctx, session); err != nil {
+	if _, err := repo.SettleStreamAccounting(ctx, session); err != nil {
 		t.Fatalf("SettleStreamAccounting: %v", err)
 	}
-	if err := repo.SettleStreamAccounting(ctx, session); err == nil {
-		t.Fatalf("expected error settling already terminal session")
+	if second, err := repo.SettleStreamAccounting(ctx, session); err != nil || second.Action != domain.StreamSettlementAlreadySettled {
+		t.Fatalf("expected idempotent already-settled result, got %+v err=%v", second, err)
 	}
 
 	got, err := repo.GetStreamAccounting(ctx, session.RequestID)
@@ -86,7 +86,7 @@ func TestMemoryStreamAccountingClaimLeaseAndPrune(t *testing.T) {
 		t.Fatalf("StartStreamAccounting settled: %v", err)
 	}
 	settled.Status = domain.StreamAccountingSettled
-	if err := repo.SettleStreamAccounting(ctx, settled); err != nil {
+	if _, err := repo.SettleStreamAccounting(ctx, settled); err != nil {
 		t.Fatalf("SettleStreamAccounting: %v", err)
 	}
 

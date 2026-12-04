@@ -89,6 +89,22 @@ func applySoftBudgetPolicyPatch(
 	return true
 }
 
+// validateThrottleRequiresRateLimit rejects enabling throttle_on_budget_exceeded on
+// budget-only scopes because there is no positive RPM/TPM limit to replace the
+// exhausted monetary ceiling with.
+func validateThrottleRequiresRateLimit(w http.ResponseWriter, throttle bool, rpm, tpm int) bool {
+	if !throttle || rpm > 0 || tpm > 0 {
+		return true
+	}
+	domain.WriteHTTPError(w, &domain.GatewayError{
+		StatusCode: http.StatusBadRequest,
+		Type:       domain.ErrorTypeInvalidRequest,
+		Code:       "throttle_requires_rate_limit",
+		Message:    "throttle_on_budget_exceeded requires a positive rpm_limit or tpm_limit; budget-only scopes must remain hard-denied",
+	})
+	return false
+}
+
 func isVirtualKeyActive(vk *domain.VirtualKey, now time.Time) bool {
 	if vk == nil || !vk.IsActive {
 		return false
@@ -336,6 +352,9 @@ func (s *GatewayServer) handleAdminUpdateTeam(w http.ResponseWriter, r *http.Req
 			return
 		}
 		updated.TPMLimit = *req.TPMLimit
+	}
+	if !validateThrottleRequiresRateLimit(w, updated.ThrottleOnBudgetExceeded, updated.RPMLimit, updated.TPMLimit) {
+		return
 	}
 	if req.MaxConcurrentRequests != nil {
 		if *req.MaxConcurrentRequests < 0 {
@@ -760,6 +779,9 @@ func (s *GatewayServer) handleAdminUpdateUser(w http.ResponseWriter, r *http.Req
 			return
 		}
 		updated.TPMLimit = *req.TPMLimit
+	}
+	if !validateThrottleRequiresRateLimit(w, updated.ThrottleOnBudgetExceeded, updated.RPMLimit, updated.TPMLimit) {
+		return
 	}
 	if req.MaxConcurrentRequests != nil {
 		if *req.MaxConcurrentRequests < 0 {
@@ -1217,6 +1239,9 @@ func (s *GatewayServer) applyVirtualKeyAccessAndLimitsPatch(
 		!assignNonNegativeInt(w, req.MaxIterations, "invalid_max_iterations", "max_iterations cannot be negative", &updated.MaxIterations) ||
 		!assignNonNegativeInt64(w, req.MaxBudgetPerSessionMicros, "invalid_session_budget", "max_budget_per_session_micros cannot be negative", &updated.MaxBudgetPerSessionMicros) ||
 		!assignNonNegativeInt(w, req.MinPriorityRank, "invalid_min_priority_rank", "min_priority_rank cannot be negative", &updated.MinPriorityRank) {
+		return false
+	}
+	if !validateThrottleRequiresRateLimit(w, updated.ThrottleOnBudgetExceeded, updated.RPMLimit, updated.TPMLimit) {
 		return false
 	}
 	if req.Tags.Set {

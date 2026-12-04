@@ -11,6 +11,7 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/logger"
 	catalog "github.com/goroute-ai/ai-gateway-go/internal/modelcatalog"
+	"github.com/goroute-ai/ai-gateway-go/internal/redaction"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 	"github.com/redis/go-redis/v9"
 )
@@ -97,6 +98,15 @@ func (w *DiscoveryWorker) acquireLeaderLock(ctx context.Context) bool {
 	return ok
 }
 
+func (w *DiscoveryWorker) recordAuditLog(ctx context.Context, log *domain.AuditLog) {
+	if w == nil || w.repo == nil || log == nil {
+		return
+	}
+	if err := w.repo.RecordAuditLog(ctx, log); err != nil {
+		logger.WarnContext(ctx, "model discovery audit persistence or SIEM enqueue failed", slog.String("error", redaction.Error(err)))
+	}
+}
+
 // SyncNow executes an immediate discovery sweep across all active provider credentials.
 func (w *DiscoveryWorker) SyncNow(ctx context.Context) (*SyncReport, error) {
 	report := &SyncReport{SyncedAt: time.Now().UTC()}
@@ -168,7 +178,7 @@ func (w *DiscoveryWorker) SyncNow(ctx context.Context) (*SyncReport, error) {
 				report.UpdatedModels = append(report.UpdatedModels, enriched.ID)
 			} else {
 				report.NewModels = append(report.NewModels, enriched.ID)
-				_ = w.repo.RecordAuditLog(ctx, &domain.AuditLog{
+				w.recordAuditLog(ctx, &domain.AuditLog{
 					ActorID:    "model-discovery-worker",
 					Action:     "model.discovered",
 					Resource:   "global_model",

@@ -94,18 +94,28 @@ type ChatResult struct {
 // Client provides a unified developer SDK for interacting with the Enterprise AI Gateway
 // (either embedded in-process or connected to a remote gateway server).
 type Client struct {
-	baseURL     string
-	apiKey      string
-	masterKey   string
-	httpClient  *http.Client
-	embeddedGW  *server.GatewayServer
-	embeddedTS  *httptest.Server
-	repo        storage.Repository
-	redisFabric *storage.RedisFabric
-	mockServers []*httptest.Server
-	closeFns    []func()
-	borrowed    bool
+	baseURL          string
+	apiKey           string
+	masterKey        string
+	httpClient       *http.Client
+	embeddedGW       *server.GatewayServer
+	embeddedTS       *httptest.Server
+	repo             storage.Repository
+	redisFabric      *storage.RedisFabric
+	mockServers      []*httptest.Server
+	closeFns         []func()
+	borrowed         bool
+	maxResponseBytes int64
 }
+
+// DefaultMaxResponseBytes is the default bound applied to ordinary JSON, error,
+// and control-plane response bodies read by the SDK (32 MiB).
+const DefaultMaxResponseBytes int64 = 32 << 20
+
+// ErrResponseTooLarge indicates that an ordinary (non-streaming) SDK response
+// exceeded the configured bound. Callers should use a streaming file helper for
+// large content.
+var ErrResponseTooLarge = errors.New("gateway response exceeds maximum allowed size")
 
 // Option configures a Gateway Client or Embedded Router.
 type Option func(*clientConfig)
@@ -123,6 +133,7 @@ type clientConfig struct {
 	masterAdminKey        string
 	modelList             []ModelEntry
 	httpClient            *http.Client
+	maxResponseBytes      int64
 	demoMocksFallback     bool
 	allowPrivateNetworks  bool
 	customLogger          *slog.Logger
@@ -225,6 +236,17 @@ func WithHTTPClient(hc *http.Client) Option {
 	}
 }
 
+// WithMaxResponseBytes overrides the bound applied to ordinary (non-streaming)
+// SDK response bodies. Large files should be fetched with DownloadFileToWriter
+// or OpenFileContent instead of buffering them in memory.
+func WithMaxResponseBytes(limit int64) Option {
+	return func(c *clientConfig) {
+		if limit > 0 {
+			c.maxResponseBytes = limit
+		}
+	}
+}
+
 // WithDemoMocksIfEnvMissing enables built-in local mock providers for any `ModelEntry` whose
 // environment variable API key is not set, allowing demos and local quickstarts to run with zero setup.
 func WithDemoMocksIfEnvMissing() Option {
@@ -310,6 +332,9 @@ func New(opts ...Option) (*Client, error) {
 		client := NewClient(cc.remoteURL, cc.apiKey)
 		if cc.httpClient != nil {
 			client.httpClient = cc.httpClient
+		}
+		if cc.maxResponseBytes > 0 {
+			client.maxResponseBytes = cc.maxResponseBytes
 		}
 		return client, nil
 	}
@@ -676,16 +701,17 @@ func New(opts ...Option) (*Client, error) {
 	}
 
 	return &Client{
-		baseURL:     ts.URL,
-		apiKey:      apiKey,
-		masterKey:   cfg.Auth.MasterAdminKey,
-		httpClient:  cc.httpClient,
-		embeddedGW:  gw,
-		embeddedTS:  ts,
-		repo:        repo,
-		redisFabric: redisFabric,
-		mockServers: mockServers,
-		closeFns:    closeFns,
+		baseURL:          ts.URL,
+		apiKey:           apiKey,
+		masterKey:        cfg.Auth.MasterAdminKey,
+		httpClient:       cc.httpClient,
+		embeddedGW:       gw,
+		embeddedTS:       ts,
+		repo:             repo,
+		redisFabric:      redisFabric,
+		mockServers:      mockServers,
+		closeFns:         closeFns,
+		maxResponseBytes: cc.maxResponseBytes,
 	}, nil
 }
 
@@ -693,10 +719,11 @@ func New(opts ...Option) (*Client, error) {
 func NewClient(baseURL, apiKey string) *Client {
 	cleanKey := strings.TrimSpace(apiKey)
 	return &Client{
-		baseURL:    strings.TrimRight(strings.TrimSpace(baseURL), "/"),
-		apiKey:     cleanKey,
-		masterKey:  cleanKey,
-		httpClient: defaultSDKHTTPClient,
+		baseURL:          strings.TrimRight(strings.TrimSpace(baseURL), "/"),
+		apiKey:           cleanKey,
+		masterKey:        cleanKey,
+		httpClient:       defaultSDKHTTPClient,
+		maxResponseBytes: DefaultMaxResponseBytes,
 	}
 }
 
@@ -704,17 +731,18 @@ func NewClient(baseURL, apiKey string) *Client {
 // It intentionally clears any inherited master admin key so derived clients operate with least privilege.
 func (c *Client) WithKey(virtualKey string) *Client {
 	return &Client{
-		baseURL:     c.baseURL,
-		apiKey:      strings.TrimSpace(virtualKey),
-		masterKey:   "",
-		httpClient:  c.httpClient,
-		embeddedGW:  c.embeddedGW,
-		embeddedTS:  c.embeddedTS,
-		repo:        c.repo,
-		redisFabric: c.redisFabric,
-		mockServers: c.mockServers,
-		closeFns:    c.closeFns,
-		borrowed:    true,
+		baseURL:          c.baseURL,
+		apiKey:           strings.TrimSpace(virtualKey),
+		masterKey:        "",
+		httpClient:       c.httpClient,
+		embeddedGW:       c.embeddedGW,
+		embeddedTS:       c.embeddedTS,
+		repo:             c.repo,
+		redisFabric:      c.redisFabric,
+		mockServers:      c.mockServers,
+		closeFns:         c.closeFns,
+		borrowed:         true,
+		maxResponseBytes: c.maxResponseBytes,
 	}
 }
 
@@ -723,17 +751,18 @@ func (c *Client) WithKey(virtualKey string) *Client {
 func (c *Client) WithAdminKey(adminKey string) *Client {
 	cleanKey := strings.TrimSpace(adminKey)
 	return &Client{
-		baseURL:     c.baseURL,
-		apiKey:      cleanKey,
-		masterKey:   cleanKey,
-		httpClient:  c.httpClient,
-		embeddedGW:  c.embeddedGW,
-		embeddedTS:  c.embeddedTS,
-		repo:        c.repo,
-		redisFabric: c.redisFabric,
-		mockServers: c.mockServers,
-		closeFns:    c.closeFns,
-		borrowed:    true,
+		baseURL:          c.baseURL,
+		apiKey:           cleanKey,
+		masterKey:        cleanKey,
+		httpClient:       c.httpClient,
+		embeddedGW:       c.embeddedGW,
+		embeddedTS:       c.embeddedTS,
+		repo:             c.repo,
+		redisFabric:      c.redisFabric,
+		mockServers:      c.mockServers,
+		closeFns:         c.closeFns,
+		borrowed:         true,
+		maxResponseBytes: c.maxResponseBytes,
 	}
 }
 
@@ -745,16 +774,32 @@ func (c *Client) AdminKey() string {
 	return c.masterKey
 }
 
-// Close cleanly shuts down the embedded gateway server and workers (no-op for remote or borrowed clients).
+// Close cleanly shuts down the embedded gateway server and workers with a bounded
+// internal timeout (no-op for remote or borrowed clients).
 func (c *Client) Close() {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	_ = c.CloseContext(ctx)
+}
+
+// CloseContext closes the embedded HTTP listener before stopping gateway workers
+// and honors the caller's context. It is a no-op for remote or borrowed clients.
+func (c *Client) CloseContext(ctx context.Context) error {
 	if c == nil || c.borrowed {
-		return
+		return nil
+	}
+	if ctx == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+	}
+	var shutdownErr error
+	if c.embeddedTS != nil {
+		c.embeddedTS.CloseClientConnections()
+		c.embeddedTS.Close()
 	}
 	if c.embeddedGW != nil {
-		c.embeddedGW.Shutdown(context.Background())
-	}
-	if c.embeddedTS != nil {
-		c.embeddedTS.Close()
+		shutdownErr = c.embeddedGW.Shutdown(ctx)
 	}
 	for _, fn := range c.closeFns {
 		fn()
@@ -762,6 +807,42 @@ func (c *Client) Close() {
 	for _, ms := range c.mockServers {
 		ms.Close()
 	}
+	if shutdownErr != nil {
+		return shutdownErr
+	}
+	return ctx.Err()
+}
+
+func (c *Client) responseLimit() int64 {
+	if c == nil || c.maxResponseBytes <= 0 {
+		return DefaultMaxResponseBytes
+	}
+	return c.maxResponseBytes
+}
+
+func readBoundedBody(body io.Reader, limit int64) ([]byte, error) {
+	if limit <= 0 {
+		limit = DefaultMaxResponseBytes
+	}
+	data, err := io.ReadAll(io.LimitReader(body, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("%w: response exceeds %d bytes; use a streaming file API for large content", ErrResponseTooLarge, limit)
+	}
+	return data, nil
+}
+
+func (c *Client) readBoundedResponse(body io.Reader) ([]byte, error) {
+	return readBoundedBody(body, c.responseLimit())
+}
+
+// readErrorBody bounds error diagnostics so a malicious or broken upstream cannot
+// force the SDK to buffer an unbounded error payload.
+func readErrorBody(body io.Reader) []byte {
+	data, _ := io.ReadAll(io.LimitReader(body, 1<<20))
+	return data
 }
 
 // SetKeyRotationSecretSink updates the embedded gateway's KeySecretSink at runtime (no-op on remote clients).
@@ -997,7 +1078,7 @@ func (c *Client) chatCanonical(ctx context.Context, req domain.CanonicalChatRequ
 	}
 	defer resp.Body.Close()
 
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := c.readBoundedResponse(resp.Body)
 	if err != nil {
 		return nil, err
 	}
@@ -1062,7 +1143,7 @@ func (c *Client) StreamChat(ctx context.Context, model, userPrompt string, onDel
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		b, _ := io.ReadAll(resp.Body)
+		b := readErrorBody(resp.Body)
 		return nil, fmt.Errorf("gateway stream error (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(b)))
 	}
 
@@ -1139,7 +1220,7 @@ func (c *Client) ListModels(ctx context.Context) ([]string, error) {
 	}
 	defer resp.Body.Close()
 
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := c.readBoundedResponse(resp.Body)
 	if err != nil {
 		return nil, err
 	}
@@ -1237,7 +1318,7 @@ func (c *Client) issueVirtualKey(ctx context.Context, req domain.VirtualKey) (*d
 	}
 	defer resp.Body.Close()
 
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := c.readBoundedResponse(resp.Body)
 	if err != nil {
 		return nil, err
 	}
@@ -1267,7 +1348,7 @@ func (c *Client) RevokeVirtualKey(ctx context.Context, keyID string) error {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		b, _ := io.ReadAll(resp.Body)
+		b := readErrorBody(resp.Body)
 		return fmt.Errorf("revoke virtual key error (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(b)))
 	}
 	return nil
@@ -1311,7 +1392,7 @@ func (c *Client) CallMCP(ctx context.Context, route string, reqBody []byte, head
 	}
 	defer resp.Body.Close()
 
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := c.readBoundedResponse(resp.Body)
 	if err != nil {
 		return nil, err
 	}
@@ -1391,7 +1472,7 @@ func (c *Client) SetA2AAgentKillSwitch(ctx context.Context, agentID string, kill
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		respBody, _ := io.ReadAll(resp.Body)
+		respBody := readErrorBody(resp.Body)
 		return fmt.Errorf("admin a2a error (HTTP %d): %s", resp.StatusCode, string(respBody))
 	}
 	return nil
@@ -1433,7 +1514,7 @@ func (c *Client) SyncMCPTools(ctx context.Context, serverID string) (int, error)
 	}
 	defer resp.Body.Close()
 
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := c.readBoundedResponse(resp.Body)
 	if err != nil {
 		return 0, err
 	}
@@ -1491,7 +1572,7 @@ func (c *Client) GetWellKnownAgentCard(ctx context.Context) (map[string]any, err
 	}
 	defer resp.Body.Close()
 
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := c.readBoundedResponse(resp.Body)
 	if err != nil {
 		return nil, err
 	}
@@ -1658,7 +1739,7 @@ func (c *Client) doRawPost(ctx context.Context, path, contentType string, body i
 	}
 	defer resp.Body.Close()
 
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := c.readBoundedResponse(resp.Body)
 	if err != nil {
 		return nil, err
 	}
@@ -1713,7 +1794,7 @@ func (c *Client) StreamCompletion(ctx context.Context, req CompletionRequest, on
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		b, _ := io.ReadAll(resp.Body)
+		b := readErrorBody(resp.Body)
 		return nil, fmt.Errorf("gateway stream error (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(b)))
 	}
 
@@ -1835,7 +1916,7 @@ func (c *Client) streamResponsesSSE(ctx context.Context, bodyBytes []byte, onDel
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		b, _ := io.ReadAll(resp.Body)
+		b := readErrorBody(resp.Body)
 		return nil, "", fmt.Errorf("gateway stream error (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(b)))
 	}
 
@@ -1929,7 +2010,7 @@ func (c *Client) StreamMessages(ctx context.Context, req map[string]any, onDelta
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		b, _ := io.ReadAll(resp.Body)
+		b := readErrorBody(resp.Body)
 		return nil, fmt.Errorf("gateway stream error (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(b)))
 	}
 
@@ -2015,6 +2096,75 @@ type AudioTranscriptionRequest struct {
 	IsTranslation  bool
 }
 
+// multipartFilePart describes one file section of a streaming multipart body.
+type multipartFilePart struct {
+	field  string
+	name   string
+	reader io.Reader
+}
+
+// contextReader aborts a blocking source read once the request context is done.
+type contextReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (cr *contextReader) Read(p []byte) (int, error) {
+	if cr.ctx != nil {
+		if err := cr.ctx.Err(); err != nil {
+			return 0, err
+		}
+	}
+	return cr.r.Read(p)
+}
+
+// streamMultipart builds a multipart/form-data body incrementally through an
+// io.Pipe so large uploads are never accumulated in memory. Closing the returned
+// reader unblocks the writer goroutine.
+func (c *Client) streamMultipart(ctx context.Context, fields [][2]string, files []multipartFilePart) (io.ReadCloser, string) {
+	pr, pw := io.Pipe()
+	mw := multipart.NewWriter(pw)
+	contentType := mw.FormDataContentType()
+	go func() {
+		writeErr := func() error {
+			for _, field := range fields {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				if err := mw.WriteField(field[0], field[1]); err != nil {
+					return err
+				}
+			}
+			for _, file := range files {
+				if file.reader == nil {
+					continue
+				}
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				part, err := mw.CreateFormFile(file.field, file.name)
+				if err != nil {
+					return err
+				}
+				if _, err := io.Copy(part, &contextReader{ctx: ctx, r: file.reader}); err != nil {
+					return err
+				}
+			}
+			return nil
+		}()
+		if writeErr != nil {
+			_ = pw.CloseWithError(writeErr)
+			return
+		}
+		if err := mw.Close(); err != nil {
+			_ = pw.CloseWithError(err)
+			return
+		}
+		_ = pw.Close()
+	}()
+	return pr, contentType
+}
+
 func (c *Client) postAudioTranscription(ctx context.Context, req AudioTranscriptionRequest) ([]byte, string, error) {
 	if req.Audio == nil {
 		return nil, "", fmt.Errorf("audio reader is required")
@@ -2024,34 +2174,24 @@ func (c *Client) postAudioTranscription(ctx context.Context, req AudioTranscript
 		fileName = "audio.wav"
 	}
 
-	var buf bytes.Buffer
-	mw := multipart.NewWriter(&buf)
-	part, err := mw.CreateFormFile("file", fileName)
-	if err != nil {
-		return nil, "", fmt.Errorf("create multipart file: %w", err)
-	}
-	if _, err := io.Copy(part, req.Audio); err != nil {
-		return nil, "", fmt.Errorf("copy audio payload: %w", err)
-	}
-	_ = mw.WriteField("model", req.Model)
+	fields := [][2]string{{"model", req.Model}}
 	if req.Language != "" {
-		_ = mw.WriteField("language", req.Language)
+		fields = append(fields, [2]string{"language", req.Language})
 	}
 	if req.Prompt != "" {
-		_ = mw.WriteField("prompt", req.Prompt)
+		fields = append(fields, [2]string{"prompt", req.Prompt})
 	}
 	if req.ResponseFormat != "" {
-		_ = mw.WriteField("response_format", req.ResponseFormat)
+		fields = append(fields, [2]string{"response_format", req.ResponseFormat})
 	}
-	if err := mw.Close(); err != nil {
-		return nil, "", fmt.Errorf("close multipart writer: %w", err)
-	}
+	body, contentType := c.streamMultipart(ctx, fields, []multipartFilePart{{field: "file", name: fileName, reader: req.Audio}})
+	defer func() { _ = body.Close() }()
 
 	path := "/v1/audio/transcriptions"
 	if req.IsTranslation {
 		path = "/v1/audio/translations"
 	}
-	raw, err := c.doRawPost(ctx, path, mw.FormDataContentType(), &buf)
+	raw, err := c.doRawPost(ctx, path, contentType, body)
 	if err != nil {
 		return nil, path, err
 	}
@@ -2075,7 +2215,7 @@ func (c *Client) doRequest(ctx context.Context, method, path, authToken, content
 	}
 	defer resp.Body.Close()
 
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := c.readBoundedResponse(resp.Body)
 	if err != nil {
 		return nil, err
 	}
@@ -2107,37 +2247,32 @@ func doJSON[Resp any](c *Client, ctx context.Context, method, path, authToken st
 	return &out, nil
 }
 
-// UploadFile uploads a multipart file via `POST /v1/files`.
+// UploadFile uploads a multipart file via `POST /v1/files`, streaming the content
+// from req.Content without buffering the whole file in memory.
 func (c *Client) UploadFile(ctx context.Context, req FileUploadRequest) (*FileObject, error) {
-	if req.Content == nil {
+	return c.UploadFileStream(ctx, req.FileName, req.Purpose, req.Content)
+}
+
+// UploadFileStream uploads a file via `POST /v1/files` from r, using a streaming
+// multipart encoder so memory use stays proportional to the copy buffer rather
+// than the file size.
+func (c *Client) UploadFileStream(ctx context.Context, filename, purpose string, r io.Reader) (*FileObject, error) {
+	if r == nil {
 		return nil, fmt.Errorf("file content reader is required")
 	}
-	fileName := strings.TrimSpace(req.FileName)
+	fileName := strings.TrimSpace(filename)
 	if fileName == "" {
 		fileName = "upload.bin"
 	}
-	purpose := strings.TrimSpace(req.Purpose)
+	purpose = strings.TrimSpace(purpose)
 	if purpose == "" {
 		purpose = "assistants"
 	}
 
-	var buf bytes.Buffer
-	mw := multipart.NewWriter(&buf)
-	if err := mw.WriteField("purpose", purpose); err != nil {
-		return nil, fmt.Errorf("write purpose field: %w", err)
-	}
-	part, err := mw.CreateFormFile("file", fileName)
-	if err != nil {
-		return nil, fmt.Errorf("create multipart file: %w", err)
-	}
-	if _, err := io.Copy(part, req.Content); err != nil {
-		return nil, fmt.Errorf("copy file payload: %w", err)
-	}
-	if err := mw.Close(); err != nil {
-		return nil, fmt.Errorf("close multipart writer: %w", err)
-	}
+	body, contentType := c.streamMultipart(ctx, [][2]string{{"purpose", purpose}}, []multipartFilePart{{field: "file", name: fileName, reader: r}})
+	defer func() { _ = body.Close() }()
 
-	raw, err := c.doRequest(ctx, http.MethodPost, "/v1/files", c.apiKey, mw.FormDataContentType(), &buf)
+	raw, err := c.doRequest(ctx, http.MethodPost, "/v1/files", c.apiKey, contentType, body)
 	if err != nil {
 		return nil, err
 	}
@@ -2169,8 +2304,46 @@ func (c *Client) GetFile(ctx context.Context, fileID string) (*FileObject, error
 }
 
 // GetFileContent downloads the raw bytes of an uploaded file via `GET /v1/files/{fileID}/content`.
+// The response is bounded by the client's maximum response size; use
+// DownloadFileToWriter or OpenFileContent for large files.
 func (c *Client) GetFileContent(ctx context.Context, fileID string) ([]byte, error) {
 	return c.doRequest(ctx, http.MethodGet, "/v1/files/"+url.PathEscape(fileID)+"/content", c.apiKey, "", nil)
+}
+
+// OpenFileContent opens a streaming reader for an uploaded file's raw content.
+// The caller must close the returned reader.
+func (c *Client) OpenFileContent(ctx context.Context, fileID string) (io.ReadCloser, error) {
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/v1/files/"+url.PathEscape(fileID)+"/content", nil)
+	if err != nil {
+		return nil, err
+	}
+	if c.apiKey != "" {
+		httpReq.Header.Set("Authorization", "Bearer "+c.apiKey)
+	}
+	resp, err := c.httpClient.Do(httpReq)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		body := readErrorBody(resp.Body)
+		_ = resp.Body.Close()
+		return nil, fmt.Errorf("gateway error (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	return resp.Body, nil
+}
+
+// DownloadFileToWriter streams an uploaded file directly to w without buffering
+// it in memory and returns the number of bytes copied.
+func (c *Client) DownloadFileToWriter(ctx context.Context, fileID string, w io.Writer) (int64, error) {
+	if w == nil {
+		return 0, fmt.Errorf("download destination writer is required")
+	}
+	rc, err := c.OpenFileContent(ctx, fileID)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = rc.Close() }()
+	return io.Copy(w, rc)
 }
 
 // DeleteFile deletes an uploaded file via `DELETE /v1/files/{fileID}`.
@@ -2215,7 +2388,8 @@ func (c *Client) CountTokens(ctx context.Context, req CountTokensRequest) (*Coun
 	return doJSON[CountTokensResponse](c, ctx, http.MethodPost, "/v1/messages/count_tokens", c.apiKey, req)
 }
 
-// ImageEdit edits an image via multipart `POST /v1/images/edits`.
+// ImageEdit edits an image via multipart `POST /v1/images/edits`, streaming the
+// image and optional mask from their readers.
 func (c *Client) ImageEdit(ctx context.Context, req ImageEditRequest) (*ImageResponse, error) {
 	if req.Image == nil {
 		return nil, fmt.Errorf("image reader is required")
@@ -2225,43 +2399,29 @@ func (c *Client) ImageEdit(ctx context.Context, req ImageEditRequest) (*ImageRes
 		imageName = "image.png"
 	}
 
-	var buf bytes.Buffer
-	mw := multipart.NewWriter(&buf)
-	imgPart, err := mw.CreateFormFile("image", imageName)
-	if err != nil {
-		return nil, fmt.Errorf("create multipart image: %w", err)
-	}
-	if _, err := io.Copy(imgPart, req.Image); err != nil {
-		return nil, fmt.Errorf("copy image payload: %w", err)
-	}
+	files := []multipartFilePart{{field: "image", name: imageName, reader: req.Image}}
 	if req.Mask != nil {
 		maskName := strings.TrimSpace(req.MaskName)
 		if maskName == "" {
 			maskName = "mask.png"
 		}
-		maskPart, err := mw.CreateFormFile("mask", maskName)
-		if err != nil {
-			return nil, fmt.Errorf("create multipart mask: %w", err)
-		}
-		if _, err := io.Copy(maskPart, req.Mask); err != nil {
-			return nil, fmt.Errorf("copy mask payload: %w", err)
-		}
+		files = append(files, multipartFilePart{field: "mask", name: maskName, reader: req.Mask})
 	}
-	_ = mw.WriteField("prompt", req.Prompt)
+	fields := [][2]string{{"prompt", req.Prompt}}
 	if strings.TrimSpace(req.Model) != "" {
-		_ = mw.WriteField("model", strings.TrimSpace(req.Model))
+		fields = append(fields, [2]string{"model", strings.TrimSpace(req.Model)})
 	}
 	if req.N > 0 {
-		_ = mw.WriteField("n", strconv.Itoa(req.N))
+		fields = append(fields, [2]string{"n", strconv.Itoa(req.N)})
 	}
 	if strings.TrimSpace(req.Size) != "" {
-		_ = mw.WriteField("size", strings.TrimSpace(req.Size))
-	}
-	if err := mw.Close(); err != nil {
-		return nil, fmt.Errorf("close multipart writer: %w", err)
+		fields = append(fields, [2]string{"size", strings.TrimSpace(req.Size)})
 	}
 
-	raw, err := c.doRequest(ctx, http.MethodPost, "/v1/images/edits", c.apiKey, mw.FormDataContentType(), &buf)
+	body, contentType := c.streamMultipart(ctx, fields, files)
+	defer func() { _ = body.Close() }()
+
+	raw, err := c.doRequest(ctx, http.MethodPost, "/v1/images/edits", c.apiKey, contentType, body)
 	if err != nil {
 		return nil, err
 	}
@@ -2272,7 +2432,8 @@ func (c *Client) ImageEdit(ctx context.Context, req ImageEditRequest) (*ImageRes
 	return &out, nil
 }
 
-// ImageVariation creates variations of an image via multipart `POST /v1/images/variations`.
+// ImageVariation creates variations of an image via multipart `POST /v1/images/variations`,
+// streaming the image from its reader.
 func (c *Client) ImageVariation(ctx context.Context, req ImageVariationRequest) (*ImageResponse, error) {
 	if req.Image == nil {
 		return nil, fmt.Errorf("image reader is required")
@@ -2282,29 +2443,21 @@ func (c *Client) ImageVariation(ctx context.Context, req ImageVariationRequest) 
 		imageName = "image.png"
 	}
 
-	var buf bytes.Buffer
-	mw := multipart.NewWriter(&buf)
-	imgPart, err := mw.CreateFormFile("image", imageName)
-	if err != nil {
-		return nil, fmt.Errorf("create multipart image: %w", err)
-	}
-	if _, err := io.Copy(imgPart, req.Image); err != nil {
-		return nil, fmt.Errorf("copy image payload: %w", err)
-	}
+	fields := make([][2]string, 0, 3)
 	if strings.TrimSpace(req.Model) != "" {
-		_ = mw.WriteField("model", strings.TrimSpace(req.Model))
+		fields = append(fields, [2]string{"model", strings.TrimSpace(req.Model)})
 	}
 	if req.N > 0 {
-		_ = mw.WriteField("n", strconv.Itoa(req.N))
+		fields = append(fields, [2]string{"n", strconv.Itoa(req.N)})
 	}
 	if strings.TrimSpace(req.Size) != "" {
-		_ = mw.WriteField("size", strings.TrimSpace(req.Size))
-	}
-	if err := mw.Close(); err != nil {
-		return nil, fmt.Errorf("close multipart writer: %w", err)
+		fields = append(fields, [2]string{"size", strings.TrimSpace(req.Size)})
 	}
 
-	raw, err := c.doRequest(ctx, http.MethodPost, "/v1/images/variations", c.apiKey, mw.FormDataContentType(), &buf)
+	body, contentType := c.streamMultipart(ctx, fields, []multipartFilePart{{field: "image", name: imageName, reader: req.Image}})
+	defer func() { _ = body.Close() }()
+
+	raw, err := c.doRequest(ctx, http.MethodPost, "/v1/images/variations", c.apiKey, contentType, body)
 	if err != nil {
 		return nil, err
 	}

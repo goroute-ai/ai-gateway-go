@@ -62,8 +62,16 @@ env:
   GATEWAY_STORAGE_MODE: "postgres"
   GATEWAY_REDIS_ADDR: "redis:6379"
   GATEWAY_SERVER_DRAIN_DELAY: "5s"
+  # Durable leased batch workers require shared ReadWriteMany file storage in
+  # multi-replica deployments. Enable filesStorage below (or mount an object
+  # store) before scaling beyond one replica; setting
+  # GATEWAY_BATCH_ALLOW_LOCAL_STORAGE_MULTI_REPLICA=true is a single-replica-only
+  # emergency override.
+  GATEWAY_BATCH_DURABLE_WORKERS: "true"
 
-# Optional shared RWX PVC mount for /v1/files and /v1/batches across HA replicas.
+# Shared RWX PVC mount for /v1/files and /v1/batches across HA replicas.
+# REQUIRED when replicaCount > 1 and batch.durable_workers=true: batch input and
+# output JSONL files must be visible to whichever replica claims the lease.
 filesStorage:
   enabled: false
   existingClaim: ""

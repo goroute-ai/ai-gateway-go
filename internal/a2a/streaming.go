@@ -210,7 +210,7 @@ func (s *RouterService) SendStreamingMessage(
 		if err != nil {
 			st.task.State = domain.A2ATaskStateFailed
 			st.task.UpdatedAt = time.Now().UTC()
-			_ = s.repo.UpdateA2ATaskState(ctx, st.task.ID, st.task.State, st.task.OutputMessageJSON, st.task.TotalCostMicros)
+			_ = s.repo.UpdateA2ATaskState(ctx, st.task.ID, st.task.State, st.task.OutputMessageJSON, st.costDeltaMicros)
 			return StreamModeEmulated, err
 		}
 		finalResp, err := s.dispatchFinalizeUnary(ctx, idCtx, agentSlug, st, req, upstreamResp)
@@ -235,7 +235,7 @@ func (s *RouterService) SendStreamingMessage(
 	if streamURLErr != nil {
 		st.task.State = domain.A2ATaskStateFailed
 		st.task.UpdatedAt = time.Now().UTC()
-		_ = s.repo.UpdateA2ATaskState(ctx, st.task.ID, st.task.State, st.task.OutputMessageJSON, st.task.TotalCostMicros)
+		_ = s.repo.UpdateA2ATaskState(ctx, st.task.ID, st.task.State, st.task.OutputMessageJSON, st.costDeltaMicros)
 		return "", streamURLErr
 	}
 	streamCtx, cancelMax := context.WithTimeout(ctx, resolved.MaxDuration)
@@ -256,7 +256,7 @@ func (s *RouterService) SendStreamingMessage(
 	emitFailedAndPersist := func(reason string) {
 		st.task.State = domain.A2ATaskStateFailed
 		st.task.UpdatedAt = time.Now().UTC()
-		_ = s.repo.UpdateA2ATaskState(context.Background(), st.task.ID, st.task.State, st.task.OutputMessageJSON, st.task.TotalCostMicros)
+		_ = s.repo.UpdateA2ATaskState(context.Background(), st.task.ID, st.task.State, st.task.OutputMessageJSON, st.costDeltaMicros)
 		if emittedAny && emit != nil {
 			ctxID := ""
 			if req.Message != nil {
@@ -302,7 +302,9 @@ func (s *RouterService) SendStreamingMessage(
 			fallbackCtxID = req.Message.ContextId
 		}
 		rewriteStreamFrameTaskID(frame, st.task.ID, fallbackCtxID)
-		st.task.TotalCostMicros += extractStreamFrameCostMicros(frame)
+		frameCost := extractStreamFrameCostMicros(frame)
+		st.task.TotalCostMicros = domain.AddSafeMicroDollars(st.task.TotalCostMicros, frameCost)
+		st.costDeltaMicros = domain.AddSafeMicroDollars(st.costDeltaMicros, frameCost)
 
 		if resolved.OutboundGuardrails == streamGuardrailsBuffered {
 			bufferedFrames = append(bufferedFrames, frame)
@@ -333,7 +335,7 @@ func (s *RouterService) SendStreamingMessage(
 		if ctx.Err() != nil {
 			st.task.State = domain.A2ATaskStateFailed
 			st.task.UpdatedAt = time.Now().UTC()
-			_ = s.repo.UpdateA2ATaskState(context.Background(), st.task.ID, st.task.State, st.task.OutputMessageJSON, st.task.TotalCostMicros)
+			_ = s.repo.UpdateA2ATaskState(context.Background(), st.task.ID, st.task.State, st.task.OutputMessageJSON, st.costDeltaMicros)
 			return StreamModeUpstream, ctx.Err()
 		}
 		emitFailedAndPersist(streamErr.Error())
@@ -348,7 +350,7 @@ func (s *RouterService) SendStreamingMessage(
 				if gErr != nil {
 					st.task.State = domain.A2ATaskStateFailed
 					st.task.UpdatedAt = time.Now().UTC()
-					_ = s.repo.UpdateA2ATaskState(context.Background(), st.task.ID, st.task.State, st.task.OutputMessageJSON, st.task.TotalCostMicros)
+					_ = s.repo.UpdateA2ATaskState(context.Background(), st.task.ID, st.task.State, st.task.OutputMessageJSON, st.costDeltaMicros)
 					return StreamModeUpstream, gErr
 				}
 				if !shouldEmit {
@@ -362,7 +364,7 @@ func (s *RouterService) SendStreamingMessage(
 			if flushErr != nil {
 				st.task.State = domain.A2ATaskStateFailed
 				st.task.UpdatedAt = time.Now().UTC()
-				_ = s.repo.UpdateA2ATaskState(context.Background(), st.task.ID, st.task.State, st.task.OutputMessageJSON, st.task.TotalCostMicros)
+				_ = s.repo.UpdateA2ATaskState(context.Background(), st.task.ID, st.task.State, st.task.OutputMessageJSON, st.costDeltaMicros)
 				return StreamModeUpstream, flushErr
 			}
 			if tail != "" {
@@ -413,7 +415,7 @@ func (s *RouterService) SendStreamingMessage(
 		st.task.CompletedAt = &cTime
 	}
 
-	s.finalizeTaskAndAudit(ctx, idCtx, agentSlug, st.task)
+	s.finalizeTaskAndAudit(ctx, idCtx, agentSlug, st.task, st.costDeltaMicros)
 	return StreamModeUpstream, nil
 }
 
@@ -1014,24 +1016,38 @@ func isA2ATokenByte(b byte) bool {
 	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-'
 }
 
+// StreamFrameCostMicros exposes the sanitized incremental cost carried by a
+// streamed A2A frame so transports can settle actual spend.
+func StreamFrameCostMicros(frame *pb.StreamResponse) int64 {
+	return extractStreamFrameCostMicros(frame)
+}
+
 func extractStreamFrameCostMicros(frame *pb.StreamResponse) int64 {
 	if frame == nil {
 		return 0
 	}
-	if t := frame.GetTask(); t != nil {
-		return extractA2AInvocationCostMicros(&pb.SendMessageResponse{Payload: &pb.SendMessageResponse_Task{Task: t}})
+	if t := frame.GetTask(); t != nil && t.GetMetadata() != nil {
+		if cost, ok := sanitizeA2ACostValue(t.GetMetadata().AsMap()["cost_micros"]); ok {
+			return cost
+		}
 	}
-	if m := frame.GetMessage(); m != nil {
-		return extractA2AInvocationCostMicros(&pb.SendMessageResponse{Payload: &pb.SendMessageResponse_Message{Message: m}})
+	if m := frame.GetMessage(); m != nil && m.GetMetadata() != nil {
+		if cost, ok := sanitizeA2ACostValue(m.GetMetadata().AsMap()["cost_micros"]); ok {
+			return cost
+		}
 	}
 	if su := frame.GetStatusUpdate(); su != nil && su.Metadata != nil {
-		if v, ok := su.Metadata.Fields["cost_micros"]; ok && v.GetNumberValue() > 0 {
-			return int64(v.GetNumberValue())
+		if v, ok := su.Metadata.Fields["cost_micros"]; ok {
+			if cost, valid := sanitizeA2ACostValue(v.GetNumberValue()); valid {
+				return cost
+			}
 		}
 	}
 	if au := frame.GetArtifactUpdate(); au != nil && au.Metadata != nil {
-		if v, ok := au.Metadata.Fields["cost_micros"]; ok && v.GetNumberValue() > 0 {
-			return int64(v.GetNumberValue())
+		if v, ok := au.Metadata.Fields["cost_micros"]; ok {
+			if cost, valid := sanitizeA2ACostValue(v.GetNumberValue()); valid {
+				return cost
+			}
 		}
 	}
 	return 0

@@ -411,9 +411,9 @@ func scaleThrottleLimit(limit int, throttlePct float64) int {
 
 // ApplyBudgetThrottle scales RPM and TPM limits down to max(1, int(float64(limit)*throttlePct))
 // for any scope where ThrottleOnBudgetExceeded is enabled and SpentMicros >= MaxBudgetMicros
-// (with MaxBudgetMicros > 0). For throttled scopes, MaxBudgetMicros is cleared on the returned
-// effective IdentityContext so downstream rate-limit admission enforces throttled RPM/TPM
-// instead of hard-blocking on budget exhaustion.
+// (with MaxBudgetMicros > 0). MaxBudgetMicros is cleared only when a positive throttled
+// RPM or TPM limit actually exists; a budget-only scope keeps its ceiling so exhaustion
+// stays denied instead of silently becoming unlimited.
 func ApplyBudgetThrottle(idCtx *domain.IdentityContext, throttlePct float64) (*domain.IdentityContext, bool) {
 	if idCtx == nil {
 		return nil, false
@@ -434,25 +434,29 @@ func ApplyBudgetThrottle(idCtx *domain.IdentityContext, throttlePct float64) (*d
 	}
 
 	eff := *idCtx
-	if keyThrottle {
-		eff.KeyMaxBudgetMicros = 0
-		eff.KeyRPMLimit = scaleThrottleLimit(eff.KeyRPMLimit, throttlePct)
-		eff.KeyTPMLimit = scaleThrottleLimit(eff.KeyTPMLimit, throttlePct)
+	applied := false
+	throttleScope := func(enabled bool, maxBudget *int64, rpm *int, tpm *int) {
+		if !enabled {
+			return
+		}
+		throttledRPM := scaleThrottleLimit(*rpm, throttlePct)
+		throttledTPM := scaleThrottleLimit(*tpm, throttlePct)
+		if throttledRPM <= 0 && throttledTPM <= 0 {
+			// Budget-only scope: there is no rate limit to replace the monetary
+			// ceiling with, so preserve the budget and keep the scope denied.
+			return
+		}
+		*maxBudget = 0
+		*rpm = throttledRPM
+		*tpm = throttledTPM
+		applied = true
 	}
-	if teamThrottle {
-		eff.TeamMaxBudgetMicros = 0
-		eff.TeamRPMLimit = scaleThrottleLimit(eff.TeamRPMLimit, throttlePct)
-		eff.TeamTPMLimit = scaleThrottleLimit(eff.TeamTPMLimit, throttlePct)
-	}
-	if userThrottle {
-		eff.UserMaxBudgetMicros = 0
-		eff.UserRPMLimit = scaleThrottleLimit(eff.UserRPMLimit, throttlePct)
-		eff.UserTPMLimit = scaleThrottleLimit(eff.UserTPMLimit, throttlePct)
-	}
-	if orgThrottle {
-		eff.OrgMaxBudgetMicros = 0
-		eff.OrgRPMLimit = scaleThrottleLimit(eff.OrgRPMLimit, throttlePct)
-		eff.OrgTPMLimit = scaleThrottleLimit(eff.OrgTPMLimit, throttlePct)
+	throttleScope(keyThrottle, &eff.KeyMaxBudgetMicros, &eff.KeyRPMLimit, &eff.KeyTPMLimit)
+	throttleScope(teamThrottle, &eff.TeamMaxBudgetMicros, &eff.TeamRPMLimit, &eff.TeamTPMLimit)
+	throttleScope(userThrottle, &eff.UserMaxBudgetMicros, &eff.UserRPMLimit, &eff.UserTPMLimit)
+	throttleScope(orgThrottle, &eff.OrgMaxBudgetMicros, &eff.OrgRPMLimit, &eff.OrgTPMLimit)
+	if !applied {
+		return idCtx, false
 	}
 	return &eff, true
 }

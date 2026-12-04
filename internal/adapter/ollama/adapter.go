@@ -332,6 +332,7 @@ func extractTokenUsage(u providers.OllamaUsage) domain.TokenUsage {
 	if u.CompletionTokensDetails != nil && u.CompletionTokensDetails.ReasoningTokens != nil {
 		usage.ReasoningTokens = *u.CompletionTokensDetails.ReasoningTokens
 	}
+	usage, _ = domain.SanitizeTokenUsage(&usage)
 	return usage
 }
 

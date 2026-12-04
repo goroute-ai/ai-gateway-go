@@ -239,7 +239,7 @@ func (rs *realtimeSession) handleResponseCreate(ev *realtimeClientEvent) {
 		turnExt = mergeGoRouteExtensions(turnExt, ev.Response.GoRouteExtensions)
 	}
 	mergedExt := mergeGoRouteExtensions(sessionExt, turnExt)
-	turnReqID := rs.sessionID + "_turn_" + uuid.NewString()
+	turnReqID := "rt_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	chatReq := &domain.CanonicalChatRequest{
 		RequestID:         turnReqID,
 		Model:             rs.model,
@@ -315,7 +315,11 @@ func (rs *realtimeSession) handleResponseCreate(ev *realtimeClientEvent) {
 	turnIDCtx.UserMaxConcurrent = 0
 	turnIDCtx.OrgMaxConcurrent = 0
 
-	turnCtx, _ := withRequestQuotaState(rs.sessionCtx, rs.req, rs.idCtx, rs.req.URL.Query().Get("user"), nil, chatReq.GoRouteExtensions)
+	turnCtx, _, turnQuotaErr := withRequestQuotaState(rs.sessionCtx, rs.req, rs.idCtx, rs.req.URL.Query().Get("user"), nil, chatReq.GoRouteExtensions)
+	if turnQuotaErr != nil {
+		rs.emitExecutionError(turnQuotaErr)
+		return
+	}
 	resp, err := rs.server.executeRealtimeTurn(turnCtx, &turnIDCtx, rs.sessionID, origTurnModel, turnReqID, prc, chatReq, estTokens, budgetInputTokens, maxOutput, onAdmitted)
 	if err != nil {
 		rs.emitExecutionError(err)
@@ -532,7 +536,11 @@ func (s *GatewayServer) handleRealtimeWebSocket(w http.ResponseWriter, r *http.R
 		sessionConfig.GoRouteExtensions.SessionID = sessionID
 	}
 
-	rtQCtx, _ := withRequestQuotaState(r.Context(), r, idCtx, r.URL.Query().Get("user"), nil, sessionConfig.GoRouteExtensions)
+	rtQCtx, _, rtQuotaErr := withRequestQuotaState(r.Context(), r, idCtx, r.URL.Query().Get("user"), nil, sessionConfig.GoRouteExtensions)
+	if rtQuotaErr != nil {
+		_ = conn.Close(websocket.StatusPolicyViolation, "invalid end user or session id")
+		return
+	}
 	sessionCtx, sessionCancel := context.WithCancel(rtQCtx)
 	defer sessionCancel()
 
@@ -626,16 +634,17 @@ func (s *GatewayServer) executeRealtimeTurn(
 		ctx = context.WithValue(ctx, requestQuotaStateContextKey{}, &turnState)
 	}
 	if strings.TrimSpace(turnReqID) == "" {
-		turnReqID = sessionID + "_turn_" + uuid.NewString()
+		turnReqID = "rt_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	}
 	effectiveModel := requestedModel
 	if chatReq != nil && strings.TrimSpace(chatReq.Model) != "" {
 		effectiveModel = chatReq.Model
 	}
 	var releaseTurnQuota func(actualInput, actualOutput int, overrideCostMicros int64)
+	var cancelTurnQuota func()
 	if s.limiter != nil {
 		var quotaErr error
-		releaseTurnQuota, quotaErr = s.acquireRequestQuotaWithUsage(ctx, idCtx, effectiveModel, estTokens, budgetInputTokens, maxOutput, turnReqID)
+		releaseTurnQuota, cancelTurnQuota, quotaErr = s.acquireRequestQuotaWithUsage(ctx, idCtx, effectiveModel, estTokens, budgetInputTokens, maxOutput, turnReqID)
 		if quotaErr != nil {
 			return nil, quotaErr
 		}
@@ -650,6 +659,7 @@ func (s *GatewayServer) executeRealtimeTurn(
 		estTokens:      estTokens,
 		reqCtx:         ctx,
 		releaseUsage:   releaseTurnQuota,
+		cancelQuota:    cancelTurnQuota,
 	}
 	defer s.settleQuotaOnReturn(quotaSettlement)
 
@@ -707,7 +717,7 @@ func (s *GatewayServer) executeRealtimeTurn(
 			retries = meta.RetryCount
 			fb = meta.FallbackAttempted
 		}
-		if recErr := s.spendWorker.Record(context.WithoutCancel(ctx), enrichSpendEventFromContext(ctx, domain.SpendEvent{
+		if recErr := s.spendWorker.Record(context.WithoutCancel(ctx), s.enrichSpendEvent(ctx, domain.SpendEvent{
 			ID:                      "sp_" + uuid.NewString(),
 			RequestID:               turnReqID,
 			OrgID:                   idCtx.OrgID,

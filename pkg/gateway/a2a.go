@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"slices"
@@ -105,7 +104,7 @@ func (c *Client) SendA2AMessage(ctx context.Context, agentSlug string, req A2AMe
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := c.readBoundedResponse(resp.Body)
 	if err != nil {
 		return nil, err
 	}
@@ -147,7 +146,7 @@ func (c *Client) doA2ATaskRequest(ctx context.Context, method, endpointURL strin
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := c.readBoundedResponse(resp.Body)
 	if err != nil {
 		return nil, err
 	}

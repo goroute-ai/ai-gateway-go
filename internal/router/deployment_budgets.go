@@ -10,7 +10,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/observability"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
@@ -26,16 +25,25 @@ const (
 
 var recordDeploymentBudgetScript = redis.NewScript(`
 local cost = tonumber(ARGV[1]) or 0
+local event_id = ARGV[#ARGV] or ""
+local receipt_key = ""
+local budget_key_count = #KEYS
+if event_id ~= "" then
+	receipt_key = KEYS[#KEYS]
+	budget_key_count = #KEYS - 1
+	if redis.call("GET", receipt_key) then
+		local replay = {}
+		for i = 1, budget_key_count do
+			replay[i] = tonumber(redis.call("GET", KEYS[i]) or "0")
+		end
+		return replay
+	end
+end
 if cost <= 0 then
 	return {}
 end
-local receipt_key = KEYS[#KEYS]
-local cached = redis.call("GET", receipt_key)
-if cached then
-	return cjson.decode(cached)
-end
 local results = {}
-for i = 1, #KEYS - 1 do
+for i = 1, budget_key_count do
 	local updated = redis.call("INCRBY", KEYS[i], cost)
 	local ttlSec = tonumber(ARGV[i + 1]) or 0
 	if ttlSec > 0 and redis.call("TTL", KEYS[i]) < 0 then
@@ -43,7 +51,9 @@ for i = 1, #KEYS - 1 do
 	end
 	results[i] = updated
 end
-redis.call("SET", receipt_key, cjson.encode(results), "EX", 300)
+if receipt_key ~= "" then
+	redis.call("SET", receipt_key, "1", "EX", 7776000)
+end
 return results
 `)
 
@@ -62,9 +72,10 @@ type DeploymentBudgetTracker struct {
 	collector atomic.Pointer[observability.Collector]
 	nowFn     func() time.Time
 
-	localMu    sync.RWMutex
-	localSpend map[string]*atomic.Int64
-	depPeriods map[string]string
+	localMu       sync.RWMutex
+	localSpend    map[string]*atomic.Int64
+	localReceipts map[string]struct{}
+	depPeriods    map[string]string
 }
 
 // NewDeploymentBudgetTracker constructs a DeploymentBudgetTracker with optional Redis backing.
@@ -80,11 +91,12 @@ func NewDeploymentBudgetTracker(redisFabric *storage.RedisFabric, cfg ...Deploym
 		c.MaxLocalKeys = defaultBudgetLocalCap
 	}
 	return &DeploymentBudgetTracker{
-		redis:      redisFabric,
-		cfg:        c,
-		nowFn:      time.Now,
-		localSpend: make(map[string]*atomic.Int64),
-		depPeriods: make(map[string]string),
+		redis:         redisFabric,
+		cfg:           c,
+		nowFn:         time.Now,
+		localSpend:    make(map[string]*atomic.Int64),
+		localReceipts: make(map[string]struct{}),
+		depPeriods:    make(map[string]string),
 	}
 }
 
@@ -203,18 +215,53 @@ func (t *DeploymentBudgetTracker) IsWithinBudget(ctx context.Context, orgID stri
 }
 
 // RecordSpend atomically increments deployment and/or provider spend counters
-// in Redis (and syncs/falls back to process-local atomic counters).
+// in Redis (and syncs/falls back to process-local atomic counters). It is kept
+// for callers that do not have an outbox event identity; durable settlements
+// should use RecordSpendEvent so replays are deduplicated.
 func (t *DeploymentBudgetTracker) RecordSpend(ctx context.Context, orgID, depID, provider, period string, costMicros int64) {
-	if t == nil || costMicros <= 0 {
+	if t == nil {
 		return
 	}
-	depID = strings.TrimSpace(depID)
-	provider = strings.TrimSpace(provider)
+	_ = t.RecordSpendEvent(ctx, domain.SpendEvent{
+		OrgID:                       orgID,
+		DeploymentID:                depID,
+		Provider:                    domain.ProviderType(provider),
+		DeploymentBudgetResetPeriod: period,
+		CostMicros:                  costMicros,
+		CreatedAt:                   t.nowFn(),
+	})
+}
+
+// RecordSpendEvent applies deployment and provider spend with an event receipt
+// so an outbox retry or crash replay never double-counts the same event.
+func (t *DeploymentBudgetTracker) RecordSpendEvent(ctx context.Context, event domain.SpendEvent) error {
+	if t == nil || event.CostMicros <= 0 {
+		return nil
+	}
+	costMicros := event.CostMicros
+	orgID := event.OrgID
+	depID := strings.TrimSpace(event.DeploymentID)
+	provider := strings.TrimSpace(string(event.Provider))
+	period := event.DeploymentBudgetResetPeriod
 	if depID == "" && provider == "" {
-		return
+		return nil
+	}
+	eventID := strings.TrimSpace(event.ID)
+	localReceipt := ""
+	if eventID != "" {
+		localReceipt = orgID + ":" + eventID
+		t.localMu.RLock()
+		_, exists := t.localReceipts[localReceipt]
+		t.localMu.RUnlock()
+		if exists {
+			return nil
+		}
 	}
 
 	now := t.nowFn()
+	if !event.CreatedAt.IsZero() {
+		now = event.CreatedAt.UTC()
+	}
 	var keys []string
 	var args []any
 	args = append(args, costMicros)
@@ -229,16 +276,24 @@ func (t *DeploymentBudgetTracker) RecordSpend(ctx context.Context, orgID, depID,
 		args = append(args, depTTL)
 	}
 	if provider != "" {
-		provBucket, provTTL := PeriodBucket(period, now)
+		// Provider spend always uses its own monthly bucket, independent of the
+		// deployment's daily/never reset period.
+		provBucket, provTTL := PeriodBucket("", now)
 		keys = append(keys, ProviderBudgetKey(orgID, provider, provBucket))
 		args = append(args, provTTL)
 	}
+	budgetKeys := append([]string(nil), keys...)
+	if eventID != "" {
+		keys = append(keys, "gw:budget:"+orgClusterHashTag(orgID)+":receipt:"+eventID)
+	}
+	args = append(args, eventID)
 
 	if t.redis == nil || t.redis.Client() == nil {
-		for _, k := range keys {
+		for _, k := range budgetKeys {
 			t.addLocalSpend(k, costMicros)
 		}
-		return
+		t.markLocalReceipt(localReceipt)
+		return nil
 	}
 
 	if ctx == nil {
@@ -247,20 +302,21 @@ func (t *DeploymentBudgetTracker) RecordSpend(ctx context.Context, orgID, depID,
 	rCtx, cancel := context.WithTimeout(ctx, t.cfg.RedisTimeout)
 	defer cancel()
 
-	receiptKey := "gw:budget:" + orgClusterHashTag(orgID) + ":receipt:" + uuid.NewString()
 	res, err := t.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
-		return recordDeploymentBudgetScript.Run(rCtx, rdb, append(keys, receiptKey), args...).Result()
+		return recordDeploymentBudgetScript.Run(rCtx, rdb, keys, args...).Result()
 	})
 	if err != nil {
 		t.recordDegraded()
-		for _, k := range keys {
-			t.addLocalSpend(k, costMicros)
+		if eventID == "" {
+			for _, k := range budgetKeys {
+				t.addLocalSpend(k, costMicros)
+			}
 		}
-		return
+		return fmt.Errorf("record deployment/provider spend: %w", err)
 	}
 
 	if vals, ok := res.([]any); ok {
-		for i, k := range keys {
+		for i, k := range budgetKeys {
 			if i < len(vals) {
 				if updated, ok := parseRedisInt64(vals[i]); ok {
 					t.syncLocalSpend(k, updated)
@@ -269,11 +325,65 @@ func (t *DeploymentBudgetTracker) RecordSpend(ctx context.Context, orgID, depID,
 			}
 			t.addLocalSpend(k, costMicros)
 		}
+		t.markLocalReceipt(localReceipt)
+		return nil
+	}
+	if eventID == "" {
+		for _, k := range budgetKeys {
+			t.addLocalSpend(k, costMicros)
+		}
+	}
+	return errors.New("record deployment/provider spend: unexpected Redis response")
+}
+
+func (t *DeploymentBudgetTracker) markLocalReceipt(key string) {
+	if key == "" {
 		return
 	}
-	for _, k := range keys {
-		t.addLocalSpend(k, costMicros)
+	t.localMu.Lock()
+	defer t.localMu.Unlock()
+	// Receipts are a local fast path; Redis holds the durable dedupe marker.
+	// Bound this map so a long-lived pod cannot grow one entry per spend event.
+	if _, exists := t.localReceipts[key]; !exists && len(t.localReceipts) >= t.cfg.MaxLocalKeys {
+		for stale := range t.localReceipts {
+			delete(t.localReceipts, stale)
+			break
+		}
 	}
+	t.localReceipts[key] = struct{}{}
+}
+
+func (t *DeploymentBudgetTracker) localReceiptCount() int {
+	if t == nil {
+		return 0
+	}
+	t.localMu.RLock()
+	defer t.localMu.RUnlock()
+	return len(t.localReceipts)
+}
+
+// ForgetDeploymentPeriod invalidates the cached reset period for a deployment
+// so create/update/delete changes take effect on the next settlement.
+func (t *DeploymentBudgetTracker) ForgetDeploymentPeriod(depID string) {
+	if t == nil {
+		return
+	}
+	depID = strings.TrimSpace(depID)
+	if depID == "" {
+		return
+	}
+	t.localMu.Lock()
+	delete(t.depPeriods, depID)
+	t.localMu.Unlock()
+}
+
+// PeriodForDeployment returns the cached reset period for a deployment, or an
+// empty string when the deployment has not been seen on this replica.
+func (t *DeploymentBudgetTracker) PeriodForDeployment(depID string) string {
+	if t == nil {
+		return ""
+	}
+	return t.lookupDepPeriod(strings.TrimSpace(depID))
 }
 
 func (t *DeploymentBudgetTracker) readRedisSpend(ctx context.Context, keys []string) ([]int64, bool) {

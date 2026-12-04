@@ -47,6 +47,9 @@ var renewReservationLua string
 //go:embed scripts/check_budget_available.lua
 var checkBudgetAvailableLua string
 
+//go:embed scripts/register_session.lua
+var registerSessionLua string
+
 // SpendIncrementEvent describes a single spend settlement for batched Redis pipelining.
 type SpendIncrementEvent struct {
 	EventID      string
@@ -85,11 +88,13 @@ type Limiter struct {
 	resetBudgetScr          *redis.Script
 	renewScr                *redis.Script
 	budgetAvailScr          *redis.Script
+	sessionScr              *redis.Script
 	batchAcquireScr         *redis.Script
 	batchReleaseScr         *redis.Script
 	checkDescriptorsScr     *redis.Script
 	reconcileDescriptorsScr *redis.Script
 	renewDescriptorsScr     *redis.Script
+	rollbackDescriptorsScr  *redis.Script
 	windowSec               int
 	concTTLSec              int
 	nowFunc                 func() time.Time
@@ -135,6 +140,7 @@ type Limiter struct {
 	localDescSpent        map[string]int64
 	localDescReservations map[string]map[string]localReservationEntry
 	localDescRolling      map[string]localRollingWindow
+	localSessions         map[string]map[string]time.Time
 }
 
 // NewLimiter creates a multi-dimensional rate and budget Limiter backed by redisFabric
@@ -158,11 +164,13 @@ func NewLimiter(redisFabric *storage.RedisFabric, windowSec, concTTLSec int) *Li
 		resetBudgetScr:          redis.NewScript(resetBudgetSpendLua),
 		renewScr:                redis.NewScript(renewReservationLua),
 		budgetAvailScr:          redis.NewScript(checkBudgetAvailableLua),
+		sessionScr:              redis.NewScript(registerSessionLua),
 		batchAcquireScr:         redis.NewScript(batchEnqueuedAcquireLua),
 		batchReleaseScr:         redis.NewScript(batchEnqueuedReleaseLua),
 		checkDescriptorsScr:     redis.NewScript(checkDescriptorsLua),
 		reconcileDescriptorsScr: redis.NewScript(reconcileDescriptorsLua),
 		renewDescriptorsScr:     redis.NewScript(renewDescriptorsLua),
+		rollbackDescriptorsScr:  redis.NewScript(rollbackDescriptorsLua),
 		windowSec:               windowSec,
 		concTTLSec:              concTTLSec,
 		quotaRecoveryMode:       QuotaRecoveryModeMultiStage,
@@ -185,6 +193,7 @@ func NewLimiter(redisFabric *storage.RedisFabric, windowSec, concTTLSec int) *Li
 		localDescSpent:          make(map[string]int64),
 		localDescReservations:   make(map[string]map[string]localReservationEntry),
 		localDescRolling:        make(map[string]localRollingWindow),
+		localSessions:           make(map[string]map[string]time.Time),
 	}
 }
 
@@ -232,6 +241,78 @@ func (l *Limiter) SetDefaultEstimatedTPM(tokens int) {
 	l.defaultEstimatedTPM = tokens
 }
 
+// RegisterSession enforces a bounded set of active X-Gateway-Session-Id values per
+// virtual key so clients cannot rotate the header to evade per-session caps.
+// Returns a 429 session_cardinality_exceeded error once maxSessions active sessions
+// are tracked for the key.
+func (l *Limiter) RegisterSession(ctx context.Context, orgID, keyID, sessionID string, maxSessions int, ttl time.Duration) error {
+	if l == nil || sessionID == "" || keyID == "" || maxSessions <= 0 {
+		return nil
+	}
+	if ttl <= 0 {
+		ttl = 24 * time.Hour
+	}
+	now := l.nowUTC()
+	ttlSec := int(ttl.Seconds())
+	if ttlSec <= 0 {
+		ttlSec = 86400
+	}
+	if l.redis != nil && l.redis.Client() != nil {
+		key := fmt.Sprintf("gw:sess:%s:key:%s", orgHashTag(orgID), keyID)
+		res, err := l.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
+			rCtx, cancel := l.withRedisTimeout(ctx)
+			defer cancel()
+			return l.sessionScr.Run(rCtx, rdb, []string{key}, sessionID, now.Unix(), ttlSec, maxSessions).Int64()
+		})
+		if err == nil {
+			allowed, _ := res.(int64)
+			if allowed == 0 {
+				return sessionCardinalityError(maxSessions)
+			}
+			return nil
+		}
+		_, fallbackLocal, _, _, _, _ := l.configSnapshot()
+		if !fallbackLocal {
+			return limiterUnavailableError()
+		}
+	}
+	return l.registerSessionLocal(orgID, keyID, sessionID, maxSessions, now, ttl)
+}
+
+func (l *Limiter) registerSessionLocal(orgID, keyID, sessionID string, maxSessions int, now time.Time, ttl time.Duration) error {
+	l.localMu.Lock()
+	defer l.localMu.Unlock()
+	if l.localSessions == nil {
+		l.localSessions = make(map[string]map[string]time.Time)
+	}
+	key := orgHashTag(orgID) + ":key:" + keyID
+	sessions := l.localSessions[key]
+	if sessions == nil {
+		sessions = make(map[string]time.Time)
+		l.localSessions[key] = sessions
+	}
+	for id, expires := range sessions {
+		if !now.Before(expires) {
+			delete(sessions, id)
+		}
+	}
+	if _, exists := sessions[sessionID]; !exists && len(sessions) >= maxSessions {
+		return sessionCardinalityError(maxSessions)
+	}
+	sessions[sessionID] = now.Add(ttl)
+	return nil
+}
+
+func sessionCardinalityError(maxSessions int) *domain.GatewayError {
+	return &domain.GatewayError{
+		StatusCode:    http.StatusTooManyRequests,
+		Type:          domain.ErrorTypeRateLimit,
+		Code:          "session_cardinality_exceeded",
+		Message:       fmt.Sprintf("Active session cap reached (%d sessions per key); reuse an existing X-Gateway-Session-Id", maxSessions),
+		RetryAfterSec: 60,
+	}
+}
+
 // SetRedisTimeout sets the per-call timeout applied to Redis Lua script executions.
 func (l *Limiter) SetRedisTimeout(timeout time.Duration) {
 	l.mu.Lock()
@@ -253,6 +334,49 @@ func (l *Limiter) configSnapshot() (enabled, fallbackLocal bool, defaultEstTPM, 
 	l.mu.RLock()
 	defer l.mu.RUnlock()
 	return l.enabled, l.fallbackToLocalOnOutage, l.defaultEstimatedTPM, l.globalRPM, l.globalTPM, l.globalMaxConc
+}
+
+// windowSecValue returns the configured fixed window width in seconds.
+func (l *Limiter) windowSecValue() int64 {
+	l.mu.RLock()
+	window := l.windowSec
+	l.mu.RUnlock()
+	if window <= 0 {
+		window = 60
+	}
+	return int64(window)
+}
+
+// windowIndex computes the fixed-window bucket index for now using the configured
+// window width rather than a hardcoded 60-second minute.
+func (l *Limiter) windowIndex(now time.Time) int64 {
+	return now.Unix() / l.windowSecValue()
+}
+
+// windowRetrySeconds returns the number of seconds until the current fixed window
+// bucket rolls over.
+func (l *Limiter) windowRetrySeconds(now time.Time) int64 {
+	window := l.windowSecValue()
+	retry := window - (now.Unix() % window)
+	if retry <= 0 {
+		retry = window
+	}
+	return retry
+}
+
+// withoutRateLimits returns a shallow copy of idCtx with all fixed-window and
+// concurrency limits cleared so monetary budgets can still be enforced when rate
+// limiting is disabled.
+func withoutRateLimits(idCtx *domain.IdentityContext) *domain.IdentityContext {
+	if idCtx == nil {
+		return nil
+	}
+	cp := *idCtx
+	cp.KeyRPMLimit, cp.KeyTPMLimit, cp.KeyMaxConcurrent = 0, 0, 0
+	cp.TeamRPMLimit, cp.TeamTPMLimit, cp.TeamMaxConcurrent = 0, 0, 0
+	cp.UserRPMLimit, cp.UserTPMLimit, cp.UserMaxConcurrent = 0, 0, 0
+	cp.OrgRPMLimit, cp.OrgTPMLimit, cp.OrgMaxConcurrent = 0, 0, 0
+	return &cp
 }
 
 func (l *Limiter) withRedisTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
@@ -326,6 +450,11 @@ func (l *Limiter) AcquireSessionWithMeta(ctx context.Context, idCtx *domain.Iden
 	}
 	enabled, fallbackLocal, _, _, _, _ := l.configSnapshot()
 	if !enabled {
+		if hasBudget(idCtx) {
+			if err := l.checkBudgetHeadroom(ctx, idCtx, fallbackLocal); err != nil {
+				return nil, nil, err
+			}
+		}
 		return func() {}, nil, nil
 	}
 	if err := l.checkBudgetHeadroom(ctx, idCtx, fallbackLocal); err != nil {
@@ -349,10 +478,7 @@ func (l *Limiter) CheckBudgetReserve(ctx context.Context, idCtx *domain.Identity
 	if l == nil || idCtx == nil || reserveMicros <= 0 {
 		return nil
 	}
-	enabled, fallbackLocal, _, _, _, _ := l.configSnapshot()
-	if !enabled {
-		return nil
-	}
+	_, fallbackLocal, _, _, _, _ := l.configSnapshot()
 	if !hasBudget(idCtx) {
 		return nil
 	}
@@ -629,8 +755,17 @@ func (l *Limiter) acquireInternal(ctx context.Context, idCtx *domain.IdentityCon
 
 func (l *Limiter) acquireInternalWithSettlementID(ctx context.Context, idCtx *domain.IdentityContext, estimatedTokens int, reserveMicros int64, requestID, settlementID string) (func(int, int64), func(), *domain.RateLimitHeaderMetadata, error) {
 	enabled, fallbackLocal, defaultEstTPM, gRPM, gTPM, gConc := l.configSnapshot()
-	if !enabled || idCtx == nil {
+	if idCtx == nil {
 		return func(int, int64) {}, func() {}, nil, nil
+	}
+	if !enabled {
+		// rate_limit.enabled only controls RPM/TPM/concurrency enforcement.
+		// Monetary budgets must remain strictly enforced regardless of the toggle.
+		if !hasBudget(idCtx) {
+			return func(int, int64) {}, func() {}, nil, nil
+		}
+		idCtx = withoutRateLimits(idCtx)
+		gRPM, gTPM, gConc = 0, 0, 0
 	}
 	if estimatedTokens <= 0 {
 		if defaultEstTPM > 0 {
@@ -646,7 +781,7 @@ func (l *Limiter) acquireInternalWithSettlementID(ctx context.Context, idCtx *do
 
 	hasGlobal := gRPM > 0 || gTPM > 0 || gConc > 0
 	now := l.nowUTC()
-	nowMin := now.Unix() / 60
+	nowMin := l.windowIndex(now)
 
 	// Try Redis Atomic Lua script first if Redis is configured
 	if l.redis != nil && l.redis.Client() != nil {
@@ -891,10 +1026,7 @@ func (l *Limiter) acquireLocal(idCtx *domain.IdentityContext, estimatedTokens in
 		{l.localConc, "global", 1, gConc, "GLOBAL_CONCURRENCY_EXCEEDED"},
 	}
 	now := l.nowUTC()
-	retryMin := int(60 - (now.Unix() % 60))
-	if retryMin <= 0 {
-		retryMin = 60
-	}
+	retryMin := int(l.windowRetrySeconds(now))
 	for _, qc := range checks {
 		if qc.limit > 0 && qc.bucket[qc.key]+qc.delta > qc.limit {
 			return nil, nil, nil, buildQuotaDenyError(qc.errCode, int64(qc.bucket[qc.key]), int64(qc.limit), int64(retryMin), now)

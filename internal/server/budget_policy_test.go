@@ -439,6 +439,7 @@ func TestAdminLifecycle_SoftBudgetFieldsRoundTrip(t *testing.T) {
 		"max_budget_micros":           10_000_000,
 		"soft_budget_micros":          7_500_000,
 		"throttle_on_budget_exceeded": true,
+		"rpm_limit":                   120,
 		"budget_fallbacks":            map[string][]string{"gpt-4.1": {"gpt-4.1-mini"}},
 	})
 	if rec.Code != http.StatusCreated {
@@ -465,6 +466,7 @@ func TestAdminLifecycle_SoftBudgetFieldsRoundTrip(t *testing.T) {
 	rec = doReq(http.MethodPut, "/admin/v1/teams/team_sb_rt", map[string]any{
 		"soft_budget_micros":          2_000_000,
 		"throttle_on_budget_exceeded": true,
+		"rpm_limit":                   100,
 		"budget_fallbacks":            map[string][]string{"gpt-4.1": {"gpt-4o-mini"}},
 	})
 	if rec.Code != http.StatusOK {
@@ -497,6 +499,7 @@ func TestAdminLifecycle_SoftBudgetFieldsRoundTrip(t *testing.T) {
 	rec = doReq(http.MethodPut, "/admin/v1/users/user_sb_rt", map[string]any{
 		"soft_budget_micros":          500_000,
 		"throttle_on_budget_exceeded": true,
+		"rpm_limit":                   80,
 		"budget_fallbacks":            map[string][]string{"gpt-4.1": {"gpt-4.1-mini"}},
 	})
 	if rec.Code != http.StatusOK {
@@ -521,6 +524,7 @@ func TestAdminLifecycle_SoftBudgetFieldsRoundTrip(t *testing.T) {
 	rec = doReq(http.MethodPut, "/admin/v1/keys/vk_sb_rt", map[string]any{
 		"soft_budget_micros":          250_000,
 		"throttle_on_budget_exceeded": true,
+		"rpm_limit":                   60,
 		"budget_fallbacks":            map[string][]string{"gpt-4.1": {"gpt-4.1-mini"}},
 	})
 	if rec.Code != http.StatusOK {

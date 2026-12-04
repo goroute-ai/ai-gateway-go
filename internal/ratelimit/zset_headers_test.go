@@ -205,7 +205,7 @@ func TestReconcileDescriptors_ExpiredMinuteBucketGuard_And_AcquireSessionWithMet
 		t.Fatalf("AcquireDescriptorsWithMeta: %v", err)
 	}
 	// Simulate the minute bucket key having expired before post-dispatch settlement runs.
-	bucketKeys := descriptorReconcileKeys("org-sess-hdr", desc, baseTime)
+	bucketKeys := descriptorReconcileKeys("org-sess-hdr", desc, baseTime, 60)
 	mr.Del(bucketKeys[0])
 	relDesc(50, 0, 0) // delta = -150 against expired tpm key
 	if mr.Exists(bucketKeys[0]) {

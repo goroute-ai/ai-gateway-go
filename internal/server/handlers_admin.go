@@ -294,6 +294,9 @@ func (s *GatewayServer) handleAdminCreateOrg(w http.ResponseWriter, r *http.Requ
 		domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: 400, Type: domain.ErrorTypeInvalidRequest, Code: "invalid_self_serve_budget_policy", Message: "self_serve_budget_policy must be disabled, lower_only, or ceiling"})
 		return
 	}
+	if !validateThrottleRequiresRateLimit(w, org.ThrottleOnBudgetExceeded, org.RPMLimit, org.TPMLimit) {
+		return
+	}
 	if org.LifecycleWebhookURL != "" {
 		cleanWebhook, wErr := s.validateLifecycleWebhookURL(r.Context(), org.LifecycleWebhookURL)
 		if wErr != nil {
@@ -570,6 +573,9 @@ func (s *GatewayServer) handleAdminCreateTeam(w http.ResponseWriter, r *http.Req
 		domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: 400, Type: domain.ErrorTypeInvalidRequest, Code: "invalid_min_priority_rank", Message: "min_priority_rank cannot be negative"})
 		return
 	}
+	if !validateThrottleRequiresRateLimit(w, team.ThrottleOnBudgetExceeded, team.RPMLimit, team.TPMLimit) {
+		return
+	}
 	team.AllowedRoutingTags = normalizeRoutingTags(team.AllowedRoutingTags)
 	team.IsActive = true
 	if err := s.repo.CreateTeam(r.Context(), &team); err != nil {
@@ -641,6 +647,9 @@ func (s *GatewayServer) handleAdminCreateUser(w http.ResponseWriter, r *http.Req
 	}
 	if user.SoftBudgetMicros < 0 {
 		domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: 400, Type: domain.ErrorTypeInvalidRequest, Code: "invalid_soft_budget", Message: "soft_budget_micros cannot be negative"})
+		return
+	}
+	if !validateThrottleRequiresRateLimit(w, user.ThrottleOnBudgetExceeded, user.RPMLimit, user.TPMLimit) {
 		return
 	}
 	user.IsActive = true
@@ -854,6 +863,9 @@ func (s *GatewayServer) handleAdminIssueKey(w http.ResponseWriter, r *http.Reque
 	}
 	if req.MinPriorityRank < 0 {
 		domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: 400, Type: domain.ErrorTypeInvalidRequest, Code: "invalid_min_priority_rank", Message: "min_priority_rank cannot be negative"})
+		return
+	}
+	if !validateThrottleRequiresRateLimit(w, req.ThrottleOnBudgetExceeded, req.RPMLimit, req.TPMLimit) {
 		return
 	}
 	req.AllowedRoutingTags = normalizeRoutingTags(req.AllowedRoutingTags)
@@ -1854,6 +1866,9 @@ func (s *GatewayServer) handleAdminPatchDeployment(w http.ResponseWriter, r *htt
 		writeStorageLookupError(w, err, "deployment_not_found", "Deployment not found")
 		return
 	}
+	if s.depBudgets != nil {
+		s.depBudgets.ForgetDeploymentPeriod(updated.ID)
+	}
 	s.invalidateRoutingCaches(r.Context(), storage.InvalidationEvent{EntityType: "deployment", EntityID: updated.ID, OrgID: targetOrgID})
 	s.auditWithDiff(r.Context(), targetOrgID, "deployment.updated", "deployment", updated.ID, map[string]any{
 		"status":                updated.Status,
@@ -1881,6 +1896,9 @@ func (s *GatewayServer) handleAdminDeleteDeployment(w http.ResponseWriter, r *ht
 	if err := s.repo.DeleteDeployment(r.Context(), depID); err != nil {
 		writeStorageLookupError(w, err, "deployment_not_found", "Deployment not found")
 		return
+	}
+	if s.depBudgets != nil {
+		s.depBudgets.ForgetDeploymentPeriod(depID)
 	}
 	s.invalidateRoutingCaches(r.Context(), storage.InvalidationEvent{EntityType: "deployment", EntityID: depID, OrgID: targetOrgID})
 	s.auditWithDiff(r.Context(), targetOrgID, "deployment.deleted", "deployment", depID, map[string]any{

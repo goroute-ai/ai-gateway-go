@@ -66,12 +66,16 @@ func (s *GatewayServer) acquireA2AQuota(
 	endUser string,
 	metadata map[string]string,
 	ext *domain.GoRouteExtensions,
-) (*http.Request, func(), bool) {
+) (*http.Request, func(int64), bool) {
 	if s == nil || s.limiter == nil || idCtx == nil {
-		return r, func() {}, true
+		return r, func(int64) {}, true
 	}
 	model := "a2a/" + agentSlug
-	qCtx, _ := withRequestQuotaState(r.Context(), r, idCtx, endUser, metadata, ext)
+	qCtx, _, qErr := withRequestQuotaState(r.Context(), r, idCtx, endUser, metadata, ext)
+	if qErr != nil {
+		domain.WriteHTTPError(w, qErr)
+		return r, nil, false
+	}
 	r = r.WithContext(qCtx)
 	releaseQuota, rlMeta, throttled, qErr := s.ProtocolAdmission().acquireQuotaInternal(
 		r.Context(),
@@ -142,7 +146,7 @@ func (s *GatewayServer) handleA2AAgentMessage(w http.ResponseWriter, r *http.Req
 	if !ok {
 		return
 	}
-	defer releaseQuota()
+	defer releaseQuota(0)
 
 	// 1. JSON-RPC 2.0 Dispatch
 	if a2a.IsJSONRPC(bodyBytes) {
@@ -152,12 +156,13 @@ func (s *GatewayServer) handleA2AAgentMessage(w http.ResponseWriter, r *http.Req
 			Params json.RawMessage `json:"params"`
 		}
 		if err := json.Unmarshal(bodyBytes, &rpcPeek); err == nil && (rpcPeek.Method == "message/stream" || rpcPeek.Method == "SendStreamingMessage") {
-			s.handleA2AJSONRPCStream(w, r, idCtx, agentSlug, rpcPeek.ID, rpcPeek.Params)
+			s.handleA2AJSONRPCStream(w, r, idCtx, agentSlug, rpcPeek.ID, rpcPeek.Params, releaseQuota)
 			return
 		}
 
 		resp, err := s.a2aRouter.DispatchJSONRPC(r.Context(), idCtx, agentSlug, bodyBytes)
 		if err != nil {
+			releaseQuota(0)
 			writeJSONRPC(w, http.StatusOK, &mcp.JSONRPCResponse{
 				JSONRPC: "2.0",
 				Error: &mcp.JSONRPCError{
@@ -167,6 +172,7 @@ func (s *GatewayServer) handleA2AAgentMessage(w http.ResponseWriter, r *http.Req
 			}, nil)
 			return
 		}
+		releaseQuota(a2aJSONRPCCost(resp))
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		_ = json.NewEncoder(w).Encode(resp)
@@ -174,7 +180,7 @@ func (s *GatewayServer) handleA2AAgentMessage(w http.ResponseWriter, r *http.Req
 	}
 
 	// 2. HTTP+JSON REST SendMessage
-	s.dispatchA2ASendMessageHTTP(w, r, idCtx, agentSlug, bodyBytes)
+	s.dispatchA2ASendMessageHTTP(w, r, idCtx, agentSlug, bodyBytes, releaseQuota)
 }
 
 // handleA2ASendMessageHTTP serves canonical A2A v1.0 HTTP+JSON `POST /a2a/v1/agents/{agentSlug}/message:send`.
@@ -218,12 +224,12 @@ func (s *GatewayServer) handleA2ASendMessageHTTP(w http.ResponseWriter, r *http.
 	if !ok {
 		return
 	}
-	defer releaseQuota()
+	defer releaseQuota(0)
 
-	s.dispatchA2ASendMessageHTTP(w, r, idCtx, agentSlug, bodyBytes)
+	s.dispatchA2ASendMessageHTTP(w, r, idCtx, agentSlug, bodyBytes, releaseQuota)
 }
 
-func (s *GatewayServer) dispatchA2ASendMessageHTTP(w http.ResponseWriter, r *http.Request, idCtx *domain.IdentityContext, agentSlug string, bodyBytes []byte) {
+func (s *GatewayServer) dispatchA2ASendMessageHTTP(w http.ResponseWriter, r *http.Request, idCtx *domain.IdentityContext, agentSlug string, bodyBytes []byte, settle func(int64)) {
 	var sendReq pb.SendMessageRequest
 	if err := a2a.StrictProtoJSONUnmarshaler.Unmarshal(bodyBytes, &sendReq); err != nil {
 		domain.WriteHTTPError(w, &domain.GatewayError{
@@ -237,9 +243,11 @@ func (s *GatewayServer) dispatchA2ASendMessageHTTP(w http.ResponseWriter, r *htt
 
 	sendResp, err := s.a2aRouter.SendMessage(r.Context(), idCtx, agentSlug, &sendReq)
 	if err != nil {
+		settle(0)
 		s.writeA2AError(w, err)
 		return
 	}
+	settle(a2a.InvocationCostMicros(sendResp))
 
 	respJSON, err := a2a.ProtoJSONMarshaler.Marshal(sendResp)
 	if err != nil {
@@ -298,7 +306,7 @@ func (s *GatewayServer) handleA2AStreamMessageHTTP(w http.ResponseWriter, r *htt
 	if !ok {
 		return
 	}
-	defer releaseQuota()
+	defer releaseQuota(0)
 
 	var sendReq pb.SendMessageRequest
 	if err := a2a.StrictProtoJSONUnmarshaler.Unmarshal(bodyBytes, &sendReq); err != nil {
@@ -314,13 +322,16 @@ func (s *GatewayServer) handleA2AStreamMessageHTTP(w http.ResponseWriter, r *htt
 	sse := newA2ASSEWriter(w, false, nil)
 	defer sse.Stop()
 
+	var streamCost int64
 	_, err = s.a2aRouter.SendStreamingMessage(r.Context(), idCtx, agentSlug, &sendReq, a2a.StreamOptions{
 		OnMode: func(mode string) {
 			sse.Start(mode)
 		},
 	}, func(ev *pb.StreamResponse) error {
+		streamCost = domain.AddSafeMicroDollars(streamCost, a2a.StreamFrameCostMicros(ev))
 		return sse.WriteFrame(ev)
 	})
+	releaseQuota(streamCost)
 	if err != nil && !sse.Started() {
 		s.writeA2AError(w, err)
 		return
@@ -334,6 +345,7 @@ func (s *GatewayServer) handleA2AJSONRPCStream(
 	agentSlug string,
 	rpcID any,
 	params json.RawMessage,
+	settle func(int64),
 ) {
 	var sendReq pb.SendMessageRequest
 	if err := a2a.StrictProtoJSONUnmarshaler.Unmarshal(params, &sendReq); err != nil {
@@ -353,13 +365,16 @@ func (s *GatewayServer) handleA2AJSONRPCStream(
 	sse := newA2ASSEWriter(w, true, rpcID)
 	defer sse.Stop()
 
+	var streamCost int64
 	_, err := s.a2aRouter.SendStreamingMessage(r.Context(), idCtx, agentSlug, &sendReq, a2a.StreamOptions{
 		OnMode: func(mode string) {
 			sse.Start(mode)
 		},
 	}, func(ev *pb.StreamResponse) error {
+		streamCost = domain.AddSafeMicroDollars(streamCost, a2a.StreamFrameCostMicros(ev))
 		return sse.WriteFrame(ev)
 	})
+	settle(streamCost)
 	if err != nil && !sse.Started() {
 		code := -32603
 		msg := err.Error()
@@ -585,6 +600,56 @@ func (s *GatewayServer) handleA2ASubscribeTask(w http.ResponseWriter, r *http.Re
 	}
 
 	http.Error(w, "A2A Streaming unsupported", http.StatusServiceUnavailable)
+}
+
+// a2aJSONRPCCost best-effort extracts a sanitized cost_micros value from a JSON-RPC
+// result tree so HTTP JSON-RPC A2A calls settle actual spend.
+func a2aJSONRPCCost(resp *a2a.JSONRPCResponse) int64 {
+	if resp == nil {
+		return 0
+	}
+	cost, ok := findA2ACostValue(resp.Result)
+	if !ok {
+		return 0
+	}
+	sanitized, _ := domain.SanitizeCostMicros(cost)
+	return sanitized
+}
+
+func findA2ACostValue(v any) (int64, bool) {
+	switch node := v.(type) {
+	case map[string]any:
+		if raw, ok := node["cost_micros"]; ok {
+			switch n := raw.(type) {
+			case float64:
+				if n >= 0 && n == float64(int64(n)) {
+					return int64(n), true
+				}
+			case json.Number:
+				if parsed, err := n.Int64(); err == nil && parsed >= 0 {
+					return parsed, true
+				}
+			case int64:
+				if n >= 0 {
+					return n, true
+				}
+			}
+		}
+		for _, key := range []string{"task", "message", "status", "status_update", "artifact_update", "artifact"} {
+			if child, ok := node[key]; ok {
+				if cost, found := findA2ACostValue(child); found {
+					return cost, true
+				}
+			}
+		}
+	case []any:
+		for _, child := range node {
+			if cost, found := findA2ACostValue(child); found {
+				return cost, true
+			}
+		}
+	}
+	return 0, false
 }
 
 func (s *GatewayServer) writeA2AError(w http.ResponseWriter, err error) {
