@@ -9,6 +9,10 @@
 .kilo
 .env
 .env.*
+**/.env
+**/.env.*
+tests/verification/.env.local
+tests/verification/reports/
 *.pem
 *.key
 bin/

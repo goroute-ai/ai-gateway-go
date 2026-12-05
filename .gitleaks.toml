@@ -16,6 +16,9 @@ paths = [
   '''^web/dist/assets/GuardrailsView-.*\.js$''',
   '''^internal/ui/dist/assets/GuardrailsView-.*\.js$''',
   '''^tests/ui-e2e/node_modules/''',
+  '''^tests/verification/\.env\.local$''',
+  '''^tests/verification/reports/''',
+  '''^\.tmp/''',
 ]
 regexes = [
   '''sk-gw-master-admin-default-key-change-me''',

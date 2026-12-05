@@ -1,4 +1,4 @@
-.PHONY: all build fmt vet lint deadcode test test-unit test-guardrails test-e2e test-live-up test-live-down test-keycloak-up test-keycloak-down test-postgres test-e2e-strict test-ui-e2e test-prod-docker test-cache-prod-docker test-obs-prod-docker test-security specgen catalog-sync run docker-build docker-up docker-down clean release-assets release-check release-gate-test ui-install ui-build ui-check-dist ui-dev
+.PHONY: all build fmt vet lint deadcode test test-unit test-guardrails test-e2e test-live-up test-live-down test-keycloak-up test-keycloak-down test-postgres test-e2e-strict test-ui-e2e test-prod-docker test-cache-prod-docker test-obs-prod-docker test-verify test-verify-live test-verify-functional test-verify-matrix test-verify-load test-verify-chaos test-verify-dr test-verify-slo test-verify-k8s test-verify-ollama test-verify-full test-security specgen catalog-sync run docker-build docker-up docker-down clean release-assets release-check release-gate-test ui-install ui-build ui-check-dist ui-dev
 
 VERSION ?= v0.3.4
 COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo dev)
@@ -132,6 +132,51 @@ test-cache-prod-docker:
 test-obs-prod-docker:
 	@echo "==> Running production-grade 2-replica Docker OTLP Observability verification (Suites O0-O6: traces, metrics, logs, 6-adapter traceparent, SIEM, Redis chaos, opt-in live Gemini)..."
 	bash tests/obs-prod-docker/run_obs_prod_tests.sh
+
+test-verify:
+	@echo "==> Running baseline verification gates (Tier 0, catalog, image scan, Helm lint)..."
+	bash tests/verification/run_verification.sh baseline
+
+test-verify-live:
+	@echo "==> Running live provider credential preflight and functional verification suites..."
+	bash tests/verification/run_verification.sh preflight
+	bash tests/verification/run_verification.sh functional
+
+test-verify-functional:
+	@echo "==> Running functional verification suites against the production Docker stack..."
+	bash tests/verification/run_verification.sh functional
+
+test-verify-matrix:
+	@echo "==> Running extended live multi-provider modality and native endpoint verification..."
+	bash tests/verification/run_verification.sh matrix
+
+test-verify-load:
+	@echo "==> Running k6 smoke, load, streaming, spike, and payload scenarios..."
+	bash tests/verification/run_verification.sh load
+
+test-verify-chaos:
+	@echo "==> Running Redis, PostgreSQL, replica kill, upstream fault, mid-stream crash, and outbox chaos..."
+	bash tests/verification/run_verification.sh chaos
+
+test-verify-dr:
+	@echo "==> Running disaster recovery and failover suite (Redis Cluster/Sentinel, PostgreSQL HA/backup, rolling upgrade)..."
+	bash tests/verification/run_verification.sh dr
+
+test-verify-slo:
+	@echo "==> Running Prometheus alert rule validation and live SLO burn-rate drill..."
+	bash tests/verification/run_verification.sh slo
+
+test-verify-k8s:
+	@echo "==> Running Helm kubeconform validation and kind rolling-upgrade rollout..."
+	bash tests/verification/run_verification.sh k8s
+
+test-verify-ollama:
+	@echo "==> Running Dockerized live Ollama and OTLP observability verification..."
+	bash tests/verification/run_verification.sh ollama
+
+test-verify-full:
+	@echo "==> Running full verification suite (baseline, preflight, functional, load, chaos)..."
+	bash tests/verification/run_verification.sh all
 
 test-security:
 	@echo "==> Running security & vulnerability checks..."

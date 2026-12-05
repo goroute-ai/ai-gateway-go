@@ -1,0 +1,162 @@
+services:
+  redis-primary:
+    image: redis:8-alpine
+    command:
+      - redis-server
+      - --requirepass
+      - sentinel-dr-pass-2026
+      - --masterauth
+      - sentinel-dr-pass-2026
+      - --appendonly
+      - "no"
+      - --save
+      - ""
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "sentinel-dr-pass-2026", "ping"]
+      interval: 1s
+      timeout: 2s
+      retries: 20
+
+  redis-replica-1:
+    image: redis:8-alpine
+    command:
+      - redis-server
+      - --replicaof
+      - redis-primary
+      - "6379"
+      - --requirepass
+      - sentinel-dr-pass-2026
+      - --masterauth
+      - sentinel-dr-pass-2026
+      - --appendonly
+      - "no"
+      - --save
+      - ""
+    depends_on:
+      redis-primary:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "sentinel-dr-pass-2026", "ping"]
+      interval: 1s
+      timeout: 2s
+      retries: 20
+
+  redis-replica-2:
+    image: redis:8-alpine
+    command:
+      - redis-server
+      - --replicaof
+      - redis-primary
+      - "6379"
+      - --requirepass
+      - sentinel-dr-pass-2026
+      - --masterauth
+      - sentinel-dr-pass-2026
+      - --appendonly
+      - "no"
+      - --save
+      - ""
+    depends_on:
+      redis-primary:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "sentinel-dr-pass-2026", "ping"]
+      interval: 1s
+      timeout: 2s
+      retries: 20
+
+  sentinel-1:
+    image: redis:8-alpine
+    command:
+      - sh
+      - -ec
+      - |
+        cat >/tmp/sentinel.conf <<'EOF'
+        port 26379
+        sentinel resolve-hostnames yes
+        sentinel announce-hostnames yes
+        sentinel monitor mymaster redis-primary 6379 2
+        sentinel auth-pass mymaster sentinel-dr-pass-2026
+        sentinel down-after-milliseconds mymaster 2000
+        sentinel failover-timeout mymaster 10000
+        sentinel parallel-syncs mymaster 1
+        EOF
+        exec redis-sentinel /tmp/sentinel.conf
+    depends_on:
+      redis-replica-1:
+        condition: service_healthy
+      redis-replica-2:
+        condition: service_healthy
+
+  sentinel-2:
+    image: redis:8-alpine
+    command:
+      - sh
+      - -ec
+      - |
+        cat >/tmp/sentinel.conf <<'EOF'
+        port 26379
+        sentinel resolve-hostnames yes
+        sentinel announce-hostnames yes
+        sentinel monitor mymaster redis-primary 6379 2
+        sentinel auth-pass mymaster sentinel-dr-pass-2026
+        sentinel down-after-milliseconds mymaster 2000
+        sentinel failover-timeout mymaster 10000
+        sentinel parallel-syncs mymaster 1
+        EOF
+        exec redis-sentinel /tmp/sentinel.conf
+    depends_on:
+      redis-replica-1:
+        condition: service_healthy
+      redis-replica-2:
+        condition: service_healthy
+
+  sentinel-3:
+    image: redis:8-alpine
+    command:
+      - sh
+      - -ec
+      - |
+        cat >/tmp/sentinel.conf <<'EOF'
+        port 26379
+        sentinel resolve-hostnames yes
+        sentinel announce-hostnames yes
+        sentinel monitor mymaster redis-primary 6379 2
+        sentinel auth-pass mymaster sentinel-dr-pass-2026
+        sentinel down-after-milliseconds mymaster 2000
+        sentinel failover-timeout mymaster 10000
+        sentinel parallel-syncs mymaster 1
+        EOF
+        exec redis-sentinel /tmp/sentinel.conf
+    depends_on:
+      redis-replica-1:
+        condition: service_healthy
+      redis-replica-2:
+        condition: service_healthy
+
+  gateway:
+    image: goroute/ai-gateway:verify
+    user: "65532:65532"
+    read_only: true
+    tmpfs:
+      - /tmp
+    ports:
+      - "127.0.0.1:18580:8080"
+    environment:
+      GATEWAY_ENV: "development"
+      GATEWAY_HOST: "0.0.0.0"
+      GATEWAY_PORT: "8080"
+      GATEWAY_STORAGE_MODE: "memory"
+      GATEWAY_REDIS_ADDRS: "sentinel-1:26379,sentinel-2:26379,sentinel-3:26379"
+      GATEWAY_REDIS_MASTER_NAME: "mymaster"
+      GATEWAY_REDIS_PASS: "sentinel-dr-pass-2026"
+      GATEWAY_STORAGE_ALLOW_INSECURE_REDIS_TLS: "true"
+      GATEWAY_RATE_LIMIT_ENABLED: "true"
+      GATEWAY_RATE_LIMIT_FALLBACK_TO_LOCAL_ON_OUTAGE: "false"
+      GATEWAY_MASTER_ADMIN_KEY: "sk-gw-sentinel-dr-admin-key-2026"
+      GATEWAY_MASTER_ENCRYPTION_KEY: "${DR_TEST_MASTER_KEK:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}"
+      GATEWAY_SESSION_SECRET: "sentinel-dr-session-secret-0123456789abcdef0123456789abcdef"
+    depends_on:
+      - sentinel-1
+      - sentinel-2
+      - sentinel-3

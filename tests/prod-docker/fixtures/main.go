@@ -194,6 +194,104 @@ func main() {
 		time.Sleep(600 * time.Millisecond)
 		handleRegionLLM("slow-pool", "slow-deployment-ok")(w, r)
 	})
+	// Deterministic upstream fault endpoints used by resilience and verification suites.
+	mux.HandleFunc("/llm/fault/429/", func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/models") {
+			writeJSON(w, http.StatusOK, map[string]any{"object": "list", "data": []map[string]any{{"id": "gpt-4o-mini", "object": "model", "owned_by": "fault-429"}}})
+			return
+		}
+		w.Header().Set("Retry-After", "1")
+		writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": map[string]any{"message": "upstream rate limited", "type": "rate_limit_error", "code": "rate_limit_exceeded"}})
+	})
+	mux.HandleFunc("/llm/fault/500/", func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/models") {
+			writeJSON(w, http.StatusOK, map[string]any{"object": "list", "data": []map[string]any{{"id": "gpt-4o-mini", "object": "model", "owned_by": "fault-500"}}})
+			return
+		}
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": map[string]any{"message": "upstream exploded", "type": "server_error"}})
+	})
+	mux.HandleFunc("/llm/fault/truncate/", func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/models") {
+			writeJSON(w, http.StatusOK, map[string]any{"object": "list", "data": []map[string]any{{"id": "gpt-4o-mini", "object": "model", "owned_by": "fault-truncate"}}})
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.WriteHeader(http.StatusOK)
+		flusher, _ := w.(http.Flusher)
+		_, _ = fmt.Fprintf(w, "data: {\"id\":\"chatcmpl_trunc\",\"object\":\"chat.completion.chunk\",\"created\":%d,\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"partial-\"},\"finish_reason\":null}]}\n\n", time.Now().Unix())
+		if flusher != nil {
+			flusher.Flush()
+		}
+		_, _ = fmt.Fprint(w, "data: {\"id\":\"chatcmpl_trunc\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"response\"},\"finish_reason\":null}]}\n\n")
+		if flusher != nil {
+			flusher.Flush()
+		}
+		// Deliberately close without a finish_reason or [DONE].
+	})
+	mux.HandleFunc("/llm/fault/stall/", func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/models") {
+			writeJSON(w, http.StatusOK, map[string]any{"object": "list", "data": []map[string]any{{"id": "gpt-4o-mini", "object": "model", "owned_by": "fault-stall"}}})
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.WriteHeader(http.StatusOK)
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
+		select {
+		case <-r.Context().Done():
+		case <-time.After(10 * time.Second):
+		}
+	})
+	mux.HandleFunc("/llm/fault/bad-sse/", func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/models") {
+			writeJSON(w, http.StatusOK, map[string]any{"object": "list", "data": []map[string]any{{"id": "gpt-4o-mini", "object": "model", "owned_by": "fault-bad-sse"}}})
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = fmt.Fprint(w, "data: {not-json}\n\n")
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
+	})
+	mux.HandleFunc("/llm/fault/slow-stream/", func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/models") {
+			writeJSON(w, http.StatusOK, map[string]any{"object": "list", "data": []map[string]any{{"id": "gpt-4o-mini", "object": "model", "owned_by": "fault-slow-stream"}}})
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.WriteHeader(http.StatusOK)
+		flusher, _ := w.(http.Flusher)
+		for i := 0; i < 24; i++ {
+			select {
+			case <-r.Context().Done():
+				return
+			default:
+			}
+			roleField := ""
+			if i == 0 {
+				roleField = `"role":"assistant",`
+			}
+			_, _ = fmt.Fprintf(w, "data: {\"id\":\"chatcmpl_slow\",\"object\":\"chat.completion.chunk\",\"created\":%d,\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"delta\":{%s\"content\":\"tok%d \"},\"finish_reason\":null}]}\n\n", time.Now().Unix(), roleField, i)
+			if flusher != nil {
+				flusher.Flush()
+			}
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(250 * time.Millisecond):
+			}
+		}
+		_, _ = fmt.Fprintf(w, "data: {\"id\":\"chatcmpl_slow\",\"object\":\"chat.completion.chunk\",\"created\":%d,\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":24,\"total_tokens\":34}}\n\n", time.Now().Unix())
+		_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+		if flusher != nil {
+			flusher.Flush()
+		}
+	})
 	// Mock LLM upstream that emits split-chunk PII, phone, IPv4, and synthetic API key across SSE chunks.
 	mux.HandleFunc("/llm/leak-stream/", func(w http.ResponseWriter, r *http.Request) {
 		rawBody, _ := io.ReadAll(io.LimitReader(r.Body, 2<<20))

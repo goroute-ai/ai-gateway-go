@@ -1,0 +1,106 @@
+rule_files:
+  - /rules/prometheus-alerts.yaml
+
+evaluation_interval: 30s
+
+tests:
+  - name: "Healthy traffic produces zero firing alerts"
+    interval: 30s
+    input_series:
+      - series: 'gateway_requests_total{service="goroute"}'
+        values: '0+100x40'
+      - series: 'gateway_errors_total{service="goroute"}'
+        values: '0+0x40'
+      - series: 'gateway_finops_spend_outbox_poison_quarantined_total{service="goroute"}'
+        values: '0+0x40'
+      - series: 'gateway_quota_recovery_failed_total{service="goroute"}'
+        values: '0+0x40'
+      - series: 'gateway_routing_signal_degraded_total{service="goroute"}'
+        values: '0+0x40'
+      - series: 'gateway_vault_decrypt_failures_total{service="goroute"}'
+        values: '0+0x40'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: GoRouteHighErrorRate
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: GoRouteSLOFastBurnCritical
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: GoRouteSpendOutboxPoisonQuarantined
+        exp_alerts: []
+
+  - name: "Error spike triggers HighErrorRate and 99.9% SLO Fast Burn"
+    interval: 30s
+    input_series:
+      - series: 'gateway_requests_total{service="goroute"}'
+        values: '0+100x30'
+      - series: 'gateway_errors_total{service="goroute"}'
+        values: '0+10x30'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: GoRouteHighErrorRate
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: "GoRoute inference error rate above 5%"
+              description: "Gateway error rate exceeded 5% for 2 consecutive minutes."
+      - eval_time: 10m
+        alertname: GoRouteSLOFastBurnCritical
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              slo: availability_99_9
+            exp_annotations:
+              summary: "GoRoute 99.9% availability SLO fast burn (>14.4x)"
+              description: "Error ratio exceeded 1.44% over both 5m and 1h windows."
+
+  - name: "Outbox DLQ, Quota Recovery, Redis Degraded, and Vault Decrypt alerts fire on faults"
+    interval: 30s
+    input_series:
+      - series: 'gateway_finops_spend_outbox_poison_quarantined_total{service="goroute"}'
+        values: '0 0 1 1 1 1 1 1 1 1'
+      - series: 'gateway_quota_recovery_failed_total{service="goroute"}'
+        values: '0 0 2 2 2 2 2 2 2 2'
+      - series: 'gateway_routing_signal_degraded_total{service="goroute"}'
+        values: '0 0 5 5 5 5 5 5 5 5'
+      - series: 'gateway_vault_decrypt_failures_total{service="goroute"}'
+        values: '0 0 1 1 1 1 1 1 1 1'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: GoRouteSpendOutboxPoisonQuarantined
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              subsystem: finops
+            exp_annotations:
+              summary: "GoRoute FinOps spend outbox quarantined poison/dead-letter events"
+              description: "One or more spend events could not be delivered and were dead-lettered."
+      - eval_time: 3m
+        alertname: GoRouteQuotaRecoveryFailures
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              subsystem: ratelimit
+            exp_annotations:
+              summary: "GoRoute interrupted quota reservation recovery failed"
+              description: "Quota admission compensation encountered failures; investigate Redis/PostgreSQL."
+      - eval_time: 3m
+        alertname: GoRouteRedisSignalsDegraded
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              subsystem: routing
+            exp_annotations:
+              summary: "GoRoute routing degraded to local signals due to Redis unavailability"
+              description: "Redis state fabric is degraded or circuit-broken; check Redis health."
+      - eval_time: 3m
+        alertname: GoRouteVaultDecryptFailures
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              subsystem: security
+            exp_annotations:
+              summary: "GoRoute credential vault decryption failures detected"
+              description: "KEK mismatch or corrupted ciphertext detected in credentials vault."
