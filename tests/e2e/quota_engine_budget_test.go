@@ -463,6 +463,7 @@ func TestE2E_Quota_AtomicDescriptorEngineNoPartialLeakAndIdempotency(t *testing.
 	reqBody := map[string]any{"model": modelAlias, "messages": []map[string]string{{"role": "user", "content": "hi"}}}
 
 	// 2 succeed, 3 fail on key RPM -> org and team descriptor RPM counters in Redis MUST show exact count 2!
+	waitForStableMinuteWindow(t, 4*time.Second)
 	okCnt, denyCnt := 0, 0
 	for i := 0; i < 5; i++ {
 		cl := cluster.c1
@@ -569,6 +570,7 @@ func TestE2E_Quota_PerModelITPM_OTPM_TPD_MultiWindow_TempBudget(t *testing.T) {
 
 	reqA := map[string]any{"model": modelA, "max_tokens": 100, "messages": []map[string]string{{"role": "user", "content": "hi"}}}
 	reqB := map[string]any{"model": modelB, "max_tokens": 100, "messages": []map[string]string{{"role": "user", "content": "hi"}}}
+	waitForStableMinuteWindow(t, 4*time.Second)
 	if r, b := cluster.c1.doJSON(http.MethodPost, "/v1/chat/completions", hdrs, reqA, nil); r.StatusCode != http.StatusOK {
 		t.Fatalf("modelA call 1 failed (%d): %s", r.StatusCode, string(b))
 	}

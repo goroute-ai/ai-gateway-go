@@ -535,6 +535,7 @@ func TestProdDocker_Suite6b_Wildcards_OrgPolicies_Intersection_Quotas_TPM_Concur
 	mustAdminJSON(t, client, http.MethodPost, prodPod1Base+"/admin/v1/keys", map[string]any{
 		"org_id": org.ID, "name": "tpm-limit-key", "tpm_limit": 160,
 	}, &tpmKey, http.StatusCreated)
+	waitForStableMinuteWindow(t, 4*time.Second)
 	t1, t1b := doReq(t, client, http.MethodPost, prodPod1Base+"/v1/chat/completions", map[string]any{
 		"model": "residency-alpha", "max_tokens": 50, "messages": []map[string]any{{"role": "user", "content": "first tpm call"}},
 	}, map[string]string{"Authorization": "Bearer " + tpmKey.RawKey})
