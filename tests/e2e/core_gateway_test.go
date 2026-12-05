@@ -846,6 +846,7 @@ func TestLiveStack_MultiModelAutoRoutingAndCache(t *testing.T) {
 	}
 
 	// 9. Test Atomic Redis Lua Rate Limiting: Burst requests on key with RPM=5
+	waitForStableMinuteWindow(t, 4*time.Second)
 	rateLimited := false
 	for i := 0; i < 8; i++ {
 		resp, _ = client.doJSON(http.MethodPost, "/v1/chat/completions", vkHeaders, domain.CanonicalChatRequest{

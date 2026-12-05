@@ -50,6 +50,7 @@ func TestE2E_Quota_EndUserTagMAGSessionAndMCPQuotas(t *testing.T) {
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
 		t.Fatalf("upsert end-user (%d): %s", resp.StatusCode, string(raw))
 	}
+	waitForStableMinuteWindow(t, 4*time.Second)
 	if r, b := cluster.c1.doJSON(http.MethodPost, "/v1/chat/completions", vkHdrs, map[string]any{
 		"model": modelAlpha, "user": "eu-1", "messages": []map[string]string{{"role": "user", "content": "eu1-a"}},
 	}, nil); r.StatusCode != http.StatusOK {
@@ -77,6 +78,7 @@ func TestE2E_Quota_EndUserTagMAGSessionAndMCPQuotas(t *testing.T) {
 		"Authorization":  "Bearer " + vk.RawKey,
 		"X-Gateway-Tags": "env:canary",
 	}
+	waitForStableMinuteWindow(t, 4*time.Second)
 	if r, b := cluster.c1.doJSON(http.MethodPost, "/v1/chat/completions", tagHdrs, map[string]any{
 		"model": modelAlpha, "messages": []map[string]string{{"role": "user", "content": "tag-1"}},
 	}, nil); r.StatusCode != http.StatusOK {
@@ -115,6 +117,7 @@ func TestE2E_Quota_EndUserTagMAGSessionAndMCPQuotas(t *testing.T) {
 
 	// Wait a clean separation or use clean user/tags without previous limiter counters? Note: call 1 used modelAlpha,
 	// Wait: eu-2 call created earlier already ran BEFORE MAG was created, so MAG counter starts at 0!
+	waitForStableMinuteWindow(t, 4*time.Second)
 	if r, b := cluster.c1.doJSON(http.MethodPost, "/v1/chat/completions", vkHdrs, map[string]any{
 		"model": modelAlpha, "messages": []map[string]string{{"role": "user", "content": "mag-1"}},
 	}, nil); r.StatusCode != http.StatusOK {
@@ -181,6 +184,7 @@ func TestE2E_Quota_EndUserTagMAGSessionAndMCPQuotas(t *testing.T) {
 			Message string `json:"message"`
 		} `json:"error"`
 	}
+	waitForStableMinuteWindow(t, 4*time.Second)
 	for i := 0; i < 2; i++ {
 		var rpcResp rpcEnvelope
 		r, b := cluster.c1.doJSON(http.MethodPost, "/mcp/"+mcpSlug, vkMCPHdrs, mcpReq, &rpcResp)
@@ -251,6 +255,7 @@ func TestE2E_Quota_SaturationPriorityCapacityAndPTUTeamShares(t *testing.T) {
 
 	// Team Beta hits its reserved 1 RPM share -> 2nd request rejected with ptu_share_exceeded / 429,
 	// leaving Team Alpha's 2 RPM share protected without starvation.
+	waitForStableMinuteWindow(t, 4*time.Second)
 	if r, b := cluster.c1.doJSON(http.MethodPost, "/v1/chat/completions", map[string]string{
 		"Authorization": "Bearer " + vkBeta.RawKey, "X-Gateway-Priority": "3",
 	}, chatBody, nil); r.StatusCode != http.StatusOK {

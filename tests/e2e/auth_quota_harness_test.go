@@ -69,6 +69,18 @@ func liveE2ERedisAddr() string {
 	return getEnvOrDefault("GATEWAY_REDIS_ADDR", "localhost:16379")
 }
 
+// waitForStableMinuteWindow delays briefly if fewer than minRemaining remain in
+// the current UTC minute so fixed-minute Redis RPM/TPM burst assertions do not
+// straddle a :59 -> :00 bucket rollover.
+func waitForStableMinuteWindow(t *testing.T, minRemaining time.Duration) {
+	t.Helper()
+	now := time.Now().UTC()
+	nextMinute := now.Truncate(time.Minute).Add(time.Minute)
+	if remaining := nextMinute.Sub(now); remaining < minRemaining {
+		time.Sleep(remaining + 50*time.Millisecond)
+	}
+}
+
 // setupConfigurableDualNodeCluster boots two sibling GatewayServer HTTP servers sharing
 // live PostgreSQL 16 and Redis 7 state with optional configuration mutation before startup.
 func setupConfigurableDualNodeCluster(t *testing.T, mutateCfg func(cfg *config.Config)) *dualNodeTestCluster {

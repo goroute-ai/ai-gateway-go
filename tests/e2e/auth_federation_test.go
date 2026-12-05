@@ -609,6 +609,8 @@ finops:
 		return resp.StatusCode
 	}
 
+	waitForStableMinuteWindow(t, 4*time.Second)
+
 	if code := postSDK(sdkAuto.BaseURL(), map[string]string{"X-Custom-Partner": "partner-direct"}, allowedModel); code != http.StatusOK {
 		t.Fatalf("embedded SDK custom identity allowed model got %d, want 200", code)
 	}

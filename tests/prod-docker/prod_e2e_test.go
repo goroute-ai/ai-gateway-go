@@ -304,6 +304,18 @@ RETURNING id;`,
 	return out
 }
 
+// waitForStableMinuteWindow delays briefly if fewer than minRemaining remain in
+// the current UTC minute so fixed-minute Redis RPM/TPM burst assertions do not
+// straddle a :59 -> :00 bucket rollover.
+func waitForStableMinuteWindow(t *testing.T, minRemaining time.Duration) {
+	t.Helper()
+	now := time.Now().UTC()
+	nextMinute := now.Truncate(time.Minute).Add(time.Minute)
+	if remaining := nextMinute.Sub(now); remaining < minRemaining {
+		time.Sleep(remaining + 50*time.Millisecond)
+	}
+}
+
 func TestProdDocker_Suite1_HealthMigrationsHeadersAndRemovedRoutes(t *testing.T) {
 	client := newProdTLSClient(t, false)
 	resetFixtureAuthzPolicy(t, client)
@@ -923,6 +935,7 @@ func TestProdDocker_Suite6_Models_Deployments_MandatoryTags_Projects_Budgets_Rat
 	}, &budgetKey, http.StatusCreated)
 
 	// 1. Project-inherited EU key sending ZERO tag headers must route 100% (4/4? Wait RPM=3 so 3/3 -> 4th 429!) to EU across Pod1 & Pod2!
+	waitForStableMinuteWindow(t, 4*time.Second)
 	for i := 0; i < 3; i++ {
 		base := prodPod1Base
 		if i%2 == 1 {
