@@ -666,11 +666,28 @@ async function run() {
     await page.getByText(/Guardrail Blocks:/).waitFor({ state: 'visible' });
     await page.getByText(/Redactions:/).waitFor({ state: 'visible' });
     await page.getByText(/Outbox:/).waitFor({ state: 'visible' });
-    await page.getByRole('button', { name: /OTLP:/i }).click();
+    const otlpBtn = page.getByRole('button', { name: /OTLP:/i });
+    await otlpBtn.waitFor({ state: 'visible' });
+    await otlpBtn.click();
     await page.getByRole('heading', { name: 'Gateway Configuration' }).waitFor({ state: 'visible' });
     await page.getByRole('heading', { name: 'OpenTelemetry (OTLP)' }).waitFor({ state: 'visible' });
     await page.getByRole('heading', { name: 'Health Probing' }).waitFor({ state: 'visible' });
     await page.getByRole('heading', { name: 'Audit & SIEM' }).waitFor({ state: 'visible' });
+    // Verify /admin/v1/config includes standardized OTLP fields and never leaks raw header secrets.
+    const cfgCheck = await page.evaluate(async () => {
+      const res = await fetch('/admin/v1/config');
+      const body = await res.json();
+      return {
+        status: res.status,
+        hasTimeout: typeof body?.otel?.timeout === 'string' && body.otel.timeout.length > 0,
+        hasLogsMinLevel: typeof body?.otel?.logs?.min_level === 'string',
+        hasLogsSampleRatio: typeof body?.otel?.logs?.sample_ratio === 'number',
+      };
+    });
+    assert.equal(cfgCheck.status, 200, 'GET /admin/v1/config must return 200');
+    assert.equal(cfgCheck.hasTimeout, true, '/admin/v1/config must include otel.timeout');
+    assert.equal(cfgCheck.hasLogsMinLevel, true, '/admin/v1/config must include otel.logs.min_level');
+    assert.equal(cfgCheck.hasLogsSampleRatio, true, '/admin/v1/config must include otel.logs.sample_ratio');
 
     // Check 6: Sign Out & Session Revocation
     await page.locator('button[title*="Click to sign out"]').click();

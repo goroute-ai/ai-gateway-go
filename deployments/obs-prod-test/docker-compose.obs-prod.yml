@@ -140,6 +140,10 @@ services:
       OBS_OTEL_AUTH_HEADER: "Bearer obs-prod-otel-collector-token-2026"
       OBS_SIEM_HMAC_SECRET: "obs-prod-siem-hmac-secret-2026"
       GATEWAY_OTEL_ENABLED: "${GATEWAY_OTEL_ENABLED:-true}"
+      OTEL_SDK_DISABLED: "${OTEL_SDK_DISABLED:-}"
+      OTEL_LOGS_EXPORTER: "${OTEL_LOGS_EXPORTER:-}"
+      OTEL_RESOURCE_ATTRIBUTES: "${OTEL_RESOURCE_ATTRIBUTES:-}"
+      OTEL_EXPORTER_OTLP_HEADERS: "${OTEL_EXPORTER_OTLP_HEADERS:-}"
     volumes:
       - ./config.obs-prod.yaml:/etc/goroute/config.yaml:ro
       - ../../.tmp/obs-prod-certs:/certs:ro
@@ -178,6 +182,10 @@ services:
       OBS_OTEL_AUTH_HEADER: "Bearer obs-prod-otel-collector-token-2026"
       OBS_SIEM_HMAC_SECRET: "obs-prod-siem-hmac-secret-2026"
       GATEWAY_OTEL_ENABLED: "${GATEWAY_OTEL_ENABLED:-true}"
+      OTEL_SDK_DISABLED: "${OTEL_SDK_DISABLED:-}"
+      OTEL_LOGS_EXPORTER: "${OTEL_LOGS_EXPORTER:-}"
+      OTEL_RESOURCE_ATTRIBUTES: "${OTEL_RESOURCE_ATTRIBUTES:-}"
+      OTEL_EXPORTER_OTLP_HEADERS: "${OTEL_EXPORTER_OTLP_HEADERS:-}"
     volumes:
       - ./config.obs-prod.yaml:/etc/goroute/config.yaml:ro
       - ../../.tmp/obs-prod-certs:/certs:ro
