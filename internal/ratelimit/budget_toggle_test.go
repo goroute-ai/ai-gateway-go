@@ -92,9 +92,12 @@ func TestWindowSecondsControlsBucketWidth(t *testing.T) {
 
 func TestRollbackDescriptorAcquireReleasesRPMAndBudget(t *testing.T) {
 	mr := miniredis.RunT(t)
+	fixedNow := time.Date(2026, 12, 5, 11, 22, 30, 0, time.UTC)
+	mr.SetTime(fixedNow)
 	fabric := storage.NewRedisFabric(mr.Addr(), "", 0)
-	t.Cleanup(func() { _ = fabric.Client().Close() })
+	t.Cleanup(func() { _ = fabric.Close() })
 	limiter := ratelimit.NewLimiter(fabric, 60, 300)
+	limiter.SetNowFunc(func() time.Time { return fixedNow })
 	ctx := context.Background()
 	orgID := "org-rollback"
 	descs := []domain.RateLimitDescriptor{{
