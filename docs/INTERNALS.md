@@ -106,7 +106,7 @@ flowchart TB
     AdminAPI -.->|"PUBLISH gw:events:invalidation"| Redis
     PubSub <-->|"SUBSCRIBE"| Redis
 
-    Adapters --> OpenAI & Anthropic & Groq & OpenRouter & Ollama
+    Adapters --> OpenAI & Anthropic & Groq & OpenRouter & Ollama & Gemini
 ```
 
 ---
@@ -152,11 +152,11 @@ sequenceDiagram
         Adapter-->>Rel: Normalized CanonicalChatResponse
         Rel-->>GW: Success Result + Routing Telemetry
         GW->>GW: Sanitize Output Guardrails (PII/Secret Scrubbing)
+        GW->>Spend: Commit Durable Spend Outbox Row (Postgres Outbox)
         GW-->>Client: 200 OK + Telemetry Headers (X-Gateway-Cost-Micros, etc.)
     end
     GW->>Rate: Post-Response Quota Reconciliation (Actual - Estimated Tokens)
-    GW-)Spend: Non-blocking Enqueue SpendEvent (16k Buffered Chan)
-    Spend-)Postgres: Batch Insert Spend Logs & Update Spend Accumulators
+    Spend-)Postgres: Claim Outbox Batch & Idempotent Spend Ledger Insert
 ```
 
 ### 2.2 Real-Time SSE Streaming Data Flow
@@ -372,9 +372,11 @@ GoRoute implements OpenAPI-first provider adapters and pure-Go protocol helpers 
    - Spec-driven adapter targeting OpenRouter chat/completions and model routing (`openrouter_types.gen.go`), propagating OpenRouter attribution headers and reasoning deltas.
 5. **Ollama Adapter (`internal/adapter/ollama/`)**:
    - Spec-driven adapter targeting Ollama OpenAI-compatible inference (`/v1/chat/completions`, `/v1/completions`, `/v1/embeddings`) and native `/api/tags` discovery (with `/v1/models` fallback) using `ollama_types.gen.go`, optional Bearer auth, root or `/v1` base URL normalization, and `keep_alive` extra-parameter stripping.
+6. **Google Gemini Adapter (`internal/adapter/gemini/`)**:
+   - Spec-driven adapter targeting Google Gemini native `v1beta` endpoints (`:generateContent`, `:streamGenerateContent?alt=sse`, `:embedContent`, `:batchEmbedContents`, `:countTokens`, `GET /v1beta/models`) using `gemini_types.gen.go`, `x-goog-api-key` authentication, multimodal parts, tool calling, `response_format` JSON schema mapping, and model-aware `thinkingConfig` (`thinkingBudget` / `thinkingLevel`) translation.
 
 ### 6.5 Embedded Model Catalogue Engine (`internal/modelcatalog/`)
-- Curates 235 callable model/provider records derived from the upstream model catalog snapshot, compressed into an embedded binary (`catalog.json.gz`).
+- Curates 235 callable model/provider records (union of compressed `catalog.json.gz` and curated `verified_overrides.json`, validated by `go run ./cmd/catalog-sync -check`).
 - Unpacks at initialization using a single `sync.Once` into lock-free in-memory lookup hash tables (`modelsByID`, `modelsByPN`, `modelsByName`).
 - Distinguishes **callable inference routes** (`catalog.IsCallableProvider(prov)`) from metadata-only catalogue entries.
 - Lookup benchmark latency: **66.41 ns/op** with zero heap allocations on the hit path.
@@ -444,7 +446,7 @@ It adjusts minute TPM/ITPM/OTPM/TPD counters by $\Delta$, releases the reservati
 ### 8.4 Redis Availability, `rolling_24h` Recovery & PTU Capacity Sharing
 Requests with configured RPM, TPM, concurrency, or spend limits require the shared Redis counters by default (`fallback_to_local_on_outage: false`). If Redis is missing, unreachable, or its operation fails, the gateway rejects the request with `HTTP 503 Service Unavailable` and a `rate_limiter_unavailable` error so replica-local counters cannot violate tenant-wide limits. Requests without configured limits do not require Redis for quota admission.
 
-For `rolling_24h` budget windows, each settled charge expires 24 hours after its recorded millisecond timestamp in `gw:dq:{org:<org_id>}:r24h:<entity>` independently of `window_reset_at`. The initialization sentinel `"__init__:0"` is stored inside `r24h_zset` itself rather than in a separate key, so losing or deleting `r24h_zset` automatically forces cold recovery instead of reading zero spend. When `r24h_zset` is uninitialized (`ROLLING_WINDOW_COLD`), `AcquireDescriptors` loads timestamped spend from PostgreSQL `spend_logs` (plus any unexpired migration `rolling_hold_micros` at its original expiration) and initializes Redis atomically and idempotently with admission while keeping surviving reservations separate from settled spend; if repository loading fails, admission returns `HTTP 503 quota_policy_unavailable`. **Recovery boundary:** PostgreSQL restores persisted spend after complete Redis state loss, whereas reservations and settlements that existed only in Redis cannot be reconstructed from that history.
+For `rolling_24h` budget windows, settled spend is accumulated across at most **288 five-minute Redis Hash buckets** (`gw:dq:{org:<org_id>}:roll24h:v2:<entity>:buckets`), aging out as each 5-minute bucket leaves the trailing 24-hour window independently of `window_reset_at`. When the hash is missing/cold (`ROLLING_WINDOW_COLD`), `AcquireDescriptors` loads trailing 24h spend grouped by 5-minute bucket from PostgreSQL `spend_logs` (at most 288 integer pairs, plus any unexpired migration `rolling_hold_micros`) and initializes Redis atomically and idempotently with admission while keeping surviving reservations separate from settled spend; if repository loading fails, admission returns `HTTP 503 quota_policy_unavailable`. **Recovery boundary:** PostgreSQL restores persisted spend after complete Redis state loss, whereas reservations and settlements that existed only in Redis cannot be reconstructed from that history.
 
 **Priority Classes & PTU Capacity Borrowing (`internal/router/priority_capacity.go`)**: Below `router.priority_capacity.saturation_threshold`, idle Provisioned Throughput Unit (PTU) deployment capacity is shared dynamically across teams up to each priority class's `max_borrow_multiple` weighted by `weight` / `priority_rank`; when saturated, each team is protected down to its reserved `reserved_rpm` / `reserved_tpm` shares (`deployment_ptu_shares`).
 
@@ -467,7 +469,7 @@ A non-streaming request is eligible when:
 2. `request.Temperature == 0.0` OR `request.Seed != nil` OR `Cache-Control` / `X-Gateway-Cache-Control` contains `enabled` or `force` (case-insensitive).
 3. Client did not send `no-cache`, `no-store`, or `bypass`.
 
-On cache hit, the gateway emits `X-Gateway-Cache: HIT`, `X-Gateway-Cache-Type: exact|semantic`, `X-Gateway-Cache-Similarity` (for semantic hits), and `X-Gateway-Cost-Micros: 0` without calling an upstream provider. Caller-supplied `X-Gateway-Cache-Similarity` overrides are clamped to the configured `cache.semantic.similarity_threshold` floor (may only tighten matching, never relax it), and semantic cache scopes strictly partition by `OrgID` + `TeamID`. Streaming SSE responses are not cached in `v0.1`.
+On cache hit, the gateway emits `X-Gateway-Cache: HIT`, `X-Gateway-Cache-Type: exact|semantic`, `X-Gateway-Cache-Similarity` (for semantic hits), and `X-Gateway-Cost-Micros: 0` without calling an upstream provider. Caller-supplied `X-Gateway-Cache-Similarity` overrides are clamped to the configured `cache.semantic.similarity_threshold` floor (may only tighten matching, never relax it); exact-match and semantic cache scopes strictly partition by `OrgID`, `TeamID`, `ProjectID`, `UserID`, `VirtualKeyID`, and `allowedModelScope`, and tool-bearing requests skip semantic caching. Response cache publication occurs strictly after durable spend persistence succeeds, with singleflight coalescing on cold misses. Streaming SSE responses are not cached.
 
 ---
 
@@ -492,7 +494,7 @@ Validates request structures before consuming upstream quota:
 - Automatically excludes failing backends from load balancing before client traffic is affected.
 
 ### 10.4 OpenTelemetry (OTLP/HTTP) Observability & Distributed Tracing (`internal/observability`)
-- **Unified 3-Signal OTLP/HTTP Runtime (`otel.go`, `resource.go`, `export_health.go`, `log_filter.go`, `instruments.go`, `genai_spans.go`)**: GoRoute `v0.3.x` supports **pure OpenTelemetry OTLP/HTTP (`http/protobuf`) only** for telemetry export, emitting **Traces** (`otlptracehttp`), **Metrics** (`otlpmetrichttp`), and level-filtered post-scrub **Logs** (`otelslog` + `otlploghttp`, default-on when `otel.enabled: true` with `min_level: info`) strictly over GoRoute's SSRF-governed outbound transport (`internal/security/network`) with direct export timeout enforcement (`default 10s`). Resource detection attaches `telemetry.sdk.*`, `OTEL_RESOURCE_ATTRIBUTES`, `host.name`, container/OS/runtime metadata, `service.instance.id`, `service.name`, `service.version`, and `deployment.environment.name` safely in distroless containers. Per-signal exporter wrappers and a recursion-safe stdout-only `otel.ErrorHandler` track OTLP export health. Non-OTLP scrape endpoints (such as Prometheus `/metrics`) and vendor-specific exporters are intentionally excluded; external observability stacks integrate on top of OTLP/HTTP directly or via an OpenTelemetry Collector.
+- **Unified 3-Signal OTLP/HTTP Runtime (`otel.go`, `resource.go`, `export_health.go`, `log_filter.go`, `instruments.go`, `genai_spans.go`)**: GoRoute supports **pure OpenTelemetry OTLP/HTTP (`http/protobuf`) only** for telemetry export, emitting **Traces** (`otlptracehttp`), **Metrics** (`otlpmetrichttp`), and level-filtered post-scrub **Logs** (`otelslog` + `otlploghttp`, default-on when `otel.enabled: true` with `min_level: info`) strictly over GoRoute's SSRF-governed outbound transport (`internal/security/network`) with direct export timeout enforcement (`default 10s`). Resource detection attaches `telemetry.sdk.*`, `OTEL_RESOURCE_ATTRIBUTES`, `host.name`, container/OS/runtime metadata, `service.instance.id`, `service.name`, `service.version`, and `deployment.environment.name` safely in distroless containers. Per-signal exporter wrappers and a recursion-safe stdout-only `otel.ErrorHandler` track OTLP export health. Non-OTLP scrape endpoints (such as Prometheus `/metrics`) and vendor-specific exporters are intentionally excluded; external observability stacks integrate on top of OTLP/HTTP directly or via an OpenTelemetry Collector.
 - **GenAI Semantic Conventions & Dot-Separated Metrics**: Emits `gen_ai.client.operation.duration`, `gen_ai.client.token.usage`, `gen_ai.server.time_to_first_token`, plus pure dot-separated `gateway.*` counters, histograms, and observable gauges (`gateway.requests`, `gateway.cache.*`, `gateway.guardrail.*`, `gateway.mcp.requests`, `gateway.a2a.requests`, `gateway.vault.decrypt_failures`, `gateway.vault.legacy_aad_fallback`, `gateway.finops.outbox.*`, `gateway.audit.siem.*`, `gateway.redis.circuit_breaker.state`, `gateway.deployment.healthy`, `gateway.routing.signal_degraded`, upstream HTTP connection-pool telemetry, and non-STW `runtime/metrics` Go runtime memory/GC gauges).
 - **JSON Telemetry Snapshot (`GET /admin/v1/observability/metrics`)**: Admin-authenticated snapshot strictly powering the embedded Operator Web UI (`OverviewView`), using a bounded 1,024-sample sliding latency window (`slidingWindow`) alongside live OTLP 3-signal status, OTLP export health (`otel_export_errors`, `otel_export_last_error`, `otel_export_last_success_at`, `otel_export_by_signal`), FinOps outbox depth, SIEM delivery counters, and Redis circuit-breaker state.
 - **W3C Distributed Tracing & Child Spans**: Generates or propagates standard `traceparent` / `tracestate` headers (using real `spanContext.TraceFlags()`) across all 6 upstream provider adapters (`openai`, `anthropic`, `groq`, `openrouter`, `ollama`, `gemini`), correlates `trace_id`/`span_id`/`org_id`/`team_id`/`virtual_key_id`/`user_id` across structured logs and spend records (including `/auth/*`, `/v1/self/*`, `/mcp-rest/*`, and `/v1/goroute/mcp/*`), and emits low-cardinality route spans plus GenAI (`chat`, `embeddings`, `execute_tool`, `invoke_agent`), `cache.lookup`, and canonically redacted (`internal/redaction`) `guardrail.evaluate` child spans (`capture_content: false` default).
@@ -530,7 +532,7 @@ All entity operations across migrations `0001` through `0057` (`0009` unused; `0
 | Key Pattern | Type | TTL | Purpose |
 | :--- | :--- | :--- | :--- |
 | `goroute:kek:heartbeats` | `HASH` (JSON per replica) | Pruned after `30s` / `HDEL` on Stop | Multi-replica KEK fingerprint heartbeats for fail-closed staging verification (`KEKCoordinator`). |
-| `gw:auth:key:v2:{sha256}` | `STRING` (JSON) | `300s` | Cached `VirtualKeyContext` (Key, Team, Org quotas & permissions). |
+| `gw:auth:key:v3:{cache_epoch}:{sha256}` | `STRING` (JSON) | `300s` | Cached `VirtualKeyContext` (Key, Team, Org quotas & permissions) bound to transactional invalidation epoch (`0049`). |
 | `gw:auth:{org_epoch,team_epoch}:{id}` | `STRING` (Int64) | Persistent | Tenant/team auth cache invalidation epochs. |
 | `gw:auth:session:{active,revoked}:{jti}` | `STRING` | Session TTL | Signed `goroute_session` active & revocation tracking. |
 | `gw:auth:introspect:{sha256}` | `STRING` (JSON) | Configured | Cached RFC 7662 token introspection / UserInfo results. |
@@ -543,7 +545,7 @@ All entity operations across migrations `0001` through `0057` (`0009` unused; `0
 | `gw:spend:{org:<org_id>}:{scope}:{id}` | `STRING` (Int64) | `3600s` | Real-time accumulated spend accumulator in micro-dollars. |
 | `gw:budget:soft_alert:{org:<org_id>}:{scope}:{id}:{period}` | `STRING` | Cooldown | Soft budget webhook notification cooldown lock. |
 | `gw:dq:{org:<org_id>}:{rpm,tpm,itpm,otpm,tpd,conc,iter,spend,res}:<entity>` | Mixed | Window/TTL | Multi-descriptor quota & reservation state (`check_descriptors.lua`). |
-| `gw:dq:{org:<org_id>}:r24h:<entity>` | `ZSET` (ms score) | `90000s` | Trailing 24h settled spend, migration holds, and `"__init__:0"` initialization marker. |
+| `gw:dq:{org:<org_id>}:roll24h:v2:<entity>:buckets` | `HASH` (5-min buckets) | `90000s` | Bounded 288-bucket trailing 24h settled spend & active migration holds (recovered atomically from PostgreSQL on cold state). |
 | `gw:budget:{org:<org_id>}:dep:{dep_id}:{period}` | `STRING` (Int64) | Period | Per-deployment spend window counter (`DeploymentBudgetTracker`). |
 | `gw:budget:{org:<org_id>}:prov:{provider}:{period}` | `STRING` (Int64) | Period | Per-provider spend window counter (`router.provider_budgets`). |
 | `gw:router:{dep:<dep_id>}:circuit` | `STRING` | `60s` | Cluster-tagged circuit breaker state (`open` / `half_open`). |
@@ -659,7 +661,7 @@ sequenceDiagram
     actor Client as OpenAI / Agent Client
     participant Orch as ToolLoopOrchestrator
     participant Router as Inference Router
-    participant LLM as LLM Provider (OpenAI / Groq / Anthropic / OpenRouter)
+    participant LLM as LLM Provider (OpenAI / Anthropic / Groq / OpenRouter / Ollama / Gemini)
     participant Hub as MCP Hub Engine
     participant FinOps as PostgreSQL Spend Ledger
 
@@ -700,6 +702,7 @@ Every tool loop executes under strict configurable bounds:
 - **`CumulativeTimeout`** (default: 60s): Overall context deadline across all turns.
 - **`PerToolTimeout`** (default: 10s): Context timeout allocated to individual MCP tool invocations.
 - **`MaxToolOutputBytes`** (default: 512 KB): Automatically truncates oversized tool outputs to prevent context window explosion.
+- **`MaxSpendMicros`** (`orchestrator.max_spend_micros`, default: `0` = unlimited): Per-loop micro-dollar spend cap across all LLM turns and MCP tool calls; aborts before dispatching a call that would exceed the cap (`429 orchestrator_spend_budget_exceeded`) and fails closed (`503 orchestrator_pricing_unavailable`) if the winning model has no usable pricing.
 
 ---
 

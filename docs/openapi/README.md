@@ -10,7 +10,7 @@ The gateway is moving toward an **OpenAPI-first** workflow. The gateway contract
 
 | Provider | Specification File | Format / Version | Upstream Origin / Fetch Command | Core Covered Endpoints |
 | :--- | :--- | :---: | :--- | :--- |
-| **Gateway Unified Contract** | [`gateway.openapi.yaml`](./gateway.openapi.yaml) | OpenAPI 3.1.0 | `internal/domain`, `internal/server`, and `internal/openapi` | `124` paths across `/v1` (`27`), `/admin/v1` (`84`), `/auth` (`8`), `/openai/v1` (`2`), and `/anthropic/v1` (`2`) |
+| **Gateway Unified Contract** | [`gateway.openapi.yaml`](./gateway.openapi.yaml) | OpenAPI 3.1.0 | `internal/domain`, `internal/server`, and `internal/openapi` | `124` paths across `/v1` (`27`), `/admin/v1` (`84`), `/auth` (`9`), `/openai/v1` (`2`), and `/anthropic/v1` (`2`) |
 | **OpenAI** | [`openai.openapi.yaml`](./openai.openapi.yaml) | OpenAPI 3.0.0 | Official OpenAI Repository (release `0c432eb`) | `POST /v1/chat/completions`, `POST /v1/embeddings`, `GET /v1/models` |
 | **Anthropic Claude** | [`anthropic.openapi.yaml`](./anthropic.openapi.yaml) | OpenAPI 3.0.0 | Anthropic Messages REST API | `POST /v1/messages`, `POST /v1/messages/count_tokens`, `GET /v1/models` |
 | **Groq** | [`groq.openapi.yaml`](./groq.openapi.yaml) | OpenAPI 3.0.3 | Groq OpenAI-Compatible Inference REST Spec | `POST /openai/v1/chat/completions`, `POST /openai/v1/completions`, `POST /openai/v1/audio/*`, `GET /openai/v1/models` |
@@ -45,7 +45,7 @@ The gateway is moving toward an **OpenAPI-first** workflow. The gateway contract
 └────────────┘ └────────────┘ └────────────┘ └─────────────┘ └─────────────┘ └─────────────┘
 ```
 
-1. **Reproducible Gateway Generation**: `gateway.gen.go` is generated from `gateway.openapi.yaml` with `oapi-codegen` v2.8.0 using [`gateway.codegen.yaml`](./gateway.codegen.yaml), alongside provider DTO packages generated from `openai.codegen.yaml`, `anthropic.codegen.yaml`, `groq.codegen.yaml`, `openrouter.codegen.yaml`, `ollama.codegen.yaml`, and `gemini.codegen.yaml`. CI regenerates via `make specgen` and fails if committed output is stale.
+1. **Reproducible Gateway Generation**: `gateway.gen.go` is generated from `gateway.openapi.yaml` with `oapi-codegen` v2.8.0 using [`gateway.codegen.yaml`](./gateway.codegen.yaml), alongside `oapi-codegen` provider DTOs generated from `groq.codegen.yaml`, `openrouter.codegen.yaml`, `ollama.codegen.yaml`, and `gemini.codegen.yaml` (with checked-in provider DTOs `openai_types.gen.go` and `anthropic_types.gen.go`). CI regenerates via `make specgen` and fails if committed output is stale.
 2. **Contract Validation**: `oapi-codegen` validates the gateway and provider OpenAPI documents during generation. `cmd/specgen` semantically validates all checked-in OpenAPI documents (`gateway`, `openai`, `anthropic`, `groq`, `openrouter`, `ollama`, `gemini`), the MCP JSON Schema, and the generated A2A protobuf descriptor. Route parity is enforced across `/v1`, `/admin/v1`, `/auth`, `/openai/v1`, and `/anthropic/v1`.
 3. **Runtime Mapping**: Provider adapters (`internal/adapter/{openai,anthropic,groq,openrouter,ollama,gemini}`) translate canonical requests/responses using the OpenAPI-generated DTOs in `internal/openapi/providers`.
 

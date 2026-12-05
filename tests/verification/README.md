@@ -69,7 +69,7 @@ make test-verify-full        # baseline + preflight + functional + load + chaos
 | `dr` | 6-node Redis 8 Cluster master failover, Redis 8 Sentinel failover, PostgreSQL 16 `pg_dump`/`pg_restore` parity and streaming standby promotion, and zero-downtime rolling binary upgrade and rollback (`dr-v1 -> dr-v2 -> dr-v1`) | `dr-redis_cluster.log`, `dr-redis_sentinel.log`, `dr-pg_failover_and_backup.log`, `dr-rolling_upgrade.log` |
 | `slo` | Validates `deployments/monitoring/prometheus-alerts.yaml` with `promtool check rules` and `promtool test rules` (`slo/alert_rules_test.yaml`), then runs a live 99.9% SLO burn-rate drill | `slo-alerts.log` |
 | `k8s` | Runs `tests/release/helm_security_test.sh`, `kubeconform -strict`, and a live `kind` cluster Helm install (pre-install migration Job, 2 replicas, PDB, NetworkPolicy), `kubectl rollout restart`, `helm upgrade`, and `helm rollback` under continuous in-cluster traffic | `k8s-kind-rollout.log` |
-| `ollama` | Starts a Dockerized `ollama/ollama:latest` container (`qwen2.5:0.5b` + `all-minilm:latest`) and executes `make test-obs-prod-docker` with `OBS_LIVE_OLLAMA_BASE_URL` so Suites `O0`–`O6` and `O6b` run without skips | `obs-live-ollama.log` |
+| `ollama` | Starts a Dockerized `ollama/ollama:latest` container (`qwen2.5:0.5b` + `all-minilm:latest`) and executes `make test-obs-prod-docker` with `OBS_LIVE_OLLAMA_BASE_URL` so Suites `O0`–`O9` and `O6b` run without skips | `obs-live-ollama.log` |
 | `all` | Runs `baseline`, `preflight`, `functional`, `load`, and `chaos` (reusing the Docker stack across functional/load/chaos) and writes `summary.md` | `reports/<UTC>/summary.md`, `reports/<UTC>/run.log` |
 
 ## Live Provider Contracts & Modalities

@@ -1,6 +1,6 @@
 # GoRoute AI Gateway — Upgrade & Rollback Guide
 
-This guide covers safe zero-downtime upgrades, schema migration lifecycle (`56` ordered forward migrations numbered `0001`–`0057`; prefix `0009` unused and `0002_add_platform_modules` is the sole legacy up-only irreversible pair), and rollback precautions for GoRoute AI Gateway **`v0.3.4`+**.
+This guide covers safe zero-downtime upgrades, schema migration lifecycle (`56` ordered forward migrations numbered `0001`–`0057`; prefix `0009` unused and `0002_add_platform_modules` is the sole legacy up-only irreversible pair), and rollback precautions for GoRoute AI Gateway **`v0.4.0`+**.
 
 > [!IMPORTANT]
 > Always back up your PostgreSQL database before running schema migrations, and upgrade gateway replicas in lockstep with schema migrations.
@@ -42,7 +42,7 @@ This guide covers safe zero-downtime upgrades, schema migration lifecycle (`56` 
    - Migration `0055_audit_siem_outbox.up.sql` adds a durable, leased `audit_siem_outbox` table. Local `audit_logs` remain the authoritative retention record; external SIEM delivery is an independent asynchronous copy.
    - When `audit.siem_webhook.enabled` is true, accepted audit events are inserted into the outbox in the same transaction as `audit_logs` (or atomically under the memory repository mutex). Events survive channel overflow, retries, process restart, and shutdown until delivered or explicitly dead-lettered.
    - A full durable outbox (`audit.siem_webhook.max_queue_size`) surfaces an audit persistence error and preserves the local audit row instead of silently dropping the external copy. Delivery retries use capped exponential backoff with jitter, stable `X-Gateway-Idempotency-Key` headers, and a dead-letter state after eight failed attempts.
-   - Operators must alert on `goroute_audit_siem_outbox_dead_letter > 0` and sustained `goroute_audit_siem_outbox_pending` growth. Delivered rows are pruned after the retention window.
+   - Operators must alert on `gateway.audit.siem.outbox.dead_letter > 0` (`gateway_audit_siem_outbox_dead_letter` in Prometheus OTLP translation) and sustained `gateway.audit.siem.outbox.pending` (`gateway_audit_siem_outbox_pending`) growth. Delivered rows are pruned after the retention window.
 
 9. **Guardrail Policy Bounds, Ambiguous External Decisions & IPv6/NAT64 Egress**
    - `blocked_keywords` policies are now capped at `64` keywords, `256` bytes per keyword, and `8192` cumulative bytes, and reject empty or ASCII control-character entries. Admin updates (`POST /admin/v1/organizations/{orgID}/guardrails`) and the dry-run simulator (`/guardrails/simulate`) enforce these limits. Legacy persisted policies still load: keywords are lowercased and deduplicated at compile time, and the streaming holdback window is clamped to `2048` bytes so no policy can force unbounded stream buffers.
@@ -59,7 +59,7 @@ This guide covers safe zero-downtime upgrades, schema migration lifecycle (`56` 
     - The Helm migration Job now runs `gateway migrate` instead of the legacy `-migrate-only` flag; custom images can still override `migration.command`.
 
 11. **Fail-Closed Installer & Digest-Pinned Images**
-    - `install.sh` no longer falls back to the hardcoded `v0.3.4` tag when the GitHub latest-release API fails, is rate-limited, or returns an unexpected tag. It exits non-zero and asks for an explicit version (`VERSION=v0.3.4 sh install.sh` or `sh install.sh v0.3.4`), which is also the supported path for air-gapped or API-quota-limited installs.
+    - `install.sh` no longer falls back to a hardcoded `v0.3.4` tag when the GitHub latest-release API fails, is rate-limited, or returns an unexpected tag. It exits non-zero and asks for an explicit version (`VERSION=v0.4.0 sh install.sh` or `sh install.sh v0.4.0`), which is also the supported path for air-gapped or API-quota-limited installs.
     - Installation now requires `sha256sum` (coreutils) or `shasum` (Perl) plus a downloadable `checksums.txt`. The archive's SHA-256 must match the exact release filename entry before extraction; a missing tool, missing checksums, substring-only match, or digest mismatch aborts the install.
     - Release `checksums.txt` is now included in the `actions/attest-build-provenance` subject set. Set `VERIFY_ATTESTATION=1` to also run `gh attestation verify` during installation (requires the GitHub CLI).
     - `deployments/Dockerfile` base images are pinned to multi-arch OCI index digests (`golang:1.26-alpine@sha256:...` and `gcr.io/distroless/static-debian12:nonroot@sha256:...`), and the builder sets `GOTOOLCHAIN=local`/`CGO_ENABLED=0` so builds never fetch a live Go toolchain. Bump digests only through a reviewed dependency-update PR that resolves the new index digest with `docker buildx imagetools inspect <image>:<tag>`.
@@ -92,6 +92,11 @@ This guide covers safe zero-downtime upgrades, schema migration lifecycle (`56` 
     - **Global Host Allowlist & Embedded SDK Hardening**: `server.allowed_hosts` is now enforced globally via middleware (exempting `/healthz` and `/readyz`), CLI login fails closed in production when neither `server.public_base_url` nor `server.allowed_hosts` is set, MCP cache HMAC keys are derived via HKDF-SHA256 instead of reusing raw `master_encryption_key`, and embedded SDK callers using `gateway.WithPostgres(...)` now default to fail-closed `"production"` validation unless `gateway.WithEnvironment(...)` is specified (new options: `WithEnvironment`, `WithMasterEncryptionKey`, `WithSessionSecret`).
     - **Production Manifest Parity**: `deployments/docker-compose.prod.yml`, `deployments/helm/goroute/`, and `deployments/k8s/` now ship with Redis TLS, hardened container security contexts (no Redis `--requirepass` in argv), required Helm secrets, and verified `ai-gateway -validate-config` smoke checks.
 
+16. **Tenant Identity Uniqueness, MCP Header Allowlists, FinOps Integrity & O(1) Outbox Gauges (Migrations `0051`, `0053`, `0054`)**:
+    - **Migration `0051_identity_tenant_and_mcp_hardening`**: Enforces tenant-scoped uniqueness for user emails and JWT key mapping tuples, and adds per-server MCP client header allowlists. Runs a brief duplicate-email preflight on `users` — resolve any duplicate active `(org_id, lower(email))` rows before upgrading.
+    - **Migration `0053_finops_integrity`**: Widens spend ledger identifiers to `TEXT` (metadata-only) and adds `settlement_id`, `recovered_estimated_micros`, and `settled_adjusted` bookkeeping for exactly-once stream settlement and sanitized provider token usage.
+    - **Migration `0054_outbox_capacity_gauges`**: Creates single-row `outbox_capacity_gauges` for O(1) durable spend-outbox capacity admission and poison-row quarantine instead of scanning the outbox table.
+
 ### Rolling Upgrade Sequence (`0051`–`0057`)
 
 1. Back up PostgreSQL, then run `gateway migrate --dry-run` to verify checksums and pending migrations without applying them.
@@ -106,6 +111,8 @@ This guide covers safe zero-downtime upgrades, schema migration lifecycle (`56` 
 | `batch.durable_workers` | `true` | Single-replica emergency only; never in HA. | Scheduled for removal in the next minor release. |
 | `storage.allow_insecure_postgres_tls` | `false` | Temporary compatibility window while certificates are provisioned. | Remove after verified TLS rollout. |
 | `storage.allow_insecure_redis_tls` | `false` | Staged migration to `rediss://` / mTLS only. | Remove after verified TLS rollout. |
+| `cache.allow_insecure_redis_tls` | `false` | Staged migration to dedicated cache `rediss://` / mTLS only. | Remove after verified cache Redis TLS rollout. |
+| `security.vault.allow_legacy_aad_fallback` | `false` | Temporary compatibility window during KEK rotation from pre-AAD ciphertexts. | Revert to `false` once KEK rotation completes. |
 | `cache.max_l1_entries` | — | Silent deprecated alias for `cache.max_entries`. | Migrate before the next major release. |
 
 ---
@@ -113,7 +120,7 @@ This guide covers safe zero-downtime upgrades, schema migration lifecycle (`56` 
 ## Upgrading from `v0.3.3` to `v0.3.4`
 
 1. **No New Database Migrations**:
-   - Schema migrations remain at `56` ordered `*.up.sql` files numbered `0001`–`0057` (prefix `0009` is historically unused and `0002_add_platform_modules` is the sole legacy up-only irreversible pair, so `SELECT COUNT(*) FROM schema_migrations` returns `56` with `MAX(filename) = 0057_pricing_uniqueness_and_ledger_indexes.up.sql`).
+   - Schema migrations remained at `47` ordered `*.up.sql` files numbered `0001`–`0048` (prefix `0009` is historically unused and `0002_add_platform_modules` is the sole legacy up-only irreversible pair, so `SELECT COUNT(*) FROM schema_migrations` returned `47` with `MAX(filename) = 0048_model_pricing_history_modality.up.sql`).
 2. **MCP Scalar Leaf DLP, `json.Number` Precision & Guardrail Telemetry Parity**:
    - MCP tool call/result guardrails (built-in `Engine` and external driver `Pipeline`) and all MCP transport decoders now use `dec.UseNumber()` so 64-bit integers (`> 2^53`, such as Snowflake or transaction IDs) never lose precision through `float64` rounding.
    - Unquoted JSON numeric leaves (such as Luhn-valid 16-digit PANs or numeric `blocked_patterns`) are now scanned across `block`, `audit`, and `redact` modes. In `redact` mode, matched numeric leaves are replaced with valid redacted JSON strings (e.g., `"[REDACTED_CARD]"`), while unmatched numbers remain exact JSON numeric literals.
@@ -130,7 +137,7 @@ This guide covers safe zero-downtime upgrades, schema migration lifecycle (`56` 
 ## Upgrading from `v0.3.2` to `v0.3.3`
 
 1. **No New Database Migrations (Embedded SQL Fallback)**:
-   - Schema migrations remain at `0001`–`0057` (`0009` unused; `0002` is up-only legacy).
+   - Schema migrations remained at `0001`–`0048` (`47` files; `0009` unused; `0002` is up-only legacy).
    - `migrations/embed.go` now embeds all `migrations/*.up.sql` files into `migrations.UpFS`. Both `gateway.WithPostgres(dsn)` and the standalone `ai-gateway` binary (`-migrate-only` and startup) automatically fall back to `migrations.UpFS` when no on-disk `migrations/` directory exists, and fail fast if migrations cannot be applied.
 2. **Exact-Match & Semantic Cache Multi-Tenant Isolation**:
    - Exact-match response cache keys now unconditionally include `TeamID` (closing cross-team cache sharing on direct model aliases) and bind the caller's effective model allowlist (`allowedModelScope`) in both exact and semantic cache scopes across `/v1/chat/completions`, `/v1/messages`, and `/v1/responses`.
@@ -165,7 +172,7 @@ This guide covers safe zero-downtime upgrades, schema migration lifecycle (`56` 
 ## Upgrading from `v0.3.1` to `v0.3.2`
 
 1. **No New Database Migrations**:
-   - Schema migrations remain at `0001`–`0057` (`0009` unused; `0002` is up-only legacy). If upgrading directly from `v0.3.0`, follow the `v0.3.0` to `v0.3.1` migration runbook below (`0046`–`0048`) first.
+   - Schema migrations remained at `0001`–`0048` (`47` files; `0009` unused; `0002` is up-only legacy). If upgrading directly from `v0.3.0`, follow the `v0.3.0` to `v0.3.1` migration runbook below (`0046`–`0048`) first.
 2. **Embedded Go SDK (`pkg/gateway`) Security Hardening Changes**:
    - **`Client.WithKey(virtualKey)` Privilege Isolation**: Derived clients created with `WithKey` clear any inherited `masterKey` and receive `403` on `/admin/v1/*` routes. Use `Client.WithAdminKey(adminKey)` only when intentionally creating a privileged admin client, and `Client.AdminKey()` to read the root client's admin credential.
    - **Ephemeral Default Embedded `MasterAdminKey`**: Embedded `gateway.New()` generates a 256-bit `crypto/rand` ephemeral key (`sk-gw-admin-<hex>`) by default instead of activating `"sk-gw-master-admin-default-key-change-me"`. Retrieve it via `gw.AdminKey()`, or pin an explicit key with `WithMasterAdminKey(...)`, `GATEWAY_MASTER_ADMIN_KEY`, or `WithConfigFile(...)`.
@@ -242,7 +249,7 @@ This guide covers safe zero-downtime upgrades, schema migration lifecycle (`56` 
 
 `v0.1.0` established the baseline (`0001`–`0041`) with OpenAPI-first provider consolidation (`0037_prune_unsupported_providers`), the UI-selectable 5-release MCP YAML schema engine (`0038_mcp_runtime_spec`), vendor-neutral OIDC-only federation (`0039`–`0040`), 19-feature action-based authorization parity (`0041_authorization_parity`), production routing hardening (`0036`), rolling KEK decryption (`auth.previous_master_encryption_keys`), and transactional secret sinks (`webhook`, `vault_kv2`). Run `ai-gateway -migrate-only` (or wait for startup migration completion) before rolling new replicas. Before restarting replicas that use AWS RDS IAM, check that the PostgreSQL DSN verifies the server certificate; image, speech, and individual batch requests enforce applicable descriptor limits before provider dispatch. See the [API reference](./API_REFERENCE.md#budgeted-caller-modality-coverage) for endpoint behavior.
 
-## 1. Summary of Security & Behavior Invariants (`v0.3.4`)
+## 1. Summary of Security & Behavior Invariants (`v0.4.0`)
 
 1. **Ambient Cloud IAM Is Disabled by Default (`auth.allow_ambient_cloud_iam: false`)**:
    - AWS RDS IAM no longer consumes ambient host/pod metadata credentials automatically unless `auth.allow_ambient_cloud_iam: true` is explicitly configured (or explicit static credentials are supplied).
@@ -270,16 +277,17 @@ This guide covers safe zero-downtime upgrades, schema migration lifecycle (`56` 
    - **Clean Single-Backend Config (`cache.type`)**: Dual-tier L1+L2 response caching with Redis Lua epochs, `router.cache_aware_routing`, and `v0.1` raw SSE chunk-array stream caching have been removed. Configure one backend per deployment via `cache.type`: `"local"` (default), `"redis"`, or `"redis-semantic"`. Legacy `cache.max_l1_entries` remains supported as a silent deprecated YAML alias for `cache.max_entries`.
    - **Embeddings Excluded by Default**: `cache.excluded_call_types` defaults to `["embedding"]` so batched embeddings cannot evict shared Redis rate-limit or budget keys. Set `cache.excluded_call_types: []` (and optionally a dedicated `cache.redis_addr` + `cache.redis_tls: true`) to opt in.
    - **Redis 8+ for Semantic Vector Search**: `cache.type: "redis-semantic"` requires Redis 8+ (or Redis Stack with RediSearch). If you change `cache.semantic.embedding_model` to a model with a different vector dimension, rotate `cache.semantic.index_name` or run `FT.DROPINDEX <index_name> DD` (GoRoute detects dimension mismatches via `FT.INFO` and logs an actionable error instead of corrupting the index).
-   - **OpenTelemetry (OTLP/HTTP) Only, Standard Resource/Env Support, Default-On Filtered Logs & Pure Dot-Separated Metrics (`v0.3.x`)**: Prometheus `/metrics` scraping, `deployments/prometheus/prometheus.yml`, and legacy `gw_*` / `gateway_*_total` metric names have been removed (including renaming `vault_decrypt_failures_total` → `gateway.vault.decrypt_failures` and `vault_legacy_aad_fallback_total` → `gateway.vault.legacy_aad_fallback` to align with `deployments/monitoring/prometheus-alerts.yaml`). GoRoute `v0.3.x` supports **pure OpenTelemetry OTLP/HTTP (`http/protobuf`) only** — emitting **Traces**, **Metrics**, and post-scrub **Logs** (`otel.logs.enabled` now defaults to `true` when `otel.enabled: true`, gated by `otel.logs.min_level: info` and optional `otel.logs.sample_ratio`; set `otel.logs.enabled: false` or `OTEL_LOGS_EXPORTER=none` if your collector does not accept `/v1/logs`; legacy `tracing:` YAML emits a deprecation warning and preserves `logs.enabled: false`). Standard `OTEL_SDK_DISABLED`, `OTEL_RESOURCE_ATTRIBUTES`, `OTEL_EXPORTER_OTLP_{PROTOCOL,TIMEOUT,COMPRESSION}`, per-signal `*_HEADERS`/`*_TIMEOUT`/`*_COMPRESSION`, and `OTEL_*_EXPORTER` env vars are supported. Connect any external observability platform on top of OTLP/HTTP directly or via an OpenTelemetry Collector. `GET /admin/v1/observability/metrics` remains available strictly for the embedded Operator Web UI and now includes OTLP export health (`otel_export_errors`, `otel_export_last_error`, `otel_export_last_success_at`, `otel_export_by_signal`).
+   - **OpenTelemetry (OTLP/HTTP) Only, Standard Resource/Env Support, Default-On Filtered Logs & Pure Dot-Separated Metrics (`v0.4.0`)**: Prometheus `/metrics` scraping, `deployments/prometheus/prometheus.yml`, and legacy `gw_*` / `gateway_*_total` metric names have been removed (including renaming `vault_decrypt_failures_total` → `gateway.vault.decrypt_failures` and `vault_legacy_aad_fallback_total` → `gateway.vault.legacy_aad_fallback` to align with `deployments/monitoring/prometheus-alerts.yaml`). GoRoute supports **pure OpenTelemetry OTLP/HTTP (`http/protobuf`) only** — emitting **Traces**, **Metrics**, and post-scrub **Logs** (`otel.logs.enabled` changed from opt-in to default `true` in `v0.4.0` when `otel.enabled: true`, gated by `otel.logs.min_level: info` and optional `otel.logs.sample_ratio`; set `otel.logs.enabled: false` or `OTEL_LOGS_EXPORTER=none` if your collector does not accept `/v1/logs`; legacy `tracing:` YAML emits a deprecation warning and preserves `logs.enabled: false`). Standard `OTEL_SDK_DISABLED`, `OTEL_RESOURCE_ATTRIBUTES`, `OTEL_EXPORTER_OTLP_{PROTOCOL,TIMEOUT,COMPRESSION}`, per-signal `*_HEADERS`/`*_TIMEOUT`/`*_COMPRESSION`, and `OTEL_*_EXPORTER` env vars are supported. Connect any external observability platform on top of OTLP/HTTP directly or via an OpenTelemetry Collector. `GET /admin/v1/observability/metrics` remains available strictly for the embedded Operator Web UI and now includes OTLP export health (`otel_export_errors`, `otel_export_last_error`, `otel_export_last_success_at`, `otel_export_by_signal`).
 
 ---
 
 ## 2. Database Migrations (`0022`–`0057`)
 
-Run migrations with the `-migrate-only` flag before rolling gateway pods:
+Run migrations with the `migrate` subcommand (verify pending checksums first with `--dry-run`) before rolling gateway pods (`-migrate-only` remains available as a legacy flag):
 
 ```bash
-ai-gateway -config /etc/goroute/config.yaml -migrate-only
+ai-gateway migrate --dry-run -config /etc/goroute/config.yaml
+ai-gateway migrate -config /etc/goroute/config.yaml
 ```
 
 | Migration | Schema & Behavioral Summary |
@@ -342,7 +350,7 @@ During upgrade (`0034`), existing `rolling_24h` rows in `budget_window_limits` a
 
 **Operational Recovery Boundary**:
 - PostgreSQL `spend_logs` is the source of truth for **persisted settled spend** within the trailing 24 hours.
-- If Redis loses all keys or loses only the `rolling_24h` sorted set (`gw:dq:{org:<orgID>}:r24h:<entity>`), admission detects the missing `__init__:0` sentinel and atomically reloads trailing 24h spend from PostgreSQL inside the `{org:<orgID>}` hash slot.
+- If Redis loses all keys or loses only the `rolling_24h` 5-minute bucketed Hash (`gw:dq:{org:<orgID>}:roll24h:v2:<entity>:buckets`), admission detects the missing hash and atomically reloads up to 288 five-minute buckets of trailing 24h spend from PostgreSQL (`GROUP BY` 5-minute bucket) inside the `{org:<orgID>}` hash slot.
 - **Limitation**: Unsettled in-flight reservations or settlements that existed *only* in Redis prior to flush/crash cannot be reconstructed from PostgreSQL `spend_logs`. Older Redis entries keyed by request ID can temporarily count alongside persisted spend if recovery runs while older replicas are still settling requests. Those entries age out of the 24-hour window.
 
 ---

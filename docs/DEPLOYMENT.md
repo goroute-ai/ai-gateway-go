@@ -164,6 +164,6 @@ Dry-run a release before cutting a tag:
 
 ```text
 Actions -> Release Assets -> Run workflow
-  tag: v0.3.4-rc.1
+  tag: v0.4.0-rc.1
   publish: false
 ```
