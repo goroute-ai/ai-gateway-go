@@ -256,6 +256,10 @@ func TestSpendWorkerRetriesRedisAndRecordsDriftMetric(t *testing.T) {
 	ctx := context.Background()
 	repo := storage.NewMemoryRepository()
 
+	// Start the recovery miniredis before closing the dead listener so the OS cannot
+	// reassign deadAddr's ephemeral port to miniredis during the test.
+	mr := miniredis.RunT(t)
+
 	// Create a closed port to simulate an unreachable Redis instance.
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -289,7 +293,6 @@ func TestSpendWorkerRetriesRedisAndRecordsDriftMetric(t *testing.T) {
 	}
 
 	// Simulate recovery with a live Redis instance: outbox retry succeeds without double-counting SQL.
-	mr := miniredis.RunT(t)
 	liveFabric := storage.NewRedisFabric(mr.Addr(), "", 0)
 	t.Cleanup(func() { _ = liveFabric.Client().Close() })
 	liveLimiter := ratelimit.NewLimiter(liveFabric, 60, 300)
