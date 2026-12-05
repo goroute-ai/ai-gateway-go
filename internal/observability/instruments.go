@@ -401,14 +401,14 @@ func (i *Instruments) initGuardrailAndProtocolInstruments(meter metric.Meter) er
 		return err
 	}
 	if i.vaultDecryptFailures, err = meter.Int64Counter(
-		"vault_decrypt_failures_total",
+		"gateway.vault.decrypt_failures",
 		metric.WithDescription("Total Vault DEK decryption failures across current and staged KEKs."),
 		metric.WithUnit("{failure}"),
 	); err != nil {
 		return err
 	}
 	if i.vaultLegacyAADFallbacks, err = meter.Int64Counter(
-		"vault_legacy_aad_fallback_total",
+		"gateway.vault.legacy_aad_fallback",
 		metric.WithDescription("Total Vault decryptions that fell back to legacy nil-AAD envelopes during rolling AAD upgrade."),
 		metric.WithUnit("{fallback}"),
 	); err != nil {
@@ -1025,7 +1025,7 @@ func float64HistogramSumSample(s metrics.Sample) float64 {
 	return sum
 }
 
-// RecordVaultDecryptFailure increments the vault_decrypt_failures_total counter.
+// RecordVaultDecryptFailure increments the gateway.vault.decrypt_failures counter.
 func (i *Instruments) RecordVaultDecryptFailure(ctx context.Context) {
 	if i == nil || i.vaultDecryptFailures == nil {
 		return
@@ -1036,7 +1036,7 @@ func (i *Instruments) RecordVaultDecryptFailure(ctx context.Context) {
 	i.vaultDecryptFailures.Add(ctx, 1)
 }
 
-// RecordVaultLegacyAADFallback increments the vault_legacy_aad_fallback_total counter.
+// RecordVaultLegacyAADFallback increments the gateway.vault.legacy_aad_fallback counter.
 func (i *Instruments) RecordVaultLegacyAADFallback(ctx context.Context) {
 	if i == nil || i.vaultLegacyAADFallbacks == nil {
 		return
