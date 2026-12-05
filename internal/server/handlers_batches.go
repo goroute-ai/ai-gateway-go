@@ -577,18 +577,42 @@ func (s *GatewayServer) runLocalBatchJob(ctx context.Context, batch *domain.Cano
 	s.processBatchJob(ctx, batch, job, true)
 }
 
+// hydrateBatchIdentity resolves the authoritative IdentityContext for a claimed
+// batch job. When a remote replica claims a batch lease without in-memory
+// override state, it re-authenticates the submitting virtual key from storage
+// so model, endpoint, routing-tag, and budget policies remain enforced and
+// revoked or cross-tenant keys fail closed.
+func (s *GatewayServer) hydrateBatchIdentity(ctx context.Context, batch *domain.CanonicalBatch, override *domain.IdentityContext) (*domain.IdentityContext, string) {
+	if override != nil {
+		return override, ""
+	}
+	if batch.VirtualKeyID != "" && s.authSvc != nil {
+		hydrated, err := s.authSvc.AuthenticateVirtualKeyByID(ctx, batch.VirtualKeyID)
+		if err != nil {
+			return nil, "batch virtual key identity unavailable or revoked"
+		}
+		if hydrated.OrgID != batch.OrgID {
+			return nil, "batch virtual key organization mismatch"
+		}
+		return hydrated, ""
+	}
+	return &domain.IdentityContext{
+		OrgID:        batch.OrgID,
+		TeamID:       batch.TeamID,
+		VirtualKeyID: batch.VirtualKeyID,
+		UserID:       batch.UserID,
+	}, ""
+}
+
 // processBatchJob executes one claimed batch, streaming JSONL output to a
 // per-attempt temporary file and atomically renaming it on success. It never
 // buffers the full output in memory.
 func (s *GatewayServer) processBatchJob(ctx context.Context, batch *domain.CanonicalBatch, job batchJobOverride, local bool) {
-	idCtx := job.idCtx
-	if idCtx == nil {
-		idCtx = &domain.IdentityContext{
-			OrgID:        batch.OrgID,
-			TeamID:       batch.TeamID,
-			VirtualKeyID: batch.VirtualKeyID,
-			UserID:       batch.UserID,
-		}
+	idCtx, idErrMsg := s.hydrateBatchIdentity(ctx, batch, job.idCtx)
+	if idErrMsg != "" {
+		finishedAt := time.Now().UTC()
+		_ = s.finalizeBatchJob(batch, local, "failed", "", "", batch.RequestCounts, idErrMsg, &finishedAt)
+		return
 	}
 	if job.releaseBudget == nil && batch.ReservedCostMicros > 0 {
 		finishedAt := time.Now().UTC()
