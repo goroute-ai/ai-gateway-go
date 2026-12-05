@@ -30,9 +30,11 @@ GoRoute AI Gateway is a Go service and embeddable SDK that routes inference requ
 | Unit tests (race detector) | `go test -race -count=1 ./internal/... ./pkg/... ./cmd/... ./tests/guardrails/...` |
 | End-to-end tests | `make test-e2e-strict` (auto-provisions Docker PostgreSQL 16 + Redis 8 via `scripts/with-live-deps.sh` if not already running, or reuses `GATEWAY_POSTGRES_DSN`/`GATEWAY_REDIS_ADDR`; see `.github/workflows/ci.yml`) |
 | Headless Chromium UI E2E | `make test-ui-e2e` (auto-provisions Docker PostgreSQL + Redis if not already running; requires Node.js and Playwright Chromium; see [the testing guide](docs/TESTING.md)) |
+| Release workflow & Helm/Compose security checks | `make release-gate-test` |
+| Offline config validation | `go run ./cmd/gateway -validate-config -config configs/config.yaml` |
 | Build | `go build ./cmd/gateway` |
 
-The CI workflow also builds the Docker image. `make release-check` runs `test-e2e-strict` plus a read-only `gofmt -l .` check (it does not rewrite files), so it requires live PostgreSQL and Redis; prefer the narrower checks above on a dirty worktree.
+The CI workflow also builds the Docker image. `make release-check` runs `test-e2e-strict`, `specgen` (which may regenerate drifted contract files), and a read-only `gofmt -l .` check, so it requires live PostgreSQL and Redis; prefer the narrower checks above on a dirty worktree.
 
 ## Change Expectations
 

@@ -2,8 +2,8 @@ apiVersion: v2
 name: goroute
 description: Production Helm chart for GoRoute AI Gateway
 type: application
-version: 0.3.4
-appVersion: "0.3.4"
+version: 0.4.0
+appVersion: "0.4.0"
 home: https://github.com/goroute-ai/ai-gateway-go
 icon: https://raw.githubusercontent.com/goroute-ai/ai-gateway-go/main/assets/logo-dark.png
 sources:
@@ -28,14 +28,16 @@ annotations:
       url: https://hub.docker.com/r/qaadir/ai-gateway
   artifacthub.io/images: |
     - name: ai-gateway
-      image: ghcr.io/goroute-ai/ai-gateway-go:0.3.4
+      image: ghcr.io/goroute-ai/ai-gateway-go:0.4.0
   artifacthub.io/changes: |
     - kind: security
-      description: Scoped Client.WithKey privilege isolation and ephemeral 256-bit embedded MasterAdminKey, scoped loopback SSRF allowlisting (security.network.outbound_ssrf.allowed_loopback_targets), Stage 1 Pre-Router RBAC and CustomAuthorizer enforcement across sync/streaming/fallback hops, A2A OpenAI bridge AuthzActionA2AInvoke and RPM/TPM/concurrency admission, global-by-default multi-tenant SDK guardrails, Layer 1 post_call guardrails across SSE streams (with flush-before-finish_reason ordering) and MCP Hub, and fail-closed WithRemote validation.
+      description: Removed hardcoded default master keys and PostgreSQL DSN from config.Default(), rejected retired defaults across all environments, defaulted security.vault.allow_legacy_aad_fallback and discovery.auto_approve to false, encrypted MCPServer.StaticHeaders at rest with AAD-bound Vault AES-256-GCM, derived MCP cache HMAC keys via HKDF-SHA256, enforced verified PostgreSQL and storage/cache Redis TLS in non-dev environments, added global HostAllowlistMiddleware, blocked IPv6/NAT64 embedded metadata SSRF, removed storage_path from /v1/files, sanitized /readyz and HTTP 500 errors via internal/redaction, and hardened Helm/Compose/K8s pod security and fail-closed install.sh verification.
     - kind: added
-      description: Native WithRedis, WithPostgres, WithMasterAdminKey, WithAdminKey, AdminKey, and WithGuardrailOrgID SDK options, GATEWAY_STORAGE_* environment aliases, and pre-stream routing telemetry headers via router.WithRouteMetaObserver.
+      description: Standardized 3-signal OpenTelemetry OTLP/HTTP export (traces, metrics, default-on severity-filtered logs, distroless-safe resources, export health on /admin/v1/observability/metrics and Operator UI, full OTEL_* env support, fail-closed Helm OTLP egress), durable PostgreSQL migrations 0049-0057 (transactional auth invalidation, stream accounting sessions, quota reservation recovery, FinOps integrity, O(1) spend outbox gauges, durable leased SIEM audit outbox and batch workers, pricing uniqueness and retention indexes), orchestrator.max_spend_micros enforcement, Prometheus SLO burn-rate alert rules, and -validate-config CLI flag.
     - kind: fixed
-      description: Registered Stage 1 Pre-Router virtual aliases in budget upper-bound estimation, StreamChat mid-stream SSE error frame parsing, bounded default SDK HTTP client timeouts, Anthropic SSE demo mock streaming, SDK URL path escaping and HTTP 2xx checks, and migration from nhooyr.io/websocket to github.com/coder/websocket.
+      description: Fixed streaming usage double-counting across single SSE attempts, embeddings spend modality recording, response_format validation, Playground WCAG AA button contrast transitions, remote batch lease identity hydration, and RedisFabric caller deadlines; upgraded rolling-24h budgets to 288-bucket 5-minute Redis hashes (roll24h:v2), post-spend cache publication, and principal-scoped tool-safe semantic caching.
+    - kind: changed
+      description: Removed legacy Prometheus /metrics endpoint in favor of pure OTLP/HTTP export, removed prompt_injection_action redact mode (fail-closed on legacy stored policies), bounded GET /admin/v1/spend/summary to a 30-day default window (clamped by finops.max_summary_window_days), and updated Helm migration Job to invoke gateway migrate.
 dependencies:
   - name: postgresql
     version: "16.x.x"

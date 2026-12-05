@@ -11,7 +11,7 @@ description: >-
 ## Step 1: Edit the Authoritative Specification First
 
 - **Gateway HTTP routes (`/v1`, `/admin/v1`, `/auth`, `/openai/v1`, `/anthropic/v1`)**: Edit `docs/openapi/gateway.openapi.yaml`.
-- **Provider wire contracts**: Edit `docs/openapi/{openai,anthropic,groq,openrouter,ollama,gemini}.openapi.yaml` and its matching `*.codegen.yaml`.
+- **Provider wire contracts**: Edit `docs/openapi/{openai,anthropic,groq,openrouter,ollama,gemini}.openapi.yaml` (and the matching `*.codegen.yaml` for `groq`, `openrouter`, `ollama`, `gemini`, or any new provider).
 - **MCP protocol schemas**: Update `docs/specs/mcp/<version>/schema.yaml` (`2024-11-05`..`2026-07-28`) and keep `internal/mcp/spec/schemas/` synced via `cmd/mcpgen`.
 
 Never hand-edit generated files under `internal/openapi/` or `internal/mcp/spec/v*`.
@@ -19,7 +19,7 @@ Never hand-edit generated files under `internal/openapi/` or `internal/mcp/spec/
 ## Step 2: Update Runtime Handlers & Route Registration
 
 1. Implement or update the HTTP handler in `internal/server/handlers_*.go` with explicit domain conversions and RBAC/authz enforcement.
-2. Register new `/v1` routes **inline** inside `r.Route("/v1", ...)` in `internal/server/server.go` so `cmd/specgen/routes.go` AST route parity verification discovers them.
+2. Register new `/v1` routes **inline** inside `r.Route("/v1", ...)` in `internal/server/server.go` so `cmd/specgen/routes.go` AST route parity verification discovers `/v1` (incl. `/v1/self`, `/v1/goroute/mcp`), `/admin/v1`, `/auth`, `/openai/v1`, and `/anthropic/v1`.
 3. For provider adapters under `internal/adapter/<provider>/`, route all upstream HTTP calls through `internal/security/network` and validate custom base URLs with `adapter.ValidateAndResolveBaseURL`.
 
 ## Step 3: Regenerate & Verify Contract Parity

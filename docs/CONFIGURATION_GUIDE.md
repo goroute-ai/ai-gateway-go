@@ -27,10 +27,17 @@ This guide explains how to configure, operate, and integrate every architectural
 
 ## Quickstart: Configuration Modes
 
-### Option A: Zero-Config Environment Variables (Fastest)
-Set any upstream provider API key in your environment and start the server or SDK. The gateway automatically seeds the default organization (`org_default`), encrypts your keys in the in-memory AES-256-GCM vault, and registers standard aliases (`"fast"`, `"reasoning"`, `"auto"`):
+### Option A: Quick Local Development with Environment Variables (Fastest)
+Generate ephemeral local secrets, select in-memory storage, set any upstream provider API key, and start the server (use `ai-gateway -validate-config -config configs/config.yaml` to verify configuration offline without opening DB/Redis connections). The gateway automatically seeds the default organization (`org_default`), encrypts your keys in the in-memory AES-256-GCM vault, and registers standard aliases (`"fast"`, `"reasoning"`, `"auto"`):
 
 ```bash
+export GATEWAY_ENV="development"
+export GATEWAY_STORAGE_MODE="memory"
+export GATEWAY_MASTER_ADMIN_KEY="sk-gw-$(openssl rand -hex 24)"
+export GATEWAY_MASTER_ENCRYPTION_KEY="$(openssl rand -hex 32)"
+export GATEWAY_SESSION_SECRET="$(openssl rand -hex 32)"
+export GATEWAY_DEFAULT_KEY="sk-gw-dev-$(openssl rand -hex 24)"
+
 # OpenAPI-First LLM Providers
 export OPENAI_API_KEY="sk-proj-..."
 export ANTHROPIC_API_KEY="sk-ant-..."
@@ -325,7 +332,7 @@ router:
   - The DEK is encrypted by the gateway's 32-byte **Master Key Encryption Key (`master_encryption_key`)** + 12-byte `DEKNonce`.
 
 > [!WARNING]
-> **Production Key Hardening**: In production environments (`ENV=production` or `GATEWAY_ENV=production`), `Config.Validate()` strictly enforces that `auth.master_admin_key` and `auth.master_encryption_key` must be overridden with non-default, high-entropy secrets. Leaving default demo keys in production results in a fatal startup error.
+> **Fail-Closed Key & Secret Hardening**: `config.Default()` contains zero hardcoded default `master_admin_key`, `master_encryption_key`, or `postgres_dsn` values, and retired publicly known default keys are rejected across **all** environments (`development`, `test`, `staging`, `production`). Outside development/test, `Config.Validate()` additionally rejects weak/placeholder values, `< 32`-byte `session_secret`, duplicate secrets, and unverified database/Redis TLS. Validate configs offline prior to deploy with `ai-gateway -validate-config -config <path>`.
 
 ### Go SDK: Issuing, Scoping & Revoking Virtual Keys
 ```go
@@ -468,7 +475,7 @@ curl -X POST http://localhost:8080/admin/v1/catalogue/pricing \
 ### Part A: Multi-Level Atomic Rate Limiting (RPM, TPM, TPD & Concurrency)
 1. **Model-Specific BPE Pre-Flight Token Estimation**: Estimates input tokens using family-specific character-to-token ratios (`3.2` for Claude, `3.5` for GPT-4o/4.1/o3, `3.8` for Llama/open-weight models) + per-message chat template overhead + `1024` reserve when `reasoning_effort` is active.
 2. **Single-Roundtrip Redis Lua Quota Check & Post-Response Reconciliation**: `check_descriptors.lua` atomically verifies RPM, TPM, ITPM, OTPM, TPD, Concurrency, Session Iterations, and Spend/Multi-Window Budgets across Key, Team, User, Org, End-User, Tag, Model-Access-Group, and per-model descriptors in 1 RTT, then `reconcile_descriptors.lua` reconciles `actual - estimated` tokens and replaces the micro-dollar reservation with settled spend.
-3. **`rolling_24h` Windows & Cold Recovery Boundary**: In `rolling_24h` windows, settled spend expires 24 hours after its spend timestamp (`gw:dq:{org:<org_id>}:r24h:<entity>`). On cold or evicted Redis state, `AcquireDescriptors` loads timestamped PostgreSQL `spend_logs` (plus any unexpired migration hold) and initializes Redis atomically with admission (`503 quota_policy_unavailable` if PostgreSQL history cannot load). Note the recovery boundary: PostgreSQL restores persisted spend after complete Redis state loss; Redis-only in-flight reservations and settlements not yet persisted to PostgreSQL cannot be reconstructed from that history.
+3. **`rolling_24h` Windows & Cold Recovery Boundary**: In `rolling_24h` windows, settled spend is accumulated across at most 288 five-minute Redis Hash buckets (`gw:dq:{org:<org_id>}:roll24h:v2:<entity>:buckets`). On cold or evicted Redis state, `AcquireDescriptors` loads trailing 24h spend grouped by 5-minute bucket from PostgreSQL `spend_logs` (plus any unexpired migration hold) and initializes Redis atomically with admission (`503 quota_policy_unavailable` if PostgreSQL history cannot load). Note the recovery boundary: PostgreSQL restores persisted spend after complete Redis state loss; Redis-only in-flight reservations and settlements not yet persisted to PostgreSQL cannot be reconstructed from that history.
 4. **Fail-Closed Redis Availability**: Requests with configured limits require shared Redis counters by default (`fallback_to_local_on_outage: false`). If Redis is unavailable, the gateway returns `HTTP 503 rate_limiter_unavailable`.
 
 ### Part B: Tenant-Isolated Single-Backend Response Cache (`local` | `redis` | `redis-semantic`)
@@ -595,7 +602,7 @@ gw, err := gateway.New(
 Validates parameters (`temperature` in `[0, 2]`, `top_p` in `[0, 1]`), model capabilities (`supports_tools`, `supports_reasoning`), and context window limits (`estPromptTokens + maxTokens <= GlobalModel.MaxInputTokens`) before consuming upstream quota.
 
 ### Module C: OpenTelemetry (OTLP/HTTP) Observability, W3C Tracing & Active Health Monitor
-- **Unified OTLP/HTTP Export (`otel:`)**: GoRoute `v0.3.x` supports **pure OpenTelemetry OTLP/HTTP only** for telemetry export, emitting **Traces**, **Metrics**, and opt-in post-scrub **Logs** via pure-Go official OTel SDKs with zero non-OTLP scrape endpoints or vendor-specific exporters. External observability platforms integrate on top of OTLP/HTTP directly or through an OpenTelemetry Collector. All signal endpoints are validated by `internal/security/network` SSRF policies, and `otel.headers` supports `os.environ/VAR` secret expansion with fail-closed validation. Standard `OTEL_*` environment variables (`OTEL_SERVICE_NAME`, `OTEL_SERVICE_VERSION`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_TRACES_SAMPLER`, `OTEL_METRIC_EXPORT_INTERVAL`) and `GATEWAY_OTEL_*` overrides are both supported; the legacy `tracing:` YAML block remains supported as a silent deprecated alias.
+- **Unified OTLP/HTTP Export (`otel:`)**: GoRoute supports **pure OpenTelemetry OTLP/HTTP (`http/protobuf`) only** for telemetry export, emitting **Traces**, **Metrics**, and level-filtered post-scrub **Logs** (default-on when `otel.enabled: true`, gated by `otel.logs.min_level: info`) via pure-Go official OTel SDKs with zero non-OTLP scrape endpoints or vendor-specific exporters. External observability platforms integrate on top of OTLP/HTTP directly or through an OpenTelemetry Collector. All signal endpoints are validated by `internal/security/network` SSRF policies, and `otel.headers` supports `os.environ/VAR` secret expansion with fail-closed validation. Standard `OTEL_*` environment variables (`OTEL_SDK_DISABLED`, `OTEL_SERVICE_NAME`, `OTEL_SERVICE_VERSION`, `OTEL_RESOURCE_ATTRIBUTES`, `OTEL_EXPORTER_OTLP_{ENDPOINT,PROTOCOL,HEADERS,TIMEOUT,COMPRESSION}`, per-signal `*_HEADERS`/`*_TIMEOUT`/`*_COMPRESSION`, `OTEL_{TRACES,METRICS,LOGS}_EXPORTER`, `OTEL_TRACES_SAMPLER`, `OTEL_METRIC_EXPORT_INTERVAL`) and `GATEWAY_OTEL_*` overrides are both supported; the legacy `tracing:` YAML block remains supported as a deprecated alias (emitting a deprecation warning and preserving `logs.enabled: false`).
 - **GenAI Semantic Conventions & Privacy**: Outbound LLM calls, MCP tool executions (`execute_tool`), A2A invocations (`invoke_agent`), cache lookups (`cache.lookup`), and guardrail checks (`guardrail.evaluate`) emit standardized OTel spans and pure dot-separated `gen_ai.*` / `gateway.*` metrics. `otel.traces.capture_content` defaults to `false` so prompts and completions are never exported unless explicitly opted in, and `otel.logs.enabled` fans out records strictly downstream of `internal/logger` secret/PII scrubbing.
 - **JSON Telemetry Snapshot (`GET /admin/v1/observability/metrics`)**: Admin-authenticated JSON snapshot strictly for the embedded Operator Web UI (`OverviewView`), exposing sliding-window P50/P95/P99 latency, per-provider metrics, OTLP 3-signal status, FinOps outbox health, SIEM delivery stats, and Redis circuit-breaker state.
 - **Active Health Monitor (`health:` + `GET /admin/v1/health/deployments` & `POST /admin/v1/health/probe`)**: Periodically probes upstream credentials (configurable via `health.probe_enabled`, `health.probe_interval`, `health.probe_timeout`), publishes `gateway.deployment.healthy` OTLP gauges, and preemptively marks failing deployments unhealthy before user traffic hits them.
@@ -614,8 +621,9 @@ Validates parameters (`temperature` in `[0, 2]`, `top_p` in `[0, 1]`), model cap
 | `server.grpc_allow_insecure_dev` | `GATEWAY_GRPC_ALLOW_INSECURE_DEV` | `false` | Explicit opt-in for plaintext gRPC in `development` only (rejected in `staging`/`production`). |
 | `server.cors_allowed_origins` | `GATEWAY_CORS_ALLOWED_ORIGINS` | `[]` | Allowed CORS origins (empty disables CORS headers; wildcard `*`, `"null"`, and non-HTTPS origins are rejected in production). |
 | `server.cors_allow_credentials` | — | `false` | Allows `Access-Control-Allow-Credentials: true` (rejected if origins include `*`). |
+| `server.allowed_hosts` | `GATEWAY_ALLOWED_HOSTS` | `[]` | Global `Host` header allowlist enforced by `HostAllowlistMiddleware` (exempting `/healthz` and `/readyz`); also used for CLI login origin derivation when `server.public_base_url` is unset. |
 | `server.enable_hsts` | — | `false` | Emits `Strict-Transport-Security` header on HTTP responses. |
-| `server.admin_strict_json` | `GATEWAY_ADMIN_STRICT_JSON` | `"warn"` | Controls unknown JSON field handling on `/admin/v1/*`: `"warn"` (adds `X-Gateway-Warning: unknown_field:<name>`), `"enforce"` (`400 unknown_field`), or `"off"`. Safety-critical routes (`kill-switch`, `rotate-kek`, `temp-budget`, `mcp/spec`, `budget-windows`, `keys/{id}/block`, `catalogue/models`) always enforce strict decoding. |
+| `server.admin_strict_json` | `GATEWAY_SERVER_ADMIN_STRICT_JSON` | `"warn"` | Controls unknown JSON field handling on `/admin/v1/*`: `"warn"` (adds `X-Gateway-Warning: unknown_field:<name>`), `"enforce"` (`400 unknown_field`), or `"off"`. Safety-critical routes (`kill-switch`, `rotate-kek`, `temp-budget`, `mcp/spec`, `budget-windows`, `keys/{id}/block`, `catalogue/models`) always enforce strict decoding. |
 | `server.file_storage_dir` | `GATEWAY_FILE_STORAGE_DIR` (legacy: `GOROUTE_FILES_DIR`) | `os.TempDir()/goroute-files` | Directory for `/v1/files` and `/v1/batches` payloads (`0700` dir / `0600` file permissions). Mount a shared RWX volume across replicas in HA deployments. |
 | `server.max_file_storage_bytes_per_org` | `GATEWAY_MAX_FILE_STORAGE_BYTES_PER_ORG` | `5368709120` | Per-organization file storage quota in bytes (`5 GiB` default; `0` = unlimited). |
 | `server.max_concurrent_file_uploads` | `GATEWAY_MAX_CONCURRENT_FILE_UPLOADS` | `8` | Maximum concurrent `/v1/files` uploads (`0` = unlimited). |
@@ -632,7 +640,10 @@ Validates parameters (`temperature` in `[0, 2]`, `top_p` in `[0, 1]`), model cap
 | `server.drain_delay` | `GATEWAY_SERVER_DRAIN_DELAY` | `0s` | Pre-shutdown readiness drain window (`0s`–`60s`): on `SIGINT`/`SIGTERM`, `/readyz` immediately returns `503 server_draining` while continuing to serve in-flight traffic for `drain_delay` so load balancers stop routing before listeners close. |
 | `providers.request_timeout` | — | `2m` | Total deadline for non-streaming upstream provider requests. |
 | `providers.response_header_timeout` | — | `2m` | Maximum wait for upstream response headers, including model prefill/TTFT. |
-| `providers.stream_idle_timeout` | — | `2m` | Maximum gap between upstream response-body chunks, including streams. |
+| `providers.stream_first_token_timeout` | `GATEWAY_PROVIDERS_STREAM_FIRST_TOKEN_TIMEOUT` | `2m` | Maximum wait for the first upstream streaming chunk/token. |
+| `providers.stream_idle_timeout` | `GATEWAY_PROVIDERS_STREAM_IDLE_TIMEOUT` | `2m` | Maximum gap between upstream response-body chunks, including streams. |
+| `providers.stream_total_timeout` | `GATEWAY_PROVIDERS_STREAM_TOTAL_TIMEOUT` | `0s` | Optional hard wall-clock cap for an entire upstream stream (`0s` = unlimited). |
+| `providers.require_stream_done` | `GATEWAY_PROVIDERS_REQUIRE_STREAM_DONE` | `false` | Requires explicit `[DONE]` termination on legacy completion streams. |
 | `providers.max_idle_conns` | — | `256` | Maximum retained idle provider connections across all hosts. Tune using dial and connection-reuse metrics. |
 | `providers.max_idle_conns_per_host` | — | `64` | Maximum retained idle connections per host. Tune using protocol, dial, and connection-reuse metrics. |
 | `providers.max_conns_per_host` | — | `256` | Hard cap on active upstream connections per host (including queued/dialing), bounding connection amplification. |
@@ -642,7 +653,7 @@ Validates parameters (`temperature` in `[0, 2]`, `top_p` in `[0, 1]`), model cap
 | `storage.mode` | `GATEWAY_STORAGE_MODE` | `"memory"` | Storage backend: `"memory"` (zero external dependencies) or `"postgres"`. |
 | `storage.allow_unsafe_memory_in_production` | `GATEWAY_STORAGE_ALLOW_UNSAFE_MEMORY_IN_PRODUCTION` | `false` | Explicitly permits ephemeral memory storage outside development and test. |
 | `storage.allow_insecure_postgres_tls` | `GATEWAY_STORAGE_ALLOW_INSECURE_POSTGRES_TLS` | `false` | Temporarily permits a PostgreSQL connection without verified TLS outside development and test. |
-| `storage.postgres_dsn` | `GATEWAY_POSTGRES_DSN` (alias `GATEWAY_STORAGE_POSTGRES_DSN`) | `postgres://...` | PostgreSQL connection string. Use `sslmode=verify-full` or `verify-ca` outside development and test. A DSN supplied in the environment selects PostgreSQL unless a storage mode is explicitly set. |
+| `storage.postgres_dsn` | `GATEWAY_POSTGRES_DSN` (alias `GATEWAY_STORAGE_POSTGRES_DSN`) | `""` | PostgreSQL connection string (no hardcoded default; must be supplied explicitly when `storage.mode: postgres`). Use `sslmode=verify-full` or `verify-ca` outside development and test. A DSN supplied in the environment selects PostgreSQL unless a storage mode is explicitly set. |
 | `storage.rds_iam.enabled` | — | `false` | Enables dynamic AWS RDS IAM token generation for new PostgreSQL connections and migrations (`sslmode=verify-full`). |
 | `storage.rds_iam.region` / `role_arn` / `web_identity_token_file` | — | `""` | Explicit RDS IAM region and credentials/IRSA fields. |
 | `storage.redis_addr` | `GATEWAY_REDIS_ADDR` (alias `GATEWAY_STORAGE_REDIS_ADDR`) | `"localhost:6379"` | Standalone Redis host:port for L2 auth caching, Lua rate limiting, and response caching. |
@@ -654,8 +665,8 @@ Validates parameters (`temperature` in `[0, 2]`, `top_p` in `[0, 1]`), model cap
 | `storage.redis_tls.ca_file` / `cert_file` / `key_file` / `server_name` | `GATEWAY_STORAGE_REDIS_TLS_*` | `""` | Optional PEM CA bundle, client certificate/key for mTLS, and TLS ServerName override. |
 | `storage.allow_insecure_redis_tls` | `GATEWAY_STORAGE_ALLOW_INSECURE_REDIS_TLS` | `false` | Temporary audited opt-out permitting plaintext Redis outside development/test. |
 | `storage.auto_migrate` | `GATEWAY_STORAGE_AUTO_MIGRATE` | `true` in dev/test, `false` elsewhere | Runs schema migrations on gateway startup. Production should run `gateway migrate` (add `--dry-run` to verify checksums) instead. |
-| `auth.master_admin_key` | `GATEWAY_MASTER_ADMIN_KEY` | `sk-gw-master-...` | Control plane bearer token (min 12 chars; must be changed in `production`). |
-| `auth.master_encryption_key` | `GATEWAY_MASTER_ENCRYPTION_KEY` | 64-char hex | 32-byte AES-256-GCM Master Key Encryption Key (must be changed in `production`). |
+| `auth.master_admin_key` | `GATEWAY_MASTER_ADMIN_KEY` | `""` | Control plane bearer token (required explicitly; retired default keys rejected in all environments; `>= 32` high-entropy chars in non-dev). |
+| `auth.master_encryption_key` | `GATEWAY_MASTER_ENCRYPTION_KEY` | `""` | 32-byte (64-char hex) AES-256-GCM Master Key Encryption Key (required explicitly; retired default keys rejected in all environments). |
 | `auth.previous_master_encryption_keys` | `GATEWAY_PREVIOUS_MASTER_ENCRYPTION_KEYS` | `[]` | Ordered list (or comma-separated env list) of prior 32-byte KEKs accepted read-only during rolling restarts after KEK rotation. |
 | `auth.allow_master_key_data_plane` | `GATEWAY_ALLOW_MASTER_KEY_DATA_PLANE` | `false` | Opt-in flag allowing Master Admin Key on `/v1/*` data plane endpoints (disabled by default). |
 | `auth.allow_ambient_cloud_iam` | — | `false` | Opt-in flag allowing ambient `storage.rds_iam` credential resolution. |
@@ -670,7 +681,6 @@ Validates parameters (`temperature` in `[0, 2]`, `top_p` in `[0, 1]`), model cap
 | `auth.sso_providers[]` | — | `[]` | Browser & CLI OIDC SSO identity providers (`id`, `type: "oidc"`, `client_id`, `client_secret`, `issuer`, `discovery_url`, `redirect_url`, `claim_mapping`, `group_role_mappings`, `group_team_mappings`, `role_mapping_strategy`, `sync_roles_on_login`). |
 | `auth.introspection.*` | — | `{}` | RFC 7662 token introspection / OIDC UserInfo verification settings (`issuer`, `discovery_url`, `token_info_endpoint`, `mode`, `cache_ttl`). |
 | `auth.external_authorizer.*` | — | `{}` | Optional post-auth external policy authorizer (`enabled`, `mode`: `webhook` \| `opa`, `url`, `timeout`, `fail_mode`: `closed` \| `open`, `cache_ttl`, `auth_header`, `hmac_secret`). |
-| `audit.siem_webhook.*` | — | `{}` | Optional async HMAC-SHA256 batched audit sink (`enabled`, `url`, `secret`, `auth_header`, `batch_size`, `flush_interval`, `timeout`, `max_queue_size`). |
 | `auth.key_rotation_delivery_url` / `key_rotation_delivery_token` | `GATEWAY_KEY_ROTATION_DELIVERY_URL` / `_TOKEN` | `""` | HTTPS webhook destination and bearer secret required to promote scheduled replacement keys. |
 | `auth.key_rotation_sink.*` | `GATEWAY_KEY_ROTATION_SINK_*` | `""` | Declarative secret-manager sink (`driver`: `webhook` or `vault_kv2`; `address`, `mount`, `path_prefix`, `namespace`, `token`). |
 | `auth.key_rotation_poll_interval` | `GATEWAY_KEY_ROTATION_POLL_INTERVAL` | `1m` | Background worker interval checking due virtual key rotations and expired grace-hash cleanup. |
@@ -732,8 +742,8 @@ Validates parameters (`temperature` in `[0, 2]`, `top_p` in `[0, 1]`), model cap
 | `router.scheduler.max_wait_time` | — | `0s` | Maximum queue wait timeout before failing a queued request. |
 | `router.scheduler.default_priority` | — | `0` | Default scheduling priority assigned when callers omit `X-Gateway-Priority`. |
 | `router.scheduler.max_parallel_wait_ms` | — | `0` | Bounded wait in milliseconds when all candidates hit `max_parallel_requests` before failing or failing over. |
-| `router.priority_capacity.*` | — | `false` | Dynamic PTU priority-capacity borrowing (`enabled`, `saturation_threshold`, `active_caller_ttl`, `window_duration`, `default_weight`, `default_borrow_multiple`). |
-| `router.latency_tolerance_pct` | — | `0` | Normalized tolerance fraction above the fastest deployment's EWMA latency included in `latency-based` selection. |
+| `router.priority_capacity.*` | — | `enabled: false` (`saturation_threshold: 0.80`, `active_caller_ttl: 60s`, `window_duration: 60s`, `default_weight: 1.0`, `default_borrow_multiple: 2.0`) | Dynamic PTU priority-capacity borrowing (`enabled`, `saturation_threshold`, `active_caller_ttl`, `window_duration`, `default_weight`, `default_borrow_multiple`). |
+| `router.latency_tolerance_pct` | — | `0.10` | Normalized tolerance fraction above the fastest deployment's EWMA latency included in `latency-based` selection. |
 | `router.max_honored_retry_after` | — | `60s` | Maximum upstream `Retry-After` duration honored before failing over or bounding sleep. |
 | `router.disable_cooldowns` | — | `false` | Disables circuit-breaker cooldown tripping globally across groups (per-group `disable_cooldowns` overrides to `true`). |
 | `router.fallback_on_saturation` | — | `false` | Enables fallback chain traversal (`saturation_fallbacks` or general fallbacks) on capacity/concurrency/priority saturation. |
@@ -743,6 +753,7 @@ Validates parameters (`temperature` in `[0, 2]`, `top_p` in `[0, 1]`), model cap
 | `router.debug_routing_headers` | — | `false` | Emits redacted `X-Gateway-Fallback-Errors` diagnostic header when requests also send `X-Gateway-Debug-Routing: true`. |
 | `rate_limit.enabled` | — | `true` | Enables distributed sliding-window rate limiting via Redis Lua. |
 | `rate_limit.fallback_to_local_on_outage` | `GATEWAY_RATE_LIMIT_FALLBACK_TO_LOCAL_ON_OUTAGE` (alias: `GATEWAY_RATELIMIT_FALLBACK_TO_LOCAL_ON_OUTAGE`; SDK: `gateway.WithLocalQuotaFallback(true)`) | `false` | Opt-in in-memory fallback when Redis is unreachable (`false` fails closed with `503`). |
+| `rate_limit.quota_recovery_mode` | `GATEWAY_RATE_LIMIT_QUOTA_RECOVERY_MODE` | `"multi_stage"` | Durable quota admission compensation recovery mode (`0052_quota_reservation_recovery`). |
 | `rate_limit.window_seconds` | — | `60` | Fixed window duration in seconds for RPM/TPM calculation. |
 | `rate_limit.concurrency_ttl_sec` | — | `300` | Lease duration in seconds for concurrent in-flight request locks and distributed `max_parallel_requests` deployment slot leases (`SetDeploymentSlotTTL`). |
 | `rate_limit.default_estimated_tpm` | — | `128` | Pre-flight token heuristic estimate when prompt tokens are unmeasured. |
@@ -752,10 +763,10 @@ Validates parameters (`temperature` in `[0, 2]`, `top_p` in `[0, 1]`), model cap
 | `finops.channel_buffer_size` | — | `16384` | Capacity of asynchronous spend event channel. |
 | `finops.batch_size` | — | `250` | Maximum spend events aggregated per database flush. |
 | `finops.flush_interval` | `GATEWAY_FINOPS_FLUSH_INTERVAL` | `500ms` | Maximum duration between asynchronous spend ledger flushes. |
-| `finops.worker_count` | — | `4` | Number of concurrent background spend processor goroutines. |
+| `finops.worker_count` | — | `2` (`4` in `config.example.yaml`) | Number of concurrent background spend processor goroutines. |
 | `finops.soft_budget_webhook_url` | `GATEWAY_FINOPS_SOFT_BUDGET_WEBHOOK_URL` | `""` | Webhook URL notified when soft budget thresholds are crossed. |
-| `finops.soft_budget_cooldown_sec` | `GATEWAY_FINOPS_SOFT_BUDGET_COOLDOWN_SEC` | `0` (`3600` in example) | Cooldown window in seconds between duplicate soft-budget alerts. |
-| `finops.budget_exceeded_throttle_pct` | `GATEWAY_FINOPS_BUDGET_EXCEEDED_THROTTLE_PCT` | `0` (`0.10` in example) | Throttle probability fraction when soft budget throttling applies. |
+| `finops.soft_budget_cooldown_sec` | `GATEWAY_FINOPS_SOFT_BUDGET_COOLDOWN_SEC` | `3600` | Cooldown window in seconds between duplicate soft-budget alerts. |
+| `finops.budget_exceeded_throttle_pct` | `GATEWAY_FINOPS_BUDGET_EXCEEDED_THROTTLE_PCT` | `0.10` | Throttle probability fraction when soft budget throttling applies. |
 | `finops.attested_zero_cost_admission` | `GATEWAY_FINOPS_ATTESTED_ZERO_COST_ADMISSION` | `"allow"` | Controls whether attested `$0` models (all cost rates `0` with non-empty `pricing_provenance_source`) bypass exhausted monetary budgets (`"allow"`) while preserving RPM/TPM/concurrency limits, or are rejected alongside paid models (`"deny"`). |
 | `finops.spend_log_retention_days` | `GATEWAY_FINOPS_SPEND_LOG_RETENTION_DAYS` | `90` | Retention window for `spend_logs` pruning (`0` disables pruning for indefinite retention). |
 | `finops.max_summary_window_days` | `GATEWAY_FINOPS_MAX_SUMMARY_WINDOW_DAYS` | `90` | Maximum all-time window accepted by `GET /admin/v1/spend/summary` (`start`/`end` ranges are clamped). |
@@ -776,7 +787,7 @@ Validates parameters (`temperature` in `[0, 2]`, `top_p` in `[0, 1]`), model cap
 | `cache.max_entries` | `GATEWAY_CACHE_MAX_ENTRIES` | `4096` | Maximum process-local LRU entries for `local` mode (`max_l1_entries` kept as silent deprecated YAML alias). |
 | `cache.max_item_bytes` | `GATEWAY_CACHE_MAX_ITEM_BYTES` | `1048576` | Maximum serialized entry size in bytes (1 MiB default). |
 | `cache.excluded_call_types` | `GATEWAY_CACHE_EXCLUDED_CALL_TYPES` | `["embedding"]` | Call types excluded from caching (`chat`, `completion`, `embedding`). Set `[]` to opt into embeddings caching. |
-| `cache.redis_addr` / `redis_addrs` / `redis_pass` / `redis_db` / `redis_tls` / `allow_insecure_redis_tls` | `GATEWAY_CACHE_REDIS_*`, `GATEWAY_CACHE_ALLOW_INSECURE_REDIS_TLS` | `""` / `false` (inherits `storage.redis_*`) | Optional dedicated Redis connection (`rediss://` or `redis_tls: true` required outside development/test unless `allow_insecure_redis_tls: true` is set temporarily) for response caching so cache eviction never impacts rate-limit/budget keys. |
+| `cache.redis_addr` / `redis_addrs` / `redis_pass` / `redis_db` / `redis_tls` / `redis_tls_{ca,cert,key}_file` / `redis_tls_server_name` / `allow_insecure_redis_tls` | `GATEWAY_CACHE_REDIS_*`, `GATEWAY_CACHE_REDIS_TLS_*`, `GATEWAY_CACHE_ALLOW_INSECURE_REDIS_TLS` | `""` / `false` (inherits `storage.redis_*`) | Optional dedicated Redis connection (`rediss://` or `redis_tls: true` required outside development/test with optional custom CA/mTLS unless `allow_insecure_redis_tls: true` is set temporarily) for response caching so cache eviction never impacts rate-limit/budget keys. |
 | `cache.semantic.embedding_model` | `GATEWAY_CACHE_SEMANTIC_EMBEDDING_MODEL` | `""` | Required when `cache.type=redis-semantic`; configured model alias used to embed prompts. |
 | `cache.semantic.similarity_threshold` | `GATEWAY_CACHE_SEMANTIC_SIMILARITY_THRESHOLD` | `0.90` | Minimum cosine similarity `(0, 1]` floor required for a semantic cache hit (`X-Gateway-Cache-Similarity` may only tighten `>=` this floor, never lower it; semantic scope partitions by `OrgID` + `TeamID` + effective allowed-model scope, including custom `WithPreRouterAlias` aliases). |
 | `cache.semantic.index_name` | `GATEWAY_CACHE_SEMANTIC_INDEX_NAME` | `"gw_semantic_cache_idx"` | RediSearch index name created lazily on Redis 8+. |
@@ -793,7 +804,7 @@ Validates parameters (`temperature` in `[0, 2]`, `top_p` in `[0, 1]`), model cap
 | `mcp.allow_stdio_servers` | `GATEWAY_MCP_ALLOW_STDIO` | `false` | Enables local stdio subprocess MCP transport (requires explicit opt-in). |
 | `mcp.enable_session_compat_2025` | — | `true` | Enables `StatefulStreamableTransport` session translation for `2025-03-26`, `2025-06-18`, and `2025-11-25` MCP servers. |
 | `mcp.session_ttl_2025` | — | `15m` | Session expiration TTL for legacy 2025 MCP connections. |
-| `mcp.cache_key_secret` | — | — | HMAC-SHA256 secret for delimiter-collision-proof MCP cache keys (defaults to `auth.master_encryption_key`). |
+| `mcp.cache_key_secret` | — | Derived via HKDF-SHA256 | HMAC-SHA256 secret for delimiter-collision-proof MCP cache keys (derived via HKDF-SHA256 from `auth.master_encryption_key` with info `goroute/mcp-cache-hmac/v1` when unset). |
 | `mcp.max_payload_bytes` | — | `10485760` | Maximum allowed payload size for MCP requests (10 MB). |
 | `mcp.default_timeout` | — | `30s` | Default round-trip timeout for upstream MCP tool calls (also applied to the stdio transport policy). |
 | `mcp.subscriptions_listen_active` | — | `true` | Enables multiplexed SSE subscriptions endpoint (`/mcp/subscriptions/listen`). |
@@ -812,11 +823,13 @@ Validates parameters (`temperature` in `[0, 2]`, `top_p` in `[0, 1]`), model cap
 | `a2a.signing_key_id` | `GATEWAY_A2A_SIGNING_KEY_ID` | `"gw-a2a-signer-v1"` | Key ID for RFC 8785 JCS / JWS Agent Card signing. |
 | `a2a.allowed_signing_algs` | — | `["ES256", "RS256", "EdDSA"]` | Allowed cryptographic signature algorithms for inbound Agent Cards. |
 | `a2a.trusted_card_jwks` | — | `{}` | Upstream agent slug -> JWKS URL mapping for card verification. |
+| `security.vault.allow_legacy_aad_fallback` | `GATEWAY_SECURITY_VAULT_ALLOW_LEGACY_AAD_FALLBACK` | `false` | Strict AAD-bound Vault decryption by default (`false`); enable temporarily only during KEK rotation from pre-AAD databases. |
 | `security.network.outbound_ssrf.egress_proxy_url` | — | `""` | Corporate HTTP/HTTPS egress proxy URL for enterprise outbound firewalls. |
 | `security.network.outbound_ssrf.allow_private_networks` | `GATEWAY_SECURITY_SSRF_ALLOW_PRIVATE` | `false` | Enables private/internal IP egress (must remain false in production). |
 | `security.network.outbound_ssrf.allowed_private_cidrs` | `GATEWAY_SECURITY_SSRF_ALLOWED_PRIVATE_CIDRS` | `[]` | Explicit private VPC CIDR allowlist (e.g. `["10.20.0.0/16"]`); in production, prefix length must be `>= /8` (IPv4) / `>= /7` (IPv6) and must not overlap loopback, link-local, multicast, or cloud IMDS ranges. |
+| `security.network.outbound_ssrf.nat64_prefixes` | `GATEWAY_SECURITY_SSRF_NAT64_PREFIXES` | `[]` | Custom IPv6 NAT64 prefixes inspected for embedded IPv4 SSRF/metadata extraction (standard RFC 6052/8215, 6to4, Teredo, IPv4-compatible/translated, and RFC 6666 prefixes are blocked by default). |
 | `security.network.outbound_ssrf.allow_insecure_http` | `GATEWAY_SECURITY_SSRF_ALLOW_INSECURE_HTTP` | `false` | Allows plaintext HTTP upstream requests. |
-| `security.network.outbound_ssrf.allowed_schemes` | — | `["https"]` | Allowed URL schemes for provider endpoints (`https`, `http`). |
+| `security.network.outbound_ssrf.allowed_schemes` | — | `["https", "http"]` (`["https"]` in `config.yaml`; `allow_insecure_http: false` gates HTTP) | Allowed URL schemes for provider endpoints (`https`, `http`). |
 | `security.network.outbound_ssrf.blocked_ips` | — | `["169.254.169.254", ...]` | Cloud metadata and sensitive IP addresses blocked from egress. |
 | `security.network.outbound_ssrf.dial_timeout` | — | `10s` | Network connect and TLS handshake timeout for provider egress. |
 | `security.network.outbound_ssrf.max_redirects` | — | `3` | Maximum HTTP redirect hops permitted on outbound provider calls. |
@@ -880,7 +893,7 @@ Validates parameters (`temperature` in `[0, 2]`, `top_p` in `[0, 1]`), model cap
 | `health.probe_enabled` | `GATEWAY_HEALTH_PROBE_ENABLED` | `true` | Enables background active upstream deployment health probing. |
 | `health.probe_interval` | `GATEWAY_HEALTH_PROBE_INTERVAL` | `60s` | Interval between active upstream deployment health probes. |
 | `health.probe_timeout` | `GATEWAY_HEALTH_PROBE_TIMEOUT` | `5s` | Per-deployment HTTP timeout for active health probes. |
-| `audit.siem_webhook.*` | `GATEWAY_AUDIT_SIEM_*` | disabled | Async HMAC-SHA256 signed SIEM audit webhook sink (`ENABLED`, `URL`, `SECRET`, `AUTH_HEADER`, `BATCH_SIZE`, `FLUSH_INTERVAL`, `TIMEOUT`, `MAX_QUEUE_SIZE`). |
+| `audit.siem_webhook.*` | `GATEWAY_AUDIT_SIEM_*` | disabled | Durable leased (`0055` `audit_siem_outbox`) HMAC-SHA256 signed SIEM audit webhook sink (`ENABLED`, `URL`, `SECRET`, `AUTH_HEADER`, `BATCH_SIZE`, `FLUSH_INTERVAL`, `TIMEOUT`, `MAX_QUEUE_SIZE`). |
 
 ### Provider Options
 - All supported upstream providers (`openai`, `anthropic`, `groq`, `openrouter`, `ollama`, `gemini`) are OpenAPI-backed with explicit per-adapter capabilities and operation sets.

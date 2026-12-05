@@ -43,7 +43,7 @@ Apply to every godoc comment and markdown doc you write or review:
 
 Before finishing documentation edits:
 1. Run `go doc ./pkg/gateway` (or the modified package) to verify rendered godoc readability.
-2. Run `gofmt -l .` and `go vet ./...` (plus `golangci-lint run ./...` if installed) to verify `revive`, `godot`, `misspell`, and `dupword`.
+2. Run `gofmt -l .`, `go vet ./...`, and `make lint` (`golangci-lint v2.15.0`) to verify `revive`, `godot`, `misspell`, and `dupword`.
 3. Verify any new `ExampleXxx` tests compile and pass with `go test -count=1 ./pkg/gateway/...`.
 
 ## 5. Templates & Examples (Load On Demand)

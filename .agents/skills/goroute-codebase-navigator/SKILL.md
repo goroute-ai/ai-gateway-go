@@ -12,7 +12,7 @@ Follow this fast lookup flow before grepping across the entire repository:
 
 ## Step 1: Identify the Target Subsystem
 
-Read [references/subsystem-map.md](./references/subsystem-map.md) for the exact package-to-file table covering all 16 subsystems (HTTP Server, 6 Providers, Router, Quotas/FinOps, OIDC/Authz, Vault, Guardrails, MCP, A2A, SDK, CLI, Embedded Web UI, Migrations, and E2E suites).
+Read [references/subsystem-map.md](./references/subsystem-map.md) for the exact package-to-file table covering all 21 subsystems (HTTP Server, 6 Providers, Router, Quotas/FinOps, OIDC/Authz, Vault, Guardrails, MCP, A2A, Observability/Logging, Redaction, Caching, Model Catalog/Discovery, SDK, CLI, Embedded Web UI, Migrations, Verification/Release Gates, and E2E suites).
 
 ## Step 2: Check the Authoritative Source of Truth
 
@@ -25,8 +25,8 @@ Read [references/subsystem-map.md](./references/subsystem-map.md) for the exact 
 ## Step 3: Trace End-to-End Request Paths
 
 - **Data Plane (`/v1/*`)**:
-  `internal/server/server.go` → `middleware*` (RealIP, Tracing, Auth, RBAC) → `internal/validation/` → `internal/guardrails/` (pre-call) → `internal/ratelimit/` (Lua descriptors) → `internal/router/` (PreRouter → FilterChain → Priority Tiers → LoadBalancer → Reliability/Fallbacks) → `internal/adapter/{openai,anthropic,groq,openrouter,ollama,gemini}/` (via `internal/security/network/`) → `internal/finops/` (micro-dollar ledger).
+  `internal/server/server.go` → `middleware*` (HostAllowlist, RealIP, Tracing/Observability, Auth, RBAC) → `internal/validation/` → `internal/guardrails/` (pre-call) → `internal/cache/` (lookup) → `internal/ratelimit/` (Lua descriptors & `roll24h:v2` buckets) → `internal/router/` (PreRouter → `FilterPipeline` → Priority Tiers → LoadBalancer → Reliability/Fallbacks) → `internal/adapter/{openai,anthropic,groq,openrouter,ollama,gemini}/` (via `internal/security/network/`) → `internal/finops/` (micro-dollar ledger & durable spend outbox) → `internal/cache/` (post-spend store) → `internal/observability/` + `internal/redaction/`.
 - **Control Plane (`/admin/v1/*`, `/auth/*`, `/scim/v2/*`)**:
-  `internal/server/handlers_admin*.go` / `handlers_auth*.go` / `handlers_scim*.go` → `internal/auth/` (`authorizer.go`, `role_mapping.go`, `vault.go`, `oidc*`) → `internal/storage/` (`postgres_*.go` / `memory_*.go` / `redis.go`) → `audit_siem_sink.go`.
+  `internal/server/handlers_admin*.go` / `handlers_sso.go` / `handlers_scim.go` → `internal/auth/` (`authorizer.go`, `role_mapping.go`, `vault.go`, `sso.go`, `jwt.go`, `introspection.go`, `session.go`, `invalidation_replay.go`) → `internal/storage/` (`postgres.go`, `postgres_*.go` / `memory.go`, `memory_*.go` / `quota_scopes_*.go` / `redis.go`, `redis_tls.go`) → `audit_siem_sink.go` (durable `audit_siem_outbox`).
 - **Agentic Hub (`/mcp*`, `/a2a*`, `/.well-known/agent-card.json`)**:
-  `internal/mcp/` (`hub.go`, `spec/`, `spec_profile.go`) and `internal/a2a/` (`hub.go`, `pb/`, `card.go`) + `internal/orchestrator/`.
+  `internal/mcp/` (`hub.go`, `tool_authz.go`, `static_headers_vault.go`, `spec/`, `spec_profile.go`) and `internal/a2a/` (`router_service.go`, `streaming.go`, `grpc_server.go`, `openai_bridge.go`, `outbox_worker.go`, `admission.go`, `card.go`, `pb/`) + `internal/orchestrator/` (`tool_loop.go`).

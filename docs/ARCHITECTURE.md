@@ -1,6 +1,6 @@
 # Enterprise AI Gateway (Pure Go) — Complete High-Level & Low-Level Architecture Specification
 
-> **Document Status**: Production Reference Architecture (`v0.3.4`)  
+> **Document Status**: Production Reference Architecture (`v0.4.0`)  
 > **Target Runtime**: Go version declared in `go.mod` (`net/http` + `go-chi/chi/v5`), PostgreSQL 16+, Redis 8+  
 > **Provider Integrations**: OpenAPI-first adapters under `internal/adapter/` (`openai`, `anthropic`, `groq`, `openrouter`, `ollama`, `gemini`); consult those packages for exact wire translation.  
 > **Contract Architecture**: Gateway and provider OpenAPI contracts are maintained under `docs/openapi/`. `make specgen` regenerates gateway/provider DTOs and multi-release MCP types (`cmd/mcpgen`), validates all contracts, and checks `/v1`, `/admin/v1`, `/auth`, and provider alias route parity (`124` OpenAPI paths). A2A protobuf generation is documented in `docs/specs/a2a/v1.0/generate.go`.
@@ -98,7 +98,7 @@ The gateway is partitioned into nine foundational subsystems:
 | **2. AI Governance & Security** | Dual-boundary authentication, Virtual API Keys (`sk-gw-...` + grace-period rotation + `KeySecretSink`), Multi-tenant RBAC (Org $\rightarrow$ Team $\rightarrow$ Project $\rightarrow$ User $\rightarrow$ Key with `team_member_permissions` and self-service enforcement), `(org_id, oidc_issuer, oidc_subject)` federated OIDC/SSO/CLI login with PKCE `S256`, SCIM v2 provisioning, impersonation/delegation, `CustomAuthenticator`, 4-layer model access control, AES-256-GCM credential vault & transactional Master KEK rotation. | `internal/auth`, `internal/modelmgmt`, `pkg/gateway` |
 | **3. AI FinOps & Quotas** | Integer micro-dollar precision token cost calculation ($1 = 1,000,000\ \mu\$$), multi-dimensional & per-model quota descriptors, simultaneous multi-window budgets (`hourly`, `daily`, `weekly`, `monthly`, `rolling_24h`, `never`) with atomic PostgreSQL cold recovery, soft budget alerts/throttling, temporary key budget boosts, PTU team shares, and priority classes. | `internal/finops`, `internal/ratelimit`, `internal/router` |
 | **4. AI Model Lifecycle Automation** | Scheduled background discovery of new/deprecated models from provider APIs, capability & pricing registry enrichment, tenant subscription filtering. | `internal/modelmgmt` |
-| **5. AI Observability & Audit** | OpenTelemetry (OTLP/HTTP) 3-signal export (GenAI traces, dot-separated `gen_ai.*`/`gateway.*` metrics, opt-in post-scrub logs), W3C `traceparent` across all 6 adapters, structured JSON logs, immutable spend & governance audit ledgers, and HMAC-signed SIEM webhook sink. | `internal/observability`, `internal/logger`, `internal/finops`, `internal/server` |
+| **5. AI Observability & Audit** | OpenTelemetry (OTLP/HTTP) 3-signal export (GenAI traces, dot-separated `gen_ai.*`/`gateway.*` metrics, level-filtered post-scrub logs default-on when `otel.enabled: true`), W3C `traceparent` across all 6 adapters, canonical secret/PII redaction, structured JSON logs, immutable spend & governance audit ledgers, and durable leased HMAC-signed SIEM webhook outbox (`0055`). | `internal/observability`, `internal/redaction`, `internal/logger`, `internal/finops`, `internal/server` |
 | **6. MCP Hub & Tool Registry** | Spec-generated 5-release MCP hub (`2024-11-05`–`2026-07-28`, UI-switchable via `PUT /admin/v1/mcp/spec`), Plain REST Bridge (`/mcp-rest/*`), Progressive Tool Discovery (`/v1/goroute/mcp/registry` & 256-bit handles), Governed OpenAPI adapter, Stdio process sandboxing, tool pinning. | `cmd/mcpgen`, `internal/mcp/spec`, `internal/mcp` |
 | **7. A2A Protocol Engine** | Linux Foundation A2A v1.0, Native gRPC Service (`lf.a2a.v1.A2AService`), OpenAI Chat Completions bridge (`model: "a2a/{slug}"`), JCS/JWS cryptographic cards, Subscribe-First SSE task streaming, transactional outbox with DLQ. | `internal/a2a` |
 | **8. Autonomous Orchestrator & Enterprise Auth** | Server-side recursive tool loop orchestrator with zero double-billing FinOps ledger accounting, `DistributedTokenCache` & opt-in AWS RDS IAM, AWS SigV4 signing, CIMD with S256 PKCE, RFC 9207 & 8707 validation, RFC 8693 token exchange. | `internal/orchestrator`, `internal/auth/upstream`, `internal/storage` |
@@ -187,7 +187,7 @@ flowchart TB
 2. **Boundary 1 Authentication (`internal/auth`)**:
    - Extracts `Authorization: Bearer sk-gw-...`.
    - Computes `SHA-256(token)` in ~150ns.
-   - Queries **L1 In-Memory Cache** (per-pod `sync.Map` with TTL). On miss, queries **L2 Redis** (`gw:auth:key:<hash>`). On miss, queries **PostgreSQL** and populates L2 + L1.
+   - Queries **L1 In-Memory Cache** (per-pod `sync.Map` with TTL). On miss, queries **L2 Redis** (`gw:auth:key:v3:<cache_epoch>:<hash>`). On miss, queries **PostgreSQL** and populates L2 + L1.
    - Validates that the Virtual Key, its parent Team, and its Organization are `is_active = true` and `expires_at > now()`.
 3. **4-Layer RBAC & Model Policy Check (`internal/auth/rbac.go`)**:
    - Verifies that the requested model (or routing alias `auto`/`fast`/`reasoning`) is permitted by:
@@ -207,7 +207,7 @@ flowchart TB
    - For eligible non-streaming requests (`temperature == 0`, `seed != nil`, or `Cache-Control` / `X-Gateway-Cache-Control: enabled`/`force`), checks the configured backend scoped strictly to `(org_id, team_id, virtual_alias, model)`. Embeddings caching is disabled by default (`cache.excluded_call_types: ["embedding"]`) to protect shared Redis memory; opt in via `excluded_call_types: []` or configure a dedicated cache Redis (`cache.redis_addr`).
    - On cache hit, returns the cached response immediately (`X-Gateway-Cache: HIT`, `X-Gateway-Cache-Type: exact|semantic`, and `X-Gateway-Cache-Similarity` on semantic hits) with `X-Gateway-Cost-Micros: 0` and zero upstream calls.
 6. **6-Stage Model Routing & Candidate Filtering (`internal/router`)**:
-   - **Stage 0 (PreRouterRegistry)**: Resolves virtual aliases (`auto`, `router/heuristic`, `router/semantic`, `router/quality`, `router/adaptive`, or custom `PreRouter` hooks) and session affinity pins (`AffinityStore`). Also supports comma-separated hedged racing (`model-a,model-b`) and dynamic `provider/model` auto-provisioning from the embedded 235-record catalogue (`internal/modelcatalog`) if the tenant has an active credential. Fails closed (HTTP 404) on unconfigured explicit models or uncallable providers without custom endpoints.
+   - **Stage 0 (PreRouterRegistry)**: Resolves virtual aliases (`auto`, `router/heuristic`, `router/semantic`, `router/quality`, `router/adaptive`, or custom `PreRouter` hooks) and session affinity pins (`AffinityStore`). Also supports comma-separated hedged racing (`model-a,model-b`) and dynamic `provider/model` auto-provisioning from the embedded 235-model catalogue (`internal/modelcatalog`: `catalog.json.gz` + `verified_overrides.json`) if the tenant has an active credential. Fails closed (HTTP 404) on unconfigured explicit models or uncallable providers without custom endpoints.
    - **Stages 1–3 (Group Resolution, Filter Chain & Priority Tiers)**: `DeploymentFilterChain` evaluates `RBACEngine.AuthorizeDeployment` (fail-closed on repo errors), health & staleness (`health_staleness_threshold`), 3-state CB cooldowns, context windows, region, `&`/`!` tag expressions, deployment RPM/TPM/budget caps & provider budgets, affinity hints, and registered `RoutingPlugin` filters. Surviving candidates are grouped by ascending `Deployment.Priority` tier. Warm group/deployment/credential hydration is served from a revisioned, TTL-capped routing snapshot (`router.routing_snapshot_ttl`, default `10s`) that is evicted immediately by local admin/provisioning mutations and by cross-replica invalidation events, so revoked credentials never outlive the TTL.
    - **Stages 4–5 (Load Balancer & Scheduler)**: Selects the optimal deployment using the configured strategy (`weighted-shuffle`, `round-robin`, `least-busy`, `latency-based`, `fastest-response`, `usage-based-headroom`, or `lowest-cost`), optionally bounded by `PriorityScheduler`. Adaptive signals, affinity pins, and bandit updates use Redis with graceful fallback to process-local observations (`gateway.routing.signal_degraded` OTLP counter + warning log).
 7. **Reliability Loop, Specialized Fallbacks & SSE Continuation (`internal/router/reliability.go` + `internal/adapter`)**:
@@ -427,8 +427,8 @@ Rate limiting and spend budgets are enforced atomically across **Virtual Key**, 
 All descriptor checks execute inside `internal/ratelimit/scripts/check_descriptors.lua` (with `check_and_increment.lua` for fast-path checks and `reconcile_descriptors.lua` / `renew_descriptors.lua` for post-call settlement and streaming reservation leases) in a **single atomic Redis `EVALSHA` call**, guaranteeing zero race conditions across concurrent gateway pods.
 
 #### Rolling 24-Hour Window Cold Recovery Boundary
-- **`rolling_24h` Windows**: Unlike periodic `daily`, `weekly`, and `monthly` limits, `rolling_24h` spend entries expire individually 24 hours (`86,400,000 ms`) after each settled spend timestamp in `gw:dq:{org:<org_id>}:r24h:<entity>` rather than resetting on `window_reset_at`.
-- **Atomic Cold Recovery & Missing-Set Detection**: `check_descriptors.lua` stores a `rolling_initialized` marker (`"__init__:0"`) directly inside `r24h_zset` (rather than a separate key) so evicting or deleting the spend sorted set automatically triggers a cold reload instead of reading an empty set as zero spend. On cold/missing state, `AcquireDescriptors` loads timestamped spend from PostgreSQL `spend_logs` (plus any unexpired migration `rolling_hold_micros`) and initializes Redis atomically with admission (`ROLLING_WINDOW_COLD` handshake), keeping concurrent replica initialization idempotent and counting surviving in-flight reservations separately from settled spend. If the repository cannot load history, admission fails closed with `503 quota_policy_unavailable`.
+- **`rolling_24h` Windows**: Unlike periodic `daily`, `weekly`, and `monthly` limits, `rolling_24h` spend is tracked in at most **288 five-minute Redis Hash buckets** (`gw:dq:{org:<org_id>}:roll24h:v2:<entity>:buckets`), aging out as each 5-minute bucket leaves the trailing 24-hour window rather than resetting on `window_reset_at`.
+- **Atomic Cold Recovery & Missing-Hash Detection**: On cold or evicted Redis state, `AcquireDescriptors` loads trailing 24h spend grouped by 5-minute bucket from PostgreSQL `spend_logs` (at most 288 integer pairs, plus any unexpired migration `rolling_hold_micros`) and initializes Redis atomically with admission (`ROLLING_WINDOW_COLD` handshake), keeping concurrent replica initialization idempotent and counting surviving in-flight reservations separately from settled spend. If the repository cannot load history, admission fails closed with `503 quota_policy_unavailable`.
 - **Recovery Boundary**: PostgreSQL restores persisted spend after complete Redis state loss; in-flight reservations and settlements that existed only in Redis cannot be reconstructed from that PostgreSQL history.
 
 ---
@@ -500,7 +500,7 @@ The gateway embeds a modern, single-page application (SPA) operator console dire
 5. **Interactive Operator Capabilities**:
    - **Streaming Chat Playground**: Real-time Server-Sent Events (SSE) streaming with multi-turn history, parameter tuning (temperature, max tokens), system instructions, escaped code export, and live token, cost (`costMicros`), guardrail action, and latency telemetry.
    - **Organizations, Teams, Users & Policies**: Multi-tenant management for organizations, teams, users, micro-dollar budgets, provider subscriptions, and org model allow/block policies.
-   - **Live Model Catalogue & Routing**: Filterable directory of AI models across OpenAI, Anthropic, Groq, OpenRouter, and Google Gemini, showing real-time capability tags, context window sizes, input/output micro-dollar pricing, model groups, and deployment attachment.
+   - **Live Model Catalogue & Routing**: Filterable directory of AI models across OpenAI, Anthropic, Groq, OpenRouter, Ollama, and Google Gemini, showing real-time capability tags, context window sizes, input/output micro-dollar pricing, model groups, and deployment attachment.
    - **Guardrails & Security Console**: Configure built-in prompt injection, PII/secret masking, toxicity packs, and custom regex `blocked_patterns`, manage external `generic_http` / `openai_moderation` definitions with Vault-encrypted secrets, and run stateless dry-run simulations via `/guardrails/simulate`.
    - **Provider Credentials Vault & Preflight Validator**: Form-based credential management with live preflight validation against upstream provider endpoints and key rotation.
 
@@ -561,13 +561,14 @@ The persistent relational schema is managed through ordered SQL migrations (`mig
 - **`spend_logs`** (`0001`, `0007`, `0031`, `0034`): Append-only inference accounting ledger (`request_id`, `trace_id`, `protocol`, `org_id`, `team_id`, `user_id`, `virtual_key_id`, `end_user_id`, `tags`, `endpoint`, `modality`, `requested_model`, `resolved_model`, `provider`, `deployment_id`, `prompt_tokens`, `completion_tokens`, `cached_prompt_tokens`, `reasoning_tokens`, `cost_micros`, `latency_ms`, `ttft_ms`, `status_code`, `is_stream`, `cache_hit`, `fallback_attempted`, `retry_count`, `created_at`) plus covering `(org_id, created_at)` indexes (`0034`) for fast `rolling_24h` cold recovery.
 - **`guardrail_policies`** (`0002`, `0010`, `0016`, `0044`): Prompt safety baseline policies. Columns: `id` (VARCHAR PK), `org_id` (FK UNIQUE), `mode` (`enforce`, `logging_only`), `scan_all_roles` (BOOL), `enable_prompt_injection` (BOOL), `prompt_injection_action`, `enable_pii_detection` (BOOL), `pii_action`, `enable_secret_detection` (BOOL), `secret_action`, `redact_output_pii` (BOOL), `enable_toxicity_filter` (BOOL), `toxicity_action`, `toxicity_threshold` (`low`, `medium`, `high`), `enabled_content_categories` (TEXT[]), `content_exceptions` (TEXT[]), `blocked_patterns` (TEXT[]), timestamps.
 - **`guardrail_definitions`** (`0017`, `0037`, `0044`): Per-organization external guardrail definitions (`generic_http` webhook and `openai_moderation`, Vault-encrypted secrets, `event_hooks`, `enabled`, `fail_open`, `timeout_ms`, `precedence`); legacy binding, tool-policy, and guardrail usage tables were dropped in `0044`.
-- **`audit_logs`** (`0001`, `0035`): Administrative audit trails. Columns: `id` (VARCHAR PK), `org_id` (VARCHAR), `actor_id` (VARCHAR), `action` (VARCHAR), `resource` (VARCHAR), `resource_id` (VARCHAR), `details` (JSONB), `before_value` (JSONB), `after_value` (JSONB), `created_at`.
+- **`audit_logs`** (`0001`, `0035`, `0057`): Administrative audit trails. Columns: `id` (VARCHAR PK), `org_id` (VARCHAR), `actor_id` (VARCHAR), `action` (VARCHAR), `resource` (VARCHAR), `resource_id` (VARCHAR), `details` (JSONB), `before_value` (JSONB), `after_value` (JSONB), `created_at`.
+- **HA Durability & Coordination Tables** (`0047`, `0049`, `0050`, `0052`, `0054`, `0055`): `kek_state` (multi-replica KEK fingerprint singleton), `auth_invalidation_events` & `auth_invalidation_cursors` (transactional auth cache invalidation log), `stream_accounting_sessions` (crash-recoverable SSE accounting), `quota_recovery_operations` (interrupted quota admission compensation), `outbox_capacity_gauges` (O(1) spend-outbox backpressure), and `audit_siem_outbox` (durable leased SIEM webhook queue).
 
 #### 5. Protocols, Stateful Assets & Batch Processing
-- **`mcp_servers` & `mcp_tools`** (`0003`) & **`mcp_runtime_settings`** (`0038`): MCP Hub registry, per-server protocol/transport definitions, SHA-256 tool digests, and UI-selected Gateway active MCP specification (`active_protocol_version`, `strict_schema_validation`).
-- **`a2a_agents`, `a2a_tasks`, `a2a_task_events`, `a2a_outbox`** (`0003`): Durable Agent-to-Agent state machines, task lifecycles, and transactional outbox for reliable webhook delivery.
-- **`files`** (`0007`): Stateful multi-tenant file assets. Columns: `id` (VARCHAR PK), `org_id` (VARCHAR), `team_id` (VARCHAR), `user_id` (VARCHAR), `bytes` (INT8), `filename` (VARCHAR), `purpose` (VARCHAR), `status` (VARCHAR), `content_sha256` (VARCHAR), `storage_path` (TEXT), `upstream_id` (VARCHAR), `upstream_provider` (VARCHAR), `expires_at` (TIMESTAMPTZ), `created_at`.
-- **`batches`** (`0007`): Asynchronous batch processing jobs. Columns: `id` (VARCHAR PK), `org_id` (VARCHAR), `team_id` (VARCHAR), `input_file_id` (FK), `output_file_id` (VARCHAR), `error_file_id` (VARCHAR), `endpoint` (VARCHAR), `status` (`validating`, `in_progress`, `completed`, `failed`, `cancelled`), `completion_window` (VARCHAR), `request_counts` (JSONB), `metadata` (JSONB), `upstream_id` (VARCHAR), `upstream_provider` (VARCHAR), `created_at`, `completed_at`.
+- **`mcp_servers` & `mcp_tools`** (`0003`, `0051`) & **`mcp_runtime_settings`** (`0038`): MCP Hub registry (with AAD-bound Vault-encrypted `static_headers` and per-server client header allowlists), per-server protocol/transport definitions, SHA-256 tool digests, and UI-selected Gateway active MCP specification (`active_protocol_version`, `strict_schema_validation`).
+- **`a2a_agents`, `a2a_tasks`, `a2a_task_events`, `a2a_outbox`** (`0003`, `0045`): Durable Agent-to-Agent state machines, task lifecycles, and transactional outbox for reliable webhook delivery.
+- **`files`** (`0007`): Stateful multi-tenant file assets. Columns: `id` (VARCHAR PK), `org_id` (VARCHAR), `team_id` (VARCHAR), `user_id` (VARCHAR), `bytes` (INT8), `filename` (VARCHAR), `purpose` (VARCHAR), `status` (VARCHAR), `content_sha256` (VARCHAR), `storage_path` (TEXT, internal-only and omitted from `/v1/files` API responses), `upstream_id` (VARCHAR), `upstream_provider` (VARCHAR), `expires_at` (TIMESTAMPTZ), `created_at`.
+- **`batches`** (`0007`, `0056`): Asynchronous batch processing jobs with durable multi-replica leases. Columns: `id` (VARCHAR PK), `org_id` (VARCHAR), `team_id` (VARCHAR), `input_file_id` (FK), `output_file_id` (VARCHAR), `error_file_id` (VARCHAR), `endpoint` (VARCHAR), `status` (`validating`, `in_progress`, `completed`, `failed`, `cancelled`), `completion_window` (VARCHAR), `request_counts` (JSONB), `metadata` (JSONB), `upstream_id` (VARCHAR), `upstream_provider` (VARCHAR), `lease_owner` (TEXT), `lease_until` (TIMESTAMPTZ), `attempt_count` (INT), `checkpoint_line` (INT), `last_error` (TEXT), `created_at`, `completed_at`.
 
 ### 4.3 Redis Keyspace & TTL Matrix
 
@@ -579,7 +580,7 @@ All multi-key Lua scripts use Redis Cluster hash tags so every key touched in an
 
 | Redis Key Pattern | Data Type | TTL | Description |
 | :--- | :--- | :--- | :--- |
-| `gw:auth:key:v2:{sha256}` | `STRING` (JSON) | `300s` | Cached `VirtualKeyContext` (Key + Team + Org quotas & permissions) |
+| `gw:auth:key:v3:{cache_epoch}:{sha256}` | `STRING` (JSON) | `300s` | Cached `VirtualKeyContext` (Key + Team + Org quotas & permissions) bound to transactional invalidation epoch (`0049`) |
 | `gw:auth:{org_epoch,team_epoch}:{id}` | `STRING` (Int64) | Persistent | Epoch counters invalidating team/org auth caches cleanly on updates |
 | `gw:auth:session:{active,revoked}:{jti}` | `STRING` | Session TTL | Active/revoked operator `goroute_session` state |
 | `gw:auth:introspect:{sha256}` | `STRING` (JSON) | Configured | Cached RFC 7662 token introspection / UserInfo verification decisions |
@@ -593,7 +594,7 @@ All multi-key Lua scripts use Redis Cluster hash tags so every key touched in an
 | `gw:budget:{org:<org_id>}:reservations:{scope}:{id}` | `ZSET` | `3660s` | In-flight budget reservation sorted set |
 | `gw:budget:soft_alert:{org:<org_id>}:{scope}:{id}:{period}` | `STRING` | Cooldown | Soft budget webhook deduplication cooldown key |
 | `gw:dq:{org:<org_id>}:{rpm,tpm,itpm,otpm,tpd,conc,iter,spend,res}:<entity>` | Mixed | Window/TTL | Descriptor-engine RPM/TPM/ITPM/OTPM/TPD/concurrency/session/budget & reservation state (`check_descriptors.lua`) |
-| `gw:dq:{org:<org_id>}:r24h:<entity>` | `ZSET` (ms score) | `90000s` | Trailing 24h settled spend, active migration holds, and `__init__:0` marker (recovered atomically from PostgreSQL on missing/cold state) |
+| `gw:dq:{org:<org_id>}:roll24h:v2:<entity>:buckets` | `HASH` (5-min buckets) | `90000s` | Bounded 288-bucket trailing 24h settled spend & active migration holds (recovered atomically from PostgreSQL on cold state) |
 | `gw:budget:{org:<org_id>}:dep:{dep_id}:{period}` | `STRING` (Int64) | Period | Per-deployment spend window counter (`DeploymentBudgetTracker`) |
 | `gw:budget:{org:<org_id>}:prov:{provider}:{period}` | `STRING` (Int64) | Period | Per-provider spend window counter (`provider_budgets`) |
 | `gw:router:{dep:<dep_id>}:circuit` | `STRING` | `60s` | Circuit breaker state (`open` / `half_open`) |
@@ -693,8 +694,9 @@ ai-gateway-go/
 ├── LICENSE                           # Apache-2.0 License
 ├── CHANGELOG.md                      # Versioned release notes
 ├── cmd/
-│   ├── gateway/main.go               # Main AI Gateway server & background workers entry point
+│   ├── gateway/main.go               # Main AI Gateway server, migrate subcommand & -validate-config entry point
 │   ├── goroute/main.go               # Operator & developer CLI (PKCE login, profile/key management, chat)
+│   ├── catalog-sync/main.go          # Embedded model catalog builder & -check validator
 │   ├── mcpgen/main.go                # Build-time MCP multi-release schema generator
 │   └── specgen/main.go               # Build-time OpenAPI/protocol contract validator
 ├── pkg/
@@ -702,52 +704,65 @@ ai-gateway-go/
 ├── docs/
 │   ├── API_REFERENCE.md              # Complete REST, /auth, SCIM v2, MCP, A2A, Admin & Metrics API reference
 │   ├── ARCHITECTURE.md               # This HLD & LLD reference architecture
-│   ├── INTERNALS.md                  # Subsystem internals, algorithms, and sequence diagrams
+│   ├── AUTHORIZATION_AND_ACCESS_CONTROL.md # 19-capability RBAC, tri-state allowlists, SSO/JWT, quotas & audit guide
+│   ├── CODEBASE_MAP.md               # Subsystem-to-package map & authoritative sources of truth
 │   ├── CONFIGURATION_GUIDE.md        # Comprehensive YAML, Go SDK & environment configuration guide
-│   ├── UPGRADING.md                  # Zero-downtime upgrade guide & migration rollback safety runbook
+│   ├── DEPLOYMENT.md                 # Production Kubernetes, Helm NetworkPolicy, migration Jobs & release gates
+│   ├── DEVELOPMENT_STANDARDS.md      # Go 1.26 conventions, structured logging, godoc & lint standards
+│   ├── INTERNALS.md                  # Subsystem internals, algorithms, and sequence diagrams
 │   ├── TESTING.md                    # Multi-tier verification manual (static/contracts, unit & Postgres/Redis E2E, Chromium UI, prod Docker)
+│   ├── UPGRADING.md                  # Zero-downtime upgrade guide & migration rollback safety runbook
 │   ├── openapi/                      # Official OpenAPI 3.0/3.1 YAML contracts (Gateway + MCP + A2A + 6 Providers)
 │   └── specs/                        # Pinned vendor specifications (MCP 2024-11-05..2026-07-28 & A2A v1.0 protobuf)
 ├── migrations/
-│   └── 0001..0057_*.{up,down}.sql    # Ordered PostgreSQL 16 schema migrations (0009 unused; 0002 is up-only; latest 0057_pricing_uniqueness_and_ledger_indexes)
+│   └── 0001..0057_*.{up,down}.sql    # Ordered PostgreSQL 16 schema migrations (56 up / 55 down; 0009 unused; 0002 is up-only)
+├── scripts/
+│   └── with-live-deps.sh             # Self-provisioning Docker PostgreSQL 16 + Redis 8 test dependency wrapper
 ├── tests/
 │   ├── e2e/                          # End-to-end live PostgreSQL + Redis, federation, SCIM, quota & cluster suites
-│   ├── guardrails/                   # Isolated guardrail unit/integration suite
+│   ├── guardrails/                   # Isolated guardrail & /readyz sanitization test suite
 │   ├── prod-docker/                  # Production-like HA Docker OIDC, authz parity, guardrails & CLI suites (Suites 1-12 + 99)
 │   ├── cache-prod-docker/            # Production-like HA Docker caching & Redis 8 semantic vector suite (Suites C0-C6)
-│   ├── obs-prod-docker/              # Production-like HA Docker 3-signal OTLP observability suite (Suites O0-O6)
-│   └── ui-e2e/                       # Playwright headless Chromium Operator Web UI E2E suite
-├── web/                              # React 18 + TypeScript + Vite Operator Console SPA source & bundle budget check
+│   ├── obs-prod-docker/              # Production-like HA Docker 3-signal OTLP observability suite (Suites O0-O9 + O6b)
+│   ├── verification/                 # Orchestrated resilience, k6 load, chaos, DR failover, SLO, kind & live Ollama harness
+│   └── ui-e2e/                       # Playwright headless Chromium Operator Web UI E2E suite (incl. axe-core a11y)
+├── web/                              # React 18 + TypeScript + Vite Operator Console SPA source, Vitest tests & bundle budget check
 ├── internal/
-│   ├── config/                       # YAML + Env configuration & declarative model_list parser
+│   ├── config/                       # YAML + Env configuration, OTLP env mapping & declarative model_list parser
 │   ├── domain/                       # Canonical structs, identity models, quotas, 4-layer model structures, errors
 │   ├── openapi/                      # Generated Go types from OpenAPI specs
 │   ├── adapter/                      # OpenAI, Anthropic, Groq, OpenRouter, Ollama, and Google Gemini (OpenAPI-first adapters)
 │   ├── auth/                         # Virtual keys, OIDC/SSO, SCIM, rotation, L1/L2 cache, RBAC, Credential Vault & upstream IAM
-│   ├── logger/                       # Structured slog JSON/text logging, secret/PII scrubbing, request/tenant correlation & OTLP log fan-out
-│   ├── mcp/                          # Multi-release MCP engine (2024-11-05..2026-07-28), spec_profile, MRTR, Cache & Hub
-│   ├── a2a/                          # A2A v1.0 engine, Card signer/verifier, RouterService, Streams & Outbox
+│   ├── redaction/                    # Canonical zero-cycle secret, URL, error & PII scrubbing engine
+│   ├── logger/                       # Structured slog JSON/text logging, request/tenant correlation & OTLP log fan-out
+│   ├── mcp/                          # Multi-release MCP engine (2024-11-05..2026-07-28), spec_profile, MRTR, Vault headers, Cache & Hub
+│   ├── a2a/                          # A2A v1.0 engine, Card signer/verifier, RouterService, gRPC, Streams & Outbox
+│   ├── orchestrator/                 # Server-side agentic MCP tool-loop orchestrator & micro-dollar spend caps
 │   ├── security/                     # Centralized outbound SSRF network policy engine & safe HTTP client
 │   ├── guardrails/                   # Built-in guardrail engine, streaming redactor, MCP pinning & external drivers (generic_http, openai_moderation)
-│   ├── ratelimit/                    # Redis Lua multi-descriptor atomic rate limiter, rolling_24h recovery + tokenizer
+│   ├── validation/                   # Pre-flight parameter, response_format, capability & context-window validator
+│   ├── health/                       # Active upstream deployment health prober
+│   ├── ratelimit/                    # Redis Lua multi-descriptor atomic rate limiter, roll24h:v2 recovery, quota recovery & tokenizer
 │   ├── cache/                        # Single-backend response cache (local LRU, Redis KV, Redis 8 semantic vector search)
+│   ├── modelcatalog/                 # Embedded 235-model catalogue (catalog.json.gz + verified_overrides.json)
 │   ├── modelmgmt/                    # 4-Layer model catalogue, org policies & automated discovery worker
-│   ├── observability/                # Pure OpenTelemetry (OTLP/HTTP) 3-signal runtime, GenAI spans, dot-separated metrics & UI telemetry snapshot
-│   ├── router/                       # Stage 0–5 Intelligent Router, FilterChain, PTU/Load Balancer, Reliability Manager
+│   ├── observability/                # Pure OpenTelemetry (OTLP/HTTP) 3-signal runtime, resources, export health, GenAI spans & UI snapshot
+│   ├── router/                       # Stage 0–5 Intelligent Router, routing snapshots, FilterPipeline, PTU/LB, Reliability Manager
 │   ├── finops/                       # Micro-dollar cost calculator, soft budgets & durable spend outbox worker
-│   ├── storage/                      # PostgreSQL (+ RDS IAM), Redis, and In-Memory unified storage repositories
+│   ├── storage/                      # PostgreSQL (+ RDS IAM), Redis (+ TLS), and In-Memory unified storage repositories
 │   ├── ui/                           # Embedded compiled SPA assets (//go:embed all:dist)
-│   └── server/                       # Chi HTTP router (/v1, /auth, /scim/v2, /admin/v1, /mcp, /a2a, /ui) & handlers
+│   └── server/                       # Chi HTTP router (/v1, /auth, /scim/v2, /admin/v1, /mcp, /a2a, /ui), batch workers & handlers
 ├── configs/
-│   ├── config.yaml                   # Default gateway configuration
+│   ├── config.yaml                   # Default gateway configuration (requires explicit secrets via env)
 │   └── config.example.yaml           # Annotated production configuration template
 ├── deployments/
-│   ├── Dockerfile                    # Multi-stage distroless container build
-│   ├── docker-compose.yml            # Full stack: Gateway + PostgreSQL 16 + Redis 8
-│   ├── docker-compose.prod.yml       # Production topology reference (TLS, read-only replicas, health checks)
+│   ├── Dockerfile                    # Digest-pinned multi-stage distroless container build
+│   ├── docker-compose.yml            # Local contributor stack: Gateway + PostgreSQL 16 + Redis 8 (loopback-only)
+│   ├── docker-compose.prod.yml       # Production topology reference (verified TLS, read-only replicas, health checks)
 │   ├── docker-compose.test.yml       # Integration test stack
 │   ├── helm/goroute/                 # Production Helm chart (Deployment, HPA, PDB, NetworkPolicy, Migration Job)
 │   ├── k8s/                          # Raw Kubernetes manifests & Kustomize overlay
+│   ├── monitoring/prometheus-alerts.yaml # 99.9% SLO burn-rate & data-plane alert rules
 │   └── otel/otel-collector.yaml      # Reference OpenTelemetry Collector (OTLP/HTTP traces, metrics, logs)
 ├── Makefile                          # Build, codegen, test, UI bundle check, and docker targets
 └── go.mod

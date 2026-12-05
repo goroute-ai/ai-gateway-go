@@ -1,6 +1,6 @@
 # GoRoute AI Gateway — Complete API Reference
 
-> **Version**: `v0.3.4`\
+> **Version**: `v0.4.0`\
 > **Base URL (Local)**: `http://localhost:8080`  
 > **OpenAPI Contracts**: [docs/openapi/gateway.openapi.yaml](./openapi/gateway.openapi.yaml) (`124` OpenAPI paths), [docs/openapi/mcp.openapi.yaml](./openapi/mcp.openapi.yaml), [docs/openapi/a2a.openapi.yaml](./openapi/a2a.openapi.yaml)\
 > **Provisioning**: SCIM 2.0 `/scim/v2/*` (`12` endpoints across `/scim/v2/Users` and `/scim/v2/Groups`)
@@ -301,7 +301,7 @@ Evaluates text against safety categories using upstream moderation models (e.g. 
 }
 ```
 
-### 2.7 Legacy Text Completions
+### 2.6 Legacy Text Completions
 `POST /v1/completions`, `POST /completions`
 
 OpenAI-compatible legacy prompt completion endpoint supporting both single string prompts and string arrays.
@@ -316,7 +316,7 @@ OpenAI-compatible legacy prompt completion endpoint supporting both single strin
 }
 ```
 
-### 2.8 Anthropic Messages & Token Counting
+### 2.7 Anthropic Messages & Token Counting
 `POST /v1/messages`, `POST /messages`, `POST /v1/messages/count_tokens`
 
 Native Anthropic Messages ingress bridge. Translates Anthropic messages and tool definitions to the canonical gateway schema, dispatches through intelligent routing, and returns native Anthropic response payloads and Anthropic-formatted error envelopes (`{"type":"error","error":{"type":"...","message":"..."}}`).
@@ -333,7 +333,7 @@ Native Anthropic Messages ingress bridge. Translates Anthropic messages and tool
 }
 ```
 
-### 2.9 Fast Heuristic Tokenization
+### 2.8 Fast Heuristic Tokenization
 `POST /v1/tokenize`, `POST /tokenize`
 
 In-gateway token count estimator (~4 characters per token average with whitespace/punctuation weighting). Returns instant token counts without upstream network requests or costs.
@@ -354,7 +354,7 @@ In-gateway token count estimator (~4 characters per token average with whitespac
 }
 ```
 
-### 2.10 Audio Transcription & Speech Synthesis
+### 2.9 Audio Transcription & Speech Synthesis
 - `POST /v1/audio/transcriptions` (STT Whisper)
 - `POST /v1/audio/translations` (STT Translation to English)
 - `POST /v1/audio/speech` (TTS Speech Synthesis)
@@ -382,17 +382,17 @@ curl -X POST http://localhost:8080/v1/audio/speech \
   }' --output speech.mp3
 ```
 
-### 2.11 Image Generation, Edits & Variations
+### 2.10 Image Generation, Edits & Variations
 - `POST /v1/images/generations` (Image Generation)
 - `POST /v1/images/edits` (Image Inpainting with mask)
 - `POST /v1/images/variations` (Image Variations)
 
 Supports DALL-E 2/3 and Imagen models, returning `url` or `b64_json` payloads with exact micro-dollar pricing matrices keyed to quality (`standard` vs `hd`) and dimensions (`1024x1024`, `1024x1792`).
 
-### 2.12 Stateful Tenant File Assets
+### 2.11 Stateful Tenant File Assets
 - `POST /v1/files` (Upload file)
-- `GET /v1/files` (List tenant files)
-- `GET /v1/files/{file_id}` (Retrieve file metadata)
+- `GET /v1/files` (List tenant files; supports bounded `limit`/`offset` pagination, default `100`, max `1000`, `400 invalid_pagination`)
+- `GET /v1/files/{file_id}` (Retrieve file metadata; omits internal server `storage_path`)
 - `GET /v1/files/{file_id}/content` (Download file stream)
 - `DELETE /v1/files/{file_id}` (Delete file)
 
@@ -400,7 +400,7 @@ Files are stored securely on disk (`0700` directory mode, `0600` file mode) with
 
 The Go SDK streams multipart file, image, and audio uploads from an `io.Reader` without buffering the whole payload in memory. Use `UploadFileStream(ctx, filename, purpose, reader)` for explicit streaming uploads (`UploadFile` delegates to it), and `DownloadFileToWriter(ctx, fileID, writer)` or `OpenFileContent(ctx, fileID)` for streaming downloads. Ordinary JSON and control-plane responses are bounded (default `32 MiB`, configurable with `WithMaxResponseBytes`) and return `ErrResponseTooLarge` when exceeded; `GetFileContent` remains a bounded convenience helper. Embedded clients should call `CloseContext(ctx)`, which closes the HTTP listener before shutting down workers and returns joined shutdown errors; `Close()` retains a bounded 15-second fallback.
 
-### 2.13 Asynchronous Batch Processing
+### 2.12 Asynchronous Batch Processing
 - `POST /v1/batches` (Create batch job)
 - `GET /v1/batches` (List batch jobs)
 - `GET /v1/batches/{batch_id}` (Inspect batch status & counts)
@@ -408,12 +408,12 @@ The Go SDK streams multipart file, image, and audio uploads from an `io.Reader` 
 
 Processes JSONL line items asynchronously with per-item Virtual Key model-scope RBAC verification, reliable fallback execution, in-loop cancellation checks, and granular per-line FinOps spend tracking.
 
-### 2.14 OpenAI Responses API
+### 2.13 OpenAI Responses API
 `POST /v1/responses`, `POST /responses`
 
 Stateless translation bridge conforming to the OpenAI Responses API schema (`input`, `instructions`, `tools`, `extra_body`), routing through the gateway's 7-stage reliability pipeline and returning standard Responses objects. Unknown top-level parameters and `extra_body` fields are forwarded to compatible upstream providers without clobbering core request fields.
 
-### 2.15 OpenAI Realtime WebSocket Protocol
+### 2.14 OpenAI Realtime WebSocket Protocol
 `GET /v1/realtime`, `GET /realtime`, `GET /openai/v1/realtime`
 
 Full-duplex bidirectional WebSocket session handler supporting real-time speech and text streaming over WebSockets. Authenticates via standard Bearer or `x-api-key` headers. Browser WebSocket clients can use `Sec-WebSocket-Protocol` (`openai-insecure-api-key.<key>`) or query parameters (`?api_key=` or `?token=`) on a valid WebSocket upgrade to a realtime route. Query and subprotocol credentials are ignored on ordinary HTTP routes. Prefer headers where the client supports them because URLs can be recorded by proxies and browser history. Realtime sessions enforce bounded in-memory conversation state (`256` items / `4 MiB` total payload, returning a structured `conversation_limit_exceeded` error when exceeded) and cap per-request routing tags (`64`).
@@ -928,16 +928,16 @@ Admin APIs authenticate via `Authorization: Bearer <MASTER_ADMIN_KEY>`, an organ
 - `POST|PUT /admin/v1/tags`, `GET /admin/v1/tags`, `GET /admin/v1/tags/{id}`, `DELETE /admin/v1/tags/{id}`: Manage persisted tag budgets and rate-limit policies matched on `X-Gateway-Tags` / request tags.
 - `POST|PUT /admin/v1/model-access-groups`, `GET /admin/v1/model-access-groups`, `GET /admin/v1/model-access-groups/{id}`, `DELETE /admin/v1/model-access-groups/{id}`, plus `POST /admin/v1/model-access-groups/{id}/members`, `GET /admin/v1/model-access-groups/{id}/members`, `DELETE /admin/v1/model-access-groups/{id}/members/{memberID}`: Group model aliases and deployments into named quota/budget policies.
 - `POST /admin/v1/deployments/{depID}/ptu-shares`, `GET /admin/v1/deployments/{depID}/ptu-shares`, `DELETE /admin/v1/deployments/{depID}/ptu-shares/{teamID}`, `POST /admin/v1/priority-classes`: Configure PTU capacity shares and weighted priority classes.
-- `GET /admin/v1/spend/summary?org_id={orgID}&team_id={teamID}`: Aggregated real-time spend summary in integer micro-dollars. `unpriced_requests` and `unpriced_tokens` identify usage whose price is unknown or unrecorded and is not represented by the cost total.
-- `GET /admin/v1/spend/logs?org_id={orgID}&limit={limit}&offset={offset}`: Paginated raw spend ledger records including prompt, completion, cached, reasoning tokens, and modality units.
-- `GET /admin/v1/audit/logs?org_id={orgID}&limit={limit}`: Immutable governance audit trail of administrative changes (recording redacted `before_value`/`after_value` JSON snapshots across control-plane mutations).
+- `GET /admin/v1/spend/summary?org_id={orgID}&team_id={teamID}&start={rfc3339}&end={rfc3339}`: Aggregated real-time spend summary in integer micro-dollars. Defaults to the trailing 30 days when `start`/`end` are omitted and clamps ranges to `finops.max_summary_window_days` (default `90`). `unpriced_requests` and `unpriced_tokens` identify usage whose price is unknown or unrecorded and is not represented by the cost total.
+- `GET /admin/v1/spend/logs?org_id={orgID}&limit={limit}&offset={offset}`: Paginated raw spend ledger records (`limit` default `100`, max `1000`, `400 invalid_pagination`) including prompt, completion, cached, reasoning tokens, and modality units.
+- `GET /admin/v1/audit/logs?org_id={orgID}&limit={limit}`: Immutable governance audit trail of administrative changes (`limit` bounded to `1000`, recording redacted `before_value`/`after_value` JSON snapshots across control-plane mutations).
 - `GET /admin/v1/config`: Returns sanitized runtime configuration summary (secrets redacted) for the Operator Console.
 - `POST /admin/v1/security/rotate-kek`: Transactionally re-wraps encrypted DEKs (`provider_credentials`, `mcp_servers`, `a2a_agents`, `guardrail_definitions`) under a new Master KEK (`platform_admin` only) and emits `"vault_kek_rotated"` peer-pod restart alerts without broadcasting secret material over Redis.
 
 ### 5.11 Health Probing, Telemetry & Cache Invalidation
 - `GET /admin/v1/health/deployments`: Health state machine status (`CLOSED`, `HALF_OPEN`, `OPEN`), failure counts, and latency EWMA for all deployments.
 - `POST /admin/v1/health/probe`: Triggers an immediate synthetic health probe across all configured deployments.
-- `GET /admin/v1/observability/metrics`: Real-time JSON telemetry snapshot (P50, P95, P99 latencies, authoritative response cache metrics including `cache_enabled`, `cache_type`, `cache_status`, `cache_hits`, `cache_misses`, `cache_semantic_hits`, `cache_errors`, `cache_entries`, `cache_evictions`, `cache_hit_rate`, and route counters).
+- `GET /admin/v1/observability/metrics`: Real-time JSON telemetry snapshot (P50, P95, P99 latencies, authoritative response cache metrics, route counters, and OTLP 3-signal export health — `otel_enabled`, `otel_signals`, `otel_export_errors`, `otel_export_last_error`, `otel_export_last_success_at`, `otel_export_by_signal`; see Section 6.2).
 - `POST /admin/v1/cache/invalidate`: Purges cached responses from the active cache backend (`local` LRU with multi-replica Redis Pub/Sub broadcast, `redis` KV via batched `MGET`+`UNLINK`, or `redis-semantic` RediSearch vector documents) using global, organization, model/alias, or strict `(org_id AND model)` semantics.
   ```json
   { "org_id": "org_default", "model": "fast" }
@@ -964,14 +964,14 @@ Admin APIs authenticate via `Authorization: Bearer <MASTER_ADMIN_KEY>`, an organ
 
 ## 6. Observability & Telemetry APIs
 
-### 6.1 OpenTelemetry (OTLP/HTTP) Export (`v0.3.x`)
-GoRoute `v0.3.x` supports **pure OpenTelemetry OTLP/HTTP (`http/protobuf`) only** for telemetry export (`otel.enabled: true`), emitting **Traces**, **Metrics**, and level-filtered post-scrub **Logs** (default-on with `otel.logs.min_level: info`) with zero vendor SDK lock-in. No non-OTLP scrape endpoints (such as Prometheus `/metrics`) or vendor-specific exporters are built into the gateway; external observability platforms integrate on top of GoRoute's standard OTLP/HTTP output directly or through an OpenTelemetry Collector.
+### 6.1 OpenTelemetry (OTLP/HTTP) Export (`v0.4.x`)
+GoRoute supports **pure OpenTelemetry OTLP/HTTP (`http/protobuf`) only** for telemetry export (`otel.enabled: true`), emitting **Traces**, **Metrics**, and level-filtered post-scrub **Logs** (default-on with `otel.logs.min_level: info`) with zero vendor SDK lock-in. No non-OTLP scrape endpoints (such as Prometheus `/metrics`) or vendor-specific exporters are built into the gateway; external observability platforms integrate on top of GoRoute's standard OTLP/HTTP output directly or through an OpenTelemetry Collector.
 
 Standardized OTLP metric instruments follow pure dot-separated OpenTelemetry GenAI Semantic Conventions (`gen_ai.*`) and gateway telemetry (`gateway.*`):
 - **GenAI Client & Streaming Histograms**: `gen_ai.client.operation.duration` (`s`), `gen_ai.client.token.usage` (`{token}`, `gen_ai.token.type=input|output`), `gen_ai.server.time_to_first_token` (`s`).
 - **Gateway Inference, Routing & Reliability**: `gateway.requests`, `gateway.errors`, `gateway.request.duration`, `gateway.provider.spend`, `gateway.streams`, `gateway.stream.errors`, `gateway.stream.duration`, `gateway.stream.ttft`, `gateway.routing.overhead`, `gateway.routing.fallbacks`, `gateway.routing.retries`, `gateway.routing.signal_degraded`.
 - **Caching, Guardrails & Agentic Protocols**: `gateway.cache.hits`, `gateway.cache.misses`, `gateway.cache.semantic_hits`, `gateway.cache.errors`, `gateway.cache.entries`, `gateway.cache.evictions`, `gateway.guardrail.evaluations`, `gateway.guardrail.blocks`, `gateway.guardrail.errors`, `gateway.guardrail.duration`, `gateway.mcp.requests`, `gateway.a2a.requests`.
-- **Platform Health, Vault, Outbox, SIEM & Runtime**: `gateway.redis.circuit_breaker.state` (`0=closed`, `1=half_open`, `2=open`), `gateway.deployment.healthy`, `gateway.vault.decrypt_failures`, `gateway.vault.legacy_aad_fallback`, `gateway.finops.outbox.pending`, `gateway.finops.outbox.dead_letter`, `gateway.finops.outbox.backpressure`, `gateway.audit.siem.delivered`, `gateway.audit.siem.failed`, `gateway.audit.siem.dropped`, `gateway.go.memory.heap_alloc`, `gateway.go.memory.heap_inuse`, `gateway.go.gc.cycles`, `gateway.go.gc.pause`, `gateway.model_catalog.size`.
+- **Platform Health, Vault, Outbox, SIEM & Runtime**: `gateway.redis.circuit_breaker.state` (`0=closed`, `1=half_open`, `2=open`), `gateway.deployment.healthy`, `gateway.vault.decrypt_failures`, `gateway.vault.legacy_aad_fallback`, `gateway.finops.outbox.pending`, `gateway.finops.outbox.dead_letter`, `gateway.finops.outbox.backpressure`, `gateway.finops.spend_outbox.poison_quarantined`, `gateway.finops.outbox_db_duration`, `gateway.audit.siem.delivered`, `gateway.audit.siem.failed`, `gateway.audit.siem.dropped`, `gateway.audit.siem.outbox.pending`, `gateway.audit.siem.outbox.dead_letter`, `gateway.audit.siem.write_errors`, `gateway.go.memory.heap_alloc`, `gateway.go.memory.heap_inuse`, `gateway.go.gc.cycles`, `gateway.go.gc.pause`, `gateway.model_catalog.size`.
 
 ### 6.2 Administrative Metrics Snapshot (Operator Web UI)
 `GET /admin/v1/observability/metrics`
@@ -994,7 +994,7 @@ Performs active, deep dependency health verification. Executes a live `Ping(ctx)
   ```json
   {"status":"ready","cache_status":"ok"}
   ```
-- **HTTP 503 Service Unavailable**: Primary storage or primary Redis failed to respond. Public bodies are static and never include driver text, hostnames, ports, or credentials; scrubbed diagnostics are emitted to the server log.
+- **HTTP 503 Service Unavailable**: Primary storage or primary Redis failed to respond, the pod is draining (`{"status":"draining","code":"server_draining",...}`), or a promoted master KEK is not staged (`kek_not_staged`). Public bodies are static and never include driver text, hostnames, ports, or credentials; scrubbed diagnostics are emitted to the server log.
   ```json
   {"status":"unready","code":"storage_unavailable","error":"storage_unavailable"}
   ```

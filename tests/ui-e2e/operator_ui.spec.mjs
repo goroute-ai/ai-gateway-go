@@ -198,7 +198,7 @@ async function run() {
     }
 
     await page.locator('button[title*="Click to sign out"]').waitFor({ state: 'visible' });
-    await page.locator('aside').getByText('GoRoute v0.3.4', { exact: true }).waitFor({ state: 'visible' });
+    await page.locator('aside').getByText('GoRoute v0.4.0', { exact: true }).waitFor({ state: 'visible' });
 
     // Check 3: Cookie persistence across reload & HttpOnly isolation
     const exposedCookies = await page.evaluate(() => document.cookie);
@@ -210,7 +210,7 @@ async function run() {
 
     await page.reload({ waitUntil: 'networkidle' });
     await page.locator('button[title*="Click to sign out"]').waitFor({ state: 'visible' });
-    await page.locator('aside').getByText('GoRoute v0.3.4', { exact: true }).waitFor({ state: 'visible' });
+    await page.locator('aside').getByText('GoRoute v0.4.0', { exact: true }).waitFor({ state: 'visible' });
     const loginHeadingCountAfterReload = await page.getByRole('heading', { name: 'Control Plane Sign In' }).count();
     assert.equal(loginHeadingCountAfterReload, 0, 'reload with HttpOnly cookie must keep session authenticated');
     await assertNoSeriousA11y(page, 'authenticated overview shell');
@@ -703,7 +703,7 @@ async function run() {
     allowExpected403 = true;
     await page.getByRole('button', { name: /Continue with Org Admin OIDC/i }).click();
     await page.locator('button[title*="Click to sign out"]').waitFor({ state: 'visible' });
-    await page.locator('aside').getByText('GoRoute v0.3.4', { exact: true }).waitFor({ state: 'visible' });
+    await page.locator('aside').getByText('GoRoute v0.4.0', { exact: true }).waitFor({ state: 'visible' });
 
     await page.locator('aside button', { hasText: 'Gateway Config' }).click();
     await page.getByRole('heading', { name: 'Gateway Configuration' }).waitFor({ state: 'visible' });
@@ -728,7 +728,7 @@ async function run() {
     await keyInput.fill(ADMIN_KEY);
     await page.getByRole('button', { name: /Unlock Break-Glass Session/i }).click();
     await page.locator('button[title*="Click to sign out"]').waitFor({ state: 'visible' });
-    await page.locator('aside').getByText('GoRoute v0.3.4', { exact: true }).waitFor({ state: 'visible' });
+    await page.locator('aside').getByText('GoRoute v0.4.0', { exact: true }).waitFor({ state: 'visible' });
     await page.locator('aside button', { hasText: 'Gateway Config' }).click();
     await page.getByRole('button', { name: 'Rotate KEK' }).waitFor({ state: 'visible' });
 

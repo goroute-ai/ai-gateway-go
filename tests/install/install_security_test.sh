@@ -211,8 +211,8 @@ MOCK_LATEST_MODE=error
 DEST="$WORK/dest-1a"
 run_install "$DEST" "$FULLBIN"
 expect_failure "latest-release API HTTP error exits non-zero"
-if grep -Fq "Installing GoRoute AI Gateway v0.3.4" <<<"$OUTPUT"; then
-  fail "latest-release API error silently downgraded to v0.3.4"
+if grep -Eq "Installing GoRoute AI Gateway v0\.[0-9]+\.[0-9]+" <<<"$OUTPUT"; then
+  fail "latest-release API error silently downgraded to a hardcoded version"
 fi
 assert_not_installed "latest-release API error" "$DEST"
 
@@ -221,8 +221,8 @@ MOCK_LATEST_MODE=empty
 DEST="$WORK/dest-1b"
 run_install "$DEST" "$FULLBIN"
 expect_failure "empty latest-release response exits non-zero"
-if grep -Fq "Installing GoRoute AI Gateway v0.3.4" <<<"$OUTPUT"; then
-  fail "empty latest-release response silently downgraded to v0.3.4"
+if grep -Eq "Installing GoRoute AI Gateway v0\.[0-9]+\.[0-9]+" <<<"$OUTPUT"; then
+  fail "empty latest-release response silently downgraded to a hardcoded version"
 fi
 assert_not_installed "empty latest-release response" "$DEST"
 

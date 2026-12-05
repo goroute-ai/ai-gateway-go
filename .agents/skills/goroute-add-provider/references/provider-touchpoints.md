@@ -37,7 +37,7 @@ Use this reference alongside `SKILL.md` to ensure no subsystem is missed when ad
 | `internal/modelmgmt/repository.go` | Add fallback pricing/context heuristics in the provider `switch` (exact integer micro-dollars only). |
 | `internal/storage/memory.go` | Add baseline seed `domain.GlobalModel` entries (with `PricingStatusVerified`, micro-dollar costs, and explicit tri-state `Capabilities`). |
 | `migrations/NNNN_seed_<provider>_models.{up,down}.sql` | Optional: add paired idempotent migration (`ON CONFLICT DO NOTHING`) if seeding PostgreSQL `global_models`. **Never** edit existing migrations (e.g., `0037`). |
-| `internal/modelcatalog/catalog.json.gz` | Regenerate via `make catalog-sync` when an upstream catalog JSON includes `<provider>` models. |
+| `internal/modelcatalog/catalog.json.gz`, `verified_overrides.json` | Regenerate via `make catalog-sync` when an upstream catalog JSON includes `<provider>` models and verify via `go run ./cmd/catalog-sync -check` (`235` callable models). |
 | `internal/modelcatalog/catalog_test.go` | Move `domain.Provider<Name>` into `callableProviders` (and remove from `uncallableProviders` if previously listed). |
 | `pkg/gateway/sdk.go`, `pkg/gateway/demo_mocks.go` | Optional: add demo mock server + `switch prov` case in `demoMocksFallback` block (`sdk.go`) and deterministic batch embedding handlers (`demo_mocks.go`). |
 | `configs/config.example.yaml` | Add documented example deployment using `<provider>/<model>` notation. |
@@ -49,6 +49,7 @@ Use this reference alongside `SKILL.md` to ensure no subsystem is missed when ad
 | `web/src/types/index.ts` | Add `'<provider>'` to `ProviderType` union. |
 | `web/src/views/CredentialsView.tsx` | Add `{ id: '<provider>', label: '<Display Name>' }` to `providersList` (and adjust optional API key handling if keyless). |
 | `web/src/views/ModelsView.tsx` | Add `<option value="<provider>"><Display Name></option>` to the provider filter `<select>`. |
+| `web/src/views/models/CatalogueTab.tsx` | Add `<option value="<provider>"><Display Name></option>` to the custom model creation provider `<select>`. |
 | `web/src/components/common/Badge.tsx` | Add color style mapping for `<provider>` badges. |
 | `internal/ui/dist/*` | Rebuild & sync via `make ui-build && make ui-check-dist` (must stay within bundle budget). |
 

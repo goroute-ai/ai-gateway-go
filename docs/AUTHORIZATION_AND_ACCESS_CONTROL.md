@@ -219,8 +219,8 @@ For MCP servers, MCP tools, MCP toolsets, A2A agents, and client applications, G
 ### 4.19 Audit Logging & SIEM Webhook Export
 - **Implementation**: `internal/server/handlers_governance.go` (`auditWithDiff`, `redactAuditMap`), `internal/server/audit_siem_sink.go`, `internal/storage/audit_cursor.go`.
 - **Query API**: `GET /admin/v1/audit/logs?org_id={org}&actor_id={actor}&action={action}&resource={res}&from={rfc3339}&to={rfc3339}&limit={n}&cursor={token}` — backed by composite PostgreSQL indexes (`0041`) with deterministic cursor pagination and strict cross-org isolation.
-- **Automatic Secret Redaction**: `before_value` and `after_value` snapshots automatically scrub `raw_key`, `key_hash`, `api_key`, `password*`, `auth_secret`, `auth_token`, `token`, `secret`, `csrf_token`, `authorization`, `x-api-key`, `encrypted_*`, `decrypted_*`, and nonces to `[REDACTED]`.
-- **Async SIEM Webhook (`audit.siem_webhook`)**: Batches audit events asynchronously over SSRF-protected HTTPS with `X-GoRoute-Signature-256: sha256=<hex>` HMAC-SHA256 signatures.
+- **Automatic Secret Redaction & Encrypted MCP Headers**: `before_value` and `after_value` snapshots automatically scrub `raw_key`, `key_hash`, `api_key`, `password*`, `auth_secret`, `auth_token`, `token`, `secret`, `csrf_token`, `authorization`, `x-api-key`, `encrypted_*`, `decrypted_*`, and nonces via canonical `internal/redaction` to `[REDACTED]`. `mcp_servers.static_headers` values are encrypted at rest using AAD-bound Vault AES-256-GCM envelopes.
+- **Durable Leased SIEM Audit Outbox (`audit.siem_webhook`, migration `0055`)**: Persists external SIEM delivery records in `audit_siem_outbox` inside the same transaction as `audit_logs` and delivers them asynchronously over SSRF-protected HTTPS with `X-GoRoute-Signature-256: sha256=<hex>` HMAC-SHA256 signatures, capped exponential backoff, stable `X-Gateway-Idempotency-Key` headers, and dead-letter tracking.
 - **Core Audited Actions**:
   - Identity & Sessions: `sso.role_synced`, `operator.impersonated`, `user.created`/`updated`/`deleted`, SCIM provisioning/deprovisioning.
   - Keys & Access: `virtual_key.issued`/`updated`/`rotated`/`revoked`/`blocked`/`unblocked`/`spend_reset`/`bulk_updated`/`temp_budget_updated`/`self_service_*`, `organization.updated`, `project.created`/`updated`/`deleted`, `team_membership.upserted`/`deleted`/`spend_reset`, `jwt_mapping.created`/`deleted`, `model_access_group.upserted`/`deleted`, `model_access_group_member.added`/`removed`, `access_group_rule.created`/`deleted`.
@@ -233,6 +233,11 @@ For MCP servers, MCP tools, MCP toolsets, A2A agents, and client applications, G
 
 ### Quick Single-Node Docker Stack (Local Evaluation)
 ```bash
+export POSTGRES_PASSWORD="$(openssl rand -hex 24)"
+export REDIS_PASSWORD="$(openssl rand -hex 24)"
+export GATEWAY_MASTER_ADMIN_KEY="sk-gw-$(openssl rand -hex 24)"
+export GATEWAY_MASTER_ENCRYPTION_KEY="$(openssl rand -hex 32)"
+
 docker compose -f deployments/docker-compose.yml up -d --build
 curl -fsS http://localhost:8080/readyz
 # Operator Web UI available at http://localhost:8080/ui/
