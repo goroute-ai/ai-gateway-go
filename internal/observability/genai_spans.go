@@ -4,13 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/url"
-	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
+	"github.com/goroute-ai/ai-gateway-go/internal/redaction"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -22,12 +21,6 @@ const (
 	maxSanitizedSpanErrorChars  = 256
 )
 
-var (
-	spanSecretPattern = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+|\bBasic\s+[A-Za-z0-9+/=]{8,}|(?:[?&](?:key|api[_-]?key|token|access[_-]?token|secret|password|sig|signature|auth)=|x-goog-api-key\s*[:=]\s*)[^\s&"'<>]+|\bsk-gw-[A-Za-z0-9_-]+|\bsk-[A-Za-z0-9_-]{4,}|\bAQ\.[A-Za-z0-9._-]+|\bAIza[0-9A-Za-z_-]{20,}|\bAKIA[0-9A-Za-z]{8,}|\bgh[pousr]_[A-Za-z0-9_]{16,}|\bgithub_pat_[A-Za-z0-9_]{20,}|\bxox[baprs]-[A-Za-z0-9-]{10,}|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----|\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b|\b(?:https?|postgres(?:ql)?|mysql|redis|rediss|mongodb(?:\+srv)?|amqp|amqps)://[^/\s@]+@`)
-	spanEmailPattern  = regexp.MustCompile(`\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b`)
-	spanSSNPattern    = regexp.MustCompile(`\b\d{3}-\d{2}-\d{4}\b`)
-)
-
 // sanitizedSpanError wraps span exception text after scrubbing credentials,
 // PII, URL userinfo/query parameters, and (when CaptureContent is false)
 // untrusted upstream response/prompt echoes.
@@ -37,26 +30,8 @@ type sanitizedSpanError struct {
 
 func (e sanitizedSpanError) Error() string { return e.msg }
 
-func sanitizeSpanURL(raw string) string {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return ""
-	}
-	u, err := url.Parse(trimmed)
-	if err != nil || u.Scheme == "" || u.Host == "" {
-		return "[REDACTED_URL]"
-	}
-	return (&url.URL{Scheme: u.Scheme, Host: u.Host, Path: u.Path}).String()
-}
-
 func scrubSpanText(s string) string {
-	if s == "" {
-		return s
-	}
-	s = spanSecretPattern.ReplaceAllString(s, "[REDACTED]")
-	s = spanEmailPattern.ReplaceAllString(s, "[REDACTED_EMAIL]")
-	s = spanSSNPattern.ReplaceAllString(s, "[REDACTED_SSN]")
-	return s
+	return redaction.ScrubSecrets(s)
 }
 
 func sanitizeGatewaySpanError(gwErr *domain.GatewayError, errorType string) error {
@@ -82,16 +57,7 @@ func sanitizeSpanError(err error, captureContent bool, errorType string) error {
 			return sanitizeGatewaySpanError(gwErr, errorType)
 		}
 	}
-	var formatted string
-	if ue, ok := errors.AsType[*url.Error](err); ok && ue != nil {
-		inner := ""
-		if ue.Err != nil {
-			inner = scrubSpanText(ue.Err.Error())
-		}
-		formatted = scrubSpanText(fmt.Sprintf("%s %q: %s", ue.Op, sanitizeSpanURL(ue.URL), inner))
-	} else {
-		formatted = scrubSpanText(err.Error())
-	}
+	formatted := redaction.ErrorDetail(err)
 	limit := maxSanitizedSpanErrorChars
 	if captureContent {
 		limit = maxCapturedSpanContentChars

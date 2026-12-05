@@ -9,9 +9,12 @@ import (
 	"unicode/utf8"
 )
 
-const redactedPlaceholder = "[REDACTED]"
+const (
+	redactedPlaceholder = "[REDACTED]"
+	redactedURLSentinel = "[REDACTED_URL]"
+)
 
-var secretPattern = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+|\bBasic\s+[A-Za-z0-9+/=]{8,}|(?:[?&]key=|x-goog-api-key\s*[:=]\s*)[^\s&"']+|\bsk-gw-[A-Za-z0-9_-]+|\bsk-[A-Za-z0-9_-]{4,}|\bAQ\.[A-Za-z0-9._-]+|\bAIza[0-9A-Za-z_-]{20,}|\bAKIA[0-9A-Za-z]{8,}|\bgh[pousr]_[A-Za-z0-9_]{16,}|\bgithub_pat_[A-Za-z0-9_]{20,}|\bxox[baprs]-[A-Za-z0-9-]{10,}|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----|\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b|\b(?:postgres(?:ql)?|mysql|redis|rediss|mongodb(?:\+srv)?|amqp|amqps)://[^:\s/@]+:[^@\s]+@`)
+var secretPattern = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+|\bBasic\s+[A-Za-z0-9+/=]{8,}|(?:[?&](?:key|api[_-]?key|token|access[_-]?token|secret|password|sig|signature|auth)=|(?:x-goog-api-key|x-api-key)\s*[:=]\s*)[^\s&"'<>]+|\bsk-gw-[A-Za-z0-9_-]+|\bsk-[A-Za-z0-9_-]{4,}|\bgsk_[A-Za-z0-9_-]{20,}|\bAQ\.[A-Za-z0-9._-]+|\bAIza[0-9A-Za-z_-]{20,}|\bAKIA[0-9A-Za-z]{8,}|\bgh[pousr]_[A-Za-z0-9_]{16,}|\bgithub_pat_[A-Za-z0-9_]{20,}|\bxox[baprs]-[A-Za-z0-9-]{10,}|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----|\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b|\b(?:https?|postgres(?:ql)?|mysql|redis|rediss|mongodb(?:\+srv)?|amqp|amqps)://[^/\s@]+@`)
 
 var (
 	emailPattern = regexp.MustCompile(`\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b`)
@@ -27,10 +30,9 @@ type prefixReplacement struct {
 var secretPrefixReplacements = []prefixReplacement{
 	{prefix: "bearer", replacement: "Bearer " + redactedPlaceholder, caseInsens: true},
 	{prefix: "basic", replacement: "Basic " + redactedPlaceholder, caseInsens: true},
-	{prefix: "?key=", replacement: "?key=" + redactedPlaceholder, caseInsens: true},
-	{prefix: "&key=", replacement: "&key=" + redactedPlaceholder, caseInsens: true},
 	{prefix: "sk-gw-", replacement: "sk-gw-" + redactedPlaceholder, caseInsens: true},
 	{prefix: "sk-", replacement: "sk-" + redactedPlaceholder, caseInsens: true},
+	{prefix: "gsk_", replacement: "gsk_" + redactedPlaceholder, caseInsens: true},
 	{prefix: "aq.", replacement: "AQ." + redactedPlaceholder, caseInsens: true},
 	{prefix: "AIza", replacement: "AIza" + redactedPlaceholder},
 	{prefix: "akia", replacement: "AKIA" + redactedPlaceholder, caseInsens: true},
@@ -67,11 +69,14 @@ func ScrubString(s string) string {
 
 func scrubSecretMatch(match string) string {
 	lower := strings.ToLower(match)
-	if strings.HasPrefix(lower, "x-goog-api-key") {
-		if strings.Contains(match, ":") {
-			return "x-goog-api-key: " + redactedPlaceholder
+	if strings.HasPrefix(lower, "?") || strings.HasPrefix(lower, "&") {
+		if eq := strings.Index(match, "="); eq >= 0 {
+			return match[:eq+1] + redactedPlaceholder
 		}
-		return "x-goog-api-key=" + redactedPlaceholder
+		return redactedPlaceholder
+	}
+	if redacted, ok := scrubAPIKeyHeaderMatch(match, lower); ok {
+		return redacted
 	}
 	for _, rule := range secretPrefixReplacements {
 		target := match
@@ -83,14 +88,33 @@ func scrubSecretMatch(match string) string {
 		}
 	}
 	if strings.Contains(match, "://") && strings.HasSuffix(match, "@") {
-		if scheme, rest, ok := strings.Cut(match, "://"); ok {
-			if user, _, hasColon := strings.Cut(rest, ":"); hasColon {
-				return scheme + "://" + user + ":" + redactedPlaceholder + "@"
-			}
-		}
-		return "[REDACTED_DSN]"
+		return scrubURLUserinfoMatch(match)
 	}
 	return redactedPlaceholder
+}
+
+func scrubAPIKeyHeaderMatch(match, lower string) (string, bool) {
+	for _, header := range []string{"x-goog-api-key", "x-api-key"} {
+		if strings.HasPrefix(lower, header) {
+			if strings.Contains(match, ":") {
+				return header + ": " + redactedPlaceholder, true
+			}
+			return header + "=" + redactedPlaceholder, true
+		}
+	}
+	return "", false
+}
+
+func scrubURLUserinfoMatch(match string) string {
+	scheme, rest, ok := strings.Cut(match, "://")
+	if !ok {
+		return "[REDACTED_DSN]"
+	}
+	userinfo := strings.TrimSuffix(rest, "@")
+	if user, _, hasColon := strings.Cut(userinfo, ":"); hasColon {
+		return scheme + "://" + user + ":" + redactedPlaceholder + "@"
+	}
+	return scheme + "://" + redactedPlaceholder + "@"
 }
 
 // Map recursively removes or masks sensitive free-text fields and credentials in audit data.
@@ -181,32 +205,49 @@ func redactStringMap(parentKey string, in map[string]string) map[string]string {
 }
 
 // URL removes userinfo, query, and fragment data from a configured endpoint for diagnostics.
+// Inputs without a valid scheme and host are replaced with "[REDACTED_URL]" so raw secrets
+// cannot pass through unredacted.
 func URL(raw string) string {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return ""
 	}
 	parsed, err := url.Parse(trimmed)
-	if err != nil {
-		return "[INVALID_URL]"
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+		return redactedURLSentinel
 	}
-	parsed.User = nil
-	parsed.RawQuery = ""
-	parsed.ForceQuery = false
-	parsed.Fragment = ""
-	return parsed.String()
+	clean := url.URL{
+		Scheme: parsed.Scheme,
+		Host:   parsed.Host,
+		Path:   parsed.Path,
+	}
+	return clean.String()
 }
 
-// Error returns a bounded sanitized diagnostic, with special handling for wrapped URL errors.
+// ErrorDetail formats err after stripping URL userinfo/query parameters from any embedded
+// *url.Error and scrubbing known secret and PII patterns while preserving the scrubbed inner cause.
+func ErrorDetail(err error) string {
+	if err == nil {
+		return ""
+	}
+	if urlErr, ok := errors.AsType[*url.Error](err); ok && urlErr != nil {
+		safeURL := URL(urlErr.URL)
+		inner := ""
+		if urlErr.Err != nil {
+			inner = ScrubSecrets(urlErr.Err.Error())
+		}
+		return ScrubSecrets(fmt.Sprintf("%s %q: %s", urlErr.Op, safeURL, inner))
+	}
+	return ScrubSecrets(err.Error())
+}
+
+// Error returns a bounded (512-rune) sanitized diagnostic, preserving scrubbed inner causes
+// while stripping URL credentials and query parameters from any embedded *url.Error.
 func Error(err error) string {
 	if err == nil {
 		return ""
 	}
-	if urlErr, ok := errors.AsType[*url.Error](err); ok {
-		message := strings.TrimSpace(strings.Join([]string{urlErr.Op, URL(urlErr.URL)}, " "))
-		return truncate(message+": request failed", 512)
-	}
-	return truncate(ScrubSecrets(err.Error()), 512)
+	return truncate(ErrorDetail(err), 512)
 }
 
 func truncate(s string, maxRunes int) string {
