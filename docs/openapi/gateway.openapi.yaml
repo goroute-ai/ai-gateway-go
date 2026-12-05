@@ -5734,6 +5734,34 @@ paths:
                       type: string
                       enum: [traces, metrics, logs]
                     description: Active OTLP/HTTP telemetry signals exporting from this gateway instance.
+                  otel_export_errors:
+                    type: integer
+                    format: int64
+                    description: Cumulative OTLP/HTTP export errors observed across all active signals.
+                  otel_export_last_error:
+                    type: string
+                    description: Most recent sanitized OTLP/HTTP export error message, if any.
+                  otel_export_last_success_at:
+                    type: string
+                    format: date-time
+                    description: RFC3339 timestamp of the most recent successful OTLP/HTTP export.
+                  otel_export_by_signal:
+                    type: object
+                    description: Per-signal OTLP/HTTP export health counters (traces, metrics, logs).
+                    additionalProperties:
+                      type: object
+                      properties:
+                        success_count:
+                          type: integer
+                          format: int64
+                        error_count:
+                          type: integer
+                          format: int64
+                        last_error:
+                          type: string
+                        last_success_at:
+                          type: string
+                          format: date-time
                   redis_cb_state:
                     type: integer
                     description: Primary Redis circuit breaker state (0=closed, 1=half_open, 2=open).

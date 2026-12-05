@@ -284,22 +284,30 @@ export const OverviewView: React.FC<{
             type="button"
             onClick={() => onNavigateToConfig?.()}
             disabled={!onNavigateToConfig}
-            title="Inspect OpenTelemetry (OTLP) runtime configuration"
+            title={
+              telemetry?.otel_export_last_error
+                ? `OTLP export error: ${telemetry.otel_export_last_error}`
+                : 'Inspect OpenTelemetry (OTLP) runtime configuration'
+            }
             className={onNavigateToConfig ? 'cursor-pointer hover:opacity-85 transition-opacity' : ''}
           >
             <Badge
               variant={
                 telemetry?.otel_enabled
-                  ? (telemetry.otel_signals?.length ?? 0) > 0
-                    ? 'success'
-                    : 'warning'
+                  ? (telemetry.otel_export_errors ?? 0) > 0
+                    ? 'warning'
+                    : (telemetry.otel_signals?.length ?? 0) > 0
+                      ? 'success'
+                      : 'warning'
                   : 'neutral'
               }
               size="sm"
             >
               {telemetry?.otel_enabled
                 ? (telemetry.otel_signals?.length ?? 0) > 0
-                  ? `OTLP: ${telemetry.otel_signals?.join(' · ')}`
+                  ? (telemetry.otel_export_errors ?? 0) > 0
+                    ? `OTLP: ${telemetry.otel_signals?.join(' · ')} (${telemetry.otel_export_errors} err)`
+                    : `OTLP: ${telemetry.otel_signals?.join(' · ')}`
                   : 'OTLP: Enabled (No Endpoint)'
                 : 'OTLP: Disabled (UI Snapshot Only)'}
             </Badge>

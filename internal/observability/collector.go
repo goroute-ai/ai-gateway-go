@@ -115,61 +115,65 @@ type CacheTelemetry struct {
 // TelemetrySnapshot provides the live in-process operational snapshot served by
 // GET /admin/v1/observability/metrics strictly for the embedded Operator Web UI.
 type TelemetrySnapshot struct {
-	GeneratedAt                time.Time                      `json:"generated_at"`
-	OTelEnabled                bool                           `json:"otel_enabled"`
-	OTelSignals                []string                       `json:"otel_signals,omitempty"`
-	TotalRequests              int64                          `json:"total_requests"`
-	TotalErrors                int64                          `json:"total_errors"`
-	GlobalErrorRate            float64                        `json:"global_error_rate"`
-	AvgLatencyMs               float64                        `json:"avg_latency_ms"`
-	P50LatencyMs               int64                          `json:"p50_latency_ms"`
-	P95LatencyMs               int64                          `json:"p95_latency_ms"`
-	P99LatencyMs               int64                          `json:"p99_latency_ms"`
-	AvgTTFTMs                  float64                        `json:"avg_ttft_ms"`
-	P95TTFTMs                  int64                          `json:"p95_ttft_ms"`
-	AvgRoutingOverheadMicros   float64                        `json:"avg_routing_overhead_micros"`
-	P95RoutingOverheadMicros   int64                          `json:"p95_routing_overhead_micros"`
-	TotalFallbacks             int64                          `json:"total_fallbacks"`
-	FallbackRate               float64                        `json:"fallback_rate"`
-	TotalRetries               int64                          `json:"total_retries"`
-	CacheEnabled               bool                           `json:"cache_enabled"`
-	CacheType                  string                         `json:"cache_type,omitempty"`
-	CacheStatus                string                         `json:"cache_status,omitempty"`
-	CacheHits                  int64                          `json:"cache_hits"`
-	CacheMisses                int64                          `json:"cache_misses"`
-	CacheSemanticHits          int64                          `json:"cache_semantic_hits,omitempty"`
-	CacheErrors                int64                          `json:"cache_errors,omitempty"`
-	CacheEntries               int64                          `json:"cache_entries,omitempty"`
-	CacheEvictions             int64                          `json:"cache_evictions,omitempty"`
-	CacheHitRate               float64                        `json:"cache_hit_rate"`
-	RateLimitRejections        int64                          `json:"rate_limit_rejections"`
-	GuardrailBlocks            int64                          `json:"guardrail_blocks"`
-	GuardrailRedactions        int64                          `json:"guardrail_redactions"`
-	SpendRedisDriftTotal       int64                          `json:"spend_redis_drift_total"`
-	FinOpsPoisonQuarantined    int64                          `json:"finops_spend_outbox_poison_quarantined_total"`
-	FinOpsOutboxPending        int64                          `json:"finops_outbox_pending"`
-	FinOpsOutboxDeadLetter     int64                          `json:"finops_outbox_dead_letter"`
-	FinOpsOutboxBackpressure   int64                          `json:"finops_outbox_backpressure"`
-	AuditSIEMDelivered         int64                          `json:"audit_siem_delivered"`
-	AuditSIEMFailed            int64                          `json:"audit_siem_failed"`
-	AuditSIEMDropped           int64                          `json:"audit_siem_dropped"`
-	AuditSIEMPending           int64                          `json:"audit_siem_pending"`
-	AuditSIEMDeadLetter        int64                          `json:"audit_siem_dead_letter"`
-	AuditSIEMOutboxHealthy     bool                           `json:"audit_siem_outbox_healthy"`
-	AuditSIEMWriteErrors       int64                          `json:"audit_siem_write_errors"`
-	RoutingSignalDegradedTotal int64                          `json:"routing_signal_degraded_total"`
-	RedisCBState               int                            `json:"redis_cb_state"`
-	StreamRequests             int64                          `json:"stream_requests"`
-	StreamErrors               int64                          `json:"stream_errors"`
-	StreamDurationSumMs        int64                          `json:"stream_duration_sum_ms"`
-	StreamDurationCount        int64                          `json:"stream_duration_count"`
-	StreamTTFTSumMs            int64                          `json:"stream_ttft_sum_ms"`
-	StreamTTFTCount            int64                          `json:"stream_ttft_count"`
-	SlowestProvider            string                         `json:"slowest_provider,omitempty"`
-	HighestFailureDeployment   string                         `json:"highest_failure_deployment,omitempty"`
-	Providers                  map[string]ProviderTelemetry   `json:"providers"`
-	Deployments                map[string]DeploymentTelemetry `json:"deployments"`
-	GuardrailMetrics           []GuardrailMetricSummary       `json:"guardrail_metrics,omitempty"`
+	GeneratedAt                time.Time                         `json:"generated_at"`
+	OTelEnabled                bool                              `json:"otel_enabled"`
+	OTelSignals                []string                          `json:"otel_signals,omitempty"`
+	OTelExportErrors           int64                             `json:"otel_export_errors,omitempty"`
+	OTelExportLastError        string                            `json:"otel_export_last_error,omitempty"`
+	OTelExportLastSuccessAt    string                            `json:"otel_export_last_success_at,omitempty"`
+	OTelExportBySignal         map[string]OTelSignalExportHealth `json:"otel_export_by_signal,omitempty"`
+	TotalRequests              int64                             `json:"total_requests"`
+	TotalErrors                int64                             `json:"total_errors"`
+	GlobalErrorRate            float64                           `json:"global_error_rate"`
+	AvgLatencyMs               float64                           `json:"avg_latency_ms"`
+	P50LatencyMs               int64                             `json:"p50_latency_ms"`
+	P95LatencyMs               int64                             `json:"p95_latency_ms"`
+	P99LatencyMs               int64                             `json:"p99_latency_ms"`
+	AvgTTFTMs                  float64                           `json:"avg_ttft_ms"`
+	P95TTFTMs                  int64                             `json:"p95_ttft_ms"`
+	AvgRoutingOverheadMicros   float64                           `json:"avg_routing_overhead_micros"`
+	P95RoutingOverheadMicros   int64                             `json:"p95_routing_overhead_micros"`
+	TotalFallbacks             int64                             `json:"total_fallbacks"`
+	FallbackRate               float64                           `json:"fallback_rate"`
+	TotalRetries               int64                             `json:"total_retries"`
+	CacheEnabled               bool                              `json:"cache_enabled"`
+	CacheType                  string                            `json:"cache_type,omitempty"`
+	CacheStatus                string                            `json:"cache_status,omitempty"`
+	CacheHits                  int64                             `json:"cache_hits"`
+	CacheMisses                int64                             `json:"cache_misses"`
+	CacheSemanticHits          int64                             `json:"cache_semantic_hits,omitempty"`
+	CacheErrors                int64                             `json:"cache_errors,omitempty"`
+	CacheEntries               int64                             `json:"cache_entries,omitempty"`
+	CacheEvictions             int64                             `json:"cache_evictions,omitempty"`
+	CacheHitRate               float64                           `json:"cache_hit_rate"`
+	RateLimitRejections        int64                             `json:"rate_limit_rejections"`
+	GuardrailBlocks            int64                             `json:"guardrail_blocks"`
+	GuardrailRedactions        int64                             `json:"guardrail_redactions"`
+	SpendRedisDriftTotal       int64                             `json:"spend_redis_drift_total"`
+	FinOpsPoisonQuarantined    int64                             `json:"finops_spend_outbox_poison_quarantined_total"`
+	FinOpsOutboxPending        int64                             `json:"finops_outbox_pending"`
+	FinOpsOutboxDeadLetter     int64                             `json:"finops_outbox_dead_letter"`
+	FinOpsOutboxBackpressure   int64                             `json:"finops_outbox_backpressure"`
+	AuditSIEMDelivered         int64                             `json:"audit_siem_delivered"`
+	AuditSIEMFailed            int64                             `json:"audit_siem_failed"`
+	AuditSIEMDropped           int64                             `json:"audit_siem_dropped"`
+	AuditSIEMPending           int64                             `json:"audit_siem_pending"`
+	AuditSIEMDeadLetter        int64                             `json:"audit_siem_dead_letter"`
+	AuditSIEMOutboxHealthy     bool                              `json:"audit_siem_outbox_healthy"`
+	AuditSIEMWriteErrors       int64                             `json:"audit_siem_write_errors"`
+	RoutingSignalDegradedTotal int64                             `json:"routing_signal_degraded_total"`
+	RedisCBState               int                               `json:"redis_cb_state"`
+	StreamRequests             int64                             `json:"stream_requests"`
+	StreamErrors               int64                             `json:"stream_errors"`
+	StreamDurationSumMs        int64                             `json:"stream_duration_sum_ms"`
+	StreamDurationCount        int64                             `json:"stream_duration_count"`
+	StreamTTFTSumMs            int64                             `json:"stream_ttft_sum_ms"`
+	StreamTTFTCount            int64                             `json:"stream_ttft_count"`
+	SlowestProvider            string                            `json:"slowest_provider,omitempty"`
+	HighestFailureDeployment   string                            `json:"highest_failure_deployment,omitempty"`
+	Providers                  map[string]ProviderTelemetry      `json:"providers"`
+	Deployments                map[string]DeploymentTelemetry    `json:"deployments"`
+	GuardrailMetrics           []GuardrailMetricSummary          `json:"guardrail_metrics,omitempty"`
 }
 
 type guardrailInternal struct {
@@ -231,43 +235,44 @@ type RequestObservation struct {
 // (`GET /admin/v1/observability/metrics`) and forwards observations to OpenTelemetry
 // Instruments for OTLP/HTTP export.
 type Collector struct {
-	mu                      sync.RWMutex
-	instruments             *Instruments
-	totalRequests           int64
-	totalErrors             int64
-	totalFallbacks          int64
-	totalRetries            int64
-	cacheHits               int64
-	cacheMisses             int64
-	rateLimitRejections     int64
-	guardrailBlocks         int64
-	guardrailRedactions     int64
-	spendRedisDrift         int64
-	poisonQuarantined       int64
-	routingSignalDegraded   int64
-	redisCBState            int
-	redisCBStateProvider    func() int
-	cacheMetricsProvider    func() (hits, misses int64)
-	cacheTelemetryProvider  func() CacheTelemetry
-	finopsOutboxProvider    func() (pending, deadLetter, backpressure int64)
-	auditSIEMProvider       func() (delivered, failed, dropped int64)
-	auditSIEMOutboxProvider func() (pending, deadLetter int64, err error)
-	auditSIEMWriteErrors    func() int64
-	otelStatusProvider      func() OTelStatus
-	streamRequests          int64
-	streamErrors            int64
-	streamDuration          slidingWindow
-	streamTTFT              slidingWindow
-	globalLatency           slidingWindow
-	globalTTFT              slidingWindow
-	routingMicros           slidingWindow
-	providers               map[string]*providerInternal
-	maxProviders            int
-	deployments             map[string]*deploymentInternal
-	maxDeployments          int
-	guardrails              map[GuardrailMetricKey]*guardrailInternal
-	maxGuardrails           int
-	accessSeq               uint64
+	mu                       sync.RWMutex
+	instruments              *Instruments
+	totalRequests            int64
+	totalErrors              int64
+	totalFallbacks           int64
+	totalRetries             int64
+	cacheHits                int64
+	cacheMisses              int64
+	rateLimitRejections      int64
+	guardrailBlocks          int64
+	guardrailRedactions      int64
+	spendRedisDrift          int64
+	poisonQuarantined        int64
+	routingSignalDegraded    int64
+	redisCBState             int
+	redisCBStateProvider     func() int
+	cacheMetricsProvider     func() (hits, misses int64)
+	cacheTelemetryProvider   func() CacheTelemetry
+	finopsOutboxProvider     func() (pending, deadLetter, backpressure int64)
+	auditSIEMProvider        func() (delivered, failed, dropped int64)
+	auditSIEMOutboxProvider  func() (pending, deadLetter int64, err error)
+	auditSIEMWriteErrors     func() int64
+	otelStatusProvider       func() OTelStatus
+	otelExportHealthProvider func() OTelExportHealthSnapshot
+	streamRequests           int64
+	streamErrors             int64
+	streamDuration           slidingWindow
+	streamTTFT               slidingWindow
+	globalLatency            slidingWindow
+	globalTTFT               slidingWindow
+	routingMicros            slidingWindow
+	providers                map[string]*providerInternal
+	maxProviders             int
+	deployments              map[string]*deploymentInternal
+	maxDeployments           int
+	guardrails               map[GuardrailMetricKey]*guardrailInternal
+	maxGuardrails            int
+	accessSeq                uint64
 }
 
 // NewCollector creates a bounded, concurrency-safe telemetry Collector.
@@ -462,6 +467,16 @@ func (c *Collector) SetOTelStatusProvider(provider func() OTelStatus) {
 	}
 	c.mu.Lock()
 	c.otelStatusProvider = provider
+	c.mu.Unlock()
+}
+
+// SetOTelExportHealthProvider attaches a callback reporting OTLP export health for Snapshot().
+func (c *Collector) SetOTelExportHealthProvider(provider func() OTelExportHealthSnapshot) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.otelExportHealthProvider = provider
 	c.mu.Unlock()
 }
 
@@ -817,6 +832,7 @@ func (c *Collector) Snapshot() TelemetrySnapshot {
 	siemOutboxProvider := c.auditSIEMOutboxProvider
 	siemWriteErrors := c.auditSIEMWriteErrors
 	otelStatusProvider := c.otelStatusProvider
+	otelHealthProvider := c.otelExportHealthProvider
 	c.mu.RUnlock()
 
 	// All sorting, percentile calculation, aggregation, and struct assembly run
@@ -948,28 +964,66 @@ func (c *Collector) Snapshot() TelemetrySnapshot {
 		GuardrailMetrics:           guardrailList,
 	}
 
-	if cbProvider != nil {
-		snap.RedisCBState = cbProvider()
+	applySnapshotProviders(&snap, snapshotProviders{
+		cb:             cbProvider,
+		otelStatus:     otelStatusProvider,
+		otelHealth:     otelHealthProvider,
+		outbox:         outboxProvider,
+		siem:           siemProvider,
+		siemWriteErrs:  siemWriteErrors,
+		siemOutbox:     siemOutboxProvider,
+		cacheTelemetry: cacheTelemetryProvider,
+		cacheMetrics:   cacheProvider,
+	})
+	return snap
+}
+
+type snapshotProviders struct {
+	cb             func() int
+	otelStatus     func() OTelStatus
+	otelHealth     func() OTelExportHealthSnapshot
+	outbox         func() (pending, deadLetter, backpressure int64)
+	siem           func() (delivered, failed, dropped int64)
+	siemWriteErrs  func() int64
+	siemOutbox     func() (pending, deadLetter int64, err error)
+	cacheTelemetry func() CacheTelemetry
+	cacheMetrics   func() (hits, misses int64)
+}
+
+func applySnapshotProviders(snap *TelemetrySnapshot, p snapshotProviders) {
+	if p.cb != nil {
+		snap.RedisCBState = p.cb()
 	}
-	if otelStatusProvider != nil {
-		st := otelStatusProvider()
+	if p.otelStatus != nil {
+		st := p.otelStatus()
 		snap.OTelEnabled = st.Enabled
 		snap.OTelSignals = st.ActiveSignals()
 	}
-	if outboxProvider != nil {
-		snap.FinOpsOutboxPending, snap.FinOpsOutboxDeadLetter, snap.FinOpsOutboxBackpressure = outboxProvider()
+	if p.otelHealth != nil {
+		h := p.otelHealth()
+		snap.OTelExportErrors = h.TotalErrors
+		snap.OTelExportLastError = h.LastError
+		snap.OTelExportLastSuccessAt = h.LastSuccessAt
+		snap.OTelExportBySignal = h.BySignal
 	}
-	if siemProvider != nil {
-		snap.AuditSIEMDelivered, snap.AuditSIEMFailed, snap.AuditSIEMDropped = siemProvider()
+	if p.outbox != nil {
+		snap.FinOpsOutboxPending, snap.FinOpsOutboxDeadLetter, snap.FinOpsOutboxBackpressure = p.outbox()
 	}
-	if siemWriteErrors != nil {
-		snap.AuditSIEMWriteErrors = siemWriteErrors()
+	if p.siem != nil {
+		snap.AuditSIEMDelivered, snap.AuditSIEMFailed, snap.AuditSIEMDropped = p.siem()
 	}
-	if siemOutboxProvider != nil {
-		pending, deadLetter, err := siemOutboxProvider()
+	if p.siemWriteErrs != nil {
+		snap.AuditSIEMWriteErrors = p.siemWriteErrs()
+	}
+	if p.siemOutbox != nil {
+		pending, deadLetter, err := p.siemOutbox()
 		snap.AuditSIEMPending, snap.AuditSIEMDeadLetter = pending, deadLetter
 		snap.AuditSIEMOutboxHealthy = err == nil
 	}
+	applySnapshotCacheProviders(snap, p.cacheTelemetry, p.cacheMetrics)
+}
+
+func applySnapshotCacheProviders(snap *TelemetrySnapshot, cacheTelemetryProvider func() CacheTelemetry, cacheProvider func() (hits, misses int64)) {
 	if cacheTelemetryProvider != nil {
 		ct := cacheTelemetryProvider()
 		snap.CacheEnabled = ct.Enabled
@@ -986,7 +1040,9 @@ func (c *Collector) Snapshot() TelemetrySnapshot {
 		} else {
 			snap.CacheHitRate = 0
 		}
-	} else if cacheProvider != nil {
+		return
+	}
+	if cacheProvider != nil {
 		h, m := cacheProvider()
 		snap.CacheHits = h
 		snap.CacheMisses = m
@@ -996,5 +1052,4 @@ func (c *Collector) Snapshot() TelemetrySnapshot {
 			snap.CacheHitRate = 0
 		}
 	}
-	return snap
 }
