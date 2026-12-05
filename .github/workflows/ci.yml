@@ -210,17 +210,19 @@ jobs:
 
       - name: Run Strict PostgreSQL Migration & Storage Tests
         env:
+          GATEWAY_AUTO_LIVE_DEPS: '0'
           GATEWAY_REQUIRE_LIVE_DEPS: '1'
           GATEWAY_POSTGRES_DSN: "postgres://gateway:gateway@localhost:5432/aigateway?sslmode=disable"
           GATEWAY_REDIS_ADDR: "localhost:6379"
-        run: go test -race -count=1 ./internal/storage/...
+        run: make test-postgres GO_TEST_FLAGS="-race -count=1"
 
       - name: Run Strict Live-Stack E2E Tests
         env:
+          GATEWAY_AUTO_LIVE_DEPS: '0'
           GATEWAY_REQUIRE_LIVE_DEPS: '1'
           GATEWAY_POSTGRES_DSN: "postgres://gateway:gateway@localhost:5432/aigateway?sslmode=disable"
           GATEWAY_REDIS_ADDR: "localhost:6379"
-        run: go test -race -count=1 ./tests/e2e/...
+        run: make test-e2e-strict GO_TEST_FLAGS="-race -count=1"
 
   ui-verify:
     name: Web UI Build, Budget & Dist Parity
@@ -312,9 +314,10 @@ jobs:
 
       - name: Run Headless Chromium Operator Web UI E2E Suite
         env:
+          GATEWAY_AUTO_LIVE_DEPS: '0'
           GATEWAY_POSTGRES_DSN: "postgres://gateway:gateway@localhost:5432/aigateway_ui_e2e?sslmode=disable"
           GATEWAY_REDIS_ADDR: "localhost:6379"
-        run: bash tests/ui-e2e/run_ui_e2e.sh
+        run: make test-ui-e2e
 
   docker-build:
     name: Docker Container Build
