@@ -59,7 +59,24 @@ helm template goroute "$LOCAL_CHART" \
   --set secrets.sessionSecret="kind-test-session-secret-0123456789abcdef0123456789abcdef" \
   >"$RENDERED_YAML"
 kubeconform -strict -summary "$RENDERED_YAML"
-klog "Phase 1 PASS: Helm security assertions and kubeconform -strict passed"
+
+# Also validate opt-in destination-scoped OTLP/HTTP NetworkPolicy egress (port 4318) with kubeconform -strict.
+RENDERED_OTEL_YAML="$(mktemp "${TMPDIR:-/tmp}/goroute-helm-otel-rendered.XXXXXX.yaml")"
+helm template goroute "$LOCAL_CHART" \
+  --set replicaCount=2 \
+  --set migration.enabled=true \
+  --set podDisruptionBudget.enabled=true \
+  --set networkPolicy.enabled=true \
+  --set networkPolicy.egressPorts.otel=4318 \
+  --set 'networkPolicy.egress.otel.to[0].namespaceSelector.matchLabels.kubernetes\.io/metadata\.name=observability' \
+  --set 'networkPolicy.egress.otel.to[0].podSelector.matchLabels.app\.kubernetes\.io/name=otel-collector' \
+  --set secrets.masterAdminKey="sk-gw-kind-test-master-key-2026" \
+  --set secrets.masterEncryptionKey="$SYNTH_KEK" \
+  --set secrets.sessionSecret="kind-test-session-secret-0123456789abcdef0123456789abcdef" \
+  >"$RENDERED_OTEL_YAML"
+kubeconform -strict -summary "$RENDERED_OTEL_YAML"
+rm -f "$RENDERED_OTEL_YAML"
+klog "Phase 1 PASS: Helm security assertions and kubeconform -strict (default + opt-in OTLP NetworkPolicy) passed"
 
 # Ensure production distroless image is built and fresh.
 if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
