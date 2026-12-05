@@ -27,12 +27,13 @@ type InferenceMeta struct {
 
 // RequestIdentity holds tenant identity recorded by downstream auth middleware so
 // HTTPMiddleware (which wraps auth middleware) emits org_id, team_id, virtual_key_id,
-// and key_prefix on completed HTTP access logs.
+// key_prefix, and user_id on completed HTTP access logs.
 type RequestIdentity struct {
 	OrgID        string
 	TeamID       string
 	VirtualKeyID string
 	KeyPrefix    string
+	UserID       string
 }
 
 type inferenceMetaKey struct{}
@@ -195,7 +196,7 @@ func HTTPMiddleware(l *slog.Logger) func(http.Handler) http.Handler {
 				slog.Int("status", rec.statusCode),
 				slog.Float64("duration_ms", durMs),
 				slog.Int("bytes", rec.bytes),
-				slog.String("remote_ip", r.RemoteAddr),
+				slog.String("remote_ip", clientIPFromRemoteAddr(r.RemoteAddr)),
 			}
 
 			holder.mu.Lock()
@@ -223,8 +224,8 @@ func HTTPMiddleware(l *slog.Logger) func(http.Handler) http.Handler {
 				}
 			}
 
-			// Note: trace_id, span_id, request_id, org_id, team_id, virtual_key_id, and key_prefix
-			// are injected automatically by ContextHandler from ctx (including idHolder).
+			// Note: trace_id, span_id, request_id, org_id, team_id, virtual_key_id, key_prefix,
+			// and user_id are injected automatically by ContextHandler from ctx (including idHolder).
 
 			if isProbe {
 				httpLogger.DebugContext(ctx, "health probe", attrs...)
@@ -245,6 +246,17 @@ func HTTPMiddleware(l *slog.Logger) func(http.Handler) http.Handler {
 }
 
 const maxRequestIDLen = 128
+
+func clientIPFromRemoteAddr(remoteAddr string) string {
+	trimmed := strings.TrimSpace(remoteAddr)
+	if trimmed == "" {
+		return ""
+	}
+	if host, _, err := net.SplitHostPort(trimmed); err == nil {
+		return host
+	}
+	return trimmed
+}
 
 func sanitizeRequestID(raw string) string {
 	raw = strings.TrimSpace(raw)

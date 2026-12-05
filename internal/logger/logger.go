@@ -29,10 +29,23 @@ func RequestIDFromContext(ctx context.Context) string {
 
 // Config specifies the runtime configuration for the structured logging subsystem.
 type Config struct {
-	Level     string    `yaml:"level" json:"level"`           // "debug", "info", "warn", "error"
-	Format    string    `yaml:"format" json:"format"`         // "text" or "json"
-	AddSource bool      `yaml:"add_source" json:"add_source"` // include file:line in output
-	Output    io.Writer `yaml:"-" json:"-"`                   // custom writer, defaults to os.Stdout
+	Level       string    `yaml:"level" json:"level"`             // "debug", "info", "warn", "error"
+	Format      string    `yaml:"format" json:"format"`           // "text" or "json"
+	Environment string    `yaml:"environment" json:"environment"` // optional server environment (e.g. "production") for default format
+	AddSource   bool      `yaml:"add_source" json:"add_source"`   // include file:line in output
+	Output      io.Writer `yaml:"-" json:"-"`                     // custom writer, defaults to os.Stdout
+}
+
+// WithSkipOTLP marks ctx so log records are emitted only to the primary stdout/stderr
+// handler and skipped by the OTLP log bridge.
+func WithSkipOTLP(ctx context.Context) context.Context {
+	return observability.WithSkipOTLPLog(ctx)
+}
+
+// NewFilterHandler wraps an OTLP slog.Handler with minimum severity gating and optional
+// deterministic sampling for sub-WARN records.
+func NewFilterHandler(next slog.Handler, minLevel slog.Level, sampleRatio float64) slog.Handler {
+	return observability.NewLogFilterHandler(next, minLevel, sampleRatio)
 }
 
 // ContextHandler wraps an slog.Handler to automatically attach trace, request,
@@ -43,6 +56,7 @@ type ContextHandler struct {
 	slog.Handler
 	useGlobalOTLP bool
 	explicitOTLP  slog.Handler
+	scrubPrimary  bool
 	preAttrs      []slog.Attr
 	groups        []string
 }
@@ -51,6 +65,9 @@ type ContextHandler struct {
 func (h *ContextHandler) Enabled(ctx context.Context, level slog.Level) bool {
 	if h.Handler != nil && h.Handler.Enabled(ctx, level) {
 		return true
+	}
+	if observability.SkipOTLPLogFromContext(ctx) {
+		return false
 	}
 	if otlp := h.resolveOTLPHandler(); otlp != nil {
 		return otlp.Enabled(ctx, level)
@@ -74,78 +91,143 @@ func (h *ContextHandler) resolveOTLPHandler() slog.Handler {
 // Handle enriches r with trace, request, and identity context fields, scrubs secrets/PII,
 // and dispatches to stdout and (when configured) the OTLP log bridge.
 func (h *ContextHandler) Handle(ctx context.Context, r slog.Record) error {
-	var extraAttrs []slog.Attr
-	if ctx != nil {
-		// 1. W3C Distributed Tracing Attributes
-		tc := observability.TraceFromContext(ctx)
-		if tc.TraceID != "" {
-			extraAttrs = append(extraAttrs, slog.String("trace_id", tc.TraceID))
-		}
-		if tc.SpanID != "" {
-			extraAttrs = append(extraAttrs, slog.String("span_id", tc.SpanID))
-		}
-
-		// 2. Correlation Request ID
-		if reqID := RequestIDFromContext(ctx); reqID != "" {
-			extraAttrs = append(extraAttrs, slog.String("request_id", reqID))
-		}
-
-		// 3. Multi-Tenant Identity Context (direct context OR mutable middleware holder)
-		var orgID, teamID, vkID, keyPrefix string
-		if idCtx := auth.IdentityFromContext(ctx); idCtx != nil {
-			orgID = idCtx.OrgID
-			teamID = idCtx.TeamID
-			vkID = idCtx.VirtualKeyID
-			keyPrefix = idCtx.KeyPrefix
-		} else if idMeta, ok := requestIdentityFromContext(ctx); ok {
-			orgID = idMeta.OrgID
-			teamID = idMeta.TeamID
-			vkID = idMeta.VirtualKeyID
-			keyPrefix = idMeta.KeyPrefix
-		}
-		if orgID != "" {
-			extraAttrs = append(extraAttrs, slog.String("org_id", orgID))
-		}
-		if teamID != "" {
-			extraAttrs = append(extraAttrs, slog.String("team_id", teamID))
-		}
-		if vkID != "" {
-			extraAttrs = append(extraAttrs, slog.String("virtual_key_id", vkID))
-		}
-		if keyPrefix != "" {
-			extraAttrs = append(extraAttrs, slog.String("key_prefix", keyPrefix))
-		}
-	}
-
-	// Build scrubbed record for primary handler (stdout) + optional OTLP handler.
-	primaryRec := r.Clone()
-	primaryRec.Message = ScrubSecrets(primaryRec.Message)
-	if len(extraAttrs) > 0 {
-		primaryRec.AddAttrs(extraAttrs...)
-	}
+	extraAttrs := extractContextAttrs(ctx)
+	primaryRec := h.buildPrimaryRecord(r, extraAttrs)
 
 	var firstErr error
 	if h.Handler != nil && h.Handler.Enabled(ctx, primaryRec.Level) {
 		firstErr = h.Handler.Handle(ctx, primaryRec)
 	}
 
-	if otlp := h.resolveOTLPHandler(); otlp != nil && otlp.Enabled(ctx, primaryRec.Level) {
-		otlpRec := slog.NewRecord(primaryRec.Time, primaryRec.Level, primaryRec.Message, primaryRec.PC)
-		for _, a := range h.preAttrs {
-			otlpRec.AddAttrs(scrubAttr(h.groups, a))
-		}
-		r.Attrs(func(a slog.Attr) bool {
-			otlpRec.AddAttrs(scrubAttr(h.groups, a))
-			return true
-		})
-		for _, a := range extraAttrs {
-			otlpRec.AddAttrs(scrubAttr(nil, a))
-		}
-		if err := otlp.Handle(ctx, otlpRec); err != nil && firstErr == nil {
-			firstErr = err
+	if !observability.SkipOTLPLogFromContext(ctx) {
+		if otlp := h.resolveOTLPHandler(); otlp != nil && otlp.Enabled(ctx, primaryRec.Level) {
+			if err := h.emitOTLP(ctx, otlp, r, primaryRec.Message, extraAttrs); err != nil && firstErr == nil {
+				firstErr = err
+			}
 		}
 	}
 	return firstErr
+}
+
+func (h *ContextHandler) buildPrimaryRecord(r slog.Record, extraAttrs []slog.Attr) slog.Record {
+	msg := ScrubSecrets(r.Message)
+	if !h.scrubPrimary {
+		rec := r.Clone()
+		rec.Message = msg
+		if len(extraAttrs) > 0 {
+			rec.AddAttrs(extraAttrs...)
+		}
+		return rec
+	}
+	rec := slog.NewRecord(r.Time, r.Level, msg, r.PC)
+	r.Attrs(func(a slog.Attr) bool {
+		rec.AddAttrs(scrubAttr(h.groups, a))
+		return true
+	})
+	for _, a := range extraAttrs {
+		rec.AddAttrs(scrubAttr(nil, a))
+	}
+	return rec
+}
+
+func (h *ContextHandler) emitOTLP(
+	ctx context.Context,
+	otlp slog.Handler,
+	r slog.Record,
+	scrubbedMsg string,
+	extraAttrs []slog.Attr,
+) error {
+	otlpRec := slog.NewRecord(r.Time, r.Level, scrubbedMsg, r.PC)
+	for _, a := range h.preAttrs {
+		otlpRec.AddAttrs(a)
+	}
+	if len(h.groups) == 0 {
+		r.Attrs(func(a slog.Attr) bool {
+			otlpRec.AddAttrs(scrubAttr(nil, a))
+			return true
+		})
+	} else {
+		var grouped []slog.Attr
+		r.Attrs(func(a slog.Attr) bool {
+			grouped = append(grouped, scrubAttr(h.groups, a))
+			return true
+		})
+		if len(grouped) > 0 {
+			otlpRec.AddAttrs(wrapInGroups(h.groups, grouped))
+		}
+	}
+	for _, a := range extraAttrs {
+		otlpRec.AddAttrs(scrubAttr(nil, a))
+	}
+	return otlp.Handle(ctx, otlpRec)
+}
+
+func extractContextAttrs(ctx context.Context) []slog.Attr {
+	if ctx == nil {
+		return nil
+	}
+	var extraAttrs []slog.Attr
+	tc := observability.TraceFromContext(ctx)
+	if tc.TraceID != "" {
+		extraAttrs = append(extraAttrs, slog.String("trace_id", tc.TraceID))
+	}
+	if tc.SpanID != "" {
+		extraAttrs = append(extraAttrs, slog.String("span_id", tc.SpanID))
+	}
+	if reqID := RequestIDFromContext(ctx); reqID != "" {
+		extraAttrs = append(extraAttrs, slog.String("request_id", reqID))
+	}
+	return appendIdentityAttrs(ctx, extraAttrs)
+}
+
+func appendIdentityAttrs(ctx context.Context, attrs []slog.Attr) []slog.Attr {
+	var id RequestIdentity
+	switch {
+	case auth.IdentityFromContext(ctx) != nil:
+		idCtx := auth.IdentityFromContext(ctx)
+		id = RequestIdentity{
+			OrgID:        idCtx.OrgID,
+			TeamID:       idCtx.TeamID,
+			VirtualKeyID: idCtx.VirtualKeyID,
+			KeyPrefix:    idCtx.KeyPrefix,
+			UserID:       idCtx.UserID,
+		}
+	case auth.OperatorFromContext(ctx) != nil:
+		op := auth.OperatorFromContext(ctx)
+		id = RequestIdentity{
+			OrgID:  op.OrgID,
+			TeamID: op.TeamID,
+			UserID: op.ActorID,
+		}
+	default:
+		if idMeta, ok := requestIdentityFromContext(ctx); ok {
+			id = idMeta
+		}
+	}
+	if id.OrgID != "" {
+		attrs = append(attrs, slog.String("org_id", id.OrgID))
+	}
+	if id.TeamID != "" {
+		attrs = append(attrs, slog.String("team_id", id.TeamID))
+	}
+	if id.VirtualKeyID != "" {
+		attrs = append(attrs, slog.String("virtual_key_id", id.VirtualKeyID))
+	}
+	if id.KeyPrefix != "" {
+		attrs = append(attrs, slog.String("key_prefix", id.KeyPrefix))
+	}
+	if id.UserID != "" {
+		attrs = append(attrs, slog.String("user_id", id.UserID))
+	}
+	return attrs
+}
+
+func wrapInGroups(groups []string, attrs []slog.Attr) slog.Attr {
+	cur := slog.Attr{Key: groups[len(groups)-1], Value: slog.GroupValue(attrs...)}
+	for i := len(groups) - 2; i >= 0; i-- {
+		cur = slog.Attr{Key: groups[i], Value: slog.GroupValue(cur)}
+	}
+	return cur
 }
 
 // WithAttrs returns a new ContextHandler wrapping the underlying handler with attrs.
@@ -156,7 +238,11 @@ func (h *ContextHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
 	}
 	combined := make([]slog.Attr, 0, len(h.preAttrs)+len(scrubbed))
 	combined = append(combined, h.preAttrs...)
-	combined = append(combined, scrubbed...)
+	if len(h.groups) > 0 && len(scrubbed) > 0 {
+		combined = append(combined, wrapInGroups(h.groups, scrubbed))
+	} else {
+		combined = append(combined, scrubbed...)
+	}
 	var nextBase slog.Handler
 	if h.Handler != nil {
 		nextBase = h.Handler.WithAttrs(scrubbed)
@@ -165,6 +251,7 @@ func (h *ContextHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
 		Handler:       nextBase,
 		useGlobalOTLP: h.useGlobalOTLP,
 		explicitOTLP:  h.explicitOTLP,
+		scrubPrimary:  h.scrubPrimary,
 		preAttrs:      combined,
 		groups:        h.groups,
 	}
@@ -184,6 +271,7 @@ func (h *ContextHandler) WithGroup(name string) slog.Handler {
 		Handler:       nextBase,
 		useGlobalOTLP: h.useGlobalOTLP,
 		explicitOTLP:  h.explicitOTLP,
+		scrubPrimary:  h.scrubPrimary,
 		preAttrs:      h.preAttrs,
 		groups:        nextGroups,
 	}
@@ -227,6 +315,28 @@ func NewWithOTLPHandler(cfg Config, otlpHandler slog.Handler) *slog.Logger {
 	return newLogger(cfg, false, otlpHandler)
 }
 
+// NewWithHandler wraps an arbitrary caller-supplied slog.Handler with GoRoute's
+// ContextHandler (context enrichment, mandatory secret/PII scrubbing on primary and OTLP
+// records, and global OTLP fan-out when enabled). If h is already a *ContextHandler, it is
+// reused without double-wrapping.
+func NewWithHandler(h slog.Handler) *slog.Logger {
+	if h == nil {
+		return Init(Config{})
+	}
+	if ch, ok := h.(*ContextHandler); ok {
+		cp := *ch
+		if cp.explicitOTLP == nil {
+			cp.useGlobalOTLP = true
+		}
+		return slog.New(&cp)
+	}
+	return slog.New(&ContextHandler{
+		Handler:       h,
+		useGlobalOTLP: true,
+		scrubPrimary:  true,
+	})
+}
+
 func newLogger(cfg Config, useGlobalOTLP bool, explicitOTLP slog.Handler) *slog.Logger {
 	out := cfg.Output
 	if out == nil {
@@ -243,7 +353,10 @@ func newLogger(cfg Config, useGlobalOTLP bool, explicitOTLP slog.Handler) *slog.
 	var baseHandler slog.Handler
 	format := strings.ToLower(strings.TrimSpace(cfg.Format))
 
-	env := strings.ToLower(strings.TrimSpace(os.Getenv("GATEWAY_ENV")))
+	env := strings.ToLower(strings.TrimSpace(cfg.Environment))
+	if env == "" {
+		env = strings.ToLower(strings.TrimSpace(os.Getenv("GATEWAY_ENV")))
+	}
 	if env == "" {
 		env = strings.ToLower(strings.TrimSpace(os.Getenv("ENV")))
 	}
