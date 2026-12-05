@@ -256,18 +256,23 @@ func TestRestrictedKey_ModelAuthorization(t *testing.T) {
 		var batchObj domain.CanonicalBatch
 		_ = json.Unmarshal(batchRec.Body.Bytes(), &batchObj)
 
-		// Wait briefly for async batch worker
-		time.Sleep(100 * time.Millisecond)
-
-		// Retrieve batch
-		getReq, _ := http.NewRequest(http.MethodGet, "/v1/batches/"+batchObj.ID, nil)
-		getReq.Header.Set("Authorization", "Bearer "+issuedKey.RawKey)
-		getRec := httptest.NewRecorder()
-		handler.ServeHTTP(getRec, getReq)
-		require.Equal(t, http.StatusOK, getRec.Code)
-
+		// Poll until async batch worker completes instead of relying on a fixed sleep.
 		var finalBatch domain.CanonicalBatch
-		_ = json.Unmarshal(getRec.Body.Bytes(), &finalBatch)
+		require.Eventually(t, func() bool {
+			getReq, _ := http.NewRequest(http.MethodGet, "/v1/batches/"+batchObj.ID, nil)
+			getReq.Header.Set("Authorization", "Bearer "+issuedKey.RawKey)
+			getRec := httptest.NewRecorder()
+			handler.ServeHTTP(getRec, getReq)
+			if getRec.Code != http.StatusOK {
+				return false
+			}
+			var candidate domain.CanonicalBatch
+			if err := json.Unmarshal(getRec.Body.Bytes(), &candidate); err != nil {
+				return false
+			}
+			finalBatch = candidate
+			return candidate.Status == "completed"
+		}, 5*time.Second, 25*time.Millisecond, "batch %s did not reach completed state", batchObj.ID)
 		assert.Equal(t, "completed", finalBatch.Status)
 		assert.Equal(t, 2, finalBatch.RequestCounts.Total)
 		assert.Equal(t, 1, finalBatch.RequestCounts.Completed)

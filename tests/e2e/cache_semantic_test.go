@@ -22,13 +22,7 @@ import (
 
 func liveRedisAddr(t *testing.T) string {
 	t.Helper()
-	if addr := strings.TrimSpace(os.Getenv("GATEWAY_TEST_REDIS_ADDR")); addr != "" {
-		return addr
-	}
-	if addr := strings.TrimSpace(os.Getenv("GATEWAY_REDIS_ADDR")); addr != "" {
-		return addr
-	}
-	return "localhost:6379"
+	return liveE2ERedisAddr()
 }
 
 func connectLiveRedis8(t *testing.T, requireSearch bool) *storage.RedisFabric {
@@ -41,15 +35,12 @@ func connectLiveRedis8(t *testing.T, requireSearch bool) *storage.RedisFabric {
 		if fabric.Client() != nil {
 			_ = fabric.Client().Close()
 		}
-		if os.Getenv("GATEWAY_REQUIRE_LIVE_DEPS") == "1" {
-			t.Fatalf("GATEWAY_REQUIRE_LIVE_DEPS=1 set, cannot connect to Redis at %s: %v", addr, err)
-		}
-		t.Skipf("skipping live Redis test (cannot reach %s): %v", addr, err)
+		requireOrSkipLiveDep(t, "Redis at "+addr, err)
 	}
 	if requireSearch {
 		if _, err := fabric.Client().Do(ctx, "FT._LIST").Result(); err != nil {
 			_ = fabric.Client().Close()
-			if os.Getenv("GATEWAY_REQUIRE_LIVE_DEPS") == "1" {
+			if requireLiveDeps() {
 				t.Fatalf("Redis at %s lacks RediSearch (upgrade to redis:8-alpine): %v", addr, err)
 			}
 			t.Skipf("skipping live RediSearch test (Redis at %s lacks FT._LIST): %v", addr, err)

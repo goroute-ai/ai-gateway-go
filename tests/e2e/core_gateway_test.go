@@ -36,20 +36,17 @@ func setupLiveGateway(t *testing.T) (*httptest.Server, *server.GatewayServer, *s
 	t.Helper()
 	ctx := context.Background()
 
-	pgDSN := getEnvOrDefault("GATEWAY_POSTGRES_DSN", "postgres://gateway:gateway@localhost:5432/aigateway?sslmode=disable")
-	redisAddr := getEnvOrDefault("GATEWAY_REDIS_ADDR", "localhost:6379")
+	pgDSN := liveE2EPostgresDSN()
+	redisAddr := liveE2ERedisAddr()
 
 	// 1. PostgreSQL Pool
 	pool, err := storage.NewPostgresPool(ctx, pgDSN)
 	if err != nil {
-		if os.Getenv("GATEWAY_REQUIRE_LIVE_DEPS") == "1" {
-			t.Fatalf("GATEWAY_REQUIRE_LIVE_DEPS=1 set, cannot connect to PostgreSQL: %v", err)
-		}
-		t.Skipf("skipping live test: cannot connect to PostgreSQL: %v", err)
+		requireOrSkipLiveDep(t, "PostgreSQL", err)
 	}
 
 	// Apply migrations
-	if err := storage.RunMigrationsDir(ctx, pool, "../../migrations"); err != nil {
+	if err := ensureE2EMigrations(ctx, pool); err != nil {
 		pool.Close()
 		t.Fatalf("run migrations: %v", err)
 	}
@@ -66,10 +63,7 @@ func setupLiveGateway(t *testing.T) (*httptest.Server, *server.GatewayServer, *s
 		return rdb.Ping(ctx).Result()
 	}); err != nil {
 		pool.Close()
-		if os.Getenv("GATEWAY_REQUIRE_LIVE_DEPS") == "1" {
-			t.Fatalf("GATEWAY_REQUIRE_LIVE_DEPS=1 set, cannot ping Redis: %v", err)
-		}
-		t.Skipf("skipping live test: cannot ping Redis: %v", err)
+		requireOrSkipLiveDep(t, "Redis", err)
 	}
 
 	// 3. Configuration with Permissive Network for Loopback/Local Containers

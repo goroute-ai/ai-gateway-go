@@ -43,8 +43,8 @@ func (r *benchmarkRoutingRepo) ListDeploymentsByGroup(ctx context.Context, group
 
 func setupRoutingBenchmarkFixture(t *testing.T, ctx context.Context) (*pgxpool.Pool, *storage.PostgresRepository, *domain.Organization, []*domain.ModelGroup) {
 	t.Helper()
-	pgDSN := getEnvOrDefault("GATEWAY_POSTGRES_DSN", "postgres://gateway:gateway@localhost:5432/aigateway?sslmode=disable")
-	redisAddr := getEnvOrDefault("GATEWAY_REDIS_ADDR", "localhost:6379")
+	pgDSN := liveE2EPostgresDSN()
+	redisAddr := liveE2ERedisAddr()
 
 	pool, err := storage.NewPostgresPool(ctx, pgDSN)
 	if err != nil {

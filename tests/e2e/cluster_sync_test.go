@@ -25,17 +25,17 @@ func setupDualNodeCluster(t *testing.T) (*httptest.Server, *httptest.Server, *se
 	t.Helper()
 	ctx := context.Background()
 
-	pgDSN := getEnvOrDefault("GATEWAY_POSTGRES_DSN", "postgres://gateway:gateway@localhost:5432/aigateway?sslmode=disable")
-	redisAddr := getEnvOrDefault("GATEWAY_REDIS_ADDR", "localhost:6379")
+	pgDSN := liveE2EPostgresDSN()
+	redisAddr := liveE2ERedisAddr()
 
 	// 1. Independent PostgreSQL pools
 	pool, err := storage.NewPostgresPool(ctx, pgDSN)
 	if err != nil {
-		t.Skipf("skipping dual-node test: cannot connect to PostgreSQL: %v", err)
+		requireOrSkipLiveDep(t, "PostgreSQL", err)
 	}
 
 	t.Cleanup(pool.Close)
-	if err := storage.RunMigrationsDir(ctx, pool, "../../migrations"); err != nil {
+	if err := ensureE2EMigrations(ctx, pool); err != nil {
 		t.Fatalf("migrate PostgreSQL: %v", err)
 	}
 	pool2, err := storage.NewPostgresPool(ctx, pgDSN)
@@ -60,7 +60,7 @@ func setupDualNodeCluster(t *testing.T) (*httptest.Server, *httptest.Server, *se
 		return rdb.Ping(ctx).Result()
 	}); err != nil {
 		pool.Close()
-		t.Skipf("skipping dual-node test: cannot ping Redis: %v", err)
+		requireOrSkipLiveDep(t, "Redis", err)
 	}
 
 	// 3. Node 1 Configuration

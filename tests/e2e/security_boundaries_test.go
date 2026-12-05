@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"testing"
 	"time"
 
@@ -132,16 +131,13 @@ func TestSecurity_SSRFPolicyAndCrossTenantRBACIsolation(t *testing.T) {
 func TestSecurity_FileUploadQuotaEnforcement(t *testing.T) {
 	t.Setenv("GOROUTE_FILES_DIR", t.TempDir())
 	ctx := context.Background()
-	pgDSN := getEnvOrDefault("GATEWAY_POSTGRES_DSN", "postgres://gateway:gateway@localhost:15432/aigateway_test?sslmode=disable")
+	pgDSN := liveE2EPostgresDSN()
 	pool, err := storage.NewPostgresPool(ctx, pgDSN)
 	if err != nil {
-		if os.Getenv("GATEWAY_REQUIRE_LIVE_DEPS") == "1" {
-			t.Fatalf("GATEWAY_REQUIRE_LIVE_DEPS=1 set, cannot connect to PostgreSQL: %v", err)
-		}
-		t.Skipf("skipping live test: cannot connect to PostgreSQL: %v", err)
+		requireOrSkipLiveDep(t, "PostgreSQL", err)
 	}
 	defer pool.Close()
-	if err := storage.RunMigrationsDir(ctx, pool, "../../migrations"); err != nil {
+	if err := ensureE2EMigrations(ctx, pool); err != nil {
 		t.Fatalf("run migrations: %v", err)
 	}
 	pgRepo, err := storage.NewPostgresRepository(ctx, pool)
