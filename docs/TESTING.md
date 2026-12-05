@@ -52,27 +52,20 @@ go test -race -count=1 ./internal/... ./pkg/... ./cmd/... ./tests/guardrails/...
 ```
 
 ### Live PostgreSQL 16 + Redis 8 Strict Suites
-`make test-postgres` and `make test-e2e-strict` set `GATEWAY_REQUIRE_LIVE_DEPS=1` so zero tests are allowed to skip due to missing Postgres/Redis:
+`make test-postgres`, `make test-e2e-strict`, and `make test-ui-e2e` run through [`scripts/with-live-deps.sh`](../scripts/with-live-deps.sh), which sets `GATEWAY_REQUIRE_LIVE_DEPS=1` (zero live-dependency skips allowed) and handles container lifecycle automatically:
+
+- **One-command cold start:** If PostgreSQL (`localhost:15432`) or Redis (`localhost:16379`) is not running and no explicit `GATEWAY_POSTGRES_DSN`/`GATEWAY_REDIS_ADDR` was supplied, `scripts/with-live-deps.sh` automatically boots `deployments/docker-compose.test.yml` (`up -d --wait`) and tears down only the services it started on exit (set `GATEWAY_KEEP_LIVE_DEPS=1` to keep them running, or `GATEWAY_AUTO_LIVE_DEPS=0` to disable auto-provisioning).
+- **Pre-started stack / CI reuse:** If you start containers manually with `make test-live-up` (for faster iterative reruns) or supply explicit `GATEWAY_POSTGRES_DSN`/`GATEWAY_REDIS_ADDR` (such as GitHub Actions `services:` containers on `:5432`/`:6379`), `scripts/with-live-deps.sh` verifies readiness and reuses them without touching Docker.
 
 ```bash
-# 1. Start isolated Postgres 16 (localhost:15432) and Redis 8 (localhost:16379)
-make test-live-up
-
-# 2. Verify all 56 forward migrations (0001..0057; prefix 0009 unused; 0002 is up-only legacy), preflight checks, and Pg repositories
+# Direct one-command execution (auto-starts & tears down Postgres 16 + Redis 8 if not already up):
 make test-postgres
-
-# 3. Run full dual-node cluster E2E suite under -race:
-#    - tests/e2e/auth_federation_test.go
-#    - tests/e2e/identity_lifecycle_scim_test.go
-#    - tests/e2e/operator_sso_iam_test.go
-#    - tests/e2e/quota_engine_budget_test.go
-#    - tests/e2e/quota_scopes_priority_test.go
-#    - tests/e2e/rolling_budget_recovery_test.go
-#    - tests/e2e/intelligent_routing_cluster_test.go
-#    - agentic_protocols_test.go, security_boundaries_test.go, fault_tolerance_test.go, etc.
 make test-e2e-strict
 
-# 4. Tear down ephemeral DB containers & volumes
+# Or keep the stack running across multiple iterative runs:
+make test-live-up
+make test-postgres
+make test-e2e-strict
 make test-live-down
 ```
 
@@ -83,9 +76,8 @@ make test-live-down
 Playwright dependencies and specs live strictly isolated in [`tests/ui-e2e/`](../tests/ui-e2e) so [`web/`](../web) and its `700 KB` raw (`185 KB` gzipped) embedded bundle remain untouched:
 
 ```bash
-make test-live-up
+# Auto-starts & cleans up ephemeral Postgres 16 + Redis 8 (or reuses an active `make test-live-up` stack):
 make test-ui-e2e
-make test-live-down
 ```
 
 [`tests/ui-e2e/run_ui_e2e.sh`](../tests/ui-e2e/run_ui_e2e.sh) builds the real gateway binary, launches a local mock OIDC IdP server (`mock_idp.mjs`), executes migrations, boots the gateway on `http://localhost:<PORT>`, and drives Chromium across [`operator_ui.spec.mjs`](../tests/ui-e2e/operator_ui.spec.mjs):
