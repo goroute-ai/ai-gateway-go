@@ -3045,30 +3045,7 @@ func sanitizeRuntimeConfig(cfg *config.Config) map[string]any {
 			"format":     cfg.Logging.Format,
 			"add_source": cfg.Logging.AddSource,
 		},
-		"otel": map[string]any{
-			"enabled":                cfg.OTel.Enabled,
-			"endpoint":               redactURLPassword(cfg.OTel.Endpoint),
-			"service_name":           cfg.OTel.ServiceName,
-			"service_version":        cfg.OTel.ServiceVersion,
-			"deployment_environment": cfg.OTel.DeploymentEnvironment,
-			"headers":                redactHeaders(cfg.OTel.Headers),
-			"traces": map[string]any{
-				"enabled":         cfg.OTel.TracesEnabled(),
-				"endpoint":        redactURLPassword(cfg.OTel.Traces.Endpoint),
-				"sampler":         cfg.OTel.Traces.Sampler,
-				"sampler_arg":     cfg.OTel.Traces.SamplerArg,
-				"capture_content": cfg.OTel.Traces.CaptureContent,
-			},
-			"metrics": map[string]any{
-				"enabled":         cfg.OTel.MetricsEnabled(),
-				"endpoint":        redactURLPassword(cfg.OTel.Metrics.Endpoint),
-				"export_interval": cfg.OTel.Metrics.ExportInterval.String(),
-			},
-			"logs": map[string]any{
-				"enabled":  cfg.OTel.LogsEnabled(),
-				"endpoint": redactURLPassword(cfg.OTel.Logs.Endpoint),
-			},
-		},
+		"otel": buildRedactedOTelAdminConfig(cfg.OTel),
 		"health": map[string]any{
 			"probe_enabled":  cfg.Health.IsProbeEnabled(),
 			"probe_interval": cfg.Health.ProbeInterval.String(),
@@ -3349,5 +3326,63 @@ func sanitizeRuntimeConfig(cfg *config.Config) map[string]any {
 			"max_idle_conns_per_host": cfg.Providers.MaxIdleConnsPerHost,
 		},
 		"model_list": modelList,
+	}
+}
+
+func buildRedactedOTelAdminConfig(otelCfg config.OTelConfig) map[string]any {
+	const keyTimeout = "timeout"
+	traces := buildRedactedOTelSignalConfig(
+		otelCfg.TracesEnabled(),
+		otelCfg.Traces.Endpoint,
+		otelCfg.Traces.Headers,
+		otelCfg.ResolvedTimeout(otelCfg.Traces.Timeout).String(),
+		otelCfg.ResolvedCompression(otelCfg.Traces.Compression),
+	)
+	traces["sampler"] = otelCfg.Traces.Sampler
+	traces["sampler_arg"] = otelCfg.Traces.SamplerArg
+	traces["capture_content"] = otelCfg.Traces.CaptureContent
+
+	metrics := buildRedactedOTelSignalConfig(
+		otelCfg.MetricsEnabled(),
+		otelCfg.Metrics.Endpoint,
+		otelCfg.Metrics.Headers,
+		otelCfg.ResolvedTimeout(otelCfg.Metrics.Timeout).String(),
+		otelCfg.ResolvedCompression(otelCfg.Metrics.Compression),
+	)
+	metrics["export_interval"] = otelCfg.Metrics.ExportInterval.String()
+
+	logs := buildRedactedOTelSignalConfig(
+		otelCfg.LogsEnabled(),
+		otelCfg.Logs.Endpoint,
+		otelCfg.Logs.Headers,
+		otelCfg.ResolvedTimeout(otelCfg.Logs.Timeout).String(),
+		otelCfg.ResolvedCompression(otelCfg.Logs.Compression),
+	)
+	logs["min_level"] = otelCfg.ResolvedLogsMinLevel()
+	logs["sample_ratio"] = otelCfg.ResolvedLogsSampleRatio()
+
+	return map[string]any{
+		"enabled":                otelCfg.Enabled,
+		"endpoint":               redactURLPassword(otelCfg.Endpoint),
+		"protocol":               otelCfg.Protocol,
+		keyTimeout:               otelCfg.ResolvedTimeout(0).String(),
+		"compression":            otelCfg.ResolvedCompression(""),
+		"service_name":           otelCfg.ServiceName,
+		"service_version":        otelCfg.ServiceVersion,
+		"deployment_environment": otelCfg.DeploymentEnvironment,
+		"headers":                redactHeaders(otelCfg.Headers),
+		"traces":                 traces,
+		"metrics":                metrics,
+		"logs":                   logs,
+	}
+}
+
+func buildRedactedOTelSignalConfig(enabled bool, endpoint string, headers map[string]string, timeout, compression string) map[string]any {
+	return map[string]any{
+		"enabled":     enabled,
+		"endpoint":    redactURLPassword(endpoint),
+		"headers":     redactHeaders(headers),
+		"timeout":     timeout,
+		"compression": compression,
 	}
 }
