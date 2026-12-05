@@ -95,7 +95,26 @@ migration:
 ```
 
 Use `gateway migrate --dry-run` to verify checksums and pending migrations
-without applying them.
+without applying them. Because the migration Job executes as a Helm
+`pre-install,pre-upgrade` hook referencing `goroute.secretName`, fresh
+`helm install` runs with `migration.enabled: true` require a pre-provisioned
+Secret via `secrets.existingSecret` (with `secrets.create: false`).
+
+## Monitoring & Alerting
+
+Reference Prometheus recording and alerting rules live in
+[`deployments/monitoring/prometheus-alerts.yaml`](../deployments/monitoring/prometheus-alerts.yaml).
+They include multi-window 99.9% availability SLO burn-rate alerts (`14.4x`
+critical fast burn, `6x` warning slow burn) plus data-plane health alerts for
+high error rate, p99 latency, FinOps spend outbox dead-letter quarantine, quota
+recovery failures, Redis routing-signal degradation, and credential vault
+decryption failures.
+
+Validate and unit-test the rules with `promtool`:
+
+```bash
+make test-verify-slo
+```
 
 ## Raw Kubernetes Manifests
 
