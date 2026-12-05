@@ -266,7 +266,7 @@ func main() {
 		w.Header().Set("Cache-Control", "no-cache")
 		w.WriteHeader(http.StatusOK)
 		flusher, _ := w.(http.Flusher)
-		for i := 0; i < 24; i++ {
+		for i := range 24 {
 			select {
 			case <-r.Context().Done():
 				return

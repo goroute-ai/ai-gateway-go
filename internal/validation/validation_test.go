@@ -2,6 +2,8 @@ package validation
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"testing"
 
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
@@ -418,8 +420,8 @@ func TestValidatorResponseFormat(t *testing.T) {
 		{Type: "json_schema"},
 	} {
 		err := v.ValidateChatRequest(context.Background(), "", baseReq(invalid), 10)
-		gwErr, ok := err.(*domain.GatewayError)
-		if !ok || gwErr.StatusCode != 400 || gwErr.Code != "invalid_response_format" {
+		var gwErr *domain.GatewayError
+		if !errors.As(err, &gwErr) || gwErr.StatusCode != http.StatusBadRequest || gwErr.Code != "invalid_response_format" {
 			t.Errorf("expected 400 invalid_response_format for %+v, got: %+v", invalid, err)
 		}
 	}
