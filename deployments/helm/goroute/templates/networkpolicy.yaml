@@ -64,4 +64,13 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
     {{- end }}
+    {{- if gt (int (.Values.networkPolicy.egressPorts.otel | default 0)) 0 }}
+    - ports:
+        - protocol: TCP
+          port: {{ .Values.networkPolicy.egressPorts.otel }}
+      {{- with .Values.networkPolicy.egress.otel.to }}
+      to:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    {{- end }}
 {{- end }}

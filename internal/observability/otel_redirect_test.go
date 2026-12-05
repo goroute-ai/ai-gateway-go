@@ -41,7 +41,7 @@ func TestOTLPExporters_DoNotFollowRedirects(t *testing.T) {
 		Headers:  map[string]string{"Authorization": "Bearer synthetic-otlp-token"},
 		Traces:   config.OTelTracesConfig{Enabled: &enabled},
 		Metrics:  config.OTelMetricsConfig{Enabled: &enabled, ExportInterval: 10 * time.Second},
-		Logs:     config.OTelLogsConfig{Enabled: true},
+		Logs:     config.OTelLogsConfig{Enabled: &enabled},
 	}, pol, RuntimeOptions{})
 	if err != nil {
 		t.Fatalf("NewTelemetryRuntime: %v", err)

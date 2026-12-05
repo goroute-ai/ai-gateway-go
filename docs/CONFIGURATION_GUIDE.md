@@ -846,22 +846,36 @@ Validates parameters (`temperature` in `[0, 2]`, `top_p` in `[0, 1]`), model cap
 | `model_list[].model_params.max_parallel_requests` | — | `0` | Distributed per-deployment concurrent in-flight request limit (`0` = unlimited). |
 | `model_list[].model_params.headers` | — | `{}` | Custom HTTP headers forwarded to the upstream model provider. |
 | `server.file_storage_dir` (alias note) | `GATEWAY_FILE_STORAGE_DIR` / `GOROUTE_FILES_DIR` | `os.TempDir()/goroute-files` | Stateful tenant file and batch JSONL storage directory (see `server.file_storage_dir` above; mount a shared RWX PVC across replicas in HA). |
-| `otel.enabled` | `GATEWAY_OTEL_ENABLED` | `false` | Master switch for OpenTelemetry OTLP/HTTP telemetry export (traces & metrics default on when enabled; logs opt-in). |
-| `otel.service_name` | `GATEWAY_OTEL_SERVICE_NAME` / `OTEL_SERVICE_NAME` | `"ai-gateway-go"` | OTel `service.name` resource attribute. |
+| `otel.enabled` | `GATEWAY_OTEL_ENABLED` (`OTEL_SDK_DISABLED=true` overrides) | `false` | Master switch for OpenTelemetry OTLP/HTTP telemetry export (traces, metrics, and filtered logs default on when enabled; legacy `tracing:` alias keeps logs off unless opted in). |
+| `otel.protocol` | `GATEWAY_OTEL_PROTOCOL` / `OTEL_EXPORTER_OTLP_PROTOCOL` | `"http/protobuf"` | OTLP transport protocol (`http/protobuf` only; `grpc` is rejected clearly at startup). |
+| `otel.timeout` | `GATEWAY_OTEL_TIMEOUT` / `OTEL_EXPORTER_OTLP_TIMEOUT` | `10s` | Per-export HTTP timeout enforced directly on the SSRF-protected transport (`OTEL_EXPORTER_OTLP_TIMEOUT` in ms; per-signal `*_TIMEOUT` overrides supported). |
+| `otel.compression` | `GATEWAY_OTEL_COMPRESSION` / `OTEL_EXPORTER_OTLP_COMPRESSION` | `""` | Optional OTLP/HTTP payload compression (`"gzip"` or `"none"`; per-signal `*_COMPRESSION` overrides supported). |
+| `otel.service_name` | `GATEWAY_OTEL_SERVICE_NAME` / `OTEL_SERVICE_NAME` | `"ai-gateway-go"` | OTel `service.name` resource attribute (additional attributes supported via `OTEL_RESOURCE_ATTRIBUTES`). |
 | `otel.service_version` | `GATEWAY_OTEL_SERVICE_VERSION` / `OTEL_SERVICE_VERSION` | build version | OTel `service.version` resource attribute (defaults to binary version). |
 | `otel.deployment_environment` | `GATEWAY_OTEL_DEPLOYMENT_ENVIRONMENT` | `server.environment` | OTel `deployment.environment.name` resource attribute. |
 | `otel.endpoint` | `GATEWAY_OTEL_ENDPOINT` / `OTEL_EXPORTER_OTLP_ENDPOINT` | `""` | Base OTLP/HTTP collector endpoint (signals append `/v1/traces`, `/v1/metrics`, `/v1/logs`; SSRF-validated). |
-| `otel.headers` | `GATEWAY_OTEL_HEADERS` / `OTEL_EXPORTER_OTLP_HEADERS` | `{}` | Collector HTTP auth headers (`os.environ/VAR` supported; fails closed if unresolved; redacted in `/admin/v1/config`). |
-| `otel.traces.enabled` | `GATEWAY_OTEL_TRACES_ENABLED` | `true` (when `otel.enabled`) | Enables OTLP/HTTP trace export (`otlptracehttp`). |
+| `otel.headers` | `GATEWAY_OTEL_HEADERS` / `OTEL_EXPORTER_OTLP_HEADERS` | `{}` | Collector HTTP auth headers (`os.environ/VAR` supported; RFC 3986 percent-decoded per OTel spec; per-signal `OTEL_EXPORTER_OTLP_{TRACES,METRICS,LOGS}_HEADERS` supported; fails closed if unresolved; redacted in `/admin/v1/config`). |
+| `otel.traces.enabled` | `GATEWAY_OTEL_TRACES_ENABLED` / `OTEL_TRACES_EXPORTER` | `true` (when `otel.enabled`) | Enables OTLP/HTTP trace export (`otlptracehttp`; `OTEL_TRACES_EXPORTER=none` disables). |
 | `otel.traces.endpoint` | `GATEWAY_OTEL_TRACES_ENDPOINT` / `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | `""` | Optional traces-specific OTLP/HTTP endpoint override. |
+| `otel.traces.headers` | `OTEL_EXPORTER_OTLP_TRACES_HEADERS` | `{}` | Optional traces-specific HTTP headers (override base `otel.headers`; `os.environ/VAR` fail-closed; redacted in `/admin/v1/config`). |
+| `otel.traces.timeout` | `OTEL_EXPORTER_OTLP_TRACES_TIMEOUT` | `otel.timeout` | Optional traces-specific export timeout override (`ms` in env or Go duration in YAML). |
+| `otel.traces.compression` | `OTEL_EXPORTER_OTLP_TRACES_COMPRESSION` | `otel.compression` | Optional traces-specific payload compression (`"gzip"` or `"none"`). |
 | `otel.traces.sampler` | `GATEWAY_OTEL_TRACES_SAMPLER` / `OTEL_TRACES_SAMPLER` | `"parentbased_always_on"` | OTel trace sampler (`always_on`, `always_off`, `traceidratio`, `parentbased_*`). |
 | `otel.traces.sampler_arg` | `GATEWAY_OTEL_TRACES_SAMPLER_ARG` / `OTEL_TRACES_SAMPLER_ARG` | `1.0` | Sampling ratio (`0.0`–`1.0`) for ratio-based samplers. |
 | `otel.traces.capture_content` | `GATEWAY_OTEL_TRACES_CAPTURE_CONTENT` | `false` | Opt-in GenAI prompt/completion content recording on spans (disabled by default for privacy). |
-| `otel.metrics.enabled` | `GATEWAY_OTEL_METRICS_ENABLED` | `true` (when `otel.enabled`) | Enables OTLP/HTTP periodic metric export (`otlpmetrichttp`). |
+| `otel.metrics.enabled` | `GATEWAY_OTEL_METRICS_ENABLED` / `OTEL_METRICS_EXPORTER` | `true` (when `otel.enabled`) | Enables OTLP/HTTP periodic metric export (`otlpmetrichttp`; `OTEL_METRICS_EXPORTER=none` disables). |
 | `otel.metrics.endpoint` | `GATEWAY_OTEL_METRICS_ENDPOINT` / `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` | `""` | Optional metrics-specific OTLP/HTTP endpoint override. |
+| `otel.metrics.headers` | `OTEL_EXPORTER_OTLP_METRICS_HEADERS` | `{}` | Optional metrics-specific HTTP headers (override base `otel.headers`; `os.environ/VAR` fail-closed; redacted in `/admin/v1/config`). |
+| `otel.metrics.timeout` | `OTEL_EXPORTER_OTLP_METRICS_TIMEOUT` | `otel.timeout` | Optional metrics-specific export timeout override (`ms` in env or Go duration in YAML). |
+| `otel.metrics.compression` | `OTEL_EXPORTER_OTLP_METRICS_COMPRESSION` | `otel.compression` | Optional metrics-specific payload compression (`"gzip"` or `"none"`). |
 | `otel.metrics.export_interval` | `GATEWAY_OTEL_METRICS_EXPORT_INTERVAL` / `OTEL_METRIC_EXPORT_INTERVAL` | `60s` | Periodic OTLP metrics push interval (`OTEL_METRIC_EXPORT_INTERVAL` in ms). |
-| `otel.logs.enabled` | `GATEWAY_OTEL_LOGS_ENABLED` | `false` | Opt-in OTLP/HTTP structured log export (`otelslog` + `otlploghttp`, strictly downstream of `scrubAttr` secret/PII redaction). |
+| `otel.logs.enabled` | `GATEWAY_OTEL_LOGS_ENABLED` / `OTEL_LOGS_EXPORTER` | `true` (when `otel.enabled`) | OTLP/HTTP structured log export (`otelslog` + `otlploghttp`, strictly downstream of `internal/redaction` scrubbing; `OTEL_LOGS_EXPORTER=none` or `enabled: false` disables). |
 | `otel.logs.endpoint` | `GATEWAY_OTEL_LOGS_ENDPOINT` / `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` | `""` | Optional logs-specific OTLP/HTTP endpoint override. |
+| `otel.logs.headers` | `OTEL_EXPORTER_OTLP_LOGS_HEADERS` | `{}` | Optional logs-specific HTTP headers (override base `otel.headers`; `os.environ/VAR` fail-closed; redacted in `/admin/v1/config`). |
+| `otel.logs.timeout` | `OTEL_EXPORTER_OTLP_LOGS_TIMEOUT` | `otel.timeout` | Optional logs-specific export timeout override (`ms` in env or Go duration in YAML). |
+| `otel.logs.compression` | `OTEL_EXPORTER_OTLP_LOGS_COMPRESSION` | `otel.compression` | Optional logs-specific payload compression (`"gzip"` or `"none"`). |
+| `otel.logs.min_level` | `GATEWAY_OTEL_LOGS_MIN_LEVEL` | `"info"` | Minimum severity exported to OTLP (`"debug"`, `"info"`, `"warn"`, `"error"`); prevents `DEBUG` and `/healthz`/`/readyz` probe floods. |
+| `otel.logs.sample_ratio` | `GATEWAY_OTEL_LOGS_SAMPLE_RATIO` | `1.0` | Deterministic sampling ratio (`0.0`–`1.0`) applied to sub-`WARN` OTLP log records (`WARN`/`ERROR` are never sampled out). |
 | `health.probe_enabled` | `GATEWAY_HEALTH_PROBE_ENABLED` | `true` | Enables background active upstream deployment health probing. |
 | `health.probe_interval` | `GATEWAY_HEALTH_PROBE_INTERVAL` | `60s` | Interval between active upstream deployment health probes. |
 | `health.probe_timeout` | `GATEWAY_HEALTH_PROBE_TIMEOUT` | `5s` | Per-deployment HTTP timeout for active health probes. |

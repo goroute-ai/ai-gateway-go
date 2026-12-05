@@ -111,6 +111,40 @@ assert_startup_fails "invalid otel.traces.sampler=bogus" "" \
   -e GATEWAY_OTEL_ENABLED=true \
   -e OTEL_TRACES_SAMPLER=bogus
 
+assert_startup_fails "unsupported OTEL_EXPORTER_OTLP_PROTOCOL=grpc" "" \
+  "${BASE_PROD_ENV[@]}" \
+  -e GATEWAY_OTEL_ENABLED=true \
+  -e OTEL_EXPORTER_OTLP_PROTOCOL=grpc
+
+assert_startup_fails "unsupported OTEL_TRACES_EXPORTER=jaeger" "" \
+  "${BASE_PROD_ENV[@]}" \
+  -e GATEWAY_OTEL_ENABLED=true \
+  -e OTEL_TRACES_EXPORTER=jaeger
+
+assert_startup_fails "invalid GATEWAY_OTEL_LOGS_MIN_LEVEL=verbose" "" \
+  "${BASE_PROD_ENV[@]}" \
+  -e GATEWAY_OTEL_ENABLED=true \
+  -e GATEWAY_OTEL_LOGS_MIN_LEVEL=verbose
+
+assert_startup_fails "out-of-range GATEWAY_OTEL_LOGS_SAMPLE_RATIO=2.0" "" \
+  "${BASE_PROD_ENV[@]}" \
+  -e GATEWAY_OTEL_ENABLED=true \
+  -e GATEWAY_OTEL_LOGS_SAMPLE_RATIO=2.0
+
+cat >"$CERT_DIR/unresolved-trace-header.yaml" <<'EOF'
+storage:
+  mode: "memory"
+otel:
+  enabled: true
+  endpoint: "https://otel.prod.test:20443"
+  traces:
+    headers:
+      X-Trace-Auth: "os.environ/MISSING_TRACE_HEADER_VAR"
+EOF
+assert_startup_fails "unresolved os.environ/ in otel.traces.headers" "/etc/goroute/bad-trace.yaml" \
+  -v "$CERT_DIR/unresolved-trace-header.yaml:/etc/goroute/bad-trace.yaml:ro" \
+  "${BASE_PROD_ENV[@]}"
+
 echo "==> Step 5 (Suite O0b): Verifying otel.enabled=false emits ZERO OTLP traffic..."
 GATEWAY_OTEL_ENABLED=false docker compose -f "$COMPOSE_FILE" up -d
 wait_replicas_ready
@@ -125,11 +159,57 @@ if [[ -s "$OTEL_DIR/traces.jsonl" || -s "$OTEL_DIR/metrics.jsonl" || -s "$OTEL_D
 fi
 echo "  PASS: Zero OTLP traces/metrics/logs emitted when otel.enabled=false."
 
-echo "==> Step 6 (Suites O1–O6): Enabling 3-signal OTLP/HTTP export across both replicas..."
-GATEWAY_OTEL_ENABLED=true docker compose -f "$COMPOSE_FILE" up -d --force-recreate --no-deps ai-gateway-1 ai-gateway-2
+echo "==> Step 5b (Suite O0c): Verifying OTEL_SDK_DISABLED=true overrides GATEWAY_OTEL_ENABLED=true..."
+GATEWAY_OTEL_ENABLED=true OTEL_SDK_DISABLED=true docker compose -f "$COMPOSE_FILE" up -d --force-recreate --no-deps ai-gateway-1 ai-gateway-2
+wait_replicas_ready
+curl -fsS --cacert "$CERT_DIR/ca.crt" --resolve "gateway.prod.test:20443:127.0.0.1" \
+  -H "Authorization: Bearer sk-gw-obs-prod-master-admin-key-2026-secure" \
+  "https://gateway.prod.test:20443/admin/v1/observability/metrics" >/dev/null
+sleep 2
+if [[ -s "$OTEL_DIR/traces.jsonl" || -s "$OTEL_DIR/metrics.jsonl" || -s "$OTEL_DIR/logs.jsonl" ]]; then
+  echo "FAIL: OTEL_SDK_DISABLED=true emitted unexpected OTLP telemetry!" >&2
+  ls -la "$OTEL_DIR" >&2
+  exit 1
+fi
+echo "  PASS: Zero OTLP traces/metrics/logs emitted when OTEL_SDK_DISABLED=true."
+
+echo "==> Step 6 (Suites O1–O8): Enabling 3-signal OTLP/HTTP export across both replicas..."
+GATEWAY_OTEL_ENABLED=true OTEL_SDK_DISABLED= docker compose -f "$COMPOSE_FILE" up -d --force-recreate --no-deps ai-gateway-1 ai-gateway-2
 wait_replicas_ready
 
 (cd "$ROOT_DIR" && go test -tags=obsproddocker -v -count=1 ./tests/obs-prod-docker/)
+
+echo "==> Step 6b (Suite O9): Verifying OTEL_RESOURCE_ATTRIBUTES, percent-encoded headers, and OTEL_LOGS_EXPORTER=none..."
+GATEWAY_OTEL_ENABLED=true \
+OTEL_SDK_DISABLED= \
+OTEL_LOGS_EXPORTER=none \
+OTEL_RESOURCE_ATTRIBUTES="cloud.region=ap-south-1,deployment.tier=canary" \
+OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer%20obs-prod-otel-collector-token-2026" \
+  docker compose -f "$COMPOSE_FILE" up -d --force-recreate --no-deps ai-gateway-1
+wait_replicas_ready
+O9_SNAP="$(curl -fsS --cacert "$CERT_DIR/ca.crt" --resolve "gateway.prod.test:20444:127.0.0.1" \
+  -H "Authorization: Bearer sk-gw-obs-prod-master-admin-key-2026-secure" \
+  "https://gateway.prod.test:20444/admin/v1/observability/metrics")"
+if ! grep -q '"otel_signals":\["traces","metrics"\]' <<<"$O9_SNAP"; then
+  echo "FAIL (Suite O9): expected otel_signals=[traces,metrics] when OTEL_LOGS_EXPORTER=none, got: $O9_SNAP" >&2
+  exit 1
+fi
+FOUND_RES_ATTRS=0
+for _ in $(seq 1 20); do
+  if grep -q '"ap-south-1"' "$OTEL_DIR/traces.jsonl" && grep -q '"deployment.tier"' "$OTEL_DIR/traces.jsonl"; then
+    FOUND_RES_ATTRS=1
+    break
+  fi
+  curl -fsS --cacert "$CERT_DIR/ca.crt" --resolve "gateway.prod.test:20444:127.0.0.1" \
+    -H "Authorization: Bearer sk-gw-obs-prod-master-admin-key-2026-secure" \
+    "https://gateway.prod.test:20444/admin/v1/observability/metrics" >/dev/null
+  sleep 0.5
+done
+if [[ "$FOUND_RES_ATTRS" != "1" ]]; then
+  echo "FAIL (Suite O9): OTEL_RESOURCE_ATTRIBUTES (cloud.region=ap-south-1, deployment.tier=canary) not observed in traces.jsonl!" >&2
+  exit 1
+fi
+echo "  PASS (Suite O9): OTEL_RESOURCE_ATTRIBUTES, percent-encoded headers, and OTEL_LOGS_EXPORTER=none verified in distroless container."
 
 echo "==> Step 7 (Suite O3b Log Scan): Scanning all container stdout logs for secret leakage & correlation..."
 ALL_LOGS="$(docker compose -f "$COMPOSE_FILE" logs ai-gateway-1 ai-gateway-2 gateway-migrate caddy 2>&1)"
@@ -158,5 +238,5 @@ if ! grep -q '"trace_id"' <<<"$ALL_LOGS" || ! grep -q '"org_id"' <<<"$ALL_LOGS";
 fi
 echo "  PASS: Zero secrets/PII leaked across container stdout logs and trace_id/org_id correlation verified."
 echo "==========================================================================="
-echo "  ALL PRODUCTION DOCKER OTLP OBSERVABILITY SUITES (O0–O6) PASSED!          "
+echo "  ALL PRODUCTION DOCKER OTLP OBSERVABILITY SUITES (O0–O9) PASSED!          "
 echo "==========================================================================="

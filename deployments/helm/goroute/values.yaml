@@ -174,12 +174,19 @@ networkPolicy:
               - "fc00::/7"
     oidc:
       to: []
+    # Destination selector for an in-cluster OpenTelemetry Collector (OTLP/HTTP).
+    # Populate with podSelector/namespaceSelector/ipBlock when enabling egressPorts.otel.
+    otel:
+      to: []
   egressPorts:
     postgres: 5432
     redis: 6379
     https: 443
     # Set to a non-zero port (e.g., 8443) if your internal OIDC IdP listens on a custom TLS port.
     oidc: 0
+    # Set to 4318 (alongside a destination-scoped networkPolicy.egress.otel.to selector) to reach
+    # an in-cluster OpenTelemetry Collector over OTLP/HTTP. Disabled (0) by default for fail-closed egress.
+    otel: 0
 
 migration:
   enabled: false

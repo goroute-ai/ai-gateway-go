@@ -291,13 +291,6 @@ func New(opts ...Option) (*Client, error) {
 	if authModeErr != nil {
 		return nil, authModeErr
 	}
-	if cc.silentLogs {
-		logger.Init(logger.Config{Output: io.Discard})
-	} else if cc.customLogger != nil {
-		logger.SetGlobal(cc.customLogger)
-	} else if cc.logLevel != "" {
-		logger.Init(logger.Config{Level: cc.logLevel})
-	}
 
 	if cc.remoteURL != "" {
 		if mode != CustomAuthModeOff {
@@ -338,6 +331,18 @@ func New(opts ...Option) (*Client, error) {
 			client.maxResponseBytes = cc.maxResponseBytes
 		}
 		return client, nil
+	}
+
+	// Configure process-global structured logger only for embedded gateway mode (never for
+	// pure remote HTTP clients). Custom loggers are wrapped in ContextHandler so trace/tenant
+	// enrichment, mandatory secret/PII scrubbing, and OTLP log fan-out are preserved.
+	switch {
+	case cc.silentLogs:
+		logger.Init(logger.Config{Output: io.Discard})
+	case cc.customLogger != nil:
+		logger.SetGlobal(logger.NewWithHandler(cc.customLogger.Handler()))
+	case cc.logLevel != "":
+		logger.Init(logger.Config{Level: cc.logLevel})
 	}
 
 	var cfg *config.Config

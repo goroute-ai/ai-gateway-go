@@ -29,7 +29,10 @@ Keep filenames and symbol names domain-oriented so any contributor can locate be
 
 ## 3. Structured Logging Conventions
 
-GoRoute routes all structured logs through `internal/logger.ContextHandler`, which automatically enriches records with `trace_id`, `span_id`, `request_id`, `org_id`, and `user_id`, scrubs secrets/PII, and optionally bridges records to OTLP/HTTP.
+GoRoute routes all structured logs through `internal/logger.ContextHandler`, which automatically enriches records with `trace_id`, `span_id`, `request_id`, `org_id`, `team_id`, `virtual_key_id`, `key_prefix`, and `user_id` (`IdentityContext.UserID` / `OperatorContext.ActorID`), scrubs secrets/PII via the single canonical `internal/redaction` package, preserves `WithGroup` hierarchy, and bridges filtered records (`otel.logs.min_level`, default `info`) to OTLP/HTTP.
+
+- **Bootstrap & global logger boundary**: Pre-server startup logs in `cmd/gateway/main.go` emit to stdout/stderr before `server.New` attaches the OTLP log bridge. Embedded SDK `gateway.WithLogger(...)` wraps the supplied handler via `logger.NewWithHandler` (updating the process-global logger for embedded mode only; `gateway.WithRemote` leaves global logging untouched).
+- **Internal OTel diagnostics**: Any error emitted from OTLP export machinery must pass `observability.WithSkipOTLPLog(ctx)` (or `logger.WithSkipOTLP(ctx)`) so collector failures log to stdout/stderr without re-entering the OTLP log bridge.
 
 - **Upper-tier packages** (`internal/server`, `internal/router`, `internal/a2a`, `internal/mcp`, `cmd/*`): Call `logger.InfoContext`, `logger.WarnContext`, `logger.ErrorContext`, or `logger.DebugContext` (or the non-context variants only when no `context.Context` exists).
 - **Lower-tier packages** (`internal/auth`, `internal/cache`, `internal/storage`, `internal/config`, `internal/observability`): These sit below `internal/logger` in the import graph. Call `slog.InfoContext`, `slog.WarnContext`, `slog.ErrorContext`, or `slog.DebugContext`; `logger.SetGlobal` wires `slog.Default()` to `ContextHandler` automatically.

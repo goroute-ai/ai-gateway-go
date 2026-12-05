@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
+	"net/http"
 	"net/url"
 	"os"
 	"strconv"
@@ -16,7 +16,6 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/security/network"
 	"go.opentelemetry.io/contrib/bridges/otelslog"
 	"go.opentelemetry.io/otel"
-	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploghttp"
 	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
@@ -65,7 +64,7 @@ type RuntimeOptions struct {
 }
 
 // TelemetryRuntime owns the lifecycle of GoRoute's unified 3-signal OpenTelemetry
-// providers (Traces, Metrics, and opt-in Logs) exporting exclusively over OTLP/HTTP.
+// providers (Traces, Metrics, and Logs) exporting exclusively over OTLP/HTTP.
 type TelemetryRuntime struct {
 	tracer         trace.Tracer
 	tracerProvider *sdktrace.TracerProvider
@@ -74,10 +73,11 @@ type TelemetryRuntime struct {
 	instruments    *Instruments
 	logHandler     slog.Handler
 	status         OTelStatus
+	exportHealth   *exportHealthTracker
 	captureContent bool
 }
 
-// NewTelemetryRuntime initializes OpenTelemetry Trace, Metric, and opt-in Log providers
+// NewTelemetryRuntime initializes OpenTelemetry Trace, Metric, and Log providers
 // strictly enforcing cfg.Enabled and validating every OTLP/HTTP endpoint against policy.
 func NewTelemetryRuntime(
 	ctx context.Context,
@@ -89,21 +89,7 @@ func NewTelemetryRuntime(
 		ctx = context.Background()
 	}
 
-	serviceName := strings.TrimSpace(cfg.ServiceName)
-	if serviceName == "" {
-		serviceName = "ai-gateway-go"
-	}
-
-	resAttrs := []attribute.KeyValue{
-		attribute.String("service.name", serviceName),
-	}
-	if v := strings.TrimSpace(opts.ServiceVersion); v != "" {
-		resAttrs = append(resAttrs, attribute.String("service.version", v))
-	}
-	if env := strings.TrimSpace(cfg.DeploymentEnvironment); env != "" {
-		resAttrs = append(resAttrs, attribute.String("deployment.environment.name", env))
-	}
-	res, err := resource.New(ctx, resource.WithAttributes(resAttrs...))
+	res, err := buildResource(ctx, cfg, opts)
 	if err != nil {
 		return nil, fmt.Errorf("create OpenTelemetry resource: %w", err)
 	}
@@ -114,9 +100,15 @@ func NewTelemetryRuntime(
 		propagation.Baggage{},
 	))
 
+	tracker := newExportHealthTracker()
+	if cfg.Enabled {
+		registerGlobalOTelErrorHandler(tracker)
+	}
+
 	rt := &TelemetryRuntime{
 		tracer:         noop.NewTracerProvider().Tracer(instrumentationScopeName),
 		captureContent: cfg.Traces.CaptureContent,
+		exportHealth:   tracker,
 		status: OTelStatus{
 			Enabled: cfg.Enabled,
 		},
@@ -127,19 +119,30 @@ func NewTelemetryRuntime(
 		return nil, cause
 	}
 
-	headers := maps.Clone(cfg.Headers)
-
-	if err := rt.initTraceProvider(ctx, cfg, policy, res, headers, opts); err != nil {
+	if err := rt.initTraceProvider(ctx, cfg, policy, res, opts); err != nil {
 		return cleanupOnErr(err)
 	}
-	if err := rt.initMeterProvider(ctx, cfg, policy, res, headers, opts); err != nil {
+	if err := rt.initMeterProvider(ctx, cfg, policy, res, opts); err != nil {
 		return cleanupOnErr(err)
 	}
-	if err := rt.initLoggerProvider(ctx, cfg, policy, res, headers, opts); err != nil {
+	if err := rt.initLoggerProvider(ctx, cfg, policy, res, opts); err != nil {
 		return cleanupOnErr(err)
 	}
 
 	return rt, nil
+}
+
+// newOTLPHTTPClient builds an SSRF-protected, no-redirect HTTP client that enforces the
+// resolved OTLP export timeout directly (because OTel's OTLP/HTTP exporters ignore
+// WithTimeout when WithHTTPClient is provided).
+func newOTLPHTTPClient(policy *network.Policy, timeout time.Duration) *http.Client {
+	opts := network.DefaultHTTPClientOptions()
+	opts.RequestTimeout = timeout
+	opts.ResponseHeaderTimeout = timeout
+	opts.StreamIdleTimeout = timeout
+	c := network.NewHTTPClientWithOptions(policy, opts, nil)
+	c.CheckRedirect = network.NoRedirectCheckRedirect
+	return c
 }
 
 func (rt *TelemetryRuntime) initTraceProvider(
@@ -147,7 +150,6 @@ func (rt *TelemetryRuntime) initTraceProvider(
 	cfg config.OTelConfig,
 	policy *network.Policy,
 	res *resource.Resource,
-	headers map[string]string,
 	opts RuntimeOptions,
 ) error {
 	var spanProcessors []sdktrace.SpanProcessor
@@ -156,15 +158,27 @@ func (rt *TelemetryRuntime) initTraceProvider(
 		if err != nil {
 			return err
 		}
-		exp, err := otlptracehttp.New(ctx,
+		timeout := cfg.ResolvedTimeout(cfg.Traces.Timeout)
+		expOpts := []otlptracehttp.Option{
 			otlptracehttp.WithEndpointURL(endpoint),
-			otlptracehttp.WithHTTPClient(network.NewNoRedirectHTTPClient(policy)),
-			otlptracehttp.WithHeaders(headers),
-		)
+			otlptracehttp.WithHTTPClient(newOTLPHTTPClient(policy, timeout)),
+			otlptracehttp.WithTimeout(timeout),
+		}
+		if hdrs := cfg.ResolvedHeaders(cfg.Traces.Headers); len(hdrs) > 0 {
+			expOpts = append(expOpts, otlptracehttp.WithHeaders(hdrs))
+		}
+		switch cfg.ResolvedCompression(cfg.Traces.Compression) {
+		case "gzip":
+			expOpts = append(expOpts, otlptracehttp.WithCompression(otlptracehttp.GzipCompression))
+		case "none":
+			expOpts = append(expOpts, otlptracehttp.WithCompression(otlptracehttp.NoCompression))
+		}
+		exp, err := otlptracehttp.New(ctx, expOpts...)
 		if err != nil {
 			return fmt.Errorf("create OTLP trace exporter: %w", err)
 		}
-		spanProcessors = append(spanProcessors, sdktrace.NewBatchSpanProcessor(exp))
+		tracked := &trackedSpanExporter{inner: exp, tracker: rt.exportHealth}
+		spanProcessors = append(spanProcessors, sdktrace.NewBatchSpanProcessor(tracked, sdktrace.WithExportTimeout(timeout)))
 		rt.status.TracesActive = true
 	}
 	spanProcessors = append(spanProcessors, opts.ExtraSpanProcessors...)
@@ -195,7 +209,6 @@ func (rt *TelemetryRuntime) initMeterProvider(
 	cfg config.OTelConfig,
 	policy *network.Policy,
 	res *resource.Resource,
-	headers map[string]string,
 	opts RuntimeOptions,
 ) error {
 	var metricReaders []sdkmetric.Reader
@@ -204,19 +217,34 @@ func (rt *TelemetryRuntime) initMeterProvider(
 		if err != nil {
 			return err
 		}
-		exp, err := otlpmetrichttp.New(ctx,
+		timeout := cfg.ResolvedTimeout(cfg.Metrics.Timeout)
+		expOpts := []otlpmetrichttp.Option{
 			otlpmetrichttp.WithEndpointURL(endpoint),
-			otlpmetrichttp.WithHTTPClient(network.NewNoRedirectHTTPClient(policy)),
-			otlpmetrichttp.WithHeaders(headers),
-		)
+			otlpmetrichttp.WithHTTPClient(newOTLPHTTPClient(policy, timeout)),
+			otlpmetrichttp.WithTimeout(timeout),
+		}
+		if hdrs := cfg.ResolvedHeaders(cfg.Metrics.Headers); len(hdrs) > 0 {
+			expOpts = append(expOpts, otlpmetrichttp.WithHeaders(hdrs))
+		}
+		switch cfg.ResolvedCompression(cfg.Metrics.Compression) {
+		case "gzip":
+			expOpts = append(expOpts, otlpmetrichttp.WithCompression(otlpmetrichttp.GzipCompression))
+		case "none":
+			expOpts = append(expOpts, otlpmetrichttp.WithCompression(otlpmetrichttp.NoCompression))
+		}
+		exp, err := otlpmetrichttp.New(ctx, expOpts...)
 		if err != nil {
 			return fmt.Errorf("create OTLP metric exporter: %w", err)
 		}
+		tracked := &trackedMetricExporter{inner: exp, tracker: rt.exportHealth}
 		interval := cfg.Metrics.ExportInterval
 		if interval <= 0 {
 			interval = 60 * time.Second
 		}
-		metricReaders = append(metricReaders, sdkmetric.NewPeriodicReader(exp, sdkmetric.WithInterval(interval)))
+		metricReaders = append(metricReaders, sdkmetric.NewPeriodicReader(tracked,
+			sdkmetric.WithInterval(interval),
+			sdkmetric.WithTimeout(timeout),
+		))
 		rt.status.MetricsActive = true
 	}
 	metricReaders = append(metricReaders, opts.ExtraMetricReaders...)
@@ -242,7 +270,6 @@ func (rt *TelemetryRuntime) initLoggerProvider(
 	cfg config.OTelConfig,
 	policy *network.Policy,
 	res *resource.Resource,
-	headers map[string]string,
 	opts RuntimeOptions,
 ) error {
 	var logProcessors []sdklog.Processor
@@ -251,15 +278,27 @@ func (rt *TelemetryRuntime) initLoggerProvider(
 		if err != nil {
 			return err
 		}
-		exp, err := otlploghttp.New(ctx,
+		timeout := cfg.ResolvedTimeout(cfg.Logs.Timeout)
+		expOpts := []otlploghttp.Option{
 			otlploghttp.WithEndpointURL(endpoint),
-			otlploghttp.WithHTTPClient(network.NewNoRedirectHTTPClient(policy)),
-			otlploghttp.WithHeaders(headers),
-		)
+			otlploghttp.WithHTTPClient(newOTLPHTTPClient(policy, timeout)),
+			otlploghttp.WithTimeout(timeout),
+		}
+		if hdrs := cfg.ResolvedHeaders(cfg.Logs.Headers); len(hdrs) > 0 {
+			expOpts = append(expOpts, otlploghttp.WithHeaders(hdrs))
+		}
+		switch cfg.ResolvedCompression(cfg.Logs.Compression) {
+		case "gzip":
+			expOpts = append(expOpts, otlploghttp.WithCompression(otlploghttp.GzipCompression))
+		case "none":
+			expOpts = append(expOpts, otlploghttp.WithCompression(otlploghttp.NoCompression))
+		}
+		exp, err := otlploghttp.New(ctx, expOpts...)
 		if err != nil {
 			return fmt.Errorf("create OTLP log exporter: %w", err)
 		}
-		logProcessors = append(logProcessors, sdklog.NewBatchProcessor(exp))
+		tracked := &trackedLogExporter{inner: exp, tracker: rt.exportHealth}
+		logProcessors = append(logProcessors, sdklog.NewBatchProcessor(tracked, sdklog.WithExportTimeout(timeout)))
 		rt.status.LogsActive = true
 	}
 	logProcessors = append(logProcessors, opts.ExtraLogProcessors...)
@@ -274,8 +313,22 @@ func (rt *TelemetryRuntime) initLoggerProvider(
 	lp := sdklog.NewLoggerProvider(lpOpts...)
 	rt.loggerProvider = lp
 	otel.SetLoggerProvider(lp)
-	rt.logHandler = otelslog.NewHandler(instrumentationScopeName, otelslog.WithLoggerProvider(lp))
+	rawHandler := otelslog.NewHandler(instrumentationScopeName, otelslog.WithLoggerProvider(lp))
+	rt.logHandler = NewLogFilterHandler(rawHandler, parseOTLPLogLevel(cfg.ResolvedLogsMinLevel()), cfg.ResolvedLogsSampleRatio())
 	return nil
+}
+
+func parseOTLPLogLevel(lvl string) slog.Level {
+	switch strings.ToLower(strings.TrimSpace(lvl)) {
+	case "debug":
+		return slog.LevelDebug
+	case "warn", "warning":
+		return slog.LevelWarn
+	case "error":
+		return slog.LevelError
+	default:
+		return slog.LevelInfo
+	}
 }
 
 // Tracer returns the configured OpenTelemetry tracer (or a no-op tracer when tracing is disabled).
@@ -310,6 +363,14 @@ func (rt *TelemetryRuntime) Status() OTelStatus {
 	return rt.status
 }
 
+// ExportHealth reports cumulative OTLP/HTTP export health across active signals.
+func (rt *TelemetryRuntime) ExportHealth() OTelExportHealthSnapshot {
+	if rt == nil || rt.exportHealth == nil {
+		return OTelExportHealthSnapshot{}
+	}
+	return rt.exportHealth.snapshot()
+}
+
 // CaptureContent reports whether privacy opt-in prompt/completion capture on spans is enabled.
 func (rt *TelemetryRuntime) CaptureContent() bool {
 	return rt != nil && rt.captureContent
@@ -333,6 +394,11 @@ func (rt *TelemetryRuntime) Shutdown(ctx context.Context) error {
 	if rt.tracerProvider != nil {
 		errs = errors.Join(errs, rt.tracerProvider.Shutdown(ctx))
 	}
+	activeTrackerMu.Lock()
+	if activeTracker == rt.exportHealth {
+		activeTracker = nil
+	}
+	activeTrackerMu.Unlock()
 	return errs
 }
 

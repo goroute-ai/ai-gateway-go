@@ -67,9 +67,10 @@ func run() int {
 
 	// Initialize the centralized enterprise structured logger
 	l := logger.Init(logger.Config{
-		Level:     cfg.Logging.Level,
-		Format:    cfg.Logging.Format,
-		AddSource: cfg.Logging.AddSource,
+		Level:       cfg.Logging.Level,
+		Format:      cfg.Logging.Format,
+		Environment: cfg.Server.Environment,
+		AddSource:   cfg.Logging.AddSource,
 	})
 
 	ctx, cancel := context.WithCancel(context.Background())

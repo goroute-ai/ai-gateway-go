@@ -83,10 +83,11 @@ func TestNewTelemetryRuntimeRespectsEnabledFalseEvenWithEndpoint(t *testing.T) {
 	}))
 	defer srv.Close()
 
+	logsOn := true
 	rt, err := NewTelemetryRuntime(context.Background(), config.OTelConfig{
 		Enabled:  false,
 		Endpoint: srv.URL,
-		Logs:     config.OTelLogsConfig{Enabled: true},
+		Logs:     config.OTelLogsConfig{Enabled: &logsOn},
 	}, nil, RuntimeOptions{})
 	if err != nil {
 		t.Fatalf("expected disabled OTel runtime to succeed with nil policy: %v", err)
@@ -126,6 +127,7 @@ func TestNewTelemetryRuntimeExportsAllThreeOTLPSignals(t *testing.T) {
 		t.Fatalf("create policy: %v", err)
 	}
 
+	logsOn := true
 	rt, err := NewTelemetryRuntime(context.Background(), config.OTelConfig{
 		Enabled:               true,
 		Endpoint:              srv.URL,
@@ -133,7 +135,7 @@ func TestNewTelemetryRuntimeExportsAllThreeOTLPSignals(t *testing.T) {
 		DeploymentEnvironment: "staging",
 		Headers:               map[string]string{"X-OTLP-Auth": "token-123"},
 		Metrics:               config.OTelMetricsConfig{ExportInterval: 50 * time.Millisecond},
-		Logs:                  config.OTelLogsConfig{Enabled: true},
+		Logs:                  config.OTelLogsConfig{Enabled: &logsOn},
 	}, policy, RuntimeOptions{ServiceVersion: "v0.1.0"})
 	if err != nil {
 		t.Fatalf("NewTelemetryRuntime: %v", err)

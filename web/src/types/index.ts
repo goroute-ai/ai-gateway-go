@@ -487,10 +487,21 @@ export interface GuardrailMetricSummary {
   histogram_bound_ms: number[];
 }
 
+export interface OTelSignalExportHealth {
+  success_count: number;
+  error_count: number;
+  last_error?: string;
+  last_success_at?: string;
+}
+
 export interface TelemetrySnapshot {
   generated_at: string;
   otel_enabled?: boolean;
   otel_signals?: string[];
+  otel_export_errors?: number;
+  otel_export_last_error?: string;
+  otel_export_last_success_at?: string;
+  otel_export_by_signal?: Record<string, OTelSignalExportHealth>;
   total_requests: number;
   total_errors: number;
   global_error_rate: number;

@@ -77,5 +77,19 @@ assert_contains "$TMP/rendered.yaml" "169.254.169.254/32" "excludes cloud metada
 assert_contains "$TMP/rendered.yaml" "k8s-app: kube-dns" "scopes DNS egress to kube-dns"
 assert_contains "$TMP/rendered.yaml" "/app/ai-gateway" "runs the gateway migrate entrypoint"
 assert_contains "$TMP/rendered.yaml" '- "migrate"' "uses the gateway migrate subcommand"
+if grep -Fq -- "port: 4318" "$TMP/rendered.yaml"; then
+  fail "$TMP/rendered.yaml: OTLP egress port 4318 must stay closed (egressPorts.otel=0) by default"
+fi
+pass "$TMP/rendered.yaml: keeps OTLP egress port closed by default"
+
+helm template goroute "$TMP/goroute" \
+  --namespace goroute-test \
+  --set networkPolicy.enabled=true \
+  --set networkPolicy.egressPorts.otel=4318 \
+  --set 'networkPolicy.egress.otel.to[0].namespaceSelector.matchLabels.kubernetes\.io/metadata\.name=observability' \
+  --set 'networkPolicy.egress.otel.to[0].podSelector.matchLabels.app\.kubernetes\.io/name=otel-collector' \
+  > "$TMP/rendered-otel.yaml"
+assert_contains "$TMP/rendered-otel.yaml" "port: 4318" "renders opt-in OTLP/HTTP egress port 4318"
+assert_contains "$TMP/rendered-otel.yaml" "otel-collector" "scopes opt-in OTLP egress to collector pods"
 
 echo "All Helm/Kubernetes security assertions passed."

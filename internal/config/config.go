@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"net"
 	"net/netip"
 	"net/url"
@@ -191,31 +190,46 @@ type TracingConfig struct {
 
 // OTelTracesConfig configures OpenTelemetry OTLP/HTTP trace export.
 type OTelTracesConfig struct {
-	Enabled        *bool   `yaml:"enabled,omitempty" json:"enabled"`
-	Endpoint       string  `yaml:"endpoint,omitempty" json:"endpoint,omitempty"`
-	Sampler        string  `yaml:"sampler,omitempty" json:"sampler,omitempty"`
-	SamplerArg     float64 `yaml:"sampler_arg,omitempty" json:"sampler_arg,omitempty"`
-	CaptureContent bool    `yaml:"capture_content,omitempty" json:"capture_content"`
+	Enabled        *bool             `yaml:"enabled,omitempty" json:"enabled"`
+	Endpoint       string            `yaml:"endpoint,omitempty" json:"endpoint,omitempty"`
+	Headers        map[string]string `yaml:"headers,omitempty" json:"headers,omitempty"`
+	Timeout        time.Duration     `yaml:"timeout,omitempty" json:"timeout,omitempty"`
+	Compression    string            `yaml:"compression,omitempty" json:"compression,omitempty"`
+	Sampler        string            `yaml:"sampler,omitempty" json:"sampler,omitempty"`
+	SamplerArg     float64           `yaml:"sampler_arg,omitempty" json:"sampler_arg,omitempty"`
+	CaptureContent bool              `yaml:"capture_content,omitempty" json:"capture_content"`
 }
 
 // OTelMetricsConfig configures OpenTelemetry OTLP/HTTP periodic metric export.
 type OTelMetricsConfig struct {
-	Enabled        *bool         `yaml:"enabled,omitempty" json:"enabled"`
-	Endpoint       string        `yaml:"endpoint,omitempty" json:"endpoint,omitempty"`
-	ExportInterval time.Duration `yaml:"export_interval,omitempty" json:"export_interval"`
+	Enabled        *bool             `yaml:"enabled,omitempty" json:"enabled"`
+	Endpoint       string            `yaml:"endpoint,omitempty" json:"endpoint,omitempty"`
+	Headers        map[string]string `yaml:"headers,omitempty" json:"headers,omitempty"`
+	Timeout        time.Duration     `yaml:"timeout,omitempty" json:"timeout,omitempty"`
+	Compression    string            `yaml:"compression,omitempty" json:"compression,omitempty"`
+	ExportInterval time.Duration     `yaml:"export_interval,omitempty" json:"export_interval"`
 }
 
-// OTelLogsConfig configures opt-in OpenTelemetry OTLP/HTTP structured log export.
+// OTelLogsConfig configures OpenTelemetry OTLP/HTTP structured log export.
+// Enabled defaults to true when otel.enabled is true (except via the legacy tracing: alias).
 type OTelLogsConfig struct {
-	Enabled  bool   `yaml:"enabled,omitempty" json:"enabled"`
-	Endpoint string `yaml:"endpoint,omitempty" json:"endpoint,omitempty"`
+	Enabled     *bool             `yaml:"enabled,omitempty" json:"enabled"`
+	Endpoint    string            `yaml:"endpoint,omitempty" json:"endpoint,omitempty"`
+	Headers     map[string]string `yaml:"headers,omitempty" json:"headers,omitempty"`
+	Timeout     time.Duration     `yaml:"timeout,omitempty" json:"timeout,omitempty"`
+	Compression string            `yaml:"compression,omitempty" json:"compression,omitempty"`
+	MinLevel    string            `yaml:"min_level,omitempty" json:"min_level,omitempty"`
+	SampleRatio *float64          `yaml:"sample_ratio,omitempty" json:"sample_ratio,omitempty"`
 }
 
 // OTelConfig configures unified 3-signal OpenTelemetry (OTLP/HTTP) telemetry export
-// for traces, metrics, and opt-in logs using OpenTelemetry GenAI semantic conventions.
+// for traces, metrics, and logs using OpenTelemetry GenAI semantic conventions.
 type OTelConfig struct {
 	Enabled               bool              `yaml:"enabled" json:"enabled"`
 	Endpoint              string            `yaml:"endpoint,omitempty" json:"endpoint,omitempty"`
+	Protocol              string            `yaml:"protocol,omitempty" json:"protocol,omitempty"`
+	Timeout               time.Duration     `yaml:"timeout,omitempty" json:"timeout,omitempty"`
+	Compression           string            `yaml:"compression,omitempty" json:"compression,omitempty"`
 	ServiceName           string            `yaml:"service_name,omitempty" json:"service_name"`
 	ServiceVersion        string            `yaml:"service_version,omitempty" json:"service_version,omitempty"`
 	DeploymentEnvironment string            `yaml:"deployment_environment,omitempty" json:"deployment_environment,omitempty"`
@@ -247,9 +261,16 @@ func (c OTelConfig) MetricsEnabled() bool {
 	return true
 }
 
-// LogsEnabled reports whether opt-in OTLP log export is enabled when OTel is enabled.
+// LogsEnabled reports whether OTLP log export is enabled when OTel is enabled.
+// Defaults to true when otel.enabled is true unless explicitly disabled.
 func (c OTelConfig) LogsEnabled() bool {
-	return c.Enabled && c.Logs.Enabled
+	if !c.Enabled {
+		return false
+	}
+	if c.Logs.Enabled != nil {
+		return *c.Logs.Enabled
+	}
+	return true
 }
 
 // ResolvedTracesEndpoint returns the effective OTLP/HTTP traces URL, or "" if none is configured.
@@ -893,8 +914,12 @@ func Default() *Config {
 		},
 		OTel: OTelConfig{
 			ServiceName: "ai-gateway-go",
+			Timeout:     defaultOTLPTimeout,
 			Metrics: OTelMetricsConfig{
 				ExportInterval: 60 * time.Second,
+			},
+			Logs: OTelLogsConfig{
+				MinLevel: defaultOTLPLogsLevel,
 			},
 		},
 		Health: HealthConfig{
@@ -1255,12 +1280,7 @@ func (c *Config) resolveSecretEnvValues() {
 		c.Auth.SSOProviders[i].ClientID = ResolveEnvValue(c.Auth.SSOProviders[i].ClientID)
 		c.Auth.SSOProviders[i].ClientSecret = ResolveEnvValue(c.Auth.SSOProviders[i].ClientSecret)
 	}
-	for k, v := range c.OTel.Headers {
-		c.OTel.Headers[k] = resolveEnvValuePreserveMissing(v)
-	}
-	for k, v := range c.Tracing.Headers {
-		c.Tracing.Headers[k] = resolveEnvValuePreserveMissing(v)
-	}
+	c.resolveOTelHeaderSecrets()
 	c.Audit.SIEMWebhook.Secret = resolveEnvValuePreserveMissing(c.Audit.SIEMWebhook.Secret)
 	c.Audit.SIEMWebhook.AuthHeader = resolveEnvValuePreserveMissing(c.Audit.SIEMWebhook.AuthHeader)
 }
@@ -1388,70 +1408,8 @@ func (c *Config) envBoolPtr(key string, dst **bool) {
 	}
 }
 
-func parseOTLPHeadersEnv(raw string) map[string]string {
-	out := make(map[string]string)
-	for pair := range strings.SplitSeq(raw, ",") {
-		pair = strings.TrimSpace(pair)
-		if pair == "" {
-			continue
-		}
-		k, v, ok := strings.Cut(pair, "=")
-		if !ok {
-			continue
-		}
-		k = strings.TrimSpace(k)
-		v = strings.TrimSpace(v)
-		if k != "" {
-			out[k] = v
-		}
-	}
-	return out
-}
-
 func (c *Config) applyObservabilityAndHealthEnvOverrides() {
-	// Standard OpenTelemetry environment variables (lowest precedence among env vars).
-	envTrimStr("OTEL_SERVICE_NAME", &c.OTel.ServiceName)
-	envTrimStr("OTEL_SERVICE_VERSION", &c.OTel.ServiceVersion)
-	envTrimStr("OTEL_EXPORTER_OTLP_ENDPOINT", &c.OTel.Endpoint)
-	envTrimStr("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", &c.OTel.Traces.Endpoint)
-	envTrimStr("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", &c.OTel.Metrics.Endpoint)
-	envTrimStr("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", &c.OTel.Logs.Endpoint)
-	if rawHeaders := strings.TrimSpace(os.Getenv("OTEL_EXPORTER_OTLP_HEADERS")); rawHeaders != "" {
-		if c.OTel.Headers == nil {
-			c.OTel.Headers = make(map[string]string)
-		}
-		maps.Copy(c.OTel.Headers, parseOTLPHeadersEnv(rawHeaders))
-	}
-	envTrimStr("OTEL_TRACES_SAMPLER", &c.OTel.Traces.Sampler)
-	c.envFloat("OTEL_TRACES_SAMPLER_ARG", &c.OTel.Traces.SamplerArg)
-	if rawMs := strings.TrimSpace(os.Getenv("OTEL_METRIC_EXPORT_INTERVAL")); rawMs != "" {
-		if ms, err := strconv.Atoi(rawMs); err == nil && ms > 0 {
-			c.OTel.Metrics.ExportInterval = time.Duration(ms) * time.Millisecond
-		}
-	}
-
-	// GoRoute-specific OTel env overrides (highest precedence).
-	c.envBool("GATEWAY_OTEL_ENABLED", &c.OTel.Enabled)
-	envTrimStr("GATEWAY_OTEL_ENDPOINT", &c.OTel.Endpoint)
-	envTrimStr("GATEWAY_OTEL_SERVICE_NAME", &c.OTel.ServiceName)
-	envTrimStr("GATEWAY_OTEL_SERVICE_VERSION", &c.OTel.ServiceVersion)
-	envTrimStr("GATEWAY_OTEL_DEPLOYMENT_ENVIRONMENT", &c.OTel.DeploymentEnvironment)
-	if rawHeaders := strings.TrimSpace(os.Getenv("GATEWAY_OTEL_HEADERS")); rawHeaders != "" {
-		if c.OTel.Headers == nil {
-			c.OTel.Headers = make(map[string]string)
-		}
-		maps.Copy(c.OTel.Headers, parseOTLPHeadersEnv(rawHeaders))
-	}
-	c.envBoolPtr("GATEWAY_OTEL_TRACES_ENABLED", &c.OTel.Traces.Enabled)
-	envTrimStr("GATEWAY_OTEL_TRACES_ENDPOINT", &c.OTel.Traces.Endpoint)
-	envTrimStr("GATEWAY_OTEL_TRACES_SAMPLER", &c.OTel.Traces.Sampler)
-	c.envFloat("GATEWAY_OTEL_TRACES_SAMPLER_ARG", &c.OTel.Traces.SamplerArg)
-	c.envBool("GATEWAY_OTEL_TRACES_CAPTURE_CONTENT", &c.OTel.Traces.CaptureContent)
-	c.envBoolPtr("GATEWAY_OTEL_METRICS_ENABLED", &c.OTel.Metrics.Enabled)
-	envTrimStr("GATEWAY_OTEL_METRICS_ENDPOINT", &c.OTel.Metrics.Endpoint)
-	c.envDuration("GATEWAY_OTEL_METRICS_EXPORT_INTERVAL", &c.OTel.Metrics.ExportInterval)
-	c.envBool("GATEWAY_OTEL_LOGS_ENABLED", &c.OTel.Logs.Enabled)
-	envTrimStr("GATEWAY_OTEL_LOGS_ENDPOINT", &c.OTel.Logs.Endpoint)
+	c.applyOTelEnvOverrides()
 
 	// Audit retention and SIEM webhook env overrides.
 	c.envInt("GATEWAY_AUDIT_RETENTION_DAYS", &c.Audit.RetentionDays)
@@ -2011,54 +1969,8 @@ func (c *Config) validateFinOpsAndTracing() error {
 		return fmt.Errorf("invalid audit.retention_days: %d (must be >= 0; 0 disables pruning)", c.Audit.RetentionDays)
 	}
 
-	// Merge silent deprecated `tracing:` YAML alias into `otel:` when `otel:` fields are unset.
-	if c.Tracing.Enabled && !c.OTel.Enabled {
-		c.OTel.Enabled = true
-	}
-	if strings.TrimSpace(c.OTel.Endpoint) == "" && strings.TrimSpace(c.Tracing.OTLPEndpoint) != "" {
-		c.OTel.Endpoint = strings.TrimSpace(c.Tracing.OTLPEndpoint)
-	}
-	if svc := strings.TrimSpace(c.Tracing.ServiceName); svc != "" && (strings.TrimSpace(c.OTel.ServiceName) == "" || c.OTel.ServiceName == "ai-gateway-go") {
-		c.OTel.ServiceName = svc
-	}
-	if len(c.Tracing.Headers) > 0 {
-		if c.OTel.Headers == nil {
-			c.OTel.Headers = make(map[string]string, len(c.Tracing.Headers))
-		}
-		for k, v := range c.Tracing.Headers {
-			if _, exists := c.OTel.Headers[k]; !exists {
-				c.OTel.Headers[k] = v
-			}
-		}
-	}
-
-	if strings.TrimSpace(c.OTel.ServiceName) == "" {
-		c.OTel.ServiceName = "ai-gateway-go"
-	}
-	if strings.TrimSpace(c.OTel.DeploymentEnvironment) == "" {
-		c.OTel.DeploymentEnvironment = strings.TrimSpace(c.Server.Environment)
-	}
-	if c.OTel.Metrics.ExportInterval < 0 {
-		return fmt.Errorf("invalid otel.metrics.export_interval: %v", c.OTel.Metrics.ExportInterval)
-	}
-	if c.OTel.Metrics.ExportInterval == 0 {
-		c.OTel.Metrics.ExportInterval = 60 * time.Second
-	}
-	if sampler := strings.ToLower(strings.TrimSpace(c.OTel.Traces.Sampler)); sampler != "" {
-		switch sampler {
-		case "always_on", "always_off", "traceidratio", "parentbased_always_on", "parentbased_always_off", "parentbased_traceidratio":
-			c.OTel.Traces.Sampler = sampler
-		default:
-			return fmt.Errorf("invalid otel.traces.sampler %q", c.OTel.Traces.Sampler)
-		}
-	}
-	if c.OTel.Traces.SamplerArg < 0 || c.OTel.Traces.SamplerArg > 1 {
-		return fmt.Errorf("invalid otel.traces.sampler_arg: %v (must be in [0, 1])", c.OTel.Traces.SamplerArg)
-	}
-	for k, v := range c.OTel.Headers {
-		if isUnresolvedEnvReference(v) {
-			return fmt.Errorf("otel.headers[%q] contains an unresolved environment variable reference", k)
-		}
+	if err := c.validateOTelConfig(); err != nil {
+		return err
 	}
 	if isUnresolvedEnvReference(c.Audit.SIEMWebhook.Secret) {
 		return errors.New("audit.siem_webhook.secret contains an unresolved environment variable reference")

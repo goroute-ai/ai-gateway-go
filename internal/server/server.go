@@ -270,7 +270,7 @@ func New(cfg *config.Config, repo storage.Repository, redisFabric *storage.Redis
 	if err != nil {
 		return nil, fmt.Errorf("invalid outbound ssrf security policy: %w", err)
 	}
-	otelCfg := effectiveOTelConfig(cfg)
+	otelCfg := cfg.EffectiveOTelConfig()
 	telemetryRuntime, err := observability.NewTelemetryRuntime(context.Background(), otelCfg, netPolicy, observability.RuntimeOptions{
 		ServiceVersion: otelCfg.ServiceVersion,
 	})
@@ -306,6 +306,7 @@ func New(cfg *config.Config, repo storage.Repository, redisFabric *storage.Redis
 	collector := observability.NewCollector()
 	collector.SetInstruments(telemetryRuntime.Instruments())
 	collector.SetOTelStatusProvider(telemetryRuntime.Status)
+	collector.SetOTelExportHealthProvider(telemetryRuntime.ExportHealth)
 	if authDeps.vault != nil {
 		inst := telemetryRuntime.Instruments()
 		authDeps.vault.SetDecryptFailureHook(func() {
@@ -771,39 +772,6 @@ func buildRateLimiter(cfg *config.Config, repo storage.Repository, redisFabric *
 		})
 	}
 	return limiter
-}
-
-func effectiveOTelConfig(cfg *config.Config) config.OTelConfig {
-	if cfg == nil {
-		return config.OTelConfig{ServiceName: "ai-gateway-go"}
-	}
-	otelCfg := cfg.OTel
-	if cfg.Tracing.Enabled && !otelCfg.Enabled {
-		otelCfg.Enabled = true
-	}
-	if strings.TrimSpace(otelCfg.Endpoint) == "" && strings.TrimSpace(cfg.Tracing.OTLPEndpoint) != "" {
-		otelCfg.Endpoint = strings.TrimSpace(cfg.Tracing.OTLPEndpoint)
-	}
-	if svc := strings.TrimSpace(cfg.Tracing.ServiceName); svc != "" && (strings.TrimSpace(otelCfg.ServiceName) == "" || otelCfg.ServiceName == "ai-gateway-go") {
-		otelCfg.ServiceName = svc
-	}
-	if len(cfg.Tracing.Headers) > 0 {
-		if otelCfg.Headers == nil {
-			otelCfg.Headers = make(map[string]string, len(cfg.Tracing.Headers))
-		}
-		for k, v := range cfg.Tracing.Headers {
-			if _, exists := otelCfg.Headers[k]; !exists {
-				otelCfg.Headers[k] = config.ResolveEnvValue(v)
-			}
-		}
-	}
-	if strings.TrimSpace(otelCfg.ServiceName) == "" {
-		otelCfg.ServiceName = "ai-gateway-go"
-	}
-	if strings.TrimSpace(otelCfg.DeploymentEnvironment) == "" {
-		otelCfg.DeploymentEnvironment = strings.TrimSpace(cfg.Server.Environment)
-	}
-	return otelCfg
 }
 
 func registerObservabilityProviders(
@@ -1360,12 +1328,14 @@ func observabilityIdentityMiddleware(next http.Handler) http.Handler {
 				TeamID:       idCtx.TeamID,
 				VirtualKeyID: idCtx.VirtualKeyID,
 				KeyPrefix:    idCtx.KeyPrefix,
+				UserID:       idCtx.UserID,
 			})
 			setIdentitySpanAttrs(span, idCtx.OrgID, idCtx.TeamID, idCtx.VirtualKeyID)
 		} else if op := auth.OperatorFromContext(ctx); op != nil {
 			logger.SetRequestIdentity(ctx, logger.RequestIdentity{
 				OrgID:  op.OrgID,
 				TeamID: op.TeamID,
+				UserID: op.ActorID,
 			})
 			setIdentitySpanAttrs(span, op.OrgID, "", "")
 		}
@@ -1403,6 +1373,7 @@ func (s *GatewayServer) registerAuthRoutes(r chi.Router) {
 		authRouter.Group(func(protected chi.Router) {
 			protected.Use(s.preAuthInvalidLimiter.middleware)
 			protected.Use(auth.AdminControlPlaneMiddleware(s.authSvc))
+			protected.Use(observabilityIdentityMiddleware)
 			protected.Post("/logout", s.handleAuthLogout)
 			protected.Get("/me", s.handleAuthMe)
 			protected.Post("/cli/complete/{login_id}", s.handleAuthCLIComplete)
@@ -1458,6 +1429,7 @@ func (s *GatewayServer) registerDataPlaneRoutes(r chi.Router) {
 	r.Route("/v1/self", func(self chi.Router) {
 		self.Use(s.preAuthInvalidLimiter.middleware)
 		self.Use(auth.SelfServiceMiddleware(s.authSvc))
+		self.Use(observabilityIdentityMiddleware)
 		self.Get("/keys", s.handleSelfListKeys)
 		self.Post("/keys", s.handleSelfCreateKey)
 		self.Delete("/keys/{keyID}", s.handleSelfRevokeKey)
@@ -1545,6 +1517,7 @@ func (s *GatewayServer) registerMCPRoutes(r chi.Router) {
 	r.Route("/mcp-rest", func(restRouter chi.Router) {
 		restRouter.Use(s.preAuthInvalidLimiter.middleware)
 		restRouter.Use(auth.DataPlaneMiddleware(s.authSvc, s.rbac))
+		restRouter.Use(observabilityIdentityMiddleware)
 		restRouter.Get("/tools/list", restBridge.HandleListTools)
 		restRouter.Post("/tools/call", restBridge.HandleCallTool)
 	})
@@ -1552,6 +1525,7 @@ func (s *GatewayServer) registerMCPRoutes(r chi.Router) {
 	r.Route("/v1/goroute/mcp", func(regRouter chi.Router) {
 		regRouter.Use(s.preAuthInvalidLimiter.middleware)
 		regRouter.Use(auth.DataPlaneMiddleware(s.authSvc, s.rbac))
+		regRouter.Use(observabilityIdentityMiddleware)
 		regRouter.Get("/registry", s.handleMCPRegistryFeed)
 	})
 }

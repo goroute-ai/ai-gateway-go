@@ -69,17 +69,30 @@ networkPolicy:
               - "fc00::/7"
     oidc:
       to: []
+    otel:
+      # Example destination-scoped rule for an in-cluster OpenTelemetry Collector:
+      # to:
+      #   - namespaceSelector:
+      #       matchLabels:
+      #         kubernetes.io/metadata.name: observability
+      #     podSelector:
+      #       matchLabels:
+      #         app.kubernetes.io/name: otel-collector
+      to: []
   egressPorts:
     postgres: 5432
     redis: 6379
     https: 443
     oidc: 0
+    otel: 0 # Set to 4318 alongside a scoped networkPolicy.egress.otel.to selector for OTLP/HTTP export.
 ```
 
 Set an empty `to` list only when you intentionally allow every destination on
-that port. For an in-cluster egress proxy, private model endpoint, or internal
-OIDC IdP, replace the HTTPS/private-range exclusions with explicit `ipBlock` or
-`namespaceSelector` entries for those destinations.
+that port. Both `egressPorts.oidc` and `egressPorts.otel` default to `0`
+(closed) so optional egress rules are never opened to arbitrary destinations by
+default. For an in-cluster egress proxy, OpenTelemetry Collector, private model
+endpoint, or internal OIDC IdP, configure explicit `podSelector`,
+`namespaceSelector`, or `ipBlock` entries for those destinations.
 
 ### Migrations
 

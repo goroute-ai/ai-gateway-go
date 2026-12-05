@@ -534,6 +534,9 @@ func TestObsProd_FullOTLPVerificationSuites(t *testing.T) {
 			"gen_ai.usage.input_tokens",
 			"goroute.cost_micros",
 			"goroute.org_id",
+			"telemetry.sdk.name",
+			"service.instance.id",
+			"host.name",
 		}
 		var missingTraces []string
 		waitForCondition(t, 15*time.Second, "OTLP traces.jsonl with all GenAI & gateway spans", func() bool {
@@ -593,26 +596,36 @@ func TestObsProd_FullOTLPVerificationSuites(t *testing.T) {
 		})
 		_ = missingMetrics
 
-		// Verify legacy gw_* metric prefixes are completely absent.
+		// Verify legacy metric names are completely absent.
 		metricsText := readFileText(metricsPath)
-		for _, legacy := range []string{"gw_redis_cb_state", "gw_routing_signal_degraded_total", "goroute_http_requests_total"} {
+		for _, legacy := range []string{"gw_redis_cb_state", "gw_routing_signal_degraded_total", "goroute_http_requests_total", "vault_decrypt_failures_total", "vault_legacy_aad_fallback_total"} {
 			if strings.Contains(metricsText, legacy) {
 				t.Fatalf("legacy metric %q unexpectedly present in OTLP metrics.jsonl", legacy)
 			}
 		}
 
-		// Verify /admin/v1/observability/metrics JSON reports OTLP active + healthy Redis CB (state=0)
+		// Verify /admin/v1/observability/metrics JSON reports OTLP active + export health + healthy Redis CB (state=0)
 		// + exact single-count guardrail_blocks == 1 (regression check for G2 double-counting).
 		var snap struct {
-			RedisCBState       int      `json:"redis_cb_state"`
-			GuardrailBlocks    int64    `json:"guardrail_blocks"`
-			OTelEnabled        bool     `json:"otel_enabled"`
-			OTelSignals        []string `json:"otel_signals"`
-			AuditSIEMDelivered int64    `json:"audit_siem_delivered"`
+			RedisCBState            int      `json:"redis_cb_state"`
+			GuardrailBlocks         int64    `json:"guardrail_blocks"`
+			OTelEnabled             bool     `json:"otel_enabled"`
+			OTelSignals             []string `json:"otel_signals"`
+			OTelExportErrors        int64    `json:"otel_export_errors"`
+			OTelExportLastSuccessAt string   `json:"otel_export_last_success_at"`
+			OTelExportBySignal      map[string]struct {
+				SuccessCount int64 `json:"success_count"`
+				ErrorCount   int64 `json:"error_count"`
+			} `json:"otel_export_by_signal"`
+			AuditSIEMDelivered int64 `json:"audit_siem_delivered"`
 		}
 		mustAdminJSON(t, client, http.MethodGet, obsPod1Base+"/admin/v1/observability/metrics", nil, &snap, http.StatusOK)
 		if !snap.OTelEnabled || len(snap.OTelSignals) != 3 {
 			t.Fatalf("expected all 3 OTLP signals active in /admin/v1/observability/metrics, got enabled=%v signals=%v", snap.OTelEnabled, snap.OTelSignals)
+		}
+		if snap.OTelExportErrors != 0 || snap.OTelExportLastSuccessAt == "" || len(snap.OTelExportBySignal) == 0 {
+			t.Fatalf("expected healthy OTLP export health in /admin/v1/observability/metrics, got errors=%d last_success=%q by_signal=%+v",
+				snap.OTelExportErrors, snap.OTelExportLastSuccessAt, snap.OTelExportBySignal)
 		}
 		if snap.RedisCBState != 0 {
 			t.Fatalf("expected healthy redis_cb_state=0 before chaos, got %d", snap.RedisCBState)
@@ -673,6 +686,8 @@ func TestObsProd_FullOTLPVerificationSuites(t *testing.T) {
 	t.Run("SuiteO3_OTLPLogsIdentityCorrelationAndScrubbing", func(t *testing.T) {
 		requiredLogTokens := []string{
 			"goroute-obs-prod-test",
+			"telemetry.sdk.name",
+			"service.instance.id",
 			"request_id",
 			"trace_id",
 			"span_id",
@@ -693,9 +708,130 @@ func TestObsProd_FullOTLPVerificationSuites(t *testing.T) {
 		})
 
 		logsText := readFileText(logsPath)
+		if strings.Contains(logsText, `"health probe"`) {
+			t.Fatalf("DEBUG health probe log unexpectedly leaked into OTLP logs.jsonl when otel.logs.min_level=info")
+		}
 		for _, forbidden := range []string{obsMasterKey, obsOTelAuthHeader, obsSIEMSecret, vk.RawKey, piiEmailCanary} {
 			if strings.Contains(logsText, forbidden) {
 				t.Fatalf("sensitive value leaked into OTLP logs.jsonl!")
+			}
+		}
+	})
+
+	// -------------------------------------------------------------------------
+	// Suite O7: Collector Outage Chaos -> Zero Recursive Log Storm & Recovery
+	// -------------------------------------------------------------------------
+	t.Run("SuiteO7_CollectorOutageZeroRecursionAndRecoveryChaos", func(t *testing.T) {
+		var beforeSnap struct {
+			OTelExportErrors        int64  `json:"otel_export_errors"`
+			OTelExportLastSuccessAt string `json:"otel_export_last_success_at"`
+		}
+		mustAdminJSON(t, client, http.MethodGet, obsPod1Base+"/admin/v1/observability/metrics", nil, &beforeSnap, http.StatusOK)
+
+		// Stop the OTel Collector mid-traffic to simulate a live collector outage.
+		runDockerCompose(t, "stop", "otel-collector")
+		defer func() {
+			_ = exec.Command("docker", "compose", "-f", obsComposeFile(t), "start", "otel-collector").Run()
+		}()
+
+		// Data plane must remain 100% available (fail-open telemetry) while collector is down.
+		for i := range 10 {
+			resp, raw := doReq(t, client, http.MethodPost, obsPod1Base+"/v1/chat/completions", map[string]any{
+				"model":    "obs-openai",
+				"messages": []map[string]any{{"role": "user", "content": fmt.Sprintf("collector-outage-probe-%d", i)}},
+			}, vkHeaders)
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("data plane degraded during OTel collector outage (iter=%d): status=%d body=%s", i, resp.StatusCode, string(raw))
+			}
+		}
+
+		// Export health must report errors with sanitized last_error (no collector auth token).
+		var outageSnap struct {
+			OTelExportErrors   int64  `json:"otel_export_errors"`
+			OTelExportLastErr  string `json:"otel_export_last_error"`
+			OTelExportBySignal map[string]struct {
+				ErrorCount int64 `json:"error_count"`
+			} `json:"otel_export_by_signal"`
+		}
+		waitForCondition(t, 20*time.Second, "otel_export_errors increments during collector outage", func() bool {
+			resp, raw := doReq(t, client, http.MethodGet, obsPod1Base+"/admin/v1/observability/metrics", nil, map[string]string{
+				"Authorization": "Bearer " + obsMasterKey,
+			})
+			if resp.StatusCode != http.StatusOK || json.Unmarshal(raw, &outageSnap) != nil {
+				return false
+			}
+			return outageSnap.OTelExportErrors > beforeSnap.OTelExportErrors && outageSnap.OTelExportLastErr != ""
+		})
+		if strings.Contains(outageSnap.OTelExportLastErr, obsOTelAuthHeader) || strings.Contains(outageSnap.OTelExportLastErr, "obs-prod-otel-collector-token-2026") {
+			t.Fatalf("otel_export_last_error leaked OTLP auth token: %q", outageSnap.OTelExportLastErr)
+		}
+
+		// Verify rate-limited stdout error logs (proving zero recursive OTLP log storm).
+		podLogsBytes, err := exec.Command("docker", "compose", "-f", obsComposeFile(t), "logs", "--no-color", "ai-gateway-1").CombinedOutput()
+		if err != nil {
+			t.Fatalf("read ai-gateway-1 logs: %v", err)
+		}
+		errLogLines := strings.Count(string(podLogsBytes), "OpenTelemetry OTLP export error")
+		if errLogLines == 0 || errLogLines > 10 {
+			t.Fatalf("expected bounded rate-limited OTLP export error logs (1..10), got %d", errLogLines)
+		}
+
+		// Restart OTel Collector and confirm export health recovers cleanly.
+		runDockerCompose(t, "start", "otel-collector")
+		recoveryReqID := fmt.Sprintf("req-otel-recovery-%d", time.Now().UnixNano())
+		waitForCondition(t, 20*time.Second, "OTLP export recovers after collector restart", func() bool {
+			hdrs := map[string]string{
+				"Authorization": "Bearer " + vk.RawKey,
+				"X-Request-Id":  recoveryReqID,
+			}
+			_, _ = doReq(t, client, http.MethodPost, obsPod1Base+"/v1/chat/completions", map[string]any{
+				"model":    "obs-openai",
+				"messages": []map[string]any{{"role": "user", "content": "post-recovery-check"}},
+			}, hdrs)
+			var recSnap struct {
+				OTelExportLastSuccessAt string `json:"otel_export_last_success_at"`
+			}
+			resp, raw := doReq(t, client, http.MethodGet, obsPod1Base+"/admin/v1/observability/metrics", nil, map[string]string{
+				"Authorization": "Bearer " + obsMasterKey,
+			})
+			if resp.StatusCode != http.StatusOK || json.Unmarshal(raw, &recSnap) != nil {
+				return false
+			}
+			return recSnap.OTelExportLastSuccessAt != "" &&
+				recSnap.OTelExportLastSuccessAt != beforeSnap.OTelExportLastSuccessAt &&
+				strings.Contains(readFileText(logsPath), recoveryReqID)
+		})
+	})
+
+	// -------------------------------------------------------------------------
+	// Suite O8: Canonical Redaction Canary Sweep Across All Telemetry & Audit Sinks
+	// -------------------------------------------------------------------------
+	t.Run("SuiteO8_CanonicalRedactionCanarySweep", func(t *testing.T) {
+		groqCanary := "gsk_" + "obsProdRedactionCanaryGroqKey123456789"
+		queryTokCanary := "obs_prod_qtok_canary_998877"
+		userinfoCanary := "obs_prod_uinfo_canary_554433"
+		ssnCanary := "987-65-4321"
+
+		// Trigger an invalid credential validation carrying query token & userinfo-only URL + Groq key.
+		_, _ = doReq(t, client, http.MethodPost, obsPod1Base+"/admin/v1/credentials/validate", map[string]any{
+			"provider": "groq",
+			"base_url": "https://" + userinfoCanary + "@fixtures.prod.test:20443/v1?token=" + queryTokCanary,
+			"api_key":  groqCanary,
+		}, map[string]string{"Authorization": "Bearer " + obsMasterKey})
+
+		// Trigger an inference request carrying SSN + Groq key in a non-secret metadata header / user prompt.
+		_, _ = doReq(t, client, http.MethodPost, obsPod1Base+"/v1/chat/completions", map[string]any{
+			"model":    "obs-openai",
+			"messages": []map[string]any{{"role": "user", "content": "canary ssn " + ssnCanary + " key " + groqCanary}},
+		}, vkHeaders)
+
+		// Give OTel Collector batch processor time to flush.
+		time.Sleep(1500 * time.Millisecond)
+
+		allOtel := readFileText(tracesPath) + "\n" + readFileText(metricsPath) + "\n" + readFileText(logsPath)
+		for _, secret := range []string{groqCanary, queryTokCanary, userinfoCanary, ssnCanary} {
+			if strings.Contains(allOtel, secret) {
+				t.Fatalf("canonical redaction canary %q leaked into OTLP traces/metrics/logs!", secret)
 			}
 		}
 	})

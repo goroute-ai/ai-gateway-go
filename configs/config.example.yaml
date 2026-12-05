@@ -47,24 +47,43 @@ logging:
   format: "json"             # "json" for structured production logging, "text" for local dev
   add_source: false          # Attach source file and line number to log entries
 
-# OpenTelemetry (OTLP/HTTP) — the sole telemetry export protocol supported in v0.1 LTS.
-# Exports Traces, Metrics, and opt-in post-scrub Logs using GenAI Semantic Conventions (gen_ai.*) and dot-separated gateway.* metrics.
+# OpenTelemetry (OTLP/HTTP) — the sole telemetry export protocol supported by GoRoute.
+# Exports Traces, Metrics, and post-scrub Logs using GenAI Semantic Conventions (gen_ai.*) and dot-separated gateway.* metrics.
 # Connect any external observability platform on top of OTLP/HTTP (directly or via an OpenTelemetry Collector).
 otel:
-  enabled: false             # Enable OTLP/HTTP telemetry export (env: GATEWAY_OTEL_ENABLED)
+  enabled: false             # Enable OTLP/HTTP telemetry export (env: GATEWAY_OTEL_ENABLED; OTEL_SDK_DISABLED=true overrides)
   endpoint: ""               # Base OTLP/HTTP collector URL, e.g. https://otel-collector:4318 (env: OTEL_EXPORTER_OTLP_ENDPOINT / GATEWAY_OTEL_ENDPOINT)
-  service_name: "ai-gateway-go"
-  headers: {}                # Optional exporter headers; supports os.environ/NAME secret refs
+  protocol: "http/protobuf"  # OTLP transport protocol (only http/protobuf is supported; env: OTEL_EXPORTER_OTLP_PROTOCOL / GATEWAY_OTEL_PROTOCOL)
+  timeout: 10s               # Per-export HTTP & batch timeout (env: OTEL_EXPORTER_OTLP_TIMEOUT in ms / GATEWAY_OTEL_TIMEOUT)
+  compression: ""            # Optional payload compression: "gzip" or "none" (env: OTEL_EXPORTER_OTLP_COMPRESSION / GATEWAY_OTEL_COMPRESSION)
+  service_name: "ai-gateway-go" # OTel service.name resource attribute (env: OTEL_SERVICE_NAME / GATEWAY_OTEL_SERVICE_NAME)
+  service_version: ""        # Optional OTel service.version override; defaults to binary version (env: OTEL_SERVICE_VERSION / GATEWAY_OTEL_SERVICE_VERSION)
+  deployment_environment: "" # Optional deployment.environment.name; defaults to server.environment (env: GATEWAY_OTEL_DEPLOYMENT_ENVIRONMENT)
+  headers: {}                # Optional exporter headers; supports os.environ/NAME secret refs & RFC 3986 percent-encoded OTEL_EXPORTER_OTLP_HEADERS
   traces:
-    enabled: true            # Export OTLP /v1/traces when otel.enabled is true
+    enabled: true            # Export OTLP /v1/traces when otel.enabled is true (env: GATEWAY_OTEL_TRACES_ENABLED / OTEL_TRACES_EXPORTER=none)
+    # endpoint: ""           # Optional traces-specific URL override (env: OTEL_EXPORTER_OTLP_TRACES_ENDPOINT / GATEWAY_OTEL_TRACES_ENDPOINT)
+    # headers: {}            # Optional traces-specific headers (env: OTEL_EXPORTER_OTLP_TRACES_HEADERS)
+    # timeout: 10s           # Optional traces-specific timeout override (env: OTEL_EXPORTER_OTLP_TRACES_TIMEOUT in ms)
+    # compression: ""        # Optional traces-specific compression: "gzip" or "none" (env: OTEL_EXPORTER_OTLP_TRACES_COMPRESSION)
     sampler: "parentbased_always_on" # always_on | always_off | traceidratio | parentbased_always_on | parentbased_always_off | parentbased_traceidratio
-    sampler_arg: 1.0         # Ratio in [0.0, 1.0] for traceidratio samplers
-    capture_content: false   # Privacy-first default: never export raw prompts/completions on spans unless explicitly enabled
+    sampler_arg: 1.0         # Ratio in [0.0, 1.0] for traceidratio samplers (env: OTEL_TRACES_SAMPLER_ARG / GATEWAY_OTEL_TRACES_SAMPLER_ARG)
+    capture_content: false   # Privacy-first default: never export raw prompts/completions on spans unless explicitly enabled (env: GATEWAY_OTEL_TRACES_CAPTURE_CONTENT)
   metrics:
-    enabled: true            # Export OTLP /v1/metrics when otel.enabled is true
-    export_interval: 60s     # Periodic push interval (env: OTEL_METRIC_EXPORT_INTERVAL in ms or GATEWAY_OTEL_METRICS_EXPORT_INTERVAL)
+    enabled: true            # Export OTLP /v1/metrics when otel.enabled is true (env: GATEWAY_OTEL_METRICS_ENABLED / OTEL_METRICS_EXPORTER=none)
+    # endpoint: ""           # Optional metrics-specific URL override (env: OTEL_EXPORTER_OTLP_METRICS_ENDPOINT / GATEWAY_OTEL_METRICS_ENDPOINT)
+    # headers: {}            # Optional metrics-specific headers (env: OTEL_EXPORTER_OTLP_METRICS_HEADERS)
+    # timeout: 10s           # Optional metrics-specific timeout override (env: OTEL_EXPORTER_OTLP_METRICS_TIMEOUT in ms)
+    # compression: ""        # Optional metrics-specific compression: "gzip" or "none" (env: OTEL_EXPORTER_OTLP_METRICS_COMPRESSION)
+    export_interval: 60s     # Periodic push interval (env: OTEL_METRIC_EXPORT_INTERVAL in ms / GATEWAY_OTEL_METRICS_EXPORT_INTERVAL)
   logs:
-    enabled: false           # Opt-in OTLP /v1/logs export via otelslog (always runs strictly AFTER secret/PII scrubbing)
+    enabled: true            # OTLP /v1/logs export via otelslog (default true when otel.enabled is true; env: GATEWAY_OTEL_LOGS_ENABLED / OTEL_LOGS_EXPORTER=none)
+    # endpoint: ""           # Optional logs-specific URL override (env: OTEL_EXPORTER_OTLP_LOGS_ENDPOINT / GATEWAY_OTEL_LOGS_ENDPOINT)
+    # headers: {}            # Optional logs-specific headers (env: OTEL_EXPORTER_OTLP_LOGS_HEADERS)
+    # timeout: 10s           # Optional logs-specific timeout override (env: OTEL_EXPORTER_OTLP_LOGS_TIMEOUT in ms)
+    # compression: ""        # Optional logs-specific compression: "gzip" or "none" (env: OTEL_EXPORTER_OTLP_LOGS_COMPRESSION)
+    min_level: "info"        # Minimum severity exported to OTLP ("debug", "info", "warn", "error"); suppresses DEBUG/health probes by default (env: GATEWAY_OTEL_LOGS_MIN_LEVEL)
+    sample_ratio: 1.0        # Optional deterministic sub-WARN sampling ratio in [0.0, 1.0]; WARN/ERROR are never sampled out (env: GATEWAY_OTEL_LOGS_SAMPLE_RATIO)
 
 health:
   probe_enabled: true        # Active background upstream deployment ListModels liveness probe

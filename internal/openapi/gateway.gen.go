@@ -4091,6 +4091,23 @@ type GetObservabilityMetrics200JSONResponseBody struct {
 	// OtelEnabled Whether OpenTelemetry OTLP/HTTP telemetry export is enabled.
 	OtelEnabled *bool `json:"otel_enabled,omitempty"`
 
+	// OtelExportBySignal Per-signal OTLP/HTTP export health counters (traces, metrics, logs).
+	OtelExportBySignal *map[string]struct {
+		ErrorCount    *int64     `json:"error_count,omitempty"`
+		LastError     *string    `json:"last_error,omitempty"`
+		LastSuccessAt *time.Time `json:"last_success_at,omitempty"`
+		SuccessCount  *int64     `json:"success_count,omitempty"`
+	} `json:"otel_export_by_signal,omitempty"`
+
+	// OtelExportErrors Cumulative OTLP/HTTP export errors observed across all active signals.
+	OtelExportErrors *int64 `json:"otel_export_errors,omitempty"`
+
+	// OtelExportLastError Most recent sanitized OTLP/HTTP export error message, if any.
+	OtelExportLastError *string `json:"otel_export_last_error,omitempty"`
+
+	// OtelExportLastSuccessAt RFC3339 timestamp of the most recent successful OTLP/HTTP export.
+	OtelExportLastSuccessAt *time.Time `json:"otel_export_last_success_at,omitempty"`
+
 	// OtelSignals Active OTLP/HTTP telemetry signals exporting from this gateway instance.
 	OtelSignals *[]GetObservabilityMetrics200JSONResponseBodyOtelSignals `json:"otel_signals,omitempty"`
 
@@ -5015,6 +5032,38 @@ func (a *GetObservabilityMetrics200JSONResponseBody) UnmarshalJSON(b []byte) err
 		delete(object, "otel_enabled")
 	}
 
+	if raw, found := object["otel_export_by_signal"]; found {
+		err = json.Unmarshal(raw, &a.OtelExportBySignal)
+		if err != nil {
+			return fmt.Errorf("error reading 'otel_export_by_signal': %w", err)
+		}
+		delete(object, "otel_export_by_signal")
+	}
+
+	if raw, found := object["otel_export_errors"]; found {
+		err = json.Unmarshal(raw, &a.OtelExportErrors)
+		if err != nil {
+			return fmt.Errorf("error reading 'otel_export_errors': %w", err)
+		}
+		delete(object, "otel_export_errors")
+	}
+
+	if raw, found := object["otel_export_last_error"]; found {
+		err = json.Unmarshal(raw, &a.OtelExportLastError)
+		if err != nil {
+			return fmt.Errorf("error reading 'otel_export_last_error': %w", err)
+		}
+		delete(object, "otel_export_last_error")
+	}
+
+	if raw, found := object["otel_export_last_success_at"]; found {
+		err = json.Unmarshal(raw, &a.OtelExportLastSuccessAt)
+		if err != nil {
+			return fmt.Errorf("error reading 'otel_export_last_success_at': %w", err)
+		}
+		delete(object, "otel_export_last_success_at")
+	}
+
 	if raw, found := object["otel_signals"]; found {
 		err = json.Unmarshal(raw, &a.OtelSignals)
 		if err != nil {
@@ -5174,6 +5223,34 @@ func (a GetObservabilityMetrics200JSONResponseBody) MarshalJSON() ([]byte, error
 		object["otel_enabled"], err = json.Marshal(a.OtelEnabled)
 		if err != nil {
 			return nil, fmt.Errorf("error marshaling 'otel_enabled': %w", err)
+		}
+	}
+
+	if a.OtelExportBySignal != nil {
+		object["otel_export_by_signal"], err = json.Marshal(a.OtelExportBySignal)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'otel_export_by_signal': %w", err)
+		}
+	}
+
+	if a.OtelExportErrors != nil {
+		object["otel_export_errors"], err = json.Marshal(a.OtelExportErrors)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'otel_export_errors': %w", err)
+		}
+	}
+
+	if a.OtelExportLastError != nil {
+		object["otel_export_last_error"], err = json.Marshal(a.OtelExportLastError)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'otel_export_last_error': %w", err)
+		}
+	}
+
+	if a.OtelExportLastSuccessAt != nil {
+		object["otel_export_last_success_at"], err = json.Marshal(a.OtelExportLastSuccessAt)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'otel_export_last_success_at': %w", err)
 		}
 	}
 
