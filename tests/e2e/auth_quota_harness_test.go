@@ -20,7 +20,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -61,14 +60,6 @@ type dualNodeTestCluster struct {
 	runTag  string
 }
 
-func liveE2EPostgresDSN() string {
-	return getEnvOrDefault("GATEWAY_POSTGRES_DSN", "postgres://gateway:gateway@localhost:15432/aigateway_test?sslmode=disable")
-}
-
-func liveE2ERedisAddr() string {
-	return getEnvOrDefault("GATEWAY_REDIS_ADDR", "localhost:16379")
-}
-
 // waitForStableMinuteWindow delays briefly if fewer than minRemaining remain in
 // the current UTC minute so fixed-minute Redis RPM/TPM burst assertions do not
 // straddle a :59 -> :00 bucket rollover.
@@ -92,13 +83,10 @@ func setupConfigurableDualNodeCluster(t *testing.T, mutateCfg func(cfg *config.C
 
 	pool, err := storage.NewPostgresPool(ctx, pgDSN)
 	if err != nil {
-		if os.Getenv("GATEWAY_REQUIRE_LIVE_DEPS") == "1" {
-			t.Fatalf("GATEWAY_REQUIRE_LIVE_DEPS=1 set, cannot connect to PostgreSQL: %v", err)
-		}
-		t.Skipf("skipping live E2E test: cannot connect to PostgreSQL: %v", err)
+		requireOrSkipLiveDep(t, "PostgreSQL", err)
 	}
 
-	if err := storage.RunMigrationsDir(ctx, pool, "../../migrations"); err != nil {
+	if err := ensureE2EMigrations(ctx, pool); err != nil {
 		pool.Close()
 		t.Fatalf("RunMigrationsDir: %v", err)
 	}
@@ -114,10 +102,7 @@ func setupConfigurableDualNodeCluster(t *testing.T, mutateCfg func(cfg *config.C
 		return rdb.Ping(ctx).Result()
 	}); err != nil {
 		pool.Close()
-		if os.Getenv("GATEWAY_REQUIRE_LIVE_DEPS") == "1" {
-			t.Fatalf("GATEWAY_REQUIRE_LIVE_DEPS=1 set, cannot ping Redis: %v", err)
-		}
-		t.Skipf("skipping live E2E test: cannot ping Redis: %v", err)
+		requireOrSkipLiveDep(t, "Redis", err)
 	}
 
 	buildCfg := func(nodeIdx int) *config.Config {

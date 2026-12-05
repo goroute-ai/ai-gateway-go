@@ -6,22 +6,16 @@ import (
 	"testing"
 
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func TestPostgres_PricingHistorySummaryCrossReplicaAndAtomicUpdate(t *testing.T) {
-	dsn := os.Getenv("GATEWAY_POSTGRES_DSN")
-	if dsn == "" {
-		if os.Getenv("GATEWAY_REQUIRE_LIVE_DEPS") == "1" {
-			t.Fatal("GATEWAY_POSTGRES_DSN must be set when GATEWAY_REQUIRE_LIVE_DEPS=1")
-		}
-		t.Skip("GATEWAY_POSTGRES_DSN not set")
-	}
-
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
+	pool, err := NewPostgresPool(ctx, livePostgresDSN())
 	if err != nil {
-		t.Fatalf("pgxpool.New: %v", err)
+		if os.Getenv("GATEWAY_REQUIRE_LIVE_DEPS") == "1" {
+			t.Fatalf("GATEWAY_REQUIRE_LIVE_DEPS=1 set, but PostgreSQL unreachable: %v", err)
+		}
+		t.Skipf("skipping live PostgreSQL pricing test: %v", err)
 	}
 	defer pool.Close()
 

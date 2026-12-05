@@ -9,7 +9,6 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -53,14 +52,11 @@ func postRoutingChat(t *testing.T, ts *httptest.Server, apiKey string, payload m
 // apply cleanly on live PostgreSQL and persist/reload all v1.20.0 routing schema columns.
 func TestE2E_Routing_PostgresMigrations0020And0021(t *testing.T) {
 	ctx := context.Background()
-	pgDSN := getEnvOrDefault("GATEWAY_POSTGRES_DSN", "postgres://gateway:gateway@localhost:5432/aigateway?sslmode=disable")
+	pgDSN := liveE2EPostgresDSN()
 
 	pool, err := storage.NewPostgresPool(ctx, pgDSN)
 	if err != nil {
-		if os.Getenv("GATEWAY_REQUIRE_LIVE_DEPS") == "1" {
-			t.Fatalf("GATEWAY_REQUIRE_LIVE_DEPS=1 set, cannot connect to PostgreSQL: %v", err)
-		}
-		t.Skipf("skipping live PostgreSQL migration test: %v", err)
+		requireOrSkipLiveDep(t, "PostgreSQL", err)
 	}
 	defer pool.Close()
 

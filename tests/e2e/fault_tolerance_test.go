@@ -23,14 +23,17 @@ import (
 // authentication and state mutations fail closed immediately (HTTP 500/503), preventing unauthenticated or unmetered access.
 func TestProductionRecovery_FailClosedOnDBOutage(t *testing.T) {
 	ctx := context.Background()
-	pgDSN := getEnvOrDefault("GATEWAY_POSTGRES_DSN", "postgres://gateway:gateway@localhost:5432/aigateway?sslmode=disable")
+	pgDSN := liveE2EPostgresDSN()
 
 	pool, err := storage.NewPostgresPool(ctx, pgDSN)
 	if err != nil {
-		t.Skipf("skipping test: cannot connect to PostgreSQL: %v", err)
+		requireOrSkipLiveDep(t, "PostgreSQL", err)
 	}
 
-	_ = storage.RunMigrationsDir(ctx, pool, "../../migrations")
+	if err := ensureE2EMigrations(ctx, pool); err != nil {
+		pool.Close()
+		t.Fatalf("run migrations: %v", err)
+	}
 	pgRepo, err := storage.NewPostgresRepository(ctx, pool)
 	if err != nil {
 		pool.Close()
@@ -107,12 +110,12 @@ func TestProductionRecovery_RedisDegradationAndCircuitBreaker(t *testing.T) {
 	}
 
 	// Verify that healthy RedisFabric succeeds
-	liveFabric := storage.NewRedisFabric(getEnvOrDefault("GATEWAY_REDIS_ADDR", "localhost:6379"), "", 0)
+	liveFabric := storage.NewRedisFabric(liveE2ERedisAddr(), "", 0)
 	val, err := liveFabric.Execute(func(rdb redis.UniversalClient) (any, error) {
 		return rdb.Ping(context.Background()).Result()
 	})
 	if err != nil {
-		t.Skipf("skipping live redis verification: %v", err)
+		requireOrSkipLiveDep(t, "Redis", err)
 	}
 	if val != "PONG" {
 		t.Fatalf("expected PONG from live redis, got: %v", val)

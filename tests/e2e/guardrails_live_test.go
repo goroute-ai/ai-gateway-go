@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"testing"
 	"time"
 
@@ -16,13 +15,10 @@ import (
 
 func TestLivePostgresMigrationsAndGuardrailsPersistence(t *testing.T) {
 	ctx := context.Background()
-	pgDSN := getEnvOrDefault("GATEWAY_POSTGRES_DSN", "postgres://gateway:gateway@localhost:5432/aigateway?sslmode=disable")
+	pgDSN := liveE2EPostgresDSN()
 	pool, err := storage.NewPostgresPool(ctx, pgDSN)
 	if err != nil {
-		if os.Getenv("GATEWAY_REQUIRE_LIVE_DEPS") == "1" {
-			t.Fatalf("GATEWAY_REQUIRE_LIVE_DEPS=1 set, cannot connect to PostgreSQL: %v", err)
-		}
-		t.Skipf("skipping live guardrails e2e test: cannot connect to PostgreSQL: %v", err)
+		requireOrSkipLiveDep(t, "PostgreSQL", err)
 	}
 	defer pool.Close()
 

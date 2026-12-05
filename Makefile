@@ -1,8 +1,9 @@
 .PHONY: all build fmt vet lint deadcode test test-unit test-guardrails test-e2e test-live-up test-live-down test-keycloak-up test-keycloak-down test-postgres test-e2e-strict test-ui-e2e test-prod-docker test-cache-prod-docker test-obs-prod-docker test-verify test-verify-live test-verify-functional test-verify-matrix test-verify-load test-verify-chaos test-verify-dr test-verify-slo test-verify-k8s test-verify-ollama test-verify-full test-security specgen catalog-sync run docker-build docker-up docker-down clean release-assets release-check release-gate-test ui-install ui-build ui-check-dist ui-dev
 
-VERSION ?= v0.3.4
-COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo dev)
-DATE    ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
+VERSION       ?= v0.3.4
+COMMIT        ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo dev)
+DATE          ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
+GO_TEST_FLAGS ?= -race -v -count=1
 
 all: release-check
 
@@ -105,21 +106,15 @@ test-keycloak-down:
 
 test-postgres:
 	@echo "==> Running live PostgreSQL migration & persistence tests..."
-	GATEWAY_REQUIRE_LIVE_DEPS=1 \
-	GATEWAY_POSTGRES_DSN=$${GATEWAY_POSTGRES_DSN:-postgres://gateway:gateway@localhost:15432/aigateway_test?sslmode=disable} \
-	GATEWAY_REDIS_ADDR=$${GATEWAY_REDIS_ADDR:-localhost:16379} \
-	go test -race -v -count=1 ./internal/storage/...
+	bash scripts/with-live-deps.sh go test $(GO_TEST_FLAGS) ./internal/storage/...
 
 test-e2e-strict:
 	@echo "==> Running strict live-stack E2E tests (no skips allowed)..."
-	GATEWAY_REQUIRE_LIVE_DEPS=1 \
-	GATEWAY_POSTGRES_DSN=$${GATEWAY_POSTGRES_DSN:-postgres://gateway:gateway@localhost:15432/aigateway_test?sslmode=disable} \
-	GATEWAY_REDIS_ADDR=$${GATEWAY_REDIS_ADDR:-localhost:16379} \
-	go test -race -v -count=1 ./tests/e2e/...
+	bash scripts/with-live-deps.sh go test $(GO_TEST_FLAGS) ./tests/e2e/...
 
 test-ui-e2e:
 	@echo "==> Running headless Chromium Operator Web UI E2E suite (SSO, Virtual Keys & Multi-Window Quotas)..."
-	bash tests/ui-e2e/run_ui_e2e.sh
+	bash scripts/with-live-deps.sh --preserve-dsn bash tests/ui-e2e/run_ui_e2e.sh
 
 test-prod-docker:
 	@echo "==> Running production-like 2-replica Docker OIDC verification (Suites 1-6)..."

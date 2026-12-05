@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -20,10 +19,6 @@ import (
 )
 
 func TestLiveStack_Rolling24hRecoveryAndDualNodeConcurrency(t *testing.T) {
-	if os.Getenv("GATEWAY_POSTGRES_DSN") == "" && os.Getenv("GATEWAY_REQUIRE_LIVE_DEPS") != "1" {
-		t.Skip("live postgres/redis env not configured")
-	}
-
 	ts1, ts2, node1, node2, pgRepo, redisFabric, cleanup := setupDualNodeCluster(t)
 	defer cleanup()
 
@@ -299,7 +294,7 @@ func TestLiveStack_Rolling24hRecoveryAndDualNodeConcurrency(t *testing.T) {
 		t.Fatalf("IncrementBudgetWindowSpend hold: %v", err)
 	}
 	holdExpiry := tHoldStart.Add(6 * time.Hour)
-	pgPool, err := storage.NewPostgresPool(ctx, getEnvOrDefault("GATEWAY_POSTGRES_DSN", "postgres://gateway:gateway@localhost:5432/aigateway?sslmode=disable"))
+	pgPool, err := storage.NewPostgresPool(ctx, liveE2EPostgresDSN())
 	if err != nil {
 		t.Fatalf("NewPostgresPool: %v", err)
 	}
