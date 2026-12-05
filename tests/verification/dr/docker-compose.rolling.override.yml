@@ -1,0 +1,9 @@
+services:
+  ai-gateway-1:
+    image: "${ROLLING_GW1_IMAGE:-goroute/ai-gateway:dr-v1}"
+    environment:
+      GATEWAY_SERVER_DRAIN_DELAY: "5s"
+  ai-gateway-2:
+    image: "${ROLLING_GW2_IMAGE:-goroute/ai-gateway:dr-v1}"
+    environment:
+      GATEWAY_SERVER_DRAIN_DELAY: "5s"

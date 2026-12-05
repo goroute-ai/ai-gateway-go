@@ -1,0 +1,105 @@
+services:
+  pg-primary:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: gateway
+      POSTGRES_PASSWORD: pg-dr-password-2026
+      POSTGRES_DB: aigateway
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256"
+    command:
+      - sh
+      - -ec
+      - |
+        mkdir -p /docker-entrypoint-initdb.d
+        cat >/docker-entrypoint-initdb.d/00-replication-hba.sh <<'EOF'
+        #!/bin/sh
+        echo "host replication gateway all scram-sha-256" >> "$$PGDATA/pg_hba.conf"
+        EOF
+        chmod +x /docker-entrypoint-initdb.d/00-replication-hba.sh
+        exec docker-entrypoint.sh postgres \
+          -c wal_level=replica \
+          -c max_wal_senders=4 \
+          -c max_replication_slots=4 \
+          -c hot_standby=on \
+          -c listen_addresses=*
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U gateway -d aigateway"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+
+  pg-standby:
+    image: postgres:16-alpine
+    environment:
+      PGPASSWORD: pg-dr-password-2026
+    depends_on:
+      pg-primary:
+        condition: service_healthy
+    command:
+      - sh
+      - -ec
+      - |
+        rm -rf /var/lib/postgresql/data/*
+        until pg_isready -h pg-primary -U gateway -d aigateway; do sleep 1; done
+        pg_basebackup -h pg-primary -p 5432 -U gateway -D /var/lib/postgresql/data -Fp -Xs -R -P
+        chown -R postgres:postgres /var/lib/postgresql/data
+        chmod 700 /var/lib/postgresql/data
+        exec su-exec postgres postgres -D /var/lib/postgresql/data -c hot_standby=on -c listen_addresses=*
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U gateway -d aigateway"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+
+  pg-restore:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: gateway
+      POSTGRES_PASSWORD: pg-dr-password-2026
+      POSTGRES_DB: aigateway
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U gateway -d aigateway"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+
+  redis:
+    image: redis:8-alpine
+    command: ["redis-server", "--requirepass", "pg-dr-redis-2026", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "pg-dr-redis-2026", "ping"]
+      interval: 1s
+      timeout: 2s
+      retries: 20
+
+  gateway:
+    image: goroute/ai-gateway:verify
+    user: "65532:65532"
+    read_only: true
+    tmpfs:
+      - /tmp
+    ports:
+      - "127.0.0.1:18581:8080"
+    environment:
+      GATEWAY_ENV: "development"
+      GATEWAY_HOST: "0.0.0.0"
+      GATEWAY_PORT: "8080"
+      GATEWAY_STORAGE_MODE: "postgres"
+      GATEWAY_STORAGE_AUTO_MIGRATE: "true"
+      GATEWAY_STORAGE_ALLOW_INSECURE_POSTGRES_TLS: "true"
+      GATEWAY_STORAGE_ALLOW_INSECURE_REDIS_TLS: "true"
+      GATEWAY_POSTGRES_DSN: "${DR_PG_DSN:-postgres://gateway:pg-dr-password-2026@pg-primary:5432/aigateway?sslmode=disable}"
+      GATEWAY_REDIS_ADDR: "redis:6379"
+      GATEWAY_REDIS_PASS: "pg-dr-redis-2026"
+      GATEWAY_MASTER_ADMIN_KEY: "sk-gw-pg-dr-admin-key-2026"
+      GATEWAY_MASTER_ENCRYPTION_KEY: "${DR_TEST_MASTER_KEK:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}"
+      GATEWAY_SESSION_SECRET: "pg-dr-session-secret-0123456789abcdef0123456789abcdef"
+    depends_on:
+      pg-primary:
+        condition: service_healthy
+      pg-standby:
+        condition: service_healthy
+      pg-restore:
+        condition: service_healthy
+      redis:
+        condition: service_healthy

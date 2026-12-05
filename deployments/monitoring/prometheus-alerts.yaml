@@ -1,0 +1,114 @@
+groups:
+  - name: goroute.slo.burn_rate
+    interval: 30s
+    rules:
+      - record: goroute:error_ratio:rate5m
+        expr: |
+          sum(rate(gateway_errors_total[5m]))
+          /
+          clamp_min(sum(rate(gateway_requests_total[5m])), 1e-9)
+
+      - record: goroute:error_ratio:rate1h
+        expr: |
+          sum(rate(gateway_errors_total[1h]))
+          /
+          clamp_min(sum(rate(gateway_requests_total[1h])), 1e-9)
+
+      - record: goroute:error_ratio:rate6h
+        expr: |
+          sum(rate(gateway_errors_total[6h]))
+          /
+          clamp_min(sum(rate(gateway_requests_total[6h])), 1e-9)
+
+      # 99.9% SLO (error budget = 0.001): 14.4x fast burn (2% of 30d budget in 1h).
+      - alert: GoRouteSLOFastBurnCritical
+        expr: |
+          goroute:error_ratio:rate5m > (14.4 * 0.001)
+          and
+          goroute:error_ratio:rate1h > (14.4 * 0.001)
+        for: 2m
+        labels:
+          severity: critical
+          slo: availability_99_9
+        annotations:
+          summary: "GoRoute 99.9% availability SLO fast burn (>14.4x)"
+          description: "Error ratio exceeded 1.44% over both 5m and 1h windows."
+
+      # 99.9% SLO: 6x slow burn (5% of 30d budget in 6h).
+      - alert: GoRouteSLOSlowBurnWarning
+        expr: |
+          goroute:error_ratio:rate1h > (6 * 0.001)
+          and
+          goroute:error_ratio:rate6h > (6 * 0.001)
+        for: 5m
+        labels:
+          severity: warning
+          slo: availability_99_9
+        annotations:
+          summary: "GoRoute 99.9% availability SLO slow burn (>6x)"
+          description: "Error ratio exceeded 0.6% over both 1h and 6h windows."
+
+  - name: goroute.dataplane.health
+    interval: 30s
+    rules:
+      - alert: GoRouteHighErrorRate
+        expr: |
+          sum(rate(gateway_errors_total[5m]))
+          /
+          clamp_min(sum(rate(gateway_requests_total[5m])), 1e-9) > 0.05
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "GoRoute inference error rate above 5%"
+          description: "Gateway error rate exceeded 5% for 2 consecutive minutes."
+
+      - alert: GoRouteHighLatencyP99
+        expr: |
+          histogram_quantile(0.99, sum(rate(gateway_request_duration_seconds_bucket[5m])) by (le)) > 2.5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "GoRoute p99 request duration exceeds 2.5s"
+          description: "End-to-end non-cached gateway inference latency p99 exceeded 2.5s for 5m."
+
+      - alert: GoRouteSpendOutboxPoisonQuarantined
+        expr: sum(increase(gateway_finops_spend_outbox_poison_quarantined_total[5m])) > 0
+        for: 1m
+        labels:
+          severity: critical
+          subsystem: finops
+        annotations:
+          summary: "GoRoute FinOps spend outbox quarantined poison/dead-letter events"
+          description: "One or more spend events could not be delivered and were dead-lettered."
+
+      - alert: GoRouteQuotaRecoveryFailures
+        expr: sum(increase(gateway_quota_recovery_failed_total[5m])) > 0
+        for: 1m
+        labels:
+          severity: critical
+          subsystem: ratelimit
+        annotations:
+          summary: "GoRoute interrupted quota reservation recovery failed"
+          description: "Quota admission compensation encountered failures; investigate Redis/PostgreSQL."
+
+      - alert: GoRouteRedisSignalsDegraded
+        expr: sum(increase(gateway_routing_signal_degraded_total[5m])) > 0
+        for: 1m
+        labels:
+          severity: warning
+          subsystem: routing
+        annotations:
+          summary: "GoRoute routing degraded to local signals due to Redis unavailability"
+          description: "Redis state fabric is degraded or circuit-broken; check Redis health."
+
+      - alert: GoRouteVaultDecryptFailures
+        expr: sum(increase(gateway_vault_decrypt_failures_total[5m])) > 0
+        for: 1m
+        labels:
+          severity: critical
+          subsystem: security
+        annotations:
+          summary: "GoRoute credential vault decryption failures detected"
+          description: "KEK mismatch or corrupted ciphertext detected in credentials vault."

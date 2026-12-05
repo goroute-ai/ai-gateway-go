@@ -148,3 +148,22 @@ OBS_LIVE_GEMINI_API_KEY="<ephemeral-key>" make test-obs-prod-docker
 ```
 
 Executes Suites `O0`–`O6b`: fail-closed startup rejection on unresolved `os.environ/` in `otel.headers` & invalid sampler, `otel.enabled=false` zero-traffic verification, `404` on removed `/metrics`, GenAI semantic convention OTLP traces (`chat`, `embeddings`, `cache.lookup`, `guardrail.evaluate`, `execute_tool`, `invoke_agent`, `gen_ai.first_token`, zero prompt leakage), pure dot-separated `gen_ai.*` & `gateway.*` OTLP metrics, live Redis outage chaos proving `gateway.redis.circuit_breaker.state` transitions `0` → `2` in OTLP `metrics.jsonl` and `/admin/v1/observability/metrics`, post-scrub OTLP logs + JSON stdout correlation (`trace_id`, `span_id`, `org_id`, `virtual_key_id`), 6-adapter outbound W3C `traceparent` propagation (`openai`, `anthropic`, `groq`, `openrouter`, `ollama`, `gemini`), HMAC-SHA256 SIEM webhook delivery + `/admin/v1/config` secret redaction, plus opt-in live TLS verification (`SuiteO6_LiveRealOllamaOverTLS` via `OBS_LIVE_OLLAMA_BASE_URL` and `SuiteO6b_LiveRealGeminiOverTLS` via `OBS_LIVE_GEMINI_API_KEY`).
+
+---
+
+## Extended Verification — Chaos, DR, Load, SLO & Kubernetes (`tests/verification/`)
+
+[`tests/verification/run_verification.sh`](../tests/verification/run_verification.sh) orchestrates optional high-assurance verification phases built on the 2-replica TLS production Docker stack, isolated disaster-recovery Compose topologies, `promtool`, `kubeconform`, `kind`, and Dockerized Ollama. See [`tests/verification/README.md`](../tests/verification/README.md) for prerequisites, environment variables (`tests/verification/env.example`), and report artifact paths.
+
+| Make Target | Runner Phase | What It Verifies |
+| :--- | :--- | :--- |
+| `make test-verify` | `baseline` | Tier 0 gate, catalogue check, `gitleaks`, `govulncheck`, distroless image build, Trivy scan, and `helm lint` |
+| `make test-verify-live` | `preflight` + `functional` | Direct upstream credential preflight, 5-provider live contract & modality matrix, FinOps reconciliation, cache isolation/invalidation, streaming faults, SQL orphan audit, and container log secret scan |
+| `make test-verify-matrix` | `matrix` | Standalone 5-provider live matrix: `response_format` (`json_object`/`json_schema` + invalid `400`), reasoning/thinking tokens, inline vision images, embeddings (`modality='embedding'`), and native `/v1/responses`, `/v1/messages`, `count_tokens`, `/v1/tokenize` routes |
+| `make test-verify-load` | `load` | k6 `smoke`, `load`, `streaming`, `spike`, and `payload` scenarios (`VERIFY_INCLUDE_SOAK=1` to include `soak`) with p95/p99 summaries |
+| `make test-verify-chaos` | `chaos` | Redis restart, PostgreSQL pause, single-replica `SIGKILL`, deterministic upstream faults, mid-stream `SIGKILL` recovery, spend outbox backpressure (`503`), poison outbox dead-letter quarantine, and SQL orphan audit |
+| `make test-verify-dr` | `dr` | 6-node Redis 8 Cluster failover, Redis 8 Sentinel failover, PostgreSQL 16 `pg_dump`/`pg_restore` parity & streaming standby promotion, and zero-downtime rolling binary upgrade and rollback |
+| `make test-verify-slo` | `slo` | `promtool check rules` and `promtool test rules` on `deployments/monitoring/prometheus-alerts.yaml`, plus a live 99.9% SLO burn-rate drill |
+| `make test-verify-k8s` | `k8s` | `tests/release/helm_security_test.sh`, `kubeconform -strict`, and a live `kind` cluster Helm install, pre-install migration Job, PDB, `kubectl rollout restart`, `helm upgrade`, and `helm rollback` under continuous in-cluster traffic |
+| `make test-verify-ollama` | `ollama` | Dockerized `ollama/ollama:latest` (`qwen2.5:0.5b` + `all-minilm:latest`) + live Gemini driving `make test-obs-prod-docker` (`O0`–`O6b` with zero skips) |
+| `make test-verify-full` | `all` | Runs `baseline`, `preflight`, `functional`, `load`, and `chaos` sequentially |

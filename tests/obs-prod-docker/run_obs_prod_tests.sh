@@ -147,12 +147,12 @@ if [[ -n "${OBS_LIVE_GEMINI_API_KEY:-}" ]]; then
   SECRETS_TO_SCAN+=("$OBS_LIVE_GEMINI_API_KEY")
 fi
 for secret in "${SECRETS_TO_SCAN[@]}"; do
-  if echo "$ALL_LOGS" | grep -qF "$secret"; then
+  if grep -qF -- "$secret" <<<"$ALL_LOGS"; then
     echo "FAIL: secret/PII leaked in container stdout logs!" >&2
     exit 1
   fi
 done
-if ! echo "$ALL_LOGS" | grep -q '"trace_id"' || ! echo "$ALL_LOGS" | grep -q '"org_id"'; then
+if ! grep -q '"trace_id"' <<<"$ALL_LOGS" || ! grep -q '"org_id"' <<<"$ALL_LOGS"; then
   echo "FAIL: expected correlated trace_id and org_id fields in gateway JSON stdout logs!" >&2
   exit 1
 fi

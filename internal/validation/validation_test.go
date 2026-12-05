@@ -2,6 +2,8 @@ package validation
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"testing"
 
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
@@ -388,5 +390,39 @@ func TestValidatorContextWindowFallbackHandoff(t *testing.T) {
 		Messages: []domain.CanonicalMessage{{Role: "user", Content: "long prompt"}},
 	}, 50000); err != nil {
 		t.Fatalf("expected request with large FallbackTarget group to pass validation, got: %v", err)
+	}
+}
+
+func TestValidatorResponseFormat(t *testing.T) {
+	v := NewValidator(nil)
+	baseReq := func(rf *domain.ResponseFormat) *domain.CanonicalChatRequest {
+		return &domain.CanonicalChatRequest{
+			Model:          "gpt-4o-mini",
+			Messages:       []domain.CanonicalMessage{{Role: "user", Content: "hi"}},
+			ResponseFormat: rf,
+		}
+	}
+
+	for _, valid := range []*domain.ResponseFormat{
+		nil,
+		{Type: ""},
+		{Type: "text"},
+		{Type: "json_object"},
+		{Type: "json_schema", JSONSchema: map[string]any{"name": "ok", "schema": map[string]any{"type": "object"}}},
+	} {
+		if err := v.ValidateChatRequest(context.Background(), "", baseReq(valid), 10); err != nil {
+			t.Errorf("expected valid response_format %+v to pass, got: %v", valid, err)
+		}
+	}
+
+	for _, invalid := range []*domain.ResponseFormat{
+		{Type: "invalid_format_type_xyz"},
+		{Type: "json_schema"},
+	} {
+		err := v.ValidateChatRequest(context.Background(), "", baseReq(invalid), 10)
+		var gwErr *domain.GatewayError
+		if !errors.As(err, &gwErr) || gwErr.StatusCode != http.StatusBadRequest || gwErr.Code != "invalid_response_format" {
+			t.Errorf("expected 400 invalid_response_format for %+v, got: %+v", invalid, err)
+		}
 	}
 }

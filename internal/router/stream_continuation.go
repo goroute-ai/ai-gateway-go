@@ -213,6 +213,29 @@ func (a *streamAccumulator) BuildContinuationRequest(req *domain.CanonicalChatRe
 	return &cloned, true
 }
 
+// ResolveUsage finalizes usage for one completed stream attempt. The adapter's
+// final usage already includes any usage chunk observed by the accumulator for
+// that same attempt, so it must not be added again. Only usage from a distinct,
+// earlier interrupted attempt (prior) is additive.
+func (a *streamAccumulator) ResolveUsage(prior, final *domain.TokenUsage) *domain.TokenUsage {
+	if prior == nil {
+		if final != nil {
+			out := *final
+			return &out
+		}
+		if a != nil && a.hasPartialUsage {
+			out := a.partialUsage
+			return &out
+		}
+		return nil
+	}
+	if final == nil {
+		out := *prior
+		return &out
+	}
+	return a.MergeUsage(prior, final)
+}
+
 // MergeUsage combines accumulated partial token usage from the interrupted
 // stream attempt with usage reported by the continuation attempt.
 func (a *streamAccumulator) MergeUsage(partial, final *domain.TokenUsage) *domain.TokenUsage {

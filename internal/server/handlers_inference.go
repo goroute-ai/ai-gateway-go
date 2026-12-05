@@ -1375,6 +1375,7 @@ func (s *GatewayServer) handleEmbeddings(w http.ResponseWriter, r *http.Request)
 		UserID:                  idCtx.UserID,
 		VirtualKeyID:            idCtx.VirtualKeyID,
 		Endpoint:                "/v1/embeddings",
+		Modality:                domain.ModalityEmbedding,
 		RequestedModel:          origRequestedModel,
 		ResolvedModel:           resp.Model,
 		Provider:                resp.Provider,
