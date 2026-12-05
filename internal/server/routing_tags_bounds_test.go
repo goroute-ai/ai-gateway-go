@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 )
 
@@ -36,7 +35,7 @@ func TestNormalizeAndDeduplicateTags_BoundsAndCaseFolding(t *testing.T) {
 }
 
 func TestApplyRoutingHints_RejectsPriorityZeroWithoutFloorOrDefault(t *testing.T) {
-	s := &GatewayServer{cfg: config.Default()}
+	s := &GatewayServer{cfg: defaultTestConfig()}
 
 	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
 	req.Header.Set("X-Gateway-Priority", "0")
@@ -55,7 +54,7 @@ func TestApplyRoutingHints_RejectsPriorityZeroWithoutFloorOrDefault(t *testing.T
 		t.Fatalf("expected priority clamped to key floor 5, got %+v", ext)
 	}
 
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Router.Scheduler.Enabled = true
 	cfg.Router.Scheduler.DefaultPriority = 3
 	s = &GatewayServer{cfg: cfg}
@@ -71,7 +70,7 @@ func TestApplyRoutingHints_RejectsPriorityZeroWithoutFloorOrDefault(t *testing.T
 }
 
 func TestApplyRoutingHints_HedgeHeaderRequiresOptIn(t *testing.T) {
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	s := &GatewayServer{cfg: cfg}
 	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
 	req.Header.Set("X-Gateway-Hedge-After-Ms", "1")
@@ -97,7 +96,7 @@ func TestApplyRoutingHints_HedgeHeaderRequiresOptIn(t *testing.T) {
 }
 
 func TestApplyRoutingHints_RejectsOversizedTagHeaders(t *testing.T) {
-	s := &GatewayServer{cfg: config.Default()}
+	s := &GatewayServer{cfg: defaultTestConfig()}
 	var values []string
 	for i := 0; i < maxRoutingTags+1; i++ {
 		values = append(values, fmt.Sprintf("tag-%d", i))

@@ -283,7 +283,8 @@ release-check: vet specgen ui-check-dist test-unit test-guardrails test-e2e-stri
 # Read-only release gate checks for CI templates and Helm/K8s security posture.
 # Unlike release-check, this target never regenerates source artifacts or runs gofmt -w.
 release-gate-test:
-	@echo "==> Validating release workflow gates and Helm security hardening..."
+	@echo "==> Validating release workflow gates, Compose, and Helm security hardening..."
 	@sh -n tests/release/release_gate_test.sh
 	@bash tests/release/release_gate_test.sh
+	@bash tests/deployment/compose_security_test.sh
 	@bash tests/release/helm_security_test.sh

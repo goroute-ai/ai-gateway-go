@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/server"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
@@ -75,7 +74,7 @@ func TestAdminProjectsAndTeamMemberships_RBACAndMNMultiTeam(t *testing.T) {
 	}))
 
 	idp := newServerTestOIDCIssuer(t)
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Security.Network.OutboundSSRF.AllowLoopbackHTTP = true
 	cfg.Auth.MasterAdminKey = "sk-gw-master-projects-test"
 	cfg.Auth.EnableDataPlaneJWT = true
@@ -364,7 +363,7 @@ func TestProjectModelRBAC_AndEnforceProjectModelQuota_DataPlane(t *testing.T) {
 	}))
 	defer mockUpstream.Close()
 
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Auth.MasterAdminKey = "sk-gw-master-proj-quota-test"
 	cfg.RateLimit.FallbackToLocalOnOutage = true
 	cfg.Security.Network.OutboundSSRF.AllowPrivateNetworks = true

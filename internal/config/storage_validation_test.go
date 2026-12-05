@@ -13,8 +13,7 @@ func TestStrictStorageSelection(t *testing.T) {
 			t.Errorf("mode %q validation error=%v", mode, err)
 		}
 	}
-	cfg := Default()
-	cfg.Server.Environment = "development"
+	cfg := testDefaultConfig("development")
 	cfg.Storage.Mode = "memory"
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("development memory must remain valid: %v", err)

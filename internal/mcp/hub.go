@@ -148,6 +148,9 @@ func NewHub(
 ) *Hub {
 	pdm := NewProgressiveDiscoveryManager(repo, nil, HandleTTL)
 	pdm.SetRBAC(rbac)
+	if dispatcher != nil && vault != nil {
+		dispatcher.SetVault(vault)
+	}
 	h := &Hub{
 		repo:         repo,
 		vault:        vault,
@@ -1016,6 +1019,49 @@ func (h *Hub) resolveUpstreamAuth(
 	strat, extraHeaders := h.authResolver.ResolveStrategy(ctx, server, userCred, reqHeaders)
 	authCtx.ExtraHeaders = extraHeaders
 	return reqHeaders, authCtx, strat
+}
+
+// ResolveServerSyncAuth resolves server-scoped upstream auth credentials and decrypted
+// static headers for admin tool-discovery sync calls (non-user-delegated auth types).
+func (h *Hub) ResolveServerSyncAuth(ctx context.Context, server *domain.MCPServer) (*upstream.UpstreamAuthContext, upstream.Strategy) {
+	if h == nil || h.authResolver == nil || server == nil {
+		return nil, nil
+	}
+	authType := strings.ToLower(strings.TrimSpace(server.AuthType))
+	switch authType {
+	case "", "none", "static", "oauth2_client_credentials", domain.MCPAuthVaultJWT, "aws_sigv4":
+		authCtx := &upstream.UpstreamAuthContext{
+			ServerID:     server.ID,
+			ServerSlug:   server.Slug,
+			TargetURL:    server.EndpointURL,
+			CallingOrgID: server.OrgID,
+		}
+		strat, extraHeaders := h.authResolver.ResolveStrategy(ctx, server, nil, nil)
+		authCtx.ExtraHeaders = extraHeaders
+		return authCtx, strat
+	default:
+		// User-delegated auth modes have no end-user token during admin sync; still
+		// pass decrypted static headers when present.
+		decryptedStatic, err := DecryptStaticHeaders(h.vault, server.OrgID, server.ID, server.StaticHeaders)
+		if err != nil {
+			return &upstream.UpstreamAuthContext{
+				ServerID:     server.ID,
+				ServerSlug:   server.Slug,
+				TargetURL:    server.EndpointURL,
+				CallingOrgID: server.OrgID,
+			}, &failingStrategy{authType: server.AuthType, err: fmt.Errorf("mcp static headers: %w", err)}
+		}
+		if len(decryptedStatic) == 0 {
+			return nil, nil
+		}
+		return &upstream.UpstreamAuthContext{
+			ServerID:     server.ID,
+			ServerSlug:   server.Slug,
+			TargetURL:    server.EndpointURL,
+			CallingOrgID: server.OrgID,
+			ExtraHeaders: decryptedStatic,
+		}, upstream.NewNoAuthStrategy(decryptedStatic)
+	}
 }
 
 func (h *Hub) recordMCPToolSpend(

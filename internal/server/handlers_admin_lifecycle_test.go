@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/server"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
@@ -46,7 +45,7 @@ func doAdminJSONRequest(t *testing.T, handler http.Handler, method, path, bearer
 func TestAdminLifecycle_TeamUserKeyUpdateDeleteRotate(t *testing.T) {
 	ctx := context.Background()
 	repo := storage.NewMemoryRepository()
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Auth.MasterAdminKey = "admin_master_secret"
 
 	gw, err := server.New(cfg, repo, nil, nil)
@@ -261,7 +260,7 @@ func TestAdminLifecycle_TeamUserKeyUpdateDeleteRotate(t *testing.T) {
 func TestAdminLifecycle_UpdateKeyAllowedEndpointsNilVsEmpty(t *testing.T) {
 	ctx := context.Background()
 	repo := storage.NewMemoryRepository()
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Auth.MasterAdminKey = "admin_master_secret"
 
 	gw, err := server.New(cfg, repo, nil, nil)
@@ -305,7 +304,7 @@ func TestAdminLifecycle_UpdateKeyAllowedEndpointsNilVsEmpty(t *testing.T) {
 func TestAdminLifecycle_ThreeStateAllowlistsSerializationAndUpdate(t *testing.T) {
 	ctx := context.Background()
 	repo := storage.NewMemoryRepository()
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Auth.MasterAdminKey = "admin_master_secret"
 
 	gw, err := server.New(cfg, repo, nil, nil)
@@ -449,7 +448,7 @@ func TestAdminLifecycle_ThreeStateAllowlistsSerializationAndUpdate(t *testing.T)
 func TestAdminLifecycle_KeyRotationGracePeriodHeadersAndExpiry(t *testing.T) {
 	ctx := context.Background()
 	repo := storage.NewMemoryRepository()
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Auth.MasterAdminKey = "admin_master_secret"
 
 	gw, err := server.New(cfg, repo, nil, nil)
@@ -560,7 +559,7 @@ func TestAdminLifecycle_KeyRotationGracePeriodHeadersAndExpiry(t *testing.T) {
 func TestAdminLifecycle_KeyTypePresetsEnforcement(t *testing.T) {
 	ctx := context.Background()
 	repo := storage.NewMemoryRepository()
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Auth.MasterAdminKey = "admin_master_secret"
 
 	gw, err := server.New(cfg, repo, nil, nil)

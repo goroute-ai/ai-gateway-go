@@ -13,7 +13,6 @@ import (
 
 	"github.com/goroute-ai/ai-gateway-go/internal/a2a"
 	"github.com/goroute-ai/ai-gateway-go/internal/a2a/pb"
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/server"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
@@ -119,7 +118,7 @@ func TestUnifiedObservability_W3CTracePropagation(t *testing.T) {
 	defer mockA2A.Close()
 
 	// 4. Initialize Gateway
-	cfg := config.Default()
+	cfg := defaultE2ETestConfig()
 	cfg.Auth.MasterAdminKey = "sk-gw-admin-obs-key"
 	cfg.Auth.MasterEncryptionKey = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	cfg.Security.Network.OutboundSSRF.AllowPrivateNetworks = true

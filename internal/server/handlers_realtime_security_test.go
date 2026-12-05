@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/security/network"
 	"github.com/stretchr/testify/assert"
@@ -80,7 +79,7 @@ func TestMergeGoRouteExtensions_CapsRoutingTags(t *testing.T) {
 }
 
 func TestBuildOutboundClients_PropagatesBlockedIPsToGeminiMediaPolicy(t *testing.T) {
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Security.Network.OutboundSSRF.BlockedIPs = []string{"203.0.113.42"}
 	netPolicy, err := network.NewPolicy(cfg.Security.Network.OutboundSSRF)
 	require.NoError(t, err)

@@ -821,7 +821,7 @@ func (a *Adapter) StreamTextCompletion(ctx context.Context, dep *domain.Deployme
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		errBody, readErr := adapter.ReadBoundedBody(resp.Body, adapter.DefaultMaxErrorBytes, domain.ProviderOllama)
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		if readErr != nil {
 			return nil, readErr
 		}

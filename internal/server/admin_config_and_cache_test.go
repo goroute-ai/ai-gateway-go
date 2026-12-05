@@ -25,7 +25,7 @@ import (
 )
 
 func TestAdminGetConfigRedactsSecrets(t *testing.T) {
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Server.Environment = "test"
 	cfg.Auth.MasterAdminKey = "sk-gw-super-secret-admin-key-12345"
 	cfg.Auth.MasterEncryptionKey = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
@@ -157,7 +157,7 @@ func TestResponsesAndMessagesCacheHit(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Server.Environment = "test"
 	cfg.Cache.Enabled = true
 	cfg.Cache.ExcludedCallTypes = []string{} // Explicitly opt in to embeddings caching for this test.
@@ -371,7 +371,7 @@ func TestResponsesAndMessagesCacheHit(t *testing.T) {
 
 func TestReadyzCacheStatusDegradedAndOK(t *testing.T) {
 	mr := miniredis.RunT(t)
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Server.Environment = "test"
 	cfg.Cache.Enabled = true
 	cfg.Cache.Type = config.CacheTypeRedis
@@ -427,7 +427,7 @@ func TestServerOTLPMetricsExporterWiredWhenTracingEnabled(t *testing.T) {
 	}))
 	defer otlpSrv.Close()
 
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Server.Environment = "test"
 	cfg.Security.Network.OutboundSSRF.AllowPrivateNetworks = true
 	cfg.Security.Network.OutboundSSRF.AllowInsecureHTTP = true
@@ -466,7 +466,7 @@ func TestServerOTLPMetricsExporterWiredWhenTracingEnabled(t *testing.T) {
 }
 
 func TestServerRateLimitFallbackToLocalOnOutageWired(t *testing.T) {
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Server.Environment = "test"
 	cfg.RateLimit.Enabled = true
 	cfg.RateLimit.FallbackToLocalOnOutage = true
@@ -560,7 +560,7 @@ func TestResponsesAndMessagesInferenceMetaPopulated(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Server.Environment = "test"
 	cfg.Cache.Enabled = true
 	cfg.Security.Network.OutboundSSRF.AllowPrivateNetworks = true

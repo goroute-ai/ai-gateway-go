@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/server"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
@@ -129,7 +128,7 @@ func setupQuotaHandlerTestEnv(t *testing.T, upstream http.Handler) *quotaHandler
 		mockURL = ts.URL
 	}
 
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Auth.MasterAdminKey = "sk-gw-master-quotas-test"
 	cfg.RateLimit.Enabled = true
 	cfg.RateLimit.FallbackToLocalOnOutage = false
@@ -895,7 +894,7 @@ func TestProjectQuotaSharesUsageAcrossGatewayReplicas(t *testing.T) {
 	ctx := context.Background()
 	redisTwo := storage.NewRedisFabric(env.mr.Addr(), "", 0)
 	t.Cleanup(func() { _ = redisTwo.Client().Close() })
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Auth.MasterAdminKey = env.masterKey
 	cfg.RateLimit.Enabled = true
 	cfg.RateLimit.FallbackToLocalOnOutage = false

@@ -18,7 +18,7 @@ import (
 
 func newSSOTestServer(t *testing.T, mutator func(*config.Config)) (*server.GatewayServer, *storage.MemoryRepository, *config.Config) {
 	t.Helper()
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Server.Environment = "test"
 	cfg.Auth.MasterAdminKey = "sk-gw-sso-master-admin-key-12345"
 	cfg.Auth.SessionSecret = "sso-session-test-secret-0123456789abcdef"

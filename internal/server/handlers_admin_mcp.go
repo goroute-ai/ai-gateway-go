@@ -195,7 +195,20 @@ func (s *GatewayServer) handleAdminCreateMCPServer(w http.ResponseWriter, r *htt
 		UpdatedAt:            time.Now().UTC(),
 	}
 
-	// Encrypt auth secret if provided
+	// Encrypt auth secret and static header values at rest via Vault before persistence.
+	if len(input.StaticHeaders) > 0 {
+		encHeaders, encHdrErr := mcp.EncryptStaticHeaders(s.vault, server.OrgID, server.ID, input.StaticHeaders)
+		if encHdrErr != nil {
+			domain.WriteHTTPError(w, &domain.GatewayError{
+				StatusCode: http.StatusInternalServerError,
+				Type:       domain.ErrorTypeServer,
+				Code:       "vault_encryption_error",
+				Message:    "Failed to encrypt MCP static headers",
+			})
+			return
+		}
+		server.StaticHeaders = encHeaders
+	}
 	if input.AuthSecret != "" {
 		cipher, dek, err := s.vault.EncryptStringWithAAD(input.AuthSecret, auth.BuildVaultAAD("mcp_servers", "encrypted_auth_secret", server.OrgID, server.ID))
 		if err != nil {
@@ -203,7 +216,7 @@ func (s *GatewayServer) handleAdminCreateMCPServer(w http.ResponseWriter, r *htt
 				StatusCode: http.StatusInternalServerError,
 				Type:       domain.ErrorTypeServer,
 				Code:       "vault_encryption_error",
-				Message:    "Failed to encrypt auth secret: " + err.Error(),
+				Message:    "Failed to encrypt auth secret",
 			})
 			return
 		}
@@ -250,12 +263,7 @@ func (s *GatewayServer) handleAdminListMCPServers(w http.ResponseWriter, r *http
 
 	servers, err := s.repo.ListMCPServers(r.Context(), orgID)
 	if err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
-			StatusCode: http.StatusInternalServerError,
-			Type:       domain.ErrorTypeServer,
-			Code:       "storage_error",
-			Message:    "Failed to list MCP servers: " + err.Error(),
-		})
+		writeInternalServerError(w, r, "storage_error", "Failed to list MCP servers", err)
 		return
 	}
 
@@ -307,12 +315,7 @@ func (s *GatewayServer) handleAdminSyncMCPServer(w http.ResponseWriter, r *http.
 	// Build safe outbound HTTP client
 	netPolicy, err := network.NewPolicy(s.cfg.Security.Network.OutboundSSRF)
 	if err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
-			StatusCode: http.StatusInternalServerError,
-			Type:       domain.ErrorTypeServer,
-			Code:       "network_policy_error",
-			Message:    err.Error(),
-		})
+		writeInternalServerError(w, r, "network_policy_error", "Failed to initialize outbound network policy", err)
 		return
 	}
 	// Form tools/list JSON-RPC request
@@ -327,7 +330,8 @@ func (s *GatewayServer) handleAdminSyncMCPServer(w http.ResponseWriter, r *http.
 	if s.mcpHub != nil && s.mcpHub.Dispatcher() != nil {
 		var err error
 		reqBytes, _ := json.Marshal(rpcReq)
-		jsonResp, _, err = s.mcpHub.Dispatcher().Dispatch(r.Context(), server, nil, nil, reqBytes, nil)
+		authCtx, authStrategy := s.mcpHub.ResolveServerSyncAuth(r.Context(), server)
+		jsonResp, _, err = s.mcpHub.Dispatcher().Dispatch(r.Context(), server, authStrategy, authCtx, reqBytes, nil)
 		if err != nil {
 			domain.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusBadGateway,
@@ -344,18 +348,18 @@ func (s *GatewayServer) handleAdminSyncMCPServer(w http.ResponseWriter, r *http.
 
 		httpReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, server.EndpointURL, bytes.NewReader(reqBytes))
 		if err != nil {
-			domain.WriteHTTPError(w, &domain.GatewayError{
-				StatusCode: http.StatusInternalServerError,
-				Type:       domain.ErrorTypeServer,
-				Code:       "request_creation_failed",
-				Message:    err.Error(),
-			})
+			writeInternalServerError(w, r, "request_creation_failed", "Failed to build upstream MCP sync request", err)
 			return
 		}
 		httpReq.Header.Set("Content-Type", "application/json")
 		httpReq.Header.Set("Accept", "application/json")
 
-		for k, v := range server.StaticHeaders {
+		decryptedStatic, decErr := mcp.DecryptStaticHeaders(s.vault, server.OrgID, server.ID, server.StaticHeaders)
+		if decErr != nil {
+			writeInternalServerError(w, r, "vault_decryption_error", "Failed to decrypt MCP static headers", decErr)
+			return
+		}
+		for k, v := range decryptedStatic {
 			httpReq.Header.Set(k, v)
 		}
 
@@ -518,12 +522,7 @@ func (s *GatewayServer) handleAdminSyncMCPServer(w http.ResponseWriter, r *http.
 
 	// Save tools to repository
 	if err := s.repo.UpsertMCPTools(r.Context(), server.ID, server.OrgID, discoveredTools); err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
-			StatusCode: http.StatusInternalServerError,
-			Type:       domain.ErrorTypeServer,
-			Code:       "storage_error",
-			Message:    "Failed to save discovered tools: " + err.Error(),
-		})
+		writeInternalServerError(w, r, "storage_error", "Failed to save discovered tools", err)
 		return
 	}
 
@@ -625,12 +624,7 @@ func (s *GatewayServer) handleAdminCreateMCPToolset(w http.ResponseWriter, r *ht
 	}
 
 	if err := s.repo.CreateMCPToolset(r.Context(), ts); err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
-			StatusCode: http.StatusInternalServerError,
-			Type:       domain.ErrorTypeServer,
-			Code:       "storage_error",
-			Message:    "Failed to create toolset: " + err.Error(),
-		})
+		writeInternalServerError(w, r, "storage_error", "Failed to create MCP toolset", err)
 		return
 	}
 
@@ -658,12 +652,7 @@ func (s *GatewayServer) handleAdminListMCPToolsets(w http.ResponseWriter, r *htt
 
 	toolsets, err := s.repo.ListMCPToolsets(r.Context(), orgID)
 	if err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
-			StatusCode: http.StatusInternalServerError,
-			Type:       domain.ErrorTypeServer,
-			Code:       "storage_error",
-			Message:    err.Error(),
-		})
+		writeInternalServerError(w, r, "storage_error", "Failed to list MCP toolsets", err)
 		return
 	}
 
@@ -740,12 +729,7 @@ func (s *GatewayServer) handleAdminSetMCPUserCredential(w http.ResponseWriter, r
 
 	users, err := s.repo.ListUsers(r.Context(), input.OrgID)
 	if err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
-			StatusCode: http.StatusInternalServerError,
-			Type:       domain.ErrorTypeServer,
-			Code:       "storage_error",
-			Message:    err.Error(),
-		})
+		writeInternalServerError(w, r, "storage_error", "Failed to verify target user", err)
 		return
 	}
 	foundUser := false
@@ -775,12 +759,7 @@ func (s *GatewayServer) handleAdminSetMCPUserCredential(w http.ResponseWriter, r
 		auth.BuildVaultAAD("mcp_user_credentials", "encrypted_token", input.OrgID, credID),
 	)
 	if err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
-			StatusCode: http.StatusInternalServerError,
-			Type:       domain.ErrorTypeServer,
-			Code:       "vault_encryption_error",
-			Message:    err.Error(),
-		})
+		writeInternalServerError(w, r, "vault_encryption_error", "Failed to encrypt MCP user credential", err)
 		return
 	}
 
@@ -796,12 +775,7 @@ func (s *GatewayServer) handleAdminSetMCPUserCredential(w http.ResponseWriter, r
 	}
 
 	if err := s.repo.SetMCPUserCredential(r.Context(), cred); err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
-			StatusCode: http.StatusInternalServerError,
-			Type:       domain.ErrorTypeServer,
-			Code:       "storage_error",
-			Message:    err.Error(),
-		})
+		writeInternalServerError(w, r, "storage_error", "Failed to store MCP user credential", err)
 		return
 	}
 
@@ -836,12 +810,7 @@ func (s *GatewayServer) handleAdminListMCPTools(w http.ResponseWriter, r *http.R
 	serverSlug := strings.TrimSpace(r.URL.Query().Get("server_slug"))
 	tools, err := s.mcpHub.ListTools(r.Context(), adminIDCtx, serverSlug)
 	if err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
-			StatusCode: http.StatusInternalServerError,
-			Type:       domain.ErrorTypeServer,
-			Code:       "mcp_tools_error",
-			Message:    err.Error(),
-		})
+		writeInternalServerError(w, r, "mcp_tools_error", "Failed to list MCP tools", err)
 		return
 	}
 	if tools == nil {
@@ -939,12 +908,7 @@ func (s *GatewayServer) handleAdminUpdateMCPSpec(w http.ResponseWriter, r *http.
 
 	if settingsRepo, ok := s.repo.(storage.MCPRuntimeSettingsRepository); ok && settingsRepo != nil {
 		if err := settingsRepo.UpdateMCPRuntimeSettings(r.Context(), &updated); err != nil {
-			domain.WriteHTTPError(w, &domain.GatewayError{
-				StatusCode: http.StatusInternalServerError,
-				Type:       domain.ErrorTypeServer,
-				Code:       "storage_error",
-				Message:    "Failed to persist MCP specification setting: " + err.Error(),
-			})
+			writeInternalServerError(w, r, "storage_error", "Failed to persist MCP specification setting", err)
 			return
 		}
 	}
@@ -1083,7 +1047,17 @@ func (s *GatewayServer) handleAdminUpdateMCPServer(w http.ResponseWriter, r *htt
 			domain.WriteHTTPError(w, gwErr)
 			return
 		}
-		existing.StaticHeaders = input.StaticHeaders
+		encHeaders, encHdrErr := mcp.EncryptStaticHeaders(s.vault, existing.OrgID, existing.ID, input.StaticHeaders)
+		if encHdrErr != nil {
+			domain.WriteHTTPError(w, &domain.GatewayError{
+				StatusCode: http.StatusInternalServerError,
+				Type:       domain.ErrorTypeServer,
+				Code:       "vault_encryption_error",
+				Message:    "Failed to encrypt MCP static headers",
+			})
+			return
+		}
+		existing.StaticHeaders = encHeaders
 	}
 	if input.AllowedClientHeaders != nil {
 		normalized, allowHdrErr := mcp.ValidateAndNormalizeAllowedClientHeaders(*input.AllowedClientHeaders)
@@ -1123,7 +1097,7 @@ func (s *GatewayServer) handleAdminUpdateMCPServer(w http.ResponseWriter, r *htt
 				StatusCode: http.StatusInternalServerError,
 				Type:       domain.ErrorTypeServer,
 				Code:       "vault_encryption_error",
-				Message:    "Failed to encrypt auth secret: " + encErr.Error(),
+				Message:    "Failed to encrypt auth secret",
 			})
 			return
 		}

@@ -244,19 +244,14 @@ func (s *GatewayServer) dispatchA2ASendMessageHTTP(w http.ResponseWriter, r *htt
 	sendResp, err := s.a2aRouter.SendMessage(r.Context(), idCtx, agentSlug, &sendReq)
 	if err != nil {
 		settle(0)
-		s.writeA2AError(w, err)
+		s.writeA2AError(w, r, err)
 		return
 	}
 	settle(a2a.InvocationCostMicros(sendResp))
 
 	respJSON, err := a2a.ProtoJSONMarshaler.Marshal(sendResp)
 	if err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
-			StatusCode: http.StatusInternalServerError,
-			Type:       domain.ErrorTypeServer,
-			Code:       "marshal_error",
-			Message:    err.Error(),
-		})
+		writeInternalServerError(w, r, "marshal_error", "Failed to serialize A2A response", err)
 		return
 	}
 
@@ -333,7 +328,7 @@ func (s *GatewayServer) handleA2AStreamMessageHTTP(w http.ResponseWriter, r *htt
 	})
 	releaseQuota(streamCost)
 	if err != nil && !sse.Started() {
-		s.writeA2AError(w, err)
+		s.writeA2AError(w, r, err)
 		return
 	}
 }
@@ -528,7 +523,7 @@ func (s *GatewayServer) handleA2AGetTask(w http.ResponseWriter, r *http.Request)
 
 	task, err := s.a2aRouter.GetTask(r.Context(), idCtx, agentSlug, taskID)
 	if err != nil {
-		s.writeA2AError(w, err)
+		s.writeA2AError(w, r, err)
 		return
 	}
 
@@ -548,7 +543,7 @@ func (s *GatewayServer) handleA2AListTasks(w http.ResponseWriter, r *http.Reques
 
 	listResp, err := s.a2aRouter.ListTasks(r.Context(), idCtx, agentSlug, &pb.ListTasksRequest{})
 	if err != nil {
-		s.writeA2AError(w, err)
+		s.writeA2AError(w, r, err)
 		return
 	}
 
@@ -569,7 +564,7 @@ func (s *GatewayServer) handleA2ACancelTask(w http.ResponseWriter, r *http.Reque
 
 	task, err := s.a2aRouter.CancelTask(r.Context(), idCtx, agentSlug, taskID)
 	if err != nil {
-		s.writeA2AError(w, err)
+		s.writeA2AError(w, r, err)
 		return
 	}
 
@@ -652,7 +647,7 @@ func findA2ACostValue(v any) (int64, bool) {
 	return 0, false
 }
 
-func (s *GatewayServer) writeA2AError(w http.ResponseWriter, err error) {
+func (s *GatewayServer) writeA2AError(w http.ResponseWriter, r *http.Request, err error) {
 	var gwErr *domain.GatewayError
 	if errors.As(err, &gwErr) {
 		domain.WriteHTTPError(w, gwErr)
@@ -692,12 +687,7 @@ func (s *GatewayServer) writeA2AError(w http.ResponseWriter, err error) {
 		return
 	}
 
-	domain.WriteHTTPError(w, &domain.GatewayError{
-		StatusCode: http.StatusInternalServerError,
-		Type:       domain.ErrorTypeServer,
-		Code:       "server_error",
-		Message:    err.Error(),
-	})
+	writeInternalServerError(w, r, "server_error", "Internal server error", err)
 }
 
 func (s *GatewayServer) resolveAgentCardBaseURL(r *http.Request) (string, *domain.GatewayError) {

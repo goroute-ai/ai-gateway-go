@@ -20,7 +20,6 @@ import (
 	"github.com/getkin/kin-openapi/openapi3filter"
 	"github.com/getkin/kin-openapi/routers"
 	"github.com/getkin/kin-openapi/routers/legacy"
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/server"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
@@ -192,7 +191,7 @@ func TestDataPlane_OpenAPIContract(t *testing.T) {
 
 	ctx := context.Background()
 	repo := storage.NewMemoryRepository()
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Auth.MasterAdminKey = "sk-gw-contract-admin"
 	cfg.Auth.MasterEncryptionKey = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	cfg.Security.Network.OutboundSSRF.AllowPrivateNetworks = true
@@ -468,7 +467,7 @@ func TestMCPRegistryFeedOpenAPIContract(t *testing.T) {
 	validator := loadSpecValidator(t, filepath.Join("docs", "openapi", "gateway.openapi.yaml"))
 	ctx := context.Background()
 	repo := storage.NewMemoryRepository()
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Auth.MasterAdminKey = "sk-gw-contract-registry-admin"
 	cfg.Auth.MasterEncryptionKey = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
@@ -492,7 +491,7 @@ func TestAdminListUsersPaginationOpenAPIContract(t *testing.T) {
 	validator := loadSpecValidator(t, filepath.Join("docs", "openapi", "gateway.openapi.yaml"))
 	ctx := context.Background()
 	repo := storage.NewMemoryRepository()
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Auth.MasterAdminKey = "sk-gw-contract-pagination-admin"
 	cfg.Auth.MasterEncryptionKey = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 

@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/server"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
@@ -219,7 +218,7 @@ func TestToolLoop_SyncAndStreamIntegration(t *testing.T) {
 	defer llmServer.Close()
 
 	// 3. Setup Gateway
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Auth.MasterAdminKey = "sk-gw-master-admin-tool-loop-key"
 	cfg.MCP.Enabled = true
 	cfg.Security.Network.OutboundSSRF.AllowPrivateNetworks = true

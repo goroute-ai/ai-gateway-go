@@ -39,7 +39,7 @@ type routingTestHarness struct {
 func newRoutingHarness(t *testing.T, modifyCfg func(*config.Config)) *routingTestHarness {
 	t.Helper()
 	ctx := context.Background()
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Auth.MasterAdminKey = "sk-gw-routing-admin-test-key"
 	cfg.Security.Network.OutboundSSRF.AllowPrivateNetworks = true
 	cfg.Security.Network.OutboundSSRF.AllowInsecureHTTP = true

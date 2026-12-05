@@ -126,7 +126,7 @@ func TestCacheLocalAndRedisKV_LiveRedis8(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	cfg := config.Default()
+	cfg := defaultE2ETestConfig()
 	cfg.Server.Environment = "test"
 	cfg.Security.Network.OutboundSSRF.AllowPrivateNetworks = true
 	cfg.Security.Network.OutboundSSRF.AllowInsecureHTTP = true
@@ -251,7 +251,7 @@ func TestSemanticCache_LiveRedis8_Deterministic(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	cfg := config.Default()
+	cfg := defaultE2ETestConfig()
 	cfg.Server.Environment = "test"
 	cfg.Security.Network.OutboundSSRF.AllowPrivateNetworks = true
 	cfg.Security.Network.OutboundSSRF.AllowInsecureHTTP = true
@@ -432,7 +432,7 @@ func TestSemanticCache_LiveRedis8_Gemini(t *testing.T) {
 	}))
 	defer proxy.Close()
 
-	cfg := config.Default()
+	cfg := defaultE2ETestConfig()
 	cfg.Server.Environment = "test"
 	cfg.Security.Network.OutboundSSRF.AllowPrivateNetworks = true
 	cfg.Security.Network.OutboundSSRF.AllowInsecureHTTP = true

@@ -1,11 +1,75 @@
 package server
 
 import (
+	"log/slog"
 	"net/http"
 	"strings"
 
+	"github.com/goroute-ai/ai-gateway-go/internal/domain"
+	"github.com/goroute-ai/ai-gateway-go/internal/logger"
 	"github.com/goroute-ai/ai-gateway-go/internal/ui"
 )
+
+// writeInternalServerError logs a scrubbed diagnostic record server-side and
+// returns a generic 500 error body so raw DB/filesystem details never leak to callers.
+func writeInternalServerError(w http.ResponseWriter, r *http.Request, code, publicMessage string, err error) {
+	if err != nil {
+		logger.ErrorContext(r.Context(), "Internal server error",
+			slog.String("code", code),
+			slog.String("path", r.URL.Path),
+			slog.String("error", logger.SanitizeError(err)),
+		)
+	}
+	domain.WriteHTTPError(w, &domain.GatewayError{
+		StatusCode: http.StatusInternalServerError,
+		Type:       domain.ErrorTypeServer,
+		Code:       code,
+		Message:    publicMessage,
+	})
+}
+
+// HostAllowlistMiddleware enforces server.allowed_hosts globally whenever configured,
+// exempting /healthz and /readyz so orchestrator pod-IP probes remain reachable.
+func HostAllowlistMiddleware(allowedHosts []string) func(http.Handler) http.Handler {
+	if len(allowedHosts) == 0 {
+		return func(next http.Handler) http.Handler { return next }
+	}
+	allowed := append([]string(nil), allowedHosts...)
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/healthz" || r.URL.Path == "/readyz" {
+				next.ServeHTTP(w, r)
+				return
+			}
+			parsedHost, err := parseStrictHostHeader(r.Host)
+			if err != nil {
+				domain.WriteHTTPError(w, &domain.GatewayError{
+					StatusCode: http.StatusBadRequest,
+					Type:       domain.ErrorTypeInvalidRequest,
+					Code:       "invalid_host",
+					Message:    "Invalid Host header",
+				})
+				return
+			}
+			scheme := "http"
+			if r.TLS != nil {
+				scheme = "https"
+			} else if isFromTrustedProxy(r.Context()) && strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https") {
+				scheme = "https"
+			}
+			if !hostMatchesAllowlist(parsedHost, scheme, allowed) {
+				domain.WriteHTTPError(w, &domain.GatewayError{
+					StatusCode: http.StatusForbidden,
+					Type:       domain.ErrorTypeInvalidRequest,
+					Code:       "untrusted_host",
+					Message:    "Host header is not permitted by server.allowed_hosts",
+				})
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
 
 // SecurityHeadersMiddleware attaches baseline HTTP security headers to responses.
 // It applies Content-Security-Policy on /ui/* and /admin/v1/* routes, and optionally

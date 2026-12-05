@@ -47,7 +47,7 @@ func doServerJSON(t *testing.T, h http.Handler, method, path, bearer, remoteAddr
 func TestRevokedKeyUnblockReactivationAndRotateRBAC(t *testing.T) {
 	ctx := context.Background()
 	repo := storage.NewMemoryRepository()
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Auth.MasterAdminKey = "sk-gw-master-admin-test-rbac"
 	cfg.Auth.MasterEncryptionKey = strings.Repeat("1e", 32)
 	cfg.Security.Network.InboundCaller.ExposeOnPublicInternet = true
@@ -122,7 +122,7 @@ func TestRevokedKeyUnblockReactivationAndRotateRBAC(t *testing.T) {
 
 func TestTrustedProxyRightToLeftXFF_HTTPAndGRPC(t *testing.T) {
 	t.Run("HTTP ignores spoofed leftmost XFF and forged real-ip headers by default", func(t *testing.T) {
-		cfg := config.Default()
+		cfg := defaultTestConfig()
 		cfg.Security.Network.InboundCaller.ExposeOnPublicInternet = false
 		cfg.Security.Network.InboundCaller.TrustedProxyCIDRs = []string{"10.0.0.0/24"}
 
@@ -163,7 +163,7 @@ func TestTrustedProxyRightToLeftXFF_HTTPAndGRPC(t *testing.T) {
 	})
 
 	t.Run("HTTP honors explicitly configured trusted_real_ip_header", func(t *testing.T) {
-		cfg := config.Default()
+		cfg := defaultTestConfig()
 		cfg.Server.TrustedRealIPHeader = "CF-Connecting-IP"
 		cfg.Security.Network.InboundCaller.AllowedClientCIDRs = []string{"10.20.0.0/16"}
 		cfg.Security.Network.InboundCaller.TrustedProxyCIDRs = []string{"10.0.0.0/24"}
@@ -214,7 +214,7 @@ func TestSCIMStrictAndRollbackRoleEnforcement(t *testing.T) {
 
 	setupServer := func(strict bool) (*GatewayServer, *storage.MemoryRepository) {
 		repo := storage.NewMemoryRepository()
-		cfg := config.Default()
+		cfg := defaultTestConfig()
 		cfg.Auth.MasterAdminKey = "sk-gw-master-scim-test"
 		cfg.Security.StrictSCIMRoles = new(strict)
 		cfg.Security.Network.InboundCaller.ExposeOnPublicInternet = true
@@ -327,7 +327,7 @@ func TestSCIMStrictAndRollbackRoleEnforcement(t *testing.T) {
 func TestPreAuthInvalidTokenRateLimiterAndResponseWriterCapabilities(t *testing.T) {
 	ctx := context.Background()
 	repo := storage.NewMemoryRepository()
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Auth.MasterAdminKey = "sk-gw-master-preauth-test"
 	cfg.Auth.PreAuthInvalidLimitPerMin = 3
 	cfg.Security.Network.InboundCaller.ExposeOnPublicInternet = true
@@ -368,7 +368,7 @@ func TestPreAuthInvalidTokenRateLimiterAndResponseWriterCapabilities(t *testing.
 func TestJWTMappingPrivilegeCeilingAndMCPHeaderSanitizationEndToEnd(t *testing.T) {
 	ctx := context.Background()
 	repo := storage.NewMemoryRepository()
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Auth.MasterAdminKey = "sk-gw-master-e2e-bounds"
 	cfg.Auth.MasterEncryptionKey = strings.Repeat("2f", 32)
 	cfg.Security.Network.InboundCaller.ExposeOnPublicInternet = true
@@ -440,7 +440,7 @@ func TestJWTMappingPrivilegeCeilingAndMCPHeaderSanitizationEndToEnd(t *testing.T
 func TestVaultAADEndToEndUpsertStrictDecryption(t *testing.T) {
 	ctx := context.Background()
 	repo := storage.NewMemoryRepository()
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Auth.MasterAdminKey = "sk-gw-master-aad-strict"
 	cfg.Auth.MasterEncryptionKey = strings.Repeat("3a", 32)
 	cfg.Security.Vault.AllowLegacyAADFallback = new(false)

@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/server"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
@@ -73,7 +72,7 @@ func TestAdminRBAC_DataPlaneMasterKeyDisabled_JWT_AuditLogs_And_MCPTools(t *test
 	})
 
 	idp := newServerTestOIDCIssuer(t)
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Security.Network.OutboundSSRF.AllowLoopbackHTTP = true
 	cfg.Auth.MasterAdminKey = "sk-gw-master-rbac-test-key"
 	cfg.Auth.OIDCJWKSURL = idp.JWKSURL()

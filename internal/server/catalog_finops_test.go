@@ -11,14 +11,13 @@ import (
 	"time"
 
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 )
 
 func TestAdminCatalogueCRUD_AndStaleAndImportGuard(t *testing.T) {
 	ctx := context.Background()
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Auth.MasterAdminKey = "sk-gw-master-cat-crud-test"
 	repo := storage.NewMemoryRepository()
 	srv, err := New(cfg, repo, nil, nil)
@@ -147,7 +146,7 @@ func TestAdminCatalogueCRUD_AndStaleAndImportGuard(t *testing.T) {
 
 func TestResponsesAndSpendSummary_ZeroUnpricedAndReasonBreakdown(t *testing.T) {
 	ctx := context.Background()
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Auth.MasterAdminKey = "sk-gw-master-spend-test"
 	repo := storage.NewMemoryRepository()
 	srv, err := New(cfg, repo, nil, nil)

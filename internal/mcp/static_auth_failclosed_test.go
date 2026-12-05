@@ -70,14 +70,16 @@ func TestAuthResolver_StaticAuthWithSecretOrAuthHeaderAndNoneAuth(t *testing.T) 
 	if err != nil {
 		t.Fatalf("NewVault: %v", err)
 	}
-	cipher, dek, err := vault.EncryptString("static-upstream-tok")
+	cipher, dek, err := vault.EncryptStringWithAAD("static-upstream-tok", auth.BuildVaultAAD("mcp_servers", "encrypted_auth_secret", "org_static", "srv_with_secret"))
 	if err != nil {
-		t.Fatalf("EncryptString: %v", err)
+		t.Fatalf("EncryptStringWithAAD: %v", err)
 	}
 	resolver := NewAuthResolver(vault, nil)
 
 	t.Run("static_with_encrypted_secret", func(t *testing.T) {
 		srv := &domain.MCPServer{
+			ID:                  "srv_with_secret",
+			OrgID:               "org_static",
 			Slug:                "with-secret",
 			AuthType:            "static",
 			EncryptedAuthSecret: cipher,

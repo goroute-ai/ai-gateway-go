@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
+	"github.com/goroute-ai/ai-gateway-go/internal/redaction"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"gopkg.in/yaml.v3"
 )
@@ -85,10 +86,11 @@ type VaultSecurityConfig struct {
 }
 
 // AllowLegacyAADFallbackEnabled reports whether legacy nil-AAD decryption fallback is enabled.
-// Defaults to true for one-release zero-downtime rolling upgrades; set false to enforce strict AAD-only decryption.
+// Defaults to false (strict AAD-only decryption); set true explicitly only during a rolling upgrade
+// from pre-AAD ciphertexts until KEK rotation completes.
 func (v VaultSecurityConfig) AllowLegacyAADFallbackEnabled() bool {
 	if v.AllowLegacyAADFallback == nil {
-		return true
+		return false
 	}
 	return *v.AllowLegacyAADFallback
 }
@@ -146,7 +148,7 @@ type MCPConfig struct {
 	AllowStdioServers         bool          `yaml:"allow_stdio_servers"`              // default false; stdio disabled unless explicitly enabled
 	EnableSessionCompat2025   bool          `yaml:"enable_session_compat_2025"`       // enables stateful Streamable HTTP upstream sessions (2025-*)
 	SessionTTL2025            time.Duration `yaml:"session_ttl_2025"`                 // session TTL for stateful Streamable HTTP (default 15m)
-	CacheKeySecret            string        `yaml:"cache_key_secret"`                 // for HMAC-SHA256 cache keys (defaults to Auth.MasterEncryptionKey)
+	CacheKeySecret            string        `yaml:"cache_key_secret"`                 // for HMAC-SHA256 cache keys (defaults to HKDF-SHA256 derived from Auth.MasterEncryptionKey)
 	MaxPayloadBytes           int64         `yaml:"max_payload_bytes"`                // default 10MB
 	MaxBatchSize              int           `yaml:"max_batch_size,omitempty"`         // default 50 JSON-RPC items per batch
 	DefaultTimeout            time.Duration `yaml:"default_timeout"`                  // default 30s
@@ -858,21 +860,26 @@ type SemanticCacheConfig struct {
 
 // CacheConfig configures single-backend response caching ("local", "redis", or "redis-semantic").
 type CacheConfig struct {
-	Enabled           bool                `yaml:"enabled" json:"enabled"`
-	Type              string              `yaml:"type" json:"type"`
-	DefaultTTL        time.Duration       `yaml:"default_ttl" json:"default_ttl"`
-	Namespace         string              `yaml:"namespace" json:"namespace"`
-	MaxEntries        int                 `yaml:"max_entries" json:"max_entries"`
-	MaxL1Entries      int                 `yaml:"max_l1_entries,omitempty" json:"-"` // Silent deprecated YAML alias for MaxEntries
-	MaxItemBytes      int                 `yaml:"max_item_bytes" json:"max_item_bytes"`
-	ExcludedCallTypes []string            `yaml:"excluded_call_types,omitempty" json:"excluded_call_types,omitempty"`
-	RedisAddr         string              `yaml:"redis_addr,omitempty" json:"redis_addr,omitempty"`
-	RedisAddrs        []string            `yaml:"redis_addrs,omitempty" json:"redis_addrs,omitempty"`
-	RedisMasterName   string              `yaml:"redis_master_name,omitempty" json:"redis_master_name,omitempty"`
-	RedisPass         string              `yaml:"redis_pass,omitempty" json:"-"`
-	RedisDB           int                 `yaml:"redis_db,omitempty" json:"redis_db,omitempty"`
-	RedisTLS          bool                `yaml:"redis_tls,omitempty" json:"redis_tls,omitempty"`
-	Semantic          SemanticCacheConfig `yaml:"semantic,omitempty" json:"semantic,omitempty"`
+	Enabled               bool                `yaml:"enabled" json:"enabled"`
+	Type                  string              `yaml:"type" json:"type"`
+	DefaultTTL            time.Duration       `yaml:"default_ttl" json:"default_ttl"`
+	Namespace             string              `yaml:"namespace" json:"namespace"`
+	MaxEntries            int                 `yaml:"max_entries" json:"max_entries"`
+	MaxL1Entries          int                 `yaml:"max_l1_entries,omitempty" json:"-"` // Silent deprecated YAML alias for MaxEntries
+	MaxItemBytes          int                 `yaml:"max_item_bytes" json:"max_item_bytes"`
+	ExcludedCallTypes     []string            `yaml:"excluded_call_types,omitempty" json:"excluded_call_types,omitempty"`
+	RedisAddr             string              `yaml:"redis_addr,omitempty" json:"redis_addr,omitempty"`
+	RedisAddrs            []string            `yaml:"redis_addrs,omitempty" json:"redis_addrs,omitempty"`
+	RedisMasterName       string              `yaml:"redis_master_name,omitempty" json:"redis_master_name,omitempty"`
+	RedisPass             string              `yaml:"redis_pass,omitempty" json:"-"`
+	RedisDB               int                 `yaml:"redis_db,omitempty" json:"redis_db,omitempty"`
+	RedisTLS              bool                `yaml:"redis_tls,omitempty" json:"redis_tls,omitempty"`
+	RedisTLSCAFile        string              `yaml:"redis_tls_ca_file,omitempty" json:"redis_tls_ca_file,omitempty"`
+	RedisTLSCertFile      string              `yaml:"redis_tls_cert_file,omitempty" json:"redis_tls_cert_file,omitempty"`
+	RedisTLSKeyFile       string              `yaml:"redis_tls_key_file,omitempty" json:"redis_tls_key_file,omitempty"`
+	RedisTLSServerName    string              `yaml:"redis_tls_server_name,omitempty" json:"redis_tls_server_name,omitempty"`
+	AllowInsecureRedisTLS bool                `yaml:"allow_insecure_redis_tls,omitempty" json:"allow_insecure_redis_tls,omitempty"`
+	Semantic              SemanticCacheConfig `yaml:"semantic,omitempty" json:"semantic,omitempty"`
 }
 
 // Default returns a production-ready default configuration.
@@ -928,13 +935,13 @@ func Default() *Config {
 		},
 		Storage: StorageConfig{
 			Mode:        "memory",
-			PostgresDSN: "postgres://gateway:gateway@localhost:5432/aigateway?sslmode=disable",
+			PostgresDSN: "",
 			RedisAddr:   "localhost:6379",
 			RedisDB:     0,
 		},
 		Auth: AuthConfig{
-			MasterAdminKey:          "sk-gw-master-admin-default-key-change-me",
-			MasterEncryptionKey:     "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+			MasterAdminKey:          "",
+			MasterEncryptionKey:     "",
 			DefaultOrgID:            "org_default",
 			L1CacheTTL:              15 * time.Second,
 			L2CacheTTL:              5 * time.Minute,
@@ -1003,7 +1010,7 @@ func Default() *Config {
 		Discovery: DiscoveryConfig{
 			Enabled:      true,
 			SyncInterval: 6 * time.Hour,
-			AutoApprove:  true,
+			AutoApprove:  false,
 		},
 		Cache: CacheConfig{
 			Enabled:           true,
@@ -1077,13 +1084,20 @@ func Default() *Config {
 // Load reads configuration from an optional YAML file, applies environment overrides,
 // and validates the resulting configuration.
 func Load(path string) (*Config, error) {
-	return loadWithDefaultEnv(path, "")
+	return loadWithDefaultEnv(path, "", true)
 }
 
 // LoadWithDefaultEnvironment loads configuration like Load, applying defaultEnv
 // when neither the config file nor server.environment specifies one.
 func LoadWithDefaultEnvironment(path, defaultEnv string) (*Config, error) {
-	return loadWithDefaultEnv(path, defaultEnv)
+	return loadWithDefaultEnv(path, defaultEnv, true)
+}
+
+// LoadUnvalidated loads configuration from YAML and environment overrides without
+// running Validate(), allowing callers such as the embedded SDK to apply programmatic
+// options before invoking cfg.Validate().
+func LoadUnvalidated(path, defaultEnv string) (*Config, error) {
+	return loadWithDefaultEnv(path, defaultEnv, false)
 }
 
 func envStr(key string, dst *string) {
@@ -1170,7 +1184,7 @@ func splitTrimCSV(raw string) []string {
 	return out
 }
 
-func loadWithDefaultEnv(path, defaultEnv string) (*Config, error) {
+func loadWithDefaultEnv(path, defaultEnv string, runValidate bool) (*Config, error) {
 	cfg := Default()
 	if path != "" {
 		data, err := os.ReadFile(path)
@@ -1214,8 +1228,10 @@ func loadWithDefaultEnv(path, defaultEnv string) (*Config, error) {
 	if cfg.envErr != nil {
 		return nil, cfg.envErr
 	}
-	if err := cfg.Validate(); err != nil {
-		return nil, err
+	if runValidate {
+		if err := cfg.Validate(); err != nil {
+			return nil, err
+		}
 	}
 	return cfg, nil
 }
@@ -1520,6 +1536,11 @@ func (c *Config) applyCacheEnvOverrides() {
 	envStr("GATEWAY_CACHE_REDIS_PASS", &c.Cache.RedisPass)
 	c.envInt("GATEWAY_CACHE_REDIS_DB", &c.Cache.RedisDB)
 	c.envBool("GATEWAY_CACHE_REDIS_TLS", &c.Cache.RedisTLS)
+	envTrimStr("GATEWAY_CACHE_REDIS_TLS_CA_FILE", &c.Cache.RedisTLSCAFile)
+	envTrimStr("GATEWAY_CACHE_REDIS_TLS_CERT_FILE", &c.Cache.RedisTLSCertFile)
+	envTrimStr("GATEWAY_CACHE_REDIS_TLS_KEY_FILE", &c.Cache.RedisTLSKeyFile)
+	envTrimStr("GATEWAY_CACHE_REDIS_TLS_SERVER_NAME", &c.Cache.RedisTLSServerName)
+	c.envBool("GATEWAY_CACHE_ALLOW_INSECURE_REDIS_TLS", &c.Cache.AllowInsecureRedisTLS)
 	envTrimStr("GATEWAY_CACHE_SEMANTIC_EMBEDDING_MODEL", &c.Cache.Semantic.EmbeddingModel)
 	c.envFloat("GATEWAY_CACHE_SEMANTIC_SIMILARITY_THRESHOLD", &c.Cache.Semantic.SimilarityThreshold)
 	envTrimStr("GATEWAY_CACHE_SEMANTIC_INDEX_NAME", &c.Cache.Semantic.IndexName)
@@ -1622,20 +1643,34 @@ func (c *Config) validateRedisSecurity() error {
 	if !c.isNonDevEnvironment() || c.Storage.AllowInsecureRedisTLS {
 		return nil
 	}
+	return validateRedisTLSAddrs("storage", addrs, tlsCfg.Enabled, "storage.redis_tls.enabled=true", "storage.allow_insecure_redis_tls", c.effectiveEnvironment())
+}
+
+func validateRedisTLSAddrs(scope string, addrs []string, tlsEnabled bool, tlsFlag, optOutFlag, env string) error {
 	for _, addr := range addrs {
 		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(addr)), "redis://") {
-			return fmt.Errorf("security violation: storage Redis address %q uses plaintext redis:// in %q environment; use rediss:// or storage.redis_tls.enabled=true, or set storage.allow_insecure_redis_tls only for temporary compatibility", addr, c.effectiveEnvironment())
+			return fmt.Errorf("security violation: %s Redis address %q uses plaintext redis:// in %q environment; use rediss:// or %s, or set %s only for temporary compatibility", scope, sanitizeRedisAddrForError(addr), env, tlsFlag, optOutFlag)
 		}
 	}
-	if tlsCfg.Enabled {
+	if tlsEnabled {
 		return nil
 	}
 	for _, addr := range addrs {
 		if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(addr)), "rediss://") {
-			return fmt.Errorf("security violation: storage Redis address %q requires TLS in %q environment; use rediss:// or storage.redis_tls.enabled=true (or set storage.allow_insecure_redis_tls only for temporary compatibility)", addr, c.effectiveEnvironment())
+			return fmt.Errorf("security violation: %s Redis address %q requires TLS in %q environment; use rediss:// or %s (or set %s only for temporary compatibility)", scope, sanitizeRedisAddrForError(addr), env, tlsFlag, optOutFlag)
 		}
 	}
 	return nil
+}
+
+// sanitizeRedisAddrForError strips embedded credentials/query parameters from
+// Redis URLs before emitting configuration validation errors.
+func sanitizeRedisAddrForError(addr string) string {
+	trimmed := strings.TrimSpace(addr)
+	if strings.Contains(trimmed, "://") {
+		return redaction.URL(trimmed)
+	}
+	return redaction.ScrubSecrets(trimmed)
 }
 
 // validateOrchestrator rejects invalid tool-loop spend caps.
@@ -1817,7 +1852,36 @@ func (c *Config) validateCache() error {
 	if !c.Cache.Enabled {
 		return nil
 	}
-	hasRedis := strings.TrimSpace(c.Cache.RedisAddr) != "" || len(c.Cache.RedisAddrs) > 0 ||
+	cacheAddrs := append([]string(nil), c.Cache.RedisAddrs...)
+	if len(cacheAddrs) == 0 && strings.TrimSpace(c.Cache.RedisAddr) != "" {
+		cacheAddrs = []string{strings.TrimSpace(c.Cache.RedisAddr)}
+	}
+	cacheHasCustomTLS := strings.TrimSpace(c.Cache.RedisTLSCAFile) != "" ||
+		strings.TrimSpace(c.Cache.RedisTLSCertFile) != "" ||
+		strings.TrimSpace(c.Cache.RedisTLSKeyFile) != "" ||
+		strings.TrimSpace(c.Cache.RedisTLSServerName) != ""
+	if (strings.TrimSpace(c.Cache.RedisTLSCertFile) != "") != (strings.TrimSpace(c.Cache.RedisTLSKeyFile) != "") {
+		return fmt.Errorf("cache.redis_tls_cert_file and cache.redis_tls_key_file must both be set when configuring client TLS")
+	}
+	if caFile := strings.TrimSpace(c.Cache.RedisTLSCAFile); caFile != "" {
+		if _, err := os.Stat(caFile); err != nil {
+			return fmt.Errorf("cache.redis_tls_ca_file %q is not readable: %w", caFile, err)
+		}
+	}
+	if certFile := strings.TrimSpace(c.Cache.RedisTLSCertFile); certFile != "" {
+		if _, err := os.Stat(certFile); err != nil {
+			return fmt.Errorf("cache.redis_tls_cert_file %q is not readable: %w", certFile, err)
+		}
+		if _, err := os.Stat(strings.TrimSpace(c.Cache.RedisTLSKeyFile)); err != nil {
+			return fmt.Errorf("cache.redis_tls_key_file %q is not readable: %w", strings.TrimSpace(c.Cache.RedisTLSKeyFile), err)
+		}
+	}
+	if len(cacheAddrs) > 0 && c.isNonDevEnvironment() && !c.Cache.AllowInsecureRedisTLS {
+		if err := validateRedisTLSAddrs("cache", cacheAddrs, c.Cache.RedisTLS || cacheHasCustomTLS, "cache.redis_tls=true", "cache.allow_insecure_redis_tls", c.effectiveEnvironment()); err != nil {
+			return err
+		}
+	}
+	hasRedis := len(cacheAddrs) > 0 ||
 		strings.TrimSpace(c.Storage.RedisAddr) != "" || len(c.Storage.RedisAddrs) > 0
 	if (c.Cache.Type == CacheTypeRedis || c.Cache.Type == CacheTypeRedisSemantic) && !hasRedis {
 		return fmt.Errorf("cache.type=%q requires cache.redis_addr/redis_addrs or storage.redis_addr/redis_addrs", c.Cache.Type)
@@ -2258,6 +2322,9 @@ func (c *Config) validateAuth() error {
 	if len(c.Auth.MasterEncryptionKey) < 32 {
 		return fmt.Errorf("auth.master_encryption_key must be at least 32 bytes for AES-256-GCM")
 	}
+	if err := c.rejectKnownDefaultMasterKeys(); err != nil {
+		return err
+	}
 	if trimmedSess := strings.TrimSpace(c.Auth.SessionSecret); trimmedSess != "" && len(trimmedSess) < 32 {
 		return fmt.Errorf("auth.session_secret must be at least 32 bytes when configured")
 	}
@@ -2330,23 +2397,54 @@ func requireHTTPSInNonDev(raw, field string, nonDev bool, env string) error {
 	return nil
 }
 
+// SHA-256 digests of retired publicly known default bootstrap keys.
+// Comparing digests rejects the retired defaults in every environment without
+// embedding plaintext key material in production source code.
+var (
+	bannedLegacyDefaultAdminDigest = [32]byte{
+		0xc5, 0x1a, 0xc7, 0x40, 0xf4, 0x22, 0xa9, 0xbc,
+		0xbe, 0x5e, 0x49, 0x9c, 0xc7, 0xd7, 0xae, 0x0b,
+		0x5f, 0x3a, 0xfa, 0x61, 0x00, 0xb7, 0x98, 0x63,
+		0xee, 0xa0, 0x5c, 0x0f, 0xb4, 0x0a, 0x04, 0x08,
+	}
+	bannedLegacyDefaultEncryptionDigest = [32]byte{
+		0xa8, 0xae, 0x6e, 0x6e, 0xe9, 0x29, 0xab, 0xea,
+		0x3a, 0xfc, 0xfc, 0x52, 0x58, 0xc8, 0xcc, 0xd6,
+		0xf8, 0x52, 0x73, 0xe0, 0xd4, 0x62, 0x6d, 0x26,
+		0xc7, 0x27, 0x9f, 0x32, 0x50, 0xf7, 0x7c, 0x8e,
+	}
+)
+
+func (c *Config) rejectKnownDefaultMasterKeys() error {
+	env := c.effectiveEnvironment()
+	if sha256.Sum256([]byte(c.Auth.MasterAdminKey)) == bannedLegacyDefaultAdminDigest {
+		return fmt.Errorf("security violation: auth.master_admin_key cannot be the default key in %q environment", env)
+	}
+	if sha256.Sum256([]byte(c.Auth.MasterEncryptionKey)) == bannedLegacyDefaultEncryptionDigest {
+		return fmt.Errorf("security violation: auth.master_encryption_key cannot be the default key in %q environment", env)
+	}
+	return nil
+}
+
 func (c *Config) validateProductionAuthSecrets() error {
-	const (
-		defaultMasterAdminKey      = "sk-gw-master-admin-default-key-change-me"
-		defaultMasterEncryptionKey = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-	)
 	env := c.effectiveEnvironment()
 	if !c.isNonDevEnvironment() {
 		return nil
 	}
-	if c.Auth.MasterAdminKey == defaultMasterAdminKey {
-		return fmt.Errorf("security violation: auth.master_admin_key cannot be the default key in %q environment", env)
+	if err := c.rejectKnownDefaultMasterKeys(); err != nil {
+		return err
 	}
-	if c.Auth.MasterEncryptionKey == defaultMasterEncryptionKey {
-		return fmt.Errorf("security violation: auth.master_encryption_key cannot be the default key in %q environment", env)
+	if isWeakOrPlaceholderSecret(c.Auth.MasterAdminKey) {
+		return fmt.Errorf("security violation: auth.master_admin_key must not use a known placeholder, default, or low-entropy value in %q environment", env)
+	}
+	if isWeakOrPlaceholderSecret(c.Auth.MasterEncryptionKey) {
+		return fmt.Errorf("security violation: auth.master_encryption_key must not use a known placeholder, default, or low-entropy value in %q environment", env)
 	}
 	if len(strings.TrimSpace(c.Auth.SessionSecret)) < 32 {
 		return fmt.Errorf("security violation: auth.session_secret (GATEWAY_SESSION_SECRET) must be at least 32 bytes in %q environment", env)
+	}
+	if isWeakOrPlaceholderSecret(c.Auth.SessionSecret) {
+		return fmt.Errorf("security violation: auth.session_secret (GATEWAY_SESSION_SECRET) must not use a known placeholder, default, or low-entropy value in %q environment", env)
 	}
 	if defaultVirtualKey := strings.TrimSpace(c.Auth.DefaultVirtualKey); defaultVirtualKey != "" {
 		if len(defaultVirtualKey) < 32 {
@@ -2783,9 +2881,6 @@ func (c *Config) validateMCPAndA2A() error {
 		}
 		if c.MCP.DefaultTimeout <= 0 {
 			c.MCP.DefaultTimeout = 30 * time.Second
-		}
-		if c.MCP.CacheKeySecret == "" {
-			c.MCP.CacheKeySecret = c.Auth.MasterEncryptionKey
 		}
 	}
 

@@ -44,6 +44,7 @@ cache:
   redis_addr: "redis-cache:6379"
   redis_pass: "os.environ/GATEWAY_CACHE_REDIS_PASS"
   redis_db: 0
+  allow_insecure_redis_tls: true
   semantic:
     similarity_threshold: 0.85
     index_name: "gw_semantic_cache_idx"

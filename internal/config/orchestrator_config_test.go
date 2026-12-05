@@ -7,6 +7,7 @@ import (
 )
 
 func TestOrchestratorMaxSpendMicrosEnvOverride(t *testing.T) {
+	setExtTestBootstrapEnv(t)
 	t.Setenv("GATEWAY_ENV", "test")
 	t.Setenv("GATEWAY_ORCHESTRATOR_MAX_SPEND_MICROS", "750000")
 
@@ -20,8 +21,7 @@ func TestOrchestratorMaxSpendMicrosEnvOverride(t *testing.T) {
 }
 
 func TestOrchestratorMaxSpendMicrosRejectsNegative(t *testing.T) {
-	cfg := config.Default()
-	cfg.Server.Environment = "test"
+	cfg := devConfig("test")
 	cfg.Orchestrator.MaxSpendMicros = -1
 
 	if err := cfg.Validate(); err == nil {

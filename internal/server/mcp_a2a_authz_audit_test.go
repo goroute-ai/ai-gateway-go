@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/server"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
@@ -24,7 +23,7 @@ import (
 func TestMCPAndA2AAdminMutationsEmitRedactedAuditDiffs(t *testing.T) {
 	ctx := context.Background()
 	repo := storage.NewMemoryRepository()
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Auth.MasterAdminKey = "sk-gw-master-admin-key"
 	cfg.Security.Network.OutboundSSRF.AllowPrivateNetworks = true
 	cfg.Security.Network.OutboundSSRF.AllowInsecureHTTP = true
@@ -196,7 +195,7 @@ func TestMCPAndA2AAdminMutationsEmitRedactedAuditDiffs(t *testing.T) {
 func TestA2ATaskAndSubscribeEndpointsEnforceRBACAndCustomAuthorizer(t *testing.T) {
 	ctx := context.Background()
 	repo := storage.NewMemoryRepository()
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Auth.MasterAdminKey = "sk-gw-master-admin-key"
 
 	srv, err := server.New(cfg, repo, nil, nil)

@@ -805,7 +805,7 @@ func (a *Adapter) StreamTextCompletion(ctx context.Context, dep *domain.Deployme
 
 	if resp.StatusCode != http.StatusOK {
 		errBody, readErr := adapter.ReadBoundedBody(resp.Body, adapter.DefaultMaxErrorBytes, domain.ProviderOpenAI)
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		if readErr != nil {
 			return nil, readErr
 		}

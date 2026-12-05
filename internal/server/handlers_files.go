@@ -203,18 +203,14 @@ func (s *GatewayServer) handleUploadFile(w http.ResponseWriter, r *http.Request)
 	if reservedBytes == 0 && header.Size > 0 {
 		extraReserved, qErr := s.reserveOrgUploadBytes(r.Context(), idCtx.OrgID, header.Size)
 		if qErr != nil {
-			status := http.StatusRequestEntityTooLarge
-			errType := domain.ErrorTypeInvalidRequest
-			code := "storage_quota_exceeded"
 			if !strings.Contains(qErr.Error(), "quota exceeded") {
-				status = http.StatusInternalServerError
-				errType = domain.ErrorTypeServer
-				code = "db_error"
+				writeInternalServerError(w, r, "db_error", "Failed to verify organization file storage quota", qErr)
+				return
 			}
 			domain.WriteHTTPError(w, &domain.GatewayError{
-				StatusCode: status,
-				Type:       errType,
-				Code:       code,
+				StatusCode: http.StatusRequestEntityTooLarge,
+				Type:       domain.ErrorTypeInvalidRequest,
+				Code:       "storage_quota_exceeded",
 				Message:    qErr.Error(),
 			})
 			return
@@ -227,12 +223,7 @@ func (s *GatewayServer) handleUploadFile(w http.ResponseWriter, r *http.Request)
 
 	dst, err := os.OpenFile(storagePath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
 	if err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
-			StatusCode: http.StatusInternalServerError,
-			Type:       domain.ErrorTypeServer,
-			Code:       "storage_error",
-			Message:    "Failed to create file on disk: " + err.Error(),
-		})
+		writeInternalServerError(w, r, "storage_error", "Failed to create file in storage", err)
 		return
 	}
 	defer dst.Close()
@@ -242,12 +233,7 @@ func (s *GatewayServer) handleUploadFile(w http.ResponseWriter, r *http.Request)
 	written, err := io.Copy(mw, file)
 	if err != nil {
 		_ = os.Remove(storagePath)
-		domain.WriteHTTPError(w, &domain.GatewayError{
-			StatusCode: http.StatusInternalServerError,
-			Type:       domain.ErrorTypeServer,
-			Code:       "write_error",
-			Message:    "Failed to write file contents: " + err.Error(),
-		})
+		writeInternalServerError(w, r, "write_error", "Failed to write uploaded file contents", err)
 		return
 	}
 	if err := dst.Sync(); err != nil {
@@ -274,12 +260,7 @@ func (s *GatewayServer) handleUploadFile(w http.ResponseWriter, r *http.Request)
 
 	if err := s.repo.CreateFile(r.Context(), fileRecord); err != nil {
 		_ = os.Remove(storagePath)
-		domain.WriteHTTPError(w, &domain.GatewayError{
-			StatusCode: http.StatusInternalServerError,
-			Type:       domain.ErrorTypeServer,
-			Code:       "db_error",
-			Message:    "Failed to store file record: " + err.Error(),
-		})
+		writeInternalServerError(w, r, "db_error", "Failed to store file metadata", err)
 		return
 	}
 
@@ -304,12 +285,7 @@ func (s *GatewayServer) handleListFiles(w http.ResponseWriter, r *http.Request) 
 	purpose := r.URL.Query().Get("purpose")
 	files, err := s.repo.ListFiles(r.Context(), idCtx.OrgID, purpose)
 	if err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
-			StatusCode: http.StatusInternalServerError,
-			Type:       domain.ErrorTypeServer,
-			Code:       "db_error",
-			Message:    err.Error(),
-		})
+		writeInternalServerError(w, r, "db_error", "Failed to list files", err)
 		return
 	}
 
@@ -382,12 +358,7 @@ func (s *GatewayServer) handleGetFileContent(w http.ResponseWriter, r *http.Requ
 
 	diskFile, err := os.Open(f.StoragePath)
 	if err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
-			StatusCode: http.StatusInternalServerError,
-			Type:       domain.ErrorTypeServer,
-			Code:       "read_error",
-			Message:    "Failed to read file from storage: " + err.Error(),
-		})
+		writeInternalServerError(w, r, "read_error", "Failed to read file from storage", err)
 		return
 	}
 	defer diskFile.Close()
@@ -434,12 +405,7 @@ func (s *GatewayServer) handleDeleteFile(w http.ResponseWriter, r *http.Request)
 	}
 
 	if err := s.repo.DeleteFile(r.Context(), idCtx.OrgID, fileID); err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
-			StatusCode: http.StatusInternalServerError,
-			Type:       domain.ErrorTypeServer,
-			Code:       "db_error",
-			Message:    "Failed to delete file metadata: " + err.Error(),
-		})
+		writeInternalServerError(w, r, "db_error", "Failed to delete file metadata", err)
 		return
 	}
 	if err := os.Remove(f.StoragePath); err != nil && !os.IsNotExist(err) {

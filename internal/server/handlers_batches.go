@@ -185,12 +185,7 @@ func (s *GatewayServer) handleCreateBatch(w http.ResponseWriter, r *http.Request
 
 	if err := s.repo.CreateBatch(r.Context(), batch); err != nil {
 		rollbackBatchQuotas()
-		domain.WriteHTTPError(w, &domain.GatewayError{
-			StatusCode: http.StatusInternalServerError,
-			Type:       domain.ErrorTypeServer,
-			Code:       "db_error",
-			Message:    "Failed to create batch: " + err.Error(),
-		})
+		writeInternalServerError(w, r, "db_error", "Failed to create batch", err)
 		return
 	}
 
@@ -248,12 +243,7 @@ func (s *GatewayServer) handleListBatches(w http.ResponseWriter, r *http.Request
 
 	batches, err := s.repo.ListBatches(r.Context(), idCtx.OrgID, 100)
 	if err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
-			StatusCode: http.StatusInternalServerError,
-			Type:       domain.ErrorTypeServer,
-			Code:       "db_error",
-			Message:    err.Error(),
-		})
+		writeInternalServerError(w, r, "db_error", "Failed to list batches", err)
 		return
 	}
 

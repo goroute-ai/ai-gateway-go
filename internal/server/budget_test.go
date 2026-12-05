@@ -486,7 +486,7 @@ func setupBudgetSettlementServer(t *testing.T, adp adapter.ProviderAdapter) (*Ga
 
 	reg := adapter.NewRegistry()
 	reg.Register(adp)
-	rCfg := config.Default().Router
+	rCfg := defaultTestConfig().Router
 	rCfg.BaseRetryDelay = time.Millisecond
 	rCfg.MaxRetryDelay = 5 * time.Millisecond
 	rbac := auth.NewRBACEngine(repo)
@@ -808,7 +808,7 @@ func TestHybridAdmissionRollbackAndDescriptorLeaseRenewerAndHardCap(t *testing.T
 		repo:        repo,
 		limiter:     ratelimit.NewLimiter(redisFabric, 60, 300),
 		budgetStats: stats,
-		cfg:         config.Default(),
+		cfg:         defaultTestConfig(),
 	}
 
 	// 1. Hybrid admission rollback: key has RPM=1, TPM=100; project has TPM=10 (< 50 est tokens).

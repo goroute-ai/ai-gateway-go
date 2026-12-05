@@ -76,7 +76,7 @@ server:
   environment: "test"
 auth:
   master_admin_key: "sk-gw-master-admin-test-key"
-  master_encryption_key: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  master_encryption_key: "abababababababababababababababababababababababababababababababab"
   default_virtual_key: "sk-gw-dev-default-key"
 model_list:
   - model_name: fast
@@ -109,18 +109,27 @@ model_list:
 }
 
 func TestConfigValidationMatrix(t *testing.T) {
-	t.Run("Default configuration is valid in development and test", func(t *testing.T) {
+	t.Run("Default configuration requires explicit bootstrap keys even in development and test", func(t *testing.T) {
 		cfg := config.Default()
 		if err := cfg.Validate(); err == nil {
-			t.Fatalf("expected default keys to be rejected when environment is unset")
+			t.Fatalf("expected empty default keys to be rejected when environment is unset")
 		}
 		cfg.Server.Environment = "development"
-		if err := cfg.Validate(); err != nil {
-			t.Fatalf("expected default config to be valid in development, got: %v", err)
+		if err := cfg.Validate(); err == nil {
+			t.Fatalf("expected empty default keys to be rejected in development")
 		}
 		cfg.Server.Environment = "test"
+		if err := cfg.Validate(); err == nil {
+			t.Fatalf("expected empty default keys to be rejected in test")
+		}
+		// Supplying explicit non-default keys passes in development and test.
+		cfg = devConfig("development")
 		if err := cfg.Validate(); err != nil {
-			t.Fatalf("expected default config to be valid in test, got: %v", err)
+			t.Fatalf("expected explicit dev config to validate, got: %v", err)
+		}
+		cfg = devConfig("test")
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("expected explicit test config to validate, got: %v", err)
 		}
 	})
 
@@ -184,8 +193,7 @@ func TestConfigValidationMatrix(t *testing.T) {
 	})
 
 	t.Run("OIDC JWKS requires issuer and audience", func(t *testing.T) {
-		cfg := config.Default()
-		cfg.Server.Environment = "development"
+		cfg := devConfig("development")
 		cfg.Auth.OIDCJWKSURL = "https://idp.example.com/.well-known/jwks.json"
 		if err := cfg.Validate(); err == nil {
 			t.Fatal("expected error when OIDCJWKSURL is set without JWTIssuer")
@@ -286,8 +294,7 @@ func TestConfigValidationMatrix(t *testing.T) {
 	})
 
 	t.Run("Server GRPCPort defaults to 0 and validates range", func(t *testing.T) {
-		cfg := config.Default()
-		cfg.Server.Environment = "test"
+		cfg := devConfig("test")
 		if cfg.Server.GRPCPort != 0 {
 			t.Fatalf("expected default GRPCPort 0, got %d", cfg.Server.GRPCPort)
 		}
@@ -307,6 +314,7 @@ func TestConfigValidationMatrix(t *testing.T) {
 }
 
 func TestLoadGRPCPortEnvOverride(t *testing.T) {
+	setExtTestBootstrapEnv(t)
 	t.Setenv("GATEWAY_ENV", "test")
 	t.Setenv("GATEWAY_GRPC_PORT", "9091")
 	cfg, err := config.Load("")
@@ -319,6 +327,7 @@ func TestLoadGRPCPortEnvOverride(t *testing.T) {
 }
 
 func TestLoadStorageRedisClusterConfigAndEnvOverrides(t *testing.T) {
+	setExtTestBootstrapEnv(t)
 	t.Setenv("GATEWAY_ENV", "test")
 	t.Setenv("GATEWAY_REDIS_ADDRS", "redis-1:6379, redis-2:6379 ,redis-3:6379")
 	t.Setenv("GATEWAY_REDIS_MASTER_NAME", "goroute-master")
@@ -336,6 +345,7 @@ func TestLoadStorageRedisClusterConfigAndEnvOverrides(t *testing.T) {
 }
 
 func TestGuardrailsAndCustomProviderConfigValidation(t *testing.T) {
+	setExtTestBootstrapEnv(t)
 	t.Setenv("GATEWAY_ENV", "test")
 
 	yamlContent := `
@@ -515,6 +525,7 @@ model_list:
 		t.Fatalf("write temp config: %v", err)
 	}
 
+	setExtTestBootstrapEnv(t)
 	cfg, err := config.Load(tmpFile)
 	if err != nil {
 		t.Fatalf("config.Load failed: %v", err)
@@ -604,6 +615,7 @@ model_list:
 }
 
 func TestConfig_OIDCIssuersYAMLAndValidation(t *testing.T) {
+	setExtTestBootstrapEnv(t)
 	yamlContent := `
 server:
   environment: test
@@ -705,6 +717,7 @@ auth:
 }
 
 func TestConfig_FinOpsSoftBudgetYAMLAndValidation(t *testing.T) {
+	setExtTestBootstrapEnv(t)
 	yamlContent := `
 server:
   environment: test
@@ -773,6 +786,7 @@ finops:
 }
 
 func TestSSOProvidersConfigYAMLAndValidation(t *testing.T) {
+	setExtTestBootstrapEnv(t)
 	t.Setenv("GATEWAY_ENV", "test")
 
 	yamlContent := `
@@ -885,6 +899,7 @@ func TestConfig_PreviousKEKsAndKeyRotationSinkValidation(t *testing.T) {
 	})
 
 	t.Run("loads env overrides for previous keys and sink", func(t *testing.T) {
+		setExtTestBootstrapEnv(t)
 		t.Setenv("GATEWAY_ENV", "test")
 		t.Setenv("GATEWAY_PREVIOUS_MASTER_ENCRYPTION_KEYS", "prev-key-1-012345678901234567890123, prev-key-2-012345678901234567890123")
 		t.Setenv("GATEWAY_KEY_ROTATION_SINK_DRIVER", "vault_kv2")
@@ -968,8 +983,7 @@ func TestConfig_PreviousKEKsAndKeyRotationSinkValidation(t *testing.T) {
 		}
 
 		// Valid webhook reusing legacy delivery url without duplicating sink address succeeds.
-		ok := config.Default()
-		ok.Server.Environment = "test"
+		ok := devConfig("test")
 		ok.Auth.KeyRotationDeliveryURL = "https://vault.example.com/hook"
 		ok.Auth.KeyRotationDeliveryToken = "tok"
 		ok.Auth.KeyRotationSink = config.KeyRotationSinkConfig{Driver: "webhook"}
@@ -1109,9 +1123,9 @@ auth:
 }
 
 func TestCacheConfig_TypesAliasDefaultsAndEnvOverrides(t *testing.T) {
+	setExtTestBootstrapEnv(t)
 	// 1. Default config uses local cache and excludes embeddings by default.
-	def := config.Default()
-	def.Server.Environment = "development"
+	def := devConfig("development")
 	if err := def.Validate(); err != nil {
 		t.Fatalf("default config validate: %v", err)
 	}
@@ -1159,8 +1173,7 @@ cache:
 	}
 
 	// 4. redis-semantic requires embedding_model and valid threshold/algorithm.
-	semCfg := config.Default()
-	semCfg.Server.Environment = "development"
+	semCfg := devConfig("development")
 	semCfg.Cache.Type = config.CacheTypeRedisSemantic
 	if err := semCfg.Validate(); err == nil {
 		t.Fatalf("expected error when semantic.embedding_model is missing")
@@ -1229,6 +1242,7 @@ cache:
 }
 
 func TestRateLimitFallbackToLocalOnOutageEnvOverrides(t *testing.T) {
+	setExtTestBootstrapEnv(t)
 	// Default remains fail-closed (false).
 	defCfg, err := config.LoadWithDefaultEnvironment("", "development")
 	if err != nil {
@@ -1266,6 +1280,7 @@ func TestRateLimitFallbackToLocalOnOutageEnvOverrides(t *testing.T) {
 
 func TestServerAllowedHostsValidationAndEnvOverride(t *testing.T) {
 	t.Run("env CSV override normalizes valid hosts", func(t *testing.T) {
+		setExtTestBootstrapEnv(t)
 		t.Setenv("GATEWAY_ALLOWED_HOSTS", "GW.Example.com, api.example.com:8443, [::1]:8080")
 		cfg, err := config.LoadWithDefaultEnvironment("", "development")
 		if err != nil {

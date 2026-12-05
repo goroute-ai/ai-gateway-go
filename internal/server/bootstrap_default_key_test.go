@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/server"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
@@ -15,7 +14,7 @@ func TestBootstrapDefaultVirtualKeyUsesLeastPrivilege(t *testing.T) {
 	ctx := context.Background()
 	repo := storage.NewMemoryRepository()
 
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Server.Environment = "test"
 	cfg.Auth.DefaultVirtualKey = "sdk-bootstrap-default-key-8f2c7a1e5b8d4c6f"
 	cfg.Auth.DefaultOrgID = "org_default"

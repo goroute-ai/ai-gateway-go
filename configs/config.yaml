@@ -14,7 +14,7 @@ logging:
 storage:
   mode: "postgres"
   postgres_dsn: "" # Required: supply via GATEWAY_POSTGRES_DSN
-  redis_addr: "localhost:6379"
+  redis_addr: ""   # Supply via GATEWAY_REDIS_ADDR (e.g. rediss://redis:6379 in production)
   redis_db: 0
 
 auth:
@@ -54,7 +54,7 @@ finops:
 discovery:
   enabled: true
   sync_interval: 6h
-  auto_approve: true
+  auto_approve: false
 
 cache:
   enabled: true

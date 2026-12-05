@@ -592,7 +592,7 @@ func TestHub_PipelineHooksAlongsideToolPinning(t *testing.T) {
 		AddClaims:  map[string]any{"mcp_env": "staging"},
 	})
 	require.NoError(t, err)
-	encSecret, encDEK, err := vault.EncryptString(string(jwtCfgJSON))
+	encSecret, encDEK, err := vault.EncryptStringWithAAD(string(jwtCfgJSON), auth.BuildVaultAAD("mcp_servers", "encrypted_auth_secret", "org_pipe", "srv_pipe"))
 	require.NoError(t, err)
 
 	srv := &domain.MCPServer{

@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/orchestrator"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
@@ -18,7 +17,7 @@ import (
 
 func TestChatCompletionsStream_EmitsPreStreamMCPHeaders(t *testing.T) {
 	ctx := context.Background()
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Auth.MasterAdminKey = "sk-gw-master-mcp-stream-test"
 	repo := storage.NewMemoryRepository()
 	srv, err := New(cfg, repo, nil, nil)
@@ -113,7 +112,7 @@ func (a *stubModerationAdapter) Moderate(_ context.Context, _ *domain.Deployment
 
 func TestModerations_MultimodalValidationAndPaidSettlement(t *testing.T) {
 	ctx := context.Background()
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Auth.MasterAdminKey = "sk-gw-master-mod-multimodal-test"
 	repo := storage.NewMemoryRepository()
 	srv, err := New(cfg, repo, nil, nil)

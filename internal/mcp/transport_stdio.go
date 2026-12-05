@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/goroute-ai/ai-gateway-go/internal/auth"
 	"github.com/goroute-ai/ai-gateway-go/internal/auth/upstream"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 )
@@ -33,6 +34,16 @@ type StdioSecurityPolicy struct {
 // StdioTransport executes local tools via isolated stdio subprocesses.
 type StdioTransport struct {
 	policy StdioSecurityPolicy
+	vault  *auth.Vault
+}
+
+// SetVault attaches the Vault instance used to decrypt encrypted MCP static headers
+// before projecting allowlisted safe environment variables to the subprocess.
+func (t *StdioTransport) SetVault(v *auth.Vault) {
+	if t == nil {
+		return
+	}
+	t.vault = v
 }
 
 // NewStdioTransport creates a new StdioTransport with the given security policy.
@@ -172,8 +183,12 @@ func (t *StdioTransport) RoundTrip(
 		"GOROUTE_SANDBOX=1",
 	}
 
-	// Apply only allowlisted safe environment variables from static headers
-	for k, v := range server.StaticHeaders {
+	// Decrypt and apply only allowlisted safe environment variables from static headers.
+	decryptedStatic, err := DecryptStaticHeaders(t.vault, server.OrgID, server.ID, server.StaticHeaders)
+	if err != nil {
+		return nil, nil, fmt.Errorf("mcp stdio: decrypt static headers: %w", err)
+	}
+	for k, v := range decryptedStatic {
 		safeKey := strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(k), "-", "_"))
 		if isAllowedStdioEnvKey(safeKey) && !strings.ContainsRune(v, 0) {
 			cmd.Env = append(cmd.Env, safeKey+"="+v)

@@ -1,5 +1,5 @@
-# Standalone Production Compose Stack (PostgreSQL 16 + Redis 8 + GoRoute AI Gateway)
-# All secrets MUST be generated per deployment and supplied via environment or .env (never committed).
+# Standalone Production Compose Stack (PostgreSQL 16 + Redis 8 TLS + GoRoute AI Gateway)
+# All secrets and TLS certificates MUST be generated per deployment and supplied via environment or .env (never committed).
 # Backing services (PostgreSQL, Redis) are internal-only and not published on host interfaces.
 # Place a TLS-terminating reverse proxy in front of 127.0.0.1:8080.
 services:
@@ -33,29 +33,53 @@ services:
   redis:
     image: redis:8-alpine
     restart: unless-stopped
+    environment:
+      REDIS_PASSWORD: "${REDIS_PASSWORD:?generate a unique REDIS_PASSWORD}"
+    tmpfs:
+      - /run/redis:mode=0700
+    entrypoint: ["sh", "-ec"]
     command:
-      [
-        "redis-server",
-        "--appendonly",
-        "yes",
-        "--requirepass",
-        "${REDIS_PASSWORD:?generate a unique REDIS_PASSWORD}",
-      ]
+      - |
+        umask 077
+        case "$$REDIS_PASSWORD" in (*'
+        '*) echo "REDIS_PASSWORD must not contain newlines" >&2; exit 1 ;; esac
+        escaped_pass=$$(printf '%s' "$$REDIS_PASSWORD" | sed 's/\\/\\\\/g; s/"/\\"/g')
+        printf 'requirepass "%s"\n' "$$escaped_pass" > /run/redis/auth.conf
+        exec redis-server /run/redis/auth.conf \
+          --appendonly yes \
+          --port 0 \
+          --tls-port 6379 \
+          --tls-cert-file /etc/redis/tls/server.crt \
+          --tls-key-file /etc/redis/tls/server.key \
+          --tls-ca-cert-file /etc/redis/tls/ca.crt \
+          --tls-auth-clients no
     volumes:
       - redis_data:/data
+      # The certificate must cover DNS name redis.
+      - "${REDIS_TLS_CERT_FILE:?set Redis server certificate path}:/etc/redis/tls/server.crt:ro"
+      - "${REDIS_TLS_KEY_FILE:?set Redis server private key path}:/etc/redis/tls/server.key:ro"
+      - "${REDIS_TLS_CA_FILE:?set trusted Redis CA path}:/etc/redis/tls/ca.crt:ro"
     healthcheck:
-      test: ["CMD-SHELL", "REDISCLI_AUTH=\"${REDIS_PASSWORD:?generate a unique REDIS_PASSWORD}\" redis-cli ping | grep -q PONG"]
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli --tls --sni redis --cacert /etc/redis/tls/ca.crt -p 6379 ping | grep -q PONG"]
       interval: 5s
       timeout: 3s
       retries: 5
 
   gateway-migrate:
     image: "${GATEWAY_IMAGE:-ghcr.io/goroute-ai/ai-gateway-go:0.3.4}"
-    command: ["-config", "/app/configs/config.yaml", "-migrate-only"]
+    user: "65532:65532"
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp
+    command: ["migrate", "-config", "/app/configs/config.yaml"]
     environment:
       GATEWAY_ENV: "production"
       GATEWAY_STORAGE_MODE: "postgres"
       GATEWAY_POSTGRES_DSN: "postgres://${POSTGRES_USER:-gateway}:${POSTGRES_PASSWORD:?generate a unique POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-aigateway}?sslmode=${POSTGRES_SSLMODE:-verify-full}&sslrootcert=/etc/goroute/certs/pg-ca.crt"
+      GATEWAY_FILE_STORAGE_DIR: "/var/lib/goroute/files"
       GATEWAY_MASTER_ADMIN_KEY: "${GATEWAY_MASTER_ADMIN_KEY:?generate a unique GATEWAY_MASTER_ADMIN_KEY (>=32 chars)}"
       GATEWAY_MASTER_ENCRYPTION_KEY: "${GATEWAY_MASTER_ENCRYPTION_KEY:?generate a 64-char hex GATEWAY_MASTER_ENCRYPTION_KEY}"
       GATEWAY_SESSION_SECRET: "${GATEWAY_SESSION_SECRET:?generate a >=32-byte GATEWAY_SESSION_SECRET}"
@@ -69,6 +93,13 @@ services:
   ai-gateway:
     image: "${GATEWAY_IMAGE:-ghcr.io/goroute-ai/ai-gateway-go:0.3.4}"
     restart: unless-stopped
+    user: "65532:65532"
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp
     ports:
       - "127.0.0.1:${GATEWAY_HTTP_PORT:-8080}:8080"
     environment:
@@ -76,14 +107,19 @@ services:
       GATEWAY_PORT: "8080"
       GATEWAY_STORAGE_MODE: "postgres"
       GATEWAY_POSTGRES_DSN: "postgres://${POSTGRES_USER:-gateway}:${POSTGRES_PASSWORD:?generate a unique POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-aigateway}?sslmode=${POSTGRES_SSLMODE:-verify-full}&sslrootcert=/etc/goroute/certs/pg-ca.crt"
-      GATEWAY_REDIS_ADDR: "redis:6379"
+      GATEWAY_REDIS_ADDR: "rediss://redis:6379"
       GATEWAY_REDIS_PASS: "${REDIS_PASSWORD:?generate a unique REDIS_PASSWORD}"
+      GATEWAY_STORAGE_REDIS_TLS_ENABLED: "true"
+      GATEWAY_STORAGE_REDIS_TLS_CA_FILE: "/etc/goroute/certs/redis-ca.crt"
+      GATEWAY_FILE_STORAGE_DIR: "/var/lib/goroute/files"
       GATEWAY_MASTER_ADMIN_KEY: "${GATEWAY_MASTER_ADMIN_KEY:?generate a unique GATEWAY_MASTER_ADMIN_KEY (>=32 chars)}"
       GATEWAY_MASTER_ENCRYPTION_KEY: "${GATEWAY_MASTER_ENCRYPTION_KEY:?generate a 64-char hex GATEWAY_MASTER_ENCRYPTION_KEY}"
       GATEWAY_SESSION_SECRET: "${GATEWAY_SESSION_SECRET:?generate a >=32-byte GATEWAY_SESSION_SECRET}"
       GATEWAY_PUBLIC_BASE_URL: "${GATEWAY_PUBLIC_BASE_URL:-}"
     volumes:
       - "${POSTGRES_SSLROOTCERT:?set trusted PostgreSQL CA path}:/etc/goroute/certs/pg-ca.crt:ro"
+      - "${REDIS_TLS_CA_FILE:?set trusted Redis CA path}:/etc/goroute/certs/redis-ca.crt:ro"
+      - gateway_files:/var/lib/goroute/files
     depends_on:
       gateway-migrate:
         condition: service_completed_successfully
@@ -93,3 +129,4 @@ services:
 volumes:
   postgres_data:
   redis_data:
+  gateway_files:

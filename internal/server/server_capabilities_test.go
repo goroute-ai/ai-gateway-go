@@ -3,7 +3,6 @@ package server_test
 import (
 	"testing"
 
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/server"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 	"github.com/stretchr/testify/require"
@@ -16,7 +15,7 @@ type capabilityLimitedRepo struct {
 }
 
 func TestServerNewFailsFastWhenQuotaRecoveryRequiresMissingCapability(t *testing.T) {
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.RateLimit.Enabled = true
 	cfg.RateLimit.QuotaRecoveryMode = "all"
 
@@ -26,7 +25,7 @@ func TestServerNewFailsFastWhenQuotaRecoveryRequiresMissingCapability(t *testing
 }
 
 func TestServerNewAcceptsQuotaRecoveryWithMemoryRepository(t *testing.T) {
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.RateLimit.Enabled = true
 	cfg.RateLimit.QuotaRecoveryMode = "all"
 
@@ -36,7 +35,7 @@ func TestServerNewAcceptsQuotaRecoveryWithMemoryRepository(t *testing.T) {
 }
 
 func TestServerNewFailsFastWhenSIEMExportCannotBoundOutbox(t *testing.T) {
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Audit.SIEMWebhook.Enabled = true
 	cfg.Audit.SIEMWebhook.URL = "https://siem.example.invalid/ingest"
 

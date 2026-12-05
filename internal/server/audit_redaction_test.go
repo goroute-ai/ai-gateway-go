@@ -96,7 +96,7 @@ func TestSIEMWebhookConfigValidationAndFailureLogSanitization(t *testing.T) {
 		"ftp://siem.example.com/ingest",
 	}
 	for _, u := range badURLs {
-		cfg := config.Default()
+		cfg := defaultTestConfig()
 		cfg.Server.Environment = "development"
 		cfg.Audit.SIEMWebhook = config.AuditSIEMWebhookConfig{
 			Enabled: true,
@@ -109,7 +109,7 @@ func TestSIEMWebhookConfigValidationAndFailureLogSanitization(t *testing.T) {
 	}
 
 	// Valid clean URL without userinfo or query passes.
-	okCfg := config.Default()
+	okCfg := defaultTestConfig()
 	okCfg.Server.Environment = "development"
 	okCfg.Audit.SIEMWebhook = config.AuditSIEMWebhookConfig{
 		Enabled: true,

@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/logger"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
@@ -27,7 +26,7 @@ func TestAuthenticatedRoutesEmitUserIDAndTenantIdentityInLogs(t *testing.T) {
 		Output: &logBuf,
 	})
 
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Auth.MasterAdminKey = "sk-gw-obs-routes-master-admin-key-2026"
 	cfg.Security.Network.InboundCaller.ExposeOnPublicInternet = true
 	cfg.MCP.Enabled = true
@@ -160,7 +159,7 @@ func TestAdminConfigRedactsPerSignalOTelHeadersAndSurfacesExportHealth(t *testin
 	}))
 	defer failCollector.Close()
 
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Auth.MasterAdminKey = "sk-gw-obs-cfg-master-admin-key-2026"
 	cfg.Security.Network.OutboundSSRF.AllowPrivateNetworks = true
 	cfg.Security.Network.OutboundSSRF.AllowInsecureHTTP = true

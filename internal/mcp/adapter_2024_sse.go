@@ -181,7 +181,7 @@ func (t *HTTPSSEServer2024Transport) getOrCreateSession(
 
 	if sseResp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(sseResp.Body, 1024))
-		sseResp.Body.Close()
+		_ = sseResp.Body.Close()
 		cancel()
 		return nil, fmt.Errorf("sse connect returned http %d: %s", sseResp.StatusCode, string(body))
 	}

@@ -14,7 +14,6 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/a2a/pb"
 	"github.com/goroute-ai/ai-gateway-go/internal/adapter"
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/mcp"
 	"github.com/goroute-ai/ai-gateway-go/internal/orchestrator"
@@ -101,7 +100,7 @@ func (h *stubMCPHub) CallTool(_ context.Context, _ *domain.IdentityContext, _ mc
 
 func TestChatCompletions_ToolExecutionClientVsServerMode(t *testing.T) {
 	ctx := context.Background()
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Auth.MasterAdminKey = "sk-gw-master-toolexec-test"
 	repo := storage.NewMemoryRepository()
 	srv, err := New(cfg, repo, nil, nil)
@@ -234,7 +233,7 @@ func TestA2A_HTTPAndJSONRPCAndStreamingRoutes(t *testing.T) {
 	}))
 	defer mockUpstream.Close()
 
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Auth.MasterAdminKey = "sk-gw-master-a2a-test"
 	cfg.A2A.Enabled = true
 	cfg.Security.Network.OutboundSSRF.AllowPrivateNetworks = true

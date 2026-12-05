@@ -134,7 +134,23 @@ make test-verify-slo
 [`deployments/k8s/gateway-deployment.yaml`](../deployments/k8s/gateway-deployment.yaml)
 mirrors the Helm hardening: `automountServiceAccountToken: false` and a
 `RuntimeDefault` seccomp profile at the pod spec, with a read-only root
-filesystem and `ALL` capability drop at the container.
+filesystem, `ALL` capability drop, and TLS-only PostgreSQL + Redis connections
+(`postgres-tls` and `redis-tls` secrets).
+
+## Production Compose & Config Validation Smoke Checks
+
+[`deployments/docker-compose.prod.yml`](../deployments/docker-compose.prod.yml)
+runs both PostgreSQL 16 and Redis 8 over TLS, keeps backing services internal-only,
+reads `REDIS_PASSWORD` from a `0600` tmpfs config rather than container argv,
+mounts a persistent `gateway_files` volume at `/var/lib/goroute/files`, and
+hardens both `gateway-migrate` and `ai-gateway` with `user: "65532:65532"`,
+`read_only: true`, `cap_drop: ["ALL"]`, and `no-new-privileges:true`.
+
+Verify Compose and Helm production config parity locally (using `ai-gateway -validate-config`):
+
+```bash
+make release-gate-test
+```
 
 ## Release Workflow Safety
 

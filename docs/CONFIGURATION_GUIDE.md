@@ -46,8 +46,9 @@ Define your models, logical aliases (`fast`, `reasoning`), load-balancing strate
 
 ```yaml
 auth:
-  master_admin_key: "sk-gw-master-admin-default-key-change-me"
-  default_virtual_key: "sk-gw-demo-client-key"
+  master_admin_key: "os.environ/GATEWAY_MASTER_ADMIN_KEY"
+  master_encryption_key: "os.environ/GATEWAY_MASTER_ENCRYPTION_KEY"
+  default_virtual_key: "os.environ/GATEWAY_DEFAULT_VIRTUAL_KEY"
 
 model_list:
   - model_name: "fast"
@@ -146,7 +147,7 @@ GoRoute AI Gateway embeds an operator web application directly into the binary. 
 ### Accessing the Web UI
 1. Launch GoRoute AI Gateway (`ai-gateway --config configs/config.yaml` or `docker compose up`).
 2. Navigate to **`http://localhost:8080/ui/`** (or deep-link directly to `/ui/playground`, `/ui/organizations`, `/ui/models`, etc.) in any modern web browser.
-3. When prompted, enter your Master Admin Key (configured via `auth.master_admin_key` or `GATEWAY_MASTER_ADMIN_KEY`; standalone development binaries default to `sk-gw-master-admin-default-key-change-me`, while embedded `pkg/gateway.New()` generates an ephemeral 256-bit `sk-gw-admin-<hex>` key accessible via `gw.AdminKey()`) or sign in via OIDC SSO. The UI validates the key against `GET /auth/me` before unlocking so scoped roles (`team_admin`, `org_viewer`) authenticate cleanly without triggering `403`s.
+3. When prompted, enter your Master Admin Key (configured via `auth.master_admin_key` or `GATEWAY_MASTER_ADMIN_KEY`; standalone binaries always require explicit keys and reject retired defaults in every environment, while embedded `pkg/gateway.New()` generates ephemeral 256-bit `sk-gw-admin-<hex>` admin and encryption keys accessible via `gw.AdminKey()`) or sign in via OIDC SSO. The UI validates the key against `GET /auth/me` before unlocking so scoped roles (`team_admin`, `org_viewer`) authenticate cleanly without triggering `403`s.
 
 ### Operator Console Features
 - **Streaming Chat Playground**: Test prompts against any configured alias (`fast`, `reasoning`) or model with real-time SSE token streaming or cacheable JSON mode, temperature/token dials, latency, micro-dollar cost, and guardrail action telemetry.
@@ -233,7 +234,7 @@ Enforces a strict **4-Layer Multi-Tenant Model Hierarchy** while supporting zero
 discovery:
   enabled: true
   sync_interval: 6h
-  auto_approve: true # Automatically enable newly discovered models for subscribed tenants
+  auto_approve: false # Require explicit admin approval for newly discovered models
 ```
 
 ### Go SDK & Dynamic Wildcard Usage
@@ -775,7 +776,7 @@ Validates parameters (`temperature` in `[0, 2]`, `top_p` in `[0, 1]`), model cap
 | `cache.max_entries` | `GATEWAY_CACHE_MAX_ENTRIES` | `4096` | Maximum process-local LRU entries for `local` mode (`max_l1_entries` kept as silent deprecated YAML alias). |
 | `cache.max_item_bytes` | `GATEWAY_CACHE_MAX_ITEM_BYTES` | `1048576` | Maximum serialized entry size in bytes (1 MiB default). |
 | `cache.excluded_call_types` | `GATEWAY_CACHE_EXCLUDED_CALL_TYPES` | `["embedding"]` | Call types excluded from caching (`chat`, `completion`, `embedding`). Set `[]` to opt into embeddings caching. |
-| `cache.redis_addr` / `redis_addrs` / `redis_pass` / `redis_db` / `redis_tls` | `GATEWAY_CACHE_REDIS_*` | `""` / `false` (inherits `storage.redis_*`) | Optional dedicated Redis connection (with optional TLS 1.2+ via `redis_tls`) for response caching so cache eviction never impacts rate-limit/budget keys. |
+| `cache.redis_addr` / `redis_addrs` / `redis_pass` / `redis_db` / `redis_tls` / `allow_insecure_redis_tls` | `GATEWAY_CACHE_REDIS_*`, `GATEWAY_CACHE_ALLOW_INSECURE_REDIS_TLS` | `""` / `false` (inherits `storage.redis_*`) | Optional dedicated Redis connection (`rediss://` or `redis_tls: true` required outside development/test unless `allow_insecure_redis_tls: true` is set temporarily) for response caching so cache eviction never impacts rate-limit/budget keys. |
 | `cache.semantic.embedding_model` | `GATEWAY_CACHE_SEMANTIC_EMBEDDING_MODEL` | `""` | Required when `cache.type=redis-semantic`; configured model alias used to embed prompts. |
 | `cache.semantic.similarity_threshold` | `GATEWAY_CACHE_SEMANTIC_SIMILARITY_THRESHOLD` | `0.90` | Minimum cosine similarity `(0, 1]` floor required for a semantic cache hit (`X-Gateway-Cache-Similarity` may only tighten `>=` this floor, never lower it; semantic scope partitions by `OrgID` + `TeamID` + effective allowed-model scope, including custom `WithPreRouterAlias` aliases). |
 | `cache.semantic.index_name` | `GATEWAY_CACHE_SEMANTIC_INDEX_NAME` | `"gw_semantic_cache_idx"` | RediSearch index name created lazily on Redis 8+. |

@@ -107,6 +107,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ inputs.ref || github.ref }}
+          fetch-depth: 0
 
       - name: Set up Go (Latest Patched >= 1.26.0)
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
@@ -123,19 +124,20 @@ jobs:
           echo "${GITLEAKS_SHA256}  /tmp/gitleaks.tar.gz" | sha256sum -c -
           tar -xzf /tmp/gitleaks.tar.gz -C /tmp gitleaks
           /tmp/gitleaks detect --source=. --config=.gitleaks.toml --no-git --redact
+          /tmp/gitleaks git --config=.gitleaks.toml --redact
 
       - name: Go Vulnerability Scan (govulncheck)
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
 
-      # Baseline-aware gosec gate. Pinned security rules are enforced across the
-      # repository; the path:rule baseline below records reviewed legacy patterns
-      # and intentional constructs (metrics narrowing, non-secret retry jitter,
-      # validated file paths, bounded multipart parsing, and redirects that
-      # re-validate their target). Any new finding outside the baseline fails CI.
+      # Narrow file:rule gosec baseline. Zero package-wide wildcards are permitted:
+      # every entry records an explicitly audited rule on a specific file (such as
+      # non-secret retry jitter G404, Go 1.24 NewGCMWithRandomNonce G407 false positive,
+      # SSRF-validated outbound requests G704, bounded multipart uploads G120, or
+      # directory chmod 0700 G302). Any new finding in any package fails CI.
       - name: Go Security Scan (gosec)
         env:
           GOSEC_BASELINE: >-
-            cmd/.*:*;docs/.*:*;pkg/.*:*;tests/.*:*;internal/adapter/.*:*;internal/a2a/.*:*;internal/auth/.*:*;internal/finops/.*:*;internal/health/.*:*;internal/logger/.*:*;internal/mcp/.*:*;internal/modelcatalog/.*:*;internal/observability/.*:*;internal/openapi/.*:*;internal/orchestrator/.*:*;internal/ratelimit/.*:*;internal/router/.*:*;internal/security/.*:*;internal/ui/.*:*;internal/validation/.*:*;internal/server/server.go:G115;internal/server/audit_siem_sink.go:G404,G118;internal/server/handlers_admin_mcp.go:G704;internal/server/handlers_files.go:*;internal/server/handlers_messages.go:G705;internal/server/handlers_a2a.go:G705;internal/server/handlers_images.go:G120;internal/server/handlers_audio.go:G120;internal/server/handlers_batches.go:G304;internal/server/handlers_sso.go:G710;internal/storage/postgres_keys_access.go:G115;internal/storage/postgres.go:G115;internal/storage/postgres_routing.go:G101;internal/storage/redis_tls.go:G304;internal/config/config.go:G101,G304
+            cmd/catalog-sync/main.go:G301,G306;cmd/gateway/main.go:G704;cmd/goroute/client.go:G304,G703,G704;cmd/goroute/credentials.go:G117,G304,G703;cmd/mcpgen/main.go:G301,G304,G306,G703;cmd/specgen/main.go:G304;internal/a2a/router_service.go:G704;internal/auth/extractor.go:G101;internal/auth/upstream/token_cache.go:G101,G117,G407;internal/auth/upstream/token_exchange.go:G101;internal/config/config.go:G304;internal/finops/budget_policy.go:G118;internal/health/monitor.go:G404;internal/mcp/transport_stdio.go:G204;internal/router/deployment_slots.go:G404;internal/router/load_balancer.go:G404;internal/router/prerouter_bandit.go:G118,G404;internal/router/reliability.go:G404;internal/security/network/client.go:G115;internal/server/audit_siem_sink.go:G118,G404;internal/server/handlers_a2a.go:G705;internal/server/handlers_admin_mcp.go:G704;internal/server/handlers_audio.go:G120;internal/server/handlers_batches.go:G304;internal/server/handlers_files.go:G120,G302,G304,G703;internal/server/handlers_images.go:G120;internal/server/handlers_messages.go:G705;internal/server/handlers_sso.go:G710;internal/server/server.go:G115;internal/storage/postgres.go:G115;internal/storage/postgres_keys_access.go:G115;internal/storage/postgres_routing.go:G101;internal/storage/redis_tls.go:G304;pkg/gateway/sdk.go:G101;tests/obs-prod-docker/fixtures/main.go:G706;tests/prod-docker/fixtures/main.go:G706
         run: |
           go run github.com/securego/gosec/v2/cmd/gosec@v2.30.0 \
             -exclude-generated \
@@ -376,6 +378,12 @@ jobs:
         with:
           ref: ${{ inputs.ref || github.ref }}
 
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: 'go.mod'
+          cache: true
+
       - name: Verify Helm availability
         run: |
           if ! command -v helm >/dev/null 2>&1; then
@@ -383,6 +391,9 @@ jobs:
             exit 1
           fi
           helm version
+
+      - name: Compose Security & Runtime Config Validation
+        run: bash tests/deployment/compose_security_test.sh
 
       - name: Helm Lint, Template Security & Raw Manifest Assertions
         run: bash tests/release/helm_security_test.sh

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -674,9 +675,8 @@ func (r *MemoryRepository) snapshotKEKRotationBatchLocked() KEKRotationBatch {
 		batch.Credentials = append(batch.Credentials, &cp)
 	}
 	for _, s := range r.mcpServers {
-		if s != nil && strings.TrimSpace(s.EncryptedAuthDEK) != "" {
-			cp := *s
-			batch.MCPServers = append(batch.MCPServers, &cp)
+		if s != nil && (strings.TrimSpace(s.EncryptedAuthDEK) != "" || len(s.StaticHeaders) > 0) {
+			batch.MCPServers = append(batch.MCPServers, cloneMCPServer(s))
 		}
 	}
 	for _, a := range r.a2aAgents {
@@ -736,12 +736,15 @@ func (r *MemoryRepository) applyKEKRotationBatchLocked(updated KEKRotationBatch)
 	for _, s := range updated.MCPServers {
 		if s != nil && s.ID != "" {
 			if existing, ok := r.mcpServers[s.ID]; ok {
-				cp := *existing
+				cp := cloneMCPServer(existing)
 				cp.EncryptedAuthSecret = s.EncryptedAuthSecret
 				cp.EncryptedAuthDEK = s.EncryptedAuthDEK
+				if s.StaticHeaders != nil {
+					cp.StaticHeaders = maps.Clone(s.StaticHeaders)
+				}
 				cp.ConfigVersion++
 				cp.UpdatedAt = now
-				r.mcpServers[s.ID] = &cp
+				r.mcpServers[s.ID] = cp
 				summary.MCPServersRewrapped++
 			}
 		}

@@ -3150,7 +3150,6 @@ type FileObject struct {
 	OrgId            string     `json:"org_id"`
 	Purpose          string     `json:"purpose"`
 	Status           string     `json:"status"`
-	StoragePath      *string    `json:"storage_path,omitempty"`
 	TeamId           *string    `json:"team_id,omitempty"`
 	UpstreamId       *string    `json:"upstream_id,omitempty"`
 	UpstreamProvider *string    `json:"upstream_provider,omitempty"`

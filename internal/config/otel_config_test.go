@@ -8,6 +8,7 @@ import (
 )
 
 func TestOTelConfigLegacyTracingAliasAndEnvOverrides(t *testing.T) {
+	setTestBootstrapKeyEnv(t)
 	t.Setenv("TEST_OTEL_TOKEN", "resolved-otel-secret")
 	t.Setenv("TEST_SIEM_SECRET", "resolved-siem-secret")
 
@@ -103,6 +104,7 @@ otel:
 }
 
 func TestOTelStandardEnvVarsAndLogsDefault(t *testing.T) {
+	setTestBootstrapKeyEnv(t)
 	t.Setenv("GATEWAY_ENV", "development")
 	t.Setenv("GATEWAY_OTEL_ENABLED", "true")
 	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "https://otel.example.com:4318")
@@ -144,6 +146,7 @@ func TestOTelStandardEnvVarsAndLogsDefault(t *testing.T) {
 
 func TestOTelEnvDisablersAndValidation(t *testing.T) {
 	t.Run("OTEL_SDK_DISABLED=true forces otel disabled", func(t *testing.T) {
+		setTestBootstrapKeyEnv(t)
 		t.Setenv("GATEWAY_ENV", "development")
 		t.Setenv("GATEWAY_OTEL_ENABLED", "true")
 		t.Setenv("OTEL_SDK_DISABLED", "true")
@@ -157,6 +160,7 @@ func TestOTelEnvDisablersAndValidation(t *testing.T) {
 	})
 
 	t.Run("OTEL_LOGS_EXPORTER=none disables logs only", func(t *testing.T) {
+		setTestBootstrapKeyEnv(t)
 		t.Setenv("GATEWAY_ENV", "development")
 		t.Setenv("GATEWAY_OTEL_ENABLED", "true")
 		t.Setenv("OTEL_LOGS_EXPORTER", "none")
@@ -195,6 +199,7 @@ func TestOTelEnvDisablersAndValidation(t *testing.T) {
 
 func TestOTelEnvPrecedenceAndPerSignalHeaderFailureModes(t *testing.T) {
 	t.Run("precedence YAML < OTEL_* < GATEWAY_OTEL_*", func(t *testing.T) {
+		setTestBootstrapKeyEnv(t)
 		dir := t.TempDir()
 		cfgPath := filepath.Join(dir, "otel-precedence.yaml")
 		if err := os.WriteFile(cfgPath, []byte(`

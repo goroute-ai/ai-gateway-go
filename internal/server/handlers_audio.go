@@ -98,12 +98,7 @@ func (s *GatewayServer) processAudioSTT(w http.ResponseWriter, r *http.Request, 
 	// 2. Retryable Disk Spooling
 	tmpFile, err := os.CreateTemp("", "gw-audio-*.tmp")
 	if err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
-			StatusCode: http.StatusInternalServerError,
-			Type:       domain.ErrorTypeServer,
-			Code:       "spool_creation_failed",
-			Message:    "Failed to create temporary audio spool: " + err.Error(),
-		})
+		writeInternalServerError(w, r, "spool_creation_failed", "Failed to create temporary audio spool", err)
 		return
 	}
 	spoolPath := tmpFile.Name()
@@ -111,12 +106,7 @@ func (s *GatewayServer) processAudioSTT(w http.ResponseWriter, r *http.Request, 
 
 	if _, err := io.Copy(tmpFile, file); err != nil {
 		_ = tmpFile.Close()
-		domain.WriteHTTPError(w, &domain.GatewayError{
-			StatusCode: http.StatusInternalServerError,
-			Type:       domain.ErrorTypeServer,
-			Code:       "spool_write_failed",
-			Message:    "Failed to write audio spool: " + err.Error(),
-		})
+		writeInternalServerError(w, r, "spool_write_failed", "Failed to write audio spool", err)
 		return
 	}
 	_ = tmpFile.Close() // Close so readers can open concurrently

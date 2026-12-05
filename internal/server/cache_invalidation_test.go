@@ -63,7 +63,7 @@ func TestRoutingCache_RedisPubSubInvalidatesL1AcrossReplicas(t *testing.T) {
 	mr := miniredis.RunT(t)
 
 	newReplicaCfg := func() *config.Config {
-		cfg := config.Default()
+		cfg := defaultTestConfig()
 		cfg.Auth.MasterAdminKey = "sk-gw-pubsub-admin-test-key"
 		cfg.Security.Network.OutboundSSRF.AllowPrivateNetworks = true
 		cfg.Security.Network.OutboundSSRF.AllowInsecureHTTP = true

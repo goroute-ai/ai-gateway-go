@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/server"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
@@ -30,7 +29,7 @@ func TestAdminListUsersPaginationBounds(t *testing.T) {
 		}))
 	}
 
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Auth.MasterAdminKey = "sk-gw-master-pagination-test"
 	cfg.Auth.DefaultOrgID = "org-page"
 	gw, err := server.New(cfg, repo, nil, nil)

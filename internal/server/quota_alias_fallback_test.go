@@ -5,7 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 )
@@ -59,7 +58,7 @@ func TestQuotaPolicyMatchesCanonicalModelBehindAlias(t *testing.T) {
 		t.Fatalf("upsert quota policy: %v", err)
 	}
 
-	s := &GatewayServer{repo: repo, cfg: config.Default()}
+	s := &GatewayServer{repo: repo, cfg: defaultTestConfig()}
 	id := &domain.IdentityContext{OrgID: orgID, VirtualKeyID: "vk-alias"}
 	descs, err := s.buildExtendedQuotaDescriptors(ctx, id, "prod-chat", time.Now().UTC())
 	if err != nil {

@@ -27,6 +27,14 @@ spec:
             items:
               - key: ca.crt
                 path: pg-ca.crt
+        - name: redis-ca
+          secret:
+            secretName: redis-tls
+            items:
+              - key: ca.crt
+                path: redis-ca.crt
+        - name: tmp
+          emptyDir: {}
       containers:
         - name: gateway
           image: goroute/ai-gateway:test
@@ -40,13 +48,30 @@ spec:
             - name: postgres-ca
               mountPath: /etc/goroute/certs
               readOnly: true
+            - name: redis-ca
+              mountPath: /etc/goroute/redis-certs
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
           ports:
             - containerPort: 8080
           env:
+            - name: GATEWAY_ENV
+              value: "production"
             - name: GATEWAY_PORT
               value: "8080"
+            - name: GATEWAY_STORAGE_MODE
+              value: "postgres"
             - name: GATEWAY_REDIS_ADDR
-              value: "redis:6379"
+              value: "rediss://redis:6379"
+            - name: GATEWAY_STORAGE_REDIS_TLS_ENABLED
+              value: "true"
+            - name: GATEWAY_STORAGE_REDIS_TLS_CA_FILE
+              value: "/etc/goroute/redis-certs/redis-ca.crt"
+            # Mount a ReadWriteMany PVC at GATEWAY_FILE_STORAGE_DIR before enabling
+            # multi-replica durable batch workers (GATEWAY_BATCH_DURABLE_WORKERS=true).
+            - name: GATEWAY_BATCH_DURABLE_WORKERS
+              value: "false"
           envFrom:
             - secretRef:
                 name: gateway-secrets

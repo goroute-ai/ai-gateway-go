@@ -13,7 +13,6 @@ import (
 
 	"github.com/goroute-ai/ai-gateway-go/internal/a2a"
 	"github.com/goroute-ai/ai-gateway-go/internal/a2a/pb"
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/server"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
@@ -64,7 +63,7 @@ func setupDualNodeCluster(t *testing.T) (*httptest.Server, *httptest.Server, *se
 	}
 
 	// 3. Node 1 Configuration
-	cfg1 := config.Default()
+	cfg1 := defaultE2ETestConfig()
 	cfg1.Auth.MasterAdminKey = "sk-gw-cluster-admin-key"
 	cfg1.Auth.MasterEncryptionKey = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	cfg1.Security.Network.OutboundSSRF.AllowPrivateNetworks = true
@@ -87,7 +86,7 @@ func setupDualNodeCluster(t *testing.T) (*httptest.Server, *httptest.Server, *se
 	ts1 := httptest.NewServer(node1.Handler())
 
 	// 4. Node 2 Configuration (identically configured sibling node)
-	cfg2 := config.Default()
+	cfg2 := defaultE2ETestConfig()
 	cfg2.Auth.MasterAdminKey = "sk-gw-cluster-admin-key"
 	cfg2.Auth.MasterEncryptionKey = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	cfg2.Security.Network.OutboundSSRF.AllowPrivateNetworks = true

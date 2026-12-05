@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -14,6 +15,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
+	"github.com/goroute-ai/ai-gateway-go/internal/logger"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 )
 
@@ -120,6 +122,16 @@ func writeSCIMError(w http.ResponseWriter, status int, scimType, detail string) 
 		resp["scimType"] = scimType
 	}
 	writeSCIMJSON(w, status, resp)
+}
+
+func writeSCIMInternalError(w http.ResponseWriter, r *http.Request, publicDetail string, err error) {
+	if err != nil {
+		logger.ErrorContext(r.Context(), "SCIM internal server error",
+			slog.String("path", r.URL.Path),
+			slog.String("error", logger.SanitizeError(err)),
+		)
+	}
+	writeSCIMError(w, http.StatusInternalServerError, "", publicDetail)
 }
 
 type scimMeta struct {
@@ -417,7 +429,7 @@ func (s *GatewayServer) handleSCIMListUsers(w http.ResponseWriter, r *http.Reque
 
 	users, err := s.repo.ListUsers(r.Context(), orgID)
 	if err != nil {
-		writeSCIMError(w, http.StatusInternalServerError, "", err.Error())
+		writeSCIMInternalError(w, r, "Failed to list SCIM users", err)
 		return
 	}
 
@@ -480,7 +492,7 @@ func (s *GatewayServer) handleSCIMCreateUser(w http.ResponseWriter, r *http.Requ
 	}
 	existingUsers, err := s.repo.ListUsers(r.Context(), orgID)
 	if err != nil {
-		writeSCIMError(w, http.StatusInternalServerError, "", err.Error())
+		writeSCIMInternalError(w, r, "Failed to list SCIM users", err)
 		return
 	}
 	for _, u := range existingUsers {
@@ -692,7 +704,7 @@ func (s *GatewayServer) handleSCIMDeleteUser(w http.ResponseWriter, r *http.Requ
 	updated.SCIMActive = false
 	updated.IsActive = false
 	if err := s.repo.UpdateUser(r.Context(), &updated); err != nil {
-		writeSCIMError(w, http.StatusInternalServerError, "", err.Error())
+		writeSCIMInternalError(w, r, "Failed to deprovision SCIM user", err)
 		return
 	}
 	if s.authSvc != nil {
@@ -763,7 +775,7 @@ func (s *GatewayServer) handleSCIMListGroups(w http.ResponseWriter, r *http.Requ
 
 	teams, err := s.repo.ListTeams(r.Context(), orgID)
 	if err != nil {
-		writeSCIMError(w, http.StatusInternalServerError, "", err.Error())
+		writeSCIMInternalError(w, r, "Failed to list SCIM groups", err)
 		return
 	}
 
@@ -1082,7 +1094,7 @@ func (s *GatewayServer) handleSCIMDeleteGroup(w http.ResponseWriter, r *http.Req
 
 	keys, err := s.repo.ListVirtualKeys(r.Context(), orgID)
 	if err != nil {
-		writeSCIMError(w, http.StatusInternalServerError, "", err.Error())
+		writeSCIMInternalError(w, r, "Failed to check group virtual keys", err)
 		return
 	}
 	now := time.Now().UTC()
@@ -1095,10 +1107,10 @@ func (s *GatewayServer) handleSCIMDeleteGroup(w http.ResponseWriter, r *http.Req
 
 	if err := s.repo.DeleteTeam(r.Context(), existing.ID); err != nil {
 		if errors.Is(err, storage.ErrConflict) {
-			writeSCIMError(w, http.StatusConflict, "", err.Error())
+			writeSCIMError(w, http.StatusConflict, "", "Group cannot be deleted due to active references")
 			return
 		}
-		writeSCIMError(w, http.StatusInternalServerError, "", err.Error())
+		writeSCIMInternalError(w, r, "Failed to delete SCIM group", err)
 		return
 	}
 	if users, uErr := s.repo.ListUsers(r.Context(), orgID); uErr == nil {

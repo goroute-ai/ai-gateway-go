@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/server"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
@@ -19,7 +18,7 @@ import (
 func TestAdminCredentialBaseURL_SSRFAndSyntaxValidation(t *testing.T) {
 	ctx := context.Background()
 	repo := storage.NewMemoryRepository()
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Auth.MasterAdminKey = "admin_master_secret"
 	// Keep strict defaults: AllowPrivateNetworks=false, AllowInsecureHTTP=false
 
@@ -112,7 +111,7 @@ func TestAdminCredentialBaseURL_SSRFAndSyntaxValidation(t *testing.T) {
 func TestAdminPreflightValidate_PrivateNetworkRequiresPlatformAdmin(t *testing.T) {
 	ctx := context.Background()
 	repo := storage.NewMemoryRepository()
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Auth.MasterAdminKey = "admin_master_secret"
 	cfg.Security.Network.OutboundSSRF.AllowPrivateNetworks = true
 	cfg.Security.Network.OutboundSSRF.AllowInsecureHTTP = true
@@ -228,7 +227,7 @@ func TestAdminPreflightValidate_PrivateNetworkRequiresPlatformAdmin(t *testing.T
 func TestAllowLoopbackHTTP_CustomBaseURLRequiresPlatformAdmin(t *testing.T) {
 	ctx := t.Context()
 	repo := storage.NewMemoryRepository()
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Auth.MasterAdminKey = "admin_master_secret"
 	cfg.Security.Network.OutboundSSRF.AllowPrivateNetworks = false
 	cfg.Security.Network.OutboundSSRF.AllowedPrivateCIDRs = nil
@@ -335,7 +334,7 @@ func TestAllowLoopbackHTTP_CustomBaseURLRequiresPlatformAdmin(t *testing.T) {
 func TestGenerateSpeech_ContentTypeSanitization(t *testing.T) {
 	ctx := context.Background()
 	repo := storage.NewMemoryRepository()
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Auth.MasterAdminKey = "admin_master_secret"
 	cfg.Security.Network.OutboundSSRF.AllowPrivateNetworks = true
 	cfg.Security.Network.OutboundSSRF.AllowInsecureHTTP = true

@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/server"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
@@ -19,7 +18,7 @@ import (
 func TestAdminCreateDeployment_CrossTenantCredentialRejected(t *testing.T) {
 	ctx := t.Context()
 	repo := storage.NewMemoryRepository()
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Auth.MasterAdminKey = "sk-gw-master-admin-test-key"
 
 	require.NoError(t, repo.CreateOrganization(ctx, &domain.Organization{ID: "org-1", Name: "Org 1", Slug: "org-1", IsActive: true}))
@@ -47,7 +46,7 @@ func TestAdminCreateDeployment_CrossTenantCredentialRejected(t *testing.T) {
 
 func TestAdminCatalogueAndPricingHistory_RequireAuth(t *testing.T) {
 	repo := storage.NewMemoryRepository()
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Auth.MasterAdminKey = "sk-gw-master-admin-test-key"
 
 	gw, err := server.New(cfg, repo, nil, nil)
@@ -64,7 +63,7 @@ func TestAdminCatalogueAndPricingHistory_RequireAuth(t *testing.T) {
 func TestAdminMCPToolsetAndCredential_CrossTenantRejected(t *testing.T) {
 	ctx := t.Context()
 	repo := storage.NewMemoryRepository()
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Auth.MasterAdminKey = "sk-gw-master-admin-test-key"
 
 	require.NoError(t, repo.CreateOrganization(ctx, &domain.Organization{ID: "org-1", Name: "Org 1", Slug: "org-1", IsActive: true}))
@@ -102,7 +101,7 @@ func TestAdminMCPToolsetAndCredential_CrossTenantRejected(t *testing.T) {
 
 func TestAdminSetA2APushConfig_TaskNotFoundReturns404(t *testing.T) {
 	repo := storage.NewMemoryRepository()
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Auth.MasterAdminKey = "sk-gw-master-admin-test-key"
 
 	gw, err := server.New(cfg, repo, nil, nil)
@@ -117,7 +116,7 @@ func TestAdminSetA2APushConfig_TaskNotFoundReturns404(t *testing.T) {
 
 func TestAdminMaxBytesReader_RejectsOversizedBody(t *testing.T) {
 	repo := storage.NewMemoryRepository()
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Auth.MasterAdminKey = "sk-gw-master-admin-test-key"
 
 	gw, err := server.New(cfg, repo, nil, nil)
@@ -136,7 +135,7 @@ func TestAdminMaxBytesReader_RejectsOversizedBody(t *testing.T) {
 func TestInboundCallerAndTrustedRealIPMiddleware(t *testing.T) {
 	t.Run("ExposeOnPublicInternet false blocks public IP and ignores spoofed X-Forwarded-For", func(t *testing.T) {
 		repo := storage.NewMemoryRepository()
-		cfg := config.Default()
+		cfg := defaultTestConfig()
 		cfg.Security.Network.InboundCaller.ExposeOnPublicInternet = false
 
 		gw, err := server.New(cfg, repo, nil, nil)
@@ -158,7 +157,7 @@ func TestInboundCallerAndTrustedRealIPMiddleware(t *testing.T) {
 
 	t.Run("AllowedClientCIDRs and TrustedProxyCIDRs enforce caller IP", func(t *testing.T) {
 		repo := storage.NewMemoryRepository()
-		cfg := config.Default()
+		cfg := defaultTestConfig()
 		cfg.Security.Network.InboundCaller.AllowedClientCIDRs = []string{"10.20.0.0/16"}
 		cfg.Security.Network.InboundCaller.TrustedProxyCIDRs = []string{"10.0.0.0/24"}
 

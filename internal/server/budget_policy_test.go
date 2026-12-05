@@ -14,7 +14,6 @@ import (
 	"github.com/alicebob/miniredis/v2"
 	"github.com/goroute-ai/ai-gateway-go/internal/adapter"
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/finops"
 	"github.com/goroute-ai/ai-gateway-go/internal/guardrails"
@@ -148,7 +147,7 @@ func setupBudgetPolicyTestServer(t *testing.T, adp *recordingBudgetAdapter, thro
 
 	reg := adapter.NewRegistry()
 	reg.Register(adp)
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.FinOps.BudgetExceededThrottlePct = throttlePct
 	cfg.Router.BaseRetryDelay = time.Millisecond
 	cfg.Router.MaxRetryDelay = 5 * time.Millisecond
@@ -401,7 +400,7 @@ func TestChatCompletions_SoftBudgetThrottleAdmitsAndSetsHeader(t *testing.T) {
 
 func TestAdminLifecycle_SoftBudgetFieldsRoundTrip(t *testing.T) {
 	repo := storage.NewMemoryRepository()
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Auth.MasterAdminKey = "admin_master_secret"
 
 	gw, err := New(cfg, repo, nil, nil)

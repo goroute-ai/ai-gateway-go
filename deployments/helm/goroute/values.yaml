@@ -46,6 +46,15 @@ grpcTLS:
   certFile: "tls.crt"
   keyFile: "tls.key"
 
+# Optional TLS secret for Redis CA verification (and optional client mTLS).
+redisTLS:
+  enabled: false
+  secretName: ""
+  mountPath: "/etc/goroute/redis-tls"
+  caFile: "ca.crt"
+  certFile: ""
+  keyFile: ""
+
 ingress:
   enabled: false
   className: ""
@@ -64,14 +73,12 @@ env:
   GATEWAY_PORT: "8080"
   GATEWAY_ENV: "production"
   GATEWAY_STORAGE_MODE: "postgres"
-  GATEWAY_REDIS_ADDR: "redis:6379"
+  GATEWAY_REDIS_ADDR: "rediss://redis:6379"
   GATEWAY_SERVER_DRAIN_DELAY: "5s"
   # Durable leased batch workers require shared ReadWriteMany file storage in
-  # multi-replica deployments. Enable filesStorage below (or mount an object
-  # store) before scaling beyond one replica; setting
-  # GATEWAY_BATCH_ALLOW_LOCAL_STORAGE_MULTI_REPLICA=true is a single-replica-only
-  # emergency override.
-  GATEWAY_BATCH_DURABLE_WORKERS: "true"
+  # multi-replica deployments. Enable filesStorage.enabled=true below (and set
+  # GATEWAY_BATCH_DURABLE_WORKERS="true") when deploying HA batch processing.
+  GATEWAY_BATCH_DURABLE_WORKERS: "false"
 
 # Shared RWX PVC mount for /v1/files and /v1/batches across HA replicas.
 # REQUIRED when replicaCount > 1 and batch.durable_workers=true: batch input and
@@ -88,7 +95,10 @@ config: ""
 secrets:
   create: true
   existingSecret: ""
-  postgresDSN: "postgres://gateway:CHANGE_ME@postgres:5432/aigateway?sslmode=require"
+  # Required when secrets.create=true and secrets.existingSecret is empty.
+  # Production requires verified PostgreSQL TLS (sslmode=verify-full or verify-ca),
+  # e.g. postgres://gateway:<password>@postgres:5432/aigateway?sslmode=verify-full
+  postgresDSN: ""
   masterAdminKey: ""
   masterEncryptionKey: ""
   sessionSecret: ""

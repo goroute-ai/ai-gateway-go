@@ -85,6 +85,48 @@ func TestBuildRedisTLSConfigRejectsIncompleteClientPair(t *testing.T) {
 	}
 }
 
+func TestBuildRedisUniversalOptionsParsesRedissAndFallbackPassword(t *testing.T) {
+	opts, err := BuildRedisUniversalOptions([]string{"rediss://cache-redis.internal:6379/2"}, "", "fallback-pass", 0, false, nil)
+	if err != nil {
+		t.Fatalf("BuildRedisUniversalOptions: %v", err)
+	}
+	if len(opts.Addrs) != 1 || opts.Addrs[0] != "cache-redis.internal:6379" {
+		t.Fatalf("unexpected Addrs: %#v", opts.Addrs)
+	}
+	if opts.Password != "fallback-pass" {
+		t.Fatalf("Password = %q, want fallback-pass", opts.Password)
+	}
+	if opts.DB != 2 {
+		t.Fatalf("DB = %d, want 2", opts.DB)
+	}
+	if opts.TLSConfig == nil || opts.TLSConfig.MinVersion < tls.VersionTLS12 {
+		t.Fatalf("expected TLS 1.2+ config for rediss://, got %+v", opts.TLSConfig)
+	}
+}
+
+func TestBuildRedisUniversalOptionsParsesMultiNodeRedissURLs(t *testing.T) {
+	opts, err := BuildRedisUniversalOptions(
+		[]string{"rediss://default:cluster-pw@node1.internal:6379", "rediss://node2.internal:6380"},
+		"",
+		"fallback-pass",
+		0,
+		false,
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("BuildRedisUniversalOptions multi-node: %v", err)
+	}
+	if len(opts.Addrs) != 2 || opts.Addrs[0] != "node1.internal:6379" || opts.Addrs[1] != "node2.internal:6380" {
+		t.Fatalf("unexpected normalized Addrs: %#v", opts.Addrs)
+	}
+	if opts.Username != "default" || opts.Password != "cluster-pw" {
+		t.Fatalf("unexpected credentials: user=%q pass=%q", opts.Username, opts.Password)
+	}
+	if opts.TLSConfig == nil || opts.TLSConfig.MinVersion < tls.VersionTLS12 {
+		t.Fatalf("expected TLS 1.2+ config for multi-node rediss://, got %+v", opts.TLSConfig)
+	}
+}
+
 func TestMigrationChecksumIsStable(t *testing.T) {
 	first := migrationChecksum([]byte("SELECT 1;\n"))
 	second := migrationChecksum([]byte("SELECT 1;\n"))

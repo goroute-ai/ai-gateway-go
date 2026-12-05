@@ -12,7 +12,6 @@ import (
 	"testing"
 
 	"github.com/alicebob/miniredis/v2"
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/observability"
 	"github.com/goroute-ai/ai-gateway-go/internal/openapi"
@@ -57,7 +56,7 @@ func TestEndToEndEnterpriseAIGateway(t *testing.T) {
 	defer antUpstream.Close()
 
 	// 2. Initialize Gateway Server
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	redisServer := miniredis.RunT(t)
 	cfg.Auth.MasterAdminKey = "sk-gw-master-admin-e2e-key"
 	cfg.Security.Network.OutboundSSRF.AllowPrivateNetworks = true

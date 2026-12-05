@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/alicebob/miniredis/v2"
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/ratelimit"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
@@ -19,7 +18,7 @@ func newA2ABudgetTestServer(t *testing.T, admissionMode string) (*GatewayServer,
 	fabric := storage.NewRedisFabric(mr.Addr(), "", 0)
 	t.Cleanup(func() { _ = fabric.Client().Close() })
 	limiter := ratelimit.NewLimiter(fabric, 60, 300)
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.FinOps.AttestedZeroCostAdmission = admissionMode
 	return &GatewayServer{cfg: cfg, limiter: limiter}, limiter
 }

@@ -873,7 +873,9 @@ func loadKEKMCPServersTx(ctx context.Context, tx pgx.Tx) ([]*domain.MCPServer, e
 		       config_version, auth_type, encrypted_auth_secret, encrypted_auth_dek,
 		       static_headers, COALESCE(allowed_client_headers, '{}'), oauth2_endpoint, oauth2_client_id, oauth2_scopes,
 		       pinned_tool_hash, rpm_limit, is_active, created_at, updated_at
-		FROM mcp_servers WHERE encrypted_auth_dek <> '' ORDER BY id ASC FOR UPDATE`)
+		FROM mcp_servers
+		WHERE encrypted_auth_dek <> '' OR (static_headers IS NOT NULL AND static_headers <> '{}'::jsonb)
+		ORDER BY id ASC FOR UPDATE`)
 	if err != nil {
 		return nil, err
 	}
@@ -1035,12 +1037,7 @@ func applyKEKRotationBatchTx(ctx context.Context, tx pgx.Tx, updated KEKRotation
 	if summary.CredentialsRewrapped, err = updateKEKCredentialsTx(ctx, tx, updated.Credentials); err != nil {
 		return summary, err
 	}
-	if summary.MCPServersRewrapped, err = updateKEKStringEnvelopeTx(ctx, tx, `UPDATE mcp_servers SET encrypted_auth_secret = $2, encrypted_auth_dek = $3, config_version = config_version + 1, updated_at = NOW() WHERE id = $1`, updated.MCPServers, func(s *domain.MCPServer) (string, string, string) {
-		if s == nil {
-			return "", "", ""
-		}
-		return s.ID, s.EncryptedAuthSecret, s.EncryptedAuthDEK
-	}); err != nil {
+	if summary.MCPServersRewrapped, err = updateKEKMCPServersTx(ctx, tx, updated.MCPServers); err != nil {
 		return summary, err
 	}
 	if summary.A2AAgentsRewrapped, err = updateKEKStringEnvelopeTx(ctx, tx, `UPDATE a2a_agents SET encrypted_auth_secret = $2, encrypted_auth_dek = $3, updated_at = NOW() WHERE id = $1`, updated.A2AAgents, func(a *domain.A2AAgent) (string, string, string) {
@@ -1063,6 +1060,32 @@ func applyKEKRotationBatchTx(ctx context.Context, tx pgx.Tx, updated KEKRotation
 		return summary, err
 	}
 	return summary, nil
+}
+
+func updateKEKMCPServersTx(ctx context.Context, tx pgx.Tx, servers []*domain.MCPServer) (int, error) {
+	const q = `
+		UPDATE mcp_servers
+		SET encrypted_auth_secret = $2,
+		    encrypted_auth_dek = $3,
+		    static_headers = $4,
+		    config_version = config_version + 1,
+		    updated_at = NOW()
+		WHERE id = $1`
+	count := 0
+	for _, s := range servers {
+		if s == nil || strings.TrimSpace(s.ID) == "" {
+			continue
+		}
+		headersJSON, err := json.Marshal(s.StaticHeaders)
+		if err != nil {
+			return count, fmt.Errorf("marshal rotated mcp static_headers for %s: %w", s.ID, err)
+		}
+		if _, err := tx.Exec(ctx, q, s.ID, s.EncryptedAuthSecret, s.EncryptedAuthDEK, headersJSON); err != nil {
+			return count, err
+		}
+		count++
+	}
+	return count, nil
 }
 
 func applyKEKRotationSessionsAndStateTx(ctx context.Context, tx pgx.Tx, updated KEKRotationBatch, summary *KEKRotationSummary) error {
