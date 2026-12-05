@@ -879,7 +879,7 @@ type CacheConfig struct {
 	RedisTLSKeyFile       string              `yaml:"redis_tls_key_file,omitempty" json:"redis_tls_key_file,omitempty"`
 	RedisTLSServerName    string              `yaml:"redis_tls_server_name,omitempty" json:"redis_tls_server_name,omitempty"`
 	AllowInsecureRedisTLS bool                `yaml:"allow_insecure_redis_tls,omitempty" json:"allow_insecure_redis_tls,omitempty"`
-	Semantic              SemanticCacheConfig `yaml:"semantic,omitempty" json:"semantic,omitempty"`
+	Semantic              SemanticCacheConfig `yaml:"semantic,omitempty" json:"semantic,omitzero"`
 }
 
 // Default returns a production-ready default configuration.
@@ -1861,7 +1861,7 @@ func (c *Config) validateCache() error {
 		strings.TrimSpace(c.Cache.RedisTLSKeyFile) != "" ||
 		strings.TrimSpace(c.Cache.RedisTLSServerName) != ""
 	if (strings.TrimSpace(c.Cache.RedisTLSCertFile) != "") != (strings.TrimSpace(c.Cache.RedisTLSKeyFile) != "") {
-		return fmt.Errorf("cache.redis_tls_cert_file and cache.redis_tls_key_file must both be set when configuring client TLS")
+		return errors.New("cache.redis_tls_cert_file and cache.redis_tls_key_file must both be set when configuring client TLS")
 	}
 	if caFile := strings.TrimSpace(c.Cache.RedisTLSCAFile); caFile != "" {
 		if _, err := os.Stat(caFile); err != nil {

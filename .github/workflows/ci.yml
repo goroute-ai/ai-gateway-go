@@ -348,11 +348,15 @@ jobs:
       - name: Container Smoke Test (version + /healthz)
         run: |
           docker run --rm goroute/ai-gateway:ci -version
+          SMOKE_ADMIN_KEY="sk-gw-ci-$(openssl rand -hex 24)"
+          SMOKE_ENC_KEY="$(openssl rand -hex 32)"
           docker run -d --name goroute-ci-smoke \
             -p 18080:8080 \
             -e GATEWAY_ENV=development \
             -e GATEWAY_STORAGE_MODE=memory \
             -e GATEWAY_PORT=8080 \
+            -e GATEWAY_MASTER_ADMIN_KEY="${SMOKE_ADMIN_KEY}" \
+            -e GATEWAY_MASTER_ENCRYPTION_KEY="${SMOKE_ENC_KEY}" \
             goroute/ai-gateway:ci -config ""
           trap 'docker rm -f goroute-ci-smoke >/dev/null 2>&1 || true' EXIT
           attempt=0

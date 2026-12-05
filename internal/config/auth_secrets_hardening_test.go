@@ -69,68 +69,68 @@ func TestDefaultAuthSecretsAndBannedMasterKeys(t *testing.T) {
 			t.Fatalf("Redis validation error leaked password: %v", err)
 		}
 	})
+}
 
-	t.Run("production_rejects_weak_or_placeholder_master_and_session_secrets", func(t *testing.T) {
-		cases := []struct {
-			name   string
-			mutate func(cfg *config.Config)
-			want   string
-		}{
-			{
-				name: "placeholder_master_admin_key",
-				mutate: func(cfg *config.Config) {
-					cfg.Auth.MasterAdminKey = "sk-gw-changeme-production-admin-key-1234"
-				},
-				want: "auth.master_admin_key",
+func TestProductionWeakSecretRejection(t *testing.T) {
+	cases := []struct {
+		name   string
+		mutate func(cfg *config.Config)
+		want   string
+	}{
+		{
+			name: "placeholder_master_admin_key",
+			mutate: func(cfg *config.Config) {
+				cfg.Auth.MasterAdminKey = "sk-gw-changeme-production-admin-key-1234"
 			},
-			{
-				name: "all_same_char_master_encryption_key",
-				mutate: func(cfg *config.Config) {
-					cfg.Auth.MasterEncryptionKey = strings.Repeat("a", 64)
-				},
-				want: "auth.master_encryption_key",
+			want: "auth.master_admin_key",
+		},
+		{
+			name: "all_same_char_master_encryption_key",
+			mutate: func(cfg *config.Config) {
+				cfg.Auth.MasterEncryptionKey = strings.Repeat("a", 64)
 			},
-			{
-				name: "placeholder_session_secret",
-				mutate: func(cfg *config.Config) {
-					cfg.Auth.SessionSecret = "placeholder-session-secret-0123456789"
-				},
-				want: "auth.session_secret",
+			want: "auth.master_encryption_key",
+		},
+		{
+			name: "placeholder_session_secret",
+			mutate: func(cfg *config.Config) {
+				cfg.Auth.SessionSecret = "placeholder-session-secret-0123456789"
 			},
-			{
-				name: "all_same_char_session_secret",
-				mutate: func(cfg *config.Config) {
-					cfg.Auth.SessionSecret = strings.Repeat("z", 40)
-				},
-				want: "auth.session_secret",
+			want: "auth.session_secret",
+		},
+		{
+			name: "all_same_char_session_secret",
+			mutate: func(cfg *config.Config) {
+				cfg.Auth.SessionSecret = strings.Repeat("z", 40)
 			},
-		}
-		for _, tc := range cases {
-			t.Run(tc.name, func(t *testing.T) {
-				cfg := productionConfig(t)
-				tc.mutate(cfg)
-				err := cfg.Validate()
-				if err == nil || !strings.Contains(err.Error(), tc.want) {
-					t.Fatalf("expected error mentioning %q, got %v", tc.want, err)
-				}
-			})
-		}
-	})
+			want: "auth.session_secret",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := productionConfig(t)
+			tc.mutate(cfg)
+			err := cfg.Validate()
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("expected error mentioning %q, got %v", tc.want, err)
+			}
+		})
+	}
+}
 
-	t.Run("cache_custom_tls_validates_cert_key_pair_and_satisfies_tls_requirement", func(t *testing.T) {
-		cfg := productionConfig(t)
-		cfg.Cache.Enabled = true
-		cfg.Cache.Type = config.CacheTypeRedis
-		cfg.Cache.RedisAddr = "cache-redis.internal:6379"
-		cfg.Cache.RedisTLSCertFile = "/tmp/nonexistent-cert.pem"
-		if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "cache.redis_tls_cert_file and cache.redis_tls_key_file") {
-			t.Fatalf("expected paired cert/key error, got %v", err)
-		}
+func TestCacheRedisCustomTLSValidation(t *testing.T) {
+	cfg := productionConfig(t)
+	cfg.Cache.Enabled = true
+	cfg.Cache.Type = config.CacheTypeRedis
+	cfg.Cache.RedisAddr = "cache-redis.internal:6379"
+	cfg.Cache.RedisTLSCertFile = "/tmp/nonexistent-cert.pem"
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "cache.redis_tls_cert_file and cache.redis_tls_key_file") {
+		t.Fatalf("expected paired cert/key error, got %v", err)
+	}
 
-		cfg.Cache.RedisTLSCertFile = ""
-		cfg.Cache.RedisTLSCAFile = "/tmp/definitely-missing-ca-file.pem"
-		if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "cache.redis_tls_ca_file") {
-			t.Fatalf("expected unreadable CA error, got %v", err)
-		}
-	})
+	cfg.Cache.RedisTLSCertFile = ""
+	cfg.Cache.RedisTLSCAFile = "/tmp/definitely-missing-ca-file.pem"
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "cache.redis_tls_ca_file") {
+		t.Fatalf("expected unreadable CA error, got %v", err)
+	}
 }

@@ -196,11 +196,11 @@ func (s *GatewayServer) requestBaseURL(r *http.Request) string {
 	if err != nil {
 		return ""
 	}
-	scheme := "http"
+	scheme := schemeHTTP
 	if r.TLS != nil {
-		scheme = "https"
-	} else if isFromTrustedProxy(r.Context()) && strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https") {
-		scheme = "https"
+		scheme = schemeHTTPS
+	} else if isFromTrustedProxy(r.Context()) && strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), schemeHTTPS) {
+		scheme = schemeHTTPS
 	}
 	if s != nil && s.cfg != nil && len(s.cfg.Server.AllowedHosts) > 0 {
 		if !hostMatchesAllowlist(parsedHost, scheme, s.cfg.Server.AllowedHosts) {

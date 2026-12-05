@@ -10,6 +10,11 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/ui"
 )
 
+const (
+	schemeHTTP  = "http"
+	schemeHTTPS = "https"
+)
+
 // writeInternalServerError logs a scrubbed diagnostic record server-side and
 // returns a generic 500 error body so raw DB/filesystem details never leak to callers.
 func writeInternalServerError(w http.ResponseWriter, r *http.Request, code, publicMessage string, err error) {
@@ -51,11 +56,11 @@ func HostAllowlistMiddleware(allowedHosts []string) func(http.Handler) http.Hand
 				})
 				return
 			}
-			scheme := "http"
+			scheme := schemeHTTP
 			if r.TLS != nil {
-				scheme = "https"
-			} else if isFromTrustedProxy(r.Context()) && strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https") {
-				scheme = "https"
+				scheme = schemeHTTPS
+			} else if isFromTrustedProxy(r.Context()) && strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), schemeHTTPS) {
+				scheme = schemeHTTPS
 			}
 			if !hostMatchesAllowlist(parsedHost, scheme, allowed) {
 				domain.WriteHTTPError(w, &domain.GatewayError{

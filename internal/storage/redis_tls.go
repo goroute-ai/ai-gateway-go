@@ -46,86 +46,84 @@ func BuildRedisTLSConfig(caFile, certFile, keyFile, serverName string) (*tls.Con
 // BuildRedisUniversalOptions constructs go-redis UniversalOptions honoring
 // redis:// and rediss:// URLs, fallback passwords, and verified TLS 1.2+ config.
 func BuildRedisUniversalOptions(addrs []string, masterName, password string, db int, tlsEnabled bool, customTLS *tls.Config) (*redis.UniversalOptions, error) {
+	cleaned := cleanRedisAddrs(addrs)
+	if len(cleaned) == 0 {
+		return nil, nil
+	}
+
+	opts := &redis.UniversalOptions{
+		Addrs:      make([]string, 0, len(cleaned)),
+		MasterName: strings.TrimSpace(masterName),
+		Password:   password,
+		DB:         db,
+		TLSConfig:  resolveRedisTLSConfig(customTLS, tlsEnabled),
+	}
+
+	var parsedTLS *tls.Config
+	for _, raw := range cleaned {
+		parsed, ok, err := parseRedisURLAddress(raw)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			opts.Addrs = append(opts.Addrs, raw)
+			continue
+		}
+		opts.Addrs = append(opts.Addrs, parsed.Addr)
+		mergeParsedRedisURL(opts, parsed, &parsedTLS)
+	}
+	if opts.TLSConfig == nil && parsedTLS != nil {
+		if parsedTLS.MinVersion < tls.VersionTLS12 {
+			parsedTLS.MinVersion = tls.VersionTLS12
+		}
+		opts.TLSConfig = parsedTLS
+	}
+	return opts, nil
+}
+
+func cleanRedisAddrs(addrs []string) []string {
 	cleaned := make([]string, 0, len(addrs))
 	for _, a := range addrs {
 		if trimmed := strings.TrimSpace(a); trimmed != "" {
 			cleaned = append(cleaned, trimmed)
 		}
 	}
-	if len(cleaned) == 0 {
-		return nil, nil
-	}
+	return cleaned
+}
 
-	tlsCfg := customTLS
-	if tlsCfg == nil && tlsEnabled {
-		tlsCfg = &tls.Config{MinVersion: tls.VersionTLS12}
+func resolveRedisTLSConfig(customTLS *tls.Config, tlsEnabled bool) *tls.Config {
+	if customTLS != nil {
+		return customTLS
 	}
+	if tlsEnabled {
+		return &tls.Config{MinVersion: tls.VersionTLS12}
+	}
+	return nil
+}
 
-	if len(cleaned) == 1 {
-		lower := strings.ToLower(cleaned[0])
-		if strings.HasPrefix(lower, "redis://") || strings.HasPrefix(lower, "rediss://") {
-			parsed, err := redis.ParseURL(cleaned[0])
-			if err != nil {
-				return nil, fmt.Errorf("parse Redis URL: %w", err)
-			}
-			if parsed.Password == "" && password != "" {
-				parsed.Password = password
-			}
-			if tlsCfg != nil {
-				parsed.TLSConfig = tlsCfg
-			} else if parsed.TLSConfig != nil && parsed.TLSConfig.MinVersion < tls.VersionTLS12 {
-				parsed.TLSConfig.MinVersion = tls.VersionTLS12
-			}
-			return &redis.UniversalOptions{
-				Addrs:      []string{parsed.Addr},
-				Username:   parsed.Username,
-				Password:   parsed.Password,
-				DB:         parsed.DB,
-				TLSConfig:  parsed.TLSConfig,
-				MasterName: strings.TrimSpace(masterName),
-			}, nil
-		}
+func parseRedisURLAddress(raw string) (*redis.Options, bool, error) {
+	lower := strings.ToLower(raw)
+	if !strings.HasPrefix(lower, "redis://") && !strings.HasPrefix(lower, "rediss://") {
+		return nil, false, nil
 	}
+	parsed, err := redis.ParseURL(raw)
+	if err != nil {
+		return nil, true, fmt.Errorf("parse Redis URL: %w", err)
+	}
+	return parsed, true, nil
+}
 
-	normalizedAddrs := make([]string, 0, len(cleaned))
-	username := ""
-	effectivePass := password
-	effectiveDB := db
-	anyRediss := false
-	for _, raw := range cleaned {
-		lower := strings.ToLower(raw)
-		if strings.HasPrefix(lower, "redis://") || strings.HasPrefix(lower, "rediss://") {
-			parsed, err := redis.ParseURL(raw)
-			if err != nil {
-				return nil, fmt.Errorf("parse Redis URL: %w", err)
-			}
-			normalizedAddrs = append(normalizedAddrs, parsed.Addr)
-			if username == "" && parsed.Username != "" {
-				username = parsed.Username
-			}
-			if parsed.Password != "" {
-				effectivePass = parsed.Password
-			}
-			if parsed.DB != 0 {
-				effectiveDB = parsed.DB
-			}
-			if strings.HasPrefix(lower, "rediss://") {
-				anyRediss = true
-			}
-			continue
-		}
-		normalizedAddrs = append(normalizedAddrs, raw)
+func mergeParsedRedisURL(opts *redis.UniversalOptions, parsed *redis.Options, parsedTLS **tls.Config) {
+	if opts.Username == "" && parsed.Username != "" {
+		opts.Username = parsed.Username
 	}
-	if tlsCfg == nil && anyRediss {
-		tlsCfg = &tls.Config{MinVersion: tls.VersionTLS12}
+	if parsed.Password != "" {
+		opts.Password = parsed.Password
 	}
-
-	return &redis.UniversalOptions{
-		Addrs:      normalizedAddrs,
-		MasterName: strings.TrimSpace(masterName),
-		Username:   username,
-		Password:   effectivePass,
-		DB:         effectiveDB,
-		TLSConfig:  tlsCfg,
-	}, nil
+	if parsed.DB != 0 {
+		opts.DB = parsed.DB
+	}
+	if *parsedTLS == nil && parsed.TLSConfig != nil {
+		*parsedTLS = parsed.TLSConfig
+	}
 }

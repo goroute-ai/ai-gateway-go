@@ -10,6 +10,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"sort"
 	"strings"
@@ -160,6 +161,18 @@ func extractK8sEnv(r io.Reader, wantKind, wantContainer string) (map[string]stri
 	if strings.TrimSpace(wantKind) == "" {
 		return nil, errors.New("-kind is required for -mode=k8s")
 	}
+	secrets, target, err := parseK8sManifest(r, wantKind)
+	if err != nil {
+		return nil, err
+	}
+	chosen, err := findK8sContainer(target.Spec.Template.Spec.Containers, wantKind, wantContainer)
+	if err != nil {
+		return nil, err
+	}
+	return mergeK8sContainerEnv(chosen, secrets), nil
+}
+
+func parseK8sManifest(r io.Reader, wantKind string) (map[string]map[string]string, *k8sDoc, error) {
 	dec := yaml.NewDecoder(r)
 	secrets := make(map[string]map[string]string)
 	var target *k8sDoc
@@ -170,22 +183,15 @@ func extractK8sEnv(r io.Reader, wantKind, wantContainer string) (map[string]stri
 			break
 		}
 		if err != nil {
-			return nil, fmt.Errorf("decode k8s yaml: %w", err)
+			return nil, nil, fmt.Errorf("decode k8s yaml: %w", err)
 		}
 		if doc.Kind == "" {
 			continue
 		}
 		if doc.Kind == "Secret" && doc.Metadata.Name != "" {
-			sec := make(map[string]string, len(doc.Data)+len(doc.StringData))
-			for k, b64 := range doc.Data {
-				decoded, decErr := base64.StdEncoding.DecodeString(strings.TrimSpace(b64))
-				if decErr != nil {
-					return nil, fmt.Errorf("decode secret %s[%s]: %w", doc.Metadata.Name, k, decErr)
-				}
-				sec[k] = string(decoded)
-			}
-			for k, v := range doc.StringData {
-				sec[k] = v
+			sec, decErr := decodeK8sSecret(doc)
+			if decErr != nil {
+				return nil, nil, decErr
 			}
 			secrets[doc.Metadata.Name] = sec
 		}
@@ -195,33 +201,44 @@ func extractK8sEnv(r io.Reader, wantKind, wantContainer string) (map[string]stri
 		}
 	}
 	if target == nil {
-		return nil, fmt.Errorf("kubernetes %s resource not found in manifest", wantKind)
+		return nil, nil, fmt.Errorf("kubernetes %s resource not found in manifest", wantKind)
 	}
-	containers := target.Spec.Template.Spec.Containers
+	return secrets, target, nil
+}
+
+func decodeK8sSecret(doc k8sDoc) (map[string]string, error) {
+	sec := make(map[string]string, len(doc.Data)+len(doc.StringData))
+	for k, b64 := range doc.Data {
+		decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(b64))
+		if err != nil {
+			return nil, fmt.Errorf("decode secret %s[%s]: %w", doc.Metadata.Name, k, err)
+		}
+		sec[k] = string(decoded)
+	}
+	maps.Copy(sec, doc.StringData)
+	return sec, nil
+}
+
+func findK8sContainer(containers []k8sContainer, wantKind, wantContainer string) (*k8sContainer, error) {
 	if len(containers) == 0 {
 		return nil, fmt.Errorf("kubernetes %s has no containers", wantKind)
 	}
-	var chosen *k8sContainer
 	if wantContainer == "" {
-		chosen = &containers[0]
-	} else {
-		for i := range containers {
-			if containers[i].Name == wantContainer {
-				chosen = &containers[i]
-				break
-			}
+		return &containers[0], nil
+	}
+	for i := range containers {
+		if containers[i].Name == wantContainer {
+			return &containers[i], nil
 		}
 	}
-	if chosen == nil {
-		return nil, fmt.Errorf("container %q not found in %s", wantContainer, wantKind)
-	}
+	return nil, fmt.Errorf("container %q not found in %s", wantContainer, wantKind)
+}
 
+func mergeK8sContainerEnv(chosen *k8sContainer, secrets map[string]map[string]string) map[string]string {
 	out := make(map[string]string)
 	for _, ef := range chosen.EnvFrom {
 		if ef.SecretRef != nil {
-			for k, v := range secrets[ef.SecretRef.Name] {
-				out[k] = v
-			}
+			maps.Copy(out, secrets[ef.SecretRef.Name])
 		}
 	}
 	for _, e := range chosen.Env {
@@ -237,5 +254,5 @@ func extractK8sEnv(r io.Reader, wantKind, wantContainer string) (map[string]stri
 		}
 		out[e.Name] = e.Value
 	}
-	return out, nil
+	return out
 }

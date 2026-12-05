@@ -1036,9 +1036,9 @@ func (h *Hub) ResolveServerSyncAuth(ctx context.Context, server *domain.MCPServe
 			TargetURL:    server.EndpointURL,
 			CallingOrgID: server.OrgID,
 		}
-		strat, extraHeaders := h.authResolver.ResolveStrategy(ctx, server, nil, nil)
+		strategy, extraHeaders := h.authResolver.ResolveStrategy(ctx, server, nil, nil)
 		authCtx.ExtraHeaders = extraHeaders
-		return authCtx, strat
+		return authCtx, strategy
 	default:
 		// User-delegated auth modes have no end-user token during admin sync; still
 		// pass decrypted static headers when present.
