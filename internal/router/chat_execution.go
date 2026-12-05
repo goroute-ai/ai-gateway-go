@@ -972,13 +972,13 @@ func (rm *ReliabilityManager) prepareCommaSeparatedStream(
 			meta.WinningDeployment = res.winner
 			meta.DroppedParams = res.dropped
 			meta.LatencyMs = time.Since(start).Milliseconds()
-			return decision, nil, state.acc.MergeUsage(state.partialUsage, res.usage), meta, nil
+			return decision, nil, state.acc.ResolveUsage(state.partialUsage, res.usage), meta, nil
 		}
 		rm.releaseUnusedProbes(ctx, pool.candidates, nil)
 		if res.clientChunkErr != nil {
 			meta.WinningDeployment = res.winner
 			meta.LatencyMs = time.Since(start).Milliseconds()
-			return decision, nil, state.acc.MergeUsage(state.partialUsage, res.usage), meta, res.err
+			return decision, nil, state.acc.ResolveUsage(state.partialUsage, res.usage), meta, res.err
 		}
 		if state.firstChunkSentToClient && res.winner != nil {
 			state.failedDepIDs[res.winner.ID] = struct{}{}
@@ -1433,7 +1433,7 @@ func (rm *ReliabilityManager) executeStreamGroupHop(
 				},
 			)
 			if res.err == nil && res.winner != nil {
-				mergedUsage := state.acc.MergeUsage(state.partialUsage, res.usage)
+				mergedUsage := state.acc.ResolveUsage(state.partialUsage, res.usage)
 				if mergedUsage != nil {
 					reconcilePriority(mergedUsage.TotalTokens)
 				}
@@ -1453,7 +1453,7 @@ func (rm *ReliabilityManager) executeStreamGroupHop(
 				rm.recordBanditOutcome(orgID, decision, false, meta.LatencyMs)
 				return groupHopOutcome[*domain.TokenUsage]{
 					handled: true,
-					result:  state.acc.MergeUsage(state.partialUsage, res.usage),
+					result:  state.acc.ResolveUsage(state.partialUsage, res.usage),
 					meta:    meta,
 					err:     res.err,
 				}
@@ -1703,7 +1703,7 @@ func (rm *ReliabilityManager) executeStreamTierSequential(
 		depLatency := time.Since(depStart).Milliseconds()
 
 		if callErr == nil {
-			mergedUsage := state.acc.MergeUsage(state.partialUsage, usage)
+			mergedUsage := state.acc.ResolveUsage(state.partialUsage, usage)
 			inTok, outTok, totalTok := 0, 0, 0
 			if mergedUsage != nil {
 				inTok = mergedUsage.PromptTokens
@@ -1738,7 +1738,7 @@ func (rm *ReliabilityManager) executeStreamTierSequential(
 			rm.recordBanditOutcome(orgID, decision, false, meta.LatencyMs)
 			return groupHopOutcome[*domain.TokenUsage]{
 				handled: true,
-				result:  state.acc.MergeUsage(state.partialUsage, usage),
+				result:  state.acc.ResolveUsage(state.partialUsage, usage),
 				meta:    meta,
 				err:     callErr,
 			}

@@ -390,3 +390,37 @@ func TestValidatorContextWindowFallbackHandoff(t *testing.T) {
 		t.Fatalf("expected request with large FallbackTarget group to pass validation, got: %v", err)
 	}
 }
+
+func TestValidatorResponseFormat(t *testing.T) {
+	v := NewValidator(nil)
+	baseReq := func(rf *domain.ResponseFormat) *domain.CanonicalChatRequest {
+		return &domain.CanonicalChatRequest{
+			Model:          "gpt-4o-mini",
+			Messages:       []domain.CanonicalMessage{{Role: "user", Content: "hi"}},
+			ResponseFormat: rf,
+		}
+	}
+
+	for _, valid := range []*domain.ResponseFormat{
+		nil,
+		{Type: ""},
+		{Type: "text"},
+		{Type: "json_object"},
+		{Type: "json_schema", JSONSchema: map[string]any{"name": "ok", "schema": map[string]any{"type": "object"}}},
+	} {
+		if err := v.ValidateChatRequest(context.Background(), "", baseReq(valid), 10); err != nil {
+			t.Errorf("expected valid response_format %+v to pass, got: %v", valid, err)
+		}
+	}
+
+	for _, invalid := range []*domain.ResponseFormat{
+		{Type: "invalid_format_type_xyz"},
+		{Type: "json_schema"},
+	} {
+		err := v.ValidateChatRequest(context.Background(), "", baseReq(invalid), 10)
+		gwErr, ok := err.(*domain.GatewayError)
+		if !ok || gwErr.StatusCode != 400 || gwErr.Code != "invalid_response_format" {
+			t.Errorf("expected 400 invalid_response_format for %+v, got: %+v", invalid, err)
+		}
+	}
+}

@@ -520,7 +520,7 @@ ${goHdrs}  resp, err := http.DefaultClient.Do(req); if err != nil { panic(err) }
             <button
               onClick={handleClearChat}
               disabled={messages.length === 0}
-              className="flex items-center gap-1 px-2.5 py-1 bg-surface-elevated hover:bg-surface-hover border border-border-subtle text-brand-body hover:text-status-danger rounded text-xs font-mono transition disabled:opacity-40"
+              className="flex items-center gap-1 px-2.5 py-1 bg-surface-elevated hover:bg-surface-hover border border-border-subtle text-brand-body hover:text-status-danger rounded text-xs font-mono transition-colors disabled:opacity-40"
               title="Clear Conversation"
             >
               <Trash2 className="w-3.5 h-3.5" />
@@ -747,7 +747,7 @@ ${goHdrs}  resp, err := http.DefaultClient.Do(req); if err != nil { panic(err) }
                   type="button"
                   onClick={handleSendMessage}
                   disabled={!userInput.trim() || !virtualKey.trim()}
-                  className="px-4 py-2 bg-accent-primary hover:bg-accent-dark text-accent-contrast font-medium rounded text-xs font-mono transition flex items-center justify-center gap-1.5 h-full disabled:opacity-40"
+                  className="px-4 py-2 bg-accent-primary hover:bg-accent-dark text-accent-contrast font-medium rounded text-xs font-mono transition-colors flex items-center justify-center gap-1.5 h-full disabled:opacity-40"
                 >
                   <Zap className="w-3.5 h-3.5" />
                   Send

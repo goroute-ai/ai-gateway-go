@@ -123,6 +123,29 @@ func (v *Validator) ValidateChatRequest(ctx context.Context, orgID string, req *
 		}
 	}
 
+	if req.ResponseFormat != nil {
+		rfType := strings.ToLower(strings.TrimSpace(req.ResponseFormat.Type))
+		switch rfType {
+		case "", "text", "json_object":
+		case "json_schema":
+			if len(req.ResponseFormat.JSONSchema) == 0 {
+				return &domain.GatewayError{
+					StatusCode: http.StatusBadRequest,
+					Type:       domain.ErrorTypeInvalidRequest,
+					Code:       "invalid_response_format",
+					Message:    `response_format.json_schema is required when response_format.type is "json_schema"`,
+				}
+			}
+		default:
+			return &domain.GatewayError{
+				StatusCode: http.StatusBadRequest,
+				Type:       domain.ErrorTypeInvalidRequest,
+				Code:       "invalid_response_format",
+				Message:    fmt.Sprintf("response_format.type %q is invalid (allowed: text, json_object, json_schema)", req.ResponseFormat.Type),
+			}
+		}
+	}
+
 	// If the requested model is not a smart alias, resolve the target group deployments / GlobalModel to verify capabilities & context limits
 	requested := strings.TrimSpace(req.Model)
 	if requested != "" && !slices.Contains(auth.SmartAliases, requested) && v.repo != nil {

@@ -444,6 +444,42 @@ func TestStreamContinuation_BuildContinuationRequestAndMaxTokensBudget(t *testin
 	})
 }
 
+func TestStreamContinuation_ResolveUsage(t *testing.T) {
+	t.Run("same_attempt_final_usage_is_not_added_to_observed_snapshot", func(t *testing.T) {
+		var acc streamAccumulator
+		final := &domain.TokenUsage{PromptTokens: 10, CompletionTokens: 5, TotalTokens: 15}
+		acc.ObserveChunk(&domain.CanonicalStreamChunk{
+			Choices: []domain.CanonicalStreamChoice{{Delta: domain.CanonicalStreamDelta{Content: "ok"}}},
+			Usage:   final,
+		})
+		got := acc.ResolveUsage(nil, final)
+		if got == nil || *got != *final {
+			t.Fatalf("ResolveUsage(nil, final) = %+v, want %+v", got, final)
+		}
+	})
+
+	t.Run("same_attempt_nil_final_falls_back_to_observed_snapshot", func(t *testing.T) {
+		var acc streamAccumulator
+		observed := &domain.TokenUsage{PromptTokens: 10, CompletionTokens: 5, TotalTokens: 15}
+		acc.ObserveChunk(&domain.CanonicalStreamChunk{Usage: observed})
+		got := acc.ResolveUsage(nil, nil)
+		if got == nil || *got != *observed {
+			t.Fatalf("ResolveUsage(nil, nil) = %+v, want %+v", got, observed)
+		}
+	})
+
+	t.Run("continuation_adds_prior_attempt_to_final_attempt", func(t *testing.T) {
+		var acc streamAccumulator
+		prior := &domain.TokenUsage{PromptTokens: 10, CompletionTokens: 5, TotalTokens: 15}
+		final := &domain.TokenUsage{PromptTokens: 10, CompletionTokens: 5, TotalTokens: 15}
+		got := acc.ResolveUsage(prior, final)
+		want := domain.TokenUsage{PromptTokens: 20, CompletionTokens: 10, TotalTokens: 30}
+		if got == nil || *got != want {
+			t.Fatalf("ResolveUsage(prior, final) = %+v, want %+v", got, want)
+		}
+	})
+}
+
 func TestStreamContinuation_MergeUsage(t *testing.T) {
 	t.Run("nil_and_single_sided_inputs", func(t *testing.T) {
 		var acc streamAccumulator
