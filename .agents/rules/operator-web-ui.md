@@ -18,9 +18,9 @@ description: "Embedded React Operator Web UI standards, strict CSP compliance, b
 - **In-Memory Key Safety & OIDC Login**:
   - Keep admin/virtual keys strictly in React memory (`AuthContext`), clear TanStack Query caches on lock/logout, and keep `LoginView` OIDC-only + break-glass master key unlock (no password forms).
   - Echo `X-CSRF-Token` on all cookie-authenticated mutations.
-- **Playwright Isolation**: Keep Playwright dependencies and specs strictly inside `tests/ui-e2e/`, never inside `web/package.json`.
+- **Playwright Isolation & Accessibility**: Keep Playwright dependencies and specs strictly inside `tests/ui-e2e/`, never inside `web/package.json`. Preserve WCAG AA `axe-core` contrast compliance enforced by `make test-ui-e2e` (e.g., use `transition-colors` instead of `transition` on buttons toggling `disabled:opacity-*`).
 - **Mandatory UI Verification Sequence**:
-  1. `cd web && npm run typecheck`
+  1. `cd web && npm run typecheck && npm test` (TypeScript + Vitest unit/contract tests)
   2. `make ui-build` (builds, enforces `check-budget.mjs`, and syncs `internal/ui/dist/`)
   3. `make ui-check-dist`
   4. `go test -race -count=1 ./internal/ui/...`

@@ -14,12 +14,13 @@ description: >-
 - Keep views lazy-loaded (`React.lazy` + `Suspense`) to respect chunk size budgets.
 - Respect strict CSP (`script-src 'self'`, `style-src 'self'`, **no `'unsafe-inline'`** and no external CDN assets).
 - Keep admin/virtual keys in React memory (`AuthContext`) only and echo `X-CSRF-Token` on cookie-authenticated mutations.
+- Preserve WCAG AA `axe-core` color-contrast compliance enforced by `make test-ui-e2e` (use `transition-colors` rather than `transition` on buttons toggling `disabled:opacity-*`).
 - For live local development against a gateway on `:8080`, run `make ui-dev`.
 
-## Step 2: Typecheck, Build, Enforce Budgets & Sync Embedded Dist
+## Step 2: Typecheck, Unit Test, Build, Enforce Budgets & Sync Embedded Dist
 
 ```bash
-(cd web && npm run typecheck)
+(cd web && npm run typecheck && npm test)
 make ui-build
 make ui-check-dist
 ```
@@ -37,10 +38,10 @@ Always run the Go embedding test:
 go test -race -count=1 ./internal/ui/...
 ```
 
-When PostgreSQL, Redis, Node.js, and Playwright Chromium are available, run the full headless browser E2E suite (which also validates zero CSP violations and zero console/page errors):
+When Docker, Node.js, and Playwright Chromium are available, run the full headless browser E2E suite (`make test-ui-e2e` auto-provisions Docker PostgreSQL 16 + Redis 8 via `scripts/with-live-deps.sh --preserve-dsn`, validates zero CSP violations, zero console/page errors, and `axe-core` WCAG AA contrast):
 
 ```bash
-make test-live-up
 make test-ui-e2e
-make test-live-down
 ```
+
+*(Optionally run `make test-live-up` / `make test-live-down` to keep containers warm across repeated runs.)*

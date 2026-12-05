@@ -10,7 +10,7 @@ This directory follows the open **`.agents/` + `AGENTS.md` + Agent Skills (`agen
 ├── rules/                             # Scoped invariants (loaded by trigger)
 │   ├── core-invariants.md             # [always_on] Non-negotiable global guardrails
 │   ├── go-backend.md                  # [glob: **/*.go, go.mod] Go architecture & SDK rules
-│   ├── security-and-auth.md           # [glob: auth, security, server, guardrails] OIDC, SSRF, Vault
+│   ├── security-and-auth.md           # [glob: auth, security, server, guardrails, redaction, config, mcp, a2a, observability] OIDC, SSRF, Vault, redaction
 │   ├── contracts-and-migrations.md    # [glob: openapi, specs, migrations, storage, ratelimit]
 │   └── operator-web-ui.md             # [glob: web/**, internal/ui/**, tests/ui-e2e/**]
 └── skills/                            # On-demand procedural runbooks (Agent Skills spec)
@@ -21,7 +21,7 @@ This directory follows the open **`.agents/` + `AGENTS.md` + Agent Skills (`agen
     ├── goroute-add-provider/          # OpenAPI-first upstream provider integration runbook & checklist
     ├── goroute-db-migration/          # PostgreSQL migrations, repo parity & Redis cluster slots
     ├── goroute-operator-ui/           # React SPA build, CSP, bundle budget & Playwright E2E
-    └── goroute-verification-gate/     # 4-tier test & CI gate + scripts/verify_tier0.sh
+    └── goroute-verification-gate/     # Multi-tier test, release-gate & Docker verification + scripts/verify_tier0.sh
 ```
 
 ## Progressive Disclosure Design

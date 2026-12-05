@@ -75,9 +75,9 @@ Walk through [references/provider-touchpoints.md](./references/provider-touchpoi
 2. **Bootstrap**: Add `<PROVIDER>_API_KEY` env lookup in `resolveProviderEnvKey` (and optional default alias in `discoverEnvModelEntries`) in `internal/server/bootstrap.go`.
 3. **Router Sanitization**: If the provider does **not** speak OpenAI wire format, update `isOpenAIWireProvider` in `internal/router/sanitization.go` so OpenAI-only extra params are stripped when `drop_unsupported_params` is enabled.
 4. **Tokenizer & Pricing Heuristics**: Update `internal/ratelimit/tokenizer.go` (`ResolveTokenizerProfile`) if a distinct tokenization profile applies, and `internal/modelmgmt/repository.go` default pricing fallback (integer micro-dollars only).
-5. **Baseline Seeds & Catalog**: Add baseline model entry to `internal/storage/memory.go` (and a new paired migration in `migrations/` if seeding Postgres—never modify existing migrations like `0037`). Re-run `make catalog-sync` if refreshing `internal/modelcatalog/catalog.json.gz`.
+5. **Baseline Seeds & Catalog**: Add baseline model entry to `internal/storage/memory.go` (and a new paired migration in `migrations/` if seeding Postgres—never modify existing migrations like `0037`). Re-run `make catalog-sync` and verify with `go run ./cmd/catalog-sync -check` if refreshing `internal/modelcatalog/catalog.json.gz`.
 6. **SDK & Config Example**: Add demo mock fallback in `pkg/gateway/sdk.go` / `pkg/gateway/demo_mocks.go` (if needed) and an example entry in `configs/config.example.yaml`.
-7. **Operator Web UI**: Update `web/src/types/index.ts`, `web/src/views/CredentialsView.tsx`, `web/src/views/ModelsView.tsx`, and `web/src/components/common/Badge.tsx`, then run `make ui-build && make ui-check-dist`.
+7. **Operator Web UI**: Update `web/src/types/index.ts`, `web/src/views/CredentialsView.tsx`, `web/src/views/ModelsView.tsx`, `web/src/views/models/CatalogueTab.tsx`, and `web/src/components/common/Badge.tsx`, then run `(cd web && npm run typecheck && npm test) && make ui-build && make ui-check-dist`.
 
 ## Step 5: Write Tests & Run Verification Gates
 
@@ -97,6 +97,6 @@ Walk through [references/provider-touchpoints.md](./references/provider-touchpoi
    ```
    If Operator Web UI files changed, also run:
    ```bash
-   make ui-build && make ui-check-dist && go test -race -count=1 ./internal/ui/...
+   (cd web && npm run typecheck && npm test) && make ui-build && make ui-check-dist && go test -race -count=1 ./internal/ui/...
    ```
 4. Update documentation (`docs/openapi/README.md`, `docs/API_REFERENCE.md`, `docs/CODEBASE_MAP.md`, `docs/CONFIGURATION_GUIDE.md`).

@@ -16,7 +16,7 @@ Inspect existing migrations before creating a new one:
 ls -1 migrations/ | tail -n 10
 ```
 
-Never edit or renumber existing applied migrations (`0001`–`0057`; `0009` unused, `0002` up-only legacy).
+Never edit or renumber existing applied migrations (`0001`–`0057`; `56` up / `55` down; `0009` unused, `0002` up-only legacy).
 
 ## Step 2: Author Paired Forward & Rollback SQL Files
 
@@ -33,8 +33,8 @@ Rules:
 
 1. Update domain structs in `internal/domain/` and repository interfaces in `internal/storage/repository.go`.
 2. Update **both** domain-split implementations:
-   - `internal/storage/memory_*.go`
-   - `internal/storage/postgres_*.go` (parameterized SQL queries only; batch flushes via `pgx.Batch` with per-statement error checks).
+   - `internal/storage/memory.go`, `internal/storage/memory_*.go`, and `internal/storage/quota_scopes_memory.go`
+   - `internal/storage/postgres.go`, `internal/storage/postgres_*.go`, and `internal/storage/quota_scopes_postgres.go` (parameterized SQL queries only; batch flushes via `pgx.Batch` with per-statement error checks).
 3. If modifying `internal/ratelimit/scripts/*.lua`, keep all multi-key operations scoped inside `{org:<orgID>}` Redis Cluster hash slots.
 
 ## Step 4: Verify Migrations & Repositories
@@ -45,12 +45,12 @@ Run in-memory tests first:
 go test -race -count=1 ./internal/storage/... ./internal/ratelimit/... ./internal/finops/...
 ```
 
-When Docker is available, verify the full `0001..NNNN` forward + rollback lifecycle against live PostgreSQL 16 and Redis 8:
+When Docker is available, verify the full `0001..NNNN` forward + rollback lifecycle against live PostgreSQL 16 and Redis 8 (`make test-postgres` auto-provisions and tears down `deployments/docker-compose.test.yml` via `scripts/with-live-deps.sh`, or reuses explicit `GATEWAY_POSTGRES_DSN`/`GATEWAY_REDIS_ADDR` or an active `make test-live-up` stack):
 
 ```bash
-make test-live-up
 make test-postgres
-make test-live-down
 ```
+
+*(For repeated runs, you can optionally keep containers warm with `make test-live-up` and stop them afterwards with `make test-live-down`.)*
 
 Update `docs/UPGRADING.md` and `docs/CODEBASE_MAP.md` with the new migration entry.

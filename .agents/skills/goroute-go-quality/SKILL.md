@@ -51,7 +51,8 @@ Run read-only checks before finishing Go edits:
 ```bash
 gofmt -l .
 go vet ./...
-golangci-lint run ./...   # when golangci-lint v2 is installed
+make lint          # pinned golangci-lint v2.15.0
+make deadcode      # optional reachability analysis
 ```
 
 - **Fix root causes first** before adding any `//nolint` directive.
@@ -60,7 +61,7 @@ golangci-lint run ./...   # when golangci-lint v2 is installed
   //nolint:errcheck // best-effort cleanup on shutdown; error is not actionable
   _ = conn.Close()
   ```
-- **Never suppress security or resource-leak linters** (`gosec`, `bodyclose`, `noctx`, `sqlclosecheck`, `rowserrcheck`) without a documented, reviewed safety justification.
+- **Never suppress security or resource-leak linters** (`gosec`, `bodyclose`, `noctx`, `sqlclosecheck`, `rowserrcheck`) without a documented, reviewed safety justification. CI enforces narrow `file:rule` `gosec` allowlists in `.github/workflows/ci.yml` with zero package-wide wildcards.
 
 ## 5. Deep-Dive References (Load On Demand)
 
