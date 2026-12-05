@@ -47,7 +47,6 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 	"github.com/goroute-ai/ai-gateway-go/internal/ui"
 	"github.com/goroute-ai/ai-gateway-go/internal/validation"
-	"github.com/redis/go-redis/v9"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 )
@@ -630,6 +629,11 @@ func buildAuthSubsystem(cfg *config.Config, repo storage.Repository, redisFabric
 		return nil, err
 	}
 	vault.SetAllowLegacyAADFallback(cfg.Security.Vault.AllowLegacyAADFallbackEnabled())
+	if cfg.IsNonDevEnvironment() && cfg.Security.Vault.AllowLegacyAADFallbackEnabled() {
+		logger.Warn("Vault legacy nil-AAD decryption fallback is enabled in non-development environment; disable security.vault.allow_legacy_aad_fallback after KEK rotation completes",
+			slog.String("environment", cfg.EffectiveEnvironment()),
+		)
+	}
 
 	authSvc := auth.NewService(repo, redisFabric, cfg.Auth.MasterAdminKey, cfg.Auth.L1CacheTTL, cfg.Auth.L2CacheTTL)
 	authSvc.SetMasterEncryptionKey(cfg.Auth.MasterEncryptionKey)
@@ -915,19 +919,32 @@ func buildCacheRedisFabric(cfg config.CacheConfig, primary *storage.RedisFabric)
 	if len(addrs) == 0 {
 		return primary, nil
 	}
-	opts := &redis.UniversalOptions{
-		Addrs:        addrs,
-		MasterName:   cfg.RedisMasterName,
-		Password:     cfg.RedisPass,
-		DB:           cfg.RedisDB,
-		DialTimeout:  500 * time.Millisecond,
-		ReadTimeout:  500 * time.Millisecond,
-		WriteTimeout: 500 * time.Millisecond,
-		MaxRetries:   1,
+	var customTLS *tls.Config
+	hasCustomTLS := strings.TrimSpace(cfg.RedisTLSCAFile) != "" ||
+		strings.TrimSpace(cfg.RedisTLSCertFile) != "" ||
+		strings.TrimSpace(cfg.RedisTLSKeyFile) != "" ||
+		strings.TrimSpace(cfg.RedisTLSServerName) != ""
+	if cfg.RedisTLS || hasCustomTLS {
+		builtTLS, tlsErr := storage.BuildRedisTLSConfig(cfg.RedisTLSCAFile, cfg.RedisTLSCertFile, cfg.RedisTLSKeyFile, cfg.RedisTLSServerName)
+		if tlsErr != nil {
+			logger.Warn("Failed to build dedicated cache Redis TLS config; falling back to primary Redis fabric",
+				slog.String("error", logger.SanitizeError(tlsErr)),
+			)
+			return primary, nil
+		}
+		customTLS = builtTLS
 	}
-	if cfg.RedisTLS {
-		opts.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+	opts, err := storage.BuildRedisUniversalOptions(addrs, cfg.RedisMasterName, cfg.RedisPass, cfg.RedisDB, cfg.RedisTLS || hasCustomTLS, customTLS)
+	if err != nil || opts == nil {
+		logger.Warn("Failed to parse dedicated cache Redis options; falling back to primary Redis fabric",
+			slog.String("error", logger.SanitizeError(err)),
+		)
+		return primary, nil
 	}
+	opts.DialTimeout = 500 * time.Millisecond
+	opts.ReadTimeout = 500 * time.Millisecond
+	opts.WriteTimeout = 500 * time.Millisecond
+	opts.MaxRetries = 1
 	dedicated := storage.NewRedisFabricWithOptions(opts)
 	return dedicated, dedicated
 }
@@ -1128,6 +1145,7 @@ func buildMCPAndA2ASubsystem(
 	relMgr *router.ReliabilityManager,
 ) (*serverProtocolDeps, error) {
 	mcpDispatcher := mcp.NewTransportDispatcher(netPolicy, redisFabric, cfg.MCP.AllowStdioServers)
+	mcpDispatcher.SetVault(vault)
 	mcpDispatcher.SetStatefulSessionOptions(cfg.MCP.EnableSessionCompat2025, cfg.MCP.SessionTTL2025)
 	mcpDispatcher.SetDefaultTimeout(cfg.MCP.DefaultTimeout)
 	mcpAuthResolver := mcp.NewAuthResolver(vault, netPolicy)
@@ -1136,11 +1154,11 @@ func buildMCPAndA2ASubsystem(
 	}))
 	mcpHub := mcp.NewHub(repo, vault, rbac, mcpDispatcher, mcpAuthResolver)
 
-	mcpSecret := cfg.MCP.CacheKeySecret
-	if mcpSecret == "" {
-		mcpSecret = cfg.Auth.MasterEncryptionKey
+	mcpSecret, err := mcp.DeriveCacheKeySecret(cfg.MCP.CacheKeySecret, config.ResolveEnvValue(cfg.Auth.MasterEncryptionKey))
+	if err != nil {
+		return nil, err
 	}
-	mcpHub.SetCache(mcp.NewMCPCache([]byte(mcpSecret), redisFabric))
+	mcpHub.SetCache(mcp.NewMCPCache(mcpSecret, redisFabric))
 	mcpHub.SetMRTR(mcp.NewMRTRManager(vault, redisFabric, "mrtr_v1"))
 	mcpHub.SetSubscriptions(mcp.NewSubscriptionManager(redisFabric))
 	mcpHub.SetGuardrails(guardrailsEng)
@@ -1230,6 +1248,7 @@ func (s *GatewayServer) setupRoutes() {
 		s.cfg.Security.Network.InboundCaller.TrustedProxyCIDRs,
 		s.cfg.Server.TrustedRealIPHeader,
 	))
+	r.Use(HostAllowlistMiddleware(s.cfg.Server.AllowedHosts))
 	r.Use(inboundCallerMiddleware(s.cfg.Security.Network.InboundCaller))
 	r.Use(observability.TraceMiddlewareWithTracer(s.tracer))
 	r.Use(logger.HTTPMiddleware(nil))

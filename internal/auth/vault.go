@@ -121,7 +121,7 @@ func NewVaultWithPreviousKeys(masterKey string, previousKeys []string) (*Vault, 
 		}
 		prev = append(prev, derived)
 	}
-	return &Vault{kek: kek, previousKEKs: prev, allowLegacyAADFallback: true}, nil
+	return &Vault{kek: kek, previousKEKs: prev, allowLegacyAADFallback: false}, nil
 }
 
 func (v *Vault) tryDecryptDEKLocked(nonce, encDEK, aad []byte) ([]byte, error) {
@@ -341,6 +341,43 @@ func (v *Vault) ReWrapStringWithAAD(encHex, dekHex string, aad []byte, newVault 
 	packedNew = append(packedNew, newDEKNonce...)
 	packedNew = append(packedNew, newEncDEK...)
 	return encHex, hex.EncodeToString(packedNew), nil
+}
+
+// EncryptVaultTokenWithAAD encrypts plaintext into a single self-contained
+// "vault:<cipherHex>:<dekHex>" string bound to aad.
+func (v *Vault) EncryptVaultTokenWithAAD(plaintext string, aad []byte) (string, error) {
+	if v == nil {
+		return "", errors.New("vault cannot be nil")
+	}
+	if plaintext == "" {
+		return "", nil
+	}
+	cipherHex, dekHex, err := v.encryptRawBytesWithAAD([]byte(plaintext), aad)
+	if err != nil {
+		return "", err
+	}
+	return "vault:" + cipherHex + ":" + dekHex, nil
+}
+
+// DecryptVaultTokenWithAAD decrypts a "vault:<cipherHex>:<dekHex>" token bound to aad.
+// Non-vault strings are returned untouched only when callers handle legacy plaintext fallback explicitly;
+// malformed "vault:" envelopes fail closed.
+func (v *Vault) DecryptVaultTokenWithAAD(token string, aad []byte) (string, error) {
+	if v == nil {
+		return "", errors.New("vault cannot be nil")
+	}
+	trimmed := strings.TrimSpace(token)
+	if !strings.HasPrefix(trimmed, "vault:") {
+		return token, nil
+	}
+	rest := strings.TrimPrefix(trimmed, "vault:")
+	cipherHex, dekHex, ok := strings.Cut(rest, ":")
+	cipherHex = strings.TrimSpace(cipherHex)
+	dekHex = strings.TrimSpace(dekHex)
+	if !ok || cipherHex == "" || dekHex == "" {
+		return "", errors.New("malformed vault token envelope")
+	}
+	return v.DecryptStringWithAAD(cipherHex, dekHex, aad)
 }
 
 // ReWrapVaultToken re-wraps the DEK inside a "vault:<cipherHex>:<dekHex>" token

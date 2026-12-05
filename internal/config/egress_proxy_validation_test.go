@@ -48,8 +48,7 @@ func TestValidateEgressProxyURL_RejectsMalformedAndUnsafeValues(t *testing.T) {
 }
 
 func TestConfigValidate_RejectsMalformedEgressProxyURL(t *testing.T) {
-	cfg := Default()
-	cfg.Server.Environment = "development"
+	cfg := testDefaultConfig("development")
 	cfg.Security.Network.OutboundSSRF.EgressProxyURL = "socks5://127.0.0.1:1080"
 
 	err := cfg.Validate()

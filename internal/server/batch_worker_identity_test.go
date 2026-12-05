@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 	"github.com/stretchr/testify/require"
@@ -42,7 +41,7 @@ func setupRemoteBatchFixture(t *testing.T) (*GatewayServer, *storage.MemoryRepos
 	t.Cleanup(upstream.Close)
 
 	adminKey := "sk-gw-" + strings.Repeat("a", 24)
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Server.FileStorageDir = dir
 	cfg.Auth.MasterAdminKey = adminKey
 	cfg.Auth.MasterEncryptionKey = strings.Repeat("b", 64)

@@ -54,6 +54,7 @@ helm template goroute "$LOCAL_CHART" \
   --set migration.enabled=true \
   --set podDisruptionBudget.enabled=true \
   --set networkPolicy.enabled=true \
+  --set secrets.postgresDSN="postgres://gateway:kind-pg-pass-2026@postgres:5432/aigateway?sslmode=verify-full" \
   --set secrets.masterAdminKey="sk-gw-kind-test-master-key-2026" \
   --set secrets.masterEncryptionKey="$SYNTH_KEK" \
   --set secrets.sessionSecret="kind-test-session-secret-0123456789abcdef0123456789abcdef" \
@@ -70,6 +71,7 @@ helm template goroute "$LOCAL_CHART" \
   --set networkPolicy.egressPorts.otel=4318 \
   --set 'networkPolicy.egress.otel.to[0].namespaceSelector.matchLabels.kubernetes\.io/metadata\.name=observability' \
   --set 'networkPolicy.egress.otel.to[0].podSelector.matchLabels.app\.kubernetes\.io/name=otel-collector' \
+  --set secrets.postgresDSN="postgres://gateway:kind-pg-pass-2026@postgres:5432/aigateway?sslmode=verify-full" \
   --set secrets.masterAdminKey="sk-gw-kind-test-master-key-2026" \
   --set secrets.masterEncryptionKey="$SYNTH_KEK" \
   --set secrets.sessionSecret="kind-test-session-secret-0123456789abcdef0123456789abcdef" \

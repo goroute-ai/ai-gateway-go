@@ -51,14 +51,20 @@ docker run --rm -p 127.0.0.1:8080:8080 \
 
 Open the embedded Operator Web UI at `http://127.0.0.1:8080/ui/`.
 
-### 2. Production Stack (Standalone Docker Compose + PostgreSQL 16 + Redis 8)
+### 2. Production Stack (Standalone Docker Compose + PostgreSQL 16 TLS + Redis 8 TLS)
 
-Download `deployments/docker-compose.prod.yml` (which runs `GATEWAY_ENV=production`, keeps PostgreSQL and Redis internal-only, binds the gateway to `127.0.0.1:8080` for TLS reverse-proxy termination, and requires generated secrets):
+Download `deployments/docker-compose.prod.yml` (which runs `GATEWAY_ENV=production`, keeps PostgreSQL and Redis internal-only over verified TLS, hardens gateway containers with `read_only: true` and `cap_drop: ["ALL"]`, binds the gateway to `127.0.0.1:8080` for TLS reverse-proxy termination, and requires generated secrets and TLS certificates):
 
 ```bash
 curl -fsSLO https://raw.githubusercontent.com/goroute-ai/ai-gateway-go/main/deployments/docker-compose.prod.yml
 export POSTGRES_PASSWORD="$(openssl rand -hex 24)"
 export REDIS_PASSWORD="$(openssl rand -hex 24)"
+export POSTGRES_TLS_CERT_FILE="/path/to/postgres-server.crt"
+export POSTGRES_TLS_KEY_FILE="/path/to/postgres-server.key"
+export POSTGRES_SSLROOTCERT="/path/to/postgres-ca.crt"
+export REDIS_TLS_CERT_FILE="/path/to/redis-server.crt"
+export REDIS_TLS_KEY_FILE="/path/to/redis-server.key"
+export REDIS_TLS_CA_FILE="/path/to/redis-ca.crt"
 export GATEWAY_MASTER_ADMIN_KEY="sk-gw-$(openssl rand -hex 24)"
 export GATEWAY_MASTER_ENCRYPTION_KEY="$(openssl rand -hex 32)"
 export GATEWAY_SESSION_SECRET="$(openssl rand -hex 32)"
@@ -69,8 +75,14 @@ docker compose -f docker-compose.prod.yml up -d
 
 ### 3. Kubernetes (Helm OCI)
 
+Supply explicit production secrets (or a pre-provisioned Secret via `--set secrets.create=false --set secrets.existingSecret=<name>`) and a verified PostgreSQL TLS DSN (`sslmode=verify-full` or `verify-ca`):
+
 ```bash
-helm install goroute oci://ghcr.io/goroute-ai/charts/goroute --version 0.3.4
+helm install goroute oci://ghcr.io/goroute-ai/charts/goroute --version 0.3.4 \
+  --set secrets.postgresDSN="postgres://gateway:<password>@postgres:5432/aigateway?sslmode=verify-full" \
+  --set secrets.masterAdminKey="sk-gw-$(openssl rand -hex 24)" \
+  --set secrets.masterEncryptionKey="$(openssl rand -hex 32)" \
+  --set secrets.sessionSecret="$(openssl rand -hex 32)"
 ```
 
 ---

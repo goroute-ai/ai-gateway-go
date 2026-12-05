@@ -37,7 +37,7 @@ import (
 
 const (
 	e2eMasterAdminKey      = "sk-gw-e2e-master-admin-key"
-	e2eMasterEncryptionKey = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	e2eMasterEncryptionKey = "abababababababababababababababababababababababababababababababab"
 	e2eSessionSecret       = "e2e-session-secret-0123456789abcdef0123456789abcdef"
 )
 
@@ -106,7 +106,7 @@ func setupConfigurableDualNodeCluster(t *testing.T, mutateCfg func(cfg *config.C
 	}
 
 	buildCfg := func(nodeIdx int) *config.Config {
-		cfg := config.Default()
+		cfg := defaultE2ETestConfig()
 		cfg.Server.Environment = "test"
 		cfg.Discovery.Enabled = false
 		cfg.Auth.MasterAdminKey = e2eMasterAdminKey

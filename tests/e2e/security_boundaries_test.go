@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/security/network"
 	"github.com/goroute-ai/ai-gateway-go/internal/server"
@@ -21,7 +20,7 @@ import (
 
 func TestSecurity_SSRFPolicyAndCrossTenantRBACIsolation(t *testing.T) {
 	// 1. Network egress policy blocks metadata IP and RFC1918 private networks by default.
-	strictNet := config.Default().Security.Network
+	strictNet := defaultE2ETestConfig().Security.Network
 	strictNet.OutboundSSRF.AllowPrivateNetworks = false
 	strictNet.OutboundSSRF.AllowInsecureHTTP = false
 	policy, err := network.NewPolicy(strictNet.OutboundSSRF)
@@ -145,7 +144,7 @@ func TestSecurity_FileUploadQuotaEnforcement(t *testing.T) {
 		t.Fatalf("new postgres repo: %v", err)
 	}
 
-	cfg := config.Default()
+	cfg := defaultE2ETestConfig()
 	cfg.Auth.MasterAdminKey = "sk-gw-master-admin-file-quota-e2e"
 	cfg.Auth.MasterEncryptionKey = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	cfg.Server.MaxFileStorageBytesPerOrg = 450

@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/server"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
@@ -26,7 +25,7 @@ func newSCIMTestServer(t *testing.T) (*server.GatewayServer, storage.Repository)
 	require.NoError(t, repo.CreateOrganization(ctx, &domain.Organization{ID: "org_a", Name: "Org A", Slug: "org-a", IsActive: true}))
 	require.NoError(t, repo.CreateOrganization(ctx, &domain.Organization{ID: "org_b", Name: "Org B", Slug: "org-b", IsActive: true}))
 
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Auth.MasterAdminKey = "sk-gw-master-scim-test"
 	cfg.Auth.DefaultOrgID = "org_a"
 

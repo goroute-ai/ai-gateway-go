@@ -19,7 +19,6 @@ import (
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/server"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
@@ -43,7 +42,7 @@ func TestGeminiEmbeddings_ZeroUsageFallbackBillingAndBodyLimits(t *testing.T) {
 	}))
 	defer gemUpstream.Close()
 
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Auth.MasterAdminKey = "sk-gw-master-gem-sec-test"
 	cfg.RateLimit.Enabled = true
 	cfg.Security.Network.OutboundSSRF.AllowPrivateNetworks = true
@@ -202,7 +201,7 @@ func TestAdminCredentials_LoopbackRBAC_HeaderValidation_AndRedaction(t *testing.
 		IsActive:         true,
 	}))
 
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Auth.MasterAdminKey = "sk-gw-master-cred-sec-test"
 	cfg.Security.Network.OutboundSSRF.AllowLoopbackHTTP = true
 
@@ -305,7 +304,7 @@ func TestDataPlaneEndpoints_BoundedBodiesAndStrictInputTypes(t *testing.T) {
 		IsActive:         true,
 	}))
 
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Auth.MasterAdminKey = "sk-gw-master-s2-limits-test"
 	gw, err := server.New(cfg, repo, nil, nil)
 	require.NoError(t, err)

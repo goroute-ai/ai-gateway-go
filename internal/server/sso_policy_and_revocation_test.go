@@ -56,7 +56,7 @@ func setupSSOPolicyServer(t *testing.T, ctx context.Context) (*server.GatewaySer
 		SCIMActive:  true,
 	})
 
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Server.Environment = "test"
 	cfg.Server.PublicBaseURL = "https://gateway.canonical.example"
 	cfg.Server.CORSAllowedOrigins = []string{"https://console.canonical.example"}

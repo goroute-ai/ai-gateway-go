@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/server"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
@@ -22,7 +21,7 @@ func setupCompatTestGateway(t *testing.T, upstreamHandler http.HandlerFunc) (*se
 	t.Helper()
 	ctx := context.Background()
 	repo := storage.NewMemoryRepository()
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Auth.MasterAdminKey = "admin_secret_key"
 	cfg.Security.Network.OutboundSSRF.AllowPrivateNetworks = true
 	cfg.Security.Network.OutboundSSRF.AllowInsecureHTTP = true

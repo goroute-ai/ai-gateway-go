@@ -32,7 +32,6 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/server"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 	"github.com/goroute-ai/ai-gateway-go/migrations"
-	"github.com/redis/go-redis/v9"
 	"gopkg.in/yaml.v3"
 )
 
@@ -126,12 +125,15 @@ type clientConfig struct {
 	customAuthenticator   CustomAuthenticator
 	customAuthorizer      CustomAuthorizer
 	configPath            string
+	environment           string
 	redisAddr             string
 	postgresDSN           string
 	localQuotaFallback    *bool
 	remoteURL             string
 	apiKey                string
 	masterAdminKey        string
+	masterEncryptionKey   string
+	sessionSecret         string
 	modelList             []ModelEntry
 	httpClient            *http.Client
 	maxResponseBytes      int64
@@ -159,6 +161,30 @@ func WithKeyRotationSecretSink(sink KeySecretSink) Option {
 func WithMasterAdminKey(key string) Option {
 	return func(c *clientConfig) {
 		c.masterAdminKey = strings.TrimSpace(key)
+	}
+}
+
+// WithMasterEncryptionKey sets an explicit Master Encryption Key (at least 32 bytes; 64 hex chars recommended)
+// for Vault envelope encryption in an embedded gateway. Required when using persistent storage (WithPostgres).
+func WithMasterEncryptionKey(key string) Option {
+	return func(c *clientConfig) {
+		c.masterEncryptionKey = strings.TrimSpace(key)
+	}
+}
+
+// WithSessionSecret sets an explicit Control Plane session signing secret (>= 32 bytes) for an embedded gateway.
+func WithSessionSecret(secret string) Option {
+	return func(c *clientConfig) {
+		c.sessionSecret = strings.TrimSpace(secret)
+	}
+}
+
+// WithEnvironment sets the runtime environment ("development", "test", "staging", or "production")
+// for an embedded gateway. When omitted, memory-only embedded instances default to "development",
+// while instances configured with WithPostgres default to "production" (fail-closed TLS and secret validation).
+func WithEnvironment(env string) Option {
+	return func(c *clientConfig) {
+		c.environment = strings.TrimSpace(env)
 	}
 }
 
@@ -305,6 +331,15 @@ func New(opts ...Option) (*Client, error) {
 		if cc.masterAdminKey != "" {
 			return nil, errors.New("WithMasterAdminKey requires an embedded gateway and cannot be combined with WithRemote")
 		}
+		if cc.masterEncryptionKey != "" {
+			return nil, errors.New("WithMasterEncryptionKey requires an embedded gateway and cannot be combined with WithRemote")
+		}
+		if cc.sessionSecret != "" {
+			return nil, errors.New("WithSessionSecret requires an embedded gateway and cannot be combined with WithRemote")
+		}
+		if cc.environment != "" {
+			return nil, errors.New("WithEnvironment requires an embedded gateway and cannot be combined with WithRemote")
+		}
 		if cc.redisAddr != "" {
 			return nil, errors.New("WithRedis requires an embedded gateway and cannot be combined with WithRemote")
 		}
@@ -347,24 +382,40 @@ func New(opts ...Option) (*Client, error) {
 
 	var cfg *config.Config
 	var err error
-	if cc.configPath != "" {
-		cfg, err = config.Load(cc.configPath)
-	} else {
-		cfg, err = config.LoadWithDefaultEnvironment("", "development")
+	defaultEnv := ""
+	if cc.configPath == "" {
+		switch {
+		case cc.environment != "":
+			defaultEnv = cc.environment
+		case cc.postgresDSN != "" && strings.TrimSpace(os.Getenv("GATEWAY_ENV")) == "" && strings.TrimSpace(os.Getenv("ENV")) == "":
+			// Persistent storage fails closed to production validation unless an environment is explicitly opted into.
+			defaultEnv = "production"
+		default:
+			defaultEnv = "development"
+		}
 	}
+	cfg, err = config.LoadUnvalidated(cc.configPath, defaultEnv)
 	if err != nil {
 		return nil, err
 	}
-	const defaultDevMasterAdminKey = "sk-gw-master-admin-default-key-change-me"
+	if cc.environment != "" {
+		cfg.Server.Environment = cc.environment
+	}
 	if cc.masterAdminKey != "" {
 		cfg.Auth.MasterAdminKey = cc.masterAdminKey
 	} else if strings.TrimSpace(os.Getenv("GATEWAY_MASTER_ADMIN_KEY")) == "" &&
-		(strings.TrimSpace(cfg.Auth.MasterAdminKey) == "" || cfg.Auth.MasterAdminKey == defaultDevMasterAdminKey) {
+		strings.TrimSpace(cfg.Auth.MasterAdminKey) == "" {
 		ephemeralKey, genErr := generateEphemeralAdminKey()
 		if genErr != nil {
 			return nil, fmt.Errorf("generate embedded master admin key: %w", genErr)
 		}
 		cfg.Auth.MasterAdminKey = ephemeralKey
+	}
+	if cc.masterEncryptionKey != "" {
+		cfg.Auth.MasterEncryptionKey = cc.masterEncryptionKey
+	}
+	if cc.sessionSecret != "" {
+		cfg.Auth.SessionSecret = cc.sessionSecret
 	}
 	for _, mut := range cc.routerMutations {
 		if mut != nil {
@@ -600,6 +651,18 @@ func New(opts ...Option) (*Client, error) {
 	if cc.localQuotaFallback != nil {
 		cfg.RateLimit.FallbackToLocalOnOutage = *cc.localQuotaFallback
 	}
+	// In ephemeral memory-only development/test mode without an explicit encryption key,
+	// generate a per-instance random 256-bit KEK so embedded callers never use a known default key.
+	// Persistent storage (postgres) and non-dev environments must always supply an explicit KEK.
+	if strings.TrimSpace(cfg.Auth.MasterEncryptionKey) == "" &&
+		cfg.Storage.Mode == "memory" && !cfg.IsNonDevEnvironment() {
+		ephemeralEncKey, genErr := generateEphemeralHexKey(32)
+		if genErr != nil {
+			cleanupOnErr()
+			return nil, fmt.Errorf("generate embedded master encryption key: %w", genErr)
+		}
+		cfg.Auth.MasterEncryptionKey = ephemeralEncKey
+	}
 
 	if err := cfg.Validate(); err != nil {
 		cleanupOnErr()
@@ -656,7 +719,7 @@ func New(opts ...Option) (*Client, error) {
 	if len(cc.guardrailScanners) > 0 {
 		for idx, entry := range cc.guardrailScanners {
 			if regErr := registerSDKGuardrailScanner(gw, idx, entry); regErr != nil {
-				gw.Shutdown(context.Background())
+				_ = gw.Shutdown(context.Background())
 				cleanupOnErr()
 				return nil, regErr
 			}
@@ -664,7 +727,7 @@ func New(opts ...Option) (*Client, error) {
 	}
 	if len(cc.routingPlugins) > 0 || len(cc.preRouters) > 0 || len(cc.preRouterAliases) > 0 {
 		if regErr := registerSDKRoutingHooks(gw, cc.routingPlugins, cc.preRouters, cc.preRouterAliases); regErr != nil {
-			gw.Shutdown(context.Background())
+			_ = gw.Shutdown(context.Background())
 			cleanupOnErr()
 			return nil, regErr
 		}
@@ -1623,12 +1686,20 @@ func newDefaultSDKHTTPClient() *http.Client {
 	}
 }
 
-func generateEphemeralAdminKey() (string, error) {
-	var buf [32]byte
-	if _, err := rand.Read(buf[:]); err != nil {
+func generateEphemeralHexKey(numBytes int) (string, error) {
+	buf := make([]byte, numBytes)
+	if _, err := rand.Read(buf); err != nil {
 		return "", err
 	}
-	return "sk-gw-admin-" + hex.EncodeToString(buf[:]), nil
+	return hex.EncodeToString(buf), nil
+}
+
+func generateEphemeralAdminKey() (string, error) {
+	hexPart, err := generateEphemeralHexKey(32)
+	if err != nil {
+		return "", err
+	}
+	return "sk-gw-admin-" + hexPart, nil
 }
 
 func shouldInitEmbeddedRedis(sc config.StorageConfig, explicit bool) bool {
@@ -1648,35 +1719,15 @@ func initEmbeddedRedisFabric(sc config.StorageConfig) (*storage.RedisFabric, err
 		}
 		tlsConfig = built
 	}
-	rawAddr := strings.TrimSpace(sc.RedisAddr)
-	if len(sc.RedisAddrs) == 0 && (strings.HasPrefix(rawAddr, "redis://") || strings.HasPrefix(rawAddr, "rediss://")) {
-		opt, parseErr := redis.ParseURL(rawAddr)
-		if parseErr != nil {
-			return nil, fmt.Errorf("parse redis url: %w", parseErr)
-		}
-		if tlsConfig != nil {
-			opt.TLSConfig = tlsConfig
-		}
-		return storage.NewRedisFabricWithOptions(&redis.UniversalOptions{
-			Addrs:      []string{opt.Addr},
-			Username:   opt.Username,
-			Password:   opt.Password,
-			DB:         opt.DB,
-			TLSConfig:  opt.TLSConfig,
-			MasterName: sc.RedisMasterName,
-		}), nil
-	}
 	addrs := sc.RedisAddrs
-	if len(addrs) == 0 {
-		addrs = []string{rawAddr}
+	if len(addrs) == 0 && strings.TrimSpace(sc.RedisAddr) != "" {
+		addrs = []string{strings.TrimSpace(sc.RedisAddr)}
 	}
-	return storage.NewRedisFabricWithOptions(&redis.UniversalOptions{
-		Addrs:      addrs,
-		MasterName: sc.RedisMasterName,
-		Password:   sc.RedisPass,
-		DB:         sc.RedisDB,
-		TLSConfig:  tlsConfig,
-	}), nil
+	opts, err := storage.BuildRedisUniversalOptions(addrs, sc.RedisMasterName, sc.RedisPass, sc.RedisDB, sc.RedisTLS.Enabled, tlsConfig)
+	if err != nil {
+		return nil, err
+	}
+	return storage.NewRedisFabricWithOptions(opts), nil
 }
 
 func parseStreamSSEErrorFrame(raw json.RawMessage) (code string, msg string, ok bool) {

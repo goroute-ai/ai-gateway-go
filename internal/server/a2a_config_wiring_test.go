@@ -13,7 +13,7 @@ import (
 
 func newWiringServer(t *testing.T, mutate func(*config.Config)) *GatewayServer {
 	t.Helper()
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Server.Environment = "test"
 	cfg.Auth.DefaultVirtualKey = "sdk-wiring-default-key-8f2c7a1e5b8d4c6f"
 	if mutate != nil {

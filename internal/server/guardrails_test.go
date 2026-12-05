@@ -147,7 +147,7 @@ func TestStreamingOutputRedactionAcrossEndpoints(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	redisServer := miniredis.RunT(t)
 	cfg.Auth.MasterAdminKey = "sk-gw-master-admin-guardrail-test"
 	cfg.Security.Network.OutboundSSRF.AllowPrivateNetworks = true
@@ -525,7 +525,7 @@ func TestStreamingOutputGuardrailBlockAcrossEndpoints(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Server.Environment = "test"
 	cfg.Security.Network.OutboundSSRF.AllowPrivateNetworks = true
 	cfg.Security.Network.OutboundSSRF.AllowInsecureHTTP = true

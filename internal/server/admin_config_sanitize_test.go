@@ -3,12 +3,10 @@ package server
 import (
 	"strings"
 	"testing"
-
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 )
 
 func TestSanitizeRuntimeConfigRedactsNewSettings(t *testing.T) {
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Server.AdminStrictJSON = "enforce"
 	cfg.A2A.TrustedCardJWKS = map[string]string{
 		"agent": "https://user:super-secret-password@jwks.example.com/keys",

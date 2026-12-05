@@ -17,6 +17,7 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/logger"
+	"github.com/goroute-ai/ai-gateway-go/internal/mcp"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 )
 
@@ -1407,14 +1408,14 @@ func (s *GatewayServer) handleAdminRotateKEK(w http.ResponseWriter, r *http.Requ
 			return s.rewrapKEKBatch(batch, newVault, candidateFP, actorID)
 		})
 		if txErr != nil {
-			domain.WriteHTTPError(w, txErr)
+			writeInternalServerError(w, r, errCodeKEKRewrapFailed, "Failed to re-wrap encrypted records under new master key", txErr)
 			return
 		}
 	} else {
 		var nonTxErr error
 		rotSummary, nonTxErr = s.rotateKEKsNonTransactional(r.Context(), newVault)
 		if nonTxErr != nil {
-			domain.WriteHTTPError(w, nonTxErr)
+			writeInternalServerError(w, r, errCodeKEKRewrapFailed, "Failed to re-wrap encrypted records under new master key", nonTxErr)
 			return
 		}
 	}
@@ -1426,12 +1427,7 @@ func (s *GatewayServer) handleAdminRotateKEK(w http.ResponseWriter, r *http.Requ
 		var stateErr error
 		kekState, stateErr = auth.RecordAuthoritativeKEKState(r.Context(), s.repo, candidateFP, actorID)
 		if stateErr != nil {
-			domain.WriteHTTPError(w, &domain.GatewayError{
-				StatusCode: http.StatusInternalServerError,
-				Type:       domain.ErrorTypeServer,
-				Code:       "kek_state_persist_failed",
-				Message:    fmt.Sprintf("failed to persist authoritative KEK state: %v", stateErr),
-			})
+			writeInternalServerError(w, r, "kek_state_persist_failed", "Failed to persist authoritative KEK state", stateErr)
 			return
 		}
 	}
@@ -1439,14 +1435,14 @@ func (s *GatewayServer) handleAdminRotateKEK(w http.ResponseWriter, r *http.Requ
 	if s.sessionMgr != nil {
 		localCount, localErr := s.sessionMgr.ReWrapLocalSessions(s.vault, newVault)
 		if localErr != nil {
-			domain.WriteHTTPError(w, kekRewrapError(localErr.Error()))
+			writeInternalServerError(w, r, errCodeKEKRewrapFailed, "Failed to re-wrap local operator sessions under new master key", localErr)
 			return
 		}
 		rotSummary.OperatorSessionsRewrapped += localCount
 	}
 
 	if err := s.vault.PromoteKEK(newVault); err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusInternalServerError, Type: domain.ErrorTypeServer, Code: "kek_promote_failed", Message: err.Error()})
+		writeInternalServerError(w, r, "kek_promote_failed", "Failed to promote rotated master encryption key", err)
 		return
 	}
 
@@ -1532,18 +1528,39 @@ func (s *GatewayServer) rewrapKEKCoreResources(batch storage.KEKRotationBatch, n
 		out.Credentials = append(out.Credentials, rotated)
 	}
 	for _, srv := range batch.MCPServers {
-		if srv == nil || strings.TrimSpace(srv.EncryptedAuthDEK) == "" {
+		if srv == nil {
 			continue
 		}
-		aad := auth.BuildVaultAAD("mcp_servers", "encrypted_auth_secret", srv.OrgID, srv.ID)
-		newCipher, newDEK, rErr := s.vault.ReWrapStringWithAAD(srv.EncryptedAuthSecret, srv.EncryptedAuthDEK, aad, newVault)
-		if rErr != nil {
-			return kekRewrapError(fmt.Sprintf("re-wrap MCP server %s DEK: %v", srv.ID, rErr))
+		hasAuthDEK := strings.TrimSpace(srv.EncryptedAuthDEK) != ""
+		hasStaticHeaders := len(srv.StaticHeaders) > 0
+		if !hasAuthDEK && !hasStaticHeaders {
+			continue
 		}
 		cp := *srv
-		cp.EncryptedAuthSecret = newCipher
-		cp.EncryptedAuthDEK = newDEK
-		out.MCPServers = append(out.MCPServers, &cp)
+		rewrapped := false
+		if hasAuthDEK {
+			aad := auth.BuildVaultAAD("mcp_servers", "encrypted_auth_secret", srv.OrgID, srv.ID)
+			newCipher, newDEK, rErr := s.vault.ReWrapStringWithAAD(srv.EncryptedAuthSecret, srv.EncryptedAuthDEK, aad, newVault)
+			if rErr != nil {
+				return kekRewrapError(fmt.Sprintf("re-wrap MCP server %s DEK: %v", srv.ID, rErr))
+			}
+			cp.EncryptedAuthSecret = newCipher
+			cp.EncryptedAuthDEK = newDEK
+			rewrapped = true
+		}
+		if hasStaticHeaders {
+			newHeaders, hdrChanged, hErr := mcp.ReWrapStaticHeaders(s.vault, newVault, srv.OrgID, srv.ID, srv.StaticHeaders)
+			if hErr != nil {
+				return kekRewrapError(fmt.Sprintf("re-wrap MCP server %s static headers: %v", srv.ID, hErr))
+			}
+			cp.StaticHeaders = newHeaders
+			if hdrChanged {
+				rewrapped = true
+			}
+		}
+		if rewrapped {
+			out.MCPServers = append(out.MCPServers, &cp)
+		}
 	}
 	for _, ag := range batch.A2AAgents {
 		if ag == nil || strings.TrimSpace(ag.EncryptedAuthDEK) == "" {
@@ -1671,17 +1688,39 @@ func (s *GatewayServer) rotateOrgCoreKEKsNonTx(ctx context.Context, orgID string
 	}
 	servers, _ := s.repo.ListMCPServers(ctx, orgID)
 	for _, srv := range servers {
-		if srv == nil || strings.TrimSpace(srv.EncryptedAuthDEK) == "" {
+		if srv == nil {
 			continue
 		}
-		aad := auth.BuildVaultAAD("mcp_servers", "encrypted_auth_secret", srv.OrgID, srv.ID)
-		newCipher, newDEK, rErr := s.vault.ReWrapStringWithAAD(srv.EncryptedAuthSecret, srv.EncryptedAuthDEK, aad, newVault)
-		if rErr != nil {
-			return kekRewrapError(fmt.Sprintf("re-wrap MCP server %s DEK: %v", srv.ID, rErr))
+		hasAuthDEK := strings.TrimSpace(srv.EncryptedAuthDEK) != ""
+		hasStaticHeaders := len(srv.StaticHeaders) > 0
+		if !hasAuthDEK && !hasStaticHeaders {
+			continue
 		}
 		cp := *srv
-		cp.EncryptedAuthSecret = newCipher
-		cp.EncryptedAuthDEK = newDEK
+		rewrapped := false
+		if hasAuthDEK {
+			aad := auth.BuildVaultAAD("mcp_servers", "encrypted_auth_secret", srv.OrgID, srv.ID)
+			newCipher, newDEK, rErr := s.vault.ReWrapStringWithAAD(srv.EncryptedAuthSecret, srv.EncryptedAuthDEK, aad, newVault)
+			if rErr != nil {
+				return kekRewrapError(fmt.Sprintf("re-wrap MCP server %s DEK: %v", srv.ID, rErr))
+			}
+			cp.EncryptedAuthSecret = newCipher
+			cp.EncryptedAuthDEK = newDEK
+			rewrapped = true
+		}
+		if hasStaticHeaders {
+			newHeaders, hdrChanged, hErr := mcp.ReWrapStaticHeaders(s.vault, newVault, srv.OrgID, srv.ID, srv.StaticHeaders)
+			if hErr != nil {
+				return kekRewrapError(fmt.Sprintf("re-wrap MCP server %s static headers: %v", srv.ID, hErr))
+			}
+			cp.StaticHeaders = newHeaders
+			if hdrChanged {
+				rewrapped = true
+			}
+		}
+		if !rewrapped {
+			continue
+		}
 		if uErr := s.repo.UpdateMCPServer(ctx, &cp); uErr != nil {
 			return uErr
 		}

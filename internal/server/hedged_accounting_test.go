@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/router"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
@@ -30,7 +29,7 @@ func setupHedgedServerFixture(t *testing.T, fastURL, slowURL string) *hedgedServ
 	t.Helper()
 	ctx := t.Context()
 
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	mr := miniredis.RunT(t)
 	cfg.Auth.MasterAdminKey = strings.Join([]string{"sk-gw-master", "hedge-accounting", "test"}, "-")
 	cfg.Security.Network.OutboundSSRF.AllowPrivateNetworks = true

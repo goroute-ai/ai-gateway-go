@@ -62,11 +62,17 @@ func (r *AuthResolver) ResolveStrategy(
 	userCred *domain.MCPUserCredential,
 	clientHeaders http.Header,
 ) (upstream.Strategy, map[string]string) {
-	staticHeaders := make(map[string]string, len(server.StaticHeaders))
-	staticHeaderCanon := make(map[string]struct{}, len(server.StaticHeaders))
-
-	// 1. Process server static headers (authoritative; never overridable by callers).
-	for k, v := range server.StaticHeaders {
+	// 1. Decrypt and process server static headers (authoritative; never overridable by callers).
+	decryptedStatic, staticErr := DecryptStaticHeaders(r.vault, server.OrgID, server.ID, server.StaticHeaders)
+	if staticErr != nil {
+		return &failingStrategy{
+			authType: server.AuthType,
+			err:      fmt.Errorf("mcp static headers: %w", staticErr),
+		}, nil
+	}
+	staticHeaders := make(map[string]string, len(decryptedStatic))
+	staticHeaderCanon := make(map[string]struct{}, len(decryptedStatic))
+	for k, v := range decryptedStatic {
 		staticHeaders[k] = v
 		staticHeaderCanon[http.CanonicalHeaderKey(strings.TrimSpace(k))] = struct{}{}
 	}
@@ -162,7 +168,7 @@ func (r *AuthResolver) ResolveStrategy(
 		if secretDecryptErr != nil {
 			return &failingStrategy{authType: "static", err: secretDecryptErr}, extraHeaders
 		}
-		if strings.TrimSpace(secret) == "" && !upstream.HasStaticAuthHeader(server.StaticHeaders) {
+		if strings.TrimSpace(secret) == "" && !upstream.HasStaticAuthHeader(staticHeaders) {
 			return &failingStrategy{
 				authType: "static",
 				err:      errors.New("mcp static auth: auth_secret or static authentication header is required"),
@@ -204,13 +210,13 @@ func (r *AuthResolver) ResolveStrategy(
 			}
 		}
 		if sigCfg.Region == "" {
-			sigCfg.Region = server.StaticHeaders["x-amz-region"]
+			sigCfg.Region = staticHeaders["x-amz-region"]
 			if sigCfg.Region == "" {
 				sigCfg.Region = "us-east-1"
 			}
 		}
 		if sigCfg.Service == "" {
-			sigCfg.Service = server.StaticHeaders["x-amz-service"]
+			sigCfg.Service = staticHeaders["x-amz-service"]
 			if sigCfg.Service == "" {
 				sigCfg.Service = "bedrock"
 			}

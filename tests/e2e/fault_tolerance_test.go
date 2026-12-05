@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/server"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
@@ -40,7 +39,7 @@ func TestProductionRecovery_FailClosedOnDBOutage(t *testing.T) {
 		t.Fatalf("new postgres repo: %v", err)
 	}
 
-	cfg := config.Default()
+	cfg := defaultE2ETestConfig()
 	cfg.Auth.MasterAdminKey = "sk-gw-admin-disaster-test-key"
 	cfg.Auth.MasterEncryptionKey = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	cfg.Security.Network.OutboundSSRF.AllowPrivateNetworks = true
@@ -211,7 +210,7 @@ func TestProductionRecovery_VaultMasterKeyRotationUnderLoad(t *testing.T) {
 func TestProductionRecovery_BoundedGracefulShutdown(t *testing.T) {
 	ctx := context.Background()
 	repo := storage.NewMemoryRepository()
-	cfg := config.Default()
+	cfg := defaultE2ETestConfig()
 	cfg.Auth.MasterAdminKey = "sk-gw-admin-shutdown-key"
 	cfg.Auth.MasterEncryptionKey = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	cfg.MCP.Enabled = true

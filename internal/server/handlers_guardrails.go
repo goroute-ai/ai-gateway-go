@@ -708,7 +708,7 @@ func (s *GatewayServer) handleAdminCreateGuardrailDefinition(w http.ResponseWrit
 	defID := "gr_" + uuid.NewString()
 	encSecrets, encDEK, err := s.encryptGuardrailSecretsMap(orgID, defID, req.Secrets, false)
 	if err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusInternalServerError, Type: domain.ErrorTypeServer, Message: err.Error()})
+		writeInternalServerError(w, r, "vault_encryption_error", "Failed to encrypt guardrail secrets", err)
 		return
 	}
 
@@ -764,11 +764,11 @@ func (s *GatewayServer) handleAdminGetGuardrailDefinition(w http.ResponseWriter,
 	id := chi.URLParam(r, "guardrailID")
 	def, err := s.repo.GetGuardrailDefinition(r.Context(), id)
 	if err != nil {
-		status := http.StatusInternalServerError
 		if errors.Is(err, storage.ErrNotFound) {
-			status = http.StatusNotFound
+			domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusNotFound, Type: domain.ErrorTypeNotFound, Code: "guardrail_not_found", Message: "Guardrail definition not found"})
+			return
 		}
-		domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: status, Type: domain.ErrorTypeInvalidRequest, Message: err.Error()})
+		writeInternalServerError(w, r, "storage_error", "Failed to load guardrail definition", err)
 		return
 	}
 	if _, ok := s.authorizeAdmin(w, r, def.OrgID, false); !ok {
@@ -781,11 +781,11 @@ func (s *GatewayServer) handleAdminUpdateGuardrailDefinition(w http.ResponseWrit
 	id := chi.URLParam(r, "guardrailID")
 	existing, err := s.repo.GetGuardrailDefinition(r.Context(), id)
 	if err != nil {
-		status := http.StatusInternalServerError
 		if errors.Is(err, storage.ErrNotFound) {
-			status = http.StatusNotFound
+			domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusNotFound, Type: domain.ErrorTypeNotFound, Code: "guardrail_not_found", Message: "Guardrail definition not found"})
+			return
 		}
-		domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: status, Type: domain.ErrorTypeInvalidRequest, Message: err.Error()})
+		writeInternalServerError(w, r, "storage_error", "Failed to load guardrail definition", err)
 		return
 	}
 	op, ok := s.authorizeAdmin(w, r, existing.OrgID, true)
@@ -836,7 +836,7 @@ func (s *GatewayServer) handleAdminUpdateGuardrailDefinition(w http.ResponseWrit
 	if len(req.Secrets) > 0 {
 		encSecrets, encDEK, err = s.encryptGuardrailSecretsMap(existing.OrgID, existing.ID, req.Secrets, false)
 		if err != nil {
-			domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusInternalServerError, Type: domain.ErrorTypeServer, Message: err.Error()})
+			writeInternalServerError(w, r, "vault_encryption_error", "Failed to encrypt guardrail secrets", err)
 			return
 		}
 	}
@@ -871,11 +871,11 @@ func (s *GatewayServer) handleAdminDeleteGuardrailDefinition(w http.ResponseWrit
 	id := chi.URLParam(r, "guardrailID")
 	existing, err := s.repo.GetGuardrailDefinition(r.Context(), id)
 	if err != nil {
-		status := http.StatusInternalServerError
 		if errors.Is(err, storage.ErrNotFound) {
-			status = http.StatusNotFound
+			domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusNotFound, Type: domain.ErrorTypeNotFound, Code: "guardrail_not_found", Message: "Guardrail definition not found"})
+			return
 		}
-		domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: status, Type: domain.ErrorTypeInvalidRequest, Message: err.Error()})
+		writeInternalServerError(w, r, "storage_error", "Failed to load guardrail definition", err)
 		return
 	}
 	if _, ok := s.authorizeAdmin(w, r, existing.OrgID, true); !ok {

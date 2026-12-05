@@ -41,7 +41,7 @@ services:
       GATEWAY_JWT_ISSUER: "https://auth.goroute.local"
       GATEWAY_JWT_AUDIENCE: "goroute-gateway"
       GATEWAY_MASTER_ADMIN_KEY: "sk-gw-test-master-admin-key"
-      GATEWAY_MASTER_ENCRYPTION_KEY: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      GATEWAY_MASTER_ENCRYPTION_KEY: "abababababababababababababababababababababababababababababababab"
     depends_on:
       postgres-test:
         condition: service_healthy

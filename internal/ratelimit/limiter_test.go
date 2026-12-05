@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
@@ -74,10 +75,16 @@ func TestLimiterFailsClosedWhenRedisIsUnreachable(t *testing.T) {
 
 func TestLimiterInstancesShareRedisQuotaState(t *testing.T) {
 	redisServer := miniredis.RunT(t)
+	fixedNow := time.Date(2026, 12, 5, 11, 22, 30, 0, time.UTC)
+	redisServer.SetTime(fixedNow)
 	fabricA := storage.NewRedisFabric(redisServer.Addr(), "", 0)
 	fabricB := storage.NewRedisFabric(redisServer.Addr(), "", 0)
+	t.Cleanup(func() { _ = fabricA.Close() })
+	t.Cleanup(func() { _ = fabricB.Close() })
 	limiterA := ratelimit.NewLimiter(fabricA, 60, 300)
 	limiterB := ratelimit.NewLimiter(fabricB, 60, 300)
+	limiterA.SetNowFunc(func() time.Time { return fixedNow })
+	limiterB.SetNowFunc(func() time.Time { return fixedNow })
 	idCtx := &domain.IdentityContext{VirtualKeyID: "vk-shared", KeyRPMLimit: 1}
 
 	release, err := limiterA.Acquire(context.Background(), idCtx, 1)

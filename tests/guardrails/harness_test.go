@@ -202,6 +202,7 @@ func newGuardrailLab(t *testing.T, opts ...labOption) *guardrailLab {
 
 	cfg := config.Default()
 	cfg.Auth.MasterAdminKey = testAdminKey
+	cfg.Auth.MasterEncryptionKey = strings.Repeat("9a8b7c6d", 8)
 	cfg.Security.Network.OutboundSSRF.AllowPrivateNetworks = lc.allowPrivate
 	cfg.Security.Network.OutboundSSRF.AllowInsecureHTTP = lc.allowHTTP
 	cfg.Guardrails = lc.guardrailsCfg

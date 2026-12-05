@@ -22,7 +22,6 @@ import (
 
 	"github.com/goroute-ai/ai-gateway-go/internal/a2a/pb"
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/server"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
@@ -78,7 +77,7 @@ func writeTempGRPCTLSPair(t *testing.T) (certPath, keyPath string, pool *x509.Ce
 
 func TestConfigValidate_GRPCEnablementAndTLSPolicy(t *testing.T) {
 	t.Run("rejects grpc_port when a2a disabled", func(t *testing.T) {
-		cfg := config.Default()
+		cfg := defaultTestConfig()
 		cfg.Server.Environment = "test"
 		cfg.Server.GRPCPort = 9090
 		cfg.A2A.Enabled = false
@@ -88,7 +87,7 @@ func TestConfigValidate_GRPCEnablementAndTLSPolicy(t *testing.T) {
 	})
 
 	t.Run("rejects plaintext grpc in production", func(t *testing.T) {
-		cfg := config.Default()
+		cfg := defaultTestConfig()
 		cfg.Server.Environment = "production"
 		cfg.Server.GRPCPort = 9090
 		cfg.Auth.MasterAdminKey = "synthetic-prod-admin-key-value-32chars"
@@ -106,7 +105,7 @@ func TestConfigValidate_GRPCEnablementAndTLSPolicy(t *testing.T) {
 	})
 
 	t.Run("rejects partial TLS cert/key", func(t *testing.T) {
-		cfg := config.Default()
+		cfg := defaultTestConfig()
 		cfg.Server.Environment = "test"
 		cfg.Server.GRPCPort = 9090
 		cfg.Server.GRPCTLSCertFile = "/tmp/only-cert.pem"
@@ -142,7 +141,7 @@ func TestBuildGRPCServer_EnforcesTLSInboundCIDRAuthorizerAndQuota(t *testing.T) 
 	}))
 	defer upstream.Close()
 
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Server.Environment = "test"
 	cfg.Server.GRPCPort = 9090
 	cfg.Server.GRPCTLSCertFile = certPath
@@ -238,7 +237,7 @@ func TestBuildGRPCServer_RejectsDisallowedInboundCIDRAndDisabledA2A(t *testing.T
 	ctx := context.Background()
 	certPath, keyPath, pool := writeTempGRPCTLSPair(t)
 
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Server.Environment = "test"
 	cfg.Server.GRPCPort = 9090
 	cfg.Server.GRPCTLSCertFile = certPath
@@ -286,7 +285,7 @@ func TestBuildGRPCServer_RejectsDisallowedInboundCIDRAndDisabledA2A(t *testing.T
 	}
 
 	// Disabled A2A refuses to build gRPC server.
-	disabledCfg := config.Default()
+	disabledCfg := defaultTestConfig()
 	disabledCfg.Server.Environment = "test"
 	disabledCfg.A2A.Enabled = false
 	disabledGW, err := server.New(disabledCfg, storage.NewMemoryRepository(), nil, nil)

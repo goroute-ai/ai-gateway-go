@@ -5,7 +5,6 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/server"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 	"github.com/stretchr/testify/assert"
@@ -203,7 +202,7 @@ func TestCORSMiddleware(t *testing.T) {
 }
 
 func TestGatewayServer_SecurityHeadersAndCORSIntegration(t *testing.T) {
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Server.EnableHSTS = true
 	cfg.Server.CORSAllowedOrigins = []string{"https://ops.example.com"}
 	cfg.Server.CORSAllowCredentials = true

@@ -13,15 +13,56 @@ spec:
       labels:
         app: redis
     spec:
+      # Supply the redis-tls secret with ca.crt, tls.crt (SAN redis), and tls.key
+      # before applying this example.
+      volumes:
+        - name: redis-tls
+          secret:
+            secretName: redis-tls
+            defaultMode: 0400
+        - name: redis-run
+          emptyDir:
+            medium: Memory
       containers:
         - name: redis
           image: redis:8-alpine
-          args: ["redis-server", "--save", "", "--appendonly", "no"]
+          env:
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: gateway-secrets
+                  key: GATEWAY_REDIS_PASS
+          command: ["sh", "-ec"]
+          args:
+            - |
+              umask 077
+              case "$REDIS_PASSWORD" in (*'
+              '*) echo "REDIS_PASSWORD must not contain newlines" >&2; exit 1 ;; esac
+              escaped_pass=$(printf '%s' "$REDIS_PASSWORD" | sed 's/\\/\\\\/g; s/"/\\"/g')
+              printf 'requirepass "%s"\n' "$escaped_pass" > /run/redis/auth.conf
+              exec redis-server /run/redis/auth.conf \
+                --save "" \
+                --appendonly no \
+                --port 0 \
+                --tls-port 6379 \
+                --tls-cert-file /etc/redis/tls/tls.crt \
+                --tls-key-file /etc/redis/tls/tls.key \
+                --tls-ca-cert-file /etc/redis/tls/ca.crt \
+                --tls-auth-clients no
+          volumeMounts:
+            - name: redis-tls
+              mountPath: /etc/redis/tls
+              readOnly: true
+            - name: redis-run
+              mountPath: /run/redis
           ports:
             - containerPort: 6379
           readinessProbe:
             exec:
-              command: ["redis-cli", "ping"]
+              command:
+                - sh
+                - -ec
+                - REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli --tls --sni redis --cacert /etc/redis/tls/ca.crt -p 6379 ping | grep -q PONG
             initialDelaySeconds: 2
             periodSeconds: 3
 ---

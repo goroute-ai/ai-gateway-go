@@ -58,10 +58,13 @@ func TestLimiterSetEnabledFalseBypassesRateLimitsButEnforcesBudgets(t *testing.T
 
 func TestLimiterSetDefaultEstimatedTPM(t *testing.T) {
 	mr := miniredis.RunT(t)
+	fixedNow := time.Date(2026, 12, 5, 11, 22, 30, 0, time.UTC)
+	mr.SetTime(fixedNow)
 	fabric := storage.NewRedisFabric(mr.Addr(), "", 0)
-	defer func() { _ = fabric.Client().Close() }()
+	defer func() { _ = fabric.Close() }()
 
 	limiter := ratelimit.NewLimiter(fabric, 60, 300)
+	limiter.SetNowFunc(func() time.Time { return fixedNow })
 	limiter.SetDefaultEstimatedTPM(100)
 
 	idCtx := &domain.IdentityContext{

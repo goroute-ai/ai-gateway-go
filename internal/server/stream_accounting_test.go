@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 )
@@ -67,7 +66,7 @@ func setupStreamAccountingFixture(t *testing.T, repo storage.Repository, mem *st
 	ctx := t.Context()
 
 	mr := miniredis.RunT(t)
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Auth.MasterAdminKey = strings.Join([]string{"sk-gw-master", "stream-acct", "test"}, "-")
 	cfg.Security.Network.OutboundSSRF.AllowPrivateNetworks = true
 	cfg.Security.Network.OutboundSSRF.AllowInsecureHTTP = true

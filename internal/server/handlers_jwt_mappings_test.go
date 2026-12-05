@@ -124,7 +124,7 @@ func TestAdminJWTMappingsCRUD_RBACAndCrossOrgIsolation(t *testing.T) {
 	})
 
 	idp := newServerTestOIDCIssuer(t)
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Security.Network.OutboundSSRF.AllowLoopbackHTTP = true
 	cfg.Auth.MasterAdminKey = "sk-gw-master-jwt-mappings-test"
 	cfg.Auth.OIDCJWKSURL = idp.JWKSURL()
@@ -342,7 +342,7 @@ func TestGatewayServer_DataPlaneOIDCMappingJITAndCustomHeader(t *testing.T) {
 	}
 	oidcSrv := startServerOIDCTestProvider(t, "kid-srv", rsaPriv)
 
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Auth.MasterAdminKey = "sk-gw-master-dataplane-oidc"
 	cfg.Auth.EnableDataPlaneJWT = true
 	cfg.Auth.CustomAPIKeyHeader = "X-Enterprise-Key"
@@ -504,7 +504,7 @@ func TestGatewayServer_DataPlaneDefaultsAndDiscoveryIntrospection(t *testing.T) 
 	introspectSrvURL = introspectSrv.URL
 
 	idp := newServerTestOIDCIssuer(t)
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Auth.MasterAdminKey = "sk-gw-master-introspect"
 	cfg.Auth.OIDCJWKSURL = idp.JWKSURL()
 	cfg.Auth.JWTIssuer = idp.Issuer()

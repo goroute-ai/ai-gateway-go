@@ -30,7 +30,7 @@ func (s staticTestPreRouter) Route(_ context.Context, _ string, _ *domain.Canoni
 func setupChatCacheScopeTestGateway(t *testing.T, upstreamURL string) *server.GatewayServer {
 	t.Helper()
 
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Server.Environment = "test"
 	cfg.Cache.Enabled = true
 	cfg.Cache.Type = config.CacheTypeLocal

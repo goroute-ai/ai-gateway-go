@@ -27,6 +27,8 @@ func TestReadyzSanitizesStorageError(t *testing.T) {
 	rawErr := errors.New(`dial tcp 10.0.1.42:5432: password authentication failed for user "prod_rw"`)
 	cfg := config.Default()
 	cfg.Server.Environment = "test"
+	cfg.Auth.MasterAdminKey = "sk-gw-guardrails-readyz-test-admin"
+	cfg.Auth.MasterEncryptionKey = strings.Repeat("8f7e6d5c", 8)
 	gw, err := server.New(cfg, failingPingRepository{Repository: storage.NewMemoryRepository(), err: rawErr}, nil, nil)
 	if err != nil {
 		t.Fatalf("server.New: %v", err)
@@ -53,6 +55,8 @@ func TestReadyzSanitizesStorageError(t *testing.T) {
 func TestReadyzSanitizesRedisError(t *testing.T) {
 	cfg := config.Default()
 	cfg.Server.Environment = "test"
+	cfg.Auth.MasterAdminKey = "sk-gw-guardrails-readyz-test-admin"
+	cfg.Auth.MasterEncryptionKey = strings.Repeat("8f7e6d5c", 8)
 	redisFabric := storage.NewRedisFabric("127.0.0.1:1", "", 0)
 	t.Cleanup(func() { _ = redisFabric.Client().Close() })
 	gw, err := server.New(cfg, storage.NewMemoryRepository(), redisFabric, nil)

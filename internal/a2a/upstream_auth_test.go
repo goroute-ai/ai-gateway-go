@@ -103,9 +103,9 @@ func TestA2ARouter_AppliesUpstreamAgentAuthOnUnaryAndSameOriginStreamAndRejectsC
 	idCtx := &domain.IdentityContext{OrgID: "org_auth", VirtualKeyID: "vk_1", KeyAllowedA2AAgents: []string{"*"}}
 
 	// 1. Bearer auth on unary + same-origin streaming
-	cBearer, dBearer, err := vault.EncryptString("agent-bearer-token")
+	cBearer, dBearer, err := vault.EncryptStringWithAAD("agent-bearer-token", auth.BuildVaultAAD("a2a_agents", "encrypted_auth_secret", "org_auth", "ag_bearer"))
 	if err != nil {
-		t.Fatalf("EncryptString: %v", err)
+		t.Fatalf("EncryptStringWithAAD: %v", err)
 	}
 	_ = repo.CreateA2AAgent(ctx, &domain.A2AAgent{
 		ID:                  "ag_bearer",
@@ -139,6 +139,10 @@ func TestA2ARouter_AppliesUpstreamAgentAuthOnUnaryAndSameOriginStreamAndRejectsC
 	mu.Unlock()
 
 	// 2. Cross-origin streamUrl MUST fail closed without sending credentials
+	cXOrigin, dXOrigin, err := vault.EncryptStringWithAAD("agent-bearer-token", auth.BuildVaultAAD("a2a_agents", "encrypted_auth_secret", "org_auth", "ag_xorigin"))
+	if err != nil {
+		t.Fatalf("EncryptStringWithAAD: %v", err)
+	}
 	_ = repo.CreateA2AAgent(ctx, &domain.A2AAgent{
 		ID:                  "ag_xorigin",
 		OrgID:               "org_auth",
@@ -146,8 +150,8 @@ func TestA2ARouter_AppliesUpstreamAgentAuthOnUnaryAndSameOriginStreamAndRejectsC
 		EndpointURL:         upstream.URL + "/message:send",
 		AgentCardJSON:       fmt.Sprintf(`{"capabilities":{"streaming":true},"streamUrl":"%s/steal"}`, thirdParty.URL),
 		AuthType:            "bearer",
-		EncryptedAuthSecret: cBearer,
-		EncryptedAuthDEK:    dBearer,
+		EncryptedAuthSecret: cXOrigin,
+		EncryptedAuthDEK:    dXOrigin,
 		IsActive:            true,
 	})
 	if _, err := router.SendStreamingMessage(ctx, idCtx, "xorigin-agent", req, a2a.StreamOptions{}, func(*pb.StreamResponse) error { return nil }); err == nil {
@@ -155,7 +159,7 @@ func TestA2ARouter_AppliesUpstreamAgentAuthOnUnaryAndSameOriginStreamAndRejectsC
 	}
 
 	// 3. api_key, basic, and custom header auth types
-	cKey, dKey, _ := vault.EncryptString("api-secret-xyz")
+	cKey, dKey, _ := vault.EncryptStringWithAAD("api-secret-xyz", auth.BuildVaultAAD("a2a_agents", "encrypted_auth_secret", "org_auth", "ag_apikey"))
 	_ = repo.CreateA2AAgent(ctx, &domain.A2AAgent{
 		ID: "ag_apikey", OrgID: "org_auth", Slug: "apikey-agent", EndpointURL: upstream.URL,
 		AuthType: "api_key", EncryptedAuthSecret: cKey, EncryptedAuthDEK: dKey, IsActive: true,
@@ -169,7 +173,7 @@ func TestA2ARouter_AppliesUpstreamAgentAuthOnUnaryAndSameOriginStreamAndRejectsC
 	}
 	mu.Unlock()
 
-	cBasic, dBasic, _ := vault.EncryptString("alice:wonderland")
+	cBasic, dBasic, _ := vault.EncryptStringWithAAD("alice:wonderland", auth.BuildVaultAAD("a2a_agents", "encrypted_auth_secret", "org_auth", "ag_basic"))
 	_ = repo.CreateA2AAgent(ctx, &domain.A2AAgent{
 		ID: "ag_basic", OrgID: "org_auth", Slug: "basic-agent", EndpointURL: upstream.URL,
 		AuthType: "basic", EncryptedAuthSecret: cBasic, EncryptedAuthDEK: dBasic, IsActive: true,
@@ -184,7 +188,7 @@ func TestA2ARouter_AppliesUpstreamAgentAuthOnUnaryAndSameOriginStreamAndRejectsC
 	}
 	mu.Unlock()
 
-	cHdr, dHdr, _ := vault.EncryptString("X-Custom-Agent: custom-tok")
+	cHdr, dHdr, _ := vault.EncryptStringWithAAD("X-Custom-Agent: custom-tok", auth.BuildVaultAAD("a2a_agents", "encrypted_auth_secret", "org_auth", "ag_hdr"))
 	_ = repo.CreateA2AAgent(ctx, &domain.A2AAgent{
 		ID: "ag_hdr", OrgID: "org_auth", Slug: "header-agent", EndpointURL: upstream.URL,
 		AuthType: "header", EncryptedAuthSecret: cHdr, EncryptedAuthDEK: dHdr, IsActive: true,

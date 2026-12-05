@@ -129,7 +129,7 @@ func TestCustomAuthorizer_AllInferenceEndpointsAndAdminConfigRedaction(t *testin
 	if err := repo.CreateOrganization(ctx, &domain.Organization{ID: "org_default", Name: "Default", Slug: "default", IsActive: true}); err != nil {
 		t.Fatalf("CreateOrganization: %v", err)
 	}
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Auth.MasterAdminKey = "sk-gw-master-admin-test-key-123456"
 	cfg.Auth.ExternalAuthorizer = config.ExternalAuthorizerConfig{
 		Enabled:    false,

@@ -73,6 +73,7 @@ func TestValidateRejectsInvalidAdminStrictJSON(t *testing.T) {
 }
 
 func TestLoadPreservesLegacySDKDatabaseAndRedisBlocks(t *testing.T) {
+	setExtTestBootstrapEnv(t)
 	path := writeConfigFile(t, `
 server:
   environment: development

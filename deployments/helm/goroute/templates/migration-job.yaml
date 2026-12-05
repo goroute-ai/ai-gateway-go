@@ -51,21 +51,62 @@ spec:
             - name: {{ $key }}
               value: {{ $val | quote }}
             {{- end }}
+            {{- if .Values.filesStorage.enabled }}
+            - name: GATEWAY_FILE_STORAGE_DIR
+              value: {{ .Values.filesStorage.mountPath | default "/var/lib/goroute/files" | quote }}
+            {{- end }}
+            {{- if .Values.redisTLS.enabled }}
+            - name: GATEWAY_STORAGE_REDIS_TLS_ENABLED
+              value: "true"
+            {{- if .Values.redisTLS.caFile }}
+            - name: GATEWAY_STORAGE_REDIS_TLS_CA_FILE
+              value: "{{ .Values.redisTLS.mountPath | default "/etc/goroute/redis-tls" }}/{{ .Values.redisTLS.caFile }}"
+            {{- end }}
+            {{- if and .Values.redisTLS.certFile .Values.redisTLS.keyFile }}
+            - name: GATEWAY_STORAGE_REDIS_TLS_CERT_FILE
+              value: "{{ .Values.redisTLS.mountPath | default "/etc/goroute/redis-tls" }}/{{ .Values.redisTLS.certFile }}"
+            - name: GATEWAY_STORAGE_REDIS_TLS_KEY_FILE
+              value: "{{ .Values.redisTLS.mountPath | default "/etc/goroute/redis-tls" }}/{{ .Values.redisTLS.keyFile }}"
+            {{- end }}
+            {{- end }}
           envFrom:
             - secretRef:
                 name: {{ include "goroute.secretName" . }}
           resources:
             {{- toYaml .Values.migration.resources | nindent 12 }}
-          {{- if .Values.config }}
           volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            {{- if .Values.filesStorage.enabled }}
+            - name: files-storage
+              mountPath: {{ .Values.filesStorage.mountPath | default "/var/lib/goroute/files" }}
+            {{- end }}
+            {{- if .Values.config }}
             - name: gateway-config
               mountPath: /etc/goroute
               readOnly: true
-          {{- end }}
-      {{- if .Values.config }}
+            {{- end }}
+            {{- if .Values.redisTLS.enabled }}
+            - name: redis-tls
+              mountPath: {{ .Values.redisTLS.mountPath | default "/etc/goroute/redis-tls" }}
+              readOnly: true
+            {{- end }}
       volumes:
+        - name: tmp
+          emptyDir: {}
+        {{- if .Values.filesStorage.enabled }}
+        - name: files-storage
+          persistentVolumeClaim:
+            claimName: {{ required "filesStorage.existingClaim is required when filesStorage.enabled=true" .Values.filesStorage.existingClaim }}
+        {{- end }}
+        {{- if .Values.config }}
         - name: gateway-config
           configMap:
             name: {{ include "goroute.fullname" . }}-config
-      {{- end }}
+        {{- end }}
+        {{- if .Values.redisTLS.enabled }}
+        - name: redis-tls
+          secret:
+            secretName: {{ required "redisTLS.secretName is required when redisTLS.enabled=true" .Values.redisTLS.secretName }}
+        {{- end }}
 {{- end }}

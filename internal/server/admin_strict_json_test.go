@@ -9,13 +9,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 )
 
 func TestAdminStrictJSON_KillSwitchTypoAndAliasSafety(t *testing.T) {
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Auth.MasterAdminKey = "sk-gw-master-strict-test-key"
 	repo := storage.NewMemoryRepository()
 	srv, err := New(cfg, repo, nil, nil)

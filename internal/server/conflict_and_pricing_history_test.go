@@ -9,14 +9,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 )
 
 func TestAdminMutations_DuplicateSlugsAndCatalogueRenameReturnConflict(t *testing.T) {
 	ctx := context.Background()
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Auth.MasterAdminKey = "sk-gw-master-conflict-test"
 	repo := storage.NewMemoryRepository()
 	srv, err := New(cfg, repo, nil, nil)
@@ -95,7 +94,7 @@ func TestAdminMutations_DuplicateSlugsAndCatalogueRenameReturnConflict(t *testin
 
 func TestCatalogueModel_ModalityPricingUpdateWritesVersionedHistory(t *testing.T) {
 	ctx := context.Background()
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Auth.MasterAdminKey = "sk-gw-master-modality-test"
 	repo := storage.NewMemoryRepository()
 	srv, err := New(cfg, repo, nil, nil)

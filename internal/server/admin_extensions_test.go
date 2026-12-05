@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/server"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
@@ -23,7 +22,7 @@ import (
 func TestAdminExtensions_NewReadAndSimulationEndpoints(t *testing.T) {
 	ctx := context.Background()
 	repo := storage.NewMemoryRepository()
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Auth.MasterAdminKey = "admin_master_secret"
 	cfg.Security.Network.OutboundSSRF.AllowPrivateNetworks = true
 	cfg.Security.Network.OutboundSSRF.AllowInsecureHTTP = true
@@ -255,7 +254,7 @@ func TestAdminExtensions_OpenAPISchemaPayloadAlignment(t *testing.T) {
 
 	ctx := context.Background()
 	repo := storage.NewMemoryRepository()
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Auth.MasterAdminKey = "admin_master_secret"
 	cfg.Security.Network.OutboundSSRF.AllowPrivateNetworks = true
 	cfg.Security.Network.OutboundSSRF.AllowInsecureHTTP = true
@@ -454,7 +453,7 @@ func TestAdminExtensions_OpenAPISchemaPayloadAlignment(t *testing.T) {
 func TestAdminModelGroupAndDeployment_CreateListAndValidation(t *testing.T) {
 	ctx := context.Background()
 	repo := storage.NewMemoryRepository()
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Auth.MasterAdminKey = "admin_master_secret"
 	gw, err := server.New(cfg, repo, nil, nil)
 	require.NoError(t, err)

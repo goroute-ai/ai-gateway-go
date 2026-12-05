@@ -8,14 +8,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/server"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 	"github.com/stretchr/testify/require"
 )
 
 func TestGuardrailKeywordBoundsRejectedOnAdminAndSimulator(t *testing.T) {
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Auth.MasterAdminKey = "admin_master_secret"
 	repo := storage.NewMemoryRepository()
 	gw, err := server.New(cfg, repo, nil, http.DefaultClient)

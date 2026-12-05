@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
@@ -96,9 +97,12 @@ func TestPrefixFreeRequestIDAndO1ReservationSum(t *testing.T) {
 
 func TestPerUserLimitsAndResetSpendCountersUserScope(t *testing.T) {
 	mr := miniredis.RunT(t)
+	fixedNow := time.Date(2026, 12, 5, 11, 22, 30, 0, time.UTC)
+	mr.SetTime(fixedNow)
 	redisFabric := storage.NewRedisFabric(mr.Addr(), "", 0)
-	t.Cleanup(func() { _ = redisFabric.Client().Close() })
+	t.Cleanup(func() { _ = redisFabric.Close() })
 	limiter := NewLimiter(redisFabric, 60, 300)
+	limiter.SetNowFunc(func() time.Time { return fixedNow })
 	ctx := context.Background()
 
 	id := &domain.IdentityContext{
@@ -148,9 +152,12 @@ func TestPerUserLimitsAndResetSpendCountersUserScope(t *testing.T) {
 
 func TestGlobalLimitsRollbackOrgAcquisitionOnFailure(t *testing.T) {
 	mr := miniredis.RunT(t)
+	fixedNow := time.Date(2026, 12, 5, 11, 22, 30, 0, time.UTC)
+	mr.SetTime(fixedNow)
 	redisFabric := storage.NewRedisFabric(mr.Addr(), "", 0)
-	t.Cleanup(func() { _ = redisFabric.Client().Close() })
+	t.Cleanup(func() { _ = redisFabric.Close() })
 	limiter := NewLimiter(redisFabric, 60, 300)
+	limiter.SetNowFunc(func() time.Time { return fixedNow })
 	limiter.SetGlobalLimits(1, 0, 0) // allow only 1 global RPM
 	ctx := context.Background()
 
@@ -400,7 +407,9 @@ func TestColdStartSpendHydrationPreventsOverspendAfterRedisFlush(t *testing.T) {
 }
 
 func TestSetFallbackToLocalOnOutageEnforcesQuotasInMemory(t *testing.T) {
+	fixedNow := time.Date(2026, 12, 5, 11, 22, 30, 0, time.UTC)
 	limiter := NewLimiter(nil, 60, 300)
+	limiter.SetNowFunc(func() time.Time { return fixedNow })
 	limiter.SetFallbackToLocalOnOutage(true)
 	ctx := context.Background()
 

@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 )
@@ -40,7 +39,7 @@ func TestBatchWorker_PanicIsolationMarksOnlyBatchFailed(t *testing.T) {
 		t.Fatalf("claim batch: %v %v", claimed, err)
 	}
 
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Server.FileStorageDir = dir
 	srv := &GatewayServer{cfg: cfg, repo: repo}
 	srv.batchPool = newBatchWorkerPool(srv)

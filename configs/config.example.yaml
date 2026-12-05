@@ -430,7 +430,7 @@ security:
   mcp_scoped_resource_policy: "deny_unless_wildcard" # "deny_unless_wildcard" (default) or "allow_server_scoped" (one-release rollback)
   strict_scim_roles: true            # Require org_admin/platform_admin role on SCIM virtual keys (false allows org-scoped service_account rollback)
   vault:
-    allow_legacy_aad_fallback: true  # One-release rolling-upgrade fallback for pre-AAD ciphertexts; set false after KEK rotation
+    allow_legacy_aad_fallback: false # Strict AAD-only default; set true temporarily only during rolling upgrades from pre-AAD ciphertexts until KEK rotation completes
   network:
     outbound_ssrf:
       # In production, private networks and insecure HTTP must be disabled

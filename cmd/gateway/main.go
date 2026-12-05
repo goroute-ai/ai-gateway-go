@@ -43,6 +43,7 @@ func run() int {
 	configPath := flag.String("config", "", "Path to YAML configuration file")
 	showVersion := flag.Bool("version", false, "Print version information and exit")
 	healthcheck := flag.Bool("healthcheck", false, "Probe local /readyz endpoint and exit")
+	validateConfig := flag.Bool("validate-config", false, "validate configuration and exit without connecting to backing services")
 	migrateOnly := flag.Bool("migrate-only", false, "run database migrations and exit")
 	skipMigrations := flag.Bool("skip-migrations", false, "skip startup database migrations even when storage.auto_migrate is enabled")
 	flag.Parse()
@@ -58,8 +59,11 @@ func run() int {
 
 	cfg, err := config.Load(*configPath)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "[ai-gateway] failed to load config: %v\n", err)
+		fmt.Fprintf(os.Stderr, "[ai-gateway] failed to load config: %s\n", logger.SanitizeError(err))
 		return 1
+	}
+	if *validateConfig {
+		return 0
 	}
 	if cfg.OTel.ServiceVersion == "" {
 		cfg.OTel.ServiceVersion = version
@@ -349,34 +353,14 @@ func storageRedisOptions(cfg *config.Config) (*redis.UniversalOptions, error) {
 		tlsConfig = built
 	}
 
-	if len(addrs) == 1 {
-		lower := strings.ToLower(strings.TrimSpace(addrs[0]))
-		if strings.HasPrefix(lower, "redis://") || strings.HasPrefix(lower, "rediss://") {
-			parsed, err := redis.ParseURL(addrs[0])
-			if err != nil {
-				return nil, fmt.Errorf("parse Redis URL: %w", err)
-			}
-			if tlsConfig != nil {
-				parsed.TLSConfig = tlsConfig
-			}
-			return &redis.UniversalOptions{
-				Addrs:      []string{parsed.Addr},
-				Username:   parsed.Username,
-				Password:   parsed.Password,
-				DB:         parsed.DB,
-				TLSConfig:  parsed.TLSConfig,
-				MasterName: cfg.Storage.RedisMasterName,
-			}, nil
-		}
-	}
-
-	return &redis.UniversalOptions{
-		Addrs:      addrs,
-		MasterName: cfg.Storage.RedisMasterName,
-		Password:   cfg.Storage.RedisPass,
-		DB:         cfg.Storage.RedisDB,
-		TLSConfig:  tlsConfig,
-	}, nil
+	return storage.BuildRedisUniversalOptions(
+		addrs,
+		cfg.Storage.RedisMasterName,
+		cfg.Storage.RedisPass,
+		cfg.Storage.RedisDB,
+		cfg.Storage.RedisTLS.Enabled,
+		tlsConfig,
+	)
 }
 
 // runMigrateCommand implements `gateway migrate [-config path] [-dry-run]`.
@@ -389,7 +373,7 @@ func runMigrateCommand(args []string) int {
 	}
 	cfg, err := config.Load(*configPath)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "[ai-gateway] failed to load config: %v\n", err)
+		fmt.Fprintf(os.Stderr, "[ai-gateway] failed to load config: %s\n", logger.SanitizeError(err))
 		return 1
 	}
 	l := logger.Init(logger.Config{

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"container/list"
 	"context"
+	"crypto/hkdf"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -11,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -18,7 +20,28 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-const maxMCPCacheMemEntries = 4096
+const (
+	maxMCPCacheMemEntries = 4096
+	mcpCacheHMACInfo      = "goroute/mcp-cache-hmac/v1"
+)
+
+// DeriveCacheKeySecret returns an explicit MCP cache HMAC secret when configured,
+// or derives a domain-separated 32-byte key from masterEncryptionKey via HKDF-SHA256
+// so the master KEK is never reused directly for cache-key HMACs.
+func DeriveCacheKeySecret(explicitSecret, masterEncryptionKey string) ([]byte, error) {
+	if trimmed := strings.TrimSpace(explicitSecret); trimmed != "" {
+		return []byte(trimmed), nil
+	}
+	seed := strings.TrimSpace(masterEncryptionKey)
+	if seed == "" {
+		return nil, nil
+	}
+	derived, err := hkdf.Key(sha256.New, []byte(seed), nil, mcpCacheHMACInfo, 32)
+	if err != nil {
+		return nil, fmt.Errorf("derive mcp cache hmac key: %w", err)
+	}
+	return derived, nil
+}
 
 // MCPCache provides high-performance length-prefixed HMAC caching for MCP operations.
 type MCPCache struct {

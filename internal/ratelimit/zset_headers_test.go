@@ -75,10 +75,13 @@ func TestZSETConcurrency_CrashSelfHealsUnderSteadyTraffic(t *testing.T) {
 
 func TestRateLimitHeaderMetadata_TightestAllowAndDeny(t *testing.T) {
 	mr := miniredis.RunT(t)
+	fixedNow := time.Date(2026, 12, 5, 11, 22, 30, 0, time.UTC)
+	mr.SetTime(fixedNow)
 	rf := storage.NewRedisFabric(mr.Addr(), "", 0)
-	t.Cleanup(func() { _ = rf.Client().Close() })
+	t.Cleanup(func() { _ = rf.Close() })
 
 	limiter := NewLimiter(rf, 60, 30)
+	limiter.SetNowFunc(func() time.Time { return fixedNow })
 	ctx := context.Background()
 
 	idCtx := &domain.IdentityContext{

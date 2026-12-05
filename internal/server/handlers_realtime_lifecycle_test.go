@@ -52,7 +52,7 @@ func TestRealtimeSendEvent_CancelsSessionOnWriteFailure(t *testing.T) {
 
 	canceled := make(chan struct{})
 	rs := &realtimeSession{
-		server:        &GatewayServer{cfg: config.Default()},
+		server:        &GatewayServer{cfg: defaultTestConfig()},
 		conn:          serverConn,
 		sessionCtx:    context.Background(),
 		sessionCancel: func() { close(canceled) },

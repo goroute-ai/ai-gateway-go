@@ -619,7 +619,7 @@ type CanonicalFile struct {
 	Purpose          string     `json:"purpose"`
 	Status           string     `json:"status"`
 	ContentSHA256    string     `json:"content_sha256,omitempty"`
-	StoragePath      string     `json:"storage_path,omitempty"`
+	StoragePath      string     `json:"-"`
 	UpstreamID       string     `json:"upstream_id,omitempty"`
 	UpstreamProvider string     `json:"upstream_provider,omitempty"`
 	ExpiresAt        *time.Time `json:"expires_at,omitempty"`

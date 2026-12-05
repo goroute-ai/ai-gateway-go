@@ -12,7 +12,6 @@ import (
 	"testing"
 
 	"github.com/alicebob/miniredis/v2"
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 )
@@ -31,7 +30,7 @@ func setupStreamingGuardrailHarness(t *testing.T, pol map[string]any, upstreamHa
 	upstream := httptest.NewServer(upstreamHandler)
 	t.Cleanup(upstream.Close)
 
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	redisServer := miniredis.RunT(t)
 	cfg.Auth.MasterAdminKey = "sk-gw-master-admin-stream-cov"
 	cfg.Security.Network.OutboundSSRF.AllowPrivateNetworks = true

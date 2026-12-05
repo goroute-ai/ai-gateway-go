@@ -5,14 +5,13 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 func TestEnforceRoutingHintPolicies_PriorityFloorAndHeaders(t *testing.T) {
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Router.AllowStrategyOverride = false
 	srv := &GatewayServer{cfg: cfg}
 

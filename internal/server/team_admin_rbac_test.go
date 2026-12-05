@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/server"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
@@ -58,7 +57,7 @@ func TestTeamAdminControlPlaneRBAC_IsolationAndScopedOperations(t *testing.T) {
 	}))
 
 	idp := newServerTestOIDCIssuer(t)
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Security.Network.OutboundSSRF.AllowLoopbackHTTP = true
 	cfg.Auth.MasterAdminKey = "sk-gw-master-team-admin-test"
 	cfg.Auth.OIDCJWKSURL = idp.JWKSURL()
@@ -395,7 +394,7 @@ func TestAdminAccessGroupRules_CRUDAndDynamicModelGrant(t *testing.T) {
 	}))
 
 	idp := newServerTestOIDCIssuer(t)
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Security.Network.OutboundSSRF.AllowLoopbackHTTP = true
 	cfg.Auth.MasterAdminKey = "sk-gw-master-access-rules-test"
 	cfg.Auth.EnableDataPlaneJWT = true

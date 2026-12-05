@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/server"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
@@ -23,7 +22,7 @@ import (
 func TestHandlers_FilesAndBatches(t *testing.T) {
 	ctx := context.Background()
 	repo := storage.NewMemoryRepository()
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Auth.MasterAdminKey = "admin_secret_key"
 	cfg.Security.Network.OutboundSSRF.AllowPrivateNetworks = true
 	cfg.Security.Network.OutboundSSRF.AllowInsecureHTTP = true
@@ -263,11 +262,17 @@ func TestHandlers_FilesAndBatches(t *testing.T) {
 		handler.ServeHTTP(rec, req)
 
 		require.Equal(t, http.StatusCreated, rec.Code)
+		assert.NotContains(t, rec.Body.String(), "storage_path", "internal storage_path must never be exposed in API responses")
 		var dupFile domain.CanonicalFile
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &dupFile))
 		assert.NotEqual(t, uploadedFile.ID, dupFile.ID)
 		assert.Equal(t, uploadedFile.ContentSHA256, dupFile.ContentSHA256)
-		assert.NotEqual(t, uploadedFile.StoragePath, dupFile.StoragePath)
+		assert.Empty(t, dupFile.StoragePath)
+		storedOrig, err := repo.GetFile(ctx, org.ID, uploadedFile.ID)
+		require.NoError(t, err)
+		storedDup, err := repo.GetFile(ctx, org.ID, dupFile.ID)
+		require.NoError(t, err)
+		assert.NotEqual(t, storedOrig.StoragePath, storedDup.StoragePath)
 	})
 
 	// 7. Test POST /v1/batches/{batch_id}/cancel on an already-terminal batch

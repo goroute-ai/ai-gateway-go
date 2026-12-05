@@ -210,7 +210,7 @@ func TestE2E_Routing_LiveClusterMultiPodRoutingAndCircuitBreaker(t *testing.T) {
 	ts1, ts2, node1, node2, pgRepo, redisFabric, cleanup := setupDualNodeCluster(t)
 	defer cleanup()
 
-	affCfg := config.Default().Router
+	affCfg := defaultE2ETestConfig().Router
 	affCfg.SessionAffinityTTL = 5 * time.Minute
 	affCfg.SessionAffinityRepinOnFailover = true
 	node1.Reliability().SetAffinityStore(router.NewAffinityStoreFromRouterConfig(redisFabric, affCfg))
@@ -375,7 +375,7 @@ func TestE2E_Routing_MultiPodCircuitBreakerAndAffinity(t *testing.T) {
 	defer workerCancel()
 
 	for i := 0; i < 2; i++ {
-		cfg := config.Default()
+		cfg := defaultE2ETestConfig()
 		cfg.Logging.Level = "error"
 		cfg.Auth.MasterAdminKey = "sk-gw-v120-admin"
 		cfg.Auth.MasterEncryptionKey = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -576,7 +576,7 @@ func TestE2E_Routing_PriorityTiersAndSpecializedFallbacks(t *testing.T) {
 	}))
 	defer longCtxSrv.Close()
 
-	cfg := config.Default()
+	cfg := defaultE2ETestConfig()
 	cfg.Logging.Level = "error"
 	cfg.Auth.MasterAdminKey = "sk-gw-tier-admin"
 	cfg.Auth.MasterEncryptionKey = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -775,7 +775,7 @@ func TestE2E_Routing_AdaptiveBanditMultiPod(t *testing.T) {
 	reg := adapter.NewRegistry()
 	reg.Register(adp)
 
-	rCfg := config.Default().Router
+	rCfg := defaultE2ETestConfig().Router
 	rCfg.PreRouterMode = router.PreRouterModeAdaptive
 	rCfg.DefaultMaxRetries = 0
 	rCfg.Bandit = config.BanditConfig{

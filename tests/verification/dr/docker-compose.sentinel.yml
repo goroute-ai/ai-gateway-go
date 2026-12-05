@@ -154,7 +154,7 @@ services:
       GATEWAY_RATE_LIMIT_ENABLED: "true"
       GATEWAY_RATE_LIMIT_FALLBACK_TO_LOCAL_ON_OUTAGE: "false"
       GATEWAY_MASTER_ADMIN_KEY: "sk-gw-sentinel-dr-admin-key-2026"
-      GATEWAY_MASTER_ENCRYPTION_KEY: "${DR_TEST_MASTER_KEK:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}"
+      GATEWAY_MASTER_ENCRYPTION_KEY: "${DR_TEST_MASTER_KEK:-abababababababababababababababababababababababababababababababab}"
       GATEWAY_SESSION_SECRET: "sentinel-dr-session-secret-0123456789abcdef0123456789abcdef"
     depends_on:
       - sentinel-1

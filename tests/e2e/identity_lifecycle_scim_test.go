@@ -37,7 +37,7 @@ func TestE2E_Identity_ScheduledRotationStagedDeliveryGraceAndPresets(t *testing.
 		{"queryString", "https://vault.internal.example/hooks/rotate?x=1", "tok"},
 		{"missingToken", "https://vault.internal.example/hooks/rotate", ""},
 	} {
-		badCfg := config.Default()
+		badCfg := defaultE2ETestConfig()
 		badCfg.Server.Environment = "test"
 		badCfg.Discovery.Enabled = false
 		badCfg.Auth.KeyRotationDeliveryURL = tc.url

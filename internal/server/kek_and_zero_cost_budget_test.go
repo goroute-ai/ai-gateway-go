@@ -11,7 +11,6 @@ import (
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 )
@@ -25,7 +24,7 @@ func TestRotateKEK_FailsClosedWhenRedisUnavailable(t *testing.T) {
 	rf := storage.NewRedisFabric(mr.Addr(), "", 0)
 	defer func() { _ = rf.Client().Close() }()
 
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Auth.MasterAdminKey = "sk-gw-master-kek-test"
 	cfg.Auth.MasterEncryptionKey = k1
 	cfg.Auth.PreviousMasterEncryptionKeys = []string{k2}
@@ -99,7 +98,7 @@ func TestBudgetAdmission_ExhaustedKeyAllowsAttestedZeroCostAndFallback(t *testin
 	runCase := func(t *testing.T, admissionMode string) {
 		t.Helper()
 		ctx := context.Background()
-		cfg := config.Default()
+		cfg := defaultTestConfig()
 		cfg.Auth.MasterAdminKey = "sk-gw-master-zero-budget-test"
 		cfg.FinOps.AttestedZeroCostAdmission = admissionMode
 		mr := miniredis.RunT(t)
@@ -239,7 +238,7 @@ func TestBudgetAdmission_ExhaustedKeyAllowsAttestedZeroCostAndFallback(t *testin
 
 func TestAdminOptionalJSON_KeyRotateAndCacheInvalidateStrictDecode(t *testing.T) {
 	ctx := context.Background()
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Auth.MasterAdminKey = "sk-gw-master-opt-decode-test"
 	repo := storage.NewMemoryRepository()
 	srv, err := New(cfg, repo, nil, nil)

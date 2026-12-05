@@ -1,6 +1,7 @@
 package config_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/goroute-ai/ai-gateway-go/internal/config"
@@ -31,6 +32,54 @@ func TestProductionRedisRequiresTLS(t *testing.T) {
 	cfg.Storage.AllowInsecureRedisTLS = true
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("expected storage.allow_insecure_redis_tls to permit plaintext Redis: %v", err)
+	}
+}
+
+func TestProductionDedicatedCacheRedisRequiresTLS(t *testing.T) {
+	cfg := productionConfig(t)
+	cfg.Cache.Enabled = true
+	cfg.Cache.Type = config.CacheTypeRedis
+	cfg.Cache.RedisAddr = "cache-redis.internal:6379"
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected plaintext dedicated cache Redis address to be rejected in production")
+	}
+
+	cfg = productionConfig(t)
+	cfg.Cache.Enabled = true
+	cfg.Cache.Type = config.CacheTypeRedis
+	cfg.Cache.RedisAddr = "redis://default:cache-secret-pw@cache-redis.internal:6379/0"
+	err := cfg.Validate()
+	if err == nil {
+		t.Fatal("expected plaintext redis:// dedicated cache address to be rejected in production")
+	}
+	if strings.Contains(err.Error(), "cache-secret-pw") {
+		t.Fatalf("cache Redis validation error leaked credentials: %v", err)
+	}
+
+	cfg = productionConfig(t)
+	cfg.Cache.Enabled = true
+	cfg.Cache.Type = config.CacheTypeRedis
+	cfg.Cache.RedisAddr = "rediss://cache-redis.internal:6379"
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("expected rediss:// dedicated cache Redis to satisfy production TLS: %v", err)
+	}
+
+	cfg = productionConfig(t)
+	cfg.Cache.Enabled = true
+	cfg.Cache.Type = config.CacheTypeRedis
+	cfg.Cache.RedisAddr = "cache-redis.internal:6379"
+	cfg.Cache.RedisTLS = true
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("expected cache.redis_tls=true to satisfy production TLS: %v", err)
+	}
+
+	cfg = productionConfig(t)
+	cfg.Cache.Enabled = true
+	cfg.Cache.Type = config.CacheTypeRedis
+	cfg.Cache.RedisAddr = "cache-redis.internal:6379"
+	cfg.Cache.AllowInsecureRedisTLS = true
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("expected cache.allow_insecure_redis_tls=true opt-out to succeed: %v", err)
 	}
 }
 

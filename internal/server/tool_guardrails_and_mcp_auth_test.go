@@ -11,7 +11,6 @@ import (
 	"testing"
 
 	"github.com/alicebob/miniredis/v2"
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 )
@@ -40,7 +39,7 @@ func doAdminTestJSON(t *testing.T, ts *httptest.Server, method, path, adminKey s
 
 func TestAdminGuardrailsRejectsPromptInjectionRedactAction(t *testing.T) {
 	ctx := context.Background()
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	redisSrv := miniredis.RunT(t)
 	cfg.Auth.MasterAdminKey = "sk-gw-master-admin-gr-redact-test"
 	repo := storage.NewMemoryRepository()
@@ -82,7 +81,7 @@ func TestAdminGuardrailsRejectsPromptInjectionRedactAction(t *testing.T) {
 
 func TestAdminMCPServer_StaticAuthValidationOnCreateAndUpdate(t *testing.T) {
 	ctx := context.Background()
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	redisSrv := miniredis.RunT(t)
 	cfg.Auth.MasterAdminKey = "sk-gw-master-admin-mcp-static-test"
 	cfg.Security.Network.OutboundSSRF.AllowPrivateNetworks = true

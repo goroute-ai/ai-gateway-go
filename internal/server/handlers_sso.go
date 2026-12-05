@@ -192,17 +192,24 @@ func (s *GatewayServer) requestBaseURL(r *http.Request) string {
 	if r == nil {
 		return ""
 	}
-	scheme := "http"
-	if r.TLS != nil {
-		scheme = "https"
-	} else if isFromTrustedProxy(r.Context()) && strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https") {
-		scheme = "https"
-	}
-	host := strings.TrimSpace(r.Host)
-	if host == "" || strings.ContainsAny(host, " \t\r\n/@\\?#") {
+	parsedHost, err := parseStrictHostHeader(r.Host)
+	if err != nil {
 		return ""
 	}
-	return scheme + "://" + host
+	scheme := schemeHTTP
+	if r.TLS != nil {
+		scheme = schemeHTTPS
+	} else if isFromTrustedProxy(r.Context()) && strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), schemeHTTPS) {
+		scheme = schemeHTTPS
+	}
+	if s != nil && s.cfg != nil && len(s.cfg.Server.AllowedHosts) > 0 {
+		if !hostMatchesAllowlist(parsedHost, scheme, s.cfg.Server.AllowedHosts) {
+			return ""
+		}
+	} else if s != nil && s.cfg != nil && s.cfg.IsNonDevEnvironment() {
+		return ""
+	}
+	return scheme + "://" + strings.ToLower(strings.TrimSpace(r.Host))
 }
 
 func acceptsJSONResponse(r *http.Request) bool {
@@ -983,6 +990,17 @@ func (s *GatewayServer) handleAuthCLIStart(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
+	baseURL := s.requestBaseURL(r)
+	if baseURL == "" {
+		domain.WriteHTTPError(w, &domain.GatewayError{
+			StatusCode: http.StatusServiceUnavailable,
+			Type:       domain.ErrorTypeServer,
+			Code:       "origin_unconfigured",
+			Message:    "Configure server.public_base_url or server.allowed_hosts to enable CLI login verification URLs",
+		})
+		return
+	}
+
 	sess, err := s.cliLoginStore.Start(r.Context(), providerID)
 	if err != nil {
 		domain.WriteHTTPError(w, err)
@@ -990,7 +1008,7 @@ func (s *GatewayServer) handleAuthCLIStart(w http.ResponseWriter, r *http.Reques
 	}
 
 	// Omit user_code from verification_url so the user must deliberately confirm the terminal-displayed code.
-	verificationURL := s.requestBaseURL(r) + "/ui/cli?login_id=" + url.QueryEscape(sess.LoginID)
+	verificationURL := baseURL + "/ui/cli?login_id=" + url.QueryEscape(sess.LoginID)
 	if sess.Provider != "" {
 		verificationURL += "&provider=" + url.QueryEscape(sess.Provider)
 	}

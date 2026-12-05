@@ -1,3 +1,6 @@
+{{- if and (eq (toString (index .Values.env "GATEWAY_BATCH_DURABLE_WORKERS")) "true") (not .Values.filesStorage.enabled) (ne (toString (index .Values.env "GATEWAY_BATCH_ALLOW_LOCAL_STORAGE_MULTI_REPLICA")) "true") }}
+{{- fail "env.GATEWAY_BATCH_DURABLE_WORKERS=\"true\" requires filesStorage.enabled=true (shared RWX PVC) or explicit opt-out env.GATEWAY_BATCH_ALLOW_LOCAL_STORAGE_MULTI_REPLICA=\"true\"" }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -73,6 +76,20 @@ spec:
             - name: GATEWAY_FILE_STORAGE_DIR
               value: {{ .Values.filesStorage.mountPath | default "/var/lib/goroute/files" | quote }}
             {{- end }}
+            {{- if .Values.redisTLS.enabled }}
+            - name: GATEWAY_STORAGE_REDIS_TLS_ENABLED
+              value: "true"
+            {{- if .Values.redisTLS.caFile }}
+            - name: GATEWAY_STORAGE_REDIS_TLS_CA_FILE
+              value: "{{ .Values.redisTLS.mountPath | default "/etc/goroute/redis-tls" }}/{{ .Values.redisTLS.caFile }}"
+            {{- end }}
+            {{- if and .Values.redisTLS.certFile .Values.redisTLS.keyFile }}
+            - name: GATEWAY_STORAGE_REDIS_TLS_CERT_FILE
+              value: "{{ .Values.redisTLS.mountPath | default "/etc/goroute/redis-tls" }}/{{ .Values.redisTLS.certFile }}"
+            - name: GATEWAY_STORAGE_REDIS_TLS_KEY_FILE
+              value: "{{ .Values.redisTLS.mountPath | default "/etc/goroute/redis-tls" }}/{{ .Values.redisTLS.keyFile }}"
+            {{- end }}
+            {{- end }}
           envFrom:
             - secretRef:
                 name: {{ include "goroute.secretName" . }}
@@ -99,6 +116,11 @@ spec:
               mountPath: {{ .Values.grpcTLS.mountPath | default "/etc/goroute/grpc-tls" }}
               readOnly: true
             {{- end }}
+            {{- if .Values.redisTLS.enabled }}
+            - name: redis-tls
+              mountPath: {{ .Values.redisTLS.mountPath | default "/etc/goroute/redis-tls" }}
+              readOnly: true
+            {{- end }}
       volumes:
         - name: tmp
           emptyDir: {}
@@ -116,6 +138,11 @@ spec:
         - name: grpc-tls
           secret:
             secretName: {{ required "grpcTLS.secretName is required when grpcTLS.enabled=true" .Values.grpcTLS.secretName }}
+        {{- end }}
+        {{- if .Values.redisTLS.enabled }}
+        - name: redis-tls
+          secret:
+            secretName: {{ required "redisTLS.secretName is required when redisTLS.enabled=true" .Values.redisTLS.secretName }}
         {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:

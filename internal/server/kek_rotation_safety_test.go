@@ -13,7 +13,6 @@ import (
 	"github.com/alicebob/miniredis/v2"
 	"github.com/goroute-ai/ai-gateway-go/internal/a2a"
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 )
@@ -200,9 +199,10 @@ func TestRotateKEK_RewrapsAllEightTablesAndPersistsAuthoritativeState(t *testing
 	oldKey := strings.Repeat("5e", 32)
 	newKey := strings.Repeat("6f", 32)
 
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Auth.MasterAdminKey = "sk-gw-master-admin-kek-8table-test"
 	cfg.Auth.MasterEncryptionKey = oldKey
+	cfg.Security.Vault.AllowLegacyAADFallback = new(true)
 	mr := miniredis.RunT(t)
 	rf := storage.NewRedisFabric(mr.Addr(), "", 0)
 	defer rf.Client().Close()
@@ -285,7 +285,7 @@ func TestRotateKEK_FailsBeforePromoteKEKWhenKEKStatePersistenceFails(t *testing.
 	oldKey := strings.Repeat("7a", 32)
 	newKey := strings.Repeat("8b", 32)
 
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Auth.MasterAdminKey = "sk-gw-master-admin-kek-state-fail"
 	cfg.Auth.MasterEncryptionKey = oldKey
 	mr := miniredis.RunT(t)

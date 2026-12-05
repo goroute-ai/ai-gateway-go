@@ -10,7 +10,7 @@ import (
 
 func TestKeyRotationDelivery_RejectsInsecureOrIncompleteConfig(t *testing.T) {
 	baseCfg := func() *config.Config {
-		c := config.Default()
+		c := defaultTestConfig()
 		c.Server.Environment = "test"
 		c.Discovery.Enabled = false
 		return c

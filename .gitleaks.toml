@@ -21,11 +21,8 @@ paths = [
   '''^\.tmp/''',
 ]
 regexes = [
-  '''sk-gw-master-admin-default-key-change-me''',
-  '''0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef''',
   '''fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210''',
   '''gateway-jwt-hmac-secret-change-me''',
-  '''\$\{GATEWAY_MASTER_ENCRYPTION_KEY:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\}''',
   '''gpt-3\.5-turbo-instruct''',
   '''idNew1\.KeyRPMLimit''',
   '''incoming-oidc-hs256-secret-32-bytes''',
@@ -33,6 +30,40 @@ regexes = [
   '''imdsV2SecretKey''',
   '''test-hs256-secret-for-fail-closed''',
   '''IQoJb3JpZ2luX2VjECoaCXVzLWVhc3QtMSJG''',
+]
+
+[[allowlists]]
+description = "Retired default bootstrap keys permitted strictly inside unit/security negative tests"
+condition = "AND"
+paths = [
+  '''_test\.go$''',
+  '''^tests/deployment/compose_security_test\.sh$''',
+]
+regexes = [
+  '''sk-gw-master-admin-default-key-change-me''',
+  '''0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef''',
+]
+
+[[allowlists]]
+description = "Retired default bootstrap keys in historical commits (never live credentials)"
+condition = "AND"
+commits = [
+  "1283ea189b72e59bb284443518c3377e9f61345a",
+  "1e35babb269642d60c1dfe67f72dc5145b1111ee",
+  "22fc8a2af2c8e523920e53c69c6f57e68cd29d18",
+  "30f0daad728498b97a901b20205619a89fa373db",
+  "32d796c68a91876c12ab5ee2b379348cd68e3023",
+  "3f5f139064ed093e104d4eb9ab98c2ffdbb3b525",
+  "459177d4010d2f04a8282c865aba21f985eb3a0e",
+  "67b24454bb3762cce9b4a91fdb67b85098cdd690",
+  "7d1254a49232dd28bb3ca9e0678333f679c553a5",
+  "93cdad0687d1519a9f6580a55f833a77aac4b657",
+  "b310f411d72809f292520fb6a9c5072b61772f32",
+  "cbb6f02d55c4d5b2fc9b83ba9bc9de07ee919bf3",
+]
+regexes = [
+  '''sk-gw-master-admin-default-key-change-me''',
+  '''0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef''',
 ]
 
 [[allowlists]]
@@ -57,4 +88,23 @@ regexes = [
   '''goroute-ci-(mint|es256|eddsa)-secret-2026''',
   '''obs-prod-(otel-collector-token|siem-hmac-secret|redis-pass|pg-password)-2026''',
   '''sk-gw-obs-(prod|neg-test)-master''',
+]
+
+[[allowlists]]
+description = "Reviewed historical synthetic test fixtures in git history (never live credentials)"
+condition = "AND"
+commits = [
+  "f466a7b9322215b014d45f80749337ce5eb31c6c",
+  "c5080c6476e005e2571ba0ef362b3514773ea11c",
+  "b760a5373cb37cf00dd62dbc7f01cc1a169ff3b7",
+  "2d596687597c0a6b64ea9db8a507dd9e5d3fe4c1",
+  "8ff321afd32e2bca1b375a49ad22a7b4c3e73e82",
+  "f79881afb49ef74a9bb6806bb403913856bebfd8",
+]
+paths = [
+  '''^internal/config/strict_config_test\.go$''',
+  '''^internal/adapter/openai/audit_m16_test\.go$''',
+  '''^internal/adapter/groq/audit_m15_test\.go$''',
+  '''^internal/server/governance_hardening_test\.go$''',
+  '''^internal/logger/hardening_test\.go$''',
 ]

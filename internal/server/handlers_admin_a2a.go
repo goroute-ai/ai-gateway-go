@@ -199,12 +199,7 @@ func (s *GatewayServer) handleAdminCreateA2AAgent(w http.ResponseWriter, r *http
 	if input.AuthSecret != "" {
 		cipher, dek, err := s.vault.EncryptStringWithAAD(strings.TrimSpace(input.AuthSecret), auth.BuildVaultAAD("a2a_agents", "encrypted_auth_secret", agent.OrgID, agent.ID))
 		if err != nil {
-			domain.WriteHTTPError(w, &domain.GatewayError{
-				StatusCode: http.StatusInternalServerError,
-				Type:       domain.ErrorTypeServer,
-				Code:       "encryption_error",
-				Message:    err.Error(),
-			})
+			writeInternalServerError(w, r, "encryption_error", "Failed to encrypt A2A agent auth secret", err)
 			return
 		}
 		agent.EncryptedAuthSecret = cipher
@@ -249,12 +244,7 @@ func (s *GatewayServer) handleAdminListA2AAgents(w http.ResponseWriter, r *http.
 
 	agents, err := s.repo.ListA2AAgents(r.Context(), orgID)
 	if err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
-			StatusCode: http.StatusInternalServerError,
-			Type:       domain.ErrorTypeServer,
-			Code:       "storage_error",
-			Message:    err.Error(),
-		})
+		writeInternalServerError(w, r, "storage_error", "Failed to list A2A agents", err)
 		return
 	}
 
@@ -337,12 +327,7 @@ func (s *GatewayServer) handleAdminSetA2AKillSwitch(w http.ResponseWriter, r *ht
 
 	before := *agent
 	if err := s.repo.SetA2AAgentKillSwitch(r.Context(), agentID, killed); err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
-			StatusCode: http.StatusInternalServerError,
-			Type:       domain.ErrorTypeServer,
-			Code:       "storage_error",
-			Message:    err.Error(),
-		})
+		writeInternalServerError(w, r, "storage_error", "Failed to update A2A agent kill switch", err)
 		return
 	}
 	after := before
@@ -415,12 +400,7 @@ func (s *GatewayServer) handleAdminSetA2APushConfig(w http.ResponseWriter, r *ht
 	if trimmedToken := strings.TrimSpace(input.AuthToken); trimmedToken != "" {
 		cipher, dek, err := s.vault.EncryptStringWithAAD(trimmedToken, a2a.PushNotificationAuthAAD(input.TaskID))
 		if err != nil {
-			domain.WriteHTTPError(w, &domain.GatewayError{
-				StatusCode: http.StatusInternalServerError,
-				Type:       domain.ErrorTypeServer,
-				Code:       "vault_encryption_error",
-				Message:    err.Error(),
-			})
+			writeInternalServerError(w, r, "vault_encryption_error", "Failed to encrypt A2A push notification auth token", err)
 			return
 		}
 		encryptedAuthToken = "vault:" + cipher + ":" + dek
@@ -435,12 +415,7 @@ func (s *GatewayServer) handleAdminSetA2APushConfig(w http.ResponseWriter, r *ht
 	}
 
 	if err := s.repo.SetA2APushNotificationConfig(r.Context(), cfg); err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
-			StatusCode: http.StatusInternalServerError,
-			Type:       domain.ErrorTypeServer,
-			Code:       "storage_error",
-			Message:    err.Error(),
-		})
+		writeInternalServerError(w, r, "storage_error", "Failed to store A2A push notification config", err)
 		return
 	}
 

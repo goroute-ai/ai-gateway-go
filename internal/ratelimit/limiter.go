@@ -861,7 +861,7 @@ func (l *Limiter) acquireInternalWithSettlementID(ctx context.Context, idCtx *do
 						return l.checkGlobalScript.Run(rCtx, rdb, gKeys, gRPM, gTPM, gConc, estimatedTokens, l.windowSec*2, l.concTTLSec, slotID, operationID).Slice()
 					})
 					if gErr != nil {
-						rollbackOrg()
+						_ = rollbackOrg()
 						if fallbackLocal {
 							return l.acquireLocal(idCtx, estimatedTokens, reserveMicros, slotID, nowMin, gRPM, gTPM, gConc)
 						}
@@ -880,7 +880,7 @@ func (l *Limiter) acquireInternalWithSettlementID(ctx context.Context, idCtx *do
 						}
 						meta = MergeRateLimitMetadata(meta, parseLuaAllowMeta(gSlice))
 					} else {
-						rollbackOrg()
+						_ = rollbackOrg()
 						if fallbackLocal {
 							return l.acquireLocal(idCtx, estimatedTokens, reserveMicros, slotID, nowMin, gRPM, gTPM, gConc)
 						}
@@ -891,7 +891,7 @@ func (l *Limiter) acquireInternalWithSettlementID(ctx context.Context, idCtx *do
 				var settledOrRolledBack sync.Once
 				rollbackAll := func() {
 					settledOrRolledBack.Do(func() {
-						rollbackOrg()
+						_ = rollbackOrg()
 						if hasGlobal {
 							_, _ = l.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
 								rCtx, cancel := l.withRedisTimeout(context.Background())

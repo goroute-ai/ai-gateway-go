@@ -11,7 +11,6 @@ import (
 	"testing"
 
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 )
@@ -50,7 +49,7 @@ func newMultipartFileRequest(t *testing.T, fieldContent []byte, chunked bool) *h
 func TestHandleUploadFile_OrgStorageQuota(t *testing.T) {
 	t.Setenv("GOROUTE_FILES_DIR", t.TempDir())
 	repo := storage.NewMemoryRepository()
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Server.MaxFileStorageBytesPerOrg = 450
 	cfg.Server.MaxConcurrentFileUploads = 2
 
@@ -100,7 +99,7 @@ func TestHandleUploadFile_OrgStorageQuota(t *testing.T) {
 func TestHandleUploadFile_ConcurrencyLimit(t *testing.T) {
 	t.Setenv("GOROUTE_FILES_DIR", t.TempDir())
 	repo := storage.NewMemoryRepository()
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Server.MaxConcurrentFileUploads = 1
 
 	srv, err := New(cfg, repo, nil, nil)

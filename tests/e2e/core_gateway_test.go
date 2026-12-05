@@ -17,7 +17,6 @@ import (
 
 	"github.com/goroute-ai/ai-gateway-go/internal/a2a"
 	"github.com/goroute-ai/ai-gateway-go/internal/a2a/pb"
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/server"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
@@ -67,7 +66,7 @@ func setupLiveGateway(t *testing.T) (*httptest.Server, *server.GatewayServer, *s
 	}
 
 	// 3. Configuration with Permissive Network for Loopback/Local Containers
-	cfg := config.Default()
+	cfg := defaultE2ETestConfig()
 	cfg.Server.Environment = "test"
 	cfg.Auth.MasterAdminKey = "sk-gw-master-admin-live-e2e-key"
 	cfg.Auth.MasterEncryptionKey = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"

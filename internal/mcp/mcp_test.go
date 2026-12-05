@@ -375,7 +375,7 @@ func TestMCPHubDispatch(t *testing.T) {
 	defer mockUpstream.Close()
 
 	// Seed MCPServer
-	staticCipher, staticDEK, encErr := vault.EncryptString("test-mcp-static-token")
+	staticCipher, staticDEK, encErr := vault.EncryptStringWithAAD("test-mcp-static-token", auth.BuildVaultAAD("mcp_servers", "encrypted_auth_secret", "org_test", "mcp_srv_1"))
 	require.NoError(t, encErr)
 	srv := &domain.MCPServer{
 		ID:                  "mcp_srv_1",

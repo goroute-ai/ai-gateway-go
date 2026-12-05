@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/goroute-ai/ai-gateway-go/internal/auth"
 	"github.com/goroute-ai/ai-gateway-go/internal/auth/upstream"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/observability"
@@ -150,6 +151,7 @@ type TransportDispatcher struct {
 	adapter2024           *HTTPSSEServer2024Transport
 	transportOpenAPI      *OpenAPITransport
 	transportStdio        *StdioTransport
+	vault                 *auth.Vault
 	allowStdio            bool
 	enableStateful2025    bool
 	defaultRequestTimeout time.Duration
@@ -192,9 +194,22 @@ func (d *TransportDispatcher) SetDefaultTimeout(timeout time.Duration) {
 	}
 }
 
+// SetVault attaches the Vault instance used by transports that decrypt server-side
+// static headers directly (such as StdioTransport).
+func (d *TransportDispatcher) SetVault(v *auth.Vault) {
+	if d == nil {
+		return
+	}
+	d.vault = v
+	if d.transportStdio != nil {
+		d.transportStdio.SetVault(v)
+	}
+}
+
 // SetStdioPolicy updates the stdio subprocess security policy on the dispatcher.
 func (d *TransportDispatcher) SetStdioPolicy(policy StdioSecurityPolicy) {
 	d.transportStdio = NewStdioTransport(policy)
+	d.transportStdio.SetVault(d.vault)
 }
 
 // Dispatch executes the round-trip through the upstream server's configured MCP specification driver.

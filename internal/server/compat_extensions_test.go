@@ -12,7 +12,6 @@ import (
 
 	"github.com/goroute-ai/ai-gateway-go/internal/adapter"
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/finops"
 	"github.com/goroute-ai/ai-gateway-go/internal/guardrails"
@@ -319,7 +318,7 @@ func executeResponsesStream(t *testing.T, streamAdapter adapter.ProviderAdapter)
 
 	reg := adapter.NewRegistry()
 	reg.Register(streamAdapter)
-	rCfg := config.Default().Router
+	rCfg := defaultTestConfig().Router
 	rCfg.BaseRetryDelay = time.Millisecond
 	rCfg.MaxRetryDelay = 5 * time.Millisecond
 	rm := router.NewReliabilityManager(repo, reg, router.NewIntelligentRouter(repo, rCfg), router.NewLoadBalancer(), vault, rbac, nil, rCfg)

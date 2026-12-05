@@ -47,7 +47,7 @@ func TestDeclarativeModelListBootstrapAndDynamicRouting(t *testing.T) {
 	t.Setenv("TEST_BOOT_ANTHROPIC_KEY", "sk-ant-DeclarativeBootKey")
 
 	// 3. Configure Gateway purely via declarative `ModelList` (ZERO /admin/v1/* calls!)
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Auth.MasterAdminKey = "sk-gw-master-declarative-key"
 	cfg.Auth.DefaultVirtualKey = "sk-gw-bootstrap-default-key"
 	cfg.Security.Network.OutboundSSRF.AllowPrivateNetworks = true
@@ -125,7 +125,7 @@ func TestDeclarativeModelListBootstrapAndDynamicRouting(t *testing.T) {
 }
 
 func TestObservabilityMetricsRequiresAdminCredentialAndLegacyMetricsRemoved(t *testing.T) {
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Auth.MasterAdminKey = "sk-gw-metrics-test-master"
 	gateway, err := server.New(cfg, storage.NewMemoryRepository(), nil, nil)
 	if err != nil {
@@ -170,7 +170,7 @@ func TestBootstrapWiresRoutingFoundationFields(t *testing.T) {
 	ctx := context.Background()
 	repo := storage.NewMemoryRepository()
 
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Auth.MasterAdminKey = "sk-gw-bootstrap-foundation-master"
 	cfg.ModelList = []config.ModelListEntry{
 		{

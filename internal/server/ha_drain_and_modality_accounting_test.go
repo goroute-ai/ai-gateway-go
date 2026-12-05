@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 )
@@ -32,7 +31,7 @@ func TestBatches_AttestedZeroCostAdmissionUnderExhaustedBudget(t *testing.T) {
 	defer mockUp.Close()
 
 	tmpDir := t.TempDir()
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Server.Environment = "development"
 	cfg.Server.FileStorageDir = tmpDir
 	cfg.Auth.MasterAdminKey = "admin-secret-batch-zero"
@@ -226,7 +225,7 @@ func TestAudioSpend_RecordsCanonicalResolvedModel(t *testing.T) {
 	}))
 	defer mockOAI.Close()
 
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Server.Environment = "development"
 	cfg.Auth.MasterAdminKey = "admin-secret-audio-spend"
 	cfg.Security.Network.OutboundSSRF.AllowLoopbackHTTP = true
@@ -372,7 +371,7 @@ func TestAudioSpend_RecordsCanonicalResolvedModel(t *testing.T) {
 }
 
 func TestReadyz_ReturnsServiceUnavailableWhileDraining(t *testing.T) {
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	srv, err := New(cfg, storage.NewMemoryRepository(), nil, nil)
 	if err != nil {
 		t.Fatalf("server.New: %v", err)
@@ -408,7 +407,7 @@ func TestFileStorageDir_ConfigAndEnvPrecedence(t *testing.T) {
 	t.Setenv("GATEWAY_FILE_STORAGE_DIR", envDir)
 	t.Setenv("GOROUTE_FILES_DIR", legacyDir)
 
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Server.FileStorageDir = cfgDir
 	srv := &GatewayServer{cfg: cfg}
 	if got := srv.fileStorageDir(); got != cfgDir {

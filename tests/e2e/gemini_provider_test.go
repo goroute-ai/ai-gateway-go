@@ -284,7 +284,7 @@ func TestLiveGeminiEndToEnd_ViaGateway(t *testing.T) {
 		t.Skip("GATEWAY_TEST_GEMINI_API_KEY / GEMINI_API_KEY not set; skipping opt-in live Gemini smoke test")
 	}
 
-	cfg := config.Default()
+	cfg := defaultE2ETestConfig()
 	cfg.Auth.MasterAdminKey = "sk-gw-live-gem-admin-test-key-32ch"
 	cfg.Auth.MasterEncryptionKey = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	cfg.Auth.DefaultVirtualKey = "sk-gw-live-gem-vkey-test-key-32ch"

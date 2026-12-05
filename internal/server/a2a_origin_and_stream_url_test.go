@@ -11,7 +11,6 @@ import (
 	"testing"
 
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/server"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
@@ -42,7 +41,7 @@ func TestWellKnownAgentCard_GatedByA2AEnabled(t *testing.T) {
 	repo := storage.NewMemoryRepository()
 	seedPublicA2AAgent(t, repo)
 
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Server.PublicBaseURL = "https://gw.canonical.example"
 	cfg.A2A.Enabled = false
 
@@ -60,7 +59,7 @@ func TestWellKnownAgentCard_PublicBaseURLIgnoresSpoofedHostAndXFP(t *testing.T) 
 	repo := storage.NewMemoryRepository()
 	seedPublicA2AAgent(t, repo)
 
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Server.Environment = "production"
 	cfg.Server.PublicBaseURL = "https://gw.canonical.example"
 	cfg.Security.Network.InboundCaller.ExposeOnPublicInternet = true
@@ -97,7 +96,7 @@ func TestWellKnownAgentCard_AllowedHostsAndTrustedProxyXFP(t *testing.T) {
 	repo := storage.NewMemoryRepository()
 	seedPublicA2AAgent(t, repo)
 
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Server.Environment = "production"
 	cfg.Server.PublicBaseURL = ""
 	cfg.Server.AllowedHosts = []string{"gw.canonical.example", "alt.canonical.example:8443"}
@@ -171,7 +170,7 @@ func TestWellKnownAgentCard_FailsClosedInNonDevWithoutOriginConfig(t *testing.T)
 	repo := storage.NewMemoryRepository()
 	seedPublicA2AAgent(t, repo)
 
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Server.Environment = "production"
 	cfg.Server.PublicBaseURL = ""
 	cfg.Server.AllowedHosts = nil
@@ -195,7 +194,7 @@ func TestWellKnownAgentCard_RejectsMalformedHostInDev(t *testing.T) {
 	repo := storage.NewMemoryRepository()
 	seedPublicA2AAgent(t, repo)
 
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Server.Environment = "development"
 
 	srv, err := server.New(cfg, repo, nil, nil)
@@ -243,7 +242,7 @@ func TestAdminCreateA2AAgent_ValidatesNestedStreamURL(t *testing.T) {
 			KeyType:          domain.KeyTypeManagement,
 			AllowedEndpoints: []string{"/admin/v1/*"},
 		}))
-		cfg := config.Default()
+		cfg := defaultTestConfig()
 		cfg.Auth.MasterAdminKey = masterKey
 		cfg.Security.Network.OutboundSSRF.AllowPrivateNetworks = allowPrivate
 		cfg.Security.Network.OutboundSSRF.AllowInsecureHTTP = false

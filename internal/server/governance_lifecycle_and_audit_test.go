@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -459,9 +458,10 @@ func TestRotateKEK_RewrapsStagedVirtualKeysAndConfigRedaction(t *testing.T) {
 	ctx := context.Background()
 	env := setupQuotaHandlerTestEnv(t, nil)
 
-	vault, err := auth.NewVault(config.Default().Auth.MasterEncryptionKey)
+	vault, err := auth.NewVault(defaultTestConfig().Auth.MasterEncryptionKey)
 	require.NoError(t, err)
-	encHex, dekHex, err := vault.EncryptString("sk-gw-prestaged-secret")
+	aadSeed := auth.BuildVaultAAD("virtual_keys", "staged_encrypted_raw_key", "org_a", "vk_staged_kek_srv")
+	encHex, dekHex, err := vault.EncryptStringWithAAD("sk-gw-prestaged-secret", aadSeed)
 	require.NoError(t, err)
 
 	require.NoError(t, env.repo.CreateVirtualKey(ctx, &domain.VirtualKey{

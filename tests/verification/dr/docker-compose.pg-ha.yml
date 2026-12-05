@@ -92,7 +92,7 @@ services:
       GATEWAY_REDIS_ADDR: "redis:6379"
       GATEWAY_REDIS_PASS: "pg-dr-redis-2026"
       GATEWAY_MASTER_ADMIN_KEY: "sk-gw-pg-dr-admin-key-2026"
-      GATEWAY_MASTER_ENCRYPTION_KEY: "${DR_TEST_MASTER_KEK:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}"
+      GATEWAY_MASTER_ENCRYPTION_KEY: "${DR_TEST_MASTER_KEK:-abababababababababababababababababababababababababababababababab}"
       GATEWAY_SESSION_SECRET: "pg-dr-session-secret-0123456789abcdef0123456789abcdef"
     depends_on:
       pg-primary:

@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/server"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
@@ -27,7 +26,7 @@ func TestAdminIssueKeyTriStateAndAPIAliases(t *testing.T) {
 		t.Fatalf("create user: %v", err)
 	}
 
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Auth.MasterAdminKey = "sk-gw-master-hardening-test"
 	cfg.Auth.DefaultOrgID = "org-hard"
 

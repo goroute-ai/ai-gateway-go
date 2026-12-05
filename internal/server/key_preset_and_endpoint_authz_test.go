@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/server"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
@@ -18,7 +17,7 @@ import (
 func TestKeyPresetEscalationAndControlPlaneEndpointEnforcement(t *testing.T) {
 	ctx := context.Background()
 	repo := storage.NewMemoryRepository()
-	cfg := config.Default()
+	cfg := defaultTestConfig()
 	cfg.Auth.MasterAdminKey = "sk-master-preset-authz-" + strings.Repeat("a", 12)
 	cfg.Auth.MasterEncryptionKey = strings.Repeat("02", 32)
 
