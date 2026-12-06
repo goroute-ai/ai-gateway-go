@@ -499,10 +499,14 @@ func NewPostgresRepository(ctx context.Context, pool *pgxpool.Pool) (*PostgresRe
 	return pr, nil
 }
 
+// errPostgresPoolUninitialized is returned when a PostgresRepository method is
+// invoked without an initialized database connection pool.
+var errPostgresPoolUninitialized = errors.New("storage: postgres pool is uninitialized")
+
 // Ping verifies PostgreSQL database pool connectivity.
 func (p *PostgresRepository) Ping(ctx context.Context) error {
 	if p.pool == nil {
-		return fmt.Errorf("postgres pool is uninitialized")
+		return errPostgresPoolUninitialized
 	}
 	return p.pool.Ping(ctx)
 }
@@ -918,24 +922,42 @@ func (p *PostgresRepository) GetGlobalModel(ctx context.Context, id string) (*do
 	return m, nil
 }
 
-func (p *PostgresRepository) hydrateGlobalModels(ctx context.Context, ids []string) error {
+func hydrateByIDs[T any](
+	ctx context.Context,
+	pool *pgxpool.Pool,
+	query string,
+	ids []string,
+	scan func(rowScanner) (T, error),
+	key func(T) string,
+) (map[string]T, error) {
 	if len(ids) == 0 {
-		return nil
+		return nil, nil
 	}
-	const q = `SELECT ` + globalModelSelectCols + ` FROM global_models WHERE id = ANY($1)`
-	rows, err := p.pool.Query(ctx, q, ids)
+	if pool == nil {
+		return nil, errPostgresPoolUninitialized
+	}
+	rows, err := pool.Query(ctx, query, ids)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer rows.Close()
+	out := make(map[string]T, len(ids))
 	for rows.Next() {
-		m, err := scanGlobalModel(rows)
+		item, err := scan(rows)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		_ = p.mem.UpsertGlobalModel(ctx, m)
+		out[key(item)] = item
 	}
-	return rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (p *PostgresRepository) hydrateGlobalModels(ctx context.Context, ids []string) (map[string]*domain.GlobalModel, error) {
+	const q = `SELECT ` + globalModelSelectCols + ` FROM global_models WHERE id = ANY($1)`
+	return hydrateByIDs(ctx, p.pool, q, ids, scanGlobalModel, func(m *domain.GlobalModel) string { return m.ID })
 }
 
 func (p *PostgresRepository) ListGlobalModels(ctx context.Context) ([]*domain.GlobalModel, error) {

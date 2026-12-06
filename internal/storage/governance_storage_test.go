@@ -26,7 +26,6 @@ func TestGovernanceStorage_MemoryAndPostgresFallback(t *testing.T) {
 		}
 	}{
 		{name: "MemoryRepository", repo: NewMemoryRepository()},
-		{name: "PostgresPoolNilFallback", repo: &PostgresRepository{mem: NewMemoryRepository()}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := tc.repo
