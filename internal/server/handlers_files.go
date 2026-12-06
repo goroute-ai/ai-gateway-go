@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -411,6 +412,10 @@ func (s *GatewayServer) handleDeleteFile(w http.ResponseWriter, r *http.Request)
 	if err := os.Remove(f.StoragePath); err != nil && !os.IsNotExist(err) {
 		// Metadata deletion succeeded, so leave the file hidden and let storage
 		// reconciliation remove this orphan rather than returning a false failure.
+		logger.WarnContext(r.Context(), "Failed to remove deleted file from storage; orphan left for reconciliation",
+			slog.String("file_id", fileID),
+			slog.String("error", logger.SanitizeError(err)),
+		)
 	}
 
 	w.Header().Set("Content-Type", "application/json")

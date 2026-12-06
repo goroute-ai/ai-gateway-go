@@ -2,6 +2,7 @@ package e2e_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -104,7 +105,7 @@ func TestProductionRecovery_RedisDegradationAndCircuitBreaker(t *testing.T) {
 	}
 
 	// Circuit breaker must have tripped to Open state
-	if lastErr != gobreaker.ErrOpenState {
+	if !errors.Is(lastErr, gobreaker.ErrOpenState) {
 		t.Fatalf("expected circuit breaker to be open (gobreaker.ErrOpenState), got: %v", lastErr)
 	}
 

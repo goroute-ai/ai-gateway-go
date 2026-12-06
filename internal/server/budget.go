@@ -987,9 +987,9 @@ func (s *GatewayServer) settleQuotaOnReturn(p *postDispatchSettlement) {
 		})
 		if settleEvent.DeploymentBudgetResetPeriod == "" {
 			if p.meta != nil && p.meta.WinningDeployment != nil {
-				settleEvent.DeploymentBudgetResetPeriod = string(p.meta.WinningDeployment.BudgetResetPeriod)
+				settleEvent.DeploymentBudgetResetPeriod = p.meta.WinningDeployment.BudgetResetPeriod
 			} else if p.selectedDep != nil {
-				settleEvent.DeploymentBudgetResetPeriod = string(p.selectedDep.BudgetResetPeriod)
+				settleEvent.DeploymentBudgetResetPeriod = p.selectedDep.BudgetResetPeriod
 			}
 		}
 		if p.streamAccounting != nil {

@@ -3,6 +3,7 @@ package guardrails
 import (
 	"context"
 	"errors"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -70,7 +71,7 @@ func TestPolicyLookupFailuresFailClosed(t *testing.T) {
 	chatReq := &domain.CanonicalChatRequest{Messages: []domain.CanonicalMessage{{Role: "user", Content: "hello"}}}
 	if _, err := eng.EvaluateInput(ctx, "org-policy-error", chatReq); err == nil {
 		t.Fatal("expected input guardrail lookup failure")
-	} else if gatewayErr, ok := err.(*domain.GatewayError); !ok || gatewayErr.StatusCode != 503 {
+	} else if gatewayErr, ok := errors.AsType[*domain.GatewayError](err); !ok || gatewayErr.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("expected 503 guardrail error, got %T: %v", err, err)
 	}
 

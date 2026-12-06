@@ -63,7 +63,7 @@ type pushConfigDeletingRepo struct {
 
 func (r *pushConfigDeletingRepo) DeleteA2APushNotificationConfig(ctx context.Context, taskID string) error {
 	if !r.deleted[taskID] {
-		cfg, err := r.Repository.GetA2APushNotificationConfig(ctx, taskID)
+		cfg, err := r.GetA2APushNotificationConfig(ctx, taskID)
 		if err != nil || cfg == nil {
 			return fmt.Errorf("not found")
 		}

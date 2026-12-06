@@ -21,12 +21,12 @@ import (
 var (
 	serverTestRSAOnce sync.Once
 	serverTestRSAKey  *rsa.PrivateKey
-	serverTestRSAErr  error
+	errServerTestRSA  error
 )
 
 func initServerTestRSAKey() {
 	serverTestRSAOnce.Do(func() {
-		serverTestRSAKey, serverTestRSAErr = rsa.GenerateKey(rand.Reader, 2048)
+		serverTestRSAKey, errServerTestRSA = rsa.GenerateKey(rand.Reader, 2048)
 	})
 }
 
@@ -40,8 +40,8 @@ type serverTestOIDCIssuer struct {
 func newServerTestOIDCIssuer(t *testing.T) *serverTestOIDCIssuer {
 	t.Helper()
 	initServerTestRSAKey()
-	if serverTestRSAErr != nil {
-		t.Fatalf("generate rsa key: %v", serverTestRSAErr)
+	if errServerTestRSA != nil {
+		t.Fatalf("generate rsa key: %v", errServerTestRSA)
 	}
 	iss := &serverTestOIDCIssuer{
 		t:      t,

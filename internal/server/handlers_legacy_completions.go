@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -575,7 +576,7 @@ func (s *GatewayServer) writeLegacyStreamExecError(
 	_ *sse.Writer,
 ) {
 	statusCode := http.StatusBadGateway
-	if gwErr, ok := err.(*domain.GatewayError); ok && gwErr.StatusCode > 0 {
+	if gwErr, ok := errors.AsType[*domain.GatewayError](err); ok && gwErr.StatusCode > 0 {
 		statusCode = gwErr.StatusCode
 	}
 	snap := extractLegacyStreamMeta(requestedModel, meta)

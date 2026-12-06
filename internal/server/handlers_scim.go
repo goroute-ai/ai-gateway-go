@@ -26,6 +26,8 @@ const (
 	scimSchemaListResponse = "urn:ietf:params:scim:api:messages:2.0:ListResponse"
 	scimSchemaPatchOp      = "urn:ietf:params:scim:api:messages:2.0:PatchOp"
 	scimSchemaError        = "urn:ietf:params:scim:api:messages:2.0:Error"
+	scimPatchOpAdd         = "add"
+	scimPatchOpRemove      = "remove"
 )
 
 type scimContextKey int
@@ -955,11 +957,12 @@ func (s *GatewayServer) handleSCIMPatchGroup(w http.ResponseWriter, r *http.Requ
 					writeSCIMError(w, http.StatusBadRequest, "invalidValue", "invalid members in patch")
 					return
 				}
-				if opName == "add" {
+				switch opName {
+				case scimPatchOpAdd:
 					currentMembers = mergeMemberIDs(currentMembers, refs)
-				} else if opName == "remove" {
+				case scimPatchOpRemove:
 					currentMembers = removeMemberIDs(currentMembers, refs)
-				} else {
+				default:
 					currentMembers = extractMemberIDs(refs)
 				}
 				membersChanged = true

@@ -1223,7 +1223,7 @@ func (s *GatewayServer) handleAdminValidateCredential(w http.ResponseWriter, r *
 	validationStatus := "success"
 	errMsg := ""
 	if discErr != nil {
-		if gwErr, ok := discErr.(*domain.GatewayError); ok && gwErr.Code == "list_models_unsupported" {
+		if gwErr, ok := errors.AsType[*domain.GatewayError](discErr); ok && gwErr.Code == "list_models_unsupported" {
 			valid = true
 			validationStatus = "unsupported_by_provider"
 		} else {
@@ -1315,7 +1315,7 @@ func (s *GatewayServer) handleAdminPreflightValidateCredential(w http.ResponseWr
 	validationStatus := "success"
 	errMsg := ""
 	if discErr != nil {
-		if gwErr, ok := discErr.(*domain.GatewayError); ok && gwErr.Code == "list_models_unsupported" {
+		if gwErr, ok := errors.AsType[*domain.GatewayError](discErr); ok && gwErr.Code == "list_models_unsupported" {
 			valid = true
 			validationStatus = "unsupported_by_provider"
 		} else {

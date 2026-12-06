@@ -245,7 +245,7 @@ func TestStreamableHTTP2025SessionSecurity(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	var sessionActive bool = true
+	sessionActive := true
 
 	// Mock upstream 2025 server
 	mockUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

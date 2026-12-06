@@ -606,15 +606,6 @@ func (s *GatewayServer) buildExtendedQuotaDescriptors(ctx context.Context, effID
 	return mergeExtendedDescriptors(out), nil
 }
 
-func matchesQuotaModelList(allowed []string, model string) bool {
-	for _, pat := range allowed {
-		if matchesQuotaModelPattern(pat, model) {
-			return true
-		}
-	}
-	return false
-}
-
 func matchesQuotaModelListCandidates(allowed []string, candidates []string) bool {
 	for _, pat := range allowed {
 		if matchesQuotaModelCandidates(pat, candidates) {

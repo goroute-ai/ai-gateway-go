@@ -2,6 +2,7 @@ package router_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -328,7 +329,7 @@ func TestIntelligentRouter_ExplicitModelNoFallback(t *testing.T) {
 	if err == nil {
 		t.Fatalf("expected 404 error for explicit unauthorized model, but got routed to %+v", dec)
 	}
-	gwErr, ok := err.(*domain.GatewayError)
+	gwErr, ok := errors.AsType[*domain.GatewayError](err)
 	if !ok || gwErr.StatusCode != 404 || gwErr.Code != "model_group_not_found" {
 		t.Fatalf("expected 404 model_group_not_found, got %+v", err)
 	}
@@ -486,7 +487,7 @@ func TestIntelligentRouter_RefuseUncallableProviderWithoutEndpoint(t *testing.T)
 	if err == nil {
 		t.Fatalf("expected 404 for uncallable provider without api_base, got decision: %+v", dec)
 	}
-	gwErr, ok := err.(*domain.GatewayError)
+	gwErr, ok := errors.AsType[*domain.GatewayError](err)
 	if !ok || gwErr.StatusCode != 404 || gwErr.Code != "model_group_not_found" {
 		t.Fatalf("expected 404 model_group_not_found, got %+v", err)
 	}

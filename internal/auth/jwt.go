@@ -1538,12 +1538,16 @@ func parseJWKPublicKey(entry jwkEntry) (any, error) {
 		if err != nil || len(yBytes) == 0 {
 			return nil, errors.New("invalid EC y coordinate")
 		}
-		pub := &ecdsa.PublicKey{
-			Curve: curve,
-			X:     new(big.Int).SetBytes(xBytes),
-			Y:     new(big.Int).SetBytes(yBytes),
+		coordSize := (curve.Params().BitSize + 7) / 8
+		if len(xBytes) > coordSize || len(yBytes) > coordSize {
+			return nil, errors.New("invalid EC coordinate length")
 		}
-		if _, err := pub.ECDH(); err != nil {
+		uncompressed := make([]byte, 1+2*coordSize)
+		uncompressed[0] = 0x04
+		copy(uncompressed[1+coordSize-len(xBytes):1+coordSize], xBytes)
+		copy(uncompressed[1+2*coordSize-len(yBytes):], yBytes)
+		pub, err := ecdsa.ParseUncompressedPublicKey(curve, uncompressed)
+		if err != nil {
 			return nil, errors.New("EC public key is not on curve")
 		}
 		return pub, nil

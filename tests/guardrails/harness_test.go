@@ -398,58 +398,6 @@ func (l *guardrailLab) clearUpstreamCalls() {
 	l.capturedReq = nil
 }
 
-// webhookScanRecord captures what the generic_http driver sends on the wire.
-type webhookScanRecord struct {
-	OrgID     string            `json:"org_id"`
-	InputType string            `json:"input_type"`
-	Hook      string            `json:"hook"`
-	Texts     []string          `json:"texts"`
-	Headers   map[string]string `json:"-"`
-}
-
-type mockWebhookScanner struct {
-	srv     *httptest.Server
-	mu      sync.Mutex
-	records []webhookScanRecord
-}
-
-func newMockWebhookScanner(t *testing.T, fn func(rec webhookScanRecord) (status int, decision string, violations []string)) *mockWebhookScanner {
-	t.Helper()
-	m := &mockWebhookScanner{}
-	m.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var rec webhookScanRecord
-		_ = json.NewDecoder(r.Body).Decode(&rec)
-		rec.Headers = map[string]string{
-			"Authorization": r.Header.Get("Authorization"),
-			"X-Scanner-Key": r.Header.Get("X-Scanner-Key"),
-		}
-		m.mu.Lock()
-		m.records = append(m.records, rec)
-		m.mu.Unlock()
-
-		status, decision, violations := fn(rec)
-		if status == 0 {
-			status = http.StatusOK
-		}
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(status)
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"decision":   decision,
-			"violations": violations,
-		})
-	}))
-	t.Cleanup(m.srv.Close)
-	return m
-}
-
-func (m *mockWebhookScanner) calls() []webhookScanRecord {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	out := make([]webhookScanRecord, len(m.records))
-	copy(out, m.records)
-	return out
-}
-
 // buildMCPUpstreamMock creates a JSON-RPC MCP server returning given tools & handling tools/call.
 func buildMCPUpstreamMock(t *testing.T, tools []map[string]any, callFn func(name string, args map[string]any) (any, error)) (*httptest.Server, *int) {
 	t.Helper()

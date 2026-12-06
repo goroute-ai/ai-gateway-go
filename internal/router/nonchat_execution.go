@@ -979,9 +979,10 @@ func (rm *ReliabilityManager) ExecuteAudioSpeech(ctx context.Context, idCtx *dom
 // ExecuteImage routes and executes an image generation request with idempotency protection.
 func (rm *ReliabilityManager) ExecuteImage(ctx context.Context, idCtx *domain.IdentityContext, req *domain.CanonicalImageRequest) (*domain.CanonicalImageResponse, *ExecutionMeta, error) {
 	imgOp := domain.OperationImageGeneration
-	if req.Operation == "edit" {
+	switch req.Operation {
+	case "edit":
 		imgOp = domain.OperationImageEdit
-	} else if req.Operation == "variation" {
+	case "variation":
 		imgOp = domain.OperationImageVariation
 	}
 	return executeNonChat(rm, ctx, idCtx, nonChatSpec[*domain.CanonicalImageResponse]{

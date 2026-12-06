@@ -25,8 +25,8 @@ func TestHTTPSSEServer2024Transport(t *testing.T) {
 	var postURL string
 
 	mockSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.URL.Path == "/sse":
+		switch r.URL.Path {
+		case "/sse":
 			// Server-Sent Events endpoint
 			w.Header().Set("Content-Type", "text/event-stream")
 			w.Header().Set("Cache-Control", "no-cache")
@@ -47,7 +47,7 @@ func TestHTTPSSEServer2024Transport(t *testing.T) {
 				return
 			}
 
-		case r.URL.Path == "/message":
+		case "/message":
 			// POST message endpoint
 			var rpcReq map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&rpcReq)

@@ -422,7 +422,7 @@ func TestExtractCredentials_AmbiguityGuard(t *testing.T) {
 			if err == nil {
 				t.Fatalf("expected ambiguous_gateway_credentials error, got %+v", cred)
 			}
-			gwErr, ok := err.(*domain.GatewayError)
+			gwErr, ok := errors.AsType[*domain.GatewayError](err)
 			if !ok || gwErr.StatusCode != http.StatusBadRequest || gwErr.Code != "ambiguous_gateway_credentials" {
 				t.Fatalf("unexpected error: %+v", err)
 			}

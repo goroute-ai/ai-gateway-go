@@ -2,6 +2,7 @@ package modelmgmt
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 
@@ -149,7 +150,7 @@ func (w *DiscoveryWorker) SyncNow(ctx context.Context) (*SyncReport, error) {
 
 		discovered, err := adp.ListModels(ctx, &credCopy)
 		if err != nil {
-			if gwErr, ok := err.(*domain.GatewayError); ok && gwErr.Code == "list_models_unsupported" {
+			if gwErr, ok := errors.AsType[*domain.GatewayError](err); ok && gwErr.Code == "list_models_unsupported" {
 				logger.InfoContext(ctx, "Provider does not support /models discovery probe; skipping automated discovery",
 					slog.String("component", "model_discovery"),
 					slog.String("provider", string(cred.Provider)),

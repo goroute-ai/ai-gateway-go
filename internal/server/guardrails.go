@@ -301,7 +301,7 @@ func (s *GatewayServer) evaluateChatOutputGuardrails(
 	}
 	if err != nil {
 		status := http.StatusBadGateway
-		if ge, ok := err.(*domain.GatewayError); ok && ge.StatusCode != 0 {
+		if ge, ok := errors.AsType[*domain.GatewayError](err); ok && ge.StatusCode != 0 {
 			status = ge.StatusCode
 		}
 		if s.collector != nil {

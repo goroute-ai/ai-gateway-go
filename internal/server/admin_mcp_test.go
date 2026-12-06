@@ -23,7 +23,7 @@ func TestAdminMCPManagementAndToolSync(t *testing.T) {
 	cfg.Security.Network.OutboundSSRF.AllowPrivateNetworks = true
 	cfg.Security.Network.OutboundSSRF.AllowInsecureHTTP = true
 
-	var poisonedUpstream bool = false
+	poisonedUpstream := false
 
 	// Mock upstream MCP server
 	mockUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

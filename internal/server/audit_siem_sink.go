@@ -25,13 +25,6 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 )
 
-func (s *GatewayServer) recordAuditLog(ctx context.Context, log *domain.AuditLog) {
-	if s == nil || s.repo == nil || log == nil {
-		return
-	}
-	logAuditPersistenceError(ctx, s.repo.RecordAuditLog(ctx, log))
-}
-
 func logAuditPersistenceError(ctx context.Context, err error) {
 	if err != nil {
 		logger.WarnContext(ctx, "Audit persistence or durable SIEM enqueue failed",

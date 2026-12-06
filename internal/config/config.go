@@ -2993,18 +2993,18 @@ func ResolveEnvValue(val string) string {
 // NormalizeProvider normalizes any vendor alias or provider identifier string into GoRoute's canonical ProviderType.
 func NormalizeProvider(raw string) domain.ProviderType {
 	lower := strings.ToLower(strings.TrimSpace(raw))
-	switch {
-	case lower == "anthropic" || lower == "claude":
+	switch lower {
+	case "anthropic", "claude":
 		return domain.ProviderAnthropic
-	case lower == "openai" || lower == "chatgpt" || lower == "text-completion-openai":
+	case "openai", "chatgpt", "text-completion-openai":
 		return domain.ProviderOpenAI
-	case lower == "groq":
+	case "groq":
 		return domain.ProviderGroq
-	case lower == "openrouter":
+	case "openrouter":
 		return domain.ProviderOpenRouter
-	case lower == "ollama" || lower == "ollama_chat":
+	case "ollama", "ollama_chat":
 		return domain.ProviderOllama
-	case lower == "gemini" || lower == "google" || lower == "google_ai" || lower == "google-ai" || lower == "generativelanguage":
+	case "gemini", "google", "google_ai", "google-ai", "generativelanguage":
 		return domain.ProviderGemini
 	default:
 		return domain.ProviderType(lower)

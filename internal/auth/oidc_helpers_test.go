@@ -29,24 +29,24 @@ var (
 	testOIDCEC256   *ecdsa.PrivateKey
 	testOIDCEC384   *ecdsa.PrivateKey
 	testOIDCEC521   *ecdsa.PrivateKey
-	testOIDCKeyErr  error
+	errTestOIDCKey  error
 )
 
 func initTestOIDCKeys() {
 	testOIDCKeyOnce.Do(func() {
-		testOIDCRSAKey, testOIDCKeyErr = rsa.GenerateKey(rand.Reader, 2048)
-		if testOIDCKeyErr != nil {
+		testOIDCRSAKey, errTestOIDCKey = rsa.GenerateKey(rand.Reader, 2048)
+		if errTestOIDCKey != nil {
 			return
 		}
-		testOIDCEC256, testOIDCKeyErr = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-		if testOIDCKeyErr != nil {
+		testOIDCEC256, errTestOIDCKey = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if errTestOIDCKey != nil {
 			return
 		}
-		testOIDCEC384, testOIDCKeyErr = ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
-		if testOIDCKeyErr != nil {
+		testOIDCEC384, errTestOIDCKey = ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+		if errTestOIDCKey != nil {
 			return
 		}
-		testOIDCEC521, testOIDCKeyErr = ecdsa.GenerateKey(elliptic.P521(), rand.Reader)
+		testOIDCEC521, errTestOIDCKey = ecdsa.GenerateKey(elliptic.P521(), rand.Reader)
 	})
 }
 
@@ -66,8 +66,8 @@ type testOIDCIssuer struct {
 func newTestOIDCIssuer(t *testing.T) *testOIDCIssuer {
 	t.Helper()
 	initTestOIDCKeys()
-	if testOIDCKeyErr != nil {
-		t.Fatalf("generate test oidc keys: %v", testOIDCKeyErr)
+	if errTestOIDCKey != nil {
+		t.Fatalf("generate test oidc keys: %v", errTestOIDCKey)
 	}
 
 	iss := &testOIDCIssuer{
@@ -121,13 +121,13 @@ func newTestOIDCIssuer(t *testing.T) *testOIDCIssuer {
 }
 
 func encodeECJWK(kid, crv string, pub *ecdsa.PublicKey) map[string]any {
-	coordSize := (pub.Curve.Params().BitSize + 7) / 8
-	xb := pub.X.Bytes()
-	yb := pub.Y.Bytes()
-	xPadded := make([]byte, coordSize)
-	yPadded := make([]byte, coordSize)
-	copy(xPadded[coordSize-len(xb):], xb)
-	copy(yPadded[coordSize-len(yb):], yb)
+	raw, err := pub.Bytes()
+	if err != nil {
+		panic(err)
+	}
+	coordSize := (len(raw) - 1) / 2
+	xPadded := raw[1 : 1+coordSize]
+	yPadded := raw[1+coordSize:]
 	return map[string]any{
 		"kty":     "EC",
 		"kid":     kid,

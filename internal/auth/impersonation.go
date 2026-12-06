@@ -828,6 +828,7 @@ func lookupUserByEmailAnyOrg(ctx context.Context, repo storage.Repository, scope
 		if scopedOrgID != "" {
 			return oidcRepo.GetUserByOrgAndEmail(ctx, scopedOrgID, email)
 		}
+		//nolint:staticcheck // intentional global email lookup only when master operator has empty scopedOrgID; repo returns ErrConflict on cross-org collision
 		return oidcRepo.GetUserByEmail(ctx, email)
 	}
 	if scopedOrgID != "" {

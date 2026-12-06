@@ -219,7 +219,7 @@ func run() int {
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 
 	exitCode := 0
-	runtimeErr, sig := waitForGatewayTermination(sigCh, errCh)
+	sig, runtimeErr := waitForGatewayTermination(sigCh, errCh)
 	if runtimeErr != nil {
 		logger.Error("Gateway server runtime error; entering coordinated shutdown", slog.String("error", runtimeErr.Error()))
 		exitCode = 1
@@ -247,12 +247,12 @@ func run() int {
 	return exitCode
 }
 
-func waitForGatewayTermination(sigCh <-chan os.Signal, errCh <-chan error) (error, os.Signal) {
+func waitForGatewayTermination(sigCh <-chan os.Signal, errCh <-chan error) (os.Signal, error) {
 	select {
 	case err := <-errCh:
-		return err, nil
+		return nil, err
 	case sig := <-sigCh:
-		return nil, sig
+		return sig, nil
 	}
 }
 

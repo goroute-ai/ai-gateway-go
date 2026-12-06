@@ -1027,14 +1027,19 @@ func (s *MCPJWTSigner) refreshJWKS(ctx context.Context) error {
 			}
 			xBytes, xErr := base64.RawURLEncoding.DecodeString(entry.X)
 			yBytes, yErr := base64.RawURLEncoding.DecodeString(entry.Y)
-			if xErr != nil || yErr != nil || len(xBytes) == 0 || len(yBytes) == 0 {
+			coordSize := (curve.Params().BitSize + 7) / 8
+			if xErr != nil || yErr != nil || len(xBytes) == 0 || len(yBytes) == 0 || len(xBytes) > coordSize || len(yBytes) > coordSize {
 				continue
 			}
-			pub = &ecdsa.PublicKey{
-				Curve: curve,
-				X:     new(big.Int).SetBytes(xBytes),
-				Y:     new(big.Int).SetBytes(yBytes),
+			uncompressed := make([]byte, 1+2*coordSize)
+			uncompressed[0] = 0x04
+			copy(uncompressed[1+coordSize-len(xBytes):1+coordSize], xBytes)
+			copy(uncompressed[1+2*coordSize-len(yBytes):], yBytes)
+			ecPub, ecErr := ecdsa.ParseUncompressedPublicKey(curve, uncompressed)
+			if ecErr != nil {
+				continue
 			}
+			pub = ecPub
 		default:
 			continue
 		}

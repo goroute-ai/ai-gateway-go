@@ -3,6 +3,7 @@ package server
 import (
 	"bufio"
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -77,7 +78,7 @@ func TestBatchOutputWriter_OverflowIsReported(t *testing.T) {
 	if err := w.Append([]byte("1234")); err != nil {
 		t.Fatalf("first append: %v", err)
 	}
-	if err := w.Append([]byte("5678")); err == nil || err != errBatchOutputLimit {
+	if err := w.Append([]byte("5678")); !errors.Is(err, errBatchOutputLimit) {
 		t.Fatalf("expected output limit error, got %v", err)
 	}
 }

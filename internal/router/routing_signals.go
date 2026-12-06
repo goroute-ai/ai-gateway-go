@@ -3,6 +3,7 @@ package router
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -143,7 +144,7 @@ func (lb *LoadBalancer) readSharedSignals(candidates []*domain.Deployment) (map[
 			commands[deployment.ID] = pipe.HGetAll(ctx, routingSignalKey(deployment.ID))
 		}
 		_, err := pipe.Exec(ctx)
-		if err != nil && err != redis.Nil {
+		if err != nil && !errors.Is(err, redis.Nil) {
 			return nil, err
 		}
 		out := make(map[string]deploymentTelemetry, len(commands))

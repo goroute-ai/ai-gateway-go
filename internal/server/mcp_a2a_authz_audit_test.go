@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -293,5 +292,5 @@ func TestA2ATaskAndSubscribeEndpointsEnforceRBACAndCustomAuthorizer(t *testing.T
 	authzErr = errors.New("policy service unreachable")
 	r, b := call(http.MethodGet, "/a2a/v1/agents/sub-agent/tasks/task_sub_1", "sk-gw-allow-a2a-key")
 	assert.Equal(t, http.StatusServiceUnavailable, r.StatusCode, "body=%s", b)
-	assert.Contains(t, b, fmt.Sprintf("authorizer_unavailable"))
+	assert.Contains(t, b, "authorizer_unavailable")
 }

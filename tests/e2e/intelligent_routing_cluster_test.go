@@ -459,7 +459,8 @@ func TestE2E_Routing_MultiPodCircuitBreakerAndAffinity(t *testing.T) {
 	time.Sleep(30 * time.Millisecond)
 
 	pinnedIsA := depAHits.Load() == 1 && depBHits.Load() == 0
-	if !pinnedIsA && !(depBHits.Load() == 1 && depAHits.Load() == 0) {
+	pinnedIsB := depBHits.Load() == 1 && depAHits.Load() == 0
+	if !pinnedIsA && !pinnedIsB {
 		t.Fatalf("expected exactly 1 upstream hit on initial request, got A=%d B=%d", depAHits.Load(), depBHits.Load())
 	}
 

@@ -39,7 +39,7 @@ func ValidateRFC8707ResourceURI(uriStr string) error {
 
 	u, err := url.Parse(uriStr)
 	if err != nil {
-		return fmt.Errorf("%w: failed to parse URI: %v", ErrInvalidResource, err)
+		return fmt.Errorf("%w: failed to parse URI: %w", ErrInvalidResource, err)
 	}
 
 	if !u.IsAbs() {

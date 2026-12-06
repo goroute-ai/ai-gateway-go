@@ -137,9 +137,10 @@ func ParseOpenAPISpec(specJSON []byte) ([]OpenAPIOperation, error) {
 					pIn, _ := pMap["in"].(string)
 					pReq, _ := pMap["required"].(bool)
 
-					if pIn == "path" {
+					switch pIn {
+					case "path":
 						pathParams = append(pathParams, pName)
-					} else if pIn == "query" {
+					case "query":
 						queryParams = append(queryParams, pName)
 					}
 

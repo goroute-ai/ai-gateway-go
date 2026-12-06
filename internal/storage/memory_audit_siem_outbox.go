@@ -14,8 +14,6 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/redaction"
 )
 
-const auditSIEMOutboxGaugeName = "audit_siem"
-
 func auditSIEMIdempotencyKey(logID string) string {
 	key := "audit:" + logID
 	if len(key) > 128 {

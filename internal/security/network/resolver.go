@@ -72,7 +72,7 @@ func (r *SafeResolver) LookupAndValidateAddress(ctx context.Context, host, port 
 
 	if len(validIPs) == 0 {
 		if lastErr != nil {
-			return nil, fmt.Errorf("%w for %s: %v", ErrNoValidIPFound, host, lastErr)
+			return nil, fmt.Errorf("%w for %s: %w", ErrNoValidIPFound, host, lastErr)
 		}
 		return nil, fmt.Errorf("%w for %s", ErrNoValidIPFound, host)
 	}

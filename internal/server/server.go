@@ -296,10 +296,7 @@ func New(cfg *config.Config, repo storage.Repository, redisFabric *storage.Redis
 	if err != nil {
 		return nil, err
 	}
-	reg, err := buildAdapterRegistry(cfg, netPolicy, adapterClient, mediaClient, mediaPolicy)
-	if err != nil {
-		return nil, err
-	}
+	reg := buildAdapterRegistry(netPolicy, adapterClient, mediaClient, mediaPolicy)
 	authDeps, err := buildAuthSubsystem(cfg, repo, redisFabric, netPolicy)
 	if err != nil {
 		return nil, err
@@ -631,7 +628,7 @@ func buildOutboundClients(cfg *config.Config, netPolicy *network.Policy, httpCli
 	return adapterClient, mediaClient, mediaPolicy, outboundMetrics, nil
 }
 
-func buildAdapterRegistry(_ *config.Config, netPolicy *network.Policy, adapterClient, mediaClient *http.Client, mediaPolicy *network.Policy) (*adapter.Registry, error) {
+func buildAdapterRegistry(netPolicy *network.Policy, adapterClient, mediaClient *http.Client, mediaPolicy *network.Policy) *adapter.Registry {
 	openaiAdp := openai.NewAdapter(adapterClient)
 	openaiAdp.SetSSRFPolicy(netPolicy)
 	anthropicAdp := anthropic.NewAdapter(adapterClient)
@@ -658,7 +655,7 @@ func buildAdapterRegistry(_ *config.Config, netPolicy *network.Policy, adapterCl
 	reg.Register(openrouterAdp)
 	reg.Register(ollamaAdp)
 	reg.Register(geminiAdp)
-	return reg, nil
+	return reg
 }
 
 func buildAuthSubsystem(cfg *config.Config, repo storage.Repository, redisFabric *storage.RedisFabric, netPolicy *network.Policy) (*serverAuthDeps, error) {
@@ -2174,6 +2171,8 @@ func ipInNets(ip net.IP, nets []*net.IPNet) bool {
 	return false
 }
 
+// testNet1CIDR is RFC 5737 TEST-NET-1 (192.0.2.0/24), a non-routable documentation
+// range also used by Go's httptest.NewRequest as its default RemoteAddr.
 var testNet1CIDR = func() *net.IPNet {
 	_, n, _ := net.ParseCIDR("192.0.2.0/24")
 	return n

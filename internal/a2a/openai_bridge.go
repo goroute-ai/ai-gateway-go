@@ -86,11 +86,12 @@ func (b *OpenAIBridge) HandleChatCompletion(
 		var a2aErr *A2AError
 		if errors.As(err, &a2aErr) {
 			statusCode := http.StatusInternalServerError
-			if a2aErr.Code == CodeTaskNotFound {
+			switch a2aErr.Code {
+			case CodeTaskNotFound:
 				statusCode = http.StatusNotFound
-			} else if a2aErr.Code == CodeAgentKilled {
+			case CodeAgentKilled:
 				statusCode = http.StatusServiceUnavailable
-			} else if a2aErr.Code == CodeInvalidTaskPayload || a2aErr.Code == CodeTaskStateTransitionInvalid {
+			case CodeInvalidTaskPayload, CodeTaskStateTransitionInvalid:
 				statusCode = http.StatusBadRequest
 			}
 			domain.WriteHTTPError(w, &domain.GatewayError{

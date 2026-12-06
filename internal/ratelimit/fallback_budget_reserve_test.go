@@ -2,6 +2,7 @@ package ratelimit
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"testing"
 	"time"
@@ -42,7 +43,7 @@ func TestCheckBudgetReserve_ExcludesOwnPrimaryReservationAndEnforcesFailClosed(t
 	// Fallback costing 1050 micros exceeds KeyMaxBudgetMicros 1000 -> rejected!
 	if err := lim.CheckBudgetReserve(ctx, id, 1050, "req-1"); err == nil {
 		t.Fatal("expected fallback exceeding 1000 budget to be rejected")
-	} else if ge, ok := err.(*domain.GatewayError); !ok || ge.StatusCode != http.StatusTooManyRequests {
+	} else if ge, ok := errors.AsType[*domain.GatewayError](err); !ok || ge.StatusCode != http.StatusTooManyRequests {
 		t.Fatalf("expected 429 budget error, got %T: %v", err, err)
 	}
 
@@ -50,7 +51,7 @@ func TestCheckBudgetReserve_ExcludesOwnPrimaryReservationAndEnforcesFailClosed(t
 	mr.Close()
 	if err := lim.CheckBudgetReserve(ctx, id, 500, "req-1"); err == nil {
 		t.Fatal("expected fail-closed error when Redis unavailable and FallbackLocal=false")
-	} else if ge, ok := err.(*domain.GatewayError); !ok || ge.StatusCode != http.StatusServiceUnavailable {
+	} else if ge, ok := errors.AsType[*domain.GatewayError](err); !ok || ge.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("expected 503 rate_limiter_unavailable, got %T: %v", err, err)
 	}
 }

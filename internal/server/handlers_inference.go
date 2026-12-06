@@ -983,7 +983,7 @@ func (s *GatewayServer) handleChatCompletionsSync(
 	responseStatus := http.StatusOK
 	if guardrailOutputErr != nil {
 		responseStatus = http.StatusServiceUnavailable
-		if gwErr, ok := guardrailOutputErr.(*domain.GatewayError); ok && gwErr.StatusCode > 0 {
+		if gwErr, ok := errors.AsType[*domain.GatewayError](guardrailOutputErr); ok && gwErr.StatusCode > 0 {
 			responseStatus = gwErr.StatusCode
 		}
 	}

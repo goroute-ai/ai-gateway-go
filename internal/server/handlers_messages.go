@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -600,7 +601,7 @@ func (s *GatewayServer) streamAnthropicMessages(
 		errType := "api_error"
 		errCode := "stream_error"
 		statusCode := http.StatusBadGateway
-		if gwErr, ok := err.(*domain.GatewayError); ok {
+		if gwErr, ok := errors.AsType[*domain.GatewayError](err); ok {
 			if gwErr.Code != "" {
 				errCode = gwErr.Code
 			}

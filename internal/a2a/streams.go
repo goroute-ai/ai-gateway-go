@@ -240,7 +240,7 @@ func (s *StreamSubscriber) SubscribeTaskStreamForAgent(
 	flusher.Flush()
 
 	// 2. Backfill historical events from persistent database snapshot
-	var lastSentSeq int64 = afterSeq
+	lastSentSeq := afterSeq
 	historicalEvents, _ := s.repo.ListA2ATaskEvents(ctx, taskID, afterSeq, 1000)
 	for _, ev := range historicalEvents {
 		s.writeSSEEvent(w, ev.EventSeq, ev.EventType, ev.PayloadJSON)

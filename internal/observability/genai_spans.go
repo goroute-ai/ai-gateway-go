@@ -30,10 +30,6 @@ type sanitizedSpanError struct {
 
 func (e sanitizedSpanError) Error() string { return e.msg }
 
-func scrubSpanText(s string) string {
-	return redaction.ScrubSecrets(s)
-}
-
 func sanitizeGatewaySpanError(gwErr *domain.GatewayError, errorType string) error {
 	code := strings.TrimSpace(gwErr.Code)
 	if code == "" {

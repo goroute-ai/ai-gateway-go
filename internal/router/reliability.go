@@ -1858,7 +1858,7 @@ func (rm *ReliabilityManager) GetCircuitState(ctx context.Context, depID string)
 	if rm.redis != nil && rm.redis.Client() != nil {
 		res, err := rm.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
 			state, err := rdb.Get(ctx, circuitStateKey(depID)).Result()
-			if err == redis.Nil {
+			if errors.Is(err, redis.Nil) {
 				return CircuitClosed, nil
 			}
 			if err != nil {

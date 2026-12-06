@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -2104,16 +2103,4 @@ func (s *GatewayServer) handleSelfRotateKey(w http.ResponseWriter, r *http.Reque
 	}
 	s.auditWithDiff(r.Context(), vk.OrgID, "virtual_key.self_service_rotated", "virtual_key", keyID, map[string]any{"user_id": user.ID}, vk, rotated)
 	writeJSON(w, http.StatusOK, rotated)
-}
-
-func parseNonNegativeIntQuery(r *http.Request, name string) (int, bool) {
-	raw := strings.TrimSpace(r.URL.Query().Get(name))
-	if raw == "" {
-		return 0, true
-	}
-	v, err := strconv.Atoi(raw)
-	if err != nil || v < 0 {
-		return 0, false
-	}
-	return v, true
 }

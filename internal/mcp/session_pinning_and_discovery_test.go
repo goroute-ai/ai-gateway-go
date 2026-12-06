@@ -349,18 +349,6 @@ func TestMCP2025SessionCacheAndOpenAPIBoundaries(t *testing.T) {
 	assert.Equal(t, int32(2), fetchCount.Load(), "OpenAPI spec cache should miss when ConfigVersion changes")
 }
 
-type stubMCPPipelineDriver struct {
-	name  string
-	hooks []domain.GuardrailHook
-	fn    func(ctx context.Context, input *domain.GuardrailEvalInput) (*domain.GuardrailEvalResult, error)
-}
-
-func (d *stubMCPPipelineDriver) Name() string                           { return d.name }
-func (d *stubMCPPipelineDriver) SupportedHooks() []domain.GuardrailHook { return d.hooks }
-func (d *stubMCPPipelineDriver) Evaluate(ctx context.Context, input *domain.GuardrailEvalInput) (*domain.GuardrailEvalResult, error) {
-	return d.fn(ctx, input)
-}
-
 func signHS256TestJWT(t *testing.T, secret string, claims map[string]any) string {
 	t.Helper()
 	hdrJSON, _ := json.Marshal(map[string]string{"alg": "HS256", "typ": "JWT"})

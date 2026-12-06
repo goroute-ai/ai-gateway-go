@@ -1,6 +1,7 @@
 package network
 
 import (
+	"errors"
 	"net"
 	"net/http"
 	"net/url"
@@ -68,7 +69,7 @@ func TestWrapCheckRedirect_StripsSensitiveHeadersCrossOriginAndSubdomain(t *test
 	if got := nextReq.Header.Get("Accept"); got != "application/json" {
 		t.Fatalf("expected safe Accept header to remain, got %q", got)
 	}
-	if err := NoRedirectCheckRedirect(nextReq, []*http.Request{prevReq}); err != http.ErrUseLastResponse {
+	if err := NoRedirectCheckRedirect(nextReq, []*http.Request{prevReq}); !errors.Is(err, http.ErrUseLastResponse) {
 		t.Fatalf("expected http.ErrUseLastResponse, got %v", err)
 	}
 
@@ -76,7 +77,7 @@ func TestWrapCheckRedirect_StripsSensitiveHeadersCrossOriginAndSubdomain(t *test
 	if noRedirClient.CheckRedirect == nil {
 		t.Fatalf("expected NewNoRedirectHTTPClient to install CheckRedirect")
 	}
-	if err := noRedirClient.CheckRedirect(nextReq, []*http.Request{prevReq}); err != http.ErrUseLastResponse {
+	if err := noRedirClient.CheckRedirect(nextReq, []*http.Request{prevReq}); !errors.Is(err, http.ErrUseLastResponse) {
 		t.Fatalf("expected NewNoRedirectHTTPClient to return http.ErrUseLastResponse, got %v", err)
 	}
 }

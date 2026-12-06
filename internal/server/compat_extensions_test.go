@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -67,7 +68,7 @@ func TestAcquireModalityBudget_DeterministicAndFailClosed(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected unverified model to fail closed for budgeted caller")
 	}
-	if gwErr, ok := err.(*domain.GatewayError); !ok || gwErr.Code != "pricing_unknown_budget_restricted" {
+	if gwErr, ok := errors.AsType[*domain.GatewayError](err); !ok || gwErr.Code != "pricing_unknown_budget_restricted" {
 		t.Fatalf("expected pricing_unknown_budget_restricted, got %v", err)
 	}
 }

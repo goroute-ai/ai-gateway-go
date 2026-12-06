@@ -562,6 +562,7 @@ func (r *simulatedConflictRaceRepo) GetUserByEmail(ctx context.Context, email st
 	if !r.raced.Load() {
 		return nil, storage.ErrNotFound
 	}
+	//nolint:staticcheck // test wrapper delegates OIDCUserRepository interface method for race simulation
 	return r.MemoryRepository.GetUserByEmail(ctx, email)
 }
 

@@ -15,8 +15,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const spendOutboxGaugeName = "spend"
-
 const reserveSpendOutboxCapacitySQL = `
 	INSERT INTO outbox_capacity_gauges (outbox_name, pending_count)
 	VALUES ('spend', 1)

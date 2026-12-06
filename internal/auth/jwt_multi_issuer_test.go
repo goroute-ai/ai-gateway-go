@@ -56,12 +56,12 @@ func rsaJWK(kid, alg string, pub *rsa.PublicKey) map[string]any {
 }
 
 func ecJWK(kid, alg, crv string, pub *ecdsa.PublicKey, coordSize int) map[string]any {
-	xBytes := make([]byte, coordSize)
-	yBytes := make([]byte, coordSize)
-	xb := pub.X.Bytes()
-	yb := pub.Y.Bytes()
-	copy(xBytes[coordSize-len(xb):], xb)
-	copy(yBytes[coordSize-len(yb):], yb)
+	raw, err := pub.Bytes()
+	if err != nil {
+		panic(err)
+	}
+	xBytes := raw[1 : 1+coordSize]
+	yBytes := raw[1+coordSize : 1+2*coordSize]
 	return map[string]any{
 		"kty": "EC",
 		"kid": kid,

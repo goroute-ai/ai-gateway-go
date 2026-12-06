@@ -378,8 +378,8 @@ func (r *MemoryRepository) ListPublicA2AAgents(_ context.Context) ([]*domain.A2A
 	var agents []*domain.A2AAgent
 	for _, agent := range r.a2aAgents {
 		if agent.IsPublic && agent.IsActive {
-			copy := *agent
-			agents = append(agents, &copy)
+			agentCopy := *agent
+			agents = append(agents, &agentCopy)
 		}
 	}
 	sort.Slice(agents, func(i, j int) bool {
