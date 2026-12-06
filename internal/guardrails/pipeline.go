@@ -12,7 +12,6 @@ import (
 
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/logger"
-	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 )
 
 // Driver evaluates a single external or SDK guardrail against a structured input envelope.
@@ -82,11 +81,16 @@ func WithSecretDecryptor(fn SecretDecryptor) PipelineOption {
 	}
 }
 
+// DefinitionStore is the narrow storage contract required by Pipeline and ResolveEffectiveGuardrails.
+type DefinitionStore interface {
+	ListGuardrailDefinitions(ctx context.Context, orgID string, enabledOnly bool) ([]*domain.GuardrailDefinition, error)
+}
+
 // Pipeline orchestrates the built-in organization GuardrailPolicy (Engine) and configured
 // external/SDK Drivers across pre_call, post_call, and logging_only hooks.
 type Pipeline struct {
 	engine          *Engine
-	repo            storage.Repository
+	repo            DefinitionStore
 	mu              sync.RWMutex
 	factories       map[string]DriverFactory
 	lookup          DriverLookup
@@ -96,7 +100,7 @@ type Pipeline struct {
 }
 
 // NewPipeline constructs a unified guardrail pipeline wrapping engine and repo.
-func NewPipeline(engine *Engine, repo storage.Repository, opts ...PipelineOption) *Pipeline {
+func NewPipeline(engine *Engine, repo DefinitionStore, opts ...PipelineOption) *Pipeline {
 	p := &Pipeline{
 		engine:    engine,
 		repo:      repo,

@@ -6,8 +6,16 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/openapi"
-	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 )
+
+// ServiceStore is the narrow storage contract required by Service.
+type ServiceStore interface {
+	ListGlobalModels(ctx context.Context) ([]*domain.GlobalModel, error)
+	GetOrgProviderSubscriptions(ctx context.Context, orgID string) ([]*domain.OrgProviderSubscription, error)
+	GetOrgModelPolicies(ctx context.Context, orgID string) ([]*domain.OrgModelPolicy, error)
+	ListModelGroups(ctx context.Context, orgID string) ([]*domain.ModelGroup, error)
+	ListDeploymentsByGroup(ctx context.Context, groupID string) ([]*domain.Deployment, error)
+}
 
 // Service coordinates the 4-Layer Model Management architecture:
 // Layer 1: Global Model Catalogue
@@ -15,17 +23,17 @@ import (
 // Layer 3: Organization Model Availability Policies
 // Layer 4: Customer Model Groups & Deployments
 type Service struct {
-	repo storage.Repository
+	repo ServiceStore
 	rbac *auth.RBACEngine
 }
 
 // NewService creates a model management Service backed by repo.
-func NewService(repo storage.Repository) *Service {
+func NewService(repo ServiceStore) *Service {
 	return &Service{repo: repo}
 }
 
 // NewServiceWithRBAC constructs a model management service backed by a shared cached RBACEngine.
-func NewServiceWithRBAC(repo storage.Repository, rbac *auth.RBACEngine) *Service {
+func NewServiceWithRBAC(repo ServiceStore, rbac *auth.RBACEngine) *Service {
 	return &Service{repo: repo, rbac: rbac}
 }
 
@@ -205,8 +213,8 @@ func (s *Service) isModelVisibleToIdentity(ctx context.Context, idCtx *domain.Id
 	var err error
 	if s.rbac != nil {
 		magEval, err = s.rbac.EvaluateModelAccessGroupsWithCache(ctx, idCtx, modelName, idCtx.AccessGroups)
-	} else if s.repo != nil {
-		magEval, err = auth.EvaluateModelAccessGroups(ctx, s.repo, idCtx, modelName, idCtx.AccessGroups)
+	} else if magRepo, ok := s.repo.(auth.ModelAccessGroupReader); ok && magRepo != nil {
+		magEval, err = auth.EvaluateModelAccessGroups(ctx, magRepo, idCtx, modelName, idCtx.AccessGroups)
 	}
 	if err != nil {
 		return false

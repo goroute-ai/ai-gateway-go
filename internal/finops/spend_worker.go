@@ -46,10 +46,20 @@ type DeploymentSpendRecorder interface {
 // DeploymentBudgetHook is an alias for DeploymentSpendRecorder.
 type DeploymentBudgetHook = DeploymentSpendRecorder
 
+// SpendStore is the narrow storage contract required by SpendWorker.
+type SpendStore interface {
+	EnqueueSpendEvent(ctx context.Context, ev domain.SpendEvent) error
+	ClaimSpendEvents(ctx context.Context, limit int, leaseDuration time.Duration) ([]domain.SpendEvent, error)
+	MarkSpendEventDelivered(ctx context.Context, id string) error
+	RetrySpendEvent(ctx context.Context, id string, lastErr error, nextAttempt time.Time, maxAttempts int) error
+	RecordSpendBatch(ctx context.Context, events []domain.SpendEvent) error
+	ResetExpiredBudgets(ctx context.Context, now time.Time) (int, error)
+}
+
 // SpendWorker commits events to the repository outbox before callers report success,
 // then retries ledger delivery from that durable queue.
 type SpendWorker struct {
-	repo      storage.Repository
+	repo      SpendStore
 	limiter   *ratelimit.Limiter
 	collector *observability.Collector
 	cfg       config.FinOpsConfig
@@ -77,7 +87,7 @@ type SpendWorker struct {
 
 // NewSpendWorker creates an asynchronous SpendWorker that drains the durable spend outbox
 // into spend_logs and reconciles Redis budget counters.
-func NewSpendWorker(repo storage.Repository, limiter *ratelimit.Limiter, cfg config.FinOpsConfig) *SpendWorker {
+func NewSpendWorker(repo SpendStore, limiter *ratelimit.Limiter, cfg config.FinOpsConfig) *SpendWorker {
 	if cfg.BatchSize <= 0 {
 		cfg.BatchSize = 250
 	}

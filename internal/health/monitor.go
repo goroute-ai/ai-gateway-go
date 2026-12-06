@@ -13,7 +13,6 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/logger"
-	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 )
 
 // HealthState represents the active probe health of a deployment.
@@ -46,10 +45,16 @@ type DeploymentHealthReport struct {
 	LastCheckedAt       time.Time   `json:"last_checked_at"`
 }
 
+// MonitorStore is the narrow storage contract required by Monitor.
+type MonitorStore interface {
+	ListAllDeployments(ctx context.Context) ([]*domain.Deployment, error)
+	UpdateDeploymentStatus(ctx context.Context, id string, status domain.DeploymentStatus) error
+}
+
 // Monitor executes active background health probes against configured deployments
 // so unhealthy upstreams are detected and isolated before receiving live inference traffic.
 type Monitor struct {
-	repo         storage.Repository
+	repo         MonitorStore
 	registry     *adapter.Registry
 	vault        *auth.Vault
 	interval     time.Duration
@@ -73,7 +78,7 @@ type Monitor struct {
 }
 
 // NewMonitor creates an active health Monitor that periodically probes configured deployments.
-func NewMonitor(repo storage.Repository, registry *adapter.Registry, vault *auth.Vault, interval, probeTimeout time.Duration) *Monitor {
+func NewMonitor(repo MonitorStore, registry *adapter.Registry, vault *auth.Vault, interval, probeTimeout time.Duration) *Monitor {
 	if interval <= 0 {
 		interval = 30 * time.Second
 	}

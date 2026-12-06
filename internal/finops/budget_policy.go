@@ -38,10 +38,19 @@ type SoftBudgetAlert struct {
 	TriggeredAt      time.Time `json:"triggered_at"`
 }
 
+// BudgetNotifierStore is the narrow storage contract required by SoftBudgetNotifier.
+type BudgetNotifierStore interface {
+	GetVirtualKeyByID(ctx context.Context, id string) (*domain.VirtualKey, error)
+	GetTeam(ctx context.Context, id string) (*domain.Team, error)
+	GetOrganization(ctx context.Context, id string) (*domain.Organization, error)
+	ListUsers(ctx context.Context, orgID string) ([]*domain.User, error)
+	RecordAuditLog(ctx context.Context, log *domain.AuditLog) error
+}
+
 // SoftBudgetNotifier emits deduplicated AuditLog entries and async SSRF-checked
 // webhook notifications when settled entity spend reaches or exceeds soft_budget_micros.
 type SoftBudgetNotifier struct {
-	repo        storage.Repository
+	repo        BudgetNotifierStore
 	redis       *storage.RedisFabric
 	httpClient  *http.Client
 	webhookURL  string
@@ -55,7 +64,7 @@ type SoftBudgetNotifier struct {
 // NewSoftBudgetNotifier constructs a SoftBudgetNotifier using network.NewHTTPClient(netPolicy)
 // for outbound webhook delivery.
 func NewSoftBudgetNotifier(
-	repo storage.Repository,
+	repo BudgetNotifierStore,
 	redisFabric *storage.RedisFabric,
 	netPolicy *network.Policy,
 	webhookURL string,

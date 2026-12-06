@@ -27,10 +27,18 @@ type SyncReport struct {
 	SyncedAt               time.Time `json:"synced_at"`
 }
 
+// DiscoveryStore is the narrow storage contract required by DiscoveryWorker.
+type DiscoveryStore interface {
+	ListGlobalModels(ctx context.Context) ([]*domain.GlobalModel, error)
+	UpsertGlobalModel(ctx context.Context, m *domain.GlobalModel) error
+	ListProviderCredentials(ctx context.Context, orgID string) ([]*domain.ProviderCredential, error)
+	RecordAuditLog(ctx context.Context, log *domain.AuditLog) error
+}
+
 // DiscoveryWorker periodically polls upstream provider `/models` endpoints, normalizes metadata,
 // and updates Layer 1 (`global_models`) without coupling discovery to customer entitlements.
 type DiscoveryWorker struct {
-	repo        storage.Repository
+	repo        DiscoveryStore
 	registry    *adapter.Registry
 	vault       *auth.Vault
 	redis       *storage.RedisFabric
@@ -41,7 +49,7 @@ type DiscoveryWorker struct {
 
 // NewDiscoveryWorker creates a background worker that periodically discovers models and
 // pricing metadata from configured provider credentials.
-func NewDiscoveryWorker(repo storage.Repository, registry *adapter.Registry, vault *auth.Vault, redisFabric *storage.RedisFabric, interval time.Duration, autoApprove bool) *DiscoveryWorker {
+func NewDiscoveryWorker(repo DiscoveryStore, registry *adapter.Registry, vault *auth.Vault, redisFabric *storage.RedisFabric, interval time.Duration, autoApprove bool) *DiscoveryWorker {
 	if interval <= 0 {
 		interval = 6 * time.Hour
 	}

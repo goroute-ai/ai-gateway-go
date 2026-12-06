@@ -10,24 +10,31 @@ import (
 	"sync/atomic"
 
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
-	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 )
 
 const maxFallbackLookupDepth = 16
 
 var validRoles = []string{"system", "developer", "user", "assistant", "tool"}
 
+// Store is the narrow storage contract required by Validator.
+type Store interface {
+	GetModelGroupByID(ctx context.Context, id string) (*domain.ModelGroup, error)
+	GetModelGroupByAlias(ctx context.Context, orgID, alias string) (*domain.ModelGroup, error)
+	ListDeploymentsByGroup(ctx context.Context, groupID string) ([]*domain.Deployment, error)
+	GetGlobalModel(ctx context.Context, id string) (*domain.GlobalModel, error)
+}
+
 // Validator enforces schema, parameter bounds, model capabilities, and context-window limits
 // prior to routing and load balancing.
 type Validator struct {
-	repo                        storage.Repository
+	repo                        Store
 	allowDefaultFallbacks       atomic.Bool
 	dropUnsupportedParams       atomic.Bool
 	fallbackOnUnsupportedParams atomic.Bool
 }
 
 // NewValidator creates a pre-routing Validator backed by repo for model capability and limit lookups.
-func NewValidator(repo storage.Repository) *Validator {
+func NewValidator(repo Store) *Validator {
 	return &Validator{repo: repo}
 }
 

@@ -1269,21 +1269,23 @@ func (e *RBACEngine) EvaluateModelAccessGroupsWithCache(
 	return evaluateModelAccessGroupsFromData(idCtx, requestedModel, accessGroups, groups, members), nil
 }
 
+// ModelAccessGroupReader is the narrow storage contract required to evaluate org model access groups.
+type ModelAccessGroupReader interface {
+	ListModelAccessGroups(ctx context.Context, filter storage.ModelAccessGroupFilter) ([]*domain.ModelAccessGroup, error)
+	ListModelAccessGroupMembersByOrg(ctx context.Context, orgID string) ([]*domain.ModelAccessGroupMember, error)
+}
+
 // EvaluateModelAccessGroups evaluates active org-scoped ModelAccessGroups and their members
 // against an authenticated IdentityContext and requested model.
 func EvaluateModelAccessGroups(
 	ctx context.Context,
-	repo storage.Repository,
+	magRepo ModelAccessGroupReader,
 	idCtx *domain.IdentityContext,
 	requestedModel string,
 	accessGroups []string,
 ) (ModelAccessGroupEvaluation, error) {
 	var eval ModelAccessGroupEvaluation
-	if repo == nil || idCtx == nil || idCtx.OrgID == "" || strings.TrimSpace(requestedModel) == "" {
-		return eval, nil
-	}
-	magRepo, ok := repo.(storage.ModelAccessGroupRepository)
-	if !ok || magRepo == nil {
+	if magRepo == nil || idCtx == nil || idCtx.OrgID == "" || strings.TrimSpace(requestedModel) == "" {
 		return eval, nil
 	}
 	groups, err := magRepo.ListModelAccessGroups(ctx, storage.ModelAccessGroupFilter{

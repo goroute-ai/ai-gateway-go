@@ -522,8 +522,8 @@ func (s *GatewayServer) buildExtendedQuotaDescriptors(ctx context.Context, effID
 	)
 	if s.rbac != nil {
 		magEval, err = s.rbac.EvaluateModelAccessGroupsWithCache(ctx, effID, model, effID.AccessGroups)
-	} else {
-		magEval, err = auth.EvaluateModelAccessGroups(ctx, s.repo, effID, model, effID.AccessGroups)
+	} else if magRepo, ok := s.repo.(auth.ModelAccessGroupReader); ok && magRepo != nil {
+		magEval, err = auth.EvaluateModelAccessGroups(ctx, magRepo, effID, model, effID.AccessGroups)
 	}
 	if err != nil {
 		return nil, err

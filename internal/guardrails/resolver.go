@@ -6,7 +6,6 @@ import (
 	"sort"
 
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
-	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 )
 
 // ResolveContext carries the tenant and lifecycle hook used to resolve active external guardrails.
@@ -25,7 +24,7 @@ type ResolvedGuardrail struct {
 }
 
 // ResolveEffectiveGuardrails loads an organization's enabled guardrail definitions matching rc.Hook.
-func ResolveEffectiveGuardrails(ctx context.Context, repo storage.Repository, rc ResolveContext) ([]ResolvedGuardrail, error) {
+func ResolveEffectiveGuardrails(ctx context.Context, repo DefinitionStore, rc ResolveContext) ([]ResolvedGuardrail, error) {
 	if repo == nil || rc.OrgID == "" {
 		return nil, nil
 	}
