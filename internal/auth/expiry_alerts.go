@@ -71,7 +71,7 @@ type KeyExpiryAlertPayload struct {
 // KeyExpiryAlertManager periodically scans for active virtual keys approaching expiration,
 // emits once-per-threshold audit logs, and dispatches SSRF-checked webhook notifications.
 type KeyExpiryAlertManager struct {
-	repo         storage.Repository
+	repo         KeyExpiryAlertStore
 	redis        *storage.RedisFabric
 	pollInterval time.Duration
 	lockTTL      time.Duration
@@ -88,7 +88,7 @@ type KeyExpiryAlertManager struct {
 }
 
 // NewKeyExpiryAlertManager constructs a KeyExpiryAlertManager with SSRF-guarded outbound HTTP.
-func NewKeyExpiryAlertManager(repo storage.Repository, redisFabric *storage.RedisFabric, cfg KeyExpiryAlertConfig) *KeyExpiryAlertManager {
+func NewKeyExpiryAlertManager(repo KeyExpiryAlertStore, redisFabric *storage.RedisFabric, cfg KeyExpiryAlertConfig) *KeyExpiryAlertManager {
 	pollInterval := cfg.PollInterval
 	if pollInterval <= 0 {
 		pollInterval = DefaultKeyExpiryAlertPollInterval

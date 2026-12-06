@@ -31,7 +31,7 @@ import (
 // RouterService orchestrates A2A protocol message routing, state machine validation,
 // durable event sequencing, and push notification outbox management.
 type RouterService struct {
-	repo                   storage.Repository
+	repo                   RouterStore
 	vault                  *auth.Vault
 	rbac                   *auth.RBACEngine
 	netPolicy              *network.Policy
@@ -66,7 +66,7 @@ func (s *RouterService) SetInstruments(inst *observability.Instruments) {
 
 // NewRouterService constructs a new A2A RouterService.
 func NewRouterService(
-	repo storage.Repository,
+	repo RouterStore,
 	vault *auth.Vault,
 	rbac *auth.RBACEngine,
 	netPolicy *network.Policy,

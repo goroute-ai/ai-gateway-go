@@ -35,7 +35,7 @@ type cachedAccessRules struct {
 // RBACEngine enforces Endpoint permissions, Virtual Key model scopes, Team model scopes,
 // Dynamic Access Group Rules, Organization Model Policies (Layer 3), and Organization Provider Subscriptions (Layer 2).
 type RBACEngine struct {
-	repo               storage.Repository
+	repo               RBACStore
 	redis              *storage.RedisFabric
 	cacheTTL           time.Duration
 	subCache           sync.Map                     // orgID -> cachedOrgSubs
@@ -118,7 +118,7 @@ func (e *RBACEngine) removeEndUserOrderLocked(key string) {
 }
 
 // NewRBACEngine creates an RBACEngine backed by repo with a 15-second local policy cache TTL.
-func NewRBACEngine(repo storage.Repository) *RBACEngine {
+func NewRBACEngine(repo RBACStore) *RBACEngine {
 	return &RBACEngine{
 		repo:         repo,
 		cacheTTL:     15 * time.Second,

@@ -41,7 +41,7 @@ type cachedOrgModelGroups struct {
 // resolving smart aliases (`auto`, `router/*`, `fast`, `reasoning`, `coding`) and explicit model names
 // into concrete ModelGroups without calling an external LLM on the hot path.
 type IntelligentRouter struct {
-	repo             storage.Repository
+	repo             IntelligentRouterStore
 	cfg              config.RouterConfig
 	providerCallable func(domain.ProviderType) bool
 
@@ -55,7 +55,7 @@ type IntelligentRouter struct {
 }
 
 // NewIntelligentRouter initializes a Stage 1 IntelligentRouter with default alias fallbacks.
-func NewIntelligentRouter(repo storage.Repository, cfg config.RouterConfig) *IntelligentRouter {
+func NewIntelligentRouter(repo IntelligentRouterStore, cfg config.RouterConfig) *IntelligentRouter {
 	if cfg.DefaultFastAlias == "" {
 		cfg.DefaultFastAlias = "fast"
 	}

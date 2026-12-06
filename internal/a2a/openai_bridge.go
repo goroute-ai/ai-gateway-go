@@ -13,7 +13,6 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/httpx"
-	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 )
 
 // OpenAIBridge provides compatibility translation allowing any standard OpenAI
@@ -21,7 +20,7 @@ import (
 type OpenAIBridge struct {
 	router  *RouterService
 	streams *StreamSubscriber
-	repo    storage.Repository
+	repo    RouterStore
 	rbac    *auth.RBACEngine
 }
 
@@ -29,7 +28,7 @@ type OpenAIBridge struct {
 func NewOpenAIBridge(
 	router *RouterService,
 	streams *StreamSubscriber,
-	repo storage.Repository,
+	repo RouterStore,
 	rbac *auth.RBACEngine,
 ) *OpenAIBridge {
 	return &OpenAIBridge{

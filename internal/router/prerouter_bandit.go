@@ -247,7 +247,7 @@ func WithBanditRNG(rng *rand.Rand) BanditOption {
 }
 
 // WithBanditRepository attaches a repository used to resolve group/deployment costs during sync.
-func WithBanditRepository(repo storage.Repository) BanditOption {
+func WithBanditRepository(repo BanditStore) BanditOption {
 	return func(b *BanditPreRouter) {
 		b.repo = repo
 	}
@@ -270,7 +270,7 @@ type BanditPreRouter struct {
 	maxLatencyMs      int64
 
 	redis *storage.RedisFabric
-	repo  storage.Repository
+	repo  BanditStore
 
 	mu             sync.RWMutex
 	snapshot       map[banditArmKey]BanditPrior

@@ -19,7 +19,7 @@ import (
 
 // OutboxWorker processes asynchronous webhook push notifications via the Transactional Outbox pattern.
 type OutboxWorker struct {
-	repo       storage.Repository
+	repo       OutboxStore
 	vault      *auth.Vault
 	httpClient *http.Client
 	maxRetries int
@@ -37,7 +37,7 @@ func (w *OutboxWorker) SetVault(v *auth.Vault) {
 
 // NewOutboxWorker constructs a new OutboxWorker instance.
 func NewOutboxWorker(
-	repo storage.Repository,
+	repo OutboxStore,
 	netPolicy *network.Policy,
 	maxRetries int,
 	interval time.Duration,

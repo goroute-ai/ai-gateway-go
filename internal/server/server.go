@@ -456,7 +456,8 @@ func New(cfg *config.Config, repo storage.Repository, redisFabric *storage.Redis
 	if podID != "" {
 		authDeps.authSvc.SetReplicaID(podID)
 	}
-	kekCoord := auth.NewKEKCoordinator(podID, authDeps.vault, repo, redisFabric)
+	kekStateRepo, _ := repo.(storage.KEKStateRepository)
+	kekCoord := auth.NewKEKCoordinator(podID, authDeps.vault, kekStateRepo, redisFabric)
 	s.kekCoordinator = kekCoord
 	s.batchPool = newBatchWorkerPool(s)
 	routingDeps.relMgr.SetDeploymentSlotTTL(cfg.RateLimit.ConcurrencyTTLSec)
@@ -699,7 +700,8 @@ func buildAuthSubsystem(cfg *config.Config, repo storage.Repository, redisFabric
 		config.ResolveEnvValue(cfg.Auth.MasterEncryptionKey),
 		config.ResolveEnvValue(cfg.Auth.MasterAdminKey),
 	)
-	sessionMgr := auth.NewSessionManager(repo, redisFabric, sessionSecret, cfg.Auth.SessionTTL)
+	sessRepo, _ := repo.(storage.OperatorSessionRepository)
+	sessionMgr := auth.NewSessionManager(sessRepo, redisFabric, sessionSecret, cfg.Auth.SessionTTL)
 	sessionMgr.SetVault(vault)
 	authSvc.SetSessionManager(sessionMgr)
 	authSvc.AddInvalidationHandler(sessionMgr.HandleInvalidation)

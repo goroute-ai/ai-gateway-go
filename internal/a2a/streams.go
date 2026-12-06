@@ -108,13 +108,13 @@ func DecodeA2AStreamEnvelope(raw []byte) (*domain.A2AStreamEnvelope, bool, error
 
 // StreamSubscriber implements the robust "Subscribe-First" SSE protocol for A2A tasks.
 type StreamSubscriber struct {
-	repo           storage.Repository
+	repo           StreamSubscriberStore
 	redis          *storage.RedisFabric
 	bufferCapacity int
 }
 
 // NewStreamSubscriber constructs a StreamSubscriber.
-func NewStreamSubscriber(repo storage.Repository, redis *storage.RedisFabric) *StreamSubscriber {
+func NewStreamSubscriber(repo StreamSubscriberStore, redis *storage.RedisFabric) *StreamSubscriber {
 	return &StreamSubscriber{
 		repo:           repo,
 		redis:          redis,

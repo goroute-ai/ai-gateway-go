@@ -16,7 +16,7 @@ import (
 // ResolverConfig configures unified Data Plane credential and identity resolution.
 type ResolverConfig struct {
 	Service                                *Service
-	Repo                                   storage.Repository
+	Repo                                   ResolverStore
 	RBAC                                   *RBACEngine
 	JWTVerifier                            *JWTVerifier
 	Introspector                           *OAuthIntrospector
@@ -42,7 +42,7 @@ type EmbeddedAuthenticator func(context.Context, *http.Request) (*domain.Identit
 type AuthResolver struct {
 	embeddedAuth                           EmbeddedAuthenticator
 	authSvc                                *Service
-	repo                                   storage.Repository
+	repo                                   ResolverStore
 	rbac                                   *RBACEngine
 	jwtVerifier                            *JWTVerifier
 	introspector                           *OAuthIntrospector
@@ -547,7 +547,7 @@ func (r *AuthResolver) resolveMemberTeamIDOverride(ctx context.Context, orgID st
 			return "", &domain.GatewayError{
 				StatusCode: http.StatusServiceUnavailable,
 				Type:       domain.ErrorTypeServer,
-				Code:       "team_membership_unavailable",
+				Code:       errCodeTeamMembershipUnavailable,
 				Message:    "Unable to verify team membership",
 				Retryable:  true,
 			}
@@ -568,7 +568,7 @@ func (r *AuthResolver) resolveMemberTeamIDOverride(ctx context.Context, orgID st
 			return "", &domain.GatewayError{
 				StatusCode: http.StatusServiceUnavailable,
 				Type:       domain.ErrorTypeServer,
-				Code:       "team_membership_unavailable",
+				Code:       errCodeTeamMembershipUnavailable,
 				Message:    "Unable to resolve user team memberships",
 				Retryable:  true,
 			}
@@ -800,7 +800,7 @@ func (r *AuthResolver) resolveOrProvisionUser(ctx context.Context, p userResolut
 
 // lookupJWTUser resolves an issuer-bound user first. Subject-only accounts are
 // usable only with a single identity provider and an unambiguous repository match.
-func lookupJWTUser(ctx context.Context, repo storage.Repository, verifier *JWTVerifier, orgID, legacyOrgID, issuer, subject string) (*domain.User, error) {
+func lookupJWTUser(ctx context.Context, repo any, verifier *JWTVerifier, orgID, legacyOrgID, issuer, subject string) (*domain.User, error) {
 	users, ok := repo.(storage.OIDCUserRepository)
 	if !ok || users == nil {
 		return nil, storage.ErrNotFound
@@ -991,7 +991,7 @@ func (r *AuthResolver) projectUserIdentity(
 				return nil, &domain.GatewayError{
 					StatusCode: http.StatusServiceUnavailable,
 					Type:       domain.ErrorTypeServer,
-					Code:       "team_membership_unavailable",
+					Code:       errCodeTeamMembershipUnavailable,
 					Message:    "Unable to resolve team membership policy",
 					Retryable:  true,
 				}

@@ -24,7 +24,6 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/httpx"
-	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 	"google.golang.org/protobuf/encoding/protojson"
 )
 
@@ -418,7 +417,7 @@ func (s *GatewayCardSigner) signDigest(sigInput string) ([]byte, error) {
 func ServeWellKnownAgentCard(
 	w http.ResponseWriter,
 	r *http.Request,
-	repo storage.Repository,
+	repo PublicAgentStore,
 	signer *GatewayCardSigner,
 	gatewayBaseURL string,
 	defaultAgentSlug string,

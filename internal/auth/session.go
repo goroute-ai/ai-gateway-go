@@ -68,7 +68,7 @@ type IssuedSession struct {
 // SessionManager issues, validates, and revokes HS256-signed Control Plane operator sessions
 // backed by OperatorSessionRepository and Redis revocation caches.
 type SessionManager struct {
-	repo   storage.Repository
+	repo   storage.OperatorSessionRepository
 	redis  *storage.RedisFabric
 	vault  *Vault
 	secret []byte
@@ -175,7 +175,7 @@ func DeriveSessionSecret(sessionSecret, masterEncryptionKey, masterAdminKey stri
 }
 
 // NewSessionManager constructs a SessionManager for Control Plane operator sessions.
-func NewSessionManager(repo storage.Repository, redisFabric *storage.RedisFabric, secret []byte, ttl time.Duration) *SessionManager {
+func NewSessionManager(repo storage.OperatorSessionRepository, redisFabric *storage.RedisFabric, secret []byte, ttl time.Duration) *SessionManager {
 	if ttl <= 0 {
 		ttl = DefaultSessionTTL
 	}
@@ -308,8 +308,8 @@ func (m *SessionManager) issueSessionInternal(ctx context.Context, userID, orgID
 		CreatedAt:           now,
 	}
 
-	if sessRepo, ok := m.repo.(storage.OperatorSessionRepository); ok && sessRepo != nil {
-		if err := sessRepo.CreateOperatorSession(ctx, sess); err != nil {
+	if m.repo != nil {
+		if err := m.repo.CreateOperatorSession(ctx, sess); err != nil {
 			return nil, fmt.Errorf("persist operator session: %w", err)
 		}
 	} else {
@@ -455,8 +455,8 @@ func (m *SessionManager) VerifySession(ctx context.Context, rawToken string) (*S
 
 	// Resolve session record from durable storage (or local/Redis fallback)
 	var sess *domain.OperatorSession
-	if sessRepo, ok := m.repo.(storage.OperatorSessionRepository); ok && sessRepo != nil {
-		dbSess, err := sessRepo.GetOperatorSession(ctx, claims.JTI)
+	if m.repo != nil {
+		dbSess, err := m.repo.GetOperatorSession(ctx, claims.JTI)
 		if err != nil {
 			if errors.Is(err, storage.ErrNotFound) {
 				return nil, nil, sessionUnauthorized("session_revoked", "Operator session not found or revoked")
@@ -567,8 +567,8 @@ func (m *SessionManager) RevokeSession(ctx context.Context, jti string, expiresA
 		})
 	}
 
-	if sessRepo, ok := m.repo.(storage.OperatorSessionRepository); ok && sessRepo != nil {
-		if err := sessRepo.RevokeOperatorSession(ctx, jti, now); err != nil && !errors.Is(err, storage.ErrNotFound) {
+	if m.repo != nil {
+		if err := m.repo.RevokeOperatorSession(ctx, jti, now); err != nil && !errors.Is(err, storage.ErrNotFound) {
 			return err
 		}
 	}
@@ -598,8 +598,8 @@ func (m *SessionManager) RevokeAllUserSessions(ctx context.Context, userID strin
 				revokedSet[jti] = struct{}{}
 			}
 		}
-	} else if sessRepo, ok := m.repo.(storage.OperatorSessionRepository); ok && sessRepo != nil {
-		if err := sessRepo.RevokeAllUserSessions(ctx, userID, now); err != nil {
+	} else if m.repo != nil {
+		if err := m.repo.RevokeAllUserSessions(ctx, userID, now); err != nil {
 			return err
 		}
 	}

@@ -459,7 +459,7 @@ type KeyRotationSweepResult struct {
 type KeyRotationManager struct {
 	deliver      RotationDelivery
 	authSvc      *Service
-	repo         storage.Repository
+	repo         KeyRotationStore
 	redis        *storage.RedisFabric
 	pollInterval time.Duration
 	gracePeriod  time.Duration
@@ -488,7 +488,7 @@ func (m *KeyRotationManager) DeliveryStats() (deliveries, failures uint64) {
 }
 
 // NewKeyRotationManager constructs a KeyRotationManager with safe production defaults.
-func NewKeyRotationManager(authSvc *Service, repo storage.Repository, redisFabric *storage.RedisFabric, cfg KeyRotationConfig) *KeyRotationManager {
+func NewKeyRotationManager(authSvc *Service, repo KeyRotationStore, redisFabric *storage.RedisFabric, cfg KeyRotationConfig) *KeyRotationManager {
 	if repo == nil && authSvc != nil {
 		repo = authSvc.Repo()
 	}

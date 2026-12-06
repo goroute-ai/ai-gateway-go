@@ -39,7 +39,7 @@ type cachedIdentity struct {
 	TeamEpoch    int64                  `json:"team_epoch,omitempty"`
 }
 
-func recordAuthAudit(ctx context.Context, repo storage.Repository, log *domain.AuditLog) {
+func recordAuthAudit(ctx context.Context, repo AuditStore, log *domain.AuditLog) {
 	if repo == nil || log == nil {
 		return
 	}
@@ -53,7 +53,7 @@ func recordAuthAudit(ctx context.Context, repo storage.Repository, log *domain.A
 
 // Service manages Boundary 1 authentication (Virtual API Keys, L1/L2 caching, and Admin authentication).
 type Service struct {
-	repo                        storage.Repository
+	repo                        ServiceStore
 	redis                       *storage.RedisFabric
 	masterAdminKey              string
 	masterEncryptionKey         string
@@ -94,7 +94,7 @@ type Service struct {
 }
 
 // NewService creates a virtual-key and identity authentication Service with L1/L2 caching.
-func NewService(repo storage.Repository, redisFabric *storage.RedisFabric, masterAdminKey string, l1TTL, l2TTL time.Duration) *Service {
+func NewService(repo ServiceStore, redisFabric *storage.RedisFabric, masterAdminKey string, l1TTL, l2TTL time.Duration) *Service {
 	if l1TTL <= 0 {
 		l1TTL = 15 * time.Second
 	}
@@ -207,8 +207,8 @@ func (s *Service) DataPlaneResolver() *AuthResolver {
 	return s.dataPlaneResolver
 }
 
-// Repo returns the underlying storage.Repository.
-func (s *Service) Repo() storage.Repository {
+// Repo returns the underlying ServiceStore.
+func (s *Service) Repo() ServiceStore {
 	if s == nil {
 		return nil
 	}
@@ -1621,7 +1621,7 @@ func (s *Service) resolveVirtualKeyIdentity(ctx context.Context, vk *domain.Virt
 					return nil, &domain.GatewayError{
 						StatusCode: http.StatusServiceUnavailable,
 						Type:       domain.ErrorTypeServer,
-						Code:       "team_membership_unavailable",
+						Code:       errCodeTeamMembershipUnavailable,
 						Message:    "Unable to resolve team membership policy for this virtual key",
 						Retryable:  true,
 					}

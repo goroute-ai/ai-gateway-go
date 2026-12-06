@@ -10,7 +10,6 @@ import (
 	"strings"
 
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
-	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 )
 
 // FailureCategory classifies an execution error to select the appropriate specialized fallback chain.
@@ -172,7 +171,7 @@ func isClientSchemaError(gwErr *domain.GatewayError) bool {
 // enforcing tenant isolation, active status, cycle prevention via visited, and maxDepth (default 16).
 func buildSpecializedFallbackChain(
 	ctx context.Context,
-	repo storage.Repository,
+	repo ModelGroupLookupStore,
 	primary *domain.ModelGroup,
 	category FailureCategory,
 	defaultFallbacks []domain.FallbackTarget,

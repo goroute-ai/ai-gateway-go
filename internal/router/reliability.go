@@ -101,7 +101,7 @@ type LateHedgeUsageEvent struct {
 // intra-group retries with full-jitter backoff, 3-state circuit breakers (Closed/Open/Half-Open),
 // active health-probe awareness, and cross-provider fallback chains.
 type ReliabilityManager struct {
-	repo                    storage.Repository
+	repo                    ReliabilityStore
 	registry                *adapter.Registry
 	intelligentRouter       *IntelligentRouter
 	loadBalancer            *LoadBalancer
@@ -139,7 +139,7 @@ type ReliabilityManager struct {
 // NewReliabilityManager constructs the Stage 2 execution orchestrator coordinating filtering,
 // priority tiers, retries, cooldown circuit breakers, hedged requests, and fallback chains.
 func NewReliabilityManager(
-	repo storage.Repository,
+	repo ReliabilityStore,
 	registry *adapter.Registry,
 	intelligentRouter *IntelligentRouter,
 	loadBalancer *LoadBalancer,

@@ -46,7 +46,7 @@ type KEKStagingReport struct {
 type KEKCoordinator struct {
 	replicaID string
 	vault     KEKProvider
-	repo      storage.Repository
+	repo      storage.KEKStateRepository
 	redis     *storage.RedisFabric
 	degraded  atomic.Bool
 	activeFP  atomic.Value
@@ -56,7 +56,7 @@ type KEKCoordinator struct {
 }
 
 // NewKEKCoordinator constructs a multi-replica KEK coordinator for vault.
-func NewKEKCoordinator(replicaID string, vault KEKProvider, repo storage.Repository, redisFabric *storage.RedisFabric) *KEKCoordinator {
+func NewKEKCoordinator(replicaID string, vault KEKProvider, repo storage.KEKStateRepository, redisFabric *storage.RedisFabric) *KEKCoordinator {
 	if strings.TrimSpace(replicaID) == "" {
 		replicaID = "replica-" + uuid.NewString()[:8]
 	}
@@ -325,13 +325,9 @@ func (c *KEKCoordinator) syncFromAuthoritativeState(ctx context.Context) {
 	if c == nil || c.vault == nil || c.repo == nil {
 		return
 	}
-	ksRepo, ok := c.repo.(storage.KEKStateRepository)
-	if !ok || ksRepo == nil {
-		return
-	}
 	pollCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	state, err := ksRepo.GetKEKState(pollCtx)
+	state, err := c.repo.GetKEKState(pollCtx)
 	if err != nil || state == nil || strings.TrimSpace(state.ActiveFingerprint) == "" {
 		return
 	}
@@ -347,9 +343,8 @@ func containsFP(list []string, target string) bool {
 }
 
 // RecordAuthoritativeKEKState persists the newly active KEK fingerprint in storage when supported.
-func RecordAuthoritativeKEKState(ctx context.Context, repo storage.Repository, activeFP, rotatedBy string) (*domain.KEKState, error) {
-	ksRepo, ok := repo.(storage.KEKStateRepository)
-	if !ok || ksRepo == nil {
+func RecordAuthoritativeKEKState(ctx context.Context, ksRepo storage.KEKStateRepository, activeFP, rotatedBy string) (*domain.KEKState, error) {
+	if ksRepo == nil {
 		return &domain.KEKState{ActiveFingerprint: activeFP, Version: 1, RotatedAt: time.Now().UTC(), RotatedBy: rotatedBy}, nil
 	}
 	return ksRepo.UpsertKEKState(ctx, activeFP, rotatedBy)

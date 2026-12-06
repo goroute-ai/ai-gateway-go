@@ -37,7 +37,7 @@ func WithLimiter(l *ratelimit.Limiter) HubOption {
 
 // Hub orchestrates multi-server MCP routing, tool aggregation, toolsets, and security enforcement.
 type Hub struct {
-	repo                 storage.Repository
+	repo                 HubStore
 	vault                *auth.Vault
 	rbac                 *auth.RBACEngine
 	dispatcher           *TransportDispatcher
@@ -140,7 +140,7 @@ func (h *Hub) Dispatcher() *TransportDispatcher { return h.dispatcher }
 
 // NewHub constructs a new MCP Hub instance.
 func NewHub(
-	repo storage.Repository,
+	repo HubStore,
 	vault *auth.Vault,
 	rbac *auth.RBACEngine,
 	dispatcher *TransportDispatcher,

@@ -1425,7 +1425,8 @@ func (s *GatewayServer) handleAdminRotateKEK(w http.ResponseWriter, r *http.Requ
 	kekState := rotSummary.KEKState
 	if kekState == nil {
 		var stateErr error
-		kekState, stateErr = auth.RecordAuthoritativeKEKState(r.Context(), s.repo, candidateFP, actorID)
+		ksRepo, _ := s.repo.(storage.KEKStateRepository)
+		kekState, stateErr = auth.RecordAuthoritativeKEKState(r.Context(), ksRepo, candidateFP, actorID)
 		if stateErr != nil {
 			writeInternalServerError(w, r, "kek_state_persist_failed", "Failed to persist authoritative KEK state", stateErr)
 			return
