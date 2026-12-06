@@ -93,28 +93,101 @@ type Service struct {
 	invalidationHandlers        []func(storage.InvalidationEvent)
 }
 
-// NewService creates a virtual-key and identity authentication Service with L1/L2 caching.
-func NewService(repo ServiceStore, redisFabric *storage.RedisFabric, masterAdminKey string, l1TTL, l2TTL time.Duration) *Service {
+// ServiceDeps configures all dependencies and startup policy knobs for Service.
+type ServiceDeps struct {
+	Store                       ServiceStore
+	Redis                       *storage.RedisFabric
+	MasterAdminKey              string
+	MasterEncryptionKey         string
+	Vault                       *Vault
+	L1TTL                       time.Duration
+	L2TTL                       time.Duration
+	AllowMasterKeyDataPlane     bool
+	CustomAPIKeyHeader          string
+	RequireClientAppHeader      bool
+	AllowViewerControlPlaneRead bool
+	JITRequireMembership        *bool // nil defaults to true
+	JWTVerifier                 *JWTVerifier
+	SessionManager              *SessionManager
+	DataPlaneResolver           *AuthResolver
+	ReplicaID                   string
+	InvalidationPollInterval    time.Duration
+	InvalidationHandlers        []func(storage.InvalidationEvent)
+	NowFunc                     func() time.Time
+}
+
+// NewServiceWithDeps creates a virtual-key and identity authentication Service
+// with all dependencies and policy flags configured at construction time.
+func NewServiceWithDeps(deps ServiceDeps) *Service {
+	l1TTL := deps.L1TTL
 	if l1TTL <= 0 {
 		l1TTL = 15 * time.Second
 	}
+	l2TTL := deps.L2TTL
 	if l2TTL <= 0 {
 		l2TTL = 5 * time.Minute
 	}
+	masterEncKey := strings.TrimSpace(deps.MasterEncryptionKey)
+	vault := deps.Vault
+	if vault == nil && len(masterEncKey) >= 32 {
+		if v, err := NewVault(masterEncKey); err == nil {
+			vault = v
+		}
+	}
+	replicaID := strings.TrimSpace(deps.ReplicaID)
+	if replicaID == "" {
+		replicaID = defaultReplicaID()
+	}
+	pollInterval := deps.InvalidationPollInterval
+	if pollInterval <= 0 {
+		pollInterval = defaultInvalidationPollInterval
+	}
+	handlers := make([]func(storage.InvalidationEvent), 0, len(deps.InvalidationHandlers))
+	for _, fn := range deps.InvalidationHandlers {
+		if fn != nil {
+			handlers = append(handlers, fn)
+		}
+	}
 	svc := &Service{
-		repo:                     repo,
-		redis:                    redisFabric,
-		masterAdminKey:           masterAdminKey,
+		repo:                     deps.Store,
+		redis:                    deps.Redis,
+		masterAdminKey:           deps.MasterAdminKey,
+		masterEncryptionKey:      masterEncKey,
+		vault:                    vault,
+		allowMasterKeyDataPlane:  deps.AllowMasterKeyDataPlane,
+		customAPIKeyHeader:       strings.TrimSpace(deps.CustomAPIKeyHeader),
+		jwtVerifier:              deps.JWTVerifier,
+		sessionManager:           deps.SessionManager,
+		dataPlaneResolver:        deps.DataPlaneResolver,
 		l1TTL:                    l1TTL,
 		l2TTL:                    l2TTL,
 		negCache:                 newNegativeKeyCache(defaultNegativeCacheMaxEntries, defaultNegativeCacheTTL),
 		unknownKeyNegCache:       newNegativeKeyCache(defaultNegativeCacheMaxEntries, defaultNegativeCacheTTL),
-		replicaID:                defaultReplicaID(),
-		invalidationPollInterval: defaultInvalidationPollInterval,
+		replicaID:                replicaID,
+		invalidationPollInterval: pollInterval,
 		invalidationWakeup:       make(chan struct{}, 1),
+		nowFn:                    deps.NowFunc,
+		invalidationHandlers:     handlers,
 	}
-	svc.jitRequireMembership.Store(true)
+	svc.requireClientAppHeader.Store(deps.RequireClientAppHeader)
+	svc.allowViewerControlPlaneRead.Store(deps.AllowViewerControlPlaneRead)
+	jitRequire := true
+	if deps.JITRequireMembership != nil {
+		jitRequire = *deps.JITRequireMembership
+	}
+	svc.jitRequireMembership.Store(jitRequire)
 	return svc
+}
+
+// NewService creates a virtual-key and identity authentication Service with L1/L2 caching.
+func NewService(repo ServiceStore, redisFabric *storage.RedisFabric, masterAdminKey string, l1TTL, l2TTL time.Duration) *Service {
+	return NewServiceWithDeps(ServiceDeps{
+		Store:          repo,
+		Redis:          redisFabric,
+		MasterAdminKey: masterAdminKey,
+		L1TTL:          l1TTL,
+		L2TTL:          l2TTL,
+	})
 }
 
 // SetJITRequireMembership controls whether control-plane JWT JIT provisioning requires

@@ -43,7 +43,7 @@ func TestBatchWorker_PanicIsolationMarksOnlyBatchFailed(t *testing.T) {
 
 	cfg := defaultTestConfig()
 	cfg.Server.FileStorageDir = dir
-	srv := &GatewayServer{cfg: cfg, repo: repo}
+	srv := &GatewayServer{cfg: cfg, serverInfra: serverInfra{repo: repo}}
 	srv.batchesSvc = srv.newBatchesService()
 	// Force a deterministic panic inside the item loop without crashing the test
 	// process; the pool's recover must mark only this batch failed.

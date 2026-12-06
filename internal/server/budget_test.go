@@ -27,7 +27,7 @@ import (
 )
 
 func TestBudgetQuoteUsesKnownRatesAndFailsUnknownModels(t *testing.T) {
-	s := &GatewayServer{repo: storage.NewMemoryRepository()}
+	s := &GatewayServer{serverInfra: serverInfra{repo: storage.NewMemoryRepository()}}
 	quote, err := s.tokenBudgetUpperBound(context.Background(), "", "openai/gpt-4.1", 100, 200)
 	if err != nil {
 		t.Fatalf("known model quote: %v", err)
@@ -43,7 +43,7 @@ func TestBudgetQuoteUsesKnownRatesAndFailsUnknownModels(t *testing.T) {
 func TestBudgetAliasUsesCachedPricingSummaryAndRefreshes(t *testing.T) {
 	repo := storage.NewMemoryRepository()
 	stats := &budgetLookupStats{}
-	s := &GatewayServer{repo: repo, budgetStats: stats}
+	s := &GatewayServer{serverInfra: serverInfra{repo: repo}, serverFinOpsObs: serverFinOpsObs{budgetStats: stats}}
 	for i := 0; i < 2; i++ {
 		if _, err := s.tokenBudgetUpperBound(context.Background(), "", "auto", 100, 100); err != nil {
 			t.Fatalf("alias quote %d: %v", i+1, err)
@@ -72,7 +72,7 @@ func TestUnverifiedBudgetLookupDoesNotRescanCatalog(t *testing.T) {
 		t.Fatal(err)
 	}
 	stats := &budgetLookupStats{}
-	s := &GatewayServer{repo: repo, budgetStats: stats}
+	s := &GatewayServer{serverInfra: serverInfra{repo: repo}, serverFinOpsObs: serverFinOpsObs{budgetStats: stats}}
 	_, err := s.tokenBudgetUpperBound(context.Background(), "", "unpriced-budget-model", 100, 100)
 	if !errors.Is(err, errBudgetPricingUnverified) {
 		t.Fatalf("unpriced model error = %v, want unverified pricing", err)
@@ -99,9 +99,9 @@ func TestBudgetedUnsupportedEndpointRejectsBeforeDispatch(t *testing.T) {
 func TestNonTokenModalityEndpointsRejectBudgetedRequests(t *testing.T) {
 	repo := storage.NewMemoryRepository()
 	s := &GatewayServer{
-		repo:      repo,
-		rbac:      auth.NewRBACEngine(repo),
-		collector: observability.NewCollector(),
+		serverInfra:       serverInfra{repo: repo},
+		serverAuthRuntime: serverAuthRuntime{rbac: auth.NewRBACEngine(repo)},
+		serverFinOpsObs:   serverFinOpsObs{collector: observability.NewCollector()},
 	}
 	id := &domain.IdentityContext{
 		VirtualKeyID:       "vk-budget",
@@ -205,7 +205,7 @@ func TestResolveMatchedVerifiedModel_ResolvesModelGroupAlias(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	s := &GatewayServer{repo: repo}
+	s := &GatewayServer{serverInfra: serverInfra{repo: repo}}
 	gm, sawUnverified, err := s.resolveMatchedVerifiedModel(ctx, "org-alias", "prod-tts")
 	if err != nil {
 		t.Fatalf("resolveMatchedVerifiedModel: %v", err)
@@ -250,8 +250,8 @@ func TestUserOnlyBudgetAdmissionAndExhaustion(t *testing.T) {
 	limiter := ratelimit.NewLimiter(redisFabric, 60, 300)
 	limiter.SetRedisTimeout(2 * time.Second)
 	s := &GatewayServer{
-		repo:    repo,
-		limiter: limiter,
+		serverInfra:          serverInfra{repo: repo},
+		serverRoutingRuntime: serverRoutingRuntime{limiter: limiter},
 	}
 
 	upperBound, err := s.tokenBudgetUpperBound(ctx, "org-user-only", "openai/gpt-4.1", 100, 100)
@@ -331,9 +331,9 @@ func TestReservationLeaseRenewerInvokesAndStopsCleanly(t *testing.T) {
 
 	stats := &budgetLookupStats{LeaseRenewInterval: 15 * time.Millisecond}
 	s := &GatewayServer{
-		repo:        repo,
-		limiter:     ratelimit.NewLimiter(redisFabric, 60, 300),
-		budgetStats: stats,
+		serverInfra:          serverInfra{repo: repo},
+		serverRoutingRuntime: serverRoutingRuntime{limiter: ratelimit.NewLimiter(redisFabric, 60, 300)},
+		serverFinOpsObs:      serverFinOpsObs{budgetStats: stats},
 	}
 
 	id := &domain.IdentityContext{
@@ -497,14 +497,15 @@ func setupBudgetSettlementServer(t *testing.T, adp adapter.ProviderAdapter) (*Ga
 	spendWorker := finops.NewSpendWorker(repo, limiter, config.FinOpsConfig{BatchSize: 50, FlushInterval: 50 * time.Millisecond})
 
 	s := &GatewayServer{
-		repo:        repo,
-		rbac:        rbac,
-		limiter:     limiter,
-		reliability: rm,
-		validator:   validation.NewValidator(repo),
-		guardrails:  guardrails.NewEngine(repo),
-		spendWorker: spendWorker,
-		collector:   collector,
+		serverInfra:          serverInfra{repo: repo},
+		serverAuthRuntime:    serverAuthRuntime{rbac: rbac},
+		serverRoutingRuntime: serverRoutingRuntime{limiter: limiter, reliability: rm},
+		serverFinOpsObs: serverFinOpsObs{
+			validator:   validation.NewValidator(repo),
+			guardrails:  guardrails.NewEngine(repo),
+			spendWorker: spendWorker,
+			collector:   collector,
+		},
 	}
 	return s, mr, repo, gm, org
 }
@@ -805,10 +806,10 @@ func TestHybridAdmissionRollbackAndDescriptorLeaseRenewerAndHardCap(t *testing.T
 
 	stats := &budgetLookupStats{LeaseRenewInterval: 15 * time.Millisecond}
 	s := &GatewayServer{
-		repo:        repo,
-		limiter:     ratelimit.NewLimiter(redisFabric, 60, 300),
-		budgetStats: stats,
-		cfg:         defaultTestConfig(),
+		cfg:                  defaultTestConfig(),
+		serverInfra:          serverInfra{repo: repo},
+		serverRoutingRuntime: serverRoutingRuntime{limiter: ratelimit.NewLimiter(redisFabric, 60, 300)},
+		serverFinOpsObs:      serverFinOpsObs{budgetStats: stats},
 	}
 
 	// 1. Hybrid admission rollback: key has RPM=1, TPM=100; project has TPM=10 (< 50 est tokens).

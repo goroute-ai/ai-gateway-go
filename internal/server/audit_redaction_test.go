@@ -21,7 +21,7 @@ import (
 func TestGuardrailAuditAndAuditWithDiff_ScrubsSecretsAcrossMapsAndSlices(t *testing.T) {
 	ctx := context.Background()
 	repo := storage.NewMemoryRepository()
-	srv := &GatewayServer{repo: repo}
+	srv := &GatewayServer{serverInfra: serverInfra{repo: repo}}
 
 	apiKey := "sk-" + "proj-auditsecret123456"
 	// 1. recordGuardrailAuditHook scrubs error_message and violations.

@@ -10,6 +10,7 @@ import (
 
 // ServiceStore is the narrow storage contract required by Service.
 type ServiceStore interface {
+	GetGlobalModel(ctx context.Context, id string) (*domain.GlobalModel, error)
 	ListGlobalModels(ctx context.Context) ([]*domain.GlobalModel, error)
 	GetOrgProviderSubscriptions(ctx context.Context, orgID string) ([]*domain.OrgProviderSubscription, error)
 	GetOrgModelPolicies(ctx context.Context, orgID string) ([]*domain.OrgModelPolicy, error)
@@ -35,6 +36,19 @@ func NewService(repo ServiceStore) *Service {
 // NewServiceWithRBAC constructs a model management service backed by a shared cached RBACEngine.
 func NewServiceWithRBAC(repo ServiceStore, rbac *auth.RBACEngine) *Service {
 	return &Service{repo: repo, rbac: rbac}
+}
+
+// LookupGlobalModel resolves a GlobalModel by "<provider>/<model>" first and then by raw model ID.
+func (s *Service) LookupGlobalModel(ctx context.Context, provider domain.ProviderType, resolvedModel string) *domain.GlobalModel {
+	if s == nil || s.repo == nil {
+		return nil
+	}
+	gm, _ := s.repo.GetGlobalModel(ctx, string(provider)+"/"+resolvedModel)
+	if gm != nil {
+		return gm
+	}
+	gm, _ = s.repo.GetGlobalModel(ctx, resolvedModel)
+	return gm
 }
 
 // ListVisibleModelsForIdentity computes the exact tenant-isolated model list returned by `GET /v1/models`:

@@ -278,3 +278,84 @@ func TestNoAdHocStorageTypeAssertionsInHandlers(t *testing.T) {
 		})
 	}
 }
+
+func TestNoDirectRepoCallsInServerHandlers(t *testing.T) {
+	t.Parallel()
+
+	root := findRepoRoot(t)
+	files := collectHandlerFiles(t, root)
+	if len(files) == 0 {
+		t.Fatal("expected at least one handler file under internal/server/handlers_*.go")
+	}
+
+	fset := token.NewFileSet()
+	for _, filePath := range files {
+		parsed, err := parser.ParseFile(fset, filePath, nil, 0)
+		if err != nil {
+			t.Fatalf("parse %s: %v", filePath, err)
+		}
+		ast.Inspect(parsed, func(n ast.Node) bool {
+			sel, ok := n.(*ast.SelectorExpr)
+			if !ok {
+				return true
+			}
+			inner, ok := sel.X.(*ast.SelectorExpr)
+			if !ok || inner.Sel == nil || inner.Sel.Name != "repo" {
+				return true
+			}
+			pos := fset.Position(sel.Pos())
+			rel, relErr := filepath.Rel(root, filePath)
+			if relErr != nil {
+				rel = filePath
+			}
+			t.Errorf("%s:%d: direct persistence call *.repo.%s is forbidden in internal/server HTTP handlers; delegate through a domain service instead", rel, pos.Line, sel.Sel.Name)
+			return true
+		})
+	}
+}
+
+func TestGatewayServerTopLevelFieldBudget(t *testing.T) {
+	t.Parallel()
+
+	const maxTopLevelFields = 24
+	root := findRepoRoot(t)
+	serverFile := filepath.Join(root, "internal", "server", "server.go")
+	fset := token.NewFileSet()
+	parsed, err := parser.ParseFile(fset, serverFile, nil, 0)
+	if err != nil {
+		t.Fatalf("parse %s: %v", serverFile, err)
+	}
+
+	found := false
+	for _, decl := range parsed.Decls {
+		genDecl, ok := decl.(*ast.GenDecl)
+		if !ok {
+			continue
+		}
+		for _, spec := range genDecl.Specs {
+			ts, ok := spec.(*ast.TypeSpec)
+			if !ok || ts.Name == nil || ts.Name.Name != "GatewayServer" {
+				continue
+			}
+			st, ok := ts.Type.(*ast.StructType)
+			if !ok || st.Fields == nil {
+				t.Fatal("GatewayServer must be a struct type")
+			}
+			found = true
+			count := 0
+			for _, f := range st.Fields.List {
+				if len(f.Names) == 0 {
+					count++
+				} else {
+					count += len(f.Names)
+				}
+			}
+			if count > maxTopLevelFields {
+				t.Errorf("GatewayServer has %d top-level fields (max %d); group cohesive runtime fields into embedded structs", count, maxTopLevelFields)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("GatewayServer struct declaration not found in internal/server/server.go")
+	}
+}

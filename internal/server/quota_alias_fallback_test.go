@@ -58,7 +58,7 @@ func TestQuotaPolicyMatchesCanonicalModelBehindAlias(t *testing.T) {
 		t.Fatalf("upsert quota policy: %v", err)
 	}
 
-	s := &GatewayServer{repo: repo, cfg: defaultTestConfig()}
+	s := &GatewayServer{cfg: defaultTestConfig(), serverInfra: serverInfra{repo: repo}}
 	id := &domain.IdentityContext{OrgID: orgID, VirtualKeyID: "vk-alias"}
 	descs, err := s.buildExtendedQuotaDescriptors(ctx, id, "prod-chat", time.Now().UTC())
 	if err != nil {

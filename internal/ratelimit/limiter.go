@@ -143,17 +143,43 @@ type Limiter struct {
 	localSessions         map[string]map[string]time.Time
 }
 
-// NewLimiter creates a multi-dimensional rate and budget Limiter backed by redisFabric
-// (or process-local fail-closed fallback when redisFabric is nil) using windowSec and concTTLSec.
-func NewLimiter(redisFabric *storage.RedisFabric, windowSec, concTTLSec int) *Limiter {
+// LimiterDeps configures all dependencies and startup policy knobs for Limiter.
+type LimiterDeps struct {
+	Redis                   *storage.RedisFabric
+	WindowSeconds           int
+	ConcurrencyTTLSec       int
+	Enabled                 *bool // nil defaults to true
+	FallbackToLocalOnOutage bool
+	DefaultEstimatedTPM     int
+	RedisTimeout            time.Duration
+	GlobalRPMLimit          int
+	GlobalTPMLimit          int
+	GlobalMaxConcurrent     int
+	QuotaRecoveryMode       string
+	QuotaRecoveryRepo       storage.QuotaRecoveryRepository
+	QuotaRecoveryObserver   func(context.Context, bool)
+	BudgetSpendEpochRepo    storage.BudgetSpendEpochRepository
+	RollingWindowLoader     RollingWindowSpendLoader
+	NowFunc                 func() time.Time
+}
+
+// NewLimiterWithDeps creates a multi-dimensional rate and budget Limiter with all
+// dependencies and startup policy knobs configured immutably at construction time.
+func NewLimiterWithDeps(deps LimiterDeps) *Limiter {
+	windowSec := deps.WindowSeconds
 	if windowSec <= 0 {
 		windowSec = 60
 	}
+	concTTLSec := deps.ConcurrencyTTLSec
 	if concTTLSec <= 0 {
 		concTTLSec = 300
 	}
+	enabled := true
+	if deps.Enabled != nil {
+		enabled = *deps.Enabled
+	}
 	return &Limiter{
-		redis:                   redisFabric,
+		redis:                   deps.Redis,
 		checkScript:             redis.NewScript(checkAndIncrementLua),
 		checkGlobalScript:       redis.NewScript(checkAndIncrementGlobalLua),
 		reconcileScr:            redis.NewScript(reconcileLua),
@@ -173,8 +199,19 @@ func NewLimiter(redisFabric *storage.RedisFabric, windowSec, concTTLSec int) *Li
 		rollbackDescriptorsScr:  redis.NewScript(rollbackDescriptorsLua),
 		windowSec:               windowSec,
 		concTTLSec:              concTTLSec,
-		quotaRecoveryMode:       QuotaRecoveryModeMultiStage,
-		enabled:                 true,
+		nowFunc:                 deps.NowFunc,
+		recoveryRepo:            deps.QuotaRecoveryRepo,
+		recoveryObserver:        deps.QuotaRecoveryObserver,
+		quotaRecoveryMode:       normalizeQuotaRecoveryMode(deps.QuotaRecoveryMode),
+		enabled:                 enabled,
+		fallbackToLocalOnOutage: deps.FallbackToLocalOnOutage,
+		defaultEstimatedTPM:     deps.DefaultEstimatedTPM,
+		redisTimeout:            deps.RedisTimeout,
+		globalRPM:               deps.GlobalRPMLimit,
+		globalTPM:               deps.GlobalTPMLimit,
+		globalMaxConc:           deps.GlobalMaxConcurrent,
+		rollingLoader:           deps.RollingWindowLoader,
+		budgetEpochRepo:         deps.BudgetSpendEpochRepo,
 		localRPM:                make(map[string]int),
 		localTPM:                make(map[string]int),
 		localConc:               make(map[string]int),
@@ -195,6 +232,16 @@ func NewLimiter(redisFabric *storage.RedisFabric, windowSec, concTTLSec int) *Li
 		localDescRolling:        make(map[string]localRollingWindow),
 		localSessions:           make(map[string]map[string]time.Time),
 	}
+}
+
+// NewLimiter creates a multi-dimensional rate and budget Limiter backed by redisFabric
+// (or process-local fail-closed fallback when redisFabric is nil) using windowSec and concTTLSec.
+func NewLimiter(redisFabric *storage.RedisFabric, windowSec, concTTLSec int) *Limiter {
+	return NewLimiterWithDeps(LimiterDeps{
+		Redis:             redisFabric,
+		WindowSeconds:     windowSec,
+		ConcurrencyTTLSec: concTTLSec,
+	})
 }
 
 // SetFallbackToLocalOnOutage enables or disables degraded in-memory rate-limit

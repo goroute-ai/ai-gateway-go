@@ -58,16 +58,19 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-// GatewayServer wires together all Data Plane, Control Plane, and Cross-Cutting Platform modules on a `go-chi/chi/v5` router.
-type GatewayServer struct {
-	cfg                   *config.Config
-	netPolicy             *network.Policy
-	repo                  storage.Repository
-	caps                  storage.Capabilities
-	capsOnce              sync.Once
-	redisFabric           *storage.RedisFabric
-	ownedCacheRedis       *storage.RedisFabric
-	reg                   *adapter.Registry
+type serverInfra struct {
+	netPolicy       *network.Policy
+	repo            storage.Repository
+	caps            storage.Capabilities
+	capsOnce        sync.Once
+	redisFabric     *storage.RedisFabric
+	ownedCacheRedis *storage.RedisFabric
+	reg             *adapter.Registry
+	router          chi.Router
+	uploadSem       chan struct{}
+}
+
+type serverAuthRuntime struct {
 	vault                 *auth.Vault
 	authSvc               *auth.Service
 	sessionMgr            *auth.SessionManager
@@ -81,17 +84,25 @@ type GatewayServer struct {
 	keyExpiryAlerts       *auth.KeyExpiryAlertManager
 	kekCoordinator        *auth.KEKCoordinator
 	rbac                  *auth.RBACEngine
-	limiter               *ratelimit.Limiter
-	respCache             *cache.ResponseCache
-	modelMgmt             *modelmgmt.Service
-	discovery             *modelmgmt.DiscoveryWorker
-	intelligentRouter     *router.IntelligentRouter
-	reliability           *router.ReliabilityManager
-	affinityStore         *router.AffinityStore
-	depBudgets            *router.DeploymentBudgetTracker
-	priorityLimiter       *router.DynamicPriorityLimiter
-	semanticPreRouter     *router.SemanticPreRouter
-	semanticWarmed        sync.Map
+	externalAuthorizer    auth.Authorizer
+	customAuthorizer      auth.Authorizer
+}
+
+type serverRoutingRuntime struct {
+	limiter           *ratelimit.Limiter
+	respCache         *cache.ResponseCache
+	modelMgmt         *modelmgmt.Service
+	discovery         *modelmgmt.DiscoveryWorker
+	intelligentRouter *router.IntelligentRouter
+	reliability       *router.ReliabilityManager
+	affinityStore     *router.AffinityStore
+	depBudgets        *router.DeploymentBudgetTracker
+	priorityLimiter   *router.DynamicPriorityLimiter
+	semanticPreRouter *router.SemanticPreRouter
+	semanticWarmed    sync.Map
+}
+
+type serverFinOpsObs struct {
 	spendWorker           *finops.SpendWorker
 	softBudgetNotifier    *finops.SoftBudgetNotifier
 	collector             *observability.Collector
@@ -106,48 +117,65 @@ type GatewayServer struct {
 	guardrails            *guardrails.Engine
 	guardrailPipelineOnce sync.Once
 	guardrailPipeline     *guardrails.Pipeline
-	mcpHub                *mcp.Hub
-	a2aRouter             *a2a.RouterService
-	a2aSigner             *a2a.GatewayCardSigner
-	a2aStreamSub          *a2a.StreamSubscriber
-	a2aPublisher          *a2a.StreamPublisher
-	a2aOutboxWorker       *a2a.OutboxWorker
-	a2aBridge             *a2a.OpenAIBridge
-	orchestrator          *orchestrator.ToolLoopOrchestrator
-	externalAuthorizer    auth.Authorizer
-	customAuthorizer      auth.Authorizer
 	auditSIEMSink         *AuditSIEMSink
-	router                chi.Router
-	uploadSem             chan struct{}
-	filesSvc              *files.Service
-	batchesSvc            *batches.Service
-	scimSvc               *scim.Service
-	cpMu                  sync.Mutex
-	orgSvc                *controlplane.OrgService
-	teamSvc               *controlplane.TeamService
-	keySvc                *controlplane.KeyService
-	credSvc               *controlplane.CredentialService
-	routingAdminSvc       *controlplane.RoutingAdminService
-	catalogueSvc          *controlplane.CatalogueService
-	analyticsSvc          *controlplane.AnalyticsService
-	accessRuleSvc         *controlplane.AccessRuleService
-	jwtMappingSvc         *controlplane.JWTMappingService
-	ptuSvc                *controlplane.PTUService
-	quotaAdminSvc         *controlplane.QuotaAdminService
-	projectSvc            *controlplane.ProjectService
-	lifecycleSvc          *controlplane.LifecycleService
-	governanceSvc         *controlplane.GovernanceService
-	a2aAdminSvc           *a2a.AdminService
-	mcpAdminSvc           *mcp.AdminService
-	guardrailAdminSvc     *guardrails.AdminService
-	draining              atomic.Bool
-	nowMu                 sync.RWMutex
-	nowFunc               func() time.Time
-	workersMu             sync.Mutex
-	workersCtx            context.Context
-	workersCancel         context.CancelFunc
-	lifecycleCtx          context.Context
-	lifecycleCancel       context.CancelFunc
+}
+
+type serverProtocolRuntime struct {
+	mcpHub          *mcp.Hub
+	a2aRouter       *a2a.RouterService
+	a2aSigner       *a2a.GatewayCardSigner
+	a2aStreamSub    *a2a.StreamSubscriber
+	a2aPublisher    *a2a.StreamPublisher
+	a2aOutboxWorker *a2a.OutboxWorker
+	a2aBridge       *a2a.OpenAIBridge
+	orchestrator    *orchestrator.ToolLoopOrchestrator
+}
+
+type serverControlPlane struct {
+	filesSvc          *files.Service
+	batchesSvc        *batches.Service
+	scimSvc           *scim.Service
+	cpMu              sync.Mutex
+	orgSvc            *controlplane.OrgService
+	teamSvc           *controlplane.TeamService
+	keySvc            *controlplane.KeyService
+	credSvc           *controlplane.CredentialService
+	routingAdminSvc   *controlplane.RoutingAdminService
+	catalogueSvc      *controlplane.CatalogueService
+	analyticsSvc      *controlplane.AnalyticsService
+	accessRuleSvc     *controlplane.AccessRuleService
+	jwtMappingSvc     *controlplane.JWTMappingService
+	ptuSvc            *controlplane.PTUService
+	quotaAdminSvc     *controlplane.QuotaAdminService
+	projectSvc        *controlplane.ProjectService
+	lifecycleSvc      *controlplane.LifecycleService
+	governanceSvc     *controlplane.GovernanceService
+	a2aAdminSvc       *a2a.AdminService
+	mcpAdminSvc       *mcp.AdminService
+	guardrailAdminSvc *guardrails.AdminService
+}
+
+type serverLifecycle struct {
+	draining        atomic.Bool
+	nowMu           sync.RWMutex
+	nowFunc         func() time.Time
+	workersMu       sync.Mutex
+	workersCtx      context.Context
+	workersCancel   context.CancelFunc
+	lifecycleCtx    context.Context
+	lifecycleCancel context.CancelFunc
+}
+
+// GatewayServer wires together all Data Plane, Control Plane, and Cross-Cutting Platform modules on a `go-chi/chi/v5` router.
+type GatewayServer struct {
+	cfg *config.Config
+	serverInfra
+	serverAuthRuntime
+	serverRoutingRuntime
+	serverFinOpsObs
+	serverProtocolRuntime
+	serverControlPlane
+	serverLifecycle
 }
 
 // SetDraining toggles the server's graceful drain state. When true, GET /readyz
@@ -293,17 +321,26 @@ func validateRepositoryCapabilities(cfg *config.Config, caps storage.Capabilitie
 	return nil
 }
 
+// modelMgmtService returns the initialized model management service, lazily constructing
+// one backed by s.repo for lightweight struct-literal test servers.
+func (s *GatewayServer) modelMgmtService() *modelmgmt.Service {
+	if s == nil {
+		return nil
+	}
+	if s.modelMgmt != nil {
+		return s.modelMgmt
+	}
+	if s.repo == nil {
+		return nil
+	}
+	return modelmgmt.NewServiceWithRBAC(s.repo, s.rbac)
+}
+
 // New constructs and initializes a GatewayServer with all storage, security, routing, auth,
 // observability, MCP, and A2A subsystems wired according to cfg.
 func New(cfg *config.Config, repo storage.Repository, redisFabric *storage.RedisFabric, httpClient *http.Client) (*GatewayServer, error) {
-	if cfg == nil {
-		return nil, errors.New("server: config is required")
-	}
-	if repo == nil {
-		return nil, errors.New("server: repository is required")
-	}
-	caps := storage.ResolveCapabilities(repo)
-	if err := validateRepositoryCapabilities(cfg, caps); err != nil {
+	caps, err := validateNewServerInputs(cfg, repo)
+	if err != nil {
 		return nil, err
 	}
 
@@ -318,19 +355,11 @@ func New(cfg *config.Config, repo storage.Repository, redisFabric *storage.Redis
 	if err != nil {
 		return nil, fmt.Errorf("invalid outbound ssrf security policy: %w", err)
 	}
-	otelCfg := cfg.EffectiveOTelConfig()
-	telemetryRuntime, err := observability.NewTelemetryRuntime(context.Background(), otelCfg, netPolicy, observability.RuntimeOptions{
-		ServiceVersion: otelCfg.ServiceVersion,
-	})
+	telemetryRuntime, telemetryCleanup, err := initTelemetryRuntime(cfg, netPolicy)
 	if err != nil {
 		return nil, err
 	}
-	cleanups = append(cleanups, func() {
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = telemetryRuntime.Shutdown(shutdownCtx)
-	})
-	tracer := telemetryRuntime.Tracer()
+	cleanups = append(cleanups, telemetryCleanup)
 
 	adapterClient, mediaClient, mediaPolicy, outboundMetrics, err := buildOutboundClients(cfg, netPolicy, httpClient)
 	if err != nil {
@@ -342,31 +371,136 @@ func New(cfg *config.Config, repo storage.Repository, redisFabric *storage.Redis
 		return nil, err
 	}
 
-	limiter := buildRateLimiter(cfg, caps, redisFabric)
-	if inst := telemetryRuntime.Instruments(); inst != nil {
-		limiter.SetQuotaRecoveryObserver(inst.RecordQuotaRecovery)
-	}
-	modelMgmtSvc := modelmgmt.NewServiceWithRBAC(repo, authDeps.rbac)
-	discWorker := modelmgmt.NewDiscoveryWorker(repo, reg, authDeps.vault, redisFabric, cfg.Discovery.SyncInterval, cfg.Discovery.AutoApprove)
+	limiter := buildRateLimiter(cfg, caps, redisFabric, telemetryRuntime.Instruments())
+	collector := buildObservabilityCollector(telemetryRuntime, authDeps.vault, redisFabric)
+	healthMon, validator, guardrailsEng := buildHealthAndValidation(cfg, repo, reg, authDeps.vault)
+	routingDeps := buildRoutingSubsystem(
+		cfg, repo, caps, redisFabric, reg, authDeps.vault, authDeps.rbac,
+		limiter, collector, healthMon, telemetryRuntime.Tracer(), telemetryRuntime.CaptureContent(),
+	)
 
+	finopsDeps, cacheCleanup, err := buildFinOpsAndCache(cfg, repo, redisFabric, netPolicy, limiter, collector, routingDeps)
+	if err != nil {
+		return nil, err
+	}
+	if cacheCleanup != nil {
+		cleanups = append(cleanups, cacheCleanup)
+	}
+
+	protoDeps, err := buildMCPAndA2ASubsystem(
+		cfg, repo, caps, redisFabric, netPolicy, authDeps.vault, authDeps.rbac,
+		limiter, guardrailsEng, finopsDeps.spendWorker, routingDeps.relMgr, telemetryRuntime.Instruments(),
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	s, lifecycleCancel := assembleGatewayServer(
+		cfg, repo, caps, redisFabric, netPolicy, reg, outboundMetrics,
+		telemetryRuntime, collector, healthMon, validator, guardrailsEng,
+		limiter, authDeps, routingDeps, finopsDeps, protoDeps,
+	)
+	cleanups = append(cleanups, lifecycleCancel)
+
+	siemCleanup, err := s.wirePostConstructRuntime(cfg, repo, caps, redisFabric, netPolicy, authDeps, routingDeps, protoDeps, collector)
+	if err != nil {
+		return nil, err
+	}
+	if siemCleanup != nil {
+		cleanups = append(cleanups, siemCleanup)
+	}
+
+	if err := registerObservabilityProviders(
+		collector,
+		telemetryRuntime.Instruments(),
+		caps,
+		redisFabric,
+		finopsDeps.respCache,
+		finopsDeps.cacheRedis,
+		finopsDeps.spendWorker,
+		s.auditSIEMSink,
+		healthMon,
+		outboundMetrics,
+		s.budgetStats,
+		authDeps.keyRotation,
+	); err != nil {
+		return nil, fmt.Errorf("register observability metric providers: %w", err)
+	}
+	if logHandler := telemetryRuntime.LogHandler(); logHandler != nil {
+		logger.SetOTLPHandler(logHandler)
+	}
+	cleanups = nil
+	return s, nil
+}
+
+type serverFinOpsCacheDeps struct {
+	spendWorker        *finops.SpendWorker
+	softBudgetNotifier *finops.SoftBudgetNotifier
+	cacheRedis         *storage.RedisFabric
+	ownedCacheRedis    *storage.RedisFabric
+	respCache          *cache.ResponseCache
+}
+
+func validateNewServerInputs(cfg *config.Config, repo storage.Repository) (storage.Capabilities, error) {
+	if cfg == nil {
+		return storage.Capabilities{}, errors.New("server: config is required")
+	}
+	if repo == nil {
+		return storage.Capabilities{}, errors.New("server: repository is required")
+	}
+	caps := storage.ResolveCapabilities(repo)
+	if err := validateRepositoryCapabilities(cfg, caps); err != nil {
+		return storage.Capabilities{}, err
+	}
+	return caps, nil
+}
+
+func initTelemetryRuntime(cfg *config.Config, netPolicy *network.Policy) (*observability.TelemetryRuntime, func(), error) {
+	otelCfg := cfg.EffectiveOTelConfig()
+	runtime, err := observability.NewTelemetryRuntime(context.Background(), otelCfg, netPolicy, observability.RuntimeOptions{
+		ServiceVersion: otelCfg.ServiceVersion,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	cleanup := func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = runtime.Shutdown(shutdownCtx)
+	}
+	return runtime, cleanup, nil
+}
+
+func buildObservabilityCollector(
+	telemetryRuntime *observability.TelemetryRuntime,
+	vault *auth.Vault,
+	redisFabric *storage.RedisFabric,
+) *observability.Collector {
 	collector := observability.NewCollector()
 	collector.SetInstruments(telemetryRuntime.Instruments())
 	collector.SetOTelStatusProvider(telemetryRuntime.Status)
 	collector.SetOTelExportHealthProvider(telemetryRuntime.ExportHealth)
-	if authDeps.vault != nil {
+	if vault != nil {
 		inst := telemetryRuntime.Instruments()
-		authDeps.vault.SetDecryptFailureHook(func() {
+		vault.SetDecryptFailureHook(func() {
 			inst.RecordVaultDecryptFailure(context.Background())
 		})
-		authDeps.vault.SetLegacyAADFallbackHook(func() {
+		vault.SetLegacyAADFallbackHook(func() {
 			inst.RecordVaultLegacyAADFallback(context.Background())
 		})
 	}
 	if redisFabric != nil {
 		collector.SetRedisCBStateProvider(redisFabric.CBStateCode)
 	}
-	budgetStats := &budgetLookupStats{}
+	return collector
+}
 
+func buildHealthAndValidation(
+	cfg *config.Config,
+	repo storage.Repository,
+	reg *adapter.Registry,
+	vault *auth.Vault,
+) (*health.Monitor, *validation.Validator, *guardrails.Engine) {
 	probeInterval := cfg.Health.ProbeInterval
 	if probeInterval <= 0 {
 		probeInterval = 60 * time.Second
@@ -375,25 +509,23 @@ func New(cfg *config.Config, repo storage.Repository, redisFabric *storage.Redis
 	if probeTimeout <= 0 {
 		probeTimeout = 5 * time.Second
 	}
-	healthMon := health.NewMonitor(repo, reg, authDeps.vault, probeInterval, probeTimeout)
+	healthMon := health.NewMonitor(repo, reg, vault, probeInterval, probeTimeout)
 	validator := validation.NewValidator(repo)
 	validator.SetAllowDefaultFallbacks(len(cfg.Router.DefaultFallbacks) > 0)
 	validator.SetDropUnsupportedParams(cfg.Router.DropUnsupportedParams)
 	validator.SetFallbackOnUnsupportedParams(cfg.Router.FallbackOnUnsupportedParams)
-	guardrailsEng := guardrails.NewEngine(repo)
+	return healthMon, validator, guardrails.NewEngine(repo)
+}
 
-	routingDeps := buildRoutingSubsystem(cfg, repo, caps, redisFabric, reg, authDeps.vault, authDeps.rbac, limiter, collector, healthMon)
-	routingDeps.relMgr.SetTracer(tracer)
-	routingDeps.relMgr.SetCaptureContent(telemetryRuntime.CaptureContent())
-	routingDeps.relMgr.SetStreamTimeouts(cfg.Providers.StreamFirstTokenTimeout, cfg.Providers.StreamTotalTimeout)
-	routingDeps.relMgr.SetRequireStreamDone(cfg.Providers.RequireStreamDone)
-	routingDeps.relMgr.SetCostCalculator(func(gm *domain.GlobalModel, usage *domain.TokenUsage) int64 {
-		if gm == nil || usage == nil {
-			return 0
-		}
-		return finops.CalculateCostMicros(gm, *usage)
-	})
-
+func buildFinOpsAndCache(
+	cfg *config.Config,
+	repo storage.Repository,
+	redisFabric *storage.RedisFabric,
+	netPolicy *network.Policy,
+	limiter *ratelimit.Limiter,
+	collector *observability.Collector,
+	routingDeps *serverRoutingDeps,
+) (*serverFinOpsCacheDeps, func(), error) {
 	spendWorker := finops.NewSpendWorker(repo, limiter, cfg.FinOps)
 	spendWorker.SetCollector(collector)
 	collector.SetFinOpsOutboxProvider(spendWorker.OutboxMetrics)
@@ -403,92 +535,140 @@ func New(cfg *config.Config, repo storage.Repository, redisFabric *storage.Redis
 
 	cacheRedis, ownedCacheRedis, err := buildCacheRedisFabric(cfg.Cache, redisFabric)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	var cleanup func()
 	if ownedCacheRedis != nil {
-		cleanups = append(cleanups, func() {
+		cleanup = func() {
 			_ = ownedCacheRedis.Close()
-		})
+		}
 	}
 	var semanticEmbedFn cache.EmbedFunc
 	if cfg.Cache.Type == config.CacheTypeRedisSemantic {
 		semanticEmbedFn = buildSemanticCacheEmbedFunc(routingDeps.relMgr, spendWorker)
 	}
 	respCache := cache.NewResponseCacheFromConfig(cfg.Cache, cacheRedis, semanticEmbedFn)
+	return &serverFinOpsCacheDeps{
+		spendWorker:        spendWorker,
+		softBudgetNotifier: softBudgetNotifier,
+		cacheRedis:         cacheRedis,
+		ownedCacheRedis:    ownedCacheRedis,
+		respCache:          respCache,
+	}, cleanup, nil
+}
 
-	protoDeps, err := buildMCPAndA2ASubsystem(cfg, repo, caps, redisFabric, netPolicy, authDeps.vault, authDeps.rbac, limiter, guardrailsEng, spendWorker, routingDeps.relMgr)
-	if err != nil {
-		return nil, err
-	}
-	protoDeps.mcpHub.SetInstruments(telemetryRuntime.Instruments())
-	protoDeps.a2aRouter.SetInstruments(telemetryRuntime.Instruments())
-
+func assembleGatewayServer(
+	cfg *config.Config,
+	repo storage.Repository,
+	caps storage.Capabilities,
+	redisFabric *storage.RedisFabric,
+	netPolicy *network.Policy,
+	reg *adapter.Registry,
+	outboundMetrics *network.HTTPClientMetrics,
+	telemetryRuntime *observability.TelemetryRuntime,
+	collector *observability.Collector,
+	healthMon *health.Monitor,
+	validator *validation.Validator,
+	guardrailsEng *guardrails.Engine,
+	limiter *ratelimit.Limiter,
+	authDeps *serverAuthDeps,
+	routingDeps *serverRoutingDeps,
+	finopsDeps *serverFinOpsCacheDeps,
+	protoDeps *serverProtocolDeps,
+) (*GatewayServer, context.CancelFunc) {
 	var uploadSem chan struct{}
 	if cfg.Server.MaxConcurrentFileUploads > 0 {
 		uploadSem = make(chan struct{}, cfg.Server.MaxConcurrentFileUploads)
 	}
-
 	lifecycleCtx, lifecycleCancel := context.WithCancel(context.Background())
-	cleanups = append(cleanups, lifecycleCancel)
+	modelMgmtSvc := modelmgmt.NewServiceWithRBAC(repo, authDeps.rbac)
+	discWorker := modelmgmt.NewDiscoveryWorker(repo, reg, authDeps.vault, redisFabric, cfg.Discovery.SyncInterval, cfg.Discovery.AutoApprove)
+
 	s := &GatewayServer{
-		cfg:             cfg,
-		lifecycleCtx:    lifecycleCtx,
-		lifecycleCancel: lifecycleCancel,
-		netPolicy:       netPolicy,
-		repo:            repo,
-		caps:            caps,
-		redisFabric:     redisFabric,
-		ownedCacheRedis: ownedCacheRedis,
-		reg:             reg,
-		vault:           authDeps.vault,
-		authSvc:         authDeps.authSvc,
-		sessionMgr:      authDeps.sessionMgr,
-		ssoMgr:          authDeps.ssoMgr,
-		ssoStateStore:   authDeps.ssoStateStore,
-		cliLoginStore:   authDeps.cliLoginStore,
-		authStartLimiter: newAuthStartRateLimiterWithOptions(
-			redisFabric,
-			cfg.Auth.AuthStartRateLimitPerMin,
-			cfg.Auth.AuthStartDegradedLimitPerMin,
-			cfg.Auth.AuthStartFailClosedOnRedisError,
-			maxLocalRateLimitBucket,
-		),
-		preAuthInvalidLimiter: newPreAuthInvalidRateLimiter(redisFabric, cfg.Auth.PreAuthInvalidLimitPerMin),
-		authResolver:          authDeps.authResolver,
-		keyRotation:           authDeps.keyRotation,
-		keyExpiryAlerts:       authDeps.keyExpiryAlerts,
-		rbac:                  authDeps.rbac,
-		limiter:               limiter,
-		respCache:             respCache,
-		modelMgmt:             modelMgmtSvc,
-		discovery:             discWorker,
-		intelligentRouter:     routingDeps.ir,
-		reliability:           routingDeps.relMgr,
-		affinityStore:         routingDeps.affinityStore,
-		depBudgets:            routingDeps.depBudgets,
-		priorityLimiter:       routingDeps.priorityLimiter,
-		semanticPreRouter:     routingDeps.semanticPreRouter,
-		spendWorker:           spendWorker,
-		softBudgetNotifier:    softBudgetNotifier,
-		collector:             collector,
-		telemetry:             telemetryRuntime,
-		outboundMetrics:       outboundMetrics,
-		budgetStats:           budgetStats,
-		tracer:                tracer,
-		healthMon:             healthMon,
-		validator:             validator,
-		guardrails:            guardrailsEng,
-		mcpHub:                protoDeps.mcpHub,
-		a2aRouter:             protoDeps.a2aRouter,
-		a2aSigner:             protoDeps.a2aSigner,
-		a2aStreamSub:          protoDeps.a2aStreamSub,
-		a2aPublisher:          protoDeps.a2aPublisher,
-		a2aOutboxWorker:       protoDeps.a2aOutboxWorker,
-		a2aBridge:             protoDeps.a2aBridge,
-		orchestrator:          protoDeps.toolOrchestrator,
-		uploadSem:             uploadSem,
+		cfg: cfg,
+		serverInfra: serverInfra{
+			netPolicy:       netPolicy,
+			repo:            repo,
+			caps:            caps,
+			redisFabric:     redisFabric,
+			ownedCacheRedis: finopsDeps.ownedCacheRedis,
+			reg:             reg,
+			uploadSem:       uploadSem,
+		},
+		serverAuthRuntime: serverAuthRuntime{
+			vault:         authDeps.vault,
+			authSvc:       authDeps.authSvc,
+			sessionMgr:    authDeps.sessionMgr,
+			ssoMgr:        authDeps.ssoMgr,
+			ssoStateStore: authDeps.ssoStateStore,
+			cliLoginStore: authDeps.cliLoginStore,
+			authStartLimiter: newAuthStartRateLimiterWithOptions(
+				redisFabric,
+				cfg.Auth.AuthStartRateLimitPerMin,
+				cfg.Auth.AuthStartDegradedLimitPerMin,
+				cfg.Auth.AuthStartFailClosedOnRedisError,
+				maxLocalRateLimitBucket,
+			),
+			preAuthInvalidLimiter: newPreAuthInvalidRateLimiter(redisFabric, cfg.Auth.PreAuthInvalidLimitPerMin),
+			authResolver:          authDeps.authResolver,
+			keyRotation:           authDeps.keyRotation,
+			keyExpiryAlerts:       authDeps.keyExpiryAlerts,
+			rbac:                  authDeps.rbac,
+		},
+		serverRoutingRuntime: serverRoutingRuntime{
+			limiter:           limiter,
+			respCache:         finopsDeps.respCache,
+			modelMgmt:         modelMgmtSvc,
+			discovery:         discWorker,
+			intelligentRouter: routingDeps.ir,
+			reliability:       routingDeps.relMgr,
+			affinityStore:     routingDeps.affinityStore,
+			depBudgets:        routingDeps.depBudgets,
+			priorityLimiter:   routingDeps.priorityLimiter,
+			semanticPreRouter: routingDeps.semanticPreRouter,
+		},
+		serverFinOpsObs: serverFinOpsObs{
+			spendWorker:        finopsDeps.spendWorker,
+			softBudgetNotifier: finopsDeps.softBudgetNotifier,
+			collector:          collector,
+			telemetry:          telemetryRuntime,
+			outboundMetrics:    outboundMetrics,
+			budgetStats:        &budgetLookupStats{},
+			tracer:             telemetryRuntime.Tracer(),
+			healthMon:          healthMon,
+			validator:          validator,
+			guardrails:         guardrailsEng,
+		},
+		serverProtocolRuntime: serverProtocolRuntime{
+			mcpHub:          protoDeps.mcpHub,
+			a2aRouter:       protoDeps.a2aRouter,
+			a2aSigner:       protoDeps.a2aSigner,
+			a2aStreamSub:    protoDeps.a2aStreamSub,
+			a2aPublisher:    protoDeps.a2aPublisher,
+			a2aOutboxWorker: protoDeps.a2aOutboxWorker,
+			a2aBridge:       protoDeps.a2aBridge,
+			orchestrator:    protoDeps.toolOrchestrator,
+		},
+		serverLifecycle: serverLifecycle{
+			lifecycleCtx:    lifecycleCtx,
+			lifecycleCancel: lifecycleCancel,
+		},
 	}
 	s.capsOnce.Do(func() {})
+	return s, lifecycleCancel
+}
+
+func (s *GatewayServer) wirePostConstructRuntime(
+	cfg *config.Config,
+	repo storage.Repository,
+	caps storage.Capabilities,
+	redisFabric *storage.RedisFabric,
+	netPolicy *network.Policy,
+	authDeps *serverAuthDeps,
+	routingDeps *serverRoutingDeps,
+	protoDeps *serverProtocolDeps,
+	collector *observability.Collector,
+) (func(), error) {
 	podID := ""
 	if authDeps.keyRotation != nil {
 		podID = authDeps.keyRotation.PodID()
@@ -496,14 +676,12 @@ func New(cfg *config.Config, repo storage.Repository, redisFabric *storage.Redis
 	if podID != "" {
 		authDeps.authSvc.SetReplicaID(podID)
 	}
-	kekCoord := auth.NewKEKCoordinator(podID, authDeps.vault, caps.KEKState, redisFabric)
-	s.kekCoordinator = kekCoord
+	s.kekCoordinator = auth.NewKEKCoordinator(podID, authDeps.vault, caps.KEKState, redisFabric)
 	s.filesSvc = s.newFilesService()
 	s.batchesSvc = s.newBatchesService()
 	s.scimSvc = s.newSCIMService()
 	s.admissionSvc = s.newAdmissionService()
 	s.admissionOnce.Do(func() {})
-	routingDeps.relMgr.SetDeploymentSlotTTL(cfg.RateLimit.ConcurrencyTTLSec)
 	routingDeps.relMgr.SetFallbackQuotaChecker(s.checkFallbackModelQuota)
 	routingDeps.relMgr.SetLateHedgeUsageRecorder(s.recordLateHedgeUsage)
 	authDeps.authSvc.AddInvalidationHandler(func(ev storage.InvalidationEvent) {
@@ -515,70 +693,69 @@ func New(cfg *config.Config, repo storage.Repository, redisFabric *storage.Redis
 	protoDeps.mcpHub.SetGuardrailPipeline(pipeline)
 	protoDeps.toolOrchestrator.SetTurnInputGuardrail(s.evaluateOrchestratorToolTurnGuardrails)
 	protoDeps.toolOrchestrator.SetBudgetExceededObserver(s.collector.RecordOrchestratorBudgetExceeded)
-	if cfg.Auth.ExternalAuthorizer.Enabled {
-		extAuthz, extErr := auth.NewExternalAuthorizer(auth.ExternalAuthorizerConfig{
-			Mode:       cfg.Auth.ExternalAuthorizer.Mode,
-			URL:        cfg.Auth.ExternalAuthorizer.URL,
-			Timeout:    cfg.Auth.ExternalAuthorizer.Timeout,
-			FailMode:   cfg.Auth.ExternalAuthorizer.FailMode,
-			CacheTTL:   cfg.Auth.ExternalAuthorizer.CacheTTL,
-			AuthHeader: config.ResolveEnvValue(cfg.Auth.ExternalAuthorizer.AuthHeader),
-			HMACSecret: config.ResolveEnvValue(cfg.Auth.ExternalAuthorizer.HMACSecret),
-		}, netPolicy)
-		if extErr != nil {
-			return nil, fmt.Errorf("initialize external authorizer: %w", extErr)
-		}
-		s.externalAuthorizer = extAuthz
-		s.SetCustomAuthorizer(nil)
+	if err := s.initExternalAuthorizer(cfg, netPolicy); err != nil {
+		return nil, err
 	}
-	if cfg.Audit.SIEMWebhook.Enabled && strings.TrimSpace(cfg.Audit.SIEMWebhook.URL) != "" {
-		s.auditSIEMSink = NewAuditSIEMSink(AuditSIEMSinkConfig{
-			URL:           cfg.Audit.SIEMWebhook.URL,
-			Secret:        config.ResolveEnvValue(cfg.Audit.SIEMWebhook.Secret),
-			AuthHeader:    config.ResolveEnvValue(cfg.Audit.SIEMWebhook.AuthHeader),
-			BatchSize:     cfg.Audit.SIEMWebhook.BatchSize,
-			FlushInterval: cfg.Audit.SIEMWebhook.FlushInterval,
-			Timeout:       cfg.Audit.SIEMWebhook.Timeout,
-			MaxQueueSize:  cfg.Audit.SIEMWebhook.MaxQueueSize,
-		}, netPolicy, repo)
-		if s.auditSIEMSink == nil {
-			return nil, errors.New("initialize durable audit SIEM sink: repository is required")
-		}
-		cleanups = append(cleanups, func() {
-			closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			_ = s.auditSIEMSink.Close(closeCtx)
-		})
-		if caps.AuditSIEMOutboxConfigurer != nil {
-			caps.AuditSIEMOutboxConfigurer.ConfigureAuditSIEMOutbox(cfg.Audit.SIEMWebhook.MaxQueueSize)
-		}
-		collector.SetAuditSIEMProvider(s.auditSIEMSink.Stats)
-		collector.SetAuditSIEMWriteErrorsProvider(s.auditSIEMSink.WriteErrors)
-		collector.SetAuditSIEMOutboxProvider(func() (int64, int64, error) {
-			return s.auditSIEMSink.OutboxStats(context.Background())
-		})
+	return s.initAuditSIEMSink(cfg, repo, caps, netPolicy, collector)
+}
+
+func (s *GatewayServer) initExternalAuthorizer(cfg *config.Config, netPolicy *network.Policy) error {
+	if !cfg.Auth.ExternalAuthorizer.Enabled {
+		return nil
 	}
-	if err := registerObservabilityProviders(
-		collector,
-		telemetryRuntime.Instruments(),
-		caps,
-		redisFabric,
-		respCache,
-		cacheRedis,
-		spendWorker,
-		s.auditSIEMSink,
-		healthMon,
-		outboundMetrics,
-		budgetStats,
-		authDeps.keyRotation,
-	); err != nil {
-		return nil, fmt.Errorf("register observability metric providers: %w", err)
+	extAuthz, extErr := auth.NewExternalAuthorizer(auth.ExternalAuthorizerConfig{
+		Mode:       cfg.Auth.ExternalAuthorizer.Mode,
+		URL:        cfg.Auth.ExternalAuthorizer.URL,
+		Timeout:    cfg.Auth.ExternalAuthorizer.Timeout,
+		FailMode:   cfg.Auth.ExternalAuthorizer.FailMode,
+		CacheTTL:   cfg.Auth.ExternalAuthorizer.CacheTTL,
+		AuthHeader: config.ResolveEnvValue(cfg.Auth.ExternalAuthorizer.AuthHeader),
+		HMACSecret: config.ResolveEnvValue(cfg.Auth.ExternalAuthorizer.HMACSecret),
+	}, netPolicy)
+	if extErr != nil {
+		return fmt.Errorf("initialize external authorizer: %w", extErr)
 	}
-	if logHandler := telemetryRuntime.LogHandler(); logHandler != nil {
-		logger.SetOTLPHandler(logHandler)
+	s.externalAuthorizer = extAuthz
+	s.SetCustomAuthorizer(nil)
+	return nil
+}
+
+func (s *GatewayServer) initAuditSIEMSink(
+	cfg *config.Config,
+	repo storage.Repository,
+	caps storage.Capabilities,
+	netPolicy *network.Policy,
+	collector *observability.Collector,
+) (func(), error) {
+	if !cfg.Audit.SIEMWebhook.Enabled || strings.TrimSpace(cfg.Audit.SIEMWebhook.URL) == "" {
+		return nil, nil
 	}
-	cleanups = nil
-	return s, nil
+	s.auditSIEMSink = NewAuditSIEMSink(AuditSIEMSinkConfig{
+		URL:           cfg.Audit.SIEMWebhook.URL,
+		Secret:        config.ResolveEnvValue(cfg.Audit.SIEMWebhook.Secret),
+		AuthHeader:    config.ResolveEnvValue(cfg.Audit.SIEMWebhook.AuthHeader),
+		BatchSize:     cfg.Audit.SIEMWebhook.BatchSize,
+		FlushInterval: cfg.Audit.SIEMWebhook.FlushInterval,
+		Timeout:       cfg.Audit.SIEMWebhook.Timeout,
+		MaxQueueSize:  cfg.Audit.SIEMWebhook.MaxQueueSize,
+	}, netPolicy, repo)
+	if s.auditSIEMSink == nil {
+		return nil, errors.New("initialize durable audit SIEM sink: repository is required")
+	}
+	cleanup := func() {
+		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = s.auditSIEMSink.Close(closeCtx)
+	}
+	if caps.AuditSIEMOutboxConfigurer != nil {
+		caps.AuditSIEMOutboxConfigurer.ConfigureAuditSIEMOutbox(cfg.Audit.SIEMWebhook.MaxQueueSize)
+	}
+	collector.SetAuditSIEMProvider(s.auditSIEMSink.Stats)
+	collector.SetAuditSIEMWriteErrorsProvider(s.auditSIEMSink.WriteErrors)
+	collector.SetAuditSIEMOutboxProvider(func() (int64, int64, error) {
+		return s.auditSIEMSink.OutboxStats(context.Background())
+	})
+	return cleanup, nil
 }
 
 // Bootstrap seeds default organization, virtual key, declarative model_list
@@ -724,14 +901,6 @@ func buildAuthSubsystem(cfg *config.Config, repo storage.Repository, caps storag
 		)
 	}
 
-	authSvc := auth.NewService(repo, redisFabric, cfg.Auth.MasterAdminKey, cfg.Auth.L1CacheTTL, cfg.Auth.L2CacheTTL)
-	authSvc.SetMasterEncryptionKey(cfg.Auth.MasterEncryptionKey)
-	authSvc.SetVault(vault)
-	authSvc.SetAllowMasterKeyDataPlane(cfg.Auth.AllowMasterKeyDataPlane)
-	authSvc.SetCustomAPIKeyHeader(cfg.Auth.CustomAPIKeyHeader)
-	authSvc.SetRequireClientAppHeader(cfg.Auth.RequireClientAppHeader)
-	authSvc.SetAllowViewerControlPlaneRead(cfg.Auth.AllowViewerControlPlaneRead)
-	authSvc.SetJITRequireMembership(cfg.Auth.JITRequireMembershipEnabled())
 	jwtVerifier := auth.NewJWTVerifier(auth.JWTConfig{
 		Issuer:        cfg.Auth.JWTIssuer,
 		Audience:      cfg.Auth.JWTAudience,
@@ -740,7 +909,6 @@ func buildAuthSubsystem(cfg *config.Config, repo storage.Repository, caps storag
 		Issuers:       buildOIDCIssuerConfigs(cfg.Auth.OIDCIssuers, netPolicy),
 		NetworkPolicy: netPolicy,
 	})
-	authSvc.SetJWTVerifier(jwtVerifier)
 	sessionSecret := auth.DeriveSessionSecret(
 		config.ResolveEnvValue(cfg.Auth.SessionSecret),
 		config.ResolveEnvValue(cfg.Auth.MasterEncryptionKey),
@@ -748,8 +916,31 @@ func buildAuthSubsystem(cfg *config.Config, repo storage.Repository, caps storag
 	)
 	sessionMgr := auth.NewSessionManager(caps.OperatorSession, redisFabric, sessionSecret, cfg.Auth.SessionTTL)
 	sessionMgr.SetVault(vault)
-	authSvc.SetSessionManager(sessionMgr)
-	authSvc.AddInvalidationHandler(sessionMgr.HandleInvalidation)
+
+	rbac := auth.NewRBACEngine(repo)
+	rbac.SetRedis(redisFabric)
+
+	jitRequireMembership := cfg.Auth.JITRequireMembershipEnabled()
+	authSvc := auth.NewServiceWithDeps(auth.ServiceDeps{
+		Store:                       repo,
+		Redis:                       redisFabric,
+		MasterAdminKey:              cfg.Auth.MasterAdminKey,
+		MasterEncryptionKey:         cfg.Auth.MasterEncryptionKey,
+		Vault:                       vault,
+		L1TTL:                       cfg.Auth.L1CacheTTL,
+		L2TTL:                       cfg.Auth.L2CacheTTL,
+		AllowMasterKeyDataPlane:     cfg.Auth.AllowMasterKeyDataPlane,
+		CustomAPIKeyHeader:          cfg.Auth.CustomAPIKeyHeader,
+		RequireClientAppHeader:      cfg.Auth.RequireClientAppHeader,
+		AllowViewerControlPlaneRead: cfg.Auth.AllowViewerControlPlaneRead,
+		JITRequireMembership:        &jitRequireMembership,
+		JWTVerifier:                 jwtVerifier,
+		SessionManager:              sessionMgr,
+		InvalidationHandlers: []func(storage.InvalidationEvent){
+			sessionMgr.HandleInvalidation,
+			rbac.HandleInvalidation,
+		},
+	})
 
 	ssoMgr, err := auth.NewSSOProviderManager(buildSSOProviderConfigs(cfg.Auth.SSOProviders), netPolicy)
 	if err != nil {
@@ -786,11 +977,6 @@ func buildAuthSubsystem(cfg *config.Config, repo storage.Repository, caps storag
 		})
 	}
 
-	rbac := auth.NewRBACEngine(repo)
-	rbac.SetRedis(redisFabric)
-	authSvc.AddInvalidationHandler(rbac.HandleInvalidation)
-
-	jitRequireMembership := cfg.Auth.JITRequireMembershipEnabled()
 	authResolver := auth.NewAuthResolver(auth.ResolverConfig{
 		Service:                                authSvc,
 		Repo:                                   repo,
@@ -845,26 +1031,37 @@ func buildAuthSubsystem(cfg *config.Config, repo storage.Repository, caps storag
 	}, nil
 }
 
-func buildRateLimiter(cfg *config.Config, caps storage.Capabilities, redisFabric *storage.RedisFabric) *ratelimit.Limiter {
-	limiter := ratelimit.NewLimiter(redisFabric, cfg.RateLimit.WindowSeconds, cfg.RateLimit.ConcurrencyTTLSec)
-	limiter.SetQuotaRecoveryMode(cfg.RateLimit.QuotaRecoveryMode)
-	if caps.BudgetSpendEpoch != nil {
-		limiter.SetBudgetSpendEpochRepository(caps.BudgetSpendEpoch)
+func buildRateLimiter(
+	cfg *config.Config,
+	caps storage.Capabilities,
+	redisFabric *storage.RedisFabric,
+	instruments *observability.Instruments,
+) *ratelimit.Limiter {
+	enabled := cfg.RateLimit.Enabled
+	deps := ratelimit.LimiterDeps{
+		Redis:                   redisFabric,
+		WindowSeconds:           cfg.RateLimit.WindowSeconds,
+		ConcurrencyTTLSec:       cfg.RateLimit.ConcurrencyTTLSec,
+		Enabled:                 &enabled,
+		FallbackToLocalOnOutage: cfg.RateLimit.FallbackToLocalOnOutage,
+		DefaultEstimatedTPM:     cfg.RateLimit.DefaultEstimatedTPM,
+		RedisTimeout:            cfg.RateLimit.RedisTimeout,
+		GlobalRPMLimit:          cfg.RateLimit.GlobalRPMLimit,
+		GlobalTPMLimit:          cfg.RateLimit.GlobalTPMLimit,
+		GlobalMaxConcurrent:     cfg.RateLimit.GlobalMaxConcurrent,
+		QuotaRecoveryMode:       cfg.RateLimit.QuotaRecoveryMode,
+		QuotaRecoveryRepo:       caps.QuotaRecovery,
+		BudgetSpendEpochRepo:    caps.BudgetSpendEpoch,
 	}
-	if caps.QuotaRecovery != nil {
-		limiter.SetQuotaRecoveryRepository(caps.QuotaRecovery)
+	if instruments != nil {
+		deps.QuotaRecoveryObserver = instruments.RecordQuotaRecovery
 	}
-	limiter.SetEnabled(cfg.RateLimit.Enabled)
-	limiter.SetFallbackToLocalOnOutage(cfg.RateLimit.FallbackToLocalOnOutage)
-	limiter.SetDefaultEstimatedTPM(cfg.RateLimit.DefaultEstimatedTPM)
-	limiter.SetRedisTimeout(cfg.RateLimit.RedisTimeout)
-	limiter.SetGlobalLimits(cfg.RateLimit.GlobalRPMLimit, cfg.RateLimit.GlobalTPMLimit, cfg.RateLimit.GlobalMaxConcurrent)
 	if rHistRepo := caps.RollingSpendHistory; rHistRepo != nil {
-		limiter.SetRollingWindowLoader(func(ctx context.Context, orgID string, d domain.RateLimitDescriptor, now time.Time) ([]domain.RollingSpendEntry, error) {
+		deps.RollingWindowLoader = func(ctx context.Context, orgID string, d domain.RateLimitDescriptor, now time.Time) ([]domain.RollingSpendEntry, error) {
 			return rHistRepo.ListRollingWindowHistory(ctx, orgID, d.ScopeType, d.ScopeID, now)
-		})
+		}
 	}
-	return limiter
+	return ratelimit.NewLimiterWithDeps(deps)
 }
 
 func registerObservabilityProviders(
@@ -1114,6 +1311,8 @@ func buildRoutingSubsystem(
 	limiter *ratelimit.Limiter,
 	collector *observability.Collector,
 	healthMon *health.Monitor,
+	tracer trace.Tracer,
+	captureContent bool,
 ) *serverRoutingDeps {
 	ir := router.NewIntelligentRouter(repo, cfg.Router)
 	ir.SetProviderCallable(func(provider domain.ProviderType) bool {
@@ -1125,31 +1324,25 @@ func buildRoutingSubsystem(
 		ir.SetBanditPreRouter(bandit)
 	}
 	lb := router.NewLoadBalancer(redisFabric)
-	relMgr := router.NewReliabilityManager(repo, reg, ir, lb, vault, rbac, redisFabric, cfg.Router)
-	relMgr.SetCollector(collector)
-	relMgr.SetHealthMonitor(healthMon)
-	relMgr.SetLimiter(limiter, cfg.RateLimit.DynamicOnUpstream429)
 
 	affinityStore := router.NewAffinityStoreFromRouterConfig(redisFabric, cfg.Router)
 	affinityStore.SetCollector(collector)
-	relMgr.SetAffinityStore(affinityStore)
 
 	depBudgets := router.NewDeploymentBudgetTracker(redisFabric, router.DeploymentBudgetConfig{})
 	depBudgets.SetCollector(collector)
-	relMgr.SetDeploymentBudgetTracker(depBudgets)
 
+	var sched *router.PriorityScheduler
 	if cfg.Router.Scheduler.Enabled {
 		maxConcurrent := cfg.RateLimit.GlobalMaxConcurrent
 		if maxConcurrent <= 0 {
 			maxConcurrent = 256
 		}
-		sched := router.NewPrioritySchedulerWithConfig(router.SchedulerConfig{
+		sched = router.NewPrioritySchedulerWithConfig(router.SchedulerConfig{
 			Enabled:          true,
 			MaxConcurrent:    maxConcurrent,
 			MaxQueueDepth:    cfg.Router.Scheduler.MaxQueueDepth,
 			QueueWaitTimeout: cfg.Router.Scheduler.MaxWaitTime,
 		})
-		relMgr.SetScheduler(sched)
 	}
 
 	priorityLimiter := router.NewDynamicPriorityLimiter(redisFabric, caps.PTUShare, router.DynamicPriorityConfig{
@@ -1161,7 +1354,24 @@ func buildRoutingSubsystem(
 		DefaultWeight:           cfg.Router.PriorityCapacity.DefaultWeight,
 		DefaultBorrowMultiple:   cfg.Router.PriorityCapacity.DefaultBorrowMultiple,
 	})
-	relMgr.SetPriorityCapacityLimiter(priorityLimiter)
+
+	relMgr := router.NewReliabilityManagerWithOptions(repo, reg, ir, lb, vault, rbac, redisFabric, cfg.Router, router.ReliabilityOptions{
+		HealthMonitor:           healthMon,
+		Collector:               collector,
+		Tracer:                  tracer,
+		CaptureContent:          captureContent,
+		CostCalculator:          calculateRoutingSpanCostMicros,
+		AffinityStore:           affinityStore,
+		DeploymentBudgetTracker: depBudgets,
+		Limiter:                 limiter,
+		DynamicOnUpstream429:    cfg.RateLimit.DynamicOnUpstream429,
+		Scheduler:               sched,
+		PriorityCapacityLimiter: priorityLimiter,
+		DeploymentSlotTTLSec:    cfg.RateLimit.ConcurrencyTTLSec,
+		StreamFirstTokenTimeout: cfg.Providers.StreamFirstTokenTimeout,
+		StreamTotalTimeout:      cfg.Providers.StreamTotalTimeout,
+		RequireStreamDone:       cfg.Providers.RequireStreamDone,
+	})
 
 	var semanticPreRouter *router.SemanticPreRouter
 	if cfg.Router.SemanticRouter.Enabled {
@@ -1207,6 +1417,13 @@ func buildRoutingSubsystem(
 	}
 }
 
+func calculateRoutingSpanCostMicros(gm *domain.GlobalModel, usage *domain.TokenUsage) int64 {
+	if gm == nil || usage == nil {
+		return 0
+	}
+	return finops.CalculateCostMicros(gm, *usage)
+}
+
 func orchestratorBudgetPolicy(cfg *config.Config) orchestrator.ExecutionBudgetPolicy {
 	policy := orchestrator.DefaultBudgetPolicy()
 	if cfg != nil {
@@ -1227,6 +1444,7 @@ func buildMCPAndA2ASubsystem(
 	guardrailsEng *guardrails.Engine,
 	spendWorker *finops.SpendWorker,
 	relMgr *router.ReliabilityManager,
+	instruments *observability.Instruments,
 ) (*serverProtocolDeps, error) {
 	mcpDispatcher := mcp.NewTransportDispatcher(netPolicy, redisFabric, cfg.MCP.AllowStdioServers)
 	mcpDispatcher.SetVault(vault)
@@ -1236,20 +1454,11 @@ func buildMCPAndA2ASubsystem(
 	mcpAuthResolver.SetTokenCache(upstream.NewDistributedTokenCache(redisFabric, upstream.DistributedTokenCacheConfig{
 		EncryptionKey: cfg.Auth.MasterEncryptionKey,
 	}))
-	mcpHub := mcp.NewHub(repo, vault, rbac, mcpDispatcher, mcpAuthResolver)
 
 	mcpSecret, err := mcp.DeriveCacheKeySecret(cfg.MCP.CacheKeySecret, config.ResolveEnvValue(cfg.Auth.MasterEncryptionKey))
 	if err != nil {
 		return nil, err
 	}
-	mcpHub.SetCache(mcp.NewMCPCache(mcpSecret, redisFabric))
-	mcpHub.SetMRTR(mcp.NewMRTRManager(vault, redisFabric, "mrtr_v1"))
-	mcpHub.SetSubscriptions(mcp.NewSubscriptionManager(redisFabric))
-	mcpHub.SetGuardrails(guardrailsEng)
-	mcpHub.SetLimiter(limiter)
-	mcpHub.SetSpendRecorder(spendWorker)
-	mcpHub.SetScopedResourcePolicy(cfg.Security.MCPScopedResourcePolicy)
-	mcpHub.SetMaxBatchSize(cfg.MCP.MaxBatchSize)
 
 	initialMCPSpec := cfg.MCP.DefaultProtocolVersion
 	if !spec.IsSupported(initialMCPSpec) {
@@ -1265,7 +1474,24 @@ func buildMCPAndA2ASubsystem(
 			initialSettings = *stored
 		}
 	}
-	mcpHub.SetRuntimeSettings(initialSettings)
+
+	mcpHub := mcp.NewHubWithDeps(mcp.HubDeps{
+		Store:                repo,
+		Vault:                vault,
+		RBAC:                 rbac,
+		Dispatcher:           mcpDispatcher,
+		AuthResolver:         mcpAuthResolver,
+		Cache:                mcp.NewMCPCache(mcpSecret, redisFabric),
+		MRTR:                 mcp.NewMRTRManager(vault, redisFabric, "mrtr_v1"),
+		Subscriptions:        mcp.NewSubscriptionManager(redisFabric),
+		Guardrails:           guardrailsEng,
+		Limiter:              limiter,
+		SpendRecorder:        spendWorker,
+		Instruments:          instruments,
+		RuntimeSettings:      &initialSettings,
+		ScopedResourcePolicy: cfg.Security.MCPScopedResourcePolicy,
+		MaxBatchSize:         cfg.MCP.MaxBatchSize,
+	})
 
 	a2aSigner := a2a.NewGatewayCardSigner(cfg.A2A.SigningKeyID, "ES256", nil, vault)
 	if cfg.A2A.Enabled && strings.TrimSpace(cfg.Server.PublicBaseURL) == "" && len(cfg.Server.AllowedHosts) == 0 {
@@ -1285,6 +1511,7 @@ func buildMCPAndA2ASubsystem(
 		}
 	}
 	a2aRouter := a2a.NewRouterService(repo, vault, rbac, netPolicy, redisFabric, a2aSigner, a2aVerifier)
+	a2aRouter.SetInstruments(instruments)
 	a2aRouter.SetMaxTaskLifespan(cfg.A2A.MaxTaskLifespan)
 	a2aRouter.SetStreamDefaults(a2a.StreamOptions{
 		IdleTimeout:        cfg.A2A.StreamIdleTimeout,

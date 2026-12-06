@@ -518,10 +518,7 @@ func (s *GatewayServer) recordCacheHitSpendAudit(
 	resolvedModel string,
 	usage domain.TokenUsage,
 ) bool {
-	cachedGM, _ := s.repo.GetGlobalModel(r.Context(), string(provider)+"/"+resolvedModel)
-	if cachedGM == nil {
-		cachedGM, _ = s.repo.GetGlobalModel(r.Context(), resolvedModel)
-	}
+	cachedGM := s.modelMgmtService().LookupGlobalModel(r.Context(), provider, resolvedModel)
 	cachePricingStatus := domain.ResolvePricingStatus(cachedGM)
 	var cacheProvenance string
 	if cachedGM != nil {

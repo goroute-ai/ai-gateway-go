@@ -136,18 +136,30 @@ type ReliabilityManager struct {
 	requireStreamDone       bool
 }
 
-// NewReliabilityManager constructs the Stage 2 execution orchestrator coordinating filtering,
-// priority tiers, retries, cooldown circuit breakers, hedged requests, and fallback chains.
-func NewReliabilityManager(
-	repo ReliabilityStore,
-	registry *adapter.Registry,
-	intelligentRouter *IntelligentRouter,
-	loadBalancer *LoadBalancer,
-	vault *auth.Vault,
-	rbac *auth.RBACEngine,
-	redisFabric *storage.RedisFabric,
-	cfg config.RouterConfig,
-) *ReliabilityManager {
+// ReliabilityOptions configures optional collaborators, timeouts, and hooks
+// for ReliabilityManager at construction time.
+type ReliabilityOptions struct {
+	HealthMonitor           *health.Monitor
+	Collector               *observability.Collector
+	Tracer                  trace.Tracer
+	CaptureContent          bool
+	CostCalculator          func(*domain.GlobalModel, *domain.TokenUsage) int64
+	RoutingPlugins          []RoutingPlugin
+	AffinityStore           *AffinityStore
+	DeploymentBudgetTracker *DeploymentBudgetTracker
+	Limiter                 *ratelimit.Limiter
+	DynamicOnUpstream429    bool
+	Scheduler               *PriorityScheduler
+	PriorityCapacityLimiter *DynamicPriorityLimiter
+	DeploymentSlotTTLSec    int
+	StreamFirstTokenTimeout time.Duration
+	StreamTotalTimeout      time.Duration
+	RequireStreamDone       bool
+	FallbackQuotaChecker    func(context.Context, *domain.IdentityContext, string, int) error
+	LateHedgeUsageRecorder  func(context.Context, LateHedgeUsageEvent)
+}
+
+func normalizeReliabilityRouterConfigDefaults(cfg config.RouterConfig) config.RouterConfig {
 	if cfg.DefaultMaxRetries < 0 {
 		cfg.DefaultMaxRetries = 2
 	}
@@ -169,25 +181,86 @@ func NewReliabilityManager(
 	if cfg.FailureThreshold <= 0 {
 		cfg.FailureThreshold = 3
 	}
+	return cfg
+}
+
+// NewReliabilityManagerWithOptions constructs the Stage 2 execution orchestrator with
+// all optional collaborators, stream timeouts, and hooks wired at construction time.
+func NewReliabilityManagerWithOptions(
+	repo ReliabilityStore,
+	registry *adapter.Registry,
+	intelligentRouter *IntelligentRouter,
+	loadBalancer *LoadBalancer,
+	vault *auth.Vault,
+	rbac *auth.RBACEngine,
+	redisFabric *storage.RedisFabric,
+	cfg config.RouterConfig,
+	opts ReliabilityOptions,
+) *ReliabilityManager {
+	cfg = normalizeReliabilityRouterConfigDefaults(cfg)
 	if loadBalancer != nil {
 		loadBalancer.SetLatencyTolerancePct(cfg.LatencyTolerancePct)
 	}
+	slotTTLSec := defaultDeploymentSlotTTLSec
+	if opts.DeploymentSlotTTLSec > 0 {
+		slotTTLSec = opts.DeploymentSlotTTLSec
+	}
+	var plugins []RoutingPlugin
+	for _, p := range opts.RoutingPlugins {
+		if p != nil {
+			plugins = append(plugins, p)
+		}
+	}
 	rm := &ReliabilityManager{
-		repo:              repo,
-		registry:          registry,
-		intelligentRouter: intelligentRouter,
-		loadBalancer:      loadBalancer,
-		vault:             vault,
-		rbac:              rbac,
-		redis:             redisFabric,
-		cfg:               cfg,
-		cooldowns:         make(map[string]*cooldownState),
-		failureHints:      make(map[string]time.Time),
-		failureRates:      newFailureRateTracker(redisFabric),
-		slotLimiter:       NewDeploymentSlotLimiter(redisFabric, defaultDeploymentSlotTTLSec),
+		repo:                    repo,
+		registry:                registry,
+		intelligentRouter:       intelligentRouter,
+		loadBalancer:            loadBalancer,
+		vault:                   vault,
+		rbac:                    rbac,
+		redis:                   redisFabric,
+		healthMon:               opts.HealthMonitor,
+		collector:               opts.Collector,
+		tracer:                  opts.Tracer,
+		captureContent:          opts.CaptureContent,
+		costCalculator:          opts.CostCalculator,
+		cfg:                     cfg,
+		cooldowns:               make(map[string]*cooldownState),
+		failureHints:            make(map[string]time.Time),
+		plugins:                 plugins,
+		affinity:                opts.AffinityStore,
+		depBudgets:              opts.DeploymentBudgetTracker,
+		failureRates:            newFailureRateTracker(redisFabric),
+		scheduler:               opts.Scheduler,
+		priorityLimiter:         opts.PriorityCapacityLimiter,
+		slotLimiter:             NewDeploymentSlotLimiter(redisFabric, slotTTLSec),
+		limiter:                 opts.Limiter,
+		dynamic429:              opts.DynamicOnUpstream429,
+		fallbackQuotaChecker:    opts.FallbackQuotaChecker,
+		lateHedgeRecorder:       opts.LateHedgeUsageRecorder,
+		streamFirstTokenTimeout: opts.StreamFirstTokenTimeout,
+		streamTotalTimeout:      opts.StreamTotalTimeout,
+		requireStreamDone:       opts.RequireStreamDone,
 	}
 	rm.rebuildFilterPipeline()
 	return rm
+}
+
+// NewReliabilityManager constructs the Stage 2 execution orchestrator coordinating filtering,
+// priority tiers, retries, cooldown circuit breakers, hedged requests, and fallback chains.
+func NewReliabilityManager(
+	repo ReliabilityStore,
+	registry *adapter.Registry,
+	intelligentRouter *IntelligentRouter,
+	loadBalancer *LoadBalancer,
+	vault *auth.Vault,
+	rbac *auth.RBACEngine,
+	redisFabric *storage.RedisFabric,
+	cfg config.RouterConfig,
+) *ReliabilityManager {
+	return NewReliabilityManagerWithOptions(
+		repo, registry, intelligentRouter, loadBalancer, vault, rbac, redisFabric, cfg, ReliabilityOptions{},
+	)
 }
 
 // SetDeploymentSlotTTL configures the ZSET lease expiration TTL in seconds for per-deployment MaxParallelRequests slots.

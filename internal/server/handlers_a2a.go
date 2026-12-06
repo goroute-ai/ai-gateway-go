@@ -584,18 +584,16 @@ func (s *GatewayServer) handleA2ASubscribeTask(w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	agent, err := s.repo.GetA2AAgentBySlug(r.Context(), idCtx.OrgID, agentSlug)
+	if s.a2aStreamSub == nil {
+		http.Error(w, "A2A Streaming unsupported", http.StatusServiceUnavailable)
+		return
+	}
+	agent, err := s.a2aStreamSub.GetAgentBySlug(r.Context(), idCtx.OrgID, agentSlug)
 	if err != nil || agent == nil {
 		http.Error(w, fmt.Sprintf("Agent %q not found", agentSlug), http.StatusNotFound)
 		return
 	}
-
-	if s.a2aStreamSub != nil {
-		s.a2aStreamSub.SubscribeTaskStreamForAgent(w, r, idCtx, agent.ID, agentSlug, taskID, agent.TaskVisibilityMode)
-		return
-	}
-
-	http.Error(w, "A2A Streaming unsupported", http.StatusServiceUnavailable)
+	s.a2aStreamSub.SubscribeTaskStreamForAgent(w, r, idCtx, agent.ID, agentSlug, taskID, agent.TaskVisibilityMode)
 }
 
 // a2aJSONRPCCost best-effort extracts a sanitized cost_micros value from a JSON-RPC

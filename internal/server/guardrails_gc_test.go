@@ -80,7 +80,7 @@ func TestGatewayServer_GuardrailPipelineGCReclaimed(t *testing.T) {
 	t.Run("concurrent_lazy_init_and_reclaim", func(t *testing.T) {
 		wp := func() weak.Pointer[GatewayServer] {
 			s := &GatewayServer{
-				repo: storage.NewMemoryRepository(),
+				serverInfra: serverInfra{repo: storage.NewMemoryRepository()},
 			}
 			assertConcurrentGuardrailPipeline(t, s)
 			return weak.Make(s)

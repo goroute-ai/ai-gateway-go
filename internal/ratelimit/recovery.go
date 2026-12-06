@@ -53,20 +53,24 @@ func (l *Limiter) observeQuotaRecovery(ctx context.Context, success bool) {
 	}
 }
 
+func normalizeQuotaRecoveryMode(mode string) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case QuotaRecoveryModeOff:
+		return QuotaRecoveryModeOff
+	case QuotaRecoveryModeAll:
+		return QuotaRecoveryModeAll
+	default:
+		return QuotaRecoveryModeMultiStage
+	}
+}
+
 // SetQuotaRecoveryMode selects which admissions create a durable compensation
 // plan. Unknown values fall back to the multi-stage default.
 func (l *Limiter) SetQuotaRecoveryMode(mode string) {
 	if l == nil {
 		return
 	}
-	switch strings.ToLower(strings.TrimSpace(mode)) {
-	case QuotaRecoveryModeOff:
-		l.quotaRecoveryMode = QuotaRecoveryModeOff
-	case QuotaRecoveryModeAll:
-		l.quotaRecoveryMode = QuotaRecoveryModeAll
-	default:
-		l.quotaRecoveryMode = QuotaRecoveryModeMultiStage
-	}
+	l.quotaRecoveryMode = normalizeQuotaRecoveryMode(mode)
 }
 
 func (l *Limiter) beginQuotaRecovery(ctx context.Context, operationID, requestID, orgID string, steps []storage.QuotaCompensation) (string, error) {

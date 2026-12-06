@@ -138,6 +138,74 @@ func (h *Hub) ProgressiveDiscovery() *ProgressiveDiscoveryManager { return h.pro
 // Dispatcher returns the underlying MCP TransportDispatcher.
 func (h *Hub) Dispatcher() *TransportDispatcher { return h.dispatcher }
 
+// HubDeps configures all dependencies and startup policy knobs for an MCP Hub.
+type HubDeps struct {
+	Store                HubStore
+	Vault                *auth.Vault
+	RBAC                 *auth.RBACEngine
+	Dispatcher           *TransportDispatcher
+	AuthResolver         *AuthResolver
+	Cache                *MCPCache
+	MRTR                 *MRTRManager
+	Subscriptions        *SubscriptionManager
+	Guardrails           *guardrails.Engine
+	GuardrailPipeline    *guardrails.Pipeline
+	Limiter              *ratelimit.Limiter
+	SpendRecorder        SpendRecorder
+	ProgressiveDiscovery *ProgressiveDiscoveryManager
+	CustomAuthorizer     auth.Authorizer
+	Instruments          *observability.Instruments
+	RuntimeSettings      *domain.MCPRuntimeSettings
+	ScopedResourcePolicy string
+	MaxBatchSize         int
+}
+
+// NewHubWithDeps constructs a new MCP Hub with all dependencies and startup
+// policy knobs wired immutably at construction time.
+func NewHubWithDeps(deps HubDeps) *Hub {
+	pdm := deps.ProgressiveDiscovery
+	if pdm == nil {
+		pdm = NewProgressiveDiscoveryManager(deps.Store, nil, HandleTTL)
+	}
+	if pdm.rbac == nil {
+		pdm.SetRBAC(deps.RBAC)
+	}
+	if deps.Dispatcher != nil && deps.Vault != nil {
+		deps.Dispatcher.SetVault(deps.Vault)
+	}
+	guardrailsEng := deps.Guardrails
+	if guardrailsEng == nil && deps.GuardrailPipeline != nil && deps.GuardrailPipeline.Engine() != nil {
+		guardrailsEng = deps.GuardrailPipeline.Engine()
+	}
+	h := &Hub{
+		repo:                 deps.Store,
+		vault:                deps.Vault,
+		rbac:                 deps.RBAC,
+		dispatcher:           deps.Dispatcher,
+		authResolver:         deps.AuthResolver,
+		cache:                deps.Cache,
+		mrtr:                 deps.MRTR,
+		subs:                 deps.Subscriptions,
+		guardrails:           guardrailsEng,
+		pipeline:             deps.GuardrailPipeline,
+		limiter:              deps.Limiter,
+		spendRecorder:        deps.SpendRecorder,
+		progressive:          pdm,
+		customAuthorizer:     deps.CustomAuthorizer,
+		instruments:          deps.Instruments,
+		scopedResourcePolicy: strings.ToLower(strings.TrimSpace(deps.ScopedResourcePolicy)),
+		maxBatchSize:         deps.MaxBatchSize,
+	}
+	initialSettings := domain.MCPRuntimeSettings{
+		ActiveProtocolVersion: spec.DefaultVersion,
+	}
+	if deps.RuntimeSettings != nil {
+		initialSettings = *deps.RuntimeSettings
+	}
+	h.SetRuntimeSettings(initialSettings)
+	return h
+}
+
 // NewHub constructs a new MCP Hub instance.
 func NewHub(
 	repo HubStore,
@@ -146,23 +214,13 @@ func NewHub(
 	dispatcher *TransportDispatcher,
 	authResolver *AuthResolver,
 ) *Hub {
-	pdm := NewProgressiveDiscoveryManager(repo, nil, HandleTTL)
-	pdm.SetRBAC(rbac)
-	if dispatcher != nil && vault != nil {
-		dispatcher.SetVault(vault)
-	}
-	h := &Hub{
-		repo:         repo,
-		vault:        vault,
-		rbac:         rbac,
-		dispatcher:   dispatcher,
-		authResolver: authResolver,
-		progressive:  pdm,
-	}
-	h.SetRuntimeSettings(domain.MCPRuntimeSettings{
-		ActiveProtocolVersion: spec.DefaultVersion,
+	return NewHubWithDeps(HubDeps{
+		Store:        repo,
+		Vault:        vault,
+		RBAC:         rbac,
+		Dispatcher:   dispatcher,
+		AuthResolver: authResolver,
 	})
-	return h
 }
 
 // SetRuntimeSettings updates the active gateway-wide MCP API specification selected via Web UI.

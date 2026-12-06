@@ -20,7 +20,7 @@ func newA2ABudgetTestServer(t *testing.T, admissionMode string) (*GatewayServer,
 	limiter := ratelimit.NewLimiter(fabric, 60, 300)
 	cfg := defaultTestConfig()
 	cfg.FinOps.AttestedZeroCostAdmission = admissionMode
-	return &GatewayServer{cfg: cfg, limiter: limiter}, limiter
+	return &GatewayServer{cfg: cfg, serverRoutingRuntime: serverRoutingRuntime{limiter: limiter}}, limiter
 }
 
 func TestA2AUnattestedZeroCostReservesPositiveFloor(t *testing.T) {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -129,6 +130,14 @@ func (s *StreamSubscriber) SetBufferCapacity(capacity int) {
 		return
 	}
 	s.bufferCapacity = capacity
+}
+
+// GetAgentBySlug looks up an A2A agent by org and slug using the subscriber's narrow store.
+func (s *StreamSubscriber) GetAgentBySlug(ctx context.Context, orgID, slug string) (*domain.A2AAgent, error) {
+	if s == nil || s.repo == nil {
+		return nil, errors.New("a2a stream subscriber store unavailable")
+	}
+	return s.repo.GetA2AAgentBySlug(ctx, orgID, slug)
 }
 
 // SubscribeTaskStream handles `GET /a2a/v1/agents/{agentSlug}/tasks/{taskID}:subscribe`.

@@ -23,7 +23,7 @@ func TestGovernanceAuditPersistenceFailureIsLoggedAndMetered(t *testing.T) {
 	logger.SetGlobal(logger.New(logger.Config{Level: "debug", Format: "text", Output: &logBuf}))
 	defer logger.SetGlobal(prev)
 
-	srv := &GatewayServer{repo: repo}
+	srv := &GatewayServer{serverInfra: serverInfra{repo: repo}}
 	srv.recordGuardrailAuditHook(context.Background(), domain.GuardrailHookPreCall, guardrails.PipelineRequestContext{
 		OrgID:        "org-audit-error",
 		VirtualKeyID: "vk-audit-error",

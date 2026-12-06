@@ -161,16 +161,20 @@ func setupBudgetPolicyTestServer(t *testing.T, adp *recordingBudgetAdapter, thro
 	spendWorker := finops.NewSpendWorker(repo, limiter, cfg.FinOps)
 
 	s := &GatewayServer{
-		cfg:         cfg,
-		repo:        repo,
-		rbac:        rbac,
-		limiter:     limiter,
-		reliability: rm,
-		depBudgets:  depBudgets,
-		validator:   validation.NewValidator(repo),
-		guardrails:  guardrails.NewEngine(repo),
-		spendWorker: spendWorker,
-		collector:   collector,
+		cfg:               cfg,
+		serverInfra:       serverInfra{repo: repo},
+		serverAuthRuntime: serverAuthRuntime{rbac: rbac},
+		serverRoutingRuntime: serverRoutingRuntime{
+			limiter:     limiter,
+			reliability: rm,
+			depBudgets:  depBudgets,
+		},
+		serverFinOpsObs: serverFinOpsObs{
+			validator:   validation.NewValidator(repo),
+			guardrails:  guardrails.NewEngine(repo),
+			spendWorker: spendWorker,
+			collector:   collector,
+		},
 	}
 	return s, mr, repo, org
 }
