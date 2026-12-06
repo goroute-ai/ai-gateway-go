@@ -25,7 +25,7 @@ func scanQuotaRecoveryOperation(row rowScanner) (*QuotaRecoveryOperation, error)
 
 func (p *PostgresRepository) CreateQuotaRecoveryOperation(ctx context.Context, op *QuotaRecoveryOperation) error {
 	if p.pool == nil {
-		return p.mem.CreateQuotaRecoveryOperation(ctx, op)
+		return errPostgresPoolUninitialized
 	}
 	if op == nil || strings.TrimSpace(op.OperationID) == "" || len(op.Compensations) == 0 {
 		return fmt.Errorf("quota recovery operation_id and compensations are required")
@@ -46,7 +46,7 @@ func (p *PostgresRepository) CreateQuotaRecoveryOperation(ctx context.Context, o
 
 func (p *PostgresRepository) CompleteQuotaRecoveryOperation(ctx context.Context, operationID string) error {
 	if p.pool == nil {
-		return p.mem.CompleteQuotaRecoveryOperation(ctx, operationID)
+		return errPostgresPoolUninitialized
 	}
 	id := strings.TrimSpace(operationID)
 	tag, err := p.pool.Exec(ctx, `UPDATE quota_recovery_operations SET status='completed', last_error='', updated_at=NOW() WHERE operation_id=$1 AND status='pending'`, id)
@@ -71,7 +71,7 @@ func (p *PostgresRepository) CompleteQuotaRecoveryOperation(ctx context.Context,
 
 func (p *PostgresRepository) PruneQuotaRecoveryOperations(ctx context.Context, before time.Time, limit int) (int64, error) {
 	if p.pool == nil {
-		return p.mem.PruneQuotaRecoveryOperations(ctx, before, limit)
+		return 0, errPostgresPoolUninitialized
 	}
 	if limit <= 0 {
 		limit = 1000
@@ -92,7 +92,7 @@ func (p *PostgresRepository) PruneQuotaRecoveryOperations(ctx context.Context, b
 
 func (p *PostgresRepository) ClaimQuotaRecoveryOperations(ctx context.Context, limit int, lease time.Duration) ([]*QuotaRecoveryOperation, error) {
 	if p.pool == nil {
-		return p.mem.ClaimQuotaRecoveryOperations(ctx, limit, lease)
+		return nil, errPostgresPoolUninitialized
 	}
 	if limit <= 0 {
 		limit = 100
@@ -141,7 +141,7 @@ func (p *PostgresRepository) ClaimQuotaRecoveryOperations(ctx context.Context, l
 
 func (p *PostgresRepository) RetryQuotaRecoveryOperation(ctx context.Context, operationID, lastError string, leaseUntil time.Time) error {
 	if p.pool == nil {
-		return p.mem.RetryQuotaRecoveryOperation(ctx, operationID, lastError, leaseUntil)
+		return errPostgresPoolUninitialized
 	}
 	_, err := p.pool.Exec(ctx, `UPDATE quota_recovery_operations SET status='pending', last_error=$2, lease_until=$3, updated_at=NOW() WHERE operation_id=$1`, strings.TrimSpace(operationID), lastError, leaseUntil.UTC())
 	return err

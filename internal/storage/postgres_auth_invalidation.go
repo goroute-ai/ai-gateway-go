@@ -35,7 +35,7 @@ func appendAuthInvalidationEventTx(ctx context.Context, tx pgx.Tx, ev AuthInvali
 // AppendAuthInvalidationEvent appends a durable invalidation event row to PostgreSQL.
 func (p *PostgresRepository) AppendAuthInvalidationEvent(ctx context.Context, ev AuthInvalidationRecord) (int64, error) {
 	if p.pool == nil {
-		return p.mem.AppendAuthInvalidationEvent(ctx, ev)
+		return 0, errPostgresPoolUninitialized
 	}
 	evType := strings.TrimSpace(ev.EventType)
 	entityID := strings.TrimSpace(ev.EntityID)
@@ -52,9 +52,6 @@ func (p *PostgresRepository) AppendAuthInvalidationEvent(ctx context.Context, ev
 	if err != nil {
 		return 0, fmt.Errorf("append auth invalidation event: %w", err)
 	}
-	if p.mem != nil {
-		_, _ = p.mem.AppendAuthInvalidationEvent(ctx, ev)
-	}
 	return seq, nil
 }
 
@@ -62,7 +59,7 @@ func (p *PostgresRepository) AppendAuthInvalidationEvent(ctx context.Context, ev
 // along with the earliest retained sequence and latest sequence so replicas detect retention gaps.
 func (p *PostgresRepository) ListAuthInvalidationEventsAfter(ctx context.Context, afterSeq int64, limit int) ([]AuthInvalidationRecord, int64, int64, error) {
 	if p.pool == nil {
-		return p.mem.ListAuthInvalidationEventsAfter(ctx, afterSeq, limit)
+		return nil, 0, 0, errPostgresPoolUninitialized
 	}
 	if limit <= 0 {
 		limit = 500
@@ -118,7 +115,7 @@ func (p *PostgresRepository) GetAuthInvalidationCursor(ctx context.Context, repl
 		return 0, false, errors.New("replica_id is required")
 	}
 	if p.pool == nil {
-		return p.mem.GetAuthInvalidationCursor(ctx, replicaID)
+		return 0, false, errPostgresPoolUninitialized
 	}
 	var lastSeq int64
 	err := p.pool.QueryRow(ctx, `
@@ -141,7 +138,7 @@ func (p *PostgresRepository) UpsertAuthInvalidationCursor(ctx context.Context, r
 		return errors.New("replica_id is required")
 	}
 	if p.pool == nil {
-		return p.mem.UpsertAuthInvalidationCursor(ctx, replicaID, lastSeq)
+		return errPostgresPoolUninitialized
 	}
 	_, err := p.pool.Exec(ctx, `
 		INSERT INTO auth_invalidation_cursors (replica_id, last_seq, updated_at)
@@ -154,16 +151,13 @@ func (p *PostgresRepository) UpsertAuthInvalidationCursor(ctx context.Context, r
 	if err != nil {
 		return fmt.Errorf("upsert auth invalidation cursor: %w", err)
 	}
-	if p.mem != nil {
-		_ = p.mem.UpsertAuthInvalidationCursor(ctx, replicaID, lastSeq)
-	}
 	return nil
 }
 
 // PruneStaleAuthInvalidationCursorsBefore deletes inactive replica cursors not updated since before.
 func (p *PostgresRepository) PruneStaleAuthInvalidationCursorsBefore(ctx context.Context, before time.Time) (int64, error) {
 	if p.pool == nil {
-		return p.mem.PruneStaleAuthInvalidationCursorsBefore(ctx, before)
+		return 0, errPostgresPoolUninitialized
 	}
 	tag, err := p.pool.Exec(ctx, `DELETE FROM auth_invalidation_cursors WHERE updated_at < $1`, before.UTC())
 	if err != nil {
@@ -176,7 +170,7 @@ func (p *PostgresRepository) PruneStaleAuthInvalidationCursorsBefore(ctx context
 // while preserving events still needed by active replay cursors.
 func (p *PostgresRepository) PruneAuthInvalidationEventsBefore(ctx context.Context, before time.Time) (int64, error) {
 	if p.pool == nil {
-		return p.mem.PruneAuthInvalidationEventsBefore(ctx, before)
+		return 0, errPostgresPoolUninitialized
 	}
 	tag, err := p.pool.Exec(ctx, `
 		DELETE FROM auth_invalidation_events

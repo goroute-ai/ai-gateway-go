@@ -85,7 +85,7 @@ func (p *PostgresRepository) EnqueueSpendEvent(ctx context.Context, ev domain.Sp
 // capacity before inserting the event, so concurrent replicas cannot exceed limit.
 func (p *PostgresRepository) EnqueueSpendEventBounded(ctx context.Context, ev domain.SpendEvent, limit int64) error {
 	if p.pool == nil {
-		return p.mem.EnqueueSpendEventBounded(ctx, ev, limit)
+		return errPostgresPoolUninitialized
 	}
 	if limit <= 0 {
 		return p.EnqueueSpendEvent(ctx, ev)
@@ -239,7 +239,7 @@ func (p *PostgresRepository) CountPendingSpendEvents(ctx context.Context) (int64
 // outbox row count so restart/drift cannot leave admission permanently skewed.
 func (p *PostgresRepository) ReconcileSpendOutboxCapacity(ctx context.Context) (int64, error) {
 	if p.pool == nil {
-		return p.mem.CountPendingSpendEvents(ctx)
+		return 0, errPostgresPoolUninitialized
 	}
 	var count int64
 	if err := p.pool.QueryRow(ctx, `SELECT COUNT(*) FROM spend_event_outbox WHERE status IN ('pending', 'processing')`).Scan(&count); err != nil {
@@ -528,7 +528,7 @@ func (p *PostgresRepository) RecordSpendBatch(ctx context.Context, events []doma
 		return nil
 	}
 	if p.pool == nil {
-		return p.mem.RecordSpendBatch(ctx, events)
+		return errPostgresPoolUninitialized
 	}
 	nowFallback := time.Now().UTC()
 
@@ -833,7 +833,7 @@ func applySpendBreakdownRows(rows pgx.Rows, sum *SpendSummary) error {
 
 func (p *PostgresRepository) GetSpendSummary(ctx context.Context, orgID string, windows ...SpendSummaryWindow) (*SpendSummary, error) {
 	if p.pool == nil {
-		return p.mem.GetSpendSummary(ctx, orgID, windows...)
+		return nil, errPostgresPoolUninitialized
 	}
 	now := time.Now().UTC()
 	window, err := NormalizeSpendSummaryWindow(firstSpendSummaryWindow(windows), DefaultMaxSpendSummaryWindowDays, now)
@@ -904,7 +904,7 @@ func (p *PostgresRepository) GetSpendSummary(ctx context.Context, orgID string, 
 
 func (p *PostgresRepository) ListSpendLogs(ctx context.Context, orgID string, limit int) ([]domain.SpendEvent, error) {
 	if p.pool == nil {
-		return p.mem.ListSpendLogs(ctx, orgID, limit)
+		return nil, errPostgresPoolUninitialized
 	}
 	if limit <= 0 {
 		limit = 100
@@ -961,7 +961,7 @@ func (p *PostgresRepository) ListSpendLogs(ctx context.Context, orgID string, li
 
 func (p *PostgresRepository) GetTeamSpendSummary(ctx context.Context, orgID, teamID string, windows ...SpendSummaryWindow) (*SpendSummary, error) {
 	if p.pool == nil {
-		return p.mem.GetTeamSpendSummary(ctx, orgID, teamID, windows...)
+		return nil, errPostgresPoolUninitialized
 	}
 	now := time.Now().UTC()
 	window, err := NormalizeSpendSummaryWindow(firstSpendSummaryWindow(windows), DefaultMaxSpendSummaryWindowDays, now)
@@ -1032,7 +1032,7 @@ func (p *PostgresRepository) GetTeamSpendSummary(ctx context.Context, orgID, tea
 
 func (p *PostgresRepository) ListTeamSpendLogs(ctx context.Context, orgID, teamID string, limit int) ([]domain.SpendEvent, error) {
 	if p.pool == nil {
-		return p.mem.ListTeamSpendLogs(ctx, orgID, teamID, limit)
+		return nil, errPostgresPoolUninitialized
 	}
 	if limit <= 0 {
 		limit = 100
@@ -1085,7 +1085,7 @@ func (p *PostgresRepository) ResetExpiredBudgets(ctx context.Context, now time.T
 
 func (p *PostgresRepository) ResetExpiredBudgetsWithIDs(ctx context.Context, now time.Time) (BudgetResetResult, error) {
 	if p.pool == nil {
-		return p.mem.ResetExpiredBudgetsWithIDs(ctx, now)
+		return BudgetResetResult{}, errPostgresPoolUninitialized
 	}
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {
@@ -1206,7 +1206,7 @@ func (p *PostgresRepository) ResetExpiredBudgetsWithIDs(ctx context.Context, now
 // GetBudgetSpendEpochs returns the last committed reset for each requested scope.
 func (p *PostgresRepository) GetBudgetSpendEpochs(ctx context.Context, orgID, keyID, teamID, userID string) (BudgetSpendEpochs, error) {
 	if p.pool == nil {
-		return p.mem.GetBudgetSpendEpochs(ctx, orgID, keyID, teamID, userID)
+		return BudgetSpendEpochs{}, errPostgresPoolUninitialized
 	}
 	const query = `
 		SELECT COALESCE(MAX(epoch) FILTER (WHERE requested.scope = 'key'), 0),
@@ -1260,10 +1260,6 @@ func (p *PostgresRepository) MarkBudgetResetsDelivered(ctx context.Context, ids 
 
 // SetAuditLogObserver forwards audit log events recorded through PostgresRepository to fn.
 func (p *PostgresRepository) SetAuditLogObserver(fn func(*domain.AuditLog) error) {
-	if p.pool == nil {
-		p.mem.SetAuditLogObserver(fn)
-		return
-	}
 	p.auditObserverMu.Lock()
 	p.auditObserver = fn
 	p.auditObserverMu.Unlock()
@@ -1274,7 +1270,7 @@ func (p *PostgresRepository) RecordAuditLog(ctx context.Context, log *domain.Aud
 		log.ID = uuid.NewString()
 	}
 	if p.pool == nil {
-		return p.mem.RecordAuditLog(ctx, log)
+		return errPostgresPoolUninitialized
 	}
 	cp := *log
 	cp.Details = redaction.Map(log.Details)
@@ -1342,7 +1338,7 @@ func (p *PostgresRepository) ListAuditLogs(ctx context.Context, orgID string, li
 
 func (p *PostgresRepository) ListAuditLogsFiltered(ctx context.Context, filter domain.AuditLogFilter) ([]*domain.AuditLog, string, error) {
 	if p.pool == nil {
-		return p.mem.ListAuditLogsFiltered(ctx, filter)
+		return nil, "", errPostgresPoolUninitialized
 	}
 	limit := filter.Limit
 	if limit <= 0 {
@@ -1442,7 +1438,7 @@ const ledgerRetentionAdvisoryLockKey int64 = 684201125
 // replicas that lose the race return (0, nil) without deleting anything.
 func (p *PostgresRepository) PruneSpendLogsBefore(ctx context.Context, before time.Time, limit int) (int64, error) {
 	if p.pool == nil {
-		return p.mem.PruneSpendLogsBefore(ctx, before, limit)
+		return 0, errPostgresPoolUninitialized
 	}
 	return p.pruneLedgerRowsBefore(ctx, "spend_logs", before, limit)
 }
@@ -1450,7 +1446,7 @@ func (p *PostgresRepository) PruneSpendLogsBefore(ctx context.Context, before ti
 // PruneAuditLogsBefore deletes at most limit audit-log rows older than before.
 func (p *PostgresRepository) PruneAuditLogsBefore(ctx context.Context, before time.Time, limit int) (int64, error) {
 	if p.pool == nil {
-		return p.mem.PruneAuditLogsBefore(ctx, before, limit)
+		return 0, errPostgresPoolUninitialized
 	}
 	return p.pruneLedgerRowsBefore(ctx, "audit_logs", before, limit)
 }

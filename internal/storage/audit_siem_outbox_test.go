@@ -125,21 +125,51 @@ func TestAuditSIEMOutboxRedactsPayloadAndDeadLetterError(t *testing.T) {
 	}
 }
 
-func TestAuditSIEMOutboxNilPoolDelegatesToMemory(t *testing.T) {
-	ctx := context.Background()
-	repo := &PostgresRepository{mem: NewMemoryRepository()}
-	repo.ConfigureAuditSIEMOutbox(10)
-	if err := repo.EnqueueAuditSIEMOutboxEvent(ctx, &domain.AuditLog{ID: "nil-pool", Action: "key.created"}, 10); err != nil {
+func TestAuditSIEMOutboxNilPoolFailsClosed(t *testing.T) {
+	ctx := t.Context()
+	pg := &PostgresRepository{}
+	pg.ConfigureAuditSIEMOutbox(10)
+	if enabled, limit := pg.auditSIEMOutboxConfig(); !enabled || limit != 10 {
+		t.Fatalf("auditSIEMOutboxConfig() = (%v, %d), want (true, 10)", enabled, limit)
+	}
+	if err := pg.EnqueueAuditSIEMOutboxEvent(ctx, &domain.AuditLog{ID: "nil-pool", Action: "key.created"}, 10); !errors.Is(err, errPostgresPoolUninitialized) {
+		t.Fatalf("EnqueueAuditSIEMOutboxEvent err = %v, want %v", err, errPostgresPoolUninitialized)
+	}
+	if _, err := pg.ClaimAuditSIEMOutboxBatch(ctx, "owner", 1, time.Minute); !errors.Is(err, errPostgresPoolUninitialized) {
+		t.Fatalf("ClaimAuditSIEMOutboxBatch err = %v, want %v", err, errPostgresPoolUninitialized)
+	}
+	if err := pg.RenewAuditSIEMOutboxLease(ctx, "owner", []string{"id"}, time.Minute); !errors.Is(err, errPostgresPoolUninitialized) {
+		t.Fatalf("RenewAuditSIEMOutboxLease err = %v, want %v", err, errPostgresPoolUninitialized)
+	}
+	if err := pg.MarkAuditSIEMOutboxDelivered(ctx, "owner", []string{"id"}); !errors.Is(err, errPostgresPoolUninitialized) {
+		t.Fatalf("MarkAuditSIEMOutboxDelivered err = %v, want %v", err, errPostgresPoolUninitialized)
+	}
+	if err := pg.MarkAuditSIEMOutboxRetry(ctx, "owner", []string{"id"}, errors.New("boom"), time.Now().UTC(), 3); !errors.Is(err, errPostgresPoolUninitialized) {
+		t.Fatalf("MarkAuditSIEMOutboxRetry err = %v, want %v", err, errPostgresPoolUninitialized)
+	}
+	if err := pg.MarkAuditSIEMOutboxDeadLetter(ctx, "owner", []string{"id"}, errors.New("boom")); !errors.Is(err, errPostgresPoolUninitialized) {
+		t.Fatalf("MarkAuditSIEMOutboxDeadLetter err = %v, want %v", err, errPostgresPoolUninitialized)
+	}
+	if _, _, err := pg.GetAuditSIEMOutboxDepths(ctx); !errors.Is(err, errPostgresPoolUninitialized) {
+		t.Fatalf("GetAuditSIEMOutboxDepths err = %v, want %v", err, errPostgresPoolUninitialized)
+	}
+	if _, err := pg.PruneDeliveredAuditSIEMOutbox(ctx, time.Now().UTC().Add(time.Second), 10); !errors.Is(err, errPostgresPoolUninitialized) {
+		t.Fatalf("PruneDeliveredAuditSIEMOutbox err = %v, want %v", err, errPostgresPoolUninitialized)
+	}
+
+	mem := NewMemoryRepository()
+	mem.ConfigureAuditSIEMOutbox(10)
+	if err := mem.EnqueueAuditSIEMOutboxEvent(ctx, &domain.AuditLog{ID: "mem-lifecycle", Action: "key.created"}, 10); err != nil {
 		t.Fatal(err)
 	}
-	claimed, err := repo.ClaimAuditSIEMOutboxBatch(ctx, "owner", 1, time.Minute)
+	claimed, err := mem.ClaimAuditSIEMOutboxBatch(ctx, "owner", 1, time.Minute)
 	if err != nil || len(claimed) != 1 {
 		t.Fatalf("claim=%+v err=%v", claimed, err)
 	}
-	if err := repo.MarkAuditSIEMOutboxDelivered(ctx, "owner", []string{claimed[0].ID}); err != nil {
+	if err := mem.MarkAuditSIEMOutboxDelivered(ctx, "owner", []string{claimed[0].ID}); err != nil {
 		t.Fatal(err)
 	}
-	removed, err := repo.PruneDeliveredAuditSIEMOutbox(ctx, time.Now().UTC().Add(time.Second), 10)
+	removed, err := mem.PruneDeliveredAuditSIEMOutbox(ctx, time.Now().UTC().Add(time.Second), 10)
 	if err != nil || removed != 1 {
 		t.Fatalf("removed=%d err=%v", removed, err)
 	}

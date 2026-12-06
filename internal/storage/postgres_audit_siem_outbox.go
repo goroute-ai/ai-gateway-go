@@ -42,9 +42,6 @@ func (p *PostgresRepository) ConfigureAuditSIEMOutbox(limit int) {
 	p.auditSIEMOutboxEnabled = true
 	p.auditSIEMOutboxLimit = limit
 	p.auditSIEMConfigureMu.Unlock()
-	if p.pool == nil && p.mem != nil {
-		p.mem.ConfigureAuditSIEMOutbox(limit)
-	}
 }
 
 func (p *PostgresRepository) auditSIEMOutboxConfig() (bool, int) {
@@ -61,7 +58,7 @@ func (p *PostgresRepository) EnqueueAuditSIEMOutboxEvent(ctx context.Context, lo
 		return fmt.Errorf("enqueue audit SIEM event: nil log")
 	}
 	if p.pool == nil {
-		return p.mem.EnqueueAuditSIEMOutboxEvent(ctx, log, limit)
+		return errPostgresPoolUninitialized
 	}
 	cp := sanitizeAuditSIEMLog(log)
 	tx, err := p.pool.Begin(ctx)
@@ -121,7 +118,7 @@ func (p *PostgresRepository) ClaimAuditSIEMOutboxBatch(ctx context.Context, owne
 		return nil, fmt.Errorf("claim audit SIEM events: empty owner")
 	}
 	if p.pool == nil {
-		return p.mem.ClaimAuditSIEMOutboxBatch(ctx, owner, limit, lease)
+		return nil, errPostgresPoolUninitialized
 	}
 	if limit <= 0 {
 		limit = 50
@@ -192,7 +189,7 @@ func (p *PostgresRepository) RenewAuditSIEMOutboxLease(ctx context.Context, owne
 		return nil
 	}
 	if p.pool == nil {
-		return p.mem.RenewAuditSIEMOutboxLease(ctx, owner, ids, lease)
+		return errPostgresPoolUninitialized
 	}
 	if lease <= 0 {
 		lease = time.Minute
@@ -220,7 +217,7 @@ func (p *PostgresRepository) MarkAuditSIEMOutboxDelivered(ctx context.Context, o
 		return nil
 	}
 	if p.pool == nil {
-		return p.mem.MarkAuditSIEMOutboxDelivered(ctx, owner, ids)
+		return errPostgresPoolUninitialized
 	}
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {
@@ -259,7 +256,7 @@ func (p *PostgresRepository) MarkAuditSIEMOutboxRetry(ctx context.Context, owner
 		return nil
 	}
 	if p.pool == nil {
-		return p.mem.MarkAuditSIEMOutboxRetry(ctx, owner, ids, cause, retryAt, maxAttempts)
+		return errPostgresPoolUninitialized
 	}
 	message := auditSIEMErrorMessage(cause)
 	rows, err := p.pool.Query(ctx, `
@@ -307,7 +304,7 @@ func (p *PostgresRepository) MarkAuditSIEMOutboxDeadLetter(ctx context.Context, 
 		return nil
 	}
 	if p.pool == nil {
-		return p.mem.MarkAuditSIEMOutboxDeadLetter(ctx, owner, ids, cause)
+		return errPostgresPoolUninitialized
 	}
 	message := auditSIEMErrorMessage(cause)
 	tx, err := p.pool.Begin(ctx)
@@ -334,7 +331,7 @@ func (p *PostgresRepository) MarkAuditSIEMOutboxDeadLetter(ctx context.Context, 
 
 func (p *PostgresRepository) GetAuditSIEMOutboxDepths(ctx context.Context) (int64, int64, error) {
 	if p.pool == nil {
-		return p.mem.GetAuditSIEMOutboxDepths(ctx)
+		return 0, 0, errPostgresPoolUninitialized
 	}
 	var pending, dead int64
 	if err := p.pool.QueryRow(ctx, `
@@ -352,7 +349,7 @@ func (p *PostgresRepository) CountAuditSIEMEvents(ctx context.Context) (int64, i
 
 func (p *PostgresRepository) PruneDeliveredAuditSIEMOutbox(ctx context.Context, before time.Time, limit int) (int64, error) {
 	if p.pool == nil {
-		return p.mem.PruneDeliveredAuditSIEMOutbox(ctx, before, limit)
+		return 0, errPostgresPoolUninitialized
 	}
 	if limit <= 0 {
 		limit = 1000
