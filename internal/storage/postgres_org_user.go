@@ -33,16 +33,13 @@ func scanOrganization(row rowScanner) (*domain.Organization, error) {
 	return &o, nil
 }
 
-func (p *PostgresRepository) CreateOrganization(ctx context.Context, org *domain.Organization) error {
-	if org.ID == "" {
-		org.ID = uuid.NewString()
-	}
+func normalizeOrganizationDefaults(org *domain.Organization, now time.Time) ([]int, error) {
 	if org.SelfServeBudgetPolicy == "" {
 		org.SelfServeBudgetPolicy = domain.SelfServeBudgetDisabled
 	} else {
 		pol := domain.SelfServeBudgetPolicy(strings.ToLower(strings.TrimSpace(string(org.SelfServeBudgetPolicy))))
 		if !pol.IsValid() {
-			return fmt.Errorf("invalid self_serve_budget_policy %q", org.SelfServeBudgetPolicy)
+			return nil, fmt.Errorf("invalid self_serve_budget_policy %q", org.SelfServeBudgetPolicy)
 		}
 		org.SelfServeBudgetPolicy = pol
 	}
@@ -51,121 +48,119 @@ func (p *PostgresRepository) CreateOrganization(ctx context.Context, org *domain
 		alertDays = []int{7, 1}
 		org.KeyExpiryAlertDays = alertDays
 	}
-	org.BudgetResetPeriod, org.BudgetResetAt = resolveBudgetResetSchedule(org.BudgetResetPeriod, org.BudgetResetAt, time.Now().UTC())
+	org.BudgetResetPeriod, org.BudgetResetAt = resolveBudgetResetSchedule(org.BudgetResetPeriod, org.BudgetResetAt, now)
+	return alertDays, nil
+}
+
+func (p *PostgresRepository) CreateOrganization(ctx context.Context, org *domain.Organization) error {
 	if p.pool == nil {
-		return p.mem.CreateOrganization(ctx, org)
+		return errPostgresPoolUninitialized
 	}
+	if org.ID == "" {
+		org.ID = uuid.NewString()
+	}
+	now := time.Now().UTC()
+	alertDays, err := normalizeOrganizationDefaults(org, now)
+	if err != nil {
+		return err
+	}
+	if org.CreatedAt.IsZero() {
+		org.CreatedAt = now
+	}
+	org.UpdatedAt = now
 	const q = `
 		INSERT INTO organizations (id, name, slug, max_budget_micros, temp_budget_increase_micros, temp_budget_expires_at, self_serve_budget_policy, soft_budget_micros, throttle_on_budget_exceeded, budget_fallbacks, spent_micros, budget_reset_period, budget_reset_at, rpm_limit, tpm_limit, max_concurrent_requests, batch_enqueued_token_limit, max_iterations, max_budget_per_session_micros, enforce_guaranteed_throughput, developer_self_serve_keys, key_expiry_alert_days, lifecycle_webhook_url, is_active)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)`
 	if _, err := p.pool.Exec(ctx, q, org.ID, org.Name, org.Slug, org.MaxBudgetMicros, org.TempBudgetIncreaseMicros, org.TempBudgetExpiresAt, string(org.SelfServeBudgetPolicy), org.SoftBudgetMicros, org.ThrottleOnBudgetExceeded, marshalBudgetFallbacks(org.BudgetFallbacks), org.SpentMicros, string(org.BudgetResetPeriod), org.BudgetResetAt, org.RPMLimit, org.TPMLimit, org.MaxConcurrentRequests, org.BatchEnqueuedTokenLimit, org.MaxIterations, org.MaxBudgetPerSessionMicros, org.EnforceGuaranteedThroughput, org.DeveloperSelfServeKeys, intsToInt32(alertDays), org.LifecycleWebhookURL, org.IsActive); err != nil {
 		return mapUniqueViolation(err, fmt.Sprintf("organization slug %q", org.Slug))
 	}
-	return p.mem.CreateOrganization(ctx, org)
+	return nil
 }
 
 func (p *PostgresRepository) UpdateOrganization(ctx context.Context, org *domain.Organization) error {
 	if org == nil || org.ID == "" {
 		return fmt.Errorf("organization id is required")
 	}
-	if org.SelfServeBudgetPolicy == "" {
-		org.SelfServeBudgetPolicy = domain.SelfServeBudgetDisabled
-	} else {
-		pol := domain.SelfServeBudgetPolicy(strings.ToLower(strings.TrimSpace(string(org.SelfServeBudgetPolicy))))
-		if !pol.IsValid() {
-			return fmt.Errorf("invalid self_serve_budget_policy %q", org.SelfServeBudgetPolicy)
-		}
-		org.SelfServeBudgetPolicy = pol
+	if p.pool == nil {
+		return errPostgresPoolUninitialized
 	}
-	alertDays := org.KeyExpiryAlertDays
-	if alertDays == nil {
-		alertDays = []int{7, 1}
-		org.KeyExpiryAlertDays = alertDays
+	now := time.Now().UTC()
+	alertDays, err := normalizeOrganizationDefaults(org, now)
+	if err != nil {
+		return err
 	}
-	org.BudgetResetPeriod, org.BudgetResetAt = resolveBudgetResetSchedule(org.BudgetResetPeriod, org.BudgetResetAt, time.Now().UTC())
-	if p.pool != nil {
-		tx, err := p.pool.Begin(ctx)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = tx.Rollback(ctx) }()
+	org.UpdatedAt = now
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
 
-		const q = `
-			UPDATE organizations SET
-				name = $2,
-				slug = COALESCE(NULLIF($3, ''), slug),
-				max_budget_micros = $4,
-				temp_budget_increase_micros = $5,
-				temp_budget_expires_at = $6,
-				self_serve_budget_policy = $7,
-				soft_budget_micros = $8,
-				throttle_on_budget_exceeded = $9,
-				budget_fallbacks = $10,
-				spent_micros = $11,
-				budget_reset_period = $12,
-				budget_reset_at = $13,
-				rpm_limit = $14,
-				tpm_limit = $15,
-				max_concurrent_requests = $16,
-				batch_enqueued_token_limit = $17,
-				max_iterations = $18,
-				max_budget_per_session_micros = $19,
-				enforce_guaranteed_throughput = $20,
-				developer_self_serve_keys = $21,
-				key_expiry_alert_days = $22,
-				lifecycle_webhook_url = $23,
-				is_active = $24,
-				updated_at = NOW()
-			WHERE id = $1`
-		tag, err := tx.Exec(ctx, q,
-			org.ID, org.Name, org.Slug, org.MaxBudgetMicros, org.TempBudgetIncreaseMicros, org.TempBudgetExpiresAt,
-			string(org.SelfServeBudgetPolicy), org.SoftBudgetMicros, org.ThrottleOnBudgetExceeded, marshalBudgetFallbacks(org.BudgetFallbacks),
-			org.SpentMicros, string(org.BudgetResetPeriod), org.BudgetResetAt, org.RPMLimit, org.TPMLimit,
-			org.MaxConcurrentRequests, org.BatchEnqueuedTokenLimit, org.MaxIterations, org.MaxBudgetPerSessionMicros,
-			org.EnforceGuaranteedThroughput, org.DeveloperSelfServeKeys, intsToInt32(alertDays), org.LifecycleWebhookURL, org.IsActive,
-		)
-		if err != nil {
-			return err
-		}
-		if tag.RowsAffected() == 0 {
-			return fmt.Errorf("organization %q %w", org.ID, ErrNotFound)
-		}
-		if _, err := appendAuthInvalidationEventTx(ctx, tx, AuthInvalidationRecord{
-			EventType: InvalidationEventTypeOrg,
-			EntityID:  org.ID,
-			OrgID:     org.ID,
-		}); err != nil {
-			return err
-		}
-		if err := tx.Commit(ctx); err != nil {
-			return err
-		}
+	const q = `
+		UPDATE organizations SET
+			name = $2,
+			slug = COALESCE(NULLIF($3, ''), slug),
+			max_budget_micros = $4,
+			temp_budget_increase_micros = $5,
+			temp_budget_expires_at = $6,
+			self_serve_budget_policy = $7,
+			soft_budget_micros = $8,
+			throttle_on_budget_exceeded = $9,
+			budget_fallbacks = $10,
+			spent_micros = $11,
+			budget_reset_period = $12,
+			budget_reset_at = $13,
+			rpm_limit = $14,
+			tpm_limit = $15,
+			max_concurrent_requests = $16,
+			batch_enqueued_token_limit = $17,
+			max_iterations = $18,
+			max_budget_per_session_micros = $19,
+			enforce_guaranteed_throughput = $20,
+			developer_self_serve_keys = $21,
+			key_expiry_alert_days = $22,
+			lifecycle_webhook_url = $23,
+			is_active = $24,
+			updated_at = NOW()
+		WHERE id = $1`
+	tag, err := tx.Exec(ctx, q,
+		org.ID, org.Name, org.Slug, org.MaxBudgetMicros, org.TempBudgetIncreaseMicros, org.TempBudgetExpiresAt,
+		string(org.SelfServeBudgetPolicy), org.SoftBudgetMicros, org.ThrottleOnBudgetExceeded, marshalBudgetFallbacks(org.BudgetFallbacks),
+		org.SpentMicros, string(org.BudgetResetPeriod), org.BudgetResetAt, org.RPMLimit, org.TPMLimit,
+		org.MaxConcurrentRequests, org.BatchEnqueuedTokenLimit, org.MaxIterations, org.MaxBudgetPerSessionMicros,
+		org.EnforceGuaranteedThroughput, org.DeveloperSelfServeKeys, intsToInt32(alertDays), org.LifecycleWebhookURL, org.IsActive,
+	)
+	if err != nil {
+		return err
 	}
-	if err := p.mem.UpdateOrganization(ctx, org); err != nil {
-		if p.pool == nil {
-			return err
-		}
-		_ = p.mem.CreateOrganization(ctx, org)
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("organization %q %w", org.ID, ErrNotFound)
 	}
-	return nil
+	if _, err := appendAuthInvalidationEventTx(ctx, tx, AuthInvalidationRecord{
+		EventType: InvalidationEventTypeOrg,
+		EntityID:  org.ID,
+		OrgID:     org.ID,
+	}); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 func (p *PostgresRepository) GetOrganization(ctx context.Context, id string) (*domain.Organization, error) {
 	if p.pool == nil {
-		return p.mem.GetOrganization(ctx, id)
+		return nil, errPostgresPoolUninitialized
 	}
 	const q = `SELECT ` + orgSelectCols + ` FROM organizations WHERE id = $1`
 	o, err := scanOrganization(p.pool.QueryRow(ctx, q, id))
 	if err != nil {
 		return nil, fmt.Errorf("organization not found: %w", err)
 	}
-	_ = p.mem.CreateOrganization(ctx, o)
 	return o, nil
 }
 
 func (p *PostgresRepository) ListOrganizations(ctx context.Context) ([]*domain.Organization, error) {
 	if p.pool == nil {
-		return p.mem.ListOrganizations(ctx)
+		return nil, errPostgresPoolUninitialized
 	}
 	const q = `SELECT ` + orgSelectCols + ` FROM organizations ORDER BY name ASC LIMIT 1001`
 	rows, err := p.pool.Query(ctx, q)
@@ -179,7 +174,6 @@ func (p *PostgresRepository) ListOrganizations(ctx context.Context) ([]*domain.O
 		if err != nil {
 			return nil, err
 		}
-		_ = p.mem.CreateOrganization(ctx, o)
 		out = append(out, o)
 	}
 	if err := rows.Err(); err != nil {
@@ -189,19 +183,23 @@ func (p *PostgresRepository) ListOrganizations(ctx context.Context) ([]*domain.O
 }
 
 func (p *PostgresRepository) SetOrgProviderSubscription(ctx context.Context, sub *domain.OrgProviderSubscription) error {
+	if p.pool == nil {
+		return errPostgresPoolUninitialized
+	}
+	if sub.SubscribedAt.IsZero() {
+		sub.SubscribedAt = time.Now().UTC()
+	}
 	const q = `
 		INSERT INTO org_provider_subscriptions (org_id, provider, is_enabled, auto_enable_new, subscribed_at)
 		VALUES ($1,$2,$3,$4,NOW())
 		ON CONFLICT (org_id, provider) DO UPDATE SET is_enabled = EXCLUDED.is_enabled, auto_enable_new = EXCLUDED.auto_enable_new`
-	if _, err := p.pool.Exec(ctx, q, sub.OrgID, string(sub.Provider), sub.IsEnabled, sub.AutoEnableNew); err != nil {
-		return err
-	}
-	return p.mem.SetOrgProviderSubscription(ctx, sub)
+	_, err := p.pool.Exec(ctx, q, sub.OrgID, string(sub.Provider), sub.IsEnabled, sub.AutoEnableNew)
+	return err
 }
 
 func (p *PostgresRepository) GetOrgProviderSubscriptions(ctx context.Context, orgID string) ([]*domain.OrgProviderSubscription, error) {
 	if p.pool == nil {
-		return p.mem.GetOrgProviderSubscriptions(ctx, orgID)
+		return nil, errPostgresPoolUninitialized
 	}
 	value, err := p.coalesceLookup(ctx, "subscriptions:"+orgID, func(lookupCtx context.Context) (any, error) {
 		p.subscriptionQueries.Add(1)
@@ -219,9 +217,6 @@ func (p *PostgresRepository) GetOrgProviderSubscriptions(ctx context.Context, or
 				return nil, scanErr
 			}
 			s.Provider = domain.ProviderType(prov)
-			if p.mem != nil {
-				_ = p.mem.SetOrgProviderSubscription(lookupCtx, &s)
-			}
 			out = append(out, &s)
 		}
 		if rowsErr := rows.Err(); rowsErr != nil {
@@ -240,19 +235,23 @@ func (p *PostgresRepository) GetOrgProviderSubscriptions(ctx context.Context, or
 }
 
 func (p *PostgresRepository) SetOrgModelPolicy(ctx context.Context, pol *domain.OrgModelPolicy) error {
+	if p.pool == nil {
+		return errPostgresPoolUninitialized
+	}
+	if pol.ApprovedAt.IsZero() {
+		pol.ApprovedAt = time.Now().UTC()
+	}
 	const q = `
 		INSERT INTO org_model_policies (org_id, global_model_id, is_enabled, approved_by, approved_at)
 		VALUES ($1,$2,$3,$4,NOW())
 		ON CONFLICT (org_id, global_model_id) DO UPDATE SET is_enabled = EXCLUDED.is_enabled`
-	if _, err := p.pool.Exec(ctx, q, pol.OrgID, pol.GlobalModelID, pol.IsEnabled, pol.ApprovedBy); err != nil {
-		return err
-	}
-	return p.mem.SetOrgModelPolicy(ctx, pol)
+	_, err := p.pool.Exec(ctx, q, pol.OrgID, pol.GlobalModelID, pol.IsEnabled, pol.ApprovedBy)
+	return err
 }
 
 func (p *PostgresRepository) GetOrgModelPolicies(ctx context.Context, orgID string) ([]*domain.OrgModelPolicy, error) {
 	if p.pool == nil {
-		return p.mem.GetOrgModelPolicies(ctx, orgID)
+		return nil, errPostgresPoolUninitialized
 	}
 	const q = `SELECT org_id, global_model_id, is_enabled, approved_by, approved_at FROM org_model_policies WHERE org_id = $1`
 	rows, err := p.pool.Query(ctx, q, orgID)
@@ -266,7 +265,6 @@ func (p *PostgresRepository) GetOrgModelPolicies(ctx context.Context, orgID stri
 		if err := rows.Scan(&pol.OrgID, &pol.GlobalModelID, &pol.IsEnabled, &pol.ApprovedBy, &pol.ApprovedAt); err != nil {
 			return nil, err
 		}
-		_ = p.mem.SetOrgModelPolicy(ctx, &pol)
 		out = append(out, &pol)
 	}
 	if err := rows.Err(); err != nil {
@@ -300,34 +298,44 @@ func scanTeam(row rowScanner) (*domain.Team, error) {
 	return &t, nil
 }
 
-func (p *PostgresRepository) CreateTeam(ctx context.Context, team *domain.Team) error {
-	if team.ID == "" {
-		team.ID = uuid.NewString()
-	}
-	team.BudgetResetPeriod, team.BudgetResetAt = resolveBudgetResetSchedule(team.BudgetResetPeriod, team.BudgetResetAt, time.Now().UTC())
-	allowedModels := team.AllowedModels
+func normalizeTeamSlices(team *domain.Team) (allowedModels, allowedDeployments, defaultMemberAllowedModels, teamMemberPermissions, allowedRoutingTags []string) {
+	allowedModels = team.AllowedModels
 	if allowedModels == nil {
 		allowedModels = []string{}
 	}
-	allowedDeployments := team.AllowedDeployments
+	allowedDeployments = team.AllowedDeployments
 	if allowedDeployments == nil {
 		allowedDeployments = []string{}
 	}
-	defaultMemberAllowedModels := team.DefaultMemberAllowedModels
+	defaultMemberAllowedModels = team.DefaultMemberAllowedModels
 	if defaultMemberAllowedModels == nil {
 		defaultMemberAllowedModels = []string{}
 	}
-	teamMemberPermissions := team.TeamMemberPermissions
+	teamMemberPermissions = team.TeamMemberPermissions
 	if teamMemberPermissions == nil {
 		teamMemberPermissions = []string{}
 	}
-	allowedRoutingTags := team.AllowedRoutingTags
+	allowedRoutingTags = team.AllowedRoutingTags
 	if allowedRoutingTags == nil {
 		allowedRoutingTags = []string{}
 	}
+	return allowedModels, allowedDeployments, defaultMemberAllowedModels, teamMemberPermissions, allowedRoutingTags
+}
+
+func (p *PostgresRepository) CreateTeam(ctx context.Context, team *domain.Team) error {
 	if p.pool == nil {
-		return p.mem.CreateTeam(ctx, team)
+		return errPostgresPoolUninitialized
 	}
+	if team.ID == "" {
+		team.ID = uuid.NewString()
+	}
+	now := time.Now().UTC()
+	team.BudgetResetPeriod, team.BudgetResetAt = resolveBudgetResetSchedule(team.BudgetResetPeriod, team.BudgetResetAt, now)
+	if team.CreatedAt.IsZero() {
+		team.CreatedAt = now
+	}
+	team.UpdatedAt = now
+	allowedModels, allowedDeployments, defaultMemberAllowedModels, teamMemberPermissions, allowedRoutingTags := normalizeTeamSlices(team)
 	const q = `
 		INSERT INTO teams (
 			id, org_id, name, max_budget_micros, temp_budget_increase_micros, temp_budget_expires_at, soft_budget_micros, throttle_on_budget_exceeded, budget_fallbacks, spent_micros, budget_reset_period, budget_reset_at,
@@ -335,42 +343,26 @@ func (p *PostgresRepository) CreateTeam(ctx context.Context, team *domain.Team) 
 			enforce_guaranteed_throughput, default_member_max_budget_micros, default_member_rpm_limit, default_member_tpm_limit, default_member_allowed_models, team_member_permissions,
 			allowed_models, allowed_deployments, allowed_mcp_servers, allowed_mcp_tools, allowed_mcp_toolsets, allowed_a2a_agents, allowed_client_apps, min_priority_rank, allowed_routing_tags, is_active
 		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35)`
-	if _, err := p.pool.Exec(ctx, q,
+	_, err := p.pool.Exec(ctx, q,
 		team.ID, team.OrgID, team.Name, team.MaxBudgetMicros, team.TempBudgetIncreaseMicros, team.TempBudgetExpiresAt, team.SoftBudgetMicros, team.ThrottleOnBudgetExceeded, marshalBudgetFallbacks(team.BudgetFallbacks), team.SpentMicros, string(team.BudgetResetPeriod), team.BudgetResetAt,
 		team.RPMLimit, team.TPMLimit, team.MCPRPMLimit, team.MaxConcurrentRequests, team.BatchEnqueuedTokenLimit, team.MaxIterations, team.MaxBudgetPerSessionMicros,
 		team.EnforceGuaranteedThroughput, team.DefaultMemberMaxBudgetMicros, team.DefaultMemberRPMLimit, team.DefaultMemberTPMLimit, defaultMemberAllowedModels, teamMemberPermissions,
 		allowedModels, allowedDeployments, team.AllowedMCPServers, team.AllowedMCPTools, team.AllowedMCPToolsets, team.AllowedA2AAgents, team.AllowedClientApps, team.MinPriorityRank, allowedRoutingTags, team.IsActive,
-	); err != nil {
-		return err
-	}
-	return p.mem.CreateTeam(ctx, team)
+	)
+	return err
 }
 
 func (p *PostgresRepository) UpdateTeam(ctx context.Context, team *domain.Team) error {
 	if team == nil || team.ID == "" {
 		return fmt.Errorf("team id is required")
 	}
-	team.BudgetResetPeriod, team.BudgetResetAt = resolveBudgetResetSchedule(team.BudgetResetPeriod, team.BudgetResetAt, time.Now().UTC())
-	allowedModels := team.AllowedModels
-	if allowedModels == nil {
-		allowedModels = []string{}
+	if p.pool == nil {
+		return errPostgresPoolUninitialized
 	}
-	allowedDeployments := team.AllowedDeployments
-	if allowedDeployments == nil {
-		allowedDeployments = []string{}
-	}
-	defaultMemberAllowedModels := team.DefaultMemberAllowedModels
-	if defaultMemberAllowedModels == nil {
-		defaultMemberAllowedModels = []string{}
-	}
-	teamMemberPermissions := team.TeamMemberPermissions
-	if teamMemberPermissions == nil {
-		teamMemberPermissions = []string{}
-	}
-	allowedRoutingTags := team.AllowedRoutingTags
-	if allowedRoutingTags == nil {
-		allowedRoutingTags = []string{}
-	}
+	now := time.Now().UTC()
+	team.BudgetResetPeriod, team.BudgetResetAt = resolveBudgetResetSchedule(team.BudgetResetPeriod, team.BudgetResetAt, now)
+	team.UpdatedAt = now
+	allowedModels, allowedDeployments, defaultMemberAllowedModels, teamMemberPermissions, allowedRoutingTags := normalizeTeamSlices(team)
 	const q = `
 		UPDATE teams SET
 			name = $2, max_budget_micros = $3, temp_budget_increase_micros = $4, temp_budget_expires_at = $5,
@@ -382,56 +374,45 @@ func (p *PostgresRepository) UpdateTeam(ctx context.Context, team *domain.Team) 
 			allowed_models = $25, allowed_deployments = $26, allowed_mcp_servers = $27, allowed_mcp_tools = $28, allowed_mcp_toolsets = $29, allowed_a2a_agents = $30, allowed_client_apps = $31, min_priority_rank = $32, allowed_routing_tags = $33, is_active = $34,
 			updated_at = NOW()
 		WHERE id = $1`
-	if p.pool != nil {
-		tx, err := p.pool.Begin(ctx)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = tx.Rollback(ctx) }()
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
 
-		var teamOrgID string
-		err = tx.QueryRow(ctx, q+` RETURNING org_id`,
-			team.ID, team.Name, team.MaxBudgetMicros, team.TempBudgetIncreaseMicros, team.TempBudgetExpiresAt,
-			team.SoftBudgetMicros, team.ThrottleOnBudgetExceeded, marshalBudgetFallbacks(team.BudgetFallbacks),
-			team.SpentMicros, string(team.BudgetResetPeriod), team.BudgetResetAt,
-			team.RPMLimit, team.TPMLimit, team.MCPRPMLimit, team.MaxConcurrentRequests, team.BatchEnqueuedTokenLimit,
-			team.MaxIterations, team.MaxBudgetPerSessionMicros,
-			team.EnforceGuaranteedThroughput, team.DefaultMemberMaxBudgetMicros, team.DefaultMemberRPMLimit, team.DefaultMemberTPMLimit, defaultMemberAllowedModels, teamMemberPermissions,
-			allowedModels, allowedDeployments, team.AllowedMCPServers, team.AllowedMCPTools, team.AllowedMCPToolsets, team.AllowedA2AAgents, team.AllowedClientApps, team.MinPriorityRank, allowedRoutingTags, team.IsActive,
-		).Scan(&teamOrgID)
-		if err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return fmt.Errorf("team %q %w", team.ID, ErrNotFound)
-			}
-			return err
+	var teamOrgID string
+	err = tx.QueryRow(ctx, q+` RETURNING org_id`,
+		team.ID, team.Name, team.MaxBudgetMicros, team.TempBudgetIncreaseMicros, team.TempBudgetExpiresAt,
+		team.SoftBudgetMicros, team.ThrottleOnBudgetExceeded, marshalBudgetFallbacks(team.BudgetFallbacks),
+		team.SpentMicros, string(team.BudgetResetPeriod), team.BudgetResetAt,
+		team.RPMLimit, team.TPMLimit, team.MCPRPMLimit, team.MaxConcurrentRequests, team.BatchEnqueuedTokenLimit,
+		team.MaxIterations, team.MaxBudgetPerSessionMicros,
+		team.EnforceGuaranteedThroughput, team.DefaultMemberMaxBudgetMicros, team.DefaultMemberRPMLimit, team.DefaultMemberTPMLimit, defaultMemberAllowedModels, teamMemberPermissions,
+		allowedModels, allowedDeployments, team.AllowedMCPServers, team.AllowedMCPTools, team.AllowedMCPToolsets, team.AllowedA2AAgents, team.AllowedClientApps, team.MinPriorityRank, allowedRoutingTags, team.IsActive,
+	).Scan(&teamOrgID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("team %q %w", team.ID, ErrNotFound)
 		}
-		if team.OrgID == "" {
-			team.OrgID = teamOrgID
-		}
-		if _, err := appendAuthInvalidationEventTx(ctx, tx, AuthInvalidationRecord{
-			EventType: InvalidationEventTypeTeam,
-			EntityID:  team.ID,
-			OrgID:     teamOrgID,
-			TeamID:    team.ID,
-		}); err != nil {
-			return err
-		}
-		if err := tx.Commit(ctx); err != nil {
-			return err
-		}
+		return err
 	}
-	if err := p.mem.UpdateTeam(ctx, team); err != nil {
-		if p.pool == nil {
-			return err
-		}
-		_ = p.mem.CreateTeam(ctx, team)
+	if team.OrgID == "" {
+		team.OrgID = teamOrgID
 	}
-	return nil
+	if _, err := appendAuthInvalidationEventTx(ctx, tx, AuthInvalidationRecord{
+		EventType: InvalidationEventTypeTeam,
+		EntityID:  team.ID,
+		OrgID:     teamOrgID,
+		TeamID:    team.ID,
+	}); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 func (p *PostgresRepository) GetTeam(ctx context.Context, id string) (*domain.Team, error) {
 	if p.pool == nil {
-		return p.mem.GetTeam(ctx, id)
+		return nil, errPostgresPoolUninitialized
 	}
 	const q = `SELECT ` + teamSelectCols + ` FROM teams WHERE id = $1`
 	t, err := scanTeam(p.pool.QueryRow(ctx, q, id))
@@ -441,8 +422,6 @@ func (p *PostgresRepository) GetTeam(ctx context.Context, id string) (*domain.Te
 		}
 		return nil, err
 	}
-	cp := cloneTeam(t)
-	_ = p.mem.CreateTeam(ctx, cp)
 	return t, nil
 }
 
@@ -453,7 +432,7 @@ func (p *PostgresRepository) GetTeamByName(ctx context.Context, orgID, name stri
 		return nil, fmt.Errorf("team with org_id %q and name %q %w", orgID, name, ErrNotFound)
 	}
 	if p.pool == nil {
-		return p.mem.GetTeamByName(ctx, orgID, name)
+		return nil, errPostgresPoolUninitialized
 	}
 	const q = `SELECT ` + teamSelectCols + ` FROM teams WHERE org_id = $1 AND name = $2 LIMIT 1`
 	t, err := scanTeam(p.pool.QueryRow(ctx, q, orgID, name))
@@ -463,12 +442,13 @@ func (p *PostgresRepository) GetTeamByName(ctx context.Context, orgID, name stri
 		}
 		return nil, err
 	}
-	cp := cloneTeam(t)
-	_ = p.mem.CreateTeam(ctx, cp)
 	return t, nil
 }
 
 func (p *PostgresRepository) ListTeams(ctx context.Context, orgID string) ([]*domain.Team, error) {
+	if p.pool == nil {
+		return nil, errPostgresPoolUninitialized
+	}
 	const q = `SELECT ` + teamSelectCols + ` FROM teams WHERE org_id = $1 ORDER BY created_at ASC LIMIT 1001`
 	rows, err := p.pool.Query(ctx, q, orgID)
 	if err != nil {
@@ -491,42 +471,38 @@ func (p *PostgresRepository) ListTeams(ctx context.Context, orgID string) ([]*do
 }
 
 func (p *PostgresRepository) DeleteTeam(ctx context.Context, id string) error {
-	if p.pool != nil {
-		tx, err := p.pool.Begin(ctx)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = tx.Rollback(ctx) }()
-
-		var orgID string
-		err = tx.QueryRow(ctx, `DELETE FROM teams WHERE id = $1 RETURNING org_id`, id).Scan(&orgID)
-		if err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return fmt.Errorf("team %q %w", id, ErrNotFound)
-			}
-			var pgErr *pgconn.PgError
-			if errors.As(err, &pgErr) && pgErr.Code == "23503" {
-				if hasPTU, checkErr := p.HasTeamPTUShares(ctx, id); checkErr == nil && hasPTU {
-					return fmt.Errorf("team %q cannot be deleted while it holds active PTU shares: %w", id, ErrTeamHasActivePTUShares)
-				}
-			}
-			return err
-		}
-		if _, err := appendAuthInvalidationEventTx(ctx, tx, AuthInvalidationRecord{
-			EventType: InvalidationEventTypeTeam,
-			EntityID:  id,
-			OrgID:     orgID,
-			TeamID:    id,
-		}); err != nil {
-			return err
-		}
-		if err := tx.Commit(ctx); err != nil {
-			return err
-		}
-		_ = p.mem.DeleteTeam(ctx, id)
-		return nil
+	if p.pool == nil {
+		return errPostgresPoolUninitialized
 	}
-	return p.mem.DeleteTeam(ctx, id)
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var orgID string
+	err = tx.QueryRow(ctx, `DELETE FROM teams WHERE id = $1 RETURNING org_id`, id).Scan(&orgID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("team %q %w", id, ErrNotFound)
+		}
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23503" {
+			if hasPTU, checkErr := p.HasTeamPTUShares(ctx, id); checkErr == nil && hasPTU {
+				return fmt.Errorf("team %q cannot be deleted while it holds active PTU shares: %w", id, ErrTeamHasActivePTUShares)
+			}
+		}
+		return err
+	}
+	if _, err := appendAuthInvalidationEventTx(ctx, tx, AuthInvalidationRecord{
+		EventType: InvalidationEventTypeTeam,
+		EntityID:  id,
+		OrgID:     orgID,
+		TeamID:    id,
+	}); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 const teamMembershipSelectCols = `id, org_id, team_id, user_id, role, max_budget_micros, spent_micros, rpm_limit, tpm_limit, COALESCE(allowed_models, '{}'), created_at, updated_at`
@@ -553,7 +529,7 @@ func (p *PostgresRepository) UpsertTeamMembership(ctx context.Context, m *domain
 		return err
 	}
 	if p.pool == nil {
-		return p.mem.UpsertTeamMembership(ctx, m)
+		return errPostgresPoolUninitialized
 	}
 	if m.ID == "" {
 		m.ID = uuid.NewString()
@@ -597,16 +573,12 @@ func (p *PostgresRepository) UpsertTeamMembership(ctx context.Context, m *domain
 	}); err != nil {
 		return err
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return err
-	}
-	_ = p.mem.UpsertTeamMembership(ctx, m)
-	return nil
+	return tx.Commit(ctx)
 }
 
 func (p *PostgresRepository) GetTeamMembership(ctx context.Context, teamID, userID string) (*domain.TeamMembership, error) {
 	if p.pool == nil {
-		return p.mem.GetTeamMembership(ctx, teamID, userID)
+		return nil, errPostgresPoolUninitialized
 	}
 	m, err := scanTeamMembership(p.pool.QueryRow(ctx,
 		`SELECT `+teamMembershipSelectCols+` FROM team_memberships WHERE team_id = $1 AND user_id = $2`,
@@ -623,7 +595,7 @@ func (p *PostgresRepository) GetTeamMembership(ctx context.Context, teamID, user
 
 func (p *PostgresRepository) ListTeamMemberships(ctx context.Context, orgID, teamID, userID string) ([]*domain.TeamMembership, error) {
 	if p.pool == nil {
-		return p.mem.ListTeamMemberships(ctx, orgID, teamID, userID)
+		return nil, errPostgresPoolUninitialized
 	}
 	var conds []string
 	var args []any
@@ -662,7 +634,7 @@ func (p *PostgresRepository) ListTeamMemberships(ctx context.Context, orgID, tea
 
 func (p *PostgresRepository) DeleteTeamMembership(ctx context.Context, teamID, userID string) error {
 	if p.pool == nil {
-		return p.mem.DeleteTeamMembership(ctx, teamID, userID)
+		return errPostgresPoolUninitialized
 	}
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {
@@ -689,16 +661,12 @@ func (p *PostgresRepository) DeleteTeamMembership(ctx context.Context, teamID, u
 	}); err != nil {
 		return err
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return err
-	}
-	_ = p.mem.DeleteTeamMembership(ctx, teamID, userID)
-	return nil
+	return tx.Commit(ctx)
 }
 
 func (p *PostgresRepository) BulkSyncTeamMemberships(ctx context.Context, orgID, teamID string, upserts []*domain.TeamMembership, removeUserIDs []string) ([]*domain.TeamMembership, int, error) {
 	if p.pool == nil {
-		return p.mem.BulkSyncTeamMemberships(ctx, orgID, teamID, upserts, removeUserIDs)
+		return nil, 0, errPostgresPoolUninitialized
 	}
 	orgID = strings.TrimSpace(orgID)
 	teamID = strings.TrimSpace(teamID)
@@ -778,13 +746,12 @@ func (p *PostgresRepository) BulkSyncTeamMemberships(ctx context.Context, orgID,
 	if err := tx.Commit(ctx); err != nil {
 		return nil, 0, err
 	}
-	_, _, _ = p.mem.BulkSyncTeamMemberships(ctx, orgID, teamID, results, cleanedRemovals)
 	return results, removed, nil
 }
 
 func (p *PostgresRepository) RotateKEKsTransactionally(ctx context.Context, rewrap func(batch KEKRotationBatch) (KEKRotationBatch, error)) (KEKRotationSummary, error) {
 	if p.pool == nil {
-		return p.mem.RotateKEKsTransactionally(ctx, rewrap)
+		return KEKRotationSummary{}, errPostgresPoolUninitialized
 	}
 	var summary KEKRotationSummary
 	if rewrap == nil {
@@ -815,7 +782,6 @@ func (p *PostgresRepository) RotateKEKsTransactionally(ctx context.Context, rewr
 	if err := tx.Commit(ctx); err != nil {
 		return summary, err
 	}
-	p.syncKEKRotationToMem(ctx, updated)
 	return summary, nil
 }
 
@@ -1200,78 +1166,6 @@ func updateKEKStringDEKsTx[T any](ctx context.Context, tx pgx.Tx, query string, 
 	return count, nil
 }
 
-func (p *PostgresRepository) syncKEKRotationToMem(ctx context.Context, updated KEKRotationBatch) {
-	if p.mem == nil {
-		return
-	}
-	p.syncKEKCoreResourcesToMem(ctx, updated)
-	p.syncKEKSessionsAndStateToMem(ctx, updated)
-}
-
-func (p *PostgresRepository) syncKEKCoreResourcesToMem(ctx context.Context, updated KEKRotationBatch) {
-	for _, vk := range updated.StagedVirtualKeys {
-		if vk != nil {
-			_ = p.mem.UpdateVirtualKey(ctx, vk)
-		}
-	}
-	for _, c := range updated.Credentials {
-		if c != nil {
-			if err := p.mem.UpdateProviderCredential(ctx, c); err != nil {
-				_ = p.mem.CreateProviderCredential(ctx, c)
-			}
-		}
-	}
-	for _, s := range updated.MCPServers {
-		if s != nil {
-			if err := p.mem.UpdateMCPServer(ctx, s); err != nil {
-				_ = p.mem.CreateMCPServer(ctx, s)
-			}
-		}
-	}
-	for _, a := range updated.A2AAgents {
-		if a != nil {
-			if err := p.mem.UpdateA2AAgent(ctx, a); err != nil {
-				_ = p.mem.CreateA2AAgent(ctx, a)
-			}
-		}
-	}
-	for _, g := range updated.Guardrails {
-		if g != nil {
-			if err := p.mem.UpdateGuardrailDefinition(ctx, g); err != nil {
-				_ = p.mem.CreateGuardrailDefinition(ctx, g)
-			}
-		}
-	}
-}
-
-func (p *PostgresRepository) syncKEKSessionsAndStateToMem(ctx context.Context, updated KEKRotationBatch) {
-	p.mem.mu.Lock()
-	for _, sess := range updated.OperatorSessions {
-		if sess != nil && sess.ID != "" {
-			if existing, ok := p.mem.operatorSessions[sess.ID]; ok {
-				cp := cloneOperatorSession(existing)
-				cp.EncryptedIDToken = sess.EncryptedIDToken
-				cp.EncryptedIDTokenDEK = sess.EncryptedIDTokenDEK
-				p.mem.operatorSessions[sess.ID] = cp
-			}
-		}
-	}
-	p.mem.mu.Unlock()
-	for _, c := range updated.MCPUserCreds {
-		if c != nil {
-			_ = p.mem.SetMCPUserCredential(ctx, c)
-		}
-	}
-	for _, cfg := range updated.A2APushConfigs {
-		if cfg != nil {
-			_ = p.mem.SetA2APushNotificationConfig(ctx, cfg)
-		}
-	}
-	if fp := strings.TrimSpace(updated.ActiveFingerprint); fp != "" {
-		_, _ = p.mem.UpsertKEKState(ctx, fp, updated.RotatedBy)
-	}
-}
-
 const projectSelectCols = `id, org_id, team_id, name, description, max_budget_micros, spent_micros, rpm_limit, tpm_limit, COALESCE(allowed_models, '{}'), COALESCE(allowed_deployments, '{}'), COALESCE(allowed_routing_tags, '{}'), allowed_mcp_servers, allowed_mcp_tools, allowed_mcp_toolsets, allowed_a2a_agents, enforce_project_model_quota, is_active, created_at, updated_at`
 
 func scanProject(row rowScanner) (*domain.Project, error) {
@@ -1303,7 +1197,7 @@ func (p *PostgresRepository) CreateProject(ctx context.Context, pr *domain.Proje
 		return err
 	}
 	if p.pool == nil {
-		return p.mem.CreateProject(ctx, pr)
+		return errPostgresPoolUninitialized
 	}
 	if pr.ID == "" {
 		pr.ID = uuid.NewString()
@@ -1330,13 +1224,12 @@ func (p *PostgresRepository) CreateProject(ctx context.Context, pr *domain.Proje
 		}
 		return err
 	}
-	_ = p.mem.CreateProject(ctx, pr)
 	return nil
 }
 
 func (p *PostgresRepository) GetProject(ctx context.Context, id string) (*domain.Project, error) {
 	if p.pool == nil {
-		return p.mem.GetProject(ctx, id)
+		return nil, errPostgresPoolUninitialized
 	}
 	pr, err := scanProject(p.pool.QueryRow(ctx,
 		`SELECT `+projectSelectCols+` FROM projects WHERE id = $1`,
@@ -1353,7 +1246,7 @@ func (p *PostgresRepository) GetProject(ctx context.Context, id string) (*domain
 
 func (p *PostgresRepository) ListProjects(ctx context.Context, orgID, teamID string) ([]*domain.Project, error) {
 	if p.pool == nil {
-		return p.mem.ListProjects(ctx, orgID, teamID)
+		return nil, errPostgresPoolUninitialized
 	}
 	var conds []string
 	var args []any
@@ -1397,7 +1290,7 @@ func (p *PostgresRepository) UpdateProject(ctx context.Context, pr *domain.Proje
 		return fmt.Errorf("project id is required")
 	}
 	if p.pool == nil {
-		return p.mem.UpdateProject(ctx, pr)
+		return errPostgresPoolUninitialized
 	}
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {
@@ -1450,18 +1343,12 @@ func (p *PostgresRepository) UpdateProject(ctx context.Context, pr *domain.Proje
 	if _, err := appendAuthInvalidationEventTx(ctx, tx, ev); err != nil {
 		return err
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return err
-	}
-	if err := p.mem.UpdateProject(ctx, pr); err != nil {
-		_ = p.mem.CreateProject(ctx, pr)
-	}
-	return nil
+	return tx.Commit(ctx)
 }
 
 func (p *PostgresRepository) DeleteProject(ctx context.Context, id string) error {
 	if p.pool == nil {
-		return p.mem.DeleteProject(ctx, id)
+		return errPostgresPoolUninitialized
 	}
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {
@@ -1484,11 +1371,7 @@ func (p *PostgresRepository) DeleteProject(ctx context.Context, id string) error
 	if _, err := appendAuthInvalidationEventTx(ctx, tx, ev); err != nil {
 		return err
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return err
-	}
-	_ = p.mem.DeleteProject(ctx, id)
-	return nil
+	return tx.Commit(ctx)
 }
 
 const userSelectCols = `id, org_id, COALESCE(team_id, ''), email, name, role, COALESCE(oidc_subject, ''), oidc_issuer, COALESCE(scim_external_id, ''), scim_active, max_budget_micros, temp_budget_increase_micros, temp_budget_expires_at, soft_budget_micros, throttle_on_budget_exceeded, COALESCE(budget_fallbacks, '{}'::jsonb), spent_micros, budget_reset_period, budget_reset_at, rpm_limit, tpm_limit, max_concurrent_requests, batch_enqueued_token_limit, is_active, created_at, updated_at`
@@ -1511,16 +1394,21 @@ func scanUser(row rowScanner) (*domain.User, error) {
 }
 
 func (p *PostgresRepository) CreateUser(ctx context.Context, user *domain.User) error {
+	if p.pool == nil {
+		return errPostgresPoolUninitialized
+	}
 	if user.ID == "" {
 		user.ID = uuid.NewString()
 	}
 	if user.IsActive && strings.TrimSpace(user.SCIMExternalID) == "" {
 		user.SCIMActive = true
 	}
-	user.BudgetResetPeriod, user.BudgetResetAt = resolveBudgetResetSchedule(user.BudgetResetPeriod, user.BudgetResetAt, time.Now().UTC())
-	if p.pool == nil {
-		return p.mem.CreateUser(ctx, user)
+	now := time.Now().UTC()
+	user.BudgetResetPeriod, user.BudgetResetAt = resolveBudgetResetSchedule(user.BudgetResetPeriod, user.BudgetResetAt, now)
+	if user.CreatedAt.IsZero() {
+		user.CreatedAt = now
 	}
+	user.UpdatedAt = now
 	const q = `
 		INSERT INTO users (
 			id, org_id, team_id, email, name, role, oidc_subject, oidc_issuer, scim_external_id, scim_active,
@@ -1534,7 +1422,6 @@ func (p *PostgresRepository) CreateUser(ctx context.Context, user *domain.User) 
 	); err != nil {
 		return mapUniqueViolation(err, "user")
 	}
-	_ = p.mem.CreateUser(ctx, user)
 	return nil
 }
 
@@ -1542,7 +1429,12 @@ func (p *PostgresRepository) UpdateUser(ctx context.Context, user *domain.User) 
 	if user == nil || user.ID == "" {
 		return fmt.Errorf("user id is required")
 	}
-	user.BudgetResetPeriod, user.BudgetResetAt = resolveBudgetResetSchedule(user.BudgetResetPeriod, user.BudgetResetAt, time.Now().UTC())
+	if p.pool == nil {
+		return errPostgresPoolUninitialized
+	}
+	now := time.Now().UTC()
+	user.BudgetResetPeriod, user.BudgetResetAt = resolveBudgetResetSchedule(user.BudgetResetPeriod, user.BudgetResetAt, now)
+	user.UpdatedAt = now
 	const q = `
 		UPDATE users SET
 			team_id = NULLIF($2,''), email = $3, name = $4, role = $5, oidc_subject = NULLIF($6,''), oidc_issuer = $7,
@@ -1553,55 +1445,44 @@ func (p *PostgresRepository) UpdateUser(ctx context.Context, user *domain.User) 
 			rpm_limit = $19, tpm_limit = $20, max_concurrent_requests = $21, batch_enqueued_token_limit = $22, is_active = $23,
 			updated_at = NOW()
 		WHERE id = $1`
-	if p.pool != nil {
-		tx, err := p.pool.Begin(ctx)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = tx.Rollback(ctx) }()
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
 
-		var userOrgID, userTeamID string
-		err = tx.QueryRow(ctx, q+` RETURNING org_id, COALESCE(team_id, '')`,
-			user.ID, user.TeamID, user.Email, user.Name, string(user.Role), user.OIDCSubject, user.OIDCIssuer,
-			user.SCIMExternalID, user.SCIMActive,
-			user.MaxBudgetMicros, user.TempBudgetIncreaseMicros, user.TempBudgetExpiresAt,
-			user.SoftBudgetMicros, user.ThrottleOnBudgetExceeded, marshalBudgetFallbacks(user.BudgetFallbacks),
-			user.SpentMicros, string(user.BudgetResetPeriod), user.BudgetResetAt,
-			user.RPMLimit, user.TPMLimit, user.MaxConcurrentRequests, user.BatchEnqueuedTokenLimit, user.IsActive,
-		).Scan(&userOrgID, &userTeamID)
-		if err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return fmt.Errorf("user %q %w", user.ID, ErrNotFound)
-			}
-			return mapUniqueViolation(err, "user")
+	var userOrgID, userTeamID string
+	err = tx.QueryRow(ctx, q+` RETURNING org_id, COALESCE(team_id, '')`,
+		user.ID, user.TeamID, user.Email, user.Name, string(user.Role), user.OIDCSubject, user.OIDCIssuer,
+		user.SCIMExternalID, user.SCIMActive,
+		user.MaxBudgetMicros, user.TempBudgetIncreaseMicros, user.TempBudgetExpiresAt,
+		user.SoftBudgetMicros, user.ThrottleOnBudgetExceeded, marshalBudgetFallbacks(user.BudgetFallbacks),
+		user.SpentMicros, string(user.BudgetResetPeriod), user.BudgetResetAt,
+		user.RPMLimit, user.TPMLimit, user.MaxConcurrentRequests, user.BatchEnqueuedTokenLimit, user.IsActive,
+	).Scan(&userOrgID, &userTeamID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("user %q %w", user.ID, ErrNotFound)
 		}
-		if user.OrgID == "" {
-			user.OrgID = userOrgID
-		}
-		if _, err := appendAuthInvalidationEventTx(ctx, tx, AuthInvalidationRecord{
-			EventType: InvalidationEventTypeUser,
-			EntityID:  user.ID,
-			OrgID:     userOrgID,
-			TeamID:    userTeamID,
-		}); err != nil {
-			return err
-		}
-		if err := tx.Commit(ctx); err != nil {
-			return err
-		}
+		return mapUniqueViolation(err, "user")
 	}
-	if err := p.mem.UpdateUser(ctx, user); err != nil {
-		if p.pool == nil {
-			return err
-		}
-		_ = p.mem.CreateUser(ctx, user)
+	if user.OrgID == "" {
+		user.OrgID = userOrgID
 	}
-	return nil
+	if _, err := appendAuthInvalidationEventTx(ctx, tx, AuthInvalidationRecord{
+		EventType: InvalidationEventTypeUser,
+		EntityID:  user.ID,
+		OrgID:     userOrgID,
+		TeamID:    userTeamID,
+	}); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 func (p *PostgresRepository) GetUser(ctx context.Context, id string) (*domain.User, error) {
 	if p.pool == nil {
-		return p.mem.GetUser(ctx, id)
+		return nil, errPostgresPoolUninitialized
 	}
 	u, err := scanUser(p.pool.QueryRow(ctx, `SELECT `+userSelectCols+` FROM users WHERE id = $1`, id))
 	if err != nil {
@@ -1619,7 +1500,7 @@ func (p *PostgresRepository) GetUserByOIDCSubject(ctx context.Context, subject s
 		return nil, fmt.Errorf("user with oidc_subject %q %w", subject, ErrNotFound)
 	}
 	if p.pool == nil {
-		return p.mem.GetUserByOIDCSubject(ctx, subject)
+		return nil, errPostgresPoolUninitialized
 	}
 	rows, err := p.pool.Query(ctx, `SELECT `+userSelectCols+` FROM users WHERE oidc_subject = $1 LIMIT 2`, subject)
 	if err != nil {
@@ -1641,7 +1522,7 @@ func (p *PostgresRepository) GetUserByOIDCSubject(ctx context.Context, subject s
 
 func (p *PostgresRepository) ListUsers(ctx context.Context, orgID string) ([]*domain.User, error) {
 	if p.pool == nil {
-		return p.mem.ListUsers(ctx, orgID)
+		return nil, errPostgresPoolUninitialized
 	}
 	rows, err := p.pool.Query(ctx, `SELECT `+userSelectCols+` FROM users WHERE org_id = $1 ORDER BY created_at ASC LIMIT 1001`, orgID)
 	if err != nil {
@@ -1661,37 +1542,32 @@ func (p *PostgresRepository) ListUsers(ctx context.Context, orgID string) ([]*do
 }
 
 func (p *PostgresRepository) DeleteUser(ctx context.Context, id string) error {
-	if p.pool != nil {
-		tx, err := p.pool.Begin(ctx)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = tx.Rollback(ctx) }()
-
-		var orgID, teamID string
-		err = tx.QueryRow(ctx, `DELETE FROM users WHERE id = $1 RETURNING org_id, COALESCE(team_id, '')`, id).Scan(&orgID, &teamID)
-		if err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return fmt.Errorf("user %q %w", id, ErrNotFound)
-			}
-			return err
-		}
-		if _, err := appendAuthInvalidationEventTx(ctx, tx, AuthInvalidationRecord{
-			EventType: InvalidationEventTypeUser,
-			EntityID:  id,
-			OrgID:     orgID,
-			TeamID:    teamID,
-		}); err != nil {
-			return err
-		}
-		if err := tx.Commit(ctx); err != nil {
-			return err
-		}
+	if p.pool == nil {
+		return errPostgresPoolUninitialized
 	}
-	if err := p.mem.DeleteUser(ctx, id); err != nil && p.pool == nil {
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
 		return err
 	}
-	return nil
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var orgID, teamID string
+	err = tx.QueryRow(ctx, `DELETE FROM users WHERE id = $1 RETURNING org_id, COALESCE(team_id, '')`, id).Scan(&orgID, &teamID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("user %q %w", id, ErrNotFound)
+		}
+		return err
+	}
+	if _, err := appendAuthInvalidationEventTx(ctx, tx, AuthInvalidationRecord{
+		EventType: InvalidationEventTypeUser,
+		EntityID:  id,
+		OrgID:     orgID,
+		TeamID:    teamID,
+	}); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 func (p *PostgresRepository) GetUserByOrgAndOIDCSubject(ctx context.Context, orgID, subject string) (*domain.User, error) {
@@ -1703,7 +1579,7 @@ func (p *PostgresRepository) GetUserByOIDCIdentity(ctx context.Context, orgID, i
 		return nil, fmt.Errorf("user with org_id %q issuer %q and oidc_subject %q %w", orgID, issuer, subject, ErrNotFound)
 	}
 	if p.pool == nil {
-		return p.mem.GetUserByOIDCIdentity(ctx, orgID, issuer, subject)
+		return nil, errPostgresPoolUninitialized
 	}
 	query := `SELECT ` + userSelectCols + ` FROM users WHERE oidc_subject = $1 AND oidc_issuer = $2`
 	args := []any{subject, issuer}
@@ -1736,7 +1612,7 @@ func (p *PostgresRepository) GetUserByOrgAndEmail(ctx context.Context, orgID, em
 		return nil, fmt.Errorf("user with org_id %q and email %q %w", orgID, email, ErrNotFound)
 	}
 	if p.pool == nil {
-		return p.mem.GetUserByOrgAndEmail(ctx, orgID, email)
+		return nil, errPostgresPoolUninitialized
 	}
 	u, err := scanUser(p.pool.QueryRow(ctx, `SELECT `+userSelectCols+` FROM users WHERE org_id = $1 AND LOWER(email) = LOWER($2) LIMIT 1`, orgID, email))
 	if err != nil {
@@ -1745,7 +1621,6 @@ func (p *PostgresRepository) GetUserByOrgAndEmail(ctx context.Context, orgID, em
 		}
 		return nil, err
 	}
-	_ = p.mem.CreateUser(ctx, u)
 	return u, nil
 }
 
@@ -1756,7 +1631,7 @@ func (p *PostgresRepository) GetUserByEmail(ctx context.Context, email string) (
 		return nil, fmt.Errorf("user with email %q %w", email, ErrNotFound)
 	}
 	if p.pool == nil {
-		return p.mem.GetUserByEmail(ctx, email)
+		return nil, errPostgresPoolUninitialized
 	}
 	rows, err := p.pool.Query(ctx, `SELECT `+userSelectCols+` FROM users WHERE LOWER(email) = LOWER($1) LIMIT 2`, email)
 	if err != nil {
@@ -1770,7 +1645,6 @@ func (p *PostgresRepository) GetUserByEmail(ctx context.Context, email string) (
 	case 0:
 		return nil, fmt.Errorf("user with email %q %w", email, ErrNotFound)
 	case 1:
-		_ = p.mem.CreateUser(ctx, users[0])
 		return users[0], nil
 	default:
 		return nil, fmt.Errorf("multiple users share email across organizations: %w", ErrConflict)
@@ -1784,7 +1658,7 @@ func (p *PostgresRepository) GetUserBySCIMExternalID(ctx context.Context, orgID,
 		return nil, fmt.Errorf("user with org_id %q and scim_external_id %q %w", orgID, externalID, ErrNotFound)
 	}
 	if p.pool == nil {
-		return p.mem.GetUserBySCIMExternalID(ctx, orgID, externalID)
+		return nil, errPostgresPoolUninitialized
 	}
 	u, err := scanUser(p.pool.QueryRow(ctx, `SELECT `+userSelectCols+` FROM users WHERE org_id = $1 AND scim_external_id = $2 LIMIT 1`, orgID, externalID))
 	if err != nil {
@@ -1793,7 +1667,6 @@ func (p *PostgresRepository) GetUserBySCIMExternalID(ctx context.Context, orgID,
 		}
 		return nil, err
 	}
-	_ = p.mem.CreateUser(ctx, u)
 	return u, nil
 }
 
@@ -1802,7 +1675,7 @@ func (p *PostgresRepository) GetOrCreateUserByOIDCSubject(ctx context.Context, u
 		return nil, false, fmt.Errorf("org_id is required to provision user")
 	}
 	if p.pool == nil {
-		return p.mem.GetOrCreateUserByOIDCSubject(ctx, user)
+		return nil, false, errPostgresPoolUninitialized
 	}
 
 	cp := *user
@@ -1814,6 +1687,10 @@ func (p *PostgresRepository) GetOrCreateUserByOIDCSubject(ctx context.Context, u
 	}
 	now := time.Now().UTC()
 	cp.BudgetResetPeriod, cp.BudgetResetAt = resolveBudgetResetSchedule(cp.BudgetResetPeriod, cp.BudgetResetAt, now)
+	if cp.CreatedAt.IsZero() {
+		cp.CreatedAt = now
+	}
+	cp.UpdatedAt = now
 
 	const q = `
 		INSERT INTO users (
@@ -1835,7 +1712,6 @@ func (p *PostgresRepository) GetOrCreateUserByOIDCSubject(ctx context.Context, u
 		if getErr == nil && created != nil {
 			return created, true, nil
 		}
-		_ = p.mem.CreateUser(ctx, &cp)
 		return &cp, true, nil
 	}
 
@@ -1886,7 +1762,7 @@ func (p *PostgresRepository) CreateJWTKeyMapping(ctx context.Context, mapping *d
 		return fmt.Errorf("org_id, issuer, claim_name, claim_value, and virtual_key_id are required")
 	}
 	if p.pool == nil {
-		return p.mem.CreateJWTKeyMapping(ctx, mapping)
+		return errPostgresPoolUninitialized
 	}
 	if mapping.ID == "" {
 		mapping.ID = uuid.NewString()
@@ -1904,13 +1780,12 @@ func (p *PostgresRepository) CreateJWTKeyMapping(ctx context.Context, mapping *d
 		}
 		return err
 	}
-	_ = p.mem.CreateJWTKeyMapping(ctx, mapping)
 	return nil
 }
 
 func (p *PostgresRepository) GetJWTKeyMapping(ctx context.Context, id string) (*domain.JWTKeyMapping, error) {
 	if p.pool == nil {
-		return p.mem.GetJWTKeyMapping(ctx, id)
+		return nil, errPostgresPoolUninitialized
 	}
 	m, err := scanJWTKeyMapping(p.pool.QueryRow(ctx, `SELECT `+jwtKeyMappingSelectCols+` FROM jwt_key_mappings WHERE id = $1`, id))
 	if err != nil {
@@ -1924,7 +1799,7 @@ func (p *PostgresRepository) GetJWTKeyMapping(ctx context.Context, id string) (*
 
 func (p *PostgresRepository) ListJWTKeyMappings(ctx context.Context, orgID string) ([]*domain.JWTKeyMapping, error) {
 	if p.pool == nil {
-		return p.mem.ListJWTKeyMappings(ctx, orgID)
+		return nil, errPostgresPoolUninitialized
 	}
 	var (
 		rows pgx.Rows
@@ -1952,7 +1827,7 @@ func (p *PostgresRepository) ListJWTKeyMappings(ctx context.Context, orgID strin
 
 func (p *PostgresRepository) DeleteJWTKeyMapping(ctx context.Context, id string) error {
 	if p.pool == nil {
-		return p.mem.DeleteJWTKeyMapping(ctx, id)
+		return errPostgresPoolUninitialized
 	}
 	tag, err := p.pool.Exec(ctx, `DELETE FROM jwt_key_mappings WHERE id = $1`, id)
 	if err != nil {
@@ -1961,7 +1836,6 @@ func (p *PostgresRepository) DeleteJWTKeyMapping(ctx context.Context, id string)
 	if tag.RowsAffected() == 0 {
 		return fmt.Errorf("jwt key mapping %q %w", id, ErrNotFound)
 	}
-	_ = p.mem.DeleteJWTKeyMapping(ctx, id)
 	return nil
 }
 
@@ -1971,7 +1845,7 @@ func (p *PostgresRepository) ResolveJWTKeyMapping(ctx context.Context, orgID, is
 		return nil, fmt.Errorf("jwt key mapping %w", ErrNotFound)
 	}
 	if p.pool == nil {
-		return p.mem.ResolveJWTKeyMapping(ctx, orgID, issuer, claimName, claimValue)
+		return nil, errPostgresPoolUninitialized
 	}
 	m, err := scanJWTKeyMapping(p.pool.QueryRow(ctx,
 		`SELECT `+jwtKeyMappingSelectCols+` FROM jwt_key_mappings WHERE org_id = $1 AND issuer = $2 AND claim_name = $3 AND claim_value = $4 LIMIT 1`,
@@ -1998,7 +1872,7 @@ func (p *PostgresRepository) CreateOperatorSession(ctx context.Context, session 
 		return fmt.Errorf("user_id, org_id, role, csrf_token, and expires_at are required")
 	}
 	if p.pool == nil {
-		return p.mem.CreateOperatorSession(ctx, session)
+		return errPostgresPoolUninitialized
 	}
 	if strings.TrimSpace(session.ID) == "" {
 		session.ID = uuid.NewString()
@@ -2009,7 +1883,7 @@ func (p *PostgresRepository) CreateOperatorSession(ctx context.Context, session 
 	const q = `
 		INSERT INTO operator_sessions (id, user_id, org_id, role, provider_id, csrf_token, encrypted_id_token, encrypted_id_token_dek, expires_at, revoked_at, created_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`
-	if _, err := p.pool.Exec(ctx, q,
+	_, err := p.pool.Exec(ctx, q,
 		session.ID,
 		session.UserID,
 		session.OrgID,
@@ -2021,13 +1895,8 @@ func (p *PostgresRepository) CreateOperatorSession(ctx context.Context, session 
 		session.ExpiresAt.UTC(),
 		session.RevokedAt,
 		session.CreatedAt.UTC(),
-	); err != nil {
-		return err
-	}
-	if p.mem != nil {
-		_ = p.mem.CreateOperatorSession(ctx, session)
-	}
-	return nil
+	)
+	return err
 }
 
 func (p *PostgresRepository) GetOperatorSession(ctx context.Context, id string) (*domain.OperatorSession, error) {
@@ -2036,7 +1905,7 @@ func (p *PostgresRepository) GetOperatorSession(ctx context.Context, id string) 
 		return nil, fmt.Errorf("operator session %q %w", id, ErrNotFound)
 	}
 	if p.pool == nil {
-		return p.mem.GetOperatorSession(ctx, id)
+		return nil, errPostgresPoolUninitialized
 	}
 	const q = `
 		SELECT id, user_id, org_id, role, COALESCE(provider_id, ''), csrf_token, COALESCE(encrypted_id_token, ''), COALESCE(encrypted_id_token_dek, ''), expires_at, revoked_at, created_at
@@ -2075,7 +1944,7 @@ func (p *PostgresRepository) RevokeOperatorSession(ctx context.Context, id strin
 		revokedAt = revokedAt.UTC()
 	}
 	if p.pool == nil {
-		return p.mem.RevokeOperatorSession(ctx, id, revokedAt)
+		return errPostgresPoolUninitialized
 	}
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {
@@ -2104,13 +1973,7 @@ func (p *PostgresRepository) RevokeOperatorSession(ctx context.Context, id strin
 	}); err != nil {
 		return err
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return err
-	}
-	if p.mem != nil {
-		_ = p.mem.RevokeOperatorSession(ctx, id, revokedAt)
-	}
-	return nil
+	return tx.Commit(ctx)
 }
 
 func (p *PostgresRepository) RevokeAllUserSessions(ctx context.Context, userID string, revokedAt time.Time) error {
@@ -2129,7 +1992,7 @@ func (p *PostgresRepository) RevokeAllUserSessionsReturningIDs(ctx context.Conte
 		revokedAt = revokedAt.UTC()
 	}
 	if p.pool == nil {
-		return p.mem.RevokeAllUserSessionsReturningIDs(ctx, userID, revokedAt)
+		return nil, errPostgresPoolUninitialized
 	}
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {
@@ -2181,9 +2044,6 @@ func (p *PostgresRepository) RevokeAllUserSessionsReturningIDs(ctx context.Conte
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
-	}
-	if p.mem != nil {
-		_ = p.mem.RevokeAllUserSessions(ctx, userID, revokedAt)
 	}
 	return ids, nil
 }

@@ -102,7 +102,7 @@ func (r *MemoryRepository) UpdateSCIMGroup(_ context.Context, group *domain.Team
 
 func (p *PostgresRepository) UpdateSCIMGroup(ctx context.Context, group *domain.Team, memberIDs []string, replace bool) error {
 	if p.pool == nil {
-		return p.mem.UpdateSCIMGroup(ctx, group, memberIDs, replace)
+		return errPostgresPoolUninitialized
 	}
 	if group == nil {
 		return ErrNotFound

@@ -95,7 +95,7 @@ func scanEndUser(row rowScanner) (*domain.EndUser, error) {
 
 func (p *PostgresRepository) UpsertEndUser(ctx context.Context, eu *domain.EndUser) error {
 	if p.pool == nil {
-		return p.mem.UpsertEndUser(ctx, eu)
+		return errPostgresPoolUninitialized
 	}
 	now := time.Now().UTC()
 	if err := normalizeEndUser(eu, now); err != nil {
@@ -151,7 +151,7 @@ func (p *PostgresRepository) UpsertEndUser(ctx context.Context, eu *domain.EndUs
 
 func (p *PostgresRepository) GetOrCreateEndUser(ctx context.Context, orgID, endUserID string) (*domain.EndUser, error) {
 	if p.pool == nil {
-		return p.mem.GetOrCreateEndUser(ctx, orgID, endUserID)
+		return nil, errPostgresPoolUninitialized
 	}
 	orgID = strings.TrimSpace(orgID)
 	endUserID = strings.TrimSpace(endUserID)
@@ -204,7 +204,7 @@ func (p *PostgresRepository) GetOrCreateEndUser(ctx context.Context, orgID, endU
 
 func (p *PostgresRepository) GetEndUser(ctx context.Context, id string) (*domain.EndUser, error) {
 	if p.pool == nil {
-		return p.mem.GetEndUser(ctx, id)
+		return nil, errPostgresPoolUninitialized
 	}
 	eu, err := scanEndUser(p.pool.QueryRow(ctx, `SELECT `+endUserSelectCols+` FROM end_users WHERE id = $1`, strings.TrimSpace(id)))
 	if err != nil {
@@ -218,7 +218,7 @@ func (p *PostgresRepository) GetEndUser(ctx context.Context, id string) (*domain
 
 func (p *PostgresRepository) GetEndUserByExternalID(ctx context.Context, orgID, endUserID string) (*domain.EndUser, error) {
 	if p.pool == nil {
-		return p.mem.GetEndUserByExternalID(ctx, orgID, endUserID)
+		return nil, errPostgresPoolUninitialized
 	}
 	eu, err := scanEndUser(p.pool.QueryRow(ctx,
 		`SELECT `+endUserSelectCols+` FROM end_users WHERE org_id = $1 AND end_user_id = $2`,
@@ -235,7 +235,7 @@ func (p *PostgresRepository) GetEndUserByExternalID(ctx context.Context, orgID, 
 
 func (p *PostgresRepository) ListEndUsers(ctx context.Context, filter EndUserFilter) ([]*domain.EndUser, error) {
 	if p.pool == nil {
-		return p.mem.ListEndUsers(ctx, filter)
+		return nil, errPostgresPoolUninitialized
 	}
 	var conds []string
 	var args []any
@@ -276,7 +276,7 @@ func (p *PostgresRepository) ListEndUsers(ctx context.Context, filter EndUserFil
 
 func (p *PostgresRepository) DeleteEndUser(ctx context.Context, id string) error {
 	if p.pool == nil {
-		return p.mem.DeleteEndUser(ctx, id)
+		return errPostgresPoolUninitialized
 	}
 	tag, err := p.pool.Exec(ctx, `DELETE FROM end_users WHERE id = $1`, strings.TrimSpace(id))
 	if err != nil {
@@ -285,7 +285,6 @@ func (p *PostgresRepository) DeleteEndUser(ctx context.Context, id string) error
 	if tag.RowsAffected() == 0 {
 		return fmt.Errorf("end_user %q %w", id, ErrNotFound)
 	}
-	_ = p.mem.DeleteEndUser(ctx, id)
 	return nil
 }
 
@@ -299,7 +298,7 @@ func (p *PostgresRepository) IncrementEndUserSpend(ctx context.Context, orgID, e
 		return fmt.Errorf("delta_micros must be non-negative")
 	}
 	if p.pool == nil {
-		return p.mem.IncrementEndUserSpend(ctx, orgID, endUserID, deltaMicros)
+		return errPostgresPoolUninitialized
 	}
 	tag, err := p.pool.Exec(ctx,
 		`UPDATE end_users SET spent_micros = spent_micros + $3, updated_at = NOW() WHERE org_id = $1 AND end_user_id = $2`,
@@ -311,7 +310,6 @@ func (p *PostgresRepository) IncrementEndUserSpend(ctx context.Context, orgID, e
 	if tag.RowsAffected() == 0 {
 		return fmt.Errorf("end_user (%s, %s) %w", orgID, endUserID, ErrNotFound)
 	}
-	_ = p.mem.IncrementEndUserSpend(ctx, orgID, endUserID, deltaMicros)
 	return nil
 }
 
@@ -334,27 +332,9 @@ func scanTag(row rowScanner) (*domain.Tag, error) {
 	return &t, nil
 }
 
-func (p *PostgresRepository) syncTagMem(t *domain.Tag) {
-	if p == nil || p.mem == nil || t == nil {
-		return
-	}
-	p.mem.mu.Lock()
-	tupleKey := tagTupleKey(t.OrgID, t.Tag)
-	if oldID, ok := p.mem.tagsByTuple[tupleKey]; ok && oldID != t.ID {
-		delete(p.mem.tags, oldID)
-	}
-	if existing, ok := p.mem.tags[t.ID]; ok {
-		delete(p.mem.tagsByTuple, tagTupleKey(existing.OrgID, existing.Tag))
-	}
-	cp := t.Clone()
-	p.mem.tags[cp.ID] = cp
-	p.mem.tagsByTuple[tupleKey] = cp.ID
-	p.mem.mu.Unlock()
-}
-
 func (p *PostgresRepository) UpsertTag(ctx context.Context, tag *domain.Tag) error {
 	if p.pool == nil {
-		return p.mem.UpsertTag(ctx, tag)
+		return errPostgresPoolUninitialized
 	}
 	now := time.Now().UTC()
 	if err := normalizeTag(tag, now); err != nil {
@@ -405,13 +385,12 @@ func (p *PostgresRepository) UpsertTag(ctx context.Context, tag *domain.Tag) err
 		}
 		return err
 	}
-	p.syncTagMem(tag)
 	return nil
 }
 
 func (p *PostgresRepository) GetTag(ctx context.Context, id string) (*domain.Tag, error) {
 	if p.pool == nil {
-		return p.mem.GetTag(ctx, id)
+		return nil, errPostgresPoolUninitialized
 	}
 	t, err := scanTag(p.pool.QueryRow(ctx, `SELECT `+tagSelectCols+` FROM tags WHERE id = $1`, strings.TrimSpace(id)))
 	if err != nil {
@@ -420,13 +399,12 @@ func (p *PostgresRepository) GetTag(ctx context.Context, id string) (*domain.Tag
 		}
 		return nil, err
 	}
-	p.syncTagMem(t)
 	return t, nil
 }
 
 func (p *PostgresRepository) GetTagByName(ctx context.Context, orgID, tagName string) (*domain.Tag, error) {
 	if p.pool == nil {
-		return p.mem.GetTagByName(ctx, orgID, tagName)
+		return nil, errPostgresPoolUninitialized
 	}
 	t, err := scanTag(p.pool.QueryRow(ctx,
 		`SELECT `+tagSelectCols+` FROM tags WHERE org_id = $1 AND tag = $2`,
@@ -438,13 +416,12 @@ func (p *PostgresRepository) GetTagByName(ctx context.Context, orgID, tagName st
 		}
 		return nil, err
 	}
-	p.syncTagMem(t)
 	return t, nil
 }
 
 func (p *PostgresRepository) ListTags(ctx context.Context, filter TagFilter) ([]*domain.Tag, error) {
 	if p.pool == nil {
-		return p.mem.ListTags(ctx, filter)
+		return nil, errPostgresPoolUninitialized
 	}
 	var conds []string
 	var args []any
@@ -485,7 +462,7 @@ func (p *PostgresRepository) ListTags(ctx context.Context, filter TagFilter) ([]
 
 func (p *PostgresRepository) DeleteTag(ctx context.Context, id string) error {
 	if p.pool == nil {
-		return p.mem.DeleteTag(ctx, id)
+		return errPostgresPoolUninitialized
 	}
 	tag, err := p.pool.Exec(ctx, `DELETE FROM tags WHERE id = $1`, strings.TrimSpace(id))
 	if err != nil {
@@ -494,7 +471,6 @@ func (p *PostgresRepository) DeleteTag(ctx context.Context, id string) error {
 	if tag.RowsAffected() == 0 {
 		return fmt.Errorf("tag %q %w", id, ErrNotFound)
 	}
-	_ = p.mem.DeleteTag(ctx, id)
 	return nil
 }
 
@@ -508,7 +484,7 @@ func (p *PostgresRepository) IncrementTagSpend(ctx context.Context, orgID, tagNa
 		return fmt.Errorf("delta_micros must be non-negative")
 	}
 	if p.pool == nil {
-		return p.mem.IncrementTagSpend(ctx, orgID, tagName, deltaMicros)
+		return errPostgresPoolUninitialized
 	}
 	tag, err := p.pool.Exec(ctx,
 		`UPDATE tags SET spent_micros = spent_micros + $3, updated_at = NOW() WHERE org_id = $1 AND tag = $2`,
@@ -520,7 +496,6 @@ func (p *PostgresRepository) IncrementTagSpend(ctx context.Context, orgID, tagNa
 	if tag.RowsAffected() == 0 {
 		return fmt.Errorf("tag (%s, %s) %w", orgID, tagName, ErrNotFound)
 	}
-	_ = p.mem.IncrementTagSpend(ctx, orgID, tagName, deltaMicros)
 	return nil
 }
 
@@ -555,43 +530,9 @@ func scanModelAccessGroupMember(row rowScanner) (*domain.ModelAccessGroupMember,
 	return &m, nil
 }
 
-func (p *PostgresRepository) syncModelAccessGroupMem(g *domain.ModelAccessGroup) {
-	if p == nil || p.mem == nil || g == nil {
-		return
-	}
-	p.mem.mu.Lock()
-	tupleKey := modelAccessGroupTupleKey(g.OrgID, g.Name)
-	if oldID, ok := p.mem.modelAccessGroupsByTuple[tupleKey]; ok && oldID != g.ID {
-		delete(p.mem.modelAccessGroups, oldID)
-	}
-	if existing, ok := p.mem.modelAccessGroups[g.ID]; ok {
-		delete(p.mem.modelAccessGroupsByTuple, modelAccessGroupTupleKey(existing.OrgID, existing.Name))
-	}
-	cp := g.Clone()
-	cp.Members = nil
-	p.mem.modelAccessGroups[cp.ID] = cp
-	p.mem.modelAccessGroupsByTuple[tupleKey] = cp.ID
-	p.mem.mu.Unlock()
-}
-
-func (p *PostgresRepository) syncModelAccessGroupMemberMem(m *domain.ModelAccessGroupMember) {
-	if p == nil || p.mem == nil || m == nil {
-		return
-	}
-	p.mem.mu.Lock()
-	tupleKey := modelAccessGroupMemberTupleKey(m.GroupID, m.MemberType, m.MemberID)
-	if oldID, ok := p.mem.modelAccessGroupMembersByTuple[tupleKey]; ok && oldID != m.ID {
-		delete(p.mem.modelAccessGroupMembers, oldID)
-	}
-	cp := m.Clone()
-	p.mem.modelAccessGroupMembers[cp.ID] = cp
-	p.mem.modelAccessGroupMembersByTuple[tupleKey] = cp.ID
-	p.mem.mu.Unlock()
-}
-
 func (p *PostgresRepository) UpsertModelAccessGroup(ctx context.Context, group *domain.ModelAccessGroup) error {
 	if p.pool == nil {
-		return p.mem.UpsertModelAccessGroup(ctx, group)
+		return errPostgresPoolUninitialized
 	}
 	now := time.Now().UTC()
 	if err := normalizeModelAccessGroup(group, now); err != nil {
@@ -652,7 +593,6 @@ func (p *PostgresRepository) UpsertModelAccessGroup(ctx context.Context, group *
 		}
 		return err
 	}
-	p.syncModelAccessGroupMem(group)
 	members, err := p.ListModelAccessGroupMembers(ctx, group.ID)
 	if err == nil {
 		group.Members = members
@@ -662,7 +602,7 @@ func (p *PostgresRepository) UpsertModelAccessGroup(ctx context.Context, group *
 
 func (p *PostgresRepository) GetModelAccessGroup(ctx context.Context, id string) (*domain.ModelAccessGroup, error) {
 	if p.pool == nil {
-		return p.mem.GetModelAccessGroup(ctx, id)
+		return nil, errPostgresPoolUninitialized
 	}
 	g, err := scanModelAccessGroup(p.pool.QueryRow(ctx,
 		`SELECT `+modelAccessGroupSelectCols+` FROM model_access_groups WHERE id = $1`,
@@ -674,7 +614,6 @@ func (p *PostgresRepository) GetModelAccessGroup(ctx context.Context, id string)
 		}
 		return nil, err
 	}
-	p.syncModelAccessGroupMem(g)
 	members, err := p.ListModelAccessGroupMembers(ctx, g.ID)
 	if err != nil {
 		return nil, err
@@ -685,7 +624,7 @@ func (p *PostgresRepository) GetModelAccessGroup(ctx context.Context, id string)
 
 func (p *PostgresRepository) GetModelAccessGroupByName(ctx context.Context, orgID, name string) (*domain.ModelAccessGroup, error) {
 	if p.pool == nil {
-		return p.mem.GetModelAccessGroupByName(ctx, orgID, name)
+		return nil, errPostgresPoolUninitialized
 	}
 	g, err := scanModelAccessGroup(p.pool.QueryRow(ctx,
 		`SELECT `+modelAccessGroupSelectCols+` FROM model_access_groups WHERE org_id = $1 AND name = $2`,
@@ -697,7 +636,6 @@ func (p *PostgresRepository) GetModelAccessGroupByName(ctx context.Context, orgI
 		}
 		return nil, err
 	}
-	p.syncModelAccessGroupMem(g)
 	members, err := p.ListModelAccessGroupMembers(ctx, g.ID)
 	if err != nil {
 		return nil, err
@@ -708,7 +646,7 @@ func (p *PostgresRepository) GetModelAccessGroupByName(ctx context.Context, orgI
 
 func (p *PostgresRepository) ListModelAccessGroups(ctx context.Context, filter ModelAccessGroupFilter) ([]*domain.ModelAccessGroup, error) {
 	if p.pool == nil {
-		return p.mem.ListModelAccessGroups(ctx, filter)
+		return nil, errPostgresPoolUninitialized
 	}
 	var conds []string
 	var args []any
@@ -774,7 +712,7 @@ func (p *PostgresRepository) ListModelAccessGroups(ctx context.Context, filter M
 
 func (p *PostgresRepository) DeleteModelAccessGroup(ctx context.Context, id string) error {
 	if p.pool == nil {
-		return p.mem.DeleteModelAccessGroup(ctx, id)
+		return errPostgresPoolUninitialized
 	}
 	tag, err := p.pool.Exec(ctx, `DELETE FROM model_access_groups WHERE id = $1`, strings.TrimSpace(id))
 	if err != nil {
@@ -783,7 +721,6 @@ func (p *PostgresRepository) DeleteModelAccessGroup(ctx context.Context, id stri
 	if tag.RowsAffected() == 0 {
 		return fmt.Errorf("model_access_group %q %w", id, ErrNotFound)
 	}
-	_ = p.mem.DeleteModelAccessGroup(ctx, id)
 	return nil
 }
 
@@ -796,7 +733,7 @@ func (p *PostgresRepository) IncrementModelAccessGroupSpend(ctx context.Context,
 		return fmt.Errorf("delta_micros must be non-negative")
 	}
 	if p.pool == nil {
-		return p.mem.IncrementModelAccessGroupSpend(ctx, groupID, deltaMicros)
+		return errPostgresPoolUninitialized
 	}
 	tag, err := p.pool.Exec(ctx,
 		`UPDATE model_access_groups SET spent_micros = spent_micros + $2, updated_at = NOW() WHERE id = $1`,
@@ -808,13 +745,12 @@ func (p *PostgresRepository) IncrementModelAccessGroupSpend(ctx context.Context,
 	if tag.RowsAffected() == 0 {
 		return fmt.Errorf("model_access_group %q %w", groupID, ErrNotFound)
 	}
-	_ = p.mem.IncrementModelAccessGroupSpend(ctx, groupID, deltaMicros)
 	return nil
 }
 
 func (p *PostgresRepository) AddModelAccessGroupMember(ctx context.Context, member *domain.ModelAccessGroupMember) error {
 	if p.pool == nil {
-		return p.mem.AddModelAccessGroupMember(ctx, member)
+		return errPostgresPoolUninitialized
 	}
 	if err := normalizeModelAccessGroupMember(member); err != nil {
 		return err
@@ -837,13 +773,12 @@ func (p *PostgresRepository) AddModelAccessGroupMember(ctx context.Context, memb
 		}
 		return err
 	}
-	p.syncModelAccessGroupMemberMem(member)
 	return nil
 }
 
 func (p *PostgresRepository) ListModelAccessGroupMembers(ctx context.Context, groupID string) ([]*domain.ModelAccessGroupMember, error) {
 	if p.pool == nil {
-		return p.mem.ListModelAccessGroupMembers(ctx, groupID)
+		return nil, errPostgresPoolUninitialized
 	}
 	rows, err := p.pool.Query(ctx,
 		`SELECT `+modelAccessGroupMemberSelectCols+` FROM model_access_group_members WHERE group_id = $1 ORDER BY member_type ASC, member_id ASC, id ASC LIMIT 1001`,
@@ -866,7 +801,7 @@ func (p *PostgresRepository) ListModelAccessGroupMembers(ctx context.Context, gr
 
 func (p *PostgresRepository) ListModelAccessGroupMembersByOrg(ctx context.Context, orgID string) ([]*domain.ModelAccessGroupMember, error) {
 	if p.pool == nil {
-		return p.mem.ListModelAccessGroupMembersByOrg(ctx, orgID)
+		return nil, errPostgresPoolUninitialized
 	}
 	rows, err := p.pool.Query(ctx,
 		`SELECT `+modelAccessGroupMemberSelectCols+` FROM model_access_group_members WHERE org_id = $1 ORDER BY group_id ASC, member_type ASC, member_id ASC, id ASC LIMIT 1001`,
@@ -889,7 +824,7 @@ func (p *PostgresRepository) ListModelAccessGroupMembersByOrg(ctx context.Contex
 
 func (p *PostgresRepository) RemoveModelAccessGroupMember(ctx context.Context, groupID, memberRowID string) error {
 	if p.pool == nil {
-		return p.mem.RemoveModelAccessGroupMember(ctx, groupID, memberRowID)
+		return errPostgresPoolUninitialized
 	}
 	tag, err := p.pool.Exec(ctx,
 		`DELETE FROM model_access_group_members WHERE group_id = $1 AND id = $2`,
@@ -901,13 +836,12 @@ func (p *PostgresRepository) RemoveModelAccessGroupMember(ctx context.Context, g
 	if tag.RowsAffected() == 0 {
 		return fmt.Errorf("model_access_group_member %q %w", memberRowID, ErrNotFound)
 	}
-	_ = p.mem.RemoveModelAccessGroupMember(ctx, groupID, memberRowID)
 	return nil
 }
 
 func (p *PostgresRepository) RemoveModelAccessGroupMemberByTuple(ctx context.Context, groupID string, memberType domain.ModelAccessGroupMemberType, memberID string) error {
 	if p.pool == nil {
-		return p.mem.RemoveModelAccessGroupMemberByTuple(ctx, groupID, memberType, memberID)
+		return errPostgresPoolUninitialized
 	}
 	tag, err := p.pool.Exec(ctx,
 		`DELETE FROM model_access_group_members WHERE group_id = $1 AND member_type = $2 AND member_id = $3`,
@@ -919,6 +853,5 @@ func (p *PostgresRepository) RemoveModelAccessGroupMemberByTuple(ctx context.Con
 	if tag.RowsAffected() == 0 {
 		return fmt.Errorf("model_access_group_member (%s, %s, %s) %w", groupID, memberType, memberID, ErrNotFound)
 	}
-	_ = p.mem.RemoveModelAccessGroupMemberByTuple(ctx, groupID, memberType, memberID)
 	return nil
 }
