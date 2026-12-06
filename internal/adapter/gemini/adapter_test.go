@@ -12,7 +12,6 @@ import (
 	"testing"
 
 	"github.com/goroute-ai/ai-gateway-go/internal/adapter"
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/openapi/providers"
 	"github.com/goroute-ai/ai-gateway-go/internal/security/network"
@@ -20,7 +19,7 @@ import (
 
 func testLoopbackPolicy(t *testing.T) *network.Policy {
 	t.Helper()
-	pol, err := network.NewPolicy(config.OutboundSSRFConfig{
+	pol, err := network.NewPolicy(network.OutboundSSRFConfig{
 		AllowPrivateNetworks: true,
 		AllowInsecureHTTP:    true,
 	})
@@ -294,7 +293,7 @@ func TestGeminiAdapter_SecurityAndErrorHandling(t *testing.T) {
 	ctx := context.Background()
 
 	// 1. SSRF fail-closed without loopback policy
-	strictPol, err := network.NewPolicy(config.OutboundSSRFConfig{})
+	strictPol, err := network.NewPolicy(network.OutboundSSRFConfig{})
 	if err != nil {
 		t.Fatalf("network.NewPolicy: %v", err)
 	}
@@ -658,7 +657,7 @@ func TestAdapter_SetMediaPolicyRefreshesMediaClient(t *testing.T) {
 		t.Fatalf("expected NewAdapter to initialize default mediaClient")
 	}
 
-	customPolicy, err := network.NewPolicy(config.OutboundSSRFConfig{
+	customPolicy, err := network.NewPolicy(network.OutboundSSRFConfig{
 		AllowPrivateNetworks: false,
 		AllowInsecureHTTP:    false,
 		AllowedSchemes:       []string{"https"},

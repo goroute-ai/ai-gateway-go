@@ -13,14 +13,13 @@ import (
 
 	"github.com/goroute-ai/ai-gateway-go/internal/adapter"
 	"github.com/goroute-ai/ai-gateway-go/internal/adapter/ollama"
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/security/network"
 )
 
 func testLoopbackPolicy(t *testing.T) *network.Policy {
 	t.Helper()
-	pol, err := network.NewPolicy(config.OutboundSSRFConfig{
+	pol, err := network.NewPolicy(network.OutboundSSRFConfig{
 		AllowLoopbackHTTP: true,
 	})
 	if err != nil {
@@ -254,7 +253,7 @@ func TestOllamaAdapter_ListModelsFallbackAndErrors(t *testing.T) {
 }
 
 func TestOllamaAdapter_SSRFFailsClosedWithoutLoopbackPolicy(t *testing.T) {
-	strictPol, err := network.NewPolicy(config.OutboundSSRFConfig{})
+	strictPol, err := network.NewPolicy(network.OutboundSSRFConfig{})
 	if err != nil {
 		t.Fatalf("NewPolicy: %v", err)
 	}

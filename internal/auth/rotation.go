@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -38,13 +39,11 @@ const (
 	DefaultKeyRotationBatchSize = 100
 )
 
-// ManagementAllowedEndpoints restricts management virtual keys strictly to Control Plane routes.
-var ManagementAllowedEndpoints = []string{
+var managementAllowedEndpoints = []string{
 	"/admin/v1/*",
 }
 
-// ReadOnlyAllowedEndpoints restricts read-only virtual keys to GET/info routes on Data Plane and Control Plane.
-var ReadOnlyAllowedEndpoints = []string{
+var readOnlyAllowedEndpoints = []string{
 	"/v1/models",
 	"/models",
 	"/v1/key/info",
@@ -59,6 +58,18 @@ var ReadOnlyAllowedEndpoints = []string{
 	"/v1/goroute/mcp/registry",
 	"/mcp-rest/tools/list",
 	"/admin/v1/*",
+}
+
+// ManagementAllowedEndpoints returns a defensive copy of the route patterns permitted
+// for management virtual keys (strictly Control Plane routes).
+func ManagementAllowedEndpoints() []string {
+	return slices.Clone(managementAllowedEndpoints)
+}
+
+// ReadOnlyAllowedEndpoints returns a defensive copy of the route patterns permitted
+// for read-only virtual keys (GET/info routes on Data Plane and Control Plane).
+func ReadOnlyAllowedEndpoints() []string {
+	return slices.Clone(readOnlyAllowedEndpoints)
 }
 
 var releaseKeyRotationLockScript = redis.NewScript(`
@@ -131,14 +142,14 @@ func ApplyKeyTypePreset(vk *domain.VirtualKey) {
 		}
 	case domain.KeyTypeManagement:
 		if vk.AllowedEndpoints == nil || hasNonAdminEndpoint(vk.AllowedEndpoints) {
-			vk.AllowedEndpoints = append([]string(nil), ManagementAllowedEndpoints...)
+			vk.AllowedEndpoints = ManagementAllowedEndpoints()
 		}
 		if vk.Role == "" || !isControlPlaneOperatorRole(vk.Role) {
 			vk.Role = domain.RoleOrgAdmin
 		}
 	case domain.KeyTypeReadOnly:
 		if vk.AllowedEndpoints == nil || hasNonReadOnlyEndpoint(vk.AllowedEndpoints) {
-			vk.AllowedEndpoints = append([]string(nil), ReadOnlyAllowedEndpoints...)
+			vk.AllowedEndpoints = ReadOnlyAllowedEndpoints()
 		}
 		if vk.Role != domain.RoleViewer && vk.Role != domain.RoleOrgViewer {
 			vk.Role = domain.RoleOrgViewer
@@ -189,7 +200,7 @@ func hasNonReadOnlyEndpoint(endpoints []string) bool {
 }
 
 func isAllowedReadOnlyPattern(pattern string) bool {
-	for _, allowed := range ReadOnlyAllowedEndpoints {
+	for _, allowed := range readOnlyAllowedEndpoints {
 		if pattern == allowed {
 			return true
 		}

@@ -6,12 +6,10 @@ import (
 	"net/http"
 	"net/url"
 	"testing"
-
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 )
 
 func TestValidateResolvedIP_BlocksNonLoopbackDomainResolvingToLoopback(t *testing.T) {
-	pol, err := NewPolicy(config.OutboundSSRFConfig{
+	pol, err := NewPolicy(OutboundSSRFConfig{
 		AllowLoopbackHTTP:    true,
 		AllowPrivateNetworks: false,
 	})
@@ -32,7 +30,7 @@ func TestValidateResolvedIP_BlocksNonLoopbackDomainResolvingToLoopback(t *testin
 }
 
 func TestWrapCheckRedirect_StripsSensitiveHeadersCrossOriginAndSubdomain(t *testing.T) {
-	pol, err := NewPolicy(config.OutboundSSRFConfig{})
+	pol, err := NewPolicy(OutboundSSRFConfig{})
 	if err != nil {
 		t.Fatalf("NewPolicy: %v", err)
 	}

@@ -10,14 +10,13 @@ import (
 	"testing"
 
 	"github.com/goroute-ai/ai-gateway-go/internal/adapter/anthropic"
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/security/network"
 )
 
 func loopbackTestPolicy(t *testing.T) *network.Policy {
 	t.Helper()
-	pol, err := network.NewPolicy(config.OutboundSSRFConfig{
+	pol, err := network.NewPolicy(network.OutboundSSRFConfig{
 		AllowPrivateNetworks: true,
 		AllowInsecureHTTP:    true,
 	})

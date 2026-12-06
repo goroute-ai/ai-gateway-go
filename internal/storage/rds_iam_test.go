@@ -16,7 +16,6 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/security/network"
 	"github.com/jackc/pgx/v5"
 )
@@ -120,7 +119,7 @@ func TestBuildRDSIAMAuthToken_STSAssumeRole(t *testing.T) {
 	}))
 	defer stsSrv.Close()
 
-	netPol, err := network.NewPolicy(config.OutboundSSRFConfig{
+	netPol, err := network.NewPolicy(network.OutboundSSRFConfig{
 		AllowPrivateNetworks: true,
 		AllowInsecureHTTP:    true,
 	})
@@ -187,7 +186,7 @@ func TestBuildRDSIAMAuthToken_OIDCWebIdentityIRSA(t *testing.T) {
 	}))
 	defer stsSrv.Close()
 
-	netPol, _ := network.NewPolicy(config.OutboundSSRFConfig{
+	netPol, _ := network.NewPolicy(network.OutboundSSRFConfig{
 		AllowPrivateNetworks: true,
 		AllowInsecureHTTP:    true,
 	})
@@ -256,7 +255,7 @@ func TestRDSIAMTokenProvider_RefreshAndBeforeConnect(t *testing.T) {
 	}))
 	defer stsSrv.Close()
 
-	netPol, _ := network.NewPolicy(config.OutboundSSRFConfig{
+	netPol, _ := network.NewPolicy(network.OutboundSSRFConfig{
 		AllowPrivateNetworks: true,
 		AllowInsecureHTTP:    true,
 	})

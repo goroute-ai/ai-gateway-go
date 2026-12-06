@@ -8,8 +8,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 )
 
 func TestMaxConnsPerHostCapsConcurrentUpstreamConnections(t *testing.T) {
@@ -38,7 +36,7 @@ func TestMaxConnsPerHostCapsConcurrentUpstreamConnections(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	policy, err := NewPolicy(config.OutboundSSRFConfig{
+	policy, err := NewPolicy(OutboundSSRFConfig{
 		AllowInsecureHTTP:    true,
 		AllowPrivateNetworks: true,
 	})

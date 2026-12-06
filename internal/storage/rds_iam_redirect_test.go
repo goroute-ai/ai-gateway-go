@@ -7,7 +7,6 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/security/network"
 )
 
@@ -24,7 +23,7 @@ func TestRDSIAMSTS_DoesNotFollowRedirects(t *testing.T) {
 	}))
 	defer stsRedirect.Close()
 
-	pol, err := network.NewPolicy(config.OutboundSSRFConfig{
+	pol, err := network.NewPolicy(network.OutboundSSRFConfig{
 		AllowPrivateNetworks: true,
 		AllowInsecureHTTP:    true,
 		MaxRedirects:         5,

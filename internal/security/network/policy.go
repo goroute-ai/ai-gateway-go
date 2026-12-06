@@ -8,8 +8,6 @@ import (
 	"net/url"
 	"strings"
 	"time"
-
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 )
 
 // Sentinel errors returned by outbound network policy checks and transports.
@@ -114,8 +112,8 @@ type Policy struct {
 }
 
 // NewPolicy constructs an active network security policy from configuration.
-func NewPolicy(cfg config.OutboundSSRFConfig) (*Policy, error) {
-	proxyURL, err := config.ValidateEgressProxyURL(cfg.EgressProxyURL)
+func NewPolicy(cfg OutboundSSRFConfig) (*Policy, error) {
+	proxyURL, err := ValidateEgressProxyURL(cfg.EgressProxyURL)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrInvalidEgressProxy, err)
 	}
@@ -636,7 +634,7 @@ func (p *Policy) EgressProxyParsedURL() (*url.URL, error) {
 		u := *p.egressProxyURL
 		return &u, nil
 	}
-	u, err := config.ValidateEgressProxyURL(p.EgressProxyURL)
+	u, err := ValidateEgressProxyURL(p.EgressProxyURL)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrInvalidEgressProxy, err)
 	}

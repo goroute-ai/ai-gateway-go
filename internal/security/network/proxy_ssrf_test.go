@@ -21,7 +21,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/security/network"
 )
 
@@ -174,7 +173,7 @@ func TestProxyMode_PinsValidatedIPForHTTPSConnectAndPreservesSNIAndHost(t *testi
 	proxyAddr, rec, closeProxy := startRecordingProxy(t, nil)
 	defer closeProxy()
 
-	pol, err := network.NewPolicy(config.OutboundSSRFConfig{
+	pol, err := network.NewPolicy(network.OutboundSSRFConfig{
 		AllowedPrivateCIDRs: []string{"127.0.0.1/32"},
 		EgressProxyURL:      "http://proxyuser:proxypass@" + proxyAddr,
 	})
@@ -244,7 +243,7 @@ func TestProxyMode_SupportsHTTPSProxyWithPinnedConnect(t *testing.T) {
 	proxyAddr, rec, closeProxy := startRecordingProxy(t, &tls.Config{Certificates: []tls.Certificate{proxyCert}})
 	defer closeProxy()
 
-	pol, err := network.NewPolicy(config.OutboundSSRFConfig{
+	pol, err := network.NewPolicy(network.OutboundSSRFConfig{
 		AllowedPrivateCIDRs: []string{"127.0.0.1/32"},
 		EgressProxyURL:      "https://" + proxyAddr,
 	})
@@ -278,7 +277,7 @@ func TestProxyMode_PinsHTTPAbsoluteFormAndPreservesHostHeader(t *testing.T) {
 	proxyAddr, rec, closeProxy := startRecordingProxy(t, nil)
 	defer closeProxy()
 
-	pol, err := network.NewPolicy(config.OutboundSSRFConfig{
+	pol, err := network.NewPolicy(network.OutboundSSRFConfig{
 		AllowInsecureHTTP:   true,
 		AllowedPrivateCIDRs: []string{"127.0.0.1/32"},
 		EgressProxyURL:      "http://" + proxyAddr,
@@ -322,7 +321,7 @@ func TestProxyMode_BlocksPrivateAndMetadataDestinationsBeforeContactingProxy(t *
 	proxyAddr, rec, closeProxy := startRecordingProxy(t, nil)
 	defer closeProxy()
 
-	pol, err := network.NewPolicy(config.OutboundSSRFConfig{
+	pol, err := network.NewPolicy(network.OutboundSSRFConfig{
 		AllowPrivateNetworks: false,
 		AllowInsecureHTTP:    false,
 		AllowedSchemes:       []string{"https"},
@@ -370,7 +369,7 @@ func TestMalformedEgressProxyURL_FailsClosedInPolicyAndClient(t *testing.T) {
 		"http://169.254.169.254:80",
 		"http://metadata.google.internal:80",
 	} {
-		if _, err := network.NewPolicy(config.OutboundSSRFConfig{EgressProxyURL: bad}); err == nil {
+		if _, err := network.NewPolicy(network.OutboundSSRFConfig{EgressProxyURL: bad}); err == nil {
 			t.Fatalf("expected NewPolicy to reject malformed egress_proxy_url %q", bad)
 		}
 	}
@@ -414,7 +413,7 @@ func TestWrapCheckRedirect_RejectsCrossOriginPostAndAllowlistsGetHeaders(t *test
 	}))
 	defer originSrv.Close()
 
-	pol, err := network.NewPolicy(config.OutboundSSRFConfig{
+	pol, err := network.NewPolicy(network.OutboundSSRFConfig{
 		AllowPrivateNetworks: true,
 		AllowInsecureHTTP:    true,
 		MaxRedirects:         3,
@@ -463,7 +462,7 @@ func TestSafeTransportForPolicy_ReplacesUnsafeCallerDialContextAndProxy(t *testi
 			return nil, errors.New("unsafe dialer should never be invoked")
 		},
 	}
-	strictPol, err := network.NewPolicy(config.OutboundSSRFConfig{
+	strictPol, err := network.NewPolicy(network.OutboundSSRFConfig{
 		AllowPrivateNetworks: false,
 		AllowInsecureHTTP:    false,
 		AllowedSchemes:       []string{"https"},

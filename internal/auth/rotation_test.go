@@ -94,8 +94,8 @@ func TestApplyKeyTypePreset(t *testing.T) {
 		if vk.Role != domain.RoleOrgViewer {
 			t.Fatalf("Role = %q, want %q", vk.Role, domain.RoleOrgViewer)
 		}
-		if !slices.Equal(vk.AllowedEndpoints, auth.ReadOnlyAllowedEndpoints) {
-			t.Fatalf("AllowedEndpoints = %v, want %v", vk.AllowedEndpoints, auth.ReadOnlyAllowedEndpoints)
+		if !slices.Equal(vk.AllowedEndpoints, auth.ReadOnlyAllowedEndpoints()) {
+			t.Fatalf("AllowedEndpoints = %v, want %v", vk.AllowedEndpoints, auth.ReadOnlyAllowedEndpoints())
 		}
 
 		// Keeps RoleViewer if explicitly chosen
@@ -966,5 +966,29 @@ func TestKeyRotationManager_SecretSinkRetryPreservesStagedKey(t *testing.T) {
 	}
 	if got := countAction(logs3, "virtual_key.auto_rotated"); got != 1 {
 		t.Fatalf("expected 1 virtual_key.auto_rotated audit log after promotion, got %d", got)
+	}
+}
+
+func TestAllowedEndpointsDefensiveCopy(t *testing.T) {
+	t.Parallel()
+
+	mgmt := auth.ManagementAllowedEndpoints()
+	if len(mgmt) == 0 {
+		t.Fatal("expected non-empty ManagementAllowedEndpoints")
+	}
+	origMgmt := mgmt[0]
+	mgmt[0] = "/mutated"
+	if got := auth.ManagementAllowedEndpoints(); got[0] != origMgmt {
+		t.Fatalf("ManagementAllowedEndpoints mutated: got %q, want %q", got[0], origMgmt)
+	}
+
+	ro := auth.ReadOnlyAllowedEndpoints()
+	if len(ro) == 0 {
+		t.Fatal("expected non-empty ReadOnlyAllowedEndpoints")
+	}
+	origRO := ro[0]
+	ro[0] = "/mutated"
+	if got := auth.ReadOnlyAllowedEndpoints(); got[0] != origRO {
+		t.Fatalf("ReadOnlyAllowedEndpoints mutated: got %q, want %q", got[0], origRO)
 	}
 }

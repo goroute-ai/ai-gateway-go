@@ -7,13 +7,12 @@ import (
 	"net/url"
 	"testing"
 
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/security/network"
 )
 
 func TestPolicyValidateURL(t *testing.T) {
 	t.Run("Scheme enforcement", func(t *testing.T) {
-		p, err := network.NewPolicy(config.OutboundSSRFConfig{
+		p, err := network.NewPolicy(network.OutboundSSRFConfig{
 			AllowInsecureHTTP: false,
 		})
 		if err != nil {
@@ -37,7 +36,7 @@ func TestPolicyValidateURL(t *testing.T) {
 	})
 
 	t.Run("Cloud metadata hostnames strictly blocked", func(t *testing.T) {
-		p, _ := network.NewPolicy(config.OutboundSSRFConfig{
+		p, _ := network.NewPolicy(network.OutboundSSRFConfig{
 			AllowInsecureHTTP:    true,
 			AllowPrivateNetworks: true, // Even if private networks allowed, cloud metadata must be blocked
 		})
@@ -58,7 +57,7 @@ func TestPolicyValidateURL(t *testing.T) {
 
 func TestPolicyValidateIP(t *testing.T) {
 	t.Run("Private networks blocked by default", func(t *testing.T) {
-		p, _ := network.NewPolicy(config.OutboundSSRFConfig{
+		p, _ := network.NewPolicy(network.OutboundSSRFConfig{
 			AllowPrivateNetworks: false,
 		})
 
@@ -87,7 +86,7 @@ func TestPolicyValidateIP(t *testing.T) {
 	})
 
 	t.Run("Explicit allowed private CIDR overrides general block", func(t *testing.T) {
-		p, _ := network.NewPolicy(config.OutboundSSRFConfig{
+		p, _ := network.NewPolicy(network.OutboundSSRFConfig{
 			AllowPrivateNetworks: false,
 			AllowedPrivateCIDRs:  []string{"10.0.0.0/8"},
 		})
@@ -104,7 +103,7 @@ func TestPolicyValidateIP(t *testing.T) {
 	})
 
 	t.Run("Blocked IPs list strictly honored", func(t *testing.T) {
-		p, _ := network.NewPolicy(config.OutboundSSRFConfig{
+		p, _ := network.NewPolicy(network.OutboundSSRFConfig{
 			BlockedIPs: []string{"8.8.8.8"},
 		})
 
@@ -130,7 +129,7 @@ func TestHTTPClientRedirectSecurity(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	p, _ := network.NewPolicy(config.OutboundSSRFConfig{
+	p, _ := network.NewPolicy(network.OutboundSSRFConfig{
 		AllowInsecureHTTP:    true,
 		AllowPrivateNetworks: true, // Allow local test server IP
 		MaxRedirects:         2,
@@ -154,7 +153,7 @@ func TestHTTPClientRedirectSecurity(t *testing.T) {
 }
 
 func TestPolicyAllowLoopbackHTTP(t *testing.T) {
-	p, err := network.NewPolicy(config.OutboundSSRFConfig{
+	p, err := network.NewPolicy(network.OutboundSSRFConfig{
 		AllowPrivateNetworks: false,
 		AllowInsecureHTTP:    false,
 		AllowLoopbackHTTP:    true,
@@ -204,7 +203,7 @@ func TestPolicyAllowLoopbackHTTP(t *testing.T) {
 
 	// Cloud metadata IPs (AWS IMDS, IPv6 IMDS, ECS task metadata, Alibaba IMDS)
 	// remain unconditionally blocked even if broad link-local / CGNAT CIDRs are passed to AllowedPrivateCIDRs.
-	pWithCIDRs, err := network.NewPolicy(config.OutboundSSRFConfig{
+	pWithCIDRs, err := network.NewPolicy(network.OutboundSSRFConfig{
 		AllowPrivateNetworks: false,
 		AllowedPrivateCIDRs:  []string{"169.254.0.0/16", "100.64.0.0/10", "fd00::/8"},
 	})

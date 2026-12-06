@@ -17,10 +17,6 @@ import (
 	"golang.org/x/sync/singleflight"
 )
 
-// SmartAliases lists the built-in intelligent routing aliases that bypass single-model name checks at ingress
-// (their resolved concrete models are still validated against Org Subscriptions and Policies).
-var SmartAliases = []string{"auto", "fast", "reasoning", "coding"}
-
 type cachedOrgSubs struct {
 	subs      []*domain.OrgProviderSubscription
 	expiresAt time.Time

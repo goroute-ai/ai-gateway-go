@@ -5,12 +5,11 @@ import (
 	"net/url"
 	"testing"
 
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/security/network"
 )
 
 func TestPolicyValidateURLRejectsEmbeddedUserinfo(t *testing.T) {
-	policy, err := network.NewPolicy(config.OutboundSSRFConfig{AllowedSchemes: []string{"https"}})
+	policy, err := network.NewPolicy(network.OutboundSSRFConfig{AllowedSchemes: []string{"https"}})
 	if err != nil {
 		t.Fatalf("NewPolicy: %v", err)
 	}

@@ -5,7 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/security/network"
 )
 
@@ -39,7 +38,7 @@ func TestBuildPostgresPoolOptions(t *testing.T) {
 	})
 
 	t.Run("enabled_rds_iam_wires_fields", func(t *testing.T) {
-		pol, err := network.NewPolicy(config.OutboundSSRFConfig{})
+		pol, err := network.NewPolicy(network.OutboundSSRFConfig{})
 		if err != nil {
 			t.Fatalf("network.NewPolicy: %v", err)
 		}

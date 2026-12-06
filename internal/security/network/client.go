@@ -17,8 +17,6 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
-
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 )
 
 // NewHTTPClient returns an *http.Client configured with strict outbound SSRF controls,
@@ -205,7 +203,7 @@ func NewHTTPClientWithTimeouts(policy *Policy, requestTimeout, responseHeaderTim
 func NewHTTPClientWithOptions(policy *Policy, options HTTPClientOptions, stats *HTTPClientMetrics) *http.Client {
 	options = normalizeHTTPClientOptions(options)
 	if policy == nil {
-		policy, _ = NewPolicy(config.OutboundSSRFConfig{})
+		policy, _ = NewPolicy(OutboundSSRFConfig{})
 	}
 
 	proxyURL, proxyErr := policy.EgressProxyParsedURL()
@@ -646,7 +644,7 @@ var allowedCrossOriginRedirectHeaders = map[string]bool{
 // restrictions and header allowlisting, and any caller-provided next redirect hook.
 func WrapCheckRedirect(policy *Policy, next func(*http.Request, []*http.Request) error) func(*http.Request, []*http.Request) error {
 	if policy == nil {
-		policy, _ = NewPolicy(config.OutboundSSRFConfig{})
+		policy, _ = NewPolicy(OutboundSSRFConfig{})
 	}
 	return func(req *http.Request, via []*http.Request) error {
 		if len(via) >= policy.MaxRedirects {
@@ -706,7 +704,7 @@ func (rt policyValidatingRoundTripper) RoundTrip(req *http.Request) (*http.Respo
 // DialContext and Proxy hooks can never bypass SSRF controls.
 func SafeTransportForPolicy(policy *Policy, base http.RoundTripper) http.RoundTripper {
 	if policy == nil {
-		policy, _ = NewPolicy(config.OutboundSSRFConfig{})
+		policy, _ = NewPolicy(OutboundSSRFConfig{})
 	}
 	if rt, ok := base.(idleTimeoutRoundTripper); ok && rt.policy == policy {
 		return base
@@ -725,7 +723,7 @@ func SafeTransportForPolicy(policy *Policy, base http.RoundTripper) http.RoundTr
 // replaced with a DNS/IP-pinned SSRF-safe transport for policy.
 func WrapTransport(policy *Policy, base http.RoundTripper) http.RoundTripper {
 	if policy == nil {
-		policy, _ = NewPolicy(config.OutboundSSRFConfig{})
+		policy, _ = NewPolicy(OutboundSSRFConfig{})
 	}
 	if base == nil {
 		return NewHTTPClient(policy).Transport
