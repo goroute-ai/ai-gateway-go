@@ -32,6 +32,7 @@ func checkRouteGroupCoverage(serverFile, groupPrefix string, specPaths map[strin
 		return fmt.Errorf("parse gateway routes: %w", err)
 	}
 
+	helpers := indexRouteHelpers(file)
 	foundGroup := false
 	registered := make(map[string]bool)
 	ast.Inspect(file, func(node ast.Node) bool {
@@ -57,7 +58,7 @@ func checkRouteGroupCoverage(serverFile, groupPrefix string, specPaths map[strin
 		}
 		foundGroup = true
 		routerName := callback.Type.Params.List[0].Names[0].Name
-		collectRouteGroup(callback.Body.List, prefix, routerName, registered)
+		collectRouteGroup(callback.Body.List, prefix, routerName, helpers, make(map[string]bool), registered)
 		return false
 	})
 	if !foundGroup {
@@ -99,12 +100,50 @@ func checkRouteGroupCoverage(serverFile, groupPrefix string, specPaths map[strin
 	return nil
 }
 
-func collectRouteGroup(stmts []ast.Stmt, prefix, routerName string, registered map[string]bool) {
+type routeHelperFunc struct {
+	routerParam string
+	stmts       []ast.Stmt
+}
+
+func indexRouteHelpers(file *ast.File) map[string]routeHelperFunc {
+	helpers := make(map[string]routeHelperFunc)
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Body == nil || fn.Type.Params == nil || len(fn.Type.Params.List) != 1 {
+			continue
+		}
+		param := fn.Type.Params.List[0]
+		if len(param.Names) != 1 {
+			continue
+		}
+		helpers[fn.Name.Name] = routeHelperFunc{
+			routerParam: param.Names[0].Name,
+			stmts:       fn.Body.List,
+		}
+	}
+	return helpers
+}
+
+func collectRouteGroup(
+	stmts []ast.Stmt,
+	prefix, routerName string,
+	helpers map[string]routeHelperFunc,
+	visited map[string]bool,
+	registered map[string]bool,
+) {
 	for _, statement := range stmts {
 		ast.Inspect(statement, func(child ast.Node) bool {
 			routeCall, ok := child.(*ast.CallExpr)
 			if !ok || len(routeCall.Args) == 0 {
 				return true
+			}
+			if helperName, ok := delegatedRouteHelper(routeCall, routerName); ok {
+				if helper, exists := helpers[helperName]; exists && !visited[helperName] {
+					visited[helperName] = true
+					collectRouteGroup(helper.stmts, prefix, helper.routerParam, helpers, visited, registered)
+					delete(visited, helperName)
+					return false
+				}
 			}
 			routeSelector, ok := routeCall.Fun.(*ast.SelectorExpr)
 			if !ok || routeSelector.Sel == nil {
@@ -117,7 +156,7 @@ func collectRouteGroup(stmts []ast.Stmt, prefix, routerName string, registered m
 			method := routeSelector.Sel.Name
 			if method == "Group" {
 				if subFn, ok := routeCall.Args[0].(*ast.FuncLit); ok && len(subFn.Type.Params.List) > 0 && len(subFn.Type.Params.List[0].Names) > 0 {
-					collectRouteGroup(subFn.Body.List, prefix, subFn.Type.Params.List[0].Names[0].Name, registered)
+					collectRouteGroup(subFn.Body.List, prefix, subFn.Type.Params.List[0].Names[0].Name, helpers, visited, registered)
 					return false
 				}
 				return true
@@ -132,6 +171,27 @@ func collectRouteGroup(stmts []ast.Stmt, prefix, routerName string, registered m
 			registered[lower(method)+" "+path.Join(prefix, suffix)] = true
 			return true
 		})
+	}
+}
+
+func delegatedRouteHelper(call *ast.CallExpr, routerName string) (string, bool) {
+	if len(call.Args) != 1 {
+		return "", false
+	}
+	arg, ok := call.Args[0].(*ast.Ident)
+	if !ok || arg.Name != routerName {
+		return "", false
+	}
+	switch fn := call.Fun.(type) {
+	case *ast.SelectorExpr:
+		if fn.Sel == nil {
+			return "", false
+		}
+		return fn.Sel.Name, true
+	case *ast.Ident:
+		return fn.Name, true
+	default:
+		return "", false
 	}
 }
 

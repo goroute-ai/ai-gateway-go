@@ -25,6 +25,19 @@ paths:
             application/json:
               schema:
                 type: object
+  /.well-known/agent.json:
+    get:
+      summary: Legacy Well-Known Agent Card (Pre-v1 Opt-In)
+      description: Optional pre-v1 A2A discovery compatibility alias enabled when a2a.allow_legacy_card_discovery is true.
+      operationId: getLegacyWellKnownAgentCard
+      deprecated: true
+      responses:
+        '200':
+          description: Signed JSON Agent Card
+          content:
+            application/json:
+              schema:
+                type: object
   /a2a/v1/agents/{agentSlug}:
     post:
       summary: Send Message to Agent
@@ -52,6 +65,60 @@ paths:
             application/json:
               schema:
                 type: object
+  /a2a/v1/agents/{agentSlug}/message:send:
+    post:
+      summary: Send Message to Agent (HTTP+JSON Binding)
+      description: Canonical A2A v1.0 HTTP+JSON binding for sending a message to an upstream agent.
+      operationId: sendA2AMessageHTTP
+      security:
+        - VirtualKeyAuth: []
+      parameters:
+        - name: agentSlug
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Slug of target agent
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Agent response message or task
+          content:
+            application/json:
+              schema:
+                type: object
+  /a2a/v1/agents/{agentSlug}/message:stream:
+    post:
+      summary: Stream Message to Agent (HTTP+JSON SSE Binding)
+      description: Canonical A2A v1.0 HTTP+JSON Server-Sent Events streaming binding for agent invocation.
+      operationId: streamA2AMessageHTTP
+      security:
+        - VirtualKeyAuth: []
+      parameters:
+        - name: agentSlug
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Slug of target agent
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Real-time A2A streaming response events
+          content:
+            text/event-stream:
+              schema:
+                type: string
   /a2a/v1/agents/{agentSlug}/tasks:
     get:
       summary: List Tasks for Agent
@@ -67,6 +134,10 @@ paths:
       responses:
         '200':
           description: List of tasks conforming to caller visibility policy
+          content:
+            application/json:
+              schema:
+                type: object
   /a2a/v1/agents/{agentSlug}/tasks/{taskID}:
     get:
       summary: Get Task Details
@@ -87,6 +158,10 @@ paths:
       responses:
         '200':
           description: Task details with state and artifacts
+          content:
+            application/json:
+              schema:
+                type: object
   /a2a/v1/agents/{agentSlug}/tasks/{taskID}:cancel:
     post:
       summary: Cancel Task
@@ -107,11 +182,45 @@ paths:
       responses:
         '200':
           description: Canceled task object
+          content:
+            application/json:
+              schema:
+                type: object
   /a2a/v1/agents/{agentSlug}/tasks/{taskID}:subscribe:
     get:
       summary: Subscribe to Task Event Stream
       description: Subscribe-First Server-Sent Events (SSE) stream delivering historical backfill and live real-time task events.
       operationId: subscribeA2ATaskStream
+      security:
+        - VirtualKeyAuth: []
+      parameters:
+        - name: agentSlug
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: taskID
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: after_seq
+          in: query
+          required: false
+          schema:
+            type: integer
+          description: Event sequence number to replay from
+      responses:
+        '200':
+          description: Real-time task event stream
+          content:
+            text/event-stream:
+              schema:
+                type: string
+    post:
+      summary: Subscribe to Task Event Stream (POST Compatibility Binding)
+      description: Optional POST compatibility binding for SSE task subscription enabled when a2a.enable_subscribe_post_compat is true.
+      operationId: subscribeA2ATaskStreamPost
       security:
         - VirtualKeyAuth: []
       parameters:

@@ -89,3 +89,38 @@ func register(r chi.Router) {
 		}
 	})
 }
+
+func TestCheckRouteGroupCoverage_FollowsHelperDelegation(t *testing.T) {
+	tmpDir := t.TempDir()
+	serverFile := filepath.Join(tmpDir, "server.go")
+	src := `package server
+
+import "github.com/go-chi/chi/v5"
+
+type srv struct{}
+
+func (s *srv) register(r chi.Router) {
+	r.Route("/v1", func(v1 chi.Router) {
+		s.registerCore(v1)
+		v1.Get("/key/info", nil)
+	})
+}
+
+func (s *srv) registerCore(grp chi.Router) {
+	grp.Post("/chat/completions", nil)
+	grp.Get("/models", nil)
+}
+`
+	if err := os.WriteFile(serverFile, []byte(src), 0o600); err != nil {
+		t.Fatalf("write temp server.go: %v", err)
+	}
+
+	specPaths := map[string]any{
+		"/v1/chat/completions": map[string]any{"post": map[string]any{}},
+		"/v1/models":           map[string]any{"get": map[string]any{}},
+		"/v1/key/info":         map[string]any{"get": map[string]any{}},
+	}
+	if err := checkRouteGroupCoverage(serverFile, "/v1", specPaths); err != nil {
+		t.Fatalf("expected helper-delegated /v1 routes to match spec, got: %v", err)
+	}
+}

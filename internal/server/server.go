@@ -1443,45 +1443,14 @@ func (s *GatewayServer) registerAuthRoutes(r chi.Router) {
 
 func (s *GatewayServer) registerDataPlaneRoutes(r chi.Router) {
 	// Versioned OpenAI-compatible Data Plane (/v1/*).
-	// Keep direct v1.<Method>(...) calls inside this r.Route("/v1", ...) block so
-	// cmd/specgen AST parity checks can inspect every /v1 route directly.
+	// Core inference routes are shared with unversioned compatibility aliases;
+	// /v1-only endpoints are registered explicitly right below.
 	r.Route("/v1", func(v1 chi.Router) {
 		v1.Use(s.preAuthInvalidLimiter.middleware)
 		v1.Use(auth.DataPlaneMiddleware(s.authSvc, s.rbac))
 		v1.Use(observabilityIdentityMiddleware)
-		v1.Post("/chat/completions", s.handleChatCompletions)
-		v1.Post("/completions", s.handleLegacyCompletions)
-		v1.Post("/embeddings", s.handleEmbeddings)
-		v1.Get("/models", s.handleListModels)
-		v1.Post("/moderations", s.handleModerations)
-		v1.Post("/messages", s.handleAnthropicMessages)
+		s.registerCoreInferenceRoutes(v1)
 		v1.Post("/messages/count_tokens", s.handleAnthropicCountTokens)
-		v1.Post("/tokenize", s.handleTokenize)
-		v1.Post("/audio/transcriptions", s.handleAudioTranscriptions)
-		v1.Post("/audio/translations", s.handleAudioTranslations)
-		v1.Post("/audio/speech", s.handleAudioSpeech)
-		v1.Post("/images/generations", s.handleImageGenerations)
-		v1.Post("/images/edits", s.handleImageEdits)
-		v1.Post("/images/variations", s.handleImageVariations)
-
-		// Files
-		v1.Post("/files", s.handleUploadFile)
-		v1.Get("/files", s.handleListFiles)
-		v1.Get("/files/{file_id}", s.handleGetFile)
-		v1.Get("/files/{file_id}/content", s.handleGetFileContent)
-		v1.Delete("/files/{file_id}", s.handleDeleteFile)
-
-		// Batches
-		v1.Post("/batches", s.handleCreateBatch)
-		v1.Get("/batches", s.handleListBatches)
-		v1.Get("/batches/{batch_id}", s.handleGetBatch)
-		v1.Post("/batches/{batch_id}/cancel", s.handleCancelBatch)
-
-		// Responses API & Realtime WebSocket
-		v1.Post("/responses", s.handleResponses)
-		v1.Get("/realtime", s.handleRealtimeWebSocket)
-
-		// Data Plane Self-Inspection
 		v1.Get("/key/info", s.handleKeySelfInfo)
 	})
 
