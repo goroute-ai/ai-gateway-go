@@ -130,6 +130,13 @@ type GatewayServer struct {
 	routingAdminSvc       *controlplane.RoutingAdminService
 	catalogueSvc          *controlplane.CatalogueService
 	analyticsSvc          *controlplane.AnalyticsService
+	accessRuleSvc         *controlplane.AccessRuleService
+	jwtMappingSvc         *controlplane.JWTMappingService
+	ptuSvc                *controlplane.PTUService
+	quotaAdminSvc         *controlplane.QuotaAdminService
+	projectSvc            *controlplane.ProjectService
+	lifecycleSvc          *controlplane.LifecycleService
+	governanceSvc         *controlplane.GovernanceService
 	draining              atomic.Bool
 	nowMu                 sync.RWMutex
 	nowFunc               func() time.Time

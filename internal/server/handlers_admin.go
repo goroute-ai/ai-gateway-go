@@ -17,8 +17,11 @@ const (
 	maxAdminRequestBodyBytes     = 2 << 20 // 2 MiB
 	adminFieldStatus             = "status"
 	adminFieldProvider           = "provider"
+	adminFieldTeamID             = "team_id"
+	adminFieldUserID             = "user_id"
 	adminStatusDeleted           = "deleted"
 	errCodeCrossTeamAccessDenied = "cross_team_access_denied"
+	errCodeInvalidJSONBody       = "invalid_json_body"
 )
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {
@@ -97,28 +100,12 @@ func (s *GatewayServer) checkTeamAdminAuth(r *http.Request, targetOrgID, targetT
 	return op, nil
 }
 
-func isPrivilegedOrgOrPlatformRole(role domain.Role) bool {
-	return controlplane.IsPrivilegedOrgOrPlatformRole(role)
-}
-
 func ensureOperatorCanMutateTargetRole(w http.ResponseWriter, op *domain.OperatorContext, targetRole domain.Role, resource string) bool {
 	if gwErr := controlplane.ValidateOperatorCanMutateTargetRole(op, targetRole, resource); gwErr != nil {
 		httpx.WriteHTTPError(w, gwErr)
 		return false
 	}
 	return true
-}
-
-func (s *GatewayServer) validateTeamAdminKeyTargetUser(ctx context.Context, w http.ResponseWriter, op *domain.OperatorContext, orgID, userID string) bool {
-	if err := s.checkTeamAdminKeyTargetUser(ctx, op, orgID, userID); err != nil {
-		httpx.WriteHTTPError(w, err)
-		return false
-	}
-	return true
-}
-
-func hasDisallowedTeamAdminEndpoint(endpoints []string) bool {
-	return controlplane.HasDisallowedTeamAdminEndpoint(endpoints)
 }
 
 func (s *GatewayServer) authorizeCustomBaseURL(op *domain.OperatorContext, cleanBaseURL string) *domain.GatewayError {
@@ -133,8 +120,12 @@ func validateGuardrailPolicy(pol *domain.GuardrailPolicy) *domain.GatewayError {
 	return controlplane.ValidateGuardrailPolicy(pol)
 }
 
-func normalizeRoutingTags(tags []string) []string {
-	return controlplane.NormalizeRoutingTags(tags)
+func validateThrottleRequiresRateLimit(w http.ResponseWriter, throttle bool, rpm, tpm int) bool {
+	if err := controlplane.ValidateThrottleRequiresRateLimit(throttle, rpm, tpm); err != nil {
+		httpx.WriteHTTPError(w, err)
+		return false
+	}
+	return true
 }
 
 func resolveScopedOrgID(r *http.Request, explicitOrgID string) string {
@@ -182,6 +173,32 @@ func redactURLPassword(raw string) string {
 
 func redactHeaders(headers map[string]string) map[string]string {
 	return controlplane.RedactHeaders(headers)
+}
+
+type optionalStringSlice = controlplane.OptionalStringSlice
+
+func verifyExplicitOrgMatch(w http.ResponseWriter, r *http.Request, targetOrgID string, bodyOrgID *string) bool {
+	if queryOrgID := strings.TrimSpace(r.URL.Query().Get("org_id")); queryOrgID != "" && queryOrgID != targetOrgID {
+		httpx.WriteHTTPError(w, &domain.GatewayError{
+			StatusCode: http.StatusForbidden,
+			Type:       domain.ErrorTypePermission,
+			Code:       errCodeCrossOrgAccessDenied,
+			Message:    "Target resource does not belong to the requested organization",
+		})
+		return false
+	}
+	if bodyOrgID != nil {
+		if explicit := strings.TrimSpace(*bodyOrgID); explicit != "" && explicit != targetOrgID {
+			httpx.WriteHTTPError(w, &domain.GatewayError{
+				StatusCode: http.StatusForbidden,
+				Type:       domain.ErrorTypePermission,
+				Code:       errCodeCrossOrgAccessDenied,
+				Message:    "Target resource does not belong to the requested organization",
+			})
+			return false
+		}
+	}
+	return true
 }
 
 func sanitizeRuntimeConfig(cfg *config.Config) map[string]any {

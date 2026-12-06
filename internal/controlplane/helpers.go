@@ -26,6 +26,14 @@ const (
 	errMsgModelGroupNotFound     = "Model group not found"
 	fieldGlobalModel             = "global_model"
 	fieldProvider                = "provider"
+	fieldName                    = "name"
+	fieldIsActive                = "is_active"
+	fieldTeamID                  = "team_id"
+	fieldUserID                  = "user_id"
+	errMsgOrgIDRequired          = "org_id is required"
+	errCodeVirtualKeyNotFound    = "virtual_key_not_found"
+	errCodeGovernanceUnsupported = "governance_unsupported"
+	errCodeCrossTeamAccessDenied = "cross_team_access_denied"
 )
 
 // IsPrivilegedOrgOrPlatformRole reports whether role grants organization-wide or platform privileges.
