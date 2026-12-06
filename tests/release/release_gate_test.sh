@@ -83,6 +83,26 @@ check_pinned_actions() {
   pass "$file: all action references pinned to 40-character commit SHAs"
 }
 
+check_persist_credentials_false() {
+  local file="$1" checkouts persist_false
+  checkouts="$(grep -Ec 'uses:[[:space:]]*actions/checkout@' "$file" || true)"
+  persist_false="$(grep -Ec '^[[:space:]]*persist-credentials:[[:space:]]*false[[:space:]]*$' "$file" || true)"
+  if [ "$checkouts" -gt 0 ] && [ "$persist_false" -lt "$checkouts" ]; then
+    fail "$file: every actions/checkout must set persist-credentials: false (checkouts=${checkouts}, persist-credentials:false=${persist_false})"
+  fi
+  pass "$file: all ${checkouts} actions/checkout step(s) set persist-credentials: false"
+}
+
+check_job_timeouts() {
+  local file="$1" runs_on timeouts
+  runs_on="$(grep -Ec '^[[:space:]]{4}runs-on:' "$file" || true)"
+  timeouts="$(grep -Ec '^[[:space:]]{4}timeout-minutes:' "$file" || true)"
+  if [ "$runs_on" -gt 0 ] && [ "$timeouts" -lt "$runs_on" ]; then
+    fail "$file: every runs-on job must declare timeout-minutes (jobs=${runs_on}, timeouts=${timeouts})"
+  fi
+  pass "$file: all ${runs_on} runner job(s) declare timeout-minutes"
+}
+
 check_publish_dry_run_default() {
   local file="$1"
   awk '
@@ -113,6 +133,7 @@ require_line "$CI" "internal/mcp/spec/" "checks generated MCP artifacts"
 require_line "$CI" "internal/ui/dist" "checks embedded UI dist parity"
 require_line "$CI" "-version" "smoke-tests the container version"
 require_line "$CI" "/healthz" "smoke-tests the container health endpoint"
+require_line "$CI" "127.0.0.1:18080:8080" "binds container smoke test strictly to loopback"
 require_line "$CI" "load: true" "loads the CI image for the smoke test"
 require_regex "$CI" 'image: postgres:16-alpine@sha256:[0-9a-f]{64}' "digest-pinned postgres:16-alpine CI service"
 require_regex "$CI" 'image: redis:8-alpine@sha256:[0-9a-f]{64}' "digest-pinned redis:8-alpine CI service"
@@ -153,10 +174,12 @@ require_regex "$MAKEFILE" '^release-check:.*test-e2e-strict' "release-check requ
 require_line "$MAKEFILE" "release-gate-test:" "exposes the read-only release gate target"
 require_line "$MAKEFILE" "tests/docker/docker_hygiene_test.sh" "release-gate-test runs Docker hygiene checks"
 
-# --- Action pinning --------------------------------------------------------
+# --- Action pinning, checkout hygiene & job timeouts -----------------------
 for file in "$CI" "$RELEASE" "$DOCKER" .github/workflows/codeql.yml .github/workflows/dependency-security.yml; do
   require_file "$file"
   check_pinned_actions "$file"
+  check_persist_credentials_false "$file"
+  check_job_timeouts "$file"
 done
 
 echo "All release gate contract tests passed."
