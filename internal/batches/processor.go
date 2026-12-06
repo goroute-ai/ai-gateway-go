@@ -375,7 +375,7 @@ func (s *Service) executeBatchLine(ctx context.Context, rt *jobRuntime, line str
 
 func (s *Service) authorizeBatchLine(ctx context.Context, idCtx *domain.IdentityContext, item *batchLineItem) []byte {
 	if s.deps.AuthorizeRequestedModel != nil {
-		if err := s.deps.AuthorizeRequestedModel(idCtx, item.Body.Model); err != nil {
+		if err := s.deps.AuthorizeRequestedModel(ctx, idCtx, item.Body.Model); err != nil {
 			return marshalBatchErrorEntry(item.CustomID, http.StatusForbidden, "model_not_permitted", err.Error())
 		}
 	}

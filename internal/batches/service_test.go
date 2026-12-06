@@ -73,7 +73,7 @@ func TestService_EstimateAndProcessBatchJob(t *testing.T) {
 		MaxOutputBytes:      1 << 20,
 	}, batches.Dependencies{
 		StorageDir: func() string { return dir },
-		AuthorizeRequestedModel: func(_ *domain.IdentityContext, model string) error {
+		AuthorizeRequestedModel: func(_ context.Context, _ *domain.IdentityContext, model string) error {
 			if model == "blocked-m" {
 				return errors.New("model denied")
 			}
@@ -160,7 +160,7 @@ func TestWorkerPool_PanicRecoveryIsolatesSingleBatch(t *testing.T) {
 		LeaseDuration:  time.Minute,
 	}, batches.Dependencies{
 		StorageDir: func() string { return dir },
-		AuthorizeRequestedModel: func(_ *domain.IdentityContext, _ string) error {
+		AuthorizeRequestedModel: func(_ context.Context, _ *domain.IdentityContext, _ string) error {
 			panic("synthetic worker panic")
 		},
 	})

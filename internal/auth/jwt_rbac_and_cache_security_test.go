@@ -291,7 +291,7 @@ func TestRBACEngine_FailClosedAndCaching(t *testing.T) {
 	if err := rbac.AuthorizeEndpoint(&domain.IdentityContext{KeyPrefix: "k"}, "/v1/chat/completions"); err == nil {
 		t.Fatal("expected AuthorizeEndpoint to fail closed when AllowedEndpoints is empty")
 	}
-	if err := rbac.AuthorizeRequestedModel(nil, "gpt-4.1"); err == nil {
+	if err := rbac.AuthorizeRequestedModel(ctx, nil, "gpt-4.1"); err == nil {
 		t.Fatal("expected AuthorizeRequestedModel to fail closed when idCtx is nil")
 	}
 

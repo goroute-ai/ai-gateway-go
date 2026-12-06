@@ -158,7 +158,7 @@ type serverControlPlane struct {
 type serverLifecycle struct {
 	draining        atomic.Bool
 	nowMu           sync.RWMutex
-	nowFunc         func() time.Time
+	nowFunc         domain.Clock
 	workersMu       sync.Mutex
 	workersCtx      context.Context
 	workersCancel   context.CancelFunc
@@ -200,10 +200,7 @@ func (s *GatewayServer) nowUTC() time.Time {
 	s.nowMu.RLock()
 	fn := s.nowFunc
 	s.nowMu.RUnlock()
-	if fn != nil {
-		return fn().UTC()
-	}
-	return time.Now().UTC()
+	return fn.NowUTC()
 }
 
 func (s *GatewayServer) evictDeletedDeployment(depID string) {
@@ -269,16 +266,49 @@ func (s *GatewayServer) invalidateRoutingCaches(ctx context.Context, ev storage.
 	}
 }
 
-// SetNowFunc overrides the wall-clock source used for quota admission and rolling windows.
+// SetNowFunc overrides the wall-clock source across the server and all clock-aware
+// runtime components (rate limiter, auth service, session manager, JWT/OIDC verifiers,
+// SSO provider manager, SSO state store, CLI login store, dynamic priority limiter,
+// and active tenant registry). Passing nil resets all clocks to time.Now.
 func (s *GatewayServer) SetNowFunc(fn func() time.Time) {
 	if s == nil {
 		return
 	}
+	effectiveFn := fn
+	if effectiveFn == nil {
+		effectiveFn = time.Now
+	}
 	s.nowMu.Lock()
-	s.nowFunc = fn
+	s.nowFunc = domain.Clock(fn)
 	s.nowMu.Unlock()
 	if s.limiter != nil {
 		s.limiter.SetNowFunc(fn)
+	}
+	if s.authSvc != nil {
+		s.authSvc.SetNowFunc(fn)
+		if jv := s.authSvc.JWTVerifier(); jv != nil {
+			jv.SetNowFunc(effectiveFn)
+		}
+	}
+	if s.authResolver != nil {
+		if jv := s.authResolver.JWTVerifier(); jv != nil {
+			jv.SetNowFunc(effectiveFn)
+		}
+	}
+	if s.sessionMgr != nil {
+		s.sessionMgr.SetNowFunc(effectiveFn)
+	}
+	if s.ssoMgr != nil {
+		s.ssoMgr.SetNowFunc(effectiveFn)
+	}
+	if s.ssoStateStore != nil {
+		s.ssoStateStore.SetNowFunc(effectiveFn)
+	}
+	if s.cliLoginStore != nil {
+		s.cliLoginStore.SetNowFunc(effectiveFn)
+	}
+	if s.priorityLimiter != nil {
+		s.priorityLimiter.SetNowFunc(effectiveFn)
 	}
 }
 
@@ -2217,7 +2247,7 @@ func (s *GatewayServer) evaluateCustomAuthorizer(ctx context.Context, req *auth.
 }
 
 func (s *GatewayServer) authorizeInferenceModel(ctx context.Context, idCtx *domain.IdentityContext, model, method, path string) error {
-	if err := s.rbac.AuthorizeRequestedModel(idCtx, model); err != nil {
+	if err := s.rbac.AuthorizeRequestedModel(ctx, idCtx, model); err != nil {
 		return err
 	}
 	if s.customAuthorizer != nil {

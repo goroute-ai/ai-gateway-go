@@ -58,7 +58,7 @@ type Dependencies struct {
 	// AuthenticateVirtualKeyByID re-hydrates an IdentityContext on remote replicas.
 	AuthenticateVirtualKeyByID func(ctx context.Context, vkID string) (*domain.IdentityContext, error)
 	// AuthorizeRequestedModel enforces model-scope RBAC for each batch line item.
-	AuthorizeRequestedModel func(idCtx *domain.IdentityContext, model string) error
+	AuthorizeRequestedModel func(ctx context.Context, idCtx *domain.IdentityContext, model string) error
 	// HasCustomAuthorizer reports whether a custom authorizer is installed.
 	HasCustomAuthorizer func() bool
 	// EvaluateCustomAuthorizer evaluates the custom authorizer for a batch line item.

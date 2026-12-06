@@ -408,7 +408,7 @@ func (rm *ReliabilityManager) authorizeFallbackHop(
 		return nil
 	}
 	if rm.rbac != nil {
-		if err := rm.rbac.AuthorizeRequestedModel(idCtx, fallbackAlias); err != nil {
+		if err := rm.rbac.AuthorizeRequestedModel(ctx, idCtx, fallbackAlias); err != nil {
 			return err
 		}
 	}

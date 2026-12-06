@@ -882,7 +882,7 @@ func (s *Service) tryAcquireWithBudgetFallbacks(
 	var winningMeta *domain.RateLimitHeaderMetadata
 	fbModel, ok := finops.ResolveBudgetFallbackModel(ctx, id, requestedModel, func(checkCtx context.Context, candidate string) error {
 		if s.deps.RBAC != nil {
-			if err := s.deps.RBAC.AuthorizeRequestedModel(id, candidate); err != nil {
+			if err := s.deps.RBAC.AuthorizeRequestedModel(checkCtx, id, candidate); err != nil {
 				return err
 			}
 		}

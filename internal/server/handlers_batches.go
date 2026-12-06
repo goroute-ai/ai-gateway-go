@@ -44,8 +44,8 @@ func (s *GatewayServer) newBatchesService() *batches.Service {
 			}
 			return s.authSvc.AuthenticateVirtualKeyByID(ctx, vkID)
 		},
-		AuthorizeRequestedModel: func(idCtx *domain.IdentityContext, model string) error {
-			return s.rbac.AuthorizeRequestedModel(idCtx, model)
+		AuthorizeRequestedModel: func(ctx context.Context, idCtx *domain.IdentityContext, model string) error {
+			return s.rbac.AuthorizeRequestedModel(ctx, idCtx, model)
 		},
 		HasCustomAuthorizer: func() bool {
 			return s.customAuthorizer != nil

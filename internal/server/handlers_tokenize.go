@@ -40,7 +40,7 @@ func (s *GatewayServer) handleTokenize(w http.ResponseWriter, r *http.Request) {
 		model = "auto"
 	}
 
-	if err := s.rbac.AuthorizeRequestedModel(idCtx, model); err != nil {
+	if err := s.rbac.AuthorizeRequestedModel(r.Context(), idCtx, model); err != nil {
 		httpx.WriteHTTPError(w, err)
 		return
 	}
@@ -104,7 +104,7 @@ func (s *GatewayServer) handleAnthropicCountTokens(w http.ResponseWriter, r *htt
 		model = "claude-3-7-sonnet"
 	}
 
-	if err := s.rbac.AuthorizeRequestedModel(idCtx, model); err != nil {
+	if err := s.rbac.AuthorizeRequestedModel(r.Context(), idCtx, model); err != nil {
 		httpx.WriteAnthropicHTTPError(w, err)
 		return
 	}

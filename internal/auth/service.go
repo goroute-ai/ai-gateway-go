@@ -89,6 +89,7 @@ type Service struct {
 	l2EpochBumpPending          atomic.Bool
 	invalidationDeleteFailures  atomic.Uint64
 	invalidationReplayFailures  atomic.Uint64
+	nowMu                       sync.RWMutex
 	nowFn                       func() time.Time
 	invalidationHandlers        []func(storage.InvalidationEvent)
 }
@@ -200,14 +201,23 @@ func (s *Service) SetJITRequireMembership(require bool) {
 
 // SetNowFunc overrides the clock used by Service (intended for deterministic tests).
 func (s *Service) SetNowFunc(fn func() time.Time) {
-	if s != nil {
-		s.nowFn = fn
+	if s == nil {
+		return
 	}
+	s.nowMu.Lock()
+	s.nowFn = fn
+	s.nowMu.Unlock()
 }
 
 func (s *Service) now() time.Time {
-	if s != nil && s.nowFn != nil {
-		return s.nowFn().UTC()
+	if s == nil {
+		return time.Now().UTC()
+	}
+	s.nowMu.RLock()
+	fn := s.nowFn
+	s.nowMu.RUnlock()
+	if fn != nil {
+		return fn().UTC()
 	}
 	return time.Now().UTC()
 }
@@ -1053,7 +1063,7 @@ func (s *Service) loadVirtualKeyFromBundleRepo(
 	if vk.ExpiresAt != nil && !now.Before(*vk.ExpiresAt) {
 		return nil, nil, nil, expiredVirtualKeyError()
 	}
-	idCtx, err := s.identityFromAuthBundle(vk, bundle)
+	idCtx, err := s.identityFromAuthBundle(lookupCtx, vk, bundle)
 	if err == nil && deprecatedRevokeAt != nil {
 		idCtx.DeprecatedKeyRevokeAt = deprecatedRevokeAt
 	}
@@ -1197,7 +1207,39 @@ func (s *Service) loadL1Identity(keyHash string, now time.Time) (*domain.Identit
 	return entry.identity, nil, true
 }
 
-func (s *Service) identityFromAuthBundle(vk *domain.VirtualKey, bundle *storage.VirtualKeyAuthBundle) (*domain.IdentityContext, error) {
+func (s *Service) resolveBundleTeam(ctx context.Context, bundleTeam *domain.Team, vkTeamID, effectiveTeamID string) (*domain.Team, error) {
+	if bundleTeam != nil || effectiveTeamID == vkTeamID {
+		return bundleTeam, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, &domain.GatewayError{
+			StatusCode: http.StatusServiceUnavailable,
+			Type:       domain.ErrorTypeServer,
+			Code:       "auth_context_canceled",
+			Message:    "Authentication canceled while loading team context",
+			Retryable:  true,
+		}
+	}
+	t, err := s.repo.GetTeam(ctx, effectiveTeamID)
+	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return nil, &domain.GatewayError{
+				StatusCode: http.StatusServiceUnavailable,
+				Type:       domain.ErrorTypeServer,
+				Code:       "auth_context_canceled",
+				Message:    "Authentication canceled while loading team context",
+				Retryable:  true,
+			}
+		}
+		return nil, nil
+	}
+	return t, nil
+}
+
+func (s *Service) identityFromAuthBundle(ctx context.Context, vk *domain.VirtualKey, bundle *storage.VirtualKeyAuthBundle) (*domain.IdentityContext, error) {
 	if bundle == nil || bundle.Org == nil || !bundle.Org.IsActive {
 		return nil, &domain.GatewayError{
 			StatusCode: http.StatusForbidden,
@@ -1266,164 +1308,184 @@ func (s *Service) identityFromAuthBundle(vk *domain.VirtualKey, bundle *storage.
 		OrgSpentMicros:               org.SpentMicros,
 	}
 
-	if vk.ProjectID != "" {
-		proj := bundle.Project
-		if proj == nil {
-			return nil, &domain.GatewayError{
-				StatusCode: http.StatusForbidden,
-				Type:       domain.ErrorTypePermission,
-				Code:       "project_not_found",
-				Message:    "Project associated with this virtual key was not found",
-			}
-		}
-		if proj.OrgID != vk.OrgID {
-			return nil, &domain.GatewayError{
-				StatusCode: http.StatusForbidden,
-				Type:       domain.ErrorTypePermission,
-				Code:       "project_org_mismatch",
-				Message:    "Project associated with this virtual key does not belong to its organization",
-			}
-		}
-		if vk.TeamID != "" && proj.TeamID != vk.TeamID {
-			return nil, &domain.GatewayError{
-				StatusCode: http.StatusForbidden,
-				Type:       domain.ErrorTypePermission,
-				Code:       "project_team_mismatch",
-				Message:    "Project associated with this virtual key does not belong to its team",
-			}
-		}
-		if !proj.IsActive {
-			return nil, &domain.GatewayError{
-				StatusCode: http.StatusForbidden,
-				Type:       domain.ErrorTypePermission,
-				Code:       "project_inactive",
-				Message:    "Project associated with this virtual key is inactive",
-			}
-		}
-		if idCtx.TeamID == "" {
-			idCtx.TeamID = proj.TeamID
-		}
-		idCtx.ProjectAllowedModels = slices.Clone(proj.AllowedModels)
-		idCtx.ProjectAllowedDeployments = slices.Clone(proj.AllowedDeployments)
-		idCtx.ProjectAllowedRoutingTags = slices.Clone(proj.AllowedRoutingTags)
-		idCtx.ProjectAllowedMCPServers = slices.Clone(proj.AllowedMCPServers)
-		idCtx.ProjectAllowedMCPTools = slices.Clone(proj.AllowedMCPTools)
-		idCtx.ProjectAllowedMCPToolsets = slices.Clone(proj.AllowedMCPToolsets)
-		idCtx.ProjectAllowedA2AAgents = slices.Clone(proj.AllowedA2AAgents)
-		idCtx.ProjectMaxBudgetMicros = proj.MaxBudgetMicros
-		idCtx.ProjectSpentMicros = proj.SpentMicros
-		idCtx.ProjectRPMLimit = proj.RPMLimit
-		idCtx.ProjectTPMLimit = proj.TPMLimit
-		idCtx.ProjectEnforceModelQuota = proj.EnforceProjectModelQuota
+	if err := applyProjectAuthBundle(idCtx, vk, bundle.Project); err != nil {
+		return nil, err
 	}
-
-	if idCtx.TeamID != "" {
-		team := bundle.Team
-		if team == nil && idCtx.TeamID != vk.TeamID {
-			if t, err := s.repo.GetTeam(context.Background(), idCtx.TeamID); err == nil {
-				team = t
-			}
-		}
-		if team == nil {
-			return nil, &domain.GatewayError{
-				StatusCode: http.StatusForbidden,
-				Type:       domain.ErrorTypePermission,
-				Code:       "team_not_found",
-				Message:    "Team associated with this virtual key was not found",
-			}
-		}
-		if team.OrgID != vk.OrgID {
-			return nil, &domain.GatewayError{
-				StatusCode: http.StatusForbidden,
-				Type:       domain.ErrorTypePermission,
-				Code:       "team_org_mismatch",
-				Message:    "Team associated with this virtual key does not belong to its organization",
-			}
-		}
-		if !team.IsActive {
-			return nil, &domain.GatewayError{
-				StatusCode: http.StatusForbidden,
-				Type:       domain.ErrorTypePermission,
-				Code:       "team_inactive",
-				Message:    "Team associated with this virtual key is inactive",
-			}
-		}
-		idCtx.TeamAllowedModels = team.AllowedModels
-		idCtx.TeamAllowedDeployments = slices.Clone(team.AllowedDeployments)
-		idCtx.TeamAllowedMCPServers = slices.Clone(team.AllowedMCPServers)
-		idCtx.TeamAllowedMCPTools = slices.Clone(team.AllowedMCPTools)
-		idCtx.TeamAllowedMCPToolsets = slices.Clone(team.AllowedMCPToolsets)
-		idCtx.TeamAllowedA2AAgents = slices.Clone(team.AllowedA2AAgents)
-		idCtx.TeamAllowedClientApps = slices.Clone(team.AllowedClientApps)
-		idCtx.TeamMinPriorityRank = team.MinPriorityRank
-		idCtx.TeamAllowedRoutingTags = slices.Clone(team.AllowedRoutingTags)
-		idCtx.TeamRPMLimit = team.RPMLimit
-		idCtx.TeamTPMLimit = team.TPMLimit
-		idCtx.TeamMCPRPMLimit = team.MCPRPMLimit
-		idCtx.TeamMaxConcurrent = team.MaxConcurrentRequests
-		idCtx.TeamBatchEnqueuedTokenLimit = team.BatchEnqueuedTokenLimit
-		idCtx.TeamMaxIterations = team.MaxIterations
-		idCtx.TeamMaxBudgetPerSessionMicros = team.MaxBudgetPerSessionMicros
-		idCtx.TeamMaxBudgetMicros = team.MaxBudgetMicros
-		idCtx.TeamTempBudgetIncreaseMicros = team.TempBudgetIncreaseMicros
-		idCtx.TeamTempBudgetExpiresAt = team.TempBudgetExpiresAt
-		idCtx.TeamSoftBudgetMicros = team.SoftBudgetMicros
-		idCtx.TeamThrottleOnBudgetExceeded = team.ThrottleOnBudgetExceeded
-		idCtx.TeamBudgetFallbacks = domain.CloneBudgetFallbacks(team.BudgetFallbacks)
-		idCtx.TeamSpentMicros = team.SpentMicros
+	if err := s.applyTeamAuthBundle(ctx, idCtx, vk, bundle.Team); err != nil {
+		return nil, err
 	}
-
-	if vk.UserID != "" {
-		user := bundle.User
-		if user == nil || user.OrgID != vk.OrgID {
-			return nil, &domain.GatewayError{
-				StatusCode: http.StatusForbidden,
-				Type:       domain.ErrorTypePermission,
-				Code:       "user_not_found",
-				Message:    "User associated with this virtual key was not found in organization",
-			}
-		}
-		if !user.IsActive {
-			return nil, &domain.GatewayError{
-				StatusCode: http.StatusForbidden,
-				Type:       domain.ErrorTypePermission,
-				Code:       "user_inactive",
-				Message:    "User associated with this virtual key is inactive",
-			}
-		}
-		if !user.SCIMActive {
-			return nil, &domain.GatewayError{
-				StatusCode: http.StatusForbidden,
-				Type:       domain.ErrorTypePermission,
-				Code:       "scim_deprovisioned",
-				Message:    "User associated with this virtual key has been deprovisioned via SCIM",
-			}
-		}
-		idCtx.SCIMActive = user.SCIMActive
-		idCtx.UserRPMLimit = user.RPMLimit
-		idCtx.UserTPMLimit = user.TPMLimit
-		idCtx.UserMaxConcurrent = user.MaxConcurrentRequests
-		idCtx.UserBatchEnqueuedTokenLimit = user.BatchEnqueuedTokenLimit
-		idCtx.UserMaxBudgetMicros = user.MaxBudgetMicros
-		idCtx.UserTempBudgetIncreaseMicros = user.TempBudgetIncreaseMicros
-		idCtx.UserTempBudgetExpiresAt = user.TempBudgetExpiresAt
-		idCtx.UserSoftBudgetMicros = user.SoftBudgetMicros
-		idCtx.UserThrottleOnBudgetExceeded = user.ThrottleOnBudgetExceeded
-		idCtx.UserBudgetFallbacks = domain.CloneBudgetFallbacks(user.BudgetFallbacks)
-		idCtx.UserSpentMicros = user.SpentMicros
-
-		if idCtx.TeamID != "" && bundle.TeamMembership != nil {
-			m := bundle.TeamMembership
-			if m.OrgID == vk.OrgID && m.TeamID == idCtx.TeamID {
-				idCtx.TeamMemberAllowedModels = slices.Clone(m.AllowedModels)
-				idCtx.TeamMemberMaxBudgetMicros = m.MaxBudgetMicros
-				idCtx.TeamMemberSpentMicros = m.SpentMicros
-				idCtx.TeamMemberRPMLimit = m.RPMLimit
-				idCtx.TeamMemberTPMLimit = m.TPMLimit
-			}
-		}
+	if err := applyUserAuthBundle(idCtx, vk, bundle.User, bundle.TeamMembership); err != nil {
+		return nil, err
 	}
 	return idCtx, nil
+}
+
+func applyProjectAuthBundle(idCtx *domain.IdentityContext, vk *domain.VirtualKey, proj *domain.Project) error {
+	if vk.ProjectID == "" {
+		return nil
+	}
+	if proj == nil {
+		return &domain.GatewayError{
+			StatusCode: http.StatusForbidden,
+			Type:       domain.ErrorTypePermission,
+			Code:       "project_not_found",
+			Message:    "Project associated with this virtual key was not found",
+		}
+	}
+	if proj.OrgID != vk.OrgID {
+		return &domain.GatewayError{
+			StatusCode: http.StatusForbidden,
+			Type:       domain.ErrorTypePermission,
+			Code:       "project_org_mismatch",
+			Message:    "Project associated with this virtual key does not belong to its organization",
+		}
+	}
+	if vk.TeamID != "" && proj.TeamID != vk.TeamID {
+		return &domain.GatewayError{
+			StatusCode: http.StatusForbidden,
+			Type:       domain.ErrorTypePermission,
+			Code:       "project_team_mismatch",
+			Message:    "Project associated with this virtual key does not belong to its team",
+		}
+	}
+	if !proj.IsActive {
+		return &domain.GatewayError{
+			StatusCode: http.StatusForbidden,
+			Type:       domain.ErrorTypePermission,
+			Code:       "project_inactive",
+			Message:    "Project associated with this virtual key is inactive",
+		}
+	}
+	if idCtx.TeamID == "" {
+		idCtx.TeamID = proj.TeamID
+	}
+	idCtx.ProjectAllowedModels = slices.Clone(proj.AllowedModels)
+	idCtx.ProjectAllowedDeployments = slices.Clone(proj.AllowedDeployments)
+	idCtx.ProjectAllowedRoutingTags = slices.Clone(proj.AllowedRoutingTags)
+	idCtx.ProjectAllowedMCPServers = slices.Clone(proj.AllowedMCPServers)
+	idCtx.ProjectAllowedMCPTools = slices.Clone(proj.AllowedMCPTools)
+	idCtx.ProjectAllowedMCPToolsets = slices.Clone(proj.AllowedMCPToolsets)
+	idCtx.ProjectAllowedA2AAgents = slices.Clone(proj.AllowedA2AAgents)
+	idCtx.ProjectMaxBudgetMicros = proj.MaxBudgetMicros
+	idCtx.ProjectSpentMicros = proj.SpentMicros
+	idCtx.ProjectRPMLimit = proj.RPMLimit
+	idCtx.ProjectTPMLimit = proj.TPMLimit
+	idCtx.ProjectEnforceModelQuota = proj.EnforceProjectModelQuota
+	return nil
+}
+
+const (
+	errCodeTeamOrgMismatch = "team_org_mismatch"
+	errCodeUserNotFound    = "user_not_found"
+)
+
+func (s *Service) applyTeamAuthBundle(ctx context.Context, idCtx *domain.IdentityContext, vk *domain.VirtualKey, bundleTeam *domain.Team) error {
+	if idCtx.TeamID == "" {
+		return nil
+	}
+	team, teamErr := s.resolveBundleTeam(ctx, bundleTeam, vk.TeamID, idCtx.TeamID)
+	if teamErr != nil {
+		return teamErr
+	}
+	if team == nil {
+		return &domain.GatewayError{
+			StatusCode: http.StatusForbidden,
+			Type:       domain.ErrorTypePermission,
+			Code:       "team_not_found",
+			Message:    "Team associated with this virtual key was not found",
+		}
+	}
+	if team.OrgID != vk.OrgID {
+		return &domain.GatewayError{
+			StatusCode: http.StatusForbidden,
+			Type:       domain.ErrorTypePermission,
+			Code:       errCodeTeamOrgMismatch,
+			Message:    "Team associated with this virtual key does not belong to its organization",
+		}
+	}
+	if !team.IsActive {
+		return &domain.GatewayError{
+			StatusCode: http.StatusForbidden,
+			Type:       domain.ErrorTypePermission,
+			Code:       errCodeSSOTeamInactive,
+			Message:    "Team associated with this virtual key is inactive",
+		}
+	}
+	idCtx.TeamAllowedModels = team.AllowedModels
+	idCtx.TeamAllowedDeployments = slices.Clone(team.AllowedDeployments)
+	idCtx.TeamAllowedMCPServers = slices.Clone(team.AllowedMCPServers)
+	idCtx.TeamAllowedMCPTools = slices.Clone(team.AllowedMCPTools)
+	idCtx.TeamAllowedMCPToolsets = slices.Clone(team.AllowedMCPToolsets)
+	idCtx.TeamAllowedA2AAgents = slices.Clone(team.AllowedA2AAgents)
+	idCtx.TeamAllowedClientApps = slices.Clone(team.AllowedClientApps)
+	idCtx.TeamMinPriorityRank = team.MinPriorityRank
+	idCtx.TeamAllowedRoutingTags = slices.Clone(team.AllowedRoutingTags)
+	idCtx.TeamRPMLimit = team.RPMLimit
+	idCtx.TeamTPMLimit = team.TPMLimit
+	idCtx.TeamMCPRPMLimit = team.MCPRPMLimit
+	idCtx.TeamMaxConcurrent = team.MaxConcurrentRequests
+	idCtx.TeamBatchEnqueuedTokenLimit = team.BatchEnqueuedTokenLimit
+	idCtx.TeamMaxIterations = team.MaxIterations
+	idCtx.TeamMaxBudgetPerSessionMicros = team.MaxBudgetPerSessionMicros
+	idCtx.TeamMaxBudgetMicros = team.MaxBudgetMicros
+	idCtx.TeamTempBudgetIncreaseMicros = team.TempBudgetIncreaseMicros
+	idCtx.TeamTempBudgetExpiresAt = team.TempBudgetExpiresAt
+	idCtx.TeamSoftBudgetMicros = team.SoftBudgetMicros
+	idCtx.TeamThrottleOnBudgetExceeded = team.ThrottleOnBudgetExceeded
+	idCtx.TeamBudgetFallbacks = domain.CloneBudgetFallbacks(team.BudgetFallbacks)
+	idCtx.TeamSpentMicros = team.SpentMicros
+	return nil
+}
+
+func applyUserAuthBundle(idCtx *domain.IdentityContext, vk *domain.VirtualKey, user *domain.User, membership *domain.TeamMembership) error {
+	if vk.UserID == "" {
+		return nil
+	}
+	if user == nil || user.OrgID != vk.OrgID {
+		return &domain.GatewayError{
+			StatusCode: http.StatusForbidden,
+			Type:       domain.ErrorTypePermission,
+			Code:       errCodeUserNotFound,
+			Message:    "User associated with this virtual key was not found in organization",
+		}
+	}
+	if !user.IsActive {
+		return &domain.GatewayError{
+			StatusCode: http.StatusForbidden,
+			Type:       domain.ErrorTypePermission,
+			Code:       errCodeSSOUserInactive,
+			Message:    "User associated with this virtual key is inactive",
+		}
+	}
+	if !user.SCIMActive {
+		return &domain.GatewayError{
+			StatusCode: http.StatusForbidden,
+			Type:       domain.ErrorTypePermission,
+			Code:       errCodeSSOSCIMDeprovisioned,
+			Message:    "User associated with this virtual key has been deprovisioned via SCIM",
+		}
+	}
+	idCtx.SCIMActive = user.SCIMActive
+	idCtx.UserRPMLimit = user.RPMLimit
+	idCtx.UserTPMLimit = user.TPMLimit
+	idCtx.UserMaxConcurrent = user.MaxConcurrentRequests
+	idCtx.UserBatchEnqueuedTokenLimit = user.BatchEnqueuedTokenLimit
+	idCtx.UserMaxBudgetMicros = user.MaxBudgetMicros
+	idCtx.UserTempBudgetIncreaseMicros = user.TempBudgetIncreaseMicros
+	idCtx.UserTempBudgetExpiresAt = user.TempBudgetExpiresAt
+	idCtx.UserSoftBudgetMicros = user.SoftBudgetMicros
+	idCtx.UserThrottleOnBudgetExceeded = user.ThrottleOnBudgetExceeded
+	idCtx.UserBudgetFallbacks = domain.CloneBudgetFallbacks(user.BudgetFallbacks)
+	idCtx.UserSpentMicros = user.SpentMicros
+
+	if idCtx.TeamID != "" && membership != nil && membership.OrgID == vk.OrgID && membership.TeamID == idCtx.TeamID {
+		idCtx.TeamMemberAllowedModels = slices.Clone(membership.AllowedModels)
+		idCtx.TeamMemberMaxBudgetMicros = membership.MaxBudgetMicros
+		idCtx.TeamMemberSpentMicros = membership.SpentMicros
+		idCtx.TeamMemberRPMLimit = membership.RPMLimit
+		idCtx.TeamMemberTPMLimit = membership.TPMLimit
+	}
+	return nil
 }
 
 // AuthenticateVirtualKeyByID resolves a VirtualKey's full IdentityContext by ID (e.g. from a JWT-to-key mapping).

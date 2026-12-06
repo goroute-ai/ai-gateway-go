@@ -82,11 +82,11 @@ func TestVaultEnvelopeEncryptionAndVirtualKeyRBAC(t *testing.T) {
 	}
 
 	// RBAC: Allowed model ("gpt-4.1") passes
-	if err := rbac.AuthorizeRequestedModel(idCtx, "gpt-4.1"); err != nil {
+	if err := rbac.AuthorizeRequestedModel(ctx, idCtx, "gpt-4.1"); err != nil {
 		t.Fatalf("expected gpt-4.1 to be allowed: %v", err)
 	}
 	// RBAC: Disallowed model ("claude-sonnet-4") fails
-	if err := rbac.AuthorizeRequestedModel(idCtx, "claude-sonnet-4"); err == nil {
+	if err := rbac.AuthorizeRequestedModel(ctx, idCtx, "claude-sonnet-4"); err == nil {
 		t.Fatalf("expected claude-sonnet-4 to be rejected by key allowlist")
 	}
 

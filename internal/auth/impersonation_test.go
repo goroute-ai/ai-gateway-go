@@ -443,11 +443,11 @@ func TestDelegatedAgentCallerNarrowing(t *testing.T) {
 
 		// Models: {"gpt-4.1", "claude-3.5-sonnet"} ∩ {"gpt-4.1", "gemini-2.5"} == {"gpt-4.1"}.
 		// Dynamic access rules must NOT re-widen to gemini-2.5 or claude-3.5-sonnet.
-		if err := rbac.AuthorizeRequestedModel(gotID, "gpt-4.1"); err != nil {
+		if err := rbac.AuthorizeRequestedModel(ctx, gotID, "gpt-4.1"); err != nil {
 			t.Fatalf("expected gpt-4.1 to be allowed, got %v", err)
 		}
 		for _, denied := range []string{"claude-3.5-sonnet", "gemini-2.5"} {
-			if err := rbac.AuthorizeRequestedModel(gotID, denied); err == nil {
+			if err := rbac.AuthorizeRequestedModel(ctx, gotID, denied); err == nil {
 				t.Fatalf("expected %s to be denied after narrowing", denied)
 			}
 		}
@@ -518,7 +518,7 @@ func TestDelegatedAgentCallerNarrowing(t *testing.T) {
 			t.Fatalf("expected 200 middleware, got %d", rec.Code)
 		}
 		for _, m := range []string{"gpt-4.1", "claude-3.5-sonnet", "gemini-2.5"} {
-			if err := rbac.AuthorizeRequestedModel(gotID, m); err == nil {
+			if err := rbac.AuthorizeRequestedModel(ctx, gotID, m); err == nil {
 				t.Fatalf("expected disjoint model %s to be denied", m)
 			}
 		}

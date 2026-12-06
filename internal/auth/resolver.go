@@ -100,6 +100,14 @@ func (r *AuthResolver) SetRBAC(rbac *RBACEngine) {
 	}
 }
 
+// JWTVerifier returns the JWTVerifier configured on this resolver, if any.
+func (r *AuthResolver) JWTVerifier() *JWTVerifier {
+	if r == nil {
+		return nil
+	}
+	return r.jwtVerifier
+}
+
 // SingleJWTIssuer reports whether Data Plane JWT verification is disabled or bound to a single unambiguous issuer.
 func (r *AuthResolver) SingleJWTIssuer() bool {
 	if r == nil || r.jwtVerifier == nil || !r.jwtVerifier.Enabled() {

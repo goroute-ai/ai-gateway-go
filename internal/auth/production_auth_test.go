@@ -222,7 +222,7 @@ func TestRBACEngine_PolicyCachesAndInvalidation(t *testing.T) {
 
 	// Warm caches across 5 consecutive calls -> each repo method should be called only ONCE, and magMemCalls 0!
 	for i := 0; i < 5; i++ {
-		if _, err := rbac.AuthorizeRequestedModelWithEval(idCtx, "gpt-4.1"); err != nil {
+		if _, err := rbac.AuthorizeRequestedModelWithEval(ctx, idCtx, "gpt-4.1"); err != nil {
 			t.Fatalf("AuthorizeRequestedModelWithEval[%d]: %v", i, err)
 		}
 		if _, err := rbac.GetCachedQuotaPolicies(ctx, "org-cache"); err != nil {
