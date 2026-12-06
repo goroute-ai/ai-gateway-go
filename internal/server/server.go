@@ -258,14 +258,21 @@ func validateRepositoryCapabilities(cfg *config.Config, repo storage.Repository)
 // observability, MCP, and A2A subsystems wired according to cfg.
 func New(cfg *config.Config, repo storage.Repository, redisFabric *storage.RedisFabric, httpClient *http.Client) (*GatewayServer, error) {
 	if cfg == nil {
-		cfg = config.Default()
+		return nil, errors.New("server: config is required")
 	}
 	if repo == nil {
-		repo = storage.NewMemoryRepository()
+		return nil, errors.New("server: repository is required")
 	}
 	if err := validateRepositoryCapabilities(cfg, repo); err != nil {
 		return nil, err
 	}
+
+	var cleanups []func()
+	defer func() {
+		for _, fn := range slices.Backward(cleanups) {
+			fn()
+		}
+	}()
 
 	netPolicy, err := network.NewPolicy(cfg.Security.Network.OutboundSSRF)
 	if err != nil {
@@ -278,23 +285,24 @@ func New(cfg *config.Config, repo storage.Repository, redisFabric *storage.Redis
 	if err != nil {
 		return nil, err
 	}
+	cleanups = append(cleanups, func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = telemetryRuntime.Shutdown(shutdownCtx)
+	})
 	tracer := telemetryRuntime.Tracer()
-	cleanupOnErr := func(cause error) (*GatewayServer, error) {
-		_ = telemetryRuntime.Shutdown(context.Background())
-		return nil, cause
-	}
 
 	adapterClient, mediaClient, mediaPolicy, outboundMetrics, err := buildOutboundClients(cfg, netPolicy, httpClient)
 	if err != nil {
-		return cleanupOnErr(err)
+		return nil, err
 	}
 	reg, err := buildAdapterRegistry(cfg, netPolicy, adapterClient, mediaClient, mediaPolicy)
 	if err != nil {
-		return cleanupOnErr(err)
+		return nil, err
 	}
 	authDeps, err := buildAuthSubsystem(cfg, repo, redisFabric, netPolicy)
 	if err != nil {
-		return cleanupOnErr(err)
+		return nil, err
 	}
 
 	limiter := buildRateLimiter(cfg, repo, redisFabric)
@@ -356,7 +364,15 @@ func New(cfg *config.Config, repo storage.Repository, redisFabric *storage.Redis
 	softBudgetNotifier := finops.NewSoftBudgetNotifier(repo, redisFabric, netPolicy, cfg.FinOps.SoftBudgetWebhookURL, cfg.FinOps.SoftBudgetCooldownSec)
 	spendWorker.SetSoftBudgetNotifier(softBudgetNotifier)
 
-	cacheRedis, ownedCacheRedis := buildCacheRedisFabric(cfg.Cache, redisFabric)
+	cacheRedis, ownedCacheRedis, err := buildCacheRedisFabric(cfg.Cache, redisFabric)
+	if err != nil {
+		return nil, err
+	}
+	if ownedCacheRedis != nil {
+		cleanups = append(cleanups, func() {
+			_ = ownedCacheRedis.Close()
+		})
+	}
 	var semanticEmbedFn cache.EmbedFunc
 	if cfg.Cache.Type == config.CacheTypeRedisSemantic {
 		semanticEmbedFn = buildSemanticCacheEmbedFunc(routingDeps.relMgr, spendWorker)
@@ -365,7 +381,7 @@ func New(cfg *config.Config, repo storage.Repository, redisFabric *storage.Redis
 
 	protoDeps, err := buildMCPAndA2ASubsystem(cfg, repo, redisFabric, netPolicy, authDeps.vault, authDeps.rbac, limiter, guardrailsEng, spendWorker, routingDeps.relMgr)
 	if err != nil {
-		return cleanupOnErr(err)
+		return nil, err
 	}
 	protoDeps.mcpHub.SetInstruments(telemetryRuntime.Instruments())
 	protoDeps.a2aRouter.SetInstruments(telemetryRuntime.Instruments())
@@ -376,6 +392,7 @@ func New(cfg *config.Config, repo storage.Repository, redisFabric *storage.Redis
 	}
 
 	lifecycleCtx, lifecycleCancel := context.WithCancel(context.Background())
+	cleanups = append(cleanups, lifecycleCancel)
 	s := &GatewayServer{
 		cfg:             cfg,
 		lifecycleCtx:    lifecycleCtx,
@@ -452,11 +469,11 @@ func New(cfg *config.Config, repo storage.Repository, redisFabric *storage.Redis
 	})
 	s.setupRoutes()
 	if err := s.bootstrap(context.Background()); err != nil {
-		return cleanupOnErr(err)
+		return nil, err
 	}
 	s.warmupSemanticPreRouter(context.Background())
 	if err := s.seedGuardrailsFromConfig(context.Background()); err != nil {
-		return cleanupOnErr(err)
+		return nil, err
 	}
 	pipeline := s.GuardrailPipeline()
 	protoDeps.a2aRouter.SetGuardrailPipeline(pipeline)
@@ -474,7 +491,7 @@ func New(cfg *config.Config, repo storage.Repository, redisFabric *storage.Redis
 			HMACSecret: config.ResolveEnvValue(cfg.Auth.ExternalAuthorizer.HMACSecret),
 		}, netPolicy)
 		if extErr != nil {
-			return cleanupOnErr(fmt.Errorf("initialize external authorizer: %w", extErr))
+			return nil, fmt.Errorf("initialize external authorizer: %w", extErr)
 		}
 		s.externalAuthorizer = extAuthz
 		s.SetCustomAuthorizer(nil)
@@ -490,8 +507,13 @@ func New(cfg *config.Config, repo storage.Repository, redisFabric *storage.Redis
 			MaxQueueSize:  cfg.Audit.SIEMWebhook.MaxQueueSize,
 		}, netPolicy, repo)
 		if s.auditSIEMSink == nil {
-			return cleanupOnErr(fmt.Errorf("initialize durable audit SIEM sink: repository is required"))
+			return nil, errors.New("initialize durable audit SIEM sink: repository is required")
 		}
+		cleanups = append(cleanups, func() {
+			closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = s.auditSIEMSink.Close(closeCtx)
+		})
 		if configurer, ok := repo.(storage.AuditSIEMOutboxConfigurer); ok && configurer != nil {
 			configurer.ConfigureAuditSIEMOutbox(cfg.Audit.SIEMWebhook.MaxQueueSize)
 		}
@@ -515,11 +537,12 @@ func New(cfg *config.Config, repo storage.Repository, redisFabric *storage.Redis
 		budgetStats,
 		authDeps.keyRotation,
 	); err != nil {
-		return cleanupOnErr(fmt.Errorf("register observability metric providers: %w", err))
+		return nil, fmt.Errorf("register observability metric providers: %w", err)
 	}
 	if logHandler := telemetryRuntime.LogHandler(); logHandler != nil {
 		logger.SetOTLPHandler(logHandler)
 	}
+	cleanups = nil
 	return s, nil
 }
 
@@ -913,13 +936,13 @@ func uint64ToInt64(v uint64) int64 {
 	return int64(v)
 }
 
-func buildCacheRedisFabric(cfg config.CacheConfig, primary *storage.RedisFabric) (active *storage.RedisFabric, owned *storage.RedisFabric) {
+func buildCacheRedisFabric(cfg config.CacheConfig, primary *storage.RedisFabric) (active *storage.RedisFabric, owned *storage.RedisFabric, err error) {
 	addrs := cfg.RedisAddrs
 	if len(addrs) == 0 && strings.TrimSpace(cfg.RedisAddr) != "" {
 		addrs = []string{strings.TrimSpace(cfg.RedisAddr)}
 	}
 	if len(addrs) == 0 {
-		return primary, nil
+		return primary, nil, nil
 	}
 	var customTLS *tls.Config
 	hasCustomTLS := strings.TrimSpace(cfg.RedisTLSCAFile) != "" ||
@@ -929,26 +952,23 @@ func buildCacheRedisFabric(cfg config.CacheConfig, primary *storage.RedisFabric)
 	if cfg.RedisTLS || hasCustomTLS {
 		builtTLS, tlsErr := storage.BuildRedisTLSConfig(cfg.RedisTLSCAFile, cfg.RedisTLSCertFile, cfg.RedisTLSKeyFile, cfg.RedisTLSServerName)
 		if tlsErr != nil {
-			logger.Warn("Failed to build dedicated cache Redis TLS config; falling back to primary Redis fabric",
-				slog.String("error", logger.SanitizeError(tlsErr)),
-			)
-			return primary, nil
+			return nil, nil, fmt.Errorf("build dedicated cache redis tls config: %w", tlsErr)
 		}
 		customTLS = builtTLS
 	}
-	opts, err := storage.BuildRedisUniversalOptions(addrs, cfg.RedisMasterName, cfg.RedisPass, cfg.RedisDB, cfg.RedisTLS || hasCustomTLS, customTLS)
-	if err != nil || opts == nil {
-		logger.Warn("Failed to parse dedicated cache Redis options; falling back to primary Redis fabric",
-			slog.String("error", logger.SanitizeError(err)),
-		)
-		return primary, nil
+	opts, optErr := storage.BuildRedisUniversalOptions(addrs, cfg.RedisMasterName, cfg.RedisPass, cfg.RedisDB, cfg.RedisTLS || hasCustomTLS, customTLS)
+	if optErr != nil {
+		return nil, nil, fmt.Errorf("parse dedicated cache redis options: %w", optErr)
+	}
+	if opts == nil {
+		return nil, nil, errors.New("parse dedicated cache redis options: empty options")
 	}
 	opts.DialTimeout = 500 * time.Millisecond
 	opts.ReadTimeout = 500 * time.Millisecond
 	opts.WriteTimeout = 500 * time.Millisecond
 	opts.MaxRetries = 1
 	dedicated := storage.NewRedisFabricWithOptions(opts)
-	return dedicated, dedicated
+	return dedicated, dedicated, nil
 }
 
 func buildSemanticCacheEmbedFunc(relMgr *router.ReliabilityManager, spendWorker *finops.SpendWorker) cache.EmbedFunc {
