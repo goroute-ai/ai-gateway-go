@@ -1,0 +1,270 @@
+import React, { useState } from 'react';
+import { adminApi } from '../../api/admin';
+import { ErrorAlert } from '../../components/common/ErrorAlert';
+import { Field, FormModal, INPUT_CLS, MONO_INPUT_CLS } from '../../components/common/Modal';
+
+interface A2aModalsProps {
+  activeOrgId: string;
+  showAgentModal: boolean;
+  onCloseAgentModal: () => void;
+  onCreateAgent: (payload: Parameters<typeof adminApi.createA2AAgent>[1]) => void;
+  isCreatingAgent: boolean;
+  createAgentError: unknown;
+  showPushModal: boolean;
+  onClosePushModal: () => void;
+  onSavePushConfig: (payload: Parameters<typeof adminApi.setA2APushConfig>[1]) => void;
+  isSavingPushConfig: boolean;
+  savePushConfigError: unknown;
+}
+
+export const A2aModals: React.FC<A2aModalsProps> = ({
+  activeOrgId,
+  showAgentModal,
+  onCloseAgentModal,
+  onCreateAgent,
+  isCreatingAgent,
+  createAgentError,
+  showPushModal,
+  onClosePushModal,
+  onSavePushConfig,
+  isSavingPushConfig,
+  savePushConfigError,
+}) => {
+  const [agentName, setAgentName] = useState('');
+  const [agentSlug, setAgentSlug] = useState('');
+  const [agentEndpoint, setAgentEndpoint] = useState('');
+  const [agentCardUrl, setAgentCardUrl] = useState('');
+  const [agentVisibility, setAgentVisibility] = useState('key_strict');
+  const [agentAuthType, setAgentAuthType] = useState('none');
+  const [agentAuthSecret, setAgentAuthSecret] = useState('');
+  const [agentMaxIter, setAgentMaxIter] = useState('50');
+  const [agentMaxBudgetMicros, setAgentMaxBudgetMicros] = useState('');
+  const [agentIsPublic, setAgentIsPublic] = useState(false);
+
+  const [prevShowAgentModal, setPrevShowAgentModal] = useState(showAgentModal);
+  const [prevShowPushModal, setPrevShowPushModal] = useState(showPushModal);
+  const [pushTaskId, setPushTaskId] = useState('');
+  const [pushTargetUrl, setPushTargetUrl] = useState('');
+  const [pushAuthToken, setPushAuthToken] = useState('');
+
+  if (showAgentModal !== prevShowAgentModal) {
+    setPrevShowAgentModal(showAgentModal);
+    if (showAgentModal) {
+      setAgentName('');
+      setAgentSlug('');
+      setAgentEndpoint('');
+      setAgentCardUrl('');
+      setAgentVisibility('key_strict');
+      setAgentAuthType('none');
+      setAgentAuthSecret('');
+      setAgentMaxIter('50');
+      setAgentMaxBudgetMicros('');
+      setAgentIsPublic(false);
+    }
+  }
+
+  if (showPushModal !== prevShowPushModal) {
+    setPrevShowPushModal(showPushModal);
+    if (showPushModal) {
+      setPushTaskId('');
+      setPushTargetUrl('');
+      setPushAuthToken('');
+    }
+  }
+
+  return (
+    <>
+      <FormModal
+        open={showAgentModal}
+        onClose={onCloseAgentModal}
+        title="Register A2A Mesh Agent"
+        description="Register an Agent-to-Agent protocol endpoint with task isolation, iteration caps, and budget controls."
+        maxWidth="lg"
+        onSubmit={() => {
+          if (!agentName.trim() || !agentSlug.trim() || !agentEndpoint.trim()) return;
+          const maxIter = parseInt(agentMaxIter, 10);
+          const maxBudget = parseInt(agentMaxBudgetMicros, 10);
+          onCreateAgent({
+            org_id: activeOrgId || undefined,
+            name: agentName.trim(),
+            slug: agentSlug.trim(),
+            endpoint_url: agentEndpoint.trim(),
+            agent_card_url: agentCardUrl.trim() || undefined,
+            task_visibility_mode: agentVisibility,
+            auth_type: agentAuthType,
+            auth_secret: agentAuthType !== 'none' ? agentAuthSecret.trim() || undefined : undefined,
+            max_task_iterations: !isNaN(maxIter) && maxIter > 0 ? maxIter : 50,
+            max_task_budget_micros: !isNaN(maxBudget) && maxBudget > 0 ? maxBudget : undefined,
+            is_public: agentIsPublic,
+          });
+        }}
+        pending={isCreatingAgent || !agentName.trim() || !agentSlug.trim() || !agentEndpoint.trim()}
+        submitLabel={isCreatingAgent ? 'Registering...' : 'Register Agent'}
+      >
+        {Boolean(createAgentError) && (
+          <ErrorAlert error={createAgentError} title="Failed to register A2A agent" />
+        )}
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Agent Name *">
+            <input
+              type="text"
+              required
+              value={agentName}
+              onChange={(e) => setAgentName(e.target.value)}
+              placeholder="Incident Triage Agent"
+              className={INPUT_CLS}
+            />
+          </Field>
+          <Field label="Mesh Slug *">
+            <input
+              type="text"
+              required
+              value={agentSlug}
+              onChange={(e) => setAgentSlug(e.target.value)}
+              placeholder="incident-triage"
+              className={MONO_INPUT_CLS}
+            />
+          </Field>
+        </div>
+        <Field label="Endpoint URL *">
+          <input
+            type="text"
+            required
+            value={agentEndpoint}
+            onChange={(e) => setAgentEndpoint(e.target.value)}
+            placeholder="https://agent.internal.example.com/a2a"
+            className={MONO_INPUT_CLS}
+          />
+        </Field>
+        <Field label="Agent Card URL (Optional)">
+          <input
+            type="text"
+            value={agentCardUrl}
+            onChange={(e) => setAgentCardUrl(e.target.value)}
+            placeholder="https://agent.internal.example.com/.well-known/agent-card.json"
+            className={MONO_INPUT_CLS}
+          />
+        </Field>
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Task Visibility">
+            <select
+              value={agentVisibility}
+              onChange={(e) => setAgentVisibility(e.target.value)}
+              className={INPUT_CLS}
+            >
+              {['key_strict', 'user_strict', 'team', 'org_admin'].map((v) => (
+                <option key={v} value={v}>
+                  {v}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label="Upstream Auth">
+            <select
+              value={agentAuthType}
+              onChange={(e) => setAgentAuthType(e.target.value)}
+              className={INPUT_CLS}
+            >
+              {['none', 'static', 'vault_jwt'].map((v) => (
+                <option key={v} value={v}>
+                  {v}
+                </option>
+              ))}
+            </select>
+          </Field>
+        </div>
+        {agentAuthType !== 'none' && (
+          <Field label="Auth Secret (Vault Encrypted)">
+            <input
+              type="password"
+              value={agentAuthSecret}
+              onChange={(e) => setAgentAuthSecret(e.target.value)}
+              placeholder="Upstream agent secret..."
+              className={MONO_INPUT_CLS}
+            />
+          </Field>
+        )}
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Max Task Iterations">
+            <input
+              type="number"
+              min={1}
+              value={agentMaxIter}
+              onChange={(e) => setAgentMaxIter(e.target.value)}
+              className={MONO_INPUT_CLS}
+            />
+          </Field>
+          <Field label="Max Task Budget (micros, optional)">
+            <input
+              type="number"
+              min={0}
+              value={agentMaxBudgetMicros}
+              onChange={(e) => setAgentMaxBudgetMicros(e.target.value)}
+              placeholder="1000000"
+              className={MONO_INPUT_CLS}
+            />
+          </Field>
+        </div>
+        <label className="flex items-center gap-2 text-xs text-brand-body cursor-pointer">
+          <input
+            type="checkbox"
+            checked={agentIsPublic}
+            onChange={(e) => setAgentIsPublic(e.target.checked)}
+          />
+          Expose publicly on unauthenticated{' '}
+          <code className="font-mono text-[11px]">/.well-known/agent-card.json</code>
+        </label>
+      </FormModal>
+
+      <FormModal
+        open={showPushModal}
+        onClose={onClosePushModal}
+        title="Configure A2A Push Notification Webhook"
+        description="Register a webhook URL to receive asynchronous A2A task state updates."
+        onSubmit={() => {
+          if (!pushTaskId.trim() || !pushTargetUrl.trim()) return;
+          onSavePushConfig({
+            task_id: pushTaskId.trim(),
+            target_url: pushTargetUrl.trim(),
+            auth_token: pushAuthToken.trim() || undefined,
+          });
+        }}
+        pending={isSavingPushConfig || !pushTaskId.trim() || !pushTargetUrl.trim()}
+        submitLabel="Save Webhook"
+      >
+        {Boolean(savePushConfigError) && (
+          <ErrorAlert error={savePushConfigError} title="Failed to configure push webhook" />
+        )}
+        <Field label="A2A Task ID *">
+          <input
+            type="text"
+            required
+            value={pushTaskId}
+            onChange={(e) => setPushTaskId(e.target.value)}
+            placeholder="task_..."
+            className={MONO_INPUT_CLS}
+          />
+        </Field>
+        <Field label="Webhook Target URL *">
+          <input
+            type="text"
+            required
+            value={pushTargetUrl}
+            onChange={(e) => setPushTargetUrl(e.target.value)}
+            placeholder="https://callbacks.internal.example.com/a2a/webhook"
+            className={MONO_INPUT_CLS}
+          />
+        </Field>
+        <Field label="Webhook Auth Token (Vault Encrypted, optional)">
+          <input
+            type="password"
+            value={pushAuthToken}
+            onChange={(e) => setPushAuthToken(e.target.value)}
+            placeholder="Bearer secret..."
+            className={MONO_INPUT_CLS}
+          />
+        </Field>
+      </FormModal>
+    </>
+  );
+};
