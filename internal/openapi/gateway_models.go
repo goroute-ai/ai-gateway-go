@@ -1,4 +1,3 @@
-// Code generated from api/openapi/gateway.openapi.yaml; DO NOT EDIT MANUALLY.
 package openapi
 
 // GatewayModelList represents the OpenAI-compatible GET /v1/models response.

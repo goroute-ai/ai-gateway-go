@@ -1,5 +1,5 @@
-// Package openapi contains generated OpenAPI gateway request/response DTOs and
-// chi server interfaces derived from docs/openapi/gateway.openapi.yaml.
+// Package openapi contains OpenAPI gateway request/response DTOs derived from
+// docs/openapi/gateway.openapi.yaml.
 //
-// Regenerate via "make specgen"; do not hand-edit generated files.
+// Regenerate generated artifacts via "make specgen"; do not hand-edit *.gen.go files.
 package openapi

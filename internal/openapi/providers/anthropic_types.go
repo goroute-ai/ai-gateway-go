@@ -1,4 +1,3 @@
-// Code generated from anthropic.openapi.yaml; DO NOT EDIT MANUALLY.
 package providers
 
 // AnthropicCacheControl marks prompt blocks eligible for Anthropic prompt caching.
@@ -35,16 +34,19 @@ type AnthropicMessageRequest struct {
 	OutputFormat  *AnthropicOutputFormat  `json:"output_format,omitempty"`
 }
 
+// AnthropicThinking configures extended thinking behavior on Anthropic models.
 type AnthropicThinking struct {
 	Type         string `json:"type"` // "enabled" | "adaptive" | "disabled"
 	BudgetTokens int    `json:"budget_tokens,omitempty"`
 }
 
+// AnthropicInputMessage represents a user or assistant turn in an Anthropic Messages request.
 type AnthropicInputMessage struct {
 	Role    string                  `json:"role"` // "user" or "assistant"
 	Content []AnthropicContentBlock `json:"content"`
 }
 
+// AnthropicContentBlock represents a typed content block in an Anthropic message.
 type AnthropicContentBlock struct {
 	Type         string                 `json:"type"` // "text", "image", "document", "tool_use", "tool_result", "thinking"
 	Text         string                 `json:"text,omitempty"`
@@ -58,6 +60,7 @@ type AnthropicContentBlock struct {
 	CacheControl *AnthropicCacheControl `json:"cache_control,omitempty"`
 }
 
+// AnthropicTool defines a callable tool passed to Anthropic Messages.
 type AnthropicTool struct {
 	Name         string                 `json:"name"`
 	Description  string                 `json:"description,omitempty"`
@@ -77,6 +80,7 @@ type AnthropicMessageResponse struct {
 	Usage        AnthropicUsage          `json:"usage"`
 }
 
+// AnthropicUsage reports input, output, and prompt-cache token counts from Anthropic.
 type AnthropicUsage struct {
 	InputTokens              int `json:"input_tokens"`
 	OutputTokens             int `json:"output_tokens"`
@@ -94,6 +98,7 @@ type AnthropicStreamEvent struct {
 	Usage        *AnthropicUsage           `json:"usage,omitempty"`
 }
 
+// AnthropicDelta represents incremental streamed content or stop-reason updates.
 type AnthropicDelta struct {
 	Type        string `json:"type,omitempty"` // "text_delta", "input_json_delta", "thinking_delta"
 	Text        string `json:"text,omitempty"`
@@ -110,6 +115,7 @@ type AnthropicModelsResponse struct {
 	HasMore bool                 `json:"has_more"`
 }
 
+// AnthropicModelInfo describes a single model entry returned by Anthropic GET /v1/models.
 type AnthropicModelInfo struct {
 	ID          string `json:"id"`
 	DisplayName string `json:"display_name"`

@@ -283,11 +283,12 @@ jobs:
       - name: Run Unit & Guardrails Tests with Race Detector
         run: go test -race -count=1 -coverprofile=coverage.out ./internal/... ./pkg/... ./cmd/... ./tests/guardrails/...
 
-      - name: Enforce Go Coverage Floor (55.6%)
+      - name: Enforce Go Coverage Floor (64.0%)
         run: |
-          COVERAGE=$(go tool cover -func=coverage.out | awk '/^total:/ {gsub(/%/,"",$3); print $3}')
-          echo "Go coverage: ${COVERAGE}%"
-          awk -v c="$COVERAGE" 'BEGIN { if (c+0 < 55.6) { printf "coverage %.2f%% is below the 55.6%% floor\n", c; exit 1 } }'
+          awk 'NR==1 || !(/\.gen\.go:/ || /\.pb\.go:/ || /\/internal\/mcp\/spec\/v[0-9]/)' coverage.out > coverage.filtered.out
+          COVERAGE=$(go tool cover -func=coverage.filtered.out | awk '/^total:/ {gsub(/%/,"",$3); print $3}')
+          echo "Go coverage (handwritten): ${COVERAGE}%"
+          awk -v c="$COVERAGE" 'BEGIN { if (c+0 < 64.0) { printf "coverage %.2f%% is below the 64.0%% floor\n", c; exit 1 } }'
 
   e2e-live:
     name: Live Postgres & Redis E2E (Strict)

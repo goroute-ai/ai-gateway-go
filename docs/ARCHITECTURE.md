@@ -293,8 +293,8 @@ Executing `make specgen` generates the gateway types/interfaces from `docs/opena
 - `internal/openapi/gateway.gen.go` (generated with pinned `oapi-codegen` v2.8.0)
 
 Checked-in provider wire DTO packages:
-- `internal/openapi/providers/openai_types.gen.go`
-- `internal/openapi/providers/anthropic_types.gen.go`
+- `internal/openapi/providers/openai_types.go`
+- `internal/openapi/providers/anthropic_types.go`
 - `internal/openapi/providers/groq_types.gen.go`
 - `internal/openapi/providers/openrouter_types.gen.go`
 - `internal/openapi/providers/ollama_types.gen.go`
