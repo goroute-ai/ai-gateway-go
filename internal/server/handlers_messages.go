@@ -202,18 +202,18 @@ func (s *GatewayServer) handleAnthropicMessages(w http.ResponseWriter, r *http.R
 		return
 	}
 	quotaSettlement := &postDispatchSettlement{
-		idCtx:          idCtx,
-		reqID:          reqID,
-		traceID:        traceID,
-		endpoint:       r.URL.Path,
-		modality:       domain.ModalityChat,
-		requestedModel: origRequestedModel,
-		estTokens:      estTokens,
-		isStream:       false,
-		reqCtx:         r.Context(),
-		releaseQuota:   releaseQuota,
-		releaseUsage:   releaseUsage,
-		cancelQuota:    cancelQuota,
+		IDCtx:          idCtx,
+		ReqID:          reqID,
+		TraceID:        traceID,
+		Endpoint:       r.URL.Path,
+		Modality:       domain.ModalityChat,
+		RequestedModel: origRequestedModel,
+		EstTokens:      estTokens,
+		IsStream:       false,
+		ReqCtx:         r.Context(),
+		ReleaseQuota:   releaseQuota,
+		ReleaseUsage:   releaseUsage,
+		CancelQuota:    cancelQuota,
 	}
 	defer s.settleQuotaOnReturn(quotaSettlement)
 
@@ -225,12 +225,12 @@ func (s *GatewayServer) handleAnthropicMessages(w http.ResponseWriter, r *http.R
 			cachedResp := cacheLookup.Response
 			_, sanitizeErr := s.evaluateChatOutputGuardrails(r.Context(), w, prc, cachedResp, "messages")
 			if sanitizeErr != nil {
-				quotaSettlement.actualTokensReconciled = true
+				quotaSettlement.ActualTokensReconciled = true
 				releaseQuota(0, -2)
 				httpx.WriteAnthropicHTTPError(w, sanitizeErr)
 				return
 			}
-			quotaSettlement.actualTokensReconciled = true
+			quotaSettlement.ActualTokensReconciled = true
 			releaseQuota(0, -2)
 			s.collector.Record(observability.RequestObservation{
 				Provider:   string(cachedResp.Provider),
@@ -260,7 +260,7 @@ func (s *GatewayServer) handleAnthropicMessages(w http.ResponseWriter, r *http.R
 		w.Header().Set("X-Gateway-Cache", "MISS")
 	}
 
-	upstreamCtx := quotaSettlement.trackDispatch(r.Context())
+	upstreamCtx := quotaSettlement.TrackDispatch(r.Context())
 	runUpstream := func() (*domain.CanonicalChatResponse, *router.ExecutionMeta, error) {
 		return s.reliability.ExecuteChat(upstreamCtx, idCtx, &chatReq)
 	}
@@ -281,8 +281,8 @@ func (s *GatewayServer) handleAnthropicMessages(w http.ResponseWriter, r *http.R
 	} else {
 		resp, meta, err = runUpstream()
 	}
-	quotaSettlement.meta = meta
-	quotaSettlement.dispatchErr = err
+	quotaSettlement.Meta = meta
+	quotaSettlement.DispatchErr = err
 	if err != nil {
 		s.collector.Record(observability.RequestObservation{StatusCode: http.StatusBadGateway})
 		s.emitRoutingTelemetryAndDebugHeaders(w, r, meta)
@@ -292,7 +292,7 @@ func (s *GatewayServer) handleAnthropicMessages(w http.ResponseWriter, r *http.R
 
 	if coalesced && resp != nil {
 		_, sanitizeErr := s.evaluateChatOutputGuardrails(r.Context(), w, prc, resp, "messages")
-		quotaSettlement.actualTokensReconciled = true
+		quotaSettlement.ActualTokensReconciled = true
 		releaseQuota(0, -2)
 		if sanitizeErr != nil {
 			httpx.WriteAnthropicHTTPError(w, sanitizeErr)
@@ -337,14 +337,14 @@ func (s *GatewayServer) handleAnthropicMessages(w http.ResponseWriter, r *http.R
 
 	costMicros := finops.CalculateCostMicros(gm, resp.Usage)
 	extraAttempts := aggregateAdditionalBillableAttempts(meta)
-	totalCostMicros := costMicros + extraAttempts.costMicros
+	totalCostMicros := costMicros + extraAttempts.CostMicros
 	pricingStatus := domain.ResolvePricingStatus(gm)
 
-	quotaSettlement.actualTokensReconciled = true
+	quotaSettlement.ActualTokensReconciled = true
 	if releaseUsage != nil {
-		releaseUsage(resp.Usage.PromptTokens+extraAttempts.promptTokens, resp.Usage.CompletionTokens+extraAttempts.completionTokens, totalCostMicros)
+		releaseUsage(resp.Usage.PromptTokens+extraAttempts.PromptTokens, resp.Usage.CompletionTokens+extraAttempts.CompletionTokens, totalCostMicros)
 	} else {
-		releaseQuota(resp.Usage.TotalTokens+extraAttempts.totalTokens, -2)
+		releaseQuota(resp.Usage.TotalTokens+extraAttempts.TotalTokens, -2)
 	}
 	if _, sanitizeErr := s.evaluateChatOutputGuardrails(r.Context(), w, prc, resp, "messages"); sanitizeErr != nil {
 		httpx.WriteAnthropicHTTPError(w, sanitizeErr)
@@ -446,18 +446,18 @@ func (s *GatewayServer) streamAnthropicMessages(
 	traceID, reqID string,
 ) {
 	quotaSettlement := &postDispatchSettlement{
-		idCtx:          idCtx,
-		reqID:          reqID,
-		traceID:        traceID,
-		endpoint:       r.URL.Path,
-		modality:       domain.ModalityChat,
-		requestedModel: chatReq.Model,
-		estTokens:      estTokens,
-		isStream:       true,
-		reqCtx:         r.Context(),
-		releaseQuota:   releaseQuota,
-		releaseUsage:   releaseUsage,
-		cancelQuota:    cancelQuota,
+		IDCtx:          idCtx,
+		ReqID:          reqID,
+		TraceID:        traceID,
+		Endpoint:       r.URL.Path,
+		Modality:       domain.ModalityChat,
+		RequestedModel: chatReq.Model,
+		EstTokens:      estTokens,
+		IsStream:       true,
+		ReqCtx:         r.Context(),
+		ReleaseQuota:   releaseQuota,
+		ReleaseUsage:   releaseUsage,
+		CancelQuota:    cancelQuota,
 	}
 	defer s.settleQuotaOnReturn(quotaSettlement)
 
@@ -484,7 +484,7 @@ func (s *GatewayServer) streamAnthropicMessages(
 		httpx.WriteAnthropicHTTPError(w, accErr)
 		return
 	}
-	quotaSettlement.streamAccounting = accounting
+	quotaSettlement.StreamAccounting = accounting
 
 	startSSE := func() error {
 		if streamSession.SSEStarted() {
@@ -539,7 +539,7 @@ func (s *GatewayServer) streamAnthropicMessages(
 		if chunk == nil {
 			return nil
 		}
-		quotaSettlement.recordOutputChunk(chunk)
+		quotaSettlement.RecordOutputChunk(chunk)
 		c := cloneSingleStreamChunk(*chunk)
 		for i := range c.Choices {
 			ch := &c.Choices[i]
@@ -577,10 +577,10 @@ func (s *GatewayServer) streamAnthropicMessages(
 
 	streamStarted := time.Now()
 	upstreamCtx := attachStreamDroppedParamsObserver(r.Context(), w, streamSession.SSEStarted)
-	upstreamCtx = quotaSettlement.trackDispatch(upstreamCtx)
+	upstreamCtx = quotaSettlement.TrackDispatch(upstreamCtx)
 	usage, meta, err := s.reliability.ExecuteStream(upstreamCtx, idCtx, chatReq, onChunk, func(dep *domain.Deployment) {
 		winningDep = dep
-		quotaSettlement.selectedDep = dep
+		quotaSettlement.SelectedDep = dep
 		accounting.Select(dep)
 		setPreStreamSelectedHeaders(w, dep, streamSession.SSEStarted())
 	})
@@ -588,8 +588,8 @@ func (s *GatewayServer) streamAnthropicMessages(
 	if err == nil && flushErr != nil {
 		err = flushErr
 	}
-	quotaSettlement.meta = meta
-	quotaSettlement.dispatchErr = err
+	quotaSettlement.Meta = meta
+	quotaSettlement.DispatchErr = err
 	var streamTTFT time.Duration
 	if meta != nil && meta.TTFTMs > 0 {
 		streamTTFT = time.Duration(meta.TTFTMs) * time.Millisecond
@@ -685,18 +685,18 @@ func (s *GatewayServer) streamAnthropicMessages(
 	}
 	costMicros := finops.CalculateCostMicros(gm, finalUsage)
 	extraAttempts := aggregateAdditionalBillableAttempts(meta)
-	totalCostMicros := costMicros + extraAttempts.costMicros
+	totalCostMicros := costMicros + extraAttempts.CostMicros
 	settlement, settleErr := accounting.Finish(&finalUsage, meta, http.StatusOK, nil)
 	if settleErr != nil {
 		_, _ = fmt.Fprintf(w, "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"server_error\",\"message\":\"unable to persist request accounting\"}}\n\n")
 		flusher.Flush()
 		return
 	}
-	quotaSettlement.actualTokensReconciled = true
+	quotaSettlement.ActualTokensReconciled = true
 	if releaseUsage != nil {
-		releaseUsage(finalUsage.PromptTokens+extraAttempts.promptTokens, finalUsage.CompletionTokens+extraAttempts.completionTokens, totalCostMicros)
+		releaseUsage(finalUsage.PromptTokens+extraAttempts.PromptTokens, finalUsage.CompletionTokens+extraAttempts.CompletionTokens, totalCostMicros)
 	} else {
-		releaseQuota(totalTokens+extraAttempts.totalTokens, -2)
+		releaseQuota(totalTokens+extraAttempts.TotalTokens, -2)
 	}
 	logger.SetInferenceMeta(r.Context(), logger.InferenceMeta{
 		Model:            resolvedModel,

@@ -148,7 +148,7 @@ func (s *GatewayServer) handleImageGenerations(w http.ResponseWriter, r *http.Re
 		return
 	}
 	r = r.WithContext(quotaCtx)
-	releaseQuota, err := s.acquireModalityBudgetWithHeaders(w, r.Context(), idCtx, req.Model, estTokens, reqID, func(gm *domain.GlobalModel) (int64, bool) {
+	releaseQuota, err := s.acquireModalityBudgetWithHeaders(r.Context(), w, idCtx, req.Model, estTokens, reqID, func(gm *domain.GlobalModel) (int64, bool) {
 		return finops.EstimateImageCostUpperBound(gm, req.Quality, req.Size, req.N)
 	})
 	if err != nil {
@@ -357,7 +357,7 @@ func (s *GatewayServer) handleImageEdits(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	r = r.WithContext(quotaCtx)
-	releaseQuota, err := s.acquireModalityBudgetWithHeaders(w, r.Context(), idCtx, req.Model, estTokens, reqID, func(gm *domain.GlobalModel) (int64, bool) {
+	releaseQuota, err := s.acquireModalityBudgetWithHeaders(r.Context(), w, idCtx, req.Model, estTokens, reqID, func(gm *domain.GlobalModel) (int64, bool) {
 		return finops.EstimateImageCostUpperBound(gm, "standard", req.Size, req.N)
 	})
 	if err != nil {
@@ -511,7 +511,7 @@ func (s *GatewayServer) handleImageVariations(w http.ResponseWriter, r *http.Req
 		return
 	}
 	r = r.WithContext(quotaCtx)
-	releaseQuota, err := s.acquireModalityBudgetWithHeaders(w, r.Context(), idCtx, req.Model, estTokens, reqID, func(gm *domain.GlobalModel) (int64, bool) {
+	releaseQuota, err := s.acquireModalityBudgetWithHeaders(r.Context(), w, idCtx, req.Model, estTokens, reqID, func(gm *domain.GlobalModel) (int64, bool) {
 		return finops.EstimateImageCostUpperBound(gm, "standard", req.Size, req.N)
 	})
 	if err != nil {

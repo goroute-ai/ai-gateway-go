@@ -12,6 +12,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/google/uuid"
+	"github.com/goroute-ai/ai-gateway-go/internal/admission"
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/finops"
@@ -728,7 +729,7 @@ func (s *GatewayServer) executeRealtimeTurn(
 	if state := requestQuotaStateFromContext(ctx); state != nil {
 		turnState := *state
 		turnState.Tags = append([]string(nil), state.Tags...)
-		ctx = context.WithValue(ctx, requestQuotaStateContextKey{}, &turnState)
+		ctx = admission.WithRequestQuotaStateValue(ctx, &turnState)
 	}
 	if strings.TrimSpace(turnReqID) == "" {
 		turnReqID = "rt_" + strings.ReplaceAll(uuid.NewString(), "-", "")
@@ -748,15 +749,15 @@ func (s *GatewayServer) executeRealtimeTurn(
 	}
 
 	quotaSettlement := &postDispatchSettlement{
-		idCtx:          idCtx,
-		reqID:          turnReqID,
-		endpoint:       "/v1/realtime",
-		modality:       domain.ModalityRealtime,
-		requestedModel: requestedModel,
-		estTokens:      estTokens,
-		reqCtx:         ctx,
-		releaseUsage:   releaseTurnQuota,
-		cancelQuota:    cancelTurnQuota,
+		IDCtx:          idCtx,
+		ReqID:          turnReqID,
+		Endpoint:       "/v1/realtime",
+		Modality:       domain.ModalityRealtime,
+		RequestedModel: requestedModel,
+		EstTokens:      estTokens,
+		ReqCtx:         ctx,
+		ReleaseUsage:   releaseTurnQuota,
+		CancelQuota:    cancelTurnQuota,
 	}
 	defer s.settleQuotaOnReturn(quotaSettlement)
 
@@ -764,10 +765,10 @@ func (s *GatewayServer) executeRealtimeTurn(
 		onAdmitted()
 	}
 
-	upstreamCtx := quotaSettlement.trackDispatch(ctx)
+	upstreamCtx := quotaSettlement.TrackDispatch(ctx)
 	resp, meta, err := s.reliability.ExecuteChat(upstreamCtx, idCtx, chatReq)
-	quotaSettlement.meta = meta
-	quotaSettlement.dispatchErr = err
+	quotaSettlement.Meta = meta
+	quotaSettlement.DispatchErr = err
 	if err != nil {
 		return nil, err
 	}
@@ -795,7 +796,7 @@ func (s *GatewayServer) executeRealtimeTurn(
 	if actualInput+actualOutput <= 0 {
 		actualInput = estTokens
 	}
-	quotaSettlement.actualTokensReconciled = true
+	quotaSettlement.ActualTokensReconciled = true
 	if releaseTurnQuota != nil {
 		releaseTurnQuota(actualInput, actualOutput, turnCost)
 	}

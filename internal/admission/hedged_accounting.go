@@ -1,4 +1,4 @@
-package server
+package admission
 
 import (
 	"context"
@@ -13,25 +13,33 @@ import (
 )
 
 const (
-	errCodeSpendPersistenceUnavailable = "spend_persistence_unavailable"
-	errMsgSpendPersistenceUnavailable  = "unable to persist request accounting"
+	// ErrCodeSpendPersistenceUnavailable is returned when spend accounting persistence fails.
+	ErrCodeSpendPersistenceUnavailable = "spend_persistence_unavailable"
+	// ErrMsgSpendPersistenceUnavailable is the standard message for spend persistence failures.
+	ErrMsgSpendPersistenceUnavailable = "unable to persist request accounting"
 )
 
-type pricedBillableAttempt struct {
-	attempt    domain.BillableAttempt
-	costMicros int64
+// PricedBillableAttempt pairs an additional hedged/fallback attempt with its
+// integer micro-dollar cost.
+type PricedBillableAttempt struct {
+	Attempt    domain.BillableAttempt
+	CostMicros int64
 }
 
-type additionalBillableTotals struct {
-	promptTokens     int
-	completionTokens int
-	totalTokens      int
-	costMicros       int64
-	items            []pricedBillableAttempt
+// AdditionalBillableTotals aggregates token usage and integer micro-dollar cost
+// across all non-winning billable attempts recorded in ExecutionMeta.
+type AdditionalBillableTotals struct {
+	PromptTokens     int
+	CompletionTokens int
+	TotalTokens      int
+	CostMicros       int64
+	Items            []PricedBillableAttempt
 }
 
-func aggregateAdditionalBillableAttempts(meta *router.ExecutionMeta) additionalBillableTotals {
-	var out additionalBillableTotals
+// AggregateAdditionalBillableAttempts sums usage and integer micro-dollar costs
+// across all additional billable attempts using saturating micro-dollar addition.
+func AggregateAdditionalBillableAttempts(meta *router.ExecutionMeta) AdditionalBillableTotals {
+	var out AdditionalBillableTotals
 	if meta == nil || len(meta.AdditionalBillableAttempts) == 0 {
 		return out
 	}
@@ -39,25 +47,27 @@ func aggregateAdditionalBillableAttempts(meta *router.ExecutionMeta) additionalB
 		if !att.HasUsage() {
 			continue
 		}
-		u := att.Usage
+		u, _ := domain.SanitizeTokenUsage(&att.Usage)
 		if u.TotalTokens <= 0 {
 			u.TotalTokens = u.PromptTokens + u.CompletionTokens
 		}
 		att.Usage = u
-		cost := finops.CalculateCostMicros(att.GlobalModel, u)
-		out.promptTokens += u.PromptTokens
-		out.completionTokens += u.CompletionTokens
-		out.totalTokens += u.TotalTokens
-		out.costMicros += cost
-		out.items = append(out.items, pricedBillableAttempt{
-			attempt:    att,
-			costMicros: cost,
+		cost, _ := domain.SanitizeCostMicros(finops.CalculateCostMicros(att.GlobalModel, u))
+		out.PromptTokens += u.PromptTokens
+		out.CompletionTokens += u.CompletionTokens
+		out.TotalTokens += u.TotalTokens
+		out.CostMicros = domain.AddSafeMicroDollars(out.CostMicros, cost)
+		out.Items = append(out.Items, PricedBillableAttempt{
+			Attempt:    att,
+			CostMicros: cost,
 		})
 	}
 	return out
 }
 
-func buildBillableAttemptSpendEvent(
+// BuildBillableAttemptSpendEvent constructs a SpendEvent for a hedged or
+// fallback provider attempt using exact integer micro-dollars.
+func BuildBillableAttemptSpendEvent(
 	idCtx *domain.IdentityContext,
 	reqID, traceID, endpoint string,
 	modality domain.ModalityType,
@@ -115,16 +125,18 @@ func buildBillableAttemptSpendEvent(
 	return ev
 }
 
-func (s *GatewayServer) persistAdditionalBillableAttempts(
+// PersistAdditionalBillableAttempts records observability observations and
+// durable spend events for each additional billable attempt.
+func (s *Service) PersistAdditionalBillableAttempts(
 	ctx context.Context,
 	idCtx *domain.IdentityContext,
 	reqID, traceID, endpoint string,
 	modality domain.ModalityType,
 	requestedModel string,
 	isStream bool,
-	totals additionalBillableTotals,
+	totals AdditionalBillableTotals,
 ) error {
-	if len(totals.items) == 0 {
+	if s == nil || len(totals.Items) == 0 {
 		return nil
 	}
 	settleCtx := context.Background()
@@ -135,19 +147,19 @@ func (s *GatewayServer) persistAdditionalBillableAttempts(
 	defer cancel()
 
 	var firstErr error
-	for _, item := range totals.items {
-		ev := buildBillableAttemptSpendEvent(
+	for _, item := range totals.Items {
+		ev := BuildBillableAttemptSpendEvent(
 			idCtx, reqID, traceID, endpoint, modality, requestedModel, isStream,
-			item.attempt, item.costMicros,
+			item.Attempt, item.CostMicros,
 		)
 		if ctx != nil {
 			ev = s.enrichSpendEvent(ctx, ev)
 		}
-		if s.collector != nil {
-			s.collector.Record(observability.RequestObservation{
+		if s.deps.Collector != nil {
+			s.deps.Collector.Record(observability.RequestObservation{
 				Provider:         string(ev.Provider),
 				DeploymentID:     ev.DeploymentID,
-				DeploymentName:   item.attempt.DeploymentName,
+				DeploymentName:   item.Attempt.DeploymentName,
 				Model:            ev.ResolvedModel,
 				StatusCode:       ev.StatusCode,
 				LatencyMs:        ev.LatencyMs,
@@ -156,8 +168,8 @@ func (s *GatewayServer) persistAdditionalBillableAttempts(
 				CostMicros:       ev.CostMicros,
 			})
 		}
-		if s.spendWorker != nil {
-			if err := s.spendWorker.Record(settleCtx, ev); err != nil && firstErr == nil {
+		if s.deps.SpendWorker != nil {
+			if err := s.deps.SpendWorker.Record(settleCtx, ev); err != nil && firstErr == nil {
 				firstErr = err
 			}
 		}
@@ -165,16 +177,18 @@ func (s *GatewayServer) persistAdditionalBillableAttempts(
 	return firstErr
 }
 
-func (s *GatewayServer) recordLateHedgeUsage(ctx context.Context, ev router.LateHedgeUsageEvent) {
+// RecordLateHedgeUsage persists spend and telemetry for a losing hedged request
+// that finished after the winning response was already returned.
+func (s *Service) RecordLateHedgeUsage(ctx context.Context, ev router.LateHedgeUsageEvent) {
 	if s == nil || !ev.Attempt.HasUsage() {
 		return
 	}
-	u := ev.Attempt.Usage
+	u, _ := domain.SanitizeTokenUsage(&ev.Attempt.Usage)
 	if u.TotalTokens <= 0 {
 		u.TotalTokens = u.PromptTokens + u.CompletionTokens
 	}
 	ev.Attempt.Usage = u
-	costMicros := finops.CalculateCostMicros(ev.Attempt.GlobalModel, u)
+	costMicros, _ := domain.SanitizeCostMicros(finops.CalculateCostMicros(ev.Attempt.GlobalModel, u))
 
 	settleCtx := context.Background()
 	if ctx != nil {
@@ -183,7 +197,7 @@ func (s *GatewayServer) recordLateHedgeUsage(ctx context.Context, ev router.Late
 	settleCtx, cancel := context.WithTimeout(settleCtx, 2*time.Second)
 	defer cancel()
 
-	spendEv := buildBillableAttemptSpendEvent(
+	spendEv := BuildBillableAttemptSpendEvent(
 		ev.Identity,
 		ev.RequestID,
 		"",
@@ -197,8 +211,8 @@ func (s *GatewayServer) recordLateHedgeUsage(ctx context.Context, ev router.Late
 	if ctx != nil {
 		spendEv = s.enrichSpendEvent(ctx, spendEv)
 	}
-	if s.collector != nil {
-		s.collector.Record(observability.RequestObservation{
+	if s.deps.Collector != nil {
+		s.deps.Collector.Record(observability.RequestObservation{
 			Provider:         string(spendEv.Provider),
 			DeploymentID:     spendEv.DeploymentID,
 			DeploymentName:   ev.Attempt.DeploymentName,
@@ -210,7 +224,7 @@ func (s *GatewayServer) recordLateHedgeUsage(ctx context.Context, ev router.Late
 			CostMicros:       spendEv.CostMicros,
 		})
 	}
-	if s.spendWorker != nil {
-		_ = s.spendWorker.Record(settleCtx, spendEv)
+	if s.deps.SpendWorker != nil {
+		_ = s.deps.SpendWorker.Record(settleCtx, spendEv)
 	}
 }

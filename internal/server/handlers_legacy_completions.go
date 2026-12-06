@@ -121,17 +121,17 @@ func (s *GatewayServer) handleLegacyCompletions(w http.ResponseWriter, r *http.R
 	}
 
 	quotaSettlement := &postDispatchSettlement{
-		idCtx:          idCtx,
-		reqID:          reqID,
-		traceID:        traceID,
-		endpoint:       r.URL.Path,
-		modality:       domain.ModalityCompletion,
-		requestedModel: origRequestedModel,
-		estTokens:      estTokens,
-		reqCtx:         r.Context(),
-		releaseQuota:   releaseQuota,
-		releaseUsage:   releaseUsage,
-		cancelQuota:    cancelQuota,
+		IDCtx:          idCtx,
+		ReqID:          reqID,
+		TraceID:        traceID,
+		Endpoint:       r.URL.Path,
+		Modality:       domain.ModalityCompletion,
+		RequestedModel: origRequestedModel,
+		EstTokens:      estTokens,
+		ReqCtx:         r.Context(),
+		ReleaseQuota:   releaseQuota,
+		ReleaseUsage:   releaseUsage,
+		CancelQuota:    cancelQuota,
 	}
 	defer s.settleQuotaOnReturn(quotaSettlement)
 
@@ -152,13 +152,13 @@ func (s *GatewayServer) handleLegacyCompletions(w http.ResponseWriter, r *http.R
 					var sanitizeErr error
 					cachedResp.Choices[i].Text, sanitizeErr = s.sanitizeGuardrailText(r.Context(), idCtx.OrgID, cachedResp.Choices[i].Text)
 					if sanitizeErr != nil {
-						quotaSettlement.actualTokensReconciled = true
+						quotaSettlement.ActualTokensReconciled = true
 						releaseUsage(0, 0, -2)
 						httpx.WriteHTTPError(w, sanitizeErr)
 						return
 					}
 				}
-				quotaSettlement.actualTokensReconciled = true
+				quotaSettlement.ActualTokensReconciled = true
 				releaseUsage(0, 0, -2)
 				s.collector.Record(observability.RequestObservation{
 					Provider:   string(cachedResp.Provider),
@@ -189,7 +189,7 @@ func (s *GatewayServer) handleLegacyCompletions(w http.ResponseWriter, r *http.R
 		w.Header().Set("X-Gateway-Cache", "MISS")
 	}
 
-	upstreamCtx := quotaSettlement.trackDispatch(r.Context())
+	upstreamCtx := quotaSettlement.TrackDispatch(r.Context())
 	runUpstream := func() (*domain.CanonicalCompletionResponse, *router.ExecutionMeta, error) {
 		return s.reliability.ExecuteCompletion(upstreamCtx, idCtx, &req)
 	}
@@ -210,8 +210,8 @@ func (s *GatewayServer) handleLegacyCompletions(w http.ResponseWriter, r *http.R
 	} else {
 		resp, meta, err = runUpstream()
 	}
-	quotaSettlement.meta = meta
-	quotaSettlement.dispatchErr = err
+	quotaSettlement.Meta = meta
+	quotaSettlement.DispatchErr = err
 	if err != nil {
 		s.collector.Record(observability.RequestObservation{
 			StatusCode: http.StatusBadGateway,
@@ -225,13 +225,13 @@ func (s *GatewayServer) handleLegacyCompletions(w http.ResponseWriter, r *http.R
 			var sanitizeErr error
 			resp.Choices[i].Text, sanitizeErr = s.sanitizeGuardrailText(r.Context(), idCtx.OrgID, resp.Choices[i].Text)
 			if sanitizeErr != nil {
-				quotaSettlement.actualTokensReconciled = true
+				quotaSettlement.ActualTokensReconciled = true
 				releaseUsage(0, 0, -2)
 				httpx.WriteHTTPError(w, sanitizeErr)
 				return
 			}
 		}
-		quotaSettlement.actualTokensReconciled = true
+		quotaSettlement.ActualTokensReconciled = true
 		releaseUsage(0, 0, -2)
 		s.collector.Record(observability.RequestObservation{
 			Provider:   string(resp.Provider),
@@ -278,7 +278,7 @@ func (s *GatewayServer) handleLegacyCompletions(w http.ResponseWriter, r *http.R
 	}
 
 	costMicros := finops.CalculateCostMicros(gm, resp.Usage)
-	quotaSettlement.actualTokensReconciled = true
+	quotaSettlement.ActualTokensReconciled = true
 	releaseUsage(resp.Usage.PromptTokens, resp.Usage.CompletionTokens, costMicros)
 	pricingStatus := domain.ResolvePricingStatus(gm)
 
@@ -369,17 +369,17 @@ func (s *GatewayServer) handleLegacyCompletionsStream(
 	cancelQuota func(),
 ) {
 	quotaSettlement := &postDispatchSettlement{
-		idCtx:          idCtx,
-		reqID:          reqID,
-		traceID:        traceID,
-		endpoint:       r.URL.Path,
-		modality:       domain.ModalityCompletion,
-		requestedModel: req.Model,
-		estTokens:      estTokens,
-		isStream:       true,
-		reqCtx:         r.Context(),
-		releaseUsage:   releaseUsage,
-		cancelQuota:    cancelQuota,
+		IDCtx:          idCtx,
+		ReqID:          reqID,
+		TraceID:        traceID,
+		Endpoint:       r.URL.Path,
+		Modality:       domain.ModalityCompletion,
+		RequestedModel: req.Model,
+		EstTokens:      estTokens,
+		IsStream:       true,
+		ReqCtx:         r.Context(),
+		ReleaseUsage:   releaseUsage,
+		CancelQuota:    cancelQuota,
 	}
 	defer s.settleQuotaOnReturn(quotaSettlement)
 
@@ -390,37 +390,37 @@ func (s *GatewayServer) handleLegacyCompletionsStream(
 	})
 	streamSession, policyErr := s.newStreamGuardrailSession(r.Context(), prc)
 	if policyErr != nil {
-		quotaSettlement.dispatchErr = policyErr
+		quotaSettlement.DispatchErr = policyErr
 		httpx.WriteHTTPError(w, policyErr)
 		return
 	}
 	defer streamSession.Close()
 	sseWriter, err := sse.NewWriter(w)
 	if err != nil {
-		quotaSettlement.dispatchErr = err
+		quotaSettlement.DispatchErr = err
 		httpx.WriteHTTPError(w, err)
 		return
 	}
 	accounting, accErr := s.requireStreamAccounting(r.Context(), idCtx, reqID, r.URL.Path, req.Model, estTokens)
 	if accErr != nil {
-		quotaSettlement.dispatchErr = accErr
+		quotaSettlement.DispatchErr = accErr
 		httpx.WriteHTTPError(w, accErr)
 		return
 	}
-	quotaSettlement.streamAccounting = accounting
+	quotaSettlement.StreamAccounting = accounting
 
 	streamStarted := time.Now()
 	onSelected := func(dep *domain.Deployment) {
-		quotaSettlement.selectedDep = dep
+		quotaSettlement.SelectedDep = dep
 		accounting.Select(dep)
 		setPreStreamSelectedHeaders(w, dep, sseWriter.Started())
 	}
 	upstreamCtx := attachStreamDroppedParamsObserver(r.Context(), w, sseWriter.Started)
 	upstreamCtx = s.attachStreamRouteMetaObserver(upstreamCtx, w, r, sseWriter.Started)
-	upstreamCtx = quotaSettlement.trackDispatch(upstreamCtx)
+	upstreamCtx = quotaSettlement.TrackDispatch(upstreamCtx)
 	ch, meta, err := s.reliability.ExecuteCompletionStreamWithCallback(upstreamCtx, idCtx, req, onSelected)
-	quotaSettlement.meta = meta
-	quotaSettlement.dispatchErr = err
+	quotaSettlement.Meta = meta
+	quotaSettlement.DispatchErr = err
 	s.emitRoutingTelemetryAndDebugHeaders(w, r, meta)
 	if err != nil {
 		s.writeLegacyStreamExecError(w, req.Model, streamStarted, meta, err, sseWriter)
@@ -435,7 +435,7 @@ func (s *GatewayServer) handleLegacyCompletionsStream(
 			writeErr = chunk.Err
 			break
 		}
-		quotaSettlement.recordOutputChunk(&chunk)
+		quotaSettlement.RecordOutputChunk(&chunk)
 		if chunk.Usage != nil {
 			u := *chunk.Usage
 			usage = &u
@@ -454,7 +454,7 @@ func (s *GatewayServer) handleLegacyCompletionsStream(
 		}
 	}
 	if writeErr != nil {
-		quotaSettlement.dispatchErr = writeErr
+		quotaSettlement.DispatchErr = writeErr
 		s.collector.RecordStream(time.Since(streamStarted), 0, true)
 		writeLegacyStreamTransportError(w, sseWriter, writeErr)
 		return
@@ -472,13 +472,13 @@ func (s *GatewayServer) handleLegacyCompletionsStream(
 		if errOut == nil {
 			errOut = guardrailStreamBlockedError()
 		}
-		quotaSettlement.dispatchErr = errOut
+		quotaSettlement.DispatchErr = errOut
 		s.writeLegacyStreamGuardrailBlock(req.Model, streamStarted, meta, errOut, guardrailRedacted, sseWriter)
 		return
 	}
 	if len(flushDeltas) > 0 {
 		if flushWriteErr := writeStreamFlushDeltas(sseWriter, streamSession, "cmpl-"+reqID, "text_completion", time.Now().Unix(), req.Model, "", flushDeltas); flushWriteErr != nil {
-			quotaSettlement.dispatchErr = flushWriteErr
+			quotaSettlement.DispatchErr = flushWriteErr
 			_ = sseWriter.WriteError(flushWriteErr)
 			return
 		}
@@ -652,7 +652,7 @@ func (s *GatewayServer) finalizeLegacyStreamSuccess(
 		totalTok = usage.TotalTokens
 	}
 	if totalTok == 0 {
-		usageVal = quotaSettlement.effectivePartialUsage()
+		usageVal = quotaSettlement.EffectivePartialUsage()
 		if usageVal.TotalTokens == 0 {
 			usageVal.PromptTokens = estTokens
 			usageVal.TotalTokens = estTokens
@@ -662,7 +662,7 @@ func (s *GatewayServer) finalizeLegacyStreamSuccess(
 
 	snap := extractLegacyStreamMeta(req.Model, meta)
 	costMicros := finops.CalculateCostMicros(snap.gm, usageVal)
-	settlement, settleErr := quotaSettlement.streamAccounting.Finish(&usageVal, meta, http.StatusOK, nil)
+	settlement, settleErr := quotaSettlement.StreamAccounting.Finish(&usageVal, meta, http.StatusOK, nil)
 	if settleErr != nil {
 		_ = sseWriter.WriteError(&domain.GatewayError{
 			StatusCode: http.StatusServiceUnavailable,
@@ -672,8 +672,8 @@ func (s *GatewayServer) finalizeLegacyStreamSuccess(
 		})
 		return
 	}
-	quotaSettlement.actualTokensReconciled = true
-	quotaSettlement.releaseUsage(usageVal.PromptTokens, usageVal.CompletionTokens, costMicros)
+	quotaSettlement.ActualTokensReconciled = true
+	quotaSettlement.ReleaseUsage(usageVal.PromptTokens, usageVal.CompletionTokens, costMicros)
 
 	var streamTTFT time.Duration
 	if snap.ttftMs > 0 {

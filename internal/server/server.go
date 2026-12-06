@@ -26,6 +26,7 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/adapter/ollama"
 	"github.com/goroute-ai/ai-gateway-go/internal/adapter/openai"
 	"github.com/goroute-ai/ai-gateway-go/internal/adapter/openrouter"
+	"github.com/goroute-ai/ai-gateway-go/internal/admission"
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
 	"github.com/goroute-ai/ai-gateway-go/internal/auth/upstream"
 	"github.com/goroute-ai/ai-gateway-go/internal/batches"
@@ -94,8 +95,8 @@ type GatewayServer struct {
 	telemetry             *observability.TelemetryRuntime
 	outboundMetrics       *network.HTTPClientMetrics
 	budgetStats           *budgetLookupStats
-	aliasBudgetMu         sync.RWMutex
-	aliasBudgetCache      map[string]aliasBudgetCacheEntry
+	admissionOnce         sync.Once
+	admissionSvc          *admission.Service
 	tracer                trace.Tracer
 	healthMon             *health.Monitor
 	validator             *validation.Validator
@@ -477,6 +478,8 @@ func New(cfg *config.Config, repo storage.Repository, redisFabric *storage.Redis
 	s.kekCoordinator = kekCoord
 	s.filesSvc = s.newFilesService()
 	s.batchesSvc = s.newBatchesService()
+	s.admissionSvc = s.newAdmissionService()
+	s.admissionOnce.Do(func() {})
 	routingDeps.relMgr.SetDeploymentSlotTTL(cfg.RateLimit.ConcurrencyTTLSec)
 	routingDeps.relMgr.SetFallbackQuotaChecker(s.checkFallbackModelQuota)
 	routingDeps.relMgr.SetLateHedgeUsageRecorder(s.recordLateHedgeUsage)
@@ -882,10 +885,10 @@ func registerObservabilityProviders(
 		CacheTelemetry: cacheTelemetryFn,
 		BudgetStats: func() observability.BudgetMetricsSnapshot {
 			snap := observability.BudgetMetricsSnapshot{
-				IndexedLookups:   uint64ToInt64(budgetStats.indexedLookups.Load()),
-				CatalogScans:     uint64ToInt64(budgetStats.catalogScans.Load()),
-				BudgetedChecks:   uint64ToInt64(budgetStats.budgetedChecks.Load()),
-				PricingSummaries: uint64ToInt64(budgetStats.pricingSummaries.Load()),
+				IndexedLookups:   uint64ToInt64(budgetStats.IndexedLookups.Load()),
+				CatalogScans:     uint64ToInt64(budgetStats.CatalogScans.Load()),
+				BudgetedChecks:   uint64ToInt64(budgetStats.BudgetedChecks.Load()),
+				PricingSummaries: uint64ToInt64(budgetStats.PricingSummaries.Load()),
 			}
 			if caps.GlobalModelCatalogSize != nil {
 				snap.CatalogSize = int64(caps.GlobalModelCatalogSize.GlobalModelCatalogSize())

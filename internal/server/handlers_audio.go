@@ -135,7 +135,7 @@ func (s *GatewayServer) processAudioSTT(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	r = r.WithContext(quotaCtx)
-	releaseQuota, err := s.acquireModalityBudgetWithHeaders(w, r.Context(), idCtx, model, estTokens, reqID, func(gm *domain.GlobalModel) (int64, bool) {
+	releaseQuota, err := s.acquireModalityBudgetWithHeaders(r.Context(), w, idCtx, model, estTokens, reqID, func(gm *domain.GlobalModel) (int64, bool) {
 		return finops.EstimateAudioSTTCostUpperBound(gm, header.Size)
 	})
 	if err != nil {
@@ -380,7 +380,7 @@ func (s *GatewayServer) handleAudioSpeech(w http.ResponseWriter, r *http.Request
 	r = r.WithContext(quotaCtx)
 	// TTS quota follows the target model's text token profile.
 	estTokens := ratelimit.EstimateTextTokens(raw.Input, ratelimit.ResolveTokenizerProfile(raw.Model))
-	releaseQuota, err := s.acquireModalityBudgetWithHeaders(w, r.Context(), idCtx, raw.Model, estTokens, reqID, func(gm *domain.GlobalModel) (int64, bool) {
+	releaseQuota, err := s.acquireModalityBudgetWithHeaders(r.Context(), w, idCtx, raw.Model, estTokens, reqID, func(gm *domain.GlobalModel) (int64, bool) {
 		return finops.EstimateAudioTTSCostUpperBound(gm, len([]rune(raw.Input)))
 	})
 	if err != nil {

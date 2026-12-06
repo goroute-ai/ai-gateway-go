@@ -78,7 +78,7 @@ func (s *GatewayServer) acquireA2AQuota(
 		return r, nil, false
 	}
 	r = r.WithContext(qCtx)
-	releaseQuota, rlMeta, throttled, qErr := s.ProtocolAdmission().acquireQuotaInternal(
+	releaseQuota, rlMeta, throttled, qErr := s.ProtocolAdmission().AcquireQuotaForHTTP(
 		r.Context(),
 		idCtx,
 		a2a.AdmissionRequest{

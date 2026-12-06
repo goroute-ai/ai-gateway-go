@@ -108,7 +108,7 @@ func (s *GatewayServer) handleModerations(w http.ResponseWriter, r *http.Request
 		return
 	}
 	r = r.WithContext(quotaCtx)
-	releaseQuota, err := s.acquireModalityBudgetWithHeaders(w, r.Context(), idCtx, model, estTokens, reqID, func(gm *domain.GlobalModel) (int64, bool) {
+	releaseQuota, err := s.acquireModalityBudgetWithHeaders(r.Context(), w, idCtx, model, estTokens, reqID, func(gm *domain.GlobalModel) (int64, bool) {
 		return finops.EstimateModerationCostUpperBound(gm, estTokens)
 	})
 	if err != nil {

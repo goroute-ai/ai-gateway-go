@@ -49,7 +49,7 @@ func TestBudgetAliasUsesCachedPricingSummaryAndRefreshes(t *testing.T) {
 			t.Fatalf("alias quote %d: %v", i+1, err)
 		}
 	}
-	if got := stats.catalogScans.Load(); got != 1 {
+	if got := stats.CatalogScans.Load(); got != 1 {
 		t.Fatalf("catalog summary scans = %d, want 1 across repeated alias requests", got)
 	}
 
@@ -59,7 +59,7 @@ func TestBudgetAliasUsesCachedPricingSummaryAndRefreshes(t *testing.T) {
 	if _, err := s.tokenBudgetUpperBound(context.Background(), "", "auto", 100, 100); err != nil {
 		t.Fatalf("alias quote after pricing update: %v", err)
 	}
-	if got := stats.catalogScans.Load(); got != 2 {
+	if got := stats.CatalogScans.Load(); got != 2 {
 		t.Fatalf("catalog summary scans after pricing update = %d, want 2", got)
 	}
 }
@@ -77,7 +77,7 @@ func TestUnverifiedBudgetLookupDoesNotRescanCatalog(t *testing.T) {
 	if !errors.Is(err, errBudgetPricingUnverified) {
 		t.Fatalf("unpriced model error = %v, want unverified pricing", err)
 	}
-	if got := stats.catalogScans.Load(); got != 0 {
+	if got := stats.CatalogScans.Load(); got != 0 {
 		t.Fatalf("unverified model lookup performed %d catalog scans, want 0", got)
 	}
 }
@@ -329,7 +329,7 @@ func TestReservationLeaseRenewerInvokesAndStopsCleanly(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	stats := &budgetLookupStats{leaseRenewInterval: 15 * time.Millisecond}
+	stats := &budgetLookupStats{LeaseRenewInterval: 15 * time.Millisecond}
 	s := &GatewayServer{
 		repo:        repo,
 		limiter:     ratelimit.NewLimiter(redisFabric, 60, 300),
@@ -356,12 +356,12 @@ func TestReservationLeaseRenewerInvokesAndStopsCleanly(t *testing.T) {
 
 	deadline := time.Now().Add(time.Second)
 	for time.Now().Before(deadline) {
-		if stats.leaseRenewals.Load() >= 2 {
+		if stats.LeaseRenewals.Load() >= 2 {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if got := stats.leaseRenewals.Load(); got < 2 {
+	if got := stats.LeaseRenewals.Load(); got < 2 {
 		t.Fatalf("expected at least 2 lease renewals, got %d", got)
 	}
 
@@ -375,9 +375,9 @@ func TestReservationLeaseRenewerInvokesAndStopsCleanly(t *testing.T) {
 
 	// Releasing must stop the background renewer cleanly and clear the reservation.
 	release(-1, -1)
-	countAfterStop := stats.leaseRenewals.Load()
+	countAfterStop := stats.LeaseRenewals.Load()
 	time.Sleep(60 * time.Millisecond)
-	if got := stats.leaseRenewals.Load(); got != countAfterStop {
+	if got := stats.LeaseRenewals.Load(); got != countAfterStop {
 		t.Fatalf("lease renewals continued after stop: before=%d after=%d", countAfterStop, got)
 	}
 	if members, _ := mr.ZMembers(resKey); len(members) != 0 {
@@ -803,7 +803,7 @@ func TestHybridAdmissionRollbackAndDescriptorLeaseRenewerAndHardCap(t *testing.T
 		t.Fatal(err)
 	}
 
-	stats := &budgetLookupStats{leaseRenewInterval: 15 * time.Millisecond}
+	stats := &budgetLookupStats{LeaseRenewInterval: 15 * time.Millisecond}
 	s := &GatewayServer{
 		repo:        repo,
 		limiter:     ratelimit.NewLimiter(redisFabric, 60, 300),
@@ -849,16 +849,16 @@ func TestHybridAdmissionRollbackAndDescriptorLeaseRenewerAndHardCap(t *testing.T
 	if err != nil {
 		t.Fatalf("acquireQuotaWithThrottle(desc-lease): %v", err)
 	}
-	beforeRenewals := stats.leaseRenewals.Load()
+	beforeRenewals := stats.LeaseRenewals.Load()
 	deadline := time.Now().Add(time.Second)
 	for time.Now().Before(deadline) {
-		if stats.leaseRenewals.Load() >= beforeRenewals+2 {
+		if stats.LeaseRenewals.Load() >= beforeRenewals+2 {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if stats.leaseRenewals.Load() < beforeRenewals+2 {
-		t.Fatalf("expected descriptor reservation lease renewals, got delta=%d", stats.leaseRenewals.Load()-beforeRenewals)
+	if stats.LeaseRenewals.Load() < beforeRenewals+2 {
+		t.Fatalf("expected descriptor reservation lease renewals, got delta=%d", stats.LeaseRenewals.Load()-beforeRenewals)
 	}
 	relLease.Cancel()
 

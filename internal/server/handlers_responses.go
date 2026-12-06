@@ -65,18 +65,18 @@ func (s *GatewayServer) handleResponses(w http.ResponseWriter, r *http.Request) 
 	applyBudgetPolicyHeaders(w, origRequestedModel, acq)
 
 	quotaSettlement := &postDispatchSettlement{
-		idCtx:          idCtx,
-		reqID:          respReqID,
-		traceID:        observability.TraceFromContext(r.Context()).TraceID,
-		endpoint:       "/v1/responses",
-		modality:       domain.ModalityResponse,
-		requestedModel: origRequestedModel,
-		estTokens:      estInputTokens,
-		isStream:       req.Stream,
-		reqCtx:         r.Context(),
-		releaseQuota:   acq.ReleaseQuota,
-		releaseUsage:   acq.ReleaseUsage,
-		cancelQuota:    acq.CancelQuota,
+		IDCtx:          idCtx,
+		ReqID:          respReqID,
+		TraceID:        observability.TraceFromContext(r.Context()).TraceID,
+		Endpoint:       "/v1/responses",
+		Modality:       domain.ModalityResponse,
+		RequestedModel: origRequestedModel,
+		EstTokens:      estInputTokens,
+		IsStream:       req.Stream,
+		ReqCtx:         r.Context(),
+		ReleaseQuota:   acq.ReleaseQuota,
+		ReleaseUsage:   acq.ReleaseUsage,
+		CancelQuota:    acq.CancelQuota,
 	}
 	defer s.settleQuotaOnReturn(quotaSettlement)
 
@@ -216,13 +216,13 @@ func (s *GatewayServer) handleResponsesSync(
 			cachedResp := cacheLookup.Response
 			_, sanitizeErr := s.evaluateChatOutputGuardrails(r.Context(), w, prc, cachedResp, "responses")
 			if sanitizeErr != nil {
-				quotaSettlement.actualTokensReconciled = true
-				quotaSettlement.releaseQuota(0, -2)
+				quotaSettlement.ActualTokensReconciled = true
+				quotaSettlement.ReleaseQuota(0, -2)
 				httpx.WriteHTTPError(w, sanitizeErr)
 				return
 			}
-			quotaSettlement.actualTokensReconciled = true
-			quotaSettlement.releaseQuota(0, -2)
+			quotaSettlement.ActualTokensReconciled = true
+			quotaSettlement.ReleaseQuota(0, -2)
 			s.collector.Record(observability.RequestObservation{
 				Provider:   string(cachedResp.Provider),
 				Model:      cachedResp.Model,
@@ -242,7 +242,7 @@ func (s *GatewayServer) handleResponsesSync(
 			w.Header().Set("X-Gateway-Cost-Micros", "0")
 			setCacheHitHeaders(w, cacheLookup.CacheType, cacheLookup.Similarity)
 			w.Header().Set("Content-Type", "application/json")
-			if !s.recordCacheHitSpendAudit(w, r, idCtx, "/v1/responses", domain.ModalityResponse, quotaSettlement.requestedModel, quotaSettlement.reqID, quotaSettlement.traceID, cachedResp.Provider, cachedResp.Model, cachedResp.Usage) {
+			if !s.recordCacheHitSpendAudit(w, r, idCtx, "/v1/responses", domain.ModalityResponse, quotaSettlement.RequestedModel, quotaSettlement.ReqID, quotaSettlement.TraceID, cachedResp.Provider, cachedResp.Model, cachedResp.Usage) {
 				return
 			}
 			_ = json.NewEncoder(w).Encode(buildResponsesOutput(cachedResp))
@@ -251,7 +251,7 @@ func (s *GatewayServer) handleResponsesSync(
 		w.Header().Set("X-Gateway-Cache", "MISS")
 	}
 
-	upstreamCtx := quotaSettlement.trackDispatch(r.Context())
+	upstreamCtx := quotaSettlement.TrackDispatch(r.Context())
 	runUpstream := func() (*domain.CanonicalChatResponse, *router.ExecutionMeta, error) {
 		return s.reliability.ExecuteChat(upstreamCtx, idCtx, chatReq)
 	}
@@ -273,8 +273,8 @@ func (s *GatewayServer) handleResponsesSync(
 	} else {
 		resp, meta, err = runUpstream()
 	}
-	quotaSettlement.meta = meta
-	quotaSettlement.dispatchErr = err
+	quotaSettlement.Meta = meta
+	quotaSettlement.DispatchErr = err
 	if err != nil {
 		s.emitRoutingTelemetryAndDebugHeaders(w, r, meta)
 		httpx.WriteHTTPError(w, err)
@@ -284,8 +284,8 @@ func (s *GatewayServer) handleResponsesSync(
 	if coalesced && resp != nil {
 		// Followers settle as $0 cache hits after their own auth/RBAC/quota admission.
 		_, sanitizeErr := s.evaluateChatOutputGuardrails(r.Context(), w, prc, resp, "responses")
-		quotaSettlement.actualTokensReconciled = true
-		quotaSettlement.releaseQuota(0, -2)
+		quotaSettlement.ActualTokensReconciled = true
+		quotaSettlement.ReleaseQuota(0, -2)
 		if sanitizeErr != nil {
 			httpx.WriteHTTPError(w, sanitizeErr)
 			return
@@ -309,7 +309,7 @@ func (s *GatewayServer) handleResponsesSync(
 		w.Header().Set("X-Gateway-Cost-Micros", "0")
 		setCacheHitHeaders(w, cache.CacheHitTypeExact, 0)
 		w.Header().Set("Content-Type", "application/json")
-		if !s.recordCacheHitSpendAudit(w, r, idCtx, "/v1/responses", domain.ModalityResponse, quotaSettlement.requestedModel, quotaSettlement.reqID, quotaSettlement.traceID, resp.Provider, resp.Model, resp.Usage) {
+		if !s.recordCacheHitSpendAudit(w, r, idCtx, "/v1/responses", domain.ModalityResponse, quotaSettlement.RequestedModel, quotaSettlement.ReqID, quotaSettlement.TraceID, resp.Provider, resp.Model, resp.Usage) {
 			return
 		}
 		_ = json.NewEncoder(w).Encode(buildResponsesOutput(resp))
@@ -328,13 +328,13 @@ func (s *GatewayServer) handleResponsesSync(
 	}
 	costMicros := finops.CalculateCostMicros(gm, resp.Usage)
 	extraAttempts := aggregateAdditionalBillableAttempts(meta)
-	totalCostMicros := costMicros + extraAttempts.costMicros
+	totalCostMicros := costMicros + extraAttempts.CostMicros
 
-	quotaSettlement.actualTokensReconciled = true
-	if quotaSettlement.releaseUsage != nil {
-		quotaSettlement.releaseUsage(resp.Usage.PromptTokens+extraAttempts.promptTokens, resp.Usage.CompletionTokens+extraAttempts.completionTokens, totalCostMicros)
+	quotaSettlement.ActualTokensReconciled = true
+	if quotaSettlement.ReleaseUsage != nil {
+		quotaSettlement.ReleaseUsage(resp.Usage.PromptTokens+extraAttempts.PromptTokens, resp.Usage.CompletionTokens+extraAttempts.CompletionTokens, totalCostMicros)
 	} else {
-		quotaSettlement.releaseQuota(resp.Usage.TotalTokens+extraAttempts.totalTokens, -2)
+		quotaSettlement.ReleaseQuota(resp.Usage.TotalTokens+extraAttempts.TotalTokens, -2)
 	}
 	if _, sanitizeErr := s.evaluateChatOutputGuardrails(r.Context(), w, prc, resp, "responses"); sanitizeErr != nil {
 		httpx.WriteHTTPError(w, sanitizeErr)
@@ -360,7 +360,7 @@ func (s *GatewayServer) handleResponsesSync(
 	}
 	pricingStatus := domain.ResolvePricingStatus(gm)
 	if !s.persistSpendEvent(w, r, domain.SpendEvent{
-		RequestID:               quotaSettlement.reqID,
+		RequestID:               quotaSettlement.ReqID,
 		SessionID:               respID,
 		OrgID:                   idCtx.OrgID,
 		TeamID:                  idCtx.TeamID,
@@ -382,7 +382,7 @@ func (s *GatewayServer) handleResponsesSync(
 	}) {
 		return
 	}
-	if err := s.persistAdditionalBillableAttempts(r.Context(), idCtx, quotaSettlement.reqID, "", "/v1/responses", domain.ModalityResponse, req.Model, false, extraAttempts); err != nil {
+	if err := s.persistAdditionalBillableAttempts(r.Context(), idCtx, quotaSettlement.ReqID, "", "/v1/responses", domain.ModalityResponse, req.Model, false, extraAttempts); err != nil {
 		httpx.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusServiceUnavailable, Type: domain.ErrorTypeServer, Code: errCodeSpendPersistenceUnavailable, Message: errMsgSpendPersistenceUnavailable})
 		return
 	}
@@ -434,12 +434,12 @@ func (s *GatewayServer) handleResponsesStream(
 	defer streamSession.Close()
 
 	respID := "resp_" + uuid.NewString()
-	accounting, accErr := s.requireStreamAccounting(r.Context(), idCtx, quotaSettlement.reqID, "/v1/responses", req.Model, estInputTokens)
+	accounting, accErr := s.requireStreamAccounting(r.Context(), idCtx, quotaSettlement.ReqID, "/v1/responses", req.Model, estInputTokens)
 	if accErr != nil {
 		httpx.WriteHTTPError(w, accErr)
 		return
 	}
-	quotaSettlement.streamAccounting = accounting
+	quotaSettlement.StreamAccounting = accounting
 	msgID := "msg_" + uuid.NewString()
 	now := time.Now().Unix()
 
@@ -623,7 +623,7 @@ func (s *GatewayServer) handleResponsesStream(
 		if chunk == nil {
 			return nil
 		}
-		quotaSettlement.recordOutputChunk(chunk)
+		quotaSettlement.RecordOutputChunk(chunk)
 		if len(chunk.Choices) == 0 {
 			return nil
 		}
@@ -697,21 +697,21 @@ func (s *GatewayServer) handleResponsesStream(
 	}
 
 	onSelected := func(dep *domain.Deployment) {
-		quotaSettlement.selectedDep = dep
+		quotaSettlement.SelectedDep = dep
 		accounting.Select(dep)
 		setPreStreamSelectedHeaders(w, dep, streamSession.SSEStarted())
 	}
 
 	streamStarted := time.Now()
 	upstreamCtx := attachStreamDroppedParamsObserver(r.Context(), w, streamSession.SSEStarted)
-	upstreamCtx = quotaSettlement.trackDispatch(upstreamCtx)
+	upstreamCtx = quotaSettlement.TrackDispatch(upstreamCtx)
 	usage, meta, err := s.reliability.ExecuteStream(upstreamCtx, idCtx, chatReq, onChunk, onSelected)
 	flushDeltas, flushErr := streamSession.FlushAll(r.Context(), err)
 	if err == nil && flushErr != nil {
 		err = flushErr
 	}
-	quotaSettlement.meta = meta
-	quotaSettlement.dispatchErr = err
+	quotaSettlement.Meta = meta
+	quotaSettlement.DispatchErr = err
 	var streamTTFT time.Duration
 	if meta != nil && meta.TTFTMs > 0 {
 		streamTTFT = time.Duration(meta.TTFTMs) * time.Millisecond
@@ -797,7 +797,7 @@ func (s *GatewayServer) handleResponsesStream(
 	}
 	costMicros := finops.CalculateCostMicros(gm, streamUsage)
 	extraAttempts := aggregateAdditionalBillableAttempts(meta)
-	totalCostMicros := costMicros + extraAttempts.costMicros
+	totalCostMicros := costMicros + extraAttempts.CostMicros
 	settlement, settleErr := accounting.Finish(&streamUsage, meta, http.StatusOK, nil)
 	if settleErr != nil {
 		failure := map[string]any{"error": map[string]any{"code": errCodeSpendPersistenceUnavailable, "message": errMsgSpendPersistenceUnavailable}}
@@ -806,11 +806,11 @@ func (s *GatewayServer) handleResponsesStream(
 		flusher.Flush()
 		return
 	}
-	quotaSettlement.actualTokensReconciled = true
-	if quotaSettlement.releaseUsage != nil {
-		quotaSettlement.releaseUsage(streamUsage.PromptTokens+extraAttempts.promptTokens, streamUsage.CompletionTokens+extraAttempts.completionTokens, totalCostMicros)
+	quotaSettlement.ActualTokensReconciled = true
+	if quotaSettlement.ReleaseUsage != nil {
+		quotaSettlement.ReleaseUsage(streamUsage.PromptTokens+extraAttempts.PromptTokens, streamUsage.CompletionTokens+extraAttempts.CompletionTokens, totalCostMicros)
 	} else {
-		quotaSettlement.releaseQuota(streamUsage.TotalTokens+extraAttempts.totalTokens, -2)
+		quotaSettlement.ReleaseQuota(streamUsage.TotalTokens+extraAttempts.TotalTokens, -2)
 	}
 	if s.affinityStore != nil && respID != "" && depID != "" {
 		s.affinityStore.PinAsync(idCtx.OrgID, router.ResponseAffinityKey(idCtx.OrgID, respID), depID, s.affinityStore.DefaultTTL())
@@ -829,7 +829,7 @@ func (s *GatewayServer) handleResponsesStream(
 	}
 	if s.spendWorker != nil {
 		settleEvent := s.enrichSpendEvent(r.Context(), domain.SpendEvent{
-			RequestID:               quotaSettlement.reqID,
+			RequestID:               quotaSettlement.ReqID,
 			SessionID:               respID,
 			OrgID:                   idCtx.OrgID,
 			TeamID:                  idCtx.TeamID,
@@ -859,7 +859,7 @@ func (s *GatewayServer) handleResponsesStream(
 			return
 		}
 	}
-	_ = s.persistAdditionalBillableAttempts(r.Context(), idCtx, quotaSettlement.reqID, "", "/v1/responses", domain.ModalityResponse, req.Model, true, extraAttempts)
+	_ = s.persistAdditionalBillableAttempts(r.Context(), idCtx, quotaSettlement.ReqID, "", "/v1/responses", domain.ModalityResponse, req.Model, true, extraAttempts)
 
 	if !msgStarted && len(toolOrder) == 0 {
 		if err := ensureMessageStarted(); err != nil {
