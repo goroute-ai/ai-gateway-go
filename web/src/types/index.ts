@@ -1,3 +1,11 @@
+import type { components, paths } from './openapi.gen';
+
+export type OpenAPIPaths = paths;
+export type OpenAPISchemas = components['schemas'];
+export type GatewayErrorEnvelope = OpenAPISchemas['GatewayErrorEnvelope'];
+export type OpenAPITokenUsage = OpenAPISchemas['TokenUsage'];
+export type KEKRotationSummary = OpenAPISchemas['KEKRotationSummary'];
+
 export type ProviderType =
   | 'openai'
   | 'anthropic'
@@ -9,9 +17,11 @@ export type ProviderType =
 
 export type BudgetResetPeriod = 'daily' | 'monthly' | 'never';
 
-export type KeyType = 'default' | 'llm_api' | 'management' | 'read_only' | 'service_account';
+export type KeyType = NonNullable<OpenAPISchemas['AdminVirtualKey']['key_type']>;
 
-export type SelfServeBudgetPolicy = 'disabled' | 'lower_only' | 'ceiling';
+export type SelfServeBudgetPolicy = NonNullable<
+  OpenAPISchemas['AdminOrganization']['self_serve_budget_policy']
+>;
 
 export type OperatorRole = 'platform_admin' | 'org_admin' | 'org_viewer' | 'team_admin' | 'developer';
 
@@ -41,14 +51,7 @@ export interface AuthMeResponse {
   user?: User;
 }
 
-export type Role =
-  | 'platform_admin'
-  | 'org_admin'
-  | 'org_viewer'
-  | 'team_admin'
-  | 'developer'
-  | 'service_account'
-  | 'viewer';
+export type Role = OpenAPISchemas['AdminVirtualKey']['role'];
 
 export interface Organization {
   id: string;
@@ -891,3 +894,33 @@ export interface BudgetWindowLimit {
   created_at: string;
   updated_at: string;
 }
+
+// Compile-time OpenAPI contract assertions: every shared property between UI DTOs and
+// generated `docs/openapi/gateway.openapi.yaml` schemas must stay mutually compatible.
+type _SharedValueCompatible<A, B> = NonNullable<A> extends NonNullable<B>
+  ? true
+  : NonNullable<B> extends NonNullable<A>
+    ? true
+    : false;
+
+type _AssertContractFields<Local, Schema> = {
+  [K in keyof Local & keyof Schema]: _SharedValueCompatible<Local[K], Schema[K]>;
+};
+
+type _RequireAllTrue<T extends Record<string, true>> = T;
+
+export type _OpenAPIContractChecks = [
+  _RequireAllTrue<_AssertContractFields<Organization, OpenAPISchemas['AdminOrganization']>>,
+  _RequireAllTrue<_AssertContractFields<Team, OpenAPISchemas['AdminTeam']>>,
+  _RequireAllTrue<_AssertContractFields<Project, OpenAPISchemas['AdminProject']>>,
+  _RequireAllTrue<_AssertContractFields<User, OpenAPISchemas['AdminUser']>>,
+  _RequireAllTrue<_AssertContractFields<VirtualKey, OpenAPISchemas['AdminVirtualKey']>>,
+  _RequireAllTrue<_AssertContractFields<ProviderCredential, OpenAPISchemas['AdminProviderCredential']>>,
+  _RequireAllTrue<_AssertContractFields<AccessGroupRule, OpenAPISchemas['AdminAccessGroupRule']>>,
+  _RequireAllTrue<_AssertContractFields<JWTKeyMapping, OpenAPISchemas['AdminJWTKeyMapping']>>,
+  _RequireAllTrue<_AssertContractFields<OrgProviderSubscription, OpenAPISchemas['OrgProviderSubscription']>>,
+  _RequireAllTrue<_AssertContractFields<OrgModelPolicy, OpenAPISchemas['OrgModelPolicy']>>,
+  _RequireAllTrue<_AssertContractFields<QuotaPolicy, OpenAPISchemas['AdminQuotaPolicy']>>,
+  _RequireAllTrue<_AssertContractFields<BudgetWindowLimit, OpenAPISchemas['AdminBudgetWindowLimit']>>,
+  _RequireAllTrue<_AssertContractFields<OperatorContext, OpenAPISchemas['OperatorProfile']>>,
+];

@@ -8,6 +8,7 @@
   },
   "scripts": {
     "dev": "vite",
+    "gen:types": "openapi-typescript ../docs/openapi/gateway.openapi.yaml -o src/types/openapi.gen.ts",
     "typecheck": "tsc --noEmit",
     "build": "tsc && vite build",
     "test": "vitest run",
@@ -30,6 +31,7 @@
     "@vitejs/plugin-react": "^4.3.4",
     "autoprefixer": "^10.4.20",
     "jsdom": "^25.0.1",
+    "openapi-typescript": "7.13.0",
     "postcss": "^8.4.49",
     "tailwindcss": "^3.4.16",
     "typescript": "^5.7.2",

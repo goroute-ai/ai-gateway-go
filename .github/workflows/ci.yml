@@ -70,7 +70,7 @@ jobs:
                 go.mod|go.sum|*.go|migrations/*|internal/ratelimit/scripts/*.lua|internal/mcp/spec/schemas/*|internal/guardrails/toxicity_packs/*.json|internal/modelcatalog/catalog.json.gz|internal/modelcatalog/verified_overrides.json|docs/openapi/*|docs/specs/*|.golangci.yml|.golangci.tier-a.yml) GO=true ;;
               esac
               case "${file}" in
-                web/*|internal/ui/*|.nvmrc) WEB=true ;;
+                web/*|internal/ui/*|docs/openapi/gateway.openapi.yaml|.nvmrc) WEB=true ;;
               esac
               case "${file}" in
                 web/*|internal/ui/*|internal/server/*|tests/ui-e2e/*|.nvmrc) UI=true ;;
@@ -379,6 +379,12 @@ jobs:
       - name: Install UI Dependencies
         working-directory: web
         run: npm ci
+
+      - name: Verify OpenAPI TypeScript Types Freshness
+        working-directory: web
+        run: |
+          npm run gen:types
+          git diff --exit-code -- src/types/openapi.gen.ts
 
       - name: Typecheck UI (tsc --noEmit)
         working-directory: web
