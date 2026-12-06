@@ -12,6 +12,30 @@ import (
 	openapi_types "github.com/oapi-codegen/runtime/types"
 )
 
+// Defines values for AdminA2AAgentCreateRequestTaskVisibilityMode.
+const (
+	AdminA2AAgentCreateRequestTaskVisibilityModeKeyStrict  AdminA2AAgentCreateRequestTaskVisibilityMode = "key_strict"
+	AdminA2AAgentCreateRequestTaskVisibilityModeOrgAdmin   AdminA2AAgentCreateRequestTaskVisibilityMode = "org_admin"
+	AdminA2AAgentCreateRequestTaskVisibilityModeTeam       AdminA2AAgentCreateRequestTaskVisibilityMode = "team"
+	AdminA2AAgentCreateRequestTaskVisibilityModeUserStrict AdminA2AAgentCreateRequestTaskVisibilityMode = "user_strict"
+)
+
+// Valid indicates whether the value is a known member of the AdminA2AAgentCreateRequestTaskVisibilityMode enum.
+func (e AdminA2AAgentCreateRequestTaskVisibilityMode) Valid() bool {
+	switch e {
+	case AdminA2AAgentCreateRequestTaskVisibilityModeKeyStrict:
+		return true
+	case AdminA2AAgentCreateRequestTaskVisibilityModeOrgAdmin:
+		return true
+	case AdminA2AAgentCreateRequestTaskVisibilityModeTeam:
+		return true
+	case AdminA2AAgentCreateRequestTaskVisibilityModeUserStrict:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AdminAccessGroupRuleOperator.
 const (
 	AdminAccessGroupRuleOperatorContains AdminAccessGroupRuleOperator = "contains"
@@ -255,6 +279,27 @@ func (e AdminDeploymentPatchRequestStatus) Valid() bool {
 	}
 }
 
+// Defines values for AdminDeploymentRequestStatus.
+const (
+	AdminDeploymentRequestStatusActive   AdminDeploymentRequestStatus = "active"
+	AdminDeploymentRequestStatusCooldown AdminDeploymentRequestStatus = "cooldown"
+	AdminDeploymentRequestStatusDisabled AdminDeploymentRequestStatus = "disabled"
+)
+
+// Valid indicates whether the value is a known member of the AdminDeploymentRequestStatus enum.
+func (e AdminDeploymentRequestStatus) Valid() bool {
+	switch e {
+	case AdminDeploymentRequestStatusActive:
+		return true
+	case AdminDeploymentRequestStatusCooldown:
+		return true
+	case AdminDeploymentRequestStatusDisabled:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AdminEndUserBudgetResetPeriod.
 const (
 	AdminEndUserBudgetResetPeriodDaily   AdminEndUserBudgetResetPeriod = "daily"
@@ -324,51 +369,24 @@ func (e AdminMCPServerCreateRequestProtocolVersion) Valid() bool {
 	}
 }
 
-// Defines values for AdminMCPServerCreateRequestTransport.
-const (
-	AdminMCPServerCreateRequestTransportHttpSse2024    AdminMCPServerCreateRequestTransport = "http_sse_2024"
-	AdminMCPServerCreateRequestTransportOpenapi        AdminMCPServerCreateRequestTransport = "openapi"
-	AdminMCPServerCreateRequestTransportSse            AdminMCPServerCreateRequestTransport = "sse"
-	AdminMCPServerCreateRequestTransportStdio          AdminMCPServerCreateRequestTransport = "stdio"
-	AdminMCPServerCreateRequestTransportStreamableHttp AdminMCPServerCreateRequestTransport = "streamable_http"
-)
-
-// Valid indicates whether the value is a known member of the AdminMCPServerCreateRequestTransport enum.
-func (e AdminMCPServerCreateRequestTransport) Valid() bool {
-	switch e {
-	case AdminMCPServerCreateRequestTransportHttpSse2024:
-		return true
-	case AdminMCPServerCreateRequestTransportOpenapi:
-		return true
-	case AdminMCPServerCreateRequestTransportSse:
-		return true
-	case AdminMCPServerCreateRequestTransportStdio:
-		return true
-	case AdminMCPServerCreateRequestTransportStreamableHttp:
-		return true
-	default:
-		return false
-	}
-}
-
 // Defines values for AdminMCPServerCreateRequestTransportType.
 const (
-	AdminMCPServerCreateRequestTransportTypeHttpSse2024    AdminMCPServerCreateRequestTransportType = "http_sse_2024"
-	AdminMCPServerCreateRequestTransportTypeOpenapi        AdminMCPServerCreateRequestTransportType = "openapi"
-	AdminMCPServerCreateRequestTransportTypeStdio          AdminMCPServerCreateRequestTransportType = "stdio"
-	AdminMCPServerCreateRequestTransportTypeStreamableHttp AdminMCPServerCreateRequestTransportType = "streamable_http"
+	HttpSse2024    AdminMCPServerCreateRequestTransportType = "http_sse_2024"
+	Openapi        AdminMCPServerCreateRequestTransportType = "openapi"
+	Stdio          AdminMCPServerCreateRequestTransportType = "stdio"
+	StreamableHttp AdminMCPServerCreateRequestTransportType = "streamable_http"
 )
 
 // Valid indicates whether the value is a known member of the AdminMCPServerCreateRequestTransportType enum.
 func (e AdminMCPServerCreateRequestTransportType) Valid() bool {
 	switch e {
-	case AdminMCPServerCreateRequestTransportTypeHttpSse2024:
+	case HttpSse2024:
 		return true
-	case AdminMCPServerCreateRequestTransportTypeOpenapi:
+	case Openapi:
 		return true
-	case AdminMCPServerCreateRequestTransportTypeStdio:
+	case Stdio:
 		return true
-	case AdminMCPServerCreateRequestTransportTypeStreamableHttp:
+	case StreamableHttp:
 		return true
 	default:
 		return false
@@ -831,6 +849,39 @@ func (e AdminUserRole) Valid() bool {
 	}
 }
 
+// Defines values for AdminUserRequestRole.
+const (
+	AdminUserRequestRoleDeveloper      AdminUserRequestRole = "developer"
+	AdminUserRequestRoleOrgAdmin       AdminUserRequestRole = "org_admin"
+	AdminUserRequestRoleOrgViewer      AdminUserRequestRole = "org_viewer"
+	AdminUserRequestRolePlatformAdmin  AdminUserRequestRole = "platform_admin"
+	AdminUserRequestRoleServiceAccount AdminUserRequestRole = "service_account"
+	AdminUserRequestRoleTeamAdmin      AdminUserRequestRole = "team_admin"
+	AdminUserRequestRoleViewer         AdminUserRequestRole = "viewer"
+)
+
+// Valid indicates whether the value is a known member of the AdminUserRequestRole enum.
+func (e AdminUserRequestRole) Valid() bool {
+	switch e {
+	case AdminUserRequestRoleDeveloper:
+		return true
+	case AdminUserRequestRoleOrgAdmin:
+		return true
+	case AdminUserRequestRoleOrgViewer:
+		return true
+	case AdminUserRequestRolePlatformAdmin:
+		return true
+	case AdminUserRequestRoleServiceAccount:
+		return true
+	case AdminUserRequestRoleTeamAdmin:
+		return true
+	case AdminUserRequestRoleViewer:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AdminVirtualKeyKeyType.
 const (
 	AdminVirtualKeyKeyTypeDefault        AdminVirtualKeyKeyType = "default"
@@ -885,6 +936,66 @@ func (e AdminVirtualKeyRole) Valid() bool {
 	case AdminVirtualKeyRoleTeamAdmin:
 		return true
 	case AdminVirtualKeyRoleViewer:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AdminVirtualKeyRequestKeyType.
+const (
+	AdminVirtualKeyRequestKeyTypeDefault        AdminVirtualKeyRequestKeyType = "default"
+	AdminVirtualKeyRequestKeyTypeLlmApi         AdminVirtualKeyRequestKeyType = "llm_api"
+	AdminVirtualKeyRequestKeyTypeManagement     AdminVirtualKeyRequestKeyType = "management"
+	AdminVirtualKeyRequestKeyTypeReadOnly       AdminVirtualKeyRequestKeyType = "read_only"
+	AdminVirtualKeyRequestKeyTypeServiceAccount AdminVirtualKeyRequestKeyType = "service_account"
+)
+
+// Valid indicates whether the value is a known member of the AdminVirtualKeyRequestKeyType enum.
+func (e AdminVirtualKeyRequestKeyType) Valid() bool {
+	switch e {
+	case AdminVirtualKeyRequestKeyTypeDefault:
+		return true
+	case AdminVirtualKeyRequestKeyTypeLlmApi:
+		return true
+	case AdminVirtualKeyRequestKeyTypeManagement:
+		return true
+	case AdminVirtualKeyRequestKeyTypeReadOnly:
+		return true
+	case AdminVirtualKeyRequestKeyTypeServiceAccount:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AdminVirtualKeyRequestRole.
+const (
+	AdminVirtualKeyRequestRoleDeveloper      AdminVirtualKeyRequestRole = "developer"
+	AdminVirtualKeyRequestRoleOrgAdmin       AdminVirtualKeyRequestRole = "org_admin"
+	AdminVirtualKeyRequestRoleOrgViewer      AdminVirtualKeyRequestRole = "org_viewer"
+	AdminVirtualKeyRequestRolePlatformAdmin  AdminVirtualKeyRequestRole = "platform_admin"
+	AdminVirtualKeyRequestRoleServiceAccount AdminVirtualKeyRequestRole = "service_account"
+	AdminVirtualKeyRequestRoleTeamAdmin      AdminVirtualKeyRequestRole = "team_admin"
+	AdminVirtualKeyRequestRoleViewer         AdminVirtualKeyRequestRole = "viewer"
+)
+
+// Valid indicates whether the value is a known member of the AdminVirtualKeyRequestRole enum.
+func (e AdminVirtualKeyRequestRole) Valid() bool {
+	switch e {
+	case AdminVirtualKeyRequestRoleDeveloper:
+		return true
+	case AdminVirtualKeyRequestRoleOrgAdmin:
+		return true
+	case AdminVirtualKeyRequestRoleOrgViewer:
+		return true
+	case AdminVirtualKeyRequestRolePlatformAdmin:
+		return true
+	case AdminVirtualKeyRequestRoleServiceAccount:
+		return true
+	case AdminVirtualKeyRequestRoleTeamAdmin:
+		return true
+	case AdminVirtualKeyRequestRoleViewer:
 		return true
 	default:
 		return false
@@ -1856,14 +1967,22 @@ func (e CreateSelfServiceKeyJSONBodyKeyType) Valid() bool {
 
 // AdminA2AAgentCreateRequest defines model for AdminA2AAgentCreateRequest.
 type AdminA2AAgentCreateRequest struct {
-	AuthToken *string `json:"auth_token,omitempty"`
-	AuthType  *string `json:"auth_type,omitempty"`
-	CardUrl   string  `json:"card_url"`
-	IsActive  *bool   `json:"is_active,omitempty"`
-	Name      string  `json:"name"`
-	OrgId     *string `json:"org_id,omitempty"`
-	Slug      string  `json:"slug"`
+	AgentCardJson       *string                                       `json:"agent_card_json,omitempty"`
+	AgentCardUrl        *string                                       `json:"agent_card_url,omitempty"`
+	AuthSecret          *string                                       `json:"auth_secret,omitempty"`
+	AuthType            *string                                       `json:"auth_type,omitempty"`
+	EndpointUrl         string                                        `json:"endpoint_url"`
+	IsPublic            *bool                                         `json:"is_public,omitempty"`
+	MaxTaskBudgetMicros *int64                                        `json:"max_task_budget_micros,omitempty"`
+	MaxTaskIterations   *int                                          `json:"max_task_iterations,omitempty"`
+	Name                string                                        `json:"name"`
+	OrgId               *string                                       `json:"org_id,omitempty"`
+	Slug                string                                        `json:"slug"`
+	TaskVisibilityMode  *AdminA2AAgentCreateRequestTaskVisibilityMode `json:"task_visibility_mode,omitempty"`
 }
+
+// AdminA2AAgentCreateRequestTaskVisibilityMode defines model for AdminA2AAgentCreateRequest.TaskVisibilityMode.
+type AdminA2AAgentCreateRequestTaskVisibilityMode string
 
 // AdminA2AKillSwitchRequest defines model for AdminA2AKillSwitchRequest.
 type AdminA2AKillSwitchRequest struct {
@@ -2063,6 +2182,31 @@ type AdminDeploymentPatchRequestBudgetResetPeriod string
 // AdminDeploymentPatchRequestStatus defines model for AdminDeploymentPatchRequest.Status.
 type AdminDeploymentPatchRequestStatus string
 
+// AdminDeploymentRequest defines model for AdminDeploymentRequest.
+type AdminDeploymentRequest struct {
+	BudgetResetPeriod   *string                       `json:"budget_reset_period,omitempty"`
+	CredentialId        *string                       `json:"credential_id,omitempty"`
+	DeploymentName      *string                       `json:"deployment_name,omitempty"`
+	GlobalModelId       string                        `json:"global_model_id"`
+	Id                  *string                       `json:"id,omitempty"`
+	ItpmCapacity        *int                          `json:"itpm_capacity,omitempty"`
+	MaxBudgetMicros     *int64                        `json:"max_budget_micros,omitempty"`
+	MaxParallelRequests *int                          `json:"max_parallel_requests,omitempty"`
+	ModelGroupId        string                        `json:"model_group_id"`
+	OtpmCapacity        *int                          `json:"otpm_capacity,omitempty"`
+	Priority            *int                          `json:"priority,omitempty"`
+	Region              *string                       `json:"region,omitempty"`
+	RpmCapacity         *int                          `json:"rpm_capacity,omitempty"`
+	Status              *AdminDeploymentRequestStatus `json:"status,omitempty"`
+	Tags                *[]string                     `json:"tags,omitempty"`
+	TimeoutMs           *int                          `json:"timeout_ms,omitempty"`
+	TpmCapacity         *int                          `json:"tpm_capacity,omitempty"`
+	Weight              *int                          `json:"weight,omitempty"`
+}
+
+// AdminDeploymentRequestStatus defines model for AdminDeploymentRequest.Status.
+type AdminDeploymentRequestStatus string
+
 // AdminEndUser defines model for AdminEndUser.
 type AdminEndUser struct {
 	Alias             *string                        `json:"alias,omitempty"`
@@ -2135,27 +2279,24 @@ type AdminJWTKeyMappingCreateRequest struct {
 // AdminMCPServerCreateRequest defines model for AdminMCPServerCreateRequest.
 type AdminMCPServerCreateRequest struct {
 	AllowedClientHeaders *[]string                                   `json:"allowed_client_headers,omitempty"`
-	Args                 *[]string                                   `json:"args,omitempty"`
-	AuthToken            *string                                     `json:"auth_token,omitempty"`
+	AuthSecret           *string                                     `json:"auth_secret,omitempty"`
 	AuthType             *string                                     `json:"auth_type,omitempty"`
-	Command              *string                                     `json:"command,omitempty"`
-	EndpointUrl          *string                                     `json:"endpoint_url,omitempty"`
-	Env                  *map[string]string                          `json:"env,omitempty"`
-	Headers              *map[string]string                          `json:"headers,omitempty"`
+	EndpointUrl          string                                      `json:"endpoint_url"`
 	Name                 string                                      `json:"name"`
+	Oauth2ClientId       *string                                     `json:"oauth2_client_id,omitempty"`
+	Oauth2Endpoint       *string                                     `json:"oauth2_endpoint,omitempty"`
+	Oauth2Scopes         *[]string                                   `json:"oauth2_scopes,omitempty"`
 	OrgId                *string                                     `json:"org_id,omitempty"`
+	PinnedToolHash       *string                                     `json:"pinned_tool_hash,omitempty"`
 	ProtocolVersion      *AdminMCPServerCreateRequestProtocolVersion `json:"protocol_version,omitempty"`
+	RpmLimit             *int                                        `json:"rpm_limit,omitempty"`
 	Slug                 string                                      `json:"slug"`
 	StaticHeaders        *map[string]string                          `json:"static_headers,omitempty"`
-	Transport            *AdminMCPServerCreateRequestTransport       `json:"transport,omitempty"`
 	TransportType        *AdminMCPServerCreateRequestTransportType   `json:"transport_type,omitempty"`
 }
 
 // AdminMCPServerCreateRequestProtocolVersion defines model for AdminMCPServerCreateRequest.ProtocolVersion.
 type AdminMCPServerCreateRequestProtocolVersion string
-
-// AdminMCPServerCreateRequestTransport defines model for AdminMCPServerCreateRequest.Transport.
-type AdminMCPServerCreateRequestTransport string
 
 // AdminMCPServerCreateRequestTransportType defines model for AdminMCPServerCreateRequest.TransportType.
 type AdminMCPServerCreateRequestTransportType string
@@ -2629,6 +2770,30 @@ type AdminTeamMembershipUpsertRequest struct {
 // AdminTeamMembershipUpsertRequestRole defines model for AdminTeamMembershipUpsertRequest.Role.
 type AdminTeamMembershipUpsertRequestRole string
 
+// AdminTeamRequest defines model for AdminTeamRequest.
+type AdminTeamRequest struct {
+	AllowedA2aAgents            *[]string `json:"allowed_a2a_agents,omitempty"`
+	AllowedClientApps           *[]string `json:"allowed_client_apps,omitempty"`
+	AllowedDeployments          *[]string `json:"allowed_deployments,omitempty"`
+	AllowedMcpServers           *[]string `json:"allowed_mcp_servers,omitempty"`
+	AllowedMcpTools             *[]string `json:"allowed_mcp_tools,omitempty"`
+	AllowedMcpToolsets          *[]string `json:"allowed_mcp_toolsets,omitempty"`
+	AllowedModels               *[]string `json:"allowed_models,omitempty"`
+	AllowedRoutingTags          *[]string `json:"allowed_routing_tags,omitempty"`
+	BudgetResetPeriod           *string   `json:"budget_reset_period,omitempty"`
+	EnforceGuaranteedThroughput *bool     `json:"enforce_guaranteed_throughput,omitempty"`
+	Id                          *string   `json:"id,omitempty"`
+	IsActive                    *bool     `json:"is_active,omitempty"`
+	MaxBudgetMicros             *int64    `json:"max_budget_micros,omitempty"`
+	MaxConcurrentRequests       *int      `json:"max_concurrent_requests,omitempty"`
+	Name                        *string   `json:"name,omitempty"`
+	OrgId                       *string   `json:"org_id,omitempty"`
+	RpmLimit                    *int      `json:"rpm_limit,omitempty"`
+	SoftBudgetMicros            *int64    `json:"soft_budget_micros,omitempty"`
+	ThrottleOnBudgetExceeded    *bool     `json:"throttle_on_budget_exceeded,omitempty"`
+	TpmLimit                    *int      `json:"tpm_limit,omitempty"`
+}
+
 // AdminTempBudgetBoostRequest defines model for AdminTempBudgetBoostRequest.
 type AdminTempBudgetBoostRequest struct {
 	ExpiresAt                *time.Time `json:"expires_at,omitempty"`
@@ -2672,6 +2837,27 @@ type AdminUser struct {
 
 // AdminUserRole defines model for AdminUser.Role.
 type AdminUserRole string
+
+// AdminUserRequest defines model for AdminUserRequest.
+type AdminUserRequest struct {
+	BudgetResetPeriod        *string               `json:"budget_reset_period,omitempty"`
+	Email                    *string               `json:"email,omitempty"`
+	Id                       *string               `json:"id,omitempty"`
+	IsActive                 *bool                 `json:"is_active,omitempty"`
+	MaxBudgetMicros          *int64                `json:"max_budget_micros,omitempty"`
+	MaxConcurrentRequests    *int                  `json:"max_concurrent_requests,omitempty"`
+	Name                     *string               `json:"name,omitempty"`
+	OrgId                    *string               `json:"org_id,omitempty"`
+	Role                     *AdminUserRequestRole `json:"role,omitempty"`
+	RpmLimit                 *int                  `json:"rpm_limit,omitempty"`
+	SoftBudgetMicros         *int64                `json:"soft_budget_micros,omitempty"`
+	TeamId                   *string               `json:"team_id,omitempty"`
+	ThrottleOnBudgetExceeded *bool                 `json:"throttle_on_budget_exceeded,omitempty"`
+	TpmLimit                 *int                  `json:"tpm_limit,omitempty"`
+}
+
+// AdminUserRequestRole defines model for AdminUserRequest.Role.
+type AdminUserRequestRole string
 
 // AdminVirtualKey defines model for AdminVirtualKey.
 type AdminVirtualKey struct {
@@ -2737,6 +2923,40 @@ type AdminVirtualKeyKeyType string
 
 // AdminVirtualKeyRole defines model for AdminVirtualKey.Role.
 type AdminVirtualKeyRole string
+
+// AdminVirtualKeyRequest defines model for AdminVirtualKeyRequest.
+type AdminVirtualKeyRequest struct {
+	AllowedA2aAgents         *[]string                      `json:"allowed_a2a_agents,omitempty"`
+	AllowedClientApps        *[]string                      `json:"allowed_client_apps,omitempty"`
+	AllowedDeployments       *[]string                      `json:"allowed_deployments,omitempty"`
+	AllowedEndpoints         *[]string                      `json:"allowed_endpoints,omitempty"`
+	AllowedMcpServers        *[]string                      `json:"allowed_mcp_servers,omitempty"`
+	AllowedMcpTools          *[]string                      `json:"allowed_mcp_tools,omitempty"`
+	AllowedMcpToolsets       *[]string                      `json:"allowed_mcp_toolsets,omitempty"`
+	AllowedModels            *[]string                      `json:"allowed_models,omitempty"`
+	BudgetResetPeriod        *string                        `json:"budget_reset_period,omitempty"`
+	Id                       *string                        `json:"id,omitempty"`
+	IsActive                 *bool                          `json:"is_active,omitempty"`
+	KeyType                  *AdminVirtualKeyRequestKeyType `json:"key_type,omitempty"`
+	MaxBudgetMicros          *int64                         `json:"max_budget_micros,omitempty"`
+	MaxConcurrentRequests    *int                           `json:"max_concurrent_requests,omitempty"`
+	Name                     *string                        `json:"name,omitempty"`
+	OrgId                    *string                        `json:"org_id,omitempty"`
+	ProjectId                *string                        `json:"project_id,omitempty"`
+	Role                     *AdminVirtualKeyRequestRole    `json:"role,omitempty"`
+	RpmLimit                 *int                           `json:"rpm_limit,omitempty"`
+	SoftBudgetMicros         *int64                         `json:"soft_budget_micros,omitempty"`
+	TeamId                   *string                        `json:"team_id,omitempty"`
+	ThrottleOnBudgetExceeded *bool                          `json:"throttle_on_budget_exceeded,omitempty"`
+	TpmLimit                 *int                           `json:"tpm_limit,omitempty"`
+	UserId                   *string                        `json:"user_id,omitempty"`
+}
+
+// AdminVirtualKeyRequestKeyType defines model for AdminVirtualKeyRequest.KeyType.
+type AdminVirtualKeyRequestKeyType string
+
+// AdminVirtualKeyRequestRole defines model for AdminVirtualKeyRequest.Role.
+type AdminVirtualKeyRequestRole string
 
 // AdminVirtualKeyRotateRequest defines model for AdminVirtualKeyRotateRequest.
 type AdminVirtualKeyRotateRequest struct {
@@ -3146,6 +3366,15 @@ type FileObject struct {
 	UpstreamId       *string    `json:"upstream_id,omitempty"`
 	UpstreamProvider *string    `json:"upstream_provider,omitempty"`
 	UserId           *string    `json:"user_id,omitempty"`
+}
+
+// GatewayErrorEnvelope defines model for GatewayErrorEnvelope.
+type GatewayErrorEnvelope struct {
+	Error struct {
+		Code    *string `json:"code,omitempty"`
+		Message string  `json:"message"`
+		Type    string  `json:"type"`
+	} `json:"error"`
 }
 
 // GoRouteExtensions defines model for GoRouteExtensions.
@@ -4441,7 +4670,7 @@ type PreflightValidateCredentialJSONRequestBody = CredentialValidateRequest
 type RotateCredentialJSONRequestBody = AdminCredentialRotateRequest
 
 // CreateDeploymentJSONRequestBody defines body for CreateDeployment for application/json ContentType.
-type CreateDeploymentJSONRequestBody = AdminDeployment
+type CreateDeploymentJSONRequestBody = AdminDeploymentRequest
 
 // PatchDeploymentJSONRequestBody defines body for PatchDeployment for application/json ContentType.
 type PatchDeploymentJSONRequestBody = AdminDeploymentPatchRequest
@@ -4462,13 +4691,13 @@ type UpdateGuardrailDefinitionJSONRequestBody = GuardrailDefinitionWriteRequest
 type CreateJWTKeyMappingJSONRequestBody = AdminJWTKeyMappingCreateRequest
 
 // IssueVirtualKeyJSONRequestBody defines body for IssueVirtualKey for application/json ContentType.
-type IssueVirtualKeyJSONRequestBody = AdminVirtualKey
+type IssueVirtualKeyJSONRequestBody = AdminVirtualKeyRequest
 
 // BulkUpdateVirtualKeysJSONRequestBody defines body for BulkUpdateVirtualKeys for application/json ContentType.
 type BulkUpdateVirtualKeysJSONRequestBody BulkUpdateVirtualKeysJSONBody
 
 // UpdateVirtualKeyJSONRequestBody defines body for UpdateVirtualKey for application/json ContentType.
-type UpdateVirtualKeyJSONRequestBody = AdminVirtualKey
+type UpdateVirtualKeyJSONRequestBody = AdminVirtualKeyRequest
 
 // BlockVirtualKeyJSONRequestBody defines body for BlockVirtualKey for application/json ContentType.
 type BlockVirtualKeyJSONRequestBody BlockVirtualKeyJSONBody
@@ -4552,10 +4781,10 @@ type CreateTagJSONRequestBody = AdminTagUpsertRequest
 type UpsertTagJSONRequestBody = AdminTagUpsertRequest
 
 // CreateTeamJSONRequestBody defines body for CreateTeam for application/json ContentType.
-type CreateTeamJSONRequestBody = AdminTeam
+type CreateTeamJSONRequestBody = AdminTeamRequest
 
 // UpdateTeamJSONRequestBody defines body for UpdateTeam for application/json ContentType.
-type UpdateTeamJSONRequestBody = AdminTeam
+type UpdateTeamJSONRequestBody = AdminTeamRequest
 
 // UpsertTeamMemberJSONRequestBody defines body for UpsertTeamMember for application/json ContentType.
 type UpsertTeamMemberJSONRequestBody = AdminTeamMembershipUpsertRequest
@@ -4564,10 +4793,10 @@ type UpsertTeamMemberJSONRequestBody = AdminTeamMembershipUpsertRequest
 type BulkUpsertTeamMembersJSONRequestBody BulkUpsertTeamMembersJSONBody
 
 // CreateUserJSONRequestBody defines body for CreateUser for application/json ContentType.
-type CreateUserJSONRequestBody = AdminUser
+type CreateUserJSONRequestBody = AdminUserRequest
 
 // UpdateUserJSONRequestBody defines body for UpdateUser for application/json ContentType.
-type UpdateUserJSONRequestBody = AdminUser
+type UpdateUserJSONRequestBody = AdminUserRequest
 
 // CreateAnthropicDirectMessageJSONRequestBody defines body for CreateAnthropicDirectMessage for application/json ContentType.
 type CreateAnthropicDirectMessageJSONRequestBody = AnthropicMessagesRequest

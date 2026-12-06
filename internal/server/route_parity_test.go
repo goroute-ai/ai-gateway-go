@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -30,7 +31,7 @@ func TestLiveRouter_FullOpenAPIRouteParity(t *testing.T) {
 	gw, err := New(cfg, storage.NewMemoryRepository(), nil, nil)
 	require.NoError(t, err)
 	t.Cleanup(func() {
-		_ = gw.Shutdown(t.Context())
+		_ = gw.Shutdown(context.Background())
 	})
 
 	liveOps := make(map[string]bool)
@@ -182,7 +183,6 @@ func buildNonOpenAPIAllowlist(t *testing.T, liveOps, gatewayOps map[string]bool)
 	nonOpenAPIAllowlist := map[string]bool{
 		"get /healthz": true,
 		"get /readyz":  true,
-		"get /metrics": true,
 		"get /ui":      true,
 		"get /ui/*":    true,
 	}
