@@ -8,9 +8,9 @@ GoRoute uses a 3-tier verification strategy spanning fast local static checks, i
 
 | Tier | Required Local Tools / Services |
 | :--- | :--- |
-| **Tier 0 (Static, Contracts & Hygiene)** | Go `1.26+`, Node.js `20+`, `gitleaks` |
+| **Tier 0 (Static, Contracts & Hygiene)** | Go `1.26+`, Node.js `22+` (`.nvmrc`), `gitleaks` |
 | **Tier 1 (Unit `-race` & Live Postgres/Redis E2E)** | Go `1.26+`, Docker Compose (PostgreSQL 16 on `:15432`, Redis 8 on `:16379`) |
-| **Tier 2 (Headless Chromium Operator Web UI)** | Go `1.26+`, Node.js `20+`, Playwright Chromium (`tests/ui-e2e/`), Live Postgres + Redis |
+| **Tier 2 (Headless Chromium Operator Web UI)** | Go `1.26+`, Node.js `22+` (`.nvmrc`), Playwright Chromium (`tests/ui-e2e/`), Live Postgres + Redis |
 
 ---
 

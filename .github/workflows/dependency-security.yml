@@ -7,7 +7,6 @@ on:
 
 permissions:
   contents: read
-  security-events: write
 
 jobs:
   govulncheck:
@@ -44,17 +43,13 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: '20'
+          node-version-file: '.nvmrc'
           cache: 'npm'
           cache-dependency-path: '${{ matrix.package }}/package-lock.json'
 
-      - name: Install locked dependencies
+      - name: Audit high and critical vulnerabilities (lockfile-only)
         working-directory: ${{ matrix.package }}
-        run: npm ci
-
-      - name: Audit high and critical vulnerabilities
-        working-directory: ${{ matrix.package }}
-        run: npm audit --audit-level=high
+        run: npm audit --package-lock-only --audit-level=high
 
   container-scan:
     name: Container Image Scan (Trivy)
