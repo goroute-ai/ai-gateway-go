@@ -39,6 +39,22 @@ require_regex() {
   pass "$file: $label"
 }
 
+forbid_line() {
+  local file="$1" pattern="$2" label="$3"
+  if grep -Fq -- "$pattern" "$file"; then
+    fail "$file: forbidden $label found ($pattern)"
+  fi
+  pass "$file: does not contain $label"
+}
+
+forbid_regex() {
+  local file="$1" pattern="$2" label="$3"
+  if grep -Eq -- "$pattern" "$file"; then
+    fail "$file: forbidden $label found (pattern: $pattern)"
+  fi
+  pass "$file: does not contain $label"
+}
+
 check_pinned_actions() {
   local file="$1" bad=0 ref sha uses_file
   uses_file="$(mktemp)"
@@ -92,6 +108,9 @@ require_line "$CI" "tests/release/release_gate_test.sh" "runs release gate contr
 require_line "$CI" "tests/docker/docker_hygiene_test.sh" "runs Docker hygiene contract tests in CI"
 require_line "$CI" "tests/release/helm_security_test.sh" "runs Helm security assertions"
 require_line "$CI" "ci-required:" "declares the aggregate ci-required gate job"
+require_line "$CI" "internal/openapi/" "checks all generated OpenAPI artifacts"
+require_line "$CI" "internal/mcp/spec/" "checks generated MCP artifacts"
+require_line "$CI" "internal/ui/dist" "checks embedded UI dist parity"
 require_line "$CI" "-version" "smoke-tests the container version"
 require_line "$CI" "/healthz" "smoke-tests the container health endpoint"
 require_line "$CI" "load: true" "loads the CI image for the smoke test"
@@ -99,25 +118,29 @@ require_line "$CI" "load: true" "loads the CI image for the smoke test"
 # --- release.yml -----------------------------------------------------------
 require_line "$RELEASE" "needs: [verify]" "gates release jobs on verify"
 require_line "$RELEASE" "uses: ./.github/workflows/ci.yml" "verifies through reusable ci.yml"
-require_line "$RELEASE" "secrets: inherit" "passes secrets to reusable CI"
+require_line "$RELEASE" "uses: ./.github/workflows/docker-publish.yml" "delegates image signing & publishing to reusable docker-publish.yml"
+forbid_line "$RELEASE" "secrets: inherit" "broad secrets: inherit"
+require_line "$RELEASE" "DOCKERHUB_USERNAME:" "passes DOCKERHUB_USERNAME explicitly to docker-publish.yml"
+require_line "$RELEASE" "DOCKERHUB_TOKEN:" "passes DOCKERHUB_TOKEN explicitly to docker-publish.yml"
+require_line "$RELEASE" "environment: release" "protects release publishing behind the release environment"
 require_line "$RELEASE" "tag:" "declares the release tag input"
 require_regex "$RELEASE" '^        required: true$' "marks the release tag input required"
 require_line "$RELEASE" 'git rev-parse HEAD' "derives COMMIT from the checked-out ref"
 # shellcheck disable=SC2016 # literal shell variable in the workflow snippet
 require_line "$RELEASE" 'git rev-list -n 1 "${TAG}"' "resolves the tag commit"
-require_line "$RELEASE" 'internal/openapi/' "checks all generated OpenAPI artifacts"
-require_line "$RELEASE" 'internal/mcp/spec/' "checks generated MCP artifacts"
-require_line "$RELEASE" 'internal/ui/dist/' "checks embedded UI artifacts"
 require_line "$RELEASE" "github.event_name == 'push' || inputs.publish == true" "gates external release side effects"
 check_publish_dry_run_default "$RELEASE"
 
 # --- docker-publish.yml ----------------------------------------------------
-require_line "$DOCKER" "needs: [verify]" "gates Docker publishing on verify"
-require_line "$DOCKER" "uses: ./.github/workflows/ci.yml" "verifies through reusable ci.yml"
-require_line "$DOCKER" "secrets: inherit" "passes secrets to reusable CI"
-# shellcheck disable=SC2016 # literal GitHub Expression and quoted 'push' event name
-require_line "$DOCKER" 'push: ${{ github.event_name == '\''push'\'' || inputs.publish == true }}' "only pushes on tag or explicit publish"
-require_line "$DOCKER" "inputs.publish == true" "gates Cosign/Docker Hub side effects"
+require_line "$DOCKER" "workflow_call:" "exposes reusable workflow_call trigger"
+forbid_line "$DOCKER" "workflow_dispatch:" "independent workflow_dispatch trigger"
+forbid_regex "$DOCKER" '^  push:' "independent push tag trigger"
+forbid_line "$DOCKER" "secrets: inherit" "broad secrets: inherit"
+require_line "$DOCKER" "environment: release" "protects container push/signing behind the release environment"
+require_line "$DOCKER" "cosign sign --yes" "keeps Cosign OIDC keyless signing in docker-publish.yml"
+require_line "$DOCKER" 'git rev-parse HEAD' "derives COMMIT from the checked-out ref"
+# shellcheck disable=SC2016 # literal shell variable in the workflow snippet
+require_line "$DOCKER" 'git rev-list -n 1 "${TAG}"' "resolves the tag commit"
 check_publish_dry_run_default "$DOCKER"
 
 # --- Makefile --------------------------------------------------------------
