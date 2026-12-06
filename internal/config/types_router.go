@@ -24,9 +24,9 @@ type ModelListEntry struct {
 
 // ModelParams holds upstream provider and model routing parameters for a deployment entry.
 type ModelParams struct {
-	Model               string            `yaml:"model" json:"model"`       // e.g. "openai/gpt-4o-mini" or "anthropic/claude-haiku-4-5-20251001"
-	APIKey              string            `yaml:"api_key" json:"api_key"`   // literal key or "os.environ/OPENAI_API_KEY" or "${OPENAI_API_KEY}"
-	APIBase             string            `yaml:"api_base" json:"api_base"` // optional custom upstream base URL
+	Model               string            `yaml:"model" json:"model"`                     // e.g. "openai/gpt-4o-mini" or "anthropic/claude-haiku-4-5-20251001"
+	APIKey              string            `yaml:"api_key" json:"api_key" redact:"secret"` // literal key or "os.environ/OPENAI_API_KEY" or "${OPENAI_API_KEY}"
+	APIBase             string            `yaml:"api_base" json:"api_base" redact:"url"`  // optional custom upstream base URL
 	Region              string            `yaml:"region,omitempty" json:"region,omitempty"`
 	Weight              int               `yaml:"weight,omitempty" json:"weight,omitempty"`
 	RPM                 int               `yaml:"rpm,omitempty" json:"rpm,omitempty"`
@@ -38,7 +38,7 @@ type ModelParams struct {
 	Tags                []string          `yaml:"tags,omitempty" json:"tags,omitempty"`
 	MaxBudgetMicros     int64             `yaml:"max_budget_micros,omitempty" json:"max_budget_micros,omitempty"`
 	BudgetResetPeriod   string            `yaml:"budget_reset_period,omitempty" json:"budget_reset_period,omitempty"`
-	Headers             map[string]string `yaml:"headers,omitempty" json:"headers,omitempty"`
+	Headers             map[string]string `yaml:"headers,omitempty" json:"headers,omitempty" redact:"secret"`
 }
 
 // ProvidersConfig configures upstream HTTP client timeouts and connection pooling.

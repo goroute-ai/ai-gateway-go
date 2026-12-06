@@ -26,7 +26,7 @@ type FinOpsConfig struct {
 	BatchSize                 int           `yaml:"batch_size"`
 	FlushInterval             time.Duration `yaml:"flush_interval"`
 	WorkerCount               int           `yaml:"worker_count"`
-	SoftBudgetWebhookURL      string        `yaml:"soft_budget_webhook_url,omitempty"`
+	SoftBudgetWebhookURL      string        `yaml:"soft_budget_webhook_url,omitempty" redact:"url"`
 	SoftBudgetCooldownSec     int           `yaml:"soft_budget_cooldown_sec,omitempty"`
 	BudgetExceededThrottlePct float64       `yaml:"budget_exceeded_throttle_pct,omitempty"`
 	AttestedZeroCostAdmission string        `yaml:"attested_zero_cost_admission,omitempty"` // "allow" (default) or "deny"

@@ -102,8 +102,8 @@ type GuardrailDefinitionConfig struct {
 	TimeoutMs  int            `yaml:"timeout_ms,omitempty" json:"timeout_ms,omitempty"`
 	FailOpen   bool           `yaml:"fail_open,omitempty" json:"fail_open,omitempty"`
 	Precedence int            `yaml:"precedence,omitempty" json:"precedence,omitempty"`
-	Config     map[string]any `yaml:"config,omitempty" json:"config,omitempty"`
-	Secrets    map[string]any `yaml:"secrets,omitempty" json:"secrets,omitempty"`
+	Config     map[string]any `yaml:"config,omitempty" json:"config,omitempty" redact:"omit"`
+	Secrets    map[string]any `yaml:"secrets,omitempty" json:"secrets,omitempty" redact:"omit"`
 }
 
 // ServerConfig configures HTTP/gRPC listeners, timeouts, CORS, HSTS, and per-organization file upload limits.

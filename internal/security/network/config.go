@@ -22,7 +22,7 @@ type OutboundSSRFConfig struct {
 	NAT64Prefixes          []string      `yaml:"nat64_prefixes"`           // operator NAT64 prefixes for embedded-IPv4 metadata checks
 	DialTimeout            time.Duration `yaml:"dial_timeout"`
 	MaxRedirects           int           `yaml:"max_redirects"`
-	EgressProxyURL         string        `yaml:"egress_proxy_url" json:"egress_proxy_url"`
+	EgressProxyURL         string        `yaml:"egress_proxy_url" json:"egress_proxy_url" redact:"url"`
 }
 
 // ValidateEgressProxyURL parses and validates an optional outbound HTTP/HTTPS egress proxy URL.

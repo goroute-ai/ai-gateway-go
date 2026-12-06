@@ -48,7 +48,7 @@ type IntrospectionConfig struct {
 	Audience                  string        `yaml:"audience,omitempty"`
 	DiscoveryURL              string        `yaml:"discovery_url,omitempty"`
 	ClientID                  string        `yaml:"client_id,omitempty"`
-	ClientSecret              string        `yaml:"client_secret,omitempty"`
+	ClientSecret              string        `yaml:"client_secret,omitempty" redact:"secret"`
 	Mode                      string        `yaml:"mode,omitempty"`
 	UserIDField               string        `yaml:"user_id_field,omitempty"`
 	EmailField                string        `yaml:"email_field,omitempty"`
@@ -73,7 +73,7 @@ type SSOProviderConfig struct {
 	Type                      string                 `yaml:"type,omitempty"`
 	DisplayName               string                 `yaml:"display_name,omitempty"`
 	ClientID                  string                 `yaml:"client_id"`
-	ClientSecret              string                 `yaml:"client_secret,omitempty"`
+	ClientSecret              string                 `yaml:"client_secret,omitempty" redact:"secret"`
 	Issuer                    string                 `yaml:"issuer,omitempty"`
 	AuthorizationEndpoint     string                 `yaml:"authorization_endpoint,omitempty"`
 	TokenEndpoint             string                 `yaml:"token_endpoint,omitempty"`
@@ -101,13 +101,13 @@ type SSOProviderConfig struct {
 // ExternalAuthorizerConfig configures an optional standalone HTTP Webhook or OPA REST API policy authorizer.
 type ExternalAuthorizerConfig struct {
 	Enabled    bool          `yaml:"enabled,omitempty"`
-	Mode       string        `yaml:"mode,omitempty"`        // "webhook" (default) or "opa"
-	URL        string        `yaml:"url,omitempty"`         // HTTPS endpoint (SSRF-validated via network.Policy)
-	Timeout    time.Duration `yaml:"timeout,omitempty"`     // Default 500ms, max 5s
-	FailMode   string        `yaml:"fail_mode,omitempty"`   // "closed" (default) or "open"
-	CacheTTL   time.Duration `yaml:"cache_ttl,omitempty"`   // Optional short-lived L1 decision cache TTL
-	AuthHeader string        `yaml:"auth_header,omitempty"` // Optional Authorization header (supports os.environ/...)
-	HMACSecret string        `yaml:"hmac_secret,omitempty"` // Optional secret for X-GoRoute-Signature-256 (supports os.environ/...)
+	Mode       string        `yaml:"mode,omitempty"`                        // "webhook" (default) or "opa"
+	URL        string        `yaml:"url,omitempty" redact:"url"`            // HTTPS endpoint (SSRF-validated via network.Policy)
+	Timeout    time.Duration `yaml:"timeout,omitempty"`                     // Default 500ms, max 5s
+	FailMode   string        `yaml:"fail_mode,omitempty"`                   // "closed" (default) or "open"
+	CacheTTL   time.Duration `yaml:"cache_ttl,omitempty"`                   // Optional short-lived L1 decision cache TTL
+	AuthHeader string        `yaml:"auth_header,omitempty" redact:"secret"` // Optional Authorization header (supports os.environ/...)
+	HMACSecret string        `yaml:"hmac_secret,omitempty" redact:"secret"` // Optional secret for X-GoRoute-Signature-256 (supports os.environ/...)
 }
 
 // AuditConfig configures administrative audit logging, retention, and optional SIEM export.
@@ -119,9 +119,9 @@ type AuditConfig struct {
 // AuditSIEMWebhookConfig configures async batched SIEM webhook delivery for audit records.
 type AuditSIEMWebhookConfig struct {
 	Enabled       bool          `yaml:"enabled,omitempty"`
-	URL           string        `yaml:"url,omitempty"`
-	Secret        string        `yaml:"secret,omitempty"`      // Optional HMAC-SHA256 signing secret
-	AuthHeader    string        `yaml:"auth_header,omitempty"` // Optional Authorization header
+	URL           string        `yaml:"url,omitempty" redact:"url"`
+	Secret        string        `yaml:"secret,omitempty" redact:"secret"`      // Optional HMAC-SHA256 signing secret
+	AuthHeader    string        `yaml:"auth_header,omitempty" redact:"secret"` // Optional Authorization header
 	BatchSize     int           `yaml:"batch_size,omitempty"`
 	FlushInterval time.Duration `yaml:"flush_interval,omitempty"`
 	Timeout       time.Duration `yaml:"timeout,omitempty"`
@@ -131,20 +131,20 @@ type AuditSIEMWebhookConfig struct {
 // KeyRotationSinkConfig configures declarative external secret-manager synchronization
 // for automated virtual key rotations.
 type KeyRotationSinkConfig struct {
-	Driver     string `yaml:"driver,omitempty"`      // "", "webhook", "vault_kv2"
-	Address    string `yaml:"address,omitempty"`     // HTTPS endpoint for Webhook or Vault KV v2
-	Mount      string `yaml:"mount,omitempty"`       // Vault KV v2 mount name (default "secret")
-	PathPrefix string `yaml:"path_prefix,omitempty"` // Secret path prefix (default "goroute/virtual-keys")
-	Token      string `yaml:"token,omitempty"`       // Vault/Webhook token (supports os.environ/...)
-	Namespace  string `yaml:"namespace,omitempty"`   // Optional Vault namespace header
+	Driver     string `yaml:"driver,omitempty"`                // "", "webhook", "vault_kv2"
+	Address    string `yaml:"address,omitempty" redact:"url"`  // HTTPS endpoint for Webhook or Vault KV v2
+	Mount      string `yaml:"mount,omitempty"`                 // Vault KV v2 mount name (default "secret")
+	PathPrefix string `yaml:"path_prefix,omitempty"`           // Secret path prefix (default "goroute/virtual-keys")
+	Token      string `yaml:"token,omitempty" redact:"secret"` // Vault/Webhook token (supports os.environ/...)
+	Namespace  string `yaml:"namespace,omitempty"`             // Optional Vault namespace header
 }
 
 // AuthConfig configures virtual-key, OIDC/JWKS, SSO, introspection, and key rotation.
 type AuthConfig struct {
 	AllowAmbientCloudIAM            bool                     `yaml:"allow_ambient_cloud_iam,omitempty"`
-	MasterAdminKey                  string                   `yaml:"master_admin_key"`
-	MasterEncryptionKey             string                   `yaml:"master_encryption_key"` // 32-byte hex or raw string for AES-256-GCM KEK
-	PreviousMasterEncryptionKeys    []string                 `yaml:"previous_master_encryption_keys,omitempty"`
+	MasterAdminKey                  string                   `yaml:"master_admin_key" redact:"secret"`
+	MasterEncryptionKey             string                   `yaml:"master_encryption_key" redact:"secret"` // 32-byte hex or raw string for AES-256-GCM KEK
+	PreviousMasterEncryptionKeys    []string                 `yaml:"previous_master_encryption_keys,omitempty" redact:"omit"`
 	AllowMasterKeyDataPlane         bool                     `yaml:"allow_master_key_data_plane"`
 	EnableDataPlaneJWT              bool                     `yaml:"enable_data_plane_jwt"`
 	CustomAPIKeyHeader              string                   `yaml:"custom_api_key_header"`
@@ -157,16 +157,16 @@ type AuthConfig struct {
 	SSOProviders                    []SSOProviderConfig      `yaml:"sso_providers,omitempty"`
 	Introspection                   IntrospectionConfig      `yaml:"introspection,omitempty"`
 	DefaultOrgID                    string                   `yaml:"default_org_id"`
-	DefaultVirtualKey               string                   `yaml:"default_virtual_key"`
+	DefaultVirtualKey               string                   `yaml:"default_virtual_key" redact:"secret"`
 	L1CacheTTL                      time.Duration            `yaml:"l1_cache_ttl"`
 	L2CacheTTL                      time.Duration            `yaml:"l2_cache_ttl"`
-	KeyRotationDeliveryURL          string                   `yaml:"key_rotation_delivery_url,omitempty"`
-	KeyRotationDeliveryToken        string                   `yaml:"key_rotation_delivery_token,omitempty"`
+	KeyRotationDeliveryURL          string                   `yaml:"key_rotation_delivery_url,omitempty" redact:"url"`
+	KeyRotationDeliveryToken        string                   `yaml:"key_rotation_delivery_token,omitempty" redact:"secret"`
 	KeyRotationSink                 KeyRotationSinkConfig    `yaml:"key_rotation_sink,omitempty"`
 	KeyRotationPollInterval         time.Duration            `yaml:"key_rotation_poll_interval,omitempty"`
 	KeyRotationGracePeriod          time.Duration            `yaml:"key_rotation_grace_period,omitempty"`
 	KeyExpiryAlertPollInterval      time.Duration            `yaml:"key_expiry_alert_poll_interval,omitempty"`
-	SessionSecret                   string                   `yaml:"session_secret,omitempty"`
+	SessionSecret                   string                   `yaml:"session_secret,omitempty" redact:"secret"`
 	SessionTTL                      time.Duration            `yaml:"session_ttl,omitempty"`
 	CLILoginDefaultTTL              time.Duration            `yaml:"cli_login_default_ttl,omitempty"`
 	CLILoginMaxTTL                  time.Duration            `yaml:"cli_login_max_ttl,omitempty"`

@@ -41,8 +41,8 @@ type Config struct {
 	// Legacy top-level compatibility blocks retained for pkg/gateway/sdk.go and
 	// older SDK configurations that predate storage.*. They are mapped into
 	// Storage after YAML decoding with a deprecation warning.
-	Database *LegacyDatabaseConfig `yaml:"database,omitempty"`
-	Redis    *LegacyRedisConfig    `yaml:"redis,omitempty"`
+	Database *LegacyDatabaseConfig `yaml:"database,omitempty" redact:"omit"`
+	Redis    *LegacyRedisConfig    `yaml:"redis,omitempty" redact:"omit"`
 
 	envErr error
 

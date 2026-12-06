@@ -10,7 +10,7 @@ type MCPConfig struct {
 	AllowStdioServers         bool          `yaml:"allow_stdio_servers"`              // default false; stdio disabled unless explicitly enabled
 	EnableSessionCompat2025   bool          `yaml:"enable_session_compat_2025"`       // enables stateful Streamable HTTP upstream sessions (2025-*)
 	SessionTTL2025            time.Duration `yaml:"session_ttl_2025"`                 // session TTL for stateful Streamable HTTP (default 15m)
-	CacheKeySecret            string        `yaml:"cache_key_secret"`                 // for HMAC-SHA256 cache keys (defaults to HKDF-SHA256 derived from Auth.MasterEncryptionKey)
+	CacheKeySecret            string        `yaml:"cache_key_secret" redact:"secret"` // for HMAC-SHA256 cache keys (defaults to HKDF-SHA256 derived from Auth.MasterEncryptionKey)
 	MaxPayloadBytes           int64         `yaml:"max_payload_bytes"`                // default 10MB
 	MaxBatchSize              int           `yaml:"max_batch_size,omitempty"`         // default 50 JSON-RPC items per batch
 	DefaultTimeout            time.Duration `yaml:"default_timeout"`                  // default 30s
@@ -34,5 +34,5 @@ type A2AConfig struct {
 	MaxPushRetries            int               `yaml:"max_push_retries"`                     // default 5
 	SigningKeyID              string            `yaml:"signing_key_id"`                       // Gateway JWS signer kid
 	AllowedSigningAlgs        []string          `yaml:"allowed_signing_algs"`                 // ["ES256", "RS256", "EdDSA"]
-	TrustedCardJWKS           map[string]string `yaml:"trusted_card_jwks"`                    // upstream agent slug -> jwks URL
+	TrustedCardJWKS           map[string]string `yaml:"trusted_card_jwks" redact:"url"`       // upstream agent slug -> jwks URL
 }

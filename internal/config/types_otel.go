@@ -9,16 +9,16 @@ import (
 // TracingConfig is a deprecated YAML alias for OTelConfig kept for backward compatibility.
 type TracingConfig struct {
 	Enabled      bool              `yaml:"enabled" json:"enabled"`
-	OTLPEndpoint string            `yaml:"otlp_endpoint" json:"otlp_endpoint"`
+	OTLPEndpoint string            `yaml:"otlp_endpoint" json:"otlp_endpoint" redact:"url"`
 	ServiceName  string            `yaml:"service_name" json:"service_name"`
-	Headers      map[string]string `yaml:"headers,omitempty" json:"headers,omitempty"`
+	Headers      map[string]string `yaml:"headers,omitempty" json:"headers,omitempty" redact:"secret"`
 }
 
 // OTelTracesConfig configures OpenTelemetry OTLP/HTTP trace export.
 type OTelTracesConfig struct {
 	Enabled        *bool             `yaml:"enabled,omitempty" json:"enabled"`
-	Endpoint       string            `yaml:"endpoint,omitempty" json:"endpoint,omitempty"`
-	Headers        map[string]string `yaml:"headers,omitempty" json:"headers,omitempty"`
+	Endpoint       string            `yaml:"endpoint,omitempty" json:"endpoint,omitempty" redact:"url"`
+	Headers        map[string]string `yaml:"headers,omitempty" json:"headers,omitempty" redact:"secret"`
 	Timeout        time.Duration     `yaml:"timeout,omitempty" json:"timeout,omitempty"`
 	Compression    string            `yaml:"compression,omitempty" json:"compression,omitempty"`
 	Sampler        string            `yaml:"sampler,omitempty" json:"sampler,omitempty"`
@@ -29,8 +29,8 @@ type OTelTracesConfig struct {
 // OTelMetricsConfig configures OpenTelemetry OTLP/HTTP periodic metric export.
 type OTelMetricsConfig struct {
 	Enabled        *bool             `yaml:"enabled,omitempty" json:"enabled"`
-	Endpoint       string            `yaml:"endpoint,omitempty" json:"endpoint,omitempty"`
-	Headers        map[string]string `yaml:"headers,omitempty" json:"headers,omitempty"`
+	Endpoint       string            `yaml:"endpoint,omitempty" json:"endpoint,omitempty" redact:"url"`
+	Headers        map[string]string `yaml:"headers,omitempty" json:"headers,omitempty" redact:"secret"`
 	Timeout        time.Duration     `yaml:"timeout,omitempty" json:"timeout,omitempty"`
 	Compression    string            `yaml:"compression,omitempty" json:"compression,omitempty"`
 	ExportInterval time.Duration     `yaml:"export_interval,omitempty" json:"export_interval"`
@@ -40,8 +40,8 @@ type OTelMetricsConfig struct {
 // Enabled defaults to true when otel.enabled is true (except via the legacy tracing: alias).
 type OTelLogsConfig struct {
 	Enabled     *bool             `yaml:"enabled,omitempty" json:"enabled"`
-	Endpoint    string            `yaml:"endpoint,omitempty" json:"endpoint,omitempty"`
-	Headers     map[string]string `yaml:"headers,omitempty" json:"headers,omitempty"`
+	Endpoint    string            `yaml:"endpoint,omitempty" json:"endpoint,omitempty" redact:"url"`
+	Headers     map[string]string `yaml:"headers,omitempty" json:"headers,omitempty" redact:"secret"`
 	Timeout     time.Duration     `yaml:"timeout,omitempty" json:"timeout,omitempty"`
 	Compression string            `yaml:"compression,omitempty" json:"compression,omitempty"`
 	MinLevel    string            `yaml:"min_level,omitempty" json:"min_level,omitempty"`
@@ -52,14 +52,14 @@ type OTelLogsConfig struct {
 // for traces, metrics, and logs using OpenTelemetry GenAI semantic conventions.
 type OTelConfig struct {
 	Enabled               bool              `yaml:"enabled" json:"enabled"`
-	Endpoint              string            `yaml:"endpoint,omitempty" json:"endpoint,omitempty"`
+	Endpoint              string            `yaml:"endpoint,omitempty" json:"endpoint,omitempty" redact:"url"`
 	Protocol              string            `yaml:"protocol,omitempty" json:"protocol,omitempty"`
 	Timeout               time.Duration     `yaml:"timeout,omitempty" json:"timeout,omitempty"`
 	Compression           string            `yaml:"compression,omitempty" json:"compression,omitempty"`
 	ServiceName           string            `yaml:"service_name,omitempty" json:"service_name"`
 	ServiceVersion        string            `yaml:"service_version,omitempty" json:"service_version,omitempty"`
 	DeploymentEnvironment string            `yaml:"deployment_environment,omitempty" json:"deployment_environment,omitempty"`
-	Headers               map[string]string `yaml:"headers,omitempty" json:"headers,omitempty"`
+	Headers               map[string]string `yaml:"headers,omitempty" json:"headers,omitempty" redact:"secret"`
 	Traces                OTelTracesConfig  `yaml:"traces,omitempty" json:"traces"`
 	Metrics               OTelMetricsConfig `yaml:"metrics,omitempty" json:"metrics"`
 	Logs                  OTelLogsConfig    `yaml:"logs,omitempty" json:"logs"`

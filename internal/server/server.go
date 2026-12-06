@@ -33,6 +33,7 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/bootstrap"
 	"github.com/goroute-ai/ai-gateway-go/internal/cache"
 	"github.com/goroute-ai/ai-gateway-go/internal/config"
+	"github.com/goroute-ai/ai-gateway-go/internal/controlplane"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/files"
 	"github.com/goroute-ai/ai-gateway-go/internal/finops"
@@ -121,6 +122,14 @@ type GatewayServer struct {
 	filesSvc              *files.Service
 	batchesSvc            *batches.Service
 	scimSvc               *scim.Service
+	cpMu                  sync.Mutex
+	orgSvc                *controlplane.OrgService
+	teamSvc               *controlplane.TeamService
+	keySvc                *controlplane.KeyService
+	credSvc               *controlplane.CredentialService
+	routingAdminSvc       *controlplane.RoutingAdminService
+	catalogueSvc          *controlplane.CatalogueService
+	analyticsSvc          *controlplane.AnalyticsService
 	draining              atomic.Bool
 	nowMu                 sync.RWMutex
 	nowFunc               func() time.Time

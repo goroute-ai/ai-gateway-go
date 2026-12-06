@@ -7,24 +7,24 @@ import (
 
 // LegacyDatabaseConfig is the deprecated top-level database: YAML compatibility block.
 type LegacyDatabaseConfig struct {
-	URL string `yaml:"url"`
-	DSN string `yaml:"dsn"`
+	URL string `yaml:"url" redact:"url"`
+	DSN string `yaml:"dsn" redact:"url"`
 }
 
 // LegacyRedisConfig is the deprecated top-level redis: YAML compatibility block.
 type LegacyRedisConfig struct {
-	URL   string   `yaml:"url"`
-	Addr  string   `yaml:"addr"`
-	Addrs []string `yaml:"addrs"`
+	URL   string   `yaml:"url" redact:"url"`
+	Addr  string   `yaml:"addr" redact:"url"`
+	Addrs []string `yaml:"addrs" redact:"url"`
 }
 
 // RDSIAMConfig configures AWS RDS IAM database authentication (ambient cloud IAM remains opt-in).
 type RDSIAMConfig struct {
 	Enabled         bool   `yaml:"enabled"`
 	Region          string `yaml:"region"`
-	AccessKeyID     string `yaml:"access_key_id,omitempty"`
-	SecretAccessKey string `yaml:"secret_access_key,omitempty"`
-	SessionToken    string `yaml:"session_token,omitempty"`
+	AccessKeyID     string `yaml:"access_key_id,omitempty" redact:"secret"`
+	SecretAccessKey string `yaml:"secret_access_key,omitempty" redact:"secret"`
+	SessionToken    string `yaml:"session_token,omitempty" redact:"secret"`
 	RoleARN         string `yaml:"role_arn,omitempty"`
 	WebIdentityFile string `yaml:"web_identity_token_file,omitempty"`
 }
@@ -34,12 +34,12 @@ type StorageConfig struct {
 	Mode                          string         `yaml:"mode"` // "memory" or "postgres"
 	AllowUnsafeMemoryInProduction bool           `yaml:"allow_unsafe_memory_in_production"`
 	AllowInsecurePostgresTLS      bool           `yaml:"allow_insecure_postgres_tls"`
-	PostgresDSN                   string         `yaml:"postgres_dsn"`
+	PostgresDSN                   string         `yaml:"postgres_dsn" redact:"url"`
 	RDSIAM                        RDSIAMConfig   `yaml:"rds_iam,omitempty"`
-	RedisAddr                     string         `yaml:"redis_addr"`
-	RedisAddrs                    []string       `yaml:"redis_addrs"`
+	RedisAddr                     string         `yaml:"redis_addr" redact:"url"`
+	RedisAddrs                    []string       `yaml:"redis_addrs" redact:"url"`
 	RedisMasterName               string         `yaml:"redis_master_name"`
-	RedisPass                     string         `yaml:"redis_pass"`
+	RedisPass                     string         `yaml:"redis_pass" redact:"secret"`
 	RedisDB                       int            `yaml:"redis_db"`
 	RedisTLS                      RedisTLSConfig `yaml:"redis_tls,omitempty"`
 	AllowInsecureRedisTLS         bool           `yaml:"allow_insecure_redis_tls"`
@@ -110,13 +110,13 @@ type CacheConfig struct {
 	DefaultTTL            time.Duration       `yaml:"default_ttl" json:"default_ttl"`
 	Namespace             string              `yaml:"namespace" json:"namespace"`
 	MaxEntries            int                 `yaml:"max_entries" json:"max_entries"`
-	MaxL1Entries          int                 `yaml:"max_l1_entries,omitempty" json:"-"` // Silent deprecated YAML alias for MaxEntries
+	MaxL1Entries          int                 `yaml:"max_l1_entries,omitempty" json:"-" redact:"omit"` // Silent deprecated YAML alias for MaxEntries
 	MaxItemBytes          int                 `yaml:"max_item_bytes" json:"max_item_bytes"`
 	ExcludedCallTypes     []string            `yaml:"excluded_call_types,omitempty" json:"excluded_call_types,omitempty"`
-	RedisAddr             string              `yaml:"redis_addr,omitempty" json:"redis_addr,omitempty"`
-	RedisAddrs            []string            `yaml:"redis_addrs,omitempty" json:"redis_addrs,omitempty"`
+	RedisAddr             string              `yaml:"redis_addr,omitempty" json:"redis_addr,omitempty" redact:"url"`
+	RedisAddrs            []string            `yaml:"redis_addrs,omitempty" json:"redis_addrs,omitempty" redact:"url"`
 	RedisMasterName       string              `yaml:"redis_master_name,omitempty" json:"redis_master_name,omitempty"`
-	RedisPass             string              `yaml:"redis_pass,omitempty" json:"-"`
+	RedisPass             string              `yaml:"redis_pass,omitempty" json:"-" redact:"secret"`
 	RedisDB               int                 `yaml:"redis_db,omitempty" json:"redis_db,omitempty"`
 	RedisTLS              bool                `yaml:"redis_tls,omitempty" json:"redis_tls,omitempty"`
 	RedisTLSCAFile        string              `yaml:"redis_tls_ca_file,omitempty" json:"redis_tls_ca_file,omitempty"`
