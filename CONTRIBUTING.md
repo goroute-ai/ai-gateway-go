@@ -32,7 +32,7 @@ Before writing code, review [`CLAUDE.md`](./CLAUDE.md) for Claude Code workflow 
 ### Prerequisites
 - **Go**: Version `1.26.0+` (matching [`go.mod`](./go.mod))
 - **Git**
-- **Node.js `20+` & npm** (required only if contributing to the Operator Web UI in `web/`)
+- **Node.js `22+` & npm** (pinned in `.nvmrc`; required only if contributing to the Operator Web UI in `web/`)
 - **Optional Tooling**: **Docker** (live PostgreSQL 16 + Redis 8 integration tests), **`gitleaks`**, and **`govulncheck`**
 
 ### Local Build and Test
