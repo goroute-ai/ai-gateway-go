@@ -75,20 +75,39 @@ func (v *Validator) ValidateChatRequest(ctx context.Context, orgID string, req *
 			Message:    "ChatCompletion request cannot be nil",
 		}
 	}
-	if len(req.Messages) == 0 {
-		return &domain.GatewayError{
+	hasImageInput, err := validateChatMessages(req.Messages)
+	if err != nil {
+		return err
+	}
+	if err := validateSamplingAndResponseFormat(req); err != nil {
+		return err
+	}
+
+	// If the requested model is not a smart alias, resolve the target group deployments / GlobalModel to verify capabilities & context limits.
+	requested := strings.TrimSpace(req.Model)
+	if requested != "" && !domain.IsSmartAlias(requested) && v.repo != nil {
+		if err := v.validateTargetModelCapabilities(ctx, orgID, requested, req, hasImageInput, estimatedPromptTokens); err != nil {
+			return err
+		}
+	}
+
+	return validateDocumentParts(req.Messages)
+}
+
+func validateChatMessages(messages []domain.CanonicalMessage) (bool, error) {
+	if len(messages) == 0 {
+		return false, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_messages",
 			Message:    "messages array cannot be empty",
 		}
 	}
-
 	hasImageInput := false
-	for i, m := range req.Messages {
+	for i, m := range messages {
 		role := strings.ToLower(strings.TrimSpace(m.Role))
 		if !slices.Contains(validRoles, role) {
-			return &domain.GatewayError{
+			return false, &domain.GatewayError{
 				StatusCode: http.StatusBadRequest,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "invalid_message_role",
@@ -101,7 +120,10 @@ func (v *Validator) ValidateChatRequest(ctx context.Context, orgID string, req *
 			}
 		}
 	}
+	return hasImageInput, nil
+}
 
+func validateSamplingAndResponseFormat(req *domain.CanonicalChatRequest) error {
 	if req.Temperature != nil && (*req.Temperature < 0.0 || *req.Temperature > 2.0) {
 		return &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
@@ -110,7 +132,6 @@ func (v *Validator) ValidateChatRequest(ctx context.Context, orgID string, req *
 			Message:    fmt.Sprintf("temperature %.2f must be between 0.0 and 2.0", *req.Temperature),
 		}
 	}
-
 	if req.TopP != nil && (*req.TopP < 0.0 || *req.TopP > 1.0) {
 		return &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
@@ -119,7 +140,6 @@ func (v *Validator) ValidateChatRequest(ctx context.Context, orgID string, req *
 			Message:    fmt.Sprintf("top_p %.2f must be between 0.0 and 1.0", *req.TopP),
 		}
 	}
-
 	if req.MaxTokens != nil && *req.MaxTokens <= 0 {
 		return &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
@@ -128,63 +148,62 @@ func (v *Validator) ValidateChatRequest(ctx context.Context, orgID string, req *
 			Message:    "max_tokens must be greater than 0",
 		}
 	}
+	return validateResponseFormat(req.ResponseFormat)
+}
 
-	if req.ResponseFormat != nil {
-		rfType := strings.ToLower(strings.TrimSpace(req.ResponseFormat.Type))
-		switch rfType {
-		case "", "text", "json_object":
-		case "json_schema":
-			if len(req.ResponseFormat.JSONSchema) == 0 {
-				return &domain.GatewayError{
-					StatusCode: http.StatusBadRequest,
-					Type:       domain.ErrorTypeInvalidRequest,
-					Code:       "invalid_response_format",
-					Message:    `response_format.json_schema is required when response_format.type is "json_schema"`,
-				}
-			}
-		default:
+func validateResponseFormat(rf *domain.ResponseFormat) error {
+	if rf == nil {
+		return nil
+	}
+	switch strings.ToLower(strings.TrimSpace(rf.Type)) {
+	case "", "text", "json_object":
+		return nil
+	case "json_schema":
+		if len(rf.JSONSchema) == 0 {
 			return &domain.GatewayError{
 				StatusCode: http.StatusBadRequest,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "invalid_response_format",
-				Message:    fmt.Sprintf("response_format.type %q is invalid (allowed: text, json_object, json_schema)", req.ResponseFormat.Type),
+				Message:    `response_format.json_schema is required when response_format.type is "json_schema"`,
 			}
 		}
-	}
-
-	// If the requested model is not a smart alias, resolve the target group deployments / GlobalModel to verify capabilities & context limits
-	requested := strings.TrimSpace(req.Model)
-	if requested != "" && !domain.IsSmartAlias(requested) && v.repo != nil {
-		if err := v.validateTargetModelCapabilities(ctx, orgID, requested, req, hasImageInput, estimatedPromptTokens); err != nil {
-			return err
+		return nil
+	default:
+		return &domain.GatewayError{
+			StatusCode: http.StatusBadRequest,
+			Type:       domain.ErrorTypeInvalidRequest,
+			Code:       "invalid_response_format",
+			Message:    fmt.Sprintf("response_format.type %q is invalid (allowed: text, json_object, json_schema)", rf.Type),
 		}
 	}
+}
 
-	for _, m := range req.Messages {
+func validateDocumentParts(messages []domain.CanonicalMessage) error {
+	for _, m := range messages {
 		for _, p := range m.Parts {
-			if p.Type == "document" && p.Document != nil {
-				switch strings.ToLower(strings.TrimSpace(p.Document.MimeType)) {
-				case "application/pdf", "text/plain", "text/csv", "text/markdown", "text/html":
-				default:
-					return &domain.GatewayError{
-						StatusCode: http.StatusBadRequest,
-						Type:       domain.ErrorTypeInvalidRequest,
-						Code:       "unsupported_document_mime_type",
-						Message:    fmt.Sprintf("Document MIME type %q is not supported", p.Document.MimeType),
-					}
+			if p.Type != "document" || p.Document == nil {
+				continue
+			}
+			switch strings.ToLower(strings.TrimSpace(p.Document.MimeType)) {
+			case "application/pdf", "text/plain", "text/csv", "text/markdown", "text/html":
+			default:
+				return &domain.GatewayError{
+					StatusCode: http.StatusBadRequest,
+					Type:       domain.ErrorTypeInvalidRequest,
+					Code:       "unsupported_document_mime_type",
+					Message:    fmt.Sprintf("Document MIME type %q is not supported", p.Document.MimeType),
 				}
-				if p.Document.Data != "" && base64.StdEncoding.DecodedLen(len(p.Document.Data)) > 25*1024*1024 {
-					return &domain.GatewayError{
-						StatusCode: http.StatusRequestEntityTooLarge,
-						Type:       domain.ErrorTypeInvalidRequest,
-						Code:       "document_too_large",
-						Message:    "Document payload exceeds 25 MiB limit",
-					}
+			}
+			if p.Document.Data != "" && base64.StdEncoding.DecodedLen(len(p.Document.Data)) > 25*1024*1024 {
+				return &domain.GatewayError{
+					StatusCode: http.StatusRequestEntityTooLarge,
+					Type:       domain.ErrorTypeInvalidRequest,
+					Code:       "document_too_large",
+					Message:    "Document payload exceeds 25 MiB limit",
 				}
 			}
 		}
 	}
-
 	return nil
 }
 

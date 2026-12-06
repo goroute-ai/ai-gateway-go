@@ -140,6 +140,24 @@ func classifyNonChatResolutionError[T any](err error, spec nonChatSpec[T]) error
 	}
 }
 
+type nonChatExecState[T any] struct {
+	rm                         *ReliabilityManager
+	idCtx                      *domain.IdentityContext
+	orgID                      string
+	primaryGroup               *domain.ModelGroup
+	spec                       nonChatSpec[T]
+	meta                       *ExecutionMeta
+	start                      time.Time
+	estTotal                   int
+	prioRank                   int
+	isBudgeted                 bool
+	maxDepth                   int
+	visited                    map[string]struct{}
+	queue                      []queuedHop
+	lastErr                    error
+	skippedDueToUnknownPricing bool
+}
+
 func executeNonChat[T any](
 	rm *ReliabilityManager,
 	ctx context.Context,
@@ -168,353 +186,487 @@ func executeNonChat[T any](
 		return zero, nil, classifyNonChatResolutionError(err, spec)
 	}
 
-	decision := &RouteDecision{
-		RequestedModel:   spec.RequestedModel,
-		TargetGroupAlias: mg.Alias,
-		ModelGroup:       mg,
-		Reason:           "explicit_model",
-	}
 	meta := &ExecutionMeta{
-		RouteDecision: decision,
-		RoutingMicros: time.Since(routeStart).Microseconds(),
-	}
-	if meta.RoutingMicros <= 0 {
-		meta.RoutingMicros = 1
+		RouteDecision: &RouteDecision{
+			RequestedModel:   spec.RequestedModel,
+			TargetGroupAlias: mg.Alias,
+			ModelGroup:       mg,
+			Reason:           "explicit_model",
+		},
+		RoutingMicros: max(time.Since(routeStart).Microseconds(), 1),
 	}
 
-	isBudgeted := isBudgetConstrained(idCtx)
-	estTotal := spec.EstInputTokens + spec.EstOutputTokens
-	maxDepth := rm.effectiveMaxFallbackDepth()
-	visited := make(map[string]struct{})
+	st := &nonChatExecState[T]{
+		rm:           rm,
+		idCtx:        idCtx,
+		orgID:        orgID,
+		primaryGroup: mg,
+		spec:         spec,
+		meta:         meta,
+		start:        start,
+		estTotal:     spec.EstInputTokens + spec.EstOutputTokens,
+		prioRank:     requestPriorityRank(idCtx, spec.RouterReq),
+		isBudgeted:   isBudgetConstrained(idCtx),
+		maxDepth:     rm.effectiveMaxFallbackDepth(),
+		visited:      make(map[string]struct{}),
+		queue:        []queuedHop{{group: mg, depth: 0}},
+	}
 	if key := groupVisitKey(mg); key != "" {
-		visited[key] = struct{}{}
+		st.visited[key] = struct{}{}
 	}
-	queue := []queuedHop{{group: mg, depth: 0}}
 
-	var skippedDueToUnknownPricing bool
-	var lastErr error
-	prioRank := requestPriorityRank(idCtx, spec.RouterReq)
-
-	for len(queue) > 0 {
-		current := queue[0]
-		queue = queue[1:]
-		group := current.group
-		if group == nil {
+	for len(st.queue) > 0 {
+		current := st.queue[0]
+		st.queue = st.queue[1:]
+		if current.group == nil {
 			continue
 		}
-
-		if current.depth > 0 {
-			if hopErr := rm.authorizeFallbackHop(ctx, idCtx, group.Alias, estTotal); hopErr != nil {
-				lastErr = hopErr
-				continue
-			}
-			meta.FallbackAttempted = true
-			setFallbackMetaReason(meta, current.reason)
-			logger.WarnContext(ctx, "Cross-provider fallback activated",
-				slog.String("component", "router"),
-				slog.String("operation", spec.OperationLabel),
-				slog.String("primary_alias", mg.Alias),
-				slog.String("fallback_alias", group.Alias),
-				slog.String("fallback_reason", current.reason),
-				slog.String("requested_model", spec.RequestedModel),
-			)
+		res, done, hopErr := st.executeHop(ctx, current)
+		if done {
+			return res, st.meta, hopErr
 		}
+	}
 
-		deployments, activeTotal, snap, stageSat, filterErr := rm.getEligibleDeploymentsDetailed(
-			ctx, orgID, group, spec.RouterReq, estTotal, nil, false, prioRank, spec.CapabilityFilter,
+	return zero, st.meta, finalizeNonChatExhaustedError(st.lastErr, st.isBudgeted, st.skippedDueToUnknownPricing, spec.UnavailableMessage)
+}
+
+func (st *nonChatExecState[T]) executeHop(ctx context.Context, current queuedHop) (T, bool, error) {
+	var zero T
+	group := current.group
+	if current.depth > 0 {
+		hopErr := st.rm.authorizeFallbackHop(ctx, st.idCtx, group.Alias, st.estTotal)
+		if hopErr != nil {
+			st.lastErr = hopErr
+			return zero, false, nil //nolint:nilerr // unauthorized fallback hop is recorded in st.lastErr and skipped so remaining hops can run
+		}
+		st.meta.FallbackAttempted = true
+		setFallbackMetaReason(st.meta, current.reason)
+		logger.WarnContext(ctx, "Cross-provider fallback activated",
+			slog.String("component", "router"),
+			slog.String("operation", st.spec.OperationLabel),
+			slog.String("primary_alias", st.primaryGroup.Alias),
+			slog.String("fallback_alias", group.Alias),
+			slog.String("fallback_reason", current.reason),
+			slog.String("requested_model", st.spec.RequestedModel),
 		)
-		if filterErr != nil {
-			lastErr = filterErr
-			appendFallbackError(meta, group.Alias, "", filterErr)
-			cat := rm.classifyErr(filterErr)
-			if cat == CategoryNonRetryable {
-				return zero, meta, filterErr
-			}
-			queue = rm.enqueueFallbacks(ctx, queue, current, cat, maxDepth, visited)
-			continue
+	}
+
+	deployments, activeTotal, snap, done, termErr := st.resolveHopDeployments(ctx, current)
+	if done {
+		return zero, true, termErr
+	}
+	if len(deployments) == 0 {
+		return zero, false, nil
+	}
+
+	reconcilePriority, prioErr := st.rm.acquireDynamicPriorityCapacityWithSignals(ctx, st.idCtx, group, st.spec.RouterReq, deployments, st.estTotal, snap)
+	if prioErr != nil {
+		st.lastErr = prioErr
+		st.rm.releaseUnusedProbes(ctx, deployments, nil)
+		if isPrioritySaturationErr(prioErr) && st.rm.cfg.FallbackOnSaturation {
+			st.queue = st.rm.enqueueFallbacks(ctx, st.queue, current, CategorySaturation, st.maxDepth, st.visited)
+			return zero, false, nil
 		}
-		if len(deployments) == 0 {
-			if stageSat {
-				satErr := saturationGatewayError()
-				lastErr = satErr
-				appendFallbackError(meta, group.Alias, "", satErr)
-				if !rm.cfg.FallbackOnSaturation {
-					return zero, meta, satErr
-				}
-				queue = rm.enqueueFallbacks(ctx, queue, current, CategorySaturation, maxDepth, visited)
-				continue
-			}
-			queue = rm.enqueueFallbacks(ctx, queue, current, rm.classifyErr(lastErr), maxDepth, visited)
-			continue
+		return zero, true, prioErr
+	}
+
+	res, groupErr, handled, termErr := st.executeHopTiers(ctx, current, deployments, activeTotal, snap, reconcilePriority)
+	if handled {
+		return res, true, termErr
+	}
+
+	reconcilePriority(0)
+	st.rm.releaseUnusedProbes(ctx, deployments, nil)
+	return zero, st.handleHopGroupError(ctx, current, groupErr), groupErr
+}
+
+func (st *nonChatExecState[T]) resolveHopDeployments(
+	ctx context.Context,
+	current queuedHop,
+) ([]*domain.Deployment, int, *SignalSnapshot, bool, error) {
+	group := current.group
+	deployments, activeTotal, snap, stageSat, filterErr := st.rm.getEligibleDeploymentsDetailed(
+		ctx, st.orgID, group, st.spec.RouterReq, st.estTotal, nil, false, st.prioRank, st.spec.CapabilityFilter,
+	)
+	if filterErr != nil {
+		st.lastErr = filterErr
+		appendFallbackError(st.meta, group.Alias, "", filterErr)
+		cat := st.rm.classifyErr(filterErr)
+		if cat == CategoryNonRetryable {
+			return nil, 0, nil, true, filterErr
 		}
-
-		if isBudgeted {
-			filtered := filterKnownPricing(deployments)
-			rm.releaseUnusedProbes(ctx, deployments, filtered)
-			if len(filtered) == 0 {
-				skippedDueToUnknownPricing = true
-				queue = rm.enqueueFallbacks(ctx, queue, current, CategoryGeneral, maxDepth, visited)
-				continue
+		st.queue = st.rm.enqueueFallbacks(ctx, st.queue, current, cat, st.maxDepth, st.visited)
+		return nil, 0, nil, false, nil
+	}
+	if len(deployments) == 0 {
+		if stageSat {
+			satErr := saturationGatewayError()
+			st.lastErr = satErr
+			appendFallbackError(st.meta, group.Alias, "", satErr)
+			if !st.rm.cfg.FallbackOnSaturation {
+				return nil, 0, nil, true, satErr
 			}
-			deployments = filtered
+			st.queue = st.rm.enqueueFallbacks(ctx, st.queue, current, CategorySaturation, st.maxDepth, st.visited)
+			return nil, 0, nil, false, nil
 		}
-
-		reconcilePriority, prioErr := rm.acquireDynamicPriorityCapacityWithSignals(ctx, idCtx, group, spec.RouterReq, deployments, estTotal, snap)
-		if prioErr != nil {
-			lastErr = prioErr
-			rm.releaseUnusedProbes(ctx, deployments, nil)
-			if isPrioritySaturationErr(prioErr) && rm.cfg.FallbackOnSaturation {
-				queue = rm.enqueueFallbacks(ctx, queue, current, CategorySaturation, maxDepth, visited)
-				continue
-			}
-			return zero, meta, prioErr
+		st.queue = st.rm.enqueueFallbacks(ctx, st.queue, current, st.rm.classifyErr(st.lastErr), st.maxDepth, st.visited)
+		return nil, 0, nil, false, nil
+	}
+	if st.isBudgeted {
+		filtered := filterKnownPricing(deployments)
+		st.rm.releaseUnusedProbes(ctx, deployments, filtered)
+		if len(filtered) == 0 {
+			st.skippedDueToUnknownPricing = true
+			st.queue = st.rm.enqueueFallbacks(ctx, st.queue, current, CategoryGeneral, st.maxDepth, st.visited)
+			return nil, 0, nil, false, nil
 		}
+		deployments = filtered
+	}
+	return deployments, activeTotal, snap, false, nil
+}
 
-		tiers := partitionByPriority(deployments)
-		retryPolicy := rm.effectiveGroupRetryPolicy(group)
-		var groupErr error
-		stopGroup := false
+func (st *nonChatExecState[T]) executeHopTiers(
+	ctx context.Context,
+	current queuedHop,
+	deployments []*domain.Deployment,
+	activeTotal int,
+	snap *SignalSnapshot,
+	reconcilePriority func(int),
+) (T, error, bool, error) {
+	var zero T
+	group := current.group
+	tiers := partitionByPriority(deployments)
+	retryPolicy := st.rm.effectiveGroupRetryPolicy(group)
+	var groupErr error
 
-		for tierIdx, tierDeployments := range tiers {
-			if tierIdx > 0 {
-				recordTierStepdown(ctx, meta, group, tierIdx)
-			}
-
-			retryTracker := newRetryBudgetTracker(retryPolicy, len(tierDeployments))
-			triedDepIDs := make([]string, 0, len(tierDeployments))
-			trippedDepIDs := make(map[string]struct{})
-			strategy := resolveEffectiveStrategy(group, spec.RouterReq, rm.cfg.AllowStrategyOverride)
-
-			for attempt := 0; ; attempt++ {
-				candidates := filterUntried(tierDeployments, triedDepIDs)
-				if len(candidates) == 0 {
-					candidates = filterOutDepIDs(tierDeployments, trippedDepIDs)
-					if len(candidates) == 0 {
-						break
-					}
-				}
-				dep := rm.loadBalancer.SelectWithSignals(strategy, candidates, snap)
-				if dep == nil {
-					break
-				}
-				triedDepIDs = append(triedDepIDs, dep.ID)
-
-				rm.hydrateCredential(dep)
-				adp, adpErr := rm.registry.Get(dep.GlobalModel.Provider)
-				if adpErr != nil {
-					lastErr = adpErr
-					groupErr = adpErr
-					appendFallbackError(meta, group.Alias, dep.ID, adpErr)
-					trippedDepIDs[dep.ID] = struct{}{}
-					if len(filterOutDepIDs(tierDeployments, trippedDepIDs)) == 0 {
-						break
-					}
-					continue
-				}
-
-				dispatch, prepErr := spec.Prepare(adp, dep)
-				if prepErr != nil {
-					lastErr = prepErr
-					groupErr = prepErr
-					appendFallbackError(meta, group.Alias, dep.ID, prepErr)
-					trippedDepIDs[dep.ID] = struct{}{}
-					if len(filterOutDepIDs(tierDeployments, trippedDepIDs)) == 0 {
-						break
-					}
-					continue
-				}
-
-				reconcilePTU, ptuErr := rm.acquireDeploymentPTU(ctx, idCtx, dep, estTotal)
-				if ptuErr != nil {
-					lastErr = ptuErr
-					groupErr = ptuErr
-					appendFallbackError(meta, group.Alias, dep.ID, ptuErr)
-					trippedDepIDs[dep.ID] = struct{}{}
-					if len(filterOutDepIDs(tierDeployments, trippedDepIDs)) == 0 {
-						break
-					}
-					continue
-				}
-
-				hasUntriedSibling := len(filterOutDepIDs(filterUntried(tierDeployments, triedDepIDs), trippedDepIDs)) > 0
-				relSlot, slotOK := rm.acquireDeploymentSlot(ctx, dep, prioRank, !hasUntriedSibling)
-				if !slotOK {
-					reconcilePTU(0)
-					satErr := saturationGatewayError()
-					lastErr = satErr
-					groupErr = satErr
-					appendFallbackError(meta, group.Alias, dep.ID, satErr)
-					trippedDepIDs[dep.ID] = struct{}{}
-					if len(filterOutDepIDs(tierDeployments, trippedDepIDs)) == 0 {
-						break
-					}
-					continue
-				}
-
-				if attempt > 0 {
-					meta.RetryCount++
-					logger.WarnContext(ctx, "Intra-group retry attempt triggered",
-						slog.String("component", "router"),
-						slog.String("operation", spec.OperationLabel),
-						slog.Int("attempt", attempt),
-						slog.String("group_alias", group.Alias),
-						slog.String("deployment_id", dep.ID),
-					)
-				}
-
-				depStart := time.Now()
-				rm.onRequestStart(group, spec.RouterReq, dep.ID, spec.EstInputTokens, spec.EstOutputTokens)
-				if spec.OnSelected != nil {
-					snap := *meta
-					snap.WinningDeployment = dep
-					notifyRouteMeta(ctx, &snap)
-					spec.OnSelected(dep)
-				}
-
-				var settleOnce sync.Once
-				settleSuccess := func(inTok, outTok, totalTok int, ttftMs int64, endLatencyMs int64) {
-					settleOnce.Do(func() {
-						if inTok == 0 && outTok == 0 && totalTok > 0 {
-							inTok = totalTok
-						}
-						if totalTok == 0 {
-							totalTok = inTok + outTok
-						}
-						reconcilePTU(totalTok)
-						reconcilePriority(totalTok)
-						rm.onRequestEnd(group, spec.RouterReq, dep.ID, endLatencyMs, ttftMs, spec.EstInputTokens, spec.EstOutputTokens, inTok, outTok)
-						rm.recordSuccess(context.WithoutCancel(ctx), dep)
-						if rm.collector != nil {
-							rm.collector.RecordDeploymentAttempt(dep.ID, dep.DeploymentName, string(dep.GlobalModel.Provider), dep.GlobalModel.ModelName, endLatencyMs, false)
-						}
-					})
-				}
-				finalizeStream := func(inTok, outTok int, ttftMs int64, streamErr error) {
-					defer relSlot()
-					endLatencyMs := time.Since(depStart).Milliseconds()
-					if streamErr != nil && !errors.Is(streamErr, context.Canceled) {
-						settleOnce.Do(func() {
-							reconcilePTU(inTok + outTok)
-							reconcilePriority(inTok + outTok)
-							rm.loadBalancer.OnRequestFailure(dep.ID, endLatencyMs, isTimeoutErr(streamErr), spec.EstInputTokens, spec.EstOutputTokens)
-							if rm.collector != nil {
-								rm.collector.RecordDeploymentAttempt(dep.ID, dep.DeploymentName, string(dep.GlobalModel.Provider), dep.GlobalModel.ModelName, endLatencyMs, true)
-							}
-						})
-						return
-					}
-					settleSuccess(inTok, outTok, inTok+outTok, ttftMs, endLatencyMs)
-				}
-
-				var attemptMeta *nonChatAttemptMeta
-				if group != nil {
-					attemptMeta = &nonChatAttemptMeta{group: group}
-				}
-				dispatchCtx := context.WithValue(ctx, nonChatAttemptMetaKey{}, attemptMeta)
-				res, actualIn, actualOut, actualTotal, okRes, callErr := dispatch(dispatchCtx, dep, current.overrides, finalizeStream)
-				if !spec.HoldSlotAfterReturn || callErr != nil || !okRes {
-					relSlot()
-				}
-				depLatency := time.Since(depStart).Milliseconds()
-
-				if callErr == nil && okRes {
-					if !spec.HoldSlotAfterReturn {
-						settleSuccess(actualIn, actualOut, actualTotal, 0, depLatency)
-					}
-					rm.releaseUnusedProbes(ctx, deployments, []*domain.Deployment{dep})
-					meta.WinningDeployment = dep
-					if attemptMeta != nil && len(attemptMeta.dropped) > 0 {
-						meta.DroppedParams = append([]string(nil), attemptMeta.dropped...)
-					}
-					meta.LatencyMs = time.Since(start).Milliseconds()
-					return res, meta, nil
-				}
-
-				if callErr == nil {
-					callErr = &domain.GatewayError{
-						StatusCode: http.StatusBadGateway,
-						Type:       domain.ErrorTypeUpstream,
-						Code:       "empty_upstream_response",
-						Message:    "Upstream provider returned an empty response",
-						Retryable:  true,
-					}
-				}
-				rm.loadBalancer.OnRequestFailure(dep.ID, depLatency, isTimeoutErr(callErr), spec.EstInputTokens, spec.EstOutputTokens)
-				if rm.collector != nil {
-					rm.collector.RecordDeploymentAttempt(dep.ID, dep.DeploymentName, string(dep.GlobalModel.Provider), dep.GlobalModel.ModelName, depLatency, true)
-				}
-
-				reconcilePTU(0)
-
-				if spec.NonIdempotentNoRetryTransport && !canSafelyRetryNonIdempotent(ctx, callErr, adp, spec.Operation, spec.IdempotencyKey) {
-					reconcilePriority(0)
-					rm.recordNonIdempotentFailure(ctx, dep, group, activeTotal, callErr)
-					appendFallbackError(meta, group.Alias, dep.ID, callErr)
-					rm.releaseUnusedProbes(ctx, deployments, []*domain.Deployment{dep})
-					return zero, meta, callErr
-				}
-
-				hasUntriedSibling = len(filterOutDepIDs(filterUntried(tierDeployments, triedDepIDs), trippedDepIDs)) > 0
-				out := rm.handleAttemptErrorWithPolicy(
-					ctx, dep, group, activeTotal, callErr, retryTracker, attempt, hasUntriedSibling,
-				)
-				lastErr = out.normalizedErr
-				groupErr = out.normalizedErr
-				appendFallbackError(meta, group.Alias, dep.ID, out.normalizedErr)
-				if out.tripped {
-					trippedDepIDs[dep.ID] = struct{}{}
-				}
-				if out.terminalErr != nil {
-					rm.releaseUnusedProbes(ctx, deployments, []*domain.Deployment{dep})
-					return zero, meta, out.terminalErr
-				}
-				if out.stopGroup {
-					stopGroup = true
-					break
-				}
-				if out.stopTier {
-					break
-				}
-			}
-			if stopGroup {
-				break
-			}
+	for tierIdx, tierDeployments := range tiers {
+		if tierIdx > 0 {
+			recordTierStepdown(ctx, st.meta, group, tierIdx)
 		}
+		res, tierErr, stopGroup, handled, termErr := st.executeTierAttempts(
+			ctx, current, deployments, tierDeployments, activeTotal, snap, retryPolicy, reconcilePriority,
+		)
+		if tierErr != nil {
+			groupErr = tierErr
+		}
+		if handled {
+			return res, groupErr, true, termErr
+		}
+		if stopGroup {
+			break
+		}
+	}
+	return zero, groupErr, false, nil
+}
 
+type nonChatAttemptOutcome[T any] struct {
+	res       T
+	err       error
+	handled   bool
+	termErr   error
+	stopGroup bool
+	stopTier  bool
+}
+
+func (st *nonChatExecState[T]) executeTierAttempts(
+	ctx context.Context,
+	current queuedHop,
+	allDeployments []*domain.Deployment,
+	tierDeployments []*domain.Deployment,
+	activeTotal int,
+	snap *SignalSnapshot,
+	retryPolicy domain.RetryPolicy,
+	reconcilePriority func(int),
+) (T, error, bool, bool, error) {
+	var zero T
+	retryTracker := newRetryBudgetTracker(retryPolicy, len(tierDeployments))
+	triedDepIDs := make([]string, 0, len(tierDeployments))
+	trippedDepIDs := make(map[string]struct{})
+	strategy := resolveEffectiveStrategy(current.group, st.spec.RouterReq, st.rm.cfg.AllowStrategyOverride)
+	var tierErr error
+
+	for attempt := 0; ; attempt++ {
+		dep := selectNextTierDeployment(st.rm.loadBalancer, strategy, tierDeployments, triedDepIDs, trippedDepIDs, snap)
+		if dep == nil {
+			break
+		}
+		triedDepIDs = append(triedDepIDs, dep.ID)
+
+		outcome := st.runSingleNonChatAttempt(
+			ctx, current, allDeployments, tierDeployments, dep, activeTotal,
+			retryTracker, attempt, triedDepIDs, trippedDepIDs, reconcilePriority,
+		)
+		if outcome.err != nil {
+			tierErr = outcome.err
+		}
+		if outcome.handled {
+			return outcome.res, tierErr, false, true, outcome.termErr
+		}
+		if outcome.stopGroup || outcome.stopTier {
+			return zero, tierErr, outcome.stopGroup, false, nil
+		}
+	}
+	return zero, tierErr, false, false, nil
+}
+
+func selectNextTierDeployment(
+	lb *LoadBalancer,
+	strategy domain.RoutingStrategy,
+	tierDeployments []*domain.Deployment,
+	triedDepIDs []string,
+	trippedDepIDs map[string]struct{},
+	snap *SignalSnapshot,
+) *domain.Deployment {
+	candidates := filterUntried(tierDeployments, triedDepIDs)
+	if len(candidates) == 0 {
+		candidates = filterOutDepIDs(tierDeployments, trippedDepIDs)
+		if len(candidates) == 0 {
+			return nil
+		}
+	}
+	return lb.SelectWithSignals(strategy, candidates, snap)
+}
+
+func (st *nonChatExecState[T]) runSingleNonChatAttempt(
+	ctx context.Context,
+	current queuedHop,
+	allDeployments []*domain.Deployment,
+	tierDeployments []*domain.Deployment,
+	dep *domain.Deployment,
+	activeTotal int,
+	retryTracker *retryBudgetTracker,
+	attempt int,
+	triedDepIDs []string,
+	trippedDepIDs map[string]struct{},
+	reconcilePriority func(int),
+) nonChatAttemptOutcome[T] {
+	adp, dispatch, reconcilePTU, relSlot, prepErr := st.prepareAttemptResources(ctx, dep, tierDeployments, triedDepIDs, trippedDepIDs)
+	if prepErr != nil {
+		st.lastErr = prepErr
+		appendFallbackError(st.meta, current.group.Alias, dep.ID, prepErr)
+		trippedDepIDs[dep.ID] = struct{}{}
+		return nonChatAttemptOutcome[T]{
+			err:      prepErr,
+			stopTier: len(filterOutDepIDs(tierDeployments, trippedDepIDs)) == 0,
+		}
+	}
+
+	if attempt > 0 {
+		st.meta.RetryCount++
+		logger.WarnContext(ctx, "Intra-group retry attempt triggered",
+			slog.String("component", "router"),
+			slog.String("operation", st.spec.OperationLabel),
+			slog.Int("attempt", attempt),
+			slog.String("group_alias", current.group.Alias),
+			slog.String("deployment_id", dep.ID),
+		)
+	}
+
+	depStart := time.Now()
+	st.rm.onRequestStart(current.group, st.spec.RouterReq, dep.ID, st.spec.EstInputTokens, st.spec.EstOutputTokens)
+	if st.spec.OnSelected != nil {
+		metaSnap := *st.meta
+		metaSnap.WinningDeployment = dep
+		notifyRouteMeta(ctx, &metaSnap)
+		st.spec.OnSelected(dep)
+	}
+
+	settleSuccess, finalizeStream := st.buildAttemptSettlements(ctx, current.group, dep, depStart, reconcilePTU, reconcilePriority, relSlot)
+	attemptMeta := &nonChatAttemptMeta{group: current.group}
+	dispatchCtx := context.WithValue(ctx, nonChatAttemptMetaKey{}, attemptMeta)
+	res, actualIn, actualOut, actualTotal, okRes, callErr := dispatch(dispatchCtx, dep, current.overrides, finalizeStream)
+	if !st.spec.HoldSlotAfterReturn || callErr != nil || !okRes {
+		relSlot()
+	}
+	depLatency := time.Since(depStart).Milliseconds()
+
+	if callErr == nil && okRes {
+		if !st.spec.HoldSlotAfterReturn {
+			settleSuccess(actualIn, actualOut, actualTotal, 0, depLatency)
+		}
+		st.rm.releaseUnusedProbes(ctx, allDeployments, []*domain.Deployment{dep})
+		st.meta.WinningDeployment = dep
+		if len(attemptMeta.dropped) > 0 {
+			st.meta.DroppedParams = append([]string(nil), attemptMeta.dropped...)
+		}
+		st.meta.LatencyMs = time.Since(st.start).Milliseconds()
+		return nonChatAttemptOutcome[T]{res: res, handled: true}
+	}
+
+	return st.handleFailedNonChatAttempt(
+		ctx, current.group, allDeployments, tierDeployments, dep, adp,
+		activeTotal, depLatency, callErr, retryTracker, attempt, triedDepIDs, trippedDepIDs,
+		reconcilePTU, reconcilePriority,
+	)
+}
+
+func (st *nonChatExecState[T]) prepareAttemptResources(
+	ctx context.Context,
+	dep *domain.Deployment,
+	tierDeployments []*domain.Deployment,
+	triedDepIDs []string,
+	trippedDepIDs map[string]struct{},
+) (adapter.ProviderAdapter, nonChatDispatchFn[T], func(int), func(), error) {
+	st.rm.hydrateCredential(dep)
+	adp, err := st.rm.registry.Get(dep.GlobalModel.Provider)
+	if err != nil {
+		return nil, nil, nil, nil, err
+	}
+	dispatch, err := st.spec.Prepare(adp, dep)
+	if err != nil {
+		return nil, nil, nil, nil, err
+	}
+	reconcilePTU, err := st.rm.acquireDeploymentPTU(ctx, st.idCtx, dep, st.estTotal)
+	if err != nil {
+		return nil, nil, nil, nil, err
+	}
+	hasUntriedSibling := len(filterOutDepIDs(filterUntried(tierDeployments, triedDepIDs), trippedDepIDs)) > 0
+	relSlot, slotOK := st.rm.acquireDeploymentSlot(ctx, dep, st.prioRank, !hasUntriedSibling)
+	if !slotOK {
+		reconcilePTU(0)
+		return nil, nil, nil, nil, saturationGatewayError()
+	}
+	return adp, dispatch, reconcilePTU, relSlot, nil
+}
+
+func (st *nonChatExecState[T]) buildAttemptSettlements(
+	ctx context.Context,
+	group *domain.ModelGroup,
+	dep *domain.Deployment,
+	depStart time.Time,
+	reconcilePTU func(int),
+	reconcilePriority func(int),
+	relSlot func(),
+) (func(int, int, int, int64, int64), func(int, int, int64, error)) {
+	var settleOnce sync.Once
+	settleSuccess := func(inTok, outTok, totalTok int, ttftMs int64, endLatencyMs int64) {
+		settleOnce.Do(func() {
+			if inTok == 0 && outTok == 0 && totalTok > 0 {
+				inTok = totalTok
+			}
+			if totalTok == 0 {
+				totalTok = inTok + outTok
+			}
+			reconcilePTU(totalTok)
+			reconcilePriority(totalTok)
+			st.rm.onRequestEnd(group, st.spec.RouterReq, dep.ID, endLatencyMs, ttftMs, st.spec.EstInputTokens, st.spec.EstOutputTokens, inTok, outTok)
+			st.rm.recordSuccess(context.WithoutCancel(ctx), dep)
+			if st.rm.collector != nil {
+				st.rm.collector.RecordDeploymentAttempt(dep.ID, dep.DeploymentName, string(dep.GlobalModel.Provider), dep.GlobalModel.ModelName, endLatencyMs, false)
+			}
+		})
+	}
+	finalizeStream := func(inTok, outTok int, ttftMs int64, streamErr error) {
+		defer relSlot()
+		endLatencyMs := time.Since(depStart).Milliseconds()
+		if streamErr != nil && !errors.Is(streamErr, context.Canceled) {
+			settleOnce.Do(func() {
+				reconcilePTU(inTok + outTok)
+				reconcilePriority(inTok + outTok)
+				st.rm.loadBalancer.OnRequestFailure(dep.ID, endLatencyMs, isTimeoutErr(streamErr), st.spec.EstInputTokens, st.spec.EstOutputTokens)
+				if st.rm.collector != nil {
+					st.rm.collector.RecordDeploymentAttempt(dep.ID, dep.DeploymentName, string(dep.GlobalModel.Provider), dep.GlobalModel.ModelName, endLatencyMs, true)
+				}
+			})
+			return
+		}
+		settleSuccess(inTok, outTok, inTok+outTok, ttftMs, endLatencyMs)
+	}
+	return settleSuccess, finalizeStream
+}
+
+func (st *nonChatExecState[T]) handleFailedNonChatAttempt(
+	ctx context.Context,
+	group *domain.ModelGroup,
+	allDeployments []*domain.Deployment,
+	tierDeployments []*domain.Deployment,
+	dep *domain.Deployment,
+	adp adapter.ProviderAdapter,
+	activeTotal int,
+	depLatency int64,
+	callErr error,
+	retryTracker *retryBudgetTracker,
+	attempt int,
+	triedDepIDs []string,
+	trippedDepIDs map[string]struct{},
+	reconcilePTU func(int),
+	reconcilePriority func(int),
+) nonChatAttemptOutcome[T] {
+	if callErr == nil {
+		callErr = &domain.GatewayError{
+			StatusCode: http.StatusBadGateway,
+			Type:       domain.ErrorTypeUpstream,
+			Code:       "empty_upstream_response",
+			Message:    "Upstream provider returned an empty response",
+			Retryable:  true,
+		}
+	}
+	st.rm.loadBalancer.OnRequestFailure(dep.ID, depLatency, isTimeoutErr(callErr), st.spec.EstInputTokens, st.spec.EstOutputTokens)
+	if st.rm.collector != nil {
+		st.rm.collector.RecordDeploymentAttempt(dep.ID, dep.DeploymentName, string(dep.GlobalModel.Provider), dep.GlobalModel.ModelName, depLatency, true)
+	}
+	reconcilePTU(0)
+
+	if st.spec.NonIdempotentNoRetryTransport && !canSafelyRetryNonIdempotent(ctx, callErr, adp, st.spec.Operation, st.spec.IdempotencyKey) {
 		reconcilePriority(0)
-		rm.releaseUnusedProbes(ctx, deployments, nil)
-		if isPrioritySaturationErr(groupErr) {
-			if !rm.cfg.FallbackOnSaturation {
-				return zero, meta, groupErr
-			}
-			queue = rm.enqueueFallbacks(ctx, queue, current, CategorySaturation, maxDepth, visited)
-			continue
-		}
-		cat := rm.classifyErr(groupErr)
-		if cat == CategoryNonRetryable && groupErr != nil {
-			return zero, meta, groupErr
-		}
-		queue = rm.enqueueFallbacks(ctx, queue, current, cat, maxDepth, visited)
+		st.rm.recordNonIdempotentFailure(ctx, dep, group, activeTotal, callErr)
+		appendFallbackError(st.meta, group.Alias, dep.ID, callErr)
+		st.rm.releaseUnusedProbes(ctx, allDeployments, []*domain.Deployment{dep})
+		return nonChatAttemptOutcome[T]{handled: true, termErr: callErr}
 	}
 
-	if lastErr == nil {
-		if isBudgeted && skippedDueToUnknownPricing {
-			lastErr = &domain.GatewayError{
-				StatusCode: http.StatusForbidden,
-				Type:       domain.ErrorTypePermission,
-				Code:       "pricing_unknown_budget_restricted",
-				Message:    "Request rejected: caller has strict budget enforcement enabled, but selected model deployment has unverified/unknown pricing",
-			}
-		} else {
-			lastErr = &domain.GatewayError{
-				StatusCode: http.StatusServiceUnavailable,
-				Type:       domain.ErrorTypeUpstream,
-				Code:       "all_deployments_unavailable",
-				Message:    spec.UnavailableMessage,
-			}
+	hasUntriedSibling := len(filterOutDepIDs(filterUntried(tierDeployments, triedDepIDs), trippedDepIDs)) > 0
+	out := st.rm.handleAttemptErrorWithPolicy(ctx, dep, group, activeTotal, callErr, retryTracker, attempt, hasUntriedSibling)
+	st.lastErr = out.normalizedErr
+	appendFallbackError(st.meta, group.Alias, dep.ID, out.normalizedErr)
+	if out.tripped {
+		trippedDepIDs[dep.ID] = struct{}{}
+	}
+	if out.terminalErr != nil {
+		st.rm.releaseUnusedProbes(ctx, allDeployments, []*domain.Deployment{dep})
+		return nonChatAttemptOutcome[T]{err: out.normalizedErr, handled: true, termErr: out.terminalErr}
+	}
+	return nonChatAttemptOutcome[T]{
+		err:       out.normalizedErr,
+		stopGroup: out.stopGroup,
+		stopTier:  out.stopTier,
+	}
+}
+
+func (st *nonChatExecState[T]) handleHopGroupError(ctx context.Context, current queuedHop, groupErr error) bool {
+	if isPrioritySaturationErr(groupErr) {
+		if !st.rm.cfg.FallbackOnSaturation {
+			return true
+		}
+		st.queue = st.rm.enqueueFallbacks(ctx, st.queue, current, CategorySaturation, st.maxDepth, st.visited)
+		return false
+	}
+	cat := st.rm.classifyErr(groupErr)
+	if cat == CategoryNonRetryable && groupErr != nil {
+		return true
+	}
+	st.queue = st.rm.enqueueFallbacks(ctx, st.queue, current, cat, st.maxDepth, st.visited)
+	return false
+}
+
+func finalizeNonChatExhaustedError(lastErr error, isBudgeted, skippedDueToUnknownPricing bool, unavailableMsg string) error {
+	if lastErr != nil {
+		return lastErr
+	}
+	if isBudgeted && skippedDueToUnknownPricing {
+		return &domain.GatewayError{
+			StatusCode: http.StatusForbidden,
+			Type:       domain.ErrorTypePermission,
+			Code:       "pricing_unknown_budget_restricted",
+			Message:    "Request rejected: caller has strict budget enforcement enabled, but selected model deployment has unverified/unknown pricing",
 		}
 	}
-	return zero, meta, lastErr
+	return &domain.GatewayError{
+		StatusCode: http.StatusServiceUnavailable,
+		Type:       domain.ErrorTypeUpstream,
+		Code:       "all_deployments_unavailable",
+		Message:    unavailableMsg,
+	}
 }
 
 // ExecuteEmbeddings routes and executes a `/v1/embeddings` request with retries and fallbacks.

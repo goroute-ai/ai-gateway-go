@@ -85,21 +85,50 @@ func main() {
 		return
 	}
 
-	data, err := os.ReadFile(*sourcePath)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "failed to read source file: %v\n", err)
+	if err := runCatalogSync(*sourcePath, *outPath); err != nil {
+		fmt.Fprintf(os.Stderr, "%v\n", err)
 		os.Exit(1)
+	}
+}
+
+func readScopedFile(path string) ([]byte, error) {
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	root, err := os.OpenRoot(filepath.Dir(absPath))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	return root.ReadFile(filepath.Base(absPath))
+}
+
+func runCatalogSync(sourcePath, outPath string) error {
+	data, err := readScopedFile(sourcePath)
+	if err != nil {
+		return fmt.Errorf("failed to read source file: %w", err)
 	}
 
 	var rawMap map[string]json.RawMessage
 	if err := json.Unmarshal(data, &rawMap); err != nil {
-		fmt.Fprintf(os.Stderr, "failed to parse source JSON: %v\n", err)
-		os.Exit(1)
+		return fmt.Errorf("failed to parse source JSON: %w", err)
 	}
 
+	catalogModels := buildCatalogFromRawMap(rawMap, time.Now().UTC())
+	fmt.Printf("Normalized %d models from source.\n", len(catalogModels))
+
+	compressedLen, rawLen, err := writeGzippedCatalog(outPath, catalogModels)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Successfully generated %s (%d bytes, compressed from %d bytes raw).\n", outPath, compressedLen, rawLen)
+	return nil
+}
+
+func buildCatalogFromRawMap(rawMap map[string]json.RawMessage, now time.Time) map[string]*domain.GlobalModel {
 	catalogModels := make(map[string]*domain.GlobalModel)
 	imageVariantRates := make(map[string]map[string]int64)
-	now := time.Now().UTC()
 
 	for rawKey, rawVal := range rawMap {
 		if rawKey == "sample_spec" {
@@ -109,255 +138,283 @@ func main() {
 		if err := json.Unmarshal(rawVal, &entry); err != nil {
 			continue
 		}
-		if entry.Mode == "image_generation" && entry.Provider != "" {
-			provider := config.NormalizeProvider(entry.Provider)
-			if modelName, rateKey, ok := parseImagePriceVariant(rawKey, provider); ok {
-				rate := int64(math.Round(math.Max(entry.InputCostPerImage, entry.OutputCostPerImage) * 1e6))
-				if rate > 0 {
-					globalID := fmt.Sprintf("%s/%s", provider, modelName)
-					if imageVariantRates[globalID] == nil {
-						imageVariantRates[globalID] = make(map[string]int64)
-					}
-					if rate > imageVariantRates[globalID][rateKey] {
-						imageVariantRates[globalID][rateKey] = rate
-					}
-				}
-				continue
-			}
-		}
-
-		var prov domain.ProviderType
-		var bareModel string
-		var globalID string
-
-		qualityOrDimPrefixes := []string{"1024-x-", "512-x-", "1536-x-", "256-x-", "1792-x-", "max-x-max/", "hd/", "high/", "low/", "medium/", "standard/", "xhigh/", "max/"}
-		isQualityOrDim := false
-		for _, pfx := range qualityOrDimPrefixes {
-			if strings.HasPrefix(rawKey, pfx) {
-				isQualityOrDim = true
-				break
-			}
-		}
-
-		if isQualityOrDim && entry.Provider != "" {
-			prov = config.NormalizeProvider(entry.Provider)
-			bareModel = rawKey
-		} else if idx := strings.IndexByte(rawKey, '/'); idx > 0 {
-			rawProv := rawKey[:idx]
-			normKeyProv := config.NormalizeProvider(rawProv)
-			if entry.Provider != "" {
-				entryProv := config.NormalizeProvider(entry.Provider)
-				prov = entryProv
-				if normKeyProv == entryProv || config.IsKnownProviderAlias(rawProv) {
-					bareModel = rawKey[idx+1:]
-				} else {
-					bareModel = rawKey
-				}
-			} else {
-				prov = normKeyProv
-				bareModel = rawKey[idx+1:]
-			}
-		} else if entry.Provider != "" {
-			prov = config.NormalizeProvider(entry.Provider)
-			bareModel = rawKey
-		} else {
-			prov, bareModel, _ = config.ParseProviderModel(rawKey)
-		}
-
-		if prov == "" || !config.IsKnownProviderAlias(string(prov)) {
+		if recordImagePriceVariant(imageVariantRates, rawKey, entry) {
 			continue
 		}
-		if bareModel == "" {
-			bareModel = rawKey
-		}
-		globalID = fmt.Sprintf("%s/%s", prov, bareModel)
-
-		maxIn := entry.MaxInputTokens
-		if maxIn <= 0 {
-			maxIn = entry.MaxTokens
-		}
-		if maxIn <= 0 {
-			maxIn = 8192
-		}
-		maxOut := entry.MaxOutputTokens
-		if maxOut <= 0 {
-			maxOut = 4096
-		}
-
-		inCostMicros := int64(math.Round(entry.InputCostPerToken * 1e12))
-		outCostMicros := int64(math.Round(entry.OutputCostPerToken * 1e12))
-		cachedCostMicros := int64(math.Round(entry.CacheReadInputTokenCost * 1e12))
-		cacheWriteCostMicros := int64(math.Round(entry.CacheCreationInputTokenCost * 1e12))
-		reasoningCostMicros := int64(math.Round(entry.OutputCostPerReasoningToken * 1e12))
-
-		var imageCostMicrosBase, audioSTTCostMicros, audioTTSCostMicros int64
-		if entry.Mode == "rerank" {
+		gm := normalizeCatalogEntry(rawKey, entry, now)
+		if gm == nil {
 			continue
 		}
-		if (entry.Mode == "image_generation" || entry.Mode == "image_edit") && (entry.InputCostPerImage > 0 || entry.OutputCostPerImage > 0) {
-			imageCostMicrosBase = int64(math.Round(math.Max(entry.InputCostPerImage, entry.OutputCostPerImage) * 1e6))
-		}
-		if entry.Mode == "audio_transcription" {
-			secRate := entry.InputCostPerSecond
-			if secRate <= 0 {
-				secRate = entry.InputCostPerAudioPerSecond
-			}
-			if secRate > 0 {
-				audioSTTCostMicros = int64(math.Round(secRate * 1e6))
-			}
-		}
-		if entry.Mode == "audio_speech" && entry.InputCostPerCharacter > 0 {
-			audioTTSCostMicros = int64(math.Round(entry.InputCostPerCharacter * 1e9))
-		}
-
-		// Imported upstream catalog prices remain unverified (PricingStatusUnknown)
-		// until explicitly approved by an operator or custom pricing policy.
-		pricingStatus := domain.PricingStatusUnknown
-		if inCostMicros == 0 && outCostMicros == 0 && imageCostMicrosBase == 0 && audioSTTCostMicros == 0 && audioTTSCostMicros == 0 {
-			pricingStatus = domain.PricingStatusUnrecorded
-		}
-
-		caps := domain.ModelCapabilities{
-			Tools:             domain.CapabilityUnknown,
-			Streaming:         domain.CapabilitySupported,
-			Vision:            domain.CapabilityUnknown,
-			Reasoning:         domain.CapabilityUnknown,
-			StructuredOutputs: domain.CapabilityUnknown,
-			Embeddings:        domain.CapabilityUnknown,
-			Moderation:        domain.CapabilityUnknown,
-			ImageGen:          domain.CapabilityUnknown,
-			AudioSTT:          domain.CapabilityUnknown,
-			AudioTTS:          domain.CapabilityUnknown,
-			Batches:           domain.CapabilityUnknown,
-			Realtime:          domain.CapabilityUnknown,
-		}
-		if entry.SupportsNativeStreaming != nil && !*entry.SupportsNativeStreaming {
-			caps.Streaming = domain.CapabilityUnsupported
-		}
-		if entry.SupportsFunctionCalling != nil {
-			if *entry.SupportsFunctionCalling {
-				caps.Tools = domain.CapabilitySupported
-			} else {
-				caps.Tools = domain.CapabilityUnsupported
-			}
-		}
-		if entry.SupportsParallelFunctionCall != nil && *entry.SupportsParallelFunctionCall {
-			caps.Tools = domain.CapabilitySupported
-		}
-		if entry.SupportsVision != nil {
-			if *entry.SupportsVision {
-				caps.Vision = domain.CapabilitySupported
-			} else {
-				caps.Vision = domain.CapabilityUnsupported
-			}
-		}
-		if entry.SupportsReasoning != nil {
-			if *entry.SupportsReasoning {
-				caps.Reasoning = domain.CapabilitySupported
-			} else {
-				caps.Reasoning = domain.CapabilityUnsupported
-			}
-		}
-		if entry.SupportsResponseSchema != nil {
-			if *entry.SupportsResponseSchema {
-				caps.StructuredOutputs = domain.CapabilitySupported
-			} else {
-				caps.StructuredOutputs = domain.CapabilityUnsupported
-			}
-		}
-		if entry.SupportsAudioInput != nil && *entry.SupportsAudioInput {
-			caps.AudioSTT = domain.CapabilitySupported
-		}
-		if entry.SupportsAudioOutput != nil && *entry.SupportsAudioOutput {
-			caps.AudioTTS = domain.CapabilitySupported
-		}
-
-		var supportedOps []domain.OperationType
-		switch entry.Mode {
-		case "chat", "":
-			supportedOps = []domain.OperationType{domain.OperationChat}
-		case "completion":
-			supportedOps = []domain.OperationType{domain.OperationCompletion}
-		case "responses":
-			// The gateway's Responses API currently translates through canonical chat
-			// execution, so these models must also pass chat-operation routing checks.
-			supportedOps = []domain.OperationType{domain.OperationChat, domain.OperationResponses}
-		case "embedding":
-			caps.Embeddings = domain.CapabilitySupported
-			supportedOps = []domain.OperationType{domain.OperationEmbedding}
-		case "moderation":
-			caps.Moderation = domain.CapabilitySupported
-			supportedOps = []domain.OperationType{domain.OperationModeration}
-		case "image_generation":
-			caps.ImageGen = domain.CapabilitySupported
-			supportedOps = []domain.OperationType{domain.OperationImageGeneration}
-		case "image_edit":
-			caps.ImageGen = domain.CapabilitySupported
-			supportedOps = []domain.OperationType{domain.OperationImageEdit}
-		case "image_variation":
-			supportedOps = []domain.OperationType{domain.OperationImageVariation}
-		case "audio_transcription":
-			caps.AudioSTT = domain.CapabilitySupported
-			supportedOps = []domain.OperationType{domain.OperationAudioSTT}
-		case "audio_speech":
-			caps.AudioTTS = domain.CapabilitySupported
-			supportedOps = []domain.OperationType{domain.OperationAudioTTS}
-		case "realtime":
-			caps.Realtime = domain.CapabilitySupported
-			supportedOps = []domain.OperationType{domain.OperationRealtime}
-		}
-
-		var deprecationDate *time.Time
-		if entry.DeprecationDate != "" {
-			if dt, err := time.Parse("2006-01-02", entry.DeprecationDate); err == nil {
-				deprecationDate = &dt
-			}
-		}
-
-		supportsInference := entry.Mode == "chat" || entry.Mode == "completion" || entry.Mode == "responses" || entry.Mode == "embedding" || entry.Mode == ""
-
-		gm := &domain.GlobalModel{
-			ID:                           globalID,
-			Provider:                     prov,
-			ModelName:                    bareModel,
-			DisplayName:                  fmt.Sprintf("%s (%s)", bareModel, strings.ToUpper(string(prov))),
-			MaxInputTokens:               maxIn,
-			MaxOutputTokens:              maxOut,
-			Capabilities:                 caps,
-			SupportedOperations:          supportedOps,
-			SupportsStreaming:            caps.Streaming == domain.CapabilitySupported,
-			SupportsTools:                caps.Tools == domain.CapabilitySupported,
-			SupportsVision:               caps.Vision == domain.CapabilitySupported,
-			SupportsReasoning:            caps.Reasoning == domain.CapabilitySupported,
-			SupportsEmbeddings:           caps.Embeddings == domain.CapabilitySupported,
-			SupportsInference:            supportsInference,
-			InputCostMicrosPer1M:         inCostMicros,
-			OutputCostMicrosPer1M:        outCostMicros,
-			CachedInputCostMicrosPer1M:   cachedCostMicros,
-			CacheWriteCostMicrosPer1M:    cacheWriteCostMicros,
-			ReasoningCostMicrosPer1M:     reasoningCostMicros,
-			ImageCostMicrosBase:          imageCostMicrosBase,
-			AudioSTTCostMicrosPerSecond:  audioSTTCostMicros,
-			AudioTTSCostMicrosPer1KChars: audioTTSCostMicros,
-			PricingVersion:               1,
-			PricingStatus:                pricingStatus,
-			PricingProvenanceSource:      "upstream-model-catalog-v1.1",
-			PricingEffectiveDate:         "2026-01-01",
-			LifecycleStatus:              domain.ModelStatusActive,
-			DeprecationDate:              deprecationDate,
-			DiscoveredAt:                 now,
-			UpdatedAt:                    now,
-		}
-
-		if existing, exists := catalogModels[globalID]; exists {
-			if existing.InputCostMicrosPer1M == 0 && inCostMicros > 0 {
-				catalogModels[globalID] = gm
+		if existing, exists := catalogModels[gm.ID]; exists {
+			if existing.InputCostMicrosPer1M == 0 && gm.InputCostMicrosPer1M > 0 {
+				catalogModels[gm.ID] = gm
 			}
 			continue
 		}
-		catalogModels[globalID] = gm
+		catalogModels[gm.ID] = gm
 	}
 
+	mergeImageVariantRates(catalogModels, imageVariantRates, now)
+	return catalogModels
+}
+
+func recordImagePriceVariant(imageVariantRates map[string]map[string]int64, rawKey string, entry seedModelEntry) bool {
+	if entry.Mode != "image_generation" || entry.Provider == "" {
+		return false
+	}
+	provider := config.NormalizeProvider(entry.Provider)
+	modelName, rateKey, ok := parseImagePriceVariant(rawKey, provider)
+	if !ok {
+		return false
+	}
+	rate := int64(math.Round(math.Max(entry.InputCostPerImage, entry.OutputCostPerImage) * 1e6))
+	if rate > 0 {
+		globalID := fmt.Sprintf("%s/%s", provider, modelName)
+		if imageVariantRates[globalID] == nil {
+			imageVariantRates[globalID] = make(map[string]int64)
+		}
+		if rate > imageVariantRates[globalID][rateKey] {
+			imageVariantRates[globalID][rateKey] = rate
+		}
+	}
+	return true
+}
+
+var catalogQualityOrDimPrefixes = []string{
+	"1024-x-", "512-x-", "1536-x-", "256-x-", "1792-x-",
+	"max-x-max/", "hd/", "high/", "low/", "medium/", "standard/", "xhigh/", "max/",
+}
+
+func resolveCatalogProviderAndModel(rawKey string, entry seedModelEntry) (domain.ProviderType, string, bool) {
+	isQualityOrDim := false
+	for _, pfx := range catalogQualityOrDimPrefixes {
+		if strings.HasPrefix(rawKey, pfx) {
+			isQualityOrDim = true
+			break
+		}
+	}
+
+	var prov domain.ProviderType
+	var bareModel string
+	switch {
+	case isQualityOrDim && entry.Provider != "":
+		prov = config.NormalizeProvider(entry.Provider)
+		bareModel = rawKey
+	case strings.IndexByte(rawKey, '/') > 0:
+		prov, bareModel = resolveSlashedCatalogKey(rawKey, entry.Provider)
+	case entry.Provider != "":
+		prov = config.NormalizeProvider(entry.Provider)
+		bareModel = rawKey
+	default:
+		prov, bareModel, _ = config.ParseProviderModel(rawKey)
+	}
+
+	if prov == "" || !config.IsKnownProviderAlias(string(prov)) {
+		return "", "", false
+	}
+	if bareModel == "" {
+		bareModel = rawKey
+	}
+	return prov, bareModel, true
+}
+
+func resolveSlashedCatalogKey(rawKey, entryProvider string) (domain.ProviderType, string) {
+	idx := strings.IndexByte(rawKey, '/')
+	rawProv := rawKey[:idx]
+	normKeyProv := config.NormalizeProvider(rawProv)
+	if entryProvider == "" {
+		return normKeyProv, rawKey[idx+1:]
+	}
+	entryProv := config.NormalizeProvider(entryProvider)
+	if normKeyProv == entryProv || config.IsKnownProviderAlias(rawProv) {
+		return entryProv, rawKey[idx+1:]
+	}
+	return entryProv, rawKey
+}
+
+type catalogModelPricing struct {
+	inMicros         int64
+	outMicros        int64
+	cachedMicros     int64
+	cacheWriteMicros int64
+	reasoningMicros  int64
+	imageBaseMicros  int64
+	audioSTTMicros   int64
+	audioTTSMicros   int64
+	status           domain.PricingStatus
+}
+
+func computeCatalogModelPricing(entry seedModelEntry) catalogModelPricing {
+	p := catalogModelPricing{
+		inMicros:         int64(math.Round(entry.InputCostPerToken * 1e12)),
+		outMicros:        int64(math.Round(entry.OutputCostPerToken * 1e12)),
+		cachedMicros:     int64(math.Round(entry.CacheReadInputTokenCost * 1e12)),
+		cacheWriteMicros: int64(math.Round(entry.CacheCreationInputTokenCost * 1e12)),
+		reasoningMicros:  int64(math.Round(entry.OutputCostPerReasoningToken * 1e12)),
+		status:           domain.PricingStatusUnknown,
+	}
+	if (entry.Mode == "image_generation" || entry.Mode == "image_edit") && (entry.InputCostPerImage > 0 || entry.OutputCostPerImage > 0) {
+		p.imageBaseMicros = int64(math.Round(math.Max(entry.InputCostPerImage, entry.OutputCostPerImage) * 1e6))
+	}
+	if entry.Mode == "audio_transcription" {
+		secRate := entry.InputCostPerSecond
+		if secRate <= 0 {
+			secRate = entry.InputCostPerAudioPerSecond
+		}
+		if secRate > 0 {
+			p.audioSTTMicros = int64(math.Round(secRate * 1e6))
+		}
+	}
+	if entry.Mode == "audio_speech" && entry.InputCostPerCharacter > 0 {
+		p.audioTTSMicros = int64(math.Round(entry.InputCostPerCharacter * 1e9))
+	}
+	if p.inMicros == 0 && p.outMicros == 0 && p.imageBaseMicros == 0 && p.audioSTTMicros == 0 && p.audioTTSMicros == 0 {
+		p.status = domain.PricingStatusUnrecorded
+	}
+	return p
+}
+
+func boolPtrToCapability(v *bool) domain.CapabilityState {
+	if v == nil {
+		return domain.CapabilityUnknown
+	}
+	if *v {
+		return domain.CapabilitySupported
+	}
+	return domain.CapabilityUnsupported
+}
+
+func buildCatalogCapabilitiesAndOps(entry seedModelEntry) (domain.ModelCapabilities, []domain.OperationType) {
+	caps := domain.ModelCapabilities{
+		Tools:             boolPtrToCapability(entry.SupportsFunctionCalling),
+		Streaming:         domain.CapabilitySupported,
+		Vision:            boolPtrToCapability(entry.SupportsVision),
+		Reasoning:         boolPtrToCapability(entry.SupportsReasoning),
+		StructuredOutputs: boolPtrToCapability(entry.SupportsResponseSchema),
+		Embeddings:        domain.CapabilityUnknown,
+		Moderation:        domain.CapabilityUnknown,
+		ImageGen:          domain.CapabilityUnknown,
+		AudioSTT:          domain.CapabilityUnknown,
+		AudioTTS:          domain.CapabilityUnknown,
+		Batches:           domain.CapabilityUnknown,
+		Realtime:          domain.CapabilityUnknown,
+	}
+	if entry.SupportsNativeStreaming != nil && !*entry.SupportsNativeStreaming {
+		caps.Streaming = domain.CapabilityUnsupported
+	}
+	if entry.SupportsParallelFunctionCall != nil && *entry.SupportsParallelFunctionCall {
+		caps.Tools = domain.CapabilitySupported
+	}
+	if entry.SupportsAudioInput != nil && *entry.SupportsAudioInput {
+		caps.AudioSTT = domain.CapabilitySupported
+	}
+	if entry.SupportsAudioOutput != nil && *entry.SupportsAudioOutput {
+		caps.AudioTTS = domain.CapabilitySupported
+	}
+	return applyCatalogModeOperations(entry.Mode, caps)
+}
+
+func applyCatalogModeOperations(mode string, caps domain.ModelCapabilities) (domain.ModelCapabilities, []domain.OperationType) {
+	switch mode {
+	case "chat", "":
+		return caps, []domain.OperationType{domain.OperationChat}
+	case "completion":
+		return caps, []domain.OperationType{domain.OperationCompletion}
+	case "responses":
+		return caps, []domain.OperationType{domain.OperationChat, domain.OperationResponses}
+	case "embedding":
+		caps.Embeddings = domain.CapabilitySupported
+		return caps, []domain.OperationType{domain.OperationEmbedding}
+	case "moderation":
+		caps.Moderation = domain.CapabilitySupported
+		return caps, []domain.OperationType{domain.OperationModeration}
+	case "image_generation":
+		caps.ImageGen = domain.CapabilitySupported
+		return caps, []domain.OperationType{domain.OperationImageGeneration}
+	case "image_edit":
+		caps.ImageGen = domain.CapabilitySupported
+		return caps, []domain.OperationType{domain.OperationImageEdit}
+	case "image_variation":
+		return caps, []domain.OperationType{domain.OperationImageVariation}
+	case "audio_transcription":
+		caps.AudioSTT = domain.CapabilitySupported
+		return caps, []domain.OperationType{domain.OperationAudioSTT}
+	case "audio_speech":
+		caps.AudioTTS = domain.CapabilitySupported
+		return caps, []domain.OperationType{domain.OperationAudioTTS}
+	case "realtime":
+		caps.Realtime = domain.CapabilitySupported
+		return caps, []domain.OperationType{domain.OperationRealtime}
+	default:
+		return caps, nil
+	}
+}
+
+func normalizeCatalogEntry(rawKey string, entry seedModelEntry, now time.Time) *domain.GlobalModel {
+	if entry.Mode == "rerank" {
+		return nil
+	}
+	prov, bareModel, ok := resolveCatalogProviderAndModel(rawKey, entry)
+	if !ok {
+		return nil
+	}
+	maxIn := entry.MaxInputTokens
+	if maxIn <= 0 {
+		maxIn = entry.MaxTokens
+	}
+	if maxIn <= 0 {
+		maxIn = 8192
+	}
+	maxOut := entry.MaxOutputTokens
+	if maxOut <= 0 {
+		maxOut = 4096
+	}
+
+	pricing := computeCatalogModelPricing(entry)
+	caps, supportedOps := buildCatalogCapabilitiesAndOps(entry)
+	var deprecationDate *time.Time
+	if entry.DeprecationDate != "" {
+		if dt, err := time.Parse("2006-01-02", entry.DeprecationDate); err == nil {
+			deprecationDate = &dt
+		}
+	}
+	supportsInference := entry.Mode == "chat" || entry.Mode == "completion" || entry.Mode == "responses" || entry.Mode == "embedding" || entry.Mode == ""
+
+	return &domain.GlobalModel{
+		ID:                           fmt.Sprintf("%s/%s", prov, bareModel),
+		Provider:                     prov,
+		ModelName:                    bareModel,
+		DisplayName:                  fmt.Sprintf("%s (%s)", bareModel, strings.ToUpper(string(prov))),
+		MaxInputTokens:               maxIn,
+		MaxOutputTokens:              maxOut,
+		Capabilities:                 caps,
+		SupportedOperations:          supportedOps,
+		SupportsStreaming:            caps.Streaming == domain.CapabilitySupported,
+		SupportsTools:                caps.Tools == domain.CapabilitySupported,
+		SupportsVision:               caps.Vision == domain.CapabilitySupported,
+		SupportsReasoning:            caps.Reasoning == domain.CapabilitySupported,
+		SupportsEmbeddings:           caps.Embeddings == domain.CapabilitySupported,
+		SupportsInference:            supportsInference,
+		InputCostMicrosPer1M:         pricing.inMicros,
+		OutputCostMicrosPer1M:        pricing.outMicros,
+		CachedInputCostMicrosPer1M:   pricing.cachedMicros,
+		CacheWriteCostMicrosPer1M:    pricing.cacheWriteMicros,
+		ReasoningCostMicrosPer1M:     pricing.reasoningMicros,
+		ImageCostMicrosBase:          pricing.imageBaseMicros,
+		AudioSTTCostMicrosPerSecond:  pricing.audioSTTMicros,
+		AudioTTSCostMicrosPer1KChars: pricing.audioTTSMicros,
+		PricingVersion:               1,
+		PricingStatus:                pricing.status,
+		PricingProvenanceSource:      "upstream-model-catalog-v1.1",
+		PricingEffectiveDate:         "2026-01-01",
+		LifecycleStatus:              domain.ModelStatusActive,
+		DeprecationDate:              deprecationDate,
+		DiscoveredAt:                 now,
+		UpdatedAt:                    now,
+	}
+}
+
+func mergeImageVariantRates(catalogModels map[string]*domain.GlobalModel, imageVariantRates map[string]map[string]int64, now time.Time) {
 	for id, rates := range imageVariantRates {
 		gm := catalogModels[id]
 		if gm == nil {
@@ -394,37 +451,28 @@ func main() {
 			}
 		}
 	}
+}
 
-	fmt.Printf("Normalized %d models from source.\n", len(catalogModels))
-
+func writeGzippedCatalog(outPath string, catalogModels map[string]*domain.GlobalModel) (int, int, error) {
 	marshaled, err := json.Marshal(catalogModels)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "failed to marshal catalog JSON: %v\n", err)
-		os.Exit(1)
+		return 0, 0, fmt.Errorf("failed to marshal catalog JSON: %w", err)
 	}
-
 	var buf bytes.Buffer
 	gw := gzip.NewWriter(&buf)
 	if _, err := gw.Write(marshaled); err != nil {
-		fmt.Fprintf(os.Stderr, "failed to gzip catalog: %v\n", err)
-		os.Exit(1)
+		return 0, 0, fmt.Errorf("failed to gzip catalog: %w", err)
 	}
 	if err := gw.Close(); err != nil {
-		fmt.Fprintf(os.Stderr, "failed to close gzip: %v\n", err)
-		os.Exit(1)
+		return 0, 0, fmt.Errorf("failed to close gzip: %w", err)
 	}
-
-	if err := os.MkdirAll(filepath.Dir(*outPath), 0755); err != nil {
-		fmt.Fprintf(os.Stderr, "failed to create out dir: %v\n", err)
-		os.Exit(1)
+	if err := os.MkdirAll(filepath.Dir(outPath), 0755); err != nil { //nolint:gosec // generated catalog directory matches repo permissions
+		return 0, 0, fmt.Errorf("failed to create out dir: %w", err)
 	}
-
-	if err := os.WriteFile(*outPath, buf.Bytes(), 0644); err != nil {
-		fmt.Fprintf(os.Stderr, "failed to write output file: %v\n", err)
-		os.Exit(1)
+	if err := os.WriteFile(outPath, buf.Bytes(), 0644); err != nil { //nolint:gosec // generated embedded catalog asset is world-readable
+		return 0, 0, fmt.Errorf("failed to write output file: %w", err)
 	}
-
-	fmt.Printf("Successfully generated %s (%d bytes, compressed from %d bytes raw).\n", *outPath, buf.Len(), len(marshaled))
+	return buf.Len(), len(marshaled), nil
 }
 
 func parseImagePriceVariant(rawKey string, provider domain.ProviderType) (modelName, rateKey string, ok bool) {

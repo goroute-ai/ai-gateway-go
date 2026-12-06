@@ -805,16 +805,20 @@ func (c *ResponseCache) ComputeCompletionKeyWithScope(orgID, teamID, effectiveMo
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// GetCompletion retrieves a cached `/v1/completions` response.
-func (c *ResponseCache) GetCompletion(ctx context.Context, orgID, key string) (*domain.CanonicalCompletionResponse, bool) {
+func getTypedResponse[T any](
+	ctx context.Context,
+	c *ResponseCache,
+	keyPrefix, label, orgID, key string,
+	cloneFn func(*T) *T,
+) (*T, bool) {
 	if c == nil || !c.enabled || key == "" {
 		return nil, false
 	}
-	raw, hit, err := c.backend.Get(ctx, orgID, "cmpl:"+key)
+	raw, hit, err := c.backend.Get(ctx, orgID, keyPrefix+key)
 	if err != nil {
 		c.errors.Add(1)
 		c.misses.Add(1)
-		slog.WarnContext(ctx, "Completion cache lookup failed; failing open",
+		slog.WarnContext(ctx, label+" cache lookup failed; failing open",
 			slog.String("component", "cache"),
 			slog.String("backend", c.Type()),
 			slog.String("org_id", orgID),
@@ -826,22 +830,27 @@ func (c *ResponseCache) GetCompletion(ctx context.Context, orgID, key string) (*
 		c.misses.Add(1)
 		return nil, false
 	}
-	var resp domain.CanonicalCompletionResponse
+	var resp T
 	if json.Unmarshal(raw, &resp) != nil {
 		c.misses.Add(1)
 		return nil, false
 	}
 	c.hits.Add(1)
-	return cloneCompletionResponse(&resp), true
+	return cloneFn(&resp), true
 }
 
-// SetCompletionWithMeta stores a `/v1/completions` response, optionally recording the caller's
-// requested ModelGroup alias so scoped invalidation matches both alias and resolved upstream model.
-func (c *ResponseCache) SetCompletionWithMeta(ctx context.Context, key, orgID string, resp *domain.CanonicalCompletionResponse, requestedModel ...string) {
+func setTypedResponseWithMeta[T any](
+	ctx context.Context,
+	c *ResponseCache,
+	keyPrefix, modality, label, key, orgID, model string,
+	resp *T,
+	cloneFn func(*T) *T,
+	requestedModel ...string,
+) {
 	if c == nil || !c.enabled || key == "" || resp == nil {
 		return
 	}
-	raw, err := json.Marshal(cloneCompletionResponse(resp))
+	raw, err := json.Marshal(cloneFn(resp))
 	if err != nil {
 		return
 	}
@@ -849,20 +858,34 @@ func (c *ResponseCache) SetCompletionWithMeta(ctx context.Context, key, orgID st
 	if len(requestedModel) > 0 {
 		reqModel = requestedModel[0]
 	}
-	if err := c.backend.Set(ctx, orgID, "cmpl:"+key, raw, EntryMeta{
+	if err := c.backend.Set(ctx, orgID, keyPrefix+key, raw, EntryMeta{
 		OrgID:          orgID,
-		Model:          resp.Model,
+		Model:          model,
 		RequestedModel: reqModel,
-		Modality:       "completion",
+		Modality:       modality,
 	}, c.ttl); err != nil {
 		c.errors.Add(1)
-		slog.WarnContext(ctx, "Completion cache store failed",
+		slog.WarnContext(ctx, label+" cache store failed",
 			slog.String("component", "cache"),
 			slog.String("backend", c.Type()),
 			slog.String("org_id", orgID),
 			slog.String("error", err.Error()),
 		)
 	}
+}
+
+// GetCompletion retrieves a cached `/v1/completions` response.
+func (c *ResponseCache) GetCompletion(ctx context.Context, orgID, key string) (*domain.CanonicalCompletionResponse, bool) {
+	return getTypedResponse(ctx, c, "cmpl:", "Completion", orgID, key, cloneCompletionResponse)
+}
+
+// SetCompletionWithMeta stores a `/v1/completions` response, optionally recording the caller's
+// requested ModelGroup alias so scoped invalidation matches both alias and resolved upstream model.
+func (c *ResponseCache) SetCompletionWithMeta(ctx context.Context, key, orgID string, resp *domain.CanonicalCompletionResponse, requestedModel ...string) {
+	if resp == nil {
+		return
+	}
+	setTypedResponseWithMeta(ctx, c, "cmpl:", "completion", "Completion", key, orgID, resp.Model, resp, cloneCompletionResponse, requestedModel...)
 }
 
 // IsEmbeddingCacheable reports whether a `/v1/embeddings` request is cacheable.
@@ -910,62 +933,16 @@ func (c *ResponseCache) ComputeEmbeddingKeyWithScope(orgID, teamID, effectiveMod
 
 // GetEmbedding retrieves a cached `/v1/embeddings` response.
 func (c *ResponseCache) GetEmbedding(ctx context.Context, orgID, key string) (*domain.CanonicalEmbeddingResponse, bool) {
-	if c == nil || !c.enabled || key == "" {
-		return nil, false
-	}
-	raw, hit, err := c.backend.Get(ctx, orgID, "emb:"+key)
-	if err != nil {
-		c.errors.Add(1)
-		c.misses.Add(1)
-		slog.WarnContext(ctx, "Embedding cache lookup failed; failing open",
-			slog.String("component", "cache"),
-			slog.String("backend", c.Type()),
-			slog.String("org_id", orgID),
-			slog.String("error", err.Error()),
-		)
-		return nil, false
-	}
-	if !hit || len(raw) == 0 {
-		c.misses.Add(1)
-		return nil, false
-	}
-	var resp domain.CanonicalEmbeddingResponse
-	if json.Unmarshal(raw, &resp) != nil {
-		c.misses.Add(1)
-		return nil, false
-	}
-	c.hits.Add(1)
-	return cloneEmbeddingResponse(&resp), true
+	return getTypedResponse(ctx, c, "emb:", "Embedding", orgID, key, cloneEmbeddingResponse)
 }
 
 // SetEmbeddingWithMeta stores a `/v1/embeddings` response, optionally recording the caller's
 // requested ModelGroup alias so scoped invalidation matches both alias and resolved upstream model.
 func (c *ResponseCache) SetEmbeddingWithMeta(ctx context.Context, key, orgID string, resp *domain.CanonicalEmbeddingResponse, requestedModel ...string) {
-	if c == nil || !c.enabled || key == "" || resp == nil {
+	if resp == nil {
 		return
 	}
-	raw, err := json.Marshal(cloneEmbeddingResponse(resp))
-	if err != nil {
-		return
-	}
-	reqModel := ""
-	if len(requestedModel) > 0 {
-		reqModel = requestedModel[0]
-	}
-	if err := c.backend.Set(ctx, orgID, "emb:"+key, raw, EntryMeta{
-		OrgID:          orgID,
-		Model:          resp.Model,
-		RequestedModel: reqModel,
-		Modality:       "embedding",
-	}, c.ttl); err != nil {
-		c.errors.Add(1)
-		slog.WarnContext(ctx, "Embedding cache store failed",
-			slog.String("component", "cache"),
-			slog.String("backend", c.Type()),
-			slog.String("org_id", orgID),
-			slog.String("error", err.Error()),
-		)
-	}
+	setTypedResponseWithMeta(ctx, c, "emb:", "embedding", "Embedding", key, orgID, resp.Model, resp, cloneEmbeddingResponse, requestedModel...)
 }
 
 // Invalidate purges cached entries matching orgID and/or model from the active backend.

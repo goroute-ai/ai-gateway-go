@@ -955,6 +955,22 @@ func (l *Limiter) acquireInternalWithSettlementID(ctx context.Context, idCtx *do
 	return func(int, int64) {}, func() {}, nil, nil
 }
 
+type localBudgetScope struct {
+	key     string
+	maxB    int64
+	dbFloor int64
+	errCode string
+}
+
+type localQuotaCheck struct {
+	bucket  map[string]int
+	key     string
+	delta   int
+	limit   int
+	errCode string
+	always  bool
+}
+
 func (l *Limiter) acquireLocal(idCtx *domain.IdentityContext, estimatedTokens int, reserveMicros int64, requestID string, nowMin int64, gRPM, gTPM, gConc int) (func(int, int64), func(), *domain.RateLimitHeaderMetadata, error) {
 	l.localMu.Lock()
 	defer l.localMu.Unlock()
@@ -965,66 +981,12 @@ func (l *Limiter) acquireLocal(idCtx *domain.IdentityContext, estimatedTokens in
 		clear(l.localTPM)
 	}
 
-	type budgetScope struct {
-		key     string
-		maxB    int64
-		dbFloor int64
-		errCode string
-	}
-	bScopes := []budgetScope{
-		{key: "key:" + idCtx.VirtualKeyID, maxB: idCtx.KeyMaxBudgetMicros, dbFloor: idCtx.KeySpentMicros, errCode: "KEY_BUDGET_EXCEEDED"},
-		{key: "team:" + idCtx.TeamID, maxB: idCtx.TeamMaxBudgetMicros, dbFloor: idCtx.TeamSpentMicros, errCode: "TEAM_BUDGET_EXCEEDED"},
-		{key: "user:" + idCtx.UserID, maxB: idCtx.UserMaxBudgetMicros, dbFloor: idCtx.UserSpentMicros, errCode: "USER_BUDGET_EXCEEDED"},
-		{key: "org:" + idCtx.OrgID, maxB: idCtx.OrgMaxBudgetMicros, dbFloor: idCtx.OrgSpentMicros, errCode: "ORG_BUDGET_EXCEEDED"},
-	}
-	for _, bs := range bScopes {
-		if bs.dbFloor > l.localSpent[bs.key] {
-			l.localSpent[bs.key] = bs.dbFloor
-		}
-		if bs.maxB > 0 {
-			if reserveMicros <= 0 || requestID == "" {
-				return nil, nil, nil, toQuotaError("BUDGET_ESTIMATE_REQUIRED")
-			}
-			resMap := l.localReservations[bs.key]
-			if resMap != nil {
-				if _, exists := resMap[requestID]; exists {
-					return nil, nil, nil, toQuotaError("BUDGET_RESERVATION_CONFLICT")
-				}
-			}
-			var reserved int64
-			for _, amt := range resMap {
-				reserved += amt
-			}
-			if l.localSpent[bs.key]+reserved+reserveMicros > bs.maxB {
-				return nil, nil, nil, toQuotaError(bs.errCode)
-			}
-		}
+	bScopes := buildLocalBudgetScopes(idCtx)
+	if err := l.validateLocalBudgetsLocked(bScopes, reserveMicros, requestID); err != nil {
+		return nil, nil, nil, err
 	}
 
-	type quotaCheck struct {
-		bucket  map[string]int
-		key     string
-		delta   int
-		limit   int
-		errCode string
-	}
-	checks := []quotaCheck{
-		{l.localRPM, "key:" + idCtx.VirtualKeyID, 1, idCtx.KeyRPMLimit, "KEY_RPM_EXCEEDED"},
-		{l.localTPM, "key:" + idCtx.VirtualKeyID, estimatedTokens, idCtx.KeyTPMLimit, "KEY_TPM_EXCEEDED"},
-		{l.localConc, "key:" + idCtx.VirtualKeyID, 1, idCtx.KeyMaxConcurrent, "KEY_CONCURRENCY_EXCEEDED"},
-		{l.localRPM, "team:" + idCtx.TeamID, 1, idCtx.TeamRPMLimit, "TEAM_RPM_EXCEEDED"},
-		{l.localTPM, "team:" + idCtx.TeamID, estimatedTokens, idCtx.TeamTPMLimit, "TEAM_TPM_EXCEEDED"},
-		{l.localConc, "team:" + idCtx.TeamID, 1, idCtx.TeamMaxConcurrent, "TEAM_CONCURRENCY_EXCEEDED"},
-		{l.localRPM, "user:" + idCtx.UserID, 1, idCtx.UserRPMLimit, "USER_RPM_EXCEEDED"},
-		{l.localTPM, "user:" + idCtx.UserID, estimatedTokens, idCtx.UserTPMLimit, "USER_TPM_EXCEEDED"},
-		{l.localConc, "user:" + idCtx.UserID, 1, idCtx.UserMaxConcurrent, "USER_CONCURRENCY_EXCEEDED"},
-		{l.localRPM, "org:" + idCtx.OrgID, 1, idCtx.OrgRPMLimit, "ORG_RPM_EXCEEDED"},
-		{l.localTPM, "org:" + idCtx.OrgID, estimatedTokens, idCtx.OrgTPMLimit, "ORG_TPM_EXCEEDED"},
-		{l.localConc, "org:" + idCtx.OrgID, 1, idCtx.OrgMaxConcurrent, "ORG_CONCURRENCY_EXCEEDED"},
-		{l.localRPM, "global", 1, gRPM, "GLOBAL_RPM_EXCEEDED"},
-		{l.localTPM, "global", estimatedTokens, gTPM, "GLOBAL_TPM_EXCEEDED"},
-		{l.localConc, "global", 1, gConc, "GLOBAL_CONCURRENCY_EXCEEDED"},
-	}
+	checks := l.buildLocalQuotaChecks(idCtx, estimatedTokens, gRPM, gTPM, gConc)
 	now := l.nowUTC()
 	retryMin := int(l.windowRetrySeconds(now))
 	for _, qc := range checks {
@@ -1033,55 +995,93 @@ func (l *Limiter) acquireLocal(idCtx *domain.IdentityContext, estimatedTokens in
 		}
 	}
 
-	l.localRPM["key:"+idCtx.VirtualKeyID]++
-	l.localTPM["key:"+idCtx.VirtualKeyID] += estimatedTokens
-	l.localConc["key:"+idCtx.VirtualKeyID]++
-	if idCtx.TeamRPMLimit > 0 {
-		l.localRPM["team:"+idCtx.TeamID]++
-	}
-	if idCtx.TeamTPMLimit > 0 {
-		l.localTPM["team:"+idCtx.TeamID] += estimatedTokens
-	}
-	if idCtx.TeamMaxConcurrent > 0 {
-		l.localConc["team:"+idCtx.TeamID]++
-	}
-	if idCtx.UserRPMLimit > 0 {
-		l.localRPM["user:"+idCtx.UserID]++
-	}
-	if idCtx.UserTPMLimit > 0 {
-		l.localTPM["user:"+idCtx.UserID] += estimatedTokens
-	}
-	if idCtx.UserMaxConcurrent > 0 {
-		l.localConc["user:"+idCtx.UserID]++
-	}
-	if idCtx.OrgRPMLimit > 0 {
-		l.localRPM["org:"+idCtx.OrgID]++
-	}
-	if idCtx.OrgTPMLimit > 0 {
-		l.localTPM["org:"+idCtx.OrgID] += estimatedTokens
-	}
-	if idCtx.OrgMaxConcurrent > 0 {
-		l.localConc["org:"+idCtx.OrgID]++
-	}
-	if gRPM > 0 {
-		l.localRPM["global"]++
-	}
-	if gTPM > 0 {
-		l.localTPM["global"] += estimatedTokens
-	}
-	if gConc > 0 {
-		l.localConc["global"]++
+	for _, qc := range checks {
+		if qc.always || qc.limit > 0 {
+			qc.bucket[qc.key] += qc.delta
+		}
 	}
 
+	meta := computeLocalQuotaMetaLocked(checks, retryMin)
+	l.recordLocalBudgetReservationsLocked(bScopes, reserveMicros, requestID)
+
+	var once sync.Once
+	rollbackLocal := func() {
+		once.Do(func() {
+			l.rollbackLocalAcquired(checks, bScopes, requestID, nowMin)
+		})
+	}
+	releaseLocal := func(actualTokens int, actualCostMicros int64) {
+		once.Do(func() {
+			l.releaseLocalAcquired(idCtx, bScopes, estimatedTokens, requestID, nowMin, actualTokens, actualCostMicros)
+		})
+	}
+	return releaseLocal, rollbackLocal, &meta, nil
+}
+
+func buildLocalBudgetScopes(idCtx *domain.IdentityContext) []localBudgetScope {
+	return []localBudgetScope{
+		{key: "key:" + idCtx.VirtualKeyID, maxB: idCtx.KeyMaxBudgetMicros, dbFloor: idCtx.KeySpentMicros, errCode: "KEY_BUDGET_EXCEEDED"},
+		{key: "team:" + idCtx.TeamID, maxB: idCtx.TeamMaxBudgetMicros, dbFloor: idCtx.TeamSpentMicros, errCode: "TEAM_BUDGET_EXCEEDED"},
+		{key: "user:" + idCtx.UserID, maxB: idCtx.UserMaxBudgetMicros, dbFloor: idCtx.UserSpentMicros, errCode: "USER_BUDGET_EXCEEDED"},
+		{key: "org:" + idCtx.OrgID, maxB: idCtx.OrgMaxBudgetMicros, dbFloor: idCtx.OrgSpentMicros, errCode: "ORG_BUDGET_EXCEEDED"},
+	}
+}
+
+func (l *Limiter) buildLocalQuotaChecks(idCtx *domain.IdentityContext, estimatedTokens, gRPM, gTPM, gConc int) []localQuotaCheck {
+	return []localQuotaCheck{
+		{l.localRPM, "key:" + idCtx.VirtualKeyID, 1, idCtx.KeyRPMLimit, "KEY_RPM_EXCEEDED", true},
+		{l.localTPM, "key:" + idCtx.VirtualKeyID, estimatedTokens, idCtx.KeyTPMLimit, "KEY_TPM_EXCEEDED", true},
+		{l.localConc, "key:" + idCtx.VirtualKeyID, 1, idCtx.KeyMaxConcurrent, "KEY_CONCURRENCY_EXCEEDED", true},
+		{l.localRPM, "team:" + idCtx.TeamID, 1, idCtx.TeamRPMLimit, "TEAM_RPM_EXCEEDED", false},
+		{l.localTPM, "team:" + idCtx.TeamID, estimatedTokens, idCtx.TeamTPMLimit, "TEAM_TPM_EXCEEDED", false},
+		{l.localConc, "team:" + idCtx.TeamID, 1, idCtx.TeamMaxConcurrent, "TEAM_CONCURRENCY_EXCEEDED", false},
+		{l.localRPM, "user:" + idCtx.UserID, 1, idCtx.UserRPMLimit, "USER_RPM_EXCEEDED", false},
+		{l.localTPM, "user:" + idCtx.UserID, estimatedTokens, idCtx.UserTPMLimit, "USER_TPM_EXCEEDED", false},
+		{l.localConc, "user:" + idCtx.UserID, 1, idCtx.UserMaxConcurrent, "USER_CONCURRENCY_EXCEEDED", false},
+		{l.localRPM, "org:" + idCtx.OrgID, 1, idCtx.OrgRPMLimit, "ORG_RPM_EXCEEDED", false},
+		{l.localTPM, "org:" + idCtx.OrgID, estimatedTokens, idCtx.OrgTPMLimit, "ORG_TPM_EXCEEDED", false},
+		{l.localConc, "org:" + idCtx.OrgID, 1, idCtx.OrgMaxConcurrent, "ORG_CONCURRENCY_EXCEEDED", false},
+		{l.localRPM, "global", 1, gRPM, "GLOBAL_RPM_EXCEEDED", false},
+		{l.localTPM, "global", estimatedTokens, gTPM, "GLOBAL_TPM_EXCEEDED", false},
+		{l.localConc, "global", 1, gConc, "GLOBAL_CONCURRENCY_EXCEEDED", false},
+	}
+}
+
+func (l *Limiter) validateLocalBudgetsLocked(bScopes []localBudgetScope, reserveMicros int64, requestID string) error {
+	for _, bs := range bScopes {
+		if bs.dbFloor > l.localSpent[bs.key] {
+			l.localSpent[bs.key] = bs.dbFloor
+		}
+		if bs.maxB <= 0 {
+			continue
+		}
+		if reserveMicros <= 0 || requestID == "" {
+			return toQuotaError("BUDGET_ESTIMATE_REQUIRED")
+		}
+		resMap := l.localReservations[bs.key]
+		if resMap != nil {
+			if _, exists := resMap[requestID]; exists {
+				return toQuotaError("BUDGET_RESERVATION_CONFLICT")
+			}
+		}
+		var reserved int64
+		for _, amt := range resMap {
+			reserved += amt
+		}
+		if l.localSpent[bs.key]+reserved+reserveMicros > bs.maxB {
+			return toQuotaError(bs.errCode)
+		}
+	}
+	return nil
+}
+
+func computeLocalQuotaMetaLocked(checks []localQuotaCheck, retryMin int) domain.RateLimitHeaderMetadata {
 	var meta domain.RateLimitHeaderMetadata
 	for _, qc := range checks {
 		if qc.limit <= 0 {
 			continue
 		}
-		rem := qc.limit - qc.bucket[qc.key]
-		if rem < 0 {
-			rem = 0
-		}
+		rem := max(qc.limit-qc.bucket[qc.key], 0)
 		if strings.HasSuffix(qc.errCode, "_RPM_EXCEEDED") {
 			if meta.LimitRequests == 0 || rem < meta.RemainingRequests {
 				meta.LimitRequests = qc.limit
@@ -1096,132 +1096,89 @@ func (l *Limiter) acquireLocal(idCtx *domain.IdentityContext, estimatedTokens in
 			}
 		}
 	}
+	return meta
+}
 
-	if reserveMicros > 0 && requestID != "" {
-		for _, bs := range bScopes {
-			if bs.maxB > 0 {
-				if l.localReservations[bs.key] == nil {
-					l.localReservations[bs.key] = make(map[string]int64)
-				}
-				l.localReservations[bs.key][requestID] = reserveMicros
+func (l *Limiter) recordLocalBudgetReservationsLocked(bScopes []localBudgetScope, reserveMicros int64, requestID string) {
+	if reserveMicros <= 0 || requestID == "" {
+		return
+	}
+	for _, bs := range bScopes {
+		if bs.maxB > 0 {
+			if l.localReservations[bs.key] == nil {
+				l.localReservations[bs.key] = make(map[string]int64)
+			}
+			l.localReservations[bs.key][requestID] = reserveMicros
+		}
+	}
+}
+
+func (l *Limiter) rollbackLocalAcquired(checks []localQuotaCheck, bScopes []localBudgetScope, requestID string, nowMin int64) {
+	l.localMu.Lock()
+	defer l.localMu.Unlock()
+
+	for _, qc := range checks {
+		if !qc.always && qc.limit <= 0 {
+			continue
+		}
+		isConc := strings.HasSuffix(qc.errCode, "_CONCURRENCY_EXCEEDED")
+		if isConc || l.localWindowMin == nowMin {
+			qc.bucket[qc.key] = max(qc.bucket[qc.key]-qc.delta, 0)
+		}
+	}
+	if requestID == "" {
+		return
+	}
+	for _, bs := range bScopes {
+		if resMap := l.localReservations[bs.key]; resMap != nil {
+			delete(resMap, requestID)
+		}
+	}
+}
+
+func (l *Limiter) releaseLocalAcquired(
+	idCtx *domain.IdentityContext,
+	bScopes []localBudgetScope,
+	estimatedTokens int,
+	requestID string,
+	nowMin int64,
+	actualTokens int,
+	actualCostMicros int64,
+) {
+	l.localMu.Lock()
+	defer l.localMu.Unlock()
+
+	scopeKeys := []string{
+		"key:" + idCtx.VirtualKeyID,
+		"team:" + idCtx.TeamID,
+		"user:" + idCtx.UserID,
+		"org:" + idCtx.OrgID,
+		"global",
+	}
+	for _, ck := range scopeKeys {
+		if l.localConc[ck] > 0 {
+			l.localConc[ck]--
+		}
+	}
+	if l.localWindowMin == nowMin && actualTokens >= 0 {
+		delta := actualTokens - estimatedTokens
+		for _, tk := range scopeKeys {
+			if _, ok := l.localTPM[tk]; ok {
+				l.localTPM[tk] = max(l.localTPM[tk]+delta, 0)
 			}
 		}
 	}
-
-	var once sync.Once
-	rollbackLocal := func() {
-		once.Do(func() {
-			l.localMu.Lock()
-			defer l.localMu.Unlock()
-
-			decrInt := func(m map[string]int, k string, delta int) {
-				if m[k] >= delta {
-					m[k] -= delta
-				} else {
-					m[k] = 0
-				}
-			}
-			decrInt(l.localConc, "key:"+idCtx.VirtualKeyID, 1)
-			if idCtx.TeamMaxConcurrent > 0 {
-				decrInt(l.localConc, "team:"+idCtx.TeamID, 1)
-			}
-			if idCtx.UserMaxConcurrent > 0 {
-				decrInt(l.localConc, "user:"+idCtx.UserID, 1)
-			}
-			if idCtx.OrgMaxConcurrent > 0 {
-				decrInt(l.localConc, "org:"+idCtx.OrgID, 1)
-			}
-			if gConc > 0 {
-				decrInt(l.localConc, "global", 1)
-			}
-
-			if l.localWindowMin == nowMin {
-				decrInt(l.localRPM, "key:"+idCtx.VirtualKeyID, 1)
-				decrInt(l.localTPM, "key:"+idCtx.VirtualKeyID, estimatedTokens)
-				if idCtx.TeamRPMLimit > 0 {
-					decrInt(l.localRPM, "team:"+idCtx.TeamID, 1)
-				}
-				if idCtx.TeamTPMLimit > 0 {
-					decrInt(l.localTPM, "team:"+idCtx.TeamID, estimatedTokens)
-				}
-				if idCtx.UserRPMLimit > 0 {
-					decrInt(l.localRPM, "user:"+idCtx.UserID, 1)
-				}
-				if idCtx.UserTPMLimit > 0 {
-					decrInt(l.localTPM, "user:"+idCtx.UserID, estimatedTokens)
-				}
-				if idCtx.OrgRPMLimit > 0 {
-					decrInt(l.localRPM, "org:"+idCtx.OrgID, 1)
-				}
-				if idCtx.OrgTPMLimit > 0 {
-					decrInt(l.localTPM, "org:"+idCtx.OrgID, estimatedTokens)
-				}
-				if gRPM > 0 {
-					decrInt(l.localRPM, "global", 1)
-				}
-				if gTPM > 0 {
-					decrInt(l.localTPM, "global", estimatedTokens)
-				}
-			}
-
-			if requestID != "" {
-				for _, bs := range bScopes {
-					if resMap := l.localReservations[bs.key]; resMap != nil {
-						delete(resMap, requestID)
-					}
-				}
-			}
-		})
+	if requestID == "" {
+		return
 	}
-
-	return func(actualTokens int, actualCostMicros int64) {
-		once.Do(func() {
-			l.localMu.Lock()
-			defer l.localMu.Unlock()
-
-			for _, ck := range []string{
-				"key:" + idCtx.VirtualKeyID,
-				"team:" + idCtx.TeamID,
-				"user:" + idCtx.UserID,
-				"org:" + idCtx.OrgID,
-				"global",
-			} {
-				if l.localConc[ck] > 0 {
-					l.localConc[ck]--
-				}
-			}
-
-			if l.localWindowMin == nowMin && actualTokens >= 0 {
-				delta := actualTokens - estimatedTokens
-				for _, tk := range []string{
-					"key:" + idCtx.VirtualKeyID,
-					"team:" + idCtx.TeamID,
-					"user:" + idCtx.UserID,
-					"org:" + idCtx.OrgID,
-					"global",
-				} {
-					if _, ok := l.localTPM[tk]; ok {
-						v := l.localTPM[tk] + delta
-						if v < 0 {
-							v = 0
-						}
-						l.localTPM[tk] = v
-					}
-				}
-			}
-
-			if requestID != "" {
-				for _, bs := range bScopes {
-					if resMap := l.localReservations[bs.key]; resMap != nil {
-						delete(resMap, requestID)
-					}
-					if actualTokens >= 0 && actualCostMicros > 0 {
-						l.localSpent[bs.key] += actualCostMicros
-					}
-				}
-			}
-		})
-	}, rollbackLocal, &meta, nil
+	for _, bs := range bScopes {
+		if resMap := l.localReservations[bs.key]; resMap != nil {
+			delete(resMap, requestID)
+		}
+		if actualTokens >= 0 && actualCostMicros > 0 {
+			l.localSpent[bs.key] += actualCostMicros
+		}
+	}
 }
 
 func hasConfiguredLimits(idCtx *domain.IdentityContext) bool {

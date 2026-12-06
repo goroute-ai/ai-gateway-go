@@ -687,6 +687,34 @@ func pruneLocalRollingEntries(entries []localRollingSpendEntry, cutoffMs int64) 
 	return pruned, sum
 }
 
+type localDescPendingState struct {
+	rolling map[string]localRollingWindow
+	rpm     map[string]int
+	tpm     map[string]int
+	itpm    map[string]int
+	otpm    map[string]int
+	tpd     map[string]int64
+	rpd     map[string]int64
+	conc    map[string]int
+	iter    map[string]int
+	res     map[string]bool
+}
+
+func newLocalDescPendingState() *localDescPendingState {
+	return &localDescPendingState{
+		rolling: make(map[string]localRollingWindow),
+		rpm:     make(map[string]int),
+		tpm:     make(map[string]int),
+		itpm:    make(map[string]int),
+		otpm:    make(map[string]int),
+		tpd:     make(map[string]int64),
+		rpd:     make(map[string]int64),
+		conc:    make(map[string]int),
+		iter:    make(map[string]int),
+		res:     make(map[string]bool),
+	}
+}
+
 func (l *Limiter) acquireDescriptorsLocal(
 	ctx context.Context,
 	orgID string,
@@ -704,6 +732,58 @@ func (l *Limiter) acquireDescriptorsLocal(
 		localKeys[i] = tag + ":" + descriptorEntityKey(d)
 	}
 
+	if err := l.warmColdLocalRollingDescriptors(ctx, orgID, descriptors, localKeys, now); err != nil {
+		return nil, nil, err
+	}
+
+	l.localMu.Lock()
+	defer l.localMu.Unlock()
+
+	l.ensureLocalDescMapsLocked()
+
+	nowUTC := now.UTC()
+	nowSec := nowUTC.Unix()
+	windowSec := l.windowSecValue()
+	nowMin := nowSec / windowSec
+	utcDay := nowUTC.Format("20060102")
+	estTotal := estInput + estOutput
+	retryMin := positiveWindowRetry(windowSec-(nowSec%windowSec), windowSec)
+	retryDay := positiveWindowRetry(86400-(nowSec%86400), 86400)
+
+	l.rotateLocalDescriptorWindowsLocked(nowMin, utcDay)
+
+	pending := newLocalDescPendingState()
+	cutoffMs := nowUTC.UnixMilli() - rolling24hWindowMs
+	for i, d := range descriptors {
+		if err := l.validateLocalDescriptorLocked(d, localKeys[i], reqID, estInput, estOutput, estTotal, reserveMicros, retryMin, retryDay, nowUTC, cutoffMs, pending); err != nil {
+			return nil, nil, err
+		}
+	}
+
+	meta := l.applyLocalDescriptorsLocked(descriptors, localKeys, reqID, estInput, estOutput, estTotal, reserveMicros, retryMin, nowUTC, pending.rolling)
+
+	var once sync.Once
+	return func(actualInput, actualOutput int, actualCostMicros int64) {
+		once.Do(func() {
+			l.releaseDescriptorsLocal(descriptors, localKeys, reqID, rollingID, nowMin, utcDay, estInput, estOutput, actualInput, actualOutput, actualCostMicros)
+		})
+	}, &meta, nil
+}
+
+func positiveWindowRetry(rem, fallback int64) int64 {
+	if rem <= 0 {
+		return fallback
+	}
+	return rem
+}
+
+func (l *Limiter) warmColdLocalRollingDescriptors(
+	ctx context.Context,
+	orgID string,
+	descriptors []domain.RateLimitDescriptor,
+	localKeys []string,
+	now time.Time,
+) error {
 	loader := l.rollingWindowLoader()
 	var coldIndices []int
 	l.localMu.Lock()
@@ -716,35 +796,13 @@ func (l *Limiter) acquireDescriptorsLocal(
 		}
 	}
 	l.localMu.Unlock()
-
-	if len(coldIndices) > 0 {
-		if err := populateColdRollingDescriptors(ctx, loader, orgID, descriptors, coldIndices, now); err != nil {
-			return nil, nil, err
-		}
+	if len(coldIndices) == 0 {
+		return nil
 	}
-	l.localMu.Lock()
-	defer l.localMu.Unlock()
+	return populateColdRollingDescriptors(ctx, loader, orgID, descriptors, coldIndices, now)
+}
 
-	l.ensureLocalDescMapsLocked()
-
-	nowUTC := now.UTC()
-	nowMs := nowUTC.UnixMilli()
-	cutoffMs := nowMs - rolling24hWindowMs
-	nowSec := nowUTC.Unix()
-	windowSec := l.windowSecValue()
-	nowMin := nowSec / windowSec
-	utcDay := nowUTC.Format("20060102")
-	estTotal := estInput + estOutput
-
-	retryMin := windowSec - (nowSec % windowSec)
-	if retryMin <= 0 {
-		retryMin = windowSec
-	}
-	retryDay := 86400 - (nowSec % 86400)
-	if retryDay <= 0 {
-		retryDay = 86400
-	}
-
+func (l *Limiter) rotateLocalDescriptorWindowsLocked(nowMin int64, utcDay string) {
 	if l.localDescWindowMin != nowMin {
 		l.localDescWindowMin = nowMin
 		clear(l.localDescRPM)
@@ -757,300 +815,388 @@ func (l *Limiter) acquireDescriptorsLocal(
 		clear(l.localDescTPD)
 		clear(l.localDescRPD)
 	}
+}
 
-	// Phase 1: Pure read-only validation across all descriptors.
-	pendingRolling := make(map[string]localRollingWindow)
-	pendingRPM := make(map[string]int)
-	pendingTPM := make(map[string]int)
-	pendingITPM := make(map[string]int)
-	pendingOTPM := make(map[string]int)
-	pendingTPD := make(map[string]int64)
-	pendingRPD := make(map[string]int64)
-	pendingConc := make(map[string]int)
-	pendingIter := make(map[string]int)
-	pendingRes := make(map[string]bool)
-
-	for i, d := range descriptors {
-		lk := localKeys[i]
-		scope := strings.ToUpper(string(d.ScopeType))
-
-		if d.RPMLimit > 0 {
-			cur := l.localDescRPM[lk] + pendingRPM[lk]
-			if cur+1 > d.RPMLimit {
-				return nil, nil, toDescriptorQuotaError(scope+"_RPM_EXCEEDED", int64(cur), int64(d.RPMLimit), retryMin)
-			}
-			pendingRPM[lk]++
-		}
-
-		if d.TPMLimit > 0 {
-			cur := l.localDescTPM[lk] + pendingTPM[lk]
-			if cur+estTotal > d.TPMLimit || (estTotal == 0 && cur >= d.TPMLimit) {
-				return nil, nil, toDescriptorQuotaError(scope+"_TPM_EXCEEDED", int64(cur), int64(d.TPMLimit), retryMin)
-			}
-			pendingTPM[lk] += estTotal
-		}
-
-		if d.ITPMLimit > 0 {
-			cur := l.localDescITPM[lk] + pendingITPM[lk]
-			if cur+estInput > d.ITPMLimit || (estInput == 0 && cur >= d.ITPMLimit) {
-				return nil, nil, toDescriptorQuotaError(scope+"_ITPM_EXCEEDED", int64(cur), int64(d.ITPMLimit), retryMin)
-			}
-			pendingITPM[lk] += estInput
-		}
-
-		if d.OTPMLimit > 0 {
-			cur := l.localDescOTPM[lk] + pendingOTPM[lk]
-			if cur+estOutput > d.OTPMLimit || (estOutput == 0 && cur >= d.OTPMLimit) {
-				return nil, nil, toDescriptorQuotaError(scope+"_OTPM_EXCEEDED", int64(cur), int64(d.OTPMLimit), retryMin)
-			}
-			pendingOTPM[lk] += estOutput
-		}
-
-		if d.TPDLimit > 0 {
-			cur := l.localDescTPD[lk] + pendingTPD[lk]
-			if cur+int64(estTotal) > d.TPDLimit || (estTotal == 0 && cur >= d.TPDLimit) {
-				return nil, nil, toDescriptorQuotaError(scope+"_TPD_EXCEEDED", cur, d.TPDLimit, retryDay)
-			}
-			pendingTPD[lk] += int64(estTotal)
-		}
-
-		if d.RPDLimit > 0 {
-			cur := l.localDescRPD[lk] + pendingRPD[lk]
-			if cur+1 > d.RPDLimit {
-				return nil, nil, toDescriptorQuotaError(scope+"_RPD_EXCEEDED", cur, d.RPDLimit, retryDay)
-			}
-			pendingRPD[lk]++
-		}
-
-		if d.MaxConcurrent > 0 {
-			cur := l.localDescConc[lk] + pendingConc[lk]
-			if cur+1 > d.MaxConcurrent {
-				return nil, nil, toDescriptorQuotaError(scope+"_CONCURRENCY_EXCEEDED", int64(cur), int64(d.MaxConcurrent), 5)
-			}
-			pendingConc[lk]++
-		}
-
-		if d.MaxIterations > 0 {
-			var cur int
-			retryIter := int64(descriptorIterTTL(d))
-			if entry, ok := l.localDescIter[lk]; ok && nowUTC.Before(entry.expiresAt) {
-				cur = entry.count
-				if rem := int64(entry.expiresAt.Sub(nowUTC).Seconds()); rem > 0 {
-					retryIter = rem
-				}
-			}
-			cur += pendingIter[lk]
-			if cur+1 > d.MaxIterations {
-				return nil, nil, toDescriptorQuotaError(scope+"_ITERATIONS_EXCEEDED", int64(cur), int64(d.MaxIterations), retryIter)
-			}
-			pendingIter[lk]++
-		}
-
-		if d.MaxBudgetMicros > 0 {
-			var curSpent int64
-			if d.WindowType == domain.BudgetWindowRolling24h {
-				window := l.localDescRolling[lk]
-				entries := window.entries
-				if !window.initialized {
-					if !d.RollingHistoryLoaded {
-						return nil, nil, quotaPolicyUnavailableError()
-					}
-					entries = mergeLocalRollingHistory(entries, d.RollingEntries, cutoffMs)
-				}
-				pruned, sum := pruneLocalRollingEntries(entries, cutoffMs)
-				pendingRolling[lk] = localRollingWindow{initialized: true, entries: pruned}
-				curSpent = sum
-			} else {
-				curSpent = l.localDescSpent[lk]
-				if d.SpentFloorMicros > curSpent {
-					curSpent = d.SpentFloorMicros
-				}
-			}
-			if reserveMicros <= 0 || reqID == "" {
-				return nil, nil, toDescriptorQuotaError("BUDGET_ESTIMATE_REQUIRED", curSpent, d.MaxBudgetMicros, 5)
-			}
-			if pendingRes[lk] {
-				return nil, nil, toDescriptorQuotaError("BUDGET_RESERVATION_CONFLICT", curSpent, d.MaxBudgetMicros, 5)
-			}
-			var activeReserved int64
-			if resMap := l.localDescReservations[lk]; resMap != nil {
-				for rid, entry := range resMap {
-					if !nowUTC.Before(entry.expiresAt) {
-						continue
-					}
-					if rid == reqID {
-						return nil, nil, toDescriptorQuotaError("BUDGET_RESERVATION_CONFLICT", curSpent, d.MaxBudgetMicros, 5)
-					}
-					activeReserved += entry.amount
-				}
-			}
-			if curSpent+activeReserved+reserveMicros > d.MaxBudgetMicros {
-				return nil, nil, toDescriptorQuotaError(scope+"_BUDGET_EXCEEDED", curSpent+activeReserved, d.MaxBudgetMicros, 60)
-			}
-			pendingRes[lk] = true
-		}
+func (l *Limiter) validateLocalDescriptorLocked(
+	d domain.RateLimitDescriptor,
+	lk, reqID string,
+	estInput, estOutput, estTotal int,
+	reserveMicros, retryMin, retryDay int64,
+	nowUTC time.Time,
+	cutoffMs int64,
+	pending *localDescPendingState,
+) error {
+	scope := strings.ToUpper(string(d.ScopeType))
+	if err := l.validateLocalDescRateLimitsLocked(d, lk, scope, estInput, estOutput, estTotal, retryMin, retryDay, pending); err != nil {
+		return err
 	}
+	if err := l.validateLocalDescConcurrencyAndIterLocked(d, lk, scope, nowUTC, pending); err != nil {
+		return err
+	}
+	if d.MaxBudgetMicros > 0 {
+		return l.validateLocalDescBudgetLocked(d, lk, scope, reqID, reserveMicros, nowUTC, cutoffMs, pending)
+	}
+	return nil
+}
 
-	// Phase 2: All descriptors admitted; apply mutations atomically under lock.
+func (l *Limiter) validateLocalDescRateLimitsLocked(
+	d domain.RateLimitDescriptor,
+	lk, scope string,
+	estInput, estOutput, estTotal int,
+	retryMin, retryDay int64,
+	pending *localDescPendingState,
+) error {
+	if err := l.validateLocalDescWindowLimitsLocked(d, lk, scope, estInput, estOutput, estTotal, retryMin, pending); err != nil {
+		return err
+	}
+	return l.validateLocalDescDailyLimitsLocked(d, lk, scope, estTotal, retryDay, pending)
+}
+
+func (l *Limiter) validateLocalDescWindowLimitsLocked(
+	d domain.RateLimitDescriptor,
+	lk, scope string,
+	estInput, estOutput, estTotal int,
+	retryMin int64,
+	pending *localDescPendingState,
+) error {
+	if d.RPMLimit > 0 {
+		cur := l.localDescRPM[lk] + pending.rpm[lk]
+		if cur+1 > d.RPMLimit {
+			return toDescriptorQuotaError(scope+"_RPM_EXCEEDED", int64(cur), int64(d.RPMLimit), retryMin)
+		}
+		pending.rpm[lk]++
+	}
+	if d.TPMLimit > 0 {
+		cur := l.localDescTPM[lk] + pending.tpm[lk]
+		if cur+estTotal > d.TPMLimit || (estTotal == 0 && cur >= d.TPMLimit) {
+			return toDescriptorQuotaError(scope+"_TPM_EXCEEDED", int64(cur), int64(d.TPMLimit), retryMin)
+		}
+		pending.tpm[lk] += estTotal
+	}
+	if d.ITPMLimit > 0 {
+		cur := l.localDescITPM[lk] + pending.itpm[lk]
+		if cur+estInput > d.ITPMLimit || (estInput == 0 && cur >= d.ITPMLimit) {
+			return toDescriptorQuotaError(scope+"_ITPM_EXCEEDED", int64(cur), int64(d.ITPMLimit), retryMin)
+		}
+		pending.itpm[lk] += estInput
+	}
+	if d.OTPMLimit > 0 {
+		cur := l.localDescOTPM[lk] + pending.otpm[lk]
+		if cur+estOutput > d.OTPMLimit || (estOutput == 0 && cur >= d.OTPMLimit) {
+			return toDescriptorQuotaError(scope+"_OTPM_EXCEEDED", int64(cur), int64(d.OTPMLimit), retryMin)
+		}
+		pending.otpm[lk] += estOutput
+	}
+	return nil
+}
+
+func (l *Limiter) validateLocalDescDailyLimitsLocked(
+	d domain.RateLimitDescriptor,
+	lk, scope string,
+	estTotal int,
+	retryDay int64,
+	pending *localDescPendingState,
+) error {
+	if d.TPDLimit > 0 {
+		cur := l.localDescTPD[lk] + pending.tpd[lk]
+		if cur+int64(estTotal) > d.TPDLimit || (estTotal == 0 && cur >= d.TPDLimit) {
+			return toDescriptorQuotaError(scope+"_TPD_EXCEEDED", cur, d.TPDLimit, retryDay)
+		}
+		pending.tpd[lk] += int64(estTotal)
+	}
+	if d.RPDLimit > 0 {
+		cur := l.localDescRPD[lk] + pending.rpd[lk]
+		if cur+1 > d.RPDLimit {
+			return toDescriptorQuotaError(scope+"_RPD_EXCEEDED", cur, d.RPDLimit, retryDay)
+		}
+		pending.rpd[lk]++
+	}
+	return nil
+}
+
+func (l *Limiter) validateLocalDescConcurrencyAndIterLocked(
+	d domain.RateLimitDescriptor,
+	lk, scope string,
+	nowUTC time.Time,
+	pending *localDescPendingState,
+) error {
+	if d.MaxConcurrent > 0 {
+		cur := l.localDescConc[lk] + pending.conc[lk]
+		if cur+1 > d.MaxConcurrent {
+			return toDescriptorQuotaError(scope+"_CONCURRENCY_EXCEEDED", int64(cur), int64(d.MaxConcurrent), 5)
+		}
+		pending.conc[lk]++
+	}
+	if d.MaxIterations > 0 {
+		var cur int
+		retryIter := int64(descriptorIterTTL(d))
+		if entry, ok := l.localDescIter[lk]; ok && nowUTC.Before(entry.expiresAt) {
+			cur = entry.count
+			if rem := int64(entry.expiresAt.Sub(nowUTC).Seconds()); rem > 0 {
+				retryIter = rem
+			}
+		}
+		cur += pending.iter[lk]
+		if cur+1 > d.MaxIterations {
+			return toDescriptorQuotaError(scope+"_ITERATIONS_EXCEEDED", int64(cur), int64(d.MaxIterations), retryIter)
+		}
+		pending.iter[lk]++
+	}
+	return nil
+}
+
+func (l *Limiter) validateLocalDescBudgetLocked(
+	d domain.RateLimitDescriptor,
+	lk, scope, reqID string,
+	reserveMicros int64,
+	nowUTC time.Time,
+	cutoffMs int64,
+	pending *localDescPendingState,
+) error {
+	curSpent, err := l.resolveLocalDescCurrentSpendLocked(d, lk, cutoffMs, pending)
+	if err != nil {
+		return err
+	}
+	if reserveMicros <= 0 || reqID == "" {
+		return toDescriptorQuotaError("BUDGET_ESTIMATE_REQUIRED", curSpent, d.MaxBudgetMicros, 5)
+	}
+	if pending.res[lk] {
+		return toDescriptorQuotaError("BUDGET_RESERVATION_CONFLICT", curSpent, d.MaxBudgetMicros, 5)
+	}
+	activeReserved, conflict := sumLocalActiveDescReservations(l.localDescReservations[lk], reqID, nowUTC)
+	if conflict {
+		return toDescriptorQuotaError("BUDGET_RESERVATION_CONFLICT", curSpent, d.MaxBudgetMicros, 5)
+	}
+	if curSpent+activeReserved+reserveMicros > d.MaxBudgetMicros {
+		return toDescriptorQuotaError(scope+"_BUDGET_EXCEEDED", curSpent+activeReserved, d.MaxBudgetMicros, 60)
+	}
+	pending.res[lk] = true
+	return nil
+}
+
+func (l *Limiter) resolveLocalDescCurrentSpendLocked(
+	d domain.RateLimitDescriptor,
+	lk string,
+	cutoffMs int64,
+	pending *localDescPendingState,
+) (int64, error) {
+	if d.WindowType != domain.BudgetWindowRolling24h {
+		return max(l.localDescSpent[lk], d.SpentFloorMicros), nil
+	}
+	window := l.localDescRolling[lk]
+	entries := window.entries
+	if !window.initialized {
+		if !d.RollingHistoryLoaded {
+			return 0, quotaPolicyUnavailableError()
+		}
+		entries = mergeLocalRollingHistory(entries, d.RollingEntries, cutoffMs)
+	}
+	pruned, sum := pruneLocalRollingEntries(entries, cutoffMs)
+	pending.rolling[lk] = localRollingWindow{initialized: true, entries: pruned}
+	return sum, nil
+}
+
+func sumLocalActiveDescReservations(resMap map[string]localReservationEntry, reqID string, nowUTC time.Time) (int64, bool) {
+	var activeReserved int64
+	for rid, entry := range resMap {
+		if !nowUTC.Before(entry.expiresAt) {
+			continue
+		}
+		if rid == reqID {
+			return 0, true
+		}
+		activeReserved += entry.amount
+	}
+	return activeReserved, false
+}
+
+func (l *Limiter) applyLocalDescriptorsLocked(
+	descriptors []domain.RateLimitDescriptor,
+	localKeys []string,
+	reqID string,
+	estInput, estOutput, estTotal int,
+	reserveMicros, retryMin int64,
+	nowUTC time.Time,
+	pendingRolling map[string]localRollingWindow,
+) domain.RateLimitHeaderMetadata {
 	var meta domain.RateLimitHeaderMetadata
 	resExpiry := nowUTC.Add(defaultDescriptorReservationTTLSec * time.Second)
 	for i, d := range descriptors {
 		lk := localKeys[i]
-		if d.RPMLimit > 0 {
-			l.localDescRPM[lk]++
-			rem := d.RPMLimit - l.localDescRPM[lk]
-			if rem < 0 {
-				rem = 0
-			}
-			if meta.LimitRequests == 0 || rem < meta.RemainingRequests {
-				meta.LimitRequests = d.RPMLimit
-				meta.RemainingRequests = rem
-				meta.ResetRequestsSeconds = int(retryMin)
-			}
-		}
-		if d.TPMLimit > 0 && estTotal > 0 {
-			l.localDescTPM[lk] += estTotal
-			rem := d.TPMLimit - l.localDescTPM[lk]
-			if rem < 0 {
-				rem = 0
-			}
-			if meta.LimitTokens == 0 || rem < meta.RemainingTokens {
-				meta.LimitTokens = d.TPMLimit
-				meta.RemainingTokens = rem
-				meta.ResetTokensSeconds = int(retryMin)
-			}
-		}
-		if d.ITPMLimit > 0 && estInput > 0 {
-			l.localDescITPM[lk] += estInput
-		}
-		if d.OTPMLimit > 0 && estOutput > 0 {
-			l.localDescOTPM[lk] += estOutput
-		}
-		if d.TPDLimit > 0 && estTotal > 0 {
-			l.localDescTPD[lk] += int64(estTotal)
-		}
-		if d.RPDLimit > 0 {
-			l.localDescRPD[lk]++
-		}
-		if d.MaxConcurrent > 0 {
-			l.localDescConc[lk]++
-		}
-		if d.MaxIterations > 0 {
-			entry, ok := l.localDescIter[lk]
-			if !ok || !nowUTC.Before(entry.expiresAt) {
-				entry = localIterCounter{
-					count:     0,
-					expiresAt: nowUTC.Add(time.Duration(descriptorIterTTL(d)) * time.Second),
-				}
-			}
-			entry.count++
-			l.localDescIter[lk] = entry
-		}
+		l.applySingleDescriptorCountersLocked(d, lk, estInput, estOutput, estTotal, retryMin, nowUTC, &meta)
 		if d.MaxBudgetMicros > 0 {
-			if d.WindowType == domain.BudgetWindowRolling24h {
-				l.localDescRolling[lk] = pendingRolling[lk]
-			} else if d.SpentFloorMicros > l.localDescSpent[lk] {
-				l.localDescSpent[lk] = d.SpentFloorMicros
-			}
-			resMap := l.localDescReservations[lk]
-			if resMap == nil {
-				resMap = make(map[string]localReservationEntry)
-				l.localDescReservations[lk] = resMap
-			} else {
-				for rid, entry := range resMap {
-					if !nowUTC.Before(entry.expiresAt) {
-						delete(resMap, rid)
-					}
-				}
-			}
-			if reserveMicros > 0 && reqID != "" {
-				resMap[reqID] = localReservationEntry{
-					amount:    reserveMicros,
-					expiresAt: resExpiry,
-				}
+			l.applySingleDescriptorBudgetLocked(d, lk, reqID, reserveMicros, nowUTC, resExpiry, pendingRolling)
+		}
+	}
+	return meta
+}
+
+func (l *Limiter) applySingleDescriptorCountersLocked(
+	d domain.RateLimitDescriptor,
+	lk string,
+	estInput, estOutput, estTotal int,
+	retryMin int64,
+	nowUTC time.Time,
+	meta *domain.RateLimitHeaderMetadata,
+) {
+	if d.RPMLimit > 0 {
+		l.localDescRPM[lk]++
+		updateRequestRateLimitMeta(meta, d.RPMLimit, d.RPMLimit-l.localDescRPM[lk], int(retryMin))
+	}
+	if d.TPMLimit > 0 && estTotal > 0 {
+		l.localDescTPM[lk] += estTotal
+		updateTokenRateLimitMeta(meta, d.TPMLimit, d.TPMLimit-l.localDescTPM[lk], int(retryMin))
+	}
+	if d.ITPMLimit > 0 && estInput > 0 {
+		l.localDescITPM[lk] += estInput
+	}
+	if d.OTPMLimit > 0 && estOutput > 0 {
+		l.localDescOTPM[lk] += estOutput
+	}
+	if d.TPDLimit > 0 && estTotal > 0 {
+		l.localDescTPD[lk] += int64(estTotal)
+	}
+	if d.RPDLimit > 0 {
+		l.localDescRPD[lk]++
+	}
+	if d.MaxConcurrent > 0 {
+		l.localDescConc[lk]++
+	}
+	if d.MaxIterations > 0 {
+		l.incrementLocalDescIterLocked(d, lk, nowUTC)
+	}
+}
+
+func updateRequestRateLimitMeta(meta *domain.RateLimitHeaderMetadata, limit, rem, retrySec int) {
+	rem = max(rem, 0)
+	if meta.LimitRequests == 0 || rem < meta.RemainingRequests {
+		meta.LimitRequests = limit
+		meta.RemainingRequests = rem
+		meta.ResetRequestsSeconds = retrySec
+	}
+}
+
+func updateTokenRateLimitMeta(meta *domain.RateLimitHeaderMetadata, limit, rem, retrySec int) {
+	rem = max(rem, 0)
+	if meta.LimitTokens == 0 || rem < meta.RemainingTokens {
+		meta.LimitTokens = limit
+		meta.RemainingTokens = rem
+		meta.ResetTokensSeconds = retrySec
+	}
+}
+
+func (l *Limiter) incrementLocalDescIterLocked(d domain.RateLimitDescriptor, lk string, nowUTC time.Time) {
+	entry, ok := l.localDescIter[lk]
+	if !ok || !nowUTC.Before(entry.expiresAt) {
+		entry = localIterCounter{
+			count:     0,
+			expiresAt: nowUTC.Add(time.Duration(descriptorIterTTL(d)) * time.Second),
+		}
+	}
+	entry.count++
+	l.localDescIter[lk] = entry
+}
+
+func (l *Limiter) applySingleDescriptorBudgetLocked(
+	d domain.RateLimitDescriptor,
+	lk, reqID string,
+	reserveMicros int64,
+	nowUTC, resExpiry time.Time,
+	pendingRolling map[string]localRollingWindow,
+) {
+	if d.WindowType == domain.BudgetWindowRolling24h {
+		l.localDescRolling[lk] = pendingRolling[lk]
+	} else if d.SpentFloorMicros > l.localDescSpent[lk] {
+		l.localDescSpent[lk] = d.SpentFloorMicros
+	}
+	resMap := l.localDescReservations[lk]
+	if resMap == nil {
+		resMap = make(map[string]localReservationEntry)
+		l.localDescReservations[lk] = resMap
+	} else {
+		for rid, entry := range resMap {
+			if !nowUTC.Before(entry.expiresAt) {
+				delete(resMap, rid)
 			}
 		}
 	}
+	if reserveMicros > 0 && reqID != "" {
+		resMap[reqID] = localReservationEntry{amount: reserveMicros, expiresAt: resExpiry}
+	}
+}
 
-	var once sync.Once
-	return func(actualInput, actualOutput int, actualCostMicros int64) {
-		once.Do(func() {
-			if actualInput < 0 {
-				actualInput = 0
-			}
-			if actualOutput < 0 {
-				actualOutput = 0
-			}
-			inputDelta := actualInput - estInput
-			outputDelta := actualOutput - estOutput
-			totalDelta := (actualInput + actualOutput) - estTotal
+func (l *Limiter) releaseDescriptorsLocal(
+	descriptors []domain.RateLimitDescriptor,
+	localKeys []string,
+	reqID, rollingID string,
+	nowMin int64,
+	utcDay string,
+	estInput, estOutput, actualInput, actualOutput int,
+	actualCostMicros int64,
+) {
+	actualInput = max(actualInput, 0)
+	actualOutput = max(actualOutput, 0)
+	inputDelta := actualInput - estInput
+	outputDelta := actualOutput - estOutput
+	totalDelta := (actualInput + actualOutput) - (estInput + estOutput)
 
-			l.localMu.Lock()
-			defer l.localMu.Unlock()
+	l.localMu.Lock()
+	defer l.localMu.Unlock()
 
-			for i, d := range descriptors {
-				lk := localKeys[i]
-				if d.MaxConcurrent > 0 && l.localDescConc[lk] > 0 {
-					l.localDescConc[lk]--
-				}
-				if l.localDescWindowMin == nowMin {
-					if d.TPMLimit > 0 && totalDelta != 0 {
-						v := l.localDescTPM[lk] + totalDelta
-						if v < 0 {
-							v = 0
-						}
-						l.localDescTPM[lk] = v
-					}
-					if d.ITPMLimit > 0 && inputDelta != 0 {
-						v := l.localDescITPM[lk] + inputDelta
-						if v < 0 {
-							v = 0
-						}
-						l.localDescITPM[lk] = v
-					}
-					if d.OTPMLimit > 0 && outputDelta != 0 {
-						v := l.localDescOTPM[lk] + outputDelta
-						if v < 0 {
-							v = 0
-						}
-						l.localDescOTPM[lk] = v
-					}
-				}
-				if l.localDescDay == utcDay && d.TPDLimit > 0 && totalDelta != 0 {
-					v := l.localDescTPD[lk] + int64(totalDelta)
-					if v < 0 {
-						v = 0
-					}
-					l.localDescTPD[lk] = v
-				}
-				if d.MaxBudgetMicros > 0 && reqID != "" && actualCostMicros != -2 {
-					if resMap := l.localDescReservations[lk]; resMap != nil {
-						if _, existed := resMap[reqID]; existed {
-							delete(resMap, reqID)
-							if actualCostMicros > 0 {
-								if d.WindowType == domain.BudgetWindowRolling24h {
-									window := l.localDescRolling[lk]
-									existing := slices.ContainsFunc(window.entries, func(entry localRollingSpendEntry) bool {
-										return strings.HasPrefix(rollingID, "db:") && entry.id == rollingID
-									})
-									if !existing {
-										window.entries = append(window.entries, localRollingSpendEntry{
-											id:     rollingID,
-											tsMs:   l.nowUTC().UTC().UnixMilli(),
-											amount: actualCostMicros,
-										})
-										l.localDescRolling[lk] = window
-									}
-								} else {
-									l.localDescSpent[lk] += actualCostMicros
-								}
-							}
-						}
-					}
-				}
-			}
+	for i, d := range descriptors {
+		lk := localKeys[i]
+		if d.MaxConcurrent > 0 && l.localDescConc[lk] > 0 {
+			l.localDescConc[lk]--
+		}
+		if l.localDescWindowMin == nowMin {
+			adjustLocalDescCounter(l.localDescTPM, lk, d.TPMLimit > 0, totalDelta)
+			adjustLocalDescCounter(l.localDescITPM, lk, d.ITPMLimit > 0, inputDelta)
+			adjustLocalDescCounter(l.localDescOTPM, lk, d.OTPMLimit > 0, outputDelta)
+		}
+		if l.localDescDay == utcDay && d.TPDLimit > 0 && totalDelta != 0 {
+			l.localDescTPD[lk] = max(l.localDescTPD[lk]+int64(totalDelta), 0)
+		}
+		if d.MaxBudgetMicros > 0 && reqID != "" && actualCostMicros != -2 {
+			l.settleLocalDescBudgetLocked(d, lk, reqID, rollingID, actualCostMicros)
+		}
+	}
+}
+
+func adjustLocalDescCounter(m map[string]int, lk string, enabled bool, delta int) {
+	if !enabled || delta == 0 {
+		return
+	}
+	m[lk] = max(m[lk]+delta, 0)
+}
+
+func (l *Limiter) settleLocalDescBudgetLocked(d domain.RateLimitDescriptor, lk, reqID, rollingID string, actualCostMicros int64) {
+	resMap := l.localDescReservations[lk]
+	if resMap == nil {
+		return
+	}
+	if _, existed := resMap[reqID]; !existed {
+		return
+	}
+	delete(resMap, reqID)
+	if actualCostMicros <= 0 {
+		return
+	}
+	if d.WindowType != domain.BudgetWindowRolling24h {
+		l.localDescSpent[lk] += actualCostMicros
+		return
+	}
+	window := l.localDescRolling[lk]
+	existing := slices.ContainsFunc(window.entries, func(entry localRollingSpendEntry) bool {
+		return strings.HasPrefix(rollingID, "db:") && entry.id == rollingID
+	})
+	if !existing {
+		window.entries = append(window.entries, localRollingSpendEntry{
+			id:     rollingID,
+			tsMs:   l.nowUTC().UTC().UnixMilli(),
+			amount: actualCostMicros,
 		})
-	}, &meta, nil
+		l.localDescRolling[lk] = window
+	}
 }
 
 // ResetBudgetWindowSpend clears live Redis and local descriptor spend counters

@@ -17,16 +17,6 @@ import (
 	"golang.org/x/sync/singleflight"
 )
 
-type cachedOrgSubs struct {
-	subs      []*domain.OrgProviderSubscription
-	expiresAt time.Time
-}
-
-type cachedOrgPolicies struct {
-	policies  []*domain.OrgModelPolicy
-	expiresAt time.Time
-}
-
 type cachedAccessRules struct {
 	rules     []*domain.AccessGroupRule
 	expiresAt time.Time
@@ -38,8 +28,8 @@ type RBACEngine struct {
 	repo               RBACStore
 	redis              *storage.RedisFabric
 	cacheTTL           time.Duration
-	subCache           sync.Map                     // orgID -> cachedOrgSubs
-	polCache           sync.Map                     // orgID -> cachedOrgPolicies
+	subCache           sync.Map                     // orgID -> cachedSlice[*domain.OrgProviderSubscription]
+	polCache           sync.Map                     // orgID -> cachedSlice[*domain.OrgModelPolicy]
 	ruleCache          sync.Map                     // orgID -> cachedAccessRules
 	magCache           sync.Map                     // orgID -> cachedSlice[*domain.ModelAccessGroup]
 	quotaPolicyCache   sync.Map                     // orgID -> cachedSlice[*domain.QuotaPolicy]
@@ -762,80 +752,68 @@ func (e *RBACEngine) AuthorizeDeployment(ctx context.Context, orgID string, dep 
 	return nil
 }
 
-func (e *RBACEngine) getOrgProviderSubscriptions(ctx context.Context, orgID string) ([]*domain.OrgProviderSubscription, error) {
+func getOrLoadCached[T any](
+	ctx context.Context,
+	redisFabric *storage.RedisFabric,
+	cacheTTL time.Duration,
+	cache *sync.Map,
+	orgID, redisKey string,
+	loader func(context.Context, string) ([]T, error),
+) ([]T, error) {
 	now := time.Now().UTC()
-	if val, ok := e.subCache.Load(orgID); ok {
-		entry := val.(cachedOrgSubs)
+	if val, ok := cache.Load(orgID); ok {
+		entry := val.(cachedSlice[T])
 		if now.Before(entry.expiresAt) {
-			return entry.subs, nil
+			return entry.items, nil
 		}
-		e.subCache.Delete(orgID)
+		cache.Delete(orgID)
 	}
-	if e.redis != nil {
-		res, err := e.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
-			return rdb.Get(ctx, rbacSubsCacheKey(orgID)).Result()
-		})
-		if err == nil {
-			if jsonStr, ok := res.(string); ok && jsonStr != "" {
-				var subs []*domain.OrgProviderSubscription
-				if json.Unmarshal([]byte(jsonStr), &subs) == nil {
-					e.subCache.Store(orgID, cachedOrgSubs{subs: subs, expiresAt: now.Add(e.cacheTTL)})
-					return subs, nil
-				}
-			}
-		}
+	if items, ok := loadSliceFromRedis[T](ctx, redisFabric, redisKey); ok {
+		cache.Store(orgID, cachedSlice[T]{items: items, expiresAt: now.Add(cacheTTL)})
+		return items, nil
 	}
-	subs, err := e.repo.GetOrgProviderSubscriptions(ctx, orgID)
+	items, err := loader(ctx, orgID)
 	if err != nil {
 		return nil, err
 	}
-	if e.redis != nil {
-		if b, mErr := json.Marshal(subs); mErr == nil {
-			_, _ = e.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
-				return rdb.Set(ctx, rbacSubsCacheKey(orgID), b, e.cacheTTL).Result()
+	if redisFabric != nil {
+		if b, mErr := json.Marshal(items); mErr == nil {
+			_, _ = redisFabric.Execute(func(rdb redis.UniversalClient) (any, error) {
+				return rdb.Set(ctx, redisKey, b, cacheTTL).Result()
 			})
 		}
 	}
-	e.subCache.Store(orgID, cachedOrgSubs{subs: subs, expiresAt: now.Add(e.cacheTTL)})
-	return subs, nil
+	cache.Store(orgID, cachedSlice[T]{items: items, expiresAt: now.Add(cacheTTL)})
+	return items, nil
+}
+
+func loadSliceFromRedis[T any](ctx context.Context, redisFabric *storage.RedisFabric, redisKey string) ([]T, bool) {
+	if redisFabric == nil {
+		return nil, false
+	}
+	res, err := redisFabric.Execute(func(rdb redis.UniversalClient) (any, error) {
+		return rdb.Get(ctx, redisKey).Result()
+	})
+	if err != nil {
+		return nil, false
+	}
+	jsonStr, ok := res.(string)
+	if !ok || jsonStr == "" {
+		return nil, false
+	}
+	var items []T
+	if json.Unmarshal([]byte(jsonStr), &items) != nil {
+		return nil, false
+	}
+	return items, true
+}
+
+func (e *RBACEngine) getOrgProviderSubscriptions(ctx context.Context, orgID string) ([]*domain.OrgProviderSubscription, error) {
+	return getOrLoadCached(ctx, e.redis, e.cacheTTL, &e.subCache, orgID, rbacSubsCacheKey(orgID), e.repo.GetOrgProviderSubscriptions)
 }
 
 func (e *RBACEngine) getOrgModelPolicies(ctx context.Context, orgID string) ([]*domain.OrgModelPolicy, error) {
-	now := time.Now().UTC()
-	if val, ok := e.polCache.Load(orgID); ok {
-		entry := val.(cachedOrgPolicies)
-		if now.Before(entry.expiresAt) {
-			return entry.policies, nil
-		}
-		e.polCache.Delete(orgID)
-	}
-	if e.redis != nil {
-		res, err := e.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
-			return rdb.Get(ctx, rbacPoliciesCacheKey(orgID)).Result()
-		})
-		if err == nil {
-			if jsonStr, ok := res.(string); ok && jsonStr != "" {
-				var policies []*domain.OrgModelPolicy
-				if json.Unmarshal([]byte(jsonStr), &policies) == nil {
-					e.polCache.Store(orgID, cachedOrgPolicies{policies: policies, expiresAt: now.Add(e.cacheTTL)})
-					return policies, nil
-				}
-			}
-		}
-	}
-	policies, err := e.repo.GetOrgModelPolicies(ctx, orgID)
-	if err != nil {
-		return nil, err
-	}
-	if e.redis != nil {
-		if b, mErr := json.Marshal(policies); mErr == nil {
-			_, _ = e.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
-				return rdb.Set(ctx, rbacPoliciesCacheKey(orgID), b, e.cacheTTL).Result()
-			})
-		}
-	}
-	e.polCache.Store(orgID, cachedOrgPolicies{policies: policies, expiresAt: now.Add(e.cacheTTL)})
-	return policies, nil
+	return getOrLoadCached(ctx, e.redis, e.cacheTTL, &e.polCache, orgID, rbacPoliciesCacheKey(orgID), e.repo.GetOrgModelPolicies)
 }
 
 // AuthorizeAdminAction enforces operator RBAC, organization isolation, and read-only viewer restrictions
@@ -1305,6 +1283,30 @@ func EvaluateModelAccessGroups(
 	return evaluateModelAccessGroupsFromData(idCtx, requestedModel, accessGroups, groups, members), nil
 }
 
+type groupPrincipalMatches struct {
+	key     bool
+	team    bool
+	user    bool
+	project bool
+	org     bool
+}
+
+func (m groupPrincipalMatches) any() bool {
+	return m.key || m.team || m.user || m.project || m.org
+}
+
+type groupIdentityRefs struct {
+	key    bool
+	team   bool
+	proj   bool
+	member bool
+	dyn    bool
+}
+
+func (r groupIdentityRefs) any() bool {
+	return r.key || r.team || r.proj || r.member || r.dyn
+}
+
 func evaluateModelAccessGroupsFromData(
 	idCtx *domain.IdentityContext,
 	requestedModel string,
@@ -1313,10 +1315,34 @@ func evaluateModelAccessGroupsFromData(
 	members []*domain.ModelAccessGroupMember,
 ) ModelAccessGroupEvaluation {
 	var eval ModelAccessGroupEvaluation
+	modelMembersByGroup, principalMembersByGroup := partitionModelAccessGroupMembers(idCtx.OrgID, members)
+	allowDynamic := idCtx.DelegatedUserID == "" && idCtx.DelegatedTeamID == ""
+
+	for _, g := range groups {
+		if g == nil || !g.IsActive || g.OrgID != idCtx.OrgID {
+			continue
+		}
+		if !matchesModelAllowlist(modelMembersByGroup[g.ID], requestedModel) {
+			continue
+		}
+		principals := principalMembersByGroup[g.ID]
+		ruleGroupMatch := allowDynamic && hasModelAccessGroupRef(accessGroups, g)
+		refs := collectGroupIdentityRefs(idCtx, g, allowDynamic)
+		if len(principals) > 0 {
+			pm := matchGroupPrincipals(idCtx, principals)
+			applyGatedGroupEvaluation(&eval, idCtx, g, pm, refs, ruleGroupMatch)
+			continue
+		}
+		applyUngatedGroupEvaluation(&eval, idCtx, g, refs, ruleGroupMatch)
+	}
+	return eval
+}
+
+func partitionModelAccessGroupMembers(orgID string, members []*domain.ModelAccessGroupMember) (map[string][]string, map[string][]*domain.ModelAccessGroupMember) {
 	modelMembersByGroup := make(map[string][]string)
 	principalMembersByGroup := make(map[string][]*domain.ModelAccessGroupMember)
 	for _, m := range members {
-		if m == nil || m.OrgID != idCtx.OrgID || m.GroupID == "" {
+		if m == nil || m.OrgID != orgID || m.GroupID == "" {
 			continue
 		}
 		if m.MemberType == domain.ModelAccessGroupMemberModel {
@@ -1325,99 +1351,89 @@ func evaluateModelAccessGroupsFromData(
 		}
 		principalMembersByGroup[m.GroupID] = append(principalMembersByGroup[m.GroupID], m)
 	}
+	return modelMembersByGroup, principalMembersByGroup
+}
 
-	allowDynamic := idCtx.DelegatedUserID == "" && idCtx.DelegatedTeamID == ""
-	for _, g := range groups {
-		if g == nil || !g.IsActive || g.OrgID != idCtx.OrgID {
-			continue
+func matchGroupPrincipals(idCtx *domain.IdentityContext, principals []*domain.ModelAccessGroupMember) groupPrincipalMatches {
+	var pm groupPrincipalMatches
+	for _, m := range principals {
+		applyPrincipalMemberMatch(&pm, idCtx, m)
+	}
+	return pm
+}
+
+func applyPrincipalMemberMatch(pm *groupPrincipalMatches, idCtx *domain.IdentityContext, m *domain.ModelAccessGroupMember) {
+	switch m.MemberType {
+	case domain.ModelAccessGroupMemberKey:
+		if idCtx.VirtualKeyID != "" && m.MemberID == idCtx.VirtualKeyID {
+			pm.key = true
 		}
-		if !matchesModelAllowlist(modelMembersByGroup[g.ID], requestedModel) {
-			continue
+	case domain.ModelAccessGroupMemberTeam:
+		if idCtx.TeamID != "" && idCtx.DelegatedTeamID == "" && m.MemberID == idCtx.TeamID {
+			pm.team = true
 		}
-
-		principals := principalMembersByGroup[g.ID]
-		keyMatch := false
-		teamMatch := false
-		userMatch := false
-		projectMatch := false
-		orgMatch := false
-		for _, m := range principals {
-			switch m.MemberType {
-			case domain.ModelAccessGroupMemberKey:
-				if idCtx.VirtualKeyID != "" && m.MemberID == idCtx.VirtualKeyID {
-					keyMatch = true
-				}
-			case domain.ModelAccessGroupMemberTeam:
-				if idCtx.TeamID != "" && idCtx.DelegatedTeamID == "" && m.MemberID == idCtx.TeamID {
-					teamMatch = true
-				}
-			case domain.ModelAccessGroupMemberUser:
-				if idCtx.UserID != "" && idCtx.DelegatedUserID == "" && m.MemberID == idCtx.UserID {
-					userMatch = true
-				}
-			case domain.ModelAccessGroupMemberProject:
-				if idCtx.ProjectID != "" && m.MemberID == idCtx.ProjectID {
-					projectMatch = true
-				}
-			case domain.ModelAccessGroupMemberOrg:
-				if idCtx.OrgID != "" && m.MemberID == idCtx.OrgID {
-					orgMatch = true
-				}
-			}
+	case domain.ModelAccessGroupMemberUser:
+		if idCtx.UserID != "" && idCtx.DelegatedUserID == "" && m.MemberID == idCtx.UserID {
+			pm.user = true
 		}
-		ruleGroupMatch := allowDynamic && hasModelAccessGroupRef(accessGroups, g)
-		principalMatched := keyMatch || teamMatch || userMatch || projectMatch || orgMatch || ruleGroupMatch
-
-		keyRef := hasModelAccessGroupRef(idCtx.KeyAllowedModels, g)
-		teamRef := hasModelAccessGroupRef(idCtx.TeamAllowedModels, g)
-		projRef := hasModelAccessGroupRef(idCtx.ProjectAllowedModels, g)
-		memberRef := hasModelAccessGroupRef(idCtx.TeamMemberAllowedModels, g)
-		dynRef := allowDynamic && hasModelAccessGroupRef(idCtx.DynamicAllowedModels, g)
-
-		if len(principals) > 0 {
-			eval.GatedByGroup = true
-			if !principalMatched {
-				continue
-			}
-			eval.MatchedGatedGroup = true
-			eval.MatchingGroups = append(eval.MatchingGroups, g)
-			eval.GrantedForAny = true
-			if keyMatch || keyRef || ruleGroupMatch || len(idCtx.KeyAllowedModels) == 0 {
-				eval.GrantedForKey = true
-			}
-			if teamMatch || teamRef || ruleGroupMatch || len(idCtx.TeamAllowedModels) == 0 {
-				eval.GrantedForTeam = true
-			}
-			if projectMatch || projRef || len(idCtx.ProjectAllowedModels) == 0 {
-				eval.GrantedForProject = true
-			}
-			if userMatch || memberRef || len(idCtx.TeamMemberAllowedModels) == 0 {
-				eval.GrantedForMember = true
-			}
-			continue
+	case domain.ModelAccessGroupMemberProject:
+		if idCtx.ProjectID != "" && m.MemberID == idCtx.ProjectID {
+			pm.project = true
 		}
-
-		// Ungated group: applies as a shared org-wide quota pool and also grants access
-		// when referenced by name or ID in an identity allowlist or AccessGroups.
-		eval.MatchingGroups = append(eval.MatchingGroups, g)
-		if keyRef || teamRef || projRef || memberRef || dynRef || ruleGroupMatch {
-			eval.GrantedForAny = true
-			if keyRef || ruleGroupMatch || len(idCtx.KeyAllowedModels) == 0 {
-				eval.GrantedForKey = true
-			}
-			if teamRef || ruleGroupMatch || len(idCtx.TeamAllowedModels) == 0 {
-				eval.GrantedForTeam = true
-			}
-			if projRef || len(idCtx.ProjectAllowedModels) == 0 {
-				eval.GrantedForProject = true
-			}
-			if memberRef || len(idCtx.TeamMemberAllowedModels) == 0 {
-				eval.GrantedForMember = true
-			}
+	case domain.ModelAccessGroupMemberOrg:
+		if idCtx.OrgID != "" && m.MemberID == idCtx.OrgID {
+			pm.org = true
 		}
 	}
+}
 
-	return eval
+func collectGroupIdentityRefs(idCtx *domain.IdentityContext, g *domain.ModelAccessGroup, allowDynamic bool) groupIdentityRefs {
+	return groupIdentityRefs{
+		key:    hasModelAccessGroupRef(idCtx.KeyAllowedModels, g),
+		team:   hasModelAccessGroupRef(idCtx.TeamAllowedModels, g),
+		proj:   hasModelAccessGroupRef(idCtx.ProjectAllowedModels, g),
+		member: hasModelAccessGroupRef(idCtx.TeamMemberAllowedModels, g),
+		dyn:    allowDynamic && hasModelAccessGroupRef(idCtx.DynamicAllowedModels, g),
+	}
+}
+
+func applyGatedGroupEvaluation(
+	eval *ModelAccessGroupEvaluation,
+	idCtx *domain.IdentityContext,
+	g *domain.ModelAccessGroup,
+	pm groupPrincipalMatches,
+	refs groupIdentityRefs,
+	ruleGroupMatch bool,
+) {
+	eval.GatedByGroup = true
+	if !pm.any() && !ruleGroupMatch {
+		return
+	}
+	eval.MatchedGatedGroup = true
+	eval.MatchingGroups = append(eval.MatchingGroups, g)
+	eval.GrantedForAny = true
+	eval.GrantedForKey = eval.GrantedForKey || pm.key || refs.key || ruleGroupMatch || len(idCtx.KeyAllowedModels) == 0
+	eval.GrantedForTeam = eval.GrantedForTeam || pm.team || refs.team || ruleGroupMatch || len(idCtx.TeamAllowedModels) == 0
+	eval.GrantedForProject = eval.GrantedForProject || pm.project || refs.proj || len(idCtx.ProjectAllowedModels) == 0
+	eval.GrantedForMember = eval.GrantedForMember || pm.user || refs.member || len(idCtx.TeamMemberAllowedModels) == 0
+}
+
+func applyUngatedGroupEvaluation(
+	eval *ModelAccessGroupEvaluation,
+	idCtx *domain.IdentityContext,
+	g *domain.ModelAccessGroup,
+	refs groupIdentityRefs,
+	ruleGroupMatch bool,
+) {
+	eval.MatchingGroups = append(eval.MatchingGroups, g)
+	if !refs.any() && !ruleGroupMatch {
+		return
+	}
+	eval.GrantedForAny = true
+	eval.GrantedForKey = eval.GrantedForKey || refs.key || ruleGroupMatch || len(idCtx.KeyAllowedModels) == 0
+	eval.GrantedForTeam = eval.GrantedForTeam || refs.team || ruleGroupMatch || len(idCtx.TeamAllowedModels) == 0
+	eval.GrantedForProject = eval.GrantedForProject || refs.proj || len(idCtx.ProjectAllowedModels) == 0
+	eval.GrantedForMember = eval.GrantedForMember || refs.member || len(idCtx.TeamMemberAllowedModels) == 0
 }
 
 func hasModelAccessGroupRef(list []string, g *domain.ModelAccessGroup) bool {

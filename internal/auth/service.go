@@ -872,26 +872,13 @@ func (s *Service) AuthenticateVirtualKey(ctx context.Context, rawToken string) (
 	}
 
 	keyHash := HashKey(rawToken)
-	now := s.now()
-
-	// 1. Check disconnect-safe negative cache for unknown nonexistent keys first, then L1 & revoked negative cache.
-	if s.unknownKeyNegCache.Contains(keyHash, now) {
-		return nil, invalidAPIKeyError()
+	if idCtx, hit, err := s.checkVirtualKeyFastCaches(keyHash, s.now()); hit {
+		return idCtx, err
 	}
-	if s.canUseL1Cache() {
-		if idCtx, err, hit := s.loadL1Identity(keyHash, now); hit {
-			return idCtx, err
-		}
-		if s.negCache.Contains(keyHash, now) {
-			return nil, invalidAPIKeyError()
-		}
-	}
-
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, ctxErr
 	}
 
-	// 2. Collapse concurrent L2/DB misses per keyHash via singleflight.
 	lookupCtx := context.WithoutCancel(ctx)
 	if _, hasDeadline := lookupCtx.Deadline(); !hasDeadline {
 		var cancel context.CancelFunc
@@ -900,185 +887,220 @@ func (s *Service) AuthenticateVirtualKey(ctx context.Context, rawToken string) (
 	}
 
 	val, err, _ := s.authFlight.Do(keyHash, func() (any, error) {
-		now := s.now()
-		if s.unknownKeyNegCache.Contains(keyHash, now) {
-			return nil, invalidAPIKeyError()
-		}
-		if s.canUseL1Cache() {
-			if idCtx, l1Err, hit := s.loadL1Identity(keyHash, now); hit {
-				if l1Err != nil {
-					return nil, l1Err
-				}
-				return idCtx, nil
-			}
-			if s.negCache.Contains(keyHash, now) {
-				return nil, invalidAPIKeyError()
-			}
-		}
-
-		if s.l2EpochBumpPending.Load() {
-			s.tryFlushPendingCacheEpochBump(lookupCtx)
-		}
-
-		// Check L2 Redis Cache (epoch-pinned and fail-closed on Redis errors or replay lag).
-		if idCtx, hit, l2Err := s.loadL2Identity(lookupCtx, keyHash, now); hit {
-			if l2Err != nil {
-				return nil, l2Err
-			}
-			return idCtx, nil
-		}
-
-		// Capture pre-read invalidation lease before hitting durable storage.
-		preSeq := s.invalidationSeq.Load()
-
-		var (
-			vk                 *domain.VirtualKey
-			idCtx              *domain.IdentityContext
-			deprecatedRevokeAt *time.Time
-			lookupErr          error
-		)
-		if bundleRepo, ok := s.repo.(storage.VirtualKeyBundleLookup); ok && bundleRepo != nil {
-			var bundle *storage.VirtualKeyAuthBundle
-			bundle, lookupErr = bundleRepo.GetVirtualKeyAuthBundleByHash(lookupCtx, keyHash, now)
-			if lookupErr == nil && bundle != nil && bundle.Key != nil {
-				vk = bundle.Key
-				if bundle.Deprecated && !bundle.DeprecatedKeyRevokeAt.IsZero() {
-					revUTC := bundle.DeprecatedKeyRevokeAt.UTC()
-					deprecatedRevokeAt = &revUTC
-				}
-				if vk.IsActive {
-					if vk.ExpiresAt != nil && !now.Before(*vk.ExpiresAt) {
-						return nil, expiredVirtualKeyError()
-					}
-					idCtx, lookupErr = s.identityFromAuthBundle(vk, bundle)
-					if lookupErr == nil && deprecatedRevokeAt != nil {
-						idCtx.DeprecatedKeyRevokeAt = deprecatedRevokeAt
-					}
-				}
-			}
-		} else {
-			vk, lookupErr = s.repo.GetVirtualKeyByHash(lookupCtx, keyHash)
-			if lookupErr != nil {
-				if rotRepo, ok := s.repo.(storage.KeyRotationRepository); ok && rotRepo != nil {
-					if depVK, revokeAt, depErr := rotRepo.GetActiveDeprecatedVirtualKey(lookupCtx, keyHash, now); depErr == nil && depVK != nil && now.Before(revokeAt) {
-						vk = depVK
-						lookupErr = nil
-						revUTC := revokeAt.UTC()
-						deprecatedRevokeAt = &revUTC
-					}
-				}
-			}
-			if lookupErr == nil && vk != nil && vk.IsActive {
-				if vk.ExpiresAt != nil && !now.Before(*vk.ExpiresAt) {
-					return nil, expiredVirtualKeyError()
-				}
-				idCtx, lookupErr = s.resolveVirtualKeyIdentity(lookupCtx, vk)
-				if lookupErr == nil && deprecatedRevokeAt != nil {
-					idCtx.DeprecatedKeyRevokeAt = deprecatedRevokeAt
-				}
-			}
-		}
-
-		if lookupErr != nil && idCtx == nil {
-			// Preserve explicit permission/availability GatewayErrors from bundle resolution (e.g. org inactive).
-			var gwErr *domain.GatewayError
-			if errors.As(lookupErr, &gwErr) {
-				return nil, gwErr
-			}
-			// Admin convenience: allow MasterAdminKey on /v1/* Data Plane only when explicitly enabled
-			if s.allowMasterKeyDataPlane && s.ValidateAdminKey(rawToken) {
-				if org := s.resolveDefaultActiveOrg(lookupCtx); org != nil {
-					masterCtx := &domain.IdentityContext{
-						VirtualKeyID:                "vk_master_admin",
-						KeyPrefix:                   "master-admin",
-						OrgID:                       org.ID,
-						Role:                        domain.RoleOrgAdmin,
-						KeyType:                     domain.KeyTypeDefault,
-						SCIMActive:                  true,
-						CanImpersonate:              true,
-						AllowedEndpoints:            []string{"*"},
-						KeyAllowedMCPServers:        []string{"*"},
-						KeyAllowedA2AAgents:         []string{"*"},
-						OrgRPMLimit:                 org.RPMLimit,
-						OrgTPMLimit:                 org.TPMLimit,
-						OrgMaxConcurrent:            org.MaxConcurrentRequests,
-						OrgBatchEnqueuedTokenLimit:  org.BatchEnqueuedTokenLimit,
-						OrgMaxBudgetMicros:          org.MaxBudgetMicros,
-						OrgSoftBudgetMicros:         org.SoftBudgetMicros,
-						OrgThrottleOnBudgetExceeded: org.ThrottleOnBudgetExceeded,
-						OrgBudgetFallbacks:          domain.CloneBudgetFallbacks(org.BudgetFallbacks),
-						OrgSpentMicros:              org.SpentMicros,
-					}
-					if s.invalidationSeq.Load() == preSeq && s.canUseL1Cache() {
-						s.l1Cache.Store(keyHash, l1CacheEntry{
-							identity:  masterCtx,
-							expiresAt: now.Add(s.l1TTL),
-						})
-					}
-					return masterCtx, nil
-				}
-			}
-			if !s.ValidateAdminKey(rawToken) &&
-				(errors.Is(lookupErr, storage.ErrNotFound) || strings.Contains(strings.ToLower(lookupErr.Error()), "not found")) &&
-				s.invalidationSeq.Load() == preSeq {
-				s.unknownKeyNegCache.Put(keyHash, now)
-				if s.canUseL1Cache() {
-					s.negCache.Put(keyHash, now)
-				}
-			}
-			return nil, invalidAPIKeyError()
-		}
-
-		if vk == nil || !vk.IsActive || idCtx == nil {
-			if s.invalidationSeq.Load() == preSeq && s.canUseL1Cache() {
-				s.negCache.Put(keyHash, now)
-			}
-			return nil, invalidAPIKeyError()
-		}
-
-		var keyExpiresAt *time.Time
-		if vk.ExpiresAt != nil {
-			expiresAt := vk.ExpiresAt.UTC()
-			keyExpiresAt = &expiresAt
-		}
-		l1ExpiresAt := now.Add(s.l1TTL)
-		l2TTL := s.l2TTL
-		if deprecatedRevokeAt != nil {
-			remaining := deprecatedRevokeAt.Sub(now)
-			if remaining <= 0 {
-				return nil, &domain.GatewayError{
-					StatusCode: http.StatusUnauthorized,
-					Type:       domain.ErrorTypeAuthentication,
-					Code:       "invalid_api_key",
-					Message:    "Invalid or revoked virtual API key",
-				}
-			}
-			if deprecatedRevokeAt.Before(l1ExpiresAt) {
-				l1ExpiresAt = *deprecatedRevokeAt
-			}
-			if remaining < l2TTL {
-				l2TTL = remaining
-			}
-		}
-
-		// Anti-stampede lease guard: skip cache write if an invalidation landed during the DB read.
-		s.storeAuthCaches(lookupCtx, keyHash, idCtx, keyExpiresAt, l1ExpiresAt, l2TTL, preSeq)
-
-		return idCtx, nil
+		return s.authenticateVirtualKeySingleflight(lookupCtx, rawToken, keyHash)
 	})
 	if err != nil {
 		return nil, err
 	}
 	idCtx, ok := val.(*domain.IdentityContext)
 	if !ok || idCtx == nil {
-		return nil, &domain.GatewayError{
-			StatusCode: http.StatusUnauthorized,
-			Type:       domain.ErrorTypeAuthentication,
-			Code:       "invalid_api_key",
-			Message:    "Invalid or revoked virtual API key",
-		}
+		return nil, invalidAPIKeyError()
 	}
 	return idCtx, nil
+}
+
+func (s *Service) checkVirtualKeyFastCaches(keyHash string, now time.Time) (*domain.IdentityContext, bool, error) {
+	if s.unknownKeyNegCache.Contains(keyHash, now) {
+		return nil, true, invalidAPIKeyError()
+	}
+	if !s.canUseL1Cache() {
+		return nil, false, nil
+	}
+	if idCtx, err, hit := s.loadL1Identity(keyHash, now); hit {
+		return idCtx, true, err
+	}
+	if s.negCache.Contains(keyHash, now) {
+		return nil, true, invalidAPIKeyError()
+	}
+	return nil, false, nil
+}
+
+func (s *Service) authenticateVirtualKeySingleflight(lookupCtx context.Context, rawToken, keyHash string) (*domain.IdentityContext, error) {
+	now := s.now()
+	if idCtx, hit, err := s.checkVirtualKeyFastCaches(keyHash, now); hit {
+		return idCtx, err
+	}
+	if s.l2EpochBumpPending.Load() {
+		s.tryFlushPendingCacheEpochBump(lookupCtx)
+	}
+	if idCtx, hit, l2Err := s.loadL2Identity(lookupCtx, keyHash, now); hit {
+		return idCtx, l2Err
+	}
+
+	preSeq := s.invalidationSeq.Load()
+	vk, idCtx, deprecatedRevokeAt, lookupErr := s.loadVirtualKeyFromStorage(lookupCtx, keyHash, now)
+	if lookupErr != nil && idCtx == nil {
+		return s.handleVirtualKeyLookupError(lookupCtx, rawToken, keyHash, lookupErr, now, preSeq)
+	}
+	if vk == nil || !vk.IsActive || idCtx == nil {
+		if s.invalidationSeq.Load() == preSeq && s.canUseL1Cache() {
+			s.negCache.Put(keyHash, now)
+		}
+		return nil, invalidAPIKeyError()
+	}
+
+	keyExpiresAt, l1ExpiresAt, l2TTL, err := s.computeVirtualKeyCacheExpiry(vk, deprecatedRevokeAt, now)
+	if err != nil {
+		return nil, err
+	}
+	s.storeAuthCaches(lookupCtx, keyHash, idCtx, keyExpiresAt, l1ExpiresAt, l2TTL, preSeq)
+	return idCtx, nil
+}
+
+func (s *Service) loadVirtualKeyFromStorage(
+	lookupCtx context.Context,
+	keyHash string,
+	now time.Time,
+) (*domain.VirtualKey, *domain.IdentityContext, *time.Time, error) {
+	if bundleRepo, ok := s.repo.(storage.VirtualKeyBundleLookup); ok && bundleRepo != nil {
+		return s.loadVirtualKeyFromBundleRepo(lookupCtx, bundleRepo, keyHash, now)
+	}
+	return s.loadVirtualKeyFromLegacyRepo(lookupCtx, keyHash, now)
+}
+
+func (s *Service) loadVirtualKeyFromBundleRepo(
+	lookupCtx context.Context,
+	bundleRepo storage.VirtualKeyBundleLookup,
+	keyHash string,
+	now time.Time,
+) (*domain.VirtualKey, *domain.IdentityContext, *time.Time, error) {
+	bundle, err := bundleRepo.GetVirtualKeyAuthBundleByHash(lookupCtx, keyHash, now)
+	if err != nil || bundle == nil || bundle.Key == nil {
+		return nil, nil, nil, err
+	}
+	vk := bundle.Key
+	var deprecatedRevokeAt *time.Time
+	if bundle.Deprecated && !bundle.DeprecatedKeyRevokeAt.IsZero() {
+		revUTC := bundle.DeprecatedKeyRevokeAt.UTC()
+		deprecatedRevokeAt = &revUTC
+	}
+	if !vk.IsActive {
+		return vk, nil, deprecatedRevokeAt, nil
+	}
+	if vk.ExpiresAt != nil && !now.Before(*vk.ExpiresAt) {
+		return nil, nil, nil, expiredVirtualKeyError()
+	}
+	idCtx, err := s.identityFromAuthBundle(vk, bundle)
+	if err == nil && deprecatedRevokeAt != nil {
+		idCtx.DeprecatedKeyRevokeAt = deprecatedRevokeAt
+	}
+	return vk, idCtx, deprecatedRevokeAt, err
+}
+
+func (s *Service) loadVirtualKeyFromLegacyRepo(
+	lookupCtx context.Context,
+	keyHash string,
+	now time.Time,
+) (*domain.VirtualKey, *domain.IdentityContext, *time.Time, error) {
+	vk, lookupErr := s.repo.GetVirtualKeyByHash(lookupCtx, keyHash)
+	var deprecatedRevokeAt *time.Time
+	if lookupErr != nil {
+		if rotRepo, ok := s.repo.(storage.KeyRotationRepository); ok && rotRepo != nil {
+			if depVK, revokeAt, depErr := rotRepo.GetActiveDeprecatedVirtualKey(lookupCtx, keyHash, now); depErr == nil && depVK != nil && now.Before(revokeAt) {
+				vk = depVK
+				lookupErr = nil
+				revUTC := revokeAt.UTC()
+				deprecatedRevokeAt = &revUTC
+			}
+		}
+	}
+	if lookupErr != nil || vk == nil || !vk.IsActive {
+		return vk, nil, deprecatedRevokeAt, lookupErr
+	}
+	if vk.ExpiresAt != nil && !now.Before(*vk.ExpiresAt) {
+		return nil, nil, nil, expiredVirtualKeyError()
+	}
+	idCtx, err := s.resolveVirtualKeyIdentity(lookupCtx, vk)
+	if err == nil && deprecatedRevokeAt != nil {
+		idCtx.DeprecatedKeyRevokeAt = deprecatedRevokeAt
+	}
+	return vk, idCtx, deprecatedRevokeAt, err
+}
+
+func (s *Service) handleVirtualKeyLookupError(
+	lookupCtx context.Context,
+	rawToken, keyHash string,
+	lookupErr error,
+	now time.Time,
+	preSeq uint64,
+) (*domain.IdentityContext, error) {
+	if gwErr, ok := errors.AsType[*domain.GatewayError](lookupErr); ok {
+		return nil, gwErr
+	}
+	if s.allowMasterKeyDataPlane && s.ValidateAdminKey(rawToken) {
+		if masterCtx := s.buildMasterAdminDataPlaneIdentity(lookupCtx, keyHash, now, preSeq); masterCtx != nil {
+			return masterCtx, nil
+		}
+	}
+	if !s.ValidateAdminKey(rawToken) &&
+		(errors.Is(lookupErr, storage.ErrNotFound) || strings.Contains(strings.ToLower(lookupErr.Error()), "not found")) &&
+		s.invalidationSeq.Load() == preSeq {
+		s.unknownKeyNegCache.Put(keyHash, now)
+		if s.canUseL1Cache() {
+			s.negCache.Put(keyHash, now)
+		}
+	}
+	return nil, invalidAPIKeyError()
+}
+
+func (s *Service) buildMasterAdminDataPlaneIdentity(lookupCtx context.Context, keyHash string, now time.Time, preSeq uint64) *domain.IdentityContext {
+	org := s.resolveDefaultActiveOrg(lookupCtx)
+	if org == nil {
+		return nil
+	}
+	masterCtx := &domain.IdentityContext{
+		VirtualKeyID:                "vk_master_admin",
+		KeyPrefix:                   "master-admin",
+		OrgID:                       org.ID,
+		Role:                        domain.RoleOrgAdmin,
+		KeyType:                     domain.KeyTypeDefault,
+		SCIMActive:                  true,
+		CanImpersonate:              true,
+		AllowedEndpoints:            []string{"*"},
+		KeyAllowedMCPServers:        []string{"*"},
+		KeyAllowedA2AAgents:         []string{"*"},
+		OrgRPMLimit:                 org.RPMLimit,
+		OrgTPMLimit:                 org.TPMLimit,
+		OrgMaxConcurrent:            org.MaxConcurrentRequests,
+		OrgBatchEnqueuedTokenLimit:  org.BatchEnqueuedTokenLimit,
+		OrgMaxBudgetMicros:          org.MaxBudgetMicros,
+		OrgSoftBudgetMicros:         org.SoftBudgetMicros,
+		OrgThrottleOnBudgetExceeded: org.ThrottleOnBudgetExceeded,
+		OrgBudgetFallbacks:          domain.CloneBudgetFallbacks(org.BudgetFallbacks),
+		OrgSpentMicros:              org.SpentMicros,
+	}
+	if s.invalidationSeq.Load() == preSeq && s.canUseL1Cache() {
+		s.l1Cache.Store(keyHash, l1CacheEntry{
+			identity:  masterCtx,
+			expiresAt: now.Add(s.l1TTL),
+		})
+	}
+	return masterCtx
+}
+
+func (s *Service) computeVirtualKeyCacheExpiry(
+	vk *domain.VirtualKey,
+	deprecatedRevokeAt *time.Time,
+	now time.Time,
+) (*time.Time, time.Time, time.Duration, error) {
+	var keyExpiresAt *time.Time
+	if vk.ExpiresAt != nil {
+		expiresAt := vk.ExpiresAt.UTC()
+		keyExpiresAt = &expiresAt
+	}
+	l1ExpiresAt := now.Add(s.l1TTL)
+	l2TTL := s.l2TTL
+	if deprecatedRevokeAt != nil {
+		remaining := deprecatedRevokeAt.Sub(now)
+		if remaining <= 0 {
+			return nil, time.Time{}, 0, invalidAPIKeyError()
+		}
+		if deprecatedRevokeAt.Before(l1ExpiresAt) {
+			l1ExpiresAt = *deprecatedRevokeAt
+		}
+		l2TTL = min(l2TTL, remaining)
+	}
+	return keyExpiresAt, l1ExpiresAt, l2TTL, nil
 }
 
 func (s *Service) loadL1Identity(keyHash string, now time.Time) (*domain.IdentityContext, error, bool) {

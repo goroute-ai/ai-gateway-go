@@ -19,6 +19,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -314,64 +315,124 @@ func New(opts ...Option) (*Client, error) {
 		opt(cc)
 	}
 
-	mode, authModeErr := ParseCustomAuthMode(string(cc.customAuthMode))
-	if authModeErr != nil {
-		return nil, authModeErr
+	mode, err := ParseCustomAuthMode(string(cc.customAuthMode))
+	if err != nil {
+		return nil, err
 	}
-
 	if cc.remoteURL != "" {
-		if mode != CustomAuthModeOff {
-			return nil, fmt.Errorf("WithCustomAuthenticator requires an embedded gateway")
-		}
-		if cc.customAuthorizer != nil {
-			return nil, errors.New("WithCustomAuthorizer requires an embedded gateway and cannot be combined with WithRemote")
-		}
-		if cc.keyRotationSecretSink != nil {
-			return nil, errors.New("WithKeyRotationSecretSink requires an embedded gateway and cannot be combined with WithRemote")
-		}
-		if cc.masterAdminKey != "" {
-			return nil, errors.New("WithMasterAdminKey requires an embedded gateway and cannot be combined with WithRemote")
-		}
-		if cc.masterEncryptionKey != "" {
-			return nil, errors.New("WithMasterEncryptionKey requires an embedded gateway and cannot be combined with WithRemote")
-		}
-		if cc.sessionSecret != "" {
-			return nil, errors.New("WithSessionSecret requires an embedded gateway and cannot be combined with WithRemote")
-		}
-		if cc.environment != "" {
-			return nil, errors.New("WithEnvironment requires an embedded gateway and cannot be combined with WithRemote")
-		}
-		if cc.redisAddr != "" {
-			return nil, errors.New("WithRedis requires an embedded gateway and cannot be combined with WithRemote")
-		}
-		if cc.postgresDSN != "" {
-			return nil, errors.New("WithPostgres requires an embedded gateway and cannot be combined with WithRemote")
-		}
-		if cc.localQuotaFallback != nil {
-			return nil, errors.New("WithLocalQuotaFallback requires an embedded gateway and cannot be combined with WithRemote")
-		}
-		if len(cc.guardrailScanners) > 0 {
-			return nil, fmt.Errorf("WithGuardrailScanner requires an embedded gateway and cannot be combined with WithRemote")
-		}
-		if len(cc.routingPlugins) > 0 {
-			return nil, fmt.Errorf("WithRoutingPlugin requires an embedded gateway and cannot be combined with WithRemote")
-		}
-		if len(cc.preRouters) > 0 || len(cc.preRouterAliases) > 0 {
-			return nil, fmt.Errorf("WithPreRouter requires an embedded gateway and cannot be combined with WithRemote")
-		}
-		client := NewClient(cc.remoteURL, cc.apiKey)
-		if cc.httpClient != nil {
-			client.httpClient = cc.httpClient
-		}
-		if cc.maxResponseBytes > 0 {
-			client.maxResponseBytes = cc.maxResponseBytes
-		}
-		return client, nil
+		return newRemoteClient(cc, mode)
 	}
 
-	// Configure process-global structured logger only for embedded gateway mode (never for
-	// pure remote HTTP clients). Custom loggers are wrapped in ContextHandler so trace/tenant
-	// enrichment, mandatory secret/PII scrubbing, and OTLP log fan-out are preserved.
+	configureEmbeddedLogger(cc)
+
+	cfg, err := loadEmbeddedConfig(cc)
+	if err != nil {
+		return nil, err
+	}
+
+	mockServers, cleanupMocks := setupEmbeddedModelMocksAndList(cfg, cc)
+	var closeFns []func()
+	cleanupOnErr := func() {
+		for _, fn := range closeFns {
+			fn()
+		}
+		cleanupMocks()
+	}
+
+	explicitRedisFromFile := applyRawConfigStorageOverrides(cfg, cc.configPath)
+	if err := finalizeEmbeddedStorageConfig(cfg, cc); err != nil {
+		cleanupOnErr()
+		return nil, err
+	}
+
+	repo, repoCloser, err := initEmbeddedRepository(cfg)
+	if err != nil {
+		cleanupOnErr()
+		return nil, err
+	}
+	if repoCloser != nil {
+		closeFns = append(closeFns, repoCloser)
+	}
+
+	redisFabric, redisCloser, err := initEmbeddedRedisIfConfigured(cfg, cc, explicitRedisFromFile)
+	if err != nil {
+		cleanupOnErr()
+		return nil, err
+	}
+	if redisCloser != nil {
+		closeFns = append(closeFns, redisCloser)
+	}
+
+	gw, err := startEmbeddedGateway(cfg, cc, mode, repo, redisFabric)
+	if err != nil {
+		cleanupOnErr()
+		return nil, err
+	}
+
+	ts := httptest.NewServer(gw.Handler())
+	apiKey := cfg.Auth.DefaultVirtualKey
+	if apiKey == "" {
+		apiKey = cfg.Auth.MasterAdminKey
+	}
+	return &Client{
+		baseURL:          ts.URL,
+		apiKey:           apiKey,
+		masterKey:        cfg.Auth.MasterAdminKey,
+		httpClient:       cc.httpClient,
+		embeddedGW:       gw,
+		embeddedTS:       ts,
+		repo:             repo,
+		redisFabric:      redisFabric,
+		mockServers:      mockServers,
+		closeFns:         closeFns,
+		maxResponseBytes: cc.maxResponseBytes,
+	}, nil
+}
+
+func newRemoteClient(cc *clientConfig, mode CustomAuthMode) (*Client, error) {
+	if err := validateRemoteClientOptions(cc, mode); err != nil {
+		return nil, err
+	}
+	client := NewClient(cc.remoteURL, cc.apiKey)
+	if cc.httpClient != nil {
+		client.httpClient = cc.httpClient
+	}
+	if cc.maxResponseBytes > 0 {
+		client.maxResponseBytes = cc.maxResponseBytes
+	}
+	return client, nil
+}
+
+func validateRemoteClientOptions(cc *clientConfig, mode CustomAuthMode) error {
+	if mode != CustomAuthModeOff {
+		return errors.New("WithCustomAuthenticator requires an embedded gateway")
+	}
+	checks := []struct {
+		bad bool
+		msg string
+	}{
+		{cc.customAuthorizer != nil, "WithCustomAuthorizer requires an embedded gateway and cannot be combined with WithRemote"},
+		{cc.keyRotationSecretSink != nil, "WithKeyRotationSecretSink requires an embedded gateway and cannot be combined with WithRemote"},
+		{cc.masterAdminKey != "", "WithMasterAdminKey requires an embedded gateway and cannot be combined with WithRemote"},
+		{cc.masterEncryptionKey != "", "WithMasterEncryptionKey requires an embedded gateway and cannot be combined with WithRemote"},
+		{cc.sessionSecret != "", "WithSessionSecret requires an embedded gateway and cannot be combined with WithRemote"},
+		{cc.environment != "", "WithEnvironment requires an embedded gateway and cannot be combined with WithRemote"},
+		{cc.redisAddr != "", "WithRedis requires an embedded gateway and cannot be combined with WithRemote"},
+		{cc.postgresDSN != "", "WithPostgres requires an embedded gateway and cannot be combined with WithRemote"},
+		{cc.localQuotaFallback != nil, "WithLocalQuotaFallback requires an embedded gateway and cannot be combined with WithRemote"},
+		{len(cc.guardrailScanners) > 0, "WithGuardrailScanner requires an embedded gateway and cannot be combined with WithRemote"},
+		{len(cc.routingPlugins) > 0, "WithRoutingPlugin requires an embedded gateway and cannot be combined with WithRemote"},
+		{len(cc.preRouters) > 0 || len(cc.preRouterAliases) > 0, "WithPreRouter requires an embedded gateway and cannot be combined with WithRemote"},
+	}
+	for _, check := range checks {
+		if check.bad {
+			return errors.New(check.msg)
+		}
+	}
+	return nil
+}
+
+func configureEmbeddedLogger(cc *clientConfig) {
 	switch {
 	case cc.silentLogs:
 		logger.Init(logger.Config{Output: io.Discard})
@@ -380,35 +441,54 @@ func New(opts ...Option) (*Client, error) {
 	case cc.logLevel != "":
 		logger.Init(logger.Config{Level: cc.logLevel})
 	}
+}
 
-	var cfg *config.Config
-	var err error
-	defaultEnv := ""
-	if cc.configPath == "" {
-		switch {
-		case cc.environment != "":
-			defaultEnv = cc.environment
-		case cc.postgresDSN != "" && strings.TrimSpace(os.Getenv("GATEWAY_ENV")) == "" && strings.TrimSpace(os.Getenv("ENV")) == "":
-			// Persistent storage fails closed to production validation unless an environment is explicitly opted into.
-			defaultEnv = "production"
-		default:
-			defaultEnv = "development"
-		}
-	}
-	cfg, err = config.LoadUnvalidated(cc.configPath, defaultEnv)
+func loadEmbeddedConfig(cc *clientConfig) (*config.Config, error) {
+	defaultEnv := resolveEmbeddedDefaultEnv(cc)
+	cfg, err := config.LoadUnvalidated(cc.configPath, defaultEnv)
 	if err != nil {
 		return nil, err
 	}
 	if cc.environment != "" {
 		cfg.Server.Environment = cc.environment
 	}
+	if err := applyEmbeddedAuthKeys(cfg, cc); err != nil {
+		return nil, err
+	}
+	for _, mut := range cc.routerMutations {
+		if mut != nil {
+			mut(&cfg.Router)
+		}
+	}
+	if cc.allowPrivateNetworks {
+		cfg.Security.Network.OutboundSSRF.AllowPrivateNetworks = true
+		cfg.Security.Network.OutboundSSRF.AllowInsecureHTTP = true
+	}
+	return cfg, nil
+}
+
+func resolveEmbeddedDefaultEnv(cc *clientConfig) string {
+	if cc.configPath != "" {
+		return ""
+	}
+	switch {
+	case cc.environment != "":
+		return cc.environment
+	case cc.postgresDSN != "" && strings.TrimSpace(os.Getenv("GATEWAY_ENV")) == "" && strings.TrimSpace(os.Getenv("ENV")) == "":
+		return "production"
+	default:
+		return "development"
+	}
+}
+
+func applyEmbeddedAuthKeys(cfg *config.Config, cc *clientConfig) error {
 	if cc.masterAdminKey != "" {
 		cfg.Auth.MasterAdminKey = cc.masterAdminKey
 	} else if strings.TrimSpace(os.Getenv("GATEWAY_MASTER_ADMIN_KEY")) == "" &&
 		strings.TrimSpace(cfg.Auth.MasterAdminKey) == "" {
 		ephemeralKey, genErr := generateEphemeralAdminKey()
 		if genErr != nil {
-			return nil, fmt.Errorf("generate embedded master admin key: %w", genErr)
+			return fmt.Errorf("generate embedded master admin key: %w", genErr)
 		}
 		cfg.Auth.MasterAdminKey = ephemeralKey
 	}
@@ -418,186 +498,239 @@ func New(opts ...Option) (*Client, error) {
 	if cc.sessionSecret != "" {
 		cfg.Auth.SessionSecret = cc.sessionSecret
 	}
-	for _, mut := range cc.routerMutations {
-		if mut != nil {
-			mut(&cfg.Router)
-		}
+	if cfg.Auth.DefaultVirtualKey == "" {
+		cfg.Auth.DefaultVirtualKey = "sk-gw-sdk-" + uuid.NewString()
 	}
+	return nil
+}
 
-	var mockServers []*httptest.Server
-	var mockGroqURL, mockClaudeURL, mockOpenAIURL, mockOpenRouterURL, mockOllamaURL, mockGeminiURL string
-	if cc.allowPrivateNetworks {
-		cfg.Security.Network.OutboundSSRF.AllowPrivateNetworks = true
-		cfg.Security.Network.OutboundSSRF.AllowInsecureHTTP = true
+type demoMockURLs struct {
+	groq       string
+	claude     string
+	openAI     string
+	openRouter string
+	ollama     string
+	gemini     string
+}
+
+func (u demoMockURLs) urlForProvider(prov domain.ProviderType) string {
+	switch prov {
+	case domain.ProviderGroq:
+		return u.groq
+	case domain.ProviderAnthropic:
+		return u.claude
+	case domain.ProviderOpenRouter:
+		return u.openRouter
+	case domain.ProviderOllama:
+		return u.ollama
+	case domain.ProviderGemini:
+		return u.gemini
+	default:
+		return u.openAI
 	}
+}
+
+func setupEmbeddedModelMocksAndList(cfg *config.Config, cc *clientConfig) ([]*httptest.Server, func()) {
 	allowLoopbackOrigin := func(rawURL string) {
 		if origin, ok := extractLoopbackOrigin(rawURL); ok && !slices.Contains(cfg.Security.Network.OutboundSSRF.AllowedLoopbackTargets, origin) {
 			cfg.Security.Network.OutboundSSRF.AllowedLoopbackTargets = append(cfg.Security.Network.OutboundSSRF.AllowedLoopbackTargets, origin)
 		}
 	}
+
+	var mockServers []*httptest.Server
+	var demoURLs demoMockURLs
 	if cc.demoMocksFallback {
-		openAICompatDemo := func(provLabel, modelID, reply string) *httptest.Server {
-			return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if strings.HasSuffix(r.URL.Path, "/embeddings") {
-					serveOpenAIDemoEmbeddings(w, r, modelID)
-					return
-				}
-				var reqBody struct {
-					Stream bool `json:"stream"`
-				}
-				_ = json.NewDecoder(r.Body).Decode(&reqBody)
-				if reqBody.Stream {
-					w.Header().Set("Content-Type", "text/event-stream")
-					_, _ = fmt.Fprintf(w, "data: {\"id\":\"chatcmpl_%s\",\"object\":\"chat.completion.chunk\",\"model\":%q,\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"GoRoute AI Gateway \"}}]}\n\n", provLabel, modelID)
-					_, _ = fmt.Fprintf(w, "data: {\"id\":\"chatcmpl_%s\",\"object\":\"chat.completion.chunk\",\"model\":%q,\"choices\":[{\"index\":0,\"delta\":{\"content\":\"streams SSE tokens.\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":14,\"completion_tokens\":16,\"total_tokens\":30}}\n\n", provLabel, modelID)
-					_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
-					return
-				}
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = fmt.Fprintf(w, `{"id":"chatcmpl_%s","object":"chat.completion","created":1730000000,"model":%q,"choices":[{"index":0,"message":{"role":"assistant","content":%q},"finish_reason":"stop"}],"usage":{"prompt_tokens":15,"completion_tokens":19,"total_tokens":34}}`, provLabel, modelID, reply)
-			}))
-		}
-		mockClaude := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			var reqBody struct {
-				Stream bool `json:"stream"`
-			}
-			_ = json.NewDecoder(r.Body).Decode(&reqBody)
-			if reqBody.Stream {
-				w.Header().Set("Content-Type", "text/event-stream")
-				_, _ = fmt.Fprint(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_demo\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-4-20250514\",\"content\":[],\"usage\":{\"input_tokens\":28,\"output_tokens\":0}}}\n\n")
-				_, _ = fmt.Fprint(w, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n")
-				_, _ = fmt.Fprint(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"GoRoute AI Gateway \"}}\n\n")
-				_, _ = fmt.Fprint(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"streams Anthropic SSE tokens.\"}}\n\n")
-				_, _ = fmt.Fprint(w, "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n")
-				_, _ = fmt.Fprint(w, "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":16}}\n\n")
-				_, _ = fmt.Fprint(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
-				return
-			}
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = fmt.Fprint(w, `{"id":"msg_demo","type":"message","role":"assistant","model":"claude-sonnet-4-20250514","content":[{"type":"text","text":"Raft guarantees election safety via monotonic term numbers and majority quorum intersection."}],"stop_reason":"end_turn","usage":{"input_tokens":28,"output_tokens":36}}`)
-		}))
-		mockGemini := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if strings.HasSuffix(r.URL.Path, ":embedContent") {
-				serveGeminiDemoEmbedContent(w, r)
-				return
-			}
-			if strings.HasSuffix(r.URL.Path, ":batchEmbedContents") {
-				serveGeminiDemoBatchEmbedContents(w, r)
-				return
-			}
-			if strings.HasSuffix(r.URL.Path, ":streamGenerateContent") {
-				w.Header().Set("Content-Type", "text/event-stream")
-				_, _ = fmt.Fprint(w, "data: {\"responseId\":\"resp_gem_demo\",\"modelVersion\":\"gemini-2.5-flash\",\"candidates\":[{\"index\":0,\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"GoRoute AI Gateway streams Gemini SSE tokens.\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":14,\"candidatesTokenCount\":16,\"totalTokenCount\":30}}\n\n")
-				return
-			}
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = fmt.Fprint(w, `{"responseId":"resp_gem_demo","modelVersion":"gemini-2.5-flash","candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"Google Gemini 2.5 Flash handled this request through the unified canonical gateway contract."}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":15,"candidatesTokenCount":19,"totalTokenCount":34}}`)
-		}))
-		mockOpenAI := openAICompatDemo("openai", "gpt-4.1-mini", "OpenAI GPT-4.1-mini handled this request through the unified canonical gateway contract.")
-		mockGroq := openAICompatDemo("groq", "llama-3.1-8b-instant", "Groq Llama 3.1 handled this request through the unified canonical gateway contract.")
-		mockOpenRouter := openAICompatDemo("openrouter", "openai/gpt-4o-mini", "OpenRouter handled this request through the unified canonical gateway contract.")
-		mockOllama := openAICompatDemo("ollama", "qwen2.5:0.5b", "Ollama handled this request through the unified canonical gateway contract.")
-		mockServers = append(mockServers, mockGroq, mockClaude, mockOpenAI, mockOpenRouter, mockOllama, mockGemini)
-		mockGroqURL = mockGroq.URL
-		mockClaudeURL = mockClaude.URL
-		mockOpenAIURL = mockOpenAI.URL
-		mockOpenRouterURL = mockOpenRouter.URL
-		mockOllamaURL = mockOllama.URL
-		mockGeminiURL = mockGemini.URL
-		for _, ms := range mockServers {
-			allowLoopbackOrigin(ms.URL)
-		}
+		demoURLs, mockServers = startDemoMockServers(allowLoopbackOrigin)
 	}
 
 	for _, e := range cc.modelList {
-		apiKey := config.ResolveEnvValue(e.APIKey)
-		apiBase := config.ResolveEnvValue(e.APIBase)
-		prov, _, _ := config.ParseProviderModel(e.Model)
-
-		if e.SimulateStatus >= 400 {
-			status := e.SimulateStatus
-			faultSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(status)
-				_, _ = fmt.Fprintf(w, `{"error":{"message":"simulated upstream status %d","type":"upstream_error"}}`, status)
-			}))
+		apiKey, apiBase, faultSrv := resolveSDKModelEndpoint(e, cc.demoMocksFallback, demoURLs, allowLoopbackOrigin)
+		if faultSrv != nil {
 			mockServers = append(mockServers, faultSrv)
-			apiBase = faultSrv.URL
-			allowLoopbackOrigin(apiBase)
-			if apiKey == "" {
-				apiKey = "simulated-fault-key"
-			}
-		} else if apiKey == "" && cc.demoMocksFallback {
-			apiKey = "demo-mock-key"
-			if apiBase == "" {
-				switch prov {
-				case domain.ProviderGroq:
-					apiBase = mockGroqURL
-				case domain.ProviderAnthropic:
-					apiBase = mockClaudeURL
-				case domain.ProviderOpenRouter:
-					apiBase = mockOpenRouterURL
-				case domain.ProviderOllama:
-					apiBase = mockOllamaURL
-				case domain.ProviderGemini:
-					apiBase = mockGeminiURL
-				default:
-					apiBase = mockOpenAIURL
-				}
-			} else {
-				allowLoopbackOrigin(apiBase)
-			}
-		} else if apiBase != "" {
-			allowLoopbackOrigin(apiBase)
-		} else if prov == domain.ProviderOllama {
-			allowLoopbackOrigin("http://127.0.0.1:11434")
 		}
-
-		cfg.ModelList = append(cfg.ModelList, config.ModelListEntry{
-			ModelName:              e.ModelName,
-			RoutingStrategy:        e.RoutingStrategy,
-			Fallbacks:              slices.Clone(e.Fallbacks),
-			ContextWindowFallbacks: toDomainFallbackTargets(e.ContextWindowFallbacks),
-			ContentPolicyFallbacks: toDomainFallbackTargets(e.ContentPolicyFallbacks),
-			FallbackTargets:        convertFallbackTargets(e.FallbackTargets),
-			SaturationFallbacks:    convertFallbackTargets(e.SaturationFallbacks),
-			DropUnsupportedParams:  e.DropUnsupportedParams,
-			DisableCooldowns:       e.DisableCooldowns,
-			ModelParams: config.ModelParams{
-				Model:               e.Model,
-				APIKey:              apiKey,
-				APIBase:             apiBase,
-				Region:              e.Region,
-				Weight:              e.Weight,
-				RPM:                 e.RPM,
-				TPM:                 e.TPM,
-				ITPM:                e.ITPM,
-				OTPM:                e.OTPM,
-				MaxParallelRequests: e.MaxParallelRequests,
-				Priority:            e.Priority,
-				Tags:                slices.Clone(e.Tags),
-				MaxBudgetMicros:     e.MaxBudgetMicros,
-				BudgetResetPeriod:   e.BudgetResetPeriod,
-			},
-		})
+		cfg.ModelList = append(cfg.ModelList, buildSDKModelListEntry(e, apiKey, apiBase))
 	}
 
-	if cfg.Auth.DefaultVirtualKey == "" {
-		cfg.Auth.DefaultVirtualKey = "sk-gw-sdk-" + uuid.NewString()
-	}
-
-	var repo storage.Repository
-	var redisFabric *storage.RedisFabric
-	var closeFns []func()
-	cleanupOnErr := func() {
-		for _, fn := range closeFns {
-			fn()
-		}
+	return mockServers, func() {
 		for _, ms := range mockServers {
 			ms.Close()
 		}
 	}
+}
 
+func startDemoMockServers(allowLoopbackOrigin func(string)) (demoMockURLs, []*httptest.Server) {
+	mockClaude := newDemoAnthropicServer()
+	mockGemini := newDemoGeminiServer()
+	mockOpenAI := newDemoOpenAICompatServer("openai", "gpt-4.1-mini", "OpenAI GPT-4.1-mini handled this request through the unified canonical gateway contract.")
+	mockGroq := newDemoOpenAICompatServer("groq", "llama-3.1-8b-instant", "Groq Llama 3.1 handled this request through the unified canonical gateway contract.")
+	mockOpenRouter := newDemoOpenAICompatServer("openrouter", "openai/gpt-4o-mini", "OpenRouter handled this request through the unified canonical gateway contract.")
+	mockOllama := newDemoOpenAICompatServer("ollama", "qwen2.5:0.5b", "Ollama handled this request through the unified canonical gateway contract.")
+
+	servers := []*httptest.Server{mockGroq, mockClaude, mockOpenAI, mockOpenRouter, mockOllama, mockGemini}
+	for _, ms := range servers {
+		allowLoopbackOrigin(ms.URL)
+	}
+	return demoMockURLs{
+		groq:       mockGroq.URL,
+		claude:     mockClaude.URL,
+		openAI:     mockOpenAI.URL,
+		openRouter: mockOpenRouter.URL,
+		ollama:     mockOllama.URL,
+		gemini:     mockGemini.URL,
+	}, servers
+}
+
+func newDemoOpenAICompatServer(provLabel, modelID, reply string) *httptest.Server {
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/embeddings") {
+			serveOpenAIDemoEmbeddings(w, r, modelID)
+			return
+		}
+		var reqBody struct {
+			Stream bool `json:"stream"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&reqBody)
+		if reqBody.Stream {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = fmt.Fprintf(w, "data: {\"id\":\"chatcmpl_%s\",\"object\":\"chat.completion.chunk\",\"model\":%q,\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"GoRoute AI Gateway \"}}]}\n\n", provLabel, modelID)
+			_, _ = fmt.Fprintf(w, "data: {\"id\":\"chatcmpl_%s\",\"object\":\"chat.completion.chunk\",\"model\":%q,\"choices\":[{\"index\":0,\"delta\":{\"content\":\"streams SSE tokens.\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":14,\"completion_tokens\":16,\"total_tokens\":30}}\n\n", provLabel, modelID)
+			_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"id":"chatcmpl_%s","object":"chat.completion","created":1730000000,"model":%q,"choices":[{"index":0,"message":{"role":"assistant","content":%q},"finish_reason":"stop"}],"usage":{"prompt_tokens":15,"completion_tokens":19,"total_tokens":34}}`, provLabel, modelID, reply)
+	}))
+}
+
+func newDemoAnthropicServer() *httptest.Server {
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var reqBody struct {
+			Stream bool `json:"stream"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&reqBody)
+		if reqBody.Stream {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = fmt.Fprint(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_demo\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-4-20250514\",\"content\":[],\"usage\":{\"input_tokens\":28,\"output_tokens\":0}}}\n\n")
+			_, _ = fmt.Fprint(w, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n")
+			_, _ = fmt.Fprint(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"GoRoute AI Gateway \"}}\n\n")
+			_, _ = fmt.Fprint(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"streams Anthropic SSE tokens.\"}}\n\n")
+			_, _ = fmt.Fprint(w, "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n")
+			_, _ = fmt.Fprint(w, "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":16}}\n\n")
+			_, _ = fmt.Fprint(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"id":"msg_demo","type":"message","role":"assistant","model":"claude-sonnet-4-20250514","content":[{"type":"text","text":"Raft guarantees election safety via monotonic term numbers and majority quorum intersection."}],"stop_reason":"end_turn","usage":{"input_tokens":28,"output_tokens":36}}`)
+	}))
+}
+
+func newDemoGeminiServer() *httptest.Server {
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, ":embedContent") {
+			serveGeminiDemoEmbedContent(w, r)
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, ":batchEmbedContents") {
+			serveGeminiDemoBatchEmbedContents(w, r)
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, ":streamGenerateContent") {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = fmt.Fprint(w, "data: {\"responseId\":\"resp_gem_demo\",\"modelVersion\":\"gemini-2.5-flash\",\"candidates\":[{\"index\":0,\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"GoRoute AI Gateway streams Gemini SSE tokens.\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":14,\"candidatesTokenCount\":16,\"totalTokenCount\":30}}\n\n")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"responseId":"resp_gem_demo","modelVersion":"gemini-2.5-flash","candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"Google Gemini 2.5 Flash handled this request through the unified canonical gateway contract."}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":15,"candidatesTokenCount":19,"totalTokenCount":34}}`)
+	}))
+}
+
+func resolveSDKModelEndpoint(
+	e ModelEntry,
+	demoMocksFallback bool,
+	demoURLs demoMockURLs,
+	allowLoopbackOrigin func(string),
+) (apiKey, apiBase string, faultSrv *httptest.Server) {
+	apiKey = config.ResolveEnvValue(e.APIKey)
+	apiBase = config.ResolveEnvValue(e.APIBase)
+	prov, _, _ := config.ParseProviderModel(e.Model)
+
+	if e.SimulateStatus >= 400 {
+		status := e.SimulateStatus
+		faultSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(status)
+			_, _ = fmt.Fprintf(w, `{"error":{"message":"simulated upstream status %d","type":"upstream_error"}}`, status)
+		}))
+		apiBase = faultSrv.URL
+		allowLoopbackOrigin(apiBase)
+		if apiKey == "" {
+			apiKey = "simulated-fault-key"
+		}
+		return apiKey, apiBase, faultSrv
+	}
+	if apiKey == "" && demoMocksFallback {
+		apiKey = "demo-mock-key" //nolint:gosec // synthetic demo-only credential for local mock upstream servers
+		if apiBase == "" {
+			return apiKey, demoURLs.urlForProvider(prov), nil
+		}
+		allowLoopbackOrigin(apiBase)
+		return apiKey, apiBase, nil
+	}
+	if apiBase != "" {
+		allowLoopbackOrigin(apiBase)
+	} else if prov == domain.ProviderOllama {
+		allowLoopbackOrigin("http://127.0.0.1:11434")
+	}
+	return apiKey, apiBase, nil
+}
+
+func buildSDKModelListEntry(e ModelEntry, apiKey, apiBase string) config.ModelListEntry {
+	return config.ModelListEntry{
+		ModelName:              e.ModelName,
+		RoutingStrategy:        e.RoutingStrategy,
+		Fallbacks:              slices.Clone(e.Fallbacks),
+		ContextWindowFallbacks: toDomainFallbackTargets(e.ContextWindowFallbacks),
+		ContentPolicyFallbacks: toDomainFallbackTargets(e.ContentPolicyFallbacks),
+		FallbackTargets:        convertFallbackTargets(e.FallbackTargets),
+		SaturationFallbacks:    convertFallbackTargets(e.SaturationFallbacks),
+		DropUnsupportedParams:  e.DropUnsupportedParams,
+		DisableCooldowns:       e.DisableCooldowns,
+		ModelParams: config.ModelParams{
+			Model:               e.Model,
+			APIKey:              apiKey,
+			APIBase:             apiBase,
+			Region:              e.Region,
+			Weight:              e.Weight,
+			RPM:                 e.RPM,
+			TPM:                 e.TPM,
+			ITPM:                e.ITPM,
+			OTPM:                e.OTPM,
+			MaxParallelRequests: e.MaxParallelRequests,
+			Priority:            e.Priority,
+			Tags:                slices.Clone(e.Tags),
+			MaxBudgetMicros:     e.MaxBudgetMicros,
+			BudgetResetPeriod:   e.BudgetResetPeriod,
+		},
+	}
+}
+
+func readFileInParentRoot(path string) ([]byte, error) {
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	root, err := os.OpenRoot(filepath.Dir(absPath))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	return root.ReadFile(filepath.Base(absPath))
+}
+
+func applyRawConfigStorageOverrides(cfg *config.Config, configPath string) bool {
+	if configPath == "" {
+		return false
+	}
 	var rawCfgFile struct {
 		Storage struct {
 			Mode        string   `yaml:"mode"`
@@ -615,33 +748,36 @@ func New(opts ...Option) (*Client, error) {
 			Addrs []string `yaml:"addrs"`
 		} `yaml:"redis"`
 	}
-	if cc.configPath != "" {
-		if rawBytes, readErr := os.ReadFile(cc.configPath); readErr == nil {
-			_ = yaml.Unmarshal(rawBytes, &rawCfgFile)
-		}
-		if rawCfgFile.Database.URL != "" {
-			cfg.Storage.PostgresDSN = config.ResolveEnvValue(rawCfgFile.Database.URL)
-			if rawCfgFile.Storage.Mode == "" {
-				cfg.Storage.Mode = "postgres"
-			}
-		} else if rawCfgFile.Database.DSN != "" {
-			cfg.Storage.PostgresDSN = config.ResolveEnvValue(rawCfgFile.Database.DSN)
-			if rawCfgFile.Storage.Mode == "" {
-				cfg.Storage.Mode = "postgres"
-			}
-		} else if rawCfgFile.Storage.PostgresDSN != "" && rawCfgFile.Storage.Mode == "" {
+	if rawBytes, readErr := readFileInParentRoot(configPath); readErr == nil {
+		_ = yaml.Unmarshal(rawBytes, &rawCfgFile)
+	}
+	switch {
+	case rawCfgFile.Database.URL != "":
+		cfg.Storage.PostgresDSN = config.ResolveEnvValue(rawCfgFile.Database.URL)
+		if rawCfgFile.Storage.Mode == "" {
 			cfg.Storage.Mode = "postgres"
 		}
-		if rawCfgFile.Redis.URL != "" {
-			cfg.Storage.RedisAddr = config.ResolveEnvValue(rawCfgFile.Redis.URL)
-		} else if rawCfgFile.Redis.Addr != "" {
-			cfg.Storage.RedisAddr = config.ResolveEnvValue(rawCfgFile.Redis.Addr)
+	case rawCfgFile.Database.DSN != "":
+		cfg.Storage.PostgresDSN = config.ResolveEnvValue(rawCfgFile.Database.DSN)
+		if rawCfgFile.Storage.Mode == "" {
+			cfg.Storage.Mode = "postgres"
 		}
-		if len(rawCfgFile.Redis.Addrs) > 0 && len(cfg.Storage.RedisAddrs) == 0 {
-			cfg.Storage.RedisAddrs = rawCfgFile.Redis.Addrs
-		}
+	case rawCfgFile.Storage.PostgresDSN != "" && rawCfgFile.Storage.Mode == "":
+		cfg.Storage.Mode = "postgres"
 	}
+	if rawCfgFile.Redis.URL != "" {
+		cfg.Storage.RedisAddr = config.ResolveEnvValue(rawCfgFile.Redis.URL)
+	} else if rawCfgFile.Redis.Addr != "" {
+		cfg.Storage.RedisAddr = config.ResolveEnvValue(rawCfgFile.Redis.Addr)
+	}
+	if len(rawCfgFile.Redis.Addrs) > 0 && len(cfg.Storage.RedisAddrs) == 0 {
+		cfg.Storage.RedisAddrs = rawCfgFile.Redis.Addrs
+	}
+	return rawCfgFile.Storage.RedisAddr != "" || len(rawCfgFile.Storage.RedisAddrs) > 0 ||
+		rawCfgFile.Redis.URL != "" || rawCfgFile.Redis.Addr != "" || len(rawCfgFile.Redis.Addrs) > 0
+}
 
+func finalizeEmbeddedStorageConfig(cfg *config.Config, cc *clientConfig) error {
 	if cc.postgresDSN != "" {
 		cfg.Storage.PostgresDSN = config.ResolveEnvValue(cc.postgresDSN)
 		cfg.Storage.Mode = "postgres"
@@ -652,127 +788,111 @@ func New(opts ...Option) (*Client, error) {
 	if cc.localQuotaFallback != nil {
 		cfg.RateLimit.FallbackToLocalOnOutage = *cc.localQuotaFallback
 	}
-	// In ephemeral memory-only development/test mode without an explicit encryption key,
-	// generate a per-instance random 256-bit KEK so embedded callers never use a known default key.
-	// Persistent storage (postgres) and non-dev environments must always supply an explicit KEK.
 	if strings.TrimSpace(cfg.Auth.MasterEncryptionKey) == "" &&
 		cfg.Storage.Mode == "memory" && !cfg.IsNonDevEnvironment() {
 		ephemeralEncKey, genErr := generateEphemeralHexKey(32)
 		if genErr != nil {
-			cleanupOnErr()
-			return nil, fmt.Errorf("generate embedded master encryption key: %w", genErr)
+			return fmt.Errorf("generate embedded master encryption key: %w", genErr)
 		}
 		cfg.Auth.MasterEncryptionKey = ephemeralEncKey
 	}
-
 	if err := cfg.Validate(); err != nil {
-		cleanupOnErr()
-		return nil, fmt.Errorf("validate embedded gateway configuration: %w", err)
+		return fmt.Errorf("validate embedded gateway configuration: %w", err)
 	}
 	if cfg.Storage.Mode == "postgres" {
 		requireVerifiedTLS := cfg.IsNonDevEnvironment() && !cfg.Storage.AllowInsecurePostgresTLS
 		if err := storage.ValidatePostgresDSN(cfg.Storage.PostgresDSN, requireVerifiedTLS); err != nil {
-			cleanupOnErr()
-			return nil, fmt.Errorf("validate embedded gateway postgres configuration: %w", err)
+			return fmt.Errorf("validate embedded gateway postgres configuration: %w", err)
 		}
 	}
+	return nil
+}
 
+func initEmbeddedRepository(cfg *config.Config) (storage.Repository, func(), error) {
 	switch cfg.Storage.Mode {
 	case "postgres":
-		poolOpts, poolOptsErr := embeddedPostgresPoolOptions(cfg)
-		if poolOptsErr != nil {
-			cleanupOnErr()
-			return nil, fmt.Errorf("configure postgres pool: %w", poolOptsErr)
+		poolOpts, err := embeddedPostgresPoolOptions(cfg)
+		if err != nil {
+			return nil, nil, fmt.Errorf("configure postgres pool: %w", err)
 		}
-		pool, poolErr := storage.NewPostgresPoolWithOptions(context.Background(), cfg.Storage.PostgresDSN, poolOpts)
-		if poolErr != nil {
-			cleanupOnErr()
-			return nil, fmt.Errorf("connect postgres: %w", poolErr)
+		pool, err := storage.NewPostgresPoolWithOptions(context.Background(), cfg.Storage.PostgresDSN, poolOpts)
+		if err != nil {
+			return nil, nil, fmt.Errorf("connect postgres: %w", err)
 		}
-		closeFns = append(closeFns, pool.Close)
-		if migErr := storage.RunMigrationsDirOrFS(context.Background(), pool, "migrations", migrations.UpFS); migErr != nil {
-			cleanupOnErr()
-			return nil, fmt.Errorf("run postgres migrations: %w", migErr)
+		if err := storage.RunMigrationsDirOrFS(context.Background(), pool, "migrations", migrations.UpFS); err != nil {
+			pool.Close()
+			return nil, nil, fmt.Errorf("run postgres migrations: %w", err)
 		}
-		pgRepo, repoErr := storage.NewPostgresRepository(context.Background(), pool)
-		if repoErr != nil {
-			cleanupOnErr()
-			return nil, fmt.Errorf("init postgres repository: %w", repoErr)
+		pgRepo, err := storage.NewPostgresRepository(context.Background(), pool)
+		if err != nil {
+			pool.Close()
+			return nil, nil, fmt.Errorf("init postgres repository: %w", err)
 		}
-		repo = pgRepo
+		return pgRepo, pool.Close, nil
 	case "memory":
-		repo = storage.NewMemoryRepository()
+		return storage.NewMemoryRepository(), nil, nil
 	default:
-		cleanupOnErr()
-		return nil, fmt.Errorf("unsupported storage mode %q", cfg.Storage.Mode)
+		return nil, nil, fmt.Errorf("unsupported storage mode %q", cfg.Storage.Mode)
 	}
+}
 
+func initEmbeddedRedisIfConfigured(cfg *config.Config, cc *clientConfig, explicitRedisFromFile bool) (*storage.RedisFabric, func(), error) {
 	envRedisConfigured := strings.TrimSpace(os.Getenv("GATEWAY_REDIS_ADDR")) != "" ||
 		strings.TrimSpace(os.Getenv("GATEWAY_STORAGE_REDIS_ADDR")) != "" ||
 		strings.TrimSpace(os.Getenv("GATEWAY_REDIS_ADDRS")) != "" ||
 		strings.TrimSpace(os.Getenv("GATEWAY_STORAGE_REDIS_ADDRS")) != ""
-	explicitRedisConfigured := cc.redisAddr != "" || envRedisConfigured || rawCfgFile.Storage.RedisAddr != "" || len(rawCfgFile.Storage.RedisAddrs) > 0 || rawCfgFile.Redis.URL != "" || rawCfgFile.Redis.Addr != "" || len(rawCfgFile.Redis.Addrs) > 0
-	if shouldInitEmbeddedRedis(cfg.Storage, explicitRedisConfigured) {
-		var redisErr error
-		redisFabric, redisErr = initEmbeddedRedisFabric(cfg.Storage)
-		if redisErr != nil {
-			cleanupOnErr()
-			return nil, redisErr
-		}
-		if redisFabric != nil && redisFabric.Client() != nil {
-			closeFns = append(closeFns, func() { _ = redisFabric.Close() })
-		}
+	explicitRedisConfigured := cc.redisAddr != "" || envRedisConfigured || explicitRedisFromFile
+	if !shouldInitEmbeddedRedis(cfg.Storage, explicitRedisConfigured) {
+		return nil, nil, nil
 	}
+	redisFabric, err := initEmbeddedRedisFabric(cfg.Storage)
+	if err != nil {
+		return nil, nil, err
+	}
+	var closeFn func()
+	if redisFabric != nil && redisFabric.Client() != nil {
+		closeFn = func() { _ = redisFabric.Close() }
+	}
+	return redisFabric, closeFn, nil
+}
 
+func startEmbeddedGateway(
+	cfg *config.Config,
+	cc *clientConfig,
+	mode CustomAuthMode,
+	repo storage.Repository,
+	redisFabric *storage.RedisFabric,
+) (*server.GatewayServer, error) {
 	gw, err := server.New(cfg, repo, redisFabric, nil)
 	if err != nil {
-		cleanupOnErr()
 		return nil, err
 	}
 	if bootErr := gw.Bootstrap(context.Background()); bootErr != nil {
 		_ = gw.Shutdown(context.Background())
-		cleanupOnErr()
 		return nil, fmt.Errorf("bootstrap embedded gateway: %w", bootErr)
 	}
 	gw.Warmup(context.Background())
-	if len(cc.guardrailScanners) > 0 {
-		for idx, entry := range cc.guardrailScanners {
-			if regErr := registerSDKGuardrailScanner(gw, idx, entry); regErr != nil {
-				_ = gw.Shutdown(context.Background())
-				cleanupOnErr()
-				return nil, regErr
-			}
+	if err := configureEmbeddedGatewayHooks(gw, cc, mode); err != nil {
+		_ = gw.Shutdown(context.Background())
+		return nil, err
+	}
+	gw.StartWorkers(context.Background())
+	return gw, nil
+}
+
+func configureEmbeddedGatewayHooks(gw *server.GatewayServer, cc *clientConfig, mode CustomAuthMode) error {
+	for idx, entry := range cc.guardrailScanners {
+		if err := registerSDKGuardrailScanner(gw, idx, entry); err != nil {
+			return err
 		}
 	}
 	if len(cc.routingPlugins) > 0 || len(cc.preRouters) > 0 || len(cc.preRouterAliases) > 0 {
-		if regErr := registerSDKRoutingHooks(gw, cc.routingPlugins, cc.preRouters, cc.preRouterAliases); regErr != nil {
-			_ = gw.Shutdown(context.Background())
-			cleanupOnErr()
-			return nil, regErr
+		if err := registerSDKRoutingHooks(gw, cc.routingPlugins, cc.preRouters, cc.preRouterAliases); err != nil {
+			return err
 		}
 	}
 	if mode != CustomAuthModeOff {
-		gw.AuthResolver().SetEmbeddedAuthenticator(func(ctx context.Context, req *http.Request) (*domain.IdentityContext, error) {
-			decision, err := EvaluateCustomAuth(ctx, req, mode, cc.customAuthenticator)
-			if err != nil {
-				return nil, authErrorToGatewayError(err)
-			}
-			if decision == nil {
-				return nil, nil
-			}
-			if vKey := strings.TrimSpace(decision.VirtualKey); vKey != "" {
-				if !strings.HasPrefix(vKey, "sk-gw-") {
-					return nil, &domain.GatewayError{
-						StatusCode: http.StatusUnauthorized,
-						Type:       domain.ErrorTypeAuthentication,
-						Code:       "invalid_custom_auth_key",
-						Message:    "Custom auth must return a gateway virtual key",
-					}
-				}
-				return gw.AuthService().AuthenticateVirtualKey(ctx, vKey)
-			}
-			return toDomainIdentity(decision.Identity, decision.RunPostChecks), nil
-		})
+		gw.AuthResolver().SetEmbeddedAuthenticator(buildEmbeddedCustomAuthenticator(gw, mode, cc.customAuthenticator))
 	}
 	if cc.customAuthorizer != nil {
 		gw.SetCustomAuthorizer(wrapCustomAuthorizer(cc.customAuthorizer))
@@ -780,27 +900,35 @@ func New(opts ...Option) (*Client, error) {
 	if cc.keyRotationSecretSink != nil {
 		gw.SetKeyRotationSecretSink(wrapKeySecretSink(cc.keyRotationSecretSink))
 	}
-	gw.StartWorkers(context.Background())
+	return nil
+}
 
-	ts := httptest.NewServer(gw.Handler())
-	apiKey := cfg.Auth.DefaultVirtualKey
-	if apiKey == "" {
-		apiKey = cfg.Auth.MasterAdminKey
+func buildEmbeddedCustomAuthenticator(
+	gw *server.GatewayServer,
+	mode CustomAuthMode,
+	customAuth CustomAuthenticator,
+) func(context.Context, *http.Request) (*domain.IdentityContext, error) {
+	return func(ctx context.Context, req *http.Request) (*domain.IdentityContext, error) {
+		decision, err := EvaluateCustomAuth(ctx, req, mode, customAuth)
+		if err != nil {
+			return nil, authErrorToGatewayError(err)
+		}
+		if decision == nil {
+			return nil, nil
+		}
+		if vKey := strings.TrimSpace(decision.VirtualKey); vKey != "" {
+			if !strings.HasPrefix(vKey, "sk-gw-") {
+				return nil, &domain.GatewayError{
+					StatusCode: http.StatusUnauthorized,
+					Type:       domain.ErrorTypeAuthentication,
+					Code:       "invalid_custom_auth_key",
+					Message:    "Custom auth must return a gateway virtual key",
+				}
+			}
+			return gw.AuthService().AuthenticateVirtualKey(ctx, vKey)
+		}
+		return toDomainIdentity(decision.Identity, decision.RunPostChecks), nil
 	}
-
-	return &Client{
-		baseURL:          ts.URL,
-		apiKey:           apiKey,
-		masterKey:        cfg.Auth.MasterAdminKey,
-		httpClient:       cc.httpClient,
-		embeddedGW:       gw,
-		embeddedTS:       ts,
-		repo:             repo,
-		redisFabric:      redisFabric,
-		mockServers:      mockServers,
-		closeFns:         closeFns,
-		maxResponseBytes: cc.maxResponseBytes,
-	}, nil
 }
 
 // NewClient creates a lightweight SDK client pointing to an already-running Gateway URL and Virtual API Key.
