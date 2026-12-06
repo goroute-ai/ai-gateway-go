@@ -88,7 +88,10 @@ require_line "$CI" "ref:" "declares a reusable ref input"
 # shellcheck disable=SC2016 # literal GitHub Expression
 require_line "$CI" 'ref: ${{ inputs.ref || github.ref }}' "checks out the requested reusable ref"
 require_line "$CI" "helm-lint:" "declares the helm-lint job"
+require_line "$CI" "tests/release/release_gate_test.sh" "runs release gate contract tests in CI"
+require_line "$CI" "tests/docker/docker_hygiene_test.sh" "runs Docker hygiene contract tests in CI"
 require_line "$CI" "tests/release/helm_security_test.sh" "runs Helm security assertions"
+require_line "$CI" "ci-required:" "declares the aggregate ci-required gate job"
 require_line "$CI" "-version" "smoke-tests the container version"
 require_line "$CI" "/healthz" "smoke-tests the container health endpoint"
 require_line "$CI" "load: true" "loads the CI image for the smoke test"
@@ -120,9 +123,10 @@ check_publish_dry_run_default "$DOCKER"
 # --- Makefile --------------------------------------------------------------
 require_regex "$MAKEFILE" '^release-check:.*test-e2e-strict' "release-check requires strict non-skippable E2E"
 require_line "$MAKEFILE" "release-gate-test:" "exposes the read-only release gate target"
+require_line "$MAKEFILE" "tests/docker/docker_hygiene_test.sh" "release-gate-test runs Docker hygiene checks"
 
 # --- Action pinning --------------------------------------------------------
-for file in "$CI" "$RELEASE" "$DOCKER" .github/workflows/codeql.yml; do
+for file in "$CI" "$RELEASE" "$DOCKER" .github/workflows/codeql.yml .github/workflows/dependency-security.yml; do
   require_file "$file"
   check_pinned_actions "$file"
 done

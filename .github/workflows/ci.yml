@@ -396,6 +396,11 @@ jobs:
           fi
           helm version
 
+      - name: Repository Contract & Supply-Chain Tests
+        run: |
+          bash tests/release/release_gate_test.sh
+          bash tests/docker/docker_hygiene_test.sh
+
       - name: Compose Security & Runtime Config Validation
         run: bash tests/deployment/compose_security_test.sh
 
@@ -408,4 +413,31 @@ jobs:
             echo "Redis Cluster fixture present; live slot checks are owned by the integrator."
           else
             echo "Redis Cluster fixture absent; skipping optional slot verification."
+          fi
+
+  ci-required:
+    name: ci-required
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    if: always()
+    needs:
+      - lint-and-validate
+      - golangci-lint
+      - security-scan
+      - unit-tests
+      - e2e-live
+      - ui-verify
+      - ui-e2e
+      - docker-build
+      - helm-lint
+    steps:
+      - name: Evaluate Required CI Outcomes
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: |
+          echo "$NEEDS_JSON" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          BAD=$(echo "$NEEDS_JSON" | jq -r 'to_entries[] | select(.value.result != "success" and .value.result != "skipped") | "\(.key)=\(.value.result)"')
+          if [ -n "$BAD" ]; then
+            echo "::error::Required CI jobs did not succeed: ${BAD}"
+            exit 1
           fi
