@@ -30,6 +30,7 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
 	"github.com/goroute-ai/ai-gateway-go/internal/auth/upstream"
 	"github.com/goroute-ai/ai-gateway-go/internal/batches"
+	"github.com/goroute-ai/ai-gateway-go/internal/bootstrap"
 	"github.com/goroute-ai/ai-gateway-go/internal/cache"
 	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
@@ -570,7 +571,10 @@ func (s *GatewayServer) Bootstrap(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if err := s.bootstrap(ctx); err != nil {
+	svc := bootstrap.NewService(s.cfg, s.repo, s.vault, bootstrap.Dependencies{
+		CatalogueSeeder: s.capabilities().GlobalCatalogueSeeder,
+	})
+	if err := svc.Run(ctx); err != nil {
 		return err
 	}
 	return s.seedGuardrailsFromConfig(ctx)

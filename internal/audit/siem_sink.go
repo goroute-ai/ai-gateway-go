@@ -1,4 +1,4 @@
-package server
+package audit
 
 import (
 	"bytes"
@@ -25,7 +25,8 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 )
 
-func logAuditPersistenceError(ctx context.Context, err error) {
+// LogPersistenceError logs durable audit or SIEM enqueue errors with secret redaction.
+func LogPersistenceError(ctx context.Context, err error) {
 	if err != nil {
 		logger.WarnContext(ctx, "Audit persistence or durable SIEM enqueue failed",
 			slog.String("component", "audit_siem"),
@@ -34,8 +35,8 @@ func logAuditPersistenceError(ctx context.Context, err error) {
 	}
 }
 
-// AuditSIEMSinkConfig configures durable batched audit log export to an external SIEM webhook.
-type AuditSIEMSinkConfig struct {
+// SIEMSinkConfig configures durable batched audit log export to an external SIEM webhook.
+type SIEMSinkConfig struct {
 	URL           string
 	Secret        string
 	AuthHeader    string
@@ -45,8 +46,9 @@ type AuditSIEMSinkConfig struct {
 	MaxQueueSize  int
 }
 
-// AuditSIEMSink delivers a durable, sanitized, asynchronous copy of administrative audit records.
-type AuditSIEMSink struct {
+// SIEMSink delivers a durable, sanitized, asynchronous copy of administrative
+// audit records to an SSRF-protected SIEM webhook with optional HMAC-SHA256 signing.
+type SIEMSink struct {
 	url           string
 	secret        string
 	authHeader    string
@@ -60,7 +62,7 @@ type AuditSIEMSink struct {
 	maxBackoff    time.Duration
 	retention     time.Duration
 	httpClient    *http.Client
-	repo          storage.Repository
+	store         SIEMOutboxStore
 	owner         string
 
 	notify      chan struct{}
@@ -76,16 +78,17 @@ type AuditSIEMSink struct {
 	doneCh    chan struct{}
 }
 
-// NewAuditSIEMSink creates and starts a durable SIEM webhook sink.
-func NewAuditSIEMSink(cfg AuditSIEMSinkConfig, netPolicy *network.Policy, repos ...storage.Repository) *AuditSIEMSink {
-	var repo storage.Repository
-	if len(repos) > 0 {
-		repo = repos[0]
+// NewSIEMSink creates and starts a durable SIEM webhook sink backed by store
+// (defaulting to an in-memory outbox store when omitted).
+func NewSIEMSink(cfg SIEMSinkConfig, netPolicy *network.Policy, stores ...SIEMOutboxStore) *SIEMSink {
+	var store SIEMOutboxStore
+	if len(stores) > 0 {
+		store = stores[0]
 	} else {
-		repo = storage.NewMemoryRepository()
+		store = storage.NewMemoryRepository()
 	}
-	url := strings.TrimSpace(cfg.URL)
-	if url == "" || repo == nil {
+	rawURL := strings.TrimSpace(cfg.URL)
+	if rawURL == "" || store == nil {
 		return nil
 	}
 	batchSize := max(1, min(cfg.BatchSize, 500))
@@ -106,20 +109,60 @@ func NewAuditSIEMSink(cfg AuditSIEMSinkConfig, netPolicy *network.Policy, repos 
 	}
 	client := network.NewNoRedirectHTTPClient(netPolicy)
 	client.Timeout = timeout
-	sink := &AuditSIEMSink{
-		url: url, secret: strings.TrimSpace(cfg.Secret), authHeader: strings.TrimSpace(cfg.AuthHeader),
-		batchSize: batchSize, flushInterval: flushInterval, timeout: timeout,
-		lease: max(15*time.Second, 2*timeout), maxQueueSize: queueSize, maxAttempts: 8,
-		baseBackoff: 200 * time.Millisecond, maxBackoff: time.Minute, retention: 7 * 24 * time.Hour,
-		httpClient: client, repo: repo, owner: uuid.NewString(), notify: make(chan struct{}, 1),
-		stopCh: make(chan struct{}), doneCh: make(chan struct{}),
+	sink := &SIEMSink{
+		url:           rawURL,
+		secret:        strings.TrimSpace(cfg.Secret),
+		authHeader:    strings.TrimSpace(cfg.AuthHeader),
+		batchSize:     batchSize,
+		flushInterval: flushInterval,
+		timeout:       timeout,
+		lease:         max(15*time.Second, 2*timeout),
+		maxQueueSize:  queueSize,
+		maxAttempts:   8,
+		baseBackoff:   200 * time.Millisecond,
+		maxBackoff:    time.Minute,
+		retention:     7 * 24 * time.Hour,
+		httpClient:    client,
+		store:         store,
+		owner:         uuid.NewString(),
+		notify:        make(chan struct{}, 1),
+		stopCh:        make(chan struct{}),
+		doneCh:        make(chan struct{}),
 	}
 	go sink.loop()
 	return sink
 }
 
+// SetMaxAttempts overrides the maximum delivery attempts before dead-lettering.
+func (s *SIEMSink) SetMaxAttempts(maxAttempts int) {
+	if s == nil {
+		return
+	}
+	s.processMu.Lock()
+	s.maxAttempts = maxAttempts
+	s.processMu.Unlock()
+}
+
+// NewPassiveSIEMSink constructs a non-looping SIEMSink for deterministic enqueue/capacity testing.
+func NewPassiveSIEMSink(store SIEMOutboxStore, maxQueueSize int) *SIEMSink {
+	return &SIEMSink{
+		store:        store,
+		maxQueueSize: maxQueueSize,
+		notify:       make(chan struct{}, 1),
+	}
+}
+
+// NewDeliveryOnlySIEMSink constructs a non-looping SIEMSink for direct DeliverBatch testing.
+func NewDeliveryOnlySIEMSink(rawURL string, timeout time.Duration, client *http.Client) *SIEMSink {
+	return &SIEMSink{
+		url:        rawURL,
+		timeout:    timeout,
+		httpClient: client,
+	}
+}
+
 // Enqueue durably persists a sanitized audit event before returning success.
-func (s *AuditSIEMSink) Enqueue(log *domain.AuditLog) error {
+func (s *SIEMSink) Enqueue(log *domain.AuditLog) error {
 	if s == nil || log == nil {
 		return nil
 	}
@@ -136,7 +179,7 @@ func (s *AuditSIEMSink) Enqueue(log *domain.AuditLog) error {
 	}
 	enqueueCtx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	if err := s.repo.EnqueueAuditSIEMOutboxEvent(enqueueCtx, &cp, s.maxQueueSize); err != nil {
+	if err := s.store.EnqueueAuditSIEMOutboxEvent(enqueueCtx, &cp, s.maxQueueSize); err != nil {
 		s.dropped.Add(1)
 		s.writeErrors.Add(1)
 		return fmt.Errorf("persist audit SIEM event: %w", err)
@@ -149,7 +192,7 @@ func (s *AuditSIEMSink) Enqueue(log *domain.AuditLog) error {
 }
 
 // Stats returns delivery, failed-attempt, and enqueue-rejection counters.
-func (s *AuditSIEMSink) Stats() (delivered, failed, dropped int64) {
+func (s *SIEMSink) Stats() (delivered, failed, dropped int64) {
 	if s == nil {
 		return 0, 0, 0
 	}
@@ -157,7 +200,7 @@ func (s *AuditSIEMSink) Stats() (delivered, failed, dropped int64) {
 }
 
 // WriteErrors returns the cumulative count of durable SIEM enqueue failures.
-func (s *AuditSIEMSink) WriteErrors() int64 {
+func (s *SIEMSink) WriteErrors() int64 {
 	if s == nil {
 		return 0
 	}
@@ -165,35 +208,24 @@ func (s *AuditSIEMSink) WriteErrors() int64 {
 }
 
 // OutboxStats returns current durable pending and dead-letter depths.
-func (s *AuditSIEMSink) OutboxStats(ctx context.Context) (pending, deadLetter int64, err error) {
-	if s == nil || s.repo == nil {
+func (s *SIEMSink) OutboxStats(ctx context.Context) (pending, deadLetter int64, err error) {
+	if s == nil || s.store == nil {
 		return 0, 0, nil
 	}
-	return s.repo.GetAuditSIEMOutboxDepths(ctx)
+	return s.store.GetAuditSIEMOutboxDepths(ctx)
 }
 
 // Flush processes one leased batch. Failed deliveries remain durable for retry or dead-lettering.
-func (s *AuditSIEMSink) Flush(ctx context.Context) error {
-	if s == nil || s.repo == nil {
+func (s *SIEMSink) Flush(ctx context.Context) error {
+	if s == nil || s.store == nil {
 		return nil
 	}
-	if s.pruneTick.Add(1)%60 == 0 {
-		pruneCtx, cancel := context.WithTimeout(context.Background(), max(s.timeout, 5*time.Second))
-		retention := s.retention
-		if retention <= 0 {
-			retention = 7 * 24 * time.Hour
-		}
-		if _, err := s.repo.PruneDeliveredAuditSIEMOutbox(pruneCtx, time.Now().UTC().Add(-retention), 1000); err != nil {
-			logger.WarnContext(pruneCtx, "Audit SIEM retention prune failed",
-				slog.String("component", "audit_siem"),
-				slog.String("error", redaction.Error(err)),
-			)
-		}
-		cancel()
-	}
+	s.maybePruneDelivered()
+
 	s.processMu.Lock()
 	defer s.processMu.Unlock()
-	events, err := s.repo.ClaimAuditSIEMOutboxBatch(ctx, s.owner, s.batchSize, s.lease)
+
+	events, err := s.store.ClaimAuditSIEMOutboxBatch(ctx, s.owner, s.batchSize, s.lease)
 	if err != nil {
 		s.writeErrors.Add(1)
 		return fmt.Errorf("claim audit SIEM events: %w", err)
@@ -201,6 +233,49 @@ func (s *AuditSIEMSink) Flush(ctx context.Context) error {
 	if len(events) == 0 {
 		return nil
 	}
+
+	ids, logs, keys, maxAttempt := unpackOutboxBatch(events)
+	if err := s.store.RenewAuditSIEMOutboxLease(ctx, s.owner, ids, s.lease); err != nil {
+		s.writeErrors.Add(1)
+		return fmt.Errorf("renew audit SIEM lease: %w", err)
+	}
+	renewCtx, stopRenew := context.WithCancel(ctx)
+	renewDone := s.renewLeaseDuringDelivery(renewCtx, ids)
+	deliverErr := s.DeliverBatch(ctx, logs, keys)
+	stopRenew()
+	<-renewDone
+
+	if deliverErr != nil {
+		return s.handleDeliveryFailure(ids, len(events), maxAttempt, deliverErr)
+	}
+	if err := s.store.MarkAuditSIEMOutboxDelivered(ctx, s.owner, ids); err != nil {
+		s.failed.Add(int64(len(events)))
+		s.writeErrors.Add(1)
+		return fmt.Errorf("acknowledge audit SIEM events: %w", err)
+	}
+	s.delivered.Add(int64(len(events)))
+	return nil
+}
+
+func (s *SIEMSink) maybePruneDelivered() {
+	if s.pruneTick.Add(1)%60 != 0 {
+		return
+	}
+	pruneCtx, cancel := context.WithTimeout(context.Background(), max(s.timeout, 5*time.Second))
+	defer cancel()
+	retention := s.retention
+	if retention <= 0 {
+		retention = 7 * 24 * time.Hour
+	}
+	if _, err := s.store.PruneDeliveredAuditSIEMOutbox(pruneCtx, time.Now().UTC().Add(-retention), 1000); err != nil {
+		logger.WarnContext(pruneCtx, "Audit SIEM retention prune failed",
+			slog.String("component", "audit_siem"),
+			slog.String("error", redaction.Error(err)),
+		)
+	}
+}
+
+func unpackOutboxBatch(events []storage.AuditSIEMOutboxEvent) ([]string, []*domain.AuditLog, []string, int) {
 	ids := make([]string, len(events))
 	logs := make([]*domain.AuditLog, len(events))
 	keys := make([]string, len(events))
@@ -211,50 +286,34 @@ func (s *AuditSIEMSink) Flush(ctx context.Context) error {
 		keys[i] = event.IdempotencyKey
 		maxAttempt = max(maxAttempt, event.AttemptCount)
 	}
-	if err := s.repo.RenewAuditSIEMOutboxLease(ctx, s.owner, ids, s.lease); err != nil {
-		s.writeErrors.Add(1)
-		return fmt.Errorf("renew audit SIEM lease: %w", err)
-	}
-	renewCtx, stopRenew := context.WithCancel(ctx)
-	renewDone := s.renewLeaseDuringDelivery(renewCtx, ids)
-	deliverErr := s.deliverBatch(ctx, logs, keys)
-	stopRenew()
-	<-renewDone
-	if deliverErr != nil {
-		s.failed.Add(int64(len(events)))
-		retryAt := time.Now().UTC().Add(s.retryBackoff(maxAttempt))
-		maxAttempts := s.maxAttempts
-		if maxAttempts <= 0 {
-			maxAttempts = 8
-		}
-		retryCtx, cancel := context.WithTimeout(context.Background(), max(s.timeout, 5*time.Second))
-		retryErr := s.repo.MarkAuditSIEMOutboxRetry(retryCtx, s.owner, ids, errors.New(redaction.Error(deliverErr)), retryAt, maxAttempts)
-		cancel()
-		if retryErr != nil {
-			s.writeErrors.Add(1)
-			return errors.Join(deliverErr, fmt.Errorf("persist audit SIEM retry: %w", retryErr))
-		}
-		return deliverErr
-	}
-	if err := s.repo.MarkAuditSIEMOutboxDelivered(ctx, s.owner, ids); err != nil {
-		s.failed.Add(int64(len(events)))
-		s.writeErrors.Add(1)
-		return fmt.Errorf("acknowledge audit SIEM events: %w", err)
-	}
-	s.delivered.Add(int64(len(events)))
-	return nil
+	return ids, logs, keys, maxAttempt
 }
 
-func (s *AuditSIEMSink) renewLeaseDuringDelivery(ctx context.Context, ids []string) <-chan struct{} {
+func (s *SIEMSink) handleDeliveryFailure(ids []string, count, maxAttempt int, deliverErr error) error {
+	s.failed.Add(int64(count))
+	retryAt := time.Now().UTC().Add(s.retryBackoff(maxAttempt))
+	maxAttempts := s.maxAttempts
+	if maxAttempts <= 0 {
+		maxAttempts = 8
+	}
+	retryCtx, cancel := context.WithTimeout(context.Background(), max(s.timeout, 5*time.Second))
+	defer cancel()
+	retryErr := s.store.MarkAuditSIEMOutboxRetry(retryCtx, s.owner, ids, errors.New(redaction.Error(deliverErr)), retryAt, maxAttempts)
+	if retryErr != nil {
+		s.writeErrors.Add(1)
+		return errors.Join(deliverErr, fmt.Errorf("persist audit SIEM retry: %w", retryErr))
+	}
+	return deliverErr
+}
+
+func (s *SIEMSink) renewLeaseDuringDelivery(ctx context.Context, ids []string) <-chan struct{} {
 	done := make(chan struct{})
 	lease := s.lease
 	if lease <= 0 {
 		lease = 15 * time.Second
 	}
-	interval := lease / 3
-	if interval < 100*time.Millisecond {
-		interval = 100 * time.Millisecond
-	}
+	interval := max(lease/3, 100*time.Millisecond)
+	baseCtx := context.WithoutCancel(ctx)
 	go func() {
 		defer close(done)
 		ticker := time.NewTicker(interval)
@@ -262,8 +321,8 @@ func (s *AuditSIEMSink) renewLeaseDuringDelivery(ctx context.Context, ids []stri
 		for {
 			select {
 			case <-ticker.C:
-				renewCtx, cancel := context.WithTimeout(context.Background(), max(s.timeout, time.Second))
-				if err := s.repo.RenewAuditSIEMOutboxLease(renewCtx, s.owner, ids, lease); err != nil {
+				renewCtx, cancel := context.WithTimeout(baseCtx, max(s.timeout, time.Second))
+				if err := s.store.RenewAuditSIEMOutboxLease(renewCtx, s.owner, ids, lease); err != nil {
 					logger.WarnContext(renewCtx, "Audit SIEM lease renewal failed",
 						slog.String("component", "audit_siem"),
 						slog.String("error", redaction.Error(err)),
@@ -278,7 +337,7 @@ func (s *AuditSIEMSink) renewLeaseDuringDelivery(ctx context.Context, ids []stri
 	return done
 }
 
-func (s *AuditSIEMSink) retryBackoff(attempt int) time.Duration {
+func (s *SIEMSink) retryBackoff(attempt int) time.Duration {
 	base := s.baseBackoff
 	if base <= 0 {
 		base = 200 * time.Millisecond
@@ -296,13 +355,14 @@ func (s *AuditSIEMSink) retryBackoff(attempt int) time.Duration {
 	// maximum delay beyond the capped exponential value.
 	jitterWindow := delay / 5
 	if jitterWindow > 0 {
+		//nolint:gosec // G404: non-cryptographic retry backoff jitter.
 		delay -= time.Duration(rand.Int64N(int64(jitterWindow)))
 	}
 	return delay
 }
 
 // Close attempts one final flush and stops the worker. Unacknowledged events remain durable.
-func (s *AuditSIEMSink) Close(ctx context.Context) error {
+func (s *SIEMSink) Close(ctx context.Context) error {
 	if s == nil {
 		return nil
 	}
@@ -316,7 +376,7 @@ func (s *AuditSIEMSink) Close(ctx context.Context) error {
 	return flushErr
 }
 
-func (s *AuditSIEMSink) loop() {
+func (s *SIEMSink) loop() {
 	defer close(s.doneCh)
 	ticker := time.NewTicker(s.flushInterval)
 	defer ticker.Stop()
@@ -342,7 +402,7 @@ func (s *AuditSIEMSink) loop() {
 	}
 }
 
-func (s *AuditSIEMSink) deliveryFailure(err error) error {
+func (s *SIEMSink) deliveryFailure(err error) error {
 	safeErr := errors.New(redaction.Error(err))
 	logger.Warn("Audit SIEM webhook batch delivery failed",
 		slog.String("component", "audit_siem"),
@@ -352,7 +412,8 @@ func (s *AuditSIEMSink) deliveryFailure(err error) error {
 	return safeErr
 }
 
-func (s *AuditSIEMSink) deliverBatch(ctx context.Context, batch []*domain.AuditLog, keys []string) error {
+// DeliverBatch posts one signed, idempotency-keyed batch payload to the configured SIEM webhook.
+func (s *SIEMSink) DeliverBatch(ctx context.Context, batch []*domain.AuditLog, keys []string) error {
 	if len(batch) == 0 {
 		return nil
 	}
@@ -362,8 +423,10 @@ func (s *AuditSIEMSink) deliverBatch(ctx context.Context, batch []*domain.AuditL
 	batchDigest := sha256.Sum256([]byte(strings.Join(keys, ",")))
 	batchID := hex.EncodeToString(batchDigest[:])
 	body, err := json.Marshal(map[string]any{
-		"source": "goroute-ai-gateway", "timestamp": time.Now().UTC().Format(time.RFC3339Nano),
-		"batch_id": batchID, "events": batch,
+		"source":    "goroute-ai-gateway",
+		"timestamp": time.Now().UTC().Format(time.RFC3339Nano),
+		"batch_id":  batchID,
+		"events":    batch,
 	})
 	if err != nil {
 		return fmt.Errorf("marshal audit SIEM batch: %w", err)
