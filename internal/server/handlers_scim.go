@@ -485,7 +485,7 @@ func (s *GatewayServer) handleSCIMCreateUser(w http.ResponseWriter, r *http.Requ
 	extID := strings.TrimSpace(req.ExternalID)
 
 	if extID != "" {
-		if scimRepo, ok := s.repo.(storage.SCIMRepository); ok && scimRepo != nil {
+		if scimRepo := s.capabilities().SCIM; scimRepo != nil {
 			if existing, err := scimRepo.GetUserBySCIMExternalID(r.Context(), orgID, extID); err == nil && existing != nil {
 				writeSCIMError(w, http.StatusConflict, "uniqueness", fmt.Sprintf("user with externalId %q already exists", extID))
 				return
@@ -761,7 +761,7 @@ func (s *GatewayServer) lookupSCIMUser(ctx context.Context, orgID, userID string
 	if err == nil && u != nil && u.OrgID == orgID {
 		return u, nil
 	}
-	if scimRepo, ok := s.repo.(storage.SCIMRepository); ok && scimRepo != nil {
+	if scimRepo := s.capabilities().SCIM; scimRepo != nil {
 		if u2, extErr := scimRepo.GetUserBySCIMExternalID(ctx, orgID, userID); extErr == nil && u2 != nil && u2.OrgID == orgID {
 			return u2, nil
 		}
@@ -828,7 +828,7 @@ func (s *GatewayServer) handleSCIMCreateGroup(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	if scimRepo, ok := s.repo.(storage.SCIMRepository); ok && scimRepo != nil {
+	if scimRepo := s.capabilities().SCIM; scimRepo != nil {
 		if existing, err := scimRepo.GetTeamByName(r.Context(), orgID, displayName); err == nil && existing != nil {
 			writeSCIMError(w, http.StatusConflict, "uniqueness", fmt.Sprintf("group %q already exists", displayName))
 			return
@@ -888,7 +888,7 @@ func (s *GatewayServer) handleSCIMReplaceGroup(w http.ResponseWriter, r *http.Re
 		return
 	}
 	if displayName != existing.Name {
-		if scimRepo, ok := s.repo.(storage.SCIMRepository); ok && scimRepo != nil {
+		if scimRepo := s.capabilities().SCIM; scimRepo != nil {
 			if dup, dupErr := scimRepo.GetTeamByName(r.Context(), orgID, displayName); dupErr == nil && dup != nil && dup.ID != existing.ID {
 				writeSCIMError(w, http.StatusConflict, "uniqueness", fmt.Sprintf("group %q already exists", displayName))
 				return
@@ -1017,7 +1017,7 @@ func (s *GatewayServer) handleSCIMPatchGroup(w http.ResponseWriter, r *http.Requ
 	}
 
 	if updated.Name != existing.Name {
-		if scimRepo, ok := s.repo.(storage.SCIMRepository); ok && scimRepo != nil {
+		if scimRepo := s.capabilities().SCIM; scimRepo != nil {
 			if dup, dupErr := scimRepo.GetTeamByName(r.Context(), orgID, updated.Name); dupErr == nil && dup != nil && dup.ID != existing.ID {
 				writeSCIMError(w, http.StatusConflict, "uniqueness", fmt.Sprintf("group %q already exists", updated.Name))
 				return
@@ -1040,8 +1040,8 @@ func (s *GatewayServer) handleSCIMPatchGroup(w http.ResponseWriter, r *http.Requ
 }
 
 func (s *GatewayServer) updateSCIMGroup(w http.ResponseWriter, r *http.Request, group *domain.Team, members []string, replace bool) bool {
-	repo, ok := s.repo.(storage.SCIMRepository)
-	if !ok {
+	repo := s.capabilities().SCIM
+	if repo == nil {
 		writeSCIMError(w, http.StatusServiceUnavailable, "", "SCIM group updates are unavailable")
 		return false
 	}
@@ -1117,7 +1117,8 @@ func (s *GatewayServer) handleSCIMDeleteGroup(w http.ResponseWriter, r *http.Req
 		return
 	}
 	if users, uErr := s.repo.ListUsers(r.Context(), orgID); uErr == nil {
-		pmRepo, hasPM := s.repo.(storage.ProjectAndMembershipRepository)
+		pmRepo := s.capabilities().ProjectAndMembership
+		hasPM := pmRepo != nil
 		for _, u := range users {
 			if u == nil || u.OrgID != orgID || u.TeamID != existing.ID {
 				continue
@@ -1171,7 +1172,7 @@ func (s *GatewayServer) toSCIMUser(ctx context.Context, orgID string, u *domain.
 		})
 	}
 	addTeam(u.TeamID)
-	if pmRepo, ok := s.repo.(storage.ProjectAndMembershipRepository); ok && pmRepo != nil {
+	if pmRepo := s.capabilities().ProjectAndMembership; pmRepo != nil {
 		if memberships, err := pmRepo.ListTeamMemberships(ctx, orgID, "", u.ID); err == nil {
 			for _, m := range memberships {
 				if m != nil {
@@ -1254,7 +1255,7 @@ func (s *GatewayServer) collectGroupMemberIDs(ctx context.Context, orgID, teamID
 			ids = append(ids, uid)
 		}
 	}
-	if pmRepo, ok := s.repo.(storage.ProjectAndMembershipRepository); ok && pmRepo != nil {
+	if pmRepo := s.capabilities().ProjectAndMembership; pmRepo != nil {
 		if memberships, err := pmRepo.ListTeamMemberships(ctx, orgID, teamID, ""); err == nil {
 			for _, m := range memberships {
 				if m != nil && m.OrgID == orgID && m.TeamID == teamID {
@@ -1292,7 +1293,8 @@ func (s *GatewayServer) syncSCIMGroupMembers(ctx context.Context, orgID, teamID 
 		desiredUsers = append(desiredUsers, u)
 	}
 
-	pmRepo, hasPM := s.repo.(storage.ProjectAndMembershipRepository)
+	pmRepo := s.capabilities().ProjectAndMembership
+	hasPM := pmRepo != nil
 
 	if replace {
 		existingIDs := s.collectGroupMemberIDs(ctx, orgID, teamID)

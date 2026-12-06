@@ -75,8 +75,8 @@ func (s *GatewayServer) recordStreamSettlement(ctx context.Context, settlement d
 }
 
 func (s *GatewayServer) startStreamAccounting(ctx context.Context, idCtx *domain.IdentityContext, requestID, endpoint, model string, estTokens int) *streamAccountingTracker {
-	repo, ok := s.repo.(storage.StreamAccountingRepository)
-	if !ok || repo == nil {
+	repo := s.capabilities().StreamAccounting
+	if repo == nil {
 		return nil
 	}
 	session := &domain.StreamAccountingSession{
@@ -114,7 +114,7 @@ func (s *GatewayServer) startStreamAccounting(ctx context.Context, idCtx *domain
 }
 
 func (s *GatewayServer) streamAccountingRecoveryLoop(ctx context.Context) {
-	if _, ok := s.repo.(storage.StreamAccountingRepository); !ok {
+	if s.capabilities().StreamAccounting == nil {
 		return
 	}
 	s.recoverAbandonedStreamAccounting(ctx)
@@ -135,8 +135,8 @@ func (s *GatewayServer) streamAccountingRecoveryLoop(ctx context.Context) {
 }
 
 func (s *GatewayServer) pruneTerminalStreamAccountingSessions(ctx context.Context) {
-	repo, ok := s.repo.(storage.StreamAccountingRepository)
-	if !ok || repo == nil {
+	repo := s.capabilities().StreamAccounting
+	if repo == nil {
 		return
 	}
 	opCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -151,8 +151,8 @@ func (s *GatewayServer) recoverAbandonedStreamAccounting(ctx context.Context) {
 }
 
 func (s *GatewayServer) recoverAbandonedStreamAccountingBefore(ctx context.Context, olderThan time.Time) {
-	repo, ok := s.repo.(storage.StreamAccountingRepository)
-	if !ok || repo == nil {
+	repo := s.capabilities().StreamAccounting
+	if repo == nil {
 		return
 	}
 	opCtx, cancel := context.WithTimeout(ctx, 5*time.Second)

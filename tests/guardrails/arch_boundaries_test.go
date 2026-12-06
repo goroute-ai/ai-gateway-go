@@ -3,10 +3,15 @@ package guardrails_test
 import (
 	"bytes"
 	"encoding/json"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -169,4 +174,104 @@ func TestArchitecturalImportBoundaries(t *testing.T) {
 			t.Fatal("expected at least one internal/adapter subpackage")
 		}
 	})
+}
+
+func collectHandlerFiles(t *testing.T, root string) []string {
+	t.Helper()
+	var files []string
+	serverDir := filepath.Join(root, "internal", "server")
+	matches, err := filepath.Glob(filepath.Join(serverDir, "handlers_*.go"))
+	if err != nil {
+		t.Fatalf("glob handlers_*.go: %v", err)
+	}
+	for _, m := range matches {
+		if strings.HasSuffix(m, "_test.go") {
+			continue
+		}
+		files = append(files, m)
+	}
+	httpAPIDir := filepath.Join(serverDir, "httpapi")
+	if info, statErr := os.Stat(httpAPIDir); statErr == nil && info.IsDir() {
+		walkErr := filepath.WalkDir(httpAPIDir, func(path string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if !d.IsDir() && strings.HasSuffix(path, ".go") && !strings.HasSuffix(path, "_test.go") {
+				files = append(files, path)
+			}
+			return nil
+		})
+		if walkErr != nil {
+			t.Fatalf("walk internal/server/httpapi: %v", walkErr)
+		}
+	}
+	return files
+}
+
+func storageImportAliases(file *ast.File) map[string]struct{} {
+	aliases := map[string]struct{}{"storage": {}}
+	storageImportPath := modulePrefix + "internal/storage"
+	for _, imp := range file.Imports {
+		if imp == nil || imp.Path == nil {
+			continue
+		}
+		unquoted, err := strconv.Unquote(imp.Path.Value)
+		if err != nil || unquoted != storageImportPath {
+			continue
+		}
+		if imp.Name != nil && imp.Name.Name != "" && imp.Name.Name != "_" && imp.Name.Name != "." {
+			aliases[imp.Name.Name] = struct{}{}
+		}
+	}
+	return aliases
+}
+
+func TestNoAdHocStorageTypeAssertionsInHandlers(t *testing.T) {
+	t.Parallel()
+
+	root := findRepoRoot(t)
+	files := collectHandlerFiles(t, root)
+	if len(files) == 0 {
+		t.Fatal("expected at least one handler file under internal/server/handlers_*.go")
+	}
+
+	fset := token.NewFileSet()
+	for _, filePath := range files {
+		parsed, err := parser.ParseFile(fset, filePath, nil, 0)
+		if err != nil {
+			t.Fatalf("parse %s: %v", filePath, err)
+		}
+		aliases := storageImportAliases(parsed)
+		ast.Inspect(parsed, func(n ast.Node) bool {
+			assertExpr, ok := n.(*ast.TypeAssertExpr)
+			if !ok || assertExpr.Type == nil {
+				return true
+			}
+			target := assertExpr.Type
+			for {
+				star, isStar := target.(*ast.StarExpr)
+				if !isStar {
+					break
+				}
+				target = star.X
+			}
+			sel, ok := target.(*ast.SelectorExpr)
+			if !ok {
+				return true
+			}
+			pkgIdent, ok := sel.X.(*ast.Ident)
+			if !ok {
+				return true
+			}
+			if _, isStorage := aliases[pkgIdent.Name]; isStorage {
+				pos := fset.Position(assertExpr.Pos())
+				rel, relErr := filepath.Rel(root, filePath)
+				if relErr != nil {
+					rel = filePath
+				}
+				t.Errorf("%s:%d: ad-hoc storage type assertion .(%s.%s) is forbidden in HTTP handlers; use startup-resolved storage.Capabilities instead", rel, pos.Line, pkgIdent.Name, sel.Sel.Name)
+			}
+			return true
+		})
+	}
 }

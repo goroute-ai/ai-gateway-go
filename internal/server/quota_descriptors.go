@@ -447,7 +447,7 @@ func (s *GatewayServer) buildExtendedQuotaDescriptors(ctx context.Context, effID
 		)
 		if s.rbac != nil {
 			eu, err = s.rbac.GetOrCreateCachedEndUser(ctx, effID.OrgID, state.EndUserID)
-		} else if euRepo, ok := s.repo.(storage.EndUserRepository); ok && euRepo != nil {
+		} else if euRepo := s.capabilities().EndUser; euRepo != nil {
 			eu, err = euRepo.GetOrCreateEndUser(ctx, effID.OrgID, state.EndUserID)
 		}
 		if err != nil {
@@ -484,7 +484,7 @@ func (s *GatewayServer) buildExtendedQuotaDescriptors(ctx context.Context, effID
 		)
 		if s.rbac != nil {
 			tags, err = s.rbac.GetCachedTags(ctx, effID.OrgID)
-		} else if tagRepo, ok := s.repo.(storage.TagRepository); ok && tagRepo != nil {
+		} else if tagRepo := s.capabilities().Tag; tagRepo != nil {
 			tags, err = tagRepo.ListTags(ctx, storage.TagFilter{
 				OrgID:      effID.OrgID,
 				ActiveOnly: true,
@@ -522,7 +522,7 @@ func (s *GatewayServer) buildExtendedQuotaDescriptors(ctx context.Context, effID
 	)
 	if s.rbac != nil {
 		magEval, err = s.rbac.EvaluateModelAccessGroupsWithCache(ctx, effID, model, effID.AccessGroups)
-	} else if magRepo, ok := s.repo.(auth.ModelAccessGroupReader); ok && magRepo != nil {
+	} else if magRepo := s.capabilities().ModelAccessGroup; magRepo != nil {
 		magEval, err = auth.EvaluateModelAccessGroups(ctx, magRepo, effID, model, effID.AccessGroups)
 	}
 	if err != nil {
@@ -545,7 +545,7 @@ func (s *GatewayServer) buildExtendedQuotaDescriptors(ctx context.Context, effID
 	var policies []*domain.QuotaPolicy
 	if s.rbac != nil {
 		policies, err = s.rbac.GetCachedQuotaPolicies(ctx, effID.OrgID)
-	} else if qRepo, ok := s.repo.(storage.QuotaPolicyRepository); ok && qRepo != nil {
+	} else if qRepo := s.capabilities().QuotaPolicy; qRepo != nil {
 		policies, err = qRepo.ListQuotaPolicies(ctx, storage.QuotaPolicyFilter{
 			OrgID:      effID.OrgID,
 			ActiveOnly: true,
@@ -577,8 +577,9 @@ func (s *GatewayServer) buildExtendedQuotaDescriptors(ctx context.Context, effID
 	}
 
 	var windows []*domain.BudgetWindowLimit
-	if bwRepo, ok := s.repo.(storage.BudgetWindowRepository); ok && bwRepo != nil {
-		_, hasRollingHistory := s.repo.(storage.RollingSpendHistoryRepository)
+	caps := s.capabilities()
+	if bwRepo := caps.BudgetWindow; bwRepo != nil {
+		hasRollingHistory := caps.RollingSpendHistory != nil
 		windows, err = bwRepo.ListBudgetWindowLimits(ctx, storage.BudgetWindowFilter{
 			OrgID: effID.OrgID, SkipRollingSpend: hasRollingHistory,
 		})
@@ -769,54 +770,60 @@ func (s *GatewayServer) incrementBudgetWindowSpendBestEffort(reqCtx context.Cont
 	state := requestQuotaStateFromContext(reqCtx)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	if bwRepo, ok := s.repo.(storage.BudgetWindowRepository); ok && bwRepo != nil {
-		_ = bwRepo.IncrementBudgetWindowSpend(ctx, id.OrgID, domain.QuotaScopeOrg, id.OrgID, deltaMicros)
-		if id.TeamID != "" {
-			_ = bwRepo.IncrementBudgetWindowSpend(ctx, id.OrgID, domain.QuotaScopeTeam, id.TeamID, deltaMicros)
-		}
-		if id.UserID != "" {
-			_ = bwRepo.IncrementBudgetWindowSpend(ctx, id.OrgID, domain.QuotaScopeUser, id.UserID, deltaMicros)
-		}
-		if id.VirtualKeyID != "" {
-			_ = bwRepo.IncrementBudgetWindowSpend(ctx, id.OrgID, domain.QuotaScopeKey, id.VirtualKeyID, deltaMicros)
-		}
-		if id.ProjectID != "" {
-			_ = bwRepo.IncrementBudgetWindowSpend(ctx, id.OrgID, domain.QuotaScopeProject, id.ProjectID, deltaMicros)
-		}
-		if tmID := teamMemberScopeID(id.TeamID, id.UserID); tmID != "" {
-			_ = bwRepo.IncrementBudgetWindowSpend(ctx, id.OrgID, domain.QuotaScopeTeamMember, tmID, deltaMicros)
-		}
-		if state != nil {
-			if state.EndUserID != "" {
-				_ = bwRepo.IncrementBudgetWindowSpend(ctx, id.OrgID, domain.QuotaScopeEndUser, state.EndUserID, deltaMicros)
-			}
-			for _, tag := range state.Tags {
-				_ = bwRepo.IncrementBudgetWindowSpend(ctx, id.OrgID, domain.QuotaScopeTag, tag, deltaMicros)
-			}
-			for _, magID := range state.ModelAccessGroupIDs {
-				_ = bwRepo.IncrementBudgetWindowSpend(ctx, id.OrgID, domain.QuotaScopeModelAccessGroup, magID, deltaMicros)
-			}
-		}
+	caps := s.capabilities()
+	if bwRepo := caps.BudgetWindow; bwRepo != nil {
+		incrementBudgetWindowScopes(ctx, bwRepo, id, state, deltaMicros)
 	}
 	if state != nil {
 		if state.EndUserID != "" {
-			if euRepo, ok := s.repo.(storage.EndUserRepository); ok && euRepo != nil {
+			if euRepo := caps.EndUser; euRepo != nil {
 				_ = euRepo.IncrementEndUserSpend(ctx, id.OrgID, state.EndUserID, deltaMicros)
 			}
 		}
 		if len(state.Tags) > 0 {
-			if tagRepo, ok := s.repo.(storage.TagRepository); ok && tagRepo != nil {
+			if tagRepo := caps.Tag; tagRepo != nil {
 				for _, tag := range state.Tags {
 					_ = tagRepo.IncrementTagSpend(ctx, id.OrgID, tag, deltaMicros)
 				}
 			}
 		}
 		if len(state.ModelAccessGroupIDs) > 0 {
-			if magRepo, ok := s.repo.(storage.ModelAccessGroupRepository); ok && magRepo != nil {
+			if magRepo := caps.ModelAccessGroup; magRepo != nil {
 				for _, magID := range state.ModelAccessGroupIDs {
 					_ = magRepo.IncrementModelAccessGroupSpend(ctx, magID, deltaMicros)
 				}
 			}
 		}
+	}
+}
+
+func incrementBudgetWindowScopes(ctx context.Context, bwRepo storage.BudgetWindowRepository, id *domain.IdentityContext, state *requestQuotaState, deltaMicros int64) {
+	_ = bwRepo.IncrementBudgetWindowSpend(ctx, id.OrgID, domain.QuotaScopeOrg, id.OrgID, deltaMicros)
+	if id.TeamID != "" {
+		_ = bwRepo.IncrementBudgetWindowSpend(ctx, id.OrgID, domain.QuotaScopeTeam, id.TeamID, deltaMicros)
+	}
+	if id.UserID != "" {
+		_ = bwRepo.IncrementBudgetWindowSpend(ctx, id.OrgID, domain.QuotaScopeUser, id.UserID, deltaMicros)
+	}
+	if id.VirtualKeyID != "" {
+		_ = bwRepo.IncrementBudgetWindowSpend(ctx, id.OrgID, domain.QuotaScopeKey, id.VirtualKeyID, deltaMicros)
+	}
+	if id.ProjectID != "" {
+		_ = bwRepo.IncrementBudgetWindowSpend(ctx, id.OrgID, domain.QuotaScopeProject, id.ProjectID, deltaMicros)
+	}
+	if tmID := teamMemberScopeID(id.TeamID, id.UserID); tmID != "" {
+		_ = bwRepo.IncrementBudgetWindowSpend(ctx, id.OrgID, domain.QuotaScopeTeamMember, tmID, deltaMicros)
+	}
+	if state == nil {
+		return
+	}
+	if state.EndUserID != "" {
+		_ = bwRepo.IncrementBudgetWindowSpend(ctx, id.OrgID, domain.QuotaScopeEndUser, state.EndUserID, deltaMicros)
+	}
+	for _, tag := range state.Tags {
+		_ = bwRepo.IncrementBudgetWindowSpend(ctx, id.OrgID, domain.QuotaScopeTag, tag, deltaMicros)
+	}
+	for _, magID := range state.ModelAccessGroupIDs {
+		_ = bwRepo.IncrementBudgetWindowSpend(ctx, id.OrgID, domain.QuotaScopeModelAccessGroup, magID, deltaMicros)
 	}
 }

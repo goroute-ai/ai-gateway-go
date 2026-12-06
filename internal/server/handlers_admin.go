@@ -1675,10 +1675,7 @@ func (s *GatewayServer) handleAdminCreateDeployment(w http.ResponseWriter, r *ht
 		return
 	}
 	gm, gmErr := s.repo.GetGlobalModel(r.Context(), dep.GlobalModelID)
-	strictPostgres := s.cfg != nil && s.cfg.Storage.Mode == "postgres"
-	if pg, ok := s.repo.(*storage.PostgresRepository); ok && pg.HasPostgresPool() {
-		strictPostgres = true
-	}
+	strictPostgres := (s.cfg != nil && s.cfg.Storage.Mode == "postgres") || s.capabilities().HasPostgresPool
 	if strictPostgres && (gmErr != nil || gm == nil) {
 		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotFound,
@@ -2204,7 +2201,7 @@ func (s *GatewayServer) handleAdminCreateCatalogueModel(w http.ResponseWriter, r
 	if op := auth.OperatorFromContext(r.Context()); op != nil && strings.TrimSpace(op.ActorID) != "" {
 		changedBy = op.ActorID
 	}
-	if catRepo, ok := s.repo.(storage.CatalogueModelRepository); ok && catRepo != nil {
+	if catRepo := s.capabilities().CatalogueModel; catRepo != nil {
 		saved, err := catRepo.CreateCatalogueModel(r.Context(), gm, changedBy)
 		if err != nil {
 			if writeConflictIfAny(w, err, "model_already_exists", fmt.Sprintf("Global model (%s, %s) already exists; use PUT /admin/v1/catalogue/models/{id} to update it", gm.Provider, gm.ModelName)) {
@@ -2337,34 +2334,34 @@ func (s *GatewayServer) handleAdminUpdateCatalogueModel(w http.ResponseWriter, r
 	if op := auth.OperatorFromContext(r.Context()); op != nil && strings.TrimSpace(op.ActorID) != "" {
 		changedBy = op.ActorID
 	}
-	if catRepo, ok := s.repo.(storage.CatalogueModelRepository); ok && catRepo != nil {
-		saved, err := catRepo.UpdateCatalogueModel(r.Context(), &updated, changedBy)
-		if err != nil {
-			if writeConflictIfAny(w, err, "model_already_exists", fmt.Sprintf("Global model (%s, %s) already exists", updated.Provider, updated.ModelName)) {
-				return
-			}
-			httpx.WriteHTTPError(w, err)
+	saved, saveErr := s.saveUpdatedCatalogueModel(r.Context(), &before, &updated, changedBy)
+	if saveErr != nil {
+		if writeConflictIfAny(w, saveErr, "model_already_exists", fmt.Sprintf("Global model (%s, %s) already exists", updated.Provider, updated.ModelName)) {
 			return
 		}
-		updated = *saved
-	} else {
-		if domain.PricingChanged(&before, &updated) {
-			updated.PricingVersion++
-		}
-		if err := s.repo.UpsertGlobalModel(r.Context(), &updated); err != nil {
-			if writeConflictIfAny(w, err, "model_already_exists", fmt.Sprintf("Global model (%s, %s) already exists", updated.Provider, updated.ModelName)) {
-				return
-			}
-			httpx.WriteHTTPError(w, err)
-			return
-		}
+		httpx.WriteHTTPError(w, saveErr)
+		return
 	}
+	updated = *saved
 	s.invalidateRoutingCaches(r.Context(), storage.InvalidationEvent{EntityType: "global_model", EntityID: updated.ID})
 	s.auditWithDiff(r.Context(), "", "catalogue.model.updated", "global_model", updated.ID, map[string]any{
 		"pricing_status":  updated.PricingStatus,
 		"pricing_version": updated.PricingVersion,
 	}, &before, &updated)
 	writeJSON(w, http.StatusOK, &updated)
+}
+
+func (s *GatewayServer) saveUpdatedCatalogueModel(ctx context.Context, before, updated *domain.GlobalModel, changedBy string) (*domain.GlobalModel, error) {
+	if catRepo := s.capabilities().CatalogueModel; catRepo != nil {
+		return catRepo.UpdateCatalogueModel(ctx, updated, changedBy)
+	}
+	if domain.PricingChanged(before, updated) {
+		updated.PricingVersion++
+	}
+	if err := s.repo.UpsertGlobalModel(ctx, updated); err != nil {
+		return nil, err
+	}
+	return updated, nil
 }
 
 func (s *GatewayServer) handleAdminDeleteCatalogueModel(w http.ResponseWriter, r *http.Request) {
@@ -2643,7 +2640,7 @@ func (s *GatewayServer) handleAdminSpendSummary(w http.ResponseWriter, r *http.R
 		return
 	}
 	if teamID != "" {
-		if tsRepo, ok := s.repo.(storage.TeamSpendRepository); ok && tsRepo != nil {
+		if tsRepo := s.capabilities().TeamSpend; tsRepo != nil {
 			sum, err := tsRepo.GetTeamSpendSummary(r.Context(), orgID, teamID, window)
 			if err != nil {
 				httpx.WriteHTTPError(w, err)
@@ -2746,7 +2743,7 @@ func (s *GatewayServer) handleAdminSpendLogs(w http.ResponseWriter, r *http.Requ
 	}
 	fetchLimit := min(limit+offset, MaxListLimit+MaxListLimit)
 	if teamID != "" {
-		if tsRepo, ok := s.repo.(storage.TeamSpendRepository); ok && tsRepo != nil {
+		if tsRepo := s.capabilities().TeamSpend; tsRepo != nil {
 			logs, err := tsRepo.ListTeamSpendLogs(r.Context(), orgID, teamID, fetchLimit)
 			if err != nil {
 				httpx.WriteHTTPError(w, err)

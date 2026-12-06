@@ -57,6 +57,8 @@ type GatewayServer struct {
 	cfg                   *config.Config
 	netPolicy             *network.Policy
 	repo                  storage.Repository
+	caps                  storage.Capabilities
+	capsOnce              sync.Once
 	redisFabric           *storage.RedisFabric
 	ownedCacheRedis       *storage.RedisFabric
 	reg                   *adapter.Registry
@@ -191,7 +193,7 @@ func (s *GatewayServer) invalidateLocalRoutingCaches(ev storage.InvalidationEven
 		s.kekCoordinator.HandleRotationEvent(context.Background(), ev.EntityID)
 	}
 	if ev.EntityType == "mcp_spec" && s.mcpHub != nil {
-		if settingsRepo, ok := s.repo.(storage.MCPRuntimeSettingsRepository); ok && settingsRepo != nil {
+		if settingsRepo := s.capabilities().MCPRuntimeSettings; settingsRepo != nil {
 			if stored, err := settingsRepo.GetMCPRuntimeSettings(context.Background()); err == nil && stored != nil && stored.ActiveProtocolVersion != "" {
 				s.mcpHub.SetRuntimeSettings(*stored)
 				return
@@ -228,27 +230,39 @@ func (s *GatewayServer) SetNowFunc(fn func() time.Time) {
 	}
 }
 
+// capabilities returns the startup-resolved optional storage capabilities for s.
+// For test servers constructed via struct literals without New, capabilities are resolved once lazily.
+func (s *GatewayServer) capabilities() storage.Capabilities {
+	if s == nil {
+		return storage.Capabilities{}
+	}
+	s.capsOnce.Do(func() {
+		s.caps = storage.ResolveCapabilities(s.repo)
+	})
+	return s.caps
+}
+
 // validateRepositoryCapabilities fails startup when an explicitly enabled
 // feature requires an optional repository interface that the supplied store
 // does not implement. Core protocol persistence is part of storage.Repository
 // after the domain composition refactor, so only opt-in extensions need checks.
-func validateRepositoryCapabilities(cfg *config.Config, repo storage.Repository) error {
-	if cfg == nil || repo == nil {
+func validateRepositoryCapabilities(cfg *config.Config, caps storage.Capabilities) error {
+	if cfg == nil {
 		return nil
 	}
 	if cfg.RateLimit.Enabled {
 		mode := strings.ToLower(strings.TrimSpace(cfg.RateLimit.QuotaRecoveryMode))
 		if mode == "all" {
-			if _, ok := repo.(storage.QuotaRecoveryRepository); !ok {
+			if caps.QuotaRecovery == nil {
 				return errors.New("rate_limit.quota_recovery_mode=all requires a repository implementing storage.QuotaRecoveryRepository")
 			}
-			if _, ok := repo.(storage.BudgetSpendEpochRepository); !ok {
+			if caps.BudgetSpendEpoch == nil {
 				return errors.New("rate_limit.quota_recovery_mode=all requires a repository implementing storage.BudgetSpendEpochRepository")
 			}
 		}
 	}
 	if cfg.Audit.SIEMWebhook.Enabled && strings.TrimSpace(cfg.Audit.SIEMWebhook.URL) != "" {
-		if _, ok := repo.(storage.AuditSIEMOutboxConfigurer); !ok {
+		if caps.AuditSIEMOutboxConfigurer == nil {
 			return errors.New("audit.siem_webhook requires a repository implementing storage.AuditSIEMOutboxConfigurer for bounded durable delivery")
 		}
 	}
@@ -264,7 +278,8 @@ func New(cfg *config.Config, repo storage.Repository, redisFabric *storage.Redis
 	if repo == nil {
 		return nil, errors.New("server: repository is required")
 	}
-	if err := validateRepositoryCapabilities(cfg, repo); err != nil {
+	caps := storage.ResolveCapabilities(repo)
+	if err := validateRepositoryCapabilities(cfg, caps); err != nil {
 		return nil, err
 	}
 
@@ -298,12 +313,12 @@ func New(cfg *config.Config, repo storage.Repository, redisFabric *storage.Redis
 		return nil, err
 	}
 	reg := buildAdapterRegistry(netPolicy, adapterClient, mediaClient, mediaPolicy)
-	authDeps, err := buildAuthSubsystem(cfg, repo, redisFabric, netPolicy)
+	authDeps, err := buildAuthSubsystem(cfg, repo, caps, redisFabric, netPolicy)
 	if err != nil {
 		return nil, err
 	}
 
-	limiter := buildRateLimiter(cfg, repo, redisFabric)
+	limiter := buildRateLimiter(cfg, caps, redisFabric)
 	if inst := telemetryRuntime.Instruments(); inst != nil {
 		limiter.SetQuotaRecoveryObserver(inst.RecordQuotaRecovery)
 	}
@@ -343,7 +358,7 @@ func New(cfg *config.Config, repo storage.Repository, redisFabric *storage.Redis
 	validator.SetFallbackOnUnsupportedParams(cfg.Router.FallbackOnUnsupportedParams)
 	guardrailsEng := guardrails.NewEngine(repo)
 
-	routingDeps := buildRoutingSubsystem(cfg, repo, redisFabric, reg, authDeps.vault, authDeps.rbac, limiter, collector, healthMon)
+	routingDeps := buildRoutingSubsystem(cfg, repo, caps, redisFabric, reg, authDeps.vault, authDeps.rbac, limiter, collector, healthMon)
 	routingDeps.relMgr.SetTracer(tracer)
 	routingDeps.relMgr.SetCaptureContent(telemetryRuntime.CaptureContent())
 	routingDeps.relMgr.SetStreamTimeouts(cfg.Providers.StreamFirstTokenTimeout, cfg.Providers.StreamTotalTimeout)
@@ -377,7 +392,7 @@ func New(cfg *config.Config, repo storage.Repository, redisFabric *storage.Redis
 	}
 	respCache := cache.NewResponseCacheFromConfig(cfg.Cache, cacheRedis, semanticEmbedFn)
 
-	protoDeps, err := buildMCPAndA2ASubsystem(cfg, repo, redisFabric, netPolicy, authDeps.vault, authDeps.rbac, limiter, guardrailsEng, spendWorker, routingDeps.relMgr)
+	protoDeps, err := buildMCPAndA2ASubsystem(cfg, repo, caps, redisFabric, netPolicy, authDeps.vault, authDeps.rbac, limiter, guardrailsEng, spendWorker, routingDeps.relMgr)
 	if err != nil {
 		return nil, err
 	}
@@ -397,6 +412,7 @@ func New(cfg *config.Config, repo storage.Repository, redisFabric *storage.Redis
 		lifecycleCancel: lifecycleCancel,
 		netPolicy:       netPolicy,
 		repo:            repo,
+		caps:            caps,
 		redisFabric:     redisFabric,
 		ownedCacheRedis: ownedCacheRedis,
 		reg:             reg,
@@ -449,6 +465,7 @@ func New(cfg *config.Config, repo storage.Repository, redisFabric *storage.Redis
 		uploadSem:             uploadSem,
 		uploadInFlight:        make(map[string]int64),
 	}
+	s.capsOnce.Do(func() {})
 	podID := ""
 	if authDeps.keyRotation != nil {
 		podID = authDeps.keyRotation.PodID()
@@ -456,8 +473,7 @@ func New(cfg *config.Config, repo storage.Repository, redisFabric *storage.Redis
 	if podID != "" {
 		authDeps.authSvc.SetReplicaID(podID)
 	}
-	kekStateRepo, _ := repo.(storage.KEKStateRepository)
-	kekCoord := auth.NewKEKCoordinator(podID, authDeps.vault, kekStateRepo, redisFabric)
+	kekCoord := auth.NewKEKCoordinator(podID, authDeps.vault, caps.KEKState, redisFabric)
 	s.kekCoordinator = kekCoord
 	s.batchPool = newBatchWorkerPool(s)
 	routingDeps.relMgr.SetDeploymentSlotTTL(cfg.RateLimit.ConcurrencyTTLSec)
@@ -506,8 +522,8 @@ func New(cfg *config.Config, repo storage.Repository, redisFabric *storage.Redis
 			defer cancel()
 			_ = s.auditSIEMSink.Close(closeCtx)
 		})
-		if configurer, ok := repo.(storage.AuditSIEMOutboxConfigurer); ok && configurer != nil {
-			configurer.ConfigureAuditSIEMOutbox(cfg.Audit.SIEMWebhook.MaxQueueSize)
+		if caps.AuditSIEMOutboxConfigurer != nil {
+			caps.AuditSIEMOutboxConfigurer.ConfigureAuditSIEMOutbox(cfg.Audit.SIEMWebhook.MaxQueueSize)
 		}
 		collector.SetAuditSIEMProvider(s.auditSIEMSink.Stats)
 		collector.SetAuditSIEMWriteErrorsProvider(s.auditSIEMSink.WriteErrors)
@@ -518,7 +534,7 @@ func New(cfg *config.Config, repo storage.Repository, redisFabric *storage.Redis
 	if err := registerObservabilityProviders(
 		collector,
 		telemetryRuntime.Instruments(),
-		repo,
+		caps,
 		redisFabric,
 		respCache,
 		cacheRedis,
@@ -660,7 +676,7 @@ func buildAdapterRegistry(netPolicy *network.Policy, adapterClient, mediaClient 
 	return reg
 }
 
-func buildAuthSubsystem(cfg *config.Config, repo storage.Repository, redisFabric *storage.RedisFabric, netPolicy *network.Policy) (*serverAuthDeps, error) {
+func buildAuthSubsystem(cfg *config.Config, repo storage.Repository, caps storage.Capabilities, redisFabric *storage.RedisFabric, netPolicy *network.Policy) (*serverAuthDeps, error) {
 	prevKEKs := make([]string, 0, len(cfg.Auth.PreviousMasterEncryptionKeys))
 	for _, pk := range cfg.Auth.PreviousMasterEncryptionKeys {
 		if resolved := strings.TrimSpace(config.ResolveEnvValue(pk)); resolved != "" {
@@ -700,8 +716,7 @@ func buildAuthSubsystem(cfg *config.Config, repo storage.Repository, redisFabric
 		config.ResolveEnvValue(cfg.Auth.MasterEncryptionKey),
 		config.ResolveEnvValue(cfg.Auth.MasterAdminKey),
 	)
-	sessRepo, _ := repo.(storage.OperatorSessionRepository)
-	sessionMgr := auth.NewSessionManager(sessRepo, redisFabric, sessionSecret, cfg.Auth.SessionTTL)
+	sessionMgr := auth.NewSessionManager(caps.OperatorSession, redisFabric, sessionSecret, cfg.Auth.SessionTTL)
 	sessionMgr.SetVault(vault)
 	authSvc.SetSessionManager(sessionMgr)
 	authSvc.AddInvalidationHandler(sessionMgr.HandleInvalidation)
@@ -800,21 +815,21 @@ func buildAuthSubsystem(cfg *config.Config, repo storage.Repository, redisFabric
 	}, nil
 }
 
-func buildRateLimiter(cfg *config.Config, repo storage.Repository, redisFabric *storage.RedisFabric) *ratelimit.Limiter {
+func buildRateLimiter(cfg *config.Config, caps storage.Capabilities, redisFabric *storage.RedisFabric) *ratelimit.Limiter {
 	limiter := ratelimit.NewLimiter(redisFabric, cfg.RateLimit.WindowSeconds, cfg.RateLimit.ConcurrencyTTLSec)
 	limiter.SetQuotaRecoveryMode(cfg.RateLimit.QuotaRecoveryMode)
-	if epochRepo, ok := repo.(storage.BudgetSpendEpochRepository); ok {
-		limiter.SetBudgetSpendEpochRepository(epochRepo)
+	if caps.BudgetSpendEpoch != nil {
+		limiter.SetBudgetSpendEpochRepository(caps.BudgetSpendEpoch)
 	}
-	if recoveryRepo, ok := repo.(storage.QuotaRecoveryRepository); ok {
-		limiter.SetQuotaRecoveryRepository(recoveryRepo)
+	if caps.QuotaRecovery != nil {
+		limiter.SetQuotaRecoveryRepository(caps.QuotaRecovery)
 	}
 	limiter.SetEnabled(cfg.RateLimit.Enabled)
 	limiter.SetFallbackToLocalOnOutage(cfg.RateLimit.FallbackToLocalOnOutage)
 	limiter.SetDefaultEstimatedTPM(cfg.RateLimit.DefaultEstimatedTPM)
 	limiter.SetRedisTimeout(cfg.RateLimit.RedisTimeout)
 	limiter.SetGlobalLimits(cfg.RateLimit.GlobalRPMLimit, cfg.RateLimit.GlobalTPMLimit, cfg.RateLimit.GlobalMaxConcurrent)
-	if rHistRepo, ok := repo.(storage.RollingSpendHistoryRepository); ok && rHistRepo != nil {
+	if rHistRepo := caps.RollingSpendHistory; rHistRepo != nil {
 		limiter.SetRollingWindowLoader(func(ctx context.Context, orgID string, d domain.RateLimitDescriptor, now time.Time) ([]domain.RollingSpendEntry, error) {
 			return rHistRepo.ListRollingWindowHistory(ctx, orgID, d.ScopeType, d.ScopeID, now)
 		})
@@ -825,7 +840,7 @@ func buildRateLimiter(cfg *config.Config, repo storage.Repository, redisFabric *
 func registerObservabilityProviders(
 	collector *observability.Collector,
 	instruments *observability.Instruments,
-	repo storage.Repository,
+	caps storage.Capabilities,
 	redisFabric *storage.RedisFabric,
 	respCache *cache.ResponseCache,
 	cacheRedis *storage.RedisFabric,
@@ -871,11 +886,11 @@ func registerObservabilityProviders(
 				BudgetedChecks:   uint64ToInt64(budgetStats.budgetedChecks.Load()),
 				PricingSummaries: uint64ToInt64(budgetStats.pricingSummaries.Load()),
 			}
-			if catalog, ok := repo.(storage.GlobalModelCatalogSize); ok {
-				snap.CatalogSize = int64(catalog.GlobalModelCatalogSize())
+			if caps.GlobalModelCatalogSize != nil {
+				snap.CatalogSize = int64(caps.GlobalModelCatalogSize.GlobalModelCatalogSize())
 			}
-			if summaryStats, ok := repo.(storage.GlobalModelPricingSummaryMetrics); ok {
-				snap.PricingSummaryRebuilds = uint64ToInt64(summaryStats.PricingSummaryRebuilds())
+			if caps.GlobalModelPricingMetrics != nil {
+				snap.PricingSummaryRebuilds = uint64ToInt64(caps.GlobalModelPricingMetrics.PricingSummaryRebuilds())
 			}
 			return snap
 		},
@@ -931,7 +946,7 @@ func registerObservabilityProviders(
 			return uint64ToInt64(d), uint64ToInt64(f)
 		}
 	}
-	if lookupStats, ok := repo.(storage.PostgresLookupMetrics); ok {
+	if lookupStats := caps.PostgresLookupMetrics; lookupStats != nil {
 		providers.StorageLookups = func() observability.StorageLookupMetricsSnapshot {
 			sub, emptySub, gr, missingGr := lookupStats.LookupQueryStats()
 			return observability.StorageLookupMetricsSnapshot{
@@ -1061,6 +1076,7 @@ func buildSemanticCacheEmbedFunc(relMgr *router.ReliabilityManager, spendWorker 
 func buildRoutingSubsystem(
 	cfg *config.Config,
 	repo storage.Repository,
+	caps storage.Capabilities,
 	redisFabric *storage.RedisFabric,
 	reg *adapter.Registry,
 	vault *auth.Vault,
@@ -1106,11 +1122,7 @@ func buildRoutingSubsystem(
 		relMgr.SetScheduler(sched)
 	}
 
-	var ptuShareRepo storage.PTUShareRepository
-	if pr, ok := repo.(storage.PTUShareRepository); ok {
-		ptuShareRepo = pr
-	}
-	priorityLimiter := router.NewDynamicPriorityLimiter(redisFabric, ptuShareRepo, router.DynamicPriorityConfig{
+	priorityLimiter := router.NewDynamicPriorityLimiter(redisFabric, caps.PTUShare, router.DynamicPriorityConfig{
 		FallbackToLocalOnOutage: cfg.RateLimit.FallbackToLocalOnOutage,
 		Enabled:                 cfg.Router.PriorityCapacity.Enabled,
 		SaturationThreshold:     cfg.Router.PriorityCapacity.SaturationThreshold,
@@ -1176,6 +1188,7 @@ func orchestratorBudgetPolicy(cfg *config.Config) orchestrator.ExecutionBudgetPo
 func buildMCPAndA2ASubsystem(
 	cfg *config.Config,
 	repo storage.Repository,
+	caps storage.Capabilities,
 	redisFabric *storage.RedisFabric,
 	netPolicy *network.Policy,
 	vault *auth.Vault,
@@ -1217,7 +1230,7 @@ func buildMCPAndA2ASubsystem(
 		StrictSchemaValidation: cfg.MCP.StrictSchemaValidation,
 		UpdatedBy:              "config",
 	}
-	if settingsRepo, ok := repo.(storage.MCPRuntimeSettingsRepository); ok && settingsRepo != nil {
+	if settingsRepo := caps.MCPRuntimeSettings; settingsRepo != nil {
 		if stored, err := settingsRepo.GetMCPRuntimeSettings(context.Background()); err == nil && stored != nil && !stored.UpdatedAt.IsZero() {
 			initialSettings = *stored
 		}

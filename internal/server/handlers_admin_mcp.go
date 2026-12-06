@@ -840,7 +840,7 @@ func (s *GatewayServer) handleAdminGetMCPSpec(w http.ResponseWriter, r *http.Req
 	if s.mcpHub != nil {
 		settings = s.mcpHub.RuntimeSettings()
 	}
-	if settingsRepo, ok := s.repo.(storage.MCPRuntimeSettingsRepository); ok && settingsRepo != nil {
+	if settingsRepo := s.capabilities().MCPRuntimeSettings; settingsRepo != nil {
 		if stored, err := settingsRepo.GetMCPRuntimeSettings(r.Context()); err == nil && stored != nil && !stored.UpdatedAt.IsZero() {
 			settings = *stored
 		}
@@ -907,7 +907,7 @@ func (s *GatewayServer) handleAdminUpdateMCPSpec(w http.ResponseWriter, r *http.
 		UpdatedAt:              time.Now().UTC(),
 	}
 
-	if settingsRepo, ok := s.repo.(storage.MCPRuntimeSettingsRepository); ok && settingsRepo != nil {
+	if settingsRepo := s.capabilities().MCPRuntimeSettings; settingsRepo != nil {
 		if err := settingsRepo.UpdateMCPRuntimeSettings(r.Context(), &updated); err != nil {
 			writeInternalServerError(w, r, "storage_error", "Failed to persist MCP specification setting", err)
 			return

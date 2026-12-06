@@ -13,11 +13,8 @@ import (
 )
 
 func (s *GatewayServer) accessRuleRepo() (storage.AccessRuleRepository, bool) {
-	if s == nil || s.repo == nil {
-		return nil, false
-	}
-	r, ok := s.repo.(storage.AccessRuleRepository)
-	return r, ok && r != nil
+	r := s.capabilities().AccessRule
+	return r, r != nil
 }
 
 func (s *GatewayServer) handleAdminCreateAccessGroupRule(w http.ResponseWriter, r *http.Request) {

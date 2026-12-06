@@ -19,7 +19,6 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/httpx"
 	"github.com/goroute-ai/ai-gateway-go/internal/logger"
 	"github.com/goroute-ai/ai-gateway-go/internal/router"
-	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 )
 
 const (
@@ -81,7 +80,7 @@ func identityHasBudget(id *domain.IdentityContext) bool {
 func (s *GatewayServer) budgetModelCandidates(ctx context.Context, provider domain.ProviderType, model string) ([]*domain.GlobalModel, error) {
 	_, bareModel, _ := config.ParseProviderModel(model)
 	if bareModel != "" {
-		if indexed, ok := s.repo.(storage.GlobalModelNameLookup); ok {
+		if indexed := s.capabilities().GlobalModelNameLookup; indexed != nil {
 			if s.budgetStats != nil {
 				s.budgetStats.indexedLookups.Add(1)
 			}
@@ -149,7 +148,7 @@ func (s *GatewayServer) currentRoutingRevision() uint64 {
 	if s == nil || s.repo == nil {
 		return 0
 	}
-	if rp, ok := s.repo.(storage.RoutingRevisionProvider); ok {
+	if rp := s.capabilities().RoutingRevision; rp != nil {
 		return rp.RoutingRevision()
 	}
 	return 0
@@ -375,7 +374,7 @@ func (s *GatewayServer) tokenBudgetUpperBound(ctx context.Context, orgID, model 
 			if !s.isVirtualPreRouterAlias(model) && !aliasFound {
 				return 0, fmt.Errorf("no catalog pricing for model %q", model)
 			}
-			if summaryLookup, ok := s.repo.(storage.GlobalModelPricingSummaryLookup); ok {
+			if summaryLookup := s.capabilities().GlobalModelPricingSummary; summaryLookup != nil {
 				summary, summaryErr := summaryLookup.GetGlobalModelPricingSummary(ctx)
 				if summaryErr != nil {
 					return 0, summaryErr

@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/goroute-ai/ai-gateway-go/internal/logger"
-	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 )
 
 const (
@@ -27,8 +26,8 @@ func (s *GatewayServer) startLedgerRetentionPruner(ctx context.Context) {
 	if spendDays <= 0 && auditDays <= 0 {
 		return
 	}
-	repo, ok := s.repo.(storage.LedgerRetentionRepository)
-	if !ok {
+	repo := s.capabilities().LedgerRetention
+	if repo == nil {
 		return
 	}
 	go func() {

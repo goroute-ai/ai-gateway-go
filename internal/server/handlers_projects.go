@@ -32,11 +32,8 @@ func resolveProjectModelQuotaFlag(canonical, alias *bool) (*bool, bool) {
 }
 
 func (s *GatewayServer) projectMembershipRepo() (storage.ProjectAndMembershipRepository, bool) {
-	if s == nil || s.repo == nil {
-		return nil, false
-	}
-	r, ok := s.repo.(storage.ProjectAndMembershipRepository)
-	return r, ok && r != nil
+	r := s.capabilities().ProjectAndMembership
+	return r, r != nil
 }
 
 func isValidTenantRole(role domain.Role) bool {

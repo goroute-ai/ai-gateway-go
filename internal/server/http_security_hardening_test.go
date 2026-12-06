@@ -351,6 +351,7 @@ func TestSCIMAndGuardrailHTTP500ErrorsScrubbed(t *testing.T) {
 	// Inject failing repo after bootstrap so startup completes normally.
 	const leakedDetail = "pgx internal secret dsn://leak-detail-xyz"
 	gw.repo = &errGuardrailAndSCIMRepo{MemoryRepository: baseRepo, sentinel: leakedDetail}
+	gw.caps = storage.ResolveCapabilities(gw.repo)
 
 	ts := httptest.NewServer(gw.Handler())
 	defer ts.Close()

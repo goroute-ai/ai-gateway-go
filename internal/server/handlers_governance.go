@@ -24,11 +24,8 @@ import (
 const authzResourceTypeModel = "model"
 
 func (s *GatewayServer) keyGovernanceRepo() (storage.KeyGovernanceRepository, bool) {
-	if s == nil || s.repo == nil {
-		return nil, false
-	}
-	r, ok := s.repo.(storage.KeyGovernanceRepository)
-	return r, ok && r != nil
+	r := s.capabilities().KeyGovernance
+	return r, r != nil
 }
 
 func redactAuditSnapshot(v any) map[string]any {
@@ -331,7 +328,7 @@ func (s *GatewayServer) auditWithDiff(
 	}
 	logAuditPersistenceError(ctx, s.repo.RecordAuditLog(ctx, rec))
 	if s.auditSIEMSink != nil {
-		if _, hasObserver := s.repo.(storage.AuditLogObserverRepository); !hasObserver {
+		if s.capabilities().AuditLogObserver == nil {
 			logAuditPersistenceError(ctx, s.auditSIEMSink.Enqueue(rec))
 		}
 	}
@@ -620,8 +617,8 @@ func (s *GatewayServer) handleAdminUpdateOrg(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	updRepo, ok := s.repo.(storage.OrganizationUpdateRepository)
-	if !ok || updRepo == nil {
+	updRepo := s.capabilities().OrganizationUpdate
+	if updRepo == nil {
 		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotImplemented,
 			Type:       domain.ErrorTypeServer,
@@ -1026,7 +1023,7 @@ func (s *GatewayServer) handleAdminBulkUpdateKeys(w http.ResponseWriter, r *http
 	teamSet := make(map[string]struct{})
 	beforeKeys := make([]*domain.VirtualKey, 0, len(normalizedIDs))
 	var preDeprecatedHashes []string
-	depLookup, _ := s.repo.(storage.DeprecatedKeyLookupRepository)
+	depLookup := s.capabilities().DeprecatedKeyLookup
 	for _, kid := range normalizedIDs {
 		vk, err := s.repo.GetVirtualKeyByID(r.Context(), kid)
 		if err != nil || vk == nil {
@@ -1227,7 +1224,7 @@ func (s *GatewayServer) handleAdminBulkTeamMembers(w http.ResponseWriter, r *htt
 
 	var results []*domain.TeamMembership
 	var removed int
-	if bulkRepo, ok := s.repo.(storage.TeamMembershipBulkSyncRepository); ok && bulkRepo != nil {
+	if bulkRepo := s.capabilities().TeamMembershipBulkSync; bulkRepo != nil {
 		results, removed, err = bulkRepo.BulkSyncTeamMemberships(r.Context(), team.OrgID, team.ID, upserts, cleanedRemovals)
 		if err != nil {
 			httpx.WriteHTTPError(w, err)
@@ -1402,7 +1399,7 @@ func (s *GatewayServer) handleAdminRotateKEK(w http.ResponseWriter, r *http.Requ
 	}
 
 	var rotSummary storage.KEKRotationSummary
-	if txRepo, ok := s.repo.(storage.KEKRotationRepository); ok && txRepo != nil {
+	if txRepo := s.capabilities().KEKRotation; txRepo != nil {
 		var txErr error
 		rotSummary, txErr = txRepo.RotateKEKsTransactionally(r.Context(), func(batch storage.KEKRotationBatch) (storage.KEKRotationBatch, error) {
 			return s.rewrapKEKBatch(batch, newVault, candidateFP, actorID)
@@ -1425,8 +1422,7 @@ func (s *GatewayServer) handleAdminRotateKEK(w http.ResponseWriter, r *http.Requ
 	kekState := rotSummary.KEKState
 	if kekState == nil {
 		var stateErr error
-		ksRepo, _ := s.repo.(storage.KEKStateRepository)
-		kekState, stateErr = auth.RecordAuthoritativeKEKState(r.Context(), ksRepo, candidateFP, actorID)
+		kekState, stateErr = auth.RecordAuthoritativeKEKState(r.Context(), s.capabilities().KEKState, candidateFP, actorID)
 		if stateErr != nil {
 			writeInternalServerError(w, r, "kek_state_persist_failed", "Failed to persist authoritative KEK state", stateErr)
 			return

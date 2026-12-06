@@ -13,27 +13,18 @@ import (
 )
 
 func (s *GatewayServer) endUserRepo() (storage.EndUserRepository, bool) {
-	if s == nil || s.repo == nil {
-		return nil, false
-	}
-	r, ok := s.repo.(storage.EndUserRepository)
-	return r, ok && r != nil
+	r := s.capabilities().EndUser
+	return r, r != nil
 }
 
 func (s *GatewayServer) tagRepo() (storage.TagRepository, bool) {
-	if s == nil || s.repo == nil {
-		return nil, false
-	}
-	r, ok := s.repo.(storage.TagRepository)
-	return r, ok && r != nil
+	r := s.capabilities().Tag
+	return r, r != nil
 }
 
 func (s *GatewayServer) modelAccessGroupRepo() (storage.ModelAccessGroupRepository, bool) {
-	if s == nil || s.repo == nil {
-		return nil, false
-	}
-	r, ok := s.repo.(storage.ModelAccessGroupRepository)
-	return r, ok && r != nil
+	r := s.capabilities().ModelAccessGroup
+	return r, r != nil
 }
 
 // --- End Users (/admin/v1/end-users) ---

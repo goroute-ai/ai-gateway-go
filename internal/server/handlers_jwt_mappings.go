@@ -13,15 +13,12 @@ import (
 )
 
 func (s *GatewayServer) jwtMappingRepo() (storage.JWTMappingRepository, bool) {
-	if s == nil || s.repo == nil {
-		return nil, false
-	}
-	r, ok := s.repo.(storage.JWTMappingRepository)
-	return r, ok && r != nil
+	r := s.capabilities().JWTMapping
+	return r, r != nil
 }
 
 func (s *GatewayServer) lookupJWTKeyMappingByID(ctx context.Context, mappingRepo storage.JWTMappingRepository, id string) (*domain.JWTKeyMapping, error) {
-	if getter, ok := s.repo.(storage.JWTMappingLookupRepository); ok && getter != nil {
+	if getter := s.capabilities().JWTMappingLookup; getter != nil {
 		return getter.GetJWTKeyMapping(ctx, id)
 	}
 	list, err := mappingRepo.ListJWTKeyMappings(ctx, "")

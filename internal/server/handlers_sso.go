@@ -62,9 +62,11 @@ func extractRawSessionToken(r *http.Request) string {
 	return ""
 }
 
+const masterAdminActorID = "master_admin"
+
 func (s *GatewayServer) resolveLogoutContext(ctx context.Context, r *http.Request, op *domain.OperatorContext) (providerID, idTokenHint string) {
 	if op != nil && op.SessionID != "" {
-		if sessRepo, ok := s.repo.(storage.OperatorSessionRepository); ok && sessRepo != nil {
+		if sessRepo := s.capabilities().OperatorSession; sessRepo != nil {
 			if sess, err := sessRepo.GetOperatorSession(ctx, op.SessionID); err == nil && sess != nil {
 				providerID = strings.TrimSpace(sess.ProviderID)
 				if s.sessionMgr != nil {
@@ -145,7 +147,7 @@ func (s *GatewayServer) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 		resp["csrf_token"] = op.CSRFToken
 	}
 
-	if ul, ok := s.repo.(storage.UserLookupRepository); ok && ul != nil && op.ActorID != "" && op.ActorID != "master_admin" {
+	if ul := s.capabilities().UserLookup; ul != nil && op.ActorID != "" && op.ActorID != masterAdminActorID {
 		if user, err := ul.GetUser(r.Context(), op.ActorID); err == nil && user != nil {
 			resp["user"] = user
 		}
@@ -683,6 +685,48 @@ func (s *GatewayServer) handleAuthSSOCallback(w http.ResponseWriter, r *http.Req
 	writeJSON(w, http.StatusOK, resp)
 }
 
+func (s *GatewayServer) lookupSSOUserByClaims(ctx context.Context, orgID string, claims *auth.SSOIDTokenClaims, singleTrustedIssuer bool) (*domain.User, error) {
+	if oidcRepo := s.capabilities().OIDCUser; oidcRepo != nil {
+		user, err := oidcRepo.GetUserByOIDCIdentity(ctx, orgID, claims.Issuer, claims.Subject)
+		if errors.Is(err, storage.ErrNotFound) && singleTrustedIssuer {
+			user, err = oidcRepo.GetUserByOIDCIdentity(ctx, orgID, "", claims.Subject)
+		}
+		if errors.Is(err, storage.ErrConflict) {
+			return nil, &domain.GatewayError{
+				StatusCode: http.StatusConflict,
+				Type:       domain.ErrorTypeInvalidRequest,
+				Code:       "ambiguous_oidc_identity",
+				Message:    "Multiple OIDC users share this subject without a bound issuer; contact an administrator to bind oidc_issuer",
+			}
+		}
+		if err != nil && !errors.Is(err, storage.ErrNotFound) {
+			return nil, &domain.GatewayError{
+				StatusCode: http.StatusServiceUnavailable,
+				Type:       domain.ErrorTypeServer,
+				Code:       "user_lookup_unavailable",
+				Message:    "Unable to resolve SSO user identity",
+				Retryable:  true,
+			}
+		}
+		return user, nil
+	}
+	u, lookupErr := s.repo.GetUserByOIDCSubject(ctx, claims.Subject)
+	if lookupErr != nil && !errors.Is(lookupErr, storage.ErrNotFound) {
+		return nil, &domain.GatewayError{
+			StatusCode: http.StatusServiceUnavailable,
+			Type:       domain.ErrorTypeServer,
+			Code:       "user_lookup_unavailable",
+			Message:    "Unable to resolve SSO user identity",
+			Retryable:  true,
+		}
+	}
+	if lookupErr == nil && u != nil && u.OrgID == orgID &&
+		(u.OIDCIssuer == claims.Issuer || (u.OIDCIssuer == "" && singleTrustedIssuer)) {
+		return u, nil
+	}
+	return nil, nil
+}
+
 func (s *GatewayServer) resolveOrProvisionSSOUser(ctx context.Context, p *auth.SSOProvider, claims *auth.SSOIDTokenClaims) (*domain.User, error) {
 	if s.repo == nil {
 		return nil, &domain.GatewayError{
@@ -720,44 +764,9 @@ func (s *GatewayServer) resolveOrProvisionSSOUser(ctx context.Context, p *auth.S
 	singleTrustedIssuer := s.ssoMgr != nil && len(s.ssoMgr.ListProviders()) == 1 &&
 		(s.authResolver == nil || s.authResolver.SingleJWTIssuer())
 
-	var user *domain.User
-	if oidcRepo, ok := s.repo.(storage.OIDCUserRepository); ok && oidcRepo != nil {
-		user, err = oidcRepo.GetUserByOIDCIdentity(ctx, orgID, claims.Issuer, claims.Subject)
-		if errors.Is(err, storage.ErrNotFound) && singleTrustedIssuer {
-			user, err = oidcRepo.GetUserByOIDCIdentity(ctx, orgID, "", claims.Subject)
-		}
-		if errors.Is(err, storage.ErrConflict) {
-			return nil, &domain.GatewayError{
-				StatusCode: http.StatusConflict,
-				Type:       domain.ErrorTypeInvalidRequest,
-				Code:       "ambiguous_oidc_identity",
-				Message:    "Multiple OIDC users share this subject without a bound issuer; contact an administrator to bind oidc_issuer",
-			}
-		}
-		if err != nil && !errors.Is(err, storage.ErrNotFound) {
-			return nil, &domain.GatewayError{
-				StatusCode: http.StatusServiceUnavailable,
-				Type:       domain.ErrorTypeServer,
-				Code:       "user_lookup_unavailable",
-				Message:    "Unable to resolve SSO user identity",
-				Retryable:  true,
-			}
-		}
-	} else {
-		u, lookupErr := s.repo.GetUserByOIDCSubject(ctx, claims.Subject)
-		if lookupErr != nil && !errors.Is(lookupErr, storage.ErrNotFound) {
-			return nil, &domain.GatewayError{
-				StatusCode: http.StatusServiceUnavailable,
-				Type:       domain.ErrorTypeServer,
-				Code:       "user_lookup_unavailable",
-				Message:    "Unable to resolve SSO user identity",
-				Retryable:  true,
-			}
-		}
-		if lookupErr == nil && u != nil && u.OrgID == orgID &&
-			(u.OIDCIssuer == claims.Issuer || (u.OIDCIssuer == "" && singleTrustedIssuer)) {
-			user = u
-		}
+	user, lookupErr := s.lookupSSOUserByClaims(ctx, orgID, claims, singleTrustedIssuer)
+	if lookupErr != nil {
+		return nil, lookupErr
 	}
 
 	mappedRole := auth.ResolveMappedRole(
@@ -848,7 +857,7 @@ func (s *GatewayServer) resolveOrProvisionSSOUser(ctx context.Context, p *auth.S
 			SCIMActive:        true,
 		}
 
-		if oidcRepo, ok := s.repo.(storage.OIDCUserRepository); ok && oidcRepo != nil {
+		if oidcRepo := s.capabilities().OIDCUser; oidcRepo != nil {
 			createdUser, _, jitErr := oidcRepo.GetOrCreateUserByOIDCSubject(ctx, jitUser)
 			if jitErr != nil {
 				if errors.Is(jitErr, storage.ErrConflict) {
@@ -1161,7 +1170,7 @@ func (s *GatewayServer) handleAuthCLIComplete(w http.ResponseWriter, r *http.Req
 	}
 
 	userID := ""
-	if op.ActorID != "" && op.ActorID != "master_admin" {
+	if op.ActorID != "" && op.ActorID != masterAdminActorID {
 		if u, err := s.lookupUserByID(r.Context(), op.ActorID); err == nil && u != nil && u.OrgID == orgID {
 			userID = u.ID
 		}

@@ -26,27 +26,18 @@ func normalizeQuotaScopeType(raw domain.QuotaScopeType) domain.QuotaScopeType {
 }
 
 func (s *GatewayServer) quotaPolicyRepo() (storage.QuotaPolicyRepository, bool) {
-	if s == nil || s.repo == nil {
-		return nil, false
-	}
-	qRepo, ok := s.repo.(storage.QuotaPolicyRepository)
-	return qRepo, ok && qRepo != nil
+	qRepo := s.capabilities().QuotaPolicy
+	return qRepo, qRepo != nil
 }
 
 func (s *GatewayServer) budgetWindowRepo() (storage.BudgetWindowRepository, bool) {
-	if s == nil || s.repo == nil {
-		return nil, false
-	}
-	bwRepo, ok := s.repo.(storage.BudgetWindowRepository)
-	return bwRepo, ok && bwRepo != nil
+	bwRepo := s.capabilities().BudgetWindow
+	return bwRepo, bwRepo != nil
 }
 
 func (s *GatewayServer) tempBudgetRepo() (storage.TempBudgetRepository, bool) {
-	if s == nil || s.repo == nil {
-		return nil, false
-	}
-	tbRepo, ok := s.repo.(storage.TempBudgetRepository)
-	return tbRepo, ok && tbRepo != nil
+	tbRepo := s.capabilities().TempBudget
+	return tbRepo, tbRepo != nil
 }
 
 // handleAdminUpsertQuotaPolicy handles `PUT /admin/v1/quotas`.

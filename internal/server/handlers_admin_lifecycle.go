@@ -45,7 +45,7 @@ func (s *GatewayServer) lookupUserByID(ctx context.Context, userID string) (*dom
 	if s == nil || s.repo == nil {
 		return nil, storage.ErrNotFound
 	}
-	if ul, ok := s.repo.(storage.UserLookupRepository); ok {
+	if ul := s.capabilities().UserLookup; ul != nil {
 		return ul.GetUser(ctx, userID)
 	}
 	users, err := s.repo.ListUsers(ctx, "")
@@ -555,7 +555,7 @@ func (s *GatewayServer) handleAdminDeleteTeam(w http.ResponseWriter, r *http.Req
 		}
 	}
 
-	if ptuRepo, ok := s.repo.(storage.PTUShareRepository); ok && ptuRepo != nil {
+	if ptuRepo := s.capabilities().PTUShare; ptuRepo != nil {
 		hasPTU, err := ptuRepo.HasTeamPTUShares(r.Context(), teamID)
 		if err != nil {
 			httpx.WriteHTTPError(w, err)

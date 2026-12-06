@@ -13,11 +13,8 @@ import (
 )
 
 func (s *GatewayServer) ptuRepo() (storage.PTUShareRepository, bool) {
-	if s == nil || s.repo == nil {
-		return nil, false
-	}
-	r, ok := s.repo.(storage.PTUShareRepository)
-	return r, ok && r != nil
+	r := s.capabilities().PTUShare
+	return r, r != nil
 }
 
 func (s *GatewayServer) resolveDeploymentAndOrg(ctx context.Context, depID string) (*domain.Deployment, string, error) {
