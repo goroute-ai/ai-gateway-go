@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -30,20 +31,30 @@ import (
 // RouterService orchestrates A2A protocol message routing, state machine validation,
 // durable event sequencing, and push notification outbox management.
 type RouterService struct {
-	repo            storage.Repository
-	vault           *auth.Vault
-	rbac            *auth.RBACEngine
-	netPolicy       *network.Policy
-	httpClient      *http.Client
-	streamClient    *http.Client
-	redisFabric     *storage.RedisFabric
-	signer          *GatewayCardSigner
-	verifier        *UpstreamCardVerifier
-	guardrails      *guardrails.Engine
-	pipeline        *guardrails.Pipeline
-	instruments     *observability.Instruments
-	streamDefaults  StreamOptions
-	maxTaskLifespan time.Duration
+	repo                   storage.Repository
+	vault                  *auth.Vault
+	rbac                   *auth.RBACEngine
+	netPolicy              *network.Policy
+	httpClient             *http.Client
+	streamClient           *http.Client
+	redisFabric            *storage.RedisFabric
+	signer                 *GatewayCardSigner
+	verifier               *UpstreamCardVerifier
+	guardrails             *guardrails.Engine
+	pipeline               *guardrails.Pipeline
+	instruments            *observability.Instruments
+	streamDefaults         StreamOptions
+	maxTaskLifespan        time.Duration
+	taskStatePersistErrors atomic.Int64
+}
+
+// TaskStatePersistErrors returns the total number of failed task-state
+// persistence attempts recorded on streaming error paths.
+func (s *RouterService) TaskStatePersistErrors() int64 {
+	if s == nil {
+		return 0
+	}
+	return s.taskStatePersistErrors.Load()
 }
 
 // SetInstruments attaches OpenTelemetry metric instruments to the A2A RouterService.

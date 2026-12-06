@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -17,7 +18,9 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/a2a/pb"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/guardrails"
+	"github.com/goroute-ai/ai-gateway-go/internal/logger"
 	"github.com/goroute-ai/ai-gateway-go/internal/observability"
+	"github.com/goroute-ai/ai-gateway-go/internal/redaction"
 	"google.golang.org/protobuf/encoding/protojson"
 )
 
@@ -29,14 +32,40 @@ const (
 
 // Default and hard-cap A2A streaming bounds.
 const (
-	defaultA2AStreamIdleTimeout = 120 * time.Second
-	defaultA2AStreamMaxDuration = 15 * time.Minute
-	maxA2AStreamFrameBytes      = 1 * 1024 * 1024  // 1 MiB per SSE frame
-	maxA2AStreamTotalBytes      = 10 * 1024 * 1024 // 10 MiB total payload
-	maxA2AStreamFrames          = 10_000
-	streamGuardrailsIncremental = "incremental"
-	streamGuardrailsBuffered    = "buffered"
+	defaultA2AStreamIdleTimeout   = 120 * time.Second
+	defaultA2AStreamMaxDuration   = 15 * time.Minute
+	maxA2AStreamFrameBytes        = 1 * 1024 * 1024  // 1 MiB per SSE frame
+	maxA2AStreamTotalBytes        = 10 * 1024 * 1024 // 10 MiB total payload
+	maxA2AStreamFrames            = 10_000
+	streamGuardrailsIncremental   = "incremental"
+	streamGuardrailsBuffered      = "buffered"
+	failedTaskStatePersistTimeout = 5 * time.Second
 )
+
+func (s *RouterService) persistFailedTaskState(parentCtx context.Context, task *domain.A2ATask, costDeltaMicros int64, cause string) {
+	if s == nil || task == nil {
+		return
+	}
+	task.State = domain.A2ATaskStateFailed
+	task.UpdatedAt = time.Now().UTC()
+	if s.repo == nil {
+		return
+	}
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(parentCtx), failedTaskStatePersistTimeout)
+	defer cancel()
+	if err := s.repo.UpdateA2ATaskState(persistCtx, task.ID, task.State, task.OutputMessageJSON, costDeltaMicros); err != nil {
+		s.taskStatePersistErrors.Add(1)
+		logger.ErrorContext(persistCtx, "failed to persist A2A task failed state",
+			slog.String("component", "a2a"),
+			slog.String("task_id", task.ID),
+			slog.String("cause", cause),
+			slog.String("error", redaction.Error(err)),
+		)
+	}
+}
 
 // StreamOptions configures upstream A2A SSE streaming behavior.
 type StreamOptions struct {
@@ -253,10 +282,8 @@ func (s *RouterService) SendStreamingMessage(
 		}
 	}
 
-	emitFailedAndPersist := func(reason string) {
-		st.task.State = domain.A2ATaskStateFailed
-		st.task.UpdatedAt = time.Now().UTC()
-		_ = s.repo.UpdateA2ATaskState(context.Background(), st.task.ID, st.task.State, st.task.OutputMessageJSON, st.costDeltaMicros)
+	emitFailedAndPersist := func(reason, cause string) {
+		s.persistFailedTaskState(ctx, st.task, st.costDeltaMicros, cause)
 		if emittedAny && emit != nil {
 			ctxID := ""
 			if req.Message != nil {
@@ -287,7 +314,7 @@ func (s *RouterService) SendStreamingMessage(
 		var sgErr error
 		streamGuard, sgErr = s.newA2AStreamGuardrailSession(streamCtx, st.prc, st.orgID)
 		if sgErr != nil {
-			emitFailedAndPersist(sgErr.Error())
+			emitFailedAndPersist(sgErr.Error(), "guardrail_session_init")
 			return StreamModeUpstream, sgErr
 		}
 	}
@@ -333,12 +360,10 @@ func (s *RouterService) SendStreamingMessage(
 	})
 	if streamErr != nil {
 		if ctx.Err() != nil {
-			st.task.State = domain.A2ATaskStateFailed
-			st.task.UpdatedAt = time.Now().UTC()
-			_ = s.repo.UpdateA2ATaskState(context.Background(), st.task.ID, st.task.State, st.task.OutputMessageJSON, st.costDeltaMicros)
+			s.persistFailedTaskState(ctx, st.task, st.costDeltaMicros, "caller_canceled")
 			return StreamModeUpstream, ctx.Err()
 		}
-		emitFailedAndPersist(streamErr.Error())
+		emitFailedAndPersist(streamErr.Error(), "upstream_stream_error")
 		return StreamModeUpstream, streamErr
 	}
 
@@ -348,9 +373,7 @@ func (s *RouterService) SendStreamingMessage(
 			if streamGuard != nil {
 				shouldEmit, gErr := streamGuard.SanitizeFrame(streamCtx, frame)
 				if gErr != nil {
-					st.task.State = domain.A2ATaskStateFailed
-					st.task.UpdatedAt = time.Now().UTC()
-					_ = s.repo.UpdateA2ATaskState(context.Background(), st.task.ID, st.task.State, st.task.OutputMessageJSON, st.costDeltaMicros)
+					s.persistFailedTaskState(ctx, st.task, st.costDeltaMicros, "buffered_guardrail_sanitize")
 					return StreamModeUpstream, gErr
 				}
 				if !shouldEmit {
@@ -362,9 +385,7 @@ func (s *RouterService) SendStreamingMessage(
 		if streamGuard != nil {
 			tail, flushErr := streamGuard.Flush(streamCtx)
 			if flushErr != nil {
-				st.task.State = domain.A2ATaskStateFailed
-				st.task.UpdatedAt = time.Now().UTC()
-				_ = s.repo.UpdateA2ATaskState(context.Background(), st.task.ID, st.task.State, st.task.OutputMessageJSON, st.costDeltaMicros)
+				s.persistFailedTaskState(ctx, st.task, st.costDeltaMicros, "buffered_guardrail_flush")
 				return StreamModeUpstream, flushErr
 			}
 			if tail != "" {
@@ -385,7 +406,7 @@ func (s *RouterService) SendStreamingMessage(
 		if streamGuard != nil {
 			tail, flushErr := streamGuard.Flush(streamCtx)
 			if flushErr != nil {
-				emitFailedAndPersist(flushErr.Error())
+				emitFailedAndPersist(flushErr.Error(), "guardrail_flush_error")
 				return StreamModeUpstream, flushErr
 			}
 			if tail != "" {
