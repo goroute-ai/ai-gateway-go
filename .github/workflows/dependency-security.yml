@@ -66,52 +66,7 @@ jobs:
         run: docker build -f deployments/Dockerfile -t goroute/ai-gateway:dependency-scan .
 
       - name: Materialize non-expired Trivy exceptions
-        run: |
-          python3 - <<'PY'
-          import datetime
-          import pathlib
-          import re
-          import sys
-
-          path = pathlib.Path('.github/security-exceptions.yml')
-          if not path.exists():
-              pathlib.Path('.trivyignore').write_text('')
-              raise SystemExit(0)
-
-          entries = []
-          current = {}
-          for line in path.read_text().splitlines():
-              id_match = re.match(r'\s*-\s+id:\s*(\S+)', line)
-              if id_match:
-                  if current:
-                      entries.append(current)
-                  current = {'id': id_match.group(1)}
-                  continue
-              expires_match = re.match(r'\s+expires:\s*(\d{4}-\d{2}-\d{2})', line)
-              if expires_match and current:
-                  current['expires'] = expires_match.group(1)
-          if current:
-              entries.append(current)
-
-          today = datetime.date.today()
-          ignore = []
-          expired = []
-          for entry in entries:
-              expires = entry.get('expires')
-              if not expires:
-                  print(f"security exception {entry.get('id')} is missing expires", file=sys.stderr)
-                  raise SystemExit(1)
-              expiry = datetime.date.fromisoformat(expires)
-              if expiry < today:
-                  expired.append((entry.get('id'), expires))
-                  continue
-              ignore.append(entry['id'])
-          if expired:
-              for vuln_id, expires in expired:
-                  print(f"security exception {vuln_id} expired on {expires}", file=sys.stderr)
-              raise SystemExit(1)
-          pathlib.Path('.trivyignore').write_text('\n'.join(ignore) + ('\n' if ignore else ''))
-          PY
+        run: python3 scripts/materialize-trivyignore.py
 
       - name: Scan image for high and critical vulnerabilities
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
