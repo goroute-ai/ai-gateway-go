@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/go-chi/chi/v5"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
@@ -241,34 +240,61 @@ func TestCollectorSlidingWindowEvictsStaleLatencySpikes(t *testing.T) {
 	}
 }
 
-func TestTraceMiddlewareSetsLowCardinalityChiRouteAndTraceFlags(t *testing.T) {
-	recorder := tracetest.NewSpanRecorder()
-	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
-	t.Cleanup(func() { _ = tp.Shutdown(context.Background()) })
+func TestTraceMiddlewareSetsLowCardinalityRouteAndTraceFlags(t *testing.T) {
+	t.Run("custom route pattern extractor", func(t *testing.T) {
+		recorder := tracetest.NewSpanRecorder()
+		tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
+		t.Cleanup(func() { _ = tp.Shutdown(context.Background()) })
 
-	r := chi.NewRouter()
-	r.Use(TraceMiddlewareWithTracer(tp.Tracer("test")))
-	r.Get("/admin/v1/keys/{keyID}", func(w http.ResponseWriter, r *http.Request) {
-		tc := TraceFromContext(r.Context())
-		if len(tc.TraceID) != 32 {
-			t.Errorf("expected 32-char trace_id, got %q", tc.TraceID)
+		mw := TraceMiddlewareWithTracer(tp.Tracer("test"), WithRoutePatternFunc(func(*http.Request) string {
+			return "/admin/v1/keys/{keyID}"
+		}))
+		handler := mw(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			tc := TraceFromContext(r.Context())
+			if len(tc.TraceID) != 32 {
+				t.Errorf("expected 32-char trace_id, got %q", tc.TraceID)
+			}
+			w.WriteHeader(http.StatusOK)
+		}))
+
+		req := httptest.NewRequest(http.MethodGet, "/admin/v1/keys/vk-12345-secret-id", nil)
+		req.Header.Set("traceparent", "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+
+		if got := rec.Header().Get("X-Trace-Id"); got != "4bf92f3577b34da6a3ce929d0e0e4736" {
+			t.Fatalf("expected propagated X-Trace-Id, got %q", got)
 		}
-		w.WriteHeader(http.StatusOK)
+		spans := recorder.Ended()
+		if len(spans) != 1 {
+			t.Fatalf("expected 1 span, got %d", len(spans))
+		}
+		if spans[0].Name() != "HTTP GET /admin/v1/keys/{keyID}" {
+			t.Fatalf("expected low-cardinality route span name, got %q", spans[0].Name())
+		}
 	})
 
-	req := httptest.NewRequest(http.MethodGet, "/admin/v1/keys/vk-12345-secret-id", nil)
-	req.Header.Set("traceparent", "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
+	t.Run("default stdlib ServeMux r.Pattern fallback", func(t *testing.T) {
+		recorder := tracetest.NewSpanRecorder()
+		tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
+		t.Cleanup(func() { _ = tp.Shutdown(context.Background()) })
 
-	if got := rec.Header().Get("X-Trace-Id"); got != "4bf92f3577b34da6a3ce929d0e0e4736" {
-		t.Fatalf("expected propagated X-Trace-Id, got %q", got)
-	}
-	spans := recorder.Ended()
-	if len(spans) != 1 {
-		t.Fatalf("expected 1 span, got %d", len(spans))
-	}
-	if spans[0].Name() != "HTTP GET /admin/v1/keys/{keyID}" {
-		t.Fatalf("expected low-cardinality chi route span name, got %q", spans[0].Name())
-	}
+		mux := http.NewServeMux()
+		mux.HandleFunc("GET /admin/v1/keys/{keyID}", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		})
+		handler := TraceMiddlewareWithTracer(tp.Tracer("test"))(mux)
+
+		req := httptest.NewRequest(http.MethodGet, "/admin/v1/keys/vk-999", nil)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+
+		spans := recorder.Ended()
+		if len(spans) != 1 {
+			t.Fatalf("expected 1 span, got %d", len(spans))
+		}
+		if spans[0].Name() != "HTTP GET /admin/v1/keys/{keyID}" {
+			t.Fatalf("expected stdlib ServeMux pattern span name, got %q", spans[0].Name())
+		}
+	})
 }

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/goroute-ai/ai-gateway-go/internal/observability"
+	"github.com/goroute-ai/ai-gateway-go/internal/requestctx"
 )
 
 func TestScrubSecrets_ExpandedPatternsAndPII(t *testing.T) {
@@ -68,8 +68,12 @@ func TestHTTPMiddleware_SanitizesRequestIDAndNoDuplicates(t *testing.T) {
 	// Malicious CRLF in X-Request-Id must be rejected and replaced
 	req := httptest.NewRequest(http.MethodGet, "/v1/chat/completions", nil)
 	req.Header.Set("X-Request-Id", "bad\r\nid\ninjection")
-	tc := observability.ParseOrGenerateTrace(req)
-	req = req.WithContext(observability.WithTraceContext(req.Context(), tc))
+	tc := requestctx.TraceContext{
+		TraceID:     "0123456789abcdef0123456789abcdef",
+		SpanID:      "0123456789abcdef",
+		TraceParent: "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+	}
+	req = req.WithContext(requestctx.WithTraceContext(req.Context(), tc))
 
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)

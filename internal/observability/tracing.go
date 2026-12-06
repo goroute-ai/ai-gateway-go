@@ -12,7 +12,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/go-chi/chi/v5"
+	"github.com/goroute-ai/ai-gateway-go/internal/requestctx"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/propagation"
@@ -20,14 +20,8 @@ import (
 	"go.opentelemetry.io/otel/trace/noop"
 )
 
-type traceContextKey struct{}
-
 // TraceContext holds W3C Distributed Tracing identifiers (`traceparent`).
-type TraceContext struct {
-	TraceID     string `json:"trace_id"`
-	SpanID      string `json:"span_id"`
-	TraceParent string `json:"traceparent"`
-}
+type TraceContext = requestctx.TraceContext
 
 // Logger returns the globally registered *slog.Logger for the gateway.
 func Logger() *slog.Logger {
@@ -90,15 +84,12 @@ func ParseOrGenerateTrace(r *http.Request) TraceContext {
 
 // WithTraceContext attaches a TraceContext to ctx.
 func WithTraceContext(ctx context.Context, tc TraceContext) context.Context {
-	return context.WithValue(ctx, traceContextKey{}, tc)
+	return requestctx.WithTraceContext(ctx, tc)
 }
 
 // TraceFromContext retrieves the TraceContext from ctx.
 func TraceFromContext(ctx context.Context) TraceContext {
-	if val, ok := ctx.Value(traceContextKey{}).(TraceContext); ok {
-		return val
-	}
-	return TraceContext{}
+	return requestctx.TraceFromContext(ctx)
 }
 
 // TraceMiddleware injects W3C `traceparent` and `X-Trace-Id` headers on every request and response.
@@ -149,11 +140,33 @@ func (w *statusResponseWriter) Unwrap() http.ResponseWriter {
 	return w.ResponseWriter
 }
 
+type traceMiddlewareConfig struct {
+	routePatternFn func(*http.Request) string
+}
+
+// TraceMiddlewareOption configures optional behavior of TraceMiddlewareWithTracer.
+type TraceMiddlewareOption func(*traceMiddlewareConfig)
+
+// WithRoutePatternFunc configures a router-specific low-cardinality route pattern extractor
+// (such as chi.RouteContext(r.Context()).RoutePattern()). When omitted, TraceMiddlewareWithTracer
+// falls back to stdlib r.Pattern.
+func WithRoutePatternFunc(fn func(*http.Request) string) TraceMiddlewareOption {
+	return func(cfg *traceMiddlewareConfig) {
+		cfg.routePatternFn = fn
+	}
+}
+
 // TraceMiddlewareWithTracer returns HTTP middleware that extracts incoming W3C trace context,
 // starts an OpenTelemetry server span with low-cardinality http.route naming, and emits W3C response headers.
-func TraceMiddlewareWithTracer(tracer trace.Tracer) func(http.Handler) http.Handler {
+func TraceMiddlewareWithTracer(tracer trace.Tracer, opts ...TraceMiddlewareOption) func(http.Handler) http.Handler {
 	if tracer == nil {
 		tracer = noop.NewTracerProvider().Tracer("ai-gateway-go")
+	}
+	var cfg traceMiddlewareConfig
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
 	}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -166,12 +179,18 @@ func TraceMiddlewareWithTracer(tracer trace.Tracer) func(http.Handler) http.Hand
 				ResponseWriter: w,
 				statusCode:     http.StatusOK,
 			}
+			reqWithCtx := r
 			defer func() {
-				if rctx := chi.RouteContext(r.Context()); rctx != nil {
-					if pattern := strings.TrimSpace(rctx.RoutePattern()); pattern != "" {
-						span.SetName("HTTP " + r.Method + " " + pattern)
-						span.SetAttributes(attribute.String("http.route", pattern))
-					}
+				var pattern string
+				if cfg.routePatternFn != nil {
+					pattern = strings.TrimSpace(cfg.routePatternFn(reqWithCtx))
+				}
+				if pattern == "" {
+					pattern = strings.TrimSpace(strings.TrimPrefix(reqWithCtx.Pattern, r.Method+" "))
+				}
+				if pattern != "" {
+					span.SetName("HTTP " + r.Method + " " + pattern)
+					span.SetAttributes(attribute.String("http.route", pattern))
 				}
 				span.SetAttributes(attribute.Int("http.response.status_code", sw.statusCode))
 				if sw.statusCode >= http.StatusInternalServerError {
@@ -193,7 +212,8 @@ func TraceMiddlewareWithTracer(tracer trace.Tracer) func(http.Handler) http.Hand
 				sw.Header().Set("X-Request-Id", reqID)
 			}
 			ctx = WithTraceContext(ctx, tc)
-			next.ServeHTTP(sw, r.WithContext(ctx))
+			reqWithCtx = r.WithContext(ctx)
+			next.ServeHTTP(sw, reqWithCtx)
 		})
 	}
 }

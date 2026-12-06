@@ -10,10 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/goroute-ai/ai-gateway-go/internal/auth"
-	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/logger"
-	"github.com/goroute-ai/ai-gateway-go/internal/observability"
+	"github.com/goroute-ai/ai-gateway-go/internal/requestctx"
 )
 
 func TestLevelParsing(t *testing.T) {
@@ -86,14 +84,14 @@ func TestContextAttributeExtraction(t *testing.T) {
 
 	ctx := context.Background()
 	// Attach W3C Trace context
-	ctx = observability.WithTraceContext(ctx, observability.TraceContext{
+	ctx = requestctx.WithTraceContext(ctx, requestctx.TraceContext{
 		TraceID: "0123456789abcdef0123456789abcdef",
 		SpanID:  "0123456789abcdef",
 	})
 	// Attach Request ID
 	ctx = logger.WithRequestID(ctx, "req_test_12345")
 	// Attach Identity Context
-	ctx = auth.WithIdentity(ctx, &domain.IdentityContext{
+	ctx = logger.WithRequestIdentity(ctx, logger.RequestIdentity{
 		OrgID:        "org_enterprise_abc",
 		TeamID:       "team_finance_1",
 		VirtualKeyID: "vk_789",

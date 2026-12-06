@@ -67,6 +67,30 @@ func SetInferenceMeta(ctx context.Context, meta InferenceMeta) {
 	holder.mu.Unlock()
 }
 
+// WithRequestIdentity attaches RequestIdentity to ctx for structured log enrichment.
+// If ctx carries an unset mutable holder from HTTPMiddleware, it populates that holder in-place
+// so outer access logs also see the resolved identity; otherwise it returns a derived context
+// carrying id without mutating any previously populated parent holder.
+func WithRequestIdentity(ctx context.Context, id RequestIdentity) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if holder, ok := ctx.Value(requestIdentityKey{}).(*requestIdentityHolder); ok && holder != nil {
+		holder.mu.Lock()
+		if !holder.set {
+			holder.meta = id
+			holder.set = true
+			holder.mu.Unlock()
+			return ctx
+		}
+		holder.mu.Unlock()
+	}
+	return context.WithValue(ctx, requestIdentityKey{}, &requestIdentityHolder{
+		meta: id,
+		set:  true,
+	})
+}
+
 // SetRequestIdentity populates the mutable RequestIdentity holder attached to ctx by HTTPMiddleware
 // so completed HTTP access logs include tenant identity resolved by downstream auth middleware.
 func SetRequestIdentity(ctx context.Context, id RequestIdentity) {

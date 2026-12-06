@@ -1289,7 +1289,12 @@ func (s *GatewayServer) setupRoutes() {
 	))
 	r.Use(HostAllowlistMiddleware(s.cfg.Server.AllowedHosts))
 	r.Use(inboundCallerMiddleware(s.cfg.Security.Network.InboundCaller))
-	r.Use(observability.TraceMiddlewareWithTracer(s.tracer))
+	r.Use(observability.TraceMiddlewareWithTracer(s.tracer, observability.WithRoutePatternFunc(func(r *http.Request) string {
+		if rctx := chi.RouteContext(r.Context()); rctx != nil {
+			return rctx.RoutePattern()
+		}
+		return ""
+	})))
 	r.Use(logger.HTTPMiddleware(nil))
 	r.Use(SecurityHeadersMiddleware(s.cfg.Server.EnableHSTS))
 	r.Use(CORSMiddleware(s.cfg.Server.CORSAllowedOrigins, s.cfg.Server.CORSAllowCredentials))

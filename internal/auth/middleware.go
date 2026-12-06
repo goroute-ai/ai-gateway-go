@@ -8,6 +8,7 @@ import (
 
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/httpx"
+	"github.com/goroute-ai/ai-gateway-go/internal/logger"
 )
 
 const (
@@ -109,8 +110,18 @@ const (
 	selfServiceUserContextKey ctxKey = 3
 )
 
-// WithIdentity attaches IdentityContext to a context.Context.
+// WithIdentity attaches IdentityContext to a context.Context and propagates
+// tenant identity metadata to the structured logger context carrier.
 func WithIdentity(ctx context.Context, id *domain.IdentityContext) context.Context {
+	if id != nil {
+		ctx = logger.WithRequestIdentity(ctx, logger.RequestIdentity{
+			OrgID:        id.OrgID,
+			TeamID:       id.TeamID,
+			VirtualKeyID: id.VirtualKeyID,
+			KeyPrefix:    id.KeyPrefix,
+			UserID:       id.UserID,
+		})
+	}
 	return context.WithValue(ctx, identityContextKey, id)
 }
 
@@ -122,8 +133,16 @@ func IdentityFromContext(ctx context.Context) *domain.IdentityContext {
 	return nil
 }
 
-// WithOperator attaches OperatorContext to a context.Context.
+// WithOperator attaches OperatorContext to a context.Context and propagates
+// operator identity metadata to the structured logger context carrier.
 func WithOperator(ctx context.Context, op *domain.OperatorContext) context.Context {
+	if op != nil {
+		ctx = logger.WithRequestIdentity(ctx, logger.RequestIdentity{
+			OrgID:  op.OrgID,
+			TeamID: op.TeamID,
+			UserID: op.ActorID,
+		})
+	}
 	return context.WithValue(ctx, operatorContextKey, op)
 }
 

@@ -8,8 +8,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/goroute-ai/ai-gateway-go/internal/auth"
-	"github.com/goroute-ai/ai-gateway-go/internal/observability"
+	"github.com/goroute-ai/ai-gateway-go/internal/requestctx"
 )
 
 type requestIDContextKey struct{}
@@ -39,13 +38,7 @@ type Config struct {
 // WithSkipOTLP marks ctx so log records are emitted only to the primary stdout/stderr
 // handler and skipped by the OTLP log bridge.
 func WithSkipOTLP(ctx context.Context) context.Context {
-	return observability.WithSkipOTLPLog(ctx)
-}
-
-// NewFilterHandler wraps an OTLP slog.Handler with minimum severity gating and optional
-// deterministic sampling for sub-WARN records.
-func NewFilterHandler(next slog.Handler, minLevel slog.Level, sampleRatio float64) slog.Handler {
-	return observability.NewLogFilterHandler(next, minLevel, sampleRatio)
+	return requestctx.WithSkipOTLPLog(ctx)
 }
 
 // ContextHandler wraps an slog.Handler to automatically attach trace, request,
@@ -66,7 +59,7 @@ func (h *ContextHandler) Enabled(ctx context.Context, level slog.Level) bool {
 	if h.Handler != nil && h.Handler.Enabled(ctx, level) {
 		return true
 	}
-	if observability.SkipOTLPLogFromContext(ctx) {
+	if requestctx.SkipOTLPLogFromContext(ctx) {
 		return false
 	}
 	if otlp := h.resolveOTLPHandler(); otlp != nil {
@@ -99,7 +92,7 @@ func (h *ContextHandler) Handle(ctx context.Context, r slog.Record) error {
 		firstErr = h.Handler.Handle(ctx, primaryRec)
 	}
 
-	if !observability.SkipOTLPLogFromContext(ctx) {
+	if !requestctx.SkipOTLPLogFromContext(ctx) {
 		if otlp := h.resolveOTLPHandler(); otlp != nil && otlp.Enabled(ctx, primaryRec.Level) {
 			if err := h.emitOTLP(ctx, otlp, r, primaryRec.Message, extraAttrs); err != nil && firstErr == nil {
 				firstErr = err
@@ -167,7 +160,7 @@ func extractContextAttrs(ctx context.Context) []slog.Attr {
 		return nil
 	}
 	var extraAttrs []slog.Attr
-	tc := observability.TraceFromContext(ctx)
+	tc := requestctx.TraceFromContext(ctx)
 	if tc.TraceID != "" {
 		extraAttrs = append(extraAttrs, slog.String("trace_id", tc.TraceID))
 	}
@@ -181,28 +174,9 @@ func extractContextAttrs(ctx context.Context) []slog.Attr {
 }
 
 func appendIdentityAttrs(ctx context.Context, attrs []slog.Attr) []slog.Attr {
-	var id RequestIdentity
-	switch {
-	case auth.IdentityFromContext(ctx) != nil:
-		idCtx := auth.IdentityFromContext(ctx)
-		id = RequestIdentity{
-			OrgID:        idCtx.OrgID,
-			TeamID:       idCtx.TeamID,
-			VirtualKeyID: idCtx.VirtualKeyID,
-			KeyPrefix:    idCtx.KeyPrefix,
-			UserID:       idCtx.UserID,
-		}
-	case auth.OperatorFromContext(ctx) != nil:
-		op := auth.OperatorFromContext(ctx)
-		id = RequestIdentity{
-			OrgID:  op.OrgID,
-			TeamID: op.TeamID,
-			UserID: op.ActorID,
-		}
-	default:
-		if idMeta, ok := requestIdentityFromContext(ctx); ok {
-			id = idMeta
-		}
+	id, ok := requestIdentityFromContext(ctx)
+	if !ok {
+		return attrs
 	}
 	if id.OrgID != "" {
 		attrs = append(attrs, slog.String("org_id", id.OrgID))
@@ -313,6 +287,12 @@ func New(cfg Config) *slog.Logger {
 // NewWithOTLPHandler creates an isolated *slog.Logger that fans out scrubbed records to stdout and otlpHandler.
 func NewWithOTLPHandler(cfg Config, otlpHandler slog.Handler) *slog.Logger {
 	return newLogger(cfg, false, otlpHandler)
+}
+
+// NewWithOTLP creates an isolated *slog.Logger with an instance-scoped OTLP slog.Handler
+// (parallel-test safe alternative to SetOTLPHandler).
+func NewWithOTLP(cfg Config, otlp slog.Handler) *slog.Logger {
+	return NewWithOTLPHandler(cfg, otlp)
 }
 
 // NewWithHandler wraps an arbitrary caller-supplied slog.Handler with GoRoute's

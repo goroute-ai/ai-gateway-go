@@ -32,6 +32,7 @@ linters:
     - bidichk
     - asciicheck
     - nolintlint
+    - depguard
 
   exclusions:
     generated: lax
@@ -55,6 +56,66 @@ linters:
           - bodyclose
 
   settings:
+    depguard:
+      rules:
+        domain-leaf:
+          files:
+            - "**/internal/domain/*.go"
+            - "!**/*_test.go"
+          allow:
+            - $gostd
+          deny:
+            - pkg: "net/http"
+              desc: "internal/domain must stay transport-agnostic (use internal/httpx for HTTP writers)"
+        pure-leaves:
+          files:
+            - "**/internal/requestctx/*.go"
+            - "**/internal/redaction/*.go"
+            - "!**/*_test.go"
+          allow:
+            - $gostd
+        logger-boundaries:
+          files:
+            - "**/internal/logger/*.go"
+          deny:
+            - pkg: "github.com/goroute-ai/ai-gateway-go/internal/auth"
+              desc: "internal/logger must not import internal/auth"
+            - pkg: "github.com/goroute-ai/ai-gateway-go/internal/observability"
+              desc: "internal/logger must not import internal/observability (use internal/requestctx)"
+            - pkg: "github.com/goroute-ai/ai-gateway-go/internal/storage"
+              desc: "internal/logger must not import internal/storage"
+            - pkg: "github.com/goroute-ai/ai-gateway-go/internal/server"
+              desc: "internal/logger must not import internal/server"
+            - pkg: "github.com/goroute-ai/ai-gateway-go/internal/config"
+              desc: "internal/logger must not import internal/config"
+        validation-boundaries:
+          files:
+            - "**/internal/validation/*.go"
+          deny:
+            - pkg: "github.com/goroute-ai/ai-gateway-go/internal/auth"
+              desc: "internal/validation must not import internal/auth (use internal/domain.IsSmartAlias)"
+        config-inversions:
+          files:
+            - "**/internal/security/network/*.go"
+            - "**/internal/adapter/**/*.go"
+            - "**/internal/adapter/*.go"
+            - "**/internal/modelcatalog/*.go"
+            - "**/internal/storage/*.go"
+          deny:
+            - pkg: "github.com/goroute-ai/ai-gateway-go/internal/config"
+              desc: "lower-layer package must not import internal/config"
+        observability-boundaries:
+          files:
+            - "**/internal/observability/*.go"
+          deny:
+            - pkg: "github.com/go-chi/chi"
+              desc: "internal/observability must not import go-chi/chi (use WithRoutePatternFunc)"
+        server-boundaries:
+          files:
+            - "**/internal/server/*.go"
+          deny:
+            - pkg: "github.com/jackc/pgx"
+              desc: "internal/server must not import jackc/pgx directly (use internal/storage)"
     errcheck:
       check-type-assertions: false
     nolintlint:

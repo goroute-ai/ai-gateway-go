@@ -9,9 +9,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-
-	"github.com/goroute-ai/ai-gateway-go/internal/auth"
-	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 )
 
 type captureSlogHandler struct {
@@ -151,9 +148,9 @@ func TestOTLPFilterBlocksDebugAndHealthProbesAndSamplesInfoOnly(t *testing.T) {
 func TestContextHandlerPreservesGroupsOnOTLPAndEnrichesUserID(t *testing.T) {
 	var buf bytes.Buffer
 	otlpCap := &captureSlogHandler{}
-	l := NewWithOTLPHandler(Config{Level: "info", Format: "json", Output: &buf}, otlpCap)
+	l := NewWithOTLP(Config{Level: "info", Format: "json", Output: &buf}, otlpCap)
 
-	ctx := auth.WithIdentity(context.Background(), &domain.IdentityContext{
+	ctx := WithRequestIdentity(context.Background(), RequestIdentity{
 		OrgID:        "org_u",
 		TeamID:       "team_u",
 		VirtualKeyID: "vk_u",
@@ -177,11 +174,11 @@ func TestContextHandlerPreservesGroupsOnOTLPAndEnrichesUserID(t *testing.T) {
 		t.Fatalf("expected grouped secret scrubbed on OTLP record, got %q", groupVal[0].Value.String())
 	}
 
-	// Verify OperatorContext.ActorID populates user_id as well.
-	opCtx := auth.WithOperator(context.Background(), &domain.OperatorContext{
-		OrgID:   "org_ops",
-		TeamID:  "team_ops",
-		ActorID: "op_actor_7",
+	// Verify operator identity populates user_id as well without mutating parent context.
+	opCtx := WithRequestIdentity(context.Background(), RequestIdentity{
+		OrgID:  "org_ops",
+		TeamID: "team_ops",
+		UserID: "op_actor_7",
 	})
 	l.InfoContext(opCtx, "operator action")
 	opRec := otlpCap.records[1]
