@@ -12,6 +12,7 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/a2a/pb"
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
+	"github.com/goroute-ai/ai-gateway-go/internal/httpx"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 )
 
@@ -52,7 +53,7 @@ func (b *OpenAIBridge) HandleChatCompletion(
 	// 1. RBAC check for the requested A2A agent
 	if b.rbac != nil {
 		if err := b.rbac.AuthorizeA2AAgent(idCtx, agentSlug); err != nil {
-			domain.WriteHTTPError(w, err)
+			httpx.WriteHTTPError(w, err)
 			return
 		}
 	}
@@ -62,7 +63,7 @@ func (b *OpenAIBridge) HandleChatCompletion(
 	// 2. Build A2A message from conversation history
 	pbMsg, err := b.buildA2AMessage(chatReq, contextID, taskID)
 	if err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "invalid_messages",
@@ -80,7 +81,7 @@ func (b *OpenAIBridge) HandleChatCompletion(
 	if err != nil {
 		var gwErr *domain.GatewayError
 		if errors.As(err, &gwErr) {
-			domain.WriteHTTPError(w, gwErr)
+			httpx.WriteHTTPError(w, gwErr)
 			return
 		}
 		var a2aErr *A2AError
@@ -94,7 +95,7 @@ func (b *OpenAIBridge) HandleChatCompletion(
 			case CodeInvalidTaskPayload, CodeTaskStateTransitionInvalid:
 				statusCode = http.StatusBadRequest
 			}
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: statusCode,
 				Type:       domain.ErrorTypeServer,
 				Code:       fmt.Sprintf("a2a_error_%d", a2aErr.Code),
@@ -102,7 +103,7 @@ func (b *OpenAIBridge) HandleChatCompletion(
 			})
 			return
 		}
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadGateway,
 			Type:       domain.ErrorTypeServer,
 			Code:       "a2a_dispatch_error",
@@ -115,7 +116,7 @@ func (b *OpenAIBridge) HandleChatCompletion(
 	if chatReq.Stream {
 		flusher, ok := w.(http.Flusher)
 		if !ok {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusInternalServerError,
 				Type:       domain.ErrorTypeServer,
 				Code:       "streaming_unsupported",
@@ -253,7 +254,7 @@ func (b *OpenAIBridge) handleSync(
 	taskID string,
 ) {
 	if resp == nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadGateway,
 			Type:       domain.ErrorTypeServer,
 			Code:       "a2a_empty_response",
@@ -286,7 +287,7 @@ func (b *OpenAIBridge) handleSync(
 				taskState = "auth_required"
 				content = extractTaskContent(task)
 			case pb.TaskState_TASK_STATE_FAILED, pb.TaskState_TASK_STATE_CANCELED, pb.TaskState_TASK_STATE_REJECTED:
-				domain.WriteHTTPError(w, &domain.GatewayError{
+				httpx.WriteHTTPError(w, &domain.GatewayError{
 					StatusCode: http.StatusBadGateway,
 					Type:       domain.ErrorTypeServer,
 					Code:       "a2a_task_failed",

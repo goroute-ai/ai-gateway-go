@@ -34,6 +34,7 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/finops"
 	"github.com/goroute-ai/ai-gateway-go/internal/guardrails"
 	"github.com/goroute-ai/ai-gateway-go/internal/health"
+	"github.com/goroute-ai/ai-gateway-go/internal/httpx"
 	"github.com/goroute-ai/ai-gateway-go/internal/logger"
 	"github.com/goroute-ai/ai-gateway-go/internal/mcp"
 	"github.com/goroute-ai/ai-gateway-go/internal/mcp/spec"
@@ -1783,7 +1784,7 @@ func (s *GatewayServer) persistSpendEvent(w http.ResponseWriter, r *http.Request
 	}
 	ev = s.enrichSpendEvent(r.Context(), ev)
 	if err := s.spendWorker.Record(r.Context(), ev); err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusServiceUnavailable, Type: domain.ErrorTypeServer, Code: "spend_persistence_unavailable", Message: "unable to persist request accounting"})
+		httpx.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusServiceUnavailable, Type: domain.ErrorTypeServer, Code: "spend_persistence_unavailable", Message: "unable to persist request accounting"})
 		return false
 	}
 	return true
@@ -2267,7 +2268,7 @@ func inboundCallerMiddleware(cfg config.InboundCallerConfig) func(http.Handler) 
 			ip := extractRemoteIP(r.RemoteAddr)
 			if len(allowedNets) > 0 {
 				if !ipInNets(ip, allowedNets) {
-					domain.WriteHTTPError(w, &domain.GatewayError{
+					httpx.WriteHTTPError(w, &domain.GatewayError{
 						StatusCode: http.StatusForbidden,
 						Type:       domain.ErrorTypePermission,
 						Code:       "caller_ip_not_allowed",
@@ -2279,7 +2280,7 @@ func inboundCallerMiddleware(cfg config.InboundCallerConfig) func(http.Handler) 
 				return
 			}
 			if !cfg.ExposeOnPublicInternet && strings.TrimSpace(r.RemoteAddr) != "" && !isNonPublicIP(ip) {
-				domain.WriteHTTPError(w, &domain.GatewayError{
+				httpx.WriteHTTPError(w, &domain.GatewayError{
 					StatusCode: http.StatusForbidden,
 					Type:       domain.ErrorTypePermission,
 					Code:       "public_internet_disabled",

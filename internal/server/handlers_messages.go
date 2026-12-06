@@ -15,6 +15,7 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/finops"
 	"github.com/goroute-ai/ai-gateway-go/internal/guardrails"
+	"github.com/goroute-ai/ai-gateway-go/internal/httpx"
 	"github.com/goroute-ai/ai-gateway-go/internal/logger"
 	"github.com/goroute-ai/ai-gateway-go/internal/observability"
 	"github.com/goroute-ai/ai-gateway-go/internal/ratelimit"
@@ -59,7 +60,7 @@ func (s *GatewayServer) handleAnthropicMessages(w http.ResponseWriter, r *http.R
 
 	idCtx := auth.IdentityFromContext(r.Context())
 	if idCtx == nil {
-		domain.WriteAnthropicHTTPError(w, &domain.GatewayError{
+		httpx.WriteAnthropicHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusUnauthorized,
 			Type:       domain.ErrorTypeAuthentication,
 			Code:       "unauthenticated",
@@ -70,13 +71,13 @@ func (s *GatewayServer) handleAnthropicMessages(w http.ResponseWriter, r *http.R
 
 	var payload anthropicMessagesPayload
 	if gwErr := decodeBoundedJSON(w, r, maxChatCompletionBodyBytes, &payload, "Failed to parse Anthropic Messages request"); gwErr != nil {
-		domain.WriteAnthropicHTTPError(w, gwErr)
+		httpx.WriteAnthropicHTTPError(w, gwErr)
 		return
 	}
 
 	payload.Model = strings.TrimSpace(payload.Model)
 	if payload.Model == "" {
-		domain.WriteAnthropicHTTPError(w, &domain.GatewayError{
+		httpx.WriteAnthropicHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_model",
@@ -86,7 +87,7 @@ func (s *GatewayServer) handleAnthropicMessages(w http.ResponseWriter, r *http.R
 	}
 
 	if len(payload.Messages) == 0 {
-		domain.WriteAnthropicHTTPError(w, &domain.GatewayError{
+		httpx.WriteAnthropicHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_messages",
@@ -98,7 +99,7 @@ func (s *GatewayServer) handleAnthropicMessages(w http.ResponseWriter, r *http.R
 	// 1. RBAC Model Allowlist + Custom Authorizer Check
 	if err := s.authorizeInferenceModel(r.Context(), idCtx, payload.Model, r.Method, r.URL.Path); err != nil {
 		s.collector.Record(observability.RequestObservation{StatusCode: http.StatusForbidden})
-		domain.WriteAnthropicHTTPError(w, err)
+		httpx.WriteAnthropicHTTPError(w, err)
 		return
 	}
 
@@ -117,7 +118,7 @@ func (s *GatewayServer) handleAnthropicMessages(w http.ResponseWriter, r *http.R
 	}
 	if gwErr := s.applyChatRoutingHints(r, idCtx, &chatReq); gwErr != nil {
 		s.collector.Record(admissionFailureObservation(gwErr))
-		domain.WriteAnthropicHTTPError(w, gwErr)
+		httpx.WriteAnthropicHTTPError(w, gwErr)
 		return
 	}
 
@@ -153,7 +154,7 @@ func (s *GatewayServer) handleAnthropicMessages(w http.ResponseWriter, r *http.R
 	}
 	prc, _, err := s.evaluateChatInputGuardrails(r.Context(), w, r, idCtx, &chatReq, "messages")
 	if err != nil {
-		domain.WriteAnthropicHTTPError(w, err)
+		httpx.WriteAnthropicHTTPError(w, err)
 		return
 	}
 
@@ -166,7 +167,7 @@ func (s *GatewayServer) handleAnthropicMessages(w http.ResponseWriter, r *http.R
 	chatReq.Metadata = payload.Metadata
 	qCtx, _, qErr := withRequestQuotaState(r.Context(), r, idCtx, msgUser, payload.Metadata, chatReq.GoRouteExtensions)
 	if qErr != nil {
-		domain.WriteAnthropicHTTPError(w, qErr)
+		httpx.WriteAnthropicHTTPError(w, qErr)
 		return
 	}
 	r = r.WithContext(qCtx)
@@ -174,7 +175,7 @@ func (s *GatewayServer) handleAnthropicMessages(w http.ResponseWriter, r *http.R
 	budgetInputTokens := estTokens
 	if s.requestHasBudget(r.Context(), idCtx, chatReq.Model) {
 		if encoded, encodeErr := json.Marshal(chatReq); encodeErr != nil {
-			domain.WriteAnthropicHTTPError(w, &domain.GatewayError{StatusCode: http.StatusServiceUnavailable, Type: domain.ErrorTypeBudgetExceeded, Code: "budget_estimate_unavailable", Message: "A safe upper-bound cost could not be calculated before dispatch"})
+			httpx.WriteAnthropicHTTPError(w, &domain.GatewayError{StatusCode: http.StatusServiceUnavailable, Type: domain.ErrorTypeBudgetExceeded, Code: errCodeBudgetEstimateUnavailable, Message: errMsgBudgetEstimateUnavailable})
 			return
 		} else if len(encoded) > budgetInputTokens {
 			budgetInputTokens = len(encoded)
@@ -184,7 +185,7 @@ func (s *GatewayServer) handleAnthropicMessages(w http.ResponseWriter, r *http.R
 	acq, err := s.acquireQuotaWithBudgetPolicy(r.Context(), idCtx, chatReq.Model, estTokens, budgetInputTokens, payload.MaxTokens, reqID)
 	if err != nil {
 		s.collector.Record(admissionFailureObservation(err))
-		domain.WriteAnthropicHTTPError(w, err)
+		httpx.WriteAnthropicHTTPError(w, err)
 		return
 	}
 	if acq.FallbackApplied && acq.EffectiveModel != "" {
@@ -226,7 +227,7 @@ func (s *GatewayServer) handleAnthropicMessages(w http.ResponseWriter, r *http.R
 			if sanitizeErr != nil {
 				quotaSettlement.actualTokensReconciled = true
 				releaseQuota(0, -2)
-				domain.WriteAnthropicHTTPError(w, sanitizeErr)
+				httpx.WriteAnthropicHTTPError(w, sanitizeErr)
 				return
 			}
 			quotaSettlement.actualTokensReconciled = true
@@ -285,7 +286,7 @@ func (s *GatewayServer) handleAnthropicMessages(w http.ResponseWriter, r *http.R
 	if err != nil {
 		s.collector.Record(observability.RequestObservation{StatusCode: http.StatusBadGateway})
 		s.emitRoutingTelemetryAndDebugHeaders(w, r, meta)
-		domain.WriteAnthropicHTTPError(w, err)
+		httpx.WriteAnthropicHTTPError(w, err)
 		return
 	}
 
@@ -294,7 +295,7 @@ func (s *GatewayServer) handleAnthropicMessages(w http.ResponseWriter, r *http.R
 		quotaSettlement.actualTokensReconciled = true
 		releaseQuota(0, -2)
 		if sanitizeErr != nil {
-			domain.WriteAnthropicHTTPError(w, sanitizeErr)
+			httpx.WriteAnthropicHTTPError(w, sanitizeErr)
 			return
 		}
 		s.collector.Record(observability.RequestObservation{
@@ -346,7 +347,7 @@ func (s *GatewayServer) handleAnthropicMessages(w http.ResponseWriter, r *http.R
 		releaseQuota(resp.Usage.TotalTokens+extraAttempts.totalTokens, -2)
 	}
 	if _, sanitizeErr := s.evaluateChatOutputGuardrails(r.Context(), w, prc, resp, "messages"); sanitizeErr != nil {
-		domain.WriteAnthropicHTTPError(w, sanitizeErr)
+		httpx.WriteAnthropicHTTPError(w, sanitizeErr)
 		return
 	}
 
@@ -411,7 +412,7 @@ func (s *GatewayServer) handleAnthropicMessages(w http.ResponseWriter, r *http.R
 		return
 	}
 	if err := s.persistAdditionalBillableAttempts(r.Context(), idCtx, reqID, traceID, r.URL.Path, domain.ModalityChat, payload.Model, false, extraAttempts); err != nil {
-		domain.WriteAnthropicHTTPError(w, &domain.GatewayError{StatusCode: http.StatusServiceUnavailable, Type: domain.ErrorTypeServer, Code: errCodeSpendPersistenceUnavailable, Message: errMsgSpendPersistenceUnavailable})
+		httpx.WriteAnthropicHTTPError(w, &domain.GatewayError{StatusCode: http.StatusServiceUnavailable, Type: domain.ErrorTypeServer, Code: errCodeSpendPersistenceUnavailable, Message: errMsgSpendPersistenceUnavailable})
 		return
 	}
 	// Publish only after durable spend persistence so unbilled responses are never cached.
@@ -462,7 +463,7 @@ func (s *GatewayServer) streamAnthropicMessages(
 
 	streamSession, sessionErr := s.newStreamGuardrailSession(r.Context(), prc)
 	if sessionErr != nil {
-		domain.WriteAnthropicHTTPError(w, sessionErr)
+		httpx.WriteAnthropicHTTPError(w, sessionErr)
 		return
 	}
 	defer streamSession.Close()
@@ -470,7 +471,7 @@ func (s *GatewayServer) streamAnthropicMessages(
 	w = newProgressDeadlineWriter(w, s.streamWriteTimeout())
 	flusher, ok := w.(http.Flusher)
 	if !ok {
-		domain.WriteAnthropicHTTPError(w, &domain.GatewayError{
+		httpx.WriteAnthropicHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusInternalServerError,
 			Type:       domain.ErrorTypeServer,
 			Code:       "streaming_not_supported",
@@ -480,7 +481,7 @@ func (s *GatewayServer) streamAnthropicMessages(
 	}
 	accounting, accErr := s.requireStreamAccounting(r.Context(), idCtx, reqID, r.URL.Path, chatReq.Model, estTokens)
 	if accErr != nil {
-		domain.WriteAnthropicHTTPError(w, accErr)
+		httpx.WriteAnthropicHTTPError(w, accErr)
 		return
 	}
 	quotaSettlement.streamAccounting = accounting
@@ -620,7 +621,7 @@ func (s *GatewayServer) streamAnthropicMessages(
 			GuardrailRedacted: streamSession.Redacted(),
 		})
 		if !streamSession.SSEStarted() {
-			domain.WriteAnthropicHTTPError(w, err)
+			httpx.WriteAnthropicHTTPError(w, err)
 			return
 		}
 		errBytes, _ := json.Marshal(map[string]any{

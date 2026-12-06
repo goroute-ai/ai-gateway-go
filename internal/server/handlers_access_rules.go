@@ -8,6 +8,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
+	"github.com/goroute-ai/ai-gateway-go/internal/httpx"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 )
 
@@ -36,7 +37,7 @@ func (s *GatewayServer) handleAdminCreateAccessGroupRule(w http.ResponseWriter, 
 		IsActive          *bool                     `json:"is_active,omitempty"`
 	}
 	if err := decodeAdminJSON(w, r, &req); err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Message:    err.Error(),
@@ -49,7 +50,7 @@ func (s *GatewayServer) handleAdminCreateAccessGroupRule(w http.ResponseWriter, 
 		return
 	}
 	if orgID == "" {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_org_id",
@@ -60,7 +61,7 @@ func (s *GatewayServer) handleAdminCreateAccessGroupRule(w http.ResponseWriter, 
 
 	ruleRepo, ok := s.accessRuleRepo()
 	if !ok {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotImplemented,
 			Type:       domain.ErrorTypeServer,
 			Code:       "access_rules_unsupported",
@@ -70,7 +71,7 @@ func (s *GatewayServer) handleAdminCreateAccessGroupRule(w http.ResponseWriter, 
 	}
 
 	if _, err := s.repo.GetOrganization(r.Context(), orgID); err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotFound,
 			Type:       domain.ErrorTypeNotFound,
 			Code:       "organization_not_found",
@@ -99,7 +100,7 @@ func (s *GatewayServer) handleAdminCreateAccessGroupRule(w http.ResponseWriter, 
 		IsActive:          isActive,
 	}
 	if err := auth.ValidateAccessGroupRule(rule); err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "invalid_access_group_rule",
@@ -110,7 +111,7 @@ func (s *GatewayServer) handleAdminCreateAccessGroupRule(w http.ResponseWriter, 
 
 	if err := ruleRepo.CreateAccessGroupRule(r.Context(), rule); err != nil {
 		if errors.Is(err, storage.ErrConflict) {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusConflict,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "access_group_rule_conflict",
@@ -118,7 +119,7 @@ func (s *GatewayServer) handleAdminCreateAccessGroupRule(w http.ResponseWriter, 
 			})
 			return
 		}
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 
@@ -145,7 +146,7 @@ func (s *GatewayServer) handleAdminListAccessGroupRules(w http.ResponseWriter, r
 
 	ruleRepo, ok := s.accessRuleRepo()
 	if !ok {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotImplemented,
 			Type:       domain.ErrorTypeServer,
 			Code:       "access_rules_unsupported",
@@ -157,7 +158,7 @@ func (s *GatewayServer) handleAdminListAccessGroupRules(w http.ResponseWriter, r
 	activeOnly := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("active_only")), "true")
 	rules, err := ruleRepo.ListAccessGroupRules(r.Context(), orgID, activeOnly)
 	if err != nil {
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 	if rules == nil {
@@ -174,7 +175,7 @@ func (s *GatewayServer) handleAdminDeleteAccessGroupRule(w http.ResponseWriter, 
 	r.Body = http.MaxBytesReader(w, r.Body, maxAdminRequestBodyBytes)
 	id := strings.TrimSpace(chi.URLParam(r, "id"))
 	if id == "" {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_rule_id",
@@ -185,7 +186,7 @@ func (s *GatewayServer) handleAdminDeleteAccessGroupRule(w http.ResponseWriter, 
 
 	ruleRepo, ok := s.accessRuleRepo()
 	if !ok {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotImplemented,
 			Type:       domain.ErrorTypeServer,
 			Code:       "access_rules_unsupported",
@@ -199,7 +200,7 @@ func (s *GatewayServer) handleAdminDeleteAccessGroupRule(w http.ResponseWriter, 
 		if _, ok := s.authorizeAdmin(w, r, resolveScopedOrgID(r, r.URL.Query().Get("org_id")), true); !ok {
 			return
 		}
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotFound,
 			Type:       domain.ErrorTypeNotFound,
 			Code:       "access_group_rule_not_found",
@@ -217,7 +218,7 @@ func (s *GatewayServer) handleAdminDeleteAccessGroupRule(w http.ResponseWriter, 
 
 	if err := ruleRepo.DeleteAccessGroupRule(r.Context(), id); err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusNotFound,
 				Type:       domain.ErrorTypeNotFound,
 				Code:       "access_group_rule_not_found",
@@ -225,7 +226,7 @@ func (s *GatewayServer) handleAdminDeleteAccessGroupRule(w http.ResponseWriter, 
 			})
 			return
 		}
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 

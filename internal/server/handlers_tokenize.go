@@ -7,6 +7,7 @@ import (
 
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
+	"github.com/goroute-ai/ai-gateway-go/internal/httpx"
 	"github.com/goroute-ai/ai-gateway-go/internal/ratelimit"
 )
 
@@ -14,7 +15,7 @@ import (
 func (s *GatewayServer) handleTokenize(w http.ResponseWriter, r *http.Request) {
 	idCtx := auth.IdentityFromContext(r.Context())
 	if idCtx == nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusUnauthorized,
 			Type:       domain.ErrorTypeAuthentication,
 			Code:       "unauthenticated",
@@ -30,7 +31,7 @@ func (s *GatewayServer) handleTokenize(w http.ResponseWriter, r *http.Request) {
 		Tools    []domain.CanonicalTool    `json:"tools,omitempty"`
 	}
 	if gwErr := decodeBoundedJSON(w, r, maxChatCompletionBodyBytes, &raw, "Failed to parse tokenize request"); gwErr != nil {
-		domain.WriteHTTPError(w, gwErr)
+		httpx.WriteHTTPError(w, gwErr)
 		return
 	}
 
@@ -40,7 +41,7 @@ func (s *GatewayServer) handleTokenize(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := s.rbac.AuthorizeRequestedModel(idCtx, model); err != nil {
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 
@@ -83,7 +84,7 @@ func (s *GatewayServer) handleTokenize(w http.ResponseWriter, r *http.Request) {
 func (s *GatewayServer) handleAnthropicCountTokens(w http.ResponseWriter, r *http.Request) {
 	idCtx := auth.IdentityFromContext(r.Context())
 	if idCtx == nil {
-		domain.WriteAnthropicHTTPError(w, &domain.GatewayError{
+		httpx.WriteAnthropicHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusUnauthorized,
 			Type:       domain.ErrorTypeAuthentication,
 			Code:       "unauthenticated",
@@ -94,7 +95,7 @@ func (s *GatewayServer) handleAnthropicCountTokens(w http.ResponseWriter, r *htt
 
 	var payload anthropicMessagesPayload
 	if gwErr := decodeBoundedJSON(w, r, maxChatCompletionBodyBytes, &payload, "Failed to parse count_tokens request"); gwErr != nil {
-		domain.WriteAnthropicHTTPError(w, gwErr)
+		httpx.WriteAnthropicHTTPError(w, gwErr)
 		return
 	}
 
@@ -104,7 +105,7 @@ func (s *GatewayServer) handleAnthropicCountTokens(w http.ResponseWriter, r *htt
 	}
 
 	if err := s.rbac.AuthorizeRequestedModel(idCtx, model); err != nil {
-		domain.WriteAnthropicHTTPError(w, err)
+		httpx.WriteAnthropicHTTPError(w, err)
 		return
 	}
 

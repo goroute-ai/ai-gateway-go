@@ -8,6 +8,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
+	"github.com/goroute-ai/ai-gateway-go/internal/httpx"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 )
 
@@ -50,7 +51,7 @@ func (s *GatewayServer) resolveDeploymentAndOrg(ctx context.Context, depID strin
 func (s *GatewayServer) handleAdminUpsertDeploymentPTUShare(w http.ResponseWriter, r *http.Request) {
 	depID := strings.TrimSpace(chi.URLParam(r, "depID"))
 	if depID == "" {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_deployment_id",
@@ -65,10 +66,10 @@ func (s *GatewayServer) handleAdminUpsertDeploymentPTUShare(w http.ResponseWrite
 			return
 		}
 		if err != nil && !errors.Is(err, storage.ErrNotFound) {
-			domain.WriteHTTPError(w, err)
+			httpx.WriteHTTPError(w, err)
 			return
 		}
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotFound,
 			Type:       domain.ErrorTypeNotFound,
 			Code:       "deployment_not_found",
@@ -83,7 +84,7 @@ func (s *GatewayServer) handleAdminUpsertDeploymentPTUShare(w http.ResponseWrite
 
 	ptuRepo, ok := s.ptuRepo()
 	if !ok {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotImplemented,
 			Type:       domain.ErrorTypeServer,
 			Code:       "ptu_shares_unsupported",
@@ -99,7 +100,7 @@ func (s *GatewayServer) handleAdminUpsertDeploymentPTUShare(w http.ResponseWrite
 		ReservedTPM int     `json:"reserved_tpm"`
 	}
 	if err := decodeAdminJSON(w, r, &req); err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Message:    err.Error(),
@@ -112,7 +113,7 @@ func (s *GatewayServer) handleAdminUpsertDeploymentPTUShare(w http.ResponseWrite
 
 	teamID := strings.TrimSpace(req.TeamID)
 	if teamID == "" {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_team_id",
@@ -121,7 +122,7 @@ func (s *GatewayServer) handleAdminUpsertDeploymentPTUShare(w http.ResponseWrite
 		return
 	}
 	if req.ReservedRPM < 0 || req.ReservedTPM < 0 {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "invalid_ptu_share",
@@ -132,7 +133,7 @@ func (s *GatewayServer) handleAdminUpsertDeploymentPTUShare(w http.ResponseWrite
 
 	team, err := s.repo.GetTeam(r.Context(), teamID)
 	if err != nil || team == nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotFound,
 			Type:       domain.ErrorTypeNotFound,
 			Code:       "team_not_found",
@@ -141,7 +142,7 @@ func (s *GatewayServer) handleAdminUpsertDeploymentPTUShare(w http.ResponseWrite
 		return
 	}
 	if targetOrgID != "" && team.OrgID != targetOrgID {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusForbidden,
 			Type:       domain.ErrorTypePermission,
 			Code:       "cross_org_access_denied",
@@ -157,7 +158,7 @@ func (s *GatewayServer) handleAdminUpsertDeploymentPTUShare(w http.ResponseWrite
 	if dep.RPMCapacity > 0 || dep.TPMCapacity > 0 {
 		existing, err := ptuRepo.ListDeploymentPTUShares(r.Context(), depID)
 		if err != nil {
-			domain.WriteHTTPError(w, err)
+			httpx.WriteHTTPError(w, err)
 			return
 		}
 		totalRPM := req.ReservedRPM
@@ -170,7 +171,7 @@ func (s *GatewayServer) handleAdminUpsertDeploymentPTUShare(w http.ResponseWrite
 			totalTPM += item.ReservedTPM
 		}
 		if dep.RPMCapacity > 0 && totalRPM > dep.RPMCapacity {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusBadRequest,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "ptu_capacity_exceeded",
@@ -179,7 +180,7 @@ func (s *GatewayServer) handleAdminUpsertDeploymentPTUShare(w http.ResponseWrite
 			return
 		}
 		if dep.TPMCapacity > 0 && totalTPM > dep.TPMCapacity {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusBadRequest,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "ptu_capacity_exceeded",
@@ -207,7 +208,7 @@ func (s *GatewayServer) handleAdminUpsertDeploymentPTUShare(w http.ResponseWrite
 		ReservedTPM:  req.ReservedTPM,
 	}
 	if err := ptuRepo.UpsertDeploymentPTUShare(r.Context(), share); err != nil {
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 	s.invalidateRoutingCaches(r.Context(), storage.InvalidationEvent{EntityType: "ptu_share", EntityID: depID, OrgID: effectiveOrgID})
@@ -224,7 +225,7 @@ func (s *GatewayServer) handleAdminUpsertDeploymentPTUShare(w http.ResponseWrite
 func (s *GatewayServer) handleAdminListDeploymentPTUShares(w http.ResponseWriter, r *http.Request) {
 	depID := strings.TrimSpace(chi.URLParam(r, "depID"))
 	if depID == "" {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_deployment_id",
@@ -239,10 +240,10 @@ func (s *GatewayServer) handleAdminListDeploymentPTUShares(w http.ResponseWriter
 			return
 		}
 		if err != nil && !errors.Is(err, storage.ErrNotFound) {
-			domain.WriteHTTPError(w, err)
+			httpx.WriteHTTPError(w, err)
 			return
 		}
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotFound,
 			Type:       domain.ErrorTypeNotFound,
 			Code:       "deployment_not_found",
@@ -260,7 +261,7 @@ func (s *GatewayServer) handleAdminListDeploymentPTUShares(w http.ResponseWriter
 
 	ptuRepo, ok := s.ptuRepo()
 	if !ok {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotImplemented,
 			Type:       domain.ErrorTypeServer,
 			Code:       "ptu_shares_unsupported",
@@ -271,7 +272,7 @@ func (s *GatewayServer) handleAdminListDeploymentPTUShares(w http.ResponseWriter
 
 	shares, err := ptuRepo.ListDeploymentPTUShares(r.Context(), depID)
 	if err != nil {
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 	if shares == nil {
@@ -288,7 +289,7 @@ func (s *GatewayServer) handleAdminDeleteDeploymentPTUShare(w http.ResponseWrite
 	depID := strings.TrimSpace(chi.URLParam(r, "depID"))
 	teamID := strings.TrimSpace(chi.URLParam(r, "teamID"))
 	if depID == "" || teamID == "" {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_ptu_share_params",
@@ -303,10 +304,10 @@ func (s *GatewayServer) handleAdminDeleteDeploymentPTUShare(w http.ResponseWrite
 			return
 		}
 		if err != nil && !errors.Is(err, storage.ErrNotFound) {
-			domain.WriteHTTPError(w, err)
+			httpx.WriteHTTPError(w, err)
 			return
 		}
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotFound,
 			Type:       domain.ErrorTypeNotFound,
 			Code:       "deployment_not_found",
@@ -324,7 +325,7 @@ func (s *GatewayServer) handleAdminDeleteDeploymentPTUShare(w http.ResponseWrite
 
 	ptuRepo, ok := s.ptuRepo()
 	if !ok {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotImplemented,
 			Type:       domain.ErrorTypeServer,
 			Code:       "ptu_shares_unsupported",
@@ -345,7 +346,7 @@ func (s *GatewayServer) handleAdminDeleteDeploymentPTUShare(w http.ResponseWrite
 	}
 	if err := ptuRepo.DeleteDeploymentPTUShare(r.Context(), depID, teamID); err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusNotFound,
 				Type:       domain.ErrorTypeNotFound,
 				Code:       "ptu_share_not_found",
@@ -353,7 +354,7 @@ func (s *GatewayServer) handleAdminDeleteDeploymentPTUShare(w http.ResponseWrite
 			})
 			return
 		}
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 	s.invalidateRoutingCaches(r.Context(), storage.InvalidationEvent{EntityType: "ptu_share", EntityID: depID, OrgID: targetOrgID})
@@ -379,7 +380,7 @@ func (s *GatewayServer) handleAdminUpsertPriorityClass(w http.ResponseWriter, r 
 		MaxBorrowMultiple float64 `json:"max_borrow_multiple"`
 	}
 	if err := decodeAdminJSON(w, r, &req); err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Message:    err.Error(),
@@ -392,7 +393,7 @@ func (s *GatewayServer) handleAdminUpsertPriorityClass(w http.ResponseWriter, r 
 		return
 	}
 	if orgID == "" {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_org_id",
@@ -403,7 +404,7 @@ func (s *GatewayServer) handleAdminUpsertPriorityClass(w http.ResponseWriter, r 
 
 	ptuRepo, ok := s.ptuRepo()
 	if !ok {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotImplemented,
 			Type:       domain.ErrorTypeServer,
 			Code:       "priority_classes_unsupported",
@@ -413,7 +414,7 @@ func (s *GatewayServer) handleAdminUpsertPriorityClass(w http.ResponseWriter, r 
 	}
 
 	if _, err := s.repo.GetOrganization(r.Context(), orgID); err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotFound,
 			Type:       domain.ErrorTypeNotFound,
 			Code:       "organization_not_found",
@@ -423,7 +424,7 @@ func (s *GatewayServer) handleAdminUpsertPriorityClass(w http.ResponseWriter, r 
 	}
 
 	if strings.TrimSpace(req.Name) == "" || req.Weight < 0 || req.MaxBorrowMultiple < 0 {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "invalid_priority_class",
@@ -451,7 +452,7 @@ func (s *GatewayServer) handleAdminUpsertPriorityClass(w http.ResponseWriter, r 
 		}
 	}
 	if err := ptuRepo.UpsertPriorityClass(r.Context(), pc); err != nil {
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 	s.invalidateRoutingCaches(r.Context(), storage.InvalidationEvent{EntityType: "priority_class", EntityID: pc.ID, OrgID: orgID})
@@ -473,7 +474,7 @@ func (s *GatewayServer) handleAdminListPriorityClasses(w http.ResponseWriter, r 
 
 	ptuRepo, ok := s.ptuRepo()
 	if !ok {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotImplemented,
 			Type:       domain.ErrorTypeServer,
 			Code:       "priority_classes_unsupported",
@@ -484,7 +485,7 @@ func (s *GatewayServer) handleAdminListPriorityClasses(w http.ResponseWriter, r 
 
 	classes, err := ptuRepo.ListPriorityClasses(r.Context(), orgID)
 	if err != nil {
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 	if classes == nil {

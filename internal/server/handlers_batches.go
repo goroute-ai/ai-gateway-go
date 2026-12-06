@@ -22,6 +22,7 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/finops"
 	"github.com/goroute-ai/ai-gateway-go/internal/guardrails"
+	"github.com/goroute-ai/ai-gateway-go/internal/httpx"
 	"github.com/goroute-ai/ai-gateway-go/internal/logger"
 	"github.com/goroute-ai/ai-gateway-go/internal/ratelimit"
 	"github.com/goroute-ai/ai-gateway-go/internal/router"
@@ -42,7 +43,7 @@ type createBatchPayload struct {
 func (s *GatewayServer) handleCreateBatch(w http.ResponseWriter, r *http.Request) {
 	idCtx := auth.IdentityFromContext(r.Context())
 	if idCtx == nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusUnauthorized,
 			Type:       domain.ErrorTypeAuthentication,
 			Code:       "unauthenticated",
@@ -53,12 +54,12 @@ func (s *GatewayServer) handleCreateBatch(w http.ResponseWriter, r *http.Request
 
 	var payload createBatchPayload
 	if gwErr := decodeBoundedJSON(w, r, maxDataPlaneSmallBodyBytes, &payload, "Failed to parse batch request"); gwErr != nil {
-		domain.WriteHTTPError(w, gwErr)
+		httpx.WriteHTTPError(w, gwErr)
 		return
 	}
 
 	if strings.TrimSpace(payload.InputFileID) == "" {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_input_file_id",
@@ -74,11 +75,11 @@ func (s *GatewayServer) handleCreateBatch(w http.ResponseWriter, r *http.Request
 		payload.CompletionWindow = "24h"
 	}
 	if payload.Endpoint != "/v1/chat/completions" && payload.Endpoint != "/chat/completions" {
-		domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusBadRequest, Type: domain.ErrorTypeInvalidRequest, Code: "unsupported_batch_endpoint", Message: "Only chat completions batch requests are currently supported"})
+		httpx.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusBadRequest, Type: domain.ErrorTypeInvalidRequest, Code: "unsupported_batch_endpoint", Message: "Only chat completions batch requests are currently supported"})
 		return
 	}
 	if payload.CompletionWindow != "24h" {
-		domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusBadRequest, Type: domain.ErrorTypeInvalidRequest, Code: "unsupported_completion_window", Message: "completion_window must be 24h"})
+		httpx.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusBadRequest, Type: domain.ErrorTypeInvalidRequest, Code: "unsupported_completion_window", Message: "completion_window must be 24h"})
 		return
 	}
 	logger.SetInferenceMeta(r.Context(), logger.InferenceMeta{
@@ -89,7 +90,7 @@ func (s *GatewayServer) handleCreateBatch(w http.ResponseWriter, r *http.Request
 	// 1. Verify input file belongs to tenant
 	inputFile, err := s.repo.GetFile(r.Context(), idCtx.OrgID, payload.InputFileID)
 	if err != nil || inputFile == nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotFound,
 			Type:       domain.ErrorTypeNotFound,
 			Code:       "file_not_found",
@@ -98,20 +99,20 @@ func (s *GatewayServer) handleCreateBatch(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if inputFile.Purpose != "batch" || inputFile.Status != "uploaded" {
-		domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusBadRequest, Type: domain.ErrorTypeInvalidRequest, Code: "invalid_batch_input_file", Message: "input_file_id must reference an uploaded file with purpose 'batch'"})
+		httpx.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusBadRequest, Type: domain.ErrorTypeInvalidRequest, Code: "invalid_batch_input_file", Message: "input_file_id must reference an uploaded file with purpose 'batch'"})
 		return
 	}
 
 	est, err := s.estimateBatchInput(r.Context(), idCtx, inputFile.StoragePath)
 	if err != nil {
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 
 	batchID := "batch-" + uuid.NewString()
 	if s.limiter != nil {
 		if err := s.limiter.AcquireBatchEnqueuedTokens(r.Context(), idCtx, batchID, est.estimatedTokens); err != nil {
-			domain.WriteHTTPError(w, err)
+			httpx.WriteHTTPError(w, err)
 			return
 		}
 	}
@@ -126,7 +127,7 @@ func (s *GatewayServer) handleCreateBatch(w http.ResponseWriter, r *http.Request
 			rawRel, meta, err := s.limiter.AcquireWithMeta(r.Context(), effID, 1)
 			if err != nil {
 				_ = s.limiter.ReleaseBatchEnqueuedTokens(context.Background(), idCtx, batchID)
-				domain.WriteHTTPError(w, err)
+				httpx.WriteHTTPError(w, err)
 				return
 			}
 			batchRLMeta = meta
@@ -135,7 +136,7 @@ func (s *GatewayServer) handleCreateBatch(w http.ResponseWriter, r *http.Request
 			rawRelease, meta, err := s.limiter.AcquireWithBudgetAndMeta(r.Context(), idCtx, 1, est.reservedCostMicros, batchID)
 			if err != nil {
 				_ = s.limiter.ReleaseBatchEnqueuedTokens(context.Background(), idCtx, batchID)
-				domain.WriteHTTPError(w, err)
+				httpx.WriteHTTPError(w, err)
 				return
 			}
 			batchRLMeta = meta
@@ -145,13 +146,13 @@ func (s *GatewayServer) handleCreateBatch(w http.ResponseWriter, r *http.Request
 		rawRel, meta, err := s.limiter.AcquireWithMeta(r.Context(), idCtx, 1)
 		if err != nil {
 			_ = s.limiter.ReleaseBatchEnqueuedTokens(context.Background(), idCtx, batchID)
-			domain.WriteHTTPError(w, err)
+			httpx.WriteHTTPError(w, err)
 			return
 		}
 		batchRLMeta = meta
 		rawRel(1)
 	}
-	domain.WriteRateLimitHeaders(w, batchRLMeta)
+	httpx.WriteRateLimitHeaders(w, batchRLMeta)
 
 	rollbackBatchQuotas := func() {
 		if releaseBudget != nil {
@@ -192,7 +193,7 @@ func (s *GatewayServer) handleCreateBatch(w http.ResponseWriter, r *http.Request
 	respBytes, err := json.Marshal(batch)
 	if err != nil {
 		rollbackBatchQuotas()
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusInternalServerError,
 			Type:       domain.ErrorTypeServer,
 			Code:       "marshal_error",
@@ -232,7 +233,7 @@ func (s *GatewayServer) handleCreateBatch(w http.ResponseWriter, r *http.Request
 func (s *GatewayServer) handleListBatches(w http.ResponseWriter, r *http.Request) {
 	idCtx := auth.IdentityFromContext(r.Context())
 	if idCtx == nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusUnauthorized,
 			Type:       domain.ErrorTypeAuthentication,
 			Code:       "unauthenticated",
@@ -258,7 +259,7 @@ func (s *GatewayServer) handleListBatches(w http.ResponseWriter, r *http.Request
 func (s *GatewayServer) handleGetBatch(w http.ResponseWriter, r *http.Request) {
 	idCtx := auth.IdentityFromContext(r.Context())
 	if idCtx == nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusUnauthorized,
 			Type:       domain.ErrorTypeAuthentication,
 			Code:       "unauthenticated",
@@ -270,7 +271,7 @@ func (s *GatewayServer) handleGetBatch(w http.ResponseWriter, r *http.Request) {
 	batchID := chi.URLParam(r, "batch_id")
 	b, err := s.repo.GetBatch(r.Context(), idCtx.OrgID, batchID)
 	if err != nil || b == nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotFound,
 			Type:       domain.ErrorTypeNotFound,
 			Code:       "batch_not_found",
@@ -287,7 +288,7 @@ func (s *GatewayServer) handleGetBatch(w http.ResponseWriter, r *http.Request) {
 func (s *GatewayServer) handleCancelBatch(w http.ResponseWriter, r *http.Request) {
 	idCtx := auth.IdentityFromContext(r.Context())
 	if idCtx == nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusUnauthorized,
 			Type:       domain.ErrorTypeAuthentication,
 			Code:       "unauthenticated",
@@ -300,7 +301,7 @@ func (s *GatewayServer) handleCancelBatch(w http.ResponseWriter, r *http.Request
 	b, err := s.repo.CancelBatchIfNonTerminal(r.Context(), idCtx.OrgID, batchID)
 	if err != nil {
 		if errors.Is(err, storage.ErrBatchAlreadyTerminal) {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusConflict,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "batch_already_terminal",
@@ -308,7 +309,7 @@ func (s *GatewayServer) handleCancelBatch(w http.ResponseWriter, r *http.Request
 			})
 			return
 		}
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotFound,
 			Type:       domain.ErrorTypeNotFound,
 			Code:       "batch_not_found",

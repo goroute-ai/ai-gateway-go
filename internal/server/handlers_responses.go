@@ -15,6 +15,7 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/finops"
 	"github.com/goroute-ai/ai-gateway-go/internal/guardrails"
+	"github.com/goroute-ai/ai-gateway-go/internal/httpx"
 	"github.com/goroute-ai/ai-gateway-go/internal/logger"
 	"github.com/goroute-ai/ai-gateway-go/internal/observability"
 	"github.com/goroute-ai/ai-gateway-go/internal/ratelimit"
@@ -31,12 +32,12 @@ func (s *GatewayServer) handleResponses(w http.ResponseWriter, r *http.Request) 
 
 	if gwErr := s.applyChatRoutingHints(r, idCtx, chatReq); gwErr != nil {
 		s.collector.Record(admissionFailureObservation(gwErr))
-		domain.WriteHTTPError(w, gwErr)
+		httpx.WriteHTTPError(w, gwErr)
 		return
 	}
 	prc, _, err := s.evaluateChatInputGuardrails(r.Context(), w, r, idCtx, chatReq, "responses")
 	if err != nil {
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 
@@ -47,7 +48,7 @@ func (s *GatewayServer) handleResponses(w http.ResponseWriter, r *http.Request) 
 	}
 	qCtx, _, qErr := withRequestQuotaState(r.Context(), r, idCtx, req.User, chatReq.Metadata, chatReq.GoRouteExtensions)
 	if qErr != nil {
-		domain.WriteHTTPError(w, qErr)
+		httpx.WriteHTTPError(w, qErr)
 		return
 	}
 	r = r.WithContext(qCtx)
@@ -55,7 +56,7 @@ func (s *GatewayServer) handleResponses(w http.ResponseWriter, r *http.Request) 
 	acq, quotaErr := s.acquireQuotaWithBudgetPolicy(r.Context(), idCtx, chatReq.Model, estInputTokens, estInputTokens, maxOut, respReqID)
 	if quotaErr != nil {
 		s.collector.Record(admissionFailureObservation(quotaErr))
-		domain.WriteHTTPError(w, quotaErr)
+		httpx.WriteHTTPError(w, quotaErr)
 		return
 	}
 	if acq.FallbackApplied && acq.EffectiveModel != "" {
@@ -89,7 +90,7 @@ func (s *GatewayServer) handleResponses(w http.ResponseWriter, r *http.Request) 
 func (s *GatewayServer) decodeAndBuildResponsesChatRequest(w http.ResponseWriter, r *http.Request) (*domain.IdentityContext, domain.CanonicalResponseRequest, *domain.CanonicalChatRequest, string, bool) {
 	idCtx := auth.IdentityFromContext(r.Context())
 	if idCtx == nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusUnauthorized,
 			Type:       domain.ErrorTypeAuthentication,
 			Code:       "unauthenticated",
@@ -105,7 +106,7 @@ func (s *GatewayServer) decodeAndBuildResponsesChatRequest(w http.ResponseWriter
 	}
 	if err := decodeSingleJSONValue(http.MaxBytesReader(w, r.Body, 10<<20), &wire, false); err != nil {
 		if isMaxBytesError(err) {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusRequestEntityTooLarge,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "request_body_too_large",
@@ -113,7 +114,7 @@ func (s *GatewayServer) decodeAndBuildResponsesChatRequest(w http.ResponseWriter
 			})
 			return nil, domain.CanonicalResponseRequest{}, nil, "", false
 		}
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "invalid_json",
@@ -123,7 +124,7 @@ func (s *GatewayServer) decodeAndBuildResponsesChatRequest(w http.ResponseWriter
 	}
 	req := wire.CanonicalResponseRequest
 	if req.Model == "" {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_required_field",
@@ -132,17 +133,17 @@ func (s *GatewayServer) decodeAndBuildResponsesChatRequest(w http.ResponseWriter
 		return nil, domain.CanonicalResponseRequest{}, nil, "", false
 	}
 	if err := s.authorizeInferenceModel(r.Context(), idCtx, req.Model, r.Method, r.URL.Path); err != nil {
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return nil, domain.CanonicalResponseRequest{}, nil, "", false
 	}
 	if req.MaxOutputTokens != nil && *req.MaxOutputTokens < 1 {
-		domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusBadRequest, Type: domain.ErrorTypeInvalidRequest, Code: "invalid_max_output_tokens", Message: "max_output_tokens must be greater than zero"})
+		httpx.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusBadRequest, Type: domain.ErrorTypeInvalidRequest, Code: "invalid_max_output_tokens", Message: "max_output_tokens must be greater than zero"})
 		return nil, domain.CanonicalResponseRequest{}, nil, "", false
 	}
 
 	messages := parseResponsesInputMessages(req.Instructions, req.Input)
 	if len(messages) == 0 {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_input",
@@ -217,7 +218,7 @@ func (s *GatewayServer) handleResponsesSync(
 			if sanitizeErr != nil {
 				quotaSettlement.actualTokensReconciled = true
 				quotaSettlement.releaseQuota(0, -2)
-				domain.WriteHTTPError(w, sanitizeErr)
+				httpx.WriteHTTPError(w, sanitizeErr)
 				return
 			}
 			quotaSettlement.actualTokensReconciled = true
@@ -276,7 +277,7 @@ func (s *GatewayServer) handleResponsesSync(
 	quotaSettlement.dispatchErr = err
 	if err != nil {
 		s.emitRoutingTelemetryAndDebugHeaders(w, r, meta)
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 
@@ -286,7 +287,7 @@ func (s *GatewayServer) handleResponsesSync(
 		quotaSettlement.actualTokensReconciled = true
 		quotaSettlement.releaseQuota(0, -2)
 		if sanitizeErr != nil {
-			domain.WriteHTTPError(w, sanitizeErr)
+			httpx.WriteHTTPError(w, sanitizeErr)
 			return
 		}
 		s.collector.Record(observability.RequestObservation{
@@ -336,7 +337,7 @@ func (s *GatewayServer) handleResponsesSync(
 		quotaSettlement.releaseQuota(resp.Usage.TotalTokens+extraAttempts.totalTokens, -2)
 	}
 	if _, sanitizeErr := s.evaluateChatOutputGuardrails(r.Context(), w, prc, resp, "responses"); sanitizeErr != nil {
-		domain.WriteHTTPError(w, sanitizeErr)
+		httpx.WriteHTTPError(w, sanitizeErr)
 		return
 	}
 
@@ -382,7 +383,7 @@ func (s *GatewayServer) handleResponsesSync(
 		return
 	}
 	if err := s.persistAdditionalBillableAttempts(r.Context(), idCtx, quotaSettlement.reqID, "", "/v1/responses", domain.ModalityResponse, req.Model, false, extraAttempts); err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusServiceUnavailable, Type: domain.ErrorTypeServer, Code: errCodeSpendPersistenceUnavailable, Message: errMsgSpendPersistenceUnavailable})
+		httpx.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusServiceUnavailable, Type: domain.ErrorTypeServer, Code: errCodeSpendPersistenceUnavailable, Message: errMsgSpendPersistenceUnavailable})
 		return
 	}
 	// Publish only after durable spend persistence so unbilled responses are never cached.
@@ -417,7 +418,7 @@ func (s *GatewayServer) handleResponsesStream(
 	w = newProgressDeadlineWriter(w, s.streamWriteTimeout())
 	flusher, ok := w.(http.Flusher)
 	if !ok {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusInternalServerError,
 			Type:       domain.ErrorTypeServer,
 			Code:       "streaming_unsupported",
@@ -427,7 +428,7 @@ func (s *GatewayServer) handleResponsesStream(
 	}
 	streamSession, sessionErr := s.newStreamGuardrailSession(r.Context(), prc)
 	if sessionErr != nil {
-		domain.WriteHTTPError(w, sessionErr)
+		httpx.WriteHTTPError(w, sessionErr)
 		return
 	}
 	defer streamSession.Close()
@@ -435,7 +436,7 @@ func (s *GatewayServer) handleResponsesStream(
 	respID := "resp_" + uuid.NewString()
 	accounting, accErr := s.requireStreamAccounting(r.Context(), idCtx, quotaSettlement.reqID, "/v1/responses", req.Model, estInputTokens)
 	if accErr != nil {
-		domain.WriteHTTPError(w, accErr)
+		httpx.WriteHTTPError(w, accErr)
 		return
 	}
 	quotaSettlement.streamAccounting = accounting
@@ -739,7 +740,7 @@ func (s *GatewayServer) handleResponsesStream(
 			GuardrailRedacted: streamSession.Redacted(),
 		})
 		if !streamSession.SSEStarted() {
-			domain.WriteHTTPError(w, err)
+			httpx.WriteHTTPError(w, err)
 			return
 		}
 		errEv := map[string]any{

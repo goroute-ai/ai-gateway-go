@@ -16,6 +16,7 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/finops"
 	"github.com/goroute-ai/ai-gateway-go/internal/guardrails"
+	"github.com/goroute-ai/ai-gateway-go/internal/httpx"
 	"github.com/goroute-ai/ai-gateway-go/internal/logger"
 	"github.com/goroute-ai/ai-gateway-go/internal/ratelimit"
 )
@@ -486,7 +487,7 @@ func (rs *realtimeSession) emitResponseCompleted(respID, itemMsgID, replyContent
 func (s *GatewayServer) handleRealtimeWebSocket(w http.ResponseWriter, r *http.Request) {
 	idCtx := auth.IdentityFromContext(r.Context())
 	if idCtx == nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusUnauthorized,
 			Type:       domain.ErrorTypeAuthentication,
 			Code:       "unauthenticated",
@@ -505,24 +506,24 @@ func (s *GatewayServer) handleRealtimeWebSocket(w http.ResponseWriter, r *http.R
 	})
 
 	if err := s.authorizeInferenceModel(r.Context(), idCtx, model, r.Method, r.URL.Path); err != nil {
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 
 	var baseSessionExt *domain.GoRouteExtensions
 	if gwErr := s.applyRoutingHints(r, idCtx, &baseSessionExt); gwErr != nil {
 		s.collector.Record(admissionFailureObservation(gwErr))
-		domain.WriteHTTPError(w, gwErr)
+		httpx.WriteHTTPError(w, gwErr)
 		return
 	}
 
 	if s.limiter != nil {
 		releaseSession, rlMeta, err := s.limiter.AcquireSessionWithMeta(r.Context(), idCtx)
 		if err != nil {
-			domain.WriteHTTPError(w, err)
+			httpx.WriteHTTPError(w, err)
 			return
 		}
-		domain.WriteRateLimitHeaders(w, rlMeta)
+		httpx.WriteRateLimitHeaders(w, rlMeta)
 		defer releaseSession()
 	}
 

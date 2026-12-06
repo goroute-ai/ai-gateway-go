@@ -8,6 +8,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
+	"github.com/goroute-ai/ai-gateway-go/internal/httpx"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 )
 
@@ -58,7 +59,7 @@ func (s *GatewayServer) handleAdminUpsertEndUser(w http.ResponseWriter, r *http.
 		Metadata          map[string]string        `json:"metadata,omitempty"`
 	}
 	if err := decodeAdminJSON(w, r, &req); err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "invalid_json_body",
@@ -74,7 +75,7 @@ func (s *GatewayServer) handleAdminUpsertEndUser(w http.ResponseWriter, r *http.
 
 	euRepo, ok := s.endUserRepo()
 	if !ok {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotImplemented,
 			Type:       domain.ErrorTypeServer,
 			Code:       "end_users_unsupported",
@@ -110,7 +111,7 @@ func (s *GatewayServer) handleAdminUpsertEndUser(w http.ResponseWriter, r *http.
 	}
 	if err := euRepo.UpsertEndUser(r.Context(), eu); err != nil {
 		if errors.Is(err, storage.ErrConflict) {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusConflict,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "end_user_conflict",
@@ -118,7 +119,7 @@ func (s *GatewayServer) handleAdminUpsertEndUser(w http.ResponseWriter, r *http.
 			})
 			return
 		}
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "invalid_end_user",
@@ -148,7 +149,7 @@ func (s *GatewayServer) handleAdminListEndUsers(w http.ResponseWriter, r *http.R
 	}
 	euRepo, ok := s.endUserRepo()
 	if !ok {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotImplemented,
 			Type:       domain.ErrorTypeServer,
 			Code:       "end_users_unsupported",
@@ -167,7 +168,7 @@ func (s *GatewayServer) handleAdminListEndUsers(w http.ResponseWriter, r *http.R
 		ActiveOnly: activeOnly,
 	})
 	if err != nil {
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 	if list == nil {
@@ -198,7 +199,7 @@ func (s *GatewayServer) resolveEndUserByIDOrExternal(r *http.Request, euRepo sto
 func (s *GatewayServer) handleAdminGetEndUser(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(chi.URLParam(r, "id"))
 	if id == "" {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_end_user_id",
@@ -211,7 +212,7 @@ func (s *GatewayServer) handleAdminGetEndUser(w http.ResponseWriter, r *http.Req
 		if _, authOK := s.authorizeAdmin(w, r, resolveScopedOrgID(r, r.URL.Query().Get("org_id")), false); !authOK {
 			return
 		}
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotImplemented,
 			Type:       domain.ErrorTypeServer,
 			Code:       "end_users_unsupported",
@@ -224,7 +225,7 @@ func (s *GatewayServer) handleAdminGetEndUser(w http.ResponseWriter, r *http.Req
 		if _, authOK := s.authorizeAdmin(w, r, resolveScopedOrgID(r, r.URL.Query().Get("org_id")), false); !authOK {
 			return
 		}
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotFound,
 			Type:       domain.ErrorTypeNotFound,
 			Code:       "end_user_not_found",
@@ -244,7 +245,7 @@ func (s *GatewayServer) handleAdminGetEndUser(w http.ResponseWriter, r *http.Req
 func (s *GatewayServer) handleAdminDeleteEndUser(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(chi.URLParam(r, "id"))
 	if id == "" {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_end_user_id",
@@ -257,7 +258,7 @@ func (s *GatewayServer) handleAdminDeleteEndUser(w http.ResponseWriter, r *http.
 		if _, authOK := s.authorizeAdmin(w, r, resolveScopedOrgID(r, r.URL.Query().Get("org_id")), true); !authOK {
 			return
 		}
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotImplemented,
 			Type:       domain.ErrorTypeServer,
 			Code:       "end_users_unsupported",
@@ -270,7 +271,7 @@ func (s *GatewayServer) handleAdminDeleteEndUser(w http.ResponseWriter, r *http.
 		if _, authOK := s.authorizeAdmin(w, r, resolveScopedOrgID(r, r.URL.Query().Get("org_id")), true); !authOK {
 			return
 		}
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotFound,
 			Type:       domain.ErrorTypeNotFound,
 			Code:       "end_user_not_found",
@@ -285,7 +286,7 @@ func (s *GatewayServer) handleAdminDeleteEndUser(w http.ResponseWriter, r *http.
 		return
 	}
 	if err := euRepo.DeleteEndUser(r.Context(), existing.ID); err != nil {
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 	if s.rbac != nil {
@@ -319,7 +320,7 @@ func (s *GatewayServer) handleAdminUpsertTag(w http.ResponseWriter, r *http.Requ
 		Metadata          map[string]string        `json:"metadata,omitempty"`
 	}
 	if err := decodeAdminJSON(w, r, &req); err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "invalid_json_body",
@@ -335,7 +336,7 @@ func (s *GatewayServer) handleAdminUpsertTag(w http.ResponseWriter, r *http.Requ
 
 	tRepo, ok := s.tagRepo()
 	if !ok {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotImplemented,
 			Type:       domain.ErrorTypeServer,
 			Code:       "tags_unsupported",
@@ -368,7 +369,7 @@ func (s *GatewayServer) handleAdminUpsertTag(w http.ResponseWriter, r *http.Requ
 	}
 	if err := tRepo.UpsertTag(r.Context(), t); err != nil {
 		if errors.Is(err, storage.ErrConflict) {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusConflict,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "tag_conflict",
@@ -376,7 +377,7 @@ func (s *GatewayServer) handleAdminUpsertTag(w http.ResponseWriter, r *http.Requ
 			})
 			return
 		}
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "invalid_tag",
@@ -406,7 +407,7 @@ func (s *GatewayServer) handleAdminListTags(w http.ResponseWriter, r *http.Reque
 	}
 	tRepo, ok := s.tagRepo()
 	if !ok {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotImplemented,
 			Type:       domain.ErrorTypeServer,
 			Code:       "tags_unsupported",
@@ -425,7 +426,7 @@ func (s *GatewayServer) handleAdminListTags(w http.ResponseWriter, r *http.Reque
 		ActiveOnly: activeOnly,
 	})
 	if err != nil {
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 	if list == nil {
@@ -456,7 +457,7 @@ func (s *GatewayServer) resolveTagByIDOrName(r *http.Request, tRepo storage.TagR
 func (s *GatewayServer) handleAdminGetTag(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(chi.URLParam(r, "id"))
 	if id == "" {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_tag_id",
@@ -469,7 +470,7 @@ func (s *GatewayServer) handleAdminGetTag(w http.ResponseWriter, r *http.Request
 		if _, authOK := s.authorizeAdmin(w, r, resolveScopedOrgID(r, r.URL.Query().Get("org_id")), false); !authOK {
 			return
 		}
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotImplemented,
 			Type:       domain.ErrorTypeServer,
 			Code:       "tags_unsupported",
@@ -482,7 +483,7 @@ func (s *GatewayServer) handleAdminGetTag(w http.ResponseWriter, r *http.Request
 		if _, authOK := s.authorizeAdmin(w, r, resolveScopedOrgID(r, r.URL.Query().Get("org_id")), false); !authOK {
 			return
 		}
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotFound,
 			Type:       domain.ErrorTypeNotFound,
 			Code:       "tag_not_found",
@@ -502,7 +503,7 @@ func (s *GatewayServer) handleAdminGetTag(w http.ResponseWriter, r *http.Request
 func (s *GatewayServer) handleAdminDeleteTag(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(chi.URLParam(r, "id"))
 	if id == "" {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_tag_id",
@@ -515,7 +516,7 @@ func (s *GatewayServer) handleAdminDeleteTag(w http.ResponseWriter, r *http.Requ
 		if _, authOK := s.authorizeAdmin(w, r, resolveScopedOrgID(r, r.URL.Query().Get("org_id")), true); !authOK {
 			return
 		}
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotImplemented,
 			Type:       domain.ErrorTypeServer,
 			Code:       "tags_unsupported",
@@ -528,7 +529,7 @@ func (s *GatewayServer) handleAdminDeleteTag(w http.ResponseWriter, r *http.Requ
 		if _, authOK := s.authorizeAdmin(w, r, resolveScopedOrgID(r, r.URL.Query().Get("org_id")), true); !authOK {
 			return
 		}
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotFound,
 			Type:       domain.ErrorTypeNotFound,
 			Code:       "tag_not_found",
@@ -543,7 +544,7 @@ func (s *GatewayServer) handleAdminDeleteTag(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	if err := tRepo.DeleteTag(r.Context(), existing.ID); err != nil {
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 	if s.rbac != nil {
@@ -580,7 +581,7 @@ func (s *GatewayServer) handleAdminUpsertModelAccessGroup(w http.ResponseWriter,
 		Members           []*domain.ModelAccessGroupMember `json:"members,omitempty"`
 	}
 	if err := decodeAdminJSON(w, r, &req); err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "invalid_json_body",
@@ -596,7 +597,7 @@ func (s *GatewayServer) handleAdminUpsertModelAccessGroup(w http.ResponseWriter,
 
 	magRepo, ok := s.modelAccessGroupRepo()
 	if !ok {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotImplemented,
 			Type:       domain.ErrorTypeServer,
 			Code:       "model_access_groups_unsupported",
@@ -631,7 +632,7 @@ func (s *GatewayServer) handleAdminUpsertModelAccessGroup(w http.ResponseWriter,
 	}
 	if err := magRepo.UpsertModelAccessGroup(r.Context(), group); err != nil {
 		if errors.Is(err, storage.ErrConflict) {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusConflict,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "model_access_group_conflict",
@@ -639,7 +640,7 @@ func (s *GatewayServer) handleAdminUpsertModelAccessGroup(w http.ResponseWriter,
 			})
 			return
 		}
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "invalid_model_access_group",
@@ -655,7 +656,7 @@ func (s *GatewayServer) handleAdminUpsertModelAccessGroup(w http.ResponseWriter,
 		m.OrgID = group.OrgID
 		m.GroupID = group.ID
 		if err := magRepo.AddModelAccessGroupMember(r.Context(), m); err != nil {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusBadRequest,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "invalid_model_access_group_member",
@@ -689,7 +690,7 @@ func (s *GatewayServer) handleAdminListModelAccessGroups(w http.ResponseWriter, 
 	}
 	magRepo, ok := s.modelAccessGroupRepo()
 	if !ok {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotImplemented,
 			Type:       domain.ErrorTypeServer,
 			Code:       "model_access_groups_unsupported",
@@ -708,7 +709,7 @@ func (s *GatewayServer) handleAdminListModelAccessGroups(w http.ResponseWriter, 
 		ActiveOnly: activeOnly,
 	})
 	if err != nil {
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 	for _, g := range list {
@@ -747,7 +748,7 @@ func (s *GatewayServer) resolveModelAccessGroupByIDOrName(r *http.Request, magRe
 func (s *GatewayServer) handleAdminGetModelAccessGroup(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(chi.URLParam(r, "id"))
 	if id == "" {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_model_access_group_id",
@@ -760,7 +761,7 @@ func (s *GatewayServer) handleAdminGetModelAccessGroup(w http.ResponseWriter, r 
 		if _, authOK := s.authorizeAdmin(w, r, resolveScopedOrgID(r, r.URL.Query().Get("org_id")), false); !authOK {
 			return
 		}
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotImplemented,
 			Type:       domain.ErrorTypeServer,
 			Code:       "model_access_groups_unsupported",
@@ -773,7 +774,7 @@ func (s *GatewayServer) handleAdminGetModelAccessGroup(w http.ResponseWriter, r 
 		if _, authOK := s.authorizeAdmin(w, r, resolveScopedOrgID(r, r.URL.Query().Get("org_id")), false); !authOK {
 			return
 		}
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotFound,
 			Type:       domain.ErrorTypeNotFound,
 			Code:       "model_access_group_not_found",
@@ -796,7 +797,7 @@ func (s *GatewayServer) handleAdminGetModelAccessGroup(w http.ResponseWriter, r 
 func (s *GatewayServer) handleAdminDeleteModelAccessGroup(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(chi.URLParam(r, "id"))
 	if id == "" {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_model_access_group_id",
@@ -809,7 +810,7 @@ func (s *GatewayServer) handleAdminDeleteModelAccessGroup(w http.ResponseWriter,
 		if _, authOK := s.authorizeAdmin(w, r, resolveScopedOrgID(r, r.URL.Query().Get("org_id")), true); !authOK {
 			return
 		}
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotImplemented,
 			Type:       domain.ErrorTypeServer,
 			Code:       "model_access_groups_unsupported",
@@ -822,7 +823,7 @@ func (s *GatewayServer) handleAdminDeleteModelAccessGroup(w http.ResponseWriter,
 		if _, authOK := s.authorizeAdmin(w, r, resolveScopedOrgID(r, r.URL.Query().Get("org_id")), true); !authOK {
 			return
 		}
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotFound,
 			Type:       domain.ErrorTypeNotFound,
 			Code:       "model_access_group_not_found",
@@ -837,7 +838,7 @@ func (s *GatewayServer) handleAdminDeleteModelAccessGroup(w http.ResponseWriter,
 		return
 	}
 	if err := magRepo.DeleteModelAccessGroup(r.Context(), existing.ID); err != nil {
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 	if s.rbac != nil {
@@ -852,7 +853,7 @@ func (s *GatewayServer) handleAdminDeleteModelAccessGroup(w http.ResponseWriter,
 func (s *GatewayServer) handleAdminAddModelAccessGroupMember(w http.ResponseWriter, r *http.Request) {
 	groupIDParam := strings.TrimSpace(chi.URLParam(r, "id"))
 	if groupIDParam == "" {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_model_access_group_id",
@@ -865,7 +866,7 @@ func (s *GatewayServer) handleAdminAddModelAccessGroupMember(w http.ResponseWrit
 		if _, authOK := s.authorizeAdmin(w, r, resolveScopedOrgID(r, r.URL.Query().Get("org_id")), true); !authOK {
 			return
 		}
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotImplemented,
 			Type:       domain.ErrorTypeServer,
 			Code:       "model_access_groups_unsupported",
@@ -878,7 +879,7 @@ func (s *GatewayServer) handleAdminAddModelAccessGroupMember(w http.ResponseWrit
 		if _, authOK := s.authorizeAdmin(w, r, resolveScopedOrgID(r, r.URL.Query().Get("org_id")), true); !authOK {
 			return
 		}
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotFound,
 			Type:       domain.ErrorTypeNotFound,
 			Code:       "model_access_group_not_found",
@@ -897,7 +898,7 @@ func (s *GatewayServer) handleAdminAddModelAccessGroupMember(w http.ResponseWrit
 		MemberID   string                            `json:"member_id"`
 	}
 	if err := decodeAdminJSON(w, r, &req); err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "invalid_json_body",
@@ -917,7 +918,7 @@ func (s *GatewayServer) handleAdminAddModelAccessGroupMember(w http.ResponseWrit
 		MemberID:   strings.TrimSpace(req.MemberID),
 	}
 	if err := magRepo.AddModelAccessGroupMember(r.Context(), member); err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "invalid_model_access_group_member",
@@ -939,7 +940,7 @@ func (s *GatewayServer) handleAdminAddModelAccessGroupMember(w http.ResponseWrit
 func (s *GatewayServer) handleAdminListModelAccessGroupMembers(w http.ResponseWriter, r *http.Request) {
 	groupIDParam := strings.TrimSpace(chi.URLParam(r, "id"))
 	if groupIDParam == "" {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_model_access_group_id",
@@ -952,7 +953,7 @@ func (s *GatewayServer) handleAdminListModelAccessGroupMembers(w http.ResponseWr
 		if _, authOK := s.authorizeAdmin(w, r, resolveScopedOrgID(r, r.URL.Query().Get("org_id")), false); !authOK {
 			return
 		}
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotImplemented,
 			Type:       domain.ErrorTypeServer,
 			Code:       "model_access_groups_unsupported",
@@ -965,7 +966,7 @@ func (s *GatewayServer) handleAdminListModelAccessGroupMembers(w http.ResponseWr
 		if _, authOK := s.authorizeAdmin(w, r, resolveScopedOrgID(r, r.URL.Query().Get("org_id")), false); !authOK {
 			return
 		}
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotFound,
 			Type:       domain.ErrorTypeNotFound,
 			Code:       "model_access_group_not_found",
@@ -981,7 +982,7 @@ func (s *GatewayServer) handleAdminListModelAccessGroupMembers(w http.ResponseWr
 	}
 	members, err := magRepo.ListModelAccessGroupMembers(r.Context(), existing.ID)
 	if err != nil {
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 	if members == nil {
@@ -998,7 +999,7 @@ func (s *GatewayServer) handleAdminRemoveModelAccessGroupMember(w http.ResponseW
 	groupIDParam := strings.TrimSpace(chi.URLParam(r, "id"))
 	memberIDParam := strings.TrimSpace(chi.URLParam(r, "memberID"))
 	if groupIDParam == "" || memberIDParam == "" {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_member_id",
@@ -1011,7 +1012,7 @@ func (s *GatewayServer) handleAdminRemoveModelAccessGroupMember(w http.ResponseW
 		if _, authOK := s.authorizeAdmin(w, r, resolveScopedOrgID(r, r.URL.Query().Get("org_id")), true); !authOK {
 			return
 		}
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotImplemented,
 			Type:       domain.ErrorTypeServer,
 			Code:       "model_access_groups_unsupported",
@@ -1024,7 +1025,7 @@ func (s *GatewayServer) handleAdminRemoveModelAccessGroupMember(w http.ResponseW
 		if _, authOK := s.authorizeAdmin(w, r, resolveScopedOrgID(r, r.URL.Query().Get("org_id")), true); !authOK {
 			return
 		}
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotFound,
 			Type:       domain.ErrorTypeNotFound,
 			Code:       "model_access_group_not_found",
@@ -1047,7 +1048,7 @@ func (s *GatewayServer) handleAdminRemoveModelAccessGroupMember(w http.ResponseW
 	}
 	if delErr != nil {
 		if errors.Is(delErr, storage.ErrNotFound) {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusNotFound,
 				Type:       domain.ErrorTypeNotFound,
 				Code:       "model_access_group_member_not_found",
@@ -1055,7 +1056,7 @@ func (s *GatewayServer) handleAdminRemoveModelAccessGroupMember(w http.ResponseW
 			})
 			return
 		}
-		domain.WriteHTTPError(w, delErr)
+		httpx.WriteHTTPError(w, delErr)
 		return
 	}
 	if s.rbac != nil {

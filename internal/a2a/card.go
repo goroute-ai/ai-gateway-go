@@ -23,6 +23,7 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/a2a/pb"
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
+	"github.com/goroute-ai/ai-gateway-go/internal/httpx"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 	"google.golang.org/protobuf/encoding/protojson"
 )
@@ -424,7 +425,7 @@ func ServeWellKnownAgentCard(
 ) {
 	cleanBaseURL, baseErr := ValidateGatewayBaseURL(gatewayBaseURL)
 	if baseErr != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusServiceUnavailable,
 			Type:       domain.ErrorTypeServer,
 			Code:       "agent_card_origin_unconfigured",

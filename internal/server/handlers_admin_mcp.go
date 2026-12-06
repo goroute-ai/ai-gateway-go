@@ -15,6 +15,7 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/auth/upstream"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/guardrails"
+	"github.com/goroute-ai/ai-gateway-go/internal/httpx"
 	"github.com/goroute-ai/ai-gateway-go/internal/mcp"
 	"github.com/goroute-ai/ai-gateway-go/internal/mcp/spec"
 	"github.com/goroute-ai/ai-gateway-go/internal/security/network"
@@ -60,7 +61,7 @@ func (s *GatewayServer) handleAdminCreateMCPServer(w http.ResponseWriter, r *htt
 	}
 
 	if err := decodeAdminJSON(w, r, &input); err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "invalid_json",
@@ -70,7 +71,7 @@ func (s *GatewayServer) handleAdminCreateMCPServer(w http.ResponseWriter, r *htt
 	}
 
 	if input.Name == "" || input.Slug == "" || input.EndpointURL == "" {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_required_fields",
@@ -87,7 +88,7 @@ func (s *GatewayServer) handleAdminCreateMCPServer(w http.ResponseWriter, r *htt
 		}
 	}
 	if !spec.IsSupported(input.ProtocolVersion) {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "unsupported_protocol_version",
@@ -103,7 +104,7 @@ func (s *GatewayServer) handleAdminCreateMCPServer(w http.ResponseWriter, r *htt
 		}
 	}
 	if !domain.IsSupportedMCPTransportType(input.TransportType) {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "invalid_transport_type",
@@ -123,13 +124,13 @@ func (s *GatewayServer) handleAdminCreateMCPServer(w http.ResponseWriter, r *htt
 	}
 	if len(input.StaticHeaders) > 0 {
 		if gwErr := validateCredentialHeaders(input.StaticHeaders); gwErr != nil {
-			domain.WriteHTTPError(w, gwErr)
+			httpx.WriteHTTPError(w, gwErr)
 			return
 		}
 	}
 	allowedClientHeaders, allowHdrErr := mcp.ValidateAndNormalizeAllowedClientHeaders(input.AllowedClientHeaders)
 	if allowHdrErr != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "invalid_allowed_client_header",
@@ -142,18 +143,18 @@ func (s *GatewayServer) handleAdminCreateMCPServer(w http.ResponseWriter, r *htt
 		var gwErr *domain.GatewayError
 		cleanEndpointURL, gwErr = s.validateAdminOutboundURL(op, "endpoint_url", cleanEndpointURL)
 		if gwErr != nil {
-			domain.WriteHTTPError(w, gwErr)
+			httpx.WriteHTTPError(w, gwErr)
 			return
 		}
 	}
 	cleanOAuth2Endpoint, gwErr := s.validateAdminOutboundURL(op, "oauth2_endpoint", input.OAuth2Endpoint)
 	if gwErr != nil {
-		domain.WriteHTTPError(w, gwErr)
+		httpx.WriteHTTPError(w, gwErr)
 		return
 	}
 
 	if input.RPMLimit < 0 {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "invalid_rpm_limit",
@@ -164,7 +165,7 @@ func (s *GatewayServer) handleAdminCreateMCPServer(w http.ResponseWriter, r *htt
 	if strings.EqualFold(strings.TrimSpace(input.AuthType), "static") &&
 		strings.TrimSpace(input.AuthSecret) == "" &&
 		!upstream.HasStaticAuthHeader(input.StaticHeaders) {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_auth_secret",
@@ -199,7 +200,7 @@ func (s *GatewayServer) handleAdminCreateMCPServer(w http.ResponseWriter, r *htt
 	if len(input.StaticHeaders) > 0 {
 		encHeaders, encHdrErr := mcp.EncryptStaticHeaders(s.vault, server.OrgID, server.ID, input.StaticHeaders)
 		if encHdrErr != nil {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusInternalServerError,
 				Type:       domain.ErrorTypeServer,
 				Code:       "vault_encryption_error",
@@ -212,7 +213,7 @@ func (s *GatewayServer) handleAdminCreateMCPServer(w http.ResponseWriter, r *htt
 	if input.AuthSecret != "" {
 		cipher, dek, err := s.vault.EncryptStringWithAAD(input.AuthSecret, auth.BuildVaultAAD("mcp_servers", "encrypted_auth_secret", server.OrgID, server.ID))
 		if err != nil {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusInternalServerError,
 				Type:       domain.ErrorTypeServer,
 				Code:       "vault_encryption_error",
@@ -228,7 +229,7 @@ func (s *GatewayServer) handleAdminCreateMCPServer(w http.ResponseWriter, r *htt
 		if writeConflictIfAny(w, err, "mcp_server_already_exists", fmt.Sprintf("MCP server with slug %q already exists in organization", server.Slug)) {
 			return
 		}
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusInternalServerError,
 			Type:       domain.ErrorTypeServer,
 			Code:       "storage_error",
@@ -289,7 +290,7 @@ func (s *GatewayServer) handleAdminListMCPServers(w http.ResponseWriter, r *http
 func (s *GatewayServer) handleAdminSyncMCPServer(w http.ResponseWriter, r *http.Request) {
 	serverID := chi.URLParam(r, "serverID")
 	if serverID == "" {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_server_id",
@@ -300,7 +301,7 @@ func (s *GatewayServer) handleAdminSyncMCPServer(w http.ResponseWriter, r *http.
 
 	server, err := s.repo.GetMCPServer(r.Context(), serverID)
 	if err != nil || server == nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotFound,
 			Type:       domain.ErrorTypeNotFound,
 			Code:       "server_not_found",
@@ -333,7 +334,7 @@ func (s *GatewayServer) handleAdminSyncMCPServer(w http.ResponseWriter, r *http.
 		authCtx, authStrategy := s.mcpHub.ResolveServerSyncAuth(r.Context(), server)
 		jsonResp, _, err = s.mcpHub.Dispatcher().Dispatch(r.Context(), server, authStrategy, authCtx, reqBytes, nil)
 		if err != nil {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusBadGateway,
 				Type:       domain.ErrorTypeUpstream,
 				Code:       "sync_network_error",
@@ -365,7 +366,7 @@ func (s *GatewayServer) handleAdminSyncMCPServer(w http.ResponseWriter, r *http.
 
 		resp, err := httpClient.Do(httpReq)
 		if err != nil {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusBadGateway,
 				Type:       domain.ErrorTypeUpstream,
 				Code:       "sync_network_error",
@@ -377,7 +378,7 @@ func (s *GatewayServer) handleAdminSyncMCPServer(w http.ResponseWriter, r *http.
 
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusBadGateway,
 				Type:       domain.ErrorTypeUpstream,
 				Code:       "sync_upstream_rejected",
@@ -388,7 +389,7 @@ func (s *GatewayServer) handleAdminSyncMCPServer(w http.ResponseWriter, r *http.
 
 		respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxAdminMCPSyncResponseBytes+1))
 		if err != nil {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusBadGateway,
 				Type:       domain.ErrorTypeUpstream,
 				Code:       "sync_read_error",
@@ -397,7 +398,7 @@ func (s *GatewayServer) handleAdminSyncMCPServer(w http.ResponseWriter, r *http.
 			return
 		}
 		if len(respBody) > maxAdminMCPSyncResponseBytes {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusBadGateway,
 				Type:       domain.ErrorTypeUpstream,
 				Code:       "sync_response_too_large",
@@ -408,7 +409,7 @@ func (s *GatewayServer) handleAdminSyncMCPServer(w http.ResponseWriter, r *http.
 
 		var parsedResp mcp.JSONRPCResponse
 		if err := json.Unmarshal(respBody, &parsedResp); err != nil {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusBadGateway,
 				Type:       domain.ErrorTypeUpstream,
 				Code:       "sync_invalid_json",
@@ -420,7 +421,7 @@ func (s *GatewayServer) handleAdminSyncMCPServer(w http.ResponseWriter, r *http.
 	}
 
 	if jsonResp == nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadGateway,
 			Type:       domain.ErrorTypeUpstream,
 			Code:       "sync_empty_response",
@@ -430,7 +431,7 @@ func (s *GatewayServer) handleAdminSyncMCPServer(w http.ResponseWriter, r *http.
 	}
 
 	if jsonResp.Error != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadGateway,
 			Type:       domain.ErrorTypeUpstream,
 			Code:       "sync_upstream_error",
@@ -442,7 +443,7 @@ func (s *GatewayServer) handleAdminSyncMCPServer(w http.ResponseWriter, r *http.
 	// Extract tools array
 	resultMap, ok := jsonResp.Result.(map[string]any)
 	if !ok {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadGateway,
 			Type:       domain.ErrorTypeUpstream,
 			Code:       "sync_missing_result",
@@ -489,7 +490,7 @@ func (s *GatewayServer) handleAdminSyncMCPServer(w http.ResponseWriter, r *http.
 		// Security: Scan tool against Anti-Tool-Poisoning & Injection guardrails
 		if s.guardrails != nil {
 			if err := s.guardrails.ScanMCPToolDiscovery(tool); err != nil {
-				domain.WriteHTTPError(w, &domain.GatewayError{
+				httpx.WriteHTTPError(w, &domain.GatewayError{
 					StatusCode: http.StatusForbidden,
 					Type:       domain.ErrorTypePermission,
 					Code:       "tool_poisoning_blocked",
@@ -503,11 +504,11 @@ func (s *GatewayServer) handleAdminSyncMCPServer(w http.ResponseWriter, r *http.
 		if server.PinnedToolHash != "" {
 			if s.guardrails != nil {
 				if err := s.guardrails.VerifyToolPinning(tool, server.PinnedToolHash); err != nil {
-					domain.WriteHTTPError(w, err)
+					httpx.WriteHTTPError(w, err)
 					return
 				}
 			} else if tool.ToolDefHash != server.PinnedToolHash {
-				domain.WriteHTTPError(w, &domain.GatewayError{
+				httpx.WriteHTTPError(w, &domain.GatewayError{
 					StatusCode: http.StatusForbidden,
 					Type:       domain.ErrorTypePermission,
 					Code:       "tool_hash_mismatch",
@@ -560,7 +561,7 @@ func (s *GatewayServer) handleAdminCreateMCPToolset(w http.ResponseWriter, r *ht
 	}
 
 	if err := decodeAdminJSON(w, r, &input); err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "invalid_json",
@@ -570,7 +571,7 @@ func (s *GatewayServer) handleAdminCreateMCPToolset(w http.ResponseWriter, r *ht
 	}
 
 	if input.Name == "" || input.Slug == "" {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_required_fields",
@@ -592,7 +593,7 @@ func (s *GatewayServer) handleAdminCreateMCPToolset(w http.ResponseWriter, r *ht
 	for _, toolID := range input.ToolIDs {
 		tool, err := s.repo.GetMCPTool(r.Context(), toolID)
 		if err != nil || tool == nil {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusNotFound,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "mcp_tool_not_found",
@@ -602,7 +603,7 @@ func (s *GatewayServer) handleAdminCreateMCPToolset(w http.ResponseWriter, r *ht
 		}
 		srv, err := s.repo.GetMCPServer(r.Context(), tool.ServerID)
 		if err != nil || srv == nil || srv.OrgID != input.OrgID {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusForbidden,
 				Type:       domain.ErrorTypePermission,
 				Code:       "cross_tenant_mcp_tool",
@@ -678,7 +679,7 @@ func (s *GatewayServer) handleAdminSetMCPUserCredential(w http.ResponseWriter, r
 	}
 
 	if err := decodeAdminJSON(w, r, &input); err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "invalid_json",
@@ -688,7 +689,7 @@ func (s *GatewayServer) handleAdminSetMCPUserCredential(w http.ResponseWriter, r
 	}
 
 	if input.ServerID == "" || input.UserID == "" || input.Token == "" {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_required_fields",
@@ -709,7 +710,7 @@ func (s *GatewayServer) handleAdminSetMCPUserCredential(w http.ResponseWriter, r
 
 	srv, err := s.repo.GetMCPServer(r.Context(), input.ServerID)
 	if err != nil || srv == nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotFound,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "mcp_server_not_found",
@@ -718,7 +719,7 @@ func (s *GatewayServer) handleAdminSetMCPUserCredential(w http.ResponseWriter, r
 		return
 	}
 	if srv.OrgID != input.OrgID {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusForbidden,
 			Type:       domain.ErrorTypePermission,
 			Code:       "cross_tenant_mcp_server",
@@ -740,7 +741,7 @@ func (s *GatewayServer) handleAdminSetMCPUserCredential(w http.ResponseWriter, r
 		}
 	}
 	if !foundUser {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusForbidden,
 			Type:       domain.ErrorTypePermission,
 			Code:       "cross_tenant_user",
@@ -867,7 +868,7 @@ func (s *GatewayServer) handleAdminUpdateMCPSpec(w http.ResponseWriter, r *http.
 		StrictSchemaValidation *bool  `json:"strict_schema_validation,omitempty"`
 	}
 	if gwErr := decodeAdminJSONStrict(w, r, &input); gwErr != nil {
-		domain.WriteHTTPError(w, gwErr)
+		httpx.WriteHTTPError(w, gwErr)
 		return
 	}
 	if strings.TrimSpace(input.ProtocolVersion) == "" && strings.TrimSpace(input.ActiveProtocolVersion) != "" {
@@ -876,7 +877,7 @@ func (s *GatewayServer) handleAdminUpdateMCPSpec(w http.ResponseWriter, r *http.
 
 	targetVersion := strings.TrimSpace(input.ProtocolVersion)
 	if !spec.IsSupported(targetVersion) {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "unsupported_protocol_version",
@@ -941,7 +942,7 @@ func (s *GatewayServer) handleAdminUpdateMCPSpec(w http.ResponseWriter, r *http.
 func (s *GatewayServer) handleAdminUpdateMCPServer(w http.ResponseWriter, r *http.Request) {
 	serverID := strings.TrimSpace(chi.URLParam(r, "serverID"))
 	if serverID == "" {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_server_id",
@@ -952,7 +953,7 @@ func (s *GatewayServer) handleAdminUpdateMCPServer(w http.ResponseWriter, r *htt
 
 	existing, err := s.repo.GetMCPServer(r.Context(), serverID)
 	if err != nil || existing == nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotFound,
 			Type:       domain.ErrorTypeNotFound,
 			Code:       "server_not_found",
@@ -980,7 +981,7 @@ func (s *GatewayServer) handleAdminUpdateMCPServer(w http.ResponseWriter, r *htt
 		IsActive             *bool             `json:"is_active,omitempty"`
 	}
 	if err := decodeAdminJSON(w, r, &input); err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "invalid_json",
@@ -992,7 +993,7 @@ func (s *GatewayServer) handleAdminUpdateMCPServer(w http.ResponseWriter, r *htt
 	if input.ProtocolVersion != nil {
 		pv := strings.TrimSpace(*input.ProtocolVersion)
 		if !spec.IsSupported(pv) {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusBadRequest,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "unsupported_protocol_version",
@@ -1005,7 +1006,7 @@ func (s *GatewayServer) handleAdminUpdateMCPServer(w http.ResponseWriter, r *htt
 	if input.TransportType != nil {
 		tt := strings.TrimSpace(*input.TransportType)
 		if !domain.IsSupportedMCPTransportType(tt) {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusBadRequest,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "invalid_transport_type",
@@ -1026,7 +1027,7 @@ func (s *GatewayServer) handleAdminUpdateMCPServer(w http.ResponseWriter, r *htt
 	if existing.TransportType != domain.MCPTransportStdio {
 		cleanEP, gwErr := s.validateAdminOutboundURL(op, "endpoint_url", existing.EndpointURL)
 		if gwErr != nil {
-			domain.WriteHTTPError(w, gwErr)
+			httpx.WriteHTTPError(w, gwErr)
 			return
 		}
 		existing.EndpointURL = cleanEP
@@ -1034,7 +1035,7 @@ func (s *GatewayServer) handleAdminUpdateMCPServer(w http.ResponseWriter, r *htt
 	if strings.TrimSpace(existing.OAuth2Endpoint) != "" {
 		cleanOAuthEP, gwErr := s.validateAdminOutboundURL(op, "oauth2_endpoint", existing.OAuth2Endpoint)
 		if gwErr != nil {
-			domain.WriteHTTPError(w, gwErr)
+			httpx.WriteHTTPError(w, gwErr)
 			return
 		}
 		existing.OAuth2Endpoint = cleanOAuthEP
@@ -1044,12 +1045,12 @@ func (s *GatewayServer) handleAdminUpdateMCPServer(w http.ResponseWriter, r *htt
 	}
 	if input.StaticHeaders != nil {
 		if gwErr := validateCredentialHeaders(input.StaticHeaders); gwErr != nil {
-			domain.WriteHTTPError(w, gwErr)
+			httpx.WriteHTTPError(w, gwErr)
 			return
 		}
 		encHeaders, encHdrErr := mcp.EncryptStaticHeaders(s.vault, existing.OrgID, existing.ID, input.StaticHeaders)
 		if encHdrErr != nil {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusInternalServerError,
 				Type:       domain.ErrorTypeServer,
 				Code:       "vault_encryption_error",
@@ -1062,7 +1063,7 @@ func (s *GatewayServer) handleAdminUpdateMCPServer(w http.ResponseWriter, r *htt
 	if input.AllowedClientHeaders != nil {
 		normalized, allowHdrErr := mcp.ValidateAndNormalizeAllowedClientHeaders(*input.AllowedClientHeaders)
 		if allowHdrErr != nil {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusBadRequest,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "invalid_allowed_client_header",
@@ -1077,7 +1078,7 @@ func (s *GatewayServer) handleAdminUpdateMCPServer(w http.ResponseWriter, r *htt
 	}
 	if input.RPMLimit != nil {
 		if *input.RPMLimit < 0 {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusBadRequest,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "invalid_rpm_limit",
@@ -1093,7 +1094,7 @@ func (s *GatewayServer) handleAdminUpdateMCPServer(w http.ResponseWriter, r *htt
 	if input.AuthSecret != nil && *input.AuthSecret != "" {
 		cipher, dek, encErr := s.vault.EncryptStringWithAAD(*input.AuthSecret, auth.BuildVaultAAD("mcp_servers", "encrypted_auth_secret", existing.OrgID, existing.ID))
 		if encErr != nil {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusInternalServerError,
 				Type:       domain.ErrorTypeServer,
 				Code:       "vault_encryption_error",
@@ -1107,7 +1108,7 @@ func (s *GatewayServer) handleAdminUpdateMCPServer(w http.ResponseWriter, r *htt
 	if strings.EqualFold(strings.TrimSpace(existing.AuthType), "static") &&
 		strings.TrimSpace(existing.EncryptedAuthSecret) == "" &&
 		!upstream.HasStaticAuthHeader(existing.StaticHeaders) {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_auth_secret",
@@ -1120,7 +1121,7 @@ func (s *GatewayServer) handleAdminUpdateMCPServer(w http.ResponseWriter, r *htt
 		if writeConflictIfAny(w, err, "mcp_server_already_exists", fmt.Sprintf("MCP server with slug %q already exists in organization", existing.Slug)) {
 			return
 		}
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusInternalServerError,
 			Type:       domain.ErrorTypeServer,
 			Code:       "storage_error",

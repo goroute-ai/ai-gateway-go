@@ -16,6 +16,7 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/finops"
+	"github.com/goroute-ai/ai-gateway-go/internal/httpx"
 	"github.com/goroute-ai/ai-gateway-go/internal/logger"
 	"github.com/goroute-ai/ai-gateway-go/internal/observability"
 	"github.com/goroute-ai/ai-gateway-go/internal/ratelimit"
@@ -40,7 +41,7 @@ func (s *GatewayServer) processAudioSTT(w http.ResponseWriter, r *http.Request, 
 
 	idCtx := auth.IdentityFromContext(r.Context())
 	if idCtx == nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusUnauthorized,
 			Type:       domain.ErrorTypeAuthentication,
 			Code:       "unauthenticated",
@@ -50,7 +51,7 @@ func (s *GatewayServer) processAudioSTT(w http.ResponseWriter, r *http.Request, 
 	}
 
 	if r.ContentLength > maxAudioUploadBytes {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusRequestEntityTooLarge,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "file_too_large",
@@ -62,7 +63,7 @@ func (s *GatewayServer) processAudioSTT(w http.ResponseWriter, r *http.Request, 
 	// Limit reader to prevent memory exhaustion
 	r.Body = http.MaxBytesReader(w, r.Body, maxAudioUploadBytes)
 	if err := r.ParseMultipartForm(maxAudioUploadBytes); err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "invalid_multipart_body",
@@ -73,7 +74,7 @@ func (s *GatewayServer) processAudioSTT(w http.ResponseWriter, r *http.Request, 
 
 	file, header, err := r.FormFile("file")
 	if err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_file",
@@ -91,7 +92,7 @@ func (s *GatewayServer) processAudioSTT(w http.ResponseWriter, r *http.Request, 
 	// 1. RBAC Model Allowlist + Custom Authorizer Check
 	if err := s.authorizeInferenceModel(r.Context(), idCtx, model, r.Method, r.URL.Path); err != nil {
 		s.collector.Record(observability.RequestObservation{StatusCode: http.StatusForbidden})
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 
@@ -116,13 +117,13 @@ func (s *GatewayServer) processAudioSTT(w http.ResponseWriter, r *http.Request, 
 	var sttExt *domain.GoRouteExtensions
 	if gwErr := s.applyRoutingHints(r, idCtx, &sttExt); gwErr != nil {
 		s.collector.Record(admissionFailureObservation(gwErr))
-		domain.WriteHTTPError(w, gwErr)
+		httpx.WriteHTTPError(w, gwErr)
 		return
 	}
 	sttPrompt := r.FormValue("prompt")
 	guardedPrompt, guardrailErr := s.evaluateNonChatTextGuardrails(r.Context(), w, r, idCtx, &model, sttExt, "audio_transcription", sttPrompt)
 	if guardrailErr != nil {
-		domain.WriteHTTPError(w, guardrailErr)
+		httpx.WriteHTTPError(w, guardrailErr)
 		return
 	}
 	sttPrompt = guardedPrompt[0]
@@ -130,7 +131,7 @@ func (s *GatewayServer) processAudioSTT(w http.ResponseWriter, r *http.Request, 
 	estTokens := ratelimit.EstimateAudioUploadTokens(model, header.Size, sttPrompt)
 	quotaCtx, _, qErr := withRequestQuotaState(r.Context(), r, idCtx, "", nil, sttExt)
 	if qErr != nil {
-		domain.WriteHTTPError(w, qErr)
+		httpx.WriteHTTPError(w, qErr)
 		return
 	}
 	r = r.WithContext(quotaCtx)
@@ -139,7 +140,7 @@ func (s *GatewayServer) processAudioSTT(w http.ResponseWriter, r *http.Request, 
 	})
 	if err != nil {
 		s.collector.Record(admissionFailureObservation(err))
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 
@@ -160,7 +161,7 @@ func (s *GatewayServer) processAudioSTT(w http.ResponseWriter, r *http.Request, 
 		releaseQuota(-1, -1)
 		s.emitRoutingTelemetryAndDebugHeaders(w, r, meta)
 		s.collector.Record(observability.RequestObservation{StatusCode: http.StatusBadGateway})
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 
@@ -231,14 +232,14 @@ func (s *GatewayServer) processAudioSTT(w http.ResponseWriter, r *http.Request, 
 	resp.Text, err = s.sanitizeGuardrailText(r.Context(), idCtx.OrgID, resp.Text)
 	if err != nil {
 		settleSTT(modalityResponseStatus(err))
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 	if resp.Raw != nil {
 		updated, _, sanitizeErr := s.sanitizeGuardrailValue(r.Context(), idCtx.OrgID, resp.Raw)
 		if sanitizeErr != nil {
 			settleSTT(modalityResponseStatus(sanitizeErr))
-			domain.WriteHTTPError(w, sanitizeErr)
+			httpx.WriteHTTPError(w, sanitizeErr)
 			return
 		}
 		resp.Raw = updated.(map[string]any)
@@ -247,7 +248,7 @@ func (s *GatewayServer) processAudioSTT(w http.ResponseWriter, r *http.Request, 
 		updated, _, sanitizeErr := s.sanitizeGuardrailValue(r.Context(), idCtx.OrgID, resp.Segments)
 		if sanitizeErr != nil {
 			settleSTT(modalityResponseStatus(sanitizeErr))
-			domain.WriteHTTPError(w, sanitizeErr)
+			httpx.WriteHTTPError(w, sanitizeErr)
 			return
 		}
 		resp.Segments = updated.([]any)
@@ -256,7 +257,7 @@ func (s *GatewayServer) processAudioSTT(w http.ResponseWriter, r *http.Request, 
 		updated, _, sanitizeErr := s.sanitizeGuardrailValue(r.Context(), idCtx.OrgID, resp.Words)
 		if sanitizeErr != nil {
 			settleSTT(modalityResponseStatus(sanitizeErr))
-			domain.WriteHTTPError(w, sanitizeErr)
+			httpx.WriteHTTPError(w, sanitizeErr)
 			return
 		}
 		resp.Words = updated.([]any)
@@ -319,7 +320,7 @@ func (s *GatewayServer) handleAudioSpeech(w http.ResponseWriter, r *http.Request
 
 	idCtx := auth.IdentityFromContext(r.Context())
 	if idCtx == nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusUnauthorized,
 			Type:       domain.ErrorTypeAuthentication,
 			Code:       "unauthenticated",
@@ -330,7 +331,7 @@ func (s *GatewayServer) handleAudioSpeech(w http.ResponseWriter, r *http.Request
 
 	var raw domain.CanonicalAudioSpeechRequest
 	if gwErr := decodeBoundedJSON(w, r, maxDataPlaneSmallBodyBytes, &raw, "Failed to parse speech request"); gwErr != nil {
-		domain.WriteHTTPError(w, gwErr)
+		httpx.WriteHTTPError(w, gwErr)
 		return
 	}
 	raw.RequestID = reqID
@@ -340,7 +341,7 @@ func (s *GatewayServer) handleAudioSpeech(w http.ResponseWriter, r *http.Request
 		raw.Model = "tts-1"
 	}
 	if strings.TrimSpace(raw.Input) == "" {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_input",
@@ -355,25 +356,25 @@ func (s *GatewayServer) handleAudioSpeech(w http.ResponseWriter, r *http.Request
 	// 1. RBAC Model Allowlist + Custom Authorizer Check
 	if err := s.authorizeInferenceModel(r.Context(), idCtx, raw.Model, r.Method, r.URL.Path); err != nil {
 		s.collector.Record(observability.RequestObservation{StatusCode: http.StatusForbidden})
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 	if gwErr := s.applyRoutingHints(r, idCtx, &raw.GoRouteExtensions); gwErr != nil {
 		s.collector.Record(admissionFailureObservation(gwErr))
-		domain.WriteHTTPError(w, gwErr)
+		httpx.WriteHTTPError(w, gwErr)
 		return
 	}
 
 	guardedInput, guardrailErr := s.evaluateNonChatTextGuardrails(r.Context(), w, r, idCtx, &raw.Model, raw.GoRouteExtensions, "audio_speech", raw.Input)
 	if guardrailErr != nil {
-		domain.WriteHTTPError(w, guardrailErr)
+		httpx.WriteHTTPError(w, guardrailErr)
 		return
 	}
 	raw.Input = guardedInput[0]
 
 	quotaCtx, _, qErr := withRequestQuotaState(r.Context(), r, idCtx, "", nil, raw.GoRouteExtensions)
 	if qErr != nil {
-		domain.WriteHTTPError(w, qErr)
+		httpx.WriteHTTPError(w, qErr)
 		return
 	}
 	r = r.WithContext(quotaCtx)
@@ -384,7 +385,7 @@ func (s *GatewayServer) handleAudioSpeech(w http.ResponseWriter, r *http.Request
 	})
 	if err != nil {
 		s.collector.Record(admissionFailureObservation(err))
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 
@@ -393,7 +394,7 @@ func (s *GatewayServer) handleAudioSpeech(w http.ResponseWriter, r *http.Request
 		releaseQuota(-1, -1)
 		s.emitRoutingTelemetryAndDebugHeaders(w, r, meta)
 		s.collector.Record(observability.RequestObservation{StatusCode: http.StatusBadGateway})
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 	defer func() { _ = stream.Close() }()

@@ -16,6 +16,7 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/finops"
+	"github.com/goroute-ai/ai-gateway-go/internal/httpx"
 	"github.com/goroute-ai/ai-gateway-go/internal/logger"
 	"github.com/goroute-ai/ai-gateway-go/internal/router"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
@@ -69,7 +70,7 @@ func rejectBudgetedUnsupported(w http.ResponseWriter, id *domain.IdentityContext
 	if len(stats) > 0 && stats[0] != nil {
 		stats[0].budgetedChecks.Add(1)
 	}
-	domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusServiceUnavailable, Type: domain.ErrorTypeBudgetExceeded, Code: "budget_estimate_unavailable", Message: "This modality has no safe pre-dispatch upper-bound cost estimator"})
+	httpx.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusServiceUnavailable, Type: domain.ErrorTypeBudgetExceeded, Code: errCodeBudgetEstimateUnavailable, Message: "This modality has no safe pre-dispatch upper-bound cost estimator"})
 	return true
 }
 

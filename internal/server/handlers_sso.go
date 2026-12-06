@@ -19,6 +19,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
+	"github.com/goroute-ai/ai-gateway-go/internal/httpx"
 	"github.com/goroute-ai/ai-gateway-go/internal/logger"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 )
@@ -100,7 +101,7 @@ func (s *GatewayServer) handleAuthLogout(w http.ResponseWriter, r *http.Request)
 	if op != nil && op.SessionID != "" && s.sessionMgr != nil {
 		expiresAt := time.Now().UTC().Add(s.sessionMgr.TTL())
 		if err := s.sessionMgr.RevokeSession(r.Context(), op.SessionID, expiresAt); err != nil {
-			domain.WriteHTTPError(w, err)
+			httpx.WriteHTTPError(w, err)
 			return
 		}
 		s.audit(r.Context(), op.OrgID, "auth.logout", "operator_session", op.SessionID, map[string]any{
@@ -128,7 +129,7 @@ func (s *GatewayServer) handleAuthLogout(w http.ResponseWriter, r *http.Request)
 func (s *GatewayServer) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 	op := auth.OperatorFromContext(r.Context())
 	if op == nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusUnauthorized,
 			Type:       domain.ErrorTypeAuthentication,
 			Code:       "unauthenticated",
@@ -314,10 +315,10 @@ func writeSSOError(w http.ResponseWriter, err error) {
 			}
 			w.Header().Set("Retry-After", strconv.Itoa(secs))
 		}
-		domain.WriteHTTPError(w, ssoErr.GatewayError())
+		httpx.WriteHTTPError(w, ssoErr.GatewayError())
 		return
 	}
-	domain.WriteHTTPError(w, err)
+	httpx.WriteHTTPError(w, err)
 }
 
 func (s *GatewayServer) handleAuthSSOProviders(w http.ResponseWriter, r *http.Request) {
@@ -363,7 +364,7 @@ func clearSSOStateCookie(w http.ResponseWriter) {
 
 func (s *GatewayServer) handleAuthSSOLogin(w http.ResponseWriter, r *http.Request) {
 	if s.ssoMgr == nil || s.ssoStateStore == nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusServiceUnavailable,
 			Type:       domain.ErrorTypeServer,
 			Code:       "sso_unavailable",
@@ -375,7 +376,7 @@ func (s *GatewayServer) handleAuthSSOLogin(w http.ResponseWriter, r *http.Reques
 	providerID := strings.TrimSpace(chi.URLParam(r, "provider"))
 	redirectAfter, err := validateSafeRedirectAfter(r.URL.Query().Get("redirect_after"))
 	if err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "invalid_redirect_after",
@@ -387,7 +388,7 @@ func (s *GatewayServer) handleAuthSSOLogin(w http.ResponseWriter, r *http.Reques
 	cliLoginID := strings.TrimSpace(r.URL.Query().Get("cli_login_id"))
 	if cliLoginID != "" {
 		if s.cliLoginStore == nil {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusServiceUnavailable,
 				Type:       domain.ErrorTypeServer,
 				Code:       "cli_login_unavailable",
@@ -397,7 +398,7 @@ func (s *GatewayServer) handleAuthSSOLogin(w http.ResponseWriter, r *http.Reques
 		}
 		cliSess, cliErr := s.cliLoginStore.Get(r.Context(), cliLoginID)
 		if cliErr != nil {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusNotFound,
 				Type:       domain.ErrorTypeNotFound,
 				Code:       "cli_login_not_found",
@@ -406,7 +407,7 @@ func (s *GatewayServer) handleAuthSSOLogin(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		if cliSess.Status == auth.CLILoginStatusCompleted {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusConflict,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "cli_login_already_completed",
@@ -415,7 +416,7 @@ func (s *GatewayServer) handleAuthSSOLogin(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		if cliSess.Provider != "" && !strings.EqualFold(cliSess.Provider, providerID) {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusForbidden,
 				Type:       domain.ErrorTypePermission,
 				Code:       "cli_login_provider_mismatch",
@@ -457,7 +458,7 @@ func (s *GatewayServer) handleAuthSSOLogin(w http.ResponseWriter, r *http.Reques
 
 func (s *GatewayServer) handleAuthSSOCallback(w http.ResponseWriter, r *http.Request) {
 	if s.ssoMgr == nil || s.ssoStateStore == nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusServiceUnavailable,
 			Type:       domain.ErrorTypeServer,
 			Code:       "sso_unavailable",
@@ -583,7 +584,7 @@ func (s *GatewayServer) handleAuthSSOCallback(w http.ResponseWriter, r *http.Req
 	if !hasOpRole {
 		if authState.CLILoginID != "" {
 			if s.sessionMgr == nil {
-				domain.WriteHTTPError(w, &domain.GatewayError{
+				httpx.WriteHTTPError(w, &domain.GatewayError{
 					StatusCode: http.StatusServiceUnavailable,
 					Type:       domain.ErrorTypeServer,
 					Code:       "session_manager_unavailable",
@@ -595,7 +596,7 @@ func (s *GatewayServer) handleAuthSSOCallback(w http.ResponseWriter, r *http.Req
 				r.Context(), user.ID, user.OrgID, user.TeamID, p.ID(), idClaims.RawIDToken, user.Role,
 			)
 			if cliSessErr != nil {
-				domain.WriteHTTPError(w, cliSessErr)
+				httpx.WriteHTTPError(w, cliSessErr)
 				return
 			}
 			auth.SetSessionCookie(w, cliIssued.Token, cliIssued.ExpiresAt)
@@ -631,7 +632,7 @@ func (s *GatewayServer) handleAuthSSOCallback(w http.ResponseWriter, r *http.Req
 	}
 
 	if s.sessionMgr == nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusServiceUnavailable,
 			Type:       domain.ErrorTypeServer,
 			Code:       "session_manager_unavailable",
@@ -642,7 +643,7 @@ func (s *GatewayServer) handleAuthSSOCallback(w http.ResponseWriter, r *http.Req
 
 	issued, err := s.sessionMgr.IssueSessionWithOIDC(r.Context(), user.ID, user.OrgID, user.TeamID, p.ID(), idClaims.RawIDToken, opRole)
 	if err != nil {
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 
@@ -955,7 +956,7 @@ func sanitizeSSOEmailPart(raw, fallback string) string {
 
 func (s *GatewayServer) handleAuthCLIStart(w http.ResponseWriter, r *http.Request) {
 	if s.cliLoginStore == nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusServiceUnavailable,
 			Type:       domain.ErrorTypeServer,
 			Code:       "cli_login_unavailable",
@@ -967,7 +968,7 @@ func (s *GatewayServer) handleAuthCLIStart(w http.ResponseWriter, r *http.Reques
 	var req cliStartRequest
 	if r.Body != nil {
 		if err := decodeOptionalSingleJSONValue(io.LimitReader(r.Body, 64<<10), &req); err != nil {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusBadRequest,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "invalid_request",
@@ -980,7 +981,7 @@ func (s *GatewayServer) handleAuthCLIStart(w http.ResponseWriter, r *http.Reques
 	providerID := strings.ToLower(strings.TrimSpace(req.Provider))
 	if providerID != "" && s.ssoMgr != nil {
 		if _, ok := s.ssoMgr.GetProvider(providerID); !ok {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusNotFound,
 				Type:       domain.ErrorTypeNotFound,
 				Code:       "sso_provider_not_found",
@@ -992,7 +993,7 @@ func (s *GatewayServer) handleAuthCLIStart(w http.ResponseWriter, r *http.Reques
 
 	baseURL := s.requestBaseURL(r)
 	if baseURL == "" {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusServiceUnavailable,
 			Type:       domain.ErrorTypeServer,
 			Code:       "origin_unconfigured",
@@ -1003,7 +1004,7 @@ func (s *GatewayServer) handleAuthCLIStart(w http.ResponseWriter, r *http.Reques
 
 	sess, err := s.cliLoginStore.Start(r.Context(), providerID)
 	if err != nil {
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 
@@ -1030,7 +1031,7 @@ func (s *GatewayServer) handleAuthCLIStart(w http.ResponseWriter, r *http.Reques
 func (s *GatewayServer) handleAuthCLIComplete(w http.ResponseWriter, r *http.Request) {
 	op := auth.OperatorFromContext(r.Context())
 	if op == nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusUnauthorized,
 			Type:       domain.ErrorTypeAuthentication,
 			Code:       "unauthenticated",
@@ -1039,7 +1040,7 @@ func (s *GatewayServer) handleAuthCLIComplete(w http.ResponseWriter, r *http.Req
 		return
 	}
 	if s.cliLoginStore == nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusServiceUnavailable,
 			Type:       domain.ErrorTypeServer,
 			Code:       "cli_login_unavailable",
@@ -1050,7 +1051,7 @@ func (s *GatewayServer) handleAuthCLIComplete(w http.ResponseWriter, r *http.Req
 
 	loginID := strings.TrimSpace(chi.URLParam(r, "login_id"))
 	if loginID == "" {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_login_id",
@@ -1062,7 +1063,7 @@ func (s *GatewayServer) handleAuthCLIComplete(w http.ResponseWriter, r *http.Req
 	var req cliCompleteRequest
 	if r.Body != nil {
 		if err := decodeOptionalSingleJSONValue(io.LimitReader(r.Body, 64<<10), &req); err != nil {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusBadRequest,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "invalid_request",
@@ -1084,7 +1085,7 @@ func (s *GatewayServer) handleAuthCLIComplete(w http.ResponseWriter, r *http.Req
 	}
 
 	if op.Role == domain.OperatorRoleOrgViewer || op.Role == domain.OperatorRole(domain.RoleViewer) {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusForbidden,
 			Type:       domain.ErrorTypePermission,
 			Code:       "insufficient_permissions",
@@ -1095,7 +1096,7 @@ func (s *GatewayServer) handleAuthCLIComplete(w http.ResponseWriter, r *http.Req
 
 	cliSess, sessErr := s.cliLoginStore.Get(r.Context(), loginID)
 	if sessErr != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotFound,
 			Type:       domain.ErrorTypeNotFound,
 			Code:       "cli_login_not_found",
@@ -1106,7 +1107,7 @@ func (s *GatewayServer) handleAuthCLIComplete(w http.ResponseWriter, r *http.Req
 	providedCode := strings.ToUpper(strings.TrimSpace(req.UserCode))
 	expectedCode := strings.ToUpper(strings.TrimSpace(cliSess.UserCode))
 	if providedCode == "" {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "user_code_required",
@@ -1115,7 +1116,7 @@ func (s *GatewayServer) handleAuthCLIComplete(w http.ResponseWriter, r *http.Req
 		return
 	}
 	if len(providedCode) != len(expectedCode) || subtle.ConstantTimeCompare([]byte(providedCode), []byte(expectedCode)) != 1 {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusForbidden,
 			Type:       domain.ErrorTypePermission,
 			Code:       "invalid_user_code",
@@ -1125,7 +1126,7 @@ func (s *GatewayServer) handleAuthCLIComplete(w http.ResponseWriter, r *http.Req
 	}
 
 	if op.Role != domain.OperatorRolePlatformAdmin && orgID != op.OrgID {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusForbidden,
 			Type:       domain.ErrorTypePermission,
 			Code:       "cross_org_access_denied",
@@ -1140,7 +1141,7 @@ func (s *GatewayServer) handleAuthCLIComplete(w http.ResponseWriter, r *http.Req
 			teamID = op.TeamID
 		}
 		if op.TeamID != "" && teamID != op.TeamID {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusForbidden,
 				Type:       domain.ErrorTypePermission,
 				Code:       "cross_team_access_denied",
@@ -1149,7 +1150,7 @@ func (s *GatewayServer) handleAuthCLIComplete(w http.ResponseWriter, r *http.Req
 			return
 		}
 		if op.Role == domain.OperatorRoleTeamAdmin && op.TeamID == "" {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusForbidden,
 				Type:       domain.ErrorTypePermission,
 				Code:       "cross_team_access_denied",
@@ -1178,7 +1179,7 @@ func (s *GatewayServer) handleAuthCLIComplete(w http.ResponseWriter, r *http.Req
 		req.TTLSeconds,
 	)
 	if err != nil {
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 
@@ -1203,7 +1204,7 @@ func (s *GatewayServer) handleAuthCLIComplete(w http.ResponseWriter, r *http.Req
 // CLI login) to revoke strictly itself without requiring Control Plane /admin/v1/* privileges.
 func (s *GatewayServer) handleAuthCLIRevoke(w http.ResponseWriter, r *http.Request) {
 	if s.authSvc == nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusServiceUnavailable,
 			Type:       domain.ErrorTypeServer,
 			Code:       "auth_service_unavailable",
@@ -1213,16 +1214,16 @@ func (s *GatewayServer) handleAuthCLIRevoke(w http.ResponseWriter, r *http.Reque
 	}
 	cred, err := auth.ExtractCredentials(r, s.authSvc.ExtractorOptions())
 	if err != nil {
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 	idCtx, err := s.authSvc.AuthenticateVirtualKey(r.Context(), cred.Token)
 	if err != nil {
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 	if idCtx.VirtualKeyID == "" {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusForbidden,
 			Type:       domain.ErrorTypePermission,
 			Code:       "self_revoke_unsupported",
@@ -1234,7 +1235,7 @@ func (s *GatewayServer) handleAuthCLIRevoke(w http.ResponseWriter, r *http.Reque
 	var req cliRevokeRequest
 	if r.Body != nil {
 		if dErr := decodeOptionalSingleJSONValue(io.LimitReader(r.Body, 16<<10), &req); dErr != nil {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusBadRequest,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "invalid_request",
@@ -1244,7 +1245,7 @@ func (s *GatewayServer) handleAuthCLIRevoke(w http.ResponseWriter, r *http.Reque
 		}
 	}
 	if requestedID := strings.TrimSpace(req.KeyID); requestedID != "" && requestedID != idCtx.VirtualKeyID {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusForbidden,
 			Type:       domain.ErrorTypePermission,
 			Code:       "key_mismatch",
@@ -1258,7 +1259,7 @@ func (s *GatewayServer) handleAuthCLIRevoke(w http.ResponseWriter, r *http.Reque
 		actorID = idCtx.UserID
 	}
 	if err := s.authSvc.RevokeKeyWithActor(r.Context(), idCtx.VirtualKeyID, actorID); err != nil {
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 	s.audit(r.Context(), idCtx.OrgID, "auth.cli.key_revoked", "virtual_key", idCtx.VirtualKeyID, map[string]any{
@@ -1408,7 +1409,7 @@ func (s *GatewayServer) mintAndCompleteCLILogin(
 
 func (s *GatewayServer) handleAuthCLIPoll(w http.ResponseWriter, r *http.Request) {
 	if s.cliLoginStore == nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusServiceUnavailable,
 			Type:       domain.ErrorTypeServer,
 			Code:       "cli_login_unavailable",
@@ -1419,7 +1420,7 @@ func (s *GatewayServer) handleAuthCLIPoll(w http.ResponseWriter, r *http.Request
 
 	loginID := strings.TrimSpace(chi.URLParam(r, "login_id"))
 	if loginID == "" {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_login_id",
@@ -1431,7 +1432,7 @@ func (s *GatewayServer) handleAuthCLIPoll(w http.ResponseWriter, r *http.Request
 	res, err := s.cliLoginStore.Poll(r.Context(), loginID)
 	if err != nil {
 		if errors.Is(err, auth.ErrCLILoginNotFound) {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusNotFound,
 				Type:       domain.ErrorTypeNotFound,
 				Code:       "cli_login_not_found",

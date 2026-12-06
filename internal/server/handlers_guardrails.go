@@ -19,6 +19,7 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/guardrails"
+	"github.com/goroute-ai/ai-gateway-go/internal/httpx"
 	"github.com/goroute-ai/ai-gateway-go/internal/observability"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 )
@@ -670,30 +671,30 @@ func (s *GatewayServer) handleAdminCreateGuardrailDefinition(w http.ResponseWrit
 	}
 	var req guardrailDefinitionWriteRequest
 	if err := decodeAdminJSON(w, r, &req); err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusBadRequest, Type: domain.ErrorTypeInvalidRequest, Message: err.Error()})
+		httpx.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusBadRequest, Type: domain.ErrorTypeInvalidRequest, Message: err.Error()})
 		return
 	}
 	req.Name = strings.TrimSpace(req.Name)
 	req.Provider = strings.ToLower(strings.TrimSpace(req.Provider))
 	if req.Name == "" {
-		domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusBadRequest, Type: domain.ErrorTypeInvalidRequest, Message: "name is required"})
+		httpx.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusBadRequest, Type: domain.ErrorTypeInvalidRequest, Message: "name is required"})
 		return
 	}
 	if err := s.validateGuardrailProvider(req.Provider); err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusBadRequest, Type: domain.ErrorTypeInvalidRequest, Message: err.Error()})
+		httpx.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusBadRequest, Type: domain.ErrorTypeInvalidRequest, Message: err.Error()})
 		return
 	}
 	if gwErr := s.validateGuardrailDefinitionConfig(op, req.Config); gwErr != nil {
-		domain.WriteHTTPError(w, gwErr)
+		httpx.WriteHTTPError(w, gwErr)
 		return
 	}
 	if gwErr := s.validateGuardrailDefinitionSecrets(op, req.Secrets); gwErr != nil {
-		domain.WriteHTTPError(w, gwErr)
+		httpx.WriteHTTPError(w, gwErr)
 		return
 	}
 	for _, h := range req.EventHooks {
 		if !h.IsValid() {
-			domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusBadRequest, Type: domain.ErrorTypeInvalidRequest, Message: fmt.Sprintf("invalid event_hook %q", h)})
+			httpx.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusBadRequest, Type: domain.ErrorTypeInvalidRequest, Message: fmt.Sprintf("invalid event_hook %q", h)})
 			return
 		}
 	}
@@ -727,7 +728,7 @@ func (s *GatewayServer) handleAdminCreateGuardrailDefinition(w http.ResponseWrit
 		EncryptedDEK:     encDEK,
 	}
 	if err := s.repo.CreateGuardrailDefinition(r.Context(), def); err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusBadRequest, Type: domain.ErrorTypeInvalidRequest, Message: err.Error()})
+		httpx.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusBadRequest, Type: domain.ErrorTypeInvalidRequest, Message: err.Error()})
 		return
 	}
 	s.audit(r.Context(), orgID, "guardrail.definition.created", "guardrail_definition", def.ID, map[string]any{
@@ -746,7 +747,7 @@ func (s *GatewayServer) handleAdminListGuardrailDefinitions(w http.ResponseWrite
 	onlyEnabled := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("enabled")), "true")
 	defs, err := s.repo.ListGuardrailDefinitions(r.Context(), orgID, onlyEnabled)
 	if err != nil {
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 	out := make([]guardrailDefinitionDTO, 0, len(defs))
@@ -765,7 +766,7 @@ func (s *GatewayServer) handleAdminGetGuardrailDefinition(w http.ResponseWriter,
 	def, err := s.repo.GetGuardrailDefinition(r.Context(), id)
 	if err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
-			domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusNotFound, Type: domain.ErrorTypeNotFound, Code: "guardrail_not_found", Message: "Guardrail definition not found"})
+			httpx.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusNotFound, Type: domain.ErrorTypeNotFound, Code: "guardrail_not_found", Message: "Guardrail definition not found"})
 			return
 		}
 		writeInternalServerError(w, r, "storage_error", "Failed to load guardrail definition", err)
@@ -782,7 +783,7 @@ func (s *GatewayServer) handleAdminUpdateGuardrailDefinition(w http.ResponseWrit
 	existing, err := s.repo.GetGuardrailDefinition(r.Context(), id)
 	if err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
-			domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusNotFound, Type: domain.ErrorTypeNotFound, Code: "guardrail_not_found", Message: "Guardrail definition not found"})
+			httpx.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusNotFound, Type: domain.ErrorTypeNotFound, Code: "guardrail_not_found", Message: "Guardrail definition not found"})
 			return
 		}
 		writeInternalServerError(w, r, "storage_error", "Failed to load guardrail definition", err)
@@ -794,7 +795,7 @@ func (s *GatewayServer) handleAdminUpdateGuardrailDefinition(w http.ResponseWrit
 	}
 	var req guardrailDefinitionWriteRequest
 	if err := decodeAdminJSON(w, r, &req); err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusBadRequest, Type: domain.ErrorTypeInvalidRequest, Message: err.Error()})
+		httpx.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusBadRequest, Type: domain.ErrorTypeInvalidRequest, Message: err.Error()})
 		return
 	}
 	name := strings.TrimSpace(req.Name)
@@ -806,15 +807,15 @@ func (s *GatewayServer) handleAdminUpdateGuardrailDefinition(w http.ResponseWrit
 		provider = existing.Provider
 	}
 	if err := s.validateGuardrailProvider(provider); err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusBadRequest, Type: domain.ErrorTypeInvalidRequest, Message: err.Error()})
+		httpx.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusBadRequest, Type: domain.ErrorTypeInvalidRequest, Message: err.Error()})
 		return
 	}
 	if gwErr := s.validateGuardrailDefinitionConfig(op, req.Config); gwErr != nil {
-		domain.WriteHTTPError(w, gwErr)
+		httpx.WriteHTTPError(w, gwErr)
 		return
 	}
 	if gwErr := s.validateGuardrailDefinitionSecrets(op, req.Secrets); gwErr != nil {
-		domain.WriteHTTPError(w, gwErr)
+		httpx.WriteHTTPError(w, gwErr)
 		return
 	}
 	hooks := req.EventHooks
@@ -823,7 +824,7 @@ func (s *GatewayServer) handleAdminUpdateGuardrailDefinition(w http.ResponseWrit
 	}
 	for _, h := range hooks {
 		if !h.IsValid() {
-			domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusBadRequest, Type: domain.ErrorTypeInvalidRequest, Message: fmt.Sprintf("invalid event_hook %q", h)})
+			httpx.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusBadRequest, Type: domain.ErrorTypeInvalidRequest, Message: fmt.Sprintf("invalid event_hook %q", h)})
 			return
 		}
 	}
@@ -856,7 +857,7 @@ func (s *GatewayServer) handleAdminUpdateGuardrailDefinition(w http.ResponseWrit
 		EncryptedDEK:     encDEK,
 	}
 	if err := s.repo.UpdateGuardrailDefinition(r.Context(), updated); err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusBadRequest, Type: domain.ErrorTypeInvalidRequest, Message: err.Error()})
+		httpx.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusBadRequest, Type: domain.ErrorTypeInvalidRequest, Message: err.Error()})
 		return
 	}
 	s.audit(r.Context(), existing.OrgID, "guardrail.definition.updated", "guardrail_definition", updated.ID, map[string]any{
@@ -872,7 +873,7 @@ func (s *GatewayServer) handleAdminDeleteGuardrailDefinition(w http.ResponseWrit
 	existing, err := s.repo.GetGuardrailDefinition(r.Context(), id)
 	if err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
-			domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusNotFound, Type: domain.ErrorTypeNotFound, Code: "guardrail_not_found", Message: "Guardrail definition not found"})
+			httpx.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusNotFound, Type: domain.ErrorTypeNotFound, Code: "guardrail_not_found", Message: "Guardrail definition not found"})
 			return
 		}
 		writeInternalServerError(w, r, "storage_error", "Failed to load guardrail definition", err)
@@ -882,7 +883,7 @@ func (s *GatewayServer) handleAdminDeleteGuardrailDefinition(w http.ResponseWrit
 		return
 	}
 	if err := s.repo.DeleteGuardrailDefinition(r.Context(), id); err != nil {
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 	s.audit(r.Context(), existing.OrgID, "guardrail.definition.deleted", "guardrail_definition", id, map[string]any{
@@ -906,7 +907,7 @@ func (s *GatewayServer) handleAdminSimulateGuardrails(w http.ResponseWriter, r *
 	}
 	var req guardrailSimulateRequest
 	if err := decodeAdminJSON(w, r, &req); err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusBadRequest, Type: domain.ErrorTypeInvalidRequest, Message: err.Error()})
+		httpx.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusBadRequest, Type: domain.ErrorTypeInvalidRequest, Message: err.Error()})
 		return
 	}
 
@@ -914,7 +915,7 @@ func (s *GatewayServer) handleAdminSimulateGuardrails(w http.ResponseWriter, r *
 	if pol == nil {
 		loaded, err := s.repo.GetGuardrailPolicy(r.Context(), orgID)
 		if err != nil {
-			domain.WriteHTTPError(w, err)
+			httpx.WriteHTTPError(w, err)
 			return
 		}
 		pol = loaded
@@ -927,7 +928,7 @@ func (s *GatewayServer) handleAdminSimulateGuardrails(w http.ResponseWriter, r *
 		pol = &cp
 	}
 	if err := validateGuardrailPolicy(pol); err != nil {
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 

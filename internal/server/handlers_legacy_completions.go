@@ -15,6 +15,7 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/cache"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/finops"
+	"github.com/goroute-ai/ai-gateway-go/internal/httpx"
 	"github.com/goroute-ai/ai-gateway-go/internal/logger"
 	"github.com/goroute-ai/ai-gateway-go/internal/observability"
 	"github.com/goroute-ai/ai-gateway-go/internal/ratelimit"
@@ -29,7 +30,7 @@ func (s *GatewayServer) handleLegacyCompletions(w http.ResponseWriter, r *http.R
 
 	idCtx := auth.IdentityFromContext(r.Context())
 	if idCtx == nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusUnauthorized,
 			Type:       domain.ErrorTypeAuthentication,
 			Code:       "unauthenticated",
@@ -40,14 +41,14 @@ func (s *GatewayServer) handleLegacyCompletions(w http.ResponseWriter, r *http.R
 
 	var req domain.CanonicalCompletionRequest
 	if gwErr := decodeBoundedJSON(w, r, maxChatCompletionBodyBytes, &req, "Failed to parse Completion request body"); gwErr != nil {
-		domain.WriteHTTPError(w, gwErr)
+		httpx.WriteHTTPError(w, gwErr)
 		return
 	}
 	req.RequestID = reqID
 	req.Model = strings.TrimSpace(req.Model)
 
 	if req.Model == "" {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_model",
@@ -56,7 +57,7 @@ func (s *GatewayServer) handleLegacyCompletions(w http.ResponseWriter, r *http.R
 		return
 	}
 	if len(req.Prompt.Strings) == 0 {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_prompt",
@@ -68,17 +69,17 @@ func (s *GatewayServer) handleLegacyCompletions(w http.ResponseWriter, r *http.R
 	// 1. RBAC Model Allowlist + Custom Authorizer Check
 	if err := s.authorizeInferenceModel(r.Context(), idCtx, req.Model, r.Method, r.URL.Path); err != nil {
 		s.collector.Record(observability.RequestObservation{StatusCode: http.StatusForbidden})
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 	if gwErr := s.applyRoutingHints(r, idCtx, &req.GoRouteExtensions); gwErr != nil {
 		s.collector.Record(admissionFailureObservation(gwErr))
-		domain.WriteHTTPError(w, gwErr)
+		httpx.WriteHTTPError(w, gwErr)
 		return
 	}
 	guardedPrompts, err := s.evaluateNonChatTextGuardrails(r.Context(), w, r, idCtx, &req.Model, req.GoRouteExtensions, "completion", req.Prompt.Strings...)
 	if err != nil {
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 	req.Prompt.Strings = guardedPrompts
@@ -95,7 +96,7 @@ func (s *GatewayServer) handleLegacyCompletions(w http.ResponseWriter, r *http.R
 	}
 	qCtx, _, qErr := withRequestQuotaState(r.Context(), r, idCtx, req.User, req.Metadata, req.GoRouteExtensions)
 	if qErr != nil {
-		domain.WriteHTTPError(w, qErr)
+		httpx.WriteHTTPError(w, qErr)
 		return
 	}
 	r = r.WithContext(qCtx)
@@ -103,7 +104,7 @@ func (s *GatewayServer) handleLegacyCompletions(w http.ResponseWriter, r *http.R
 	acq, err := s.acquireQuotaWithBudgetPolicy(r.Context(), idCtx, req.Model, estTokens, totalPromptChars, maxOutput, reqID)
 	if err != nil {
 		s.collector.Record(admissionFailureObservation(err))
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 	if acq.FallbackApplied && acq.EffectiveModel != "" {
@@ -153,7 +154,7 @@ func (s *GatewayServer) handleLegacyCompletions(w http.ResponseWriter, r *http.R
 					if sanitizeErr != nil {
 						quotaSettlement.actualTokensReconciled = true
 						releaseUsage(0, 0, -2)
-						domain.WriteHTTPError(w, sanitizeErr)
+						httpx.WriteHTTPError(w, sanitizeErr)
 						return
 					}
 				}
@@ -216,7 +217,7 @@ func (s *GatewayServer) handleLegacyCompletions(w http.ResponseWriter, r *http.R
 			StatusCode: http.StatusBadGateway,
 		})
 		s.emitRoutingTelemetryAndDebugHeaders(w, r, meta)
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 	if coalesced && resp != nil {
@@ -226,7 +227,7 @@ func (s *GatewayServer) handleLegacyCompletions(w http.ResponseWriter, r *http.R
 			if sanitizeErr != nil {
 				quotaSettlement.actualTokensReconciled = true
 				releaseUsage(0, 0, -2)
-				domain.WriteHTTPError(w, sanitizeErr)
+				httpx.WriteHTTPError(w, sanitizeErr)
 				return
 			}
 		}
@@ -260,7 +261,7 @@ func (s *GatewayServer) handleLegacyCompletions(w http.ResponseWriter, r *http.R
 	for i := range resp.Choices {
 		resp.Choices[i].Text, err = s.sanitizeGuardrailText(r.Context(), idCtx.OrgID, resp.Choices[i].Text)
 		if err != nil {
-			domain.WriteHTTPError(w, err)
+			httpx.WriteHTTPError(w, err)
 			return
 		}
 	}
@@ -390,20 +391,20 @@ func (s *GatewayServer) handleLegacyCompletionsStream(
 	streamSession, policyErr := s.newStreamGuardrailSession(r.Context(), prc)
 	if policyErr != nil {
 		quotaSettlement.dispatchErr = policyErr
-		domain.WriteHTTPError(w, policyErr)
+		httpx.WriteHTTPError(w, policyErr)
 		return
 	}
 	defer streamSession.Close()
 	sseWriter, err := sse.NewWriter(w)
 	if err != nil {
 		quotaSettlement.dispatchErr = err
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 	accounting, accErr := s.requireStreamAccounting(r.Context(), idCtx, reqID, r.URL.Path, req.Model, estTokens)
 	if accErr != nil {
 		quotaSettlement.dispatchErr = accErr
-		domain.WriteHTTPError(w, accErr)
+		httpx.WriteHTTPError(w, accErr)
 		return
 	}
 	quotaSettlement.streamAccounting = accounting
@@ -524,7 +525,7 @@ func writeFilteredLegacyStreamChunk(
 
 func writeLegacyStreamTransportError(w http.ResponseWriter, sseWriter *sse.Writer, writeErr error) {
 	if !sseWriter.Started() {
-		domain.WriteHTTPError(w, writeErr)
+		httpx.WriteHTTPError(w, writeErr)
 	} else {
 		_ = sseWriter.WriteError(writeErr)
 	}
@@ -592,7 +593,7 @@ func (s *GatewayServer) writeLegacyStreamExecError(
 		FallbackAttempted: snap.fb,
 		RetryCount:        snap.retries,
 	})
-	domain.WriteHTTPError(w, err)
+	httpx.WriteHTTPError(w, err)
 }
 
 func (s *GatewayServer) writeLegacyStreamGuardrailBlock(

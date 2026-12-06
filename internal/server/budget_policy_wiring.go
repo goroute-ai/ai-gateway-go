@@ -13,6 +13,7 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/finops"
+	"github.com/goroute-ai/ai-gateway-go/internal/httpx"
 	"github.com/goroute-ai/ai-gateway-go/internal/logger"
 	"github.com/goroute-ai/ai-gateway-go/internal/ratelimit"
 )
@@ -73,7 +74,7 @@ func applyBudgetPolicyHeaders(w http.ResponseWriter, originalModel string, acq b
 	if w == nil {
 		return
 	}
-	domain.WriteRateLimitHeaders(w, acq.RateLimitMeta)
+	httpx.WriteRateLimitHeaders(w, acq.RateLimitMeta)
 	if acq.Throttled {
 		w.Header().Set("X-Gateway-Budget-Throttled", "true")
 	}

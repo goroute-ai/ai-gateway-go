@@ -12,6 +12,7 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/a2a"
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
+	"github.com/goroute-ai/ai-gateway-go/internal/httpx"
 )
 
 func (s *GatewayServer) validateAdminOutboundURL(op *domain.OperatorContext, fieldName, rawURL string) (string, *domain.GatewayError) {
@@ -116,7 +117,7 @@ func (s *GatewayServer) handleAdminCreateA2AAgent(w http.ResponseWriter, r *http
 	}
 
 	if err := decodeAdminJSON(w, r, &input); err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "invalid_json",
@@ -126,7 +127,7 @@ func (s *GatewayServer) handleAdminCreateA2AAgent(w http.ResponseWriter, r *http
 	}
 
 	if input.Name == "" || input.Slug == "" || input.EndpointURL == "" {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_required_fields",
@@ -147,16 +148,16 @@ func (s *GatewayServer) handleAdminCreateA2AAgent(w http.ResponseWriter, r *http
 	}
 	cleanEndpointURL, gwErr := s.validateAdminOutboundURL(op, "endpoint_url", input.EndpointURL)
 	if gwErr != nil {
-		domain.WriteHTTPError(w, gwErr)
+		httpx.WriteHTTPError(w, gwErr)
 		return
 	}
 	cleanAgentCardURL, gwErr := s.validateAdminOutboundURL(op, "agent_card_url", input.AgentCardURL)
 	if gwErr != nil {
-		domain.WriteHTTPError(w, gwErr)
+		httpx.WriteHTTPError(w, gwErr)
 		return
 	}
 	if gwErr := s.validateAgentCardStreamURLs(op, cleanEndpointURL, input.AgentCardJSON); gwErr != nil {
-		domain.WriteHTTPError(w, gwErr)
+		httpx.WriteHTTPError(w, gwErr)
 		return
 	}
 	if input.TaskVisibilityMode == "" {
@@ -167,7 +168,7 @@ func (s *GatewayServer) handleAdminCreateA2AAgent(w http.ResponseWriter, r *http
 	}
 	normalizedAuthType, authCfgErr := a2a.ValidateAgentAuthConfig(input.AuthType, input.AuthSecret)
 	if authCfgErr != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "invalid_auth_config",
@@ -210,7 +211,7 @@ func (s *GatewayServer) handleAdminCreateA2AAgent(w http.ResponseWriter, r *http
 		if writeConflictIfAny(w, err, "a2a_agent_already_exists", fmt.Sprintf("A2A agent with slug %q already exists in organization", agent.Slug)) {
 			return
 		}
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusInternalServerError,
 			Type:       domain.ErrorTypeServer,
 			Code:       "storage_error",
@@ -265,7 +266,7 @@ func (s *GatewayServer) handleAdminGetA2AAgent(w http.ResponseWriter, r *http.Re
 	agentID := chi.URLParam(r, "id")
 	agent, err := s.repo.GetA2AAgent(r.Context(), agentID)
 	if err != nil || agent == nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotFound,
 			Type:       domain.ErrorTypeNotFound,
 			Code:       "agent_not_found",
@@ -292,7 +293,7 @@ func (s *GatewayServer) handleAdminSetA2AKillSwitch(w http.ResponseWriter, r *ht
 	}
 
 	if gwErr := decodeAdminJSONStrict(w, r, &input); gwErr != nil {
-		domain.WriteHTTPError(w, gwErr)
+		httpx.WriteHTTPError(w, gwErr)
 		return
 	}
 	var killed bool
@@ -302,7 +303,7 @@ func (s *GatewayServer) handleAdminSetA2AKillSwitch(w http.ResponseWriter, r *ht
 	case input.IsKilled != nil:
 		killed = *input.IsKilled
 	default:
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_killed_flag",
@@ -313,7 +314,7 @@ func (s *GatewayServer) handleAdminSetA2AKillSwitch(w http.ResponseWriter, r *ht
 
 	agent, err := s.repo.GetA2AAgent(r.Context(), agentID)
 	if err != nil || agent == nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotFound,
 			Type:       domain.ErrorTypeNotFound,
 			Code:       "agent_not_found",
@@ -354,7 +355,7 @@ func (s *GatewayServer) handleAdminSetA2APushConfig(w http.ResponseWriter, r *ht
 	}
 
 	if err := decodeAdminJSON(w, r, &input); err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "invalid_json",
@@ -364,7 +365,7 @@ func (s *GatewayServer) handleAdminSetA2APushConfig(w http.ResponseWriter, r *ht
 	}
 
 	if input.TaskID == "" || input.TargetURL == "" {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_required_fields",
@@ -374,7 +375,7 @@ func (s *GatewayServer) handleAdminSetA2APushConfig(w http.ResponseWriter, r *ht
 	}
 	task, err := s.repo.GetA2ATask(r.Context(), input.TaskID)
 	if err != nil || task == nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotFound,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "a2a_task_not_found",
@@ -392,7 +393,7 @@ func (s *GatewayServer) handleAdminSetA2APushConfig(w http.ResponseWriter, r *ht
 	}
 	cleanTargetURL, gwErr := s.validateAdminOutboundURL(op, "target_url", input.TargetURL)
 	if gwErr != nil {
-		domain.WriteHTTPError(w, gwErr)
+		httpx.WriteHTTPError(w, gwErr)
 		return
 	}
 

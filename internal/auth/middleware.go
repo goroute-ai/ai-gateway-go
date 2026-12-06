@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
+	"github.com/goroute-ai/ai-gateway-go/internal/httpx"
 )
 
 const (
@@ -234,7 +235,7 @@ func DataPlaneMiddleware(svc *Service, rbac *RBACEngine) func(http.Handler) http
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			idCtx, err := AuthenticateDataPlaneRequest(r.Context(), svc, rbac, r, true)
 			if err != nil {
-				domain.WriteHTTPError(w, err)
+				httpx.WriteHTTPError(w, err)
 				return
 			}
 			if idCtx != nil {
@@ -252,7 +253,7 @@ func DataPlaneMiddlewareWithResolver(resolver *AuthResolver, rbac *RBACEngine) f
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			idCtx, err := resolver.ResolveRequest(r.Context(), r)
 			if err != nil {
-				domain.WriteHTTPError(w, err)
+				httpx.WriteHTTPError(w, err)
 				return
 			}
 			if idCtx != nil {
@@ -260,7 +261,7 @@ func DataPlaneMiddlewareWithResolver(resolver *AuthResolver, rbac *RBACEngine) f
 			}
 			if rbac != nil {
 				if err := rbac.AuthorizeEndpoint(idCtx, r.URL.Path); err != nil {
-					domain.WriteHTTPError(w, err)
+					httpx.WriteHTTPError(w, err)
 					return
 				}
 				if resolver == nil || resolver.rbac == nil {
@@ -268,19 +269,19 @@ func DataPlaneMiddlewareWithResolver(resolver *AuthResolver, rbac *RBACEngine) f
 				}
 			}
 			if err := enforceReadOnlyKeyMethod(idCtx, r.Method); err != nil {
-				domain.WriteHTTPError(w, err)
+				httpx.WriteHTTPError(w, err)
 				return
 			}
 			if resolver != nil {
 				idCtx, err = ApplyDelegatedCallerNarrowing(r.Context(), resolver.repo, idCtx, r)
 				if err != nil {
-					domain.WriteHTTPError(w, err)
+					httpx.WriteHTTPError(w, err)
 					return
 				}
 			}
 			requireClientApp := resolver != nil && resolver.authSvc != nil && resolver.authSvc.RequireClientAppHeader()
 			if err := enforceClientAppPolicy(r, idCtx, rbac, requireClientApp); err != nil {
-				domain.WriteHTTPError(w, err)
+				httpx.WriteHTTPError(w, err)
 				return
 			}
 			next.ServeHTTP(w, r.WithContext(WithIdentity(r.Context(), idCtx)))
@@ -300,22 +301,22 @@ func AdminControlPlaneMiddleware(svc *Service) func(http.Handler) http.Handler {
 			}
 			cred, err := ExtractAdminCredentials(r, opts)
 			if err != nil {
-				domain.WriteHTTPError(w, err)
+				httpx.WriteHTTPError(w, err)
 				return
 			}
 			op, err := svc.AuthenticateOperatorWithSource(r.Context(), cred)
 			if err != nil {
-				domain.WriteHTTPError(w, err)
+				httpx.WriteHTTPError(w, err)
 				return
 			}
 			if cred.Source == CredentialSourceCookie && IsMutatingHTTPMethod(r.Method) {
 				if err := ValidateCSRF(r, op); err != nil {
-					domain.WriteHTTPError(w, err)
+					httpx.WriteHTTPError(w, err)
 					return
 				}
 			}
 			if epErr := AuthorizeOperatorEndpoint(op, r.Method, r.URL.Path); epErr != nil {
-				domain.WriteHTTPError(w, epErr)
+				httpx.WriteHTTPError(w, epErr)
 				return
 			}
 			if op != nil {
@@ -324,7 +325,7 @@ func AdminControlPlaneMiddleware(svc *Service) func(http.Handler) http.Handler {
 			if svc != nil {
 				op, err = svc.ResolveImpersonatedOperator(r.Context(), op, r)
 				if err != nil {
-					domain.WriteHTTPError(w, err)
+					httpx.WriteHTTPError(w, err)
 					return
 				}
 			}
@@ -344,22 +345,22 @@ func SelfServiceMiddleware(svc *Service) func(http.Handler) http.Handler {
 			}
 			cred, err := ExtractAdminCredentials(r, opts)
 			if err != nil {
-				domain.WriteHTTPError(w, err)
+				httpx.WriteHTTPError(w, err)
 				return
 			}
 			user, op, err := svc.AuthenticateSelfServiceUser(r.Context(), cred)
 			if err != nil {
-				domain.WriteHTTPError(w, err)
+				httpx.WriteHTTPError(w, err)
 				return
 			}
 			if cred.Source == CredentialSourceCookie && IsMutatingHTTPMethod(r.Method) {
 				if err := ValidateCSRF(r, op); err != nil {
-					domain.WriteHTTPError(w, err)
+					httpx.WriteHTTPError(w, err)
 					return
 				}
 			}
 			if epErr := AuthorizeOperatorEndpoint(op, r.Method, r.URL.Path); epErr != nil {
-				domain.WriteHTTPError(w, epErr)
+				httpx.WriteHTTPError(w, epErr)
 				return
 			}
 			if op != nil {

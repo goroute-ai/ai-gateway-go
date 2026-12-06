@@ -8,6 +8,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
+	"github.com/goroute-ai/ai-gateway-go/internal/httpx"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 )
 
@@ -44,7 +45,7 @@ func (s *GatewayServer) handleAdminCreateJWTMapping(w http.ResponseWriter, r *ht
 		VirtualKeyID string `json:"virtual_key_id"`
 	}
 	if err := decodeAdminJSON(w, r, &req); err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Message:    err.Error(),
@@ -58,7 +59,7 @@ func (s *GatewayServer) handleAdminCreateJWTMapping(w http.ResponseWriter, r *ht
 		return
 	}
 	if orgID == "" {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_org_id",
@@ -72,7 +73,7 @@ func (s *GatewayServer) handleAdminCreateJWTMapping(w http.ResponseWriter, r *ht
 	claimValue := strings.TrimSpace(req.ClaimValue)
 	vkID := strings.TrimSpace(req.VirtualKeyID)
 	if issuer == "" || claimName == "" || claimValue == "" || vkID == "" {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "invalid_jwt_mapping",
@@ -83,7 +84,7 @@ func (s *GatewayServer) handleAdminCreateJWTMapping(w http.ResponseWriter, r *ht
 
 	mappingRepo, ok := s.jwtMappingRepo()
 	if !ok {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotImplemented,
 			Type:       domain.ErrorTypeServer,
 			Code:       "jwt_mappings_unsupported",
@@ -93,7 +94,7 @@ func (s *GatewayServer) handleAdminCreateJWTMapping(w http.ResponseWriter, r *ht
 	}
 
 	if _, err := s.repo.GetOrganization(r.Context(), orgID); err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotFound,
 			Type:       domain.ErrorTypeNotFound,
 			Code:       "organization_not_found",
@@ -104,7 +105,7 @@ func (s *GatewayServer) handleAdminCreateJWTMapping(w http.ResponseWriter, r *ht
 
 	vk, err := s.repo.GetVirtualKeyByID(r.Context(), vkID)
 	if err != nil || vk == nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotFound,
 			Type:       domain.ErrorTypeNotFound,
 			Code:       "virtual_key_not_found",
@@ -113,7 +114,7 @@ func (s *GatewayServer) handleAdminCreateJWTMapping(w http.ResponseWriter, r *ht
 		return
 	}
 	if vk.OrgID != orgID {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusForbidden,
 			Type:       domain.ErrorTypePermission,
 			Code:       "cross_org_access_denied",
@@ -125,7 +126,7 @@ func (s *GatewayServer) handleAdminCreateJWTMapping(w http.ResponseWriter, r *ht
 		return
 	}
 	if vk.CanImpersonate && (op == nil || op.Role != domain.OperatorRolePlatformAdmin) {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusForbidden,
 			Type:       domain.ErrorTypePermission,
 			Code:       "platform_admin_required",
@@ -143,7 +144,7 @@ func (s *GatewayServer) handleAdminCreateJWTMapping(w http.ResponseWriter, r *ht
 	}
 	if err := mappingRepo.CreateJWTKeyMapping(r.Context(), mapping); err != nil {
 		if errors.Is(err, storage.ErrConflict) {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusConflict,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "jwt_mapping_conflict",
@@ -151,7 +152,7 @@ func (s *GatewayServer) handleAdminCreateJWTMapping(w http.ResponseWriter, r *ht
 			})
 			return
 		}
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 
@@ -172,7 +173,7 @@ func (s *GatewayServer) handleAdminListJWTMappings(w http.ResponseWriter, r *htt
 
 	mappingRepo, ok := s.jwtMappingRepo()
 	if !ok {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotImplemented,
 			Type:       domain.ErrorTypeServer,
 			Code:       "jwt_mappings_unsupported",
@@ -183,7 +184,7 @@ func (s *GatewayServer) handleAdminListJWTMappings(w http.ResponseWriter, r *htt
 
 	mappings, err := mappingRepo.ListJWTKeyMappings(r.Context(), orgID)
 	if err != nil {
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 	if mappings == nil {
@@ -200,7 +201,7 @@ func (s *GatewayServer) handleAdminDeleteJWTMapping(w http.ResponseWriter, r *ht
 	r.Body = http.MaxBytesReader(w, r.Body, maxAdminRequestBodyBytes)
 	id := strings.TrimSpace(chi.URLParam(r, "id"))
 	if id == "" {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_mapping_id",
@@ -211,7 +212,7 @@ func (s *GatewayServer) handleAdminDeleteJWTMapping(w http.ResponseWriter, r *ht
 
 	mappingRepo, ok := s.jwtMappingRepo()
 	if !ok {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotImplemented,
 			Type:       domain.ErrorTypeServer,
 			Code:       "jwt_mappings_unsupported",
@@ -225,7 +226,7 @@ func (s *GatewayServer) handleAdminDeleteJWTMapping(w http.ResponseWriter, r *ht
 		if _, ok := s.authorizeAdmin(w, r, resolveScopedOrgID(r, r.URL.Query().Get("org_id")), true); !ok {
 			return
 		}
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotFound,
 			Type:       domain.ErrorTypeNotFound,
 			Code:       "jwt_mapping_not_found",
@@ -243,7 +244,7 @@ func (s *GatewayServer) handleAdminDeleteJWTMapping(w http.ResponseWriter, r *ht
 
 	if err := mappingRepo.DeleteJWTKeyMapping(r.Context(), id); err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusNotFound,
 				Type:       domain.ErrorTypeNotFound,
 				Code:       "jwt_mapping_not_found",
@@ -251,7 +252,7 @@ func (s *GatewayServer) handleAdminDeleteJWTMapping(w http.ResponseWriter, r *ht
 			})
 			return
 		}
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 

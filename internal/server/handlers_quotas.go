@@ -9,6 +9,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
+	"github.com/goroute-ai/ai-gateway-go/internal/httpx"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 )
 
@@ -72,7 +73,7 @@ func (s *GatewayServer) handleAdminUpsertQuotaPolicy(w http.ResponseWriter, r *h
 		IsActive                  *bool                    `json:"is_active,omitempty"`
 	}
 	if gwErr := decodeAdminJSONStrict(w, r, &req); gwErr != nil {
-		domain.WriteHTTPError(w, gwErr)
+		httpx.WriteHTTPError(w, gwErr)
 		return
 	}
 
@@ -83,7 +84,7 @@ func (s *GatewayServer) handleAdminUpsertQuotaPolicy(w http.ResponseWriter, r *h
 
 	qRepo, ok := s.quotaPolicyRepo()
 	if !ok {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotImplemented,
 			Type:       domain.ErrorTypeServer,
 			Code:       "quota_policies_unsupported",
@@ -101,7 +102,7 @@ func (s *GatewayServer) handleAdminUpsertQuotaPolicy(w http.ResponseWriter, r *h
 		maxBudget = req.MaxBudgetPerSessionMicros
 	}
 	if req.RPDLimit < 0 {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "invalid_quota_policy",
@@ -131,7 +132,7 @@ func (s *GatewayServer) handleAdminUpsertQuotaPolicy(w http.ResponseWriter, r *h
 	}
 	if err := qRepo.UpsertQuotaPolicy(r.Context(), policy); err != nil {
 		if errors.Is(err, storage.ErrConflict) {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusConflict,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "quota_policy_conflict",
@@ -139,7 +140,7 @@ func (s *GatewayServer) handleAdminUpsertQuotaPolicy(w http.ResponseWriter, r *h
 			})
 			return
 		}
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "invalid_quota_policy",
@@ -169,7 +170,7 @@ func (s *GatewayServer) handleAdminListQuotaPolicies(w http.ResponseWriter, r *h
 
 	qRepo, ok := s.quotaPolicyRepo()
 	if !ok {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotImplemented,
 			Type:       domain.ErrorTypeServer,
 			Code:       "quota_policies_unsupported",
@@ -182,7 +183,7 @@ func (s *GatewayServer) handleAdminListQuotaPolicies(w http.ResponseWriter, r *h
 	if rawScope := strings.TrimSpace(r.URL.Query().Get("scope_type")); rawScope != "" {
 		scopeType = normalizeQuotaScopeType(domain.QuotaScopeType(rawScope))
 		if !scopeType.IsValid() {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusBadRequest,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "invalid_scope_type",
@@ -196,7 +197,7 @@ func (s *GatewayServer) handleAdminListQuotaPolicies(w http.ResponseWriter, r *h
 	if rawActive := strings.TrimSpace(r.URL.Query().Get("active_only")); rawActive != "" {
 		parsed, err := strconv.ParseBool(rawActive)
 		if err != nil {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusBadRequest,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "invalid_active_only",
@@ -215,7 +216,7 @@ func (s *GatewayServer) handleAdminListQuotaPolicies(w http.ResponseWriter, r *h
 		ActiveOnly:   activeOnly,
 	})
 	if err != nil {
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 	if list == nil {
@@ -233,7 +234,7 @@ func (s *GatewayServer) handleAdminDeleteQuotaPolicy(w http.ResponseWriter, r *h
 	r.Body = http.MaxBytesReader(w, r.Body, maxAdminRequestBodyBytes)
 	policyID := strings.TrimSpace(chi.URLParam(r, "policyID"))
 	if policyID == "" {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_policy_id",
@@ -244,7 +245,7 @@ func (s *GatewayServer) handleAdminDeleteQuotaPolicy(w http.ResponseWriter, r *h
 
 	qRepo, ok := s.quotaPolicyRepo()
 	if !ok {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotImplemented,
 			Type:       domain.ErrorTypeServer,
 			Code:       "quota_policies_unsupported",
@@ -258,7 +259,7 @@ func (s *GatewayServer) handleAdminDeleteQuotaPolicy(w http.ResponseWriter, r *h
 		if _, authOK := s.authorizeAdmin(w, r, resolveScopedOrgID(r, r.URL.Query().Get("org_id")), true); !authOK {
 			return
 		}
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotFound,
 			Type:       domain.ErrorTypeNotFound,
 			Code:       "quota_policy_not_found",
@@ -275,7 +276,7 @@ func (s *GatewayServer) handleAdminDeleteQuotaPolicy(w http.ResponseWriter, r *h
 	}
 
 	if err := qRepo.DeleteQuotaPolicy(r.Context(), policyID); err != nil {
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 	if s.rbac != nil {
@@ -301,7 +302,7 @@ func (s *GatewayServer) handleAdminUpsertBudgetWindow(w http.ResponseWriter, r *
 		WindowResetAt   *time.Time              `json:"window_reset_at,omitempty"`
 	}
 	if gwErr := decodeAdminJSONStrict(w, r, &req); gwErr != nil {
-		domain.WriteHTTPError(w, gwErr)
+		httpx.WriteHTTPError(w, gwErr)
 		return
 	}
 
@@ -312,7 +313,7 @@ func (s *GatewayServer) handleAdminUpsertBudgetWindow(w http.ResponseWriter, r *
 
 	bwRepo, ok := s.budgetWindowRepo()
 	if !ok {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotImplemented,
 			Type:       domain.ErrorTypeServer,
 			Code:       "budget_windows_unsupported",
@@ -335,7 +336,7 @@ func (s *GatewayServer) handleAdminUpsertBudgetWindow(w http.ResponseWriter, r *
 
 	if err := bwRepo.UpsertBudgetWindowLimit(r.Context(), limit); err != nil {
 		if errors.Is(err, storage.ErrConflict) {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusConflict,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "budget_window_conflict",
@@ -343,7 +344,7 @@ func (s *GatewayServer) handleAdminUpsertBudgetWindow(w http.ResponseWriter, r *
 			})
 			return
 		}
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "invalid_budget_window",
@@ -373,7 +374,7 @@ func (s *GatewayServer) handleAdminListBudgetWindows(w http.ResponseWriter, r *h
 
 	bwRepo, ok := s.budgetWindowRepo()
 	if !ok {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotImplemented,
 			Type:       domain.ErrorTypeServer,
 			Code:       "budget_windows_unsupported",
@@ -386,7 +387,7 @@ func (s *GatewayServer) handleAdminListBudgetWindows(w http.ResponseWriter, r *h
 	if rawScope := strings.TrimSpace(r.URL.Query().Get("scope_type")); rawScope != "" {
 		scopeType = normalizeQuotaScopeType(domain.QuotaScopeType(rawScope))
 		if !scopeType.IsValid() {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusBadRequest,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "invalid_scope_type",
@@ -400,7 +401,7 @@ func (s *GatewayServer) handleAdminListBudgetWindows(w http.ResponseWriter, r *h
 	if rawWindow := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("window_type"))); rawWindow != "" {
 		windowType = domain.BudgetWindowType(rawWindow)
 		if !windowType.IsValid() {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusBadRequest,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "invalid_window_type",
@@ -417,7 +418,7 @@ func (s *GatewayServer) handleAdminListBudgetWindows(w http.ResponseWriter, r *h
 		WindowType: windowType,
 	})
 	if err != nil {
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 	if list == nil {
@@ -434,7 +435,7 @@ func (s *GatewayServer) handleAdminListBudgetWindows(w http.ResponseWriter, r *h
 func (s *GatewayServer) handleAdminSetKeyTempBudget(w http.ResponseWriter, r *http.Request) {
 	keyID := strings.TrimSpace(chi.URLParam(r, "keyID"))
 	if keyID == "" {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_key_id",
@@ -448,7 +449,7 @@ func (s *GatewayServer) handleAdminSetKeyTempBudget(w http.ResponseWriter, r *ht
 		if _, ok := s.authorizeAdmin(w, r, resolveScopedOrgID(r, r.URL.Query().Get("org_id")), true); !ok {
 			return
 		}
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotFound,
 			Type:       domain.ErrorTypeNotFound,
 			Code:       "virtual_key_not_found",
@@ -475,7 +476,7 @@ func (s *GatewayServer) handleAdminSetKeyTempBudget(w http.ResponseWriter, r *ht
 		DurationSeconds          *int64     `json:"duration_seconds,omitempty"`
 	}
 	if gwErr := decodeAdminJSONStrict(w, r, &req); gwErr != nil {
-		domain.WriteHTTPError(w, gwErr)
+		httpx.WriteHTTPError(w, gwErr)
 		return
 	}
 	if req.TTLSeconds == nil && req.DurationSeconds != nil {
@@ -492,7 +493,7 @@ func (s *GatewayServer) handleAdminSetKeyTempBudget(w http.ResponseWriter, r *ht
 	case req.IncreaseMicros != nil:
 		increaseMicros = *req.IncreaseMicros
 	default:
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_temp_budget_increase",
@@ -501,7 +502,7 @@ func (s *GatewayServer) handleAdminSetKeyTempBudget(w http.ResponseWriter, r *ht
 		return
 	}
 	if increaseMicros < 0 {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "invalid_temp_budget",
@@ -521,7 +522,7 @@ func (s *GatewayServer) handleAdminSetKeyTempBudget(w http.ResponseWriter, r *ht
 		expiresAt = &t
 	case req.TTLSeconds != nil:
 		if *req.TTLSeconds <= 0 && increaseMicros > 0 {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusBadRequest,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "invalid_temp_budget_expiry",
@@ -539,7 +540,7 @@ func (s *GatewayServer) handleAdminSetKeyTempBudget(w http.ResponseWriter, r *ht
 		expiresAt = nil
 	} else {
 		if expiresAt == nil {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusBadRequest,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "missing_temp_budget_expiry",
@@ -548,7 +549,7 @@ func (s *GatewayServer) handleAdminSetKeyTempBudget(w http.ResponseWriter, r *ht
 			return
 		}
 		if !expiresAt.After(now) {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusBadRequest,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "invalid_temp_budget_expiry",
@@ -560,7 +561,7 @@ func (s *GatewayServer) handleAdminSetKeyTempBudget(w http.ResponseWriter, r *ht
 
 	if tbRepo, ok := s.tempBudgetRepo(); ok {
 		if err := tbRepo.SetTempBudgetBoost(r.Context(), domain.QuotaScopeKey, existing.ID, increaseMicros, expiresAt); err != nil {
-			domain.WriteHTTPError(w, err)
+			httpx.WriteHTTPError(w, err)
 			return
 		}
 	} else {
@@ -568,7 +569,7 @@ func (s *GatewayServer) handleAdminSetKeyTempBudget(w http.ResponseWriter, r *ht
 		updated.TempBudgetIncreaseMicros = increaseMicros
 		updated.TempBudgetExpiresAt = expiresAt
 		if err := s.repo.UpdateVirtualKey(r.Context(), &updated); err != nil {
-			domain.WriteHTTPError(w, err)
+			httpx.WriteHTTPError(w, err)
 			return
 		}
 	}

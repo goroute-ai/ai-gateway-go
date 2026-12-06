@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
+	"github.com/goroute-ai/ai-gateway-go/internal/httpx"
 	"github.com/goroute-ai/ai-gateway-go/internal/logger"
 )
 
@@ -109,7 +110,7 @@ func (s *GatewayServer) fileStorageDir() string {
 func (s *GatewayServer) handleUploadFile(w http.ResponseWriter, r *http.Request) {
 	idCtx := auth.IdentityFromContext(r.Context())
 	if idCtx == nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusUnauthorized,
 			Type:       domain.ErrorTypeAuthentication,
 			Code:       "unauthenticated",
@@ -123,7 +124,7 @@ func (s *GatewayServer) handleUploadFile(w http.ResponseWriter, r *http.Request)
 		case s.uploadSem <- struct{}{}:
 			defer func() { <-s.uploadSem }()
 		default:
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusTooManyRequests,
 				Type:       domain.ErrorTypeRateLimit,
 				Code:       "upload_concurrency_limit",
@@ -134,7 +135,7 @@ func (s *GatewayServer) handleUploadFile(w http.ResponseWriter, r *http.Request)
 	}
 
 	if r.ContentLength > maxFileUploadBytes {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusRequestEntityTooLarge,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "file_too_large",
@@ -153,7 +154,7 @@ func (s *GatewayServer) handleUploadFile(w http.ResponseWriter, r *http.Request)
 			errType = domain.ErrorTypeServer
 			code = "db_error"
 		}
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: status,
 			Type:       errType,
 			Code:       code,
@@ -167,7 +168,7 @@ func (s *GatewayServer) handleUploadFile(w http.ResponseWriter, r *http.Request)
 
 	r.Body = http.MaxBytesReader(w, r.Body, maxFileUploadBytes)
 	if err := r.ParseMultipartForm(32 * 1024 * 1024); err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "invalid_multipart",
@@ -181,7 +182,7 @@ func (s *GatewayServer) handleUploadFile(w http.ResponseWriter, r *http.Request)
 
 	file, header, err := r.FormFile("file")
 	if err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_file",
@@ -208,7 +209,7 @@ func (s *GatewayServer) handleUploadFile(w http.ResponseWriter, r *http.Request)
 				writeInternalServerError(w, r, "db_error", "Failed to verify organization file storage quota", qErr)
 				return
 			}
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusRequestEntityTooLarge,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "storage_quota_exceeded",
@@ -239,7 +240,7 @@ func (s *GatewayServer) handleUploadFile(w http.ResponseWriter, r *http.Request)
 	}
 	if err := dst.Sync(); err != nil {
 		_ = os.Remove(storagePath)
-		domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusInternalServerError, Type: domain.ErrorTypeServer, Code: "write_error", Message: "Failed to sync uploaded file to storage"})
+		httpx.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusInternalServerError, Type: domain.ErrorTypeServer, Code: "write_error", Message: "Failed to sync uploaded file to storage"})
 		return
 	}
 
@@ -274,7 +275,7 @@ func (s *GatewayServer) handleUploadFile(w http.ResponseWriter, r *http.Request)
 func (s *GatewayServer) handleListFiles(w http.ResponseWriter, r *http.Request) {
 	idCtx := auth.IdentityFromContext(r.Context())
 	if idCtx == nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusUnauthorized,
 			Type:       domain.ErrorTypeAuthentication,
 			Code:       "unauthenticated",
@@ -308,7 +309,7 @@ func (s *GatewayServer) handleListFiles(w http.ResponseWriter, r *http.Request) 
 func (s *GatewayServer) handleGetFile(w http.ResponseWriter, r *http.Request) {
 	idCtx := auth.IdentityFromContext(r.Context())
 	if idCtx == nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusUnauthorized,
 			Type:       domain.ErrorTypeAuthentication,
 			Code:       "unauthenticated",
@@ -320,7 +321,7 @@ func (s *GatewayServer) handleGetFile(w http.ResponseWriter, r *http.Request) {
 	fileID := chi.URLParam(r, "file_id")
 	f, err := s.repo.GetFile(r.Context(), idCtx.OrgID, fileID)
 	if err != nil || f == nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotFound,
 			Type:       domain.ErrorTypeNotFound,
 			Code:       "file_not_found",
@@ -336,7 +337,7 @@ func (s *GatewayServer) handleGetFile(w http.ResponseWriter, r *http.Request) {
 func (s *GatewayServer) handleGetFileContent(w http.ResponseWriter, r *http.Request) {
 	idCtx := auth.IdentityFromContext(r.Context())
 	if idCtx == nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusUnauthorized,
 			Type:       domain.ErrorTypeAuthentication,
 			Code:       "unauthenticated",
@@ -348,7 +349,7 @@ func (s *GatewayServer) handleGetFileContent(w http.ResponseWriter, r *http.Requ
 	fileID := chi.URLParam(r, "file_id")
 	f, err := s.repo.GetFile(r.Context(), idCtx.OrgID, fileID)
 	if err != nil || f == nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotFound,
 			Type:       domain.ErrorTypeNotFound,
 			Code:       "file_not_found",
@@ -373,7 +374,7 @@ func (s *GatewayServer) handleGetFileContent(w http.ResponseWriter, r *http.Requ
 func (s *GatewayServer) handleDeleteFile(w http.ResponseWriter, r *http.Request) {
 	idCtx := auth.IdentityFromContext(r.Context())
 	if idCtx == nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusUnauthorized,
 			Type:       domain.ErrorTypeAuthentication,
 			Code:       "unauthenticated",
@@ -385,7 +386,7 @@ func (s *GatewayServer) handleDeleteFile(w http.ResponseWriter, r *http.Request)
 	fileID := chi.URLParam(r, "file_id")
 	f, err := s.repo.GetFile(r.Context(), idCtx.OrgID, fileID)
 	if err != nil || f == nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotFound,
 			Type:       domain.ErrorTypeNotFound,
 			Code:       "file_not_found",
@@ -395,12 +396,12 @@ func (s *GatewayServer) handleDeleteFile(w http.ResponseWriter, r *http.Request)
 	}
 	activeBatches, err := s.repo.ListBatches(r.Context(), idCtx.OrgID, 1000)
 	if err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusInternalServerError, Type: domain.ErrorTypeServer, Code: "db_error", Message: "Failed to check file references"})
+		httpx.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusInternalServerError, Type: domain.ErrorTypeServer, Code: "db_error", Message: "Failed to check file references"})
 		return
 	}
 	for _, batch := range activeBatches {
 		if batch.InputFileID == fileID && (batch.Status == "validating" || batch.Status == "in_progress") {
-			domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusConflict, Type: domain.ErrorTypeInvalidRequest, Code: "file_in_use", Message: "File is referenced by an active batch"})
+			httpx.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusConflict, Type: domain.ErrorTypeInvalidRequest, Code: "file_in_use", Message: "File is referenced by an active batch"})
 			return
 		}
 	}

@@ -12,6 +12,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
+	"github.com/goroute-ai/ai-gateway-go/internal/httpx"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 )
 
@@ -70,7 +71,7 @@ func applySoftBudgetPolicyPatch(
 ) bool {
 	if softBudget != nil {
 		if *softBudget < 0 {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusBadRequest,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "invalid_soft_budget",
@@ -96,7 +97,7 @@ func validateThrottleRequiresRateLimit(w http.ResponseWriter, throttle bool, rpm
 	if !throttle || rpm > 0 || tpm > 0 {
 		return true
 	}
-	domain.WriteHTTPError(w, &domain.GatewayError{
+	httpx.WriteHTTPError(w, &domain.GatewayError{
 		StatusCode: http.StatusBadRequest,
 		Type:       domain.ErrorTypeInvalidRequest,
 		Code:       "throttle_requires_rate_limit",
@@ -117,7 +118,7 @@ func isVirtualKeyActive(vk *domain.VirtualKey, now time.Time) bool {
 
 func verifyExplicitOrgMatch(w http.ResponseWriter, r *http.Request, targetOrgID string, bodyOrgID *string) bool {
 	if queryOrgID := strings.TrimSpace(r.URL.Query().Get("org_id")); queryOrgID != "" && queryOrgID != targetOrgID {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusForbidden,
 			Type:       domain.ErrorTypePermission,
 			Code:       "cross_org_access_denied",
@@ -127,7 +128,7 @@ func verifyExplicitOrgMatch(w http.ResponseWriter, r *http.Request, targetOrgID 
 	}
 	if bodyOrgID != nil {
 		if explicit := strings.TrimSpace(*bodyOrgID); explicit != "" && explicit != targetOrgID {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusForbidden,
 				Type:       domain.ErrorTypePermission,
 				Code:       "cross_org_access_denied",
@@ -148,7 +149,7 @@ func (s *GatewayServer) enforceSelfServeBudgetPolicy(ctx context.Context, w http
 	}
 	org, err := s.repo.GetOrganization(ctx, orgID)
 	if err != nil || org == nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusForbidden,
 			Type:       domain.ErrorTypePermission,
 			Code:       "self_serve_budget_policy_unavailable",
@@ -162,7 +163,7 @@ func (s *GatewayServer) enforceSelfServeBudgetPolicy(ctx context.Context, w http
 	}
 	switch policy {
 	case domain.SelfServeBudgetDisabled:
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusForbidden,
 			Type:       domain.ErrorTypePermission,
 			Code:       "self_serve_budget_disabled",
@@ -171,7 +172,7 @@ func (s *GatewayServer) enforceSelfServeBudgetPolicy(ctx context.Context, w http
 		return false
 	case domain.SelfServeBudgetLowerOnly:
 		if requestedMax == 0 || (currentMax > 0 && requestedMax > currentMax) {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusForbidden,
 				Type:       domain.ErrorTypePermission,
 				Code:       "self_serve_budget_policy_violation",
@@ -190,7 +191,7 @@ func (s *GatewayServer) enforceSelfServeBudgetPolicy(ctx context.Context, w http
 			}
 		}
 		if ceiling <= 0 || requestedMax == 0 || requestedMax > ceiling {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusForbidden,
 				Type:       domain.ErrorTypePermission,
 				Code:       "self_serve_budget_exceeds_ceiling",
@@ -200,7 +201,7 @@ func (s *GatewayServer) enforceSelfServeBudgetPolicy(ctx context.Context, w http
 		}
 		return true
 	default:
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusForbidden,
 			Type:       domain.ErrorTypePermission,
 			Code:       "self_serve_budget_disabled",
@@ -213,7 +214,7 @@ func (s *GatewayServer) enforceSelfServeBudgetPolicy(ctx context.Context, w http
 func (s *GatewayServer) handleAdminUpdateTeam(w http.ResponseWriter, r *http.Request) {
 	teamID := strings.TrimSpace(chi.URLParam(r, "teamID"))
 	if teamID == "" {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_team_id",
@@ -227,7 +228,7 @@ func (s *GatewayServer) handleAdminUpdateTeam(w http.ResponseWriter, r *http.Req
 		if _, ok := s.authorizeTeamAdmin(w, r, resolveScopedOrgID(r, r.URL.Query().Get("org_id")), teamID, true); !ok {
 			return
 		}
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotFound,
 			Type:       domain.ErrorTypeNotFound,
 			Code:       "team_not_found",
@@ -274,7 +275,7 @@ func (s *GatewayServer) handleAdminUpdateTeam(w http.ResponseWriter, r *http.Req
 		IsActive                     *bool                     `json:"is_active,omitempty"`
 	}
 	if err := decodeAdminJSON(w, r, &req); err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Message:    err.Error(),
@@ -289,7 +290,7 @@ func (s *GatewayServer) handleAdminUpdateTeam(w http.ResponseWriter, r *http.Req
 	if req.Name != nil {
 		name := strings.TrimSpace(*req.Name)
 		if name == "" {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusBadRequest,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "invalid_team_name",
@@ -300,7 +301,7 @@ func (s *GatewayServer) handleAdminUpdateTeam(w http.ResponseWriter, r *http.Req
 		updated.Name = name
 	}
 	if strings.TrimSpace(updated.Name) == "" {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "invalid_team_name",
@@ -310,7 +311,7 @@ func (s *GatewayServer) handleAdminUpdateTeam(w http.ResponseWriter, r *http.Req
 	}
 	if req.MaxBudgetMicros != nil {
 		if *req.MaxBudgetMicros < 0 {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusBadRequest,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "invalid_budget",
@@ -331,7 +332,7 @@ func (s *GatewayServer) handleAdminUpdateTeam(w http.ResponseWriter, r *http.Req
 	}
 	if req.RPMLimit != nil {
 		if *req.RPMLimit < 0 {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusBadRequest,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "invalid_rpm_limit",
@@ -343,7 +344,7 @@ func (s *GatewayServer) handleAdminUpdateTeam(w http.ResponseWriter, r *http.Req
 	}
 	if req.TPMLimit != nil {
 		if *req.TPMLimit < 0 {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusBadRequest,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "invalid_tpm_limit",
@@ -358,7 +359,7 @@ func (s *GatewayServer) handleAdminUpdateTeam(w http.ResponseWriter, r *http.Req
 	}
 	if req.MaxConcurrentRequests != nil {
 		if *req.MaxConcurrentRequests < 0 {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusBadRequest,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "invalid_concurrency_limit",
@@ -370,7 +371,7 @@ func (s *GatewayServer) handleAdminUpdateTeam(w http.ResponseWriter, r *http.Req
 	}
 	if req.BatchEnqueuedTokenLimit != nil {
 		if *req.BatchEnqueuedTokenLimit < 0 {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusBadRequest,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "invalid_batch_enqueued_token_limit",
@@ -382,7 +383,7 @@ func (s *GatewayServer) handleAdminUpdateTeam(w http.ResponseWriter, r *http.Req
 	}
 	if req.MCPRPMLimit != nil {
 		if *req.MCPRPMLimit < 0 {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusBadRequest,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "invalid_mcp_rpm_limit",
@@ -394,7 +395,7 @@ func (s *GatewayServer) handleAdminUpdateTeam(w http.ResponseWriter, r *http.Req
 	}
 	if req.MaxIterations != nil {
 		if *req.MaxIterations < 0 {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusBadRequest,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "invalid_max_iterations",
@@ -406,7 +407,7 @@ func (s *GatewayServer) handleAdminUpdateTeam(w http.ResponseWriter, r *http.Req
 	}
 	if req.MaxBudgetPerSessionMicros != nil {
 		if *req.MaxBudgetPerSessionMicros < 0 {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusBadRequest,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "invalid_session_budget",
@@ -439,7 +440,7 @@ func (s *GatewayServer) handleAdminUpdateTeam(w http.ResponseWriter, r *http.Req
 	}
 	if req.MinPriorityRank != nil {
 		if *req.MinPriorityRank < 0 {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusBadRequest,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "invalid_min_priority_rank",
@@ -457,21 +458,21 @@ func (s *GatewayServer) handleAdminUpdateTeam(w http.ResponseWriter, r *http.Req
 	}
 	if req.DefaultMemberMaxBudgetMicros != nil {
 		if *req.DefaultMemberMaxBudgetMicros < 0 {
-			domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusBadRequest, Type: domain.ErrorTypeInvalidRequest, Code: "invalid_budget", Message: "default_member_max_budget_micros cannot be negative"})
+			httpx.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusBadRequest, Type: domain.ErrorTypeInvalidRequest, Code: errCodeInvalidBudget, Message: "default_member_max_budget_micros cannot be negative"})
 			return
 		}
 		updated.DefaultMemberMaxBudgetMicros = *req.DefaultMemberMaxBudgetMicros
 	}
 	if req.DefaultMemberRPMLimit != nil {
 		if *req.DefaultMemberRPMLimit < 0 {
-			domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusBadRequest, Type: domain.ErrorTypeInvalidRequest, Code: "invalid_rpm_limit", Message: "default_member_rpm_limit cannot be negative"})
+			httpx.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusBadRequest, Type: domain.ErrorTypeInvalidRequest, Code: errCodeInvalidRPMLimit, Message: "default_member_rpm_limit cannot be negative"})
 			return
 		}
 		updated.DefaultMemberRPMLimit = *req.DefaultMemberRPMLimit
 	}
 	if req.DefaultMemberTPMLimit != nil {
 		if *req.DefaultMemberTPMLimit < 0 {
-			domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusBadRequest, Type: domain.ErrorTypeInvalidRequest, Code: "invalid_tpm_limit", Message: "default_member_tpm_limit cannot be negative"})
+			httpx.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusBadRequest, Type: domain.ErrorTypeInvalidRequest, Code: errCodeInvalidTPMLimit, Message: "default_member_tpm_limit cannot be negative"})
 			return
 		}
 		updated.DefaultMemberTPMLimit = *req.DefaultMemberTPMLimit
@@ -487,7 +488,7 @@ func (s *GatewayServer) handleAdminUpdateTeam(w http.ResponseWriter, r *http.Req
 	}
 
 	if err := s.repo.UpdateTeam(r.Context(), &updated); err != nil {
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 	if s.authSvc != nil {
@@ -506,7 +507,7 @@ func (s *GatewayServer) handleAdminDeleteTeam(w http.ResponseWriter, r *http.Req
 	r.Body = http.MaxBytesReader(w, r.Body, maxAdminRequestBodyBytes)
 	teamID := strings.TrimSpace(chi.URLParam(r, "teamID"))
 	if teamID == "" {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_team_id",
@@ -520,7 +521,7 @@ func (s *GatewayServer) handleAdminDeleteTeam(w http.ResponseWriter, r *http.Req
 		if _, ok := s.authorizeAdmin(w, r, resolveScopedOrgID(r, r.URL.Query().Get("org_id")), true); !ok {
 			return
 		}
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotFound,
 			Type:       domain.ErrorTypeNotFound,
 			Code:       "team_not_found",
@@ -538,13 +539,13 @@ func (s *GatewayServer) handleAdminDeleteTeam(w http.ResponseWriter, r *http.Req
 
 	keys, err := s.repo.ListVirtualKeys(r.Context(), existing.OrgID)
 	if err != nil {
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 	now := time.Now().UTC()
 	for _, vk := range keys {
 		if vk != nil && vk.TeamID == teamID && isVirtualKeyActive(vk, now) {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusConflict,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "team_has_active_keys",
@@ -557,11 +558,11 @@ func (s *GatewayServer) handleAdminDeleteTeam(w http.ResponseWriter, r *http.Req
 	if ptuRepo, ok := s.repo.(storage.PTUShareRepository); ok && ptuRepo != nil {
 		hasPTU, err := ptuRepo.HasTeamPTUShares(r.Context(), teamID)
 		if err != nil {
-			domain.WriteHTTPError(w, err)
+			httpx.WriteHTTPError(w, err)
 			return
 		}
 		if hasPTU {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusConflict,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "team_has_active_ptu_shares",
@@ -573,7 +574,7 @@ func (s *GatewayServer) handleAdminDeleteTeam(w http.ResponseWriter, r *http.Req
 
 	if err := s.repo.DeleteTeam(r.Context(), teamID); err != nil {
 		if errors.Is(err, storage.ErrTeamHasActivePTUShares) {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusConflict,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "team_has_active_ptu_shares",
@@ -581,7 +582,7 @@ func (s *GatewayServer) handleAdminDeleteTeam(w http.ResponseWriter, r *http.Req
 			})
 			return
 		}
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 	if s.authSvc != nil {
@@ -596,7 +597,7 @@ func (s *GatewayServer) handleAdminDeleteTeam(w http.ResponseWriter, r *http.Req
 func (s *GatewayServer) handleAdminUpdateUser(w http.ResponseWriter, r *http.Request) {
 	userID := strings.TrimSpace(chi.URLParam(r, "userID"))
 	if userID == "" {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_user_id",
@@ -610,7 +611,7 @@ func (s *GatewayServer) handleAdminUpdateUser(w http.ResponseWriter, r *http.Req
 		if _, ok := s.authorizeAdmin(w, r, resolveScopedOrgID(r, r.URL.Query().Get("org_id")), true); !ok {
 			return
 		}
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotFound,
 			Type:       domain.ErrorTypeNotFound,
 			Code:       "user_not_found",
@@ -649,7 +650,7 @@ func (s *GatewayServer) handleAdminUpdateUser(w http.ResponseWriter, r *http.Req
 		IsActive                 *bool                     `json:"is_active,omitempty"`
 	}
 	if err := decodeAdminJSON(w, r, &req); err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Message:    err.Error(),
@@ -664,7 +665,7 @@ func (s *GatewayServer) handleAdminUpdateUser(w http.ResponseWriter, r *http.Req
 	if req.Email != nil {
 		email := strings.TrimSpace(*req.Email)
 		if email == "" {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusBadRequest,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "invalid_user_email",
@@ -675,7 +676,7 @@ func (s *GatewayServer) handleAdminUpdateUser(w http.ResponseWriter, r *http.Req
 		updated.Email = email
 	}
 	if strings.TrimSpace(updated.Email) == "" {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "invalid_user_email",
@@ -691,7 +692,7 @@ func (s *GatewayServer) handleAdminUpdateUser(w http.ResponseWriter, r *http.Req
 		if teamID != "" {
 			team, err := s.repo.GetTeam(r.Context(), teamID)
 			if err != nil || team == nil {
-				domain.WriteHTTPError(w, &domain.GatewayError{
+				httpx.WriteHTTPError(w, &domain.GatewayError{
 					StatusCode: http.StatusBadRequest,
 					Type:       domain.ErrorTypeInvalidRequest,
 					Code:       "team_not_found",
@@ -700,7 +701,7 @@ func (s *GatewayServer) handleAdminUpdateUser(w http.ResponseWriter, r *http.Req
 				return
 			}
 			if team.OrgID != existing.OrgID {
-				domain.WriteHTTPError(w, &domain.GatewayError{
+				httpx.WriteHTTPError(w, &domain.GatewayError{
 					StatusCode: http.StatusForbidden,
 					Type:       domain.ErrorTypePermission,
 					Code:       "cross_org_team_assignment",
@@ -713,7 +714,7 @@ func (s *GatewayServer) handleAdminUpdateUser(w http.ResponseWriter, r *http.Req
 	}
 	if req.Role != nil && *req.Role != "" {
 		if *req.Role == domain.RolePlatformAdmin && op.Role != domain.OperatorRolePlatformAdmin {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusForbidden,
 				Type:       domain.ErrorTypePermission,
 				Code:       "platform_admin_required",
@@ -737,7 +738,7 @@ func (s *GatewayServer) handleAdminUpdateUser(w http.ResponseWriter, r *http.Req
 	}
 	if req.MaxBudgetMicros != nil {
 		if *req.MaxBudgetMicros < 0 {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusBadRequest,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "invalid_budget",
@@ -758,7 +759,7 @@ func (s *GatewayServer) handleAdminUpdateUser(w http.ResponseWriter, r *http.Req
 	}
 	if req.RPMLimit != nil {
 		if *req.RPMLimit < 0 {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusBadRequest,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "invalid_rpm_limit",
@@ -770,7 +771,7 @@ func (s *GatewayServer) handleAdminUpdateUser(w http.ResponseWriter, r *http.Req
 	}
 	if req.TPMLimit != nil {
 		if *req.TPMLimit < 0 {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusBadRequest,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "invalid_tpm_limit",
@@ -785,7 +786,7 @@ func (s *GatewayServer) handleAdminUpdateUser(w http.ResponseWriter, r *http.Req
 	}
 	if req.MaxConcurrentRequests != nil {
 		if *req.MaxConcurrentRequests < 0 {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusBadRequest,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "invalid_concurrency_limit",
@@ -797,7 +798,7 @@ func (s *GatewayServer) handleAdminUpdateUser(w http.ResponseWriter, r *http.Req
 	}
 	if req.BatchEnqueuedTokenLimit != nil {
 		if *req.BatchEnqueuedTokenLimit < 0 {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusBadRequest,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "invalid_batch_enqueued_token_limit",
@@ -815,7 +816,7 @@ func (s *GatewayServer) handleAdminUpdateUser(w http.ResponseWriter, r *http.Req
 		if writeConflictIfAny(w, err, "user_already_exists", "A user with the specified email or identity already exists") {
 			return
 		}
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 	if s.authSvc != nil {
@@ -843,7 +844,7 @@ func (s *GatewayServer) handleAdminDeleteUser(w http.ResponseWriter, r *http.Req
 	r.Body = http.MaxBytesReader(w, r.Body, maxAdminRequestBodyBytes)
 	userID := strings.TrimSpace(chi.URLParam(r, "userID"))
 	if userID == "" {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_user_id",
@@ -857,7 +858,7 @@ func (s *GatewayServer) handleAdminDeleteUser(w http.ResponseWriter, r *http.Req
 		if _, ok := s.authorizeAdmin(w, r, resolveScopedOrgID(r, r.URL.Query().Get("org_id")), true); !ok {
 			return
 		}
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotFound,
 			Type:       domain.ErrorTypeNotFound,
 			Code:       "user_not_found",
@@ -879,13 +880,13 @@ func (s *GatewayServer) handleAdminDeleteUser(w http.ResponseWriter, r *http.Req
 
 	keys, err := s.repo.ListVirtualKeys(r.Context(), existing.OrgID)
 	if err != nil {
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 	now := time.Now().UTC()
 	for _, vk := range keys {
 		if vk != nil && vk.UserID == userID && isVirtualKeyActive(vk, now) {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusConflict,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "user_has_active_keys",
@@ -896,7 +897,7 @@ func (s *GatewayServer) handleAdminDeleteUser(w http.ResponseWriter, r *http.Req
 	}
 
 	if err := s.repo.DeleteUser(r.Context(), userID); err != nil {
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 	if s.authSvc != nil {
@@ -916,7 +917,7 @@ func assignNonNegativeInt(w http.ResponseWriter, val *int, errCode, errMsg strin
 		return true
 	}
 	if *val < 0 {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       errCode,
@@ -933,7 +934,7 @@ func assignNonNegativeInt64(w http.ResponseWriter, val *int64, errCode, errMsg s
 		return true
 	}
 	if *val < 0 {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       errCode,
@@ -995,7 +996,7 @@ func (s *GatewayServer) applyVirtualKeyScopePatch(
 	if req.Name != nil {
 		name := strings.TrimSpace(*req.Name)
 		if name == "" {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusBadRequest,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "invalid_key_name",
@@ -1008,7 +1009,7 @@ func (s *GatewayServer) applyVirtualKeyScopePatch(
 	if req.TeamID != nil {
 		newTeamID := strings.TrimSpace(*req.TeamID)
 		if op.Role == domain.OperatorRoleTeamAdmin && newTeamID != op.TeamID {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusForbidden,
 				Type:       domain.ErrorTypePermission,
 				Code:       "cross_team_access_denied",
@@ -1023,7 +1024,7 @@ func (s *GatewayServer) applyVirtualKeyScopePatch(
 		if newProjectID != "" {
 			pmRepo, ok := s.projectMembershipRepo()
 			if !ok {
-				domain.WriteHTTPError(w, &domain.GatewayError{
+				httpx.WriteHTTPError(w, &domain.GatewayError{
 					StatusCode: http.StatusNotImplemented,
 					Type:       domain.ErrorTypeServer,
 					Code:       "projects_unsupported",
@@ -1033,7 +1034,7 @@ func (s *GatewayServer) applyVirtualKeyScopePatch(
 			}
 			proj, pErr := pmRepo.GetProject(ctx, newProjectID)
 			if pErr != nil || proj == nil {
-				domain.WriteHTTPError(w, &domain.GatewayError{
+				httpx.WriteHTTPError(w, &domain.GatewayError{
 					StatusCode: http.StatusNotFound,
 					Type:       domain.ErrorTypeNotFound,
 					Code:       "project_not_found",
@@ -1042,7 +1043,7 @@ func (s *GatewayServer) applyVirtualKeyScopePatch(
 				return false
 			}
 			if proj.OrgID != existing.OrgID {
-				domain.WriteHTTPError(w, &domain.GatewayError{
+				httpx.WriteHTTPError(w, &domain.GatewayError{
 					StatusCode: http.StatusForbidden,
 					Type:       domain.ErrorTypePermission,
 					Code:       "cross_org_access_denied",
@@ -1051,7 +1052,7 @@ func (s *GatewayServer) applyVirtualKeyScopePatch(
 				return false
 			}
 			if op.Role == domain.OperatorRoleTeamAdmin && proj.TeamID != op.TeamID {
-				domain.WriteHTTPError(w, &domain.GatewayError{
+				httpx.WriteHTTPError(w, &domain.GatewayError{
 					StatusCode: http.StatusForbidden,
 					Type:       domain.ErrorTypePermission,
 					Code:       "cross_team_access_denied",
@@ -1062,7 +1063,7 @@ func (s *GatewayServer) applyVirtualKeyScopePatch(
 			if updated.TeamID == "" {
 				updated.TeamID = proj.TeamID
 			} else if proj.TeamID != updated.TeamID {
-				domain.WriteHTTPError(w, &domain.GatewayError{
+				httpx.WriteHTTPError(w, &domain.GatewayError{
 					StatusCode: http.StatusBadRequest,
 					Type:       domain.ErrorTypeInvalidRequest,
 					Code:       "project_team_mismatch",
@@ -1080,7 +1081,7 @@ func (s *GatewayServer) applyVirtualKeyScopePatch(
 			effectiveKeyType = auth.NormalizeKeyType(*req.KeyType)
 		}
 		if effectiveKeyType == domain.KeyTypeServiceAccount && req.KeyType == nil && newUserID != "" {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusBadRequest,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "invalid_service_account_user",
@@ -1095,7 +1096,7 @@ func (s *GatewayServer) applyVirtualKeyScopePatch(
 	}
 	if req.Role != nil && *req.Role != "" {
 		if *req.Role == domain.RolePlatformAdmin && op.Role != domain.OperatorRolePlatformAdmin {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusForbidden,
 				Type:       domain.ErrorTypePermission,
 				Code:       "platform_admin_required",
@@ -1104,7 +1105,7 @@ func (s *GatewayServer) applyVirtualKeyScopePatch(
 			return false
 		}
 		if op.Role == domain.OperatorRoleTeamAdmin && isPrivilegedOrgOrPlatformRole(*req.Role) {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusForbidden,
 				Type:       domain.ErrorTypePermission,
 				Code:       "insufficient_permissions",
@@ -1133,7 +1134,7 @@ func (s *GatewayServer) applyVirtualKeyAccessAndLimitsPatch(
 	}
 	if req.AllowedEndpoints.Set {
 		if op.Role == domain.OperatorRoleTeamAdmin && hasDisallowedTeamAdminEndpoint(req.AllowedEndpoints.Value) {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusForbidden,
 				Type:       domain.ErrorTypePermission,
 				Code:       "insufficient_permissions",
@@ -1160,7 +1161,7 @@ func (s *GatewayServer) applyVirtualKeyAccessAndLimitsPatch(
 	}
 	if req.KeyType != nil {
 		if !auth.IsValidKeyType(*req.KeyType) {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusBadRequest,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "invalid_key_type",
@@ -1187,7 +1188,7 @@ func (s *GatewayServer) applyVirtualKeyAccessAndLimitsPatch(
 			auth.ApplyKeyTypePreset(&candidate)
 		}
 		if candidate.Role == domain.RolePlatformAdmin && op.Role != domain.OperatorRolePlatformAdmin {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusForbidden,
 				Type:       domain.ErrorTypePermission,
 				Code:       "platform_admin_required",
@@ -1197,7 +1198,7 @@ func (s *GatewayServer) applyVirtualKeyAccessAndLimitsPatch(
 		}
 		if op.Role == domain.OperatorRoleTeamAdmin {
 			if isPrivilegedOrgOrPlatformRole(candidate.Role) {
-				domain.WriteHTTPError(w, &domain.GatewayError{
+				httpx.WriteHTTPError(w, &domain.GatewayError{
 					StatusCode: http.StatusForbidden,
 					Type:       domain.ErrorTypePermission,
 					Code:       "insufficient_permissions",
@@ -1206,7 +1207,7 @@ func (s *GatewayServer) applyVirtualKeyAccessAndLimitsPatch(
 				return false
 			}
 			if hasDisallowedTeamAdminEndpoint(candidate.AllowedEndpoints) {
-				domain.WriteHTTPError(w, &domain.GatewayError{
+				httpx.WriteHTTPError(w, &domain.GatewayError{
 					StatusCode: http.StatusForbidden,
 					Type:       domain.ErrorTypePermission,
 					Code:       "insufficient_permissions",
@@ -1270,7 +1271,7 @@ func (s *GatewayServer) applyVirtualKeyAccessAndLimitsPatch(
 	}
 	if req.CanImpersonate != nil {
 		if *req.CanImpersonate && op.Role == domain.OperatorRoleTeamAdmin {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusForbidden,
 				Type:       domain.ErrorTypePermission,
 				Code:       "insufficient_permissions",
@@ -1282,7 +1283,7 @@ func (s *GatewayServer) applyVirtualKeyAccessAndLimitsPatch(
 	}
 	if req.IsActive != nil {
 		if *req.IsActive && (!updated.IsActive || updated.RevokedAt != nil) && op != nil && op.Role == domain.OperatorRoleTeamAdmin {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusForbidden,
 				Type:       domain.ErrorTypePermission,
 				Code:       "insufficient_permissions",
@@ -1313,7 +1314,7 @@ func (s *GatewayServer) applyVirtualKeyAccessAndLimitsPatch(
 func (s *GatewayServer) handleAdminUpdateKey(w http.ResponseWriter, r *http.Request) {
 	keyID := strings.TrimSpace(chi.URLParam(r, "keyID"))
 	if keyID == "" {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_key_id",
@@ -1327,7 +1328,7 @@ func (s *GatewayServer) handleAdminUpdateKey(w http.ResponseWriter, r *http.Requ
 		if _, ok := s.authorizeTeamAdmin(w, r, resolveScopedOrgID(r, r.URL.Query().Get("org_id")), resolveScopedTeamID(r, r.URL.Query().Get("team_id")), true); !ok {
 			return
 		}
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotFound,
 			Type:       domain.ErrorTypeNotFound,
 			Code:       "virtual_key_not_found",
@@ -1346,7 +1347,7 @@ func (s *GatewayServer) handleAdminUpdateKey(w http.ResponseWriter, r *http.Requ
 
 	var req adminUpdateKeyRequest
 	if err := decodeAdminJSON(w, r, &req); err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Message:    err.Error(),
@@ -1370,10 +1371,10 @@ func (s *GatewayServer) handleAdminUpdateKey(w http.ResponseWriter, r *http.Requ
 	if err := s.authSvc.UpdateVirtualKey(r.Context(), &updated); err != nil {
 		var gwErr *domain.GatewayError
 		if errors.As(err, &gwErr) {
-			domain.WriteHTTPError(w, gwErr)
+			httpx.WriteHTTPError(w, gwErr)
 			return
 		}
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Message:    err.Error(),
@@ -1406,7 +1407,7 @@ func (s *GatewayServer) handleAdminRotateKey(w http.ResponseWriter, r *http.Requ
 	r.Body = http.MaxBytesReader(w, r.Body, maxAdminRequestBodyBytes)
 	keyID := strings.TrimSpace(chi.URLParam(r, "keyID"))
 	if keyID == "" {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_key_id",
@@ -1420,7 +1421,7 @@ func (s *GatewayServer) handleAdminRotateKey(w http.ResponseWriter, r *http.Requ
 		if _, ok := s.authorizeTeamAdmin(w, r, resolveScopedOrgID(r, r.URL.Query().Get("org_id")), resolveScopedTeamID(r, r.URL.Query().Get("team_id")), true); !ok {
 			return
 		}
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotFound,
 			Type:       domain.ErrorTypeNotFound,
 			Code:       "virtual_key_not_found",
@@ -1442,7 +1443,7 @@ func (s *GatewayServer) handleAdminRotateKey(w http.ResponseWriter, r *http.Requ
 		GracePeriodSeconds *int64  `json:"grace_period_seconds,omitempty"`
 	}
 	if gwErr := decodeAdminJSONStrictOptional(w, r, &req); gwErr != nil {
-		domain.WriteHTTPError(w, gwErr)
+		httpx.WriteHTTPError(w, gwErr)
 		return
 	}
 	if !verifyExplicitOrgMatch(w, r, existing.OrgID, req.OrgID) {
@@ -1452,7 +1453,7 @@ func (s *GatewayServer) handleAdminRotateKey(w http.ResponseWriter, r *http.Requ
 	var gracePeriod time.Duration
 	if req.GracePeriodSeconds != nil {
 		if *req.GracePeriodSeconds < 0 {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusBadRequest,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "invalid_grace_period",
@@ -1465,7 +1466,7 @@ func (s *GatewayServer) handleAdminRotateKey(w http.ResponseWriter, r *http.Requ
 
 	rotated, err := s.authSvc.RotateVirtualKeyWithGrace(r.Context(), keyID, gracePeriod)
 	if err != nil {
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 	s.auditWithDiff(r.Context(), rotated.OrgID, "virtual_key.rotated", "virtual_key", rotated.ID, map[string]any{

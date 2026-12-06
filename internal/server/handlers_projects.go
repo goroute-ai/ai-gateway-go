@@ -9,6 +9,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
+	"github.com/goroute-ai/ai-gateway-go/internal/httpx"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 )
 
@@ -91,7 +92,7 @@ func (s *GatewayServer) handleAdminCreateProject(w http.ResponseWriter, r *http.
 		IsActive                 *bool    `json:"is_active,omitempty"`
 	}
 	if err := decodeAdminJSON(w, r, &req); err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Message:    err.Error(),
@@ -105,7 +106,7 @@ func (s *GatewayServer) handleAdminCreateProject(w http.ResponseWriter, r *http.
 		return
 	}
 	if orgID == "" {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_org_id",
@@ -114,7 +115,7 @@ func (s *GatewayServer) handleAdminCreateProject(w http.ResponseWriter, r *http.
 		return
 	}
 	if teamID == "" {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_team_id",
@@ -125,7 +126,7 @@ func (s *GatewayServer) handleAdminCreateProject(w http.ResponseWriter, r *http.
 
 	pmRepo, ok := s.projectMembershipRepo()
 	if !ok {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotImplemented,
 			Type:       domain.ErrorTypeServer,
 			Code:       "projects_unsupported",
@@ -136,7 +137,7 @@ func (s *GatewayServer) handleAdminCreateProject(w http.ResponseWriter, r *http.
 
 	team, err := s.repo.GetTeam(r.Context(), teamID)
 	if err != nil || team == nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotFound,
 			Type:       domain.ErrorTypeNotFound,
 			Code:       "team_not_found",
@@ -145,7 +146,7 @@ func (s *GatewayServer) handleAdminCreateProject(w http.ResponseWriter, r *http.
 		return
 	}
 	if team.OrgID != orgID {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusForbidden,
 			Type:       domain.ErrorTypePermission,
 			Code:       "cross_org_access_denied",
@@ -156,7 +157,7 @@ func (s *GatewayServer) handleAdminCreateProject(w http.ResponseWriter, r *http.
 
 	name := strings.TrimSpace(req.Name)
 	if name == "" {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "invalid_project_name",
@@ -165,7 +166,7 @@ func (s *GatewayServer) handleAdminCreateProject(w http.ResponseWriter, r *http.
 		return
 	}
 	if req.MaxBudgetMicros < 0 {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "invalid_budget",
@@ -174,7 +175,7 @@ func (s *GatewayServer) handleAdminCreateProject(w http.ResponseWriter, r *http.
 		return
 	}
 	if req.RPMLimit < 0 {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "invalid_rpm_limit",
@@ -183,7 +184,7 @@ func (s *GatewayServer) handleAdminCreateProject(w http.ResponseWriter, r *http.
 		return
 	}
 	if req.TPMLimit < 0 {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "invalid_tpm_limit",
@@ -194,7 +195,7 @@ func (s *GatewayServer) handleAdminCreateProject(w http.ResponseWriter, r *http.
 
 	enforceModelQuotaPtr, flagOK := resolveProjectModelQuotaFlag(req.EnforceProjectModelQuota, req.EnforceModelQuota)
 	if !flagOK {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "conflicting_project_quota_flags",
@@ -231,7 +232,7 @@ func (s *GatewayServer) handleAdminCreateProject(w http.ResponseWriter, r *http.
 	}
 	if err := pmRepo.CreateProject(r.Context(), proj); err != nil {
 		if errors.Is(err, storage.ErrConflict) {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusConflict,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "project_conflict",
@@ -239,7 +240,7 @@ func (s *GatewayServer) handleAdminCreateProject(w http.ResponseWriter, r *http.
 			})
 			return
 		}
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 
@@ -260,7 +261,7 @@ func (s *GatewayServer) handleAdminListProjects(w http.ResponseWriter, r *http.R
 
 	pmRepo, ok := s.projectMembershipRepo()
 	if !ok {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotImplemented,
 			Type:       domain.ErrorTypeServer,
 			Code:       "projects_unsupported",
@@ -271,7 +272,7 @@ func (s *GatewayServer) handleAdminListProjects(w http.ResponseWriter, r *http.R
 
 	projects, err := pmRepo.ListProjects(r.Context(), orgID, teamID)
 	if err != nil {
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 	if projects == nil {
@@ -287,7 +288,7 @@ func (s *GatewayServer) handleAdminListProjects(w http.ResponseWriter, r *http.R
 func (s *GatewayServer) handleAdminUpdateProject(w http.ResponseWriter, r *http.Request) {
 	projectID := strings.TrimSpace(chi.URLParam(r, "projectID"))
 	if projectID == "" {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_project_id",
@@ -298,7 +299,7 @@ func (s *GatewayServer) handleAdminUpdateProject(w http.ResponseWriter, r *http.
 
 	pmRepo, ok := s.projectMembershipRepo()
 	if !ok {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotImplemented,
 			Type:       domain.ErrorTypeServer,
 			Code:       "projects_unsupported",
@@ -312,7 +313,7 @@ func (s *GatewayServer) handleAdminUpdateProject(w http.ResponseWriter, r *http.
 		if _, ok := s.authorizeTeamAdmin(w, r, resolveScopedOrgID(r, r.URL.Query().Get("org_id")), resolveScopedTeamID(r, r.URL.Query().Get("team_id")), true); !ok {
 			return
 		}
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotFound,
 			Type:       domain.ErrorTypeNotFound,
 			Code:       "project_not_found",
@@ -346,7 +347,7 @@ func (s *GatewayServer) handleAdminUpdateProject(w http.ResponseWriter, r *http.
 		IsActive                 *bool               `json:"is_active,omitempty"`
 	}
 	if err := decodeAdminJSON(w, r, &req); err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Message:    err.Error(),
@@ -361,7 +362,7 @@ func (s *GatewayServer) handleAdminUpdateProject(w http.ResponseWriter, r *http.
 	if req.TeamID != nil {
 		newTeamID := strings.TrimSpace(*req.TeamID)
 		if newTeamID == "" {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusBadRequest,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "missing_team_id",
@@ -370,7 +371,7 @@ func (s *GatewayServer) handleAdminUpdateProject(w http.ResponseWriter, r *http.
 			return
 		}
 		if op.Role == domain.OperatorRoleTeamAdmin && newTeamID != op.TeamID {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusForbidden,
 				Type:       domain.ErrorTypePermission,
 				Code:       "cross_team_access_denied",
@@ -381,7 +382,7 @@ func (s *GatewayServer) handleAdminUpdateProject(w http.ResponseWriter, r *http.
 		if newTeamID != existing.TeamID {
 			team, tErr := s.repo.GetTeam(r.Context(), newTeamID)
 			if tErr != nil || team == nil {
-				domain.WriteHTTPError(w, &domain.GatewayError{
+				httpx.WriteHTTPError(w, &domain.GatewayError{
 					StatusCode: http.StatusNotFound,
 					Type:       domain.ErrorTypeNotFound,
 					Code:       "team_not_found",
@@ -390,7 +391,7 @@ func (s *GatewayServer) handleAdminUpdateProject(w http.ResponseWriter, r *http.
 				return
 			}
 			if team.OrgID != existing.OrgID {
-				domain.WriteHTTPError(w, &domain.GatewayError{
+				httpx.WriteHTTPError(w, &domain.GatewayError{
 					StatusCode: http.StatusForbidden,
 					Type:       domain.ErrorTypePermission,
 					Code:       "cross_org_access_denied",
@@ -404,7 +405,7 @@ func (s *GatewayServer) handleAdminUpdateProject(w http.ResponseWriter, r *http.
 	if req.Name != nil {
 		name := strings.TrimSpace(*req.Name)
 		if name == "" {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusBadRequest,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "invalid_project_name",
@@ -419,7 +420,7 @@ func (s *GatewayServer) handleAdminUpdateProject(w http.ResponseWriter, r *http.
 	}
 	if req.MaxBudgetMicros != nil {
 		if *req.MaxBudgetMicros < 0 {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusBadRequest,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "invalid_budget",
@@ -431,7 +432,7 @@ func (s *GatewayServer) handleAdminUpdateProject(w http.ResponseWriter, r *http.
 	}
 	if req.RPMLimit != nil {
 		if *req.RPMLimit < 0 {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusBadRequest,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "invalid_rpm_limit",
@@ -443,7 +444,7 @@ func (s *GatewayServer) handleAdminUpdateProject(w http.ResponseWriter, r *http.
 	}
 	if req.TPMLimit != nil {
 		if *req.TPMLimit < 0 {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusBadRequest,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "invalid_tpm_limit",
@@ -476,7 +477,7 @@ func (s *GatewayServer) handleAdminUpdateProject(w http.ResponseWriter, r *http.
 	}
 	enforceModelQuotaPtr, flagOK := resolveProjectModelQuotaFlag(req.EnforceProjectModelQuota, req.EnforceModelQuota)
 	if !flagOK {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "conflicting_project_quota_flags",
@@ -493,7 +494,7 @@ func (s *GatewayServer) handleAdminUpdateProject(w http.ResponseWriter, r *http.
 
 	if err := pmRepo.UpdateProject(r.Context(), &updated); err != nil {
 		if errors.Is(err, storage.ErrConflict) {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusConflict,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "project_conflict",
@@ -501,7 +502,7 @@ func (s *GatewayServer) handleAdminUpdateProject(w http.ResponseWriter, r *http.
 			})
 			return
 		}
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 	if s.authSvc != nil {
@@ -523,7 +524,7 @@ func (s *GatewayServer) handleAdminDeleteProject(w http.ResponseWriter, r *http.
 	r.Body = http.MaxBytesReader(w, r.Body, maxAdminRequestBodyBytes)
 	projectID := strings.TrimSpace(chi.URLParam(r, "projectID"))
 	if projectID == "" {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_project_id",
@@ -534,7 +535,7 @@ func (s *GatewayServer) handleAdminDeleteProject(w http.ResponseWriter, r *http.
 
 	pmRepo, ok := s.projectMembershipRepo()
 	if !ok {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotImplemented,
 			Type:       domain.ErrorTypeServer,
 			Code:       "projects_unsupported",
@@ -548,7 +549,7 @@ func (s *GatewayServer) handleAdminDeleteProject(w http.ResponseWriter, r *http.
 		if _, ok := s.authorizeTeamAdmin(w, r, resolveScopedOrgID(r, r.URL.Query().Get("org_id")), resolveScopedTeamID(r, r.URL.Query().Get("team_id")), true); !ok {
 			return
 		}
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotFound,
 			Type:       domain.ErrorTypeNotFound,
 			Code:       "project_not_found",
@@ -566,7 +567,7 @@ func (s *GatewayServer) handleAdminDeleteProject(w http.ResponseWriter, r *http.
 
 	if err := pmRepo.DeleteProject(r.Context(), projectID); err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusNotFound,
 				Type:       domain.ErrorTypeNotFound,
 				Code:       "project_not_found",
@@ -574,7 +575,7 @@ func (s *GatewayServer) handleAdminDeleteProject(w http.ResponseWriter, r *http.
 			})
 			return
 		}
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 	if s.authSvc != nil {
@@ -590,7 +591,7 @@ func (s *GatewayServer) handleAdminDeleteProject(w http.ResponseWriter, r *http.
 func (s *GatewayServer) handleAdminUpsertTeamMember(w http.ResponseWriter, r *http.Request) {
 	teamID := strings.TrimSpace(chi.URLParam(r, "teamID"))
 	if teamID == "" {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_team_id",
@@ -601,7 +602,7 @@ func (s *GatewayServer) handleAdminUpsertTeamMember(w http.ResponseWriter, r *ht
 
 	pmRepo, ok := s.projectMembershipRepo()
 	if !ok {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotImplemented,
 			Type:       domain.ErrorTypeServer,
 			Code:       "memberships_unsupported",
@@ -615,7 +616,7 @@ func (s *GatewayServer) handleAdminUpsertTeamMember(w http.ResponseWriter, r *ht
 		if _, ok := s.authorizeTeamAdmin(w, r, resolveScopedOrgID(r, r.URL.Query().Get("org_id")), teamID, true); !ok {
 			return
 		}
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotFound,
 			Type:       domain.ErrorTypeNotFound,
 			Code:       "team_not_found",
@@ -640,7 +641,7 @@ func (s *GatewayServer) handleAdminUpsertTeamMember(w http.ResponseWriter, r *ht
 		AllowedModels   []string    `json:"allowed_models,omitempty"`
 	}
 	if err := decodeAdminJSON(w, r, &req); err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Message:    err.Error(),
@@ -653,7 +654,7 @@ func (s *GatewayServer) handleAdminUpsertTeamMember(w http.ResponseWriter, r *ht
 
 	userID := strings.TrimSpace(req.UserID)
 	if userID == "" {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_user_id",
@@ -663,7 +664,7 @@ func (s *GatewayServer) handleAdminUpsertTeamMember(w http.ResponseWriter, r *ht
 	}
 	role := normalizeTeamMemberRole(req.Role)
 	if !isValidTenantRole(role) {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "invalid_role",
@@ -672,7 +673,7 @@ func (s *GatewayServer) handleAdminUpsertTeamMember(w http.ResponseWriter, r *ht
 		return
 	}
 	if role == domain.RolePlatformAdmin && op.Role != domain.OperatorRolePlatformAdmin {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusForbidden,
 			Type:       domain.ErrorTypePermission,
 			Code:       "platform_admin_required",
@@ -681,7 +682,7 @@ func (s *GatewayServer) handleAdminUpsertTeamMember(w http.ResponseWriter, r *ht
 		return
 	}
 	if op.Role == domain.OperatorRoleTeamAdmin && isPrivilegedOrgOrPlatformRole(role) {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusForbidden,
 			Type:       domain.ErrorTypePermission,
 			Code:       "insufficient_permissions",
@@ -690,7 +691,7 @@ func (s *GatewayServer) handleAdminUpsertTeamMember(w http.ResponseWriter, r *ht
 		return
 	}
 	if req.MaxBudgetMicros < 0 {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "invalid_budget",
@@ -699,7 +700,7 @@ func (s *GatewayServer) handleAdminUpsertTeamMember(w http.ResponseWriter, r *ht
 		return
 	}
 	if req.RPMLimit < 0 {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "invalid_rpm_limit",
@@ -708,7 +709,7 @@ func (s *GatewayServer) handleAdminUpsertTeamMember(w http.ResponseWriter, r *ht
 		return
 	}
 	if req.TPMLimit < 0 {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "invalid_tpm_limit",
@@ -719,7 +720,7 @@ func (s *GatewayServer) handleAdminUpsertTeamMember(w http.ResponseWriter, r *ht
 
 	user, uErr := s.lookupUserByID(r.Context(), userID)
 	if uErr != nil || user == nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotFound,
 			Type:       domain.ErrorTypeNotFound,
 			Code:       "user_not_found",
@@ -728,7 +729,7 @@ func (s *GatewayServer) handleAdminUpsertTeamMember(w http.ResponseWriter, r *ht
 		return
 	}
 	if user.OrgID != team.OrgID {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusForbidden,
 			Type:       domain.ErrorTypePermission,
 			Code:       "cross_org_access_denied",
@@ -751,7 +752,7 @@ func (s *GatewayServer) handleAdminUpsertTeamMember(w http.ResponseWriter, r *ht
 	applyTeamMemberDefaults(team, m)
 	if err := pmRepo.UpsertTeamMembership(r.Context(), m); err != nil {
 		if errors.Is(err, storage.ErrConflict) {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusConflict,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "team_membership_conflict",
@@ -759,7 +760,7 @@ func (s *GatewayServer) handleAdminUpsertTeamMember(w http.ResponseWriter, r *ht
 			})
 			return
 		}
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 	if s.authSvc != nil {
@@ -776,7 +777,7 @@ func (s *GatewayServer) handleAdminUpsertTeamMember(w http.ResponseWriter, r *ht
 func (s *GatewayServer) handleAdminListTeamMembers(w http.ResponseWriter, r *http.Request) {
 	teamID := strings.TrimSpace(chi.URLParam(r, "teamID"))
 	if teamID == "" {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_team_id",
@@ -787,7 +788,7 @@ func (s *GatewayServer) handleAdminListTeamMembers(w http.ResponseWriter, r *htt
 
 	pmRepo, ok := s.projectMembershipRepo()
 	if !ok {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotImplemented,
 			Type:       domain.ErrorTypeServer,
 			Code:       "memberships_unsupported",
@@ -801,7 +802,7 @@ func (s *GatewayServer) handleAdminListTeamMembers(w http.ResponseWriter, r *htt
 		if _, ok := s.authorizeTeamAdmin(w, r, resolveScopedOrgID(r, r.URL.Query().Get("org_id")), teamID, false); !ok {
 			return
 		}
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotFound,
 			Type:       domain.ErrorTypeNotFound,
 			Code:       "team_not_found",
@@ -819,7 +820,7 @@ func (s *GatewayServer) handleAdminListTeamMembers(w http.ResponseWriter, r *htt
 
 	members, err := pmRepo.ListTeamMemberships(r.Context(), team.OrgID, team.ID, strings.TrimSpace(r.URL.Query().Get("user_id")))
 	if err != nil {
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 	if members == nil {
@@ -837,7 +838,7 @@ func (s *GatewayServer) handleAdminDeleteTeamMember(w http.ResponseWriter, r *ht
 	teamID := strings.TrimSpace(chi.URLParam(r, "teamID"))
 	userID := strings.TrimSpace(chi.URLParam(r, "userID"))
 	if teamID == "" || userID == "" {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_team_or_user_id",
@@ -848,7 +849,7 @@ func (s *GatewayServer) handleAdminDeleteTeamMember(w http.ResponseWriter, r *ht
 
 	pmRepo, ok := s.projectMembershipRepo()
 	if !ok {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotImplemented,
 			Type:       domain.ErrorTypeServer,
 			Code:       "memberships_unsupported",
@@ -862,7 +863,7 @@ func (s *GatewayServer) handleAdminDeleteTeamMember(w http.ResponseWriter, r *ht
 		if _, ok := s.authorizeTeamAdmin(w, r, resolveScopedOrgID(r, r.URL.Query().Get("org_id")), teamID, true); !ok {
 			return
 		}
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusNotFound,
 			Type:       domain.ErrorTypeNotFound,
 			Code:       "team_not_found",
@@ -881,7 +882,7 @@ func (s *GatewayServer) handleAdminDeleteTeamMember(w http.ResponseWriter, r *ht
 	existingMember, _ := pmRepo.GetTeamMembership(r.Context(), team.ID, userID)
 	if err := pmRepo.DeleteTeamMembership(r.Context(), team.ID, userID); err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusNotFound,
 				Type:       domain.ErrorTypeNotFound,
 				Code:       "team_membership_not_found",
@@ -889,7 +890,7 @@ func (s *GatewayServer) handleAdminDeleteTeamMember(w http.ResponseWriter, r *ht
 			})
 			return
 		}
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 	if s.authSvc != nil {

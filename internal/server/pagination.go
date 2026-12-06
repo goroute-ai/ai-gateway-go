@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
+	"github.com/goroute-ai/ai-gateway-go/internal/httpx"
 )
 
 // DefaultListLimit bounds admin and file list responses when the caller does not
@@ -52,7 +53,7 @@ func parseListPagination(r *http.Request) (limit, offset int, err error) {
 
 // writePaginationError reports an invalid limit/offset query value.
 func writePaginationError(w http.ResponseWriter, err error) {
-	domain.WriteHTTPError(w, &domain.GatewayError{
+	httpx.WriteHTTPError(w, &domain.GatewayError{
 		StatusCode: http.StatusBadRequest,
 		Type:       domain.ErrorTypeInvalidRequest,
 		Code:       "invalid_pagination",
