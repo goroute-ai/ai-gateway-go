@@ -14,7 +14,7 @@ import (
 
 // TestPostgresRepository_NoShadowHeapGrowth verifies that PostgresRepository
 // retains zero in-memory shadow state across 10,000 virtual-key create/delete
-// cycles (regression guard for M2).
+// cycles (regression guard against unbounded in-memory key mirror growth).
 func TestPostgresRepository_NoShadowHeapGrowth(t *testing.T) {
 	dsn := os.Getenv("GATEWAY_POSTGRES_DSN")
 	if dsn == "" {

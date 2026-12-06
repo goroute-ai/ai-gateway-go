@@ -32,6 +32,7 @@
 5. [Model Context Protocol (MCP Multi-Release Spec-Generated Engine)](#5-model-context-protocol-mcp-multi-release-spec-generated-engine)
 6. [Agent-to-Agent Protocol (A2A v1.0) Service Engine](#6-agent-to-agent-protocol-a2a-v10-service-engine)
 7. [Codebase Structure & Operational Runbook](#7-codebase-structure--operational-runbook)
+8. [Architecture Status Matrix](#8-architecture-status-matrix)
 
 ---
 
@@ -46,8 +47,9 @@ Modern production AI systems interact with multiple frontier and high-throughput
 The design aims for low-overhead routing, resilient streaming, typed contracts, and single-binary deployment. Treat this document as architectural intent; use the current code and [codebase map](./CODEBASE_MAP.md) to confirm runtime behavior.
 
 This gateway implements the complete **Tier-1 Enterprise AI Gateway stack in pure Go**, combining:
-1. **OpenAPI-First Foundation (in progress)**: Gateway and selected provider/protocol contracts live under `docs/openapi/`. The gateway contract generates DTOs and standard-library/strict server interfaces through pinned `oapi-codegen` v2.8.0. `GatewayServer` still registers chi routes by hand and does not yet implement or register the generated interface for all operations. `cmd/specgen` validates the remaining documents and verifies that generated A2A code exists.
-2. **Low-Overhead Data Plane**: Redis and in-memory caches keep policy lookups fast. Spend accounting synchronously commits a compact event to a PostgreSQL outbox before the gateway reports success; a background worker delivers each event idempotently to the spend ledger.
+1. **OpenAPI-First Contract Parity (`ADR-0001`)**: Gateway, SCIM, MCP, A2A, and 6 upstream provider contracts live under `docs/openapi/`. `docs/openapi/gateway.codegen.yaml` generates typed Go DTO models only (`models: true`, `std-http-server: false`, `strict-server: false`) via pinned `oapi-codegen` v2.8.0; `web/` generates matching TypeScript schema types via pinned `openapi-typescript`. Live `chi.Walk` parity tests enforce 1:1 route coverage across all 11 mounted route groups, `kin-openapi` validates runtime payloads, and `cmd/specgen` verifies all 10 OpenAPI specs, embedded MCP YAML schemas, A2A protobuf SHA-256 digests, and architecture ADR links.
+2. **Modular Application Services & Independent Storage (`ADR-0002`, `ADR-0003`, `ADR-0004`)**: Business orchestration lives in dedicated packages (`internal/files`, `internal/batches`, `internal/admission`, `internal/scim`, `internal/bootstrap`, `internal/audit`, `internal/controlplane`, and leaf auth packages `internal/auth/{vault,session,rotation}`), while `internal/server` remains a thin HTTP/gRPC transport and composition root with zero direct `s.repo.*` calls in handlers. `PostgresRepository` operates independently with zero shadow in-memory fallback, and external Go callers can import the thin remote SDK `pkg/gateway/client` without pulling server, Postgres, Redis, or OTel SDK dependencies.
+3. **Low-Overhead Data Plane**: Redis and in-memory caches keep policy lookups fast. Spend accounting synchronously commits a compact event to a PostgreSQL outbox before the gateway reports success; a background worker delivers each event idempotently to the spend ledger.
 
 ---
 
@@ -211,7 +213,7 @@ flowchart TB
    - **Stages 1–3 (Group Resolution, Filter Chain & Priority Tiers)**: `DeploymentFilterChain` evaluates `RBACEngine.AuthorizeDeployment` (fail-closed on repo errors), health & staleness (`health_staleness_threshold`), 3-state CB cooldowns, context windows, region, `&`/`!` tag expressions, deployment RPM/TPM/budget caps & provider budgets, affinity hints, and registered `RoutingPlugin` filters. Surviving candidates are grouped by ascending `Deployment.Priority` tier. Warm group/deployment/credential hydration is served from a revisioned, TTL-capped routing snapshot (`router.routing_snapshot_ttl`, default `10s`) that is evicted immediately by local admin/provisioning mutations and by cross-replica invalidation events, so revoked credentials never outlive the TTL.
    - **Stages 4–5 (Load Balancer & Scheduler)**: Selects the optimal deployment using the configured strategy (`weighted-shuffle`, `round-robin`, `least-busy`, `latency-based`, `fastest-response`, `usage-based-headroom`, or `lowest-cost`), optionally bounded by `PriorityScheduler`. Adaptive signals, affinity pins, and bandit updates use Redis with graceful fallback to process-local observations (`gateway.routing.signal_degraded` OTLP counter + warning log).
 7. **Reliability Loop, Specialized Fallbacks & SSE Continuation (`internal/router/reliability.go` + `internal/adapter`)**:
-   - Decrypts the deployment's upstream API key from the in-memory/vault cache (`internal/auth/vault.go`) and transforms `CanonicalChatRequest` into the target provider's OpenAPI or protocol schema.
+   - Decrypts the deployment's upstream API key from the in-memory/vault cache (`internal/auth/vault`) and transforms `CanonicalChatRequest` into the target provider's OpenAPI or protocol schema.
    - Executes the request (or `fastest-response` hedged race):
      - Evaluates per-exception `RetryPolicy` (`rate_limit_retries`, `timeout_retries`, `server_error_retries`, etc.) with full-jitter backoff + `Retry-After` handling, adaptive failure-rate `CooldownPolicy` + lone-deployment safety net, and ascending `Deployment.Priority` tier step-downs (`X-Gateway-Tier-Stepdowns`).
      - If all tiers in the primary `ModelGroup` are exhausted, walks `context_window_fallbacks`, `content_policy_fallbacks`, `fallback_targets` (with per-target `overrides`), `fallback_group_ids`, or `router.default_fallbacks` (`X-Gateway-Fallback-Attempted: true`).
@@ -289,7 +291,7 @@ All official upstream and public gateway OpenAPI 3.0 / 3.1 YAML specifications a
 | `docs/openapi/gemini.openapi.yaml` | `3.0.3` | **Google Gemini** | `POST /v1beta/models/{model}:generateContent`, `:streamGenerateContent?alt=sse`, `:embedContent`, `:batchEmbedContents`, `:countTokens`, `GET /v1beta/models` |
 
 #### 3.1.2 Build-Time Code Generation (`cmd/specgen`, `cmd/mcpgen` + `go generate`)
-Executing `make specgen` generates the gateway types/interfaces from `docs/openapi/gateway.openapi.yaml`, provider DTOs from `docs/openapi/*.openapi.yaml`, and all 5 MCP release packages from `docs/specs/mcp/*/schema.yaml`, then runs `cmd/specgen` to validate all OpenAPI contracts, MCP YAML schemas, and A2A protobuf descriptors. The generated gateway output is:
+Executing `make specgen` generates typed Go DTO models from `docs/openapi/gateway.openapi.yaml` (`models: true` only; `std-http-server: false`, `strict-server: false` per [ADR-0001](./adr/0001-openapi-contract-strategy.md)), provider DTOs from `docs/openapi/*.openapi.yaml`, and all 5 MCP release packages from `docs/specs/mcp/*/schema.yaml`, then runs `cmd/specgen` to validate all 10 OpenAPI contracts (`gateway`, `scim`, `mcp`, `a2a`, and 6 providers), embedded MCP YAML schemas, committed A2A protobuf SHA-256 digests, and Architecture Status Matrix / ADR alignment. The generated gateway output is:
 - `internal/openapi/gateway.gen.go` (generated with pinned `oapi-codegen` v2.8.0)
 
 Checked-in provider wire DTO packages:
@@ -300,7 +302,7 @@ Checked-in provider wire DTO packages:
 - `internal/openapi/providers/ollama_types.gen.go`
 - `internal/openapi/providers/gemini_types.gen.go`
 
-Generated DTOs/interfaces do not make the runtime spec-driven by themselves. Runtime route registration, gateway request decoding, and response writing remain handwritten in `internal/server/`; the generated server interface is not yet wired to those handlers. The gateway contract also does not yet cover every registered admin, alias, MCP, or A2A route.
+Runtime route registration in `internal/server/` stays on `go-chi/chi/v5` directly to support SSE streaming, WebSockets, multipart uploads, and custom middleware chains, while 1:1 route coverage across all 11 mounted route groups is verified against the live router via `chi.Walk` (`internal/server/route_parity_test.go`) and runtime payload shapes are checked via `kin-openapi` contract tests. On the frontend, `web/package.json` runs `openapi-typescript` (`npm run gen:types`) to emit `web/src/types/openapi.gen.ts` from `docs/openapi/gateway.openapi.yaml` with CI freshness enforcement.
 
 #### 3.1.3 Semantic Translation Deep-Dive
 
@@ -406,7 +408,7 @@ The Reliability Manager wraps deployment execution with five coordinated recover
   - Browser & CLI sign-in (`/auth/sso/*`, `/auth/cli/*`) enforces OpenID Connect PKCE `S256`, `nonce`, and `at_hash` verification, issues signed `goroute_session` cookies (`operator_sessions`) with CSRF protection (`X-CSRF-Token`), and supports RP-Initiated Logout (`end_session_url`) alongside `GATEWAY_MASTER_ADMIN_KEY` break-glass access.
   - Embedded SDK callers can install `gateway.WithCustomAuthenticator` (`CustomAuthModeOff`/`On`/`Auto`, `AuthDecision`, `RunPostChecks`).
 
-#### Boundary 2: Gateway $\rightarrow$ Provider Credential Vault (`internal/auth/vault.go`) & Cloud IAM
+#### Boundary 2: Gateway $\rightarrow$ Provider Credential Vault (`internal/auth/vault`) & Cloud IAM
 - Upstream API keys (`sk-proj-...`, `sk-ant-...`, `gsk_...`, `sk-or-...`) are never stored in plaintext in PostgreSQL.
 - **Envelope Encryption Scheme**:
   1. Generate a fresh 256-bit **Data Encryption Key (DEK)** via `crypto/rand`.
@@ -701,7 +703,9 @@ ai-gateway-go/
 │   └── specgen/main.go               # Build-time OpenAPI/protocol contract validator
 ├── pkg/
 │   └── gateway/                      # Public Go SDK (gateway.New, gateway.NewClient, Chat, StreamChat, WithCustomAuthenticator, WithCustomAuthorizer)
+│       └── client/                   # Thin remote HTTP/SSE/WebSocket SDK client & shared DTOs (zero server/DB/Redis/OTel SDK deps)
 ├── docs/
+│   ├── adr/                          # Architecture Decision Records (0001–0005)
 │   ├── API_REFERENCE.md              # Complete REST, /auth, SCIM v2, MCP, A2A, Admin & Metrics API reference
 │   ├── ARCHITECTURE.md               # This HLD & LLD reference architecture
 │   ├── AUTHORIZATION_AND_ACCESS_CONTROL.md # 19-capability RBAC, tri-state allowlists, SSO/JWT, quotas & audit guide
@@ -728,12 +732,21 @@ ai-gateway-go/
 │   └── ui-e2e/                       # Playwright headless Chromium Operator Web UI E2E suite (incl. axe-core a11y)
 ├── web/                              # React 18 + TypeScript + Vite Operator Console SPA source, Vitest tests & bundle budget check
 ├── internal/
-│   ├── config/                       # YAML + Env configuration, OTLP env mapping & declarative model_list parser
-│   ├── domain/                       # Canonical structs, identity models, quotas, 4-layer model structures, errors
-│   ├── openapi/                      # Generated Go types from OpenAPI specs
+│   ├── config/                       # YAML + Env configuration, OTLP env mapping & declarative model_list parser (zero pgx imports)
+│   ├── domain/                       # Pure-stdlib canonical structs, Clock, identity models, quotas, 4-layer model structures, errors
+│   ├── requestctx/                   # Pure-stdlib request/tenant context propagation helpers
+│   ├── httpx/                        # Transport-layer HTTP error/JSON writers and header utilities
+│   ├── openapi/                      # Generated Go DTO models (`models: true`) from OpenAPI specs
 │   ├── adapter/                      # OpenAI, Anthropic, Groq, OpenRouter, Ollama, and Google Gemini (OpenAPI-first adapters)
-│   ├── auth/                         # Virtual keys, OIDC/SSO, SCIM, rotation, L1/L2 cache, RBAC, Credential Vault & upstream IAM
-│   ├── redaction/                    # Canonical zero-cycle secret, URL, error & PII scrubbing engine
+│   ├── admission/                    # Pre-flight budget estimation, multi-descriptor quota acquisition, stream & hedged settlement
+│   ├── audit/                        # Durable SIEM webhook outbox sink & ledger retention workers
+│   ├── auth/                         # Virtual keys, OIDC/SSO, RBAC, L1/L2 cache & leaf subpackages (vault/, session/, rotation/, upstream/)
+│   ├── batches/                      # Asynchronous batch job submission, multi-replica leasing, checkpointing & WorkerPool
+│   ├── bootstrap/                    # Declarative startup seeding (model_list, default org/admin/key provisioning)
+│   ├── controlplane/                 # Admin CRUD application services (orgs, teams, projects, keys, credentials, routing, quotas, ConfigSanitizer)
+│   ├── files/                        # Multi-tenant stateful file asset lifecycle & storage orchestration
+│   ├── scim/                         # SCIM v2 provisioning service, RFC 7644 filter parser & transactional group patching
+│   ├── redaction/                    # Pure-stdlib canonical zero-cycle secret, URL, error & PII scrubbing engine
 │   ├── logger/                       # Structured slog JSON/text logging, request/tenant correlation & OTLP log fan-out
 │   ├── mcp/                          # Multi-release MCP engine (2024-11-05..2026-07-28), spec_profile, MRTR, Vault headers, Cache & Hub
 │   ├── a2a/                          # A2A v1.0 engine, Card signer/verifier, RouterService, gRPC, Streams & Outbox
@@ -749,9 +762,9 @@ ai-gateway-go/
 │   ├── observability/                # Pure OpenTelemetry (OTLP/HTTP) 3-signal runtime, resources, export health, GenAI spans & UI snapshot
 │   ├── router/                       # Stage 0–5 Intelligent Router, routing snapshots, FilterPipeline, PTU/LB, Reliability Manager
 │   ├── finops/                       # Micro-dollar cost calculator, soft budgets & durable spend outbox worker
-│   ├── storage/                      # PostgreSQL (+ RDS IAM), Redis (+ TLS), and In-Memory unified storage repositories
+│   ├── storage/                      # Independent PostgreSQL (+ RDS IAM), Redis (+ TLS), and In-Memory repositories (compile-time parity)
 │   ├── ui/                           # Embedded compiled SPA assets (//go:embed all:dist)
-│   └── server/                       # Chi HTTP router (/v1, /auth, /scim/v2, /admin/v1, /mcp, /a2a, /ui), batch workers & handlers
+│   └── server/                       # Thin Chi HTTP/gRPC transport & composition root (zero s.repo.* calls in handlers)
 ├── configs/
 │   ├── config.yaml                   # Default gateway configuration (requires explicit secrets via env)
 │   └── config.example.yaml           # Annotated production configuration template
@@ -767,3 +780,17 @@ ai-gateway-go/
 ├── Makefile                          # Build, codegen, test, UI bundle check, and docker targets
 └── go.mod
 ```
+
+---
+
+## 8. Architecture Status Matrix
+
+The matrix below summarizes GoRoute's enforced architectural invariants, verification mechanisms, and authoritative Architecture Decision Records (`docs/adr/`). `cmd/specgen` verifies that this section and all five ADR documents remain present and linked.
+
+| Architectural Area | Current Implemented State | Automated Enforcement | ADR Reference |
+| :--- | :--- | :--- | :--- |
+| **OpenAPI & Protocol Contracts** | `10` validated OpenAPI specs (`gateway`, `scim`, `mcp`, `a2a`, `6` providers); `models: true` DTO-only Go codegen (`oapi-codegen` v2.8.0); `5` embedded MCP YAML releases (`2024-11-05`–`2026-07-28`); A2A v1.0 protobuf SHA-256 digest manifest; `web` `openapi-typescript` DTO bindings (`web/src/types/openapi.gen.ts`). | `make specgen`, `internal/server/route_parity_test.go` (`chi.Walk` 11-group parity), `kin-openapi` contract tests, CI `ui-verify` typegen freshness | [ADR-0001](./adr/0001-openapi-contract-strategy.md) |
+| **PostgreSQL Persistence** | Independent `PostgresRepository` (zero shadow `MemoryRepository` fallback; rejects `pool == nil`), atomic `pgx.Batch` catalogue seeding, `56` up / `55` down migrations (`0001`–`0057`), domain-scoped store interfaces. | Compile-time interface assertions, `make test-postgres`, `make test-e2e-strict` | [ADR-0002](./adr/0002-postgres-repository-independence.md) |
+| **Application Service Layer** | Business logic extracted into `internal/files`, `internal/batches`, `internal/admission`, `internal/scim`, `internal/bootstrap`, `internal/audit`, `internal/controlplane`, and `internal/auth/{vault,session,rotation}`; immutable `Deps`/`Options` constructors; unified `domain.Clock` propagated across all 11 clock-aware components. | `tests/guardrails/arch_boundaries_test.go` (AST check banning `s.repo.*` in HTTP handlers), `go test -race` | [ADR-0003](./adr/0003-server-application-service-extraction.md) |
+| **Inward Import Boundaries & SDK** | Pure-stdlib `internal/domain`, `internal/requestctx`, `internal/redaction`; HTTP helpers in `internal/httpx`; SSRF transport in `internal/security/network`; `internal/config` decoupled from `pgx`; thin remote client in `pkg/gateway/client` with zero server/DB/Redis/OTel SDK imports. | `tests/guardrails/arch_boundaries_test.go`, `pkg/gateway/public_api_surface_test.go`, `.golangci.tier-a.yml` (`depguard`) | [ADR-0004](./adr/0004-inward-import-boundaries.md) |
+| **Quality, Security & UI Budgets** | Zero-baseline Tier-A lint (`.golangci.tier-a.yml`), AST cyclomatic complexity ratchet (`<= 18` extracted services, `<= 25` refactored hotspots, `<= 35` default), handwritten-only coverage floor, `gosec`/`gitleaks`/`actionlint`, modular Operator Web UI views (`< 500` LOC each) within `700 KB` / `185 KB` gzip bundle budgets. | `make lint-tier-a`, `tests/guardrails/complexity_budget_test.go`, `make ui-build && make ui-check-dist`, `make release-gate-test` | [ADR-0005](./adr/0005-quality-gate-ratchet.md) |

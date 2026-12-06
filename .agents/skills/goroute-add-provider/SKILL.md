@@ -36,9 +36,9 @@ Consult [references/provider-touchpoints.md](./references/provider-touchpoints.m
 
 1. `internal/domain/inference.go`: Add `Provider<Name> ProviderType = "<provider>"` and append it to `AllProviders()`.
    - Adding it to `AllProviders()` automatically enables `config.IsKnownProviderAlias`, `internal/modelcatalog` filtering, and `cmd/catalog-sync` ingestion.
-2. `internal/config/config.go`:
-   - Map canonical name and vendor aliases in `NormalizeProvider(raw string)`.
-   - Optionally add bare-model prefix heuristics in `ParseProviderModel(modelSpec string)` only if model prefixes uniquely identify the vendor.
+2. `internal/domain/provider_normalize.go` & `internal/config/config.go`:
+   - Map canonical name and vendor aliases in `domain.NormalizeProvider(raw string)`.
+   - Optionally add bare-model prefix heuristics in `config.ParseProviderModel(modelSpec string)` only if model prefixes uniquely identify the vendor.
 
 ## Step 3: Implement the Provider Adapter (`internal/adapter/<provider>/`)
 

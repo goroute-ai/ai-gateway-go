@@ -18,7 +18,7 @@ Use this reference alongside `SKILL.md` to ensure no subsystem is missed when ad
 | File | Required Change |
 | :--- | :--- |
 | `internal/domain/inference.go` | Add `Provider<Name> ProviderType = "<provider>"` and include it in `AllProviders()`. |
-| `internal/config/config.go` | Add cases in `NormalizeProvider(raw)` and (if unambiguous) bare-model heuristics in `ParseProviderModel(modelSpec)`. |
+| `internal/domain/provider_normalize.go` & `internal/config/config.go` | Add cases in `domain.NormalizeProvider(raw)` and (if unambiguous) bare-model heuristics in `config.ParseProviderModel(modelSpec)`. |
 | `internal/adapter/<provider>/doc.go` | Package doc comment (`// Package <provider> implements the OpenAPI-spec-first ProviderAdapter...`). |
 | `internal/adapter/<provider>/adapter.go` | Implement `ProviderAdapter`, `SetSSRFPolicy`, `OperationSupportChecker`, `PrefillSupportChecker`, and any modality interfaces (`AudioAdapter`, `ImageAdapter`, `CompletionAdapter`, `ModerationAdapter`). |
 | `internal/adapter/<provider>/adapter_test.go` | Unit tests with `httptest.NewServer` + loopback `network.Policy` covering sync, SSE stream, tools, models, auth/error classification, `traceparent`, and SSRF rejection. |
@@ -30,8 +30,8 @@ Use this reference alongside `SKILL.md` to ensure no subsystem is missed when ad
 | File | Required Change |
 | :--- | :--- |
 | `internal/server/server.go` | Construct `<provider>.NewAdapter(adapterClient)`, call `SetSSRFPolicy(netPolicy)`, and `reg.Register(...)` in `buildAdapterRegistry`. |
-| `internal/server/bootstrap.go` | Add `<PROVIDER>_API_KEY` env var in `resolveProviderEnvKey`; optionally add zero-config default alias or env base URL handling in `bootstrap` / `discoverEnvModelEntries`. |
-| `internal/server/handlers_admin.go` | If the provider allows keyless/local auth (like `ollama`), update `handleAdminPreflightValidateCredential` accordingly. |
+| `internal/bootstrap/` | Add `<PROVIDER>_API_KEY` env var in `resolveProviderEnvKey`; optionally add zero-config default alias or env base URL handling in `bootstrap` / `discoverEnvModelEntries`. |
+| `internal/controlplane/credentials.go` | If the provider allows keyless/local auth (like `ollama`), update credential preflight validation accordingly. |
 | `internal/router/sanitization.go` | **Critical for non-OpenAI wire providers**: update `isOpenAIWireProvider(p)` if `<provider>` rejects OpenAI-only extra params (`logprobs`, `logit_bias`, `service_tier`, etc.). |
 | `internal/ratelimit/tokenizer.go` | Update `ResolveTokenizerProfile` if `<provider>` / its model family uses a non-`o200k_base` tokenization heuristic. |
 | `internal/modelmgmt/repository.go` | Add fallback pricing/context heuristics in the provider `switch` (exact integer micro-dollars only). |

@@ -12,12 +12,12 @@ import (
 
 const (
 	defaultMaxCyclomaticComplexity     = 35
-	phase3ServiceMaxComplexity         = 18
+	extractedServiceMaxComplexity      = 18
 	refactoredHotspotMaxComplexity     = 25
 	complexityGuardrailGeneratedSuffix = ".gen.go"
 )
 
-var phase3StrictComplexityPackages = []string{
+var strictServiceComplexityPackages = []string{
 	"internal/files/",
 	"internal/batches/",
 	"internal/admission/",
@@ -27,8 +27,8 @@ var phase3StrictComplexityPackages = []string{
 	"internal/controlplane/",
 }
 
-// refactoredComplexityHotspots lists the 10 functions decomposed in PR-32 (T3.13/T3.14).
-// None of these may regress above refactoredHotspotMaxComplexity (25).
+// refactoredComplexityHotspots lists decomposed high-complexity functions pinned
+// to refactoredHotspotMaxComplexity (25) so they cannot regress.
 var refactoredComplexityHotspots = []string{
 	"pkg/gateway/sdk.go:New",
 	"internal/router/filters.go:(*FilterPipeline).FilterEligibleDeploymentsForGroup",
@@ -105,8 +105,8 @@ func TestCyclomaticComplexityBudgets(t *testing.T) {
 
 	seenBaseline := make(map[string]bool, len(legacyComplexityBaseline))
 	for key, got := range scores {
-		if isPhase3StrictPackage(key) && got > phase3ServiceMaxComplexity {
-			t.Errorf("Phase 3 service function %s has cyclomatic complexity %d > %d", key, got, phase3ServiceMaxComplexity)
+		if isStrictServicePackage(key) && got > extractedServiceMaxComplexity {
+			t.Errorf("extracted service function %s has cyclomatic complexity %d > %d", key, got, extractedServiceMaxComplexity)
 			continue
 		}
 		if limit, baselined := legacyComplexityBaseline[key]; baselined {
@@ -131,8 +131,8 @@ func TestCyclomaticComplexityBudgets(t *testing.T) {
 	}
 }
 
-func isPhase3StrictPackage(funcKey string) bool {
-	for _, prefix := range phase3StrictComplexityPackages {
+func isStrictServicePackage(funcKey string) bool {
+	for _, prefix := range strictServiceComplexityPackages {
 		if strings.HasPrefix(funcKey, prefix) {
 			return true
 		}

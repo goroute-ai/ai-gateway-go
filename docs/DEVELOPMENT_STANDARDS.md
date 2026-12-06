@@ -34,8 +34,8 @@ GoRoute routes all structured logs through `internal/logger.ContextHandler`, whi
 - **Bootstrap & global logger boundary**: Pre-server startup logs in `cmd/gateway/main.go` emit to stdout/stderr before `server.New` attaches the OTLP log bridge. Embedded SDK `gateway.WithLogger(...)` wraps the supplied handler via `logger.NewWithHandler` (updating the process-global logger for embedded mode only; `gateway.WithRemote` leaves global logging untouched).
 - **Internal OTel diagnostics**: Any error emitted from OTLP export machinery must pass `observability.WithSkipOTLPLog(ctx)` (or `logger.WithSkipOTLP(ctx)`) so collector failures log to stdout/stderr without re-entering the OTLP log bridge.
 
-- **Upper-tier packages** (`internal/server`, `internal/router`, `internal/a2a`, `internal/mcp`, `cmd/*`): Call `logger.InfoContext`, `logger.WarnContext`, `logger.ErrorContext`, or `logger.DebugContext` (or the non-context variants only when no `context.Context` exists).
-- **Lower-tier packages** (`internal/auth`, `internal/cache`, `internal/storage`, `internal/config`, `internal/observability`): These sit below `internal/logger` in the import graph. Call `slog.InfoContext`, `slog.WarnContext`, `slog.ErrorContext`, or `slog.DebugContext`; `logger.SetGlobal` wires `slog.Default()` to `ContextHandler` automatically.
+- **Upper-tier packages** (`internal/server`, `internal/router`, `internal/a2a`, `internal/mcp`, `internal/controlplane`, `internal/audit`, `cmd/*`): Call `logger.InfoContext`, `logger.WarnContext`, `logger.ErrorContext`, or `logger.DebugContext` (or the non-context variants only when no `context.Context` exists).
+- **Leaf & storage/infra packages** (`internal/domain`, `internal/requestctx`, `internal/redaction`, `internal/auth`, `internal/cache`, `internal/storage`, `internal/config`, `internal/observability`): Call `slog.InfoContext`, `slog.WarnContext`, `slog.ErrorContext`, or `slog.DebugContext`; `logger.SetGlobal` wires `slog.Default()` to `ContextHandler` automatically. `internal/logger` reads trace/request metadata strictly from `internal/requestctx` and must never import `auth`, `observability`, `storage`, `server`, or `config` (enforced by `tests/guardrails/arch_boundaries_test.go` and `depguard`).
 - **Structured fields over string prefixes**: Always attach `slog.String("component", "<subsystem>")` and typed `slog.*` attributes (`slog.String`, `slog.Int`, `slog.Int64`, `slog.Uint64`, `slog.Bool`) instead of prefixing messages with `"cache: "` or `"auth: "`.
 - **Sanitized error logging**: Wrap errors from untrusted or credential-bearing paths (storage, Redis, OIDC, webhooks, upstream protocols) with `redaction.Error(err)` or `redaction.ScrubString(...)`.
 - **Message formatting**: Use concise, sentence-case messages without trailing punctuation (for example `"Exact cache lookup failed; failing open"`).
@@ -44,9 +44,12 @@ GoRoute routes all structured logs through `internal/logger.ContextHandler`, whi
 
 ## 4. Go Code Quality & Documentation
 
-Static analysis is configured in [`.golangci.yml`](../.golangci.yml) and enforced in CI via pinned `golangci-lint` on all new/modified code:
+Static analysis uses a two-tier `golangci-lint` setup enforced in CI:
 
-- **Complexity & duplication bounds**: `gocyclo <= 18`, `nestif <= 6`, `funlen <= 140` lines / `<= 90` statements, `dupl` threshold `120`.
+- **Tier-A Zero-Baseline Gate ([`.golangci.tier-a.yml`](../.golangci.tier-a.yml), `make lint-tier-a`)**: Enforced across `./...` with zero allowed issues (`govet`, `staticcheck`, `unused`, `errcheck`, `errorlint`, `noctx`, `nilerr`, `sqlclosecheck`, `rowserrcheck`, `bodyclose`, `unconvert`, `predeclared`, `errname`, `copyloopvar`, `durationcheck`, `reassign`, `ineffassign`, `bidichk`, `asciicheck`, `nolintlint`, `depguard`).
+- **Full Style/Complexity Gate ([`.golangci.yml`](../.golangci.yml), `make lint`)**: Enforced on new/modified code via `--new-from-rev`:
+  - **Complexity & duplication bounds**: `gocyclo <= 18`, `nestif <= 6`, `funlen <= 140` lines / `<= 90` statements, `dupl` threshold `120`.
+  - **Architectural & complexity guardrails**: `tests/guardrails/arch_boundaries_test.go` enforces inward import boundaries, startup `storage.Capabilities`, `GatewayServer` field budgets, and zero direct `s.repo.*` calls in HTTP handlers; `tests/guardrails/complexity_budget_test.go` enforces a non-regressing AST cyclomatic complexity ratchet.
 - **Error handling**: Wrap errors with `%w`, inspect with `errors.Is`/`errors.As`, and keep error strings lowercase without trailing punctuation.
 - **Package & exported godoc**: Every non-generated Go package includes a `doc.go` overview. Every exported symbol in `pkg/gateway/` and core `internal/` packages carries a complete-sentence godoc comment ending with a period (`.`). Exported `pkg/gateway/` documentation must never reference `internal/` types or paths.
 - **Timeless comments**: Explain *why* an invariant, lock, or boundary exists—never reference transient issue numbers, sprint waves, or internal audit finding IDs in source comments.
@@ -61,7 +64,7 @@ Run these checks before opening a pull request:
 ```bash
 # Formatting & static analysis
 gofmt -l .
-go vet ./...
+make lint-tier-a
 make lint
 
 # Contract generation & parity

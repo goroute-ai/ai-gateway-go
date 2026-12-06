@@ -18,7 +18,8 @@ docs/
 ├── DEPLOYMENT.md              # Production Kubernetes, Helm NetworkPolicy, migration Job & release safety guide
 ├── UPGRADING.md               # Zero-downtime upgrade path, schema notes & 0034 rollback safety runbook
 ├── TESTING.md                 # 3-tier verification manual (static/contracts, unit/Postgres/Redis E2E, Chromium UI)
-├── openapi/                   # Formal OpenAPI 3.0/3.1 contracts (Gateway + MCP + A2A + 6 providers)
+├── adr/                       # Architecture Decision Records (ADR-0001 through ADR-0005)
+├── openapi/                   # Formal OpenAPI 3.0/3.1 contracts (Gateway + MCP + A2A + SCIM + 6 providers)
 │   ├── gateway.openapi.yaml
 │   ├── gateway.codegen.yaml
 │   ├── mcp.openapi.yaml
@@ -92,4 +93,12 @@ docs/
     - Official upstream provider contracts (`openai`, `anthropic`, `groq`, `openrouter`, `ollama`, `gemini`).
 
 11. **[Development Standards (`DEVELOPMENT_STANDARDS.md`)](./DEVELOPMENT_STANDARDS.md)**  
-    *Core architectural invariants, package/test naming conventions, structured logging architecture, godoc requirements, and local verification tooling (`.golangci.yml`, `make lint`, `make security-scan`).*
+    *Core architectural invariants, package/test naming conventions, structured logging architecture, godoc requirements, and local verification tooling (`.golangci.yml`, `.golangci.tier-a.yml`, `make lint`, `make lint-tier-a`, `make security-scan`).*
+
+12. **[Architecture Decision Records (`adr/`)](./adr/)**  
+    *Recorded architectural decisions governing GoRoute's contract, storage, service-layer, boundary, and quality-gate strategy:*
+    - [ADR-0001: OpenAPI Contract Strategy](./adr/0001-openapi-contract-strategy.md)
+    - [ADR-0002: PostgreSQL Repository Independence](./adr/0002-postgres-repository-independence.md)
+    - [ADR-0003: Server Application Service Extraction](./adr/0003-server-application-service-extraction.md)
+    - [ADR-0004: Inward Import Boundaries & Thin Remote SDK Client](./adr/0004-inward-import-boundaries.md)
+    - [ADR-0005: Two-Tier Quality Gate Ratchet & Complexity Budgets](./adr/0005-quality-gate-ratchet.md)

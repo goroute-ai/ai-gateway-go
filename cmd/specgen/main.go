@@ -141,6 +141,14 @@ func main() {
 		os.Exit(1)
 	}
 	logger.Info("Verified A2A v1.0 Protobuf (pb) SHA-256 digests", slog.Int64("bytes", a2aPbBytes))
+
+	// Verify Architecture Status Matrix and committed ADR references.
+	adrCount, err := verifyArchitectureDocs(*rootDir)
+	if err != nil {
+		logger.Error("specgen error: architecture docs verification failed", slog.Any("error", err))
+		os.Exit(1)
+	}
+	logger.Info("Verified Architecture Status Matrix and ADR references", slog.Int("adrs", adrCount))
 }
 
 const (

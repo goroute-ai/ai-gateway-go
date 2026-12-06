@@ -20,21 +20,20 @@ GoRoute uses a 3-tier verification strategy spanning fast local static checks, i
 # Formatting (read-only check; use `gofmt -s -w <files>` to format)
 test -z "$(gofmt -l .)"
 
-# Go static analysis
-go vet ./...
+# Go static analysis & full-repo Tier-A lint zero gate
+make lint-tier-a
 
 # Binary compilation
-go build -o /dev/null ./cmd/gateway
+CGO_ENABLED=0 go build -o /dev/null ./cmd/gateway ./cmd/goroute
 
-# OpenAPI 3.1/3.0, Multi-Release MCP YAML Schema (`cmd/mcpgen`) & A2A v1.0 Protobuf parity
-# Enforces /v1, /admin/v1, and /auth parity (124 total OpenAPI paths: 27 /v1, 84 /admin/v1, 9 /auth, 4 provider aliases)
+# OpenAPI 3.1/3.0 (10 specs), Multi-Release MCP YAML Schema (`cmd/mcpgen`), A2A v1.0 Protobuf SHA-256 & Architecture Matrix/ADRs
 make specgen && git diff --exit-code -- internal/openapi/ internal/mcp/spec/
 
 # Embedded model catalogue & curated verified_overrides.json integrity check
 go run ./cmd/catalog-sync -check
 
-# Embedded Operator Web UI asset sync & 700 KB raw / 185 KB gzipped bundle budget
-# (Works both on fresh checkouts without web/dist and after `make ui-build`)
+# Operator Web UI OpenAPI TypeScript typegen freshness, typecheck, Vitest unit tests & bundle budget
+(cd web && npm run gen:types && git diff --exit-code -- src/types/openapi.gen.ts && npx tsc --noEmit && npm test)
 make ui-check-dist
 
 # Full working-tree secret scanning (precision synthetic-fixture allowlists in .gitleaks.toml)
@@ -46,7 +45,7 @@ make security-scan
 ## Tier 1 — Unit Race Suites & Live PostgreSQL + Redis E2E
 
 ### In-Memory & Package Suites (`-race`)
-Runs all unit, contract, and security regression suites (including `internal/server/admin_headers_and_redaction_test.go`, `internal/server/handlers_realtime_security_test.go`, `internal/security/network/`, `internal/guardrails/`, and `internal/cache/`):
+Runs all unit, contract, architectural boundary, and security regression suites (including `internal/server/route_parity_test.go`, `internal/server/openapi_control_plane_contract_test.go`, `internal/storage/conformance_test.go`, `internal/admission/conservation_test.go`, `internal/controlplane/config_sanitizer_test.go`, `tests/guardrails/arch_boundaries_test.go`, and `tests/guardrails/complexity_budget_test.go`). CI enforces a `70.0%` handwritten statement coverage floor via `-coverpkg=./internal/...,./pkg/...,./cmd/...` excluding `*.gen.go`, `*.pb.go`, and `internal/mcp/spec/v*`:
 ```bash
 go test -race -count=1 ./internal/... ./pkg/... ./cmd/... ./tests/guardrails/...
 ```
