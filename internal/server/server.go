@@ -47,6 +47,7 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/ratelimit"
 	"github.com/goroute-ai/ai-gateway-go/internal/redaction"
 	"github.com/goroute-ai/ai-gateway-go/internal/router"
+	"github.com/goroute-ai/ai-gateway-go/internal/scim"
 	"github.com/goroute-ai/ai-gateway-go/internal/security/network"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 	"github.com/goroute-ai/ai-gateway-go/internal/ui"
@@ -118,6 +119,7 @@ type GatewayServer struct {
 	uploadSem             chan struct{}
 	filesSvc              *files.Service
 	batchesSvc            *batches.Service
+	scimSvc               *scim.Service
 	draining              atomic.Bool
 	nowMu                 sync.RWMutex
 	nowFunc               func() time.Time
@@ -478,6 +480,7 @@ func New(cfg *config.Config, repo storage.Repository, redisFabric *storage.Redis
 	s.kekCoordinator = kekCoord
 	s.filesSvc = s.newFilesService()
 	s.batchesSvc = s.newBatchesService()
+	s.scimSvc = s.newSCIMService()
 	s.admissionSvc = s.newAdmissionService()
 	s.admissionOnce.Do(func() {})
 	routingDeps.relMgr.SetDeploymentSlotTTL(cfg.RateLimit.ConcurrencyTTLSec)
