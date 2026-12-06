@@ -28,7 +28,10 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/adapter/openrouter"
 	"github.com/goroute-ai/ai-gateway-go/internal/admission"
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
+	"github.com/goroute-ai/ai-gateway-go/internal/auth/rotation"
+	"github.com/goroute-ai/ai-gateway-go/internal/auth/session"
 	"github.com/goroute-ai/ai-gateway-go/internal/auth/upstream"
+	"github.com/goroute-ai/ai-gateway-go/internal/auth/vault"
 	"github.com/goroute-ai/ai-gateway-go/internal/batches"
 	"github.com/goroute-ai/ai-gateway-go/internal/bootstrap"
 	"github.com/goroute-ai/ai-gateway-go/internal/cache"
@@ -71,18 +74,18 @@ type serverInfra struct {
 }
 
 type serverAuthRuntime struct {
-	vault                 *auth.Vault
+	vault                 *vault.Vault
 	authSvc               *auth.Service
-	sessionMgr            *auth.SessionManager
+	sessionMgr            *session.Manager
 	ssoMgr                *auth.SSOProviderManager
 	ssoStateStore         *auth.SSOStateStore
 	cliLoginStore         *auth.CLILoginStore
 	authStartLimiter      *authStartRateLimiter
 	preAuthInvalidLimiter *preAuthInvalidRateLimiter
 	authResolver          *auth.AuthResolver
-	keyRotation           *auth.KeyRotationManager
-	keyExpiryAlerts       *auth.KeyExpiryAlertManager
-	kekCoordinator        *auth.KEKCoordinator
+	keyRotation           *rotation.KeyRotationManager
+	keyExpiryAlerts       *rotation.KeyExpiryAlertManager
+	kekCoordinator        *vault.KEKCoordinator
 	rbac                  *auth.RBACEngine
 	externalAuthorizer    auth.Authorizer
 	customAuthorizer      auth.Authorizer
@@ -920,11 +923,11 @@ func buildAuthSubsystem(cfg *config.Config, repo storage.Repository, caps storag
 			prevKEKs = append(prevKEKs, resolved)
 		}
 	}
-	vault, err := auth.NewVaultWithPreviousKeys(config.ResolveEnvValue(cfg.Auth.MasterEncryptionKey), prevKEKs)
+	v, err := vault.NewVaultWithPreviousKeys(config.ResolveEnvValue(cfg.Auth.MasterEncryptionKey), prevKEKs)
 	if err != nil {
 		return nil, err
 	}
-	vault.SetAllowLegacyAADFallback(cfg.Security.Vault.AllowLegacyAADFallbackEnabled())
+	v.SetAllowLegacyAADFallback(cfg.Security.Vault.AllowLegacyAADFallbackEnabled())
 	if cfg.IsNonDevEnvironment() && cfg.Security.Vault.AllowLegacyAADFallbackEnabled() {
 		logger.Warn("Vault legacy nil-AAD decryption fallback is enabled in non-development environment; disable security.vault.allow_legacy_aad_fallback after KEK rotation completes",
 			slog.String("environment", cfg.EffectiveEnvironment()),
@@ -939,13 +942,13 @@ func buildAuthSubsystem(cfg *config.Config, repo storage.Repository, caps storag
 		Issuers:       buildOIDCIssuerConfigs(cfg.Auth.OIDCIssuers, netPolicy),
 		NetworkPolicy: netPolicy,
 	})
-	sessionSecret := auth.DeriveSessionSecret(
+	sessionSecret := session.DeriveSecret(
 		config.ResolveEnvValue(cfg.Auth.SessionSecret),
 		config.ResolveEnvValue(cfg.Auth.MasterEncryptionKey),
 		config.ResolveEnvValue(cfg.Auth.MasterAdminKey),
 	)
-	sessionMgr := auth.NewSessionManager(caps.OperatorSession, redisFabric, sessionSecret, cfg.Auth.SessionTTL)
-	sessionMgr.SetVault(vault)
+	sessionMgr := session.NewManager(caps.OperatorSession, redisFabric, sessionSecret, cfg.Auth.SessionTTL)
+	sessionMgr.SetVault(v)
 
 	rbac := auth.NewRBACEngine(repo)
 	rbac.SetRedis(redisFabric)
@@ -956,7 +959,7 @@ func buildAuthSubsystem(cfg *config.Config, repo storage.Repository, caps storag
 		Redis:                       redisFabric,
 		MasterAdminKey:              cfg.Auth.MasterAdminKey,
 		MasterEncryptionKey:         cfg.Auth.MasterEncryptionKey,
-		Vault:                       vault,
+		Vault:                       v,
 		L1TTL:                       cfg.Auth.L1CacheTTL,
 		L2TTL:                       cfg.Auth.L2CacheTTL,
 		AllowMasterKeyDataPlane:     cfg.Auth.AllowMasterKeyDataPlane,
@@ -982,7 +985,7 @@ func buildAuthSubsystem(cfg *config.Config, repo storage.Repository, caps storag
 		)
 	}
 	ssoStateStore := auth.NewSSOStateStore(redisFabric)
-	cliLoginStore := auth.NewCLILoginStore(redisFabric, vault)
+	cliLoginStore := auth.NewCLILoginStore(redisFabric, v)
 
 	var introspector *auth.OAuthIntrospector
 	if strings.TrimSpace(cfg.Auth.Introspection.TokenInfoEndpoint) != "" ||
@@ -1035,20 +1038,20 @@ func buildAuthSubsystem(cfg *config.Config, repo storage.Repository, caps storag
 	if err != nil {
 		return nil, err
 	}
-	keyRotation := auth.NewKeyRotationManager(authSvc, repo, redisFabric, auth.KeyRotationConfig{
+	keyRotation := rotation.NewKeyRotationManager(authSvc, repo, redisFabric, rotation.KeyRotationConfig{
 		Deliver:       delivery,
 		SecretSink:    secretSink,
 		PollInterval:  cfg.Auth.KeyRotationPollInterval,
 		GracePeriod:   cfg.Auth.KeyRotationGracePeriod,
 		NetworkPolicy: netPolicy,
 	})
-	keyExpiryAlerts := auth.NewKeyExpiryAlertManager(repo, redisFabric, auth.KeyExpiryAlertConfig{
+	keyExpiryAlerts := rotation.NewKeyExpiryAlertManager(repo, redisFabric, rotation.KeyExpiryAlertConfig{
 		PollInterval:  cfg.Auth.KeyExpiryAlertPollInterval,
 		NetworkPolicy: netPolicy,
 	})
 
 	return &serverAuthDeps{
-		vault:           vault,
+		vault:           v,
 		authSvc:         authSvc,
 		sessionMgr:      sessionMgr,
 		ssoMgr:          ssoMgr,

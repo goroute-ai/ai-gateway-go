@@ -1,4 +1,4 @@
-package auth
+package vault
 
 import (
 	"context"
@@ -56,20 +56,20 @@ type KEKCoordinator struct {
 }
 
 // NewKEKCoordinator constructs a multi-replica KEK coordinator for vault.
-func NewKEKCoordinator(replicaID string, vault KEKProvider, repo storage.KEKStateRepository, redisFabric *storage.RedisFabric) *KEKCoordinator {
+func NewKEKCoordinator(replicaID string, v KEKProvider, repo storage.KEKStateRepository, redisFabric *storage.RedisFabric) *KEKCoordinator {
 	if strings.TrimSpace(replicaID) == "" {
 		replicaID = "replica-" + uuid.NewString()[:8]
 	}
 	c := &KEKCoordinator{
 		replicaID: replicaID,
-		vault:     vault,
+		vault:     v,
 		repo:      repo,
 		redis:     redisFabric,
 		stopCh:    make(chan struct{}),
 		doneCh:    make(chan struct{}),
 	}
-	if vault != nil {
-		c.activeFP.Store(vault.Fingerprint())
+	if v != nil {
+		c.activeFP.Store(v.Fingerprint())
 	}
 	return c
 }
@@ -197,7 +197,6 @@ func (c *KEKCoordinator) CheckStaging(ctx context.Context, candidateFP string) K
 		report.Verified = true
 		return report
 	}
-
 	if c.redis == nil || c.redis.Client() == nil {
 		report.LiveReplicas = []string{c.replicaID}
 		report.StagedReplicas = []string{c.replicaID}
@@ -206,7 +205,35 @@ func (c *KEKCoordinator) CheckStaging(ctx context.Context, candidateFP string) K
 		return report
 	}
 
-	// Ensure our own heartbeat is published cleanly before inspecting peers.
+	raw, ok := c.loadHeartbeatsForStagingCheck(ctx, candidateFP, &report)
+	if !ok {
+		return report
+	}
+	selfPresent, ok := c.processStagingHeartbeats(ctx, raw, candidateFP, &report)
+	if !ok {
+		return report
+	}
+
+	sort.Strings(report.LiveReplicas)
+	sort.Strings(report.StagedReplicas)
+	sort.Strings(report.MissingReplicas)
+	if len(report.LiveReplicas) == 0 || !selfPresent {
+		slog.ErrorContext(ctx, "KEK staging check could not observe fresh self replica heartbeat in Redis; failing closed",
+			slog.String("component", "vault"),
+			slog.String("replica_id", c.replicaID),
+			slog.Int("live_replicas", len(report.LiveReplicas)),
+		)
+		report.AllStaged = false
+		report.Verified = false
+		report.CheckError = "self_replica_heartbeat_missing"
+		return report
+	}
+	report.AllStaged = len(report.MissingReplicas) == 0
+	report.Verified = true
+	return report
+}
+
+func (c *KEKCoordinator) loadHeartbeatsForStagingCheck(ctx context.Context, candidateFP string, report *KEKStagingReport) (map[string]string, bool) {
 	if err := c.publishHeartbeat(ctx); err != nil {
 		slog.ErrorContext(ctx, "KEK staging check failed to publish self replica heartbeat to Redis; failing closed",
 			slog.String("component", "vault"),
@@ -214,14 +241,9 @@ func (c *KEKCoordinator) CheckStaging(ctx context.Context, candidateFP string) K
 			slog.String("candidate_fingerprint", candidateFP),
 			slog.String("error", err.Error()),
 		)
-		report.LiveReplicas = []string{c.replicaID}
-		report.StagedReplicas = []string{c.replicaID}
-		report.AllStaged = false
-		report.Verified = false
-		report.CheckError = "replica_heartbeats_unavailable"
-		return report
+		markStagingHeartbeatUnavailable(c.replicaID, report)
+		return nil, false
 	}
-
 	raw, err := c.redis.Client().HGetAll(ctx, kekHeartbeatHashKey).Result()
 	if err != nil {
 		slog.ErrorContext(ctx, "KEK staging check failed to read replica heartbeats from Redis; failing closed",
@@ -230,18 +252,26 @@ func (c *KEKCoordinator) CheckStaging(ctx context.Context, candidateFP string) K
 			slog.String("candidate_fingerprint", candidateFP),
 			slog.String("error", err.Error()),
 		)
-		report.LiveReplicas = []string{c.replicaID}
-		report.StagedReplicas = []string{c.replicaID}
-		report.AllStaged = false
-		report.Verified = false
-		report.CheckError = "replica_heartbeats_unavailable"
-		return report
+		markStagingHeartbeatUnavailable(c.replicaID, report)
+		return nil, false
 	}
+	return raw, true
+}
 
+func markStagingHeartbeatUnavailable(replicaID string, report *KEKStagingReport) {
+	report.LiveReplicas = []string{replicaID}
+	report.StagedReplicas = []string{replicaID}
+	report.AllStaged = false
+	report.Verified = false
+	report.CheckError = "replica_heartbeats_unavailable"
+}
+
+func (c *KEKCoordinator) processStagingHeartbeats(ctx context.Context, raw map[string]string, candidateFP string, report *KEKStagingReport) (bool, bool) {
 	now := time.Now().UTC()
 	cutoff := now.Add(-kekHeartbeatTTL)
 	futureLimit := now.Add(kekHeartbeatPeriod)
 	selfPresent := false
+
 	for field, payload := range raw {
 		var hb KEKReplicaHeartbeat
 		if err := json.Unmarshal([]byte(payload), &hb); err != nil {
@@ -254,7 +284,7 @@ func (c *KEKCoordinator) CheckStaging(ctx context.Context, candidateFP string) K
 			report.AllStaged = false
 			report.Verified = false
 			report.CheckError = "corrupt_replica_heartbeat"
-			return report
+			return false, false
 		}
 		if hb.UpdatedAt.IsZero() || hb.UpdatedAt.Before(cutoff) || hb.UpdatedAt.After(futureLimit) {
 			_ = c.redis.Client().HDel(ctx, kekHeartbeatHashKey, field).Err()
@@ -264,7 +294,7 @@ func (c *KEKCoordinator) CheckStaging(ctx context.Context, candidateFP string) K
 			report.AllStaged = false
 			report.Verified = false
 			report.CheckError = "self_replica_heartbeat_mismatch"
-			return report
+			return false, false
 		}
 		rid := hb.ReplicaID
 		if rid == "" {
@@ -283,23 +313,7 @@ func (c *KEKCoordinator) CheckStaging(ctx context.Context, candidateFP string) K
 			report.MissingReplicas = append(report.MissingReplicas, rid)
 		}
 	}
-	sort.Strings(report.LiveReplicas)
-	sort.Strings(report.StagedReplicas)
-	sort.Strings(report.MissingReplicas)
-	if len(report.LiveReplicas) == 0 || !selfPresent {
-		slog.ErrorContext(ctx, "KEK staging check could not observe fresh self replica heartbeat in Redis; failing closed",
-			slog.String("component", "vault"),
-			slog.String("replica_id", c.replicaID),
-			slog.Int("live_replicas", len(report.LiveReplicas)),
-		)
-		report.AllStaged = false
-		report.Verified = false
-		report.CheckError = "self_replica_heartbeat_missing"
-		return report
-	}
-	report.AllStaged = len(report.MissingReplicas) == 0
-	report.Verified = true
-	return report
+	return selfPresent, true
 }
 
 func (c *KEKCoordinator) publishHeartbeat(ctx context.Context) error {

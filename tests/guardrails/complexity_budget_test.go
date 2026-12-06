@@ -58,7 +58,6 @@ var legacyComplexityBaseline = map[string]int{
 	"internal/adapter/gemini/adapter.go:(*Adapter).buildGeminiGenerateContentRequest":         39,
 	"internal/auth/impersonation.go:(*Service).ResolveImpersonatedOperator":                   48,
 	"internal/auth/resolver.go:(*AuthResolver).resolveOrProvisionUser":                        45,
-	"internal/auth/rotation.go:(*KeyRotationManager).RunOnce":                                 43,
 	"internal/auth/service.go:(*Service).AuthenticateOperatorWithSource":                      44,
 	"internal/auth/service.go:(*Service).AuthenticateSelfServiceUser":                         39,
 	"internal/auth/service.go:(*Service).UpdateVirtualKey":                                    36,

@@ -1,8 +1,9 @@
-package auth
+package rotation
 
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/goroute-ai/ai-gateway-go/internal/auth/vault"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/security/network"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
@@ -134,26 +136,11 @@ func ApplyKeyTypePreset(vk *domain.VirtualKey) {
 
 	switch vk.KeyType {
 	case domain.KeyTypeLLMAPI:
-		if vk.AllowedEndpoints == nil || hasWildcardOrAdminEndpoint(vk.AllowedEndpoints) {
-			vk.AllowedEndpoints = append([]string(nil), domain.DefaultAllowedEndpoints...)
-		}
-		if vk.Role == "" || isControlPlaneOperatorRole(vk.Role) {
-			vk.Role = domain.RoleServiceAccount
-		}
+		applyLLMAPIKeyPreset(vk)
 	case domain.KeyTypeManagement:
-		if vk.AllowedEndpoints == nil || hasNonAdminEndpoint(vk.AllowedEndpoints) {
-			vk.AllowedEndpoints = ManagementAllowedEndpoints()
-		}
-		if vk.Role == "" || !isControlPlaneOperatorRole(vk.Role) {
-			vk.Role = domain.RoleOrgAdmin
-		}
+		applyManagementKeyPreset(vk)
 	case domain.KeyTypeReadOnly:
-		if vk.AllowedEndpoints == nil || hasNonReadOnlyEndpoint(vk.AllowedEndpoints) {
-			vk.AllowedEndpoints = ReadOnlyAllowedEndpoints()
-		}
-		if vk.Role != domain.RoleViewer && vk.Role != domain.RoleOrgViewer {
-			vk.Role = domain.RoleOrgViewer
-		}
+		applyReadOnlyKeyPreset(vk)
 	case domain.KeyTypeServiceAccount:
 		vk.Role = domain.RoleServiceAccount
 		vk.UserID = ""
@@ -162,9 +149,40 @@ func ApplyKeyTypePreset(vk *domain.VirtualKey) {
 	}
 }
 
+func applyLLMAPIKeyPreset(vk *domain.VirtualKey) {
+	if vk.AllowedEndpoints == nil || hasWildcardOrAdminEndpoint(vk.AllowedEndpoints) {
+		vk.AllowedEndpoints = append([]string(nil), domain.DefaultAllowedEndpoints...)
+	}
+	if vk.Role == "" || isControlPlaneOperatorRole(vk.Role) {
+		vk.Role = domain.RoleServiceAccount
+	}
+}
+
+func applyManagementKeyPreset(vk *domain.VirtualKey) {
+	if vk.AllowedEndpoints == nil || hasNonAdminEndpoint(vk.AllowedEndpoints) {
+		vk.AllowedEndpoints = ManagementAllowedEndpoints()
+	}
+	if vk.Role == "" || !isControlPlaneOperatorRole(vk.Role) {
+		vk.Role = domain.RoleOrgAdmin
+	}
+}
+
+func applyReadOnlyKeyPreset(vk *domain.VirtualKey) {
+	if vk.AllowedEndpoints == nil || hasNonReadOnlyEndpoint(vk.AllowedEndpoints) {
+		vk.AllowedEndpoints = ReadOnlyAllowedEndpoints()
+	}
+	if vk.Role != domain.RoleViewer && vk.Role != domain.RoleOrgViewer {
+		vk.Role = domain.RoleOrgViewer
+	}
+}
+
 func isControlPlaneOperatorRole(role domain.Role) bool {
-	_, ok := mapDomainRoleToOperatorRole(role)
-	return ok
+	switch role {
+	case domain.RolePlatformAdmin, domain.RoleOrgAdmin, domain.RoleOrgViewer, domain.RoleTeamAdmin:
+		return true
+	default:
+		return false
+	}
 }
 
 func hasWildcardOrAdminEndpoint(endpoints []string) bool {
@@ -204,8 +222,7 @@ func isAllowedReadOnlyPattern(pattern string) bool {
 		if pattern == allowed {
 			return true
 		}
-		if strings.HasSuffix(allowed, "*") {
-			prefix := strings.TrimSuffix(allowed, "*")
+		if prefix, ok := strings.CutSuffix(allowed, "*"); ok {
 			if strings.HasPrefix(pattern, prefix) {
 				return true
 			}
@@ -214,21 +231,30 @@ func isAllowedReadOnlyPattern(pattern string) bool {
 	return false
 }
 
-// RotateVirtualKeyWithGrace generates a new cryptographically random `sk-gw-...` key for an existing VirtualKey,
-// optionally records the previous KeyHash in virtual_key_deprecated_hashes until now+gracePeriod for zero-downtime
-// dual-active migration, advances KeyRotationAt when RotationIntervalSec > 0, invalidates cached L1/L2 entries for
-// the previous hash so deprecation metadata (or immediate revocation) takes effect across all pods, and returns the
-// updated VirtualKey with RawKey populated once.
-func (s *Service) RotateVirtualKeyWithGrace(ctx context.Context, id string, gracePeriod time.Duration) (*domain.VirtualKey, error) {
-	return s.rotateVirtualKeyWithGraceAt(ctx, id, gracePeriod, s.now(), nil)
+// StagedDeliveryFunc delivers a staged replacement virtual key before committing the hash swap.
+type StagedDeliveryFunc func(ctx context.Context, event KeyRotatedSecretEvent) error
+
+// VirtualKeyStore is the narrow storage contract required by RotateVirtualKeyWithGraceAt.
+type VirtualKeyStore interface {
+	GetVirtualKeyByID(ctx context.Context, id string) (*domain.VirtualKey, error)
+	UpdateVirtualKey(ctx context.Context, vk *domain.VirtualKey) error
 }
 
-type stagedRotationDelivery func(ctx context.Context, event KeyRotatedSecretEvent) error
-
-func (s *Service) rotateVirtualKeyWithGraceAt(ctx context.Context, id string, gracePeriod time.Duration, now time.Time, deliver stagedRotationDelivery) (*domain.VirtualKey, error) {
+// RotateVirtualKeyWithGraceAt rotates virtual key id at timestamp now, optionally recording the
+// previous hash for gracePeriod and staging encrypted replacement material via v before calling deliver.
+func RotateVirtualKeyWithGraceAt(
+	ctx context.Context,
+	repo VirtualKeyStore,
+	v *vault.Vault,
+	invalidateKeyHash func(context.Context, string),
+	id string,
+	gracePeriod time.Duration,
+	now time.Time,
+	deliver StagedDeliveryFunc,
+) (*domain.VirtualKey, error) {
 	id = strings.TrimSpace(id)
 	if id == "" {
-		return nil, fmt.Errorf("virtual key id is required")
+		return nil, errors.New("virtual key id is required")
 	}
 	if gracePeriod < 0 {
 		return nil, &domain.GatewayError{
@@ -239,7 +265,7 @@ func (s *Service) rotateVirtualKeyWithGraceAt(ctx context.Context, id string, gr
 		}
 	}
 
-	existing, err := s.repo.GetVirtualKeyByID(ctx, id)
+	existing, err := repo.GetVirtualKeyByID(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -253,78 +279,117 @@ func (s *Service) rotateVirtualKeyWithGraceAt(ctx context.Context, id string, gr
 	}
 
 	now = now.UTC()
+	nextRotationPtr, revokeAtPtr := computeRotationTimestamps(existing, gracePeriod, now)
 
-	var nextRotationPtr *time.Time
+	existing, rawKey, nextPrefix, nextHash, err := prepareReplacementKey(ctx, repo, v, existing, now, nextRotationPtr, revokeAtPtr, deliver)
+	if err != nil {
+		return nil, err
+	}
+
+	return commitRotatedVirtualKey(ctx, repo, invalidateKeyHash, existing, rawKey, nextPrefix, nextHash, now, nextRotationPtr, revokeAtPtr)
+}
+
+func computeRotationTimestamps(existing *domain.VirtualKey, gracePeriod time.Duration, now time.Time) (nextRotationPtr, revokeAtPtr *time.Time) {
 	if existing.RotationIntervalSec > 0 {
 		nextRotation := now.Add(time.Duration(existing.RotationIntervalSec) * time.Second)
 		nextRotationPtr = &nextRotation
 	}
-	var revokeAtPtr *time.Time
 	if gracePeriod > 0 {
 		revAt := now.Add(gracePeriod).UTC()
 		revokeAtPtr = &revAt
 	}
+	return nextRotationPtr, revokeAtPtr
+}
 
-	var rawKey, nextPrefix, nextHash string
-	if deliver != nil {
-		if s.vault == nil {
-			return nil, fmt.Errorf("vault is required to stage scheduled virtual key rotation")
-		}
-		stagedAAD := BuildVaultAAD("virtual_keys", "staged_encrypted_raw_key", existing.OrgID, existing.ID)
-		if existing.StagedKeyHash != "" && existing.StagedEncryptedRawKey != "" && existing.StagedKeyDEK != "" {
-			rawKey, err = s.vault.DecryptStringWithAAD(existing.StagedEncryptedRawKey, existing.StagedKeyDEK, stagedAAD)
-			if err != nil {
-				return nil, fmt.Errorf("decrypt staged virtual key replacement: %w", err)
-			}
-			if HashKey(rawKey) != existing.StagedKeyHash {
-				return nil, fmt.Errorf("staged virtual key replacement failed integrity verification")
-			}
-			nextPrefix = existing.StagedKeyPrefix
-			nextHash = existing.StagedKeyHash
-		} else {
-			rawKey, nextPrefix, nextHash, err = generateVirtualKeyMaterial()
-			if err != nil {
-				return nil, err
-			}
-			encRaw, dekHex, encErr := s.vault.EncryptStringWithAAD(rawKey, stagedAAD)
-			if encErr != nil {
-				return nil, fmt.Errorf("encrypt staged virtual key replacement: %w", encErr)
-			}
-			staged := *existing
-			staged.StagedKeyHash = nextHash
-			staged.StagedKeyPrefix = nextPrefix
-			staged.StagedEncryptedRawKey = encRaw
-			staged.StagedKeyDEK = dekHex
-			stagedAt := now
-			staged.StagedCreatedAt = &stagedAt
-			if err := s.repo.UpdateVirtualKey(ctx, &staged); err != nil {
-				return nil, fmt.Errorf("persist staged virtual key replacement: %w", err)
-			}
-			existing = &staged
-		}
-		ev := KeyRotatedSecretEvent{
-			OrgID:                 existing.OrgID,
-			TeamID:                existing.TeamID,
-			UserID:                existing.UserID,
-			VirtualKeyID:          existing.ID,
-			Name:                  existing.Name,
-			KeyPrefix:             nextPrefix,
-			PreviousKeyPrefix:     existing.KeyPrefix,
-			RawKey:                rawKey,
-			DeprecatedKeyRevokeAt: revokeAtPtr,
-			NextRotationAt:        nextRotationPtr,
-			RotatedAt:             now,
-		}
-		if err := deliver(ctx, ev); err != nil {
-			return nil, fmt.Errorf("deliver replacement credential: %w", err)
-		}
-	} else {
-		rawKey, nextPrefix, nextHash, err = generateVirtualKeyMaterial()
-		if err != nil {
-			return nil, err
-		}
+func prepareReplacementKey(
+	ctx context.Context,
+	repo VirtualKeyStore,
+	v *vault.Vault,
+	existing *domain.VirtualKey,
+	now time.Time,
+	nextRotationPtr, revokeAtPtr *time.Time,
+	deliver StagedDeliveryFunc,
+) (*domain.VirtualKey, string, string, string, error) {
+	if deliver == nil {
+		rawKey, nextPrefix, nextHash, err := generateVirtualKeyMaterial()
+		return existing, rawKey, nextPrefix, nextHash, err
+	}
+	if v == nil {
+		return nil, "", "", "", errors.New("vault is required to stage scheduled virtual key rotation")
+	}
+	stagedAAD := vault.BuildVaultAAD("virtual_keys", "staged_encrypted_raw_key", existing.OrgID, existing.ID)
+	existing, rawKey, nextPrefix, nextHash, err := loadOrStageReplacementKey(ctx, repo, v, existing, stagedAAD, now)
+	if err != nil {
+		return nil, "", "", "", err
 	}
 
+	ev := KeyRotatedSecretEvent{
+		OrgID:                 existing.OrgID,
+		TeamID:                existing.TeamID,
+		UserID:                existing.UserID,
+		VirtualKeyID:          existing.ID,
+		Name:                  existing.Name,
+		KeyPrefix:             nextPrefix,
+		PreviousKeyPrefix:     existing.KeyPrefix,
+		RawKey:                rawKey,
+		DeprecatedKeyRevokeAt: revokeAtPtr,
+		NextRotationAt:        nextRotationPtr,
+		RotatedAt:             now,
+	}
+	if err := deliver(ctx, ev); err != nil {
+		return nil, "", "", "", fmt.Errorf("deliver replacement credential: %w", err)
+	}
+	return existing, rawKey, nextPrefix, nextHash, nil
+}
+
+func loadOrStageReplacementKey(
+	ctx context.Context,
+	repo VirtualKeyStore,
+	v *vault.Vault,
+	existing *domain.VirtualKey,
+	stagedAAD []byte,
+	now time.Time,
+) (*domain.VirtualKey, string, string, string, error) {
+	if existing.StagedKeyHash != "" && existing.StagedEncryptedRawKey != "" && existing.StagedKeyDEK != "" {
+		rawKey, err := v.DecryptStringWithAAD(existing.StagedEncryptedRawKey, existing.StagedKeyDEK, stagedAAD)
+		if err != nil {
+			return nil, "", "", "", fmt.Errorf("decrypt staged virtual key replacement: %w", err)
+		}
+		if hashVirtualKey(rawKey) != existing.StagedKeyHash {
+			return nil, "", "", "", errors.New("staged virtual key replacement failed integrity verification")
+		}
+		return existing, rawKey, existing.StagedKeyPrefix, existing.StagedKeyHash, nil
+	}
+	rawKey, nextPrefix, nextHash, err := generateVirtualKeyMaterial()
+	if err != nil {
+		return nil, "", "", "", err
+	}
+	encRaw, dekHex, encErr := v.EncryptStringWithAAD(rawKey, stagedAAD)
+	if encErr != nil {
+		return nil, "", "", "", fmt.Errorf("encrypt staged virtual key replacement: %w", encErr)
+	}
+	staged := *existing
+	staged.StagedKeyHash = nextHash
+	staged.StagedKeyPrefix = nextPrefix
+	staged.StagedEncryptedRawKey = encRaw
+	staged.StagedKeyDEK = dekHex
+	stagedAt := now
+	staged.StagedCreatedAt = &stagedAt
+	if err := repo.UpdateVirtualKey(ctx, &staged); err != nil {
+		return nil, "", "", "", fmt.Errorf("persist staged virtual key replacement: %w", err)
+	}
+	return &staged, rawKey, nextPrefix, nextHash, nil
+}
+
+func commitRotatedVirtualKey(
+	ctx context.Context,
+	repo VirtualKeyStore,
+	invalidateKeyHash func(context.Context, string),
+	existing *domain.VirtualKey,
+	rawKey, nextPrefix, nextHash string,
+	now time.Time,
+	nextRotationPtr, revokeAtPtr *time.Time,
+) (*domain.VirtualKey, error) {
 	oldHash := existing.KeyHash
 	rotated := *existing
 	rotated.KeyPrefix = nextPrefix
@@ -342,28 +407,33 @@ func (s *Service) rotateVirtualKeyWithGraceAt(ctx context.Context, id string, gr
 	// Store deprecated hash BEFORE swapping the primary hash so concurrent callers
 	// never observe a transient 401 window during zero-downtime grace rotation.
 	if revokeAtPtr != nil && oldHash != "" {
-		rotRepo, ok := s.repo.(storage.KeyRotationRepository)
+		rotRepo, ok := repo.(storage.KeyRotationRepository)
 		if !ok || rotRepo == nil {
-			return nil, fmt.Errorf("repository does not support deprecated key grace periods")
+			return nil, errors.New("repository does not support deprecated key grace periods")
 		}
 		if err := rotRepo.AddDeprecatedVirtualKeyHash(ctx, oldHash, existing.ID, *revokeAtPtr); err != nil {
 			return nil, fmt.Errorf("record deprecated virtual key hash: %w", err)
 		}
 	}
 
-	if err := s.repo.UpdateVirtualKey(ctx, &rotated); err != nil {
+	if err := repo.UpdateVirtualKey(ctx, &rotated); err != nil {
 		return nil, err
 	}
-	if govRepo, ok := s.repo.(storage.KeyGovernanceRepository); ok && govRepo != nil {
+	if govRepo, ok := repo.(storage.KeyGovernanceRepository); ok && govRepo != nil {
 		_ = govRepo.MarkVirtualKeyRotated(ctx, rotated.ID, now)
 	}
 	rotated.LastRotatedAt = &now
 	rotated.RotationCount = existing.RotationCount + 1
-	if oldHash != "" {
-		s.InvalidateKeyHash(ctx, oldHash)
+	if oldHash != "" && invalidateKeyHash != nil {
+		invalidateKeyHash(ctx, oldHash)
 	}
 	rotated.RawKey = rawKey
 	return &rotated, nil
+}
+
+func hashVirtualKey(rawKey string) string {
+	sum := sha256.Sum256([]byte(rawKey))
+	return hex.EncodeToString(sum[:])
 }
 
 func generateVirtualKeyMaterial() (rawKey, prefix, hash string, err error) {
@@ -375,13 +445,13 @@ func generateVirtualKeyMaterial() (rawKey, prefix, hash string, err error) {
 	shortID := randHex[:8]
 	secretPart := randHex[8:]
 	rawKey = fmt.Sprintf("sk-gw-%s-%s", shortID, secretPart)
-	prefix = fmt.Sprintf("sk-gw-%s", shortID)
-	hash = HashKey(rawKey)
+	prefix = "sk-gw-" + shortID
+	hash = hashVirtualKey(rawKey)
 	return rawKey, prefix, hash, nil
 }
 
-// RotationDelivery acknowledges durable external receipt of a scheduled replacement credential.
-type RotationDelivery func(ctx context.Context, orgID, keyID, replacement string) error
+// DeliveryFunc acknowledges durable external receipt of a scheduled replacement credential.
+type DeliveryFunc func(ctx context.Context, orgID, keyID, replacement string) error
 
 // KeyRotatedSecretEvent carries the newly minted raw key for out-of-band in-process delivery
 // to a secret manager without logging or sending plaintext keys in webhooks or audit trails.
@@ -427,9 +497,16 @@ type KeyAutoRotatedWebhookPayload struct {
 	Timestamp             time.Time  `json:"timestamp"`
 }
 
+// KeyRotator abstracts the virtual-key rotation operations invoked by KeyRotationManager.
+type KeyRotator interface {
+	RotateVirtualKeyWithGraceAt(ctx context.Context, id string, gracePeriod time.Duration, now time.Time, deliver StagedDeliveryFunc) (*domain.VirtualKey, error)
+	HasVault() bool
+	Now() time.Time
+}
+
 // KeyRotationConfig configures the background scheduled key rotation worker.
 type KeyRotationConfig struct {
-	Deliver            RotationDelivery
+	Deliver            DeliveryFunc
 	PollInterval       time.Duration
 	GracePeriod        time.Duration
 	DisableGracePeriod bool
@@ -457,8 +534,8 @@ type KeyRotationSweepResult struct {
 // under a Redis distributed pod lock (`SET gw:lock:key_rotation <podID> NX PX 55000` + Lua release),
 // records audit logs, dispatches SSRF-checked webhooks, delivers new secrets to KeySecretSink, and purges expired deprecated key hashes.
 type KeyRotationManager struct {
-	deliver      RotationDelivery
-	authSvc      *Service
+	deliver      DeliveryFunc
+	rotator      KeyRotator
 	repo         KeyRotationStore
 	redis        *storage.RedisFabric
 	pollInterval time.Duration
@@ -488,10 +565,7 @@ func (m *KeyRotationManager) DeliveryStats() (deliveries, failures uint64) {
 }
 
 // NewKeyRotationManager constructs a KeyRotationManager with safe production defaults.
-func NewKeyRotationManager(authSvc *Service, repo KeyRotationStore, redisFabric *storage.RedisFabric, cfg KeyRotationConfig) *KeyRotationManager {
-	if repo == nil && authSvc != nil {
-		repo = authSvc.Repo()
-	}
+func NewKeyRotationManager(rotator KeyRotator, repo KeyRotationStore, redisFabric *storage.RedisFabric, cfg KeyRotationConfig) *KeyRotationManager {
 	pollInterval := cfg.PollInterval
 	if pollInterval <= 0 {
 		pollInterval = DefaultKeyRotationPollInterval
@@ -510,27 +584,11 @@ func NewKeyRotationManager(authSvc *Service, repo KeyRotationStore, redisFabric 
 	if batchSize <= 0 {
 		batchSize = DefaultKeyRotationBatchSize
 	}
-	podID := strings.TrimSpace(cfg.PodID)
-	if podID == "" {
-		for _, envKey := range []string{"GATEWAY_REPLICA_ID", "POD_NAME"} {
-			if configured := strings.TrimSpace(os.Getenv(envKey)); configured != "" {
-				podID = configured
-				break
-			}
-		}
-	}
-	if podID == "" {
-		host, _ := os.Hostname()
-		if host != "" {
-			podID = host
-		} else {
-			podID = uuid.NewString()
-		}
-	}
+	podID := resolveKeyRotationPodID(cfg.PodID)
 	nowFn := cfg.Now
 	if nowFn == nil {
-		if authSvc != nil {
-			nowFn = authSvc.now
+		if rotator != nil {
+			nowFn = rotator.Now
 		} else {
 			nowFn = func() time.Time { return time.Now().UTC() }
 		}
@@ -541,7 +599,7 @@ func NewKeyRotationManager(authSvc *Service, repo KeyRotationStore, redisFabric 
 	}
 	return &KeyRotationManager{
 		deliver:      cfg.Deliver,
-		authSvc:      authSvc,
+		rotator:      rotator,
 		repo:         repo,
 		redis:        redisFabric,
 		pollInterval: pollInterval,
@@ -554,6 +612,22 @@ func NewKeyRotationManager(authSvc *Service, repo KeyRotationStore, redisFabric 
 		secretSink:   cfg.SecretSink,
 		nowFn:        nowFn,
 	}
+}
+
+func resolveKeyRotationPodID(configured string) string {
+	podID := strings.TrimSpace(configured)
+	if podID != "" {
+		return podID
+	}
+	for _, envKey := range []string{"GATEWAY_REPLICA_ID", "POD_NAME"} {
+		if envVal := strings.TrimSpace(os.Getenv(envKey)); envVal != "" {
+			return envVal
+		}
+	}
+	if host, _ := os.Hostname(); host != "" {
+		return host
+	}
+	return uuid.NewString()
 }
 
 // SetSecretSink updates the in-process KeySecretSink notified whenever automated rotation mints a new key.
@@ -643,7 +717,7 @@ func (m *KeyRotationManager) Stop() {
 // RunOnce executes a single lock-guarded rotation and expired-hash purge sweep.
 func (m *KeyRotationManager) RunOnce(ctx context.Context) (KeyRotationSweepResult, error) {
 	var result KeyRotationSweepResult
-	if m == nil || m.authSvc == nil || m.repo == nil {
+	if m == nil || m.rotator == nil || m.repo == nil {
 		return result, nil
 	}
 
@@ -668,25 +742,12 @@ func (m *KeyRotationManager) RunOnce(ctx context.Context) (KeyRotationSweepResul
 	}
 
 	now := m.nowFn().UTC()
+	m.purgeExpiredDeprecatedHashes(ctx, rotRepo, now, &result)
 
-	// 1. Purge expired deprecated hashes
-	purged, err := rotRepo.DeleteExpiredDeprecatedVirtualKeyHashes(ctx, now)
-	if err != nil {
-		slog.WarnContext(ctx, "Failed to purge expired deprecated virtual key hashes",
-			slog.String("component", "key_rotation"),
-			slog.String("error", err.Error()),
-		)
-		result.Errors++
-	} else {
-		result.PurgedHashes = purged
-	}
-
-	secretSink := m.currentSecretSink()
-	if m.deliver == nil && secretSink == nil {
+	if m.deliver == nil && m.currentSecretSink() == nil {
 		return result, nil
 	}
 
-	// 2. Rotate virtual keys due for scheduled rotation
 	dueKeys, err := rotRepo.ListVirtualKeysDueForRotation(ctx, now, m.batchSize)
 	if err != nil {
 		slog.WarnContext(ctx, "Failed to list virtual keys due for rotation",
@@ -698,188 +759,222 @@ func (m *KeyRotationManager) RunOnce(ctx context.Context) (KeyRotationSweepResul
 	}
 
 	for _, vk := range dueKeys {
-		if vk == nil || !vk.IsActive || vk.RevokedAt != nil || vk.RotationIntervalSec <= 0 || vk.KeyRotationAt == nil {
-			continue
-		}
-		if vk.KeyRotationAt.UTC().After(now) {
-			continue
-		}
-		alreadyStaged := vk.StagedKeyHash != "" && vk.StagedEncryptedRawKey != "" && vk.StagedKeyDEK != ""
-		activeSink := m.currentSecretSink()
-		usePreCommit := m.deliver != nil || (activeSink != nil && m.authSvc.vault != nil)
-		var deliverFn stagedRotationDelivery
-		if usePreCommit {
-			deliverFn = func(dCtx context.Context, ev KeyRotatedSecretEvent) error {
-				if m.deliver != nil {
-					if err := m.deliver(dCtx, ev.OrgID, ev.VirtualKeyID, ev.RawKey); err != nil {
-						m.deliveryFailuresTotal.Add(1)
-						return err
-					}
-				}
-				if activeSink != nil {
-					if err := activeSink.DeliverRotatedSecret(dCtx, ev); err != nil {
-						m.deliveryFailuresTotal.Add(1)
-						return err
-					}
-				}
-				m.deliveriesTotal.Add(1)
-				return nil
-			}
-		}
-		rotated, rotErr := m.authSvc.rotateVirtualKeyWithGraceAt(ctx, vk.ID, m.gracePeriod, now, deliverFn)
-		if rotErr != nil {
-			var gwErr *domain.GatewayError
-			if errors.As(rotErr, &gwErr) && gwErr.Code == "key_revoked" {
-				slog.InfoContext(ctx, "Skipping scheduled rotation for concurrently revoked virtual key",
-					slog.String("component", "key_rotation"),
-					slog.String("virtual_key_id", vk.ID),
-					slog.String("org_id", vk.OrgID),
-				)
-				continue
-			}
-			slog.WarnContext(ctx, "Scheduled virtual key auto-rotation failed",
-				slog.String("component", "key_rotation"),
-				slog.String("virtual_key_id", vk.ID),
-				slog.String("org_id", vk.OrgID),
-				slog.String("error", rotErr.Error()),
-			)
-			// Record one sanitized failure event on initial staging so prolonged outages do not flood audit_logs.
-			if !alreadyStaged {
-				recordAuthAudit(ctx, m.repo, &domain.AuditLog{
-					OrgID:      vk.OrgID,
-					ActorID:    "key-rotation-worker",
-					Action:     "virtual_key.auto_rotation_failed",
-					Resource:   "virtual_key",
-					ResourceID: vk.ID,
-					Details: map[string]any{
-						"key_prefix": vk.KeyPrefix,
-						"name":       vk.Name,
-						"staged":     true,
-						"pod_id":     m.podID,
-						"error":      rotErr.Error(),
-					},
-				})
-			}
-			result.Errors++
-			continue
-		}
-
-		details := map[string]any{
-			"key_prefix":            rotated.KeyPrefix,
-			"previous_key_prefix":   vk.KeyPrefix,
-			"name":                  rotated.Name,
-			"rotation_interval_sec": rotated.RotationIntervalSec,
-			"grace_period_seconds":  int64(m.gracePeriod / time.Second),
-			"automated":             true,
-			"pod_id":                m.podID,
-		}
-		if rotated.KeyRotationAt != nil {
-			details["next_rotation_at"] = rotated.KeyRotationAt.UTC().Format(time.RFC3339)
-		}
-		var revokeAtPtr *time.Time
-		if m.gracePeriod > 0 {
-			revAt := now.Add(m.gracePeriod).UTC()
-			revokeAtPtr = &revAt
-			details["deprecated_key_revoke_at"] = revAt.Format(time.RFC3339)
-		}
-		recordAuthAudit(ctx, m.repo, &domain.AuditLog{
-			OrgID:      rotated.OrgID,
-			ActorID:    "key-rotation-worker",
-			Action:     "virtual_key.auto_rotated",
-			Resource:   "virtual_key",
-			ResourceID: rotated.ID,
-			Details:    details,
-		})
-
-		if !usePreCommit && activeSink != nil && rotated.RawKey != "" {
-			if sinkErr := activeSink.DeliverRotatedSecret(ctx, KeyRotatedSecretEvent{
-				OrgID:                 rotated.OrgID,
-				TeamID:                rotated.TeamID,
-				UserID:                rotated.UserID,
-				VirtualKeyID:          rotated.ID,
-				Name:                  rotated.Name,
-				KeyPrefix:             rotated.KeyPrefix,
-				PreviousKeyPrefix:     vk.KeyPrefix,
-				RawKey:                rotated.RawKey,
-				DeprecatedKeyRevokeAt: revokeAtPtr,
-				NextRotationAt:        rotated.KeyRotationAt,
-				RotatedAt:             now,
-			}); sinkErr != nil {
-				m.deliveryFailuresTotal.Add(1)
-				slog.WarnContext(ctx, "Failed to deliver rotated key secret to sink",
-					slog.String("component", "key_rotation"),
-					slog.String("org_id", rotated.OrgID),
-					slog.String("virtual_key_id", rotated.ID),
-					slog.String("error", sinkErr.Error()),
-				)
-				result.Errors++
-			} else {
-				m.deliveriesTotal.Add(1)
-			}
-		}
-
-		if org, orgErr := m.repo.GetOrganization(ctx, rotated.OrgID); orgErr == nil && org != nil && org.IsActive {
-			if webhookURL := strings.TrimSpace(org.LifecycleWebhookURL); webhookURL != "" {
-				if sendErr := dispatchLifecycleWebhook(ctx, m.httpClient, m.netPolicy, webhookURL, KeyAutoRotatedWebhookPayload{
-					Event:                 "virtual_key.auto_rotated",
-					OrgID:                 rotated.OrgID,
-					VirtualKeyID:          rotated.ID,
-					Name:                  rotated.Name,
-					KeyPrefix:             rotated.KeyPrefix,
-					PreviousKeyPrefix:     vk.KeyPrefix,
-					GracePeriodSeconds:    int64(m.gracePeriod / time.Second),
-					DeprecatedKeyRevokeAt: revokeAtPtr,
-					NextRotationAt:        rotated.KeyRotationAt,
-					Timestamp:             now,
-				}); sendErr != nil {
-					slog.WarnContext(ctx, "Failed to dispatch key auto-rotation webhook",
-						slog.String("component", "key_rotation"),
-						slog.String("org_id", rotated.OrgID),
-						slog.String("virtual_key_id", rotated.ID),
-						slog.String("error", sendErr.Error()),
-					)
-					result.Errors++
-				} else {
-					result.WebhooksSent++
-				}
-			}
-		}
-
-		result.RotatedKeys++
-		result.RotatedKeyIDs = append(result.RotatedKeyIDs, rotated.ID)
+		m.rotateDueVirtualKey(ctx, vk, now, &result)
 	}
-
 	return result, nil
 }
 
-func (m *KeyRotationManager) acquireLock(ctx context.Context) (bool, error) {
-	if m.redis == nil || m.redis.Client() == nil {
-		return true, nil
-	}
-	lockMillis := m.lockTTL.Milliseconds()
-	if lockMillis <= 0 {
-		lockMillis = DefaultKeyRotationLockTTL.Milliseconds()
-	}
-	res, err := m.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
-		return rdb.Do(ctx, "SET", KeyRotationLockKey, m.podID, "NX", "PX", lockMillis).Result()
-	})
+func (m *KeyRotationManager) purgeExpiredDeprecatedHashes(ctx context.Context, rotRepo storage.KeyRotationRepository, now time.Time, result *KeyRotationSweepResult) {
+	purged, err := rotRepo.DeleteExpiredDeprecatedVirtualKeyHashes(ctx, now)
 	if err != nil {
-		if errors.Is(err, redis.Nil) {
-			return false, nil
-		}
-		return false, err
+		slog.WarnContext(ctx, "Failed to purge expired deprecated virtual key hashes",
+			slog.String("component", "key_rotation"),
+			slog.String("error", err.Error()),
+		)
+		result.Errors++
+		return
 	}
-	status, ok := res.(string)
-	return ok && status == "OK", nil
+	result.PurgedHashes = purged
+}
+
+func (m *KeyRotationManager) rotateDueVirtualKey(ctx context.Context, vk *domain.VirtualKey, now time.Time, result *KeyRotationSweepResult) {
+	if !isDueForScheduledRotation(vk, now) {
+		return
+	}
+	alreadyStaged := vk.StagedKeyHash != "" && vk.StagedEncryptedRawKey != "" && vk.StagedKeyDEK != ""
+	activeSink := m.currentSecretSink()
+	usePreCommit := m.deliver != nil || (activeSink != nil && m.rotator.HasVault())
+	deliverFn := m.buildPreCommitDelivery(usePreCommit, activeSink)
+
+	rotated, rotErr := m.rotator.RotateVirtualKeyWithGraceAt(ctx, vk.ID, m.gracePeriod, now, deliverFn)
+	if rotErr != nil {
+		m.handleRotationFailure(ctx, vk, alreadyStaged, rotErr, result)
+		return
+	}
+
+	revokeAtPtr := m.recordAutoRotationAudit(ctx, vk, rotated, now)
+	if !usePreCommit && activeSink != nil && rotated.RawKey != "" {
+		m.deliverPostCommitSecret(ctx, activeSink, vk, rotated, revokeAtPtr, now, result)
+	}
+	m.dispatchAutoRotationWebhook(ctx, vk, rotated, revokeAtPtr, now, result)
+
+	result.RotatedKeys++
+	result.RotatedKeyIDs = append(result.RotatedKeyIDs, rotated.ID)
+}
+
+func isDueForScheduledRotation(vk *domain.VirtualKey, now time.Time) bool {
+	if vk == nil || !vk.IsActive || vk.RevokedAt != nil || vk.RotationIntervalSec <= 0 || vk.KeyRotationAt == nil {
+		return false
+	}
+	return !vk.KeyRotationAt.UTC().After(now)
+}
+
+func (m *KeyRotationManager) buildPreCommitDelivery(usePreCommit bool, activeSink KeySecretSink) StagedDeliveryFunc {
+	if !usePreCommit {
+		return nil
+	}
+	return func(dCtx context.Context, ev KeyRotatedSecretEvent) error {
+		if m.deliver != nil {
+			if err := m.deliver(dCtx, ev.OrgID, ev.VirtualKeyID, ev.RawKey); err != nil {
+				m.deliveryFailuresTotal.Add(1)
+				return err
+			}
+		}
+		if activeSink != nil {
+			if err := activeSink.DeliverRotatedSecret(dCtx, ev); err != nil {
+				m.deliveryFailuresTotal.Add(1)
+				return err
+			}
+		}
+		m.deliveriesTotal.Add(1)
+		return nil
+	}
+}
+
+func (m *KeyRotationManager) handleRotationFailure(ctx context.Context, vk *domain.VirtualKey, alreadyStaged bool, rotErr error, result *KeyRotationSweepResult) {
+	if gwErr, ok := errors.AsType[*domain.GatewayError](rotErr); ok && gwErr.Code == "key_revoked" {
+		slog.InfoContext(ctx, "Skipping scheduled rotation for concurrently revoked virtual key",
+			slog.String("component", "key_rotation"),
+			slog.String("virtual_key_id", vk.ID),
+			slog.String("org_id", vk.OrgID),
+		)
+		return
+	}
+	slog.WarnContext(ctx, "Scheduled virtual key auto-rotation failed",
+		slog.String("component", "key_rotation"),
+		slog.String("virtual_key_id", vk.ID),
+		slog.String("org_id", vk.OrgID),
+		slog.String("error", rotErr.Error()),
+	)
+	// Record one sanitized failure event on initial staging so prolonged outages do not flood audit_logs.
+	if !alreadyStaged {
+		recordRotationAudit(ctx, m.repo, &domain.AuditLog{
+			OrgID:      vk.OrgID,
+			ActorID:    "key-rotation-worker",
+			Action:     "virtual_key.auto_rotation_failed",
+			Resource:   "virtual_key",
+			ResourceID: vk.ID,
+			Details: map[string]any{
+				"key_prefix": vk.KeyPrefix,
+				"name":       vk.Name,
+				"staged":     true,
+				"pod_id":     m.podID,
+				"error":      rotErr.Error(),
+			},
+		})
+	}
+	result.Errors++
+}
+
+func (m *KeyRotationManager) recordAutoRotationAudit(ctx context.Context, vk, rotated *domain.VirtualKey, now time.Time) *time.Time {
+	details := map[string]any{
+		"key_prefix":            rotated.KeyPrefix,
+		"previous_key_prefix":   vk.KeyPrefix,
+		"name":                  rotated.Name,
+		"rotation_interval_sec": rotated.RotationIntervalSec,
+		"grace_period_seconds":  int64(m.gracePeriod / time.Second),
+		"automated":             true,
+		"pod_id":                m.podID,
+	}
+	if rotated.KeyRotationAt != nil {
+		details["next_rotation_at"] = rotated.KeyRotationAt.UTC().Format(time.RFC3339)
+	}
+	var revokeAtPtr *time.Time
+	if m.gracePeriod > 0 {
+		revAt := now.Add(m.gracePeriod).UTC()
+		revokeAtPtr = &revAt
+		details["deprecated_key_revoke_at"] = revAt.Format(time.RFC3339)
+	}
+	recordRotationAudit(ctx, m.repo, &domain.AuditLog{
+		OrgID:      rotated.OrgID,
+		ActorID:    "key-rotation-worker",
+		Action:     "virtual_key.auto_rotated",
+		Resource:   "virtual_key",
+		ResourceID: rotated.ID,
+		Details:    details,
+	})
+	return revokeAtPtr
+}
+
+func (m *KeyRotationManager) deliverPostCommitSecret(
+	ctx context.Context,
+	activeSink KeySecretSink,
+	vk, rotated *domain.VirtualKey,
+	revokeAtPtr *time.Time,
+	now time.Time,
+	result *KeyRotationSweepResult,
+) {
+	sinkErr := activeSink.DeliverRotatedSecret(ctx, KeyRotatedSecretEvent{
+		OrgID:                 rotated.OrgID,
+		TeamID:                rotated.TeamID,
+		UserID:                rotated.UserID,
+		VirtualKeyID:          rotated.ID,
+		Name:                  rotated.Name,
+		KeyPrefix:             rotated.KeyPrefix,
+		PreviousKeyPrefix:     vk.KeyPrefix,
+		RawKey:                rotated.RawKey,
+		DeprecatedKeyRevokeAt: revokeAtPtr,
+		NextRotationAt:        rotated.KeyRotationAt,
+		RotatedAt:             now,
+	})
+	if sinkErr != nil {
+		m.deliveryFailuresTotal.Add(1)
+		slog.WarnContext(ctx, "Failed to deliver rotated key secret to sink",
+			slog.String("component", "key_rotation"),
+			slog.String("org_id", rotated.OrgID),
+			slog.String("virtual_key_id", rotated.ID),
+			slog.String("error", sinkErr.Error()),
+		)
+		result.Errors++
+		return
+	}
+	m.deliveriesTotal.Add(1)
+}
+
+func (m *KeyRotationManager) dispatchAutoRotationWebhook(
+	ctx context.Context,
+	vk, rotated *domain.VirtualKey,
+	revokeAtPtr *time.Time,
+	now time.Time,
+	result *KeyRotationSweepResult,
+) {
+	org, orgErr := m.repo.GetOrganization(ctx, rotated.OrgID)
+	if orgErr != nil || org == nil || !org.IsActive {
+		return
+	}
+	webhookURL := strings.TrimSpace(org.LifecycleWebhookURL)
+	if webhookURL == "" {
+		return
+	}
+	sendErr := dispatchLifecycleWebhook(ctx, m.httpClient, m.netPolicy, webhookURL, KeyAutoRotatedWebhookPayload{
+		Event:                 "virtual_key.auto_rotated",
+		OrgID:                 rotated.OrgID,
+		VirtualKeyID:          rotated.ID,
+		Name:                  rotated.Name,
+		KeyPrefix:             rotated.KeyPrefix,
+		PreviousKeyPrefix:     vk.KeyPrefix,
+		GracePeriodSeconds:    int64(m.gracePeriod / time.Second),
+		DeprecatedKeyRevokeAt: revokeAtPtr,
+		NextRotationAt:        rotated.KeyRotationAt,
+		Timestamp:             now,
+	})
+	if sendErr != nil {
+		slog.WarnContext(ctx, "Failed to dispatch key auto-rotation webhook",
+			slog.String("component", "key_rotation"),
+			slog.String("org_id", rotated.OrgID),
+			slog.String("virtual_key_id", rotated.ID),
+			slog.String("error", sendErr.Error()),
+		)
+		result.Errors++
+		return
+	}
+	result.WebhooksSent++
+}
+
+func (m *KeyRotationManager) acquireLock(ctx context.Context) (bool, error) {
+	return acquireRedisPodLock(ctx, m.redis, KeyRotationLockKey, m.podID, m.lockTTL, DefaultKeyRotationLockTTL)
 }
 
 func (m *KeyRotationManager) releaseLock(ctx context.Context) {
-	if m.redis == nil || m.redis.Client() == nil {
-		return
-	}
-	relCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	_, _ = m.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
-		return releaseKeyRotationLockScript.Run(relCtx, rdb, []string{KeyRotationLockKey}, m.podID).Result()
-	})
+	releaseRedisPodLock(ctx, m.redis, KeyRotationLockKey, m.podID)
 }

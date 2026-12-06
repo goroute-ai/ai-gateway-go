@@ -17,18 +17,6 @@ type RBACStore interface {
 	GetOrgModelPolicies(ctx context.Context, orgID string) ([]*domain.OrgModelPolicy, error)
 }
 
-// KeyExpiryAlertStore is the narrow storage contract required by KeyExpiryAlertManager.
-type KeyExpiryAlertStore interface {
-	AuditStore
-	ListOrganizations(ctx context.Context) ([]*domain.Organization, error)
-}
-
-// KeyRotationStore is the narrow storage contract required by KeyRotationManager.
-type KeyRotationStore interface {
-	AuditStore
-	GetOrganization(ctx context.Context, id string) (*domain.Organization, error)
-}
-
 // DelegationStore is the narrow storage contract required by delegated caller narrowing.
 type DelegationStore interface {
 	GetTeam(ctx context.Context, id string) (*domain.Team, error)

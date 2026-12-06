@@ -1,4 +1,4 @@
-package auth
+package vault
 
 import (
 	"crypto/aes"
@@ -88,7 +88,7 @@ func (v *Vault) AllowLegacyAADFallback() bool {
 
 func deriveKEK(rawKey string) ([]byte, error) {
 	if len(rawKey) < 32 {
-		return nil, fmt.Errorf("master encryption key must be at least 32 characters")
+		return nil, errors.New("master encryption key must be at least 32 characters")
 	}
 	if decoded, err := hex.DecodeString(rawKey); err == nil && len(decoded) == 32 {
 		return decoded, nil
@@ -242,7 +242,7 @@ func (v *Vault) PromoteByFingerprint(fp string) bool {
 // PromoteKEK atomically swaps in newVault's KEK as primary while keeping prior KEKs for in-flight decrypts.
 func (v *Vault) PromoteKEK(newVault *Vault) error {
 	if v == nil || newVault == nil {
-		return fmt.Errorf("vault and newVault cannot be nil")
+		return errors.New("vault and newVault cannot be nil")
 	}
 	newVault.mu.RLock()
 	nextKEK := append([]byte(nil), newVault.kek...)
@@ -260,7 +260,7 @@ func (v *Vault) PromoteKEK(newVault *Vault) error {
 // ReWrapString re-encrypts a generic packed DEK hex string under newVault's KEK without modifying ciphertext.
 func (v *Vault) ReWrapString(dekHex string, newVault *Vault) (string, error) {
 	if v == nil || newVault == nil {
-		return "", fmt.Errorf("vault and newVault cannot be nil")
+		return "", errors.New("vault and newVault cannot be nil")
 	}
 	dekHex = strings.TrimSpace(dekHex)
 	if dekHex == "" {
@@ -287,7 +287,7 @@ func (v *Vault) ReWrapString(dekHex string, newVault *Vault) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("encrypt DEK with new KEK: %w", err)
 	}
-	packedNew := append(newDEKNonce, newEncDEK...)
+	packedNew := packNonceAndCiphertext(newDEKNonce, newEncDEK)
 	return hex.EncodeToString(packedNew), nil
 }
 
@@ -471,7 +471,7 @@ func (v *Vault) RotateCredential(cred *domain.ProviderCredential, newAPIKey stri
 // ciphertexts to canonical AAD-bound envelopes when detected.
 func (v *Vault) ReWrapCredential(cred *domain.ProviderCredential, newVault *Vault) (*domain.ProviderCredential, error) {
 	if cred == nil || newVault == nil {
-		return nil, fmt.Errorf("credential and newVault cannot be nil")
+		return nil, errors.New("credential and newVault cannot be nil")
 	}
 	aad := providerCredentialAAD(cred)
 	v.mu.RLock()
@@ -577,10 +577,17 @@ func (v *Vault) encryptRawBytesWithAAD(plainBytes, aad []byte) (string, string, 
 		return "", "", fmt.Errorf("encrypt DEK: %w", err)
 	}
 
-	packedData := append(dataNonce, encData...)
-	packedDEK := append(dekNonce, encDEK...)
+	packedData := packNonceAndCiphertext(dataNonce, encData)
+	packedDEK := packNonceAndCiphertext(dekNonce, encDEK)
 
 	return hex.EncodeToString(packedData), hex.EncodeToString(packedDEK), nil
+}
+
+func packNonceAndCiphertext(nonce, ciphertext []byte) []byte {
+	packed := make([]byte, 0, len(nonce)+len(ciphertext))
+	packed = append(packed, nonce...)
+	packed = append(packed, ciphertext...)
+	return packed
 }
 
 // DecryptString decrypts generic AES-256-GCM envelope-encrypted secrets without AAD.

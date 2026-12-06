@@ -1,4 +1,4 @@
-package auth
+package session
 
 import (
 	"context"
@@ -12,37 +12,62 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/goroute-ai/ai-gateway-go/internal/auth/vault"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 	"github.com/redis/go-redis/v9"
 )
 
 const (
-	// SESSION_AUDIENCE is the required JWT audience claim for Control Plane operator sessions.
-	SESSION_AUDIENCE = "goroute-control-plane-session"
-	// SessionAudience aliases SESSION_AUDIENCE.
-	SessionAudience = SESSION_AUDIENCE
-	// SessionIssuer is the issuer claim for Control Plane operator session JWTs.
-	SessionIssuer = "goroute-control-plane"
-	// SessionCookieName is the HTTP cookie name used to carry Control Plane session JWTs.
-	SessionCookieName = "goroute_session"
+	// Audience is the required JWT audience claim for Control Plane operator sessions.
+	Audience = "goroute-control-plane-session"
+	// Issuer is the issuer claim for Control Plane operator session JWTs.
+	Issuer = "goroute-control-plane"
+	// CookieName is the HTTP cookie name used to carry Control Plane session JWTs.
+	CookieName = "goroute_session"
 	// CSRFHeaderName is the HTTP header required on mutating cookie-authenticated requests.
 	CSRFHeaderName = "X-CSRF-Token"
-	// DefaultSessionTTL is the default lifetime for Control Plane operator sessions.
-	DefaultSessionTTL = 24 * time.Hour
-	// SessionScopeCLIApproval restricts a short-lived SSO session solely to CLI login approval endpoints.
-	SessionScopeCLIApproval = "cli_approval"
-	// DefaultCLIApprovalSessionTTL is the short lifetime for developer CLI-approval-only sessions.
-	DefaultCLIApprovalSessionTTL = 5 * time.Minute
+	// DefaultTTL is the default lifetime for Control Plane operator sessions.
+	DefaultTTL = 24 * time.Hour
+	// ScopeCLIApproval restricts a short-lived SSO session solely to CLI login approval endpoints.
+	ScopeCLIApproval = "cli_approval"
+	// DefaultCLIApprovalTTL is the short lifetime for developer CLI-approval-only sessions.
+	DefaultCLIApprovalTTL = 5 * time.Minute
 )
 
-// SessionClaims represents the signed payload of a Control Plane operator session JWT.
-type SessionClaims struct {
+// AudienceClaim supports RFC 7519 `aud` values encoded as either a single string or a string array.
+type AudienceClaim []string
+
+// UnmarshalJSON decodes a string or []string JSON value into AudienceClaim.
+func (a *AudienceClaim) UnmarshalJSON(data []byte) error {
+	var single string
+	if err := json.Unmarshal(data, &single); err == nil {
+		if single != "" {
+			*a = AudienceClaim{single}
+		}
+		return nil
+	}
+	var multi []string
+	if err := json.Unmarshal(data, &multi); err != nil {
+		return err
+	}
+	*a = AudienceClaim(multi)
+	return nil
+}
+
+// Contains returns true if the audience list contains target.
+func (a AudienceClaim) Contains(target string) bool {
+	return slices.Contains(a, target)
+}
+
+// Claims represents the signed payload of a Control Plane operator session JWT.
+type Claims struct {
 	Subject    string        `json:"sub"`
 	Issuer     string        `json:"iss,omitempty"`
 	Audience   AudienceClaim `json:"aud,omitempty"`
@@ -57,20 +82,20 @@ type SessionClaims struct {
 	ExpiresAt  int64         `json:"exp"`
 }
 
-// IssuedSession holds the signed session token, CSRF token, expiration, and session metadata.
-type IssuedSession struct {
+// Issued holds the signed session token, CSRF token, expiration, and session metadata.
+type Issued struct {
 	Token     string                  `json:"token"`
 	CSRFToken string                  `json:"csrf_token"`
 	ExpiresAt time.Time               `json:"expires_at"`
 	Session   *domain.OperatorSession `json:"session"`
 }
 
-// SessionManager issues, validates, and revokes HS256-signed Control Plane operator sessions
+// Manager issues, validates, and revokes HS256-signed Control Plane operator sessions
 // backed by OperatorSessionRepository and Redis revocation caches.
-type SessionManager struct {
+type Manager struct {
 	repo   storage.OperatorSessionRepository
 	redis  *storage.RedisFabric
-	vault  *Vault
+	vault  *vault.Vault
 	secret []byte
 	ttl    time.Duration
 	now    func() time.Time
@@ -81,7 +106,7 @@ type SessionManager struct {
 }
 
 // SetVault attaches an envelope encryption Vault used to encrypt OIDC id_token_hint values at rest.
-func (m *SessionManager) SetVault(v *Vault) {
+func (m *Manager) SetVault(v *vault.Vault) {
 	if m == nil {
 		return
 	}
@@ -91,13 +116,13 @@ func (m *SessionManager) SetVault(v *Vault) {
 }
 
 func operatorSessionIDTokenAAD(orgID, sessionID string) []byte {
-	return BuildVaultAAD("operator_sessions", "encrypted_id_token", orgID, sessionID)
+	return vault.BuildVaultAAD("operator_sessions", "encrypted_id_token", orgID, sessionID)
 }
 
 // ReWrapLocalSessions re-wraps encrypted OIDC id_token_hint envelopes held in the
 // fallback localSessions map so in-memory sessions survive master KEK rotation
 // and upgrade legacy nil-AAD ciphertexts to canonical AAD.
-func (m *SessionManager) ReWrapLocalSessions(oldVault, newVault *Vault) (int, error) {
+func (m *Manager) ReWrapLocalSessions(oldVault, newVault *vault.Vault) (int, error) {
 	if m == nil || oldVault == nil || newVault == nil {
 		return 0, nil
 	}
@@ -130,7 +155,7 @@ func (m *SessionManager) ReWrapLocalSessions(oldVault, newVault *Vault) (int, er
 }
 
 // HandleInvalidation processes cross-replica session revocation events from Redis Pub/Sub.
-func (m *SessionManager) HandleInvalidation(ev storage.InvalidationEvent) {
+func (m *Manager) HandleInvalidation(ev storage.InvalidationEvent) {
 	if m == nil {
 		return
 	}
@@ -147,7 +172,7 @@ func (m *SessionManager) HandleInvalidation(ev storage.InvalidationEvent) {
 	}
 }
 
-func (m *SessionManager) pruneRevokedLocked(now time.Time) {
+func (m *Manager) pruneRevokedLocked(now time.Time) {
 	for jti, exp := range m.revokedSessions {
 		if !now.Before(exp) {
 			delete(m.revokedSessions, jti)
@@ -155,9 +180,9 @@ func (m *SessionManager) pruneRevokedLocked(now time.Time) {
 	}
 }
 
-// DeriveSessionSecret derives a 32-byte HMAC-SHA256 signing key from the configured session secret
+// DeriveSecret derives a 32-byte HMAC-SHA256 signing key from the configured session secret
 // or falls back to domain-separated derivation from master secrets so raw master keys are never reused directly.
-func DeriveSessionSecret(sessionSecret, masterEncryptionKey, masterAdminKey string) []byte {
+func DeriveSecret(sessionSecret, masterEncryptionKey, masterAdminKey string) []byte {
 	if trimmed := strings.TrimSpace(sessionSecret); trimmed != "" {
 		return []byte(trimmed)
 	}
@@ -174,17 +199,17 @@ func DeriveSessionSecret(sessionSecret, masterEncryptionKey, masterAdminKey stri
 	return sum[:]
 }
 
-// NewSessionManager constructs a SessionManager for Control Plane operator sessions.
-func NewSessionManager(repo storage.OperatorSessionRepository, redisFabric *storage.RedisFabric, secret []byte, ttl time.Duration) *SessionManager {
+// NewManager constructs a Manager for Control Plane operator sessions.
+func NewManager(repo storage.OperatorSessionRepository, redisFabric *storage.RedisFabric, secret []byte, ttl time.Duration) *Manager {
 	if ttl <= 0 {
-		ttl = DefaultSessionTTL
+		ttl = DefaultTTL
 	}
 	key := make([]byte, len(secret))
 	copy(key, secret)
 	if len(key) == 0 {
-		key = DeriveSessionSecret("", "", "")
+		key = DeriveSecret("", "", "")
 	}
-	return &SessionManager{
+	return &Manager{
 		repo:            repo,
 		redis:           redisFabric,
 		secret:          key,
@@ -196,7 +221,7 @@ func NewSessionManager(repo storage.OperatorSessionRepository, redisFabric *stor
 }
 
 // SetNowFunc overrides the clock function for deterministic session expiration and revocation tests.
-func (m *SessionManager) SetNowFunc(fn func() time.Time) {
+func (m *Manager) SetNowFunc(fn func() time.Time) {
 	if m == nil || fn == nil {
 		return
 	}
@@ -205,7 +230,7 @@ func (m *SessionManager) SetNowFunc(fn func() time.Time) {
 	m.mu.Unlock()
 }
 
-func (m *SessionManager) currentTime() time.Time {
+func (m *Manager) currentTime() time.Time {
 	m.mu.RLock()
 	fn := m.now
 	m.mu.RUnlock()
@@ -216,9 +241,9 @@ func (m *SessionManager) currentTime() time.Time {
 }
 
 // TTL returns the configured session lifetime.
-func (m *SessionManager) TTL() time.Duration {
+func (m *Manager) TTL() time.Duration {
 	if m == nil || m.ttl <= 0 {
-		return DefaultSessionTTL
+		return DefaultTTL
 	}
 	return m.ttl
 }
@@ -232,18 +257,18 @@ func sessionActiveRedisKey(jti string) string {
 }
 
 // IssueSession creates a new persisted operator session and returns an HS256-signed JWT + CSRF token.
-func (m *SessionManager) IssueSession(ctx context.Context, userID, orgID, teamID string, role domain.OperatorRole) (*IssuedSession, error) {
+func (m *Manager) IssueSession(ctx context.Context, userID, orgID, teamID string, role domain.OperatorRole) (*Issued, error) {
 	return m.IssueSessionWithProvider(ctx, userID, orgID, teamID, "", role)
 }
 
 // IssueSessionWithProvider creates a new persisted operator session associated with an OIDC SSO provider ID.
-func (m *SessionManager) IssueSessionWithProvider(ctx context.Context, userID, orgID, teamID, providerID string, role domain.OperatorRole) (*IssuedSession, error) {
+func (m *Manager) IssueSessionWithProvider(ctx context.Context, userID, orgID, teamID, providerID string, role domain.OperatorRole) (*Issued, error) {
 	return m.IssueSessionWithOIDC(ctx, userID, orgID, teamID, providerID, "", role)
 }
 
 // IssueSessionWithOIDC creates a persisted operator session associated with an OIDC SSO provider ID
 // and optionally stores a Vault-encrypted OIDC ID token for seamless RP-Initiated Logout (`id_token_hint`).
-func (m *SessionManager) IssueSessionWithOIDC(ctx context.Context, userID, orgID, teamID, providerID, rawIDToken string, role domain.OperatorRole) (*IssuedSession, error) {
+func (m *Manager) IssueSessionWithOIDC(ctx context.Context, userID, orgID, teamID, providerID, rawIDToken string, role domain.OperatorRole) (*Issued, error) {
 	if role == "" {
 		role = domain.OperatorRoleOrgViewer
 	}
@@ -253,15 +278,15 @@ func (m *SessionManager) IssueSessionWithOIDC(ctx context.Context, userID, orgID
 // IssueCLIApprovalSession creates a short-lived scoped session allowing non-operator users (such as
 // developers) to complete a pending CLI login with CSRF and user_code verification without granting
 // general Control Plane (/admin/v1/*) access.
-func (m *SessionManager) IssueCLIApprovalSession(ctx context.Context, userID, orgID, teamID, providerID, rawIDToken string, userRole domain.Role) (*IssuedSession, error) {
-	ttl := DefaultCLIApprovalSessionTTL
+func (m *Manager) IssueCLIApprovalSession(ctx context.Context, userID, orgID, teamID, providerID, rawIDToken string, userRole domain.Role) (*Issued, error) {
+	ttl := DefaultCLIApprovalTTL
 	if configured := m.TTL(); configured > 0 && configured < ttl {
 		ttl = configured
 	}
-	return m.issueSessionInternal(ctx, userID, orgID, teamID, providerID, rawIDToken, string(userRole), SessionScopeCLIApproval, ttl)
+	return m.issueSessionInternal(ctx, userID, orgID, teamID, providerID, rawIDToken, string(userRole), ScopeCLIApproval, ttl)
 }
 
-func (m *SessionManager) issueSessionInternal(ctx context.Context, userID, orgID, teamID, providerID, rawIDToken, role, scope string, ttl time.Duration) (*IssuedSession, error) {
+func (m *Manager) issueSessionInternal(ctx context.Context, userID, orgID, teamID, providerID, rawIDToken, role, scope string, ttl time.Duration) (*Issued, error) {
 	if m == nil {
 		return nil, errors.New("session manager is nil")
 	}
@@ -284,17 +309,7 @@ func (m *SessionManager) issueSessionInternal(ctx context.Context, userID, orgID
 	}
 	csrfToken := hex.EncodeToString(csrfBytes)
 
-	var encIDToken, encIDTokenDEK string
-	m.mu.RLock()
-	vault := m.vault
-	m.mu.RUnlock()
-	if rawIDToken != "" && vault != nil {
-		if ct, dek, encErr := vault.EncryptStringWithAAD(rawIDToken, operatorSessionIDTokenAAD(orgID, jti)); encErr == nil {
-			encIDToken = ct
-			encIDTokenDEK = dek
-		}
-	}
-
+	encIDToken, encIDTokenDEK := m.encryptSessionIDToken(orgID, jti, rawIDToken)
 	sess := &domain.OperatorSession{
 		ID:                  jti,
 		UserID:              userID,
@@ -308,28 +323,14 @@ func (m *SessionManager) issueSessionInternal(ctx context.Context, userID, orgID
 		CreatedAt:           now,
 	}
 
-	if m.repo != nil {
-		if err := m.repo.CreateOperatorSession(ctx, sess); err != nil {
-			return nil, fmt.Errorf("persist operator session: %w", err)
-		}
-	} else {
-		m.mu.Lock()
-		m.localSessions[jti] = cloneSession(sess)
-		m.mu.Unlock()
+	if err := m.persistSession(ctx, sess, ttl); err != nil {
+		return nil, err
 	}
 
-	if m.redis != nil {
-		if b, err := json.Marshal(sess); err == nil {
-			_, _ = m.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
-				return rdb.Set(ctx, sessionActiveRedisKey(jti), b, ttl).Result()
-			})
-		}
-	}
-
-	claims := SessionClaims{
+	claims := Claims{
 		Subject:    userID,
-		Issuer:     SessionIssuer,
-		Audience:   AudienceClaim{SESSION_AUDIENCE},
+		Issuer:     Issuer,
+		Audience:   AudienceClaim{Audience},
 		JTI:        jti,
 		OrgID:      orgID,
 		TeamID:     teamID,
@@ -346,7 +347,7 @@ func (m *SessionManager) issueSessionInternal(ctx context.Context, userID, orgID
 		return nil, err
 	}
 
-	return &IssuedSession{
+	return &Issued{
 		Token:     token,
 		CSRFToken: csrfToken,
 		ExpiresAt: expiresAt,
@@ -354,8 +355,80 @@ func (m *SessionManager) issueSessionInternal(ctx context.Context, userID, orgID
 	}, nil
 }
 
-func (m *SessionManager) signJWT(claims SessionClaims) (string, error) {
-	hdrBytes, err := json.Marshal(jwtHeader{
+func (m *Manager) encryptSessionIDToken(orgID, jti, rawIDToken string) (string, string) {
+	if rawIDToken == "" {
+		return "", ""
+	}
+	m.mu.RLock()
+	v := m.vault
+	m.mu.RUnlock()
+	if v == nil {
+		return "", ""
+	}
+	if ct, dek, encErr := v.EncryptStringWithAAD(rawIDToken, operatorSessionIDTokenAAD(orgID, jti)); encErr == nil {
+		return ct, dek
+	}
+	return "", ""
+}
+
+func (m *Manager) persistSession(ctx context.Context, sess *domain.OperatorSession, ttl time.Duration) error {
+	if m.repo != nil {
+		if err := m.repo.CreateOperatorSession(ctx, sess); err != nil {
+			return fmt.Errorf("persist operator session: %w", err)
+		}
+	} else {
+		m.mu.Lock()
+		m.localSessions[sess.ID] = cloneSession(sess)
+		m.mu.Unlock()
+	}
+
+	if m.redis != nil {
+		if b, err := json.Marshal(sess); err == nil {
+			_, _ = m.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
+				return rdb.Set(ctx, sessionActiveRedisKey(sess.ID), b, ttl).Result()
+			})
+		}
+	}
+	return nil
+}
+
+type sessionJWTHeader struct {
+	Alg string `json:"alg"`
+	Typ string `json:"typ,omitempty"`
+}
+
+func parseSessionJWTEnvelope(rawToken string) (parts []string, hdr sessionJWTHeader, payloadBytes []byte, sigBytes []byte, err error) {
+	parts = strings.Split(strings.TrimSpace(rawToken), ".")
+	if len(parts) != 3 {
+		return nil, sessionJWTHeader{}, nil, nil, errors.New("invalid jwt format")
+	}
+	hdrBytes, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		return nil, sessionJWTHeader{}, nil, nil, fmt.Errorf("decode jwt header: %w", err)
+	}
+	if err := json.Unmarshal(hdrBytes, &hdr); err != nil {
+		return nil, sessionJWTHeader{}, nil, nil, fmt.Errorf("parse jwt header: %w", err)
+	}
+	if hdr.Alg == "" || strings.EqualFold(hdr.Alg, "none") {
+		return nil, sessionJWTHeader{}, nil, nil, errors.New("jwt algorithm is missing or none")
+	}
+	normTyp := strings.ToLower(strings.TrimSpace(hdr.Typ))
+	if normTyp == "oauth-id-jag+jwt" || normTyp == "application/oauth-id-jag+jwt" {
+		return nil, sessionJWTHeader{}, nil, nil, errors.New("oauth-id-jag+jwt tokens cannot be used directly as bearer tokens")
+	}
+	payloadBytes, err = base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return nil, sessionJWTHeader{}, nil, nil, fmt.Errorf("decode jwt payload: %w", err)
+	}
+	sigBytes, err = base64.RawURLEncoding.DecodeString(parts[2])
+	if err != nil {
+		return nil, sessionJWTHeader{}, nil, nil, fmt.Errorf("decode jwt signature: %w", err)
+	}
+	return parts, hdr, payloadBytes, sigBytes, nil
+}
+
+func (m *Manager) signJWT(claims Claims) (string, error) {
+	hdrBytes, err := json.Marshal(sessionJWTHeader{
 		Alg: "HS256",
 		Typ: "JWT",
 	})
@@ -373,8 +446,8 @@ func (m *SessionManager) signJWT(claims SessionClaims) (string, error) {
 	return signingInput + "." + base64.RawURLEncoding.EncodeToString(sig), nil
 }
 
-// IsSessionTokenAudience checks if a 3-part JWT carries SESSION_AUDIENCE without trusting its signature yet.
-func IsSessionTokenAudience(rawToken string) bool {
+// IsTokenAudience checks if a 3-part JWT carries Audience without trusting its signature yet.
+func IsTokenAudience(rawToken string) bool {
 	parts := strings.Split(strings.TrimSpace(rawToken), ".")
 	if len(parts) != 3 {
 		return false
@@ -389,113 +462,32 @@ func IsSessionTokenAudience(rawToken string) bool {
 	if err := json.Unmarshal(payloadBytes, &peek); err != nil {
 		return false
 	}
-	return peek.Audience.Contains(SESSION_AUDIENCE)
+	return peek.Audience.Contains(Audience)
 }
 
 // VerifySession validates an HS256-signed session JWT, checks revocation in Redis + DB,
 // and ensures the session has not expired.
-func (m *SessionManager) VerifySession(ctx context.Context, rawToken string) (*SessionClaims, *domain.OperatorSession, error) {
+func (m *Manager) VerifySession(ctx context.Context, rawToken string) (*Claims, *domain.OperatorSession, error) {
 	if m == nil {
 		return nil, nil, sessionUnauthorized("session_unavailable", "Operator session manager is not configured")
 	}
-	parts, hdr, payloadBytes, sigBytes, err := parseJWTEnvelope(rawToken)
-	if err != nil {
-		return nil, nil, sessionUnauthorized("invalid_session", "Invalid session token format")
-	}
-	if hdr.Alg != "HS256" {
-		return nil, nil, sessionUnauthorized("invalid_session", "Unsupported session token algorithm")
-	}
-
-	signingInput := parts[0] + "." + parts[1]
-	mac := hmac.New(sha256.New, m.secret)
-	mac.Write([]byte(signingInput))
-	expectedSig := mac.Sum(nil)
-	if !hmac.Equal(sigBytes, expectedSig) {
-		return nil, nil, sessionUnauthorized("invalid_session", "Invalid session token signature")
-	}
-
-	var claims SessionClaims
-	if err := json.Unmarshal(payloadBytes, &claims); err != nil {
-		return nil, nil, sessionUnauthorized("invalid_session", "Invalid session token claims")
-	}
-	if !claims.Audience.Contains(SESSION_AUDIENCE) {
-		return nil, nil, sessionUnauthorized("invalid_session", "Invalid session token audience")
-	}
-	if claims.Issuer != SessionIssuer {
-		return nil, nil, sessionUnauthorized("invalid_session", "Invalid session token issuer")
-	}
-	if strings.TrimSpace(claims.Subject) == "" || strings.TrimSpace(claims.JTI) == "" {
-		return nil, nil, sessionUnauthorized("invalid_session", "Session token missing subject or jti")
-	}
-
 	now := m.currentTime()
-	if claims.ExpiresAt <= 0 || now.Unix() >= claims.ExpiresAt {
-		return nil, nil, sessionUnauthorized("session_expired", "Operator session has expired")
+	claims, err := m.parseAndValidateSessionToken(rawToken, now)
+	if err != nil {
+		return nil, nil, err
 	}
-
-	// Check local revocation cache first
-	m.mu.RLock()
-	revExp, locallyRevoked := m.revokedSessions[claims.JTI]
-	m.mu.RUnlock()
-	if locallyRevoked && now.Before(revExp) {
-		return nil, nil, sessionUnauthorized("session_revoked", "Operator session has been revoked")
+	if err := m.checkSessionRevocationCaches(ctx, claims.JTI, now); err != nil {
+		return nil, nil, err
 	}
-
-	// Check Redis revocation cache
-	if m.redis != nil {
-		res, err := m.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
-			return rdb.Exists(ctx, sessionRevokedRedisKey(claims.JTI)).Result()
-		})
-		if err == nil {
-			if cnt, ok := res.(int64); ok && cnt > 0 {
-				return nil, nil, sessionUnauthorized("session_revoked", "Operator session has been revoked")
-			}
-		}
-	}
-
-	// Resolve session record from durable storage (or local/Redis fallback)
-	var sess *domain.OperatorSession
-	if m.repo != nil {
-		dbSess, err := m.repo.GetOperatorSession(ctx, claims.JTI)
-		if err != nil {
-			if errors.Is(err, storage.ErrNotFound) {
-				return nil, nil, sessionUnauthorized("session_revoked", "Operator session not found or revoked")
-			}
-			return nil, nil, &domain.GatewayError{
-				StatusCode: http.StatusServiceUnavailable,
-				Type:       domain.ErrorTypeServer,
-				Code:       "session_store_unavailable",
-				Message:    "Unable to verify operator session state",
-				Retryable:  true,
-			}
-		}
-		sess = dbSess
+	sess, err := m.loadSessionRecord(ctx, claims.JTI)
+	if err != nil {
+		return nil, nil, err
 	}
 	if sess == nil {
-		m.mu.RLock()
-		if local, ok := m.localSessions[claims.JTI]; ok && local != nil {
-			sess = cloneSession(local)
-		}
-		m.mu.RUnlock()
-	}
-	if sess == nil && m.redis != nil {
-		res, err := m.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
-			return rdb.Get(ctx, sessionActiveRedisKey(claims.JTI)).Result()
-		})
-		if err == nil {
-			if raw, ok := res.(string); ok && raw != "" {
-				var cached domain.OperatorSession
-				if json.Unmarshal([]byte(raw), &cached) == nil && cached.ID == claims.JTI {
-					sess = &cached
-				}
-			}
-		}
-	}
-	if sess == nil {
-		return nil, nil, sessionUnauthorized("session_revoked", "Operator session not found or revoked")
+		return nil, nil, sessionUnauthorized(errCodeSessionRevoked, "Operator session not found or revoked")
 	}
 	if sess.RevokedAt != nil {
-		return nil, nil, sessionUnauthorized("session_revoked", "Operator session has been revoked")
+		return nil, nil, sessionUnauthorized(errCodeSessionRevoked, "Operator session has been revoked")
 	}
 	if !now.Before(sess.ExpiresAt) {
 		return nil, nil, sessionUnauthorized("session_expired", "Operator session has expired")
@@ -503,23 +495,127 @@ func (m *SessionManager) VerifySession(ctx context.Context, rawToken string) (*S
 	if claims.CSRFToken == "" {
 		claims.CSRFToken = sess.CSRFToken
 	}
-
 	return &claims, sess, nil
+}
+
+const (
+	errCodeInvalidSession = "invalid_session"
+	errCodeSessionRevoked = "session_revoked"
+)
+
+func (m *Manager) parseAndValidateSessionToken(rawToken string, now time.Time) (Claims, error) {
+	parts, hdr, payloadBytes, sigBytes, err := parseSessionJWTEnvelope(rawToken)
+	if err != nil {
+		return Claims{}, sessionUnauthorized(errCodeInvalidSession, "Invalid session token format")
+	}
+	if hdr.Alg != "HS256" {
+		return Claims{}, sessionUnauthorized(errCodeInvalidSession, "Unsupported session token algorithm")
+	}
+	signingInput := parts[0] + "." + parts[1]
+	mac := hmac.New(sha256.New, m.secret)
+	mac.Write([]byte(signingInput))
+	expectedSig := mac.Sum(nil)
+	if !hmac.Equal(sigBytes, expectedSig) {
+		return Claims{}, sessionUnauthorized(errCodeInvalidSession, "Invalid session token signature")
+	}
+	var claims Claims
+	if err := json.Unmarshal(payloadBytes, &claims); err != nil {
+		return Claims{}, sessionUnauthorized(errCodeInvalidSession, "Invalid session token claims")
+	}
+	if !claims.Audience.Contains(Audience) {
+		return Claims{}, sessionUnauthorized(errCodeInvalidSession, "Invalid session token audience")
+	}
+	if claims.Issuer != Issuer {
+		return Claims{}, sessionUnauthorized(errCodeInvalidSession, "Invalid session token issuer")
+	}
+	if strings.TrimSpace(claims.Subject) == "" || strings.TrimSpace(claims.JTI) == "" {
+		return Claims{}, sessionUnauthorized(errCodeInvalidSession, "Session token missing subject or jti")
+	}
+	if claims.ExpiresAt <= 0 || now.Unix() >= claims.ExpiresAt {
+		return Claims{}, sessionUnauthorized("session_expired", "Operator session has expired")
+	}
+	return claims, nil
+}
+
+func (m *Manager) checkSessionRevocationCaches(ctx context.Context, jti string, now time.Time) error {
+	m.mu.RLock()
+	revExp, locallyRevoked := m.revokedSessions[jti]
+	m.mu.RUnlock()
+	if locallyRevoked && now.Before(revExp) {
+		return sessionUnauthorized(errCodeSessionRevoked, "Operator session has been revoked")
+	}
+	if m.redis == nil {
+		return nil
+	}
+	res, err := m.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
+		return rdb.Exists(ctx, sessionRevokedRedisKey(jti)).Result()
+	})
+	if err == nil {
+		if cnt, ok := res.(int64); ok && cnt > 0 {
+			return sessionUnauthorized(errCodeSessionRevoked, "Operator session has been revoked")
+		}
+	}
+	return nil
+}
+
+func (m *Manager) loadSessionRecord(ctx context.Context, jti string) (*domain.OperatorSession, error) {
+	if m.repo != nil {
+		dbSess, err := m.repo.GetOperatorSession(ctx, jti)
+		if err != nil {
+			if errors.Is(err, storage.ErrNotFound) {
+				return nil, sessionUnauthorized(errCodeSessionRevoked, "Operator session not found or revoked")
+			}
+			return nil, &domain.GatewayError{
+				StatusCode: http.StatusServiceUnavailable,
+				Type:       domain.ErrorTypeServer,
+				Code:       "session_store_unavailable",
+				Message:    "Unable to verify operator session state",
+				Retryable:  true,
+			}
+		}
+		if dbSess != nil {
+			return dbSess, nil
+		}
+	}
+	m.mu.RLock()
+	if local, ok := m.localSessions[jti]; ok && local != nil {
+		sess := cloneSession(local)
+		m.mu.RUnlock()
+		return sess, nil
+	}
+	m.mu.RUnlock()
+
+	if m.redis == nil {
+		return nil, nil
+	}
+	res, err := m.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
+		return rdb.Get(ctx, sessionActiveRedisKey(jti)).Result()
+	})
+	if err != nil {
+		return nil, nil //nolint:nilerr // best-effort Redis cache lookup; missing or errored cache falls through to fail-closed nil check in VerifySession
+	}
+	if raw, ok := res.(string); ok && raw != "" {
+		var cached domain.OperatorSession
+		if json.Unmarshal([]byte(raw), &cached) == nil && cached.ID == jti {
+			return &cached, nil
+		}
+	}
+	return nil, nil
 }
 
 // DecryptIDTokenHint decrypts the Vault-protected OIDC id_token stored on sess for RP-Initiated Logout.
 // Returns "" if unavailable or decryption fails (degrading safely without leaking errors).
-func (m *SessionManager) DecryptIDTokenHint(sess *domain.OperatorSession) string {
+func (m *Manager) DecryptIDTokenHint(sess *domain.OperatorSession) string {
 	if m == nil || sess == nil || sess.EncryptedIDToken == "" || sess.EncryptedIDTokenDEK == "" {
 		return ""
 	}
 	m.mu.RLock()
-	vault := m.vault
+	v := m.vault
 	m.mu.RUnlock()
-	if vault == nil {
+	if v == nil {
 		return ""
 	}
-	raw, err := vault.DecryptStringWithAAD(sess.EncryptedIDToken, sess.EncryptedIDTokenDEK, operatorSessionIDTokenAAD(sess.OrgID, sess.ID))
+	raw, err := v.DecryptStringWithAAD(sess.EncryptedIDToken, sess.EncryptedIDTokenDEK, operatorSessionIDTokenAAD(sess.OrgID, sess.ID))
 	if err != nil {
 		return ""
 	}
@@ -527,7 +623,7 @@ func (m *SessionManager) DecryptIDTokenHint(sess *domain.OperatorSession) string
 }
 
 // RevokeSession immediately revokes a session by jti in DB, Redis, and local cache.
-func (m *SessionManager) RevokeSession(ctx context.Context, jti string, expiresAt time.Time) error {
+func (m *Manager) RevokeSession(ctx context.Context, jti string, expiresAt time.Time) error {
 	if m == nil {
 		return nil
 	}
@@ -562,7 +658,7 @@ func (m *SessionManager) RevokeSession(ctx context.Context, jti string, expiresA
 			return rdb.Del(ctx, sessionActiveRedisKey(jti)).Result()
 		})
 		m.redis.PublishInvalidation(ctx, storage.InvalidationEvent{
-			Type:     "session_revoked",
+			Type:     errCodeSessionRevoked,
 			EntityID: jti,
 		})
 	}
@@ -576,7 +672,7 @@ func (m *SessionManager) RevokeSession(ctx context.Context, jti string, expiresA
 }
 
 // RevokeAllUserSessions revokes every active session belonging to userID across DB, Redis, Pub/Sub, and local cache.
-func (m *SessionManager) RevokeAllUserSessions(ctx context.Context, userID string) error {
+func (m *Manager) RevokeAllUserSessions(ctx context.Context, userID string) error {
 	if m == nil {
 		return nil
 	}
@@ -587,21 +683,9 @@ func (m *SessionManager) RevokeAllUserSessions(ctx context.Context, userID strin
 	now := m.currentTime()
 	revExp := now.Add(m.TTL())
 
-	revokedSet := make(map[string]struct{})
-	if listRepo, ok := m.repo.(storage.OperatorSessionRevocationListRepository); ok && listRepo != nil {
-		dbJTIs, err := listRepo.RevokeAllUserSessionsReturningIDs(ctx, userID, now)
-		if err != nil {
-			return err
-		}
-		for _, jti := range dbJTIs {
-			if jti != "" {
-				revokedSet[jti] = struct{}{}
-			}
-		}
-	} else if m.repo != nil {
-		if err := m.repo.RevokeAllUserSessions(ctx, userID, now); err != nil {
-			return err
-		}
+	revokedSet, err := m.revokeUserSessionsInRepo(ctx, userID, now)
+	if err != nil {
+		return err
 	}
 
 	m.mu.Lock()
@@ -620,34 +704,58 @@ func (m *SessionManager) RevokeAllUserSessions(ctx context.Context, userID strin
 	}
 	m.mu.Unlock()
 
-	if m.redis != nil && len(revokedSet) > 0 {
-		for jti := range revokedSet {
-			_, _ = m.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
-				if err := rdb.Set(ctx, sessionRevokedRedisKey(jti), "1", m.TTL()).Err(); err != nil {
-					return nil, err
-				}
-				return rdb.Del(ctx, sessionActiveRedisKey(jti)).Result()
-			})
-			m.redis.PublishInvalidation(ctx, storage.InvalidationEvent{
-				Type:     "session_revoked",
-				EntityID: jti,
-			})
-		}
-	}
+	m.broadcastSessionRevocations(ctx, revokedSet)
 	return nil
 }
 
-// SetSessionCookie writes the HttpOnly; Secure; SameSite=Lax Control Plane session cookie.
-func SetSessionCookie(w http.ResponseWriter, token string, expiresAt time.Time) {
+func (m *Manager) revokeUserSessionsInRepo(ctx context.Context, userID string, now time.Time) (map[string]struct{}, error) {
+	revokedSet := make(map[string]struct{})
+	if listRepo, ok := m.repo.(storage.OperatorSessionRevocationListRepository); ok && listRepo != nil {
+		dbJTIs, err := listRepo.RevokeAllUserSessionsReturningIDs(ctx, userID, now)
+		if err != nil {
+			return nil, err
+		}
+		for _, jti := range dbJTIs {
+			if jti != "" {
+				revokedSet[jti] = struct{}{}
+			}
+		}
+		return revokedSet, nil
+	}
+	if m.repo != nil {
+		if err := m.repo.RevokeAllUserSessions(ctx, userID, now); err != nil {
+			return nil, err
+		}
+	}
+	return revokedSet, nil
+}
+
+func (m *Manager) broadcastSessionRevocations(ctx context.Context, revokedSet map[string]struct{}) {
+	if m.redis == nil || len(revokedSet) == 0 {
+		return
+	}
+	for jti := range revokedSet {
+		_, _ = m.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
+			if err := rdb.Set(ctx, sessionRevokedRedisKey(jti), "1", m.TTL()).Err(); err != nil {
+				return nil, err
+			}
+			return rdb.Del(ctx, sessionActiveRedisKey(jti)).Result()
+		})
+		m.redis.PublishInvalidation(ctx, storage.InvalidationEvent{
+			Type:     errCodeSessionRevoked,
+			EntityID: jti,
+		})
+	}
+}
+
+// SetCookie writes the HttpOnly; Secure; SameSite=Lax Control Plane session cookie.
+func SetCookie(w http.ResponseWriter, token string, expiresAt time.Time) {
 	if w == nil {
 		return
 	}
-	maxAge := int(time.Until(expiresAt).Seconds())
-	if maxAge < 0 {
-		maxAge = 0
-	}
+	maxAge := max(int(time.Until(expiresAt).Seconds()), 0)
 	http.SetCookie(w, &http.Cookie{
-		Name:     SessionCookieName,
+		Name:     CookieName,
 		Value:    token,
 		Path:     "/",
 		Expires:  expiresAt.UTC(),
@@ -658,13 +766,13 @@ func SetSessionCookie(w http.ResponseWriter, token string, expiresAt time.Time) 
 	})
 }
 
-// ClearSessionCookie expires and clears the Control Plane session cookie.
-func ClearSessionCookie(w http.ResponseWriter) {
+// ClearCookie expires and clears the Control Plane session cookie.
+func ClearCookie(w http.ResponseWriter) {
 	if w == nil {
 		return
 	}
 	http.SetCookie(w, &http.Cookie{
-		Name:     SessionCookieName,
+		Name:     CookieName,
 		Value:    "",
 		Path:     "/",
 		Expires:  time.Unix(0, 0).UTC(),

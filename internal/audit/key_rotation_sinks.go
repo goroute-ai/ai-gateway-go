@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/goroute-ai/ai-gateway-go/internal/auth"
+	"github.com/goroute-ai/ai-gateway-go/internal/auth/rotation"
 	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/security/network"
 )
@@ -22,7 +22,7 @@ func newRotationHTTPClient(policy *network.Policy) *http.Client {
 
 // NewKeyRotationDelivery builds an SSRF-protected HTTPS webhook callback for
 // legacy key_rotation_delivery_url secret delivery.
-func NewKeyRotationDelivery(cfg config.AuthConfig, policy *network.Policy) (auth.RotationDelivery, error) {
+func NewKeyRotationDelivery(cfg config.AuthConfig, policy *network.Policy) (rotation.DeliveryFunc, error) {
 	endpoint, err := config.ValidateStrictHTTPSURL(config.ResolveEnvValue(cfg.KeyRotationDeliveryURL), "key rotation delivery")
 	if err != nil {
 		return nil, err
@@ -50,13 +50,13 @@ func NewKeyRotationDelivery(cfg config.AuthConfig, policy *network.Policy) (auth
 
 // NewKeyRotationSecretSink constructs an SSRF-protected key-rotation secret
 // sink (webhook or vault_kv2) using the default no-redirect network client.
-func NewKeyRotationSecretSink(cfg config.AuthConfig, policy *network.Policy) (auth.KeySecretSink, error) {
+func NewKeyRotationSecretSink(cfg config.AuthConfig, policy *network.Policy) (rotation.KeySecretSink, error) {
 	return NewKeyRotationSecretSinkWithClient(cfg, newRotationHTTPClient(policy), policy)
 }
 
 // NewKeyRotationSecretSinkWithClient constructs a key-rotation secret sink
 // using client (falling back to an SSRF-protected no-redirect client when nil).
-func NewKeyRotationSecretSinkWithClient(cfg config.AuthConfig, client *http.Client, policy *network.Policy) (auth.KeySecretSink, error) {
+func NewKeyRotationSecretSinkWithClient(cfg config.AuthConfig, client *http.Client, policy *network.Policy) (rotation.KeySecretSink, error) {
 	sinkCfg := cfg.KeyRotationSink
 	driver := strings.ToLower(strings.TrimSpace(sinkCfg.Driver))
 	if driver == "" {
@@ -81,7 +81,7 @@ func NewKeyRotationSecretSinkWithClient(cfg config.AuthConfig, client *http.Clie
 	}
 }
 
-func buildWebhookRotationSink(cfg config.AuthConfig, client *http.Client) (auth.KeySecretSink, error) {
+func buildWebhookRotationSink(cfg config.AuthConfig, client *http.Client) (rotation.KeySecretSink, error) {
 	sinkCfg := cfg.KeyRotationSink
 	if strings.TrimSpace(sinkCfg.Address) == "" {
 		if strings.TrimSpace(cfg.KeyRotationDeliveryURL) != "" {
@@ -101,7 +101,7 @@ func buildWebhookRotationSink(cfg config.AuthConfig, client *http.Client) (auth.
 	if token == "" {
 		return nil, errors.New("auth.key_rotation_sink.token is required for webhook driver")
 	}
-	return auth.KeySecretSinkFunc(func(ctx context.Context, event auth.KeyRotatedSecretEvent) error {
+	return rotation.KeySecretSinkFunc(func(ctx context.Context, event rotation.KeyRotatedSecretEvent) error {
 		return postRotationJSON(ctx, client, endpoint, map[string]string{
 			"Authorization": "Bearer " + token,
 			"Content-Type":  "application/json",
@@ -109,7 +109,7 @@ func buildWebhookRotationSink(cfg config.AuthConfig, client *http.Client) (auth.
 	}), nil
 }
 
-func buildVaultKV2RotationSink(sinkCfg config.KeyRotationSinkConfig, prefix string, client *http.Client) (auth.KeySecretSink, error) {
+func buildVaultKV2RotationSink(sinkCfg config.KeyRotationSinkConfig, prefix string, client *http.Client) (rotation.KeySecretSink, error) {
 	addr, err := config.ValidateStrictHTTPSURL(config.ResolveEnvValue(sinkCfg.Address), "key rotation Vault KV v2 sink")
 	if err != nil || addr == "" {
 		if err == nil {
@@ -126,7 +126,7 @@ func buildVaultKV2RotationSink(sinkCfg config.KeyRotationSinkConfig, prefix stri
 		mount = "secret"
 	}
 	namespace := strings.TrimSpace(config.ResolveEnvValue(sinkCfg.Namespace))
-	return auth.KeySecretSinkFunc(func(ctx context.Context, event auth.KeyRotatedSecretEvent) error {
+	return rotation.KeySecretSinkFunc(func(ctx context.Context, event rotation.KeyRotatedSecretEvent) error {
 		secretPath := fmt.Sprintf("%s/v1/%s/data/%s/%s/%s",
 			addr,
 			url.PathEscape(mount),

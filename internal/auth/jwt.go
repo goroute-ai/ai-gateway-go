@@ -39,36 +39,6 @@ const (
 	maxJWTDocumentBytes = 1 << 20 // 1 MiB cap for discovery & JWKS payloads
 )
 
-// AudienceClaim supports RFC 7519 `aud` values encoded as either a single string or a string array.
-type AudienceClaim []string
-
-// UnmarshalJSON decodes a string or []string JSON value into AudienceClaim.
-func (a *AudienceClaim) UnmarshalJSON(data []byte) error {
-	var single string
-	if err := json.Unmarshal(data, &single); err == nil {
-		if single != "" {
-			*a = AudienceClaim{single}
-		}
-		return nil
-	}
-	var multi []string
-	if err := json.Unmarshal(data, &multi); err != nil {
-		return err
-	}
-	*a = AudienceClaim(multi)
-	return nil
-}
-
-// Contains returns true if the audience list contains target.
-func (a AudienceClaim) Contains(target string) bool {
-	for _, item := range a {
-		if item == target {
-			return true
-		}
-	}
-	return false
-}
-
 // JWTClaims represents validated inbound JWT claims for Control Plane and Data Plane authentication.
 type JWTClaims struct {
 	Subject       string         `json:"sub"`

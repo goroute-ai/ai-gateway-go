@@ -1,8 +1,7 @@
-package auth
+package rotation
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"net/http"
 	"os"
@@ -16,7 +15,6 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/security/network"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
-	"github.com/redis/go-redis/v9"
 )
 
 const (
@@ -211,10 +209,31 @@ func (m *KeyExpiryAlertManager) RunOnce(ctx context.Context) (KeyExpiryAlertSwee
 		return result, nil
 	}
 
-	orgs, err := m.repo.ListOrganizations(ctx)
+	orgMap, maxLookaheadDays, err := m.loadActiveOrgAlertSettings(ctx)
 	if err != nil {
 		result.Errors++
 		return result, err
+	}
+
+	now := m.nowFn().UTC()
+	cutoff := now.Add(time.Duration(maxLookaheadDays) * 24 * time.Hour)
+	expiring, err := govRepo.ListVirtualKeysExpiringBefore(ctx, cutoff, m.batchSize)
+	if err != nil {
+		result.Errors++
+		return result, err
+	}
+	result.ScannedKeys = len(expiring)
+
+	for _, vk := range expiring {
+		m.processExpiringVirtualKey(ctx, govRepo, orgMap, vk, now, &result)
+	}
+	return result, nil
+}
+
+func (m *KeyExpiryAlertManager) loadActiveOrgAlertSettings(ctx context.Context) (map[string]*domain.Organization, int, error) {
+	orgs, err := m.repo.ListOrganizations(ctx)
+	if err != nil {
+		return nil, 0, err
 	}
 	orgMap := make(map[string]*domain.Organization, len(orgs))
 	maxLookaheadDays := 7
@@ -229,88 +248,96 @@ func (m *KeyExpiryAlertManager) RunOnce(ctx context.Context) (KeyExpiryAlertSwee
 			}
 		}
 	}
+	return orgMap, maxLookaheadDays, nil
+}
 
-	now := m.nowFn().UTC()
-	cutoff := now.Add(time.Duration(maxLookaheadDays) * 24 * time.Hour)
-	expiring, err := govRepo.ListVirtualKeysExpiringBefore(ctx, cutoff, m.batchSize)
-	if err != nil {
+func (m *KeyExpiryAlertManager) processExpiringVirtualKey(
+	ctx context.Context,
+	govRepo storage.KeyGovernanceRepository,
+	orgMap map[string]*domain.Organization,
+	vk *domain.VirtualKey,
+	now time.Time,
+	result *KeyExpiryAlertSweepResult,
+) {
+	if vk == nil || !vk.IsActive || vk.ExpiresAt == nil {
+		return
+	}
+	org := orgMap[vk.OrgID]
+	if org == nil {
+		return
+	}
+	remaining := vk.ExpiresAt.UTC().Sub(now)
+	if remaining <= 0 {
+		return
+	}
+	remainingDays := int(remaining.Hours() / 24)
+	thresholds := orgAlertDays(org)
+	sort.Ints(thresholds) // check smallest threshold first (e.g. 1 day before 7 day)
+	for _, day := range thresholds {
+		if day <= 0 || remaining > time.Duration(day)*24*time.Hour {
+			continue
+		}
+		if slices.Contains(vk.ExpiryAlertSentDays, day) {
+			return
+		}
+		if markErr := govRepo.MarkVirtualKeyExpiryAlertSent(ctx, vk.ID, day); markErr != nil {
+			result.Errors++
+			continue
+		}
+		m.recordAndDispatchExpiryAlert(ctx, org, vk, day, remainingDays, now, result)
+		return // notify only once per sweep even if crossing multiple thresholds
+	}
+}
+
+func (m *KeyExpiryAlertManager) recordAndDispatchExpiryAlert(
+	ctx context.Context,
+	org *domain.Organization,
+	vk *domain.VirtualKey,
+	day, remainingDays int,
+	now time.Time,
+	result *KeyExpiryAlertSweepResult,
+) {
+	recordRotationAudit(ctx, m.repo, &domain.AuditLog{
+		OrgID:      vk.OrgID,
+		ActorID:    "key-expiry-alert-worker",
+		Action:     "virtual_key.expiring_soon",
+		Resource:   "virtual_key",
+		ResourceID: vk.ID,
+		Details: map[string]any{
+			"key_prefix":     vk.KeyPrefix,
+			"name":           vk.Name,
+			"threshold_days": day,
+			"days_remaining": remainingDays,
+			"expires_at":     vk.ExpiresAt.UTC().Format(time.RFC3339),
+		},
+	})
+	result.AlertsRecorded++
+
+	webhookURL := strings.TrimSpace(org.LifecycleWebhookURL)
+	if webhookURL == "" {
+		return
+	}
+	if sendErr := m.dispatchWebhook(ctx, webhookURL, KeyExpiryAlertPayload{
+		Event:         "virtual_key.expiring_soon",
+		OrgID:         vk.OrgID,
+		VirtualKeyID:  vk.ID,
+		KeyPrefix:     vk.KeyPrefix,
+		Name:          vk.Name,
+		ThresholdDays: day,
+		DaysRemaining: remainingDays,
+		ExpiresAt:     vk.ExpiresAt.UTC(),
+		Timestamp:     now,
+	}); sendErr != nil {
+		slog.WarnContext(ctx, "Failed to dispatch key expiry webhook",
+			slog.String("component", "key_expiry"),
+			slog.String("org_id", vk.OrgID),
+			slog.String("virtual_key_id", vk.ID),
+			slog.String("error", sendErr.Error()),
+		)
 		result.Errors++
-		return result, err
+		return
 	}
-	result.ScannedKeys = len(expiring)
-
-	for _, vk := range expiring {
-		if vk == nil || !vk.IsActive || vk.ExpiresAt == nil {
-			continue
-		}
-		org := orgMap[vk.OrgID]
-		if org == nil {
-			continue
-		}
-		remaining := vk.ExpiresAt.UTC().Sub(now)
-		if remaining <= 0 {
-			continue
-		}
-		remainingDays := int(remaining.Hours() / 24)
-		thresholds := orgAlertDays(org)
-		sort.Ints(thresholds) // check smallest threshold first (e.g. 1 day before 7 day)
-		for _, day := range thresholds {
-			if day <= 0 {
-				continue
-			}
-			if remaining > time.Duration(day)*24*time.Hour {
-				continue
-			}
-			if slices.Contains(vk.ExpiryAlertSentDays, day) {
-				break
-			}
-			if markErr := govRepo.MarkVirtualKeyExpiryAlertSent(ctx, vk.ID, day); markErr != nil {
-				result.Errors++
-				continue
-			}
-			recordAuthAudit(ctx, m.repo, &domain.AuditLog{
-				OrgID:      vk.OrgID,
-				ActorID:    "key-expiry-alert-worker",
-				Action:     "virtual_key.expiring_soon",
-				Resource:   "virtual_key",
-				ResourceID: vk.ID,
-				Details: map[string]any{
-					"key_prefix":     vk.KeyPrefix,
-					"name":           vk.Name,
-					"threshold_days": day,
-					"days_remaining": remainingDays,
-					"expires_at":     vk.ExpiresAt.UTC().Format(time.RFC3339),
-				},
-			})
-			result.AlertsRecorded++
-			if webhookURL := strings.TrimSpace(org.LifecycleWebhookURL); webhookURL != "" {
-				if sendErr := m.dispatchWebhook(ctx, webhookURL, KeyExpiryAlertPayload{
-					Event:         "virtual_key.expiring_soon",
-					OrgID:         vk.OrgID,
-					VirtualKeyID:  vk.ID,
-					KeyPrefix:     vk.KeyPrefix,
-					Name:          vk.Name,
-					ThresholdDays: day,
-					DaysRemaining: remainingDays,
-					ExpiresAt:     vk.ExpiresAt.UTC(),
-					Timestamp:     now,
-				}); sendErr != nil {
-					slog.WarnContext(ctx, "Failed to dispatch key expiry webhook",
-						slog.String("component", "key_expiry"),
-						slog.String("org_id", vk.OrgID),
-						slog.String("virtual_key_id", vk.ID),
-						slog.String("error", sendErr.Error()),
-					)
-					result.Errors++
-				} else {
-					result.WebhooksSent++
-				}
-			}
-			break // notify only once per sweep even if crossing multiple thresholds
-		}
-	}
-
-	return result, nil
+	result.WebhooksSent++
 }
 
 func orgAlertDays(org *domain.Organization) []int {
@@ -325,33 +352,9 @@ func (m *KeyExpiryAlertManager) dispatchWebhook(ctx context.Context, rawURL stri
 }
 
 func (m *KeyExpiryAlertManager) acquireLock(ctx context.Context) (bool, error) {
-	if m.redis == nil || m.redis.Client() == nil {
-		return true, nil
-	}
-	lockMillis := m.lockTTL.Milliseconds()
-	if lockMillis <= 0 {
-		lockMillis = DefaultKeyExpiryAlertLockTTL.Milliseconds()
-	}
-	res, err := m.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
-		return rdb.Do(ctx, "SET", KeyExpiryAlertLockKey, m.podID, "NX", "PX", lockMillis).Result()
-	})
-	if err != nil {
-		if errors.Is(err, redis.Nil) {
-			return false, nil
-		}
-		return false, err
-	}
-	status, ok := res.(string)
-	return ok && status == "OK", nil
+	return acquireRedisPodLock(ctx, m.redis, KeyExpiryAlertLockKey, m.podID, m.lockTTL, DefaultKeyExpiryAlertLockTTL)
 }
 
 func (m *KeyExpiryAlertManager) releaseLock(ctx context.Context) {
-	if m.redis == nil || m.redis.Client() == nil {
-		return
-	}
-	relCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	_, _ = m.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
-		return releaseKeyRotationLockScript.Run(relCtx, rdb, []string{KeyExpiryAlertLockKey}, m.podID).Result()
-	})
+	releaseRedisPodLock(ctx, m.redis, KeyExpiryAlertLockKey, m.podID)
 }

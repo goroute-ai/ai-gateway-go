@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/goroute-ai/ai-gateway-go/internal/auth/rotation"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/redaction"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
@@ -237,6 +238,32 @@ func (s *Service) SetVault(v *Vault) {
 	if s != nil {
 		s.vault = v
 	}
+}
+
+// HasVault reports whether an envelope encryption Vault is configured on Service.
+func (s *Service) HasVault() bool {
+	return s != nil && s.vault != nil
+}
+
+// Now returns the current UTC timestamp from Service's configured clock.
+func (s *Service) Now() time.Time {
+	return s.now()
+}
+
+// RotateVirtualKeyWithGrace generates a new virtual key with an optional dual-active grace window.
+func (s *Service) RotateVirtualKeyWithGrace(ctx context.Context, id string, gracePeriod time.Duration) (*domain.VirtualKey, error) {
+	return s.RotateVirtualKeyWithGraceAt(ctx, id, gracePeriod, s.now(), nil)
+}
+
+// RotateVirtualKeyWithGraceAt rotates virtual key id at timestamp now with optional pre-commit staged delivery.
+func (s *Service) RotateVirtualKeyWithGraceAt(
+	ctx context.Context,
+	id string,
+	gracePeriod time.Duration,
+	now time.Time,
+	deliver rotation.StagedDeliveryFunc,
+) (*domain.VirtualKey, error) {
+	return rotation.RotateVirtualKeyWithGraceAt(ctx, s.repo, s.vault, s.InvalidateKeyHash, id, gracePeriod, now, deliver)
 }
 
 // SetAllowMasterKeyDataPlane controls whether MasterAdminKey can synthesize a fallback identity on data-plane endpoints.
@@ -2148,10 +2175,6 @@ func (s *Service) authenticateSessionToken(ctx context.Context, rawToken string)
 // auth.allow_viewer_control_plane_read=true enables legacy mapping of RoleViewer to org_viewer.
 func (s *Service) MapDomainRoleToOperatorRole(role domain.Role) (domain.OperatorRole, bool) {
 	return mapDomainRoleToOperatorRoleWithOptions(role, s != nil && s.allowViewerControlPlaneRead.Load())
-}
-
-func mapDomainRoleToOperatorRole(role domain.Role) (domain.OperatorRole, bool) {
-	return mapDomainRoleToOperatorRoleWithOptions(role, false)
 }
 
 func mapDomainRoleToOperatorRoleWithOptions(role domain.Role, allowViewerControlPlaneRead bool) (domain.OperatorRole, bool) {
