@@ -6,13 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"reflect"
-	"runtime"
 	"slices"
 	"strings"
-	"sync"
 	"unicode/utf8"
-	"weak"
 
 	"github.com/goroute-ai/ai-gateway-go/internal/adapter/sse"
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
@@ -22,13 +18,6 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/observability"
 )
 
-var serverPipelines sync.Map
-
-type serverPipelineEntry struct {
-	server   weak.Pointer[GatewayServer]
-	pipeline *guardrails.Pipeline
-}
-
 // GuardrailPipeline returns the unified guardrail pipeline for this GatewayServer,
 // initializing it lazily on first use with Vault decryption, SSRF-enforced driver lookup,
 // and OTEL/audit hooks.
@@ -36,57 +25,35 @@ func (s *GatewayServer) GuardrailPipeline() *guardrails.Pipeline {
 	if s == nil {
 		return nil
 	}
-	key := reflect.ValueOf(s).Pointer()
-	if existing, ok := serverPipelines.Load(key); ok {
-		if entry, ok := existing.(*serverPipelineEntry); ok && entry.server.Value() == s && entry.pipeline != nil {
-			return entry.pipeline
+	s.guardrailPipelineOnce.Do(func() {
+		opts := []guardrails.PipelineOption{
+			guardrails.WithAuditHook(func(ctx context.Context, hook domain.GuardrailHook, prc guardrails.PipelineRequestContext, res *domain.GuardrailEvalResult) {
+				s.recordGuardrailAuditHook(ctx, hook, prc, res)
+			}),
 		}
-	}
+		if s.vault != nil {
+			opts = append(opts, guardrails.WithSecretDecryptor(func(_ context.Context, def *domain.GuardrailDefinition) (map[string]any, error) {
+				if def == nil || strings.TrimSpace(def.EncryptedSecrets) == "" {
+					return nil, nil
+				}
+				plain, err := s.vault.DecryptStringWithAAD(def.EncryptedSecrets, def.EncryptedDEK, auth.BuildVaultAAD("guardrail_definitions", "encrypted_secrets", def.OrgID, def.ID))
+				if err != nil {
+					return nil, err
+				}
+				var decoded map[string]any
+				if err := json.Unmarshal([]byte(plain), &decoded); err == nil && decoded != nil {
+					return decoded, nil
+				}
+				return map[string]any{"secret": plain}, nil
+			}))
+		}
 
-	opts := []guardrails.PipelineOption{
-		guardrails.WithAuditHook(func(ctx context.Context, hook domain.GuardrailHook, prc guardrails.PipelineRequestContext, res *domain.GuardrailEvalResult) {
-			s.recordGuardrailAuditHook(ctx, hook, prc, res)
-		}),
-	}
-	if s.vault != nil {
-		opts = append(opts, guardrails.WithSecretDecryptor(func(_ context.Context, def *domain.GuardrailDefinition) (map[string]any, error) {
-			if def == nil || strings.TrimSpace(def.EncryptedSecrets) == "" {
-				return nil, nil
-			}
-			plain, err := s.vault.DecryptStringWithAAD(def.EncryptedSecrets, def.EncryptedDEK, auth.BuildVaultAAD("guardrail_definitions", "encrypted_secrets", def.OrgID, def.ID))
-			if err != nil {
-				return nil, err
-			}
-			var decoded map[string]any
-			if err := json.Unmarshal([]byte(plain), &decoded); err == nil && decoded != nil {
-				return decoded, nil
-			}
-			return map[string]any{"secret": plain}, nil
-		}))
-	}
-
-	driverRegistry := s.newGuardrailDriverRegistry()
-	created := guardrails.NewPipeline(s.guardrails, s.repo, opts...)
-	created.SetDriverLookup(s.wrapGuardrailDriverLookup(driverRegistry.Build))
-	entry := &serverPipelineEntry{
-		server:   weak.Make(s),
-		pipeline: created,
-	}
-	actual, loaded := serverPipelines.LoadOrStore(key, entry)
-	if loaded {
-		if existing, ok := actual.(*serverPipelineEntry); ok && existing.server.Value() == s && existing.pipeline != nil {
-			return existing.pipeline
-		}
-		serverPipelines.Store(key, entry)
-	}
-	runtime.AddCleanup(s, func(k uintptr) {
-		if cur, ok := serverPipelines.Load(k); ok {
-			if ce, ok := cur.(*serverPipelineEntry); ok && ce == entry {
-				serverPipelines.Delete(k)
-			}
-		}
-	}, key)
-	return created
+		driverRegistry := s.newGuardrailDriverRegistry()
+		created := guardrails.NewPipeline(s.guardrails, s.repo, opts...)
+		created.SetDriverLookup(s.wrapGuardrailDriverLookup(driverRegistry.Build))
+		s.guardrailPipeline = created
+	})
+	return s.guardrailPipeline
 }
 
 func (s *GatewayServer) newGuardrailDriverRegistry() *drivers.Registry {

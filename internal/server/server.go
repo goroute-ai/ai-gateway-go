@@ -95,6 +95,8 @@ type GatewayServer struct {
 	healthMon             *health.Monitor
 	validator             *validation.Validator
 	guardrails            *guardrails.Engine
+	guardrailPipelineOnce sync.Once
+	guardrailPipeline     *guardrails.Pipeline
 	mcpHub                *mcp.Hub
 	a2aRouter             *a2a.RouterService
 	a2aSigner             *a2a.GatewayCardSigner
