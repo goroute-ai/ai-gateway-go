@@ -154,11 +154,18 @@ make release-gate-test
 
 ## Release Workflow Safety
 
-Both `release.yml` and `docker-publish.yml` verify the exact requested tag through
-the reusable `ci.yml` workflow before building or publishing anything. Manual
-`workflow_dispatch` runs default to `publish: false`, which builds and verifies
-artifacts without creating GitHub Releases, pushing images, signing with Cosign,
-publishing Helm charts, updating the Homebrew tap, or sending attestations.
+`release.yml` is the single entry point for tag pushes (`v*`) and manual release
+dispatches. It verifies the exact requested tag once through the reusable `ci.yml`
+workflow before running asset packaging (`build-assets` -> `publish-release`) and
+delegating multi-arch container publishing & Cosign keyless signing to the reusable
+`docker-publish.yml` workflow (preserving the documented Cosign OIDC identity).
+
+Publishing jobs (`publish-release` and `docker-publish.yml`'s `build-and-push`)
+are gated behind the protected `release` GitHub Environment (`v*` tags only).
+Manual `workflow_dispatch` runs default to `publish: false`, which runs full exact-ref
+verification, release-asset packaging, and a multi-arch Docker dry-run build without
+creating GitHub Releases, pushing images, signing with Cosign, publishing Helm charts,
+updating the Homebrew tap, or sending attestations.
 
 Dry-run a release before cutting a tag:
 

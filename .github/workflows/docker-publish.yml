@@ -1,13 +1,10 @@
 name: Publish Docker Images
 
 on:
-  push:
-    tags:
-      - 'v*'
-  workflow_dispatch:
+  workflow_call:
     inputs:
       tag:
-        description: 'Release tag to build and publish (e.g. v0.1.0)'
+        description: 'Release tag to build and publish (e.g. v0.4.0)'
         required: true
         type: string
       publish:
@@ -15,43 +12,98 @@ on:
         required: false
         default: false
         type: boolean
+    secrets:
+      DOCKERHUB_USERNAME:
+        required: false
+      DOCKERHUB_TOKEN:
+        required: false
 
 concurrency:
-  group: docker-publish-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+  group: docker-publish-${{ inputs.tag }}
   cancel-in-progress: false
 
 permissions:
   contents: read
   packages: write
   id-token: write
-  attestations: write
 
 jobs:
-  verify:
-    name: Strict Exact-Ref Verification
-    uses: ./.github/workflows/ci.yml
-    with:
-      ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
-    secrets: inherit
-
-  build-and-push:
-    name: Build, Sign & Publish Multi-Arch Image
-    needs: [verify]
+  build-dry-run:
+    name: Build Multi-Arch Image (Dry-Run)
+    if: ${{ !inputs.publish }}
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 30
+    permissions:
+      contents: read
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+          ref: ${{ inputs.tag }}
 
       - name: Resolve and Verify Checked-Out Commit
         id: commit
         env:
           INPUT_TAG: ${{ inputs.tag }}
         run: |
-          TAG="${GITHUB_REF_NAME}"
-          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then TAG="${INPUT_TAG}"; fi
+          TAG="${INPUT_TAG}"
+          COMMIT="$(git rev-parse HEAD)"
+          TAG_COMMIT="$(git rev-list -n 1 "${TAG}")"
+          if [ "${COMMIT}" != "${TAG_COMMIT}" ]; then
+            echo "::error::Checked-out commit ${COMMIT} does not match tag ${TAG} (${TAG_COMMIT})"
+            exit 1
+          fi
+          {
+            echo "tag=${TAG}"
+            echo "commit=${COMMIT}"
+            echo "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build Multi-Arch Container Image (Dry-Run)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: 'false'
+        with:
+          context: .
+          file: deployments/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: false
+          tags: ghcr.io/${{ github.repository }}:dry-run
+          build-args: |
+            VERSION=${{ steps.commit.outputs.tag }}
+            COMMIT=${{ steps.commit.outputs.commit }}
+            BUILD_DATE=${{ steps.commit.outputs.date }}
+          cache-from: type=gha,scope=release-docker
+          cache-to: type=gha,mode=max,scope=release-docker
+
+  build-and-push:
+    name: Build, Sign & Publish Multi-Arch Image
+    if: ${{ inputs.publish }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: release
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.tag }}
+
+      - name: Resolve and Verify Checked-Out Commit
+        id: commit
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          TAG="${INPUT_TAG}"
           COMMIT="$(git rev-parse HEAD)"
           TAG_COMMIT="$(git rev-list -n 1 "${TAG}")"
           if [ "${COMMIT}" != "${TAG_COMMIT}" ]; then
@@ -124,7 +176,7 @@ jobs:
           context: .
           file: deployments/Dockerfile
           platforms: linux/amd64,linux/arm64
-          push: ${{ github.event_name == 'push' || inputs.publish == true }}
+          push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           provenance: mode=max
@@ -133,14 +185,14 @@ jobs:
             VERSION=${{ steps.commit.outputs.tag }}
             COMMIT=${{ steps.commit.outputs.commit }}
             BUILD_DATE=${{ steps.commit.outputs.date }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=release-docker
+          cache-to: type=gha,mode=max,scope=release-docker
 
       - name: Install Cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
       - name: Sign Published Container Digest with Cosign (OIDC Keyless)
-        if: ${{ steps.build.outputs.digest != '' && (github.event_name == 'push' || inputs.publish == true) }}
+        if: ${{ steps.build.outputs.digest != '' }}
         env:
           TAGS: ${{ steps.meta.outputs.tags }}
           DIGEST: ${{ steps.build.outputs.digest }}
@@ -152,7 +204,7 @@ jobs:
           done
 
       - name: Sync Docker Hub README Description
-        if: ${{ (github.event_name == 'push' || inputs.publish == true) && steps.registries.outputs.dockerhub_enabled == 'true' }}
+        if: ${{ steps.registries.outputs.dockerhub_enabled == 'true' }}
         continue-on-error: true
         uses: peter-evans/dockerhub-description@1b9a80c056b620d92cedb9d9b5a223409c68ddfa # v5.0.0
         with:

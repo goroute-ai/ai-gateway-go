@@ -7,20 +7,21 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to package and publish (e.g. v0.1.0)'
+        description: 'Release tag to package and publish (e.g. v0.4.0)'
         required: true
         type: string
       publish:
-        description: 'Publish release assets, Helm chart, attestations and tap updates (leave false for a safe dry-run)'
+        description: 'Publish release assets, container images, Helm chart, attestations and tap updates (leave false for a safe dry-run)'
         required: false
         default: false
         type: boolean
 
+concurrency:
+  group: release-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
 permissions:
-  contents: write
-  packages: write
-  id-token: write
-  attestations: write
+  contents: read
 
 jobs:
   verify:
@@ -28,13 +29,18 @@ jobs:
     uses: ./.github/workflows/ci.yml
     with:
       ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
-    secrets: inherit
 
-  build-and-release:
-    name: Build, Verify & Publish Release Assets
+  build-assets:
+    name: Build & Package Release Assets
     needs: [verify]
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.commit.outputs.tag }}
+      clean_version: ${{ steps.rel.outputs.clean_version }}
+      commit: ${{ steps.commit.outputs.commit }}
     steps:
       - name: Determine release tag
         id: rel
@@ -46,8 +52,10 @@ jobs:
           else
             TAG="${GITHUB_REF_NAME}"
           fi
-          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "clean_version=${TAG#v}" >> "$GITHUB_OUTPUT"
+          {
+            echo "tag=${TAG}"
+            echo "clean_version=${TAG#v}"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -67,45 +75,16 @@ jobs:
             echo "::error::Checked-out commit ${COMMIT} does not match tag ${TAG} (${TAG_COMMIT})"
             exit 1
           fi
-          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "commit=${COMMIT}" >> "$GITHUB_OUTPUT"
+          {
+            echo "tag=${TAG}"
+            echo "commit=${COMMIT}"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: 'go.mod'
           cache: true
-
-      - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version-file: '.nvmrc'
-          cache: 'npm'
-          cache-dependency-path: 'web/package-lock.json'
-
-      - name: Verify Formatting, Vet, Specgen & Unit Tests
-        run: |
-          UNFORMATTED=$(gofmt -l .)
-          if [ -n "$UNFORMATTED" ]; then
-            echo "Unformatted files detected:"
-            echo "$UNFORMATTED"
-            exit 1
-          fi
-          go vet ./...
-          go generate ./internal/mcp/spec
-          go generate ./internal/openapi
-          git diff --exit-code -- internal/openapi/ internal/mcp/spec/ internal/ui/dist/
-          go test -race -count=1 ./internal/... ./pkg/... ./cmd/... ./tests/guardrails/...
-
-      - name: Verify Web UI Build, Budget & Embedded Dist Parity
-        run: |
-          cd web
-          npm ci
-          npx tsc --noEmit
-          npm run build
-          node scripts/check-budget.mjs
-          cd ..
-          diff -rq web/dist internal/ui/dist
 
       - name: Build Multi-Platform Binaries, Helm Chart, K8s Bundle & Checksums
         env:
@@ -130,11 +109,40 @@ jobs:
             echo "GoRoute AI Gateway ${TAG}" > release_notes.md
           fi
 
-      - name: Create or Update GitHub Release with Assets
+      - name: Upload Release Assets Artifact
         if: ${{ github.event_name == 'push' || inputs.publish == true }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-assets
+          path: |
+            dist/
+            release_notes.md
+          retention-days: 1
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish Release Assets, Helm Chart & Attestations
+    needs: [build-assets]
+    if: ${{ github.event_name == 'push' || inputs.publish == true }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download Release Assets Artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-assets
+          path: .
+
+      - name: Create or Update GitHub Release with Assets
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ steps.commit.outputs.tag }}
+          TAG: ${{ needs.build-assets.outputs.tag }}
         run: |
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release edit "$TAG" --title "GoRoute AI Gateway ${TAG}" --notes-file release_notes.md
@@ -145,7 +153,6 @@ jobs:
           rm -f release_notes.md
 
       - name: Publish Helm Chart to GHCR OCI Registry
-        if: ${{ github.event_name == 'push' || inputs.publish == true }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_ACTOR: ${{ github.actor }}
@@ -160,7 +167,6 @@ jobs:
           helm push "$CHART_TGZ" "oci://ghcr.io/${GH_ORG}/charts"
 
       - name: Generate Artifact Build Provenance Attestations
-        if: ${{ github.event_name == 'push' || inputs.publish == true }}
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
@@ -170,20 +176,19 @@ jobs:
             dist/checksums.txt
 
       - name: Warm Go Proxy and pkg.go.dev Index
-        if: ${{ github.event_name == 'push' || inputs.publish == true }}
         env:
-          TAG: ${{ steps.commit.outputs.tag }}
+          TAG: ${{ needs.build-assets.outputs.tag }}
         run: |
           curl -fsSL "https://proxy.golang.org/github.com/goroute-ai/ai-gateway-go/@v/${TAG}.info" >/dev/null || true
           curl -sS -X POST "https://pkg.go.dev/fetch/github.com/goroute-ai/ai-gateway-go/pkg/gateway@${TAG}" >/dev/null || true
           curl -sS -X POST "https://pkg.go.dev/fetch/github.com/goroute-ai/ai-gateway-go@${TAG}" >/dev/null || true
 
       - name: Update Homebrew Tap Formula
-        if: ${{ (github.event_name == 'push' || inputs.publish == true) && !contains(steps.commit.outputs.tag, '-') }}
+        if: ${{ !contains(needs.build-assets.outputs.tag, '-') }}
         env:
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-          TAG: ${{ steps.commit.outputs.tag }}
-          VER: ${{ steps.rel.outputs.clean_version }}
+          TAG: ${{ needs.build-assets.outputs.tag }}
+          VER: ${{ needs.build-assets.outputs.clean_version }}
           REPO: ${{ github.repository }}
         run: |
           if [ -z "$HOMEBREW_TAP_TOKEN" ]; then
@@ -240,3 +245,18 @@ jobs:
             git commit -m "chore: update ai-gateway to ${TAG}"
             git push origin HEAD
           fi
+
+  publish-image:
+    name: Build, Sign & Publish Container Images
+    needs: [verify]
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    uses: ./.github/workflows/docker-publish.yml
+    with:
+      tag: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+      publish: ${{ github.event_name == 'push' || inputs.publish == true }}
+    secrets:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
