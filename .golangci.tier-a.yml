@@ -110,6 +110,12 @@ linters:
           deny:
             - pkg: "github.com/go-chi/chi"
               desc: "internal/observability must not import go-chi/chi (use WithRoutePatternFunc)"
+        config-boundaries:
+          files:
+            - "**/internal/config/*.go"
+          deny:
+            - pkg: "github.com/jackc/pgx"
+              desc: "internal/config must not import jackc/pgx directly (use internal/storage.ValidatePostgresDSN)"
         server-boundaries:
           files:
             - "**/internal/server/*.go"

@@ -3,7 +3,6 @@ package storage
 import (
 	"context"
 	"crypto/sha256"
-	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -140,11 +139,6 @@ func configurePostgresPool(dsn string, opts PostgresPoolOptions) (*pgxpool.Confi
 }
 
 var errRDSIAMVerifiedTLS = errors.New("rds_iam: PostgreSQL requires certificate-verified TLS for every connection (use sslmode=verify-full or verify-ca)")
-
-func postgresTLSVerifiesCertificate(cfg *tls.Config) bool {
-	// pgx implements verify-ca with its own certificate chain verifier.
-	return cfg != nil && (!cfg.InsecureSkipVerify || cfg.VerifyPeerCertificate != nil)
-}
 
 // NewPostgresPool creates a configured pgxpool.Pool for PostgreSQL 16+ persistence.
 func NewPostgresPool(ctx context.Context, dsn string) (*pgxpool.Pool, error) {

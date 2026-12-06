@@ -57,10 +57,19 @@ func run() int {
 		return runHealthcheck()
 	}
 
+	const storageModePostgres = "postgres"
+
 	cfg, err := config.Load(*configPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[ai-gateway] failed to load config: %s\n", logger.SanitizeError(err))
 		return 1
+	}
+	if cfg.Storage.Mode == storageModePostgres {
+		requireVerifiedTLS := cfg.IsNonDevEnvironment() && !cfg.Storage.AllowInsecurePostgresTLS
+		if err := storage.ValidatePostgresDSN(cfg.Storage.PostgresDSN, requireVerifiedTLS); err != nil {
+			fmt.Fprintf(os.Stderr, "[ai-gateway] failed to validate postgres config: %s\n", logger.SanitizeError(err))
+			return 1
+		}
 	}
 	if *validateConfig {
 		return 0
@@ -90,13 +99,13 @@ func run() int {
 		if cfg.Storage.Mode == "memory" && cfg.Storage.AllowUnsafeMemoryInProduction {
 			l.Warn("Non-development gateway is using ephemeral memory storage")
 		}
-		if cfg.Storage.Mode == "postgres" && cfg.Storage.AllowInsecurePostgresTLS {
+		if cfg.Storage.Mode == storageModePostgres && cfg.Storage.AllowInsecurePostgresTLS {
 			l.Warn("Non-development PostgreSQL TLS verification requirement has been disabled")
 		}
 	}
 
 	if *migrateOnly {
-		if cfg.Storage.Mode != "postgres" {
+		if cfg.Storage.Mode != storageModePostgres {
 			logger.Error("Migration mode requires storage.mode=postgres")
 			return 1
 		}
@@ -110,7 +119,7 @@ func run() int {
 
 	var repo storage.Repository
 	switch cfg.Storage.Mode {
-	case "postgres":
+	case storageModePostgres:
 		pool, err := storage.NewPostgresPoolWithOptions(ctx, cfg.Storage.PostgresDSN, poolOptions)
 		if err != nil {
 			logger.Error("Failed to connect to PostgreSQL", slog.String("error", err.Error()))

@@ -669,6 +669,13 @@ func New(opts ...Option) (*Client, error) {
 		cleanupOnErr()
 		return nil, fmt.Errorf("validate embedded gateway configuration: %w", err)
 	}
+	if cfg.Storage.Mode == "postgres" {
+		requireVerifiedTLS := cfg.IsNonDevEnvironment() && !cfg.Storage.AllowInsecurePostgresTLS
+		if err := storage.ValidatePostgresDSN(cfg.Storage.PostgresDSN, requireVerifiedTLS); err != nil {
+			cleanupOnErr()
+			return nil, fmt.Errorf("validate embedded gateway postgres configuration: %w", err)
+		}
+	}
 
 	switch cfg.Storage.Mode {
 	case "postgres":

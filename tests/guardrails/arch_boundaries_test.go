@@ -146,6 +146,9 @@ func TestArchitecturalImportBoundaries(t *testing.T) {
 		"internal/observability": {
 			"github.com/go-chi/chi",
 		},
+		"internal/config": {
+			"github.com/jackc/pgx",
+		},
 		"internal/server": {
 			"github.com/jackc/pgx",
 		},
