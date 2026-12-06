@@ -282,25 +282,70 @@ func TestRouter_HotPathLatencyBudget(t *testing.T) {
 		t.Skip("skipping benchmark latency budget check in -short mode")
 	}
 
-	fastRes := testing.Benchmark(BenchmarkRouter_ResolveGroupAndSelect_FastPath)
+	ctx, orgID, ir, fp, lb, deployments, req := setupRouterBenchmarkFixture(t)
+
+	// Warm up caches and JIT/CPU frequency before timing the hot path.
+	for range 200 {
+		decision, err := ir.ResolveGroup(ctx, orgID, req)
+		if err != nil {
+			t.Fatalf("warmup ResolveGroup: %v", err)
+		}
+		eligible, err := fp.FilterEligibleDeployments(ctx, orgID, decision.TargetGroupAlias, req, deployments, 0)
+		if err != nil {
+			t.Fatalf("warmup FilterEligibleDeployments: %v", err)
+		}
+		tiers := partitionByPriority(eligible)
+		benchDecSink = decision
+		benchDepSink = lb.Select(decision.ModelGroup.RoutingStrategy, tiers[0])
+	}
+
+	const iterations = 5_000
 	const maxFastPathNsPerOp = 50_000 // 50 µs budget
-	t.Logf("ResolveGroupAndSelect_FastPath: %d ns/op, %d B/op, %d allocs/op",
-		fastRes.NsPerOp(), fastRes.AllocedBytesPerOp(), fastRes.AllocsPerOp())
-	if fastRes.NsPerOp() >= maxFastPathNsPerOp {
-		t.Fatalf("hot-path latency %d ns/op exceeded 50µs budget (%d ns/op)", fastRes.NsPerOp(), maxFastPathNsPerOp)
+	start := time.Now()
+	for range iterations {
+		decision, err := ir.ResolveGroup(ctx, orgID, req)
+		if err != nil {
+			t.Fatalf("ResolveGroup: %v", err)
+		}
+		eligible, err := fp.FilterEligibleDeployments(ctx, orgID, decision.TargetGroupAlias, req, deployments, 0)
+		if err != nil {
+			t.Fatalf("FilterEligibleDeployments: %v", err)
+		}
+		tiers := partitionByPriority(eligible)
+		benchDecSink = decision
+		benchDepSink = lb.Select(decision.ModelGroup.RoutingStrategy, tiers[0])
+	}
+	nsPerOp := time.Since(start).Nanoseconds() / iterations
+	t.Logf("ResolveGroupAndSelect_FastPath: %d ns/op (%d iterations)", nsPerOp, iterations)
+	if nsPerOp >= maxFastPathNsPerOp {
+		t.Fatalf("hot-path latency %d ns/op exceeded 50µs budget (%d ns/op)", nsPerOp, maxFastPathNsPerOp)
 	}
 
-	stage2Res := testing.Benchmark(BenchmarkRouter_Stage2FilterAndSelect_ZeroAlloc)
-	t.Logf("Stage2FilterAndSelect_ZeroAlloc: %d ns/op, %d B/op, %d allocs/op",
-		stage2Res.NsPerOp(), stage2Res.AllocedBytesPerOp(), stage2Res.AllocsPerOp())
-	if stage2Res.AllocsPerOp() != 0 {
-		t.Fatalf("expected 0 allocs/op on Stage 2 fast path, got %d", stage2Res.AllocsPerOp())
+	stage2Allocs := testing.AllocsPerRun(500, func() {
+		eligible, err := fp.FilterEligibleDeployments(ctx, orgID, "fast", req, deployments, 0)
+		if err != nil {
+			t.Fatalf("FilterEligibleDeployments: %v", err)
+		}
+		tiers := partitionByPriority(eligible)
+		benchDepSink = lb.Select(domain.StrategyWeightedShuffle, tiers[0])
+	})
+	t.Logf("Stage2FilterAndSelect_ZeroAlloc: %.2f allocs/op", stage2Allocs)
+	if stage2Allocs != 0 {
+		t.Fatalf("expected 0 allocs/op on Stage 2 fast path, got %.2f", stage2Allocs)
 	}
 
-	tierRes := testing.Benchmark(BenchmarkPriorityTiers_SingleTierFastPath)
-	t.Logf("PriorityTiers_SingleTierFastPath: %d ns/op, %d B/op, %d allocs/op",
-		tierRes.NsPerOp(), tierRes.AllocedBytesPerOp(), tierRes.AllocsPerOp())
-	if tierRes.AllocsPerOp() != 0 {
-		t.Fatalf("expected 0 allocs/op on single-tier priority fast path, got %d", tierRes.AllocsPerOp())
+	singleTierDeps := []*domain.Deployment{
+		{ID: "d1", Priority: 0, Status: domain.DeploymentStatusActive},
+		{ID: "d2", Priority: 0, Status: domain.DeploymentStatusActive},
+		{ID: "d3", Priority: 0, Status: domain.DeploymentStatusActive},
+		{ID: "d4", Priority: 0, Status: domain.DeploymentStatusActive},
+	}
+	tierAllocs := testing.AllocsPerRun(500, func() {
+		tiers := partitionByPriority(singleTierDeps)
+		benchIntSink = len(tiers[0])
+	})
+	t.Logf("PriorityTiers_SingleTierFastPath: %.2f allocs/op", tierAllocs)
+	if tierAllocs != 0 {
+		t.Fatalf("expected 0 allocs/op on single-tier priority fast path, got %.2f", tierAllocs)
 	}
 }
