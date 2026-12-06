@@ -199,7 +199,8 @@ jobs:
           SHA_DARWIN_AMD64=$(awk -v f="ai-gateway_${VER}_darwin_amd64.tar.gz" '$2 == f {print $1}' dist/checksums.txt)
           SHA_LINUX_ARM64=$(awk -v f="ai-gateway_${VER}_linux_arm64.tar.gz" '$2 == f {print $1}' dist/checksums.txt)
           SHA_LINUX_AMD64=$(awk -v f="ai-gateway_${VER}_linux_amd64.tar.gz" '$2 == f {print $1}' dist/checksums.txt)
-          git clone "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/goroute-ai/homebrew-tap.git" /tmp/homebrew-tap
+          AUTH=$(printf 'x-access-token:%s' "$HOMEBREW_TAP_TOKEN" | base64 | tr -d '\n')
+          git -c http.extraheader="AUTHORIZATION: basic ${AUTH}" clone https://github.com/goroute-ai/homebrew-tap.git /tmp/homebrew-tap
           mkdir -p /tmp/homebrew-tap/Formula
           cat > /tmp/homebrew-tap/Formula/ai-gateway.rb <<EOF
           class AiGateway < Formula
@@ -243,7 +244,7 @@ jobs:
           git add Formula/ai-gateway.rb
           if ! git diff --cached --quiet; then
             git commit -m "chore: update ai-gateway to ${TAG}"
-            git push origin HEAD
+            git -c http.extraheader="AUTHORIZATION: basic ${AUTH}" push origin HEAD
           fi
 
   publish-image:
