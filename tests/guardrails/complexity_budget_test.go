@@ -84,7 +84,6 @@ var legacyComplexityBaseline = map[string]int{
 	"internal/server/handlers_messages.go:(*GatewayServer).streamAnthropicMessages":           52,
 	"internal/server/handlers_realtime.go:(*GatewayServer).handleRealtimeWebSocket":           36,
 	"internal/storage/memory_spend_audit.go:(*MemoryRepository).RecordSpendBatch":             44,
-	"pkg/gateway/routing.go:populateChatResultFromHeaders":                                    41,
 }
 
 func TestCyclomaticComplexityBudgets(t *testing.T) {

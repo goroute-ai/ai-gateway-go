@@ -25,7 +25,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/coder/websocket"
 	"github.com/google/uuid"
 	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
@@ -34,6 +33,7 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/server"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 	"github.com/goroute-ai/ai-gateway-go/migrations"
+	"github.com/goroute-ai/ai-gateway-go/pkg/gateway/client"
 	"gopkg.in/yaml.v3"
 )
 
@@ -65,37 +65,10 @@ type ModelEntry struct {
 	SimulateStatus         int // Optional fault-injection HTTP status (e.g. 503) for local failover/circuit-breaker testing
 }
 
-// ChatResult wraps the OpenAI-compatible response together with unpacked gateway telemetry headers
-// and a top-level `.Content` field for 1-line developer ergonomics.
-type ChatResult struct {
-	Content           string       `json:"content"`
-	ReasoningContent  string       `json:"reasoning_content,omitempty"`
-	Provider          string       `json:"provider"`
-	Model             string       `json:"model"`
-	WinningDeployment string       `json:"winning_deployment,omitempty"`
-	RequestID         string       `json:"request_id"`
-	CostMicros        int64        `json:"cost_micros"`
-	RoutingMicros     int64        `json:"routing_micros"`
-	RetryCount        int          `json:"retry_count,omitempty"`
-	DroppedParams     []string     `json:"dropped_params,omitempty"`
-	CacheStatus       string       `json:"cache_status,omitempty"`
-	CacheType         string       `json:"cache_type,omitempty"`
-	CacheSimilarity   float64      `json:"cache_similarity,omitempty"`
-	GuardrailAction   string       `json:"guardrail_action,omitempty"`
-	GuardrailRedacted bool         `json:"guardrail_redacted,omitempty"`
-	PricingStatus     string       `json:"pricing_status,omitempty"`
-	RouteReason       string       `json:"route_reason,omitempty"`
-	FallbackAttempted bool         `json:"fallback_attempted,omitempty"`
-	FallbackReason    string       `json:"fallback_reason,omitempty"`
-	TierStepdowns     int          `json:"tier_stepdowns,omitempty"`
-	StreamContinued   bool         `json:"stream_continued,omitempty"`
-	Usage             UsageInfo    `json:"usage"`
-	Raw               ChatResponse `json:"raw"`
-}
-
 // Client provides a unified developer SDK for interacting with the Enterprise AI Gateway
 // (either embedded in-process or connected to a remote gateway server).
 type Client struct {
+	remote           *client.Client
 	baseURL          string
 	apiKey           string
 	masterKey        string
@@ -112,12 +85,12 @@ type Client struct {
 
 // DefaultMaxResponseBytes is the default bound applied to ordinary JSON, error,
 // and control-plane response bodies read by the SDK (32 MiB).
-const DefaultMaxResponseBytes int64 = 32 << 20
+const DefaultMaxResponseBytes int64 = client.DefaultMaxResponseBytes
 
 // ErrResponseTooLarge indicates that an ordinary (non-streaming) SDK response
 // exceeded the configured bound. Callers should use a streaming file helper for
 // large content.
-var ErrResponseTooLarge = errors.New("gateway response exceeds maximum allowed size")
+var ErrResponseTooLarge = client.ErrResponseTooLarge
 
 // Option configures a Gateway Client or Embedded Router.
 type Option func(*clientConfig)
@@ -374,33 +347,52 @@ func New(opts ...Option) (*Client, error) {
 	if apiKey == "" {
 		apiKey = cfg.Auth.MasterAdminKey
 	}
+	rc := client.New(
+		ts.URL,
+		apiKey,
+		client.WithHTTPClient(cc.httpClient),
+		client.WithMasterKey(cfg.Auth.MasterAdminKey),
+		client.WithMaxResponseBytes(cc.maxResponseBytes),
+	)
 	return &Client{
-		baseURL:          ts.URL,
-		apiKey:           apiKey,
-		masterKey:        cfg.Auth.MasterAdminKey,
-		httpClient:       cc.httpClient,
+		remote:           rc,
+		baseURL:          rc.BaseURL(),
+		apiKey:           rc.APIKey(),
+		masterKey:        rc.AdminKey(),
+		httpClient:       rc.HTTPClient(),
 		embeddedGW:       gw,
 		embeddedTS:       ts,
 		repo:             repo,
 		redisFabric:      redisFabric,
 		mockServers:      mockServers,
 		closeFns:         closeFns,
-		maxResponseBytes: cc.maxResponseBytes,
+		maxResponseBytes: rc.MaxResponseBytes(),
 	}, nil
+}
+
+func wrapRemoteClient(rc *client.Client) *Client {
+	return &Client{
+		remote:           rc,
+		baseURL:          rc.BaseURL(),
+		apiKey:           rc.APIKey(),
+		masterKey:        rc.AdminKey(),
+		httpClient:       rc.HTTPClient(),
+		maxResponseBytes: rc.MaxResponseBytes(),
+	}
 }
 
 func newRemoteClient(cc *clientConfig, mode CustomAuthMode) (*Client, error) {
 	if err := validateRemoteClientOptions(cc, mode); err != nil {
 		return nil, err
 	}
-	client := NewClient(cc.remoteURL, cc.apiKey)
+	var opts []client.Option
 	if cc.httpClient != nil {
-		client.httpClient = cc.httpClient
+		opts = append(opts, client.WithHTTPClient(cc.httpClient))
 	}
 	if cc.maxResponseBytes > 0 {
-		client.maxResponseBytes = cc.maxResponseBytes
+		opts = append(opts, client.WithMaxResponseBytes(cc.maxResponseBytes))
 	}
-	return client, nil
+	return wrapRemoteClient(client.New(cc.remoteURL, cc.apiKey, opts...)), nil
 }
 
 func validateRemoteClientOptions(cc *clientConfig, mode CustomAuthMode) error {
@@ -933,24 +925,44 @@ func buildEmbeddedCustomAuthenticator(
 
 // NewClient creates a lightweight SDK client pointing to an already-running Gateway URL and Virtual API Key.
 func NewClient(baseURL, apiKey string) *Client {
-	cleanKey := strings.TrimSpace(apiKey)
-	return &Client{
-		baseURL:          strings.TrimRight(strings.TrimSpace(baseURL), "/"),
-		apiKey:           cleanKey,
-		masterKey:        cleanKey,
-		httpClient:       defaultSDKHTTPClient,
-		maxResponseBytes: DefaultMaxResponseBytes,
+	return wrapRemoteClient(client.New(baseURL, apiKey))
+}
+
+func (c *Client) remoteClient() *client.Client {
+	if c == nil {
+		return client.New("", "")
 	}
+	if c.remote != nil &&
+		c.remote.BaseURL() == c.baseURL &&
+		c.remote.APIKey() == c.apiKey &&
+		c.remote.AdminKey() == c.masterKey &&
+		c.remote.HTTPClient() == c.httpClient &&
+		c.remote.MaxResponseBytes() == c.responseLimit() {
+		return c.remote
+	}
+	rc := client.New(
+		c.baseURL,
+		c.apiKey,
+		client.WithHTTPClient(c.httpClient),
+		client.WithMasterKey(c.masterKey),
+		client.WithMaxResponseBytes(c.responseLimit()),
+	)
+	if c.borrowed && c.masterKey == "" {
+		rc = rc.WithKey(c.apiKey)
+	}
+	return rc
 }
 
 // WithKey returns a shallow copy of Client authenticated solely with the given Virtual API Key (`sk-gw-...`).
 // It intentionally clears any inherited master admin key so derived clients operate with least privilege.
 func (c *Client) WithKey(virtualKey string) *Client {
+	rc := c.remoteClient().WithKey(virtualKey)
 	return &Client{
-		baseURL:          c.baseURL,
-		apiKey:           strings.TrimSpace(virtualKey),
+		remote:           rc,
+		baseURL:          rc.BaseURL(),
+		apiKey:           rc.APIKey(),
 		masterKey:        "",
-		httpClient:       c.httpClient,
+		httpClient:       rc.HTTPClient(),
 		embeddedGW:       c.embeddedGW,
 		embeddedTS:       c.embeddedTS,
 		repo:             c.repo,
@@ -958,19 +970,20 @@ func (c *Client) WithKey(virtualKey string) *Client {
 		mockServers:      c.mockServers,
 		closeFns:         c.closeFns,
 		borrowed:         true,
-		maxResponseBytes: c.maxResponseBytes,
+		maxResponseBytes: rc.MaxResponseBytes(),
 	}
 }
 
 // WithAdminKey returns a shallow copy of Client explicitly authenticated with the provided admin credential
 // for both data-plane and control-plane requests. Callers should reserve this helper for privileged administrative flows.
 func (c *Client) WithAdminKey(adminKey string) *Client {
-	cleanKey := strings.TrimSpace(adminKey)
+	rc := c.remoteClient().WithAdminKey(adminKey)
 	return &Client{
-		baseURL:          c.baseURL,
-		apiKey:           cleanKey,
-		masterKey:        cleanKey,
-		httpClient:       c.httpClient,
+		remote:           rc,
+		baseURL:          rc.BaseURL(),
+		apiKey:           rc.APIKey(),
+		masterKey:        rc.AdminKey(),
+		httpClient:       rc.HTTPClient(),
 		embeddedGW:       c.embeddedGW,
 		embeddedTS:       c.embeddedTS,
 		repo:             c.repo,
@@ -978,7 +991,7 @@ func (c *Client) WithAdminKey(adminKey string) *Client {
 		mockServers:      c.mockServers,
 		closeFns:         c.closeFns,
 		borrowed:         true,
-		maxResponseBytes: c.maxResponseBytes,
+		maxResponseBytes: rc.MaxResponseBytes(),
 	}
 }
 
@@ -1037,17 +1050,7 @@ func (c *Client) responseLimit() int64 {
 }
 
 func readBoundedBody(body io.Reader, limit int64) ([]byte, error) {
-	if limit <= 0 {
-		limit = DefaultMaxResponseBytes
-	}
-	data, err := io.ReadAll(io.LimitReader(body, limit+1))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(data)) > limit {
-		return nil, fmt.Errorf("%w: response exceeds %d bytes; use a streaming file API for large content", ErrResponseTooLarge, limit)
-	}
-	return data, nil
+	return client.ReadBoundedBody(body, limit)
 }
 
 func (c *Client) readBoundedResponse(body io.Reader) ([]byte, error) {
@@ -1057,8 +1060,7 @@ func (c *Client) readBoundedResponse(body io.Reader) ([]byte, error) {
 // readErrorBody bounds error diagnostics so a malicious or broken upstream cannot
 // force the SDK to buffer an unbounded error payload.
 func readErrorBody(body io.Reader) []byte {
-	data, _ := io.ReadAll(io.LimitReader(body, 1<<20))
-	return data
+	return client.ReadErrorBody(body)
 }
 
 // SetKeyRotationSecretSink updates the embedded gateway's KeySecretSink at runtime (no-op on remote clients).
@@ -1074,56 +1076,30 @@ func (c *Client) BaseURL() string {
 	return c.baseURL
 }
 
-// RequestOption customizes a Chat, ChatWithMessages, or StreamChat request.
-type RequestOption func(*ChatRequest)
-
 // WithSystem prepends a system instruction message to the chat request.
 func WithSystem(systemPrompt string) RequestOption {
-	return func(r *ChatRequest) {
-		if strings.TrimSpace(systemPrompt) == "" {
-			return
-		}
-		msgs := make([]Message, 0, len(r.Messages)+1)
-		msgs = append(msgs, Message{Role: "system", Content: systemPrompt})
-		msgs = append(msgs, r.Messages...)
-		r.Messages = msgs
-	}
+	return client.WithSystem(systemPrompt)
 }
 
 // WithTemperature sets the sampling temperature (0.0 to 2.0).
 func WithTemperature(temp float64) RequestOption {
-	return func(r *ChatRequest) {
-		r.Temperature = &temp
-	}
+	return client.WithTemperature(temp)
 }
 
 // WithMaxTokens sets the maximum output tokens (`max_tokens`).
 func WithMaxTokens(maxTokens int) RequestOption {
-	return func(r *ChatRequest) {
-		r.MaxTokens = &maxTokens
-	}
+	return client.WithMaxTokens(maxTokens)
 }
 
 // WithReasoningEffort sets the reasoning effort ("none", "minimal", "low", "medium", "high", "xhigh", "max").
 func WithReasoningEffort(effort string) RequestOption {
-	return func(r *ChatRequest) {
-		r.ReasoningEffort = effort
-	}
+	return client.WithReasoningEffort(effort)
 }
 
 // WithExtraParams merges provider-specific extra parameters (such as "thinking_budget",
 // "top_k", or "seed") into the chat request's ExtraParams map.
 func WithExtraParams(params map[string]any) RequestOption {
-	cloned := maps.Clone(params)
-	return func(r *ChatRequest) {
-		if len(cloned) == 0 {
-			return
-		}
-		if r.ExtraParams == nil {
-			r.ExtraParams = make(map[string]any, len(cloned))
-		}
-		maps.Copy(r.ExtraParams, cloned)
-	}
+	return client.WithExtraParams(params)
 }
 
 // WithThinkingBudget sets ExtraParams["thinking_budget"] for models that support explicit
@@ -1131,332 +1107,29 @@ func WithExtraParams(params map[string]any) RequestOption {
 // Gemini 2.5 Pro clamps values below 128 to 128, Gemini 3.x/4.x thinkingLevel models ignore
 // thinking_budget, and non-thinking Gemini models omit thinkingConfig).
 func WithThinkingBudget(tokens int) RequestOption {
-	return func(r *ChatRequest) {
-		if tokens < 0 {
-			return
-		}
-		if r.ExtraParams == nil {
-			r.ExtraParams = make(map[string]any, 1)
-		}
-		r.ExtraParams["thinking_budget"] = tokens
-	}
-}
-
-func toDomainChatRequest(req ChatRequest) domain.CanonicalChatRequest {
-	cReq := domain.CanonicalChatRequest{
-		Model:             req.Model,
-		ToolChoice:        req.ToolChoice,
-		Temperature:       req.Temperature,
-		TopP:              req.TopP,
-		MaxTokens:         req.MaxTokens,
-		Stop:              slices.Clone(req.Stop),
-		Stream:            req.Stream,
-		ReasoningEffort:   req.ReasoningEffort,
-		User:              req.User,
-		Metadata:          maps.Clone(req.Metadata),
-		ExtraParams:       maps.Clone(req.ExtraParams),
-		Messages:          make([]domain.CanonicalMessage, 0, len(req.Messages)),
-		GoRouteExtensions: toDomainGoRouteExtensions(req.RoutingHints),
-	}
-	if req.ResponseFormat != nil {
-		cReq.ResponseFormat = &domain.ResponseFormat{
-			Type:       req.ResponseFormat.Type,
-			JSONSchema: maps.Clone(req.ResponseFormat.JSONSchema),
-		}
-	}
-	for _, t := range req.Tools {
-		cReq.Tools = append(cReq.Tools, domain.CanonicalTool{
-			Type: t.Type,
-			Function: domain.CanonicalFunction{
-				Name:        t.Function.Name,
-				Description: t.Function.Description,
-				Parameters:  maps.Clone(t.Function.Parameters),
-				Strict:      t.Function.Strict,
-			},
-		})
-	}
-	for _, m := range req.Messages {
-		cm := domain.CanonicalMessage{
-			Role:             m.Role,
-			Content:          m.Content,
-			ReasoningContent: m.ReasoningContent,
-			Name:             m.Name,
-			ToolCallID:       m.ToolCallID,
-		}
-		for _, tc := range m.ToolCalls {
-			cm.ToolCalls = append(cm.ToolCalls, domain.CanonicalToolCall{
-				ID:   tc.ID,
-				Type: tc.Type,
-				Function: domain.CanonicalFunctionCall{
-					Name:      tc.Function.Name,
-					Arguments: tc.Function.Arguments,
-				},
-			})
-		}
-		cReq.Messages = append(cReq.Messages, cm)
-	}
-	return cReq
-}
-
-func toUsageInfo(u domain.TokenUsage) UsageInfo {
-	return UsageInfo{
-		PromptTokens:        u.PromptTokens,
-		CompletionTokens:    u.CompletionTokens,
-		TotalTokens:         u.TotalTokens,
-		CachedPromptTokens:  u.CachedPromptTokens,
-		CacheCreationTokens: u.CacheCreationTokens,
-		ReasoningTokens:     u.ReasoningTokens,
-	}
-}
-
-func fromDomainChatResponse(raw domain.CanonicalChatResponse) ChatResponse {
-	out := ChatResponse{
-		ID:       raw.ID,
-		Object:   raw.Object,
-		Created:  raw.Created,
-		Model:    raw.Model,
-		Provider: string(raw.Provider),
-		Usage:    toUsageInfo(raw.Usage),
-		Metadata: maps.Clone(raw.Metadata),
-	}
-	if len(raw.Choices) > 0 {
-		out.Choices = make([]ChatChoice, 0, len(raw.Choices))
-		for _, ch := range raw.Choices {
-			msg := Message{
-				Role:             ch.Message.Role,
-				Content:          ch.Message.Content,
-				ReasoningContent: ch.Message.ReasoningContent,
-				Name:             ch.Message.Name,
-				ToolCallID:       ch.Message.ToolCallID,
-			}
-			for _, tc := range ch.Message.ToolCalls {
-				msg.ToolCalls = append(msg.ToolCalls, ToolCall{
-					ID:   tc.ID,
-					Type: tc.Type,
-					Function: FunctionCall{
-						Name:      tc.Function.Name,
-						Arguments: tc.Function.Arguments,
-					},
-				})
-			}
-			out.Choices = append(out.Choices, ChatChoice{
-				Index:        ch.Index,
-				Message:      msg,
-				FinishReason: ch.FinishReason,
-			})
-		}
-	}
-	return out
+	return client.WithThinkingBudget(tokens)
 }
 
 // Chat executes a 1-line chat completion request (supporting explicit models like "gpt-4o-mini",
 // logical aliases like "fast" or "reasoning", and smart routing "auto").
 func (c *Client) Chat(ctx context.Context, model, userPrompt string, opts ...RequestOption) (*ChatResult, error) {
-	req := ChatRequest{
-		Model: model,
-		Messages: []Message{
-			{Role: "user", Content: userPrompt},
-		},
-	}
-	return c.ChatWithMessages(ctx, req, opts...)
+	return c.remoteClient().Chat(ctx, model, userPrompt, opts...)
 }
 
 // ChatWithMessages sends a multi-turn, tool-enabled, or customized chat completion request.
 func (c *Client) ChatWithMessages(ctx context.Context, req ChatRequest, opts ...RequestOption) (*ChatResult, error) {
-	req.ExtraParams = maps.Clone(req.ExtraParams)
-	req.Metadata = maps.Clone(req.Metadata)
-	req.Messages = slices.Clone(req.Messages)
-	for _, opt := range opts {
-		if opt != nil {
-			opt(&req)
-		}
-	}
-	return c.chatCanonical(ctx, toDomainChatRequest(req))
-}
-
-func (c *Client) chatCanonical(ctx context.Context, req domain.CanonicalChatRequest) (*ChatResult, error) {
-	req.Stream = false
-	bodyBytes, err := json.Marshal(req)
-	if err != nil {
-		return nil, fmt.Errorf("marshal chat request: %w", err)
-	}
-
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/v1/chat/completions", bytes.NewReader(bodyBytes))
-	if err != nil {
-		return nil, err
-	}
-	httpReq.Header.Set("Authorization", "Bearer "+c.apiKey)
-	httpReq.Header.Set("Content-Type", "application/json")
-
-	resp, err := c.httpClient.Do(httpReq)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	respBody, err := c.readBoundedResponse(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("gateway error (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
-	}
-
-	var raw domain.CanonicalChatResponse
-	if err := json.Unmarshal(respBody, &raw); err != nil {
-		return nil, fmt.Errorf("decode chat response: %w", err)
-	}
-
-	pubRaw := fromDomainChatResponse(raw)
-	res := &ChatResult{
-		Provider: pubRaw.Provider,
-		Model:    pubRaw.Model,
-		Usage:    pubRaw.Usage,
-		Raw:      pubRaw,
-	}
-	if len(pubRaw.Choices) > 0 {
-		res.Content = pubRaw.Choices[0].Message.Content
-		res.ReasoningContent = pubRaw.Choices[0].Message.ReasoningContent
-	}
-	populateChatResultFromHeaders(res, resp.Header)
-	return res, nil
+	return c.remoteClient().ChatWithMessages(ctx, req, opts...)
 }
 
 // StreamChat executes a streaming SSE chat completion (`stream: true`), invoking `onDelta` for each text token
 // as it arrives and returning the aggregated `ChatResult`.
 func (c *Client) StreamChat(ctx context.Context, model, userPrompt string, onDelta func(delta string) error, opts ...RequestOption) (*ChatResult, error) {
-	pubReq := ChatRequest{
-		Model:  model,
-		Stream: true,
-		Messages: []Message{
-			{Role: "user", Content: userPrompt},
-		},
-	}
-	for _, opt := range opts {
-		if opt != nil {
-			opt(&pubReq)
-		}
-	}
-	req := toDomainChatRequest(pubReq)
-	req.Stream = true
-
-	bodyBytes, err := json.Marshal(req)
-	if err != nil {
-		return nil, err
-	}
-
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/v1/chat/completions", bytes.NewReader(bodyBytes))
-	if err != nil {
-		return nil, err
-	}
-	httpReq.Header.Set("Authorization", "Bearer "+c.apiKey)
-	httpReq.Header.Set("Content-Type", "application/json")
-
-	resp, err := c.httpClient.Do(httpReq)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode != http.StatusOK {
-		b := readErrorBody(resp.Body)
-		return nil, fmt.Errorf("gateway stream error (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(b)))
-	}
-
-	var fullText strings.Builder
-	var lastModel string
-	var usage UsageInfo
-
-	scanner := bufio.NewScanner(resp.Body)
-	scanner.Buffer(make([]byte, 64*1024), 2*1024*1024)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if !strings.HasPrefix(line, "data:") {
-			continue
-		}
-		payload := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-		if payload == "[DONE]" {
-			break
-		}
-		var frame struct {
-			domain.CanonicalStreamChunk
-			Error json.RawMessage `json:"error"`
-		}
-		if err := json.Unmarshal([]byte(payload), &frame); err != nil {
-			continue
-		}
-		if errCode, errMsg, hasErr := parseStreamSSEErrorFrame(frame.Error); hasErr {
-			partial := &ChatResult{
-				Content: fullText.String(),
-				Model:   lastModel,
-				Usage:   usage,
-			}
-			populateChatResultFromHeaders(partial, resp.Header)
-			return partial, fmt.Errorf("gateway stream error (%s): %s", errCode, errMsg)
-		}
-		chunk := frame.CanonicalStreamChunk
-		if chunk.Model != "" {
-			lastModel = chunk.Model
-		}
-		if chunk.Usage != nil {
-			usage = toUsageInfo(*chunk.Usage)
-		}
-		for _, ch := range chunk.Choices {
-			if ch.Delta.Content != "" {
-				fullText.WriteString(ch.Delta.Content)
-				if onDelta != nil {
-					if err := onDelta(ch.Delta.Content); err != nil {
-						return nil, err
-					}
-				}
-			}
-		}
-	}
-
-	res := &ChatResult{
-		Content: fullText.String(),
-		Model:   lastModel,
-		Usage:   usage,
-	}
-	populateChatResultFromHeaders(res, resp.Header)
-	return res, scanner.Err()
+	return c.remoteClient().StreamChat(ctx, model, userPrompt, onDelta, opts...)
 }
 
 // ListModels returns the IDs of all models visible to the caller's Virtual API Key via `GET /v1/models`.
 func (c *Client) ListModels(ctx context.Context) ([]string, error) {
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/v1/models", nil)
-	if err != nil {
-		return nil, err
-	}
-	httpReq.Header.Set("Authorization", "Bearer "+c.apiKey)
-
-	resp, err := c.httpClient.Do(httpReq)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	respBody, err := c.readBoundedResponse(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("list models error (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
-	}
-
-	var list struct {
-		Data []struct {
-			ID string `json:"id"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(respBody, &list); err != nil {
-		return nil, err
-	}
-	ids := make([]string, 0, len(list.Data))
-	for _, m := range list.Data {
-		ids = append(ids, m.ID)
-	}
-	return ids, nil
+	return c.remoteClient().ListModels(ctx)
 }
 
 // CreateVirtualKey issues a new scoped Virtual API Key (`sk-gw-...`) via `POST /admin/v1/keys`.
@@ -1573,101 +1246,17 @@ func (c *Client) RevokeVirtualKey(ctx context.Context, keyID string) error {
 // CallMCP sends a raw JSON-RPC 2.0 payload to an MCP endpoint:
 // pass route="" for Virtual Hub (/mcp), route="{serverSlug}" for scoped server, or route="toolsets/{toolsetSlug}".
 func (c *Client) CallMCP(ctx context.Context, route string, reqBody []byte, headers http.Header) (*MCPResponse, error) {
-	route = strings.TrimPrefix(route, "/mcp")
-	route = strings.TrimPrefix(route, "/")
-	targetURL := c.baseURL + "/mcp"
-	if route != "" {
-		targetURL += "/" + route
-	}
-
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(reqBody))
-	if err != nil {
-		return nil, err
-	}
-
-	token := c.apiKey
-	if token == "" && !c.borrowed {
-		token = c.masterKey
-	}
-	if token != "" {
-		httpReq.Header.Set("Authorization", "Bearer "+token)
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("Accept", "application/json")
-
-	for k, vals := range headers {
-		httpReq.Header.Del(k)
-		for _, v := range vals {
-			httpReq.Header.Add(k, v)
-		}
-	}
-
-	resp, err := c.httpClient.Do(httpReq)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	respBody, err := c.readBoundedResponse(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return nil, fmt.Errorf("mcp request error (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
-	}
-
-	var rpcResp MCPResponse
-	if err := json.Unmarshal(respBody, &rpcResp); err != nil {
-		return nil, fmt.Errorf("decode json-rpc response (HTTP %d): %w (body: %s)", resp.StatusCode, err, string(respBody))
-	}
-	return &rpcResp, nil
+	return c.remoteClient().CallMCP(ctx, route, reqBody, headers)
 }
 
 // ListMCPTools retrieves available tools from the Virtual Hub, scoped server, or curated toolset.
 func (c *Client) ListMCPTools(ctx context.Context, route string) ([]map[string]any, error) {
-	reqBody := []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
-	resp, err := c.CallMCP(ctx, route, reqBody, nil)
-	if err != nil {
-		return nil, err
-	}
-	if resp.Error != nil {
-		return nil, fmt.Errorf("mcp error (%d): %s", resp.Error.Code, resp.Error.Message)
-	}
-
-	resultMap, ok := resp.Result.(map[string]any)
-	if !ok {
-		return nil, fmt.Errorf("unexpected result format: %T", resp.Result)
-	}
-	rawTools, ok := resultMap["tools"].([]any)
-	if !ok {
-		return []map[string]any{}, nil
-	}
-
-	tools := make([]map[string]any, 0, len(rawTools))
-	for _, t := range rawTools {
-		if tm, ok := t.(map[string]any); ok {
-			tools = append(tools, tm)
-		}
-	}
-	return tools, nil
+	return c.remoteClient().ListMCPTools(ctx, route)
 }
 
 // CallMCPTool executes a tool on the target MCP endpoint.
 func (c *Client) CallMCPTool(ctx context.Context, route, name string, args map[string]any) (*MCPResponse, error) {
-	payload := map[string]any{
-		"jsonrpc": "2.0",
-		"id":      1,
-		"method":  "tools/call",
-		"params": map[string]any{
-			"name":      name,
-			"arguments": args,
-		},
-	}
-	reqBytes, err := json.Marshal(payload)
-	if err != nil {
-		return nil, err
-	}
-	return c.CallMCP(ctx, route, reqBytes, nil)
+	return c.remoteClient().CallMCPTool(ctx, route, name, args)
 }
 
 // SetA2AAgentKillSwitch toggles an emergency kill-switch for an A2A agent via admin API.
@@ -1903,31 +1492,6 @@ func initEmbeddedRedisFabric(sc config.StorageConfig) (*storage.RedisFabric, err
 	return storage.NewRedisFabricWithOptions(opts), nil
 }
 
-func parseStreamSSEErrorFrame(raw json.RawMessage) (code string, msg string, ok bool) {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-		return "", "", false
-	}
-	code = "stream_error"
-	msg = string(trimmed)
-	var errObj struct {
-		Message string `json:"message"`
-		Type    string `json:"type"`
-		Code    string `json:"code"`
-	}
-	if unmarshalErr := json.Unmarshal(trimmed, &errObj); unmarshalErr == nil && (errObj.Message != "" || errObj.Code != "" || errObj.Type != "") {
-		if errObj.Code != "" {
-			code = errObj.Code
-		} else if errObj.Type != "" {
-			code = errObj.Type
-		}
-		if errObj.Message != "" {
-			msg = errObj.Message
-		}
-	}
-	return code, msg, true
-}
-
 func extractLoopbackOrigin(rawURL string) (string, bool) {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil || u == nil {
@@ -1961,34 +1525,8 @@ func extractLoopbackOrigin(rawURL string) (string, bool) {
 	return scheme + "://" + net.JoinHostPort(host, port), true
 }
 
-func parseHeaderInt64(v string) int64 {
-	n, _ := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
-	return n
-}
-
 func (c *Client) doRawPost(ctx context.Context, path, contentType string, body io.Reader) ([]byte, error) {
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+path, body)
-	if err != nil {
-		return nil, err
-	}
-	httpReq.Header.Set("Authorization", "Bearer "+c.apiKey)
-	if contentType != "" {
-		httpReq.Header.Set("Content-Type", contentType)
-	}
-	resp, err := c.httpClient.Do(httpReq)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	respBody, err := c.readBoundedResponse(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("gateway error (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
-	}
-	return respBody, nil
+	return c.remoteClient().DoRawPost(ctx, path, contentType, body)
 }
 
 func doJSONPost[Req any, Resp any](c *Client, ctx context.Context, path string, req Req) (*Resp, error) {
@@ -2143,73 +1681,6 @@ func (a *completionStreamAccumulator) finish(defaultModel string) *CompletionRes
 	}
 }
 
-func (c *Client) streamResponsesSSE(ctx context.Context, bodyBytes []byte, onDelta func(delta string) error) (json.RawMessage, string, error) {
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/v1/responses", bytes.NewReader(bodyBytes))
-	if err != nil {
-		return nil, "", err
-	}
-	httpReq.Header.Set("Authorization", "Bearer "+c.apiKey)
-	httpReq.Header.Set("Content-Type", "application/json")
-
-	resp, err := c.httpClient.Do(httpReq)
-	if err != nil {
-		return nil, "", err
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode != http.StatusOK {
-		b := readErrorBody(resp.Body)
-		return nil, "", fmt.Errorf("gateway stream error (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(b)))
-	}
-
-	var fullText strings.Builder
-	var rawFinal json.RawMessage
-
-	scanner := bufio.NewScanner(resp.Body)
-	scanner.Buffer(make([]byte, 64*1024), 2*1024*1024)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if !strings.HasPrefix(line, "data:") {
-			continue
-		}
-		payload := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-		if payload == "[DONE]" {
-			break
-		}
-		var ev struct {
-			Type     string          `json:"type"`
-			Delta    string          `json:"delta"`
-			Response json.RawMessage `json:"response"`
-			Error    *struct {
-				Message string `json:"message"`
-				Type    string `json:"type"`
-				Code    string `json:"code"`
-			} `json:"error"`
-		}
-		if err := json.Unmarshal([]byte(payload), &ev); err != nil {
-			continue
-		}
-		if ev.Error != nil && ev.Error.Message != "" {
-			return nil, "", fmt.Errorf("gateway stream error (%s): %s", ev.Error.Code, ev.Error.Message)
-		}
-		if ev.Delta != "" {
-			fullText.WriteString(ev.Delta)
-			if onDelta != nil {
-				if err := onDelta(ev.Delta); err != nil {
-					return nil, "", err
-				}
-			}
-		}
-		if len(ev.Response) > 0 && string(ev.Response) != "null" {
-			rawFinal = ev.Response
-		}
-	}
-	if err := scanner.Err(); err != nil {
-		return nil, "", err
-	}
-	return rawFinal, fullText.String(), nil
-}
-
 // Messages executes a non-streaming Anthropic Messages API call via `POST /v1/messages`.
 func (c *Client) Messages(ctx context.Context, req map[string]any) (map[string]any, error) {
 	payload := make(map[string]any, len(req)+1)
@@ -2327,17 +1798,6 @@ func (c *Client) StreamMessages(ctx context.Context, req map[string]any, onDelta
 	return result, nil
 }
 
-// AudioTranscriptionRequest configures a multipart audio transcription or translation request.
-type AudioTranscriptionRequest struct {
-	Model          string
-	FileName       string
-	Audio          io.Reader
-	Language       string
-	Prompt         string
-	ResponseFormat string
-	IsTranslation  bool
-}
-
 // multipartFilePart describes one file section of a streaming multipart body.
 type multipartFilePart struct {
 	field  string
@@ -2407,86 +1867,12 @@ func (c *Client) streamMultipart(ctx context.Context, fields [][2]string, files 
 	return pr, contentType
 }
 
-func (c *Client) postAudioTranscription(ctx context.Context, req AudioTranscriptionRequest) ([]byte, string, error) {
-	if req.Audio == nil {
-		return nil, "", fmt.Errorf("audio reader is required")
-	}
-	fileName := strings.TrimSpace(req.FileName)
-	if fileName == "" {
-		fileName = "audio.wav"
-	}
-
-	fields := [][2]string{{"model", req.Model}}
-	if req.Language != "" {
-		fields = append(fields, [2]string{"language", req.Language})
-	}
-	if req.Prompt != "" {
-		fields = append(fields, [2]string{"prompt", req.Prompt})
-	}
-	if req.ResponseFormat != "" {
-		fields = append(fields, [2]string{"response_format", req.ResponseFormat})
-	}
-	body, contentType := c.streamMultipart(ctx, fields, []multipartFilePart{{field: "file", name: fileName, reader: req.Audio}})
-	defer func() { _ = body.Close() }()
-
-	path := "/v1/audio/transcriptions"
-	if req.IsTranslation {
-		path = "/v1/audio/translations"
-	}
-	raw, err := c.doRawPost(ctx, path, contentType, body)
-	if err != nil {
-		return nil, path, err
-	}
-	return raw, path, nil
-}
-
 func (c *Client) doRequest(ctx context.Context, method, path, authToken, contentType string, body io.Reader) ([]byte, error) {
-	httpReq, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, body)
-	if err != nil {
-		return nil, err
-	}
-	if authToken != "" {
-		httpReq.Header.Set("Authorization", "Bearer "+authToken)
-	}
-	if contentType != "" {
-		httpReq.Header.Set("Content-Type", contentType)
-	}
-	resp, err := c.httpClient.Do(httpReq)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	respBody, err := c.readBoundedResponse(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("gateway error (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
-	}
-	return respBody, nil
+	return c.remoteClient().DoRequest(ctx, method, path, authToken, contentType, body)
 }
 
 func doJSON[Resp any](c *Client, ctx context.Context, method, path, authToken string, reqBody any) (*Resp, error) {
-	var bodyReader io.Reader
-	var contentType string
-	if reqBody != nil {
-		bodyBytes, err := json.Marshal(reqBody)
-		if err != nil {
-			return nil, fmt.Errorf("marshal request for %s: %w", path, err)
-		}
-		bodyReader = bytes.NewReader(bodyBytes)
-		contentType = "application/json"
-	}
-	raw, err := c.doRequest(ctx, method, path, authToken, contentType, bodyReader)
-	if err != nil {
-		return nil, err
-	}
-	var out Resp
-	if err := json.Unmarshal(raw, &out); err != nil {
-		return nil, fmt.Errorf("decode response from %s: %w", path, err)
-	}
-	return &out, nil
+	return client.DoJSON[Resp](ctx, c.remoteClient(), method, path, authToken, reqBody)
 }
 
 // UploadFile uploads a multipart file via `POST /v1/files`, streaming the content
@@ -2813,204 +2199,53 @@ func (c *Client) GetConfig(ctx context.Context) (map[string]any, error) {
 	return *res, nil
 }
 
-// RealtimeSession wraps a live `/v1/realtime` WebSocket connection.
-type RealtimeSession struct {
-	conn *websocket.Conn
-}
-
 // ConnectRealtime opens a bidirectional WebSocket session to `/v1/realtime`.
 func (c *Client) ConnectRealtime(ctx context.Context, model string) (*RealtimeSession, error) {
-	return c.ConnectRealtimeWithHints(ctx, model, nil)
+	return c.remoteClient().ConnectRealtime(ctx, model)
 }
 
 // ConnectRealtimeWithHints opens a bidirectional WebSocket session to `/v1/realtime`
 // with initial upgrade-time routing hints attached via `X-Gateway-*` headers.
 func (c *Client) ConnectRealtimeWithHints(ctx context.Context, model string, hints *RoutingHints) (*RealtimeSession, error) {
-	wsURL := c.baseURL
-	switch {
-	case strings.HasPrefix(wsURL, "https://"):
-		wsURL = "wss://" + strings.TrimPrefix(wsURL, "https://")
-	case strings.HasPrefix(wsURL, "http://"):
-		wsURL = "ws://" + strings.TrimPrefix(wsURL, "http://")
-	default:
-		return nil, fmt.Errorf("invalid gateway base URL for websocket dial: %q", c.baseURL)
-	}
-	endpoint := wsURL + "/v1/realtime"
-	if strings.TrimSpace(model) != "" {
-		endpoint += "?model=" + url.QueryEscape(model)
-	}
-
-	headers := http.Header{}
-	if c.apiKey != "" {
-		headers.Set("Authorization", "Bearer "+c.apiKey)
-	}
-	applyRoutingHintsHeaders(headers, hints)
-
-	conn, resp, err := websocket.Dial(ctx, endpoint, &websocket.DialOptions{
-		HTTPClient:   c.httpClient,
-		HTTPHeader:   headers,
-		Subprotocols: []string{"realtime"},
-	})
-	if resp != nil && resp.Body != nil {
-		defer func() { _ = resp.Body.Close() }()
-	}
-	if err != nil {
-		return nil, fmt.Errorf("dial realtime websocket: %w", err)
-	}
-	return &RealtimeSession{conn: conn}, nil
-}
-
-func applyRoutingHintsHeaders(headers http.Header, hints *RoutingHints) {
-	if headers == nil || hints == nil {
-		return
-	}
-	if v := strings.TrimSpace(hints.AllowedRegion); v != "" {
-		headers.Set("X-Gateway-Allowed-Region", v)
-	}
-	if len(hints.Tags) > 0 {
-		headers.Set("X-Gateway-Tags", strings.Join(hints.Tags, ","))
-	}
-	if v := strings.TrimSpace(hints.SessionID); v != "" {
-		headers.Set("X-Gateway-Session-Id", v)
-	}
-	if v := strings.TrimSpace(hints.PreferredDeploymentID); v != "" {
-		headers.Set("X-Gateway-Preferred-Deployment-Id", v)
-	}
-	if hints.Priority != 0 {
-		headers.Set("X-Gateway-Priority", strconv.Itoa(hints.Priority))
-	}
-	if hints.HedgeAfterMs > 0 {
-		headers.Set("X-Gateway-Hedge-After-Ms", strconv.Itoa(hints.HedgeAfterMs))
-	}
-	if v := strings.TrimSpace(hints.RoutingStrategy); v != "" {
-		headers.Set("X-Gateway-Routing-Strategy", v)
-	}
-	if hints.DropUnsupportedParams != nil {
-		headers.Set("X-Gateway-Drop-Params", strconv.FormatBool(*hints.DropUnsupportedParams))
-	}
-}
-
-// SendEvent sends a JSON RealtimeEvent over the open WebSocket session.
-func (s *RealtimeSession) SendEvent(ctx context.Context, ev RealtimeEvent) error {
-	if s == nil || s.conn == nil {
-		return fmt.Errorf("realtime session is closed")
-	}
-	payload, err := json.Marshal(ev)
-	if err != nil {
-		return fmt.Errorf("marshal realtime event: %w", err)
-	}
-	return s.conn.Write(ctx, websocket.MessageText, payload)
-}
-
-// ReadEvent reads the next JSON RealtimeEvent frame from the WebSocket session.
-func (s *RealtimeSession) ReadEvent(ctx context.Context) (*RealtimeEvent, error) {
-	if s == nil || s.conn == nil {
-		return nil, fmt.Errorf("realtime session is closed")
-	}
-	for {
-		msgType, data, err := s.conn.Read(ctx)
-		if err != nil {
-			return nil, err
-		}
-		if msgType != websocket.MessageText {
-			continue
-		}
-		var ev RealtimeEvent
-		if err := json.Unmarshal(data, &ev); err != nil {
-			return nil, fmt.Errorf("decode realtime event: %w", err)
-		}
-		return &ev, nil
-	}
-}
-
-// Close terminates the Realtime WebSocket session gracefully.
-func (s *RealtimeSession) Close() error {
-	if s == nil || s.conn == nil {
-		return nil
-	}
-	return s.conn.Close(websocket.StatusNormalClosure, "client closed")
+	return c.remoteClient().ConnectRealtimeWithHints(ctx, model, hints)
 }
 
 // CreateEmbedding generates vector embeddings via `POST /v1/embeddings` using pure SDK types.
 func (c *Client) CreateEmbedding(ctx context.Context, req EmbeddingRequest) (*EmbeddingResponse, error) {
-	return doJSON[EmbeddingResponse](c, ctx, http.MethodPost, "/v1/embeddings", c.apiKey, req)
+	return c.remoteClient().CreateEmbedding(ctx, req)
 }
 
 // CreateModeration classifies content safety via `POST /v1/moderations` using pure SDK types.
 func (c *Client) CreateModeration(ctx context.Context, req ModerationRequest) (*ModerationResponse, error) {
-	return doJSON[ModerationResponse](c, ctx, http.MethodPost, "/v1/moderations", c.apiKey, req)
+	return c.remoteClient().CreateModeration(ctx, req)
 }
 
 // CreateResponse executes a non-streaming OpenAI Responses API call via `POST /v1/responses` using pure SDK types.
 func (c *Client) CreateResponse(ctx context.Context, req ResponseRequest) (*ResponseOutput, error) {
-	req.Stream = false
-	return doJSON[ResponseOutput](c, ctx, http.MethodPost, "/v1/responses", c.apiKey, req)
+	return c.remoteClient().CreateResponse(ctx, req)
 }
 
 // StreamResponse executes a streaming OpenAI Responses API call via `POST /v1/responses` (`stream: true`) using pure SDK types.
 func (c *Client) StreamResponse(ctx context.Context, req ResponseRequest, onDelta func(delta string) error) (*ResponseOutput, error) {
-	req.Stream = true
-	bodyBytes, err := json.Marshal(req)
-	if err != nil {
-		return nil, fmt.Errorf("marshal response stream request: %w", err)
-	}
-	rawFinal, fullText, err := c.streamResponsesSSE(ctx, bodyBytes, onDelta)
-	if err != nil {
-		return nil, err
-	}
-	finalResp := &ResponseOutput{
-		Object: "response",
-		Status: "completed",
-		Model:  req.Model,
-	}
-	if len(rawFinal) > 0 {
-		if err := json.Unmarshal(rawFinal, finalResp); err != nil {
-			return nil, fmt.Errorf("decode final response payload: %w", err)
-		}
-	}
-	if len(finalResp.Output) == 0 && fullText != "" {
-		finalResp.Output = []ResponseOutputItem{
-			{
-				Type:   "message",
-				Status: "completed",
-				Role:   "assistant",
-				Content: []ResponseContentPart{
-					{Type: "output_text", Text: fullText},
-				},
-			},
-		}
-	}
-	return finalResp, nil
+	return c.remoteClient().StreamResponse(ctx, req, onDelta)
 }
 
 // CreateImage generates images via `POST /v1/images/generations` using pure SDK types.
 func (c *Client) CreateImage(ctx context.Context, req ImageGenerationRequest) (*ImageResponse, error) {
-	return doJSON[ImageResponse](c, ctx, http.MethodPost, "/v1/images/generations", c.apiKey, req)
+	return c.remoteClient().CreateImage(ctx, req)
 }
 
 // CreateSpeech synthesizes spoken audio bytes via `POST /v1/audio/speech` using pure SDK types.
 func (c *Client) CreateSpeech(ctx context.Context, req SpeechRequest) ([]byte, error) {
-	bodyBytes, err := json.Marshal(req)
-	if err != nil {
-		return nil, fmt.Errorf("marshal speech request: %w", err)
-	}
-	return c.doRawPost(ctx, "/v1/audio/speech", "application/json", bytes.NewReader(bodyBytes))
+	return c.remoteClient().CreateSpeech(ctx, req)
 }
 
 // TranscribeAudio transcribes (or translates) audio via `POST /v1/audio/transcriptions` or `/v1/audio/translations` using pure SDK types.
 func (c *Client) TranscribeAudio(ctx context.Context, req AudioTranscriptionRequest) (*AudioTranscriptionResult, error) {
-	raw, path, err := c.postAudioTranscription(ctx, req)
-	if err != nil {
-		return nil, err
-	}
-	var out AudioTranscriptionResult
-	if err := json.Unmarshal(raw, &out); err != nil {
-		return nil, fmt.Errorf("decode audio response from %s: %w", path, err)
-	}
-	return &out, nil
+	return c.remoteClient().TranscribeAudio(ctx, req)
 }
 
 // GetSpendSummary retrieves the FinOps ledger summary via `GET /admin/v1/spend/summary` using pure SDK types.
 func (c *Client) GetSpendSummary(ctx context.Context) (*SpendSummaryResponse, error) {
-	return doJSON[SpendSummaryResponse](c, ctx, http.MethodGet, "/admin/v1/spend/summary", c.adminKey(), nil)
+	return c.remoteClient().GetSpendSummary(ctx)
 }
