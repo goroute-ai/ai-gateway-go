@@ -126,6 +126,7 @@ var (
 
 	// Backend-specific interfaces (intentionally single-backend).
 	_ RoutingRevisionProvider             = (*MemoryRepository)(nil)
+	_ GlobalCatalogueSeeder               = (*PostgresRepository)(nil)
 	_ PostgresLookupMetrics               = (*PostgresRepository)(nil)
 	_ SpendOutboxCapacityReconciler       = (*PostgresRepository)(nil)
 	_ SpendOutboxPoisonObserverRepository = (*PostgresRepository)(nil)

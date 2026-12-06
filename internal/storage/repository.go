@@ -647,6 +647,12 @@ type RoutingRevisionProvider interface {
 	RoutingRevision() uint64
 }
 
+// GlobalCatalogueSeeder is optionally implemented by persistent repositories
+// to batch-seed default GlobalModel catalogue entries during server bootstrap.
+type GlobalCatalogueSeeder interface {
+	SeedGlobalCatalogue(ctx context.Context, models []*domain.GlobalModel) error
+}
+
 // MCPRuntimeSettingsRepository is optionally implemented by repositories that persist
 // the active gateway-wide MCP API specification selected via Control Plane / Web UI.
 type MCPRuntimeSettingsRepository interface {

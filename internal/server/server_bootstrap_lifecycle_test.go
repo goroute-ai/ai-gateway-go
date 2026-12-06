@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync/atomic"
 	"testing"
@@ -147,5 +148,52 @@ func TestServerBootstrap_IgnoresConcurrentDefaultVirtualKeyConflict(t *testing.T
 
 	if err := gw.Bootstrap(t.Context()); err != nil {
 		t.Fatalf("expected Bootstrap to ignore storage.ErrConflict on concurrent vk_default creation, got %v", err)
+	}
+}
+
+type catalogueSeedingRepo struct {
+	*storage.MemoryRepository
+	seedCalls atomic.Int64
+	seededCnt atomic.Int64
+	seedErr   error
+}
+
+func (r *catalogueSeedingRepo) SeedGlobalCatalogue(_ context.Context, models []*domain.GlobalModel) error {
+	r.seedCalls.Add(1)
+	r.seededCnt.Store(int64(len(models)))
+	return r.seedErr
+}
+
+func TestServerBootstrap_SeedsGlobalCatalogueAndPropagatesError(t *testing.T) {
+	cfg := defaultTestConfig()
+	cfg.Server.Environment = "test"
+
+	repo := &catalogueSeedingRepo{MemoryRepository: storage.NewMemoryRepository()}
+	gw, err := New(cfg, repo, nil, nil)
+	if err != nil {
+		t.Fatalf("server.New: %v", err)
+	}
+	t.Cleanup(func() { _ = gw.Shutdown(t.Context()) })
+
+	if repo.seedCalls.Load() != 0 {
+		t.Fatalf("expected 0 SeedGlobalCatalogue calls during server.New, got %d", repo.seedCalls.Load())
+	}
+	if err := gw.Bootstrap(t.Context()); err != nil {
+		t.Fatalf("Bootstrap: %v", err)
+	}
+	if repo.seedCalls.Load() != 1 || repo.seededCnt.Load() == 0 {
+		t.Fatalf("expected 1 SeedGlobalCatalogue call with default models, got calls=%d count=%d", repo.seedCalls.Load(), repo.seededCnt.Load())
+	}
+
+	injected := errors.New("catalogue batch failed")
+	failRepo := &catalogueSeedingRepo{MemoryRepository: storage.NewMemoryRepository(), seedErr: injected}
+	failGW, err := New(cfg, failRepo, nil, nil)
+	if err != nil {
+		t.Fatalf("server.New (fail): %v", err)
+	}
+	t.Cleanup(func() { _ = failGW.Shutdown(t.Context()) })
+
+	if err := failGW.Bootstrap(t.Context()); !errors.Is(err, injected) {
+		t.Fatalf("expected Bootstrap to propagate SeedGlobalCatalogue error, got %v", err)
 	}
 }

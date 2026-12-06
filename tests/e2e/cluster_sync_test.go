@@ -52,6 +52,10 @@ func setupDualNodeCluster(t *testing.T) (*httptest.Server, *httptest.Server, *se
 		pool.Close()
 		t.Fatalf("new postgres repo: %v", err)
 	}
+	if err := pgRepo.SeedGlobalCatalogue(ctx, storage.DefaultGlobalCatalogueModels()); err != nil {
+		pool.Close()
+		t.Fatalf("seed global catalogue: %v", err)
+	}
 
 	// 2. Shared Redis Fabric
 	redisFabric := storage.NewRedisFabric(redisAddr, "", 0)

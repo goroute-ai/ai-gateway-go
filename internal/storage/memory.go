@@ -198,7 +198,9 @@ func (r *MemoryRepository) Ping(ctx context.Context) error {
 	return nil
 }
 
-func (r *MemoryRepository) seedDefaultGlobalCatalogue() {
+// DefaultGlobalCatalogueModels returns the built-in default Global Model
+// Catalogue entries seeded into new repositories during bootstrap.
+func DefaultGlobalCatalogueModels() []*domain.GlobalModel {
 	now := time.Now().UTC()
 	defaults := []*domain.GlobalModel{
 		{
@@ -283,6 +285,23 @@ func (r *MemoryRepository) seedDefaultGlobalCatalogue() {
 			InputCostMicrosPer1M: 0, OutputCostMicrosPer1M: 0,
 			LifecycleStatus: domain.ModelStatusActive, DiscoveredAt: now, UpdatedAt: now,
 		},
+	}
+	defaults = append(defaults, defaultGeminiCatalogueModels(now)...)
+
+	for _, m := range defaults {
+		m.SupportsInference = true
+		if m.PricingVersion <= 0 {
+			m.PricingVersion = 1
+		}
+		m.PricingStatus = domain.PricingStatusVerified
+		m.PricingProvenanceSource = "official-vendor-pricing-2025"
+		m.PricingEffectiveDate = "2025-05-01"
+	}
+	return defaults
+}
+
+func defaultGeminiCatalogueModels(now time.Time) []*domain.GlobalModel {
+	return []*domain.GlobalModel{
 		{
 			ID: "gemini/gemini-2.5-flash", Provider: domain.ProviderGemini, ModelName: "gemini-2.5-flash", DisplayName: "Google Gemini 2.5 Flash",
 			MaxInputTokens: 1048576, MaxOutputTokens: 65536, SupportsStreaming: true, SupportsTools: true, SupportsVision: true, SupportsReasoning: true,
@@ -343,15 +362,11 @@ func (r *MemoryRepository) seedDefaultGlobalCatalogue() {
 			LifecycleStatus: domain.ModelStatusActive, DiscoveredAt: now, UpdatedAt: now,
 		},
 	}
+}
 
-	for _, m := range defaults {
-		m.SupportsInference = true
-		if m.PricingVersion <= 0 {
-			m.PricingVersion = 1
-		}
-		m.PricingStatus = domain.PricingStatusVerified
-		m.PricingProvenanceSource = "official-vendor-pricing-2025"
-		m.PricingEffectiveDate = "2025-05-01"
+func (r *MemoryRepository) seedDefaultGlobalCatalogue() {
+	now := time.Now().UTC()
+	for _, m := range DefaultGlobalCatalogueModels() {
 		r.globalModels[m.ID] = m
 		r.addGlobalModelNameIndex(m)
 		r.pricingHistory[m.ID] = []*domain.ModelPricingHistory{

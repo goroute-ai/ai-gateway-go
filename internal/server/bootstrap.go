@@ -27,6 +27,12 @@ func (s *GatewayServer) bootstrap(ctx context.Context) error {
 		return nil
 	}
 
+	if seeder, ok := s.repo.(storage.GlobalCatalogueSeeder); ok {
+		if err := seeder.SeedGlobalCatalogue(ctx, storage.DefaultGlobalCatalogueModels()); err != nil {
+			return fmt.Errorf("bootstrap: seed global model catalogue: %w", err)
+		}
+	}
+
 	entries := make([]config.ModelListEntry, 0, len(s.cfg.ModelList))
 	for _, e := range s.cfg.ModelList {
 		if strings.TrimSpace(e.ModelName) == "" || strings.TrimSpace(e.ModelParams.Model) == "" {

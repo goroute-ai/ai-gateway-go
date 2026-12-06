@@ -374,11 +374,9 @@ func RunMigrationsDirOrFSWithOptions(ctx context.Context, pool *pgxpool.Pool, di
 	return RunMigrationsFSWithOptions(ctx, pool, fallback, options)
 }
 
-// PostgresRepository implements Repository backed by PostgreSQL 16+ with a synchronized write-through
-// in-memory projection for ultra-fast relational joins on deployments and global models.
+// PostgresRepository implements Repository backed directly by PostgreSQL 16+.
 type PostgresRepository struct {
 	pool                     *pgxpool.Pool
-	mem                      *MemoryRepository
 	auditObserverMu          sync.RWMutex
 	auditObserver            func(*domain.AuditLog) error
 	auditSIEMConfigureMu     sync.RWMutex
@@ -483,20 +481,17 @@ func (p *PostgresRepository) LookupQueryStats() (uint64, uint64, uint64, uint64)
 	return p.subscriptionQueries.Load(), p.emptySubscriptionQueries.Load(), p.guardrailQueries.Load(), p.missingGuardrailQueries.Load()
 }
 
-// NewPostgresRepository wraps a pgxpool.Pool with Repository persistence and
-// seeds the embedded global model catalog.
-func NewPostgresRepository(ctx context.Context, pool *pgxpool.Pool) (*PostgresRepository, error) {
-	pr := &PostgresRepository{
+// NewPostgresRepository wraps a live pgxpool.Pool with Repository persistence.
+// Callers that want the default global model catalogue seeded in PostgreSQL
+// should invoke SeedGlobalCatalogue explicitly (for example during Bootstrap).
+func NewPostgresRepository(_ context.Context, pool *pgxpool.Pool) (*PostgresRepository, error) {
+	if pool == nil {
+		return nil, errPostgresPoolUninitialized
+	}
+	return &PostgresRepository{
 		pool:        pool,
-		mem:         NewMemoryRepository(),
 		lookupCalls: make(map[string]*postgresLookupCall),
-	}
-	// Seed default global catalogue into PostgreSQL
-	models, _ := pr.mem.ListGlobalModels(ctx)
-	for _, m := range models {
-		_ = pr.UpsertGlobalModel(ctx, m)
-	}
-	return pr, nil
+	}, nil
 }
 
 // errPostgresPoolUninitialized is returned when a PostgresRepository method is
@@ -591,10 +586,7 @@ const upsertGlobalModelSQL = `
 			updated_at = NOW()
 		RETURNING pricing_version, discovered_at, updated_at`
 
-// upsertGlobalModelWith performs the shared global-model upsert against either a
-// pool or a transaction so dynamic provisioning can keep catalogue, group, and
-// deployment writes atomic.
-func upsertGlobalModelWith(ctx context.Context, q globalModelQueryRower, m *domain.GlobalModel) error {
+func upsertGlobalModelArgs(m *domain.GlobalModel) []any {
 	if m.ID == "" {
 		m.ID = fmt.Sprintf("%s/%s", m.Provider, m.ModelName)
 	}
@@ -615,7 +607,7 @@ func upsertGlobalModelWith(ctx context.Context, q globalModelQueryRower, m *doma
 		pv = 1
 	}
 	pricingStatus := string(domain.ResolvePricingStatus(m))
-	err := q.QueryRow(ctx, upsertGlobalModelSQL,
+	return []any{
 		m.ID, string(m.Provider), m.ModelName, m.DisplayName, m.MaxInputTokens, m.MaxOutputTokens,
 		m.SupportsStreaming, m.SupportsTools, m.SupportsVision, m.SupportsReasoning, m.SupportsEmbeddings,
 		m.InputCostMicrosPer1M, m.OutputCostMicrosPer1M, m.CachedInputCostMicrosPer1M,
@@ -625,16 +617,66 @@ func upsertGlobalModelWith(ctx context.Context, q globalModelQueryRower, m *doma
 		pv, pricingStatus, m.PricingProvenanceSource,
 		m.PricingEffectiveDate, m.QualityTier, string(m.LifecycleStatus), m.DeprecationDate, capsJSON, opsJSON,
 		m.SupportsInference, m.PricingVersion <= 0,
-	).Scan(&m.PricingVersion, &m.DiscoveredAt, &m.UpdatedAt)
+	}
+}
+
+// upsertGlobalModelWith performs the shared global-model upsert against either a
+// pool or a transaction so dynamic provisioning can keep catalogue, group, and
+// deployment writes atomic.
+func upsertGlobalModelWith(ctx context.Context, q globalModelQueryRower, m *domain.GlobalModel) error {
+	err := q.QueryRow(ctx, upsertGlobalModelSQL, upsertGlobalModelArgs(m)...).Scan(&m.PricingVersion, &m.DiscoveredAt, &m.UpdatedAt)
 	if err != nil {
 		return mapUniqueViolation(err, fmt.Sprintf("global model (%s, %s)", m.Provider, m.ModelName))
 	}
 	return nil
 }
 
+// SeedGlobalCatalogue upserts the provided GlobalModel entries in a single
+// transactional pgx.Batch so startup seeding avoids N sequential round-trips
+// and propagates any persistence failure explicitly.
+func (p *PostgresRepository) SeedGlobalCatalogue(ctx context.Context, models []*domain.GlobalModel) error {
+	if p == nil || p.pool == nil {
+		return errPostgresPoolUninitialized
+	}
+	queued := make([]*domain.GlobalModel, 0, len(models))
+	batch := &pgx.Batch{}
+	for _, m := range models {
+		if m == nil {
+			continue
+		}
+		batch.Queue(upsertGlobalModelSQL, upsertGlobalModelArgs(m)...)
+		queued = append(queued, m)
+	}
+	if len(queued) == 0 {
+		return nil
+	}
+
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin seed global catalogue tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	br := tx.SendBatch(ctx, batch)
+	for _, m := range queued {
+		if err := br.QueryRow().Scan(&m.PricingVersion, &m.DiscoveredAt, &m.UpdatedAt); err != nil {
+			_ = br.Close()
+			return mapUniqueViolation(err, fmt.Sprintf("global model (%s, %s)", m.Provider, m.ModelName))
+		}
+	}
+	if err := br.Close(); err != nil {
+		return fmt.Errorf("close seed global catalogue batch: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit seed global catalogue tx: %w", err)
+	}
+	p.invalidatePricingSummaryCache()
+	return nil
+}
+
 func (p *PostgresRepository) UpsertGlobalModel(ctx context.Context, m *domain.GlobalModel) error {
 	if p.pool == nil {
-		return p.mem.UpsertGlobalModel(ctx, m)
+		return errPostgresPoolUninitialized
 	}
 	if err := upsertGlobalModelWith(ctx, p.pool, m); err != nil {
 		return err
@@ -677,7 +719,7 @@ func insertPricingHistoryTx(ctx context.Context, tx pgx.Tx, gm *domain.GlobalMod
 // verified/custom pricing, records version 1 in model_pricing_history.
 func (p *PostgresRepository) CreateCatalogueModel(ctx context.Context, m *domain.GlobalModel, changedBy string) (*domain.GlobalModel, error) {
 	if p.pool == nil {
-		return p.mem.CreateCatalogueModel(ctx, m, changedBy)
+		return nil, errPostgresPoolUninitialized
 	}
 	if m == nil {
 		return nil, errors.New("global model is required")
@@ -744,7 +786,6 @@ func (p *PostgresRepository) CreateCatalogueModel(ctx context.Context, m *domain
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("commit create catalogue model tx %s: %w", cp.ID, err)
 	}
-	_, _ = p.mem.CreateCatalogueModel(ctx, &cp, changedBy)
 	p.invalidatePricingSummaryCache()
 	return &cp, nil
 }
@@ -754,7 +795,7 @@ func (p *PostgresRepository) CreateCatalogueModel(ctx context.Context, m *domain
 // status, or provenance changed, and maps unique constraint violations to ErrConflict.
 func (p *PostgresRepository) UpdateCatalogueModel(ctx context.Context, m *domain.GlobalModel, changedBy string) (*domain.GlobalModel, error) {
 	if p.pool == nil {
-		return p.mem.UpdateCatalogueModel(ctx, m, changedBy)
+		return nil, errPostgresPoolUninitialized
 	}
 	if m == nil || strings.TrimSpace(m.ID) == "" {
 		return nil, errors.New("global model id is required")
@@ -858,7 +899,6 @@ func (p *PostgresRepository) UpdateCatalogueModel(ctx context.Context, m *domain
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("commit update catalogue model tx %s: %w", next.ID, err)
 	}
-	_, _ = p.mem.UpdateCatalogueModel(ctx, &next, changedBy)
 	p.invalidatePricingSummaryCache()
 	return &next, nil
 }
@@ -911,14 +951,13 @@ func lockGlobalModelTx(ctx context.Context, tx pgx.Tx, id string) (*domain.Globa
 
 func (p *PostgresRepository) GetGlobalModel(ctx context.Context, id string) (*domain.GlobalModel, error) {
 	if p.pool == nil {
-		return p.mem.GetGlobalModel(ctx, id)
+		return nil, errPostgresPoolUninitialized
 	}
 	const q = `SELECT ` + globalModelSelectCols + ` FROM global_models WHERE id = $1`
 	m, err := scanGlobalModel(p.pool.QueryRow(ctx, q, id))
 	if err != nil {
 		return nil, mapRoutingLookupError(err, fmt.Sprintf("global model %q", id))
 	}
-	_ = p.mem.UpsertGlobalModel(ctx, m)
 	return m, nil
 }
 
@@ -962,7 +1001,7 @@ func (p *PostgresRepository) hydrateGlobalModels(ctx context.Context, ids []stri
 
 func (p *PostgresRepository) ListGlobalModels(ctx context.Context) ([]*domain.GlobalModel, error) {
 	if p.pool == nil {
-		return p.mem.ListGlobalModels(ctx)
+		return nil, errPostgresPoolUninitialized
 	}
 	const q = `SELECT ` + globalModelSelectCols + ` FROM global_models ORDER BY id ASC LIMIT 1001`
 	rows, err := p.pool.Query(ctx, q)
@@ -976,7 +1015,6 @@ func (p *PostgresRepository) ListGlobalModels(ctx context.Context) ([]*domain.Gl
 		if err != nil {
 			return nil, err
 		}
-		_ = p.mem.UpsertGlobalModel(ctx, m)
 		out = append(out, m)
 	}
 	if err := rows.Err(); err != nil {
@@ -987,7 +1025,7 @@ func (p *PostgresRepository) ListGlobalModels(ctx context.Context) ([]*domain.Gl
 
 func (p *PostgresRepository) ListGlobalModelsByName(ctx context.Context, provider domain.ProviderType, modelName string) ([]*domain.GlobalModel, error) {
 	if p.pool == nil {
-		return p.mem.ListGlobalModelsByName(ctx, provider, modelName)
+		return nil, errPostgresPoolUninitialized
 	}
 	var (
 		rows pgx.Rows
@@ -1010,7 +1048,6 @@ func (p *PostgresRepository) ListGlobalModelsByName(ctx context.Context, provide
 		if err != nil {
 			return nil, err
 		}
-		_ = p.mem.UpsertGlobalModel(ctx, m)
 		out = append(out, m)
 	}
 	if err := rows.Err(); err != nil {
@@ -1021,7 +1058,7 @@ func (p *PostgresRepository) ListGlobalModelsByName(ctx context.Context, provide
 
 func (p *PostgresRepository) GlobalModelCatalogSize() int {
 	if p.pool == nil {
-		return p.mem.GlobalModelCatalogSize()
+		return 0
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
@@ -1034,7 +1071,7 @@ func (p *PostgresRepository) GlobalModelCatalogSize() int {
 
 func (p *PostgresRepository) GetGlobalModelPricingSummary(ctx context.Context) (GlobalModelPricingSummary, error) {
 	if p.pool == nil {
-		return p.mem.GetGlobalModelPricingSummary(ctx)
+		return GlobalModelPricingSummary{}, errPostgresPoolUninitialized
 	}
 	p.pricingSummaryMu.Lock()
 	if !p.pricingSummaryAt.IsZero() && time.Since(p.pricingSummaryAt) < postgresPricingSummaryTTL {
@@ -1082,15 +1119,12 @@ func (p *PostgresRepository) GetGlobalModelPricingSummary(ctx context.Context) (
 }
 
 func (p *PostgresRepository) PricingSummaryRebuilds() uint64 {
-	if p.pool == nil {
-		return p.mem.PricingSummaryRebuilds()
-	}
 	return p.pricingSummaryRebuilds.Load()
 }
 
 func (p *PostgresRepository) UpdateModelPricing(ctx context.Context, modelID string, inputMicros, outputMicros, cachedMicros, reasoningMicros int64, status domain.PricingStatus, provenance, effectiveDate, changedBy string) (*domain.GlobalModel, error) {
 	if p.pool == nil {
-		return p.mem.UpdateModelPricing(ctx, modelID, inputMicros, outputMicros, cachedMicros, reasoningMicros, status, provenance, effectiveDate, changedBy)
+		return nil, errPostgresPoolUninitialized
 	}
 	var resolvedID string
 	if existing, err := p.GetGlobalModel(ctx, modelID); err == nil && existing != nil {
@@ -1174,19 +1208,13 @@ func (p *PostgresRepository) UpdateModelPricing(ctx context.Context, modelID str
 		return nil, fmt.Errorf("commit pricing update tx %s: %w", next.ID, err)
 	}
 
-	// Synchronize in-memory projection only after PostgreSQL commit succeeds.
-	gm, memErr := p.mem.UpdateModelPricing(ctx, next.ID, inputMicros, outputMicros, cachedMicros, reasoningMicros, next.PricingStatus, next.PricingProvenanceSource, next.PricingEffectiveDate, changedBy)
-	if memErr != nil {
-		_ = p.mem.UpsertGlobalModel(ctx, &next)
-		gm = &next
-	}
 	p.invalidatePricingSummaryCache()
-	return gm, nil
+	return &next, nil
 }
 
 func (p *PostgresRepository) ListModelPricingHistory(ctx context.Context, modelID string) ([]*domain.ModelPricingHistory, error) {
 	if p.pool == nil {
-		return p.mem.ListModelPricingHistory(ctx, modelID)
+		return nil, errPostgresPoolUninitialized
 	}
 	const q = `
 		SELECT h.id, h.global_model_id, h.pricing_version,
@@ -1233,7 +1261,7 @@ func (p *PostgresRepository) ListModelPricingHistory(ctx context.Context, modelI
 // GetKEKState loads the authoritative active Vault KEK fingerprint from PostgreSQL.
 func (p *PostgresRepository) GetKEKState(ctx context.Context) (*domain.KEKState, error) {
 	if p.pool == nil {
-		return p.mem.GetKEKState(ctx)
+		return nil, errPostgresPoolUninitialized
 	}
 	var st domain.KEKState
 	err := p.pool.QueryRow(ctx, `
@@ -1252,7 +1280,7 @@ func (p *PostgresRepository) GetKEKState(ctx context.Context) (*domain.KEKState,
 // UpsertKEKState records the newly active Vault KEK fingerprint in PostgreSQL atomically.
 func (p *PostgresRepository) UpsertKEKState(ctx context.Context, activeFingerprint, rotatedBy string) (*domain.KEKState, error) {
 	if p.pool == nil {
-		return p.mem.UpsertKEKState(ctx, activeFingerprint, rotatedBy)
+		return nil, errPostgresPoolUninitialized
 	}
 	if rotatedBy == "" {
 		rotatedBy = "system"
@@ -1272,7 +1300,6 @@ func (p *PostgresRepository) UpsertKEKState(ctx context.Context, activeFingerpri
 	if err != nil {
 		return nil, fmt.Errorf("upsert kek_state: %w", err)
 	}
-	_, _ = p.mem.UpsertKEKState(ctx, activeFingerprint, rotatedBy)
 	return &st, nil
 }
 

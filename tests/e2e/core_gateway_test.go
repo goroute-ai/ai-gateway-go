@@ -55,6 +55,10 @@ func setupLiveGateway(t *testing.T) (*httptest.Server, *server.GatewayServer, *s
 		pool.Close()
 		t.Fatalf("new postgres repo: %v", err)
 	}
+	if err := pgRepo.SeedGlobalCatalogue(ctx, storage.DefaultGlobalCatalogueModels()); err != nil {
+		pool.Close()
+		t.Fatalf("seed global catalogue: %v", err)
+	}
 
 	// 2. Redis Fabric
 	redisFabric := storage.NewRedisFabric(redisAddr, "", 0)

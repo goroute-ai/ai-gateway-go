@@ -62,7 +62,7 @@ func TestPostgres_PricingHistorySummaryCrossReplicaAndAtomicUpdate(t *testing.T)
 		t.Fatalf("UpdateModelPricing on A: %v", err)
 	}
 
-	// Replica B MUST read the pricing history and global pricing summary from PostgreSQL (not stale p.mem!)
+	// Replica B MUST read the pricing history and global pricing summary from PostgreSQL.
 	histB, err := repoB.ListModelPricingHistory(ctx, modelID)
 	if err != nil {
 		t.Fatalf("ListModelPricingHistory on B: %v", err)
