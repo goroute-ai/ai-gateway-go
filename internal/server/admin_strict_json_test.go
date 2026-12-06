@@ -21,6 +21,9 @@ func TestAdminStrictJSON_KillSwitchTypoAndAliasSafety(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
+	if err := srv.Bootstrap(t.Context()); err != nil {
+		t.Fatalf("Bootstrap: %v", err)
+	}
 	defer srv.Shutdown(context.Background())
 
 	ctx := context.Background()

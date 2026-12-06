@@ -155,6 +155,12 @@ func run() int {
 		logger.Error("Failed to initialize server", slog.String("error", err.Error()))
 		return 1
 	}
+	if err := gw.Bootstrap(ctx); err != nil {
+		logger.Error("Failed to bootstrap server", slog.String("error", err.Error()))
+		_ = gw.Shutdown(context.Background())
+		return 1
+	}
+	gw.Warmup(ctx)
 	gw.StartWorkers(ctx)
 
 	addr := fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port)

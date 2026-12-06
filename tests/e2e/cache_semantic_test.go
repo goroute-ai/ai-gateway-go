@@ -149,6 +149,9 @@ func TestCacheLocalAndRedisKV_LiveRedis8(t *testing.T) {
 	if err != nil {
 		t.Fatalf("server.New: %v", err)
 	}
+	if err := gw.Bootstrap(t.Context()); err != nil {
+		t.Fatalf("server.Bootstrap: %v", err)
+	}
 	defer gw.Shutdown(context.Background())
 
 	ts := httptest.NewServer(gw.Handler())
@@ -290,6 +293,9 @@ func TestSemanticCache_LiveRedis8_Deterministic(t *testing.T) {
 	gw, err := server.New(cfg, storage.NewMemoryRepository(), fabric, upstream.Client())
 	if err != nil {
 		t.Fatalf("server.New: %v", err)
+	}
+	if err := gw.Bootstrap(t.Context()); err != nil {
+		t.Fatalf("server.Bootstrap: %v", err)
 	}
 	defer gw.Shutdown(context.Background())
 
@@ -471,6 +477,9 @@ func TestSemanticCache_LiveRedis8_Gemini(t *testing.T) {
 	gw, err := server.New(cfg, storage.NewMemoryRepository(), fabric, proxy.Client())
 	if err != nil {
 		t.Fatalf("server.New: %v", err)
+	}
+	if err := gw.Bootstrap(t.Context()); err != nil {
+		t.Fatalf("server.Bootstrap: %v", err)
 	}
 	defer gw.Shutdown(context.Background())
 

@@ -139,6 +139,11 @@ func setupConfigurableDualNodeCluster(t *testing.T, mutateCfg func(cfg *config.C
 		pool.Close()
 		t.Fatalf("server.New(node1): %v", err)
 	}
+	if err := node1.Bootstrap(ctx); err != nil {
+		_ = node1.Shutdown(ctx)
+		pool.Close()
+		t.Fatalf("node1.Bootstrap: %v", err)
+	}
 	node1.StartWorkers(ctx)
 	ts1 := httptest.NewServer(node1.Handler())
 
@@ -148,6 +153,13 @@ func setupConfigurableDualNodeCluster(t *testing.T, mutateCfg func(cfg *config.C
 		node1.Shutdown(ctx)
 		pool.Close()
 		t.Fatalf("server.New(node2): %v", err)
+	}
+	if err := node2.Bootstrap(ctx); err != nil {
+		_ = node2.Shutdown(ctx)
+		ts1.Close()
+		_ = node1.Shutdown(ctx)
+		pool.Close()
+		t.Fatalf("node2.Bootstrap: %v", err)
 	}
 	node2.StartWorkers(ctx)
 	ts2 := httptest.NewServer(node2.Handler())

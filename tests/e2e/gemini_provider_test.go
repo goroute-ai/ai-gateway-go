@@ -310,6 +310,9 @@ func TestLiveGeminiEndToEnd_ViaGateway(t *testing.T) {
 	if err != nil {
 		t.Fatalf("server.New: %v", err)
 	}
+	if err := gw.Bootstrap(t.Context()); err != nil {
+		t.Fatalf("server.Bootstrap: %v", err)
+	}
 	ts := httptest.NewServer(gw.Handler())
 	defer ts.Close()
 

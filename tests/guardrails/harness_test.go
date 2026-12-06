@@ -221,6 +221,7 @@ func newGuardrailLab(t *testing.T, opts ...labOption) *guardrailLab {
 	require.NoError(t, err)
 
 	ctx := context.Background()
+	require.NoError(t, gw.Bootstrap(ctx))
 	gw.StartWorkers(ctx)
 	t.Cleanup(func() { gw.Shutdown(context.Background()) })
 

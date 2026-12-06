@@ -15,7 +15,6 @@ import (
 	catalog "github.com/goroute-ai/ai-gateway-go/internal/modelcatalog"
 	"github.com/goroute-ai/ai-gateway-go/internal/modelmgmt"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // bootstrap automatically seeds the default Organization, Provider Subscriptions, Encrypted Vault Credentials,
@@ -107,8 +106,7 @@ func (s *GatewayServer) bootstrap(ctx context.Context) error {
 				AllowedClientApps: []string{"*"},
 				IsActive:          true,
 			}); createErr != nil {
-				var pgErr *pgconn.PgError
-				if !errors.As(createErr, &pgErr) || pgErr.Code != "23505" {
+				if !errors.Is(createErr, storage.ErrConflict) {
 					return fmt.Errorf("bootstrap: create default virtual key: %w", createErr)
 				}
 				logger.WarnContext(ctx, "default virtual key was created concurrently by another replica", "org_id", orgID)

@@ -722,6 +722,12 @@ func New(opts ...Option) (*Client, error) {
 		cleanupOnErr()
 		return nil, err
 	}
+	if bootErr := gw.Bootstrap(context.Background()); bootErr != nil {
+		_ = gw.Shutdown(context.Background())
+		cleanupOnErr()
+		return nil, fmt.Errorf("bootstrap embedded gateway: %w", bootErr)
+	}
+	gw.Warmup(context.Background())
 	if len(cc.guardrailScanners) > 0 {
 		for idx, entry := range cc.guardrailScanners {
 			if regErr := registerSDKGuardrailScanner(gw, idx, entry); regErr != nil {

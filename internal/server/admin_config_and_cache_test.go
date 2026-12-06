@@ -195,6 +195,9 @@ func TestResponsesAndMessagesCacheHit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("server.New: %v", err)
 	}
+	if err := gw.Bootstrap(t.Context()); err != nil {
+		t.Fatalf("server.Bootstrap: %v", err)
+	}
 	defer gw.Shutdown(context.Background())
 
 	// Issue a virtual key with wildcard endpoint/model permissions.
@@ -579,6 +582,9 @@ func TestResponsesAndMessagesInferenceMetaPopulated(t *testing.T) {
 	gw, err := server.New(cfg, storage.NewMemoryRepository(), nil, upstream.Client())
 	if err != nil {
 		t.Fatalf("server.New: %v", err)
+	}
+	if err := gw.Bootstrap(t.Context()); err != nil {
+		t.Fatalf("server.Bootstrap: %v", err)
 	}
 	defer gw.Shutdown(context.Background())
 

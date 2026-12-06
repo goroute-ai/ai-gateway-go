@@ -19,8 +19,12 @@ func TestBootstrapDefaultVirtualKeyUsesLeastPrivilege(t *testing.T) {
 	cfg.Auth.DefaultVirtualKey = "sdk-bootstrap-default-key-8f2c7a1e5b8d4c6f"
 	cfg.Auth.DefaultOrgID = "org_default"
 
-	if _, err := server.New(cfg, repo, nil, nil); err != nil {
+	gw, err := server.New(cfg, repo, nil, nil)
+	if err != nil {
 		t.Fatalf("server.New: %v", err)
+	}
+	if err := gw.Bootstrap(ctx); err != nil {
+		t.Fatalf("server.Bootstrap: %v", err)
 	}
 
 	key, err := repo.GetVirtualKeyByHash(ctx, auth.HashKey(cfg.Auth.DefaultVirtualKey))

@@ -468,13 +468,6 @@ func New(cfg *config.Config, repo storage.Repository, redisFabric *storage.Redis
 		s.invalidateLocalRoutingCaches(ev)
 	})
 	s.setupRoutes()
-	if err := s.bootstrap(context.Background()); err != nil {
-		return nil, err
-	}
-	s.warmupSemanticPreRouter(context.Background())
-	if err := s.seedGuardrailsFromConfig(context.Background()); err != nil {
-		return nil, err
-	}
 	pipeline := s.GuardrailPipeline()
 	protoDeps.a2aRouter.SetGuardrailPipeline(pipeline)
 	protoDeps.mcpHub.SetGuardrailPipeline(pipeline)
@@ -544,6 +537,32 @@ func New(cfg *config.Config, repo storage.Repository, redisFabric *storage.Redis
 	}
 	cleanups = nil
 	return s, nil
+}
+
+// Bootstrap seeds default organization, virtual key, declarative model_list
+// deployments, and config-defined guardrails into the repository.
+func (s *GatewayServer) Bootstrap(ctx context.Context) error {
+	if s == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := s.bootstrap(ctx); err != nil {
+		return err
+	}
+	return s.seedGuardrailsFromConfig(ctx)
+}
+
+// Warmup pre-warms optional semantic pre-routing state outside New.
+func (s *GatewayServer) Warmup(ctx context.Context) {
+	if s == nil {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	s.warmupSemanticPreRouter(ctx)
 }
 
 type serverAuthDeps struct {

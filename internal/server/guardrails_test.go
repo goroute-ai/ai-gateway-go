@@ -553,6 +553,9 @@ func TestStreamingOutputGuardrailBlockAcrossEndpoints(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New server: %v", err)
 	}
+	if err := gw.Bootstrap(ctx); err != nil {
+		t.Fatalf("Bootstrap: %v", err)
+	}
 	defer gw.Shutdown(ctx)
 
 	if err := repo.SetGuardrailPolicy(ctx, &domain.GuardrailPolicy{
