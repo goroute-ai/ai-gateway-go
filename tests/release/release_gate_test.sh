@@ -114,6 +114,9 @@ require_line "$CI" "internal/ui/dist" "checks embedded UI dist parity"
 require_line "$CI" "-version" "smoke-tests the container version"
 require_line "$CI" "/healthz" "smoke-tests the container health endpoint"
 require_line "$CI" "load: true" "loads the CI image for the smoke test"
+require_regex "$CI" 'image: postgres:16-alpine@sha256:[0-9a-f]{64}' "digest-pinned postgres:16-alpine CI service"
+require_regex "$CI" 'image: redis:8-alpine@sha256:[0-9a-f]{64}' "digest-pinned redis:8-alpine CI service"
+forbid_regex "$CI" 'image: (postgres:16-alpine|redis:8-alpine)[[:space:]]*$' "unpinned floating CI service image tag"
 
 # --- release.yml -----------------------------------------------------------
 require_line "$RELEASE" "needs: [verify]" "gates release jobs on verify"
@@ -129,6 +132,8 @@ require_line "$RELEASE" 'git rev-parse HEAD' "derives COMMIT from the checked-ou
 # shellcheck disable=SC2016 # literal shell variable in the workflow snippet
 require_line "$RELEASE" 'git rev-list -n 1 "${TAG}"' "resolves the tag commit"
 require_line "$RELEASE" "github.event_name == 'push' || inputs.publish == true" "gates external release side effects"
+forbid_regex "$RELEASE" 'https://[^[:space:]]+@github\.com' "embedded credential in GitHub clone URL"
+require_line "$RELEASE" 'http.extraheader="AUTHORIZATION: basic ${AUTH}"' "uses HTTP extraheader auth for Homebrew tap git operations"
 check_publish_dry_run_default "$RELEASE"
 
 # --- docker-publish.yml ----------------------------------------------------

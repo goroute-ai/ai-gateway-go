@@ -161,3 +161,16 @@ Hermetic redaction fuzzing & ReDoS bounds (`go test -fuzz=FuzzScrubSecrets -fuzz
 | `make test-verify-k8s` | `k8s` | `tests/release/helm_security_test.sh`, `kubeconform -strict` (default + opt-in destination-scoped OTLP `NetworkPolicy`), and a live `kind` cluster Helm install, pre-install migration Job, PDB, `kubectl rollout restart`, `helm upgrade`, and `helm rollback` under continuous in-cluster traffic |
 | `make test-verify-ollama` | `ollama` | Dockerized `ollama/ollama:latest` (`qwen2.5:0.5b` + `all-minilm:latest`) + live Gemini driving `make test-obs-prod-docker` (`O0`–`O9` + `O6b` with zero skips) |
 | `make test-verify-full` | `all` | Runs `baseline`, `preflight`, `functional`, `load`, and `chaos` sequentially |
+
+---
+
+## CI Service Image Pinning & Refresh Cadence
+
+GitHub Actions service containers in `.github/workflows/ci.yml` (`e2e-live` and `ui-e2e`) pin `postgres:16-alpine` and `redis:8-alpine` by immutable multi-arch OCI index digest (`@sha256:...`) to prevent silent floating-tag drift in CI.
+
+Refresh the pinned digests on a **quarterly** cadence (or immediately for upstream PostgreSQL/Redis security advisories) via a reviewed PR:
+
+```bash
+bash scripts/refresh-ci-service-images.sh
+make release-gate-test
+```
