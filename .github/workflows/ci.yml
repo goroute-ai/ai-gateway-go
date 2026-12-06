@@ -67,7 +67,7 @@ jobs:
             while IFS= read -r file; do
               [ -z "${file}" ] && continue
               case "${file}" in
-                go.mod|go.sum|*.go|migrations/*) GO=true ;;
+                go.mod|go.sum|*.go|migrations/*|internal/ratelimit/scripts/*.lua|internal/mcp/spec/schemas/*|internal/guardrails/toxicity_packs/*.json|internal/modelcatalog/catalog.json.gz|internal/modelcatalog/verified_overrides.json|docs/openapi/*|docs/specs/*|.golangci.yml) GO=true ;;
               esac
               case "${file}" in
                 web/*|internal/ui/*|.nvmrc) WEB=true ;;
@@ -376,6 +376,10 @@ jobs:
       - name: Typecheck UI (tsc --noEmit)
         working-directory: web
         run: npx tsc --noEmit
+
+      - name: Run UI Unit Tests (Vitest)
+        working-directory: web
+        run: npm test
 
       - name: Build UI & Check Bundle Budget
         working-directory: web
