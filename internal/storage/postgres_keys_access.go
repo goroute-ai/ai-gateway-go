@@ -53,7 +53,7 @@ func (p *PostgresRepository) CreateAccessGroupRule(ctx context.Context, rule *do
 		return fmt.Errorf("org_id, name, attribute, operator, and value are required")
 	}
 	if p.pool == nil {
-		return p.mem.CreateAccessGroupRule(ctx, rule)
+		return errPostgresPoolUninitialized
 	}
 	if rule.ID == "" {
 		rule.ID = uuid.NewString()
@@ -92,13 +92,12 @@ func (p *PostgresRepository) CreateAccessGroupRule(ctx context.Context, rule *do
 	rule.AllowedMCPServers = allowedMCPServers
 	rule.AllowedMCPTools = allowedMCPTools
 	rule.AllowedA2AAgents = allowedA2AAgents
-	_ = p.mem.CreateAccessGroupRule(ctx, rule)
 	return nil
 }
 
 func (p *PostgresRepository) GetAccessGroupRule(ctx context.Context, id string) (*domain.AccessGroupRule, error) {
 	if p.pool == nil {
-		return p.mem.GetAccessGroupRule(ctx, id)
+		return nil, errPostgresPoolUninitialized
 	}
 	r, err := scanAccessGroupRule(p.pool.QueryRow(ctx, `SELECT `+accessGroupRuleSelectCols+` FROM access_group_rules WHERE id = $1`, id))
 	if err != nil {
@@ -112,7 +111,7 @@ func (p *PostgresRepository) GetAccessGroupRule(ctx context.Context, id string) 
 
 func (p *PostgresRepository) ListAccessGroupRules(ctx context.Context, orgID string, activeOnly bool) ([]*domain.AccessGroupRule, error) {
 	if p.pool == nil {
-		return p.mem.ListAccessGroupRules(ctx, orgID, activeOnly)
+		return nil, errPostgresPoolUninitialized
 	}
 	var (
 		clauses []string
@@ -150,7 +149,7 @@ func (p *PostgresRepository) ListAccessGroupRules(ctx context.Context, orgID str
 
 func (p *PostgresRepository) DeleteAccessGroupRule(ctx context.Context, id string) error {
 	if p.pool == nil {
-		return p.mem.DeleteAccessGroupRule(ctx, id)
+		return errPostgresPoolUninitialized
 	}
 	tag, err := p.pool.Exec(ctx, `DELETE FROM access_group_rules WHERE id = $1`, id)
 	if err != nil {
@@ -159,7 +158,6 @@ func (p *PostgresRepository) DeleteAccessGroupRule(ctx context.Context, id strin
 	if tag.RowsAffected() == 0 {
 		return fmt.Errorf("access group rule %q %w", id, ErrNotFound)
 	}
-	_ = p.mem.DeleteAccessGroupRule(ctx, id)
 	return nil
 }
 
@@ -227,38 +225,48 @@ func scanDeprecatedVirtualKey(row rowScanner) (*domain.VirtualKey, time.Time, er
 	return &k, revokeAt.UTC(), nil
 }
 
-func (p *PostgresRepository) CreateVirtualKey(ctx context.Context, vk *domain.VirtualKey) error {
-	if vk.ID == "" {
-		vk.ID = uuid.NewString()
-	}
+func normalizeVirtualKeyDefaults(vk *domain.VirtualKey, now time.Time) (allowedDeployments, routingTags, tags []string) {
 	if vk.AllowedModels == nil {
 		vk.AllowedModels = []string{}
 	}
-	allowedDeployments := vk.AllowedDeployments
+	allowedDeployments = vk.AllowedDeployments
 	if allowedDeployments == nil {
 		allowedDeployments = []string{}
 	}
 	if vk.AllowedEndpoints == nil {
 		vk.AllowedEndpoints = append([]string(nil), domain.DefaultAllowedEndpoints...)
 	}
-	tags := vk.Tags
+	tags = vk.Tags
 	if tags == nil {
 		tags = []string{}
 	}
-	routingTags := vk.AllowedRoutingTags
+	routingTags = vk.AllowedRoutingTags
 	if routingTags == nil {
 		routingTags = []string{}
 	}
 	if vk.Role == "" {
 		vk.Role = domain.RoleServiceAccount
 	}
+	vk.BudgetResetPeriod, vk.BudgetResetAt = resolveBudgetResetSchedule(vk.BudgetResetPeriod, vk.BudgetResetAt, now)
+	return allowedDeployments, routingTags, tags
+}
+
+func (p *PostgresRepository) CreateVirtualKey(ctx context.Context, vk *domain.VirtualKey) error {
+	if p.pool == nil {
+		return errPostgresPoolUninitialized
+	}
+	if vk.ID == "" {
+		vk.ID = uuid.NewString()
+	}
 	if vk.KeyType == "" {
 		vk.KeyType = domain.KeyTypeDefault
 	}
-	vk.BudgetResetPeriod, vk.BudgetResetAt = resolveBudgetResetSchedule(vk.BudgetResetPeriod, vk.BudgetResetAt, time.Now().UTC())
-	if p.pool == nil {
-		return p.mem.CreateVirtualKey(ctx, vk)
+	now := time.Now().UTC()
+	allowedDeployments, routingTags, tags := normalizeVirtualKeyDefaults(vk, now)
+	if vk.CreatedAt.IsZero() {
+		vk.CreatedAt = now
 	}
+	vk.UpdatedAt = now
 	const q = `
 		INSERT INTO virtual_keys (
 			id, key_prefix, key_hash, name, org_id, team_id, user_id, role, allowed_models, allowed_deployments, allowed_endpoints,
@@ -285,35 +293,19 @@ func (p *PostgresRepository) CreateVirtualKey(ctx context.Context, vk *domain.Vi
 		}
 		return err
 	}
-	return p.mem.CreateVirtualKey(ctx, vk)
+	return nil
 }
 
 func (p *PostgresRepository) UpdateVirtualKey(ctx context.Context, vk *domain.VirtualKey) error {
 	if vk == nil || vk.ID == "" {
 		return fmt.Errorf("virtual key id is required")
 	}
-	if vk.AllowedModels == nil {
-		vk.AllowedModels = []string{}
+	if p.pool == nil {
+		return errPostgresPoolUninitialized
 	}
-	allowedDeployments := vk.AllowedDeployments
-	if allowedDeployments == nil {
-		allowedDeployments = []string{}
-	}
-	if vk.AllowedEndpoints == nil {
-		vk.AllowedEndpoints = append([]string(nil), domain.DefaultAllowedEndpoints...)
-	}
-	tags := vk.Tags
-	if tags == nil {
-		tags = []string{}
-	}
-	routingTags := vk.AllowedRoutingTags
-	if routingTags == nil {
-		routingTags = []string{}
-	}
-	if vk.Role == "" {
-		vk.Role = domain.RoleServiceAccount
-	}
-	vk.BudgetResetPeriod, vk.BudgetResetAt = resolveBudgetResetSchedule(vk.BudgetResetPeriod, vk.BudgetResetAt, time.Now().UTC())
+	now := time.Now().UTC()
+	allowedDeployments, routingTags, tags := normalizeVirtualKeyDefaults(vk, now)
+	vk.UpdatedAt = now
 	const q = `
 		UPDATE virtual_keys SET
 			key_prefix = COALESCE(NULLIF($2, ''), key_prefix),
@@ -364,71 +356,60 @@ func (p *PostgresRepository) UpdateVirtualKey(ctx context.Context, vk *domain.Vi
 			metadata = $47,
 			updated_at = NOW()
 		WHERE id = $1`
-	if p.pool != nil {
-		tx, err := p.pool.Begin(ctx)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = tx.Rollback(ctx) }()
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
 
-		var prevHash, prevOrgID, prevTeamID string
-		if err := tx.QueryRow(ctx, `SELECT key_hash, org_id, COALESCE(team_id, '') FROM virtual_keys WHERE id = $1 FOR UPDATE`, vk.ID).
-			Scan(&prevHash, &prevOrgID, &prevTeamID); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return fmt.Errorf("virtual key %q %w", vk.ID, ErrNotFound)
-			}
-			return err
+	var prevHash, prevOrgID, prevTeamID string
+	if err := tx.QueryRow(ctx, `SELECT key_hash, org_id, COALESCE(team_id, '') FROM virtual_keys WHERE id = $1 FOR UPDATE`, vk.ID).
+		Scan(&prevHash, &prevOrgID, &prevTeamID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("virtual key %q %w", vk.ID, ErrNotFound)
 		}
-		if _, err := tx.Exec(ctx, q,
-			vk.ID, vk.KeyPrefix, vk.KeyHash, vk.Name, vk.TeamID, vk.UserID, string(vk.Role),
-			vk.AllowedModels, allowedDeployments, vk.AllowedEndpoints,
-			vk.AllowedMCPServers, vk.AllowedMCPTools, vk.AllowedMCPToolsets, vk.AllowedA2AAgents, vk.AllowedClientApps,
-			vk.MaxBudgetMicros, vk.TempBudgetIncreaseMicros, vk.TempBudgetExpiresAt, vk.SoftBudgetMicros, vk.ThrottleOnBudgetExceeded, marshalBudgetFallbacks(vk.BudgetFallbacks), vk.SpentMicros, string(vk.BudgetResetPeriod), vk.BudgetResetAt,
-			vk.RPMLimit, vk.TPMLimit, vk.MCPRPMLimit, vk.MaxConcurrentRequests, vk.BatchEnqueuedTokenLimit, vk.MaxIterations, vk.MaxBudgetPerSessionMicros, vk.ExpiresAt, vk.IsActive,
-			vk.RotationIntervalSec, vk.KeyRotationAt, vk.StagedKeyHash, vk.StagedKeyPrefix, vk.StagedEncryptedRawKey, vk.StagedKeyDEK, vk.StagedCreatedAt, string(vk.KeyType), vk.ProjectID, vk.CanImpersonate, vk.MinPriorityRank, routingTags, tags, marshalStringMapJSON(vk.Metadata),
-		); err != nil {
-			return err
-		}
-		effHash := vk.KeyHash
-		if effHash == "" {
-			effHash = prevHash
-		}
-		effOrg := vk.OrgID
-		if effOrg == "" {
-			effOrg = prevOrgID
-		}
-		effTeam := vk.TeamID
-		if effTeam == "" {
-			effTeam = prevTeamID
-		}
+		return err
+	}
+	if _, err := tx.Exec(ctx, q,
+		vk.ID, vk.KeyPrefix, vk.KeyHash, vk.Name, vk.TeamID, vk.UserID, string(vk.Role),
+		vk.AllowedModels, allowedDeployments, vk.AllowedEndpoints,
+		vk.AllowedMCPServers, vk.AllowedMCPTools, vk.AllowedMCPToolsets, vk.AllowedA2AAgents, vk.AllowedClientApps,
+		vk.MaxBudgetMicros, vk.TempBudgetIncreaseMicros, vk.TempBudgetExpiresAt, vk.SoftBudgetMicros, vk.ThrottleOnBudgetExceeded, marshalBudgetFallbacks(vk.BudgetFallbacks), vk.SpentMicros, string(vk.BudgetResetPeriod), vk.BudgetResetAt,
+		vk.RPMLimit, vk.TPMLimit, vk.MCPRPMLimit, vk.MaxConcurrentRequests, vk.BatchEnqueuedTokenLimit, vk.MaxIterations, vk.MaxBudgetPerSessionMicros, vk.ExpiresAt, vk.IsActive,
+		vk.RotationIntervalSec, vk.KeyRotationAt, vk.StagedKeyHash, vk.StagedKeyPrefix, vk.StagedEncryptedRawKey, vk.StagedKeyDEK, vk.StagedCreatedAt, string(vk.KeyType), vk.ProjectID, vk.CanImpersonate, vk.MinPriorityRank, routingTags, tags, marshalStringMapJSON(vk.Metadata),
+	); err != nil {
+		return err
+	}
+	effHash := vk.KeyHash
+	if effHash == "" {
+		effHash = prevHash
+	}
+	effOrg := vk.OrgID
+	if effOrg == "" {
+		effOrg = prevOrgID
+	}
+	effTeam := vk.TeamID
+	if effTeam == "" {
+		effTeam = prevTeamID
+	}
+	if _, err := appendAuthInvalidationEventTx(ctx, tx, AuthInvalidationRecord{
+		EventType: InvalidationEventTypeKey, EntityID: vk.ID, KeyHash: effHash, OrgID: effOrg, TeamID: effTeam,
+	}); err != nil {
+		return err
+	}
+	if prevHash != "" && prevHash != effHash {
 		if _, err := appendAuthInvalidationEventTx(ctx, tx, AuthInvalidationRecord{
-			EventType: InvalidationEventTypeKey, EntityID: vk.ID, KeyHash: effHash, OrgID: effOrg, TeamID: effTeam,
+			EventType: InvalidationEventTypeKey, EntityID: vk.ID, KeyHash: prevHash, OrgID: effOrg, TeamID: effTeam,
 		}); err != nil {
 			return err
 		}
-		if prevHash != "" && prevHash != effHash {
-			if _, err := appendAuthInvalidationEventTx(ctx, tx, AuthInvalidationRecord{
-				EventType: InvalidationEventTypeKey, EntityID: vk.ID, KeyHash: prevHash, OrgID: effOrg, TeamID: effTeam,
-			}); err != nil {
-				return err
-			}
-		}
-		if err := tx.Commit(ctx); err != nil {
-			return err
-		}
 	}
-	if err := p.mem.UpdateVirtualKey(ctx, vk); err != nil {
-		if p.pool == nil {
-			return err
-		}
-		_ = p.mem.CreateVirtualKey(ctx, vk)
-	}
-	return nil
+	return tx.Commit(ctx)
 }
 
 func (p *PostgresRepository) GetVirtualKeyByHash(ctx context.Context, keyHash string) (*domain.VirtualKey, error) {
 	if p.pool == nil {
-		return p.mem.GetVirtualKeyByHash(ctx, keyHash)
+		return nil, errPostgresPoolUninitialized
 	}
 	k, err := scanVirtualKey(p.pool.QueryRow(ctx, `SELECT `+virtualKeySelectCols+` FROM virtual_keys WHERE key_hash = $1`, keyHash))
 	if err != nil {
@@ -439,7 +420,7 @@ func (p *PostgresRepository) GetVirtualKeyByHash(ctx context.Context, keyHash st
 
 func (p *PostgresRepository) GetVirtualKeyByID(ctx context.Context, id string) (*domain.VirtualKey, error) {
 	if p.pool == nil {
-		return p.mem.GetVirtualKeyByID(ctx, id)
+		return nil, errPostgresPoolUninitialized
 	}
 	k, err := scanVirtualKey(p.pool.QueryRow(ctx, `SELECT `+virtualKeySelectCols+` FROM virtual_keys WHERE id = $1`, id))
 	if err != nil {
@@ -450,7 +431,7 @@ func (p *PostgresRepository) GetVirtualKeyByID(ctx context.Context, id string) (
 
 func (p *PostgresRepository) ListVirtualKeys(ctx context.Context, orgID string) ([]*domain.VirtualKey, error) {
 	if p.pool == nil {
-		return p.mem.ListVirtualKeys(ctx, orgID)
+		return nil, errPostgresPoolUninitialized
 	}
 	rows, err := p.pool.Query(ctx, `SELECT `+virtualKeySelectCols+` FROM virtual_keys WHERE org_id = $1 ORDER BY created_at DESC LIMIT 1001`, orgID)
 	if err != nil {
@@ -475,7 +456,7 @@ func (p *PostgresRepository) ListVirtualKeysByUserID(ctx context.Context, orgID,
 		return nil, nil
 	}
 	if p.pool == nil {
-		return p.mem.ListVirtualKeysByUserID(ctx, orgID, userID)
+		return nil, errPostgresPoolUninitialized
 	}
 	var (
 		rows pgx.Rows
@@ -507,7 +488,7 @@ func (p *PostgresRepository) RevokeVirtualKey(ctx context.Context, id string) er
 
 func (p *PostgresRepository) RevokeVirtualKeyWithActor(ctx context.Context, id, revokedBy string) error {
 	if p.pool == nil {
-		return p.mem.RevokeVirtualKeyWithActor(ctx, id, revokedBy)
+		return errPostgresPoolUninitialized
 	}
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {
@@ -558,16 +539,12 @@ func (p *PostgresRepository) RevokeVirtualKeyWithActor(ctx context.Context, id, 
 			return err
 		}
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return err
-	}
-	_ = p.mem.RevokeVirtualKeyWithActor(ctx, id, revokedBy)
-	return nil
+	return tx.Commit(ctx)
 }
 
 func (p *PostgresRepository) UnblockVirtualKey(ctx context.Context, id string) error {
 	if p.pool == nil {
-		return p.mem.UnblockVirtualKey(ctx, id)
+		return errPostgresPoolUninitialized
 	}
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {
@@ -591,11 +568,7 @@ func (p *PostgresRepository) UnblockVirtualKey(ctx context.Context, id string) e
 	}); err != nil {
 		return err
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return err
-	}
-	_ = p.mem.UnblockVirtualKey(ctx, id)
-	return nil
+	return tx.Commit(ctx)
 }
 
 func (p *PostgresRepository) GetVirtualKeyAuthBundleByHash(ctx context.Context, keyHash string, now time.Time) (*VirtualKeyAuthBundle, error) {
@@ -604,7 +577,7 @@ func (p *PostgresRepository) GetVirtualKeyAuthBundleByHash(ctx context.Context, 
 		return nil, fmt.Errorf("virtual key %w", ErrNotFound)
 	}
 	if p.pool == nil {
-		return p.mem.GetVirtualKeyAuthBundleByHash(ctx, keyHash, now)
+		return nil, errPostgresPoolUninitialized
 	}
 	const q = `
 		WITH matched AS (
@@ -793,7 +766,7 @@ func (p *PostgresRepository) GetVirtualKeyAuthBundleByHash(ctx context.Context, 
 
 func (p *PostgresRepository) ListVirtualKeysFiltered(ctx context.Context, filter VirtualKeyFilter) ([]*domain.VirtualKey, int, error) {
 	if p.pool == nil {
-		return p.mem.ListVirtualKeysFiltered(ctx, filter)
+		return nil, 0, errPostgresPoolUninitialized
 	}
 	var conds []string
 	var args []any
@@ -856,7 +829,7 @@ func (p *PostgresRepository) ListVirtualKeysFiltered(ctx context.Context, filter
 
 func (p *PostgresRepository) BulkUpdateVirtualKeys(ctx context.Context, orgID string, ids []string, patch VirtualKeyBulkPatch) ([]*domain.VirtualKey, error) {
 	if p.pool == nil {
-		return p.mem.BulkUpdateVirtualKeys(ctx, orgID, ids, patch)
+		return nil, errPostgresPoolUninitialized
 	}
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {
@@ -946,13 +919,12 @@ func (p *PostgresRepository) BulkUpdateVirtualKeys(ctx context.Context, orgID st
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
-	_, _ = p.mem.BulkUpdateVirtualKeys(ctx, orgID, ids, patch)
 	return updated, nil
 }
 
 func (p *PostgresRepository) ResetEntitySpend(ctx context.Context, scope EntitySpendScope, orgID, entityID, secondaryID string) error {
 	if p.pool == nil {
-		return p.mem.ResetEntitySpend(ctx, scope, orgID, entityID, secondaryID)
+		return errPostgresPoolUninitialized
 	}
 	switch scope {
 	case EntitySpendScopeKey:
@@ -974,13 +946,12 @@ func (p *PostgresRepository) ResetEntitySpend(ctx context.Context, scope EntityS
 	default:
 		return fmt.Errorf("unsupported spend reset scope %q", scope)
 	}
-	_ = p.mem.ResetEntitySpend(ctx, scope, orgID, entityID, secondaryID)
 	return nil
 }
 
 func (p *PostgresRepository) SumChildKeyThroughput(ctx context.Context, orgID, teamID, excludeKeyID string) (int, int, error) {
 	if p.pool == nil {
-		return p.mem.SumChildKeyThroughput(ctx, orgID, teamID, excludeKeyID)
+		return 0, 0, errPostgresPoolUninitialized
 	}
 	var rpmSum, tpmSum int
 	var q string
@@ -1000,7 +971,7 @@ func (p *PostgresRepository) SumChildKeyThroughput(ctx context.Context, orgID, t
 
 func (p *PostgresRepository) ListVirtualKeysExpiringBefore(ctx context.Context, cutoff time.Time, limit int) ([]*domain.VirtualKey, error) {
 	if p.pool == nil {
-		return p.mem.ListVirtualKeysExpiringBefore(ctx, cutoff, limit)
+		return nil, errPostgresPoolUninitialized
 	}
 	if limit <= 0 {
 		limit = 200
@@ -1032,7 +1003,7 @@ func (p *PostgresRepository) ListVirtualKeysExpiringBefore(ctx context.Context, 
 
 func (p *PostgresRepository) MarkVirtualKeyExpiryAlertSent(ctx context.Context, keyID string, alertDay int) error {
 	if p.pool == nil {
-		return p.mem.MarkVirtualKeyExpiryAlertSent(ctx, keyID, alertDay)
+		return errPostgresPoolUninitialized
 	}
 	const q = `
 		UPDATE virtual_keys
@@ -1048,13 +1019,12 @@ func (p *PostgresRepository) MarkVirtualKeyExpiryAlertSent(ctx context.Context, 
 	if tag.RowsAffected() == 0 {
 		return fmt.Errorf("virtual key %q %w", keyID, ErrNotFound)
 	}
-	_ = p.mem.MarkVirtualKeyExpiryAlertSent(ctx, keyID, alertDay)
 	return nil
 }
 
 func (p *PostgresRepository) MarkVirtualKeyRotated(ctx context.Context, keyID string, rotatedAt time.Time) error {
 	if p.pool == nil {
-		return p.mem.MarkVirtualKeyRotated(ctx, keyID, rotatedAt)
+		return errPostgresPoolUninitialized
 	}
 	ts := rotatedAt.UTC()
 	tag, err := p.pool.Exec(ctx, `UPDATE virtual_keys SET last_rotated_at = $2, rotation_count = rotation_count + 1, updated_at = $2 WHERE id = $1`, keyID, ts)
@@ -1064,7 +1034,6 @@ func (p *PostgresRepository) MarkVirtualKeyRotated(ctx context.Context, keyID st
 	if tag.RowsAffected() == 0 {
 		return fmt.Errorf("virtual key %q %w", keyID, ErrNotFound)
 	}
-	_ = p.mem.MarkVirtualKeyRotated(ctx, keyID, ts)
 	return nil
 }
 
@@ -1076,7 +1045,7 @@ func (p *PostgresRepository) AddDeprecatedVirtualKeyHash(ctx context.Context, ke
 	}
 	revUTC := revokeAt.UTC()
 	if p.pool == nil {
-		return p.mem.AddDeprecatedVirtualKeyHash(ctx, keyHash, virtualKeyID, revUTC)
+		return errPostgresPoolUninitialized
 	}
 	const q = `
 		INSERT INTO virtual_key_deprecated_hashes (key_hash, virtual_key_id, revoke_at, created_at)
@@ -1084,11 +1053,8 @@ func (p *PostgresRepository) AddDeprecatedVirtualKeyHash(ctx context.Context, ke
 		ON CONFLICT (key_hash) DO UPDATE SET
 			virtual_key_id = EXCLUDED.virtual_key_id,
 			revoke_at = EXCLUDED.revoke_at`
-	if _, err := p.pool.Exec(ctx, q, keyHash, virtualKeyID, revUTC); err != nil {
-		return err
-	}
-	_ = p.mem.AddDeprecatedVirtualKeyHash(ctx, keyHash, virtualKeyID, revUTC)
-	return nil
+	_, err := p.pool.Exec(ctx, q, keyHash, virtualKeyID, revUTC)
+	return err
 }
 
 func (p *PostgresRepository) GetActiveDeprecatedVirtualKey(ctx context.Context, keyHash string, now time.Time) (*domain.VirtualKey, time.Time, error) {
@@ -1098,7 +1064,7 @@ func (p *PostgresRepository) GetActiveDeprecatedVirtualKey(ctx context.Context, 
 	}
 	nowUTC := now.UTC()
 	if p.pool == nil {
-		return p.mem.GetActiveDeprecatedVirtualKey(ctx, keyHash, nowUTC)
+		return nil, time.Time{}, errPostgresPoolUninitialized
 	}
 	const q = `
 		SELECT ` + virtualKeySelectColsAliased + `, d.revoke_at
@@ -1118,13 +1084,12 @@ func (p *PostgresRepository) GetActiveDeprecatedVirtualKey(ctx context.Context, 
 func (p *PostgresRepository) DeleteExpiredDeprecatedVirtualKeyHashes(ctx context.Context, now time.Time) (int64, error) {
 	nowUTC := now.UTC()
 	if p.pool == nil {
-		return p.mem.DeleteExpiredDeprecatedVirtualKeyHashes(ctx, nowUTC)
+		return 0, errPostgresPoolUninitialized
 	}
 	tag, err := p.pool.Exec(ctx, `DELETE FROM virtual_key_deprecated_hashes WHERE revoke_at <= $1`, nowUTC)
 	if err != nil {
 		return 0, err
 	}
-	_, _ = p.mem.DeleteExpiredDeprecatedVirtualKeyHashes(ctx, nowUTC)
 	return tag.RowsAffected(), nil
 }
 
@@ -1134,7 +1099,7 @@ func (p *PostgresRepository) ListDeprecatedVirtualKeyHashesByKeyID(ctx context.C
 		return nil, nil
 	}
 	if p.pool == nil {
-		return p.mem.ListDeprecatedVirtualKeyHashesByKeyID(ctx, virtualKeyID)
+		return nil, errPostgresPoolUninitialized
 	}
 	rows, err := p.pool.Query(ctx, `SELECT TRIM(key_hash) FROM virtual_key_deprecated_hashes WHERE virtual_key_id = $1 ORDER BY key_hash ASC`, virtualKeyID)
 	if err != nil {
@@ -1163,7 +1128,7 @@ func (p *PostgresRepository) DeleteDeprecatedVirtualKeyHashesByKeyID(ctx context
 		return nil, nil
 	}
 	if p.pool == nil {
-		return p.mem.DeleteDeprecatedVirtualKeyHashesByKeyID(ctx, virtualKeyID)
+		return nil, errPostgresPoolUninitialized
 	}
 	rows, err := p.pool.Query(ctx, `DELETE FROM virtual_key_deprecated_hashes WHERE virtual_key_id = $1 RETURNING TRIM(key_hash)`, virtualKeyID)
 	if err != nil {
@@ -1183,14 +1148,13 @@ func (p *PostgresRepository) DeleteDeprecatedVirtualKeyHashesByKeyID(ctx context
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	_, _ = p.mem.DeleteDeprecatedVirtualKeyHashesByKeyID(ctx, virtualKeyID)
 	return hashes, nil
 }
 
 func (p *PostgresRepository) ListVirtualKeysDueForRotation(ctx context.Context, now time.Time, limit int) ([]*domain.VirtualKey, error) {
 	nowUTC := now.UTC()
 	if p.pool == nil {
-		return p.mem.ListVirtualKeysDueForRotation(ctx, nowUTC, limit)
+		return nil, errPostgresPoolUninitialized
 	}
 	if limit <= 0 {
 		limit = 100

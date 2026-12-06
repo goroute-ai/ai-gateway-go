@@ -184,10 +184,6 @@ func TestQuotaScopesRepositories_MemoryAndPostgresNilParity(t *testing.T) {
 
 	memRepo := NewMemoryRepository()
 	runSuite(t, "MemoryRepository", memRepo, memRepo, memRepo, memRepo)
-
-	pgNilMem := NewMemoryRepository()
-	pgNil := &PostgresRepository{mem: pgNilMem}
-	runSuite(t, "PostgresRepository_NilPool", pgNilMem, pgNil, pgNil, pgNil)
 }
 
 func TestScanQuotaScopeEntities_ColumnAlignment(t *testing.T) {

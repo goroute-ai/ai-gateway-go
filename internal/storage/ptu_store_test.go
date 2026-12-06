@@ -153,9 +153,23 @@ func TestPTUShareRepository_MemoryAndPostgresNilPool(t *testing.T) {
 		runSuite(t, mem, mem, mem)
 	})
 
-	t.Run("postgres_nil_pool", func(t *testing.T) {
-		mem := NewMemoryRepository()
-		pg := &PostgresRepository{mem: mem}
-		runSuite(t, pg, mem, pg)
+	t.Run("postgres_nil_pool_fails_closed", func(t *testing.T) {
+		pg := &PostgresRepository{}
+		checks := []struct {
+			name string
+			err  error
+		}{
+			{"UpsertDeploymentPTUShare", pg.UpsertDeploymentPTUShare(ctx, &domain.DeploymentPTUShare{OrgID: "o", DeploymentID: "d", TeamID: "t"})},
+			{"ListDeploymentPTUShares", func() error { _, err := pg.ListDeploymentPTUShares(ctx, "d"); return err }()},
+			{"DeleteDeploymentPTUShare", pg.DeleteDeploymentPTUShare(ctx, "d", "t")},
+			{"HasTeamPTUShares", func() error { _, err := pg.HasTeamPTUShares(ctx, "t"); return err }()},
+			{"UpsertPriorityClass", pg.UpsertPriorityClass(ctx, &domain.PriorityClass{OrgID: "o", Name: "p"})},
+			{"ListPriorityClasses", func() error { _, err := pg.ListPriorityClasses(ctx, "o"); return err }()},
+		}
+		for _, tc := range checks {
+			if !errors.Is(tc.err, errPostgresPoolUninitialized) {
+				t.Errorf("%s: got %v, want %v", tc.name, tc.err, errPostgresPoolUninitialized)
+			}
+		}
 	})
 }

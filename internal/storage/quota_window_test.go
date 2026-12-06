@@ -310,34 +310,45 @@ func TestBudgetWindowRepository_CRUDIncrementAndReset(t *testing.T) {
 }
 
 func TestBudgetWindowRepository_PostgresNilPoolFallback(t *testing.T) {
-	ctx := context.Background()
-	repo := &PostgresRepository{mem: NewMemoryRepository()}
+	ctx := t.Context()
+	repo := &PostgresRepository{}
 	now := time.Now().UTC()
 
-	if err := repo.UpsertBudgetWindowLimit(ctx, &domain.BudgetWindowLimit{
-		OrgID:           "org-pg",
-		ScopeType:       domain.QuotaScopeKey,
-		ScopeID:         "vk-pg",
-		WindowType:      domain.BudgetWindowDaily,
-		MaxBudgetMicros: 500_000,
-		WindowResetAt:   now.Add(-time.Minute),
-	}); err != nil {
-		t.Fatalf("UpsertBudgetWindowLimit: %v", err)
+	checks := []struct {
+		name string
+		err  error
+	}{
+		{"UpsertBudgetWindowLimit", repo.UpsertBudgetWindowLimit(ctx, &domain.BudgetWindowLimit{
+			OrgID:           "org-pg",
+			ScopeType:       domain.QuotaScopeKey,
+			ScopeID:         "vk-pg",
+			WindowType:      domain.BudgetWindowDaily,
+			MaxBudgetMicros: 500_000,
+			WindowResetAt:   now.Add(-time.Minute),
+		})},
+		{"IncrementBudgetWindowSpend", repo.IncrementBudgetWindowSpend(ctx, "org-pg", domain.QuotaScopeKey, "vk-pg", 42_000)},
+		{"ListBudgetWindowLimits", func() error {
+			_, err := repo.ListBudgetWindowLimits(ctx, BudgetWindowFilter{
+				OrgID:     "org-pg",
+				ScopeType: domain.QuotaScopeKey,
+				ScopeID:   "vk-pg",
+			})
+			return err
+		}()},
+		{"ListRollingWindowHistory", func() error {
+			_, err := repo.ListRollingWindowHistory(ctx, "org-pg", domain.QuotaScopeKey, "vk-pg", now)
+			return err
+		}()},
+		{"ResetExpiredBudgetWindowsWithResults", func() error {
+			_, err := repo.ResetExpiredBudgetWindowsWithResults(ctx, now)
+			return err
+		}()},
+		{"SetTempBudgetBoost", repo.SetTempBudgetBoost(ctx, domain.QuotaScopeKey, "vk-pg", 1000, nil)},
 	}
-	if err := repo.IncrementBudgetWindowSpend(ctx, "org-pg", domain.QuotaScopeKey, "vk-pg", 42_000); err != nil {
-		t.Fatalf("IncrementBudgetWindowSpend: %v", err)
-	}
-	listed, err := repo.ListBudgetWindowLimits(ctx, BudgetWindowFilter{
-		OrgID:     "org-pg",
-		ScopeType: domain.QuotaScopeKey,
-		ScopeID:   "vk-pg",
-	})
-	if err != nil || len(listed) != 1 || listed[0].SpentMicros != 42_000 {
-		t.Fatalf("ListBudgetWindowLimits = %+v (err=%v), want spent=42000", listed, err)
-	}
-	resets, err := repo.ResetExpiredBudgetWindowsWithResults(ctx, now)
-	if err != nil || len(resets) != 1 || resets[0].SpentMicros != 0 {
-		t.Fatalf("ResetExpiredBudgetWindowsWithResults = %+v (err=%v)", resets, err)
+	for _, tc := range checks {
+		if !errors.Is(tc.err, errPostgresPoolUninitialized) {
+			t.Errorf("%s: got %v, want %v", tc.name, tc.err, errPostgresPoolUninitialized)
+		}
 	}
 }
 

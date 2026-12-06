@@ -32,27 +32,9 @@ func scanQuotaPolicy(row rowScanner) (*domain.QuotaPolicy, error) {
 	return &qp, nil
 }
 
-func (p *PostgresRepository) syncQuotaPolicyMem(policy *domain.QuotaPolicy) {
-	if p == nil || p.mem == nil || policy == nil {
-		return
-	}
-	p.mem.mu.Lock()
-	tupleKey := quotaPolicyTupleKey(policy.OrgID, policy.ScopeType, policy.ScopeID, policy.ModelPattern)
-	if oldID, ok := p.mem.quotaPoliciesByTuple[tupleKey]; ok && oldID != policy.ID {
-		delete(p.mem.quotaPolicies, oldID)
-	}
-	if existing, ok := p.mem.quotaPolicies[policy.ID]; ok {
-		delete(p.mem.quotaPoliciesByTuple, quotaPolicyTupleKey(existing.OrgID, existing.ScopeType, existing.ScopeID, existing.ModelPattern))
-	}
-	cp := policy.Clone()
-	p.mem.quotaPolicies[cp.ID] = cp
-	p.mem.quotaPoliciesByTuple[tupleKey] = cp.ID
-	p.mem.mu.Unlock()
-}
-
 func (p *PostgresRepository) UpsertQuotaPolicy(ctx context.Context, policy *domain.QuotaPolicy) error {
 	if p.pool == nil {
-		return p.mem.UpsertQuotaPolicy(ctx, policy)
+		return errPostgresPoolUninitialized
 	}
 	now := time.Now().UTC()
 	if err := normalizeQuotaPolicy(policy, now); err != nil {
@@ -106,13 +88,12 @@ func (p *PostgresRepository) UpsertQuotaPolicy(ctx context.Context, policy *doma
 		}
 		return err
 	}
-	p.syncQuotaPolicyMem(policy)
 	return nil
 }
 
 func (p *PostgresRepository) GetQuotaPolicy(ctx context.Context, id string) (*domain.QuotaPolicy, error) {
 	if p.pool == nil {
-		return p.mem.GetQuotaPolicy(ctx, id)
+		return nil, errPostgresPoolUninitialized
 	}
 	qp, err := scanQuotaPolicy(p.pool.QueryRow(ctx,
 		`SELECT `+quotaPolicySelectCols+` FROM quota_policies WHERE id = $1`, id,
@@ -128,7 +109,7 @@ func (p *PostgresRepository) GetQuotaPolicy(ctx context.Context, id string) (*do
 
 func (p *PostgresRepository) ListQuotaPolicies(ctx context.Context, filter QuotaPolicyFilter) ([]*domain.QuotaPolicy, error) {
 	if p.pool == nil {
-		return p.mem.ListQuotaPolicies(ctx, filter)
+		return nil, errPostgresPoolUninitialized
 	}
 	var conds []string
 	var args []any
@@ -177,7 +158,7 @@ func (p *PostgresRepository) ListQuotaPolicies(ctx context.Context, filter Quota
 
 func (p *PostgresRepository) DeleteQuotaPolicy(ctx context.Context, id string) error {
 	if p.pool == nil {
-		return p.mem.DeleteQuotaPolicy(ctx, id)
+		return errPostgresPoolUninitialized
 	}
 	tag, err := p.pool.Exec(ctx, `DELETE FROM quota_policies WHERE id = $1`, id)
 	if err != nil {
@@ -186,7 +167,6 @@ func (p *PostgresRepository) DeleteQuotaPolicy(ctx context.Context, id string) e
 	if tag.RowsAffected() == 0 {
 		return fmt.Errorf("quota policy %q %w", id, ErrNotFound)
 	}
-	_ = p.mem.DeleteQuotaPolicy(ctx, id)
 	return nil
 }
 
@@ -199,7 +179,7 @@ func (p *PostgresRepository) IncrementQuotaPolicySpend(ctx context.Context, id s
 		return fmt.Errorf("delta_micros must be non-negative")
 	}
 	if p.pool == nil {
-		return p.mem.IncrementQuotaPolicySpend(ctx, id, deltaMicros)
+		return errPostgresPoolUninitialized
 	}
 	tag, err := p.pool.Exec(ctx,
 		`UPDATE quota_policies SET spent_micros = spent_micros + $2, updated_at = NOW() WHERE id = $1`,
@@ -211,7 +191,6 @@ func (p *PostgresRepository) IncrementQuotaPolicySpend(ctx context.Context, id s
 	if tag.RowsAffected() == 0 {
 		return fmt.Errorf("quota policy %q %w", id, ErrNotFound)
 	}
-	_ = p.mem.IncrementQuotaPolicySpend(ctx, id, deltaMicros)
 	return nil
 }
 
@@ -228,27 +207,9 @@ func scanPTUShare(row rowScanner) (*domain.DeploymentPTUShare, error) {
 	return &s, nil
 }
 
-func (p *PostgresRepository) syncPTUShareMem(share *domain.DeploymentPTUShare) {
-	if p == nil || p.mem == nil || share == nil {
-		return
-	}
-	p.mem.mu.Lock()
-	tupleKey := ptuShareTupleKey(share.DeploymentID, share.TeamID)
-	if oldID, ok := p.mem.ptuSharesByTuple[tupleKey]; ok && oldID != share.ID {
-		delete(p.mem.ptuShares, oldID)
-	}
-	if existing, ok := p.mem.ptuShares[share.ID]; ok {
-		delete(p.mem.ptuSharesByTuple, ptuShareTupleKey(existing.DeploymentID, existing.TeamID))
-	}
-	cp := share.Clone()
-	p.mem.ptuShares[cp.ID] = cp
-	p.mem.ptuSharesByTuple[tupleKey] = cp.ID
-	p.mem.mu.Unlock()
-}
-
 func (p *PostgresRepository) UpsertDeploymentPTUShare(ctx context.Context, share *domain.DeploymentPTUShare) error {
 	if p.pool == nil {
-		return p.mem.UpsertDeploymentPTUShare(ctx, share)
+		return errPostgresPoolUninitialized
 	}
 	now := time.Now().UTC()
 	if err := normalizePTUShare(share, now); err != nil {
@@ -276,13 +237,12 @@ func (p *PostgresRepository) UpsertDeploymentPTUShare(ctx context.Context, share
 		}
 		return err
 	}
-	p.syncPTUShareMem(share)
 	return nil
 }
 
 func (p *PostgresRepository) ListDeploymentPTUShares(ctx context.Context, deploymentID string) ([]*domain.DeploymentPTUShare, error) {
 	if p.pool == nil {
-		return p.mem.ListDeploymentPTUShares(ctx, deploymentID)
+		return nil, errPostgresPoolUninitialized
 	}
 	deploymentID = strings.TrimSpace(deploymentID)
 	q := `SELECT ` + ptuShareSelectCols + ` FROM deployment_ptu_shares`
@@ -312,7 +272,7 @@ func (p *PostgresRepository) ListDeploymentPTUShares(ctx context.Context, deploy
 
 func (p *PostgresRepository) DeleteDeploymentPTUShare(ctx context.Context, deploymentID, teamID string) error {
 	if p.pool == nil {
-		return p.mem.DeleteDeploymentPTUShare(ctx, deploymentID, teamID)
+		return errPostgresPoolUninitialized
 	}
 	deploymentID = strings.TrimSpace(deploymentID)
 	teamID = strings.TrimSpace(teamID)
@@ -326,13 +286,12 @@ func (p *PostgresRepository) DeleteDeploymentPTUShare(ctx context.Context, deplo
 	if tag.RowsAffected() == 0 {
 		return fmt.Errorf("deployment PTU share (%s, %s) %w", deploymentID, teamID, ErrNotFound)
 	}
-	_ = p.mem.DeleteDeploymentPTUShare(ctx, deploymentID, teamID)
 	return nil
 }
 
 func (p *PostgresRepository) HasTeamPTUShares(ctx context.Context, teamID string) (bool, error) {
 	if p.pool == nil {
-		return p.mem.HasTeamPTUShares(ctx, teamID)
+		return false, errPostgresPoolUninitialized
 	}
 	teamID = strings.TrimSpace(teamID)
 	if teamID == "" {
@@ -366,24 +325,9 @@ func scanBudgetWindowLimit(row rowScanner) (*domain.BudgetWindowLimit, error) {
 	return &bw, nil
 }
 
-func (p *PostgresRepository) syncBudgetWindowMem(bw *domain.BudgetWindowLimit) {
-	if p == nil || p.mem == nil || bw == nil {
-		return
-	}
-	tupleKey := budgetWindowTupleKey(bw.OrgID, bw.ScopeType, bw.ScopeID, bw.WindowType)
-	p.mem.mu.Lock()
-	if existingID, ok := p.mem.budgetWindowsByTuple[tupleKey]; ok && existingID != bw.ID {
-		delete(p.mem.budgetWindows, existingID)
-	}
-	cp := bw.Clone()
-	p.mem.budgetWindows[cp.ID] = cp
-	p.mem.budgetWindowsByTuple[tupleKey] = cp.ID
-	p.mem.mu.Unlock()
-}
-
 func (p *PostgresRepository) UpsertBudgetWindowLimit(ctx context.Context, limit *domain.BudgetWindowLimit) error {
 	if p.pool == nil {
-		return p.mem.UpsertBudgetWindowLimit(ctx, limit)
+		return errPostgresPoolUninitialized
 	}
 	now := time.Now().UTC()
 	hasExplicitReset := limit != nil && !limit.WindowResetAt.IsZero()
@@ -415,13 +359,12 @@ func (p *PostgresRepository) UpsertBudgetWindowLimit(ctx context.Context, limit 
 		}
 		return err
 	}
-	p.syncBudgetWindowMem(limit)
 	return nil
 }
 
 func (p *PostgresRepository) ListBudgetWindowLimits(ctx context.Context, filter BudgetWindowFilter) ([]*domain.BudgetWindowLimit, error) {
 	if p.pool == nil {
-		return p.mem.ListBudgetWindowLimits(ctx, filter)
+		return nil, errPostgresPoolUninitialized
 	}
 	var conds []string
 	var args []any
@@ -544,7 +487,7 @@ func (p *PostgresRepository) ListRollingWindowHistory(ctx context.Context, orgID
 		nowUTC = time.Now().UTC()
 	}
 	if p == nil || p.pool == nil {
-		return p.mem.ListRollingWindowHistory(ctx, orgID, scopeType, scopeID, nowUTC)
+		return nil, errPostgresPoolUninitialized
 	}
 
 	condSQL, scopeArgs, ok := rollingSpendScopeFilter(orgID, scopeType, scopeID, 2)
@@ -624,11 +567,11 @@ func (p *PostgresRepository) IncrementBudgetWindowSpend(ctx context.Context, org
 		return nil
 	}
 	if p.pool == nil {
-		return p.mem.IncrementBudgetWindowSpend(ctx, orgID, scopeType, scopeID, deltaMicros)
+		return errPostgresPoolUninitialized
 	}
 	now := time.Now().UTC()
 	expiresAt := now.Add(24 * time.Hour)
-	if _, err := p.pool.Exec(ctx,
+	_, err := p.pool.Exec(ctx,
 		`UPDATE budget_window_limits
 		 SET spent_micros = CASE WHEN window_type = 'rolling_24h' THEN spent_micros ELSE spent_micros + $4 END,
 		     rolling_hold_micros = CASE
@@ -640,11 +583,8 @@ func (p *PostgresRepository) IncrementBudgetWindowSpend(ctx context.Context, org
 		     updated_at = NOW()
 		 WHERE org_id = $1 AND scope_type = $2 AND scope_id = $3`,
 		orgID, string(scopeType), scopeID, deltaMicros, now, expiresAt,
-	); err != nil {
-		return err
-	}
-	_ = p.mem.IncrementBudgetWindowSpend(ctx, orgID, scopeType, scopeID, deltaMicros)
-	return nil
+	)
+	return err
 }
 
 func (p *PostgresRepository) ResetExpiredBudgetWindows(ctx context.Context, now time.Time) (int, error) {
@@ -654,7 +594,7 @@ func (p *PostgresRepository) ResetExpiredBudgetWindows(ctx context.Context, now 
 
 func (p *PostgresRepository) ResetExpiredBudgetWindowsWithResults(ctx context.Context, now time.Time) ([]*domain.BudgetWindowLimit, error) {
 	if p.pool == nil {
-		return p.mem.ResetExpiredBudgetWindowsWithResults(ctx, now)
+		return nil, errPostgresPoolUninitialized
 	}
 	nowUTC := now.UTC()
 	tx, err := p.pool.Begin(ctx)
@@ -701,9 +641,6 @@ func (p *PostgresRepository) ResetExpiredBudgetWindowsWithResults(ctx context.Co
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("commit reset budget windows tx: %w", err)
 	}
-	for _, bw := range expired {
-		p.syncBudgetWindowMem(bw)
-	}
 	sortBudgetWindowLimits(expired)
 	return expired, nil
 }
@@ -718,7 +655,7 @@ func (p *PostgresRepository) SetTempBudgetBoost(ctx context.Context, scopeType d
 		return fmt.Errorf("temp_budget_increase_micros must be non-negative")
 	}
 	if p.pool == nil {
-		return p.mem.SetTempBudgetBoost(ctx, scopeType, scopeID, increaseMicros, expiresAt)
+		return errPostgresPoolUninitialized
 	}
 	var table string
 	switch scopeType {
@@ -748,7 +685,6 @@ func (p *PostgresRepository) SetTempBudgetBoost(ctx context.Context, scopeType d
 	if tag.RowsAffected() == 0 {
 		return fmt.Errorf("%s %q %w", scopeType, scopeID, ErrNotFound)
 	}
-	_ = p.mem.SetTempBudgetBoost(ctx, scopeType, scopeID, increaseMicros, exp)
 	return nil
 }
 
@@ -765,27 +701,9 @@ func scanPriorityClass(row rowScanner) (*domain.PriorityClass, error) {
 	return &pc, nil
 }
 
-func (p *PostgresRepository) syncPriorityClassMem(pc *domain.PriorityClass) {
-	if p == nil || p.mem == nil || pc == nil {
-		return
-	}
-	p.mem.mu.Lock()
-	tupleKey := priorityClassTupleKey(pc.OrgID, pc.Name)
-	if oldID, ok := p.mem.priorityClassesByTuple[tupleKey]; ok && oldID != pc.ID {
-		delete(p.mem.priorityClasses, oldID)
-	}
-	if existing, ok := p.mem.priorityClasses[pc.ID]; ok {
-		delete(p.mem.priorityClassesByTuple, priorityClassTupleKey(existing.OrgID, existing.Name))
-	}
-	cp := pc.Clone()
-	p.mem.priorityClasses[cp.ID] = cp
-	p.mem.priorityClassesByTuple[tupleKey] = cp.ID
-	p.mem.mu.Unlock()
-}
-
 func (p *PostgresRepository) UpsertPriorityClass(ctx context.Context, pc *domain.PriorityClass) error {
 	if p.pool == nil {
-		return p.mem.UpsertPriorityClass(ctx, pc)
+		return errPostgresPoolUninitialized
 	}
 	now := time.Now().UTC()
 	if err := normalizePriorityClass(pc, now); err != nil {
@@ -812,13 +730,12 @@ func (p *PostgresRepository) UpsertPriorityClass(ctx context.Context, pc *domain
 		}
 		return err
 	}
-	p.syncPriorityClassMem(pc)
 	return nil
 }
 
 func (p *PostgresRepository) ListPriorityClasses(ctx context.Context, orgID string) ([]*domain.PriorityClass, error) {
 	if p.pool == nil {
-		return p.mem.ListPriorityClasses(ctx, orgID)
+		return nil, errPostgresPoolUninitialized
 	}
 	orgID = strings.TrimSpace(orgID)
 	q := `SELECT ` + priorityClassSelectCols + ` FROM priority_classes`
