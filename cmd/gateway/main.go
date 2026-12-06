@@ -305,25 +305,29 @@ func runCoordinatedShutdown(gw *server.GatewayServer, httpSrv *http.Server, grpc
 }
 
 func postgresPoolOptions(cfg *config.Config) (storage.PostgresPoolOptions, error) {
-	iam := cfg.Storage.RDSIAM
-	if !iam.Enabled {
+	if cfg == nil {
 		return storage.PostgresPoolOptions{}, nil
 	}
-	policy, err := network.NewPolicy(cfg.Security.Network.OutboundSSRF)
-	if err != nil {
-		return storage.PostgresPoolOptions{}, err
+	iam := cfg.Storage.RDSIAM
+	var policy *network.Policy
+	if iam.Enabled {
+		var err error
+		policy, err = network.NewPolicy(cfg.Security.Network.OutboundSSRF)
+		if err != nil {
+			return storage.PostgresPoolOptions{}, err
+		}
 	}
-	return storage.PostgresPoolOptions{RDSIAM: &storage.RDSIAMConfig{
-		Enabled:              true,
+	return storage.BuildPostgresPoolOptions(storage.PostgresPoolConfigInput{
+		RDSIAMEnabled:        iam.Enabled,
 		AllowAmbientCloudIAM: cfg.Auth.AllowAmbientCloudIAM,
-		Region:               config.ResolveEnvValue(iam.Region),
-		AccessKeyID:          config.ResolveEnvValue(iam.AccessKeyID),
-		SecretAccessKey:      config.ResolveEnvValue(iam.SecretAccessKey),
-		SessionToken:         config.ResolveEnvValue(iam.SessionToken),
-		RoleARN:              config.ResolveEnvValue(iam.RoleARN),
-		WebIdentityTokenFile: config.ResolveEnvValue(iam.WebIdentityFile),
+		RDSIAMRegion:         config.ResolveEnvValue(iam.Region),
+		RDSIAMAccessKeyID:    config.ResolveEnvValue(iam.AccessKeyID),
+		RDSIAMSecretKey:      config.ResolveEnvValue(iam.SecretAccessKey),
+		RDSIAMSessionToken:   config.ResolveEnvValue(iam.SessionToken),
+		RDSIAMRoleARN:        config.ResolveEnvValue(iam.RoleARN),
+		RDSIAMWebIdentity:    config.ResolveEnvValue(iam.WebIdentityFile),
 		NetPolicy:            policy,
-	}}, nil
+	})
 }
 
 // storageRedisOptions builds Redis universal options, honoring rediss:// URLs and

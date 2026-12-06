@@ -619,12 +619,11 @@ func (h *Hub) resolveToolTarget(
 	orgID string,
 	input ToolCallInput,
 ) (*domain.MCPServer, *domain.MCPTool, string, error) {
-	var targetTool *domain.MCPTool
 	toolName := input.ToolName
 	serverSlug := strings.TrimSpace(input.ServerSlug)
 
 	if strings.HasPrefix(toolName, HandlePrefix) && h.progressive != nil {
-		rec, tool, err := h.progressive.ResolveHandleForIdentity(ctx, idCtx, toolName)
+		rec, _, err := h.progressive.ResolveHandleForIdentity(ctx, idCtx, toolName)
 		if err != nil {
 			return nil, nil, toolName, err
 		}
@@ -646,7 +645,6 @@ func (h *Hub) resolveToolTarget(
 		}
 		toolName = rec.ToolName
 		serverSlug = rec.ServerSlug
-		targetTool = tool
 	}
 
 	if serverSlug != "" {
@@ -664,7 +662,7 @@ func (h *Hub) resolveToolTarget(
 				return nil, nil, toolName, err
 			}
 		}
-		targetTool = nil
+		var targetTool *domain.MCPTool
 		tools, listErr := h.repo.ListMCPTools(ctx, server.ID)
 		if listErr != nil {
 			return nil, nil, toolName, fmt.Errorf("failed to list mcp tools for server %q: %w", server.Slug, listErr)

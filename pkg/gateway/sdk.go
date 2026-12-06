@@ -29,6 +29,7 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/logger"
+	"github.com/goroute-ai/ai-gateway-go/internal/security/network"
 	"github.com/goroute-ai/ai-gateway-go/internal/server"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 	"github.com/goroute-ai/ai-gateway-go/migrations"
@@ -671,7 +672,12 @@ func New(opts ...Option) (*Client, error) {
 
 	switch cfg.Storage.Mode {
 	case "postgres":
-		pool, poolErr := storage.NewPostgresPool(context.Background(), cfg.Storage.PostgresDSN)
+		poolOpts, poolOptsErr := embeddedPostgresPoolOptions(cfg)
+		if poolOptsErr != nil {
+			cleanupOnErr()
+			return nil, fmt.Errorf("configure postgres pool: %w", poolOptsErr)
+		}
+		pool, poolErr := storage.NewPostgresPoolWithOptions(context.Background(), cfg.Storage.PostgresDSN, poolOpts)
 		if poolErr != nil {
 			cleanupOnErr()
 			return nil, fmt.Errorf("connect postgres: %w", poolErr)
@@ -1700,6 +1706,32 @@ func generateEphemeralAdminKey() (string, error) {
 		return "", err
 	}
 	return "sk-gw-admin-" + hexPart, nil
+}
+
+func embeddedPostgresPoolOptions(cfg *config.Config) (storage.PostgresPoolOptions, error) {
+	if cfg == nil {
+		return storage.PostgresPoolOptions{}, nil
+	}
+	iam := cfg.Storage.RDSIAM
+	var policy *network.Policy
+	if iam.Enabled {
+		var err error
+		policy, err = network.NewPolicy(cfg.Security.Network.OutboundSSRF)
+		if err != nil {
+			return storage.PostgresPoolOptions{}, err
+		}
+	}
+	return storage.BuildPostgresPoolOptions(storage.PostgresPoolConfigInput{
+		RDSIAMEnabled:        iam.Enabled,
+		AllowAmbientCloudIAM: cfg.Auth.AllowAmbientCloudIAM,
+		RDSIAMRegion:         config.ResolveEnvValue(iam.Region),
+		RDSIAMAccessKeyID:    config.ResolveEnvValue(iam.AccessKeyID),
+		RDSIAMSecretKey:      config.ResolveEnvValue(iam.SecretAccessKey),
+		RDSIAMSessionToken:   config.ResolveEnvValue(iam.SessionToken),
+		RDSIAMRoleARN:        config.ResolveEnvValue(iam.RoleARN),
+		RDSIAMWebIdentity:    config.ResolveEnvValue(iam.WebIdentityFile),
+		NetPolicy:            policy,
+	})
 }
 
 func shouldInitEmbeddedRedis(sc config.StorageConfig, explicit bool) bool {

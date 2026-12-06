@@ -19,6 +19,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
+	"github.com/goroute-ai/ai-gateway-go/internal/security/network"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -32,6 +33,53 @@ type PostgresPoolOptions struct {
 	MaxConnLifetime time.Duration
 	MaxConnIdleTime time.Duration
 	RDSIAM          *RDSIAMConfig
+}
+
+// PostgresPoolConfigInput captures resolved pool sizing and optional AWS RDS IAM
+// authentication parameters without coupling internal/storage to internal/config.
+type PostgresPoolConfigInput struct {
+	MaxConns             int32
+	MinConns             int32
+	MaxConnLifetime      time.Duration
+	MaxConnIdleTime      time.Duration
+	RDSIAMEnabled        bool
+	AllowAmbientCloudIAM bool
+	RDSIAMRegion         string
+	RDSIAMAccessKeyID    string
+	RDSIAMSecretKey      string
+	RDSIAMSessionToken   string
+	RDSIAMRoleARN        string
+	RDSIAMWebIdentity    string
+	NetPolicy            *network.Policy
+}
+
+// BuildPostgresPoolOptions builds PostgresPoolOptions from resolved configuration
+// parameters. When RDSIAMEnabled is true, a non-nil outbound NetPolicy is required.
+func BuildPostgresPoolOptions(in PostgresPoolConfigInput) (PostgresPoolOptions, error) {
+	opts := PostgresPoolOptions{
+		MaxConns:        in.MaxConns,
+		MinConns:        in.MinConns,
+		MaxConnLifetime: in.MaxConnLifetime,
+		MaxConnIdleTime: in.MaxConnIdleTime,
+	}
+	if !in.RDSIAMEnabled {
+		return opts, nil
+	}
+	if in.NetPolicy == nil {
+		return PostgresPoolOptions{}, errors.New("rds_iam: outbound network policy is required")
+	}
+	opts.RDSIAM = &RDSIAMConfig{
+		Enabled:              true,
+		AllowAmbientCloudIAM: in.AllowAmbientCloudIAM,
+		Region:               in.RDSIAMRegion,
+		AccessKeyID:          in.RDSIAMAccessKeyID,
+		SecretAccessKey:      in.RDSIAMSecretKey,
+		SessionToken:         in.RDSIAMSessionToken,
+		RoleARN:              in.RDSIAMRoleARN,
+		WebIdentityTokenFile: in.RDSIAMWebIdentity,
+		NetPolicy:            in.NetPolicy,
+	}
+	return opts, nil
 }
 
 func dsnHasPoolParam(dsn, param string) bool {
