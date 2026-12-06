@@ -137,6 +137,9 @@ type GatewayServer struct {
 	projectSvc            *controlplane.ProjectService
 	lifecycleSvc          *controlplane.LifecycleService
 	governanceSvc         *controlplane.GovernanceService
+	a2aAdminSvc           *a2a.AdminService
+	mcpAdminSvc           *mcp.AdminService
+	guardrailAdminSvc     *guardrails.AdminService
 	draining              atomic.Bool
 	nowMu                 sync.RWMutex
 	nowFunc               func() time.Time

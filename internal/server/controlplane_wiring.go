@@ -2,11 +2,19 @@ package server
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 
+	"github.com/google/uuid"
+	"github.com/goroute-ai/ai-gateway-go/internal/a2a"
+	"github.com/goroute-ai/ai-gateway-go/internal/auth"
+	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/controlplane"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
+	"github.com/goroute-ai/ai-gateway-go/internal/guardrails"
+	"github.com/goroute-ai/ai-gateway-go/internal/mcp"
+	"github.com/goroute-ai/ai-gateway-go/internal/security/network"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 )
 
@@ -345,6 +353,118 @@ func (s *GatewayServer) governanceService() *controlplane.GovernanceService {
 		UserBelongsToTeam: s.userBelongsToTeam,
 	})
 	return s.governanceSvc
+}
+
+func (s *GatewayServer) a2aAdminService() *a2a.AdminService {
+	s.cpMu.Lock()
+	defer s.cpMu.Unlock()
+	if s.a2aAdminSvc != nil && s.a2aAdminSvc.Store() == a2a.AdminStore(s.repo) {
+		return s.a2aAdminSvc
+	}
+	defaultOrgID := ""
+	if s.cfg != nil {
+		defaultOrgID = s.cfg.Auth.DefaultOrgID
+	}
+	s.a2aAdminSvc = a2a.NewAdminService(a2a.AdminServiceDeps{
+		Store:        s.repo,
+		Vault:        s.vault,
+		DefaultOrgID: defaultOrgID,
+		ValidateURL:  s.validateAdminOutboundURL,
+		AuditDiff:    s.auditWithDiff,
+	})
+	return s.a2aAdminSvc
+}
+
+func (s *GatewayServer) mcpAdminService() *mcp.AdminService {
+	s.cpMu.Lock()
+	defer s.cpMu.Unlock()
+	if s.mcpAdminSvc != nil && s.mcpAdminSvc.Store() == mcp.AdminStore(s.repo) {
+		return s.mcpAdminSvc
+	}
+	defaultOrgID := ""
+	var ssrfCfg network.OutboundSSRFConfig
+	if s.cfg != nil {
+		defaultOrgID = s.cfg.Auth.DefaultOrgID
+		ssrfCfg = s.cfg.Security.Network.OutboundSSRF
+	}
+	s.mcpAdminSvc = mcp.NewAdminService(mcp.AdminServiceDeps{
+		Store:           s.repo,
+		SettingsStore:   s.capabilities().MCPRuntimeSettings,
+		Hub:             s.mcpHub,
+		Vault:           s.vault,
+		Guardrails:      s.guardrails,
+		SSRFConfig:      ssrfCfg,
+		DefaultOrgID:    defaultOrgID,
+		ValidateURL:     s.validateAdminOutboundURL,
+		ValidateHeaders: validateCredentialHeaders,
+		RedactHeaders:   redactHeaders,
+		AuditDiff:       s.auditWithDiff,
+		Invalidate:      s.invalidateRoutingCaches,
+	})
+	return s.mcpAdminSvc
+}
+
+func (s *GatewayServer) guardrailAdminService() *guardrails.AdminService {
+	s.cpMu.Lock()
+	defer s.cpMu.Unlock()
+	if s.guardrailAdminSvc != nil && s.guardrailAdminSvc.Store() == guardrails.AdminStore(s.repo) {
+		return s.guardrailAdminSvc
+	}
+	s.guardrailAdminSvc = guardrails.NewAdminService(guardrails.AdminServiceDeps{
+		Store:      s.repo,
+		Engine:     s.guardrails,
+		IsNotFound: func(err error) bool { return errors.Is(err, storage.ErrNotFound) },
+		NewDefinitionID: func() string {
+			return "gr_" + uuid.NewString()
+		},
+		HasProvider: func(provider string) (bool, []string) {
+			reg := s.newGuardrailDriverRegistry()
+			return reg.Has(provider), reg.Providers()
+		},
+		EncryptSecrets: func(orgID, defID, plaintext string) (string, string, error) {
+			if s.vault == nil {
+				return "", "", errors.New("vault is not configured to encrypt guardrail secrets")
+			}
+			return s.vault.EncryptStringWithAAD(plaintext, auth.BuildVaultAAD("guardrail_definitions", "encrypted_secrets", orgID, defID))
+		},
+		ResolveEnv:          config.ResolveEnvValue,
+		ValidateOutboundURL: s.validateGuardrailOutboundURL,
+		ValidateHeaders:     validateCredentialHeaders,
+		ValidatePolicy:      validateGuardrailPolicy,
+		Audit:               s.audit,
+	})
+	return s.guardrailAdminSvc
+}
+
+func (s *GatewayServer) ssoService() *auth.SSOService {
+	var ssoCfg auth.SSOServiceConfig
+	if s.cfg != nil {
+		ssoCfg = auth.SSOServiceConfig{
+			DefaultOrgID:         s.cfg.Auth.DefaultOrgID,
+			JITRequireMembership: s.cfg.Auth.JITRequireMembershipEnabled(),
+			CLILoginDefaultTTL:   s.cfg.Auth.CLILoginDefaultTTL,
+			CLILoginMaxTTL:       s.cfg.Auth.CLILoginMaxTTL,
+		}
+	} else {
+		ssoCfg.JITRequireMembership = true
+	}
+	caps := s.capabilities()
+	return auth.NewSSOService(auth.SSOServiceDeps{
+		Store:        s.repo,
+		OIDCUser:     caps.OIDCUser,
+		OperatorSess: caps.OperatorSession,
+		UserLookup:   caps.UserLookup,
+		LookupUser:   s.lookupUserByID,
+		AuthSvc:      s.authSvc,
+		AuthResolver: s.authResolver,
+		SessionMgr:   s.sessionMgr,
+		SSOMgr:       s.ssoMgr,
+		SSOState:     s.ssoStateStore,
+		CLILogin:     s.cliLoginStore,
+		Cfg:          ssoCfg,
+		Audit:        s.audit,
+		AuditDiff:    s.auditWithDiff,
+	})
 }
 
 func (s *GatewayServer) lookupUserByID(ctx context.Context, userID string) (*domain.User, error) {

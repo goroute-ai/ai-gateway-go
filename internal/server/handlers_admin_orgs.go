@@ -209,19 +209,5 @@ func (s *GatewayServer) handleAdminCreateUser(w http.ResponseWriter, r *http.Req
 }
 
 func (s *GatewayServer) handleAdminListUsers(w http.ResponseWriter, r *http.Request) {
-	orgID := resolveScopedOrgID(r, r.URL.Query().Get("org_id"))
-	teamID := resolveScopedTeamID(r, r.URL.Query().Get("team_id"))
-	if _, ok := s.authorizeTeamAdmin(w, r, orgID, teamID, false); !ok {
-		return
-	}
-	users, err := s.teamService().ListUsers(r.Context(), orgID, teamID)
-	if err != nil {
-		httpx.WriteHTTPError(w, err)
-		return
-	}
-	page, total, limit, offset, ok := applyListPagination(w, r, users)
-	if !ok {
-		return
-	}
-	writePaginatedList(w, page, total, limit, offset)
+	serveTeamScopedPaginatedList(s, w, r, s.teamService().ListUsers)
 }

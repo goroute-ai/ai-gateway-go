@@ -44,3 +44,13 @@ type RouterStore interface {
 	CreateA2AOutboxEvent(ctx context.Context, ev *domain.A2AOutboxEvent) error
 	RecordAuditLog(ctx context.Context, log *domain.AuditLog) error
 }
+
+// AdminStore is the narrow storage contract required by AdminService.
+type AdminStore interface {
+	CreateA2AAgent(ctx context.Context, agent *domain.A2AAgent) error
+	ListA2AAgents(ctx context.Context, orgID string) ([]*domain.A2AAgent, error)
+	GetA2AAgent(ctx context.Context, id string) (*domain.A2AAgent, error)
+	SetA2AAgentKillSwitch(ctx context.Context, id string, killed bool) error
+	GetA2ATask(ctx context.Context, id string) (*domain.A2ATask, error)
+	SetA2APushNotificationConfig(ctx context.Context, cfg *domain.A2APushNotificationConfig) error
+}

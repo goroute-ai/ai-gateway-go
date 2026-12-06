@@ -19,7 +19,11 @@ const (
 	adminFieldProvider           = "provider"
 	adminFieldTeamID             = "team_id"
 	adminFieldUserID             = "user_id"
+	adminFieldServer             = "server"
+	adminFieldUser               = "user"
 	adminStatusDeleted           = "deleted"
+	adminStatusCompleted         = "completed"
+	errCodeUnauthenticated       = "unauthenticated"
 	errCodeCrossTeamAccessDenied = "cross_team_access_denied"
 	errCodeInvalidJSONBody       = "invalid_json_body"
 )
@@ -203,4 +207,27 @@ func verifyExplicitOrgMatch(w http.ResponseWriter, r *http.Request, targetOrgID 
 
 func sanitizeRuntimeConfig(cfg *config.Config) map[string]any {
 	return controlplane.SanitizeRuntimeConfig(cfg)
+}
+
+func serveTeamScopedPaginatedList[T any](
+	s *GatewayServer,
+	w http.ResponseWriter,
+	r *http.Request,
+	fetch func(ctx context.Context, orgID, teamID string) ([]T, error),
+) {
+	orgID := resolveScopedOrgID(r, r.URL.Query().Get("org_id"))
+	teamID := resolveScopedTeamID(r, r.URL.Query().Get(adminFieldTeamID))
+	if _, ok := s.authorizeTeamAdmin(w, r, orgID, teamID, false); !ok {
+		return
+	}
+	items, err := fetch(r.Context(), orgID, teamID)
+	if err != nil {
+		httpx.WriteHTTPError(w, err)
+		return
+	}
+	page, total, limit, offset, ok := applyListPagination(w, r, items)
+	if !ok {
+		return
+	}
+	writePaginatedList(w, page, total, limit, offset)
 }

@@ -55,3 +55,13 @@ type ServiceStore interface {
 	UpdateVirtualKey(ctx context.Context, vk *domain.VirtualKey) error
 	RevokeVirtualKey(ctx context.Context, id string) error
 }
+
+// SSOStore is the narrow storage contract required by SSOService for user resolution,
+// JIT provisioning, role/team synchronization, and CLI virtual key issuance.
+type SSOStore interface {
+	GetOrganization(ctx context.Context, id string) (*domain.Organization, error)
+	GetTeam(ctx context.Context, id string) (*domain.Team, error)
+	GetUserByOIDCSubject(ctx context.Context, subject string) (*domain.User, error)
+	CreateUser(ctx context.Context, u *domain.User) error
+	UpdateUser(ctx context.Context, u *domain.User) error
+}

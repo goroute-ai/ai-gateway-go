@@ -1,14 +1,5 @@
 package server
 
-import (
-	"errors"
-	"net/http"
-
-	"github.com/goroute-ai/ai-gateway-go/internal/domain"
-	"github.com/goroute-ai/ai-gateway-go/internal/httpx"
-	"github.com/goroute-ai/ai-gateway-go/internal/storage"
-)
-
 const (
 	errCodeBudgetEstimateUnavailable = "budget_estimate_unavailable"
 	errCodeInvalidBudget             = "invalid_budget"
@@ -28,24 +19,3 @@ const (
 	errMsgRPMLimitNegative           = "rpm_limit cannot be negative"
 	errMsgTPMLimitNegative           = "tpm_limit cannot be negative"
 )
-
-// writeConflictIfAny writes a sanitized HTTP 409 Conflict GatewayError when err wraps
-// storage.ErrConflict, returning true if the response was handled.
-func writeConflictIfAny(w http.ResponseWriter, err error, code, message string) bool {
-	if !errors.Is(err, storage.ErrConflict) {
-		return false
-	}
-	if code == "" {
-		code = "already_exists"
-	}
-	if message == "" {
-		message = "Resource already exists"
-	}
-	httpx.WriteHTTPError(w, &domain.GatewayError{
-		StatusCode: http.StatusConflict,
-		Type:       domain.ErrorTypeInvalidRequest,
-		Code:       code,
-		Message:    message,
-	})
-	return true
-}

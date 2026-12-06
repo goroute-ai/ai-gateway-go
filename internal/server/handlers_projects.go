@@ -76,21 +76,7 @@ func (s *GatewayServer) handleAdminCreateProject(w http.ResponseWriter, r *http.
 }
 
 func (s *GatewayServer) handleAdminListProjects(w http.ResponseWriter, r *http.Request) {
-	orgID := resolveScopedOrgID(r, r.URL.Query().Get("org_id"))
-	teamID := resolveScopedTeamID(r, r.URL.Query().Get("team_id"))
-	if _, ok := s.authorizeTeamAdmin(w, r, orgID, teamID, false); !ok {
-		return
-	}
-	projects, err := s.projectService().ListProjects(r.Context(), orgID, teamID)
-	if err != nil {
-		httpx.WriteHTTPError(w, err)
-		return
-	}
-	page, total, limit, offset, ok := applyListPagination(w, r, projects)
-	if !ok {
-		return
-	}
-	writePaginatedList(w, page, total, limit, offset)
+	serveTeamScopedPaginatedList(s, w, r, s.projectService().ListProjects)
 }
 
 func (s *GatewayServer) handleAdminUpdateProject(w http.ResponseWriter, r *http.Request) {
