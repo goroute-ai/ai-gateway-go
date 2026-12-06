@@ -28,9 +28,11 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/adapter/openrouter"
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
 	"github.com/goroute-ai/ai-gateway-go/internal/auth/upstream"
+	"github.com/goroute-ai/ai-gateway-go/internal/batches"
 	"github.com/goroute-ai/ai-gateway-go/internal/cache"
 	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
+	"github.com/goroute-ai/ai-gateway-go/internal/files"
 	"github.com/goroute-ai/ai-gateway-go/internal/finops"
 	"github.com/goroute-ai/ai-gateway-go/internal/guardrails"
 	"github.com/goroute-ai/ai-gateway-go/internal/health"
@@ -113,8 +115,8 @@ type GatewayServer struct {
 	auditSIEMSink         *AuditSIEMSink
 	router                chi.Router
 	uploadSem             chan struct{}
-	uploadInFlightMu      sync.Mutex
-	uploadInFlight        map[string]int64
+	filesSvc              *files.Service
+	batchesSvc            *batches.Service
 	draining              atomic.Bool
 	nowMu                 sync.RWMutex
 	nowFunc               func() time.Time
@@ -123,7 +125,6 @@ type GatewayServer struct {
 	workersCancel         context.CancelFunc
 	lifecycleCtx          context.Context
 	lifecycleCancel       context.CancelFunc
-	batchPool             *BatchWorkerPool
 }
 
 // SetDraining toggles the server's graceful drain state. When true, GET /readyz
@@ -463,7 +464,6 @@ func New(cfg *config.Config, repo storage.Repository, redisFabric *storage.Redis
 		a2aBridge:             protoDeps.a2aBridge,
 		orchestrator:          protoDeps.toolOrchestrator,
 		uploadSem:             uploadSem,
-		uploadInFlight:        make(map[string]int64),
 	}
 	s.capsOnce.Do(func() {})
 	podID := ""
@@ -475,7 +475,8 @@ func New(cfg *config.Config, repo storage.Repository, redisFabric *storage.Redis
 	}
 	kekCoord := auth.NewKEKCoordinator(podID, authDeps.vault, caps.KEKState, redisFabric)
 	s.kekCoordinator = kekCoord
-	s.batchPool = newBatchWorkerPool(s)
+	s.filesSvc = s.newFilesService()
+	s.batchesSvc = s.newBatchesService()
 	routingDeps.relMgr.SetDeploymentSlotTTL(cfg.RateLimit.ConcurrencyTTLSec)
 	routingDeps.relMgr.SetFallbackQuotaChecker(s.checkFallbackModelQuota)
 	routingDeps.relMgr.SetLateHedgeUsageRecorder(s.recordLateHedgeUsage)
@@ -2032,8 +2033,8 @@ func (s *GatewayServer) StartWorkers(ctx context.Context) {
 	if s.a2aOutboxWorker != nil {
 		s.a2aOutboxWorker.Start(ctx)
 	}
-	if s.batchPool != nil && s.cfg != nil && s.cfg.Batch.DurableWorkers {
-		s.batchPool.Start(ctx)
+	if s.batchesSvc != nil {
+		s.batchesSvc.StartWorkers(ctx)
 	}
 }
 
@@ -2111,8 +2112,8 @@ func (s *GatewayServer) Shutdown(ctx context.Context) error {
 	if s.a2aOutboxWorker != nil {
 		s.a2aOutboxWorker.Stop()
 	}
-	if s.batchPool != nil {
-		s.batchPool.Stop(ctx)
+	if s.batchesSvc != nil {
+		s.batchesSvc.Shutdown(ctx)
 	}
 	if s.intelligentRouter != nil {
 		if b := s.intelligentRouter.Bandit(); b != nil {

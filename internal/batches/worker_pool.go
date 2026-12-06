@@ -1,4 +1,4 @@
-package server
+package batches
 
 import (
 	"context"
@@ -15,23 +15,23 @@ import (
 
 const batchWorkerPollInterval = 500 * time.Millisecond
 
-// batchJobOverride carries request-scoped state for a batch created by this
-// replica. Durable workers on other replicas reconstruct the minimum identity
-// and input file from PostgreSQL instead.
-type batchJobOverride struct {
-	idCtx         *domain.IdentityContext
-	inputFile     *domain.CanonicalFile
-	releaseBudget func(actualTokens int, overrideCostMicros int64)
-	quotaHeaders  http.Header
-	local         bool
+// JobOverride carries request-scoped state for a batch created by this replica.
+// Durable workers on other replicas reconstruct the minimum identity and input
+// file from storage instead.
+type JobOverride struct {
+	Identity      *domain.IdentityContext
+	InputFile     *domain.CanonicalFile
+	ReleaseBudget BudgetReleaseFunc
+	QuotaHeaders  http.Header
+	Local         bool
 }
 
-// BatchWorkerPool runs a bounded number of leased batch workers on each replica.
-type BatchWorkerPool struct {
-	s *GatewayServer
+// WorkerPool runs a bounded number of leased batch workers on each replica.
+type WorkerPool struct {
+	svc *Service
 
 	mu        sync.Mutex
-	overrides map[string]batchJobOverride
+	overrides map[string]JobOverride
 	started   bool
 	stopped   bool
 	cancel    context.CancelFunc
@@ -43,15 +43,17 @@ type BatchWorkerPool struct {
 	peakActive atomic.Int64
 }
 
-func newBatchWorkerPool(s *GatewayServer) *BatchWorkerPool {
-	return &BatchWorkerPool{
-		s:         s,
-		overrides: make(map[string]batchJobOverride),
+// NewWorkerPool constructs a WorkerPool backed by svc.
+func NewWorkerPool(svc *Service) *WorkerPool {
+	return &WorkerPool{
+		svc:       svc,
+		overrides: make(map[string]JobOverride),
 		nudges:    make(chan struct{}, 1),
 	}
 }
 
-func (p *BatchWorkerPool) registerOverride(batchID string, job batchJobOverride) {
+// RegisterOverride attaches request-scoped override state for batchID on this replica.
+func (p *WorkerPool) RegisterOverride(batchID string, job JobOverride) {
 	if p == nil {
 		return
 	}
@@ -60,9 +62,10 @@ func (p *BatchWorkerPool) registerOverride(batchID string, job batchJobOverride)
 	p.mu.Unlock()
 }
 
-func (p *BatchWorkerPool) takeOverride(batchID string) (batchJobOverride, bool) {
+// TakeOverride retrieves and removes any locally registered override for batchID.
+func (p *WorkerPool) TakeOverride(batchID string) (JobOverride, bool) {
 	if p == nil {
-		return batchJobOverride{}, false
+		return JobOverride{}, false
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -76,8 +79,8 @@ func (p *BatchWorkerPool) takeOverride(batchID string) (batchJobOverride, bool) 
 // Start launches the configured worker count once. It is safe to call from both
 // StartWorkers and a request handler (tests construct servers without calling
 // StartWorkers).
-func (p *BatchWorkerPool) Start(parent context.Context) {
-	if p == nil || p.s == nil {
+func (p *WorkerPool) Start(parent context.Context) {
+	if p == nil || p.svc == nil {
 		return
 	}
 	p.mu.Lock()
@@ -91,21 +94,21 @@ func (p *BatchWorkerPool) Start(parent context.Context) {
 	ctx, cancel := context.WithCancel(parent)
 	p.cancel = cancel
 	p.started = true
-	workers := p.s.cfg.Batch.WorkerCount
+	workers := p.svc.config().WorkerCount
 	if workers <= 0 {
 		workers = 4
 	}
 	p.mu.Unlock()
 
 	p.wg.Add(workers)
-	for i := 0; i < workers; i++ {
+	for i := range workers {
 		go p.workerLoop(ctx, i)
 	}
 }
 
 // Nudge wakes a local worker without blocking. Claiming remains polling-based so
 // a nudge lost to a replica crash is recovered by another replica.
-func (p *BatchWorkerPool) Nudge() {
+func (p *WorkerPool) Nudge() {
 	if p == nil {
 		return
 	}
@@ -117,7 +120,7 @@ func (p *BatchWorkerPool) Nudge() {
 }
 
 // Stop cancels workers and waits for in-flight jobs up to the caller deadline.
-func (p *BatchWorkerPool) Stop(ctx context.Context) {
+func (p *WorkerPool) Stop(ctx context.Context) {
 	if p == nil {
 		return
 	}
@@ -148,22 +151,38 @@ func (p *BatchWorkerPool) Stop(ctx context.Context) {
 }
 
 // PanicCount reports recovered batch worker panics (batch_worker_panics_total).
-func (p *BatchWorkerPool) PanicCount() int64 {
+func (p *WorkerPool) PanicCount() int64 {
 	if p == nil {
 		return 0
 	}
 	return p.panics.Load()
 }
 
+// RecordPanic increments the recovered batch panic counter.
+func (p *WorkerPool) RecordPanic() {
+	if p == nil {
+		return
+	}
+	p.panics.Add(1)
+}
+
 // PeakActive reports the high-water mark of concurrently executing jobs.
-func (p *BatchWorkerPool) PeakActive() int64 {
+func (p *WorkerPool) PeakActive() int64 {
 	if p == nil {
 		return 0
 	}
 	return p.peakActive.Load()
 }
 
-func (p *BatchWorkerPool) workerLoop(ctx context.Context, index int) {
+// ActiveCount reports the number of currently executing batch jobs.
+func (p *WorkerPool) ActiveCount() int64 {
+	if p == nil {
+		return 0
+	}
+	return p.active.Load()
+}
+
+func (p *WorkerPool) workerLoop(ctx context.Context, index int) {
 	defer p.wg.Done()
 	ticker := time.NewTicker(batchWorkerPollInterval)
 	defer ticker.Stop()
@@ -179,13 +198,13 @@ func (p *BatchWorkerPool) workerLoop(ctx context.Context, index int) {
 	}
 }
 
-func (p *BatchWorkerPool) drain(ctx context.Context, workerID string) {
-	cfg := p.s.cfg.Batch
+func (p *WorkerPool) drain(ctx context.Context, workerID string) {
+	cfg := p.svc.config()
 	for {
 		if ctx.Err() != nil {
 			return
 		}
-		batch, err := p.s.repo.ClaimNextBatchJob(ctx, workerID, cfg.LeaseDuration, cfg.MaxConcurrentPerOrg)
+		batch, err := p.svc.store.ClaimNextBatchJob(ctx, workerID, cfg.LeaseDuration, cfg.MaxConcurrentPerOrg)
 		if err != nil {
 			logger.WarnContext(ctx, "Failed to claim batch job", "error", err.Error())
 			return
@@ -193,19 +212,21 @@ func (p *BatchWorkerPool) drain(ctx context.Context, workerID string) {
 		if batch == nil {
 			return
 		}
-		p.runJob(ctx, batch)
+		p.RunJob(ctx, batch)
 	}
 }
 
-func (p *BatchWorkerPool) runJob(ctx context.Context, batch *domain.CanonicalBatch) {
-	p.active.Add(1)
+// RunJob executes a single claimed batch job with panic isolation and active
+// concurrency tracking.
+func (p *WorkerPool) RunJob(ctx context.Context, batch *domain.CanonicalBatch) {
+	cur := p.active.Add(1)
 	for {
 		peak := p.peakActive.Load()
-		if p.active.Load() <= peak || p.peakActive.CompareAndSwap(peak, p.active.Load()) {
+		if cur <= peak || p.peakActive.CompareAndSwap(peak, cur) {
 			break
 		}
 	}
-	job, hasOverride := p.takeOverride(batch.ID)
+	job, hasOverride := p.TakeOverride(batch.ID)
 	defer p.active.Add(-1)
 
 	defer func() {
@@ -214,16 +235,16 @@ func (p *BatchWorkerPool) runJob(ctx context.Context, batch *domain.CanonicalBat
 			logger.Error("Batch worker panic recovered", "batch_id", batch.ID, "panic", r)
 			now := time.Now().UTC()
 			lastErr := "internal batch worker error"
-			if err := p.s.repo.FinalizeBatchJob(context.Background(), batch.ID, batch.LeaseOwner, "failed", "", "", batch.RequestCounts, lastErr, &now); err != nil {
+			if err := p.svc.store.FinalizeBatchJob(context.Background(), batch.ID, batch.LeaseOwner, "failed", "", "", batch.RequestCounts, lastErr, &now); err != nil {
 				logger.Warn("Failed to mark panicked batch failed", "batch_id", batch.ID, "error", err.Error())
 			}
 		}
 	}()
 
 	if !hasOverride {
-		job = batchJobOverride{}
+		job = JobOverride{}
 	}
-	p.s.processBatchJob(ctx, batch, job, false)
+	p.svc.ProcessBatchJob(ctx, batch, job, false)
 }
 
 func batchWorkerID(index int) string {
