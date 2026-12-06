@@ -749,7 +749,7 @@ func (s *GatewayServer) handleResponsesStream(
 			},
 		}
 		eb, _ := json.Marshal(errEv)
-		fmt.Fprintf(w, "event: error\ndata: %s\n\n", string(eb))
+		_, _ = fmt.Fprintf(w, "event: error\ndata: %s\n\n", string(eb))
 		flusher.Flush()
 		return
 	}
@@ -881,7 +881,7 @@ func (s *GatewayServer) handleResponsesStream(
 			"text":          fullTextStr,
 		}
 		b, _ = json.Marshal(textDone)
-		fmt.Fprintf(w, "event: response.output_text.done\ndata: %s\n\n", string(b))
+		_, _ = fmt.Fprintf(w, "event: response.output_text.done\ndata: %s\n\n", string(b))
 		flusher.Flush()
 
 		msgItem := map[string]any{
@@ -901,7 +901,7 @@ func (s *GatewayServer) handleResponsesStream(
 			"item":         msgItem,
 		}
 		b, _ = json.Marshal(itemDone)
-		fmt.Fprintf(w, "event: response.output_item.done\ndata: %s\n\n", string(b))
+		_, _ = fmt.Fprintf(w, "event: response.output_item.done\ndata: %s\n\n", string(b))
 		flusher.Flush()
 		setCompletedOutput(msgOutputIndex, msgItem)
 	}
@@ -917,7 +917,7 @@ func (s *GatewayServer) handleResponsesStream(
 			"arguments":    argsStr,
 		}
 		ab, _ := json.Marshal(argDone)
-		fmt.Fprintf(w, "event: response.function_call_arguments.done\ndata: %s\n\n", string(ab))
+		_, _ = fmt.Fprintf(w, "event: response.function_call_arguments.done\ndata: %s\n\n", string(ab))
 
 		fcItem := map[string]any{
 			"id":        item.itemID,
@@ -932,7 +932,7 @@ func (s *GatewayServer) handleResponsesStream(
 			"item":         fcItem,
 		}
 		fb, _ := json.Marshal(fcDone)
-		fmt.Fprintf(w, "event: response.output_item.done\ndata: %s\n\n", string(fb))
+		_, _ = fmt.Fprintf(w, "event: response.output_item.done\ndata: %s\n\n", string(fb))
 		flusher.Flush()
 		setCompletedOutput(item.outputIndex, fcItem)
 	}
@@ -948,10 +948,10 @@ func (s *GatewayServer) handleResponsesStream(
 		},
 	}
 	b, _ = json.Marshal(compEv)
-	fmt.Fprintf(w, "event: response.completed\ndata: %s\n\n", string(b))
+	_, _ = fmt.Fprintf(w, "event: response.completed\ndata: %s\n\n", string(b))
 	flusher.Flush()
 
-	fmt.Fprintf(w, "event: response.done\ndata: {}\n\n")
+	_, _ = fmt.Fprintf(w, "event: response.done\ndata: {}\n\n")
 	flusher.Flush()
 }
 

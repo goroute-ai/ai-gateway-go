@@ -638,7 +638,7 @@ func (p *PostgresRepository) AppendA2ATaskEvent(ctx context.Context, taskID, eve
 	if err != nil {
 		return nil, fmt.Errorf("begin task event tx: %w", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 
 	// Atomic sequence increment with row lock on task:
 	var nextSeq int64

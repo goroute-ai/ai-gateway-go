@@ -1128,6 +1128,7 @@ func (h *Hub) DispatchHTTP(
 			JSONRPC: "2.0",
 			Error:   rpcErr,
 		}
+		//nolint:nilerr // MCP JSON-RPC returns parse/validation errors inside JSONRPCResponse.Error
 		return &HTTPDispatchResult{
 			HTTPStatus:     profile.HTTPStatusForResponse(false, resp),
 			SingleResponse: resp,
@@ -1222,6 +1223,7 @@ func (h *Hub) DispatchVirtualHub(
 	req := &http.Request{Header: reqHeaders}
 	msgs, _, rpcErr := profile.ParseAndValidateBody(req, reqBody, false)
 	if rpcErr != nil {
+		//nolint:nilerr // MCP JSON-RPC returns parse/validation errors inside JSONRPCResponse.Error
 		return &JSONRPCResponse{
 			JSONRPC: "2.0",
 			Error:   rpcErr,
@@ -1334,6 +1336,7 @@ func (h *Hub) DispatchScopedServer(
 	profile := h.ActiveProfile()
 	msgs, _, rpcErr := profile.ParseAndValidateBody(&http.Request{Header: reqHeaders}, reqBody, false)
 	if rpcErr != nil {
+		//nolint:nilerr // MCP JSON-RPC returns parse/validation errors inside JSONRPCResponse.Error
 		return &JSONRPCResponse{
 			JSONRPC: "2.0",
 			Error:   rpcErr,
@@ -1633,6 +1636,7 @@ func (h *Hub) DispatchToolset(
 	profile := h.ActiveProfile()
 	msgs, _, rpcErr := profile.ParseAndValidateBody(&http.Request{Header: reqHeaders}, reqBody, false)
 	if rpcErr != nil {
+		//nolint:nilerr // MCP JSON-RPC returns parse/validation errors inside JSONRPCResponse.Error
 		return &JSONRPCResponse{
 			JSONRPC: "2.0",
 			Error:   rpcErr,
@@ -1656,7 +1660,8 @@ func (h *Hub) dispatchToolsetRequest(
 	}
 
 	toolset, err := h.repo.GetMCPToolsetBySlug(ctx, orgID, toolsetSlug)
-	if err != nil || !toolset.IsActive {
+	if err != nil || toolset == nil || !toolset.IsActive {
+		//nolint:nilerr // MCP JSON-RPC returns missing or inactive toolset inside JSONRPCResponse.Error
 		return &JSONRPCResponse{
 			JSONRPC: "2.0",
 			ID:      jsonReq.ID,

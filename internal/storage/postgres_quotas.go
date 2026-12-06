@@ -661,7 +661,7 @@ func (p *PostgresRepository) ResetExpiredBudgetWindowsWithResults(ctx context.Co
 	if err != nil {
 		return nil, fmt.Errorf("begin reset budget windows tx: %w", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 
 	rows, err := tx.Query(ctx,
 		`SELECT `+budgetWindowSelectCols+` FROM budget_window_limits WHERE window_type <> 'rolling_24h' AND window_reset_at <= $1 FOR UPDATE`,

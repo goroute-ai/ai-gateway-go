@@ -631,7 +631,7 @@ func (s *GatewayServer) streamAnthropicMessages(
 				"message": err.Error(),
 			},
 		})
-		fmt.Fprintf(w, "event: error\ndata: %s\n\n", string(errBytes))
+		_, _ = fmt.Fprintf(w, "event: error\ndata: %s\n\n", string(errBytes))
 		flusher.Flush()
 		return
 	}
@@ -736,15 +736,15 @@ func (s *GatewayServer) streamAnthropicMessages(
 			CreatedAt:               time.Now().UTC(),
 		})
 		if err := s.recordStreamSettlement(r.Context(), settlement, settleEvent); err != nil {
-			fmt.Fprintf(w, "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"server_error\",\"message\":\"unable to persist request accounting\"}}\n\n")
+			_, _ = fmt.Fprintf(w, "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"server_error\",\"message\":\"unable to persist request accounting\"}}\n\n")
 			flusher.Flush()
 			return
 		}
 	}
 	_ = s.persistAdditionalBillableAttempts(r.Context(), idCtx, reqID, traceID, r.URL.Path, domain.ModalityChat, chatReq.Model, true, extraAttempts)
-	fmt.Fprintf(w, "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n")
-	fmt.Fprintf(w, "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"stop_sequence\":null},\"usage\":{\"output_tokens\":%d}}\n\n", outputTokens)
-	fmt.Fprintf(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+	_, _ = fmt.Fprintf(w, "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n")
+	_, _ = fmt.Fprintf(w, "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"stop_sequence\":null},\"usage\":{\"output_tokens\":%d}}\n\n", outputTokens)
+	_, _ = fmt.Fprintf(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
 	flusher.Flush()
 }
 

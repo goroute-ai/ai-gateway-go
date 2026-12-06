@@ -107,6 +107,7 @@ linters:
           - noctx
           - errcheck
           - gocritic
+          - bodyclose
       - path: tests/
         linters:
           - funlen
@@ -115,6 +116,7 @@ linters:
           - goconst
           - noctx
           - errcheck
+          - bodyclose
       # Keep revive doc-comment checks strict on exported APIs while allowing test helpers.
       - path: _test\.go
         linters:

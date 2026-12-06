@@ -370,7 +370,7 @@ func (s *GatewayServer) estimateBatchInput(ctx context.Context, idCtx *domain.Id
 			Message:    "Failed to open batch input file: " + err.Error(),
 		}
 	}
-	defer diskFile.Close()
+	defer func() { _ = diskFile.Close() }()
 
 	const maxInt64 = int64(^uint64(0) >> 1)
 	scanner := bufio.NewScanner(diskFile)
@@ -666,7 +666,7 @@ func (s *GatewayServer) processBatchJob(ctx context.Context, batch *domain.Canon
 		_ = s.finalizeBatchJob(batch, local, "failed", "", "", batch.RequestCounts, "failed to open batch input file", &now)
 		return
 	}
-	defer diskFile.Close()
+	defer func() { _ = diskFile.Close() }()
 
 	tmp, err := os.CreateTemp(s.fileStorageDir(), ".batch-output-*")
 	if err != nil {

@@ -213,7 +213,7 @@ func (t *StdioTransport) RoundTrip(
 
 	// Write newline-delimited JSON-RPC request
 	go func() {
-		defer stdin.Close()
+		defer func() { _ = stdin.Close() }()
 		_, _ = stdin.Write(reqBytes)
 		_, _ = stdin.Write([]byte("\n"))
 	}()

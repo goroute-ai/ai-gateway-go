@@ -126,7 +126,7 @@ func (sm *SubscriptionManager) ServeSSEStream(w http.ResponseWriter, r *http.Req
 			return nil, nil
 		})
 		if err == nil && pubsub != nil {
-			defer pubsub.Close()
+			defer func() { _ = pubsub.Close() }()
 			redisCh = make(chan []byte, 32)
 			go func() {
 				defer close(redisCh)

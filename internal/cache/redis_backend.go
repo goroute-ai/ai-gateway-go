@@ -82,6 +82,7 @@ func (b *RedisBackend) Get(ctx context.Context, orgID, key string) ([]byte, bool
 	}
 	var env redisKVEnvelope
 	if err := json.Unmarshal(raw, &env); err != nil || len(env.Payload) == 0 {
+		//nolint:nilerr // treat corrupt or empty cache envelope as a cache miss
 		return nil, false, nil
 	}
 	return env.Payload, true, nil

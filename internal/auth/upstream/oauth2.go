@@ -126,7 +126,7 @@ func (s *OAuth2Strategy) getToken(ctx context.Context, authCtx *UpstreamAuthCont
 		if err != nil {
 			return "", 0, fmt.Errorf("execute token request: %w", err)
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))

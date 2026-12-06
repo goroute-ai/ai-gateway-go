@@ -110,7 +110,7 @@ func (t *HTTPSSEServer2024Transport) RoundTrip(
 	if err != nil {
 		return nil, nil, fmt.Errorf("mcp 2024 sse: post message failed: %w", err)
 	}
-	defer postResp.Body.Close()
+	defer func() { _ = postResp.Body.Close() }()
 
 	// Some 2024 servers return the JSON-RPC response directly on the POST response
 	postBody, _ := io.ReadAll(io.LimitReader(postResp.Body, 5*1024*1024))
@@ -173,6 +173,7 @@ func (t *HTTPSSEServer2024Transport) getOrCreateSession(
 		}
 	}
 
+	//nolint:bodyclose // closed on error path below or by background SSE reader goroutine
 	sseResp, err := t.httpClient.Do(sseReq)
 	if err != nil {
 		cancel()
@@ -198,7 +199,7 @@ func (t *HTTPSSEServer2024Transport) getOrCreateSession(
 
 	// Launch background SSE stream reader
 	go func() {
-		defer sseResp.Body.Close()
+		defer func() { _ = sseResp.Body.Close() }()
 		defer cancel()
 		defer func() {
 			t.mu.Lock()

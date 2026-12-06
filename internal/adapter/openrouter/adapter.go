@@ -310,7 +310,7 @@ func (a *Adapter) ChatCompletion(ctx context.Context, dep *domain.Deployment, re
 			Retryable:  true,
 		}
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	respBytes, err := adapter.ReadBoundedBody(resp.Body, adapter.DefaultMaxResponseBytes, domain.ProviderOpenRouter)
 	if err != nil {
@@ -431,7 +431,7 @@ func (a *Adapter) StreamChatCompletion(ctx context.Context, dep *domain.Deployme
 			Retryable:  true,
 		}
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		errBody, readErr := adapter.ReadBoundedBody(resp.Body, adapter.DefaultMaxErrorBytes, domain.ProviderOpenRouter)
@@ -448,6 +448,7 @@ func (a *Adapter) StreamChatCompletion(ctx context.Context, dep *domain.Deployme
 		}
 		var raw providers.OpenRouterStreamChunk
 		if err := json.Unmarshal([]byte(ev.Data), &raw); err != nil {
+			//nolint:nilerr // skip malformed SSE data frame without aborting the stream
 			return nil
 		}
 		chunk := domain.CanonicalStreamChunk{
@@ -533,7 +534,7 @@ func (a *Adapter) ListModels(ctx context.Context, cred *domain.ProviderCredentia
 	if err != nil {
 		return nil, fmt.Errorf("openrouter list models: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	bodyBytes, err := adapter.ReadBoundedBody(resp.Body, adapter.DefaultMaxResponseBytes, domain.ProviderOpenRouter)
 	if err != nil {

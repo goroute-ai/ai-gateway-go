@@ -82,7 +82,7 @@ func initCatalog() {
 	if err != nil {
 		return
 	}
-	defer gr.Close()
+	defer func() { _ = gr.Close() }()
 
 	var rawMap map[string]*domain.GlobalModel
 	if err := json.NewDecoder(gr).Decode(&rawMap); err != nil {

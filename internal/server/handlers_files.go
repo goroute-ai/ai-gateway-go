@@ -176,7 +176,7 @@ func (s *GatewayServer) handleUploadFile(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if r.MultipartForm != nil {
-		defer r.MultipartForm.RemoveAll()
+		defer func() { _ = r.MultipartForm.RemoveAll() }()
 	}
 
 	file, header, err := r.FormFile("file")
@@ -189,7 +189,7 @@ func (s *GatewayServer) handleUploadFile(w http.ResponseWriter, r *http.Request)
 		})
 		return
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	purpose := strings.TrimSpace(r.FormValue("purpose"))
 	if purpose == "" {
@@ -227,7 +227,7 @@ func (s *GatewayServer) handleUploadFile(w http.ResponseWriter, r *http.Request)
 		writeInternalServerError(w, r, "storage_error", "Failed to create file in storage", err)
 		return
 	}
-	defer dst.Close()
+	defer func() { _ = dst.Close() }()
 
 	hasher := sha256.New()
 	mw := io.MultiWriter(dst, hasher)
@@ -362,7 +362,7 @@ func (s *GatewayServer) handleGetFileContent(w http.ResponseWriter, r *http.Requ
 		writeInternalServerError(w, r, "read_error", "Failed to read file from storage", err)
 		return
 	}
-	defer diskFile.Close()
+	defer func() { _ = diskFile.Close() }()
 
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", f.Filename))

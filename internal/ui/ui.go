@@ -78,7 +78,7 @@ func RegisterRoutes(r chi.Router) {
 			http.NotFound(w, r)
 			return
 		}
-		defer indexFile.Close()
+		defer func() { _ = indexFile.Close() }()
 
 		stat, err := indexFile.Stat()
 		if err != nil {

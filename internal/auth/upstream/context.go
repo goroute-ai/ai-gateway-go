@@ -25,7 +25,7 @@ type UpstreamAuthContext struct {
 // to isolate cache keys and session states per upstream principal.
 func (c *UpstreamAuthContext) PrincipalDigest() string {
 	h := sha256.New()
-	fmt.Fprintf(h, "server:%s|org:%s|team:%s|user:%s|vk:%s|agent:%s|token:%s",
+	_, _ = fmt.Fprintf(h, "server:%s|org:%s|team:%s|user:%s|vk:%s|agent:%s|token:%s",
 		c.ServerID,
 		c.CallingOrgID,
 		c.CallingTeamID,

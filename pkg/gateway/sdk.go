@@ -448,13 +448,13 @@ func New(opts ...Option) (*Client, error) {
 				_ = json.NewDecoder(r.Body).Decode(&reqBody)
 				if reqBody.Stream {
 					w.Header().Set("Content-Type", "text/event-stream")
-					fmt.Fprintf(w, "data: {\"id\":\"chatcmpl_%s\",\"object\":\"chat.completion.chunk\",\"model\":%q,\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"GoRoute AI Gateway \"}}]}\n\n", provLabel, modelID)
-					fmt.Fprintf(w, "data: {\"id\":\"chatcmpl_%s\",\"object\":\"chat.completion.chunk\",\"model\":%q,\"choices\":[{\"index\":0,\"delta\":{\"content\":\"streams SSE tokens.\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":14,\"completion_tokens\":16,\"total_tokens\":30}}\n\n", provLabel, modelID)
-					fmt.Fprint(w, "data: [DONE]\n\n")
+					_, _ = fmt.Fprintf(w, "data: {\"id\":\"chatcmpl_%s\",\"object\":\"chat.completion.chunk\",\"model\":%q,\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"GoRoute AI Gateway \"}}]}\n\n", provLabel, modelID)
+					_, _ = fmt.Fprintf(w, "data: {\"id\":\"chatcmpl_%s\",\"object\":\"chat.completion.chunk\",\"model\":%q,\"choices\":[{\"index\":0,\"delta\":{\"content\":\"streams SSE tokens.\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":14,\"completion_tokens\":16,\"total_tokens\":30}}\n\n", provLabel, modelID)
+					_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
 					return
 				}
 				w.Header().Set("Content-Type", "application/json")
-				fmt.Fprintf(w, `{"id":"chatcmpl_%s","object":"chat.completion","created":1730000000,"model":%q,"choices":[{"index":0,"message":{"role":"assistant","content":%q},"finish_reason":"stop"}],"usage":{"prompt_tokens":15,"completion_tokens":19,"total_tokens":34}}`, provLabel, modelID, reply)
+				_, _ = fmt.Fprintf(w, `{"id":"chatcmpl_%s","object":"chat.completion","created":1730000000,"model":%q,"choices":[{"index":0,"message":{"role":"assistant","content":%q},"finish_reason":"stop"}],"usage":{"prompt_tokens":15,"completion_tokens":19,"total_tokens":34}}`, provLabel, modelID, reply)
 			}))
 		}
 		mockClaude := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -474,7 +474,7 @@ func New(opts ...Option) (*Client, error) {
 				return
 			}
 			w.Header().Set("Content-Type", "application/json")
-			fmt.Fprint(w, `{"id":"msg_demo","type":"message","role":"assistant","model":"claude-sonnet-4-20250514","content":[{"type":"text","text":"Raft guarantees election safety via monotonic term numbers and majority quorum intersection."}],"stop_reason":"end_turn","usage":{"input_tokens":28,"output_tokens":36}}`)
+			_, _ = fmt.Fprint(w, `{"id":"msg_demo","type":"message","role":"assistant","model":"claude-sonnet-4-20250514","content":[{"type":"text","text":"Raft guarantees election safety via monotonic term numbers and majority quorum intersection."}],"stop_reason":"end_turn","usage":{"input_tokens":28,"output_tokens":36}}`)
 		}))
 		mockGemini := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if strings.HasSuffix(r.URL.Path, ":embedContent") {
@@ -487,11 +487,11 @@ func New(opts ...Option) (*Client, error) {
 			}
 			if strings.HasSuffix(r.URL.Path, ":streamGenerateContent") {
 				w.Header().Set("Content-Type", "text/event-stream")
-				fmt.Fprint(w, "data: {\"responseId\":\"resp_gem_demo\",\"modelVersion\":\"gemini-2.5-flash\",\"candidates\":[{\"index\":0,\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"GoRoute AI Gateway streams Gemini SSE tokens.\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":14,\"candidatesTokenCount\":16,\"totalTokenCount\":30}}\n\n")
+				_, _ = fmt.Fprint(w, "data: {\"responseId\":\"resp_gem_demo\",\"modelVersion\":\"gemini-2.5-flash\",\"candidates\":[{\"index\":0,\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"GoRoute AI Gateway streams Gemini SSE tokens.\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":14,\"candidatesTokenCount\":16,\"totalTokenCount\":30}}\n\n")
 				return
 			}
 			w.Header().Set("Content-Type", "application/json")
-			fmt.Fprint(w, `{"responseId":"resp_gem_demo","modelVersion":"gemini-2.5-flash","candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"Google Gemini 2.5 Flash handled this request through the unified canonical gateway contract."}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":15,"candidatesTokenCount":19,"totalTokenCount":34}}`)
+			_, _ = fmt.Fprint(w, `{"responseId":"resp_gem_demo","modelVersion":"gemini-2.5-flash","candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"Google Gemini 2.5 Flash handled this request through the unified canonical gateway contract."}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":15,"candidatesTokenCount":19,"totalTokenCount":34}}`)
 		}))
 		mockOpenAI := openAICompatDemo("openai", "gpt-4.1-mini", "OpenAI GPT-4.1-mini handled this request through the unified canonical gateway contract.")
 		mockGroq := openAICompatDemo("groq", "llama-3.1-8b-instant", "Groq Llama 3.1 handled this request through the unified canonical gateway contract.")
@@ -519,7 +519,7 @@ func New(opts ...Option) (*Client, error) {
 			faultSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(status)
-				fmt.Fprintf(w, `{"error":{"message":"simulated upstream status %d","type":"upstream_error"}}`, status)
+				_, _ = fmt.Fprintf(w, `{"error":{"message":"simulated upstream status %d","type":"upstream_error"}}`, status)
 			}))
 			mockServers = append(mockServers, faultSrv)
 			apiBase = faultSrv.URL
@@ -1157,7 +1157,7 @@ func (c *Client) chatCanonical(ctx context.Context, req domain.CanonicalChatRequ
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	respBody, err := c.readBoundedResponse(resp.Body)
 	if err != nil {
@@ -1221,7 +1221,7 @@ func (c *Client) StreamChat(ctx context.Context, model, userPrompt string, onDel
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		b := readErrorBody(resp.Body)
@@ -1299,7 +1299,7 @@ func (c *Client) ListModels(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	respBody, err := c.readBoundedResponse(resp.Body)
 	if err != nil {
@@ -1397,7 +1397,7 @@ func (c *Client) issueVirtualKey(ctx context.Context, req domain.VirtualKey) (*d
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	respBody, err := c.readBoundedResponse(resp.Body)
 	if err != nil {
@@ -1426,7 +1426,7 @@ func (c *Client) RevokeVirtualKey(ctx context.Context, keyID string) error {
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		b := readErrorBody(resp.Body)
@@ -1471,7 +1471,7 @@ func (c *Client) CallMCP(ctx context.Context, route string, reqBody []byte, head
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	respBody, err := c.readBoundedResponse(resp.Body)
 	if err != nil {
@@ -1550,7 +1550,7 @@ func (c *Client) SetA2AAgentKillSwitch(ctx context.Context, agentID string, kill
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		respBody := readErrorBody(resp.Body)
@@ -1593,7 +1593,7 @@ func (c *Client) SyncMCPTools(ctx context.Context, serverID string) (int, error)
 	if err != nil {
 		return 0, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	respBody, err := c.readBoundedResponse(resp.Body)
 	if err != nil {
@@ -1651,7 +1651,7 @@ func (c *Client) GetWellKnownAgentCard(ctx context.Context) (map[string]any, err
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	respBody, err := c.readBoundedResponse(resp.Body)
 	if err != nil {
@@ -1844,7 +1844,7 @@ func (c *Client) doRawPost(ctx context.Context, path, contentType string, body i
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	respBody, err := c.readBoundedResponse(resp.Body)
 	if err != nil {
@@ -2020,7 +2020,7 @@ func (c *Client) streamResponsesSSE(ctx context.Context, bodyBytes []byte, onDel
 	if err != nil {
 		return nil, "", err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		b := readErrorBody(resp.Body)
@@ -2114,7 +2114,7 @@ func (c *Client) StreamMessages(ctx context.Context, req map[string]any, onDelta
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		b := readErrorBody(resp.Body)
@@ -2320,7 +2320,7 @@ func (c *Client) doRequest(ctx context.Context, method, path, authToken, content
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	respBody, err := c.readBoundedResponse(resp.Body)
 	if err != nil {
@@ -2711,11 +2711,14 @@ func (c *Client) ConnectRealtimeWithHints(ctx context.Context, model string, hin
 	}
 	applyRoutingHintsHeaders(headers, hints)
 
-	conn, _, err := websocket.Dial(ctx, endpoint, &websocket.DialOptions{
+	conn, resp, err := websocket.Dial(ctx, endpoint, &websocket.DialOptions{
 		HTTPClient:   c.httpClient,
 		HTTPHeader:   headers,
 		Subprotocols: []string{"realtime"},
 	})
+	if resp != nil && resp.Body != nil {
+		defer func() { _ = resp.Body.Close() }()
+	}
 	if err != nil {
 		return nil, fmt.Errorf("dial realtime websocket: %w", err)
 	}

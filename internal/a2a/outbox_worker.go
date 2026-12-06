@@ -177,7 +177,7 @@ func (w *OutboxWorker) deliverEvent(ctx context.Context, ev *domain.A2AOutboxEve
 	if err != nil {
 		return false
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	return resp.StatusCode >= 200 && resp.StatusCode < 300
 }

@@ -618,6 +618,7 @@ func (s *RouterService) DispatchJSONRPC(
 	case "tasks/cancel":
 		var cancelReq pb.CancelTaskRequest
 		if err := StrictProtoJSONUnmarshaler.Unmarshal(rpcReq.Params, &cancelReq); err != nil {
+			//nolint:nilerr // JSON-RPC 2.0 encodes parameter validation errors inside JSONRPCResponse.Error
 			return &JSONRPCResponse{
 				JSONRPC: "2.0",
 				ID:      rpcReq.ID,
@@ -719,7 +720,7 @@ func (s *RouterService) invokeUpstreamAgent(
 		finishAgent(uErr, "a2a_upstream_error")
 		return nil, uErr
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))

@@ -93,7 +93,7 @@ func (t *StreamableHTTP2026Transport) RoundTrip(
 	if err != nil {
 		return nil, nil, fmt.Errorf("upstream mcp request failed: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	jsonResp, rpcErr := parseMCPHTTPResponse(resp)
 	if rpcErr != nil {

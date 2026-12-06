@@ -122,7 +122,7 @@ func FetchRemoteDataURIWithPolicy(ctx context.Context, client *http.Client, poli
 	if err != nil {
 		return "", fmt.Errorf("fetch remote media: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		return "", fmt.Errorf("remote media returned HTTP %d", resp.StatusCode)
 	}

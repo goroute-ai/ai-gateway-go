@@ -454,7 +454,7 @@ func runHealthcheck() int {
 		fmt.Fprintf(os.Stderr, "[ai-gateway] healthcheck failed: %v\n", err)
 		return 1
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		fmt.Fprintf(os.Stderr, "[ai-gateway] healthcheck returned HTTP %d\n", resp.StatusCode)
 		return 1

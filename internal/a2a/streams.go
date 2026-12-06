@@ -215,7 +215,7 @@ func (s *StreamSubscriber) SubscribeTaskStreamForAgent(
 			return nil, nil
 		})
 		if pubsub != nil {
-			defer pubsub.Close()
+			defer func() { _ = pubsub.Close() }()
 			go func() {
 				ch := pubsub.Channel()
 				for msg := range ch {

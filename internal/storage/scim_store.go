@@ -111,7 +111,7 @@ func (p *PostgresRepository) UpdateSCIMGroup(ctx context.Context, group *domain.
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	tag, err := tx.Exec(ctx, `
 		UPDATE teams SET name = $4, updated_at = NOW()
 		WHERE id = $1 AND org_id = $2 AND updated_at = $3`,

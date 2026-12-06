@@ -889,7 +889,7 @@ func (m *SSOProviderManager) ExchangeAndVerify(
 			Err:        err,
 		}
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxOIDCTokenResponseBytes))
 	if err != nil {

@@ -241,7 +241,7 @@ func (t *OpenAPITransport) getOperations(
 	if err != nil {
 		return nil, nil, fmt.Errorf("openapi: fetch spec: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	specBody, err := io.ReadAll(io.LimitReader(resp.Body, 5*1024*1024))
 	if err != nil {
@@ -417,7 +417,7 @@ func (t *OpenAPITransport) RoundTrip(
 		if err != nil {
 			return nil, nil, fmt.Errorf("openapi: dispatch to upstream: %w", err)
 		}
-		defer callResp.Body.Close()
+		defer func() { _ = callResp.Body.Close() }()
 
 		respBytes, err := io.ReadAll(io.LimitReader(callResp.Body, 10*1024*1024))
 		if err != nil {

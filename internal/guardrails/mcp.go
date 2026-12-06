@@ -36,7 +36,7 @@ var mcpPoisonSignatures = []string{
 func ComputeToolDefinitionHash(name, description string, inputSchema map[string]any) string {
 	schemaBytes, _ := json.Marshal(inputSchema)
 	h := sha256.New()
-	fmt.Fprintf(h, "name:%s|desc:%s|schema:%s", name, description, string(schemaBytes))
+	_, _ = fmt.Fprintf(h, "name:%s|desc:%s|schema:%s", name, description, string(schemaBytes))
 	return hex.EncodeToString(h.Sum(nil))
 }
 

@@ -143,7 +143,7 @@ func (p *PostgresRepository) ClaimSpendEvents(ctx context.Context, limit int, le
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	rows, err := tx.Query(ctx, `
 		WITH candidates AS (
 			SELECT id FROM spend_event_outbox
@@ -1091,7 +1091,7 @@ func (p *PostgresRepository) ResetExpiredBudgetsWithIDs(ctx context.Context, now
 	if err != nil {
 		return BudgetResetResult{}, fmt.Errorf("begin reset budgets tx: %w", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 
 	var res BudgetResetResult
 	queries := []struct {

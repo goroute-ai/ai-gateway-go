@@ -153,7 +153,7 @@ func (a *StatefulStreamableTransport) RoundTrip(
 	if err != nil {
 		return nil, nil, fmt.Errorf("upstream stateful mcp request failed: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
 		if gwSessionID != "" {

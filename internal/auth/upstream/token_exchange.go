@@ -180,7 +180,7 @@ func (s *TokenExchangeStrategy) Apply(ctx context.Context, req *http.Request, au
 		if err != nil {
 			return "", 0, fmt.Errorf("token_exchange: post to token endpoint: %w", err)
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 
 		bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
 		if err != nil {

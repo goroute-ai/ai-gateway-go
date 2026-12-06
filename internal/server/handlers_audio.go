@@ -81,7 +81,7 @@ func (s *GatewayServer) processAudioSTT(w http.ResponseWriter, r *http.Request, 
 		})
 		return
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	model := strings.TrimSpace(r.FormValue("model"))
 	if model == "" {
@@ -102,7 +102,7 @@ func (s *GatewayServer) processAudioSTT(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	spoolPath := tmpFile.Name()
-	defer os.Remove(spoolPath)
+	defer func() { _ = os.Remove(spoolPath) }()
 
 	if _, err := io.Copy(tmpFile, file); err != nil {
 		_ = tmpFile.Close()
@@ -396,7 +396,7 @@ func (s *GatewayServer) handleAudioSpeech(w http.ResponseWriter, r *http.Request
 		domain.WriteHTTPError(w, err)
 		return
 	}
-	defer stream.Close()
+	defer func() { _ = stream.Close() }()
 
 	var gm *domain.GlobalModel
 	var depID, depName string

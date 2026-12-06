@@ -464,7 +464,7 @@ func doJSONRequest(
 	if err != nil {
 		return 0, nil, fmt.Errorf("%s request failed: %w", provider, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	respBytes, err := adapter.ReadBoundedBody(resp.Body, defaultMaxGuardrailResponseBytes, provider)
 	if err != nil {

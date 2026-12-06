@@ -186,7 +186,7 @@ func (a *Adapter) ChatCompletion(ctx context.Context, dep *domain.Deployment, re
 	if err != nil {
 		return nil, classifyGeminiTransportError(ctx, "generateContent", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		return nil, parseGeminiUpstreamError(resp)
@@ -244,7 +244,7 @@ func (a *Adapter) StreamChatCompletion(ctx context.Context, dep *domain.Deployme
 	if err != nil {
 		return nil, classifyGeminiTransportError(ctx, "streamGenerateContent", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		return nil, parseGeminiUpstreamError(resp)
@@ -512,7 +512,7 @@ func (a *Adapter) Embeddings(ctx context.Context, dep *domain.Deployment, req *d
 		if err != nil {
 			return nil, classifyGeminiTransportError(ctx, "embedContent", err)
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 
 		if resp.StatusCode != http.StatusOK {
 			return nil, parseGeminiUpstreamError(resp)
@@ -582,7 +582,7 @@ func (a *Adapter) Embeddings(ctx context.Context, dep *domain.Deployment, req *d
 	if err != nil {
 		return nil, classifyGeminiTransportError(ctx, "batchEmbedContents", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		return nil, parseGeminiUpstreamError(resp)

@@ -141,7 +141,7 @@ func postRotationJSON(ctx context.Context, client *http.Client, endpoint string,
 	if err != nil {
 		return fmt.Errorf("%s unavailable: %w", label, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("%s rejected with HTTP %d", label, resp.StatusCode)
 	}

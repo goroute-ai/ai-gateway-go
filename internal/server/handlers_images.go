@@ -31,14 +31,14 @@ func readImageMultipart(w http.ResponseWriter, r *http.Request, requirePrompt bo
 		return
 	}
 	if r.MultipartForm != nil {
-		defer r.MultipartForm.RemoveAll()
+		defer func() { _ = r.MultipartForm.RemoveAll() }()
 	}
 	image, imageHeader, openErr := r.FormFile("image")
 	if openErr != nil {
 		err = fmt.Errorf("image is required in 'image' form field")
 		return
 	}
-	defer image.Close()
+	defer func() { _ = image.Close() }()
 	imageData, err = io.ReadAll(io.LimitReader(image, maxImageUploadBytes+1))
 	if err != nil {
 		return
@@ -57,7 +57,7 @@ func readImageMultipart(w http.ResponseWriter, r *http.Request, requirePrompt bo
 		return
 	}
 	if mask, maskHeader, maskErr := r.FormFile("mask"); maskErr == nil {
-		defer mask.Close()
+		defer func() { _ = mask.Close() }()
 		maskData, err = io.ReadAll(io.LimitReader(mask, maxImageUploadBytes+1))
 		if err != nil {
 			return

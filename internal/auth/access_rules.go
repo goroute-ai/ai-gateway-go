@@ -441,7 +441,7 @@ func (e *RBACEngine) StartInvalidationListener(ctx context.Context) {
 
 	go func() {
 		pubsub := e.redis.Client().Subscribe(listenerCtx, storage.InvalidationChannel)
-		defer pubsub.Close()
+		defer func() { _ = pubsub.Close() }()
 		if _, err := pubsub.Receive(listenerCtx); err != nil {
 			return
 		}

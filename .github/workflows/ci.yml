@@ -67,7 +67,7 @@ jobs:
             while IFS= read -r file; do
               [ -z "${file}" ] && continue
               case "${file}" in
-                go.mod|go.sum|*.go|migrations/*|internal/ratelimit/scripts/*.lua|internal/mcp/spec/schemas/*|internal/guardrails/toxicity_packs/*.json|internal/modelcatalog/catalog.json.gz|internal/modelcatalog/verified_overrides.json|docs/openapi/*|docs/specs/*|.golangci.yml) GO=true ;;
+                go.mod|go.sum|*.go|migrations/*|internal/ratelimit/scripts/*.lua|internal/mcp/spec/schemas/*|internal/guardrails/toxicity_packs/*.json|internal/modelcatalog/catalog.json.gz|internal/modelcatalog/verified_overrides.json|docs/openapi/*|docs/specs/*|.golangci.yml|.golangci.tier-a.yml) GO=true ;;
               esac
               case "${file}" in
                 web/*|internal/ui/*|.nvmrc) WEB=true ;;
@@ -172,6 +172,12 @@ jobs:
         with:
           go-version-file: 'go.mod'
           cache: true
+
+      - name: Run full-repo Tier-A golangci-lint (zero baseline)
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          version: v2.15.0
+          args: -c .golangci.tier-a.yml
 
       - name: Run pinned golangci-lint on new code
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0

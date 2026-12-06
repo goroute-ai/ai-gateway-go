@@ -548,7 +548,7 @@ func (s *GatewayServer) handleRealtimeWebSocket(w http.ResponseWriter, r *http.R
 		logger.Error("Failed to accept realtime websocket connection", "err", err)
 		return
 	}
-	defer conn.Close(websocket.StatusNormalClosure, "session closed")
+	defer func() { _ = conn.Close(websocket.StatusNormalClosure, "session closed") }()
 
 	sessionID := "sess_" + uuid.NewString()
 	startTime := time.Now()

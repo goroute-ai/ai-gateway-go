@@ -404,8 +404,8 @@ func (b *OpenAIBridge) handleStream(
 					},
 				}
 				chunkBytes, _ := json.Marshal(chunk)
-				fmt.Fprintf(w, "data: %s\n\n", chunkBytes)
-				fmt.Fprintf(w, "data: [DONE]\n\n")
+				_, _ = fmt.Fprintf(w, "data: %s\n\n", chunkBytes)
+				_, _ = fmt.Fprintf(w, "data: [DONE]\n\n")
 				flusher.Flush()
 				return
 			}
@@ -419,7 +419,7 @@ func (b *OpenAIBridge) handleStream(
 		return
 	}
 
-	fmt.Fprintf(w, "data: [DONE]\n\n")
+	_, _ = fmt.Fprintf(w, "data: [DONE]\n\n")
 	flusher.Flush()
 }
 
@@ -430,8 +430,8 @@ func emitSSEError(w http.ResponseWriter, flusher http.Flusher, code, message str
 			"message": message,
 		},
 	})
-	fmt.Fprintf(w, "event: error\ndata: %s\n\n", errPayload)
-	fmt.Fprintf(w, "data: [DONE]\n\n")
+	_, _ = fmt.Fprintf(w, "event: error\ndata: %s\n\n", errPayload)
+	_, _ = fmt.Fprintf(w, "data: [DONE]\n\n")
 	flusher.Flush()
 }
 
@@ -461,7 +461,7 @@ func emitSSEChunks(w http.ResponseWriter, flusher http.Flusher, completionID, ag
 			},
 		}
 		chunkBytes, _ := json.Marshal(chunk)
-		fmt.Fprintf(w, "data: %s\n\n", chunkBytes)
+		_, _ = fmt.Fprintf(w, "data: %s\n\n", chunkBytes)
 		flusher.Flush()
 	}
 
@@ -484,8 +484,8 @@ func emitSSEChunks(w http.ResponseWriter, flusher http.Flusher, completionID, ag
 		},
 	}
 	stopBytes, _ := json.Marshal(stopChunk)
-	fmt.Fprintf(w, "data: %s\n\n", stopBytes)
-	fmt.Fprintf(w, "data: [DONE]\n\n")
+	_, _ = fmt.Fprintf(w, "data: %s\n\n", stopBytes)
+	_, _ = fmt.Fprintf(w, "data: [DONE]\n\n")
 	flusher.Flush()
 }
 
