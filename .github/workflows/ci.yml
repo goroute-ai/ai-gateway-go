@@ -438,12 +438,27 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: '.nvmrc'
+          cache: 'npm'
+          cache-dependency-path: 'tests/ui-e2e/package-lock.json'
+
+      - name: Cache Playwright Chromium browser
+        id: playwright-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('tests/ui-e2e/package-lock.json') }}
 
       - name: Install Playwright & Chromium Dependencies
         working-directory: tests/ui-e2e
+        env:
+          PLAYWRIGHT_CACHE_HIT: ${{ steps.playwright-cache.outputs.cache-hit }}
         run: |
           npm ci
-          npx playwright install --with-deps chromium
+          if [ "${PLAYWRIGHT_CACHE_HIT}" = "true" ]; then
+            npx playwright install-deps chromium
+          else
+            npx playwright install --with-deps chromium
+          fi
 
       - name: Run Headless Chromium Operator Web UI E2E Suite
         env:
@@ -478,6 +493,8 @@ jobs:
           push: false
           load: true
           tags: goroute/ai-gateway:ci
+          cache-from: type=gha,scope=ci-docker
+          cache-to: type=gha,mode=max,scope=ci-docker
 
       - name: Container Smoke Test (version + /healthz)
         run: |
