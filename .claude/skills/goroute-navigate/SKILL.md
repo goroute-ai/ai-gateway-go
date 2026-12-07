@@ -8,22 +8,33 @@ description: >-
 <!-- Generated from .agents/skills/goroute-navigate/SKILL.md by make specgen; DO NOT EDIT. -->
 # GoRoute Knowledge Graph Navigation
 
-Orient in `~2,500–3,500` tokens instead of scanning broad directories or reading monolithic prose.
+Orient in `~1,000–2,500` tokens instead of scanning broad directories or reading monolithic prose.
 
 ## Step 1: Query `docs/graph.json` First
 
-Run the bundled stdlib-only CLI against `docs/graph.json`:
+Run the bundled stdlib-only CLI against `docs/graph.json` (or the `make nav` wrapper):
 
 ```bash
-# Exact doc nodes, 1-hop neighbors, tests, rules & skills for a file:
-python3 .agents/skills/goroute-navigate/scripts/query_graph.py --file internal/storage/postgres_spend_audit.go --hops 1
+# One exact doc node for a file (default --hops 0; ~1-1.5K tokens):
+make nav ARGS="--file internal/storage/postgres_spend_audit.go"
+
+# Optional 1-hop neighbors, bounded to 5 by default:
+make nav ARGS="--file internal/storage/postgres_spend_audit.go --hops 1 --limit 5"
+
+# Include exact test paths only when you need them:
+make nav ARGS="--file internal/storage/postgres_spend_audit.go --tests"
 
 # Search nodes by topic keyword:
-python3 .agents/skills/goroute-navigate/scripts/query_graph.py --topic "circuit breaker"
+make nav ARGS='--topic "circuit breaker"'
 
 # Inspect a Go package and its reverse dependents (blast radius before refactoring):
-python3 .agents/skills/goroute-navigate/scripts/query_graph.py --pkg internal/domain --rdeps
+make nav ARGS="--pkg internal/domain --rdeps"
+
+# Machine-readable output for scripts:
+make nav ARGS='--file internal/router/reliability.go --json'
 ```
+
+The CLI warns when the linked node bodies would exceed ~2,500 tokens. Prefer the default `--hops 0`; add `--hops 1` only when the exact node's `## Neighbors` is insufficient.
 
 If `docs/graph.json` is not generated yet, run `make specgen` or fall back to Step 2.
 

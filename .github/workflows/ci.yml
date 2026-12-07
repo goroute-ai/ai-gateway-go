@@ -153,6 +153,11 @@ jobs:
           git diff --exit-code -- internal/openapi/ internal/mcp/spec/ docs/graph.json docs/graph.md .claude/
           test -z "$(git status --porcelain -- .claude/)"
 
+      - name: Verify Agent Tooling
+        run: |
+          make test-agent-tools
+          make nav ARGS="--file internal/router/reliability.go" >/dev/null
+
       - name: Verify Pure-Go Build (CGO_ENABLED=0)
         env:
           CGO_ENABLED: '0'

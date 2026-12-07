@@ -2297,7 +2297,7 @@
       "name": "goroute-navigate",
       "path": ".agents/skills/goroute-navigate/SKILL.md",
       "description": "Navigate GoRoute AI Gateway's Atomic Knowledge Graph (docs/README.md, docs/hubs/, docs/graph.json) and Go package dependency DAG using query_graph.py for minimal-token codebase orientation. Use when starting an unfamiliar task, tracing a request path, checking package blast radius, or locating exact docs, tests, rules, and skills for a file. Do not use for executing migrations, contract regeneration, or UI builds directly (use the dedicated domain skills instead).",
-      "bytes": 3267
+      "bytes": 3682
     },
     {
       "name": "goroute-openapi-contract",

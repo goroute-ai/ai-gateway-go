@@ -1,4 +1,4 @@
-.PHONY: all build fmt vet lint lint-tier-a deadcode test test-unit test-guardrails test-e2e test-live-up test-live-down test-keycloak-up test-keycloak-down test-postgres test-e2e-strict test-ui-e2e test-prod-docker test-cache-prod-docker test-obs-prod-docker test-verify test-verify-live test-verify-functional test-verify-matrix test-verify-load test-verify-chaos test-verify-dr test-verify-slo test-verify-k8s test-verify-ollama test-verify-full test-security specgen catalog-sync run docker-build docker-up docker-down clean release-assets release-check release-gate-test ui-install ui-build ui-check-dist ui-dev
+.PHONY: all build fmt vet lint lint-tier-a deadcode test test-unit test-guardrails test-agent-tools test-e2e test-live-up test-live-down test-keycloak-up test-keycloak-down test-postgres test-e2e-strict test-ui-e2e test-prod-docker test-cache-prod-docker test-obs-prod-docker test-verify test-verify-live test-verify-functional test-verify-matrix test-verify-load test-verify-chaos test-verify-dr test-verify-slo test-verify-k8s test-verify-ollama test-verify-full test-security specgen nav catalog-sync run docker-build docker-up docker-down clean release-assets release-check release-gate-test ui-install ui-build ui-check-dist ui-dev
 
 VERSION       ?= v0.4.0
 COMMIT        ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo dev)
@@ -76,6 +76,9 @@ specgen:
 	@go generate ./internal/mcp/spec
 	@go generate ./internal/openapi
 
+nav:
+	@python3 .agents/skills/goroute-navigate/scripts/query_graph.py $(ARGS)
+
 catalog-sync:
 	@echo "==> Regenerating embedded model catalog from upstream source..."
 	go run ./cmd/catalog-sync -source "$${UPSTREAM_MODEL_CATALOG:-model_prices_and_context_window.json}" -out internal/modelcatalog/catalog.json.gz
@@ -83,6 +86,10 @@ catalog-sync:
 # ------------------------------------------------------------------------------
 # Testing Suites
 # ------------------------------------------------------------------------------
+
+test-agent-tools:
+	@echo "==> Running agent tooling tests..."
+	python3 -m unittest discover -s tests/agents -p 'test_*.py'
 
 test:
 	@echo "==> Running full test suite with race detector..."
