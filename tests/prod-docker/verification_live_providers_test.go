@@ -740,8 +740,12 @@ func TestVerification_LiveProviderModalityMatrix(t *testing.T) {
 				if r.StatusCode != http.StatusOK {
 					t.Fatalf("[anthropic] thinking /v1/messages failed: status=%d body=%s", r.StatusCode, truncateForLog(string(b), 400))
 				}
+				hasThinking := strings.Contains(string(b), `"type":"thinking"`) || strings.Contains(string(b), `"type": "thinking"`)
 				t.Logf("[anthropic] thinking OK (latency=%s, has_thinking=%v, cost=%s)",
-					time.Since(t0).Round(time.Millisecond), strings.Contains(string(b), `"thinking"`), r.Header.Get("X-Gateway-Cost-Micros"))
+					time.Since(t0).Round(time.Millisecond), hasThinking, r.Header.Get("X-Gateway-Cost-Micros"))
+				if !hasThinking {
+					t.Errorf("[anthropic] expected thinking content block in /v1/messages response, got: %s", truncateForLog(string(b), 400))
+				}
 				if got := waitForSpendSum(t, orgID, 1, 10*time.Second); got < 1 {
 					t.Errorf("[anthropic] expected spend_logs > 0")
 				}
