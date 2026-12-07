@@ -1,32 +1,73 @@
 # `.agents/` — GoRoute AI Gateway Coding-Agent Configuration
 
-This directory follows the open **`.agents/` + `AGENTS.md` + Agent Skills (`agentskills.io`)** progressive-disclosure standard for AI coding assistants (Google Antigravity, OpenAI Codex, Claude Code, Cursor, and GitHub Copilot).
+Open **`.agents/` + `AGENTS.md` + Agent Skills (`agentskills.io`)** configuration shared by Antigravity, Claude Code (`CLAUDE.md` → `@AGENTS.md`), Codex, Cursor, and GitHub Copilot.
 
-## Structure
+## Directory Layout
 
 ```text
 .agents/
-├── README.md                          # This orientation guide
-├── rules/                             # Scoped invariants (loaded by trigger)
-│   ├── core-invariants.md             # [always_on] Non-negotiable global guardrails
-│   ├── go-backend.md                  # [glob: **/*.go, go.mod] Go architecture & SDK rules
-│   ├── security-and-auth.md           # [glob: auth, security, server, guardrails, redaction, config, mcp, a2a, observability] OIDC, SSRF, Vault, redaction
-│   ├── contracts-and-migrations.md    # [glob: openapi, specs, migrations, storage, ratelimit]
-│   └── operator-web-ui.md             # [glob: web/**, internal/ui/**, tests/ui-e2e/**]
-└── skills/                            # On-demand procedural runbooks (Agent Skills spec)
-    ├── goroute-codebase-navigator/    # Fast subsystem routing + references/subsystem-map.md
-    ├── goroute-go-quality/            # Go 1.26 code quality, safety, concurrency, testing & lint
-    ├── goroute-go-docs/               # Go godoc, package docs, Example tests & docs alignment
-    ├── goroute-openapi-contract/      # OpenAPI 3.1 + MCP/A2A contract generation runbook
-    ├── goroute-add-provider/          # OpenAPI-first upstream provider integration runbook & checklist
-    ├── goroute-db-migration/          # PostgreSQL migrations, repo parity & Redis cluster slots
-    ├── goroute-operator-ui/           # React SPA build, CSP, bundle budget & Playwright E2E
-    └── goroute-verification-gate/     # Multi-tier test, release-gate & Docker verification + scripts/verify_tier0.sh
+├── README.md                          # This index
+├── rules/                             # 8 orthogonal invariants (<= 3 KB each; loaded by trigger)
+│   ├── 00-core-invariants.md          # [always_on] 7 non-negotiable repo invariants
+│   ├── 01-pair-programming.md         # [always_on] Writer + Independent Read-Only Reviewer gate
+│   ├── 10-go-architecture.md          # [glob: **/*.go, go.mod]
+│   ├── 20-security-and-auth.md        # [glob: auth, security, server, guardrails, redaction, config]
+│   ├── 30-contracts-and-storage.md    # [glob: openapi, specs, migrations, storage, ratelimit]
+│   ├── 40-operator-web-ui.md          # [glob: web/**, internal/ui/**, tests/ui-e2e/**]
+│   ├── 50-testing.md                  # [glob: **/*_test.go, tests/**, web/src/**/*.test.*]
+│   └── 60-documentation.md            # [glob: docs/**, **/*.md, .agents/**, **/doc.go]
+└── skills/                            # 8 procedural runbooks (<= 6 KB SKILL.md; on-demand)
+    ├── goroute-pair-programming/      # Writer/Reviewer loop + references/review-checklist.md
+    ├── goroute-navigate/              # Knowledge Graph lookup + scripts/query_graph.py
+    ├── goroute-add-provider/          # OpenAPI-first provider onboarding + touchpoints checklist
+    ├── goroute-openapi-contract/      # OpenAPI 3.1 + 5-release MCP specgen workflow
+    ├── goroute-db-migration/          # 0002+ paired SQL migrations, repo parity & Lua slots
+    ├── goroute-operator-ui/           # gen:types, React SPA build, CSP, budget & Playwright E2E
+    ├── goroute-go-review/             # Go 1.26 refactoring, safety/concurrency, godoc & Examples
+    └── goroute-verification-gate/     # Multi-tier verification gates + scripts/verify_tier0.sh
 ```
 
-## Progressive Disclosure Design
+## 3-Tier Progressive Disclosure
 
-1. **Root Routers (`AGENTS.md`, `CLAUDE.md`)**: Stay concise and point agents here and to [`docs/CODEBASE_MAP.md`](../docs/CODEBASE_MAP.md).
-2. **Scoped Rules (`.agents/rules/`)**: Only `core-invariants.md` is `always_on`. Domain rules load only when touching matching file globs, keeping context windows clean.
-3. **On-Demand Skills (`.agents/skills/`)**: Agents see only skill `name` and `description` at startup and read the full `SKILL.md` (plus `references/` or `scripts/`) only when performing that task.
-4. **Local-Only Overrides**: Put machine-local overrides in `.agents/local/` or `.agents/*.local.md` (gitignored via [`.gitignore`](../.gitignore)).
+1. **Tier 1 — Boot (~1,200 tokens):** [`AGENTS.md`](../AGENTS.md) + `00-core-invariants.md` + `01-pair-programming.md`. Thin folder guides live in [`web/AGENTS.md`](../web/AGENTS.md), [`migrations/AGENTS.md`](../migrations/AGENTS.md), and [`pkg/gateway/AGENTS.md`](../pkg/gateway/AGENTS.md).
+2. **Tier 2 — Scoped Rules (`.agents/rules/`):** *What must be true.* Domain rules `10`–`60` load only when matching file globs are touched.
+3. **Tier 3 — Procedural Skills (`.agents/skills/`) & Knowledge Graph (`docs/`):** *How to execute.* Skills load on demand and never copy-paste static rules; orient in `~2.5K–3.5K` tokens via [`docs/README.md`](../docs/README.md) or `query_graph.py`.
+
+## Rules (`8`)
+
+| Rule | Trigger | Owns |
+| --- | --- | --- |
+| `00-core-invariants.md` | `always_on` | `CGO_ENABLED=0`, `int64` micro-dollars, SSRF egress, fail-closed tenancy, generated files, secret hygiene, honest reporting |
+| `01-pair-programming.md` | `always_on` | Atomic batches, Writer/Reviewer role separation, Handoff Packet, 10-Point Checklist, `VERDICT: APPROVED` gate |
+| `10-go-architecture.md` | `glob` | Inward `depguard` layers, `pkg/gateway/` isolation, router hot path, Go 1.26 idioms, errors, complexity caps |
+| `20-security-and-auth.md` | `glob` | OIDC-only federation, tri-state allowlists, SSRF/BaseURL/media, Vault AAD/KEK & HKDF, CSP/CSRF/redaction, guardrails |
+| `30-contracts-and-storage.md` | `glob` | OpenAPI (`124` paths) & MCP parity, `0001` baseline, Memory/Postgres parity, Redis Cluster Lua slots, 16-shard gauges, TLS |
+| `40-operator-web-ui.md` | `glob` | `go:embed` dist parity, strict CSP, bundle budgets (`700/185 KB`), in-memory keys + CSRF, `gen:types`, Playwright/WCAG AA |
+| `50-testing.md` | `glob` | Table-driven tests, `t.Parallel`/`t.Helper`/`t.Context`, `-race`, synthetic fixtures, Postgres conformance, `>= 70%` floor |
+| `60-documentation.md` | `glob` | Atomic Knowledge Graph node format & byte/line caps, generic present-tense comments, `revive:exported` + `godot`, `make specgen` |
+
+## Skills (`8`)
+
+| Skill | Purpose | Bundled Assets |
+| --- | --- | --- |
+| `goroute-pair-programming` | Run Writer + Independent Read-Only Reviewer loop | `references/review-checklist.md` |
+| `goroute-navigate` | Minimal-token Knowledge Graph & Go DAG traversal | `scripts/query_graph.py` |
+| `goroute-add-provider` | Integrate a new first-class upstream LLM provider | `references/provider-touchpoints.md` |
+| `goroute-openapi-contract` | Update OpenAPI/MCP contracts & verify `make specgen` | — |
+| `goroute-db-migration` | Author `0002+` paired migrations, repos & Lua scripts | — |
+| `goroute-operator-ui` | Run `gen:types`, build, budget-check & E2E-test UI | — |
+| `goroute-go-review` | Audit Go safety, concurrency, idioms, godoc & Examples | `references/{safety-and-concurrency,testing-and-modernize,godoc-and-examples}.md` |
+| `goroute-verification-gate` | Execute Tier 0–3, live PG/Redis, UI & Docker suites | `scripts/verify_tier0.sh` |
+
+## Pair Programmer Loop
+
+```text
+Coordinator (atomic batch) ─▶ Agent 1: Writer (code + targeted tests + Handoff Packet)
+                                   │
+                                   ▼
+                              Agent 2: Independent Read-Only Reviewer (10-Point Checklist + live checks)
+                                   ├─ CHANGES_REQUESTED (max 2 rounds) ─▶ Agent 1
+                                   └─ VERDICT: APPROVED ─▶ Coordinator commits / closes batch
+```
+
+Keep machine-local overrides in `.agents/local/` or `.agents/*.local.md` (gitignored via [`.gitignore`](../.gitignore)).

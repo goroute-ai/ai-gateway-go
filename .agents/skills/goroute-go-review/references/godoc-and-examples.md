@@ -1,6 +1,6 @@
 # Go Godoc Templates, Examples & Review Checklist
 
-Adapted from `samber/cc-skills-golang` (`golang-documentation`, MIT License) for GoRoute AI Gateway.
+Adapted from [`samber/cc-skills-golang`](https://github.com/samber/cc-skills-golang) (`golang-documentation`, MIT License) for GoRoute AI Gateway.
 
 ---
 
@@ -22,7 +22,7 @@ func ResolveBudget(ctx context.Context, keyID string) (int64, error)
 
 ## 2. Package Comment (`doc.go`)
 
-Place a `doc.go` in multi-file packages (especially `pkg/gateway/`):
+Place a `doc.go` in every Go package (especially `pkg/gateway/` and `pkg/gateway/client/`):
 
 ```go
 // Package gateway provides the embeddable GoRoute AI Gateway SDK.
@@ -50,7 +50,7 @@ type Policy struct {
 
 ## 4. Runnable `ExampleXxx` Tests
 
-Prefer compile-checked `Example` functions in `*_test.go` over stale prose snippets in comments:
+Prefer compile-checked `Example` functions in `example_test.go` over prose snippets in comments:
 
 ```go
 func ExampleWithCustomAuthorizer() {
@@ -60,10 +60,15 @@ func ExampleWithCustomAuthorizer() {
 
 Include an `// Output:` comment when the example produces deterministic stdout so `go test` verifies the output.
 
-## 5. Documentation Review Checklist
+## 5. Documentation & Knowledge Graph Checklist
 
-- [ ] Every exported symbol in modified `pkg/gateway/` and `internal/domain/` files starts its comment with the symbol name (`revive: exported`).
+- [ ] Every exported symbol in modified `pkg/gateway/` and `internal/*` files starts its comment with the symbol name (`revive: exported`).
 - [ ] All doc comment sentences end with a period (`godot`) and have no typos or duplicated words (`misspell`, `dupword`).
-- [ ] Comments explain *why*, units (e.g., micro-dollars, milliseconds), nil/tri-state semantics, and returned sentinel errors (`Err*`).
+- [ ] Comments describe present-tense behavior, units (`µ$`, ms), nil/tri-state semantics, and `Err*` sentinels—zero PR/audit/task IDs or historical migration chatter.
 - [ ] No `internal/*` types or paths leak into `pkg/gateway/` godoc.
 - [ ] `go doc <pkg>` renders cleanly and `go test -count=1 <pkg>` passes any `ExampleXxx` tests.
+- [ ] Affected Knowledge Graph leaf nodes (`docs/nodes/...`) are updated and `make specgen` passes.
+
+---
+
+*Attribution: Portions adapted from [`samber/cc-skills-golang`](https://github.com/samber/cc-skills-golang) under the MIT License.*

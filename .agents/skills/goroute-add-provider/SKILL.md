@@ -6,97 +6,43 @@ description: >-
   Do not use for modifying existing /v1 or /admin/v1 gateway routes only (use goroute-openapi-contract instead).
 ---
 
-# Adding a New Provider to GoRoute AI Gateway
+# Adding a New Upstream Provider
 
-Every first-class provider in GoRoute follows the **OpenAPI-first adapter architecture**: pinned provider spec → generated wire DTOs in `internal/openapi/providers/` → SSRF-safe `adapter.ProviderAdapter` in `internal/adapter/<provider>/` → registry, config, router, catalog, and UI wiring.
+Follow [`.agents/rules/10-go-architecture.md`](../../rules/10-go-architecture.md) and [`.agents/rules/30-contracts-and-storage.md`](../../rules/30-contracts-and-storage.md), and walk through [references/provider-touchpoints.md](./references/provider-touchpoints.md) for the full file checklist.
 
-Consult [references/provider-touchpoints.md](./references/provider-touchpoints.md) for the complete file-by-file checklist and edge cases (including non-OpenAI wire providers).
+## Step 1: Author OpenAPI Contract & Generate Wire DTOs
 
-## Step 1: Author the Provider OpenAPI Contract & Generate Wire DTOs
-
-1. Create `docs/openapi/<provider>.openapi.yaml` (OpenAPI 3.0.x or 3.1.x) covering the provider's supported endpoints (chat completions/messages, streaming chunk schema, models list, and optional embeddings/audio/images).
-   - **Schema Prefix Convention**: Prefix every `components.schemas` name with the PascalCase provider name (e.g., `OllamaChatCompletionRequest`, `MistralMessage`) because all provider specs generate into the shared Go package `providers` (`internal/openapi/providers/`). Unprefixed names will collide and break compilation.
-2. Create `docs/openapi/<provider>.codegen.yaml` pinned to `oapi-codegen` v2.8.0:
-   ```yaml
-   # yaml-language-server: $schema=https://raw.githubusercontent.com/oapi-codegen/oapi-codegen/v2.8.0/configuration-schema.json
-   package: providers
-   generate:
-     models: true
-   output: providers/<provider>_types.gen.go
-   ```
-3. Add a `//go:generate` line in `internal/openapi/generate.go` **before** `cmd/specgen`:
-   ```go
-   //go:generate go run github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen@v2.8.0 -config ../../docs/openapi/<provider>.codegen.yaml ../../docs/openapi/<provider>.openapi.yaml
-   ```
-4. Register the new spec in `cmd/specgen/main.go` (`specs` slice) so CI validates it semantically.
-5. Update provider identifier descriptions in `docs/openapi/gateway.openapi.yaml` (and add any provider-native alias paths if applicable).
-6. Run `make specgen` to generate `internal/openapi/providers/<provider>_types.gen.go` and validate contracts. Never hand-edit `*.gen.go`.
+1. Create `docs/openapi/<provider>.openapi.yaml` (OpenAPI 3.0/3.1) for supported endpoints (chat/messages, streaming chunks, models list, optional embeddings/audio/images). Prefix every `components.schemas` name with the PascalCase provider name (shared `package providers`).
+2. Create `docs/openapi/<provider>.codegen.yaml` pinned to `oapi-codegen` v2.8.0 (`package: providers`, `models: true`, `output: providers/<provider>_types.gen.go`).
+3. Add the `//go:generate` directive in `internal/openapi/generate.go` **before** `cmd/specgen`, register the spec in `cmd/specgen/main.go`, and update provider descriptions in `docs/openapi/gateway.openapi.yaml`.
+4. Run `make specgen` to generate `internal/openapi/providers/<provider>_types.gen.go` and verify parity.
 
 ## Step 2: Register Domain Enum & Config Normalization
 
-1. `internal/domain/inference.go`: Add `Provider<Name> ProviderType = "<provider>"` and append it to `AllProviders()`.
-   - Adding it to `AllProviders()` automatically enables `config.IsKnownProviderAlias`, `internal/modelcatalog` filtering, and `cmd/catalog-sync` ingestion.
-2. `internal/domain/provider_normalize.go` & `internal/config/config.go`:
-   - Map canonical name and vendor aliases in `domain.NormalizeProvider(raw string)`.
-   - Optionally add bare-model prefix heuristics in `config.ParseProviderModel(modelSpec string)` only if model prefixes uniquely identify the vendor.
+1. Add `Provider<Name> ProviderType = "<provider>"` and append to `AllProviders()` in `internal/domain/inference.go`.
+2. Map canonical names/aliases in `domain.NormalizeProvider` (`internal/domain/provider_normalize.go`) and, only if unambiguous, bare-model prefixes in `config.ParseProviderModel` (`internal/config/config.go`).
 
-## Step 3: Implement the Provider Adapter (`internal/adapter/<provider>/`)
+## Step 3: Implement `internal/adapter/<provider>/`
 
-Use `internal/adapter/openrouter/adapter.go` (minimal OpenAI-compatible), `internal/adapter/groq/adapter.go` (multi-modality OpenAI-compatible with parameter shaping), `internal/adapter/ollama/adapter.go` (optional-auth local/cloud OpenAI-compatible + native `/api/tags`), or `internal/adapter/anthropic/adapter.go` (custom wire format + custom SSE state machine) as reference templates.
+Reference `openrouter` (minimal OpenAI), `groq` (multi-modality), `ollama` (optional-auth local/cloud), or `anthropic` (custom wire + SSE).
+1. Create `doc.go` and `adapter.go` storing `*http.Client` (default `adapter.NewPooledHTTPClient(120 * time.Second)`) and `*network.Policy` (`SetSSRFPolicy`).
+2. Implement `adapter.ProviderAdapter` (`Provider`, `ChatCompletion`, `StreamChatCompletion` using `adapter.StreamingContext(ctx)` + `sse.ReadEvents`, `Embeddings`, `ListModels`) and applicable capability interfaces (`OperationSupportChecker`, `PrefillSupportChecker`, modality adapters).
+3. Enforce adapter requirements: `adapter.ResolveCredentialBaseURL`, `observability.InjectTraceHeaders`, `defer resp.Body.Close()` + `adapter.ReadBoundedBody`, `domain.ClassifyUpstreamStatus`, reserved-field guards on `req.ExtraParams`, and `adapter.ValidateAndSanitizeMediaURL` / `FetchRemoteDataURIWithPolicy` for remote media.
 
-1. Create `internal/adapter/<provider>/doc.go` (package godoc) and `internal/adapter/<provider>/adapter.go`.
-2. Struct & Constructor:
-   - Store `client *http.Client` and `ssrfPolicy *network.Policy`.
-   - In `NewAdapter(client *http.Client) *Adapter`, default nil `client` to `adapter.NewPooledHTTPClient(120 * time.Second)`. Never use `http.DefaultClient`.
-   - Expose `SetSSRFPolicy(policy *network.Policy)`.
-3. Implement `adapter.ProviderAdapter`:
-   - `Provider() domain.ProviderType`
-   - `ChatCompletion(ctx, dep, req)` — translate canonical request to generated `providers.<Prefix>*` DTOs; map response choices, tool calls, `ReasoningContent`, and `TokenUsage` (`CachedPromptTokens`, `ReasoningTokens`).
-   - `StreamChatCompletion(ctx, dep, req, onChunk)` — call `ctx = adapter.StreamingContext(ctx)` before building the request so the network client uses idle timeouts instead of a total deadline; parse SSE with `internal/adapter/sse` (`sse.ReadEvents`).
-   - `Embeddings(ctx, dep, req)` — implement or return `*domain.GatewayError{StatusCode: http.StatusBadRequest, Type: domain.ErrorTypeInvalidRequest, Code: "unsupported_capability", Provider: ...}`.
-   - `ListModels(ctx, cred)` — fetch upstream models and return `[]domain.DiscoveredModel`.
-4. Implement optional capability interfaces in `internal/adapter/adapter.go` as applicable:
-   - `OperationSupportChecker` (`SupportsOperation(op domain.OperationType) bool`) — strongly recommended so the router enforces operation support accurately.
-   - `PrefillSupportChecker` (`SupportsAssistantPrefill() bool`).
-   - `CompletionAdapter`, `StreamingCompletionAdapter`, `AudioAdapter`, `ImageAdapter`, `ModerationAdapter` if supported.
-5. Enforce mandatory adapter invariants:
-   - **SSRF & Base URL**: Resolve every endpoint via `adapter.ResolveCredentialBaseURL(cred, defaultBaseURL, a.ssrfPolicy, domain.Provider<Name>)` (or `adapter.StandardOpenAIEndpointStrategy`).
-   - **Auth**: Apply `adapter.BearerAuthStrategy`, `adapter.HeaderAuthStrategy`, or custom auth while preserving `cred.Headers`; return `StatusUnauthorized` + `AuthFailure: true` when credentials are required and missing.
-   - **Tracing**: Call `observability.InjectTraceHeaders(req.Context(), httpReq)` on every outbound request.
-   - **Bounded I/O**: Always `defer resp.Body.Close()` and read with `adapter.ReadBoundedBody(resp.Body, adapter.DefaultMaxResponseBytes, ...)` (`DefaultMaxErrorBytes` for error bodies).
-   - **Error Classification**: Map non-2xx responses with `domain.ClassifyUpstreamStatus(domain.Provider<Name>, resp.StatusCode, msg, adapter.ParseRetryAfter(resp.Header))`.
-   - **ExtraParams Guard**: Never let `req.ExtraParams` overwrite reserved wire fields (`model`, `messages`, `stream`, `stream_options`).
-   - **Remote Media**: Validate/fetch media URLs strictly through `adapter.ValidateAndSanitizeMediaURL` / `adapter.FetchRemoteDataURIWithPolicy`.
+## Step 4: Wire Server, Router, FinOps, Catalog, SDK & UI
 
-## Step 4: Wire Across Server, Router, FinOps, Catalog, SDK & UI
+1. Register in `buildAdapterRegistry` (`internal/server/server.go`) with `SetSSRFPolicy(netPolicy)` and add `<PROVIDER>_API_KEY` handling in `internal/bootstrap/`.
+2. Update `isOpenAIWireProvider` (`internal/router/sanitization.go`) for non-OpenAI wire formats, `ResolveTokenizerProfile` (`internal/ratelimit/tokenizer.go`), and fallback micro-dollar pricing (`internal/modelmgmt/repository.go`).
+3. Add baseline `domain.GlobalModel` seeds in `internal/storage/memory.go` (and a new paired `0002+` migration in `migrations/` if seeding Postgres). Refresh `internal/modelcatalog/catalog.json.gz` via `make catalog-sync` and verify `go run ./cmd/catalog-sync -check`.
+4. Update `configs/config.example.yaml`, optional SDK mock handlers (`pkg/gateway/`), and Operator Web UI (`web/src/types/index.ts`, `CredentialsView.tsx`, `ModelsView.tsx`, `CatalogueTab.tsx`, `Badge.tsx`).
 
-Walk through [references/provider-touchpoints.md](./references/provider-touchpoints.md) and update every applicable integration point:
-1. **Registry**: Register in `buildAdapterRegistry(...)` in `internal/server/server.go` (`SetSSRFPolicy(netPolicy)` + `reg.Register(adp)`).
-2. **Bootstrap**: Add `<PROVIDER>_API_KEY` env lookup in `resolveProviderEnvKey` (and optional default alias in `discoverEnvModelEntries`) in `internal/server/bootstrap.go`.
-3. **Router Sanitization**: If the provider does **not** speak OpenAI wire format, update `isOpenAIWireProvider` in `internal/router/sanitization.go` so OpenAI-only extra params are stripped when `drop_unsupported_params` is enabled.
-4. **Tokenizer & Pricing Heuristics**: Update `internal/ratelimit/tokenizer.go` (`ResolveTokenizerProfile`) if a distinct tokenization profile applies, and `internal/modelmgmt/repository.go` default pricing fallback (integer micro-dollars only).
-5. **Baseline Seeds & Catalog**: Add baseline model entry to `internal/storage/memory.go` (and a new paired migration in `migrations/` if seeding Postgres—never modify existing migrations like `0037`). Re-run `make catalog-sync` and verify with `go run ./cmd/catalog-sync -check` if refreshing `internal/modelcatalog/catalog.json.gz`.
-6. **SDK & Config Example**: Add demo mock fallback in `pkg/gateway/sdk.go` / `pkg/gateway/demo_mocks.go` (if needed) and an example entry in `configs/config.example.yaml`.
-7. **Operator Web UI**: Update `web/src/types/index.ts`, `web/src/views/CredentialsView.tsx`, `web/src/views/ModelsView.tsx`, `web/src/views/models/CatalogueTab.tsx`, and `web/src/components/common/Badge.tsx`, then run `(cd web && npm run typecheck && npm test) && make ui-build && make ui-check-dist`.
+## Step 5: Test & Update Knowledge Graph
 
-## Step 5: Write Tests & Run Verification Gates
-
-1. Add focused unit tests in `internal/adapter/<provider>/adapter_test.go` covering:
-   - Sync chat, SSE streaming (including usage and reasoning deltas), tool calling, and `ListModels`.
-   - Upstream error classification (`401`, `429` with `Retry-After`, `500`), bounded response errors, `traceparent` propagation, and SSRF `BaseURL` rejection.
-2. Add the new adapter to cross-adapter suites:
-   - `internal/adapter/adapter_test.go`
-   - `internal/adapter/prefill_test.go`
-   - `internal/config/config_test.go` (`NormalizeProvider`, `IsKnownProviderAlias`, `ParseProviderModel`)
-3. Run verification gates:
+1. Add `internal/adapter/<provider>/adapter_test.go` (sync, SSE, tools, `ListModels`, error classification, `traceparent`, SSRF rejection) and extend `internal/adapter/adapter_test.go`, `prefill_test.go`, and `internal/config/config_test.go`.
+2. Run verification:
    ```bash
-   make specgen
-   gofmt -l .
-   go vet ./...
+   make specgen && gofmt -l . && go vet ./...
    go test -race -count=1 ./cmd/specgen/... ./internal/domain/... ./internal/config/... ./internal/adapter/... ./internal/router/... ./internal/server/... ./internal/modelmgmt/... ./internal/storage/... ./pkg/gateway/...
    ```
-   If Operator Web UI files changed, also run:
-   ```bash
-   (cd web && npm run typecheck && npm test) && make ui-build && make ui-check-dist && go test -race -count=1 ./internal/ui/...
-   ```
-4. Update documentation (`docs/openapi/README.md`, `docs/API_REFERENCE.md`, `docs/CODEBASE_MAP.md`, `docs/CONFIGURATION_GUIDE.md`).
+   If UI changed, also run `(cd web && npm run typecheck && npm test) && make ui-build && make ui-check-dist && go test -race -count=1 ./internal/ui/...`.
+3. Update `docs/openapi/README.md`, `docs/nodes/routing/providers-matrix.md`, `docs/nodes/platform/codebase-map.md`, and `docs/nodes/operations/config-runtime-reference.md`, then re-run `make specgen`.

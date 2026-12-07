@@ -1,6 +1,6 @@
 # Go Safety & Concurrency Deep Dive
 
-Adapted from `samber/cc-skills-golang` (`golang-safety`, `golang-concurrency`, `golang-context`, MIT License) for GoRoute AI Gateway.
+Adapted from [`samber/cc-skills-golang`](https://github.com/samber/cc-skills-golang) (`golang-safety`, `golang-concurrency`, `golang-context`, MIT License) for GoRoute AI Gateway.
 
 ---
 
@@ -59,3 +59,7 @@ Adapted from `samber/cc-skills-golang` (`golang-safety`, `golang-concurrency`, `
   - Never upgrade an `RLock` to `Lock` without releasing `RUnlock` first and re-checking state.
 - **Channel ownership**: The sender closes channels; never close a channel from the receiver side or from multiple concurrent senders without synchronization.
 - **Verify with `-race`**: Run `go test -race -count=1 ./...` on any concurrent code change.
+
+---
+
+*Attribution: Portions adapted from [`samber/cc-skills-golang`](https://github.com/samber/cc-skills-golang) under the MIT License.*

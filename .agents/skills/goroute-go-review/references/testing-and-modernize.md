@@ -1,6 +1,6 @@
 # Go Testing & Go 1.26 Modernization Reference
 
-Adapted from `samber/cc-skills-golang` (`golang-testing`, `golang-modernize`, MIT License) for GoRoute AI Gateway (`go 1.26.0`, `.golangci.yml` v2).
+Adapted from [`samber/cc-skills-golang`](https://github.com/samber/cc-skills-golang) (`golang-testing`, `golang-modernize`, MIT License) for GoRoute AI Gateway (`go 1.26.0`, `.golangci.yml` v2).
 
 ---
 
@@ -38,3 +38,7 @@ Prefer modern standard-library constructs enforced by `.golangci.yml`:
 | `wg.Add(1); go func() { defer wg.Done(); ... }()` | `wg.Go(func() { ... })` (Go 1.25+) |
 | `v := new(T); *v = x` or helper `ptr(x)` | `new(x)` where supported or typed helper |
 | `strings.Split` in `for range` | `strings.SplitSeq` when only iterating |
+
+---
+
+*Attribution: Portions adapted from [`samber/cc-skills-golang`](https://github.com/samber/cc-skills-golang) under the MIT License.*
