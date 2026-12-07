@@ -5,12 +5,14 @@ kind: architecture
 hub: finops-and-storage
 summary: 64-bit integer micro-dollar pricing ($1 = 1,000,000 µ$) with pico-dollar intermediates, modality upper-bound estimators, and append-only pricing history.
 code_paths:
+  - internal/domain/usage.go
   - internal/finops/calculator.go
   - internal/finops/modality.go
   - internal/finops/budget_policy.go
   - internal/finops/a2a_reserve.go
   - internal/storage/postgres_routing.go
 tests:
+  - internal/domain/usage_test.go
   - internal/finops/finops_test.go
   - internal/finops/calculator_extensions_test.go
   - internal/finops/calculator_zero_test.go
@@ -40,7 +42,7 @@ Every monetary rate, pre-dispatch budget reservation, settled request charge, an
 
 ## Pico-Dollar Intermediate Math (`internal/finops/calculator.go`)
 
-`CalculateCostMicros` sanitizes provider token usage (`domain.SanitizeTokenUsage`), clamps cached prompt tokens to `<= prompt_tokens` and reasoning tokens to `<= completion_tokens`, and accumulates saturated integer **pico-dollars** (`1e-12 USD = tokens * micros_per_1m`):
+`CalculateCostMicros` sanitizes provider token usage (`domain.SanitizeTokenUsage`), clamps cached prompt tokens to `<= prompt_tokens` and reasoning tokens to `<= completion_tokens`, preserves disjoint `CacheCreationTokens` (Anthropic `cache_creation_input_tokens`, bounded by `MaxSafeTokenCount` and included in `TotalTokens`), and accumulates saturated integer **pico-dollars** (`1e-12 USD = tokens * micros_per_1m`):
 
 - **Input breakdown:** `nonCachedPrompt * InputCostMicrosPer1M` + `cachedPromptTokens * CachedInputCostMicrosPer1M` + `cacheCreationTokens * cacheWriteRate` (falling back to `InputCostMicrosPer1M` when `CacheWriteCostMicrosPer1M == 0`).
 - **Output breakdown:** `regularCompletion * OutputCostMicrosPer1M` + `reasoningTokens * reasoningRate` (falling back to `OutputCostMicrosPer1M` when `ReasoningCostMicrosPer1M == 0`).

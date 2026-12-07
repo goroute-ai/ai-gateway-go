@@ -44,16 +44,14 @@ func SanitizeTokenUsage(u *TokenUsage) (TokenUsage, bool) {
 		out.CachedPromptTokens = out.PromptTokens
 		anomaly = true
 	}
-	if out.CacheCreationTokens > out.PromptTokens {
-		out.CacheCreationTokens = out.PromptTokens
-		anomaly = true
-	}
 	if out.ReasoningTokens > out.CompletionTokens {
 		out.ReasoningTokens = out.CompletionTokens
 		anomaly = true
 	}
 
-	total := int64(out.PromptTokens) + int64(out.CompletionTokens)
+	// CacheCreationTokens are disjoint from PromptTokens on Anthropic cache writes
+	// and billed additively in finops.CalculateCostMicros, so include them in TotalTokens.
+	total := int64(out.PromptTokens) + int64(out.CacheCreationTokens) + int64(out.CompletionTokens)
 	if total > MaxSafeTokenCount {
 		total = MaxSafeTokenCount
 		anomaly = true

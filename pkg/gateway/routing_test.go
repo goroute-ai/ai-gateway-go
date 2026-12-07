@@ -124,6 +124,7 @@ func TestModelEntry_PriorityTierStepdownAndChatResultTelemetry(t *testing.T) {
 	t.Parallel()
 
 	var tier1Calls atomic.Int32
+	srvTier0Fail := newTestFaultUpstream(t, http.StatusServiceUnavailable)
 	srvTier1 := newNamedMockOpenAIServer(t, "tier1", &tier1Calls)
 
 	gw, err := gateway.New(
@@ -134,9 +135,9 @@ func TestModelEntry_PriorityTierStepdownAndChatResultTelemetry(t *testing.T) {
 				ModelName:       "tiered",
 				Model:           "openai/gpt-4o-mini",
 				APIKey:          "sk-tier0",
+				APIBase:         srvTier0Fail.URL,
 				RoutingStrategy: "priority-tiered",
 				Priority:        0,
-				SimulateStatus:  http.StatusServiceUnavailable,
 			},
 			gateway.ModelEntry{
 				ModelName:       "tiered",
@@ -402,6 +403,7 @@ func TestModelEntry_SpecializedFallbacksAndBudgets(t *testing.T) {
 		t.Parallel()
 
 		var backupCalls atomic.Int32
+		srvFail := newTestFaultUpstream(t, http.StatusServiceUnavailable)
 		srvBackup := newNamedMockOpenAIServer(t, "default-fb", &backupCalls)
 
 		gw, err := gateway.New(
@@ -410,10 +412,10 @@ func TestModelEntry_SpecializedFallbacksAndBudgets(t *testing.T) {
 			gateway.WithDefaultFallbacks("default-backup"),
 			gateway.WithModelList(
 				gateway.ModelEntry{
-					ModelName:      "failing-no-local-fb",
-					Model:          "openai/gpt-4o-mini",
-					APIKey:         "sk-fail",
-					SimulateStatus: http.StatusServiceUnavailable,
+					ModelName: "failing-no-local-fb",
+					Model:     "openai/gpt-4o-mini",
+					APIKey:    "sk-fail",
+					APIBase:   srvFail.URL,
 				},
 				gateway.ModelEntry{
 					ModelName: "default-backup",

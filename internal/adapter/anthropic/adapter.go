@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"strings"
 	"time"
@@ -103,14 +104,25 @@ func parseDataURI(uri string) (mime string, b64 string, ok bool) {
 
 func isAdaptiveThinkingModel(model string) bool {
 	lower := strings.ToLower(model)
-	return strings.Contains(lower, "4-6") ||
-		strings.Contains(lower, "4.6") ||
-		strings.Contains(lower, "4-7") ||
-		strings.Contains(lower, "4.7") ||
-		strings.Contains(lower, "4-8") ||
-		strings.Contains(lower, "4.8") ||
-		strings.Contains(lower, "-5") ||
-		strings.Contains(lower, ".5")
+	for _, marker := range []string{"4-6", "4.6", "4-7", "4.7", "4-8", "4.8", "4-9", "4.9"} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	// Match Claude 5.x major versions (e.g., claude-opus-5, claude-opus-5-5, claude-sonnet-5.5)
+	// without misclassifying 3-5 / 4-5 / 3.5 / 4.5 minor versions.
+	for i := 1; i+1 < len(lower); i++ {
+		if (lower[i] == '-' || lower[i] == '.') && lower[i+1] == '5' {
+			prev := lower[i-1]
+			if prev >= '0' && prev <= '9' {
+				continue
+			}
+			if i+2 == len(lower) || lower[i+2] == '-' || lower[i+2] == '.' || lower[i+2] == ':' {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func validateThinkingOutputLimit(model string, req *domain.CanonicalChatRequest) error {
@@ -142,6 +154,13 @@ func mapAnthropicEffort(effort string) string {
 	}
 }
 
+func resolveSanitizedToolName(name string, origToSanitized map[string]string) string {
+	if mapped, ok := origToSanitized[name]; ok {
+		return mapped
+	}
+	return sanitizeToolName(name)
+}
+
 func buildAnthropicToolChoice(tc any, origToSanitized map[string]string) any {
 	if tc == nil {
 		return nil
@@ -157,16 +176,19 @@ func buildAnthropicToolChoice(tc any, origToSanitized map[string]string) any {
 			return map[string]any{"type": "none"}
 		}
 	case map[string]any:
-		if t, _ := v["type"].(string); t == "function" {
+		t, _ := v["type"].(string)
+		if t == "function" {
 			if fn, ok := v["function"].(map[string]any); ok {
 				if name, _ := fn["name"].(string); name != "" {
-					if mapped, ok := origToSanitized[name]; ok {
-						name = mapped
-					} else {
-						name = sanitizeToolName(name)
-					}
-					return map[string]any{"type": "tool", "name": name}
+					return map[string]any{"type": "tool", "name": resolveSanitizedToolName(name, origToSanitized)}
 				}
+			}
+		}
+		if t == "tool" {
+			if name, _ := v["name"].(string); name != "" {
+				cloned := maps.Clone(v)
+				cloned["name"] = resolveSanitizedToolName(name, origToSanitized)
+				return cloned
 			}
 		}
 		return v
@@ -420,7 +442,7 @@ func toAnthropicRequestWithMap(model string, req *domain.CanonicalChatRequest, s
 
 	if domain.HasActiveReasoningEffort(req.ReasoningEffort) {
 		if isAdaptiveThinkingModel(model) {
-			antReq.Thinking = &providers.AnthropicThinking{Type: "adaptive"}
+			antReq.Thinking = &providers.AnthropicThinking{Type: "adaptive", Display: "summarized"}
 			antReq.OutputConfig = &providers.AnthropicOutputConfig{Effort: mapAnthropicEffort(req.ReasoningEffort)}
 		} else {
 			budget := 2048
@@ -550,13 +572,18 @@ func (a *Adapter) ChatCompletion(ctx context.Context, dep *domain.Deployment, re
 	}
 
 	promptTok := antResp.Usage.InputTokens + antResp.Usage.CacheReadInputTokens
-	totalTok := promptTok + antResp.Usage.OutputTokens
+	totalTok := promptTok + antResp.Usage.CacheCreationInputTokens + antResp.Usage.OutputTokens
+	reasoningTok := 0
+	if antResp.Usage.OutputTokensDetails != nil {
+		reasoningTok = antResp.Usage.OutputTokensDetails.ThinkingTokens
+	}
 	antUsage, _ := domain.SanitizeTokenUsage(&domain.TokenUsage{
 		PromptTokens:        promptTok,
 		CompletionTokens:    antResp.Usage.OutputTokens,
 		TotalTokens:         totalTok,
 		CachedPromptTokens:  antResp.Usage.CacheReadInputTokens,
 		CacheCreationTokens: antResp.Usage.CacheCreationInputTokens,
+		ReasoningTokens:     reasoningTok,
 	})
 	return &domain.CanonicalChatResponse{
 		ID:       antResp.ID,
@@ -768,7 +795,10 @@ func (a *Adapter) StreamChatCompletion(ctx context.Context, dep *domain.Deployme
 		case "message_delta":
 			if streamEv.Usage != nil {
 				usage.CompletionTokens = streamEv.Usage.OutputTokens
-				usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
+				if streamEv.Usage.OutputTokensDetails != nil && streamEv.Usage.OutputTokensDetails.ThinkingTokens > 0 {
+					usage.ReasoningTokens = streamEv.Usage.OutputTokensDetails.ThinkingTokens
+				}
+				usage.TotalTokens = usage.PromptTokens + usage.CacheCreationTokens + usage.CompletionTokens
 			}
 			finish := "stop"
 			if streamEv.Delta != nil && streamEv.Delta.StopReason != "" {
@@ -792,7 +822,7 @@ func (a *Adapter) StreamChatCompletion(ctx context.Context, dep *domain.Deployme
 		return nil
 	})
 
-	usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
+	usage.TotalTokens = usage.PromptTokens + usage.CacheCreationTokens + usage.CompletionTokens
 	*usage, _ = domain.SanitizeTokenUsage(usage)
 	return usage, err
 }

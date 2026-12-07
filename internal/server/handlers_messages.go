@@ -35,6 +35,7 @@ type anthropicMessagesPayload struct {
 	Tools             []anthropicToolDef        `json:"tools,omitempty"`
 	ToolChoice        any                       `json:"tool_choice,omitempty"`
 	Thinking          map[string]any            `json:"thinking,omitempty"`
+	OutputConfig      map[string]any            `json:"output_config,omitempty"`
 	User              string                    `json:"user,omitempty"`
 	Metadata          map[string]string         `json:"metadata,omitempty"`
 	GoRouteExtensions *domain.GoRouteExtensions `json:"goroute_extensions,omitempty"`
@@ -111,6 +112,8 @@ func (s *GatewayServer) handleAnthropicMessages(w http.ResponseWriter, r *http.R
 		Temperature:       payload.Temperature,
 		TopP:              payload.TopP,
 		Stop:              payload.StopSequences,
+		ToolChoice:        mapAnthropicToolChoice(payload.ToolChoice),
+		ReasoningEffort:   resolveAnthropicMessagesReasoningEffort(payload.Thinking, payload.OutputConfig),
 		GoRouteExtensions: payload.GoRouteExtensions,
 	}
 	if payload.MaxTokens > 0 {
@@ -486,27 +489,13 @@ func (s *GatewayServer) streamAnthropicMessages(
 	}
 	quotaSettlement.StreamAccounting = accounting
 
-	startSSE := func() error {
-		if streamSession.SSEStarted() {
-			return nil
-		}
-		streamSession.MarkSSEStarted()
-		w.Header().Set("Content-Type", "text/event-stream")
-		w.Header().Set("Cache-Control", "no-cache")
-		w.Header().Set("Connection", "keep-alive")
-		w.WriteHeader(http.StatusOK)
-
-		// Send message_start
-		if _, writeErr := fmt.Fprintf(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":%q,\"type\":\"message\",\"role\":\"assistant\",\"model\":%q,\"content\":[],\"stop_reason\":null,\"stop_sequence\":null,\"usage\":{\"input_tokens\":%d,\"output_tokens\":0}}}\n\n",
-			reqID, chatReq.Model, estTokens); writeErr != nil {
-			return writeErr
-		}
-		// Send content_block_start
-		if _, writeErr := fmt.Fprintf(w, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n"); writeErr != nil {
-			return writeErr
-		}
-		flusher.Flush()
-		return nil
+	sseWriter := &anthropicSSEBlockWriter{
+		w:             w,
+		flusher:       flusher,
+		streamSession: streamSession,
+		reqID:         reqID,
+		model:         chatReq.Model,
+		estTokens:     estTokens,
 	}
 
 	var outputTokens int
@@ -516,23 +505,15 @@ func (s *GatewayServer) streamAnthropicMessages(
 		if txt == "" {
 			return nil
 		}
-		if err := startSSE(); err != nil {
-			return err
+		outputTokens++
+		return sseWriter.emitText(txt)
+	}
+	emitThinkingDelta := func(txt string) error {
+		if txt == "" {
+			return nil
 		}
 		outputTokens++
-		deltaBytes, _ := json.Marshal(map[string]any{
-			"type":  "content_block_delta",
-			"index": 0,
-			"delta": map[string]string{
-				"type": "text_delta",
-				"text": txt,
-			},
-		})
-		if _, writeErr := fmt.Fprintf(w, "event: content_block_delta\ndata: %s\n\n", string(deltaBytes)); writeErr != nil {
-			return writeErr
-		}
-		flusher.Flush()
-		return nil
+		return sseWriter.emitThinking(txt)
 	}
 
 	onChunk := func(chunk *domain.CanonicalStreamChunk) error {
@@ -543,6 +524,17 @@ func (s *GatewayServer) streamAnthropicMessages(
 		c := cloneSingleStreamChunk(*chunk)
 		for i := range c.Choices {
 			ch := &c.Choices[i]
+			if ch.Delta.ReasoningContent != "" {
+				txt, procErr := streamSession.ProcessField(r.Context(), ch.Index, streamFieldReasoning, -1, ch.Delta.ReasoningContent)
+				if procErr != nil {
+					return procErr
+				}
+				if txt != "" {
+					if emitErr := emitThinkingDelta(txt); emitErr != nil {
+						return emitErr
+					}
+				}
+			}
 			if ch.Delta.Content != "" {
 				txt, procErr := streamSession.ProcessField(r.Context(), ch.Index, streamFieldContent, -1, ch.Delta.Content)
 				if procErr != nil {
@@ -553,11 +545,6 @@ func (s *GatewayServer) streamAnthropicMessages(
 					if emitErr := emitDelta(txt); emitErr != nil {
 						return emitErr
 					}
-				}
-			}
-			if ch.Delta.ReasoningContent != "" {
-				if _, procErr := streamSession.ProcessField(r.Context(), ch.Index, streamFieldReasoning, -1, ch.Delta.ReasoningContent); procErr != nil {
-					return procErr
 				}
 			}
 			for j, tc := range ch.Delta.ToolCalls {
@@ -636,10 +623,15 @@ func (s *GatewayServer) streamAnthropicMessages(
 		flusher.Flush()
 		return
 	}
-	if err := startSSE(); err != nil {
+	if err := sseWriter.startMessage(); err != nil {
 		return
 	}
 	for _, fd := range flushDeltas {
+		if fd.Field == streamFieldReasoning && fd.Text != "" {
+			if emitErr := emitThinkingDelta(fd.Text); emitErr != nil {
+				return
+			}
+		}
 		if fd.Field == streamFieldContent && fd.Text != "" {
 			if emitErr := emitDelta(fd.Text); emitErr != nil {
 				return
@@ -647,16 +639,8 @@ func (s *GatewayServer) streamAnthropicMessages(
 		}
 	}
 
-	totalTokens := estTokens + outputTokens
-	if usage != nil && usage.TotalTokens > 0 {
-		totalTokens = usage.TotalTokens
-		outputTokens = usage.CompletionTokens
-	}
-	finalUsage := domain.TokenUsage{
-		PromptTokens:     estTokens,
-		CompletionTokens: outputTokens,
-		TotalTokens:      totalTokens,
-	}
+	finalUsage := resolveAnthropicStreamUsage(usage, estTokens, outputTokens)
+	totalTokens := finalUsage.TotalTokens
 	var gm *domain.GlobalModel
 	var depID string
 	var provider domain.ProviderType
@@ -743,10 +727,7 @@ func (s *GatewayServer) streamAnthropicMessages(
 		}
 	}
 	_ = s.persistAdditionalBillableAttempts(r.Context(), idCtx, reqID, traceID, r.URL.Path, domain.ModalityChat, chatReq.Model, true, extraAttempts)
-	_, _ = fmt.Fprintf(w, "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n")
-	_, _ = fmt.Fprintf(w, "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"stop_sequence\":null},\"usage\":{\"output_tokens\":%d}}\n\n", outputTokens)
-	_, _ = fmt.Fprintf(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
-	flusher.Flush()
+	sseWriter.finishStream(finalUsage)
 }
 
 func parseCacheControlBlock(block map[string]any) *domain.CacheControl {
@@ -918,12 +899,23 @@ func parseAnthropicMessage(m anthropicMsg) []domain.CanonicalMessage {
 	}
 }
 
+const (
+	anthropicBlockTypeThinking = "thinking"
+	anthropicJSONFieldDelta    = "delta"
+)
+
 func toAnthropicResponse(resp *domain.CanonicalChatResponse, _ string) map[string]any {
 	contentBlocks := make([]map[string]any, 0)
 	stopReason := "end_turn"
 
 	if len(resp.Choices) > 0 {
 		choice := resp.Choices[0]
+		if choice.Message.ReasoningContent != "" {
+			contentBlocks = append(contentBlocks, map[string]any{
+				"type":                     anthropicBlockTypeThinking,
+				anthropicBlockTypeThinking: choice.Message.ReasoningContent,
+			})
+		}
 		if choice.Message.Content != "" {
 			contentBlocks = append(contentBlocks, map[string]any{
 				"type": "text",
@@ -962,9 +954,249 @@ func toAnthropicResponse(resp *domain.CanonicalChatResponse, _ string) map[strin
 		"content":       contentBlocks,
 		"stop_reason":   stopReason,
 		"stop_sequence": nil,
-		"usage": map[string]int{
-			"input_tokens":  resp.Usage.PromptTokens,
-			"output_tokens": resp.Usage.CompletionTokens,
-		},
+		"usage":         buildAnthropicUsageMap(resp.Usage),
 	}
+}
+
+func buildAnthropicUsageMap(u domain.TokenUsage) map[string]int {
+	nonCachedInput := max(u.PromptTokens-u.CachedPromptTokens, 0)
+	out := map[string]int{
+		"input_tokens":  nonCachedInput,
+		"output_tokens": u.CompletionTokens,
+	}
+	if u.CacheCreationTokens > 0 {
+		out["cache_creation_input_tokens"] = u.CacheCreationTokens
+	}
+	if u.CachedPromptTokens > 0 {
+		out["cache_read_input_tokens"] = u.CachedPromptTokens
+	}
+	return out
+}
+
+func mapAnthropicToolChoice(tc any) any {
+	m, ok := tc.(map[string]any)
+	if !ok {
+		return tc
+	}
+	// Preserve Anthropic-specific options (e.g., disable_parallel_tool_use) verbatim when present.
+	if _, hasDisableParallel := m["disable_parallel_tool_use"]; hasDisableParallel {
+		return m
+	}
+	tType, _ := m["type"].(string)
+	switch strings.ToLower(strings.TrimSpace(tType)) {
+	case "auto":
+		return "auto"
+	case "any":
+		return "required"
+	case "none":
+		return "none"
+	case "tool":
+		if name, _ := m["name"].(string); strings.TrimSpace(name) != "" {
+			return map[string]any{
+				"type":     "function",
+				"function": map[string]any{"name": name},
+			}
+		}
+		return m
+	default:
+		return m
+	}
+}
+
+func resolveAnthropicMessagesReasoningEffort(thinking, outputConfig map[string]any) string {
+	effort := ""
+	if outputConfig != nil {
+		if raw, ok := outputConfig["effort"].(string); ok {
+			effort = strings.ToLower(strings.TrimSpace(raw))
+		}
+	}
+	if thinking == nil {
+		return effort
+	}
+	tType, _ := thinking["type"].(string)
+	switch strings.ToLower(strings.TrimSpace(tType)) {
+	case "disabled":
+		return "none"
+	case "adaptive":
+		if effort != "" {
+			return effort
+		}
+		return "medium"
+	case "enabled":
+		if effort != "" {
+			return effort
+		}
+		return mapThinkingBudgetToEffort(thinking["budget_tokens"])
+	default:
+		return effort
+	}
+}
+
+func mapThinkingBudgetToEffort(raw any) string {
+	var budget int
+	switch v := raw.(type) {
+	case float64:
+		budget = int(v)
+	case int:
+		budget = v
+	case int64:
+		budget = int(v)
+	case json.Number:
+		if parsed, err := v.Int64(); err == nil {
+			budget = int(parsed)
+		}
+	}
+	switch {
+	case budget <= 0:
+		return "medium"
+	case budget <= 1024:
+		return "minimal"
+	case budget <= 2048:
+		return "low"
+	case budget <= 4096:
+		return "medium"
+	case budget <= 8192:
+		return "high"
+	default:
+		return "max"
+	}
+}
+
+func resolveAnthropicStreamUsage(usage *domain.TokenUsage, estTokens, outputTokens int) domain.TokenUsage {
+	if usage == nil || (usage.PromptTokens == 0 && usage.CompletionTokens == 0 && usage.CacheCreationTokens == 0 && usage.TotalTokens == 0) {
+		return domain.TokenUsage{
+			PromptTokens:     estTokens,
+			CompletionTokens: outputTokens,
+			TotalTokens:      estTokens + outputTokens,
+		}
+	}
+	out := *usage
+	if out.PromptTokens == 0 && out.CacheCreationTokens == 0 {
+		out.PromptTokens = estTokens
+	}
+	if out.CompletionTokens == 0 {
+		out.CompletionTokens = outputTokens
+	}
+	sanitized, _ := domain.SanitizeTokenUsage(&out)
+	return sanitized
+}
+
+type anthropicSSEBlockWriter struct {
+	w             http.ResponseWriter
+	flusher       http.Flusher
+	streamSession *streamGuardrailSession
+	reqID         string
+	model         string
+	estTokens     int
+	nextIndex     int
+	activeType    string
+	activeIndex   int
+}
+
+func (bw *anthropicSSEBlockWriter) startMessage() error {
+	if bw.streamSession.SSEStarted() {
+		return nil
+	}
+	bw.streamSession.MarkSSEStarted()
+	bw.w.Header().Set("Content-Type", "text/event-stream")
+	bw.w.Header().Set("Cache-Control", "no-cache")
+	bw.w.Header().Set("Connection", "keep-alive")
+	bw.w.WriteHeader(http.StatusOK)
+
+	if _, writeErr := fmt.Fprintf(bw.w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":%q,\"type\":\"message\",\"role\":\"assistant\",\"model\":%q,\"content\":[],\"stop_reason\":null,\"stop_sequence\":null,\"usage\":{\"input_tokens\":%d,\"output_tokens\":0}}}\n\n",
+		bw.reqID, bw.model, bw.estTokens); writeErr != nil {
+		return writeErr
+	}
+	bw.flusher.Flush()
+	return nil
+}
+
+func (bw *anthropicSSEBlockWriter) ensureBlock(blockType string) error {
+	if err := bw.startMessage(); err != nil {
+		return err
+	}
+	if bw.activeType == blockType {
+		return nil
+	}
+	if bw.activeType != "" {
+		if _, err := fmt.Fprintf(bw.w, "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":%d}\n\n", bw.activeIndex); err != nil {
+			return err
+		}
+	}
+	bw.activeIndex = bw.nextIndex
+	bw.nextIndex++
+	bw.activeType = blockType
+
+	blockPayload := map[string]any{"type": "text", "text": ""}
+	if blockType == anthropicBlockTypeThinking {
+		blockPayload = map[string]any{"type": anthropicBlockTypeThinking, anthropicBlockTypeThinking: ""}
+	}
+	startBytes, _ := json.Marshal(map[string]any{
+		"type":          "content_block_start",
+		"index":         bw.activeIndex,
+		"content_block": blockPayload,
+	})
+	if _, err := fmt.Fprintf(bw.w, "event: content_block_start\ndata: %s\n\n", string(startBytes)); err != nil {
+		return err
+	}
+	bw.flusher.Flush()
+	return nil
+}
+
+func (bw *anthropicSSEBlockWriter) emitThinking(txt string) error {
+	return bw.emitBlockDelta(anthropicBlockTypeThinking, "thinking_delta", anthropicBlockTypeThinking, txt)
+}
+
+func (bw *anthropicSSEBlockWriter) emitText(txt string) error {
+	return bw.emitBlockDelta("text", "text_delta", "text", txt)
+}
+
+func (bw *anthropicSSEBlockWriter) emitBlockDelta(blockType, deltaType, fieldKey, txt string) error {
+	if txt == "" {
+		return nil
+	}
+	if err := bw.ensureBlock(blockType); err != nil {
+		return err
+	}
+	deltaBytes, _ := json.Marshal(map[string]any{
+		"type":  "content_block_delta",
+		"index": bw.activeIndex,
+		anthropicJSONFieldDelta: map[string]string{
+			"type":   deltaType,
+			fieldKey: txt,
+		},
+	})
+	if _, err := fmt.Fprintf(bw.w, "event: content_block_delta\ndata: %s\n\n", string(deltaBytes)); err != nil {
+		return err
+	}
+	bw.flusher.Flush()
+	return nil
+}
+
+func (bw *anthropicSSEBlockWriter) finishStream(finalUsage domain.TokenUsage) {
+	if bw.activeType == "" && bw.nextIndex == 0 {
+		_ = bw.ensureBlock("text")
+	}
+	if bw.activeType != "" {
+		_, _ = fmt.Fprintf(bw.w, "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":%d}\n\n", bw.activeIndex)
+		bw.activeType = ""
+	}
+	deltaUsage := map[string]int{"output_tokens": finalUsage.CompletionTokens}
+	if finalUsage.CacheCreationTokens > 0 {
+		deltaUsage["cache_creation_input_tokens"] = finalUsage.CacheCreationTokens
+	}
+	if finalUsage.CachedPromptTokens > 0 {
+		deltaUsage["cache_read_input_tokens"] = finalUsage.CachedPromptTokens
+	}
+	msgDeltaBytes, _ := json.Marshal(map[string]any{
+		"type": "message_delta",
+		anthropicJSONFieldDelta: map[string]any{
+			"stop_reason":   "end_turn",
+			"stop_sequence": nil,
+		},
+		"usage": deltaUsage,
+	})
+	_, _ = fmt.Fprintf(bw.w, "event: message_delta\ndata: %s\n\n", string(msgDeltaBytes))
+	_, _ = fmt.Fprintf(bw.w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+	bw.flusher.Flush()
 }

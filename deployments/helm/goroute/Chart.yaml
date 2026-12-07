@@ -2,8 +2,8 @@ apiVersion: v2
 name: goroute
 description: Production Helm chart for GoRoute AI Gateway
 type: application
-version: 0.4.0
-appVersion: "0.4.0"
+version: 0.5.0
+appVersion: "0.5.0"
 home: https://github.com/goroute-ai/ai-gateway-go
 icon: https://raw.githubusercontent.com/goroute-ai/ai-gateway-go/main/assets/logo-dark.png
 sources:
@@ -28,16 +28,16 @@ annotations:
       url: https://hub.docker.com/r/qaadir/ai-gateway
   artifacthub.io/images: |
     - name: ai-gateway
-      image: ghcr.io/goroute-ai/ai-gateway-go:0.4.0
+      image: ghcr.io/goroute-ai/ai-gateway-go:0.5.0
   artifacthub.io/changes: |
-    - kind: security
-      description: Removed hardcoded default master keys and PostgreSQL DSN from config.Default(), rejected retired defaults across all environments, defaulted security.vault.allow_legacy_aad_fallback and discovery.auto_approve to false, encrypted MCPServer.StaticHeaders at rest with AAD-bound Vault AES-256-GCM, derived MCP cache HMAC keys via HKDF-SHA256, enforced verified PostgreSQL and storage/cache Redis TLS in non-dev environments, added global HostAllowlistMiddleware, blocked IPv6/NAT64 embedded metadata SSRF, removed storage_path from /v1/files, sanitized /readyz and HTTP 500 errors via internal/redaction, and hardened Helm/Compose/K8s pod security and fail-closed install.sh verification.
-    - kind: added
-      description: Standardized 3-signal OpenTelemetry OTLP/HTTP export (traces, metrics, default-on severity-filtered logs, distroless-safe resources, export health on /admin/v1/observability/metrics and Operator UI, full OTEL_* env support, fail-closed Helm OTLP egress), durable PostgreSQL migrations 0049-0057 (transactional auth invalidation, stream accounting sessions, quota reservation recovery, FinOps integrity, O(1) spend outbox gauges, durable leased SIEM audit outbox and batch workers, pricing uniqueness and retention indexes), orchestrator.max_spend_micros enforcement, Prometheus SLO burn-rate alert rules, and -validate-config CLI flag.
-    - kind: fixed
-      description: Fixed streaming usage double-counting across single SSE attempts, embeddings spend modality recording, response_format validation, Playground WCAG AA button contrast transitions, remote batch lease identity hydration, and RedisFabric caller deadlines; upgraded rolling-24h budgets to 288-bucket 5-minute Redis hashes (roll24h:v2), post-spend cache publication, and principal-scoped tool-safe semantic caching.
     - kind: changed
-      description: Removed legacy Prometheus /metrics endpoint in favor of pure OTLP/HTTP export, removed prompt_injection_action redact mode (fail-closed on legacy stored policies), bounded GET /admin/v1/spend/summary to a 30-day default window (clamped by finops.max_summary_window_days), and updated Helm migration Job to invoke gateway migrate.
+      description: Consolidated all 113 historical SQL migration files into a single reversible baseline (migrations/0001_initial_schema.{up,down}.sql) with fail-fast ErrLegacyPreConsolidationSchema cutover guard, removed the shadow MemoryRepository mirror from PostgresRepository, extracted domain services out of internal/server, enforced inward import boundaries, and removed demo mock servers and net/http/httptest from production pkg/gateway.
+    - kind: added
+      description: Added the lightweight zero-server remote Go SDK subpackage (pkg/gateway/client), full Anthropic native /v1/messages adaptive thinking, canonical tool_choice, and exact cache-write/cache-read micro-dollar billing parity, Atomic Knowledge Graph with pure-Go cmd/specgen nav, and multi-platform goroute developer CLI release binaries.
+    - kind: fixed
+      description: Fixed GatewayServer guardrail pipeline leak, LIFO partial-init cleanup, fail-closed cache Redis TLS and bootstrap credential validation, disjoint Anthropic cache-creation token sanitization, and hardened raw Kubernetes manifests (goroute namespace and Secret-backed PostgreSQL password).
+    - kind: removed
+      description: Removed all Python scripts from the repository (pure Go and POSIX shell only), removed pkg/gateway WithDemoMocksIfEnvMissing and SimulateStatus production mock helpers, cleared sample model_list defaults from configs/config.yaml, and removed hardcoded simulator sample prompts and org_default fallbacks from the Operator Web UI.
 dependencies:
   - name: postgresql
     version: "16.x.x"

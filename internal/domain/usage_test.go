@@ -40,6 +40,29 @@ func TestSanitizeTokenUsageAcceptsCleanUsage(t *testing.T) {
 	}
 }
 
+func TestSanitizeTokenUsagePreservesDisjointCacheCreationTokens(t *testing.T) {
+	usage := TokenUsage{
+		PromptTokens:        10,
+		CacheCreationTokens: 4623,
+		CompletionTokens:    20,
+		TotalTokens:         4653,
+	}
+	got, anomaly := SanitizeTokenUsage(&usage)
+	if anomaly || got != usage {
+		t.Fatalf("cache-creation usage unexpectedly modified: got=%+v anomaly=%v", got, anomaly)
+	}
+
+	overflow := TokenUsage{
+		PromptTokens:        10,
+		CacheCreationTokens: MaxSafeTokenCount + 50,
+		CompletionTokens:    5,
+	}
+	gotOverflow, overflowAnomaly := SanitizeTokenUsage(&overflow)
+	if !overflowAnomaly || gotOverflow.CacheCreationTokens != MaxSafeTokenCount {
+		t.Fatalf("expected CacheCreationTokens clamp to MaxSafeTokenCount, got=%+v anomaly=%v", gotOverflow, overflowAnomaly)
+	}
+}
+
 func TestSanitizeCostMicrosBounds(t *testing.T) {
 	if got, anomaly := SanitizeCostMicros(-1); got != 0 || !anomaly {
 		t.Fatalf("negative cost = (%d,%v), want (0,true)", got, anomaly)

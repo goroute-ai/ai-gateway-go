@@ -26,6 +26,10 @@ type openAPIDoc struct {
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "nav" {
+		os.Exit(runNavCommand(os.Args[2:], os.Stdout, os.Stderr))
+	}
+
 	rootDir := flag.String("root", ".", "Repository root directory")
 	specsDir := flag.String("dir", "", "Custom specifications directory (defaults to docs/openapi)")
 	flag.Parse()

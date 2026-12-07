@@ -104,29 +104,6 @@ a2a:
     - "RS256"
     - "EdDSA"
 
-# Declarative Model List
-model_list:
-  - model_name: fast
-    routing_strategy: weighted-shuffle
-    model_params:
-      model: groq/llama-3.1-8b-instant
-      api_key: os.environ/GROQ_API_KEY
-      weight: 100
-  - model_name: gpt-4o-mini
-    model_params:
-      model: openai/gpt-4o-mini
-      api_key: os.environ/OPENAI_API_KEY
-  - model_name: claude-haiku
-    model_params:
-      model: anthropic/claude-haiku-4-5-20251001
-      api_key: os.environ/ANTHROPIC_API_KEY
-  - model_name: openrouter-gpt-4o-mini
-    model_params:
-      model: openrouter/openai/gpt-4o-mini
-      api_key: os.environ/OPENROUTER_API_KEY
-  - model_name: reasoning
-    routing_strategy: least-busy
-    model_params:
-      model: anthropic/claude-haiku-4-5-20251001
-      api_key: os.environ/ANTHROPIC_API_KEY
-      weight: 100
+# Declarative Model List (configure entries here or via Admin API / Operator Web UI;
+# see configs/config.example.yaml for full provider and fallback examples).
+model_list: []

@@ -59,7 +59,6 @@ func ExampleGuardrailScannerFunc() {
 func ExampleClient_WithKey() {
 	gw, err := gateway.New(
 		gateway.WithSilentLogs(),
-		gateway.WithDemoMocksIfEnvMissing(),
 	)
 	if err != nil {
 		fmt.Println("error:", err)
@@ -89,7 +88,6 @@ func ExampleNewAuthError() {
 func ExampleClient_SetOrgGuardrailPolicy() {
 	gw, err := gateway.New(
 		gateway.WithSilentLogs(),
-		gateway.WithDemoMocksIfEnvMissing(),
 	)
 	if err != nil {
 		fmt.Println("error:", err)

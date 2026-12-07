@@ -76,7 +76,7 @@ jobs:
         run: docker build -f deployments/Dockerfile -t goroute/ai-gateway:dependency-scan .
 
       - name: Materialize non-expired Trivy exceptions
-        run: python3 scripts/materialize-trivyignore.py
+        run: bash scripts/materialize-trivyignore.sh
 
       - name: Scan image for high and critical vulnerabilities
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0

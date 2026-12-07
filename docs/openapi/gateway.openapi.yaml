@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Enterprise AI Gateway Unified API
-  version: 0.4.0
+  version: 0.5.0
   description: >
     Production-grade OpenAI-compatible Unified AI Gateway API supporting verified spec-first model providers
     (OpenAI, Anthropic Claude, Groq, OpenRouter, Ollama, and Google Gemini) with intelligent routing, load balancing, retries/fallbacks,

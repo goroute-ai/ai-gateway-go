@@ -85,7 +85,7 @@ Authoritative package directory for GoRoute AI Gateway. All 55 Go packages (excl
 
 | Path | Role |
 | --- | --- |
-| `pkg/gateway`, `pkg/gateway/client` | Pure-public embeddable Go SDK (`mock_embeddings.go`) and zero-`internal/`-dep remote HTTP/SSE/Realtime client |
+| `pkg/gateway`, `pkg/gateway/client` | Pure-public embeddable Go SDK and zero-`internal/`-dep remote HTTP/SSE/Realtime client |
 | `web/` | React 18 + Vite + TypeScript Operator Web UI source (`web/src/views/`, `web/src/types/openapi.gen.ts`, `web/scripts/check-budget.mjs`) |
 | `migrations/`, `docs/openapi/`, `docs/specs/` | Consolidated reversible SQL baseline (`0001_initial_schema.{up,down}.sql`), 10 OpenAPI contracts, pinned MCP/A2A specs |
 | `tests/{guardrails,e2e,ui-e2e,prod-docker,cache-prod-docker,obs-prod-docker,verification}/` | AST boundary & complexity guardrails, live Postgres/Redis E2E, Playwright UI E2E, HA Docker stacks, chaos/load/DR harness |

@@ -38,6 +38,7 @@ type AnthropicMessageRequest struct {
 type AnthropicThinking struct {
 	Type         string `json:"type"` // "enabled" | "adaptive" | "disabled"
 	BudgetTokens int    `json:"budget_tokens,omitempty"`
+	Display      string `json:"display,omitempty"` // "summarized" | "omitted" (adaptive thinking)
 }
 
 // AnthropicInputMessage represents a user or assistant turn in an Anthropic Messages request.
@@ -80,12 +81,18 @@ type AnthropicMessageResponse struct {
 	Usage        AnthropicUsage          `json:"usage"`
 }
 
+// AnthropicOutputTokensDetails reports detailed output token breakdowns such as thinking tokens.
+type AnthropicOutputTokensDetails struct {
+	ThinkingTokens int `json:"thinking_tokens,omitempty"`
+}
+
 // AnthropicUsage reports input, output, and prompt-cache token counts from Anthropic.
 type AnthropicUsage struct {
-	InputTokens              int `json:"input_tokens"`
-	OutputTokens             int `json:"output_tokens"`
-	CacheCreationInputTokens int `json:"cache_creation_input_tokens,omitempty"`
-	CacheReadInputTokens     int `json:"cache_read_input_tokens,omitempty"`
+	InputTokens              int                           `json:"input_tokens"`
+	OutputTokens             int                           `json:"output_tokens"`
+	CacheCreationInputTokens int                           `json:"cache_creation_input_tokens,omitempty"`
+	CacheReadInputTokens     int                           `json:"cache_read_input_tokens,omitempty"`
+	OutputTokensDetails      *AnthropicOutputTokensDetails `json:"output_tokens_details,omitempty"`
 }
 
 // AnthropicStreamEvent represents SSE payloads emitted by Anthropic /v1/messages when stream=true.

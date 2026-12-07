@@ -55,22 +55,13 @@ tcp_reachable() {
   local host="$1"
   local port="$2"
 
-  if command -v python3 >/dev/null 2>&1; then
-    python3 - "$host" "$port" <<'PY' >/dev/null 2>&1
-import socket, sys
-host, port = sys.argv[1], int(sys.argv[2])
-try:
-    with socket.create_connection((host, port), timeout=1.0):
-        sys.exit(0)
-except OSError:
-    sys.exit(1)
-PY
-    return $?
-  fi
-
   local probe_host="$host"
   if [ "$probe_host" = "localhost" ]; then
     probe_host="127.0.0.1"
+  fi
+  if command -v nc >/dev/null 2>&1; then
+    nc -z -w 1 "$probe_host" "$port" >/dev/null 2>&1
+    return $?
   fi
   (exec 3<>"/dev/tcp/${probe_host}/${port}") >/dev/null 2>&1
 }

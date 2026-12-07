@@ -39,7 +39,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const [csrfTokenState, setCsrfTokenState] = useState<string | null>(null);
   const [deprecatedKeyRevokeAt, setDeprecatedKeyRevokeAt] = useState<string | null>(null);
   const [isBootstrapping, setIsBootstrapping] = useState<boolean>(true);
-  const [activeOrgId, setActiveOrgId] = useState<string>('org_default');
+  const [activeOrgId, setActiveOrgId] = useState<string>('');
   const [capturedVirtualKey, setCapturedVirtualKey] = useState<string | null>(null);
   const [sessionVersion, setSessionVersion] = useState<number>(0);
 
@@ -165,6 +165,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     setCurrentUser(null);
     syncCsrf(null);
     setDeprecatedKeyRevokeAt(null);
+    setActiveOrgId('');
     setCapturedVirtualKey(null);
     setSessionVersion((v) => v + 1);
     queryClient.clear();

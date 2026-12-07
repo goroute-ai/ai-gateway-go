@@ -17,11 +17,11 @@ GoRoute sits between your applications and major AI providers (OpenAI, Anthropic
 Multi-arch Distroless non-root images (`gcr.io/distroless/static-debian12:nonroot`, `linux/amd64` + `linux/arm64`) are published to Docker Hub (`docker.io/qaadir/ai-gateway`) and GitHub Container Registry (`ghcr.io/goroute-ai/ai-gateway-go`).
 
 - `latest` — Latest stable release
-- `0.4.0` / `v0.4.0` — Pinned release (both bare and `v`-prefixed tags supported)
-- `0.4` — Minor rolling release channel
+- `0.5.0` / `v0.5.0` — Pinned release (both bare and `v`-prefixed tags supported)
+- `0.5` — Minor rolling release channel
 
 ```bash
-docker pull qaadir/ai-gateway:0.4.0
+docker pull qaadir/ai-gateway:0.5.0
 # or
 docker pull qaadir/ai-gateway:latest
 ```
@@ -46,7 +46,7 @@ docker run --rm -p 127.0.0.1:8080:8080 \
   -e GATEWAY_MASTER_ENCRYPTION_KEY \
   -e GATEWAY_SESSION_SECRET \
   -e OPENAI_API_KEY="sk-..." \
-  qaadir/ai-gateway:0.4.0
+  qaadir/ai-gateway:0.5.0
 ```
 
 Open the embedded Operator Web UI at `http://127.0.0.1:8080/ui/`.
@@ -78,7 +78,7 @@ docker compose -f docker-compose.prod.yml up -d
 Supply explicit production secrets (or a pre-provisioned Secret via `--set secrets.create=false --set secrets.existingSecret=<name>`) and a verified PostgreSQL TLS DSN (`sslmode=verify-full` or `verify-ca`):
 
 ```bash
-helm install goroute oci://ghcr.io/goroute-ai/charts/goroute --version 0.4.0 \
+helm install goroute oci://ghcr.io/goroute-ai/charts/goroute --version 0.5.0 \
   --set secrets.postgresDSN="postgres://gateway:<password>@postgres:5432/aigateway?sslmode=verify-full" \
   --set secrets.masterAdminKey="sk-gw-$(openssl rand -hex 24)" \
   --set secrets.masterEncryptionKey="$(openssl rand -hex 32)" \
@@ -107,7 +107,7 @@ Health endpoints and offline CLI validation for container orchestrators: `GET /h
 Every release image digest is signed with Sigstore Cosign keyless OIDC and backed by BuildKit provenance & SPDX SBOM attestations:
 
 ```bash
-cosign verify docker.io/qaadir/ai-gateway:0.4.0 \
+cosign verify docker.io/qaadir/ai-gateway:0.5.0 \
   --certificate-identity-regexp="^https://github.com/goroute-ai/ai-gateway-go/.github/workflows/docker-publish.yml@" \
   --certificate-oidc-issuer="https://token.actions.githubusercontent.com"
 ```

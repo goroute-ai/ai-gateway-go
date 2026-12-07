@@ -48,7 +48,6 @@
 //				gateway.ModelEntry{ModelName: "fast", Model: "openai/gpt-4o-mini", APIKey: "os.environ/OPENAI_API_KEY"},
 //				gateway.ModelEntry{ModelName: "reasoning", Model: "anthropic/claude-sonnet-4-20250514", APIKey: "os.environ/ANTHROPIC_API_KEY"},
 //			),
-//			gateway.WithDemoMocksIfEnvMissing(),
 //		)
 //		if err != nil {
 //			log.Fatal(err)
