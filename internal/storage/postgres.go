@@ -165,7 +165,15 @@ func NewPostgresPoolWithOptions(ctx context.Context, dsn string, opts PostgresPo
 	return pool, nil
 }
 
-const schemaMigrationsAdvisoryLockID int64 = 0x676f726f75746501
+const (
+	schemaMigrationsAdvisoryLockID int64 = 0x676f726f75746501
+	consolidatedBaselineMigration        = "0001_initial_schema.up.sql"
+)
+
+// ErrLegacyPreConsolidationSchema is returned when schema_migrations contains
+// legacy pre-consolidation migration entries while the consolidated baseline
+// migration (0001_initial_schema.up.sql) has not been recorded.
+var ErrLegacyPreConsolidationSchema = errors.New("legacy pre-consolidation schema migrations detected")
 
 // MigrationOptions controls schema migration execution.
 type MigrationOptions struct {
@@ -270,10 +278,64 @@ func applyMigrationFile(ctx context.Context, conn *pgxpool.Conn, migrationFilePa
 	return applyMigrationSQL(ctx, conn, filename, sqlBytes, options)
 }
 
+func checkLegacyPreConsolidationSchema(ctx context.Context, conn *pgxpool.Conn, targetUpFilenames []string) error {
+	targetSet := make(map[string]struct{}, len(targetUpFilenames))
+	hasBaseline := false
+	for _, name := range targetUpFilenames {
+		targetSet[name] = struct{}{}
+		if name == consolidatedBaselineMigration {
+			hasBaseline = true
+		}
+	}
+	if !hasBaseline {
+		return nil
+	}
+
+	rows, err := conn.Query(ctx, `SELECT filename FROM schema_migrations ORDER BY filename ASC`)
+	if err != nil {
+		return fmt.Errorf("list applied schema migrations: %w", err)
+	}
+	defer rows.Close()
+
+	var legacy []string
+	baselineApplied := false
+	for rows.Next() {
+		var filename string
+		if scanErr := rows.Scan(&filename); scanErr != nil {
+			return fmt.Errorf("scan applied schema migration: %w", scanErr)
+		}
+		if filename == consolidatedBaselineMigration {
+			baselineApplied = true
+			continue
+		}
+		if _, known := targetSet[filename]; !known {
+			legacy = append(legacy, filename)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("iterate applied schema migrations: %w", err)
+	}
+	if baselineApplied || len(legacy) == 0 {
+		return nil
+	}
+	return fmt.Errorf(
+		"%w: found %d unrecognized pre-consolidation row(s) in schema_migrations (first: %s) without %s; see docs/UPGRADING.md for baseline cutover instructions",
+		ErrLegacyPreConsolidationSchema,
+		len(legacy),
+		legacy[0],
+		consolidatedBaselineMigration,
+	)
+}
+
 // RunMigrations executes a single SQL schema migration file on the PostgreSQL pool
 // under a PostgreSQL advisory lock, skipping it if already recorded in schema_migrations.
 func RunMigrations(ctx context.Context, pool *pgxpool.Pool, migrationFilePath string) error {
+	cleanPath := filepath.Clean(migrationFilePath)
+	filename := filepath.Base(cleanPath)
 	return withMigrationLock(ctx, pool, false, func(conn *pgxpool.Conn) error {
+		if err := checkLegacyPreConsolidationSchema(ctx, conn, []string{filename}); err != nil {
+			return err
+		}
 		return applyMigrationFile(ctx, conn, migrationFilePath, MigrationOptions{})
 	})
 }
@@ -291,14 +353,20 @@ func RunMigrationsDirWithOptions(ctx context.Context, pool *pgxpool.Pool, dir st
 		return fmt.Errorf("read migrations dir %s: %w", dir, err)
 	}
 	var upFiles []string
+	var upNames []string
 	for _, e := range entries {
 		if !e.IsDir() && strings.HasSuffix(e.Name(), ".up.sql") {
 			upFiles = append(upFiles, filepath.Join(dir, e.Name()))
+			upNames = append(upNames, e.Name())
 		}
 	}
 	sort.Strings(upFiles)
+	sort.Strings(upNames)
 
 	return withMigrationLock(ctx, pool, options.DryRun, func(conn *pgxpool.Conn) error {
+		if err := checkLegacyPreConsolidationSchema(ctx, conn, upNames); err != nil {
+			return err
+		}
 		for _, file := range upFiles {
 			if err := applyMigrationFile(ctx, conn, file, options); err != nil {
 				return err
@@ -332,6 +400,9 @@ func RunMigrationsFSWithOptions(ctx context.Context, pool *pgxpool.Pool, fsys fs
 	sort.Strings(upFiles)
 
 	return withMigrationLock(ctx, pool, options.DryRun, func(conn *pgxpool.Conn) error {
+		if err := checkLegacyPreConsolidationSchema(ctx, conn, upFiles); err != nil {
+			return err
+		}
 		for _, name := range upFiles {
 			sqlBytes, readErr := fs.ReadFile(fsys, name)
 			if readErr != nil {

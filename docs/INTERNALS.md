@@ -296,7 +296,7 @@ GoRoute AI Gateway enforces dual security boundaries alongside enterprise federa
 Virtual-key expiry metadata is stored with each cached identity and checked on every L1 and Redis L2 cache hit. Key revocation deletes the shared L2 entry and publishes a key-hash invalidation event; gateway workers evict matching L1 identities when they receive it. If Redis cannot deliver the event, another worker can retain its L1 identity only until its configured L1 cache TTL expires.
 
 ### 5.1 Identity Federation, Sessions, SCIM & Key Rotation Mechanics
-- **Federated OIDC & Strict Issuer Binding (`internal/auth/jwt.go`, `internal/auth/sso.go`, `migrations/0034`)**: Both Data Plane JWTs (`auth.enable_data_plane_jwt`) and Operator/CLI OIDC SSO authenticate users strictly by `(org_id, oidc_issuer, oidc_subject)`. Implicit cross-issuer email linking is disabled; legacy subject-only records resolve only when an organization has one unambiguous trusted issuer. Explicit `(org_id, issuer, claim_name, claim_value) -> virtual_key_id` (`jwt_key_mappings`) and ABAC `access_group_rules` remain isolated inside the verified tenant.
+- **Federated OIDC & Strict Issuer Binding (`internal/auth/jwt.go`, `internal/auth/sso.go`)**: Both Data Plane JWTs (`auth.enable_data_plane_jwt`) and Operator/CLI OIDC SSO authenticate users strictly by `(org_id, oidc_issuer, oidc_subject)`. Implicit cross-issuer email linking is disabled; legacy subject-only records resolve only when an organization has one unambiguous trusted issuer. Explicit `(org_id, issuer, claim_name, claim_value) -> virtual_key_id` (`jwt_key_mappings`) and ABAC `access_group_rules` remain isolated inside the verified tenant.
 - **Operator Sessions, CSRF & OIDC Logout (`internal/auth/session.go`, `internal/auth/sso.go`)**: Browser OIDC SSO login (`/auth/sso/{provider}/login` + `/callback`) issues `HttpOnly` signed `goroute_session` cookies backed by `operator_sessions` (storing `provider_id` and Vault-encrypted `id_token` for RP-Initiated Logout) and Redis `gw:auth:session:{active,revoked}:{jti}` state with Pub/Sub multi-replica eviction (`session_revoked`). Cookie-authenticated state-changing requests require `X-CSRF-Token`. Active sessions fail closed on user deactivation, SCIM deprovisioning, or DB lookup failures.
 - **SCIM 2.0 Atomic Provisioning & Key Rotation (`internal/server/handlers_scim.go`, `internal/auth/rotation.go`)**: `/scim/v2/Users` and `/scim/v2/Groups` apply group name and membership updates inside one tenant-scoped PostgreSQL transaction, blocking cross-org user attachment. Key rotation (`POST /admin/v1/keys/{keyID}/rotate` and scheduled webhook delivery under `gw:lock:key_rotation`) keeps deprecated hashes active in `virtual_key_deprecated_hashes` through their grace window (`X-Gateway-Key-Deprecated: true`, `X-Gateway-Key-Revoke-At`).
 - **Embedded `CustomAuthenticator` (`pkg/gateway/auth.go`)**: Supports `CustomAuthModeOff`, `CustomAuthModeOn` (fail closed), and `CustomAuthModeAuto` (abstain -> fall back to standard auth; explicit `*gateway.AuthError` via `gateway.NewAuthError(...)` fails closed immediately). Returns either a pure public `*gateway.Identity` (with `RunPostChecks: true` enforcing RBAC model/endpoint policies and quota limits) or a `VirtualKey` string.
@@ -504,27 +504,27 @@ Validates request structures before consuming upstream quota:
 ## 11. Storage Architecture: PostgreSQL Schema & Redis Keyspace Matrix
 
 ### 11.1 PostgreSQL Relational Hierarchy & Production Durability
-All entity operations across migrations `0001` through `0057` (`0009` unused; `0002_add_platform_modules` is the sole legacy up-only irreversible pair; `organizations`, `teams`, `team_memberships`, `projects`, `users`, `operator_sessions` — with legacy `user_credentials` dropped in `0039`, `0040` OIDC session metadata, `0041` authorization parity, `0042` Ollama catalogue seeding, `0043` Gemini catalogue seeding, `0044` guardrails simplification, `0045` opt-in `a2a_agents.is_public` discovery, `0046` OpenAI moderation seeding, `0047` multi-replica `kek_state` singleton, `0048` modality pricing columns on `model_pricing_history`, `0049` durable auth invalidation events, `0050` stream accounting sessions, `0051` identity/tenant and MCP header hardening, `0052` quota reservation recovery, `0053` FinOps integrity columns, `0054` outbox capacity gauges, `0055` durable SIEM audit outbox, `0056` batch job leases, and `0057` pricing uniqueness plus retention indexes — `virtual_keys`, `virtual_key_deprecated_hashes`, `jwt_key_mappings`, `access_group_rules`, `quota_policies`, `budget_window_limits`, `end_users`, `tags`, `model_access_groups`, `model_access_group_members`, `deployment_ptu_shares`, `priority_classes`, `spend_summaries`, `spend_logs`, `spend_event_outbox`, `budget_resets`, `guardrail_policies`, `guardrail_definitions`, `kek_state`, and `audit_logs`) execute parameterized SQL queries against PostgreSQL using connection pooling via `jackc/pgx/v5`. Rollback of `0034` (`0034_auth_quota_reconciliation.down.sql`) acquires `LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE` and blocks downgrades if duplicate nonempty `(org_id, oidc_subject)` bindings exist. High-throughput spend flushes execute via `pgx.Batch`, with comprehensive error checking per queued statement to guarantee that constraint violations and connection failures are captured and surfaced rather than silently dropped.
+All entity operations across the consolidated PostgreSQL 16 baseline (`migrations/0001_initial_schema.{up,down}.sql`, consolidating historical `0001`–`0058` into 51 application tables: `organizations`, `teams`, `team_memberships`, `projects`, `users`, `operator_sessions`, `virtual_keys`, `virtual_key_deprecated_hashes`, `jwt_key_mappings`, `access_group_rules`, `quota_policies`, `budget_window_limits`, `end_users`, `tags`, `model_access_groups`, `model_access_group_members`, `deployment_ptu_shares`, `priority_classes`, `spend_logs`, `spend_event_outbox`, `outbox_capacity_gauges`, `budget_reset_outbox`, `stream_accounting_sessions`, `quota_recovery_operations`, `guardrail_policies`, `guardrail_definitions`, `auth_invalidation_events`, `auth_invalidation_cursors`, `kek_state`, `audit_logs`, `audit_siem_outbox`, `global_models`, `model_pricing_history`, `org_provider_subscriptions`, `org_model_policies`, `provider_credentials`, `model_groups`, `model_deployments`, `mcp_*`, `a2a_*`, `files`, and `batches`) execute parameterized SQL queries against PostgreSQL using connection pooling via `jackc/pgx/v5`. Pre-consolidation databases fail fast with `storage.ErrLegacyPreConsolidationSchema` before applying `0001_initial_schema.up.sql`. High-throughput spend flushes execute via `pgx.Batch`, with comprehensive error checking per queued statement to guarantee that constraint violations and connection failures are captured and surfaced rather than silently dropped.
 
 ```
-[organizations] (+ soft_budget/throttle/reset/windows, 0022-0034)
-   |-- [teams] & [team_memberships] (0027) & [projects] (0027)
-   |     |-- [users] (+ oidc_issuer, 0034; scim/impersonation, 0028)
-   |     |     |-- [operator_sessions] (0033, 0040; user_credentials dropped 0039)
-   |     |-- [virtual_keys] ---> [virtual_key_deprecated_hashes] (0025)
-   |     |                  ---> [jwt_key_mappings] (0024)
-   |     |                  ---> [spend_logs] (+ rolling index, 0034)
-   |-- [access_group_rules] (0026) & [quota_policies] (0029) & [budget_window_limits] (0030, 0034)
-   |-- [end_users], [tags], [model_access_groups] ---> [model_access_group_members] (0031)
-   |-- [priority_classes] (0032)
+[organizations] (budgets, soft budgets, throttle, fallbacks, lifecycle webhooks)
+   |-- [teams] & [team_memberships] & [projects]
+   |     |-- [users] ((org_id, lower(email)), (org_id, oidc_issuer, oidc_subject), SCIM)
+   |     |     |-- [operator_sessions] (OIDC metadata & encrypted id_token_hint)
+   |     |-- [virtual_keys] ---> [virtual_key_deprecated_hashes]
+   |     |                  ---> [jwt_key_mappings]
+   |     |                  ---> [spend_logs] (retention & summary indexes)
+   |-- [access_group_rules] & [quota_policies] & [budget_window_limits]
+   |-- [end_users], [tags], [model_access_groups] ---> [model_access_group_members]
+   |-- [priority_classes]
    |-- [org_provider_subscriptions] & [org_model_policies]
-   |-- [guardrail_policies] (baseline + toxicity + blocked_patterns, 0016, 0044)
-   |-- [guardrail_definitions] (generic_http & openai_moderation, 0017, 0044)
+   |-- [guardrail_policies] & [guardrail_definitions]
    |-- [provider_credentials] (AES-256-GCM encrypted)
-   |-- [model_groups] (+ specialized_fallbacks & retry/cooldown policies, 0020)
-         |-- [model_deployments] (+ tags/budgets, 0021) ---> [deployment_ptu_shares] (0032)
-               |-- references [global_models] (+ quality_tier, 0021; moderation seed, 0046) ---> [model_pricing_history] (+ modality rates, 0048; unique model+version, 0057)
-[kek_state] (singleton multi-replica KEK fingerprint & version, 0047)
+   |-- [model_groups] (fallbacks, retry & cooldown policies)
+         |-- [model_deployments] (tags, budgets, capacity) ---> [deployment_ptu_shares]
+               |-- references [global_models] ---> [model_pricing_history] (uq_model_pricing_history_model_version)
+[kek_state] (singleton multi-replica KEK fingerprint & version)
+[outbox_capacity_gauges] (16 shards each for 'spend' & 'audit_siem')
 ```
 
 ### 11.2 Redis Keyspace & TTL Matrix

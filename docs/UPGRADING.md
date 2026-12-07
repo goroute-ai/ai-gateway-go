@@ -1,13 +1,52 @@
 # GoRoute AI Gateway — Upgrade & Rollback Guide
 
-This guide covers safe zero-downtime upgrades, schema migration lifecycle (`56` ordered forward migrations numbered `0001`–`0057`; prefix `0009` unused and `0002_add_platform_modules` is the sole legacy up-only irreversible pair), and rollback precautions for GoRoute AI Gateway **`v0.4.0`+**.
+This guide covers safe zero-downtime upgrades, the consolidated PostgreSQL schema baseline (`migrations/0001_initial_schema.{up,down}.sql`, consolidating historical migrations `0001`–`0058` into a single reversible pair), and rollback precautions for GoRoute AI Gateway **`v0.4.0`+**.
 
 > [!IMPORTANT]
 > Always back up your PostgreSQL database before running schema migrations, and upgrade gateway replicas in lockstep with schema migrations.
 
 ---
 
-## Release Upgrade Notes (v0.3.4 → v0.4.0)
+## Consolidated Schema Baseline Cutover (`0001_initial_schema`)
+
+Historical migrations `0001_init_schema` through `0058_outbox_capacity_gauge_shards` (`113` SQL files) have been consolidated into a single 100% schema- and seed-equivalent reversible baseline pair:
+
+- `migrations/0001_initial_schema.up.sql`
+- `migrations/0001_initial_schema.down.sql`
+
+### Legacy Pre-Consolidation Fail-Fast Guard
+
+Before applying `0001_initial_schema.up.sql`, the PostgreSQL migration runner (`RunMigrationsDir`, `RunMigrationsFS`, `RunMigrations`, and `gateway migrate --dry-run`) inspects `schema_migrations`:
+
+- **Fresh databases** (empty `schema_migrations`): apply `0001_initial_schema.up.sql` automatically and record its SHA-256 checksum.
+- **Already-consolidated databases** (`0001_initial_schema.up.sql` present): verify checksum and apply any subsequent `0002+` migrations normally.
+- **Legacy pre-consolidation databases** (`0001_init_schema.up.sql` or any pre-consolidation filename present without `0001_initial_schema.up.sql`): fail fast with `storage.ErrLegacyPreConsolidationSchema` so an unverified existing database is never mutated accidentally.
+
+### Cutting Over an Existing Pre-Consolidation Database
+
+1. **Ensure you are at the final pre-consolidation schema (`0058_outbox_capacity_gauge_shards.up.sql`)** using your previous GoRoute binary before upgrading.
+2. **Back up PostgreSQL** (`pg_dump` or snapshot).
+3. **Compute the SHA-256 checksum** of `migrations/0001_initial_schema.up.sql`:
+   ```bash
+   sha256sum migrations/0001_initial_schema.up.sql
+   ```
+4. **Transition `schema_migrations` atomically** inside a single transaction once the schema is verified at `0058`:
+   ```sql
+   BEGIN;
+   DELETE FROM schema_migrations WHERE filename <> '0001_initial_schema.up.sql';
+   INSERT INTO schema_migrations (filename, checksum)
+   VALUES ('0001_initial_schema.up.sql', '<sha256-of-0001_initial_schema.up.sql>')
+   ON CONFLICT (filename) DO UPDATE SET checksum = EXCLUDED.checksum;
+   COMMIT;
+   ```
+5. **Verify with dry-run** before rolling replicas:
+   ```bash
+   ai-gateway migrate --dry-run -config /path/to/config.yaml
+   ```
+
+---
+
+## Historical Release Upgrade Notes (v0.3.4 → v0.4.0)
 
 1. **Prompt Injection Guardrail Action (`block` or `audit` Only)**:
    - `prompt_injection_action: "redact"` has been removed from the OpenAPI contract and Admin API validation (`POST /admin/v1/organizations/{orgID}/guardrails` returns `400 invalid_guardrail_action`).

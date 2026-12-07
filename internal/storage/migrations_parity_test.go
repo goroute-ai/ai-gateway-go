@@ -8,17 +8,9 @@ import (
 	"testing"
 )
 
-// legacyIrreversibleMigrations are forward migrations that predate the paired
-// down-migration requirement and cannot be safely reversed without data loss.
-var legacyIrreversibleMigrations = map[string]string{
-	"0002_add_platform_modules": "legacy platform-module bootstrap migration shipped before paired down-migration policy",
-}
-
 // TestMigrationPairParity asserts that every forward migration has a matching
-// down migration (except the documented legacy exception), that no orphan down
-// migrations exist, and that transaction conventions match the migration runner.
-//
-//nolint:gocyclo // sequential lifecycle assertions are clearer inline.
+// down migration, that no orphan down migrations exist, and that no migration
+// wraps statements in explicit BEGIN/COMMIT transactions.
 func TestMigrationPairParity(t *testing.T) {
 	t.Parallel()
 
@@ -49,9 +41,6 @@ func TestMigrationPairParity(t *testing.T) {
 	var missingDowns []string
 	for base := range ups {
 		if _, ok := downs[base]; !ok {
-			if _, legacy := legacyIrreversibleMigrations[base]; legacy {
-				continue
-			}
 			missingDowns = append(missingDowns, base)
 		}
 	}
@@ -71,26 +60,20 @@ func TestMigrationPairParity(t *testing.T) {
 		t.Fatalf("down migrations without a matching forward migration: %v", orphanDowns)
 	}
 
-	if _, exists := ups["0009_"]; exists {
-		t.Fatal("migration 0009 is intentionally unused; do not add a 0009 migration")
+	for _, name := range ups {
+		assertNoExplicitTransaction(t, migrationsDir, name)
 	}
-	for base := range ups {
-		if strings.HasPrefix(base, "0009") {
-			t.Fatalf("migration 0009 is intentionally unused; found %q", base)
-		}
-	}
-
-	for base, name := range ups {
-		if body := readMigrationFile(t, migrationsDir, name); strings.Contains(body, "BEGIN;") && !isLegacyTransactionMigration(base) {
-			t.Errorf("%s must not wrap statements in BEGIN/COMMIT; the migration runner opens the transaction", name)
-		}
+	for _, name := range downs {
+		assertNoExplicitTransaction(t, migrationsDir, name)
 	}
 }
 
-// isLegacyTransactionMigration reports migrations that shipped before the
-// no-explicit-BEGIN forward-migration convention was enforced.
-func isLegacyTransactionMigration(name string) bool {
-	return name < "0022_"
+func assertNoExplicitTransaction(t *testing.T, dir, name string) {
+	t.Helper()
+	body := strings.ToUpper(readMigrationFile(t, dir, name))
+	if strings.Contains(body, "BEGIN;") || strings.Contains(body, "COMMIT;") {
+		t.Errorf("%s must not wrap statements in BEGIN;/COMMIT;; the migration runner controls transaction boundaries", name)
+	}
 }
 
 func readMigrationFile(t *testing.T, dir, name string) string {

@@ -23,7 +23,7 @@ Keep filenames and symbol names domain-oriented so any contributor can locate be
 - **Packages**: Short, lowercase singular nouns (`router`, `finops`, `cache`, `redaction`)—never `util`, `common`, or `helpers`. Avoid type stuttering (`vault.Client`, not `vault.VaultClient`).
 - **Source files**: Group cohesive domain responsibilities into focused files (for example `routing_snapshot.go`, `audit_siem_sink.go`, `batch_worker.go`, `ledger_retention.go`).
 - **Test files & functions**: Name test files and `Test*` functions after the subsystem capability they verify (for example `grpc_stream_outbox_test.go`, `quota_recovery_lifecycle_test.go`, `tenant_isolation_and_request_bounds_test.go`). Avoid issue numbers, audit IDs, or vague `hardening` prefixes in filenames or function names.
-- **SQL migrations**: Number migrations sequentially (`NNNN_<snake_case_description>.up.sql` / `.down.sql`). Never rename, renumber, or edit a migration already shipped on `main`; see [`migrations/README.md`](../migrations/README.md).
+- **SQL migrations**: Number migrations sequentially from the consolidated `0001_initial_schema.{up,down}.sql` baseline (`NNNN_<snake_case_description>.up.sql` / `.down.sql`), with 100% `.up`/`.down` pairing and zero `BEGIN;`/`COMMIT;` statements. Never rename, renumber, or edit a migration already shipped on `main`; see [`migrations/README.md`](../migrations/README.md).
 
 ---
 

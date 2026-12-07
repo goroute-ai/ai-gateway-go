@@ -16,7 +16,7 @@ Inspect existing migrations before creating a new one:
 ls -1 migrations/ | tail -n 10
 ```
 
-Never edit or renumber existing applied migrations (`0001`–`0057`; `56` up / `55` down; `0009` unused, `0002` up-only legacy).
+GoRoute uses a single consolidated reversible baseline (`0001_initial_schema.{up,down}.sql`, consolidating historical `0001`–`0058`). Future schema changes start at `0002_<descriptive_name>.{up,down}.sql`. Never edit or renumber already-shipped migrations.
 
 ## Step 2: Author Paired Forward & Rollback SQL Files
 
@@ -25,9 +25,11 @@ Create both:
 - `migrations/<NNNN>_<descriptive_name>.down.sql`
 
 Rules:
+- **100% pairing**: Every `.up.sql` must have a matching `.down.sql` with zero exceptions (enforced by `TestMigrationPairParity`).
+- **Zero explicit `BEGIN;` / `COMMIT;`**: Neither `.up.sql` nor `.down.sql` may contain `BEGIN;` or `COMMIT;` statements; the migration runner manages forward transactions and callers control rollback transactions.
 - Use idempotent DDL (`CREATE TABLE IF NOT EXISTS`, `ALTER TABLE ... ADD COLUMN IF NOT EXISTS`, `DROP COLUMN IF EXISTS`) where safe.
 - Financial columns **must** use `BIGINT` micro-dollars (`*_micros`), never `DOUBLE PRECISION` or `NUMERIC` floats.
-- If a down-migration tightens a unique constraint or could lose data on rollback, add a transaction-locked preflight check (see `migrations/0034_auth_quota_reconciliation.down.sql` for the canonical pattern).
+- If a down-migration tightens a unique constraint or could lose data on rollback, add a table-locked preflight check that aborts with diagnostic detail.
 
 ## Step 3: Maintain Storage & Redis Parity
 
@@ -45,7 +47,7 @@ Run in-memory tests first:
 go test -race -count=1 ./internal/storage/... ./internal/ratelimit/... ./internal/finops/...
 ```
 
-When Docker is available, verify the full `0001..NNNN` forward + rollback lifecycle against live PostgreSQL 16 and Redis 8 (`make test-postgres` auto-provisions and tears down `deployments/docker-compose.test.yml` via `scripts/with-live-deps.sh`, or reuses explicit `GATEWAY_POSTGRES_DSN`/`GATEWAY_REDIS_ADDR` or an active `make test-live-up` stack):
+When Docker is available, verify the full forward + rollback lifecycle and legacy pre-consolidation guard against live PostgreSQL 16 and Redis 8 (`make test-postgres` auto-provisions and tears down `deployments/docker-compose.test.yml` via `scripts/with-live-deps.sh`, or reuses explicit `GATEWAY_POSTGRES_DSN`/`GATEWAY_REDIS_ADDR` or an active `make test-live-up` stack):
 
 ```bash
 make test-postgres

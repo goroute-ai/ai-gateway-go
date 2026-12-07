@@ -19,7 +19,7 @@ Read [references/subsystem-map.md](./references/subsystem-map.md) for the exact 
 1. **Runtime behavior**: Read the package implementation and its colocated `*_test.go` files first; treat prose docs as orientation, not proof.
 2. **HTTP contracts**: Inspect `docs/openapi/` (`gateway.openapi.yaml`, `mcp.openapi.yaml`, `a2a.openapi.yaml`, `scim.openapi.yaml`, and 6 provider specs), `cmd/specgen/routes.go`, and `internal/server/route_parity_test.go`.
 3. **Configuration keys & defaults**: Inspect `internal/config/` (`config.go`, `types_*.go`, `defaults.go`, `env.go`, `validate.go`), `internal/storage/dsn.go`, and `configs/config.example.yaml`.
-4. **Database schema**: Inspect ordered SQL migrations in `migrations/` (`0001`–`0057`; `0009` unused, `0002` up-only legacy) alongside `internal/storage/repository.go`.
+4. **Database schema**: Inspect ordered SQL migrations in `migrations/` (consolidated baseline `0001_initial_schema.{up,down}.sql`) alongside `internal/storage/repository.go`.
 5. **Web UI**: Inspect `web/src/views/` and `web/src/api/` (never edit `internal/ui/dist/`).
 
 ## Step 3: Trace End-to-End Request Paths

@@ -611,7 +611,7 @@ GoRoute AI Gateway implements the Linux Foundation **Agent-to-Agent (A2A v1.0)**
 ### 4.1 Cryptographic Agent Card Discovery
 `GET /.well-known/agent-card.json`
 
-Serves canonical agent card formatted with **RFC 8785 JSON Canonicalization Scheme (JCS)** and signed with **RFC 7515 JWS (`ES256`)**. Unauthenticated discovery is **fail-closed** (`migrations/0045_a2a_agent_is_public`): only agents explicitly opted in with `is_public: true` are surfaced in `supportedInterfaces` (otherwise a generic hub card is served without leaking private tenant slugs). On authenticated `/a2a/v1/agents/{agentSlug}/tasks/{taskID}` routes (`GET`, `cancel`, `subscribe`, and push-notification config endpoints), the gateway enforces strict `task.AgentID == agent.ID` ownership isolation (returning `404` on cross-agent task access).
+Serves canonical agent card formatted with **RFC 8785 JSON Canonicalization Scheme (JCS)** and signed with **RFC 7515 JWS (`ES256`)**. Unauthenticated discovery is **fail-closed** (`a2a_agents.is_public`): only agents explicitly opted in with `is_public: true` are surfaced in `supportedInterfaces` (otherwise a generic hub card is served without leaking private tenant slugs). On authenticated `/a2a/v1/agents/{agentSlug}/tasks/{taskID}` routes (`GET`, `cancel`, `subscribe`, and push-notification config endpoints), the gateway enforces strict `task.AgentID == agent.ID` ownership isolation (returning `404` on cross-agent task access).
 
 ```json
 {
