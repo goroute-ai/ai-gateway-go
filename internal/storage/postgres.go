@@ -756,8 +756,9 @@ func (p *PostgresRepository) CreateCatalogueModel(ctx context.Context, m *domain
 			pricing_version, pricing_status, pricing_provenance_source,
 			pricing_effective_date, quality_tier, lifecycle_status, deprecation_date, capabilities, supported_operations,
 			supports_inference, discovered_at, updated_at
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,NOW(),NOW())`
-	if _, err := tx.Exec(ctx, q,
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,NOW(),NOW())
+		RETURNING discovered_at, updated_at`
+	if err := tx.QueryRow(ctx, q,
 		cp.ID, string(cp.Provider), cp.ModelName, cp.DisplayName, cp.MaxInputTokens, cp.MaxOutputTokens,
 		cp.SupportsStreaming, cp.SupportsTools, cp.SupportsVision, cp.SupportsReasoning, cp.SupportsEmbeddings,
 		cp.InputCostMicrosPer1M, cp.OutputCostMicrosPer1M, cp.CachedInputCostMicrosPer1M,
@@ -767,7 +768,7 @@ func (p *PostgresRepository) CreateCatalogueModel(ctx context.Context, m *domain
 		cp.PricingVersion, string(cp.PricingStatus), cp.PricingProvenanceSource,
 		cp.PricingEffectiveDate, cp.QualityTier, string(cp.LifecycleStatus), cp.DeprecationDate, capsJSON, opsJSON,
 		cp.SupportsInference,
-	); err != nil {
+	).Scan(&cp.DiscoveredAt, &cp.UpdatedAt); err != nil {
 		return nil, mapUniqueViolation(err, fmt.Sprintf("global model (%s, %s)", cp.Provider, cp.ModelName))
 	}
 
@@ -867,8 +868,9 @@ func (p *PostgresRepository) UpdateCatalogueModel(ctx context.Context, m *domain
 			supported_operations = $30,
 			supports_inference = $31,
 			updated_at = NOW()
-		WHERE id = $1`
-	tag, err := tx.Exec(ctx, q,
+		WHERE id = $1
+		RETURNING discovered_at, updated_at`
+	if err := tx.QueryRow(ctx, q,
 		next.ID, string(next.Provider), next.ModelName, next.DisplayName, next.MaxInputTokens, next.MaxOutputTokens,
 		next.SupportsStreaming, next.SupportsTools, next.SupportsVision, next.SupportsReasoning, next.SupportsEmbeddings,
 		next.InputCostMicrosPer1M, next.OutputCostMicrosPer1M, next.CachedInputCostMicrosPer1M,
@@ -878,12 +880,11 @@ func (p *PostgresRepository) UpdateCatalogueModel(ctx context.Context, m *domain
 		next.PricingVersion, string(next.PricingStatus), next.PricingProvenanceSource,
 		next.PricingEffectiveDate, next.QualityTier, string(next.LifecycleStatus), next.DeprecationDate, capsJSON, opsJSON,
 		next.SupportsInference,
-	)
-	if err != nil {
+	).Scan(&next.DiscoveredAt, &next.UpdatedAt); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
 		return nil, mapUniqueViolation(err, fmt.Sprintf("global model (%s, %s)", next.Provider, next.ModelName))
-	}
-	if tag.RowsAffected() == 0 {
-		return nil, ErrNotFound
 	}
 	if pricingChanged {
 		if err := insertPricingHistoryTx(ctx, tx, &next, changedBy); err != nil {
@@ -897,7 +898,7 @@ func (p *PostgresRepository) UpdateCatalogueModel(ctx context.Context, m *domain
 	return &next, nil
 }
 
-const globalModelSelectCols = `id, provider, model_name, display_name, max_input_tokens, max_output_tokens, supports_streaming, supports_tools, supports_vision, supports_reasoning, supports_embeddings, input_cost_micros_per_1m, output_cost_micros_per_1m, cached_input_cost_micros_per_1m, cache_write_cost_micros_per_1m, reasoning_cost_micros_per_1m, image_cost_micros_base, image_cost_micros_hd, audio_stt_cost_micros_per_second, audio_tts_cost_micros_per_1k_chars, COALESCE(modality_pricing_json, '{}'::jsonb), pricing_version, COALESCE(pricing_status, 'unknown'), COALESCE(pricing_provenance_source, ''), COALESCE(pricing_effective_date, ''), COALESCE(quality_tier, 0), lifecycle_status, deprecation_date, COALESCE(capabilities, '{}'::jsonb), COALESCE(supported_operations, '[]'::jsonb), supports_inference`
+const globalModelSelectCols = `id, provider, model_name, display_name, max_input_tokens, max_output_tokens, supports_streaming, supports_tools, supports_vision, supports_reasoning, supports_embeddings, input_cost_micros_per_1m, output_cost_micros_per_1m, cached_input_cost_micros_per_1m, cache_write_cost_micros_per_1m, reasoning_cost_micros_per_1m, image_cost_micros_base, image_cost_micros_hd, audio_stt_cost_micros_per_second, audio_tts_cost_micros_per_1k_chars, COALESCE(modality_pricing_json, '{}'::jsonb), pricing_version, COALESCE(pricing_status, 'unknown'), COALESCE(pricing_provenance_source, ''), COALESCE(pricing_effective_date, ''), COALESCE(quality_tier, 0), lifecycle_status, deprecation_date, COALESCE(capabilities, '{}'::jsonb), COALESCE(supported_operations, '[]'::jsonb), supports_inference, discovered_at, updated_at`
 
 func scanGlobalModel(row rowScanner) (*domain.GlobalModel, error) {
 	var m domain.GlobalModel
@@ -912,6 +913,7 @@ func scanGlobalModel(row rowScanner) (*domain.GlobalModel, error) {
 		&m.AudioSTTCostMicrosPerSecond, &m.AudioTTSCostMicrosPer1KChars, &rawModPricing,
 		&m.PricingVersion, &pricingStatus, &m.PricingProvenanceSource,
 		&m.PricingEffectiveDate, &m.QualityTier, &status, &m.DeprecationDate, &rawCaps, &rawOps, &m.SupportsInference,
+		&m.DiscoveredAt, &m.UpdatedAt,
 	); err != nil {
 		return nil, err
 	}
@@ -1172,7 +1174,7 @@ func (p *PostgresRepository) UpdateModelPricing(ctx context.Context, modelID str
 		changedBy = "admin"
 	}
 
-	tag, err := tx.Exec(ctx, `
+	if err := tx.QueryRow(ctx, `
 		UPDATE global_models SET
 			pricing_version = $2,
 			input_cost_micros_per_1m = $3,
@@ -1183,15 +1185,15 @@ func (p *PostgresRepository) UpdateModelPricing(ctx context.Context, modelID str
 			pricing_provenance_source = $8,
 			pricing_effective_date = $9,
 			updated_at = NOW()
-		WHERE id = $1`,
+		WHERE id = $1
+		RETURNING updated_at`,
 		next.ID, next.PricingVersion, next.InputCostMicrosPer1M, next.OutputCostMicrosPer1M, next.CachedInputCostMicrosPer1M, next.ReasoningCostMicrosPer1M,
 		string(next.PricingStatus), next.PricingProvenanceSource, next.PricingEffectiveDate,
-	)
-	if err != nil {
+	).Scan(&next.UpdatedAt); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
 		return nil, fmt.Errorf("update global_models pricing %s: %w", next.ID, err)
-	}
-	if tag.RowsAffected() == 0 {
-		return nil, ErrNotFound
 	}
 
 	if err := insertPricingHistoryTx(ctx, tx, &next, changedBy); err != nil {

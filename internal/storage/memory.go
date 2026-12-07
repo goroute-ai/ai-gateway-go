@@ -407,7 +407,9 @@ func (r *MemoryRepository) UpsertGlobalModel(ctx context.Context, m *domain.Glob
 		}
 	}
 	now := time.Now().UTC()
-	if m.DiscoveredAt.IsZero() {
+	if prev := r.globalModels[m.ID]; prev != nil && !prev.DiscoveredAt.IsZero() && m.DiscoveredAt.IsZero() {
+		m.DiscoveredAt = prev.DiscoveredAt
+	} else if m.DiscoveredAt.IsZero() {
 		m.DiscoveredAt = now
 	}
 	m.UpdatedAt = now
@@ -647,6 +649,9 @@ func (r *MemoryRepository) UpdateCatalogueModel(_ context.Context, m *domain.Glo
 		}
 	}
 	now := time.Now().UTC()
+	if next.DiscoveredAt.IsZero() {
+		next.DiscoveredAt = before.DiscoveredAt
+	}
 	next.UpdatedAt = now
 	if before.ModelName != next.ModelName || before.Provider != next.Provider {
 		r.removeGlobalModelNameIndex(before)

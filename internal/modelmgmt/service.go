@@ -2,6 +2,7 @@ package modelmgmt
 
 import (
 	"context"
+	"time"
 
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
@@ -136,7 +137,7 @@ func (s *Service) ListVisibleModelsForIdentity(ctx context.Context, idCtx *domai
 		cards = append(cards, openapi.GatewayModelCard{
 			ID:                 gm.ModelName,
 			Object:             "model",
-			Created:            gm.DiscoveredAt.Unix(),
+			Created:            unixOrZero(gm.DiscoveredAt),
 			OwnedBy:            string(gm.Provider),
 			Provider:           string(gm.Provider),
 			MaxInputTokens:     gm.MaxInputTokens,
@@ -199,7 +200,7 @@ func (s *Service) ListVisibleModelsForIdentity(ctx context.Context, idCtx *domai
 				cards = append(cards, openapi.GatewayModelCard{
 					ID:       mg.Alias,
 					Object:   "model",
-					Created:  mg.CreatedAt.Unix(),
+					Created:  unixOrZero(mg.CreatedAt),
 					OwnedBy:  string(matchedProvider),
 					Provider: string(matchedProvider),
 				})
@@ -247,6 +248,13 @@ func (s *Service) isModelVisibleToIdentity(ctx context.Context, idCtx *domain.Id
 		(!memberRestricted || magEval.GrantedForAny) &&
 		(!teamRestricted || magEval.GrantedForTeam) &&
 		magEval.GrantedForAny
+}
+
+func unixOrZero(t time.Time) int64 {
+	if t.IsZero() {
+		return 0
+	}
+	return t.Unix()
 }
 
 func allowsModel(allowlist []string, modelName, globalID string) bool {

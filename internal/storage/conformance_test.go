@@ -488,6 +488,27 @@ func runRoutingConformance(t *testing.T, repo Repository) {
 	if gotGM.InputCostMicrosPer1M != 150_000 {
 		t.Fatalf("unexpected global model input cost: %d", gotGM.InputCostMicrosPer1M)
 	}
+	if gotGM.DiscoveredAt.IsZero() {
+		t.Fatalf("expected non-zero GlobalModel.DiscoveredAt on GetGlobalModel, got zero time")
+	}
+	if gotGM.UpdatedAt.IsZero() {
+		t.Fatalf("expected non-zero GlobalModel.UpdatedAt on GetGlobalModel, got zero time")
+	}
+	listedGMs, err := repo.ListGlobalModels(ctx)
+	mustNoErr(t, err, "ListGlobalModels")
+	var foundGM *domain.GlobalModel
+	for _, candidate := range listedGMs {
+		if candidate.ID == gm.ID {
+			foundGM = candidate
+			break
+		}
+	}
+	if foundGM == nil {
+		t.Fatalf("expected global model %q in ListGlobalModels", gm.ID)
+	}
+	if foundGM.DiscoveredAt.IsZero() || foundGM.UpdatedAt.IsZero() {
+		t.Fatalf("expected non-zero timestamps in ListGlobalModels, got discovered_at=%v updated_at=%v", foundGM.DiscoveredAt, foundGM.UpdatedAt)
+	}
 
 	cred := &domain.ProviderCredential{
 		OrgID:           org.ID,

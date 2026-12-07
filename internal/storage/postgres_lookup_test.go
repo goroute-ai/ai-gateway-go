@@ -3,6 +3,9 @@ package storage
 import (
 	"context"
 	"errors"
+	"fmt"
+	"reflect"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -114,5 +117,109 @@ func TestPostgresRepository_GlobalModelNilPoolFailsClosed(t *testing.T) {
 		if !errors.Is(tc.err, errPostgresPoolUninitialized) {
 			t.Errorf("%s: got %v, want %v", tc.name, tc.err, errPostgresPoolUninitialized)
 		}
+	}
+}
+
+type fakeRowScanner struct {
+	vals []any
+}
+
+func (f fakeRowScanner) Scan(dest ...any) error {
+	if len(dest) != len(f.vals) {
+		return fmt.Errorf("scan dest count = %d, want %d", len(dest), len(f.vals))
+	}
+	for i, d := range dest {
+		dv := reflect.ValueOf(d)
+		if dv.Kind() != reflect.Pointer || dv.IsNil() {
+			return fmt.Errorf("dest[%d] is not a non-nil pointer", i)
+		}
+		if f.vals[i] == nil {
+			dv.Elem().SetZero()
+			continue
+		}
+		dv.Elem().Set(reflect.ValueOf(f.vals[i]))
+	}
+	return nil
+}
+
+func countTopLevelSQLColumns(cols string) int {
+	depth := 0
+	count := 1
+	for i := range len(cols) {
+		switch cols[i] {
+		case '(':
+			depth++
+		case ')':
+			depth--
+		case ',':
+			if depth == 0 {
+				count++
+			}
+		}
+	}
+	return count
+}
+
+func TestScanGlobalModel_IncludesTimestamps(t *testing.T) {
+	t.Parallel()
+
+	discoveredAt := time.Date(2026, 2, 10, 8, 30, 0, 0, time.UTC)
+	updatedAt := time.Date(2026, 3, 15, 14, 45, 0, 0, time.UTC)
+
+	if !strings.HasSuffix(globalModelSelectCols, "discovered_at, updated_at") {
+		t.Fatalf("globalModelSelectCols must end with discovered_at, updated_at; got %q", globalModelSelectCols)
+	}
+
+	row := fakeRowScanner{
+		vals: []any{
+			"openai/gpt-4.1",
+			"openai",
+			"gpt-4.1",
+			"GPT-4.1",
+			128000,
+			16384,
+			true,
+			true,
+			false,
+			false,
+			false,
+			int64(2_000_000),
+			int64(8_000_000),
+			int64(500_000),
+			int64(0),
+			int64(0),
+			int64(0),
+			int64(0),
+			int64(0),
+			int64(0),
+			[]byte(`{}`),
+			1,
+			"verified",
+			"official",
+			"2026-01-01",
+			2,
+			"active",
+			(*time.Time)(nil),
+			[]byte(`{}`),
+			[]byte(`["chat"]`),
+			true,
+			discoveredAt,
+			updatedAt,
+		},
+	}
+
+	if colCount := countTopLevelSQLColumns(globalModelSelectCols); colCount != len(row.vals) {
+		t.Fatalf("globalModelSelectCols has %d columns, fake row has %d", colCount, len(row.vals))
+	}
+
+	got, err := scanGlobalModel(row)
+	if err != nil {
+		t.Fatalf("scanGlobalModel: %v", err)
+	}
+	if !got.DiscoveredAt.Equal(discoveredAt) {
+		t.Fatalf("DiscoveredAt = %v, want %v", got.DiscoveredAt, discoveredAt)
+	}
+	if !got.UpdatedAt.Equal(updatedAt) {
+		t.Fatalf("UpdatedAt = %v, want %v", got.UpdatedAt, updatedAt)
 	}
 }
