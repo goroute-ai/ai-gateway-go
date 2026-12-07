@@ -358,3 +358,130 @@ func TestAnthropicSSEBlockWriter_EmptyStreamCompletion(t *testing.T) {
 		}
 	}
 }
+
+func TestHandleAnthropicMessages_CrossProviderOpenAIBridgeParity(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	var captured []map[string]any
+
+	mockOpenAI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		mu.Lock()
+		captured = append(captured, body)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{
+			"id":"chatcmpl-oai-bridge-1",
+			"object":"chat.completion",
+			"created":1730000000,
+			"model":"gpt-4o-mini",
+			"choices":[{"index":0,"message":{"role":"assistant","content":"Bridge OK"},"finish_reason":"stop"}],
+			"usage":{"prompt_tokens":14,"completion_tokens":4,"total_tokens":18}
+		}`)
+	}))
+	defer mockOpenAI.Close()
+
+	repo := storage.NewMemoryRepository()
+	cfg := defaultTestConfig()
+	cfg.Security.Network.OutboundSSRF.AllowPrivateNetworks = true
+	cfg.Security.Network.OutboundSSRF.AllowLoopbackHTTP = true
+	cfg.Security.Network.OutboundSSRF.AllowInsecureHTTP = true
+
+	gw, err := New(cfg, repo, nil, mockOpenAI.Client())
+	if err != nil {
+		t.Fatalf("New GatewayServer: %v", err)
+	}
+	ctx := t.Context()
+	if err := repo.CreateOrganization(ctx, &domain.Organization{ID: "org-oai-bridge", Name: "OAIBridge", Slug: "oai-bridge", IsActive: true}); err != nil {
+		t.Fatalf("CreateOrganization: %v", err)
+	}
+	mustAdmin := func(path string, payload any) []byte {
+		raw, _ := json.Marshal(payload)
+		req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(raw))
+		req.Header.Set("Authorization", "Bearer "+cfg.Auth.MasterAdminKey)
+		rec := httptest.NewRecorder()
+		gw.Handler().ServeHTTP(rec, req)
+		if rec.Code >= 300 {
+			t.Fatalf("POST %s failed (%d): %s", path, rec.Code, rec.Body.String())
+		}
+		return rec.Body.Bytes()
+	}
+
+	var cred struct{ ID string }
+	_ = json.Unmarshal(mustAdmin("/admin/v1/credentials", map[string]any{
+		"org_id": "org-oai-bridge", "provider": "openai", "name": "mock-oai",
+		"api_key": "sk-oai-synthetic-test", "base_url": mockOpenAI.URL,
+	}), &cred)
+	if err := repo.UpsertGlobalModel(ctx, &domain.GlobalModel{
+		ID: "openai/gpt-4o-mini", Provider: domain.ProviderOpenAI, ModelName: "gpt-4o-mini",
+		InputCostMicrosPer1M: 150_000, OutputCostMicrosPer1M: 600_000,
+		PricingStatus: domain.PricingStatusVerified, PricingProvenanceSource: "test-fixture",
+	}); err != nil {
+		t.Fatalf("UpsertGlobalModel: %v", err)
+	}
+	var grp struct{ ID string }
+	_ = json.Unmarshal(mustAdmin("/admin/v1/model-groups", map[string]any{
+		"org_id": "org-oai-bridge", "alias": "gpt-4o-mini",
+	}), &grp)
+	mustAdmin("/admin/v1/deployments", map[string]any{
+		"model_group_id": grp.ID, "global_model_id": "openai/gpt-4o-mini", "credential_id": cred.ID,
+	})
+	var keyResp struct {
+		RawKey string `json:"raw_key"`
+	}
+	_ = json.Unmarshal(mustAdmin("/admin/v1/keys", map[string]any{
+		"org_id": "org-oai-bridge", "name": "oai-bridge-key",
+	}), &keyResp)
+
+	send := func(toolChoice map[string]any) map[string]any {
+		raw, _ := json.Marshal(map[string]any{
+			"model":       "gpt-4o-mini",
+			"max_tokens":  64,
+			"tools":       []map[string]any{{"name": "get_weather", "description": "weather", "input_schema": map[string]any{"type": "object"}}},
+			"tool_choice": toolChoice,
+			"messages":    []map[string]any{{"role": "user", "content": "hi"}},
+		})
+		req := httptest.NewRequest(http.MethodPost, "/v1/messages", bytes.NewReader(raw))
+		req.Header.Set("x-api-key", keyResp.RawKey)
+		rec := httptest.NewRecorder()
+		gw.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("/v1/messages -> openai status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		var out map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("unmarshal response: %v", err)
+		}
+		return out
+	}
+
+	respAuto := send(map[string]any{"type": "auto"})
+	respTool := send(map[string]any{"type": "tool", "name": "get_weather"})
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(captured) != 2 {
+		t.Fatalf("expected 2 upstream OpenAI requests, got %d", len(captured))
+	}
+	if captured[0]["tool_choice"] != "auto" {
+		t.Fatalf("expected canonical OpenAI tool_choice=\"auto\", got %#v", captured[0]["tool_choice"])
+	}
+	tcObj, _ := captured[1]["tool_choice"].(map[string]any)
+	fnObj, _ := tcObj["function"].(map[string]any)
+	if tcObj["type"] != "function" || fnObj["name"] != "get_weather" {
+		t.Fatalf("expected canonical OpenAI function tool_choice, got %#v", captured[1]["tool_choice"])
+	}
+	for _, resp := range []map[string]any{respAuto, respTool} {
+		usage := resp["usage"].(map[string]any)
+		if usage["input_tokens"] != float64(14) || usage["output_tokens"] != float64(4) {
+			t.Fatalf("unexpected non-cached usage: %#v", usage)
+		}
+		if _, hasCC := usage["cache_creation_input_tokens"]; hasCC {
+			t.Fatalf("unexpected cache_creation_input_tokens for non-cached OpenAI response: %#v", usage)
+		}
+		if _, hasCR := usage["cache_read_input_tokens"]; hasCR {
+			t.Fatalf("unexpected cache_read_input_tokens for non-cached OpenAI response: %#v", usage)
+		}
+	}
+}

@@ -40,7 +40,7 @@ flowchart TB
 | :--- | :--- | :--- | :--- | ---: | ---: | ---: |
 | `docs-root` | `root` | `-` | [docs/README.md](./README.md) | 2765 | 46 | 692 |
 | `finops-and-storage` | `hub` | `-` | [docs/hubs/finops-and-storage.md](./hubs/finops-and-storage.md) | 1996 | 33 | 499 |
-| `finops-microdollar-accounting` | `architecture` | `finops-and-storage` | [docs/nodes/finops/microdollar-accounting.md](./nodes/finops/microdollar-accounting.md) | 4618 | 70 | 1155 |
+| `finops-microdollar-accounting` | `architecture` | `finops-and-storage` | [docs/nodes/finops/microdollar-accounting.md](./nodes/finops/microdollar-accounting.md) | 4827 | 72 | 1207 |
 | `finops-postgres-schema` | `reference` | `finops-and-storage` | [docs/nodes/finops/postgres-schema.md](./nodes/finops/postgres-schema.md) | 4861 | 71 | 1216 |
 | `finops-rate-limits-and-quotas` | `architecture` | `finops-and-storage` | [docs/nodes/finops/rate-limits-and-quotas.md](./nodes/finops/rate-limits-and-quotas.md) | 5735 | 73 | 1434 |
 | `finops-redis-keyspace` | `reference` | `finops-and-storage` | [docs/nodes/finops/redis-keyspace.md](./nodes/finops/redis-keyspace.md) | 5602 | 77 | 1401 |
@@ -68,7 +68,7 @@ flowchart TB
 | `protocols-and-sdk` | `hub` | `-` | [docs/hubs/protocols-and-sdk.md](./hubs/protocols-and-sdk.md) | 2141 | 35 | 536 |
 | `protocols-go-sdk-client` | `guide` | `protocols-and-sdk` | [docs/nodes/protocols/go-sdk-client.md](./nodes/protocols/go-sdk-client.md) | 3277 | 65 | 820 |
 | `protocols-go-sdk-embedded` | `guide` | `protocols-and-sdk` | [docs/nodes/protocols/go-sdk-embedded.md](./nodes/protocols/go-sdk-embedded.md) | 4474 | 91 | 1119 |
-| `protocols-http-api-overview` | `reference` | `protocols-and-sdk` | [docs/nodes/protocols/http-api-overview.md](./nodes/protocols/http-api-overview.md) | 5034 | 71 | 1259 |
+| `protocols-http-api-overview` | `reference` | `protocols-and-sdk` | [docs/nodes/protocols/http-api-overview.md](./nodes/protocols/http-api-overview.md) | 5217 | 72 | 1305 |
 | `protocols-mcp-hub` | `architecture` | `protocols-and-sdk` | [docs/nodes/protocols/mcp-hub.md](./nodes/protocols/mcp-hub.md) | 5215 | 77 | 1304 |
 | `protocols-operator-web-ui` | `architecture` | `protocols-and-sdk` | [docs/nodes/protocols/operator-web-ui.md](./nodes/protocols/operator-web-ui.md) | 3629 | 64 | 908 |
 | `protocols-tool-orchestrator` | `architecture` | `protocols-and-sdk` | [docs/nodes/protocols/tool-orchestrator.md](./nodes/protocols/tool-orchestrator.md) | 3886 | 77 | 972 |
@@ -76,7 +76,7 @@ flowchart TB
 | `routing-filters-and-load-balancing` | `architecture` | `routing-and-providers` | [docs/nodes/routing/filters-and-load-balancing.md](./nodes/routing/filters-and-load-balancing.md) | 5763 | 84 | 1441 |
 | `routing-prerouter-and-aliases` | `architecture` | `routing-and-providers` | [docs/nodes/routing/prerouter-and-aliases.md](./nodes/routing/prerouter-and-aliases.md) | 4992 | 77 | 1248 |
 | `routing-providers-matrix` | `reference` | `routing-and-providers` | [docs/nodes/routing/providers-matrix.md](./nodes/routing/providers-matrix.md) | 5074 | 73 | 1269 |
-| `routing-reasoning-and-sanitization` | `reference` | `routing-and-providers` | [docs/nodes/routing/reasoning-and-sanitization.md](./nodes/routing/reasoning-and-sanitization.md) | 5105 | 74 | 1277 |
+| `routing-reasoning-and-sanitization` | `reference` | `routing-and-providers` | [docs/nodes/routing/reasoning-and-sanitization.md](./nodes/routing/reasoning-and-sanitization.md) | 5611 | 76 | 1403 |
 | `routing-reliability-and-fallbacks` | `architecture` | `routing-and-providers` | [docs/nodes/routing/reliability-and-fallbacks.md](./nodes/routing/reliability-and-fallbacks.md) | 5485 | 84 | 1372 |
 | `routing-response-caching` | `architecture` | `routing-and-providers` | [docs/nodes/routing/response-caching.md](./nodes/routing/response-caching.md) | 5109 | 78 | 1278 |
 | `security-allowlists-and-scim` | `architecture` | `security-and-identity` | [docs/nodes/security/allowlists-and-scim.md](./nodes/security/allowlists-and-scim.md) | 5351 | 81 | 1338 |

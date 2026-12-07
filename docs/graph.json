@@ -149,10 +149,11 @@
       "kind": "architecture",
       "hub": "finops-and-storage",
       "summary": "64-bit integer micro-dollar pricing ($1 = 1,000,000 µ$) with pico-dollar intermediates, modality upper-bound estimators, and append-only pricing history.",
-      "bytes": 4618,
-      "lines": 70,
-      "tokens_est": 1155,
+      "bytes": 4827,
+      "lines": 72,
+      "tokens_est": 1207,
       "code_paths": [
+        "internal/domain/usage.go",
         "internal/finops/a2a_reserve.go",
         "internal/finops/budget_policy.go",
         "internal/finops/calculator.go",
@@ -160,6 +161,7 @@
         "internal/storage/postgres_routing.go"
       ],
       "tests": [
+        "internal/domain/usage_test.go",
         "internal/finops/calculator_extensions_test.go",
         "internal/finops/calculator_zero_test.go",
         "internal/finops/finops_test.go",
@@ -1413,9 +1415,9 @@
       "kind": "reference",
       "hub": "protocols-and-sdk",
       "summary": "Canonical endpoint families (/v1/*, /admin/v1/*, /auth/*, /scim/v2/*, /openai/v1/*, /anthropic/v1/*), inbound/outbound X-Gateway-* headers, and cursor pagination backed by OpenAPI specs.",
-      "bytes": 5034,
-      "lines": 71,
-      "tokens_est": 1259,
+      "bytes": 5217,
+      "lines": 72,
+      "tokens_est": 1305,
       "code_paths": [
         "docs/openapi/a2a.openapi.yaml",
         "docs/openapi/gateway.openapi.yaml",
@@ -1429,6 +1431,7 @@
         "internal/server/server.go"
       ],
       "tests": [
+        "internal/server/handlers_messages_test.go",
         "internal/server/openapi_contract_test.go",
         "internal/server/openapi_control_plane_contract_test.go",
         "tests/e2e/core_gateway_test.go"
@@ -1787,10 +1790,11 @@
       "kind": "reference",
       "hub": "routing-and-providers",
       "summary": "Canonical OpenAI reasoning model detection, capability-driven parameter stripping (X-Gateway-Dropped-Params), reasoning delta normalization, and mid-stream SSE continuation.",
-      "bytes": 5105,
-      "lines": 74,
-      "tokens_est": 1277,
+      "bytes": 5611,
+      "lines": 76,
+      "tokens_est": 1403,
       "code_paths": [
+        "internal/adapter/anthropic/adapter.go",
         "internal/adapter/custom_headers.go",
         "internal/adapter/sse",
         "internal/domain/reasoning.go",
@@ -1798,6 +1802,7 @@
         "internal/router/stream_continuation.go"
       ],
       "tests": [
+        "internal/adapter/anthropic/adapter_extensions_test.go",
         "internal/adapter/prefill_test.go",
         "internal/domain/reasoning_effort_test.go",
         "internal/domain/reasoning_test.go",
@@ -2543,7 +2548,8 @@
         "internal/security/network"
       ],
       "doc_nodes": [
-        "routing-providers-matrix"
+        "routing-providers-matrix",
+        "routing-reasoning-and-sanitization"
       ]
     },
     {
@@ -2846,6 +2852,7 @@
       "files": 18,
       "imports": [],
       "doc_nodes": [
+        "finops-microdollar-accounting",
         "platform-codebase-map",
         "platform-error-taxonomy",
         "platform-system-topology",
