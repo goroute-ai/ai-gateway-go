@@ -5,17 +5,41 @@ import (
 	"context"
 	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/goroute-ai/ai-gateway-go/internal/logger"
 	"github.com/goroute-ai/ai-gateway-go/internal/observability"
 )
 
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) Reset() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.buf.Reset()
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
 func TestWithLoggerWrapsCustomHandlerWithContextAndScrubbing(t *testing.T) {
 	orig := logger.L()
 	t.Cleanup(func() { logger.SetGlobal(orig) })
 
-	var buf bytes.Buffer
+	var buf lockedBuffer
 	custom := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo}))
 
 	client, err := New(
@@ -79,6 +103,7 @@ func TestWithRemoteDoesNotMutateGlobalLogger(t *testing.T) {
 }
 
 type sdkCaptureOTLPHandler struct {
+	mu      sync.Mutex
 	records []map[string]any
 }
 
@@ -89,8 +114,22 @@ func (c *sdkCaptureOTLPHandler) Handle(_ context.Context, r slog.Record) error {
 		m[a.Key] = a.Value.Any()
 		return true
 	})
+	c.mu.Lock()
 	c.records = append(c.records, m)
+	c.mu.Unlock()
 	return nil
+}
+func (c *sdkCaptureOTLPHandler) Reset() {
+	c.mu.Lock()
+	c.records = nil
+	c.mu.Unlock()
+}
+func (c *sdkCaptureOTLPHandler) Snapshot() []map[string]any {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make([]map[string]any, len(c.records))
+	copy(out, c.records)
+	return out
 }
 func (c *sdkCaptureOTLPHandler) WithAttrs([]slog.Attr) slog.Handler { return c }
 func (c *sdkCaptureOTLPHandler) WithGroup(string) slog.Handler      { return c }
@@ -102,7 +141,7 @@ func TestWithLoggerPreservesOTLPFanOutAndGroupNesting(t *testing.T) {
 		logger.SetGlobal(orig)
 	})
 
-	var primaryBuf bytes.Buffer
+	var primaryBuf lockedBuffer
 	custom := slog.New(slog.NewJSONHandler(&primaryBuf, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	otlpCap := &sdkCaptureOTLPHandler{}
 	logger.SetOTLPHandler(otlpCap)
@@ -112,7 +151,7 @@ func TestWithLoggerPreservesOTLPFanOutAndGroupNesting(t *testing.T) {
 		WithModelList(ModelEntry{
 			ModelName: "fast",
 			Model:     "openai/gpt-4o-mini",
-			APIKey:    "dummy-sdk-otlp-key",
+			APIKey:    "test-sdk-otlp-key",
 		}),
 	)
 	if err != nil {
@@ -121,7 +160,7 @@ func TestWithLoggerPreservesOTLPFanOutAndGroupNesting(t *testing.T) {
 	defer client.Close()
 
 	primaryBuf.Reset()
-	otlpCap.records = nil
+	otlpCap.Reset()
 	ctx := logger.WithRequestID(context.Background(), "req_sdk_otlp_group")
 	logger.L().WithGroup("upstream").InfoContext(ctx, "grouped sdk call",
 		slog.String("secret", "sk-live-sdkgroupsecret999"),
@@ -131,10 +170,16 @@ func TestWithLoggerPreservesOTLPFanOutAndGroupNesting(t *testing.T) {
 	if strings.Contains(primaryBuf.String(), "sdkgroupsecret999") {
 		t.Fatalf("primary SDK logger leaked grouped secret: %s", primaryBuf.String())
 	}
-	if len(otlpCap.records) == 0 {
-		t.Fatal("expected OTLP handler to receive grouped SDK record")
+	records := otlpCap.Snapshot()
+	var rec map[string]any
+	for _, r := range records {
+		if r["msg"] == "grouped sdk call" {
+			rec = r
+		}
 	}
-	rec := otlpCap.records[len(otlpCap.records)-1]
+	if rec == nil {
+		t.Fatalf("expected OTLP handler to receive grouped SDK record; got %+v", records)
+	}
 	if rec["request_id"] != "req_sdk_otlp_group" {
 		t.Fatalf("expected request_id on OTLP record, got %+v", rec)
 	}
