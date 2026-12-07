@@ -53,36 +53,42 @@ if [ "${CHECK_ONLY}" -eq 1 ]; then
   exit 0
 fi
 
-python3 - "${CI_WORKFLOW}" "${PG_DIGEST}" "${REDIS_DIGEST}" "${TODAY}" <<'PY'
-import pathlib
-import re
-import sys
+TMP_CI="$(mktemp)"
+trap 'rm -f "${TMP_CI}"' EXIT
 
-ci_path = pathlib.Path(sys.argv[1])
-pg_digest = sys.argv[2]
-redis_digest = sys.argv[3]
-today = sys.argv[4]
+awk -v pg="${PG_DIGEST}" -v rd="${REDIS_DIGEST}" -v today="${TODAY}" -v ci_path="${CI_WORKFLOW}" '
+{
+  if (expect == "pg" && $0 ~ /^[[:space:]]+image: postgres:16-alpine@sha256:[0-9a-f]+$/ && match($0, /sha256:[0-9a-f]+$/) && RLENGTH == 71) {
+    sub(/sha256:[0-9a-f]+$/, pg)
+    pg_count++
+    expect = ""
+    print
+    next
+  }
+  if (expect == "rd" && $0 ~ /^[[:space:]]+image: redis:8-alpine@sha256:[0-9a-f]+$/ && match($0, /sha256:[0-9a-f]+$/) && RLENGTH == 71) {
+    sub(/sha256:[0-9a-f]+$/, rd)
+    redis_count++
+    expect = ""
+    print
+    next
+  }
+  expect = ""
+  if ($0 ~ /# Resolved from postgres:16-alpine on [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] \(refresh quarterly via scripts\/refresh-ci-service-images\.sh\)/) {
+    sub(/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]/, today)
+    expect = "pg"
+  } else if ($0 ~ /# Resolved from redis:8-alpine on [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] \(refresh quarterly via scripts\/refresh-ci-service-images\.sh\)/) {
+    sub(/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]/, today)
+    expect = "rd"
+  }
+  print
+}
+END {
+  if (pg_count < 2 || redis_count < 2) {
+    printf "ERROR: expected >=2 replacements each in %s (got postgres=%d, redis=%d)\n", ci_path, pg_count + 0, redis_count + 0 > "/dev/stderr"
+    exit 1
+  }
+  printf "Updated %s (%d postgres pins, %d redis pins) for %s.\n", ci_path, pg_count, redis_count, today > "/dev/stderr"
+}
+' "${CI_WORKFLOW}" > "${TMP_CI}"
 
-text = ci_path.read_text(encoding="utf-8")
-
-text, pg_count = re.subn(
-    r"(# Resolved from postgres:16-alpine on )\d{4}-\d{2}-\d{2}( \(refresh quarterly via scripts/refresh-ci-service-images\.sh\)\n\s+image: postgres:16-alpine@)sha256:[0-9a-f]{64}",
-    rf"\g<1>{today}\g<2>{pg_digest}",
-    text,
-)
-text, redis_count = re.subn(
-    r"(# Resolved from redis:8-alpine on )\d{4}-\d{2}-\d{2}( \(refresh quarterly via scripts/refresh-ci-service-images\.sh\)\n\s+image: redis:8-alpine@)sha256:[0-9a-f]{64}",
-    rf"\g<1>{today}\g<2>{redis_digest}",
-    text,
-)
-
-if pg_count < 2 or redis_count < 2:
-    print(
-        f"ERROR: expected >=2 replacements each in {ci_path} (got postgres={pg_count}, redis={redis_count})",
-        file=sys.stderr,
-    )
-    sys.exit(1)
-
-ci_path.write_text(text, encoding="utf-8")
-print(f"Updated {ci_path} ({pg_count} postgres pins, {redis_count} redis pins) for {today}.")
-PY
+mv "${TMP_CI}" "${CI_WORKFLOW}"

@@ -110,21 +110,25 @@ func TestSDKDeclarativeRouterAndOneLineChat(t *testing.T) {
 
 func TestSDKHelpersAndFailover(t *testing.T) {
 	ctx := context.Background()
+	faultSrv := newTestFaultUpstream(t, http.StatusServiceUnavailable)
+	anthropicSrv := newTestAnthropicUpstream(t)
 
 	gw, err := gateway.New(
 		gateway.WithModelList(
 			gateway.ModelEntry{
-				ModelName:      "primary-chat",
-				Model:          "groq/llama-3.1-8b-instant",
-				Fallbacks:      []string{"backup-claude"},
-				SimulateStatus: 503,
+				ModelName: "primary-chat",
+				Model:     "groq/llama-3.1-8b-instant",
+				APIKey:    "test-fault-key",
+				APIBase:   faultSrv.URL,
+				Fallbacks: []string{"backup-claude"},
 			},
 			gateway.ModelEntry{
 				ModelName: "backup-claude",
 				Model:     "anthropic/claude-sonnet-4-20250514",
+				APIKey:    "test-anthropic-key",
+				APIBase:   anthropicSrv.URL,
 			},
 		),
-		gateway.WithDemoMocksIfEnvMissing(),
 	)
 	if err != nil {
 		t.Fatalf("gateway.New failed: %v", err)
@@ -174,16 +178,18 @@ func TestSDKHelpersAndFailover(t *testing.T) {
 
 func TestSDK_PublicTypesAndLoggingOptions(t *testing.T) {
 	ctx := context.Background()
+	openAISrv := newTestOpenAIUpstream(t, "openai", "gpt-4o-mini", "Public types test reply.")
 
 	// Initialize embedded gateway with WithSilentLogs() and WithLogLevel("info")
 	gw, err := gateway.New(
-		gateway.WithDemoMocksIfEnvMissing(),
 		gateway.WithSilentLogs(),
 		gateway.WithLogLevel("info"),
 		gateway.WithModelList(
 			gateway.ModelEntry{
 				ModelName: "test-fast",
 				Model:     "openai/gpt-4o-mini",
+				APIKey:    "test-openai-key",
+				APIBase:   openAISrv.URL,
 			},
 		),
 	)
@@ -345,14 +351,16 @@ guardrails:
 		t.Fatalf("write config file: %v", err)
 	}
 
+	openAISrv := newTestOpenAIUpstream(t, "openai", "gpt-4o-mini", "Should be blocked by guardrail.")
 	client, err := gateway.New(
 		gateway.WithConfigFile(cfgPath),
 		gateway.WithAllowPrivateNetworks(),
 		gateway.WithSilentLogs(),
-		gateway.WithDemoMocksIfEnvMissing(),
 		gateway.WithModelList(gateway.ModelEntry{
 			ModelName: "fast",
 			Model:     "openai/gpt-4o-mini",
+			APIKey:    "test-openai-key",
+			APIBase:   openAISrv.URL,
 		}),
 	)
 	if err != nil {
@@ -493,14 +501,16 @@ redis:
 
 func TestWithKeyCloseDoesNotShutDownParent(t *testing.T) {
 	ctx := context.Background()
+	groqSrv := newTestOpenAIUpstream(t, "groq", "llama-3.1-8b-instant", "Groq test reply.")
 
 	parent, err := gateway.New(
-		gateway.WithDemoMocksIfEnvMissing(),
 		gateway.WithSilentLogs(),
 		gateway.WithModelList(
 			gateway.ModelEntry{
 				ModelName: "fast",
 				Model:     "groq/llama-3.1-8b-instant",
+				APIKey:    "test-groq-key",
+				APIBase:   groqSrv.URL,
 			},
 		),
 	)

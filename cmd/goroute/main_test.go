@@ -89,3 +89,16 @@ func TestGorouteCLI_LoginAndWhoami(t *testing.T) {
 		t.Fatalf("unexpected whoami output: %s", stdout.String())
 	}
 }
+
+func TestGorouteCLI_Version(t *testing.T) {
+	t.Parallel()
+	for _, arg := range []string{"version", "-version", "--version"} {
+		var stdout, stderr bytes.Buffer
+		if err := run(context.Background(), []string{arg}, &stdout, &stderr); err != nil {
+			t.Fatalf("%s failed: %v", arg, err)
+		}
+		if !strings.Contains(stdout.String(), "goroute "+version) {
+			t.Fatalf("%s output = %q, want prefix %q", arg, stdout.String(), "goroute "+version)
+		}
+	}
+}

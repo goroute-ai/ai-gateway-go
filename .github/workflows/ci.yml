@@ -78,13 +78,13 @@ jobs:
                 web/*|internal/ui/*|internal/server/*|tests/ui-e2e/*|.nvmrc) UI=true ;;
               esac
               case "${file}" in
-                deployments/*|.dockerignore|go.mod|go.sum|internal/ui/dist/*|scripts/materialize-trivyignore.py|.github/security-exceptions.yml) DOCKER=true ;;
+                deployments/*|.dockerignore|go.mod|go.sum|internal/ui/dist/*|scripts/materialize-trivyignore.sh|.github/security-exceptions.yml) DOCKER=true ;;
               esac
               case "${file}" in
                 deployments/*|tests/deployment/*|tests/release/*|configs/*|Makefile) DEPLOY=true ;;
               esac
               case "${file}" in
-                .github/workflows/*|.github/dependabot.yml|.github/codeql/*|.github/security-exceptions.yml|scripts/with-live-deps.sh|scripts/materialize-trivyignore.py|tests/release/*|tests/docker/*) CI=true ;;
+                .github/workflows/*|.github/dependabot.yml|.github/codeql/*|.github/security-exceptions.yml|scripts/with-live-deps.sh|scripts/materialize-trivyignore.sh|tests/release/*|tests/docker/*) CI=true ;;
               esac
               case "${file}" in
                 docs/*|.agents/*|README.md|AGENTS.md|CLAUDE.md|CONTRIBUTING.md|SECURITY.md|web/AGENTS.md|migrations/AGENTS.md|migrations/README.md|pkg/gateway/AGENTS.md|tests/verification/README.md|tests/guardrails/README.md) DOCS=true ;;
@@ -553,7 +553,7 @@ jobs:
           exit 1
 
       - name: Materialize non-expired Trivy exceptions
-        run: python3 scripts/materialize-trivyignore.py
+        run: bash scripts/materialize-trivyignore.sh
 
       - name: Scan image for high and critical vulnerabilities (Trivy)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0

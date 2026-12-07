@@ -240,8 +240,10 @@ async function runFullSuite2(browser) {
     await grRow.locator('button[title="Delete Guardrail"]').click();
     await grRow.waitFor({ state: 'hidden' });
 
-    // Run Dry-Run Policy Simulator with sample PII text
-    await page.getByRole('button', { name: 'Sample: PII' }).click();
+    // Run Dry-Run Policy Simulator with PII test text
+    await page
+      .locator('textarea[placeholder="Enter prompt or response text to evaluate against the current policy..."]')
+      .fill('Contact alice@example.com or 555-234-5678 from 192.0.2.44 regarding SSN 123-45-6789.');
     await page.getByRole('button', { name: 'Run Simulation' }).click();
     await page.getByText(/Decision:/i).waitFor({ state: 'visible', timeout: 10000 });
 

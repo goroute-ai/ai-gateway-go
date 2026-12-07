@@ -22,12 +22,14 @@ func TestWithKeyDropsMasterAdminKey(t *testing.T) {
 	t.Parallel()
 
 	ctx := t.Context()
+	openAISrv := newTestOpenAIUpstream(t, "openai", "gpt-4.1-mini", "OpenAI test reply.")
 	gw, err := gateway.New(
 		gateway.WithSilentLogs(),
-		gateway.WithDemoMocksIfEnvMissing(),
 		gateway.WithModelList(gateway.ModelEntry{
 			ModelName: "fast",
 			Model:     "openai/gpt-4.1-mini",
+			APIKey:    "test-openai-key",
+			APIBase:   openAISrv.URL,
 		}),
 	)
 	require.NoError(t, err)
@@ -268,12 +270,13 @@ func TestPreRouterTargetGroupEnforcesAllowedModelsRBAC(t *testing.T) {
 	t.Parallel()
 
 	ctx := t.Context()
+	openAISrv := newTestOpenAIUpstream(t, "openai", "gpt-4.1-mini", "OpenAI cheap reply.")
+	anthropicSrv := newTestAnthropicUpstream(t)
 	gw, err := gateway.New(
 		gateway.WithSilentLogs(),
-		gateway.WithDemoMocksIfEnvMissing(),
 		gateway.WithModelList(
-			gateway.ModelEntry{ModelName: "cheap-tier", Model: "openai/gpt-4.1-mini"},
-			gateway.ModelEntry{ModelName: "expensive-tier", Model: "anthropic/claude-sonnet-4-20250514"},
+			gateway.ModelEntry{ModelName: "cheap-tier", Model: "openai/gpt-4.1-mini", APIKey: "test-openai-key", APIBase: openAISrv.URL},
+			gateway.ModelEntry{ModelName: "expensive-tier", Model: "anthropic/claude-sonnet-4-20250514", APIKey: "test-anthropic-key", APIBase: anthropicSrv.URL},
 		),
 		gateway.WithPreRouter("smart-route", gateway.PreRouterFunc(func(_ context.Context, _ string, req gateway.ChatRequest) (string, string, float64, error) {
 			for _, m := range req.Messages {
@@ -315,12 +318,13 @@ func TestPreRouterTargetGroupEnforcesCustomAuthorizer(t *testing.T) {
 	t.Parallel()
 
 	ctx := t.Context()
+	openAISrv := newTestOpenAIUpstream(t, "openai", "gpt-4.1-mini", "OpenAI cheap reply.")
+	anthropicSrv := newTestAnthropicUpstream(t)
 	gw, err := gateway.New(
 		gateway.WithSilentLogs(),
-		gateway.WithDemoMocksIfEnvMissing(),
 		gateway.WithModelList(
-			gateway.ModelEntry{ModelName: "cheap-tier", Model: "openai/gpt-4.1-mini"},
-			gateway.ModelEntry{ModelName: "restricted-tier", Model: "anthropic/claude-sonnet-4-20250514"},
+			gateway.ModelEntry{ModelName: "cheap-tier", Model: "openai/gpt-4.1-mini", APIKey: "test-openai-key", APIBase: openAISrv.URL},
+			gateway.ModelEntry{ModelName: "restricted-tier", Model: "anthropic/claude-sonnet-4-20250514", APIKey: "test-anthropic-key", APIBase: anthropicSrv.URL},
 		),
 		gateway.WithPreRouter("policy-route", gateway.PreRouterFunc(func(_ context.Context, _ string, req gateway.ChatRequest) (string, string, float64, error) {
 			for _, m := range req.Messages {
@@ -451,13 +455,14 @@ func TestPreRouterVirtualAliasBudgetAdmission(t *testing.T) {
 	cfgPath := filepath.Join(t.TempDir(), "prerouter-budget.yaml")
 	require.NoError(t, os.WriteFile(cfgPath, []byte("server:\n  environment: development\nstorage:\n  mode: memory\n  redis_addr: "+mr.Addr()+"\n"), 0o600))
 
+	openAISrv := newTestOpenAIUpstream(t, "openai", "gpt-4.1-mini", "OpenAI budget reply.")
+	anthropicSrv := newTestAnthropicUpstream(t)
 	gw, err := gateway.New(
 		gateway.WithSilentLogs(),
 		gateway.WithConfigFile(cfgPath),
-		gateway.WithDemoMocksIfEnvMissing(),
 		gateway.WithModelList(
-			gateway.ModelEntry{ModelName: "fast-tier", Model: "openai/gpt-4.1-mini"},
-			gateway.ModelEntry{ModelName: "reasoning-tier", Model: "anthropic/claude-sonnet-4-20250514"},
+			gateway.ModelEntry{ModelName: "fast-tier", Model: "openai/gpt-4.1-mini", APIKey: "test-openai-key", APIBase: openAISrv.URL},
+			gateway.ModelEntry{ModelName: "reasoning-tier", Model: "anthropic/claude-sonnet-4-20250514", APIKey: "test-anthropic-key", APIBase: anthropicSrv.URL},
 		),
 		gateway.WithPreRouter("smart-budget", gateway.PreRouterFunc(func(_ context.Context, _ string, _ gateway.ChatRequest) (string, string, float64, error) {
 			return "fast-tier", "rule:fast", 0.1, nil
@@ -491,11 +496,11 @@ func TestPreRouterVirtualAliasBudgetAdmission(t *testing.T) {
 func TestStreamChatPopulatesPreStreamRoutingHeaders(t *testing.T) {
 	t.Parallel()
 
+	openAISrv := newTestOpenAIUpstream(t, "openai", "gpt-4.1-mini", "OpenAI stream reply.")
 	gw, err := gateway.New(
 		gateway.WithSilentLogs(),
-		gateway.WithDemoMocksIfEnvMissing(),
 		gateway.WithModelList(
-			gateway.ModelEntry{ModelName: "fast-tier", Model: "openai/gpt-4.1-mini"},
+			gateway.ModelEntry{ModelName: "fast-tier", Model: "openai/gpt-4.1-mini", APIKey: "test-openai-key", APIBase: openAISrv.URL},
 		),
 		gateway.WithPreRouter("stream-route", gateway.PreRouterFunc(func(_ context.Context, _ string, _ gateway.ChatRequest) (string, string, float64, error) {
 			return "fast-tier", "rule:stream-triage", 0.25, nil
@@ -519,14 +524,17 @@ func TestStreamChatPopulatesPreStreamRoutingHeaders(t *testing.T) {
 func TestWithRedisAndStorageEnvWithoutConfigFile(t *testing.T) {
 	mr := miniredis.RunT(t)
 
+	openAISrv := newTestOpenAIUpstream(t, "openai", "gpt-4.1-mini", "OpenAI redis reply.")
+
 	// 1. Native WithRedis option initializes distributed Redis quotas/budgets without WithConfigFile.
 	gwOption, err := gateway.New(
 		gateway.WithSilentLogs(),
 		gateway.WithRedis(mr.Addr()),
-		gateway.WithDemoMocksIfEnvMissing(),
 		gateway.WithModelList(gateway.ModelEntry{
 			ModelName: "fast",
 			Model:     "openai/gpt-4.1-mini",
+			APIKey:    "test-openai-key",
+			APIBase:   openAISrv.URL,
 		}),
 	)
 	require.NoError(t, err)
@@ -546,10 +554,11 @@ func TestWithRedisAndStorageEnvWithoutConfigFile(t *testing.T) {
 	t.Setenv("GATEWAY_STORAGE_REDIS_ADDR", mr.Addr())
 	gwEnv, err := gateway.New(
 		gateway.WithSilentLogs(),
-		gateway.WithDemoMocksIfEnvMissing(),
 		gateway.WithModelList(gateway.ModelEntry{
 			ModelName: "fast",
 			Model:     "openai/gpt-4.1-mini",
+			APIKey:    "test-openai-key",
+			APIBase:   openAISrv.URL,
 		}),
 	)
 	require.NoError(t, err)
@@ -583,22 +592,24 @@ func TestWithRedisAndStorageEnvWithoutConfigFile(t *testing.T) {
 	assert.Contains(t, err.Error(), "WithPostgres")
 }
 
-func TestDemoMockClaudeStreamsAnthropicSSE(t *testing.T) {
+func TestAnthropicStreamsSSE(t *testing.T) {
 	t.Parallel()
 
+	anthropicSrv := newTestAnthropicUpstream(t)
 	gw, err := gateway.New(
 		gateway.WithSilentLogs(),
-		gateway.WithDemoMocksIfEnvMissing(),
 		gateway.WithModelList(gateway.ModelEntry{
-			ModelName: "claude-mock",
+			ModelName: "claude-test",
 			Model:     "anthropic/claude-sonnet-4-20250514",
+			APIKey:    "test-anthropic-key",
+			APIBase:   anthropicSrv.URL,
 		}),
 	)
 	require.NoError(t, err)
 	defer gw.Close()
 
 	var chunks []string
-	res, err := gw.StreamChat(t.Context(), "claude-mock", "stream test", func(delta string) error {
+	res, err := gw.StreamChat(t.Context(), "claude-test", "stream test", func(delta string) error {
 		chunks = append(chunks, delta)
 		return nil
 	})
@@ -699,13 +710,14 @@ func TestWithLocalQuotaFallback_RemoteRejectionAndEmbeddedEnforcement(t *testing
 
 	// 2. Default (fail-closed) without Redis rejects active RPM-limited key with HTTP 503.
 	ctx := t.Context()
+	openAISrv := newTestOpenAIUpstream(t, "openai", "gpt-4.1-mini", "OpenAI quota reply.")
 	gwStrict, err := gateway.New(
 		gateway.WithSilentLogs(),
-		gateway.WithDemoMocksIfEnvMissing(),
 		gateway.WithModelList(gateway.ModelEntry{
 			ModelName: "fast",
 			Model:     "openai/gpt-4.1-mini",
-			APIKey:    "os.environ/MISSING_TEST_OPENAI_KEY",
+			APIKey:    "test-openai-key",
+			APIBase:   openAISrv.URL,
 		}),
 	)
 	require.NoError(t, err)
@@ -724,12 +736,12 @@ func TestWithLocalQuotaFallback_RemoteRejectionAndEmbeddedEnforcement(t *testing
 	// 3. WithLocalQuotaFallback(true) enforces the RPM limit locally in-memory without Redis.
 	gwLocal, err := gateway.New(
 		gateway.WithSilentLogs(),
-		gateway.WithDemoMocksIfEnvMissing(),
 		gateway.WithLocalQuotaFallback(true),
 		gateway.WithModelList(gateway.ModelEntry{
 			ModelName: "fast",
 			Model:     "openai/gpt-4.1-mini",
-			APIKey:    "os.environ/MISSING_TEST_OPENAI_KEY",
+			APIKey:    "test-openai-key",
+			APIBase:   openAISrv.URL,
 		}),
 	)
 	require.NoError(t, err)

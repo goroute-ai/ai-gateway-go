@@ -182,4 +182,53 @@ for file in "$CI" "$RELEASE" "$DOCKER" .github/workflows/codeql.yml .github/work
   check_job_timeouts "$file"
 done
 
+# --- Trivy security-exception materializer ---------------------------------
+require_file "scripts/materialize-trivyignore.sh"
+bash -n scripts/materialize-trivyignore.sh || fail "scripts/materialize-trivyignore.sh syntax error"
+TRIVY_TMP="$(mktemp -d)"
+trap 'rm -rf "$TRIVY_TMP"' EXIT
+
+printf 'exceptions: []\n' > "$TRIVY_TMP/empty.yml"
+bash scripts/materialize-trivyignore.sh "$TRIVY_TMP/empty.yml" "$TRIVY_TMP/empty.out"
+[ ! -s "$TRIVY_TMP/empty.out" ] || fail "materialize-trivyignore.sh: expected empty output for empty exceptions"
+
+cat > "$TRIVY_TMP/valid.yml" <<'EOF'
+exceptions:
+  - id: CVE-2099-0001
+    reason: temporary test waiver
+    expires: 2099-12-31
+EOF
+bash scripts/materialize-trivyignore.sh "$TRIVY_TMP/valid.yml" "$TRIVY_TMP/valid.out"
+[ "$(cat "$TRIVY_TMP/valid.out")" = "CVE-2099-0001" ] || fail "materialize-trivyignore.sh: expected CVE-2099-0001"
+
+cat > "$TRIVY_TMP/expired.yml" <<'EOF'
+exceptions:
+  - id: CVE-2020-0001
+    reason: expired waiver
+    expires: 2020-01-01
+EOF
+if bash scripts/materialize-trivyignore.sh "$TRIVY_TMP/expired.yml" "$TRIVY_TMP/expired.out" 2>/dev/null; then
+  fail "materialize-trivyignore.sh: expected non-zero exit on expired exception"
+fi
+
+cat > "$TRIVY_TMP/missing.yml" <<'EOF'
+exceptions:
+  - id: CVE-2099-0002
+    reason: missing expiry date
+EOF
+if bash scripts/materialize-trivyignore.sh "$TRIVY_TMP/missing.yml" "$TRIVY_TMP/missing.out" 2>/dev/null; then
+  fail "materialize-trivyignore.sh: expected non-zero exit on missing expires field"
+fi
+
+cat > "$TRIVY_TMP/empty-id.yml" <<'EOF'
+exceptions:
+  - id: ""
+    reason: blank id
+    expires: 2099-12-31
+EOF
+if bash scripts/materialize-trivyignore.sh "$TRIVY_TMP/empty-id.yml" "$TRIVY_TMP/empty-id.out" 2>/dev/null; then
+  fail "materialize-trivyignore.sh: expected non-zero exit on empty id"
+fi
+pass "scripts/materialize-trivyignore.sh: empty, active, expired, missing-expires, and empty-id cases verified"
+
 echo "All release gate contract tests passed."

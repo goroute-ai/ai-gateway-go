@@ -2,8 +2,8 @@
 # GoRoute AI Gateway Universal Installer
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/goroute-ai/ai-gateway-go/main/install.sh | sh
-#   curl -fsSL https://raw.githubusercontent.com/goroute-ai/ai-gateway-go/main/install.sh | sh -s -- v0.4.0
-#   VERSION=v0.4.0 sh install.sh
+#   curl -fsSL https://raw.githubusercontent.com/goroute-ai/ai-gateway-go/main/install.sh | sh -s -- v0.5.0
+#   VERSION=v0.5.0 sh install.sh
 #
 # Security behavior:
 #   - Fails closed when the latest release cannot be resolved; it never falls back
@@ -78,17 +78,17 @@ esac
 if [ -z "${REQUESTED_VERSION}" ]; then
   info "Fetching latest release version from GitHub..."
   if ! RELEASE_JSON="$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest")"; then
-    error "Failed to query the latest release from GitHub (HTTP error, rate limit, or network failure). Pass an explicit version, for example: VERSION=v0.4.0 sh install.sh"
+    error "Failed to query the latest release from GitHub (HTTP error, rate limit, or network failure). Pass an explicit version, for example: VERSION=v0.5.0 sh install.sh"
   fi
   if [ -z "${RELEASE_JSON}" ]; then
-    error "GitHub returned an empty latest-release response. Pass an explicit version, for example: VERSION=v0.4.0 sh install.sh"
+    error "GitHub returned an empty latest-release response. Pass an explicit version, for example: VERSION=v0.5.0 sh install.sh"
   fi
   LATEST_TAG="$(printf '%s\n' "${RELEASE_JSON}" | sed -n 's/.*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
   if [ -z "${LATEST_TAG}" ]; then
-    error "Could not parse a release tag from the GitHub response. Pass an explicit version, for example: VERSION=v0.4.0 sh install.sh"
+    error "Could not parse a release tag from the GitHub response. Pass an explicit version, for example: VERSION=v0.5.0 sh install.sh"
   fi
   if ! is_semver "${LATEST_TAG}"; then
-    error "GitHub returned an unexpected release tag '${LATEST_TAG}'. Pass an explicit version, for example: VERSION=v0.4.0 sh install.sh"
+    error "GitHub returned an unexpected release tag '${LATEST_TAG}'. Pass an explicit version, for example: VERSION=v0.5.0 sh install.sh"
   fi
   VERSION="${LATEST_TAG}"
 else
@@ -97,7 +97,7 @@ else
     *)  VERSION="v${REQUESTED_VERSION}" ;;
   esac
   if ! is_semver "${VERSION}"; then
-    error "Invalid version '${REQUESTED_VERSION}'. Expected a semantic version such as v0.4.0."
+    error "Invalid version '${REQUESTED_VERSION}'. Expected a semantic version such as v0.5.0."
   fi
 fi
 

@@ -10,23 +10,26 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestDemoEmbeddingMocks_BatchAwareAndDeterministic(t *testing.T) {
-	// Ensure no real provider credentials bypass demo mocks in this test.
-	t.Setenv("OPENAI_API_KEY", "")
-	t.Setenv("GEMINI_API_KEY", "")
-	t.Setenv("GOOGLE_API_KEY", "")
+func TestEmbeddings_OpenAIAndGeminiBatchAndDimensions(t *testing.T) {
+	t.Parallel()
+
+	openAISrv := newTestOpenAIUpstream(t, "openai", "text-embedding-3-small", "")
+	geminiSrv := newTestGeminiUpstream(t)
 
 	gw, err := gateway.New(
 		gateway.WithSilentLogs(),
-		gateway.WithDemoMocksIfEnvMissing(),
 		gateway.WithModelList(
 			gateway.ModelEntry{
 				ModelName: "embed-openai",
 				Model:     "openai/text-embedding-3-small",
+				APIKey:    "test-openai-key",
+				APIBase:   openAISrv.URL,
 			},
 			gateway.ModelEntry{
 				ModelName: "embed-gemini",
 				Model:     "gemini/gemini-embedding-001",
+				APIKey:    "test-gemini-key",
+				APIBase:   geminiSrv.URL,
 			},
 		),
 	)
@@ -42,7 +45,6 @@ func TestDemoEmbeddingMocks_BatchAwareAndDeterministic(t *testing.T) {
 
 	for _, alias := range []string{"embed-openai", "embed-gemini"} {
 		t.Run(alias, func(t *testing.T) {
-			// Single-input embedding
 			single, err := gw.CreateEmbedding(ctx, gateway.EmbeddingRequest{
 				Model: alias,
 				Input: []string{docs[0]},
@@ -52,7 +54,6 @@ func TestDemoEmbeddingMocks_BatchAwareAndDeterministic(t *testing.T) {
 			assert.Equal(t, 0, single.Data[0].Index)
 			assertUnitNorm(t, single.Data[0].Embedding)
 
-			// Multi-input batch embedding (OpenAI /embeddings batch + Gemini :batchEmbedContents)
 			batch, err := gw.CreateEmbedding(ctx, gateway.EmbeddingRequest{
 				Model: alias,
 				Input: docs,
@@ -65,16 +66,13 @@ func TestDemoEmbeddingMocks_BatchAwareAndDeterministic(t *testing.T) {
 				assertUnitNorm(t, item.Embedding)
 			}
 
-			// Deterministic: single[0] matches batch[0]
 			assert.Equal(t, single.Data[0].Embedding, batch.Data[0].Embedding)
 
-			// Distinct inputs produce distinct vectors (cosine similarity < 0.999)
 			sim01 := cosineSimilarity(batch.Data[0].Embedding, batch.Data[1].Embedding)
 			sim12 := cosineSimilarity(batch.Data[1].Embedding, batch.Data[2].Embedding)
 			assert.Less(t, sim01, 0.999, "distinct inputs must not collapse to identical vectors")
 			assert.Less(t, sim12, 0.999, "distinct inputs must not collapse to identical vectors")
 
-			// Requested custom dimensions are respected
 			dims := 32
 			customDim, err := gw.CreateEmbedding(ctx, gateway.EmbeddingRequest{
 				Model:      alias,

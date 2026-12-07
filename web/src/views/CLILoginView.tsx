@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { authApi } from '../api/admin';
 import { useAuth } from '../context/AuthContext';
 import { usePermissions } from '../hooks/usePermissions';
@@ -21,7 +21,14 @@ export const CLILoginView: React.FC<{ onDone: () => void }> = ({ onDone }) => {
   const loginId = (params.get('login_id') || '').trim();
 
   const [userCode, setUserCode] = useState('');
-  const [orgId, setOrgId] = useState(operator?.org_id || activeOrgId || 'org_default');
+  const [orgId, setOrgId] = useState(operator?.org_id || activeOrgId || '');
+  const [orgTouched, setOrgTouched] = useState(false);
+  useEffect(() => {
+    const resolved = operator?.org_id || activeOrgId;
+    if (!orgTouched && resolved) {
+      setOrgId((prev) => prev || resolved);
+    }
+  }, [operator?.org_id, activeOrgId, orgTouched]);
   const [teamId, setTeamId] = useState(operator?.team_id || '');
   const [keyName, setKeyName] = useState('cli-login');
   const [ttlSeconds, setTtlSeconds] = useState(86400);
@@ -143,7 +150,17 @@ export const CLILoginView: React.FC<{ onDone: () => void }> = ({ onDone }) => {
           </div>
           <div>
             <label htmlFor="cli-org-id" className={LBL}>Organization</label>
-            <input id="cli-org-id" type="text" value={orgId} onChange={(e) => setOrgId(e.target.value)} readOnly={!isPlatformAdmin} className={MONO_INPUT_CLS} />
+            <input
+              id="cli-org-id"
+              type="text"
+              value={orgId}
+              onChange={(e) => {
+                setOrgTouched(true);
+                setOrgId(e.target.value);
+              }}
+              readOnly={!isPlatformAdmin}
+              className={MONO_INPUT_CLS}
+            />
           </div>
           <div>
             <label className={LBL}>Team (Optional)</label>

@@ -112,9 +112,9 @@
       "title": "GoRoute AI Gateway — Knowledge Graph Root",
       "kind": "root",
       "summary": "Minimal-token entrypoint to GoRoute's 6 domain hubs, 42 atomic leaf nodes, ADRs, and OpenAPI/protocol contracts.",
-      "bytes": 2765,
-      "lines": 46,
-      "tokens_est": 692,
+      "bytes": 2696,
+      "lines": 47,
+      "tokens_est": 674,
       "children": [
         "finops-and-storage",
         "operations",
@@ -624,9 +624,9 @@
       "kind": "operation",
       "hub": "operations",
       "summary": "Distroless OCI image builds, TLS production Compose, hardened Helm chart with pre-install migration Job, PDB, destination-scoped NetworkPolicy, raw K8s manifests, and release workflow safety.",
-      "bytes": 4532,
+      "bytes": 4595,
       "lines": 63,
-      "tokens_est": 1133,
+      "tokens_est": 1149,
       "code_paths": [
         ".github/workflows/release.yml",
         "deployments/Dockerfile",
@@ -849,9 +849,9 @@
       "kind": "guide",
       "hub": "operations",
       "summary": "Local and CI testing tiers covering formatting, Tier-A lint, specgen, UI budgets, gitleaks, -race unit/guardrail suites, strict PostgreSQL/Redis live E2E, and Playwright Chromium UI E2E.",
-      "bytes": 4463,
-      "lines": 82,
-      "tokens_est": 1116,
+      "bytes": 4553,
+      "lines": 83,
+      "tokens_est": 1139,
       "code_paths": [
         ".github/workflows/ci.yml",
         "Makefile",
@@ -895,9 +895,9 @@
       "kind": "operation",
       "hub": "operations",
       "summary": "Zero-downtime upgrade procedures for the consolidated 0001_initial_schema baseline cutover, rolling_24h bucket cold recovery, multi-replica KEK rotation, and production security invariants.",
-      "bytes": 5053,
-      "lines": 84,
-      "tokens_est": 1264,
+      "bytes": 5348,
+      "lines": 85,
+      "tokens_est": 1337,
       "code_paths": [
         "internal/auth/vault/vault.go",
         "internal/ratelimit/limiter.go",
@@ -1000,9 +1000,9 @@
       "kind": "standard",
       "hub": "platform",
       "summary": "Enforced architectural invariants, automated CI verification gates, and authoritative links to ADR-0001 through ADR-0005.",
-      "bytes": 5449,
+      "bytes": 5512,
       "lines": 63,
-      "tokens_est": 1363,
+      "tokens_est": 1378,
       "code_paths": [
         ".golangci.tier-a.yml",
         "cmd/specgen/docs_graph.go",
@@ -1047,9 +1047,9 @@
       "kind": "reference",
       "hub": "platform",
       "summary": "Authoritative directory and package ownership map covering all 55 Go packages, OpenAPI/protocol contracts, SQL migrations, Operator Web UI, and test suites.",
-      "bytes": 6072,
+      "bytes": 6049,
       "lines": 96,
-      "tokens_est": 1518,
+      "tokens_est": 1513,
       "code_paths": [
         "cmd/catalog-sync",
         "cmd/gateway",
@@ -1357,9 +1357,9 @@
       "kind": "guide",
       "hub": "protocols-and-sdk",
       "summary": "Pure-public in-process GoRoute SDK with zero internal/ type leaks, PostgreSQL/Redis persistence options, custom auth/routing/guardrail hooks, and typed control-plane CRUD.",
-      "bytes": 4474,
-      "lines": 91,
-      "tokens_est": 1119,
+      "bytes": 4509,
+      "lines": 90,
+      "tokens_est": 1128,
       "code_paths": [
         "pkg/gateway/a2a.go",
         "pkg/gateway/admin.go",
@@ -1367,7 +1367,6 @@
         "pkg/gateway/authz.go",
         "pkg/gateway/doc.go",
         "pkg/gateway/guardrails.go",
-        "pkg/gateway/mock_embeddings.go",
         "pkg/gateway/routing.go",
         "pkg/gateway/sdk.go",
         "pkg/gateway/types.go"
@@ -2397,8 +2396,8 @@
     {
       "name": "goroute-navigate",
       "path": ".agents/skills/goroute-navigate/SKILL.md",
-      "description": "Navigate GoRoute AI Gateway's Atomic Knowledge Graph (docs/README.md, docs/hubs/, docs/graph.json) and Go package dependency DAG using query_graph.py for minimal-token codebase orientation. Use when starting an unfamiliar task, tracing a request path, checking package blast radius, or locating exact docs, tests, rules, and skills for a file. Do not use for executing migrations, contract regeneration, or UI builds directly (use the dedicated domain skills instead).",
-      "bytes": 3682
+      "description": "Navigate GoRoute AI Gateway's Atomic Knowledge Graph (docs/README.md, docs/hubs/, docs/graph.json) and Go package dependency DAG using `make nav` (`cmd/specgen nav`) for minimal-token codebase orientation. Use when starting an unfamiliar task, tracing a request path, checking package blast radius, or locating exact docs, tests, rules, and skills for a file. Do not use for executing migrations, contract regeneration, or UI builds directly (use the dedicated domain skills instead).",
+      "bytes": 3728
     },
     {
       "name": "goroute-openapi-contract",
@@ -2416,7 +2415,7 @@
       "name": "goroute-pair-programming",
       "path": ".agents/skills/goroute-pair-programming/SKILL.md",
       "description": "Execute GoRoute's strict Pair Programmer workflow (1 Implementation Writer + 1 Independent Read-Only Reviewer) with structured Handoff Packets, the 10-Point Audit Checklist, and bounded fix rounds. Use when coordinating or executing any multi-file code, migration, contract, UI, or documentation batch. Do not use for single-line read-only lookups or exploratory questions.",
-      "bytes": 2665
+      "bytes": 2659
     },
     {
       "name": "goroute-verification-gate",
@@ -2480,7 +2479,7 @@
     {
       "pkg": "cmd/specgen",
       "layer": 3,
-      "files": 4,
+      "files": 5,
       "imports": [
         "internal/logger"
       ],
@@ -3258,7 +3257,7 @@
     {
       "pkg": "pkg/gateway",
       "layer": 3,
-      "files": 10,
+      "files": 9,
       "imports": [
         "internal/a2a",
         "internal/a2a/pb",

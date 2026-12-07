@@ -386,3 +386,36 @@ func TestClientSubpackageDependencyClosure(t *testing.T) {
 	}
 	assert.Empty(t, violations, "pkg/gateway/client transitive dependencies must remain thin:\n%s", strings.Join(violations, "\n"))
 }
+
+func TestProductionFilesDoNotImportTestingPackages(t *testing.T) {
+	t.Parallel()
+
+	_, thisFile, _, ok := runtime.Caller(0)
+	require.True(t, ok, "runtime.Caller failed")
+	pkgDir := filepath.Dir(thisFile)
+
+	entries, err := filepath.Glob(filepath.Join(pkgDir, "*.go"))
+	require.NoError(t, err)
+	require.NotEmpty(t, entries)
+
+	fset := token.NewFileSet()
+	var violations []string
+	for _, filePath := range entries {
+		base := filepath.Base(filePath)
+		if strings.HasSuffix(base, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(fset, filePath, nil, parser.ImportsOnly)
+		require.NoError(t, err, "parse %s", base)
+		for _, imp := range file.Imports {
+			pathVal, err := strconv.Unquote(imp.Path.Value)
+			if err != nil {
+				continue
+			}
+			if pathVal == "testing" || pathVal == "net/http/httptest" || strings.HasPrefix(pathVal, "testing/") {
+				violations = append(violations, base+" imports "+pathVal)
+			}
+		}
+	}
+	assert.Empty(t, violations, "production pkg/gateway files must not import testing/httptest:\n%s", strings.Join(violations, "\n"))
+}

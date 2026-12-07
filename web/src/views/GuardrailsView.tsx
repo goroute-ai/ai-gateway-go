@@ -44,7 +44,7 @@ const normalizePolicy = (p: GuardrailPolicy): GuardrailPolicy => ({
 export const GuardrailsView: React.FC = () => {
   const { adminKey, isUnlocked, sessionVersion, activeOrgId } = useAuth();
   const { canWriteOrg } = usePermissions();
-  const orgId = activeOrgId || 'org_default';
+  const orgId = activeOrgId;
   const queryClient = useQueryClient();
 
   const [policy, setPolicy] = useState<GuardrailPolicy>(() =>
@@ -66,7 +66,7 @@ export const GuardrailsView: React.FC = () => {
   const policyQuery = useQuery({
     queryKey: ['guardrail-policy', sessionVersion, orgId],
     queryFn: () => adminApi.getGuardrailPolicy(adminKey, orgId),
-    enabled: isUnlocked,
+    enabled: isUnlocked && Boolean(orgId),
   });
 
   useEffect(() => {
@@ -88,7 +88,7 @@ export const GuardrailsView: React.FC = () => {
   const defsQuery = useQuery({
     queryKey: ['guardrail-definitions', sessionVersion, orgId],
     queryFn: () => adminApi.listGuardrailDefinitions(adminKey, orgId),
-    enabled: isUnlocked,
+    enabled: isUnlocked && Boolean(orgId),
   });
 
   const [modalOpen, setModalOpen] = useState(false);
@@ -212,7 +212,7 @@ export const GuardrailsView: React.FC = () => {
             <button
               type="button"
               onClick={() => savePolicyMut.mutate(policy)}
-              disabled={savePolicyMut.isPending}
+              disabled={savePolicyMut.isPending || !orgId}
               className={BTN_PRIMARY}
             >
               {savePolicyMut.isPending ? 'Saving...' : 'Save Organization Policy'}
