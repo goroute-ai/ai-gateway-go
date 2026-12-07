@@ -55,7 +55,7 @@ flowchart TB
 | `operations-postgresql-tuning` | `operation` | `operations` | [docs/nodes/operations/postgresql-tuning.md](./nodes/operations/postgresql-tuning.md) | 4658 | 87 | 1165 |
 | `operations-quickstart` | `guide` | `operations` | [docs/nodes/operations/quickstart.md](./nodes/operations/quickstart.md) | 3484 | 89 | 871 |
 | `operations-telemetry-otlp` | `architecture` | `operations` | [docs/nodes/operations/telemetry-otlp.md](./nodes/operations/telemetry-otlp.md) | 5408 | 64 | 1352 |
-| `operations-testing-tiers` | `guide` | `operations` | [docs/nodes/operations/testing-tiers.md](./nodes/operations/testing-tiers.md) | 4454 | 82 | 1114 |
+| `operations-testing-tiers` | `guide` | `operations` | [docs/nodes/operations/testing-tiers.md](./nodes/operations/testing-tiers.md) | 4463 | 82 | 1116 |
 | `operations-upgrading` | `operation` | `operations` | [docs/nodes/operations/upgrading.md](./nodes/operations/upgrading.md) | 5053 | 84 | 1264 |
 | `operations-verification-chaos-dr` | `operation` | `operations` | [docs/nodes/operations/verification-chaos-dr.md](./nodes/operations/verification-chaos-dr.md) | 4999 | 64 | 1250 |
 | `platform` | `hub` | `-` | [docs/hubs/platform.md](./hubs/platform.md) | 1625 | 31 | 407 |

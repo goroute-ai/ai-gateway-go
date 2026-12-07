@@ -77,7 +77,7 @@ specgen:
 	@go generate ./internal/openapi
 
 nav:
-	@python3 .agents/skills/goroute-navigate/scripts/query_graph.py $(ARGS)
+	@PYTHONDONTWRITEBYTECODE=1 python3 .agents/skills/goroute-navigate/scripts/query_graph.py $(ARGS)
 
 catalog-sync:
 	@echo "==> Regenerating embedded model catalog from upstream source..."
@@ -89,7 +89,7 @@ catalog-sync:
 
 test-agent-tools:
 	@echo "==> Running agent tooling tests..."
-	python3 -m unittest discover -s tests/agents -p 'test_*.py'
+	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests/agents -p 'test_*.py'
 
 test:
 	@echo "==> Running full test suite with race detector..."

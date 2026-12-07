@@ -1278,6 +1278,13 @@ func splitGlobs(globs string) []string {
 	return out
 }
 
+func shouldSkipSkillAsset(name string, isDir bool) bool {
+	if isDir {
+		return name == "__pycache__"
+	}
+	return name == ".DS_Store" || strings.HasSuffix(name, ".pyc")
+}
+
 func copyClaudeSkill(root *os.Root, skill graphSkill) error {
 	srcDir := path.Dir(skill.Path)
 	dstDir := path.Join(claudeSkillsDir, skill.Name)
@@ -1297,9 +1304,15 @@ func copyClaudeSkill(root *os.Root, skill graphSkill) error {
 			if rel == "" {
 				return nil
 			}
+			if shouldSkipSkillAsset(d.Name(), true) {
+				return fs.SkipDir
+			}
 			if err := root.MkdirAll(dst, 0o755); err != nil {
 				return fmt.Errorf("create %s: %w", dst, err)
 			}
+			return nil
+		}
+		if shouldSkipSkillAsset(d.Name(), false) {
 			return nil
 		}
 		info, err := d.Info()

@@ -847,9 +847,9 @@
       "kind": "guide",
       "hub": "operations",
       "summary": "Local and CI testing tiers covering formatting, Tier-A lint, specgen, UI budgets, gitleaks, -race unit/guardrail suites, strict PostgreSQL/Redis live E2E, and Playwright Chromium UI E2E.",
-      "bytes": 4454,
+      "bytes": 4463,
       "lines": 82,
-      "tokens_est": 1114,
+      "tokens_est": 1116,
       "code_paths": [
         ".github/workflows/ci.yml",
         "Makefile",

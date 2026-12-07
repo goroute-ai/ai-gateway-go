@@ -337,7 +337,30 @@ def main(argv: list[str]) -> int:
 
     direct_tokens = sum(int(node.get("tokens_est", 0)) for node in matched_nodes)
     hop_tokens = sum(int(node.get("tokens_est", 0)) for _, node in neighbors)
-    total_tokens = direct_tokens + hop_tokens
+    compact_pkg_mode = bool(args.pkg and not args.file and not args.topic and not args.verbose)
+    reverse_pkg = build_reverse_pkg_map(go_packages) if args.rdeps else {}
+    reverse_nodes = build_reverse_node_map(nodes) if args.rdeps else {}
+    compact_tokens = 0
+
+    if compact_pkg_mode:
+        compact_parts = [
+            ", ".join(str(node.get("id", "")) for node in matched_nodes),
+            ", ".join(rules),
+            ", ".join(skills),
+            ", ".join(matched_pkgs),
+        ]
+        if args.rdeps:
+            compact_parts.extend(
+                ", ".join(reverse_pkg.get(pkg_name, [])) for pkg_name in matched_pkgs
+            )
+            compact_parts.extend(
+                ", ".join(reverse_nodes.get(node_id, [])) for node_id in matched_ids
+            )
+        compact_tokens = max(1, sum(len(part) for part in compact_parts) // 4 + 32)
+        total_tokens = compact_tokens + hop_tokens
+    else:
+        total_tokens = direct_tokens + hop_tokens
+
     warning = ""
     if total_tokens > TOKEN_WARN_THRESHOLD:
         warning = (
@@ -346,8 +369,6 @@ def main(argv: list[str]) -> int:
         )
 
     if args.json:
-        reverse_pkg = build_reverse_pkg_map(go_packages) if args.rdeps else {}
-        reverse_nodes = build_reverse_node_map(nodes) if args.rdeps else {}
         payload: dict[str, Any] = {
             "query": {
                 "file": args.file,
@@ -384,10 +405,14 @@ def main(argv: list[str]) -> int:
         return 0
 
     if matched_nodes:
-        print(f"MATCHED NODES ({len(matched_nodes)}, ~{direct_tokens} tokens):")
-        if args.pkg and not args.verbose:
+        if compact_pkg_mode:
+            print(
+                f"MATCHED NODES ({len(matched_nodes)}, compact list ~{compact_tokens}t; "
+                f"~{direct_tokens}t if all read):"
+            )
             print("  " + ", ".join(str(node.get("id")) for node in matched_nodes))
         else:
+            print(f"MATCHED NODES ({len(matched_nodes)}, ~{direct_tokens} tokens):")
             for node in matched_nodes:
                 print_node_summary(node)
 
@@ -409,7 +434,6 @@ def main(argv: list[str]) -> int:
         print("CODE PATHS: " + ", ".join(code_paths[:12]) + (" ..." if len(code_paths) > 12 else ""))
 
     if matched_pkgs:
-        reverse_pkg = build_reverse_pkg_map(go_packages) if args.rdeps else {}
         print(f"\nGO PACKAGES ({len(matched_pkgs)}):")
         for pkg_name in matched_pkgs:
             pkg = pkg_map[pkg_name]
@@ -426,7 +450,6 @@ def main(argv: list[str]) -> int:
                 )
 
     if args.rdeps and matched_ids:
-        reverse_nodes = build_reverse_node_map(nodes)
         dependency_lines = []
         for node_id in matched_ids:
             dependents = reverse_nodes.get(node_id, [])

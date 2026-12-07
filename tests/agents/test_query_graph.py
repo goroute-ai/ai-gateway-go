@@ -170,6 +170,41 @@ class QueryGraphTests(unittest.TestCase):
         self.assertEqual(payload["go_packages"][0]["pkg"], "internal/router")
         self.assertIn("internal/server", payload["reverse_dependents"]["internal/router"])
 
+    def test_pkg_rdeps_compact_output_avoids_false_token_warning(self) -> None:
+        graph = build_graph()
+        for node in graph["nodes"]:
+            node["tokens_est"] = 2000
+        self.graph_path.write_text(json.dumps(graph), encoding="utf-8")
+
+        payload, stderr = self.run_json("--pkg", "internal/router", "--rdeps")
+        self.assertLessEqual(payload["tokens_est"], 2000)
+        self.assertIsNone(payload["warning"])
+        self.assertEqual(stderr, "")
+
+        code, stdout, text_stderr = self.run_cli("--pkg", "internal/router", "--rdeps")
+        self.assertEqual(code, 0)
+        self.assertIn("compact list", stdout)
+        self.assertNotIn("WARNING:", text_stderr)
+
+    def test_pkg_hops_compact_header_excludes_neighbor_tokens(self) -> None:
+        graph = build_graph()
+        graph["nodes"][0]["tokens_est"] = 1000
+        graph["nodes"][1]["tokens_est"] = 3000
+        graph["go_packages"][0]["doc_nodes"] = ["routing-reliability"]
+        self.graph_path.write_text(json.dumps(graph), encoding="utf-8")
+
+        payload, _ = self.run_json("--pkg", "internal/router", "--hops", "1")
+        self.assertGreater(payload["tokens_est"], 3000)
+        self.assertIsNotNone(payload["warning"])
+
+        code, stdout, text_stderr = self.run_cli("--pkg", "internal/router", "--hops", "1")
+        self.assertEqual(code, 0)
+        header = stdout.splitlines()[0]
+        self.assertIn("compact list ~", header)
+        self.assertNotIn(f"~{payload['tokens_est']}t", header)
+        self.assertIn("NEIGHBORS (hops<=1, 1 nodes, ~3000 tokens):", stdout)
+        self.assertIn("WARNING:", text_stderr)
+
     def test_text_output_defaults_to_zero_hops(self) -> None:
         code, stdout, _ = self.run_cli("--file", "internal/router/reliability.go")
         self.assertEqual(code, 0)

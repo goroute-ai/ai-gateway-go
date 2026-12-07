@@ -408,6 +408,9 @@ description: Go rules for fixture.
 `)
 	writeFixtureFile(t, root, ".agents/skills/fixture-skill/references/note.md", "# Note\n\nSee [skill](../SKILL.md).\n")
 	writeFixtureFile(t, root, ".agents/skills/fixture-skill/scripts/run.sh", "#!/bin/sh\necho ok\n")
+	writeFixtureFile(t, root, ".agents/skills/fixture-skill/scripts/__pycache__/cached.pyc", "bytecode")
+	writeFixtureFile(t, root, ".agents/skills/fixture-skill/scripts/orphan.pyc", "bytecode")
+	writeFixtureFile(t, root, ".agents/skills/fixture-skill/.DS_Store", "finder")
 
 	if _, err := verifyAndGenerateDocsGraph(root, true); err != nil {
 		t.Fatalf("verify/generate: %v", err)
@@ -430,6 +433,16 @@ description: Go rules for fixture.
 	}
 	readFixtureFile(t, root, ".claude/skills/fixture-skill/references/note.md")
 	readFixtureFile(t, root, ".claude/skills/fixture-skill/scripts/run.sh")
+	for _, skipped := range []string{
+		".claude/skills/fixture-skill/scripts/__pycache__",
+		".claude/skills/fixture-skill/scripts/__pycache__/cached.pyc",
+		".claude/skills/fixture-skill/scripts/orphan.pyc",
+		".claude/skills/fixture-skill/.DS_Store",
+	} {
+		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(skipped))); !os.IsNotExist(err) {
+			t.Fatalf("expected %s not to be copied into Claude mirror, stat err=%v", skipped, err)
+		}
+	}
 }
 
 func readFixtureFile(t *testing.T, rootDir, relPath string) string {
