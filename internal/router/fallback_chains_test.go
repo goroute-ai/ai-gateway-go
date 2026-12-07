@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
@@ -188,6 +189,91 @@ func TestClassifyFailureCategory(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestClassifyFailureCategory_UnwrappedUpstreamJSONCodes(t *testing.T) {
+	t.Parallel()
+
+	t.Run("content_policy_violation JSON classifies as CategoryContentPolicy", func(t *testing.T) {
+		gwErr := domain.ClassifyUpstreamStatus(
+			domain.ProviderOpenAI,
+			http.StatusBadRequest,
+			`{"error":{"code":"content_policy_violation","message":"blocked by safety policy"}}`,
+			0,
+		)
+		if got := classifyFailureCategory(gwErr); got != CategoryContentPolicy {
+			t.Fatalf("classifyFailureCategory(%v) = %q, want %q", gwErr, got, CategoryContentPolicy)
+		}
+	})
+
+	t.Run("content_filter JSON classifies as CategoryContentPolicy", func(t *testing.T) {
+		gwErr := domain.ClassifyUpstreamStatus(
+			domain.ProviderOpenAI,
+			http.StatusBadRequest,
+			`{"error":{"code":"content_filter","message":"filtered"}}`,
+			0,
+		)
+		if got := classifyFailureCategory(gwErr); got != CategoryContentPolicy {
+			t.Fatalf("classifyFailureCategory(%v) = %q, want %q", gwErr, got, CategoryContentPolicy)
+		}
+	})
+
+	t.Run("context_length_exceeded JSON classifies as CategoryContextWindow", func(t *testing.T) {
+		gwErr := domain.ClassifyUpstreamStatus(
+			domain.ProviderOpenAI,
+			http.StatusBadRequest,
+			`{"error":{"code":"context_length_exceeded","message":"too long"}}`,
+			0,
+		)
+		if got := classifyFailureCategory(gwErr); got != CategoryContextWindow {
+			t.Fatalf("classifyFailureCategory(%v) = %q, want %q", gwErr, got, CategoryContextWindow)
+		}
+	})
+
+	t.Run("unsupported_parameter JSON classifies as CategoryUnsupportedParam when enabled", func(t *testing.T) {
+		gwErr := domain.ClassifyUpstreamStatus(
+			domain.ProviderOpenAI,
+			http.StatusBadRequest,
+			`{"error":{"code":"unsupported_parameter","message":"bad arg"}}`,
+			0,
+		)
+		if got := classifyFailureCategoryWithOptions(gwErr, true); got != CategoryUnsupportedParam {
+			t.Fatalf("classifyFailureCategoryWithOptions(%v, true) = %q, want %q", gwErr, got, CategoryUnsupportedParam)
+		}
+		if got := classifyFailureCategoryWithOptions(gwErr, false); got != CategoryNonRetryable {
+			t.Fatalf("classifyFailureCategoryWithOptions(%v, false) = %q, want %q", gwErr, got, CategoryNonRetryable)
+		}
+	})
+
+	t.Run("upstream spoofing guardrail_blocked cannot trigger local guardrail block", func(t *testing.T) {
+		for _, status := range []int{http.StatusBadRequest, http.StatusServiceUnavailable} {
+			gwErr := domain.ClassifyUpstreamStatus(
+				domain.ProviderOpenAI,
+				status,
+				`{"error":{"code":"guardrail_blocked","message":"nope"}}`,
+				0,
+			)
+			if gwErr.UpstreamCode != "guardrail_blocked" {
+				t.Fatalf("status %d: UpstreamCode = %q, want %q", status, gwErr.UpstreamCode, "guardrail_blocked")
+			}
+			codeLower := strings.ToLower(strings.TrimSpace(gwErr.Code))
+			errLower := strings.ToLower(gwErr.Error())
+			if isLocalGuardrailError(gwErr, true, codeLower, errLower) {
+				t.Fatalf("status %d: upstream spoofed guardrail_blocked was misclassified as local guardrail error", status)
+			}
+		}
+
+		// Retryable upstream status with spoofed guardrail_blocked still falls back as CategoryGeneral.
+		retryableSpoof := domain.ClassifyUpstreamStatus(
+			domain.ProviderOpenAI,
+			http.StatusServiceUnavailable,
+			`{"error":{"code":"guardrail_blocked","message":"nope"}}`,
+			0,
+		)
+		if got := classifyFailureCategory(retryableSpoof); got != CategoryGeneral {
+			t.Fatalf("classifyFailureCategory(503 spoofed guardrail_blocked) = %q, want %q", got, CategoryGeneral)
+		}
+	})
 }
 
 func TestBuildSpecializedFallbackChain_CategorySelectionAndFallback(t *testing.T) {

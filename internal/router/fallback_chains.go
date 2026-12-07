@@ -48,9 +48,11 @@ func classifyFailureCategoryWithOptions(err error, fallbackOnUnsupportedParams b
 	hasGW := errors.As(err, &gwErr) && gwErr != nil
 
 	var codeLower string
+	var upstreamCodeLower string
 	var msgLower string
 	if hasGW {
 		codeLower = strings.ToLower(strings.TrimSpace(gwErr.Code))
+		upstreamCodeLower = strings.ToLower(strings.TrimSpace(gwErr.UpstreamCode))
 		msgLower = strings.ToLower(gwErr.Message)
 	}
 	errLower := strings.ToLower(err.Error())
@@ -67,15 +69,15 @@ func classifyFailureCategoryWithOptions(err error, fallbackOnUnsupportedParams b
 	}
 
 	isRateLimit := hasGW && (gwErr.StatusCode == http.StatusTooManyRequests || gwErr.Type == domain.ErrorTypeRateLimit)
-	if !isRateLimit && isContextWindowError(gwErr, hasGW, codeLower, msgLower, errLower) {
+	if !isRateLimit && isContextWindowError(gwErr, hasGW, codeLower, upstreamCodeLower, msgLower, errLower) {
 		return CategoryContextWindow
 	}
 
-	if isUpstreamContentPolicyError(codeLower, msgLower, errLower) {
+	if isUpstreamContentPolicyError(codeLower, upstreamCodeLower, msgLower, errLower) {
 		return CategoryContentPolicy
 	}
 
-	if fallbackOnUnsupportedParams && hasGW && isUnsupportedParamError(gwErr, codeLower, msgLower, errLower) {
+	if fallbackOnUnsupportedParams && hasGW && isUnsupportedParamError(gwErr, codeLower, upstreamCodeLower, msgLower, errLower) {
 		return CategoryUnsupportedParam
 	}
 
@@ -86,7 +88,21 @@ func classifyFailureCategoryWithOptions(err error, fallbackOnUnsupportedParams b
 	return CategoryGeneral
 }
 
-func isUnsupportedParamError(gwErr *domain.GatewayError, codeLower, msgLower, errLower string) bool {
+var unsupportedParamMarkers = []string{
+	"unsupported_parameter",
+	"unsupported parameter",
+	"unsupported_value",
+	"unsupported value",
+	"unknown parameter",
+	"unrecognized request argument",
+	"extra inputs are not permitted",
+	"invalid_parameter",
+	"does not support",
+	"not supported by this model",
+	"not supported with this model",
+}
+
+func isUnsupportedParamError(gwErr *domain.GatewayError, codeLower, upstreamCodeLower, msgLower, errLower string) bool {
 	if gwErr == nil {
 		return false
 	}
@@ -96,23 +112,18 @@ func isUnsupportedParamError(gwErr *domain.GatewayError, codeLower, msgLower, er
 		gwErr.Type != domain.ErrorTypeInvalidRequest {
 		return false
 	}
-	combined := codeLower + " " + msgLower + " " + errLower
+	combined := codeLower + " " + upstreamCodeLower + " " + msgLower + " " + errLower
 	if strings.Contains(combined, "invalid json") ||
 		strings.Contains(combined, "unexpected end of json") ||
 		strings.Contains(combined, "cannot unmarshal") {
 		return false
 	}
-	return strings.Contains(combined, "unsupported_parameter") ||
-		strings.Contains(combined, "unsupported parameter") ||
-		strings.Contains(combined, "unsupported_value") ||
-		strings.Contains(combined, "unsupported value") ||
-		strings.Contains(combined, "unknown parameter") ||
-		strings.Contains(combined, "unrecognized request argument") ||
-		strings.Contains(combined, "extra inputs are not permitted") ||
-		strings.Contains(combined, "invalid_parameter") ||
-		strings.Contains(combined, "does not support") ||
-		strings.Contains(combined, "not supported by this model") ||
-		strings.Contains(combined, "not supported with this model")
+	for _, marker := range unsupportedParamMarkers {
+		if strings.Contains(combined, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 func isLocalGuardrailError(gwErr *domain.GatewayError, hasGW bool, codeLower, errLower string) bool {
@@ -131,8 +142,8 @@ func isLocalGuardrailError(gwErr *domain.GatewayError, hasGW bool, codeLower, er
 	return strings.Contains(errLower, "guardrail_blocked")
 }
 
-func isContextWindowError(gwErr *domain.GatewayError, hasGW bool, codeLower, msgLower, errLower string) bool {
-	if codeLower == "context_length_exceeded" {
+func isContextWindowError(gwErr *domain.GatewayError, hasGW bool, codeLower, upstreamCodeLower, msgLower, errLower string) bool {
+	if codeLower == "context_length_exceeded" || upstreamCodeLower == "context_length_exceeded" {
 		return true
 	}
 	if hasGW && gwErr.StatusCode != 0 &&
@@ -142,15 +153,15 @@ func isContextWindowError(gwErr *domain.GatewayError, hasGW bool, codeLower, msg
 		gwErr.Type != domain.ErrorTypeInvalidRequest {
 		return false
 	}
-	combined := codeLower + " " + msgLower + " " + errLower
+	combined := codeLower + " " + upstreamCodeLower + " " + msgLower + " " + errLower
 	return strings.Contains(combined, "context_length_exceeded") ||
 		strings.Contains(combined, "maximum context length") ||
 		strings.Contains(combined, "prompt is too long") ||
 		strings.Contains(combined, "token limit")
 }
 
-func isUpstreamContentPolicyError(codeLower, msgLower, errLower string) bool {
-	combined := codeLower + " " + msgLower + " " + errLower
+func isUpstreamContentPolicyError(codeLower, upstreamCodeLower, msgLower, errLower string) bool {
+	combined := codeLower + " " + upstreamCodeLower + " " + msgLower + " " + errLower
 	return strings.Contains(combined, "content_policy") ||
 		strings.Contains(combined, "content_filter") ||
 		strings.Contains(combined, "safety_blocked") ||

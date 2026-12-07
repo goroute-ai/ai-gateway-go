@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -39,6 +40,7 @@ type GatewayError struct {
 	StatusCode            int                      `json:"-"`
 	Type                  ErrorType                `json:"type"`
 	Code                  string                   `json:"code"`
+	UpstreamCode          string                   `json:"-"`
 	Message               string                   `json:"message"`
 	Param                 string                   `json:"param,omitempty"`
 	Provider              ProviderType             `json:"provider,omitempty"`
@@ -78,6 +80,7 @@ type upstreamErrorEnvelope struct {
 	Error     json.RawMessage `json:"error"`
 	Message   json.RawMessage `json:"message"`
 	Detail    json.RawMessage `json:"detail"`
+	Code      json.RawMessage `json:"code"`
 	RequestID json.RawMessage `json:"request_id"`
 }
 
@@ -92,76 +95,94 @@ func extractJSONString(raw json.RawMessage) string {
 	return strings.TrimSpace(s)
 }
 
-func extractEnvelopeMessage(env upstreamErrorEnvelope) string {
-	var msg string
+func extractEnvelope(env upstreamErrorEnvelope) (message, upstreamCode string) {
 	reqID := extractJSONString(env.RequestID)
 
 	if len(env.Error) > 0 {
 		var nested struct {
 			Message   json.RawMessage `json:"message"`
+			Code      json.RawMessage `json:"code"`
+			Status    json.RawMessage `json:"status"`
+			Type      json.RawMessage `json:"type"`
 			RequestID json.RawMessage `json:"request_id"`
 		}
 		if err := json.Unmarshal(env.Error, &nested); err == nil {
-			msg = extractJSONString(nested.Message)
+			message = extractJSONString(nested.Message)
+			upstreamCode = cmp.Or(
+				extractJSONString(nested.Code),
+				extractJSONString(nested.Status),
+				extractJSONString(nested.Type),
+			)
 			if reqID == "" {
 				reqID = extractJSONString(nested.RequestID)
 			}
 		}
 	}
-	if msg == "" {
-		msg = extractJSONString(env.Message)
+	if upstreamCode == "" {
+		upstreamCode = extractJSONString(env.Code)
 	}
-	if msg == "" {
-		msg = extractJSONString(env.Detail)
+	if message == "" {
+		message = cmp.Or(
+			extractJSONString(env.Message),
+			extractJSONString(env.Detail),
+		)
 	}
-	if msg == "" {
-		return ""
+	if message != "" && reqID != "" {
+		message = fmt.Sprintf("%s (upstream request_id=%s)", message, reqID)
 	}
-	if reqID != "" {
-		return fmt.Sprintf("%s (upstream request_id=%s)", msg, reqID)
-	}
-	return msg
+	return message, upstreamCode
 }
 
-// extractUpstreamErrorMessage unwraps common upstream provider JSON error
-// payloads (Anthropic, OpenAI/Groq/OpenRouter, Gemini object/array, and
-// generic message/detail objects) into a clean human-readable message. Plain
-// text, malformed JSON, and unrecognized JSON payloads fall back to the
-// trimmed raw body; blank input returns "".
-func extractUpstreamErrorMessage(body string) string {
+// extractUpstreamError unwraps common upstream provider JSON error payloads
+// (Anthropic, OpenAI/Groq/OpenRouter, Gemini object/array, and generic
+// message/detail objects) into a clean human-readable message and an optional
+// machine-readable upstream error code. Plain text, malformed JSON, and
+// unrecognized JSON payloads fall back to the trimmed raw body; blank input
+// returns "", "".
+func extractUpstreamError(body string) (message, upstreamCode string) {
 	trimmed := strings.TrimSpace(body)
 	if trimmed == "" {
-		return ""
+		return "", ""
 	}
 
 	switch trimmed[0] {
 	case '{':
 		var env upstreamErrorEnvelope
 		if err := json.Unmarshal([]byte(trimmed), &env); err == nil {
-			if msg := extractEnvelopeMessage(env); msg != "" {
-				return msg
+			msg, code := extractEnvelope(env)
+			if msg != "" {
+				return msg, code
 			}
+			return trimmed, code
 		}
 	case '[':
 		var envs []upstreamErrorEnvelope
 		if err := json.Unmarshal([]byte(trimmed), &envs); err == nil {
+			var fallbackCode string
 			for _, env := range envs {
-				if msg := extractEnvelopeMessage(env); msg != "" {
-					return msg
+				msg, code := extractEnvelope(env)
+				if msg != "" {
+					return msg, code
+				}
+				if fallbackCode == "" && code != "" {
+					fallbackCode = code
 				}
 			}
+			return trimmed, fallbackCode
 		}
 	}
 
-	return trimmed
+	return trimmed, ""
 }
 
 // ClassifyUpstreamStatus determines whether an upstream HTTP status code is retryable within the same group or requires fallback.
 func ClassifyUpstreamStatus(provider ProviderType, statusCode int, body string, retryAfterSec int) *GatewayError {
+	message, upstreamCode := extractUpstreamError(body)
 	gwErr := &GatewayError{
 		StatusCode:    statusCode,
 		Provider:      provider,
-		Message:       extractUpstreamErrorMessage(body),
+		UpstreamCode:  upstreamCode,
+		Message:       message,
 		RetryAfterSec: retryAfterSec,
 	}
 
