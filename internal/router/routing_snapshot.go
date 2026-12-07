@@ -82,7 +82,7 @@ func (s *routingSnapshot) syncRevision() {
 	rev := s.revisionFn()
 	for {
 		previous := s.lastRevision.Load()
-		if rev == previous {
+		if rev <= previous {
 			return
 		}
 		if s.lastRevision.CompareAndSwap(previous, rev) {
@@ -126,6 +126,7 @@ func fetchSnapshotEntry[T any](
 		return load()
 	}
 	generation := s.currentGeneration()
+	startRev := s.lastRevision.Load()
 	now := s.now()
 	mu.RLock()
 	entry, ok := (*cache)[key]
@@ -138,15 +139,20 @@ func fetchSnapshotEntry[T any](
 		var zero T
 		return zero, err
 	}
-	mu.Lock()
+	// Reconcile repository revision before acquiring mu.Lock() because
+	// syncRevision calls invalidate(), which acquires all four snapshot mutexes
+	// and would self-deadlock if invoked while holding mu.
 	if s.currentGeneration() == generation {
-		(*cache)[key] = snapshotEntry[T]{
-			value:      clone(val),
-			expiresAt:  now.Add(s.ttl),
-			generation: generation,
+		mu.Lock()
+		if s.generation.Load() == generation && (s.revisionFn == nil || s.revisionFn() == startRev) {
+			(*cache)[key] = snapshotEntry[T]{
+				value:      clone(val),
+				expiresAt:  now.Add(s.ttl),
+				generation: generation,
+			}
 		}
+		mu.Unlock()
 	}
-	mu.Unlock()
 	return clone(val), nil
 }
 
