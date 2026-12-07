@@ -2,8 +2,8 @@ apiVersion: v2
 name: goroute
 description: Production Helm chart for GoRoute AI Gateway
 type: application
-version: 0.5.0
-appVersion: "0.5.0"
+version: 0.5.1
+appVersion: "0.5.1"
 home: https://github.com/goroute-ai/ai-gateway-go
 icon: https://raw.githubusercontent.com/goroute-ai/ai-gateway-go/main/assets/logo-dark.png
 sources:
@@ -28,7 +28,7 @@ annotations:
       url: https://hub.docker.com/r/qaadir/ai-gateway
   artifacthub.io/images: |
     - name: ai-gateway
-      image: ghcr.io/goroute-ai/ai-gateway-go:0.5.0
+      image: ghcr.io/goroute-ai/ai-gateway-go:0.5.1
   artifacthub.io/changes: |
     - kind: changed
       description: Consolidated all 113 historical SQL migration files into a single reversible baseline (migrations/0001_initial_schema.{up,down}.sql) with fail-fast ErrLegacyPreConsolidationSchema cutover guard, removed the shadow MemoryRepository mirror from PostgresRepository, extracted domain services out of internal/server, enforced inward import boundaries, and removed demo mock servers and net/http/httptest from production pkg/gateway.

@@ -73,9 +73,9 @@ Historical pre-consolidation migrations were collapsed into one schema- and seed
 2. Call `POST /admin/v1/security/rotate-kek`: `RotateKEKsTransactionally` atomically re-wraps provider credentials, MCP static headers, A2A agents, guardrail secrets, and `virtual_keys.staged_key_dek` inside PostgreSQL and updates `kek_state`.
 3. Roll all pods onto the new primary `auth.master_encryption_key`, verify `gateway.vault.decrypt_failures == 0` and `gateway.vault.legacy_aad_fallback == 0`, then remove the retired key from `previous_master_encryption_keys`.
 
-## 4. Production Verification Checklist & `v0.5.0` SDK Note
+## 4. Production Verification Checklist & `v0.5.1` SDK Note
 
-- **Embedded Go SDK (`pkg/gateway`):** `WithDemoMocksIfEnvMissing()` and `ModelEntry.SimulateStatus` were removed in `v0.5.0` so production binaries never import `net/http/httptest`; point test `ModelEntry.APIBase` fields at test-only `httptest.NewServer` instances instead.
+- **Embedded Go SDK (`pkg/gateway`):** `WithDemoMocksIfEnvMissing()` and `ModelEntry.SimulateStatus` were removed in `v0.5.1` so production binaries never import `net/http/httptest`; point test `ModelEntry.APIBase` fields at test-only `httptest.NewServer` instances instead.
 - Confirm `ai-gateway -validate-config` passes (verified PG/Redis TLS, no `prompt_injection_action: "redact"`, explicit `auth_type: "none"` for unauthenticated MCP servers, scoped Helm `NetworkPolicy`).
 - Verify `GET /healthz`, `GET /readyz`, `GET /admin/v1/observability/metrics` (OTLP export health + outbox depths `0`), and `gateway.audit.siem.outbox.dead_letter == 0`.
 
