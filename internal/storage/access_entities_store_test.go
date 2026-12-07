@@ -10,7 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-func TestQuotaScopesRepositories_MemoryAndPostgresNilParity(t *testing.T) {
+func TestAccessEntitiesRepositories_MemoryAndPostgresNilParity(t *testing.T) {
 	ctx := context.Background()
 
 	runSuite := func(t *testing.T, name string, mem *MemoryRepository, euRepo EndUserRepository, tagRepo TagRepository, magRepo ModelAccessGroupRepository) {
@@ -133,7 +133,7 @@ func TestQuotaScopesRepositories_MemoryAndPostgresNilParity(t *testing.T) {
 			// 4. RecordSpendBatch attributes spend to end_users, tags, model_access_groups.
 			if err := mem.RecordSpendBatch(ctx, []domain.SpendEvent{
 				{
-					ID:                  "sp-quota-scope-1",
+					ID:                  "sp-access-entity-1",
 					RequestID:           "req-1",
 					OrgID:               "org_1",
 					VirtualKeyID:        "vk-1",
@@ -224,7 +224,7 @@ func TestQuotaScopesRepositories_MemoryAndPostgresNilParity(t *testing.T) {
 	})
 }
 
-func TestScanQuotaScopeEntities_ColumnAlignment(t *testing.T) {
+func TestScanAccessEntities_ColumnAlignment(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 
 	euRow := &fakeTeamScanner{

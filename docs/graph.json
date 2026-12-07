@@ -2346,7 +2346,7 @@
       "trigger": "glob",
       "globs": "docs/openapi/**, docs/specs/**, migrations/**, internal/storage/**, internal/ratelimit/**",
       "description": "OpenAPI 3.1 parity, 5-release MCP codegen, 0001_initial_schema baseline, Memory/Postgres parity, Redis Cluster Lua slots, and TLS.",
-      "bytes": 2775
+      "bytes": 2778
     },
     {
       "path": ".agents/rules/40-operator-web-ui.md",

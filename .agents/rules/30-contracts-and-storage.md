@@ -16,7 +16,7 @@ description: "OpenAPI 3.1 parity, 5-release MCP codegen, 0001_initial_schema bas
   - Zero explicit `BEGIN;`/`COMMIT;` wrappers in SQL files; use idempotent DDL (`IF NOT EXISTS` / `IF EXISTS`) where safe and `BIGINT` (`*_micros`) for monetary columns.
   - Preserve `users` uniqueness indexes (`idx_users_org_lower_email`, `idx_users_org_issuer_subject`, `idx_users_org_scim_external_id`) and pre-consolidation guard (`ErrLegacyPreConsolidationSchema`).
 - **Memory & Postgres Parity**:
-  - Keep `internal/storage/memory*.go` and `internal/storage/postgres*.go` (including `quota_scopes_*`) behaviorally identical across every `Repository` method.
+  - Keep `internal/storage/memory*.go` and `internal/storage/postgres*.go` (including `access_entities_*`) behaviorally identical across every `Repository` method.
   - Use parameterized SQL exclusively; check every result in `pgx.Batch` flushes.
 - **Redis Cluster Lua Slots & Outboxes**:
   - Keep all multi-key Redis Lua scripts (`internal/ratelimit/scripts/*.lua`) scoped to `{org:<orgID>}` hash slots.
