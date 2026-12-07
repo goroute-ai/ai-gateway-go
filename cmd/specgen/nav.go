@@ -204,7 +204,16 @@ func loadNavGraph(graphPath, requested string) (knowledgeGraph, error) {
 	if err != nil || info.IsDir() {
 		return knowledgeGraph{}, fmt.Errorf("graph file not found at '%s' (run 'make specgen' to generate docs/graph.json)", requested)
 	}
-	raw, err := os.ReadFile(graphPath) //nolint:gosec // local CLI tool reading user-specified graph path
+	absPath, err := filepath.Abs(graphPath)
+	if err != nil {
+		return knowledgeGraph{}, fmt.Errorf("failed to resolve knowledge graph '%s': %w", graphPath, err)
+	}
+	root, err := os.OpenRoot(filepath.Dir(absPath))
+	if err != nil {
+		return knowledgeGraph{}, fmt.Errorf("failed to read knowledge graph '%s': %w (run 'make specgen' to regenerate docs/graph.json)", graphPath, err)
+	}
+	defer func() { _ = root.Close() }()
+	raw, err := root.ReadFile(filepath.Base(absPath))
 	if err != nil {
 		return knowledgeGraph{}, fmt.Errorf("failed to read knowledge graph '%s': %w (run 'make specgen' to regenerate docs/graph.json)", graphPath, err)
 	}
