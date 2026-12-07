@@ -3,7 +3,7 @@ id: operations-config-runtime-reference
 title: Runtime Configuration Reference (router, finops, rate_limit, cache, protocols)
 kind: reference
 hub: operations
-summary: Authoritative YAML and environment reference for router, providers, rate_limit, finops, cache, guardrails, mcp, a2a, orchestrator, realtime, and batch sections.
+summary: Curated YAML and environment reference for router, providers, rate_limit, finops, cache, guardrails, mcp, a2a, orchestrator, realtime, and batch sections; see configs/config.example.yaml for the complete annotated template.
 code_paths:
   - configs/config.example.yaml
   - internal/config/types_router.go

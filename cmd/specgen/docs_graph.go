@@ -52,6 +52,7 @@ var linkCheckFixedFiles = []string{
 	"CLAUDE.md",
 	"CONTRIBUTING.md",
 	"SECURITY.md",
+	"CHANGELOG.md",
 	"web/AGENTS.md",
 	"migrations/AGENTS.md",
 	"pkg/gateway/AGENTS.md",
@@ -135,22 +136,35 @@ type skillFrontmatter struct {
 }
 
 type knowledgeGraph struct {
-	SchemaVersion string           `json:"schema_version"`
+	SchemaVersion int              `json:"schema_version"`
+	GeneratedBy   string           `json:"generated_by"`
 	Module        string           `json:"module"`
 	Stats         graphStats       `json:"stats"`
+	Hubs          []graphHub       `json:"hubs"`
 	Nodes         []graphNode      `json:"nodes"`
 	Rules         []graphRule      `json:"rules"`
 	Skills        []graphSkill     `json:"skills"`
 	GoPackages    []graphGoPackage `json:"go_packages"`
 }
 
+type graphHub struct {
+	ID       string   `json:"id"`
+	Path     string   `json:"path"`
+	Title    string   `json:"title"`
+	Summary  string   `json:"summary"`
+	Children []string `json:"children"`
+}
+
 type graphStats struct {
-	Hubs       int `json:"hubs"`
-	Nodes      int `json:"nodes"`
-	Rules      int `json:"rules"`
-	Skills     int `json:"skills"`
-	GoPackages int `json:"go_packages"`
-	ADRs       int `json:"adrs"`
+	Hubs              int `json:"hubs"`
+	Nodes             int `json:"nodes"`
+	Rules             int `json:"rules"`
+	Skills            int `json:"skills"`
+	GoPackages        int `json:"go_packages"`
+	ADRs              int `json:"adrs"`
+	OrphanNodes       int `json:"orphan_nodes"`
+	UncoveredPackages int `json:"uncovered_packages"`
+	BrokenLinks       int `json:"broken_links"`
 }
 
 type graphNode struct {
@@ -1138,17 +1152,37 @@ func buildKnowledgeGraph(
 		return cmp.Compare(a.Pkg, b.Pkg)
 	})
 
+	sortedHubs := slices.Clone(hubs)
+	slices.SortFunc(sortedHubs, func(a, b graphNode) int {
+		return cmp.Compare(a.ID, b.ID)
+	})
+	graphHubs := make([]graphHub, 0, len(sortedHubs))
+	for _, hub := range sortedHubs {
+		graphHubs = append(graphHubs, graphHub{
+			ID:       hub.ID,
+			Path:     hub.Path,
+			Title:    hub.Title,
+			Summary:  hub.Summary,
+			Children: sortUniqueSlice(hub.Children),
+		})
+	}
+
 	return knowledgeGraph{
-		SchemaVersion: "1.0",
+		SchemaVersion: 1,
+		GeneratedBy:   "cmd/specgen",
 		Module:        modulePath,
 		Stats: graphStats{
-			Hubs:       len(hubs),
-			Nodes:      len(leaves),
-			Rules:      len(sortedRules),
-			Skills:     len(sortedSkills),
-			GoPackages: len(sortedPkgs),
-			ADRs:       adrCount,
+			Hubs:              len(hubs),
+			Nodes:             len(leaves),
+			Rules:             len(sortedRules),
+			Skills:            len(sortedSkills),
+			GoPackages:        len(sortedPkgs),
+			ADRs:              adrCount,
+			OrphanNodes:       0,
+			UncoveredPackages: 0,
+			BrokenLinks:       0,
 		},
+		Hubs:       graphHubs,
 		Nodes:      allNodes,
 		Rules:      sortedRules,
 		Skills:     sortedSkills,

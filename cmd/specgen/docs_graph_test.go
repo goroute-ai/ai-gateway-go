@@ -376,6 +376,15 @@ func TestVerifyAndGenerateDocsGraph_DeterministicOutputs(t *testing.T) {
 	if err := json.Unmarshal(jsonFirst, &parsed); err != nil {
 		t.Fatalf("generated graph.json is invalid JSON: %v", err)
 	}
+	if parsed.SchemaVersion != 1 || parsed.GeneratedBy != "cmd/specgen" {
+		t.Fatalf("unexpected graph metadata: version=%d generated_by=%q", parsed.SchemaVersion, parsed.GeneratedBy)
+	}
+	if len(parsed.Hubs) != 1 {
+		t.Fatalf("expected 1 hub in generated graph.json, got %d", len(parsed.Hubs))
+	}
+	if parsed.Stats.OrphanNodes != 0 || parsed.Stats.UncoveredPackages != 0 || parsed.Stats.BrokenLinks != 0 {
+		t.Fatalf("expected zero truth stats, got %+v", parsed.Stats)
+	}
 	if parsed.Stats.GoPackages != 2 || len(parsed.GoPackages) != 2 {
 		t.Fatalf("expected 2 Go packages in generated graph.json, got %+v", parsed.Stats)
 	}

@@ -3,7 +3,7 @@ id: operations-config-core-reference
 title: Core Configuration Reference (server, auth, security, storage, redis, otel)
 kind: reference
 hub: operations
-summary: Authoritative YAML and environment variable reference for server, auth, security, storage, redis, logging, health, audit, and otel sections.
+summary: Curated YAML and environment variable reference for server, auth, security, storage, redis, logging, health, audit, and otel sections; see configs/config.example.yaml for the complete annotated template.
 code_paths:
   - configs/config.example.yaml
   - internal/config/types_server.go

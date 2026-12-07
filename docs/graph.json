@@ -1,5 +1,6 @@
 {
-  "schema_version": "1.0",
+  "schema_version": 1,
+  "generated_by": "cmd/specgen",
   "module": "github.com/goroute-ai/ai-gateway-go",
   "stats": {
     "hubs": 6,
@@ -7,8 +8,103 @@
     "rules": 6,
     "skills": 8,
     "go_packages": 55,
-    "adrs": 5
+    "adrs": 5,
+    "orphan_nodes": 0,
+    "uncovered_packages": 0,
+    "broken_links": 0
   },
+  "hubs": [
+    {
+      "id": "finops-and-storage",
+      "path": "docs/hubs/finops-and-storage.md",
+      "title": "FinOps Accounting, Quotas & Storage Engines",
+      "summary": "Exact 64-bit integer micro-dollar accounting, Redis Cluster Lua rate limits and rolling budgets, durable spend/SIEM/batch outboxes, consolidated PostgreSQL schema, and Redis keyspace.",
+      "children": [
+        "finops-microdollar-accounting",
+        "finops-postgres-schema",
+        "finops-rate-limits-and-quotas",
+        "finops-redis-keyspace",
+        "finops-siem-and-batch-outboxes",
+        "finops-spend-outbox"
+      ]
+    },
+    {
+      "id": "operations",
+      "path": "docs/hubs/operations.md",
+      "title": "Operations, Configuration, Telemetry & Verification",
+      "summary": "Quickstart, YAML/env config, pure OTLP/HTTP telemetry, Compose/Helm/K8s deployment, PostgreSQL tuning, testing tiers, chaos/DR verification, upgrading, and standards.",
+      "children": [
+        "operations-config-core-reference",
+        "operations-config-runtime-reference",
+        "operations-configuration-overview",
+        "operations-deployment-compose-k8s",
+        "operations-development-standards",
+        "operations-postgresql-tuning",
+        "operations-quickstart",
+        "operations-telemetry-otlp",
+        "operations-testing-tiers",
+        "operations-upgrading",
+        "operations-verification-chaos-dr"
+      ]
+    },
+    {
+      "id": "platform",
+      "path": "docs/hubs/platform.md",
+      "title": "Platform Architecture & Core Topology",
+      "summary": "Core system topology, 4-layer dependency hierarchy, data/control-plane lifecycles, 55-package codebase map, architecture status matrix, and unified error taxonomy.",
+      "children": [
+        "platform-architecture-status",
+        "platform-codebase-map",
+        "platform-error-taxonomy",
+        "platform-request-lifecycle",
+        "platform-system-topology"
+      ]
+    },
+    {
+      "id": "protocols-and-sdk",
+      "path": "docs/hubs/protocols-and-sdk.md",
+      "title": "HTTP APIs, Agentic Protocols, Go SDK & Operator UI",
+      "summary": "Unified OpenAPI HTTP surfaces, multi-release MCP Hub, A2A v1.0 durable agent protocol, autonomous tool orchestrator, embedded and remote Go SDKs, and embedded Operator Web UI.",
+      "children": [
+        "protocols-a2a-protocol",
+        "protocols-go-sdk-client",
+        "protocols-go-sdk-embedded",
+        "protocols-http-api-overview",
+        "protocols-mcp-hub",
+        "protocols-operator-web-ui",
+        "protocols-tool-orchestrator"
+      ]
+    },
+    {
+      "id": "routing-and-providers",
+      "path": "docs/hubs/routing-and-providers.md",
+      "title": "Routing, Load Balancing, Providers & Caching",
+      "summary": "Stage 0–5 intelligent routing, smart aliases, candidate filters, priority tiers, 7 LB strategies, reliability/fallbacks, 6 provider adapters, reasoning sanitization, and response caching.",
+      "children": [
+        "routing-filters-and-load-balancing",
+        "routing-prerouter-and-aliases",
+        "routing-providers-matrix",
+        "routing-reasoning-and-sanitization",
+        "routing-reliability-and-fallbacks",
+        "routing-response-caching"
+      ]
+    },
+    {
+      "id": "security-and-identity",
+      "path": "docs/hubs/security-and-identity.md",
+      "title": "Security, Identity, Cryptography & Guardrails",
+      "summary": "OIDC PKCE federation and sessions, 7-role RBAC and 19 access-control capabilities, tri-state allowlists and SCIM v2, upstream auth, Vault/KEK rotation, SSRF/redaction, and guardrails.",
+      "children": [
+        "security-allowlists-and-scim",
+        "security-guardrails",
+        "security-oidc-and-sessions",
+        "security-rbac-and-capabilities",
+        "security-ssrf-and-redaction",
+        "security-upstream-auth",
+        "security-vault-and-kek-rotation"
+      ]
+    }
+  ],
   "nodes": [
     {
       "id": "docs-root",
@@ -380,10 +476,10 @@
       "title": "Core Configuration Reference (server, auth, security, storage, redis, otel)",
       "kind": "reference",
       "hub": "operations",
-      "summary": "Authoritative YAML and environment variable reference for server, auth, security, storage, redis, logging, health, audit, and otel sections.",
-      "bytes": 5908,
+      "summary": "Curated YAML and environment variable reference for server, auth, security, storage, redis, logging, health, audit, and otel sections; see configs/config.example.yaml for the complete annotated template.",
+      "bytes": 5971,
       "lines": 97,
-      "tokens_est": 1477,
+      "tokens_est": 1493,
       "code_paths": [
         "configs/config.example.yaml",
         "internal/config/env.go",
@@ -430,10 +526,10 @@
       "title": "Runtime Configuration Reference (router, finops, rate_limit, cache, protocols)",
       "kind": "reference",
       "hub": "operations",
-      "summary": "Authoritative YAML and environment reference for router, providers, rate_limit, finops, cache, guardrails, mcp, a2a, orchestrator, realtime, and batch sections.",
-      "bytes": 6063,
+      "summary": "Curated YAML and environment reference for router, providers, rate_limit, finops, cache, guardrails, mcp, a2a, orchestrator, realtime, and batch sections; see configs/config.example.yaml for the complete annotated template.",
+      "bytes": 6126,
       "lines": 84,
-      "tokens_est": 1516,
+      "tokens_est": 1532,
       "code_paths": [
         "configs/config.example.yaml",
         "internal/config/types_finops.go",
@@ -751,9 +847,9 @@
       "kind": "guide",
       "hub": "operations",
       "summary": "Local and CI testing tiers covering formatting, Tier-A lint, specgen, UI budgets, gitleaks, -race unit/guardrail suites, strict PostgreSQL/Redis live E2E, and Playwright Chromium UI E2E.",
-      "bytes": 4424,
+      "bytes": 4454,
       "lines": 82,
-      "tokens_est": 1106,
+      "tokens_est": 1114,
       "code_paths": [
         ".github/workflows/ci.yml",
         "Makefile",
