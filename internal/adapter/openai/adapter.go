@@ -71,19 +71,6 @@ func resolveModel(dep *domain.Deployment, resolved, requested string) string {
 	return requested
 }
 
-// isReasoningModel reports whether model belongs to an OpenAI reasoning model family.
-func isReasoningModel(model string) bool {
-	m := strings.ToLower(strings.TrimSpace(model))
-	if strings.Contains(m, "-chat") {
-		return false
-	}
-	return strings.HasPrefix(m, "o1") ||
-		strings.HasPrefix(m, "o3") ||
-		strings.HasPrefix(m, "o4") ||
-		strings.HasPrefix(m, "gpt-5") ||
-		strings.HasPrefix(m, "gpt-6")
-}
-
 // hasGPT5MinorAtLeast reports whether m is a gpt-5.<minor> model with minor >= minMinor.
 func hasGPT5MinorAtLeast(m string, minMinor int) bool {
 	if !strings.HasPrefix(m, "gpt-5.") {
@@ -109,7 +96,10 @@ func hasGPT5MinorAtLeast(m string, minMinor int) bool {
 //   - o1-mini, o1-preview, gpt-5*-pro, gpt-5*-chat*, non-reasoning models: "" (omitted)
 func openAIDisabledReasoningEffort(model string) string {
 	m := strings.ToLower(strings.TrimSpace(model))
-	if !isReasoningModel(m) {
+	if idx := strings.LastIndex(m, "/"); idx >= 0 {
+		m = strings.TrimSpace(m[idx+1:])
+	}
+	if !domain.IsOpenAIReasoningModel(m) {
 		return ""
 	}
 	if strings.HasPrefix(m, "o1-mini") || strings.HasPrefix(m, "o1-preview") || strings.Contains(m, "-pro") {
@@ -143,7 +133,7 @@ func mapOpenAIReasoningEffort(model, effort string) string {
 }
 
 func toOpenAIRequest(model string, req *domain.CanonicalChatRequest, stream bool) providers.OpenAIChatCompletionRequest {
-	reasoning := isReasoningModel(model)
+	reasoning := domain.IsOpenAIReasoningModel(model)
 
 	msgs := make([]providers.OpenAIMessage, 0, len(req.Messages))
 	for _, m := range req.Messages {

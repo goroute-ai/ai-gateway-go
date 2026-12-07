@@ -99,28 +99,51 @@ func isOpenAIWireProvider(p domain.ProviderType) bool {
 	return p != domain.ProviderAnthropic && p != domain.ProviderGemini
 }
 
-func isReasoningSeriesModel(modelName string) bool {
-	base := strings.ToLower(strings.TrimSpace(modelName))
-	if idx := strings.LastIndex(base, "/"); idx >= 0 {
-		base = base[idx+1:]
+func stripReasoningSamplingParams(req *domain.CanonicalChatRequest, dropped *[]string) {
+	if req.Temperature != nil {
+		req.Temperature = nil
+		*dropped = append(*dropped, "temperature")
 	}
-	return strings.HasPrefix(base, "o1") || strings.HasPrefix(base, "o3") || strings.HasPrefix(base, "o4")
+	if req.TopP != nil {
+		req.TopP = nil
+		*dropped = append(*dropped, "top_p")
+	}
+}
+
+func finalizeDroppedParams(req domain.CanonicalChatRequest, dropped []string) (domain.CanonicalChatRequest, []string) {
+	if len(dropped) == 0 {
+		return req, nil
+	}
+	slices.Sort(dropped)
+	dropped = slices.Compact(dropped)
+	return req, dropped
 }
 
 // sanitizeRequestForDeployment returns a safe shallow clone of req adapted to dep's
-// declared capabilities and model/provider parameter constraints when dropEnabled is true.
+// declared capabilities and model/provider parameter constraints. Unsupported
+// capability parameters are stripped when dropEnabled is true; OpenAI reasoning
+// sampling parameters (temperature, top_p) are always stripped for OpenAI
+// deployments so X-Gateway-Dropped-Params matches OpenAI wire behavior.
 func sanitizeRequestForDeployment(req *domain.CanonicalChatRequest, dep *domain.Deployment, dropEnabled bool) (domain.CanonicalChatRequest, []string) {
 	if req == nil {
 		return domain.CanonicalChatRequest{}, nil
 	}
 	reqCopy := *req
-	if !dropEnabled || dep == nil || dep.GlobalModel == nil {
+	if dep == nil || dep.GlobalModel == nil {
 		return reqCopy, nil
 	}
 
 	gm := dep.GlobalModel
-	caps := gm.ResolveCapabilities()
 	var dropped []string
+
+	if domain.IsOpenAIReasoningModel(gm.ModelName) && (dropEnabled || gm.Provider == domain.ProviderOpenAI) {
+		stripReasoningSamplingParams(&reqCopy, &dropped)
+	}
+	if !dropEnabled {
+		return finalizeDroppedParams(reqCopy, dropped)
+	}
+
+	caps := gm.ResolveCapabilities()
 	extraCloned := false
 	stripExtra := func(k string) {
 		if len(reqCopy.ExtraParams) == 0 {
@@ -169,29 +192,13 @@ func sanitizeRequestForDeployment(req *domain.CanonicalChatRequest, dep *domain.
 		dropped = append(dropped, "max_tokens")
 	}
 
-	if isReasoningSeriesModel(gm.ModelName) {
-		if reqCopy.Temperature != nil {
-			reqCopy.Temperature = nil
-			dropped = append(dropped, "temperature")
-		}
-		if reqCopy.TopP != nil {
-			reqCopy.TopP = nil
-			dropped = append(dropped, "top_p")
-		}
-	}
-
 	if !isOpenAIWireProvider(gm.Provider) && len(reqCopy.ExtraParams) > 0 {
 		for _, k := range openAIOnlyExtraParams {
 			stripExtra(k)
 		}
 	}
 
-	if len(dropped) == 0 {
-		return reqCopy, nil
-	}
-	slices.Sort(dropped)
-	dropped = slices.Compact(dropped)
-	return reqCopy, dropped
+	return finalizeDroppedParams(reqCopy, dropped)
 }
 
 func formatRedactedFallbackError(groupAlias, depID string, err error) string {
