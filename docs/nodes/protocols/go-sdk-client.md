@@ -13,6 +13,7 @@ code_paths:
   - pkg/gateway/client/types.go
 tests:
   - pkg/gateway/client/client_test.go
+  - pkg/gateway/client/example_test.go
   - pkg/gateway/client_security_test.go
 depends_on:
   - protocols-http-api-overview

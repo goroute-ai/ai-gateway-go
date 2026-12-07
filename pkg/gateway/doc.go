@@ -18,6 +18,16 @@
 //   - Model Context Protocol (MCP 2024-11-05 through 2026-07-28 spec-generated releases) tool invocation, schema validation, and toolset execution.
 //   - Linux Foundation Agent-to-Agent (A2A v1.0) task dispatch, timeline streaming, and emergency kill-switch controls via pure public A2A types.
 //
+// Concurrency, Lifecycle, Accounting & Allowlist Semantics:
+//   - Client is safe for concurrent use by multiple goroutines. Callers starting an embedded
+//     gateway via New (without WithRemote) must call Close or CloseContext to shut down the
+//     embedded HTTP listener, background workers, and storage pools; Close is a no-op for remote
+//     clients and borrowed copies created via WithKey or WithAdminKey.
+//   - All monetary budget, spend, and cost fields use exact 64-bit integer micro-dollars
+//     ($1.00 = 1,000,000 µ$).
+//   - Tenant, team, virtual-key, and end-user allowlist slices use tri-state semantics:
+//     nil inherits parent scope, whereas an empty non-nil slice ([]string{}) denies all.
+//
 // Basic In-Process Embedded Example:
 //
 //	package main

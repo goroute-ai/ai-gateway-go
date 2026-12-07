@@ -50,6 +50,10 @@ func newDefaultHTTPClient() *http.Client {
 }
 
 // Client is a thin, remote-only Go client for GoRoute AI Gateway HTTP, SSE, and WebSocket APIs.
+// Client is safe for concurrent use by multiple goroutines and owns no background goroutines,
+// so no Close method is required on Client itself. Callers must still close streaming readers
+// returned by OpenFileContent and RealtimeSession instances returned by ConnectRealtime or
+// ConnectRealtimeWithHints.
 type Client struct {
 	baseURL          string
 	apiKey           string
@@ -670,6 +674,7 @@ func (c *Client) UploadFileStream(ctx context.Context, filename, purpose string,
 }
 
 // OpenFileContent returns a streaming reader for a stored file via `GET /v1/files/{id}/content`.
+// The caller must close the returned io.ReadCloser to release the underlying HTTP connection.
 func (c *Client) OpenFileContent(ctx context.Context, fileID string) (io.ReadCloser, error) {
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/v1/files/"+url.PathEscape(fileID)+"/content", nil)
 	if err != nil {

@@ -54,7 +54,7 @@ type ModelEntry struct {
 	Region                 string           // Optional: deployment region (e.g. "us-east-1", "eu-west-1")
 	Priority               int              // Optional: priority tier (0 is highest priority; higher values are lower priority tiers)
 	Tags                   []string         // Optional: deployment tags for tag-based request filtering
-	MaxBudgetMicros        int64            // Optional: per-deployment spend budget cap in micro-dollars (1 USD = 1,000,000 micros)
+	MaxBudgetMicros        int64            // Optional: per-deployment spend budget cap in exact integer micro-dollars ($1.00 = 1,000,000 µ$)
 	BudgetResetPeriod      string           // Optional: budget reset period ("hourly", "daily", "weekly", "monthly")
 	Weight                 int
 	RPM                    int
@@ -67,6 +67,10 @@ type ModelEntry struct {
 
 // Client provides a unified developer SDK for interacting with the Enterprise AI Gateway
 // (either embedded in-process or connected to a remote gateway server).
+// Client is safe for concurrent use by multiple goroutines. Embedded clients created via New
+// (without WithRemote) own an HTTP server, background workers, and optional storage pools
+// that callers must release by calling Close or CloseContext; Close is a no-op for remote
+// clients and borrowed copies created via WithKey or WithAdminKey.
 type Client struct {
 	remote           *client.Client
 	baseURL          string
@@ -280,6 +284,9 @@ func WithGuardrailScanner(name string, scanner GuardrailScanner, opts ...Guardra
 //   - If `WithRemote(url, key)` is provided, it connects to that remote gateway.
 //   - Otherwise, it starts an embedded in-memory Gateway auto-configured from `WithModelList(...)`,
 //     `WithConfigFile(...)`, and/or standard environment variables (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `OLLAMA_HOST`/`OLLAMA_API_KEY`, `GEMINI_API_KEY`, `GOOGLE_API_KEY`).
+//
+// Callers running in embedded mode should defer client.Close() (or CloseContext) to stop
+// background workers and release database/Redis pools cleanly.
 func New(opts ...Option) (*Client, error) {
 	cc := &clientConfig{
 		httpClient: defaultSDKHTTPClient,

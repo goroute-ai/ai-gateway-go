@@ -33,6 +33,10 @@ linters:
     - asciicheck
     - nolintlint
     - depguard
+    - revive
+    - godot
+    - misspell
+    - dupword
 
   exclusions:
     generated: lax
@@ -54,6 +58,14 @@ linters:
           - noctx
           - errcheck
           - bodyclose
+      # Keep revive doc-comment checks strict on exported APIs while allowing test helpers.
+      - path: _test\.go
+        linters:
+          - revive
+      - path: internal/storage/(memory|postgres).*\.go
+        linters:
+          - revive
+        text: "exported method .* should have comment"
 
   settings:
     depguard:
@@ -127,6 +139,23 @@ linters:
     nolintlint:
       require-explanation: true
       require-specific: true
+    revive:
+      rules:
+        - name: exported
+        - name: var-naming
+        - name: context-as-argument
+        - name: error-return
+        - name: error-strings
+        - name: error-naming
+        - name: if-return
+        - name: increment-decrement
+        - name: range
+        - name: receiver-naming
+        - name: superfluous-else
+        - name: time-naming
+        - name: unexported-return
+        - name: unreachable-code
+        - name: unused-parameter
 
 formatters:
   enable:

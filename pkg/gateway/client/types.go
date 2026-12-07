@@ -154,6 +154,7 @@ type ChatRequest struct {
 }
 
 // VirtualKeyRequest specifies parameters for issuing a new Gateway Virtual API Key.
+// MaxBudgetMicros is denominated in exact integer micro-dollars ($1.00 = 1,000,000 µ$).
 // Allowlist slices use tri-state semantics: nil inherits parent scope, []string{} denies all.
 type VirtualKeyRequest struct {
 	Name                  string            `json:"name"`
@@ -180,6 +181,7 @@ type VirtualKeyRequest struct {
 }
 
 // VirtualKeyInfo holds information about an issued virtual API key.
+// MaxBudgetMicros is denominated in exact integer micro-dollars ($1.00 = 1,000,000 µ$).
 type VirtualKeyInfo struct {
 	ID                 string   `json:"id"`
 	Key                string   `json:"key,omitempty"` // Raw token (RawKey), only visible upon creation
@@ -347,6 +349,7 @@ type ImageResponse struct {
 }
 
 // TeamConfig represents an organization team returned by `/admin/v1/teams`.
+// Budget and spend fields use exact integer micro-dollars ($1.00 = 1,000,000 µ$).
 type TeamConfig struct {
 	ID                    string     `json:"id"`
 	OrgID                 string     `json:"org_id"`
@@ -370,6 +373,9 @@ type TeamConfig struct {
 }
 
 // TeamUpdateRequest specifies partial updates for `PUT /admin/v1/teams/{teamID}`.
+// MaxBudgetMicros uses exact integer micro-dollars ($1.00 = 1,000,000 µ$).
+// Allowlist pointer fields use tri-state semantics: nil leaves the existing allowlist unchanged,
+// a pointer to a nil slice inherits parent scope, and a pointer to an empty non-nil slice (&[]string{}) denies all.
 type TeamUpdateRequest struct {
 	OrgID                 *string   `json:"org_id,omitempty"`
 	Name                  *string   `json:"name,omitempty"`
@@ -388,6 +394,7 @@ type TeamUpdateRequest struct {
 }
 
 // UserConfig represents a gateway user returned by `/admin/v1/users`.
+// Budget and spend fields use exact integer micro-dollars ($1.00 = 1,000,000 µ$).
 type UserConfig struct {
 	ID                    string     `json:"id"`
 	OrgID                 string     `json:"org_id"`
@@ -409,6 +416,7 @@ type UserConfig struct {
 }
 
 // UserUpdateRequest specifies partial updates for `PUT /admin/v1/users/{userID}`.
+// MaxBudgetMicros uses exact integer micro-dollars ($1.00 = 1,000,000 µ$).
 type UserUpdateRequest struct {
 	OrgID                 *string `json:"org_id,omitempty"`
 	TeamID                *string `json:"team_id,omitempty"`
@@ -425,6 +433,7 @@ type UserUpdateRequest struct {
 }
 
 // VirtualKeyConfig represents a virtual API key returned by `/admin/v1/keys/{keyID}`.
+// Budget and spend fields use exact integer micro-dollars ($1.00 = 1,000,000 µ$).
 type VirtualKeyConfig struct {
 	ID                    string            `json:"id"`
 	KeyPrefix             string            `json:"key_prefix"`
@@ -456,6 +465,9 @@ type VirtualKeyConfig struct {
 }
 
 // VirtualKeyUpdateRequest specifies partial updates for `PUT /admin/v1/keys/{keyID}`.
+// MaxBudgetMicros uses exact integer micro-dollars ($1.00 = 1,000,000 µ$).
+// Allowlist pointer fields use tri-state semantics: nil leaves the existing allowlist unchanged,
+// a pointer to a nil slice inherits parent scope, and a pointer to an empty non-nil slice (&[]string{}) denies all.
 type VirtualKeyUpdateRequest struct {
 	OrgID                 *string            `json:"org_id,omitempty"`
 	Name                  *string            `json:"name,omitempty"`
@@ -649,6 +661,7 @@ type AudioTranscriptionResult struct {
 }
 
 // SpendSummaryResponse holds the FinOps summary returned by `GET /admin/v1/spend/summary`.
+// TotalCostMicros and all SpendBy* map values are exact integer micro-dollars ($1.00 = 1,000,000 µ$).
 type SpendSummaryResponse struct {
 	TotalRequests     int64            `json:"total_requests"`
 	TotalTokens       int64            `json:"total_tokens"`
@@ -704,6 +717,7 @@ type ModelGroupUpdateRequest struct {
 }
 
 // DeploymentConfig represents a physical model deployment returned by `/admin/v1/deployments`.
+// MaxBudgetMicros uses exact integer micro-dollars ($1.00 = 1,000,000 µ$).
 type DeploymentConfig struct {
 	ID                  string    `json:"id"`
 	ModelGroupID        string    `json:"model_group_id"`
@@ -728,6 +742,7 @@ type DeploymentConfig struct {
 }
 
 // DeploymentPatchRequest specifies partial mutable updates for `PATCH /admin/v1/deployments/{depID}`.
+// MaxBudgetMicros uses exact integer micro-dollars ($1.00 = 1,000,000 µ$).
 type DeploymentPatchRequest struct {
 	DeploymentName      *string   `json:"deployment_name,omitempty"`
 	Region              *string   `json:"region,omitempty"`
@@ -746,6 +761,7 @@ type DeploymentPatchRequest struct {
 }
 
 // OrganizationCreateRequest configures a new organization created via `POST /admin/v1/organizations`.
+// All *BudgetMicros fields use exact integer micro-dollars ($1.00 = 1,000,000 µ$).
 type OrganizationCreateRequest struct {
 	Name                        string            `json:"name"`
 	Slug                        string            `json:"slug"`
@@ -767,6 +783,7 @@ type OrganizationCreateRequest struct {
 }
 
 // OrganizationConfig represents a gateway organization returned by `/admin/v1/organizations`.
+// All *BudgetMicros and SpentMicros fields use exact integer micro-dollars ($1.00 = 1,000,000 µ$).
 type OrganizationConfig struct {
 	ID                          string            `json:"id"`
 	Name                        string            `json:"name"`
@@ -794,6 +811,7 @@ type OrganizationConfig struct {
 }
 
 // OrganizationUpdateRequest specifies partial updates for `PUT /admin/v1/organizations/{orgID}`.
+// All *Budget*Micros fields use exact integer micro-dollars ($1.00 = 1,000,000 µ$).
 type OrganizationUpdateRequest struct {
 	Name                        *string             `json:"name,omitempty"`
 	MaxBudgetMicros             *int64              `json:"max_budget_micros,omitempty"`
@@ -819,6 +837,7 @@ type OrganizationUpdateRequest struct {
 }
 
 // TeamCreateRequest configures a new organization team created via `POST /admin/v1/teams`.
+// Budget fields use exact integer micro-dollars ($1.00 = 1,000,000 µ$).
 // Allowlist slices use tri-state semantics: nil inherits parent scope, []string{} denies all.
 type TeamCreateRequest struct {
 	OrgID                    string   `json:"org_id,omitempty"`
@@ -839,6 +858,7 @@ type TeamCreateRequest struct {
 }
 
 // UserCreateRequest configures a new gateway user created via `POST /admin/v1/users`.
+// Budget fields use exact integer micro-dollars ($1.00 = 1,000,000 µ$).
 type UserCreateRequest struct {
 	OrgID                 string `json:"org_id,omitempty"`
 	TeamID                string `json:"team_id,omitempty"`
@@ -855,6 +875,7 @@ type UserCreateRequest struct {
 }
 
 // QuotaPolicyRequest configures a durable quota policy upserted via `PUT /admin/v1/quotas`.
+// All *Budget*Micros fields use exact integer micro-dollars ($1.00 = 1,000,000 µ$).
 type QuotaPolicyRequest struct {
 	ID                        string     `json:"id,omitempty"`
 	OrgID                     string     `json:"org_id,omitempty"`
@@ -878,6 +899,7 @@ type QuotaPolicyRequest struct {
 }
 
 // QuotaPolicyConfig represents a persisted quota policy returned by `/admin/v1/quotas`.
+// Budget and spend fields use exact integer micro-dollars ($1.00 = 1,000,000 µ$).
 type QuotaPolicyConfig struct {
 	ID                string     `json:"id"`
 	OrgID             string     `json:"org_id"`
@@ -954,6 +976,8 @@ type OrgGuardrailPolicyConfig struct {
 }
 
 // EndUserUpsertRequest configures an end user budget and rate-limit record via `PUT /admin/v1/end-users`.
+// MaxBudgetMicros uses exact integer micro-dollars ($1.00 = 1,000,000 µ$).
+// AllowedModels uses tri-state semantics: nil inherits parent scope, []string{} denies all.
 type EndUserUpsertRequest struct {
 	ID                string            `json:"id,omitempty"`
 	OrgID             string            `json:"org_id,omitempty"`
@@ -975,6 +999,7 @@ type EndUserUpsertRequest struct {
 }
 
 // EndUserConfig represents an end user record returned by `/admin/v1/end-users`.
+// Budget and spend fields use exact integer micro-dollars ($1.00 = 1,000,000 µ$).
 type EndUserConfig struct {
 	ID                string            `json:"id"`
 	OrgID             string            `json:"org_id"`

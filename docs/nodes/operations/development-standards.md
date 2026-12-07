@@ -54,7 +54,7 @@ Contributors and coding agents writing Go, SQL, TypeScript, or documentation in 
 
 - **Errors:** Wrap with `%w`, inspect with `errors.Is`/`errors.As`, and keep error strings lowercase without trailing punctuation.
 - **Two-Tier Linting:**
-  - **Tier-A (`make lint-tier-a`, `.golangci.tier-a.yml`):** Zero-baseline across `./...` (`govet`, `staticcheck`, `unused`, `errcheck`, `errorlint`, `noctx`, `nilerr`, `sqlclosecheck`, `rowserrcheck`, `bodyclose`, `unconvert`, `predeclared`, `errname`, `copyloopvar`, `durationcheck`, `reassign`, `ineffassign`, `bidichk`, `asciicheck`, `nolintlint`, `depguard`).
+  - **Tier-A (`make lint-tier-a`, `.golangci.tier-a.yml`):** Zero-baseline across `./...` (`govet`, `staticcheck`, `unused`, `errcheck`, `errorlint`, `noctx`, `nilerr`, `sqlclosecheck`, `rowserrcheck`, `bodyclose`, `unconvert`, `predeclared`, `errname`, `copyloopvar`, `durationcheck`, `reassign`, `ineffassign`, `bidichk`, `asciicheck`, `nolintlint`, `depguard`, `revive`, `godot`, `misspell`, `dupword`).
   - **Style/Complexity (`make lint`, `.golangci.yml`):** Enforced on changed code (`gocyclo <= 18`, `nestif <= 6`, `funlen <= 140` lines / `<= 90` statements, `dupl` threshold `120`).
 - **PR Readiness:** Follow Conventional Commits (`feat(scope): ...`, `fix(scope): ...`, `docs(graph): ...`), pass `gofmt`, `make lint-tier-a`, `make specgen`, `CGO_ENABLED=0 go build`, `go test -race`, and `make security-scan` (`gitleaks`), and keep commits free of real or realistic credentials.
 

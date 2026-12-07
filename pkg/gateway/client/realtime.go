@@ -14,6 +14,7 @@ import (
 )
 
 // RealtimeSession wraps a live `/v1/realtime` WebSocket connection.
+// Callers must call Close when finished to terminate the WebSocket connection and release resources.
 type RealtimeSession struct {
 	conn *websocket.Conn
 }

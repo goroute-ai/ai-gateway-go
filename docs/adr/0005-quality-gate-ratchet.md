@@ -1,7 +1,7 @@
 # ADR-0005: Two-Tier Quality Gate Ratchet, Complexity Budgets & Handwritten Coverage
 
 - **Status:** Accepted
-- **Date:** 2026-12-06
+- **Date:** 2026-12-07
 - **Deciders:** GoRoute AI Gateway Engineering
 
 ## Context
@@ -11,7 +11,8 @@ Previously, `.golangci.yml` ran only outside CI or with a large legacy issue cou
 ## Decision
 
 1. **Two-Tier `golangci-lint` Configuration:**
-   - **Tier-A Zero-Baseline Gate (`.golangci.tier-a.yml`, `make lint-tier-a`):** Runs in CI across the entire repository with `max-issues-per-linter: 0` and `max-same-issues: 0`, enforcing correctness, resource-safety, security, and boundary linters (`govet`, `staticcheck`, `unused`, `errcheck`, `errorlint`, `noctx`, `nilerr`, `sqlclosecheck`, `rowserrcheck`, `bodyclose`, `unconvert`, `predeclared`, `errname`, `copyloopvar`, `durationcheck`, `reassign`, `ineffassign`, `bidichk`, `asciicheck`, `nolintlint`, `depguard`).
+   - **Tier-A Zero-Baseline Gate (`.golangci.tier-a.yml`, `make lint-tier-a`):** Runs in CI across the entire repository with `max-issues-per-linter: 0` and `max-same-issues: 0`, enforcing correctness, resource-safety, security, documentation/style, and boundary linters (`govet`, `staticcheck`, `unused`, `errcheck`, `errorlint`, `noctx`, `nilerr`, `sqlclosecheck`, `rowserrcheck`, `bodyclose`, `unconvert`, `predeclared`, `errname`, `copyloopvar`, `durationcheck`, `reassign`, `ineffassign`, `bidichk`, `asciicheck`, `nolintlint`, `depguard`, `revive`, `godot`, `misspell`, `dupword`).
+   - **Ratchet Milestone (2026-12-07):** `revive`, `godot`, `misspell`, and `dupword` reached `0` issues repository-wide and have been permanently promoted from the diff-only style gate into Tier-A (`make lint-tier-a`).
    - **Full Style/Complexity Gate (`.golangci.yml`):** Enforced on all new/modified code via `--new-from-rev` and local `make lint`.
 2. **AST Cyclomatic Complexity Ratchet (`tests/guardrails/complexity_budget_test.go`):**
    - All newly extracted application service packages (`internal/files`, `internal/batches`, `internal/admission`, `internal/scim`, `internal/bootstrap`, `internal/audit`, `internal/controlplane`) are capped at `gocyclo <= 18`.

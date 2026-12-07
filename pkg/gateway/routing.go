@@ -51,6 +51,8 @@ type PreRouterFunc func(ctx context.Context, orgID string, req ChatRequest) (tar
 
 // RouterOptions configures embedded router defaults for pre-routing, fallbacks,
 // mid-stream continuation, hedged requests, and session affinity.
+// ProviderBudgets maps provider names to spend caps in exact integer micro-dollars
+// ($1.00 = 1,000,000 µ$).
 type RouterOptions struct {
 	PreRouterMode                  string
 	DefaultFastAlias               string

@@ -21,7 +21,7 @@ type (
 	ChatChoice = client.ChatChoice
 	// ChatResponse represents an OpenAI-compatible chat completion response.
 	ChatResponse = client.ChatResponse
-	// ChatResult wraps a chat completion response with unpacked gateway telemetry headers.
+	// ChatResult wraps a chat completion response with unpacked gateway telemetry headers (CostMicros in µ$).
 	ChatResult = client.ChatResult
 	// MCPRPCError represents an error object inside an MCP JSON-RPC 2.0 response.
 	MCPRPCError = client.MCPRPCError
@@ -37,7 +37,7 @@ type (
 	RoutingHints = client.RoutingHints
 	// ChatRequest specifies input parameters for a multi-turn or customized chat completion.
 	ChatRequest = client.ChatRequest
-	// VirtualKeyRequest specifies parameters for issuing a new Gateway Virtual API Key.
+	// VirtualKeyRequest specifies parameters for issuing a new Gateway Virtual API Key (budgets in µ$; allowlists use tri-state nil=inherit vs []=deny-all).
 	VirtualKeyRequest = client.VirtualKeyRequest
 	// VirtualKeyInfo represents a newly issued virtual key including its one-time raw secret.
 	VirtualKeyInfo = client.VirtualKeyInfo
@@ -75,7 +75,7 @@ type (
 	ImageResponse = client.ImageResponse
 	// TeamConfig describes a team returned by `/admin/v1/teams`.
 	TeamConfig = client.TeamConfig
-	// TeamUpdateRequest specifies mutable fields for updating a team.
+	// TeamUpdateRequest specifies mutable fields for updating a team (budgets in µ$; allowlists use tri-state pointer semantics).
 	TeamUpdateRequest = client.TeamUpdateRequest
 	// UserConfig describes a user returned by `/admin/v1/users`.
 	UserConfig = client.UserConfig
@@ -83,7 +83,7 @@ type (
 	UserUpdateRequest = client.UserUpdateRequest
 	// VirtualKeyConfig describes a virtual key returned by `/admin/v1/keys`.
 	VirtualKeyConfig = client.VirtualKeyConfig
-	// VirtualKeyUpdateRequest specifies mutable fields for updating a virtual key.
+	// VirtualKeyUpdateRequest specifies mutable fields for updating a virtual key (budgets in µ$; allowlists use tri-state pointer semantics).
 	VirtualKeyUpdateRequest = client.VirtualKeyUpdateRequest
 	// VirtualKeyRotateResponse describes the response from rotating a virtual key.
 	VirtualKeyRotateResponse = client.VirtualKeyRotateResponse
@@ -123,7 +123,7 @@ type (
 	AudioTranscriptionRequest = client.AudioTranscriptionRequest
 	// AudioTranscriptionResult describes the decoded response from `/v1/audio/transcriptions` or `/translations`.
 	AudioTranscriptionResult = client.AudioTranscriptionResult
-	// SpendSummaryResponse describes the response from `/admin/v1/spend/summary`.
+	// SpendSummaryResponse describes the response from `/admin/v1/spend/summary` (spend totals in exact integer µ$).
 	SpendSummaryResponse = client.SpendSummaryResponse
 	// ModelGroupConfig describes a gateway model group.
 	ModelGroupConfig = client.ModelGroupConfig
@@ -139,7 +139,7 @@ type (
 	OrganizationConfig = client.OrganizationConfig
 	// OrganizationUpdateRequest specifies mutable fields for updating an organization.
 	OrganizationUpdateRequest = client.OrganizationUpdateRequest
-	// TeamCreateRequest specifies parameters for creating a team.
+	// TeamCreateRequest specifies parameters for creating a team (budgets in µ$; allowlists use tri-state nil=inherit vs []=deny-all).
 	TeamCreateRequest = client.TeamCreateRequest
 	// UserCreateRequest specifies parameters for creating a user.
 	UserCreateRequest = client.UserCreateRequest
@@ -153,7 +153,7 @@ type (
 	OrgGuardrailPolicyRequest = client.OrgGuardrailPolicyRequest
 	// OrgGuardrailPolicyConfig describes an org guardrail policy.
 	OrgGuardrailPolicyConfig = client.OrgGuardrailPolicyConfig
-	// EndUserUpsertRequest specifies parameters for upserting an end user.
+	// EndUserUpsertRequest specifies parameters for upserting an end user (budgets in µ$; AllowedModels uses tri-state nil=inherit vs []=deny-all).
 	EndUserUpsertRequest = client.EndUserUpsertRequest
 	// EndUserConfig describes an end user returned by `/admin/v1/end-users`.
 	EndUserConfig = client.EndUserConfig

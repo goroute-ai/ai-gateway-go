@@ -572,9 +572,9 @@
       "kind": "standard",
       "hub": "operations",
       "summary": "Go naming conventions, timeless comment rules, structured slog/ContextHandler logging, error wrapping, two-tier golangci-lint gates, and Conventional Commit PR standards.",
-      "bytes": 4727,
+      "bytes": 4769,
       "lines": 64,
-      "tokens_est": 1182,
+      "tokens_est": 1193,
       "code_paths": [
         ".gitleaks.toml",
         ".golangci.tier-a.yml",
@@ -902,9 +902,9 @@
       "kind": "standard",
       "hub": "platform",
       "summary": "Enforced architectural invariants, automated CI verification gates, and authoritative links to ADR-0001 through ADR-0005.",
-      "bytes": 5414,
+      "bytes": 5475,
       "lines": 63,
-      "tokens_est": 1354,
+      "tokens_est": 1369,
       "code_paths": [
         ".golangci.tier-a.yml",
         "cmd/specgen/docs_graph.go",
@@ -1215,9 +1215,9 @@
       "kind": "guide",
       "hub": "protocols-and-sdk",
       "summary": "Zero-internal-dependency remote HTTP/SSE/WebSocket Go client with bounded response reading, least-privilege key scoping (WithKey), Responses, Tokenize, MCP, Files, and Realtime APIs.",
-      "bytes": 3264,
-      "lines": 64,
-      "tokens_est": 816,
+      "bytes": 3303,
+      "lines": 65,
+      "tokens_est": 826,
       "code_paths": [
         "pkg/gateway/client/client.go",
         "pkg/gateway/client/doc.go",
@@ -1228,6 +1228,7 @@
       ],
       "tests": [
         "pkg/gateway/client/client_test.go",
+        "pkg/gateway/client/example_test.go",
         "pkg/gateway/client_security_test.go"
       ],
       "depends_on": [

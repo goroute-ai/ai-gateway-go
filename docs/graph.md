@@ -51,7 +51,7 @@ flowchart TB
 | `operations-config-runtime-reference` | `reference` | `operations` | [docs/nodes/operations/config-runtime-reference.md](./nodes/operations/config-runtime-reference.md) | 6089 | 84 | 1523 |
 | `operations-configuration-overview` | `guide` | `operations` | [docs/nodes/operations/configuration-overview.md](./nodes/operations/configuration-overview.md) | 4487 | 73 | 1122 |
 | `operations-deployment-compose-k8s` | `operation` | `operations` | [docs/nodes/operations/deployment-compose-k8s.md](./nodes/operations/deployment-compose-k8s.md) | 4558 | 63 | 1140 |
-| `operations-development-standards` | `standard` | `operations` | [docs/nodes/operations/development-standards.md](./nodes/operations/development-standards.md) | 4727 | 64 | 1182 |
+| `operations-development-standards` | `standard` | `operations` | [docs/nodes/operations/development-standards.md](./nodes/operations/development-standards.md) | 4769 | 64 | 1193 |
 | `operations-postgresql-tuning` | `operation` | `operations` | [docs/nodes/operations/postgresql-tuning.md](./nodes/operations/postgresql-tuning.md) | 4684 | 87 | 1171 |
 | `operations-quickstart` | `guide` | `operations` | [docs/nodes/operations/quickstart.md](./nodes/operations/quickstart.md) | 3510 | 89 | 878 |
 | `operations-telemetry-otlp` | `architecture` | `operations` | [docs/nodes/operations/telemetry-otlp.md](./nodes/operations/telemetry-otlp.md) | 5434 | 64 | 1359 |
@@ -59,14 +59,14 @@ flowchart TB
 | `operations-upgrading` | `operation` | `operations` | [docs/nodes/operations/upgrading.md](./nodes/operations/upgrading.md) | 5079 | 84 | 1270 |
 | `operations-verification-chaos-dr` | `operation` | `operations` | [docs/nodes/operations/verification-chaos-dr.md](./nodes/operations/verification-chaos-dr.md) | 5025 | 64 | 1257 |
 | `platform` | `hub` | `-` | [docs/hubs/platform.md](./hubs/platform.md) | 1625 | 31 | 407 |
-| `platform-architecture-status` | `standard` | `platform` | [docs/nodes/platform/architecture-status.md](./nodes/platform/architecture-status.md) | 5414 | 63 | 1354 |
+| `platform-architecture-status` | `standard` | `platform` | [docs/nodes/platform/architecture-status.md](./nodes/platform/architecture-status.md) | 5475 | 63 | 1369 |
 | `platform-codebase-map` | `reference` | `platform` | [docs/nodes/platform/codebase-map.md](./nodes/platform/codebase-map.md) | 6072 | 96 | 1518 |
 | `platform-error-taxonomy` | `reference` | `platform` | [docs/nodes/platform/error-taxonomy.md](./nodes/platform/error-taxonomy.md) | 4636 | 73 | 1159 |
 | `platform-request-lifecycle` | `architecture` | `platform` | [docs/nodes/platform/request-lifecycle.md](./nodes/platform/request-lifecycle.md) | 5938 | 96 | 1485 |
 | `platform-system-topology` | `architecture` | `platform` | [docs/nodes/platform/system-topology.md](./nodes/platform/system-topology.md) | 4794 | 68 | 1199 |
 | `protocols-a2a-protocol` | `architecture` | `protocols-and-sdk` | [docs/nodes/protocols/a2a-protocol.md](./nodes/protocols/a2a-protocol.md) | 4800 | 76 | 1200 |
 | `protocols-and-sdk` | `hub` | `-` | [docs/hubs/protocols-and-sdk.md](./hubs/protocols-and-sdk.md) | 2141 | 35 | 536 |
-| `protocols-go-sdk-client` | `guide` | `protocols-and-sdk` | [docs/nodes/protocols/go-sdk-client.md](./nodes/protocols/go-sdk-client.md) | 3264 | 64 | 816 |
+| `protocols-go-sdk-client` | `guide` | `protocols-and-sdk` | [docs/nodes/protocols/go-sdk-client.md](./nodes/protocols/go-sdk-client.md) | 3303 | 65 | 826 |
 | `protocols-go-sdk-embedded` | `guide` | `protocols-and-sdk` | [docs/nodes/protocols/go-sdk-embedded.md](./nodes/protocols/go-sdk-embedded.md) | 4500 | 91 | 1125 |
 | `protocols-http-api-overview` | `reference` | `protocols-and-sdk` | [docs/nodes/protocols/http-api-overview.md](./nodes/protocols/http-api-overview.md) | 5060 | 71 | 1265 |
 | `protocols-mcp-hub` | `architecture` | `protocols-and-sdk` | [docs/nodes/protocols/mcp-hub.md](./nodes/protocols/mcp-hub.md) | 5241 | 77 | 1311 |

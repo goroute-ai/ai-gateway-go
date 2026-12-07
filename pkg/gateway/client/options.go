@@ -15,6 +15,8 @@ type FallbackTarget struct {
 
 // ChatResult wraps the OpenAI-compatible response together with unpacked gateway telemetry headers
 // and a top-level `.Content` field for 1-line developer ergonomics.
+// CostMicros reports exact billed cost in micro-dollars ($1.00 = 1,000,000 µ$), while RoutingMicros
+// reports gateway routing overhead in microseconds.
 type ChatResult struct {
 	Content           string       `json:"content"`
 	ReasoningContent  string       `json:"reasoning_content,omitempty"`
