@@ -719,7 +719,7 @@ func (s *GatewayServer) executeRealtimeTurn(
 	sessionID string,
 	requestedModel string,
 	turnReqID string,
-	prc guardrails.PipelineRequestContext,
+	_ guardrails.PipelineRequestContext,
 	chatReq *domain.CanonicalChatRequest,
 	estTokens int,
 	budgetInputTokens int,

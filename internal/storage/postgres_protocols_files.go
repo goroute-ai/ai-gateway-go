@@ -212,10 +212,7 @@ func (p *PostgresRepository) UpsertMCPTools(ctx context.Context, serverID, orgID
 			return err
 		}
 	}
-	if err := br.Close(); err != nil {
-		return err
-	}
-	return nil
+	return br.Close()
 }
 
 func (p *PostgresRepository) ListMCPTools(ctx context.Context, serverID string) ([]*domain.MCPTool, error) {

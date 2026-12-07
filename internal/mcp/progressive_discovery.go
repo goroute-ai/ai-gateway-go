@@ -17,12 +17,14 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
+// Sentinel errors returned when resolving opaque progressive-discovery tool handles.
 var (
 	ErrHandleNotFound  = errors.New("mcp: opaque tool handle not found or expired")
 	ErrStaleToolHandle = errors.New("mcp: stale tool handle (upstream schema changed)")
 	ErrInvalidHandle   = errors.New("mcp: invalid tool handle format")
 )
 
+// Opaque tool handle formatting, TTL, and Redis key constants.
 const (
 	HandlePrefix     = "tool_hdl_"
 	HandleTTL        = 1 * time.Hour

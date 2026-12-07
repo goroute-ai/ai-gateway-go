@@ -66,7 +66,7 @@ type Service struct {
 	jitRequireMembership        atomic.Bool
 	jwtVerifier                 *JWTVerifier
 	sessionManager              *SessionManager
-	dataPlaneResolver           *AuthResolver
+	dataPlaneResolver           *Resolver
 	l1TTL                       time.Duration
 	l2TTL                       time.Duration
 	l1Cache                     sync.Map // keyHash -> l1CacheEntry
@@ -111,7 +111,7 @@ type ServiceDeps struct {
 	JITRequireMembership        *bool // nil defaults to true
 	JWTVerifier                 *JWTVerifier
 	SessionManager              *SessionManager
-	DataPlaneResolver           *AuthResolver
+	DataPlaneResolver           *Resolver
 	ReplicaID                   string
 	InvalidationPollInterval    time.Duration
 	InvalidationHandlers        []func(storage.InvalidationEvent)
@@ -302,15 +302,15 @@ func (s *Service) SessionManager() *SessionManager {
 	return s.sessionManager
 }
 
-// SetDataPlaneResolver attaches a unified AuthResolver for DataPlaneMiddleware.
-func (s *Service) SetDataPlaneResolver(r *AuthResolver) {
+// SetDataPlaneResolver attaches a unified Resolver for DataPlaneMiddleware.
+func (s *Service) SetDataPlaneResolver(r *Resolver) {
 	if s != nil {
 		s.dataPlaneResolver = r
 	}
 }
 
-// DataPlaneResolver returns the configured Data Plane AuthResolver, if any.
-func (s *Service) DataPlaneResolver() *AuthResolver {
+// DataPlaneResolver returns the configured Data Plane Resolver, if any.
+func (s *Service) DataPlaneResolver() *Resolver {
 	if s == nil {
 		return nil
 	}
@@ -1016,7 +1016,7 @@ func (s *Service) checkVirtualKeyFastCaches(keyHash string, now time.Time) (*dom
 	if !s.canUseL1Cache() {
 		return nil, false, nil
 	}
-	if idCtx, err, hit := s.loadL1Identity(keyHash, now); hit {
+	if idCtx, hit, err := s.loadL1Identity(keyHash, now); hit {
 		return idCtx, true, err
 	}
 	if s.negCache.Contains(keyHash, now) {
@@ -1213,25 +1213,25 @@ func (s *Service) computeVirtualKeyCacheExpiry(
 	return keyExpiresAt, l1ExpiresAt, l2TTL, nil
 }
 
-func (s *Service) loadL1Identity(keyHash string, now time.Time) (*domain.IdentityContext, error, bool) {
+func (s *Service) loadL1Identity(keyHash string, now time.Time) (*domain.IdentityContext, bool, error) {
 	val, ok := s.l1Cache.Load(keyHash)
 	if !ok {
-		return nil, nil, false
+		return nil, false, nil
 	}
 	entry := val.(l1CacheEntry)
 	if !now.Before(entry.expiresAt) {
 		s.l1Cache.Delete(keyHash)
-		return nil, nil, false
+		return nil, false, nil
 	}
 	if isKeyExpired(entry.keyExpiresAt, now) {
 		s.l1Cache.Delete(keyHash)
-		return nil, expiredVirtualKeyError(), true
+		return nil, true, expiredVirtualKeyError()
 	}
 	if entry.identity != nil && entry.identity.DeprecatedKeyRevokeAt != nil && !now.Before(*entry.identity.DeprecatedKeyRevokeAt) {
 		s.l1Cache.Delete(keyHash)
-		return nil, nil, false
+		return nil, false, nil
 	}
-	return entry.identity, nil, true
+	return entry.identity, true, nil
 }
 
 func (s *Service) resolveBundleTeam(ctx context.Context, bundleTeam *domain.Team, vkTeamID, effectiveTeamID string) (*domain.Team, error) {

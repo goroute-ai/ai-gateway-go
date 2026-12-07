@@ -14,7 +14,7 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 )
 
-func (r *MemoryRepository) CreateOrganization(ctx context.Context, org *domain.Organization) error {
+func (r *MemoryRepository) CreateOrganization(_ context.Context, org *domain.Organization) error {
 	if org.SelfServeBudgetPolicy == "" {
 		org.SelfServeBudgetPolicy = domain.SelfServeBudgetDisabled
 	} else {
@@ -44,7 +44,7 @@ func (r *MemoryRepository) CreateOrganization(ctx context.Context, org *domain.O
 	return nil
 }
 
-func (r *MemoryRepository) GetOrganization(ctx context.Context, id string) (*domain.Organization, error) {
+func (r *MemoryRepository) GetOrganization(_ context.Context, id string) (*domain.Organization, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	org, ok := r.orgs[id]
@@ -54,7 +54,7 @@ func (r *MemoryRepository) GetOrganization(ctx context.Context, id string) (*dom
 	return cloneOrganization(org), nil
 }
 
-func (r *MemoryRepository) ListOrganizations(ctx context.Context) ([]*domain.Organization, error) {
+func (r *MemoryRepository) ListOrganizations(_ context.Context) ([]*domain.Organization, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	out := make([]*domain.Organization, 0, len(r.orgs))
@@ -64,7 +64,7 @@ func (r *MemoryRepository) ListOrganizations(ctx context.Context) ([]*domain.Org
 	return out, nil
 }
 
-func (r *MemoryRepository) UpdateOrganization(ctx context.Context, org *domain.Organization) error {
+func (r *MemoryRepository) UpdateOrganization(_ context.Context, org *domain.Organization) error {
 	if org == nil || org.ID == "" {
 		return fmt.Errorf("organization id is required")
 	}
@@ -102,7 +102,7 @@ func (r *MemoryRepository) UpdateOrganization(ctx context.Context, org *domain.O
 	return nil
 }
 
-func (r *MemoryRepository) SetOrgProviderSubscription(ctx context.Context, sub *domain.OrgProviderSubscription) error {
+func (r *MemoryRepository) SetOrgProviderSubscription(_ context.Context, sub *domain.OrgProviderSubscription) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.orgSubs[sub.OrgID] == nil {
@@ -117,7 +117,7 @@ func (r *MemoryRepository) SetOrgProviderSubscription(ctx context.Context, sub *
 	return nil
 }
 
-func (r *MemoryRepository) GetOrgProviderSubscriptions(ctx context.Context, orgID string) ([]*domain.OrgProviderSubscription, error) {
+func (r *MemoryRepository) GetOrgProviderSubscriptions(_ context.Context, orgID string) ([]*domain.OrgProviderSubscription, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	subs := r.orgSubs[orgID]
@@ -129,7 +129,7 @@ func (r *MemoryRepository) GetOrgProviderSubscriptions(ctx context.Context, orgI
 	return out, nil
 }
 
-func (r *MemoryRepository) SetOrgModelPolicy(ctx context.Context, pol *domain.OrgModelPolicy) error {
+func (r *MemoryRepository) SetOrgModelPolicy(_ context.Context, pol *domain.OrgModelPolicy) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.orgPolicies[pol.OrgID] == nil {
@@ -144,7 +144,7 @@ func (r *MemoryRepository) SetOrgModelPolicy(ctx context.Context, pol *domain.Or
 	return nil
 }
 
-func (r *MemoryRepository) GetOrgModelPolicies(ctx context.Context, orgID string) ([]*domain.OrgModelPolicy, error) {
+func (r *MemoryRepository) GetOrgModelPolicies(_ context.Context, orgID string) ([]*domain.OrgModelPolicy, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	pols := r.orgPolicies[orgID]
@@ -178,7 +178,7 @@ func cloneTeam(team *domain.Team) *domain.Team {
 	return &cp
 }
 
-func (r *MemoryRepository) CreateTeam(ctx context.Context, team *domain.Team) error {
+func (r *MemoryRepository) CreateTeam(_ context.Context, team *domain.Team) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if team.ID == "" {
@@ -193,7 +193,7 @@ func (r *MemoryRepository) CreateTeam(ctx context.Context, team *domain.Team) er
 	return nil
 }
 
-func (r *MemoryRepository) UpdateTeam(ctx context.Context, team *domain.Team) error {
+func (r *MemoryRepository) UpdateTeam(_ context.Context, team *domain.Team) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if team == nil || team.ID == "" {
@@ -224,7 +224,7 @@ func (r *MemoryRepository) UpdateTeam(ctx context.Context, team *domain.Team) er
 	return nil
 }
 
-func (r *MemoryRepository) GetTeam(ctx context.Context, id string) (*domain.Team, error) {
+func (r *MemoryRepository) GetTeam(_ context.Context, id string) (*domain.Team, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	t, ok := r.teams[id]
@@ -234,7 +234,7 @@ func (r *MemoryRepository) GetTeam(ctx context.Context, id string) (*domain.Team
 	return cloneTeam(t), nil
 }
 
-func (r *MemoryRepository) GetTeamByName(ctx context.Context, orgID, name string) (*domain.Team, error) {
+func (r *MemoryRepository) GetTeamByName(_ context.Context, orgID, name string) (*domain.Team, error) {
 	orgID = strings.TrimSpace(orgID)
 	name = strings.TrimSpace(name)
 	if orgID == "" || name == "" {
@@ -250,7 +250,7 @@ func (r *MemoryRepository) GetTeamByName(ctx context.Context, orgID, name string
 	return nil, fmt.Errorf("team with org_id %q and name %q %w", orgID, name, ErrNotFound)
 }
 
-func (r *MemoryRepository) ListTeams(ctx context.Context, orgID string) ([]*domain.Team, error) {
+func (r *MemoryRepository) ListTeams(_ context.Context, orgID string) ([]*domain.Team, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	var out []*domain.Team
@@ -262,7 +262,7 @@ func (r *MemoryRepository) ListTeams(ctx context.Context, orgID string) ([]*doma
 	return out, nil
 }
 
-func (r *MemoryRepository) DeleteTeam(ctx context.Context, id string) error {
+func (r *MemoryRepository) DeleteTeam(_ context.Context, id string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	team, ok := r.teams[id]
@@ -313,7 +313,7 @@ func cloneUser(user *domain.User) *domain.User {
 	return &cp
 }
 
-func (r *MemoryRepository) CreateUser(ctx context.Context, user *domain.User) error {
+func (r *MemoryRepository) CreateUser(_ context.Context, user *domain.User) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if user.ID == "" {
@@ -338,7 +338,7 @@ func (r *MemoryRepository) CreateUser(ctx context.Context, user *domain.User) er
 	return nil
 }
 
-func (r *MemoryRepository) UpdateUser(ctx context.Context, user *domain.User) error {
+func (r *MemoryRepository) UpdateUser(_ context.Context, user *domain.User) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if user == nil || user.ID == "" {
@@ -376,7 +376,7 @@ func (r *MemoryRepository) UpdateUser(ctx context.Context, user *domain.User) er
 	return nil
 }
 
-func (r *MemoryRepository) GetUser(ctx context.Context, id string) (*domain.User, error) {
+func (r *MemoryRepository) GetUser(_ context.Context, id string) (*domain.User, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	u, ok := r.users[id]
@@ -386,7 +386,7 @@ func (r *MemoryRepository) GetUser(ctx context.Context, id string) (*domain.User
 	return cloneUser(u), nil
 }
 
-func (r *MemoryRepository) GetUserByOIDCSubject(ctx context.Context, subject string) (*domain.User, error) {
+func (r *MemoryRepository) GetUserByOIDCSubject(_ context.Context, subject string) (*domain.User, error) {
 	subject = strings.TrimSpace(subject)
 	if subject == "" {
 		return nil, fmt.Errorf("user with oidc_subject %q %w", subject, ErrNotFound)
@@ -408,7 +408,7 @@ func (r *MemoryRepository) GetUserByOIDCSubject(ctx context.Context, subject str
 	return matched, nil
 }
 
-func (r *MemoryRepository) ListUsers(ctx context.Context, orgID string) ([]*domain.User, error) {
+func (r *MemoryRepository) ListUsers(_ context.Context, orgID string) ([]*domain.User, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	var out []*domain.User
@@ -420,7 +420,7 @@ func (r *MemoryRepository) ListUsers(ctx context.Context, orgID string) ([]*doma
 	return out, nil
 }
 
-func (r *MemoryRepository) DeleteUser(ctx context.Context, id string) error {
+func (r *MemoryRepository) DeleteUser(_ context.Context, id string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	u, ok := r.users[id]
@@ -1006,7 +1006,7 @@ func (r *MemoryRepository) GetUserByOrgAndEmail(_ context.Context, orgID, email 
 }
 
 // Deprecated: Use GetUserByOrgAndEmail for tenant-scoped lookups.
-func (r *MemoryRepository) GetUserByEmail(ctx context.Context, email string) (*domain.User, error) {
+func (r *MemoryRepository) GetUserByEmail(_ context.Context, email string) (*domain.User, error) {
 	email = strings.TrimSpace(email)
 	if email == "" {
 		return nil, fmt.Errorf("user with email %q %w", email, ErrNotFound)
@@ -1028,7 +1028,7 @@ func (r *MemoryRepository) GetUserByEmail(ctx context.Context, email string) (*d
 	return matched, nil
 }
 
-func (r *MemoryRepository) GetUserBySCIMExternalID(ctx context.Context, orgID, externalID string) (*domain.User, error) {
+func (r *MemoryRepository) GetUserBySCIMExternalID(_ context.Context, orgID, externalID string) (*domain.User, error) {
 	orgID = strings.TrimSpace(orgID)
 	externalID = strings.TrimSpace(externalID)
 	if orgID == "" || externalID == "" {
@@ -1044,31 +1044,17 @@ func (r *MemoryRepository) GetUserBySCIMExternalID(ctx context.Context, orgID, e
 	return nil, fmt.Errorf("user with org_id %q and scim_external_id %q %w", orgID, externalID, ErrNotFound)
 }
 
-func (r *MemoryRepository) GetOrCreateUserByOIDCSubject(ctx context.Context, user *domain.User) (*domain.User, bool, error) {
+func (r *MemoryRepository) GetOrCreateUserByOIDCSubject(_ context.Context, user *domain.User) (*domain.User, bool, error) {
 	if user == nil || strings.TrimSpace(user.OrgID) == "" {
 		return nil, false, fmt.Errorf("org_id is required to provision user")
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	if user.OIDCSubject != "" {
-		for _, u := range r.users {
-			if u.OrgID == user.OrgID && u.OIDCIssuer == user.OIDCIssuer && u.OIDCSubject == user.OIDCSubject {
-				cp := *u
-				return &cp, false, nil
-			}
-		}
-	}
-	if user.Email != "" {
-		for _, u := range r.users {
-			if u.OrgID == user.OrgID && strings.EqualFold(strings.TrimSpace(u.Email), strings.TrimSpace(user.Email)) {
-				if u.OIDCIssuer != "" || user.OIDCIssuer != "" || (u.OIDCSubject != "" && user.OIDCSubject != "" && u.OIDCSubject != user.OIDCSubject) {
-					return nil, false, fmt.Errorf("user identity conflict: %w", ErrConflict)
-				}
-				cp := *u
-				return &cp, false, nil
-			}
-		}
+	if existing, err := r.findExistingOIDCUserLocked(user); err != nil {
+		return nil, false, err
+	} else if existing != nil {
+		return existing, false, nil
 	}
 
 	cp := *user
@@ -1087,11 +1073,35 @@ func (r *MemoryRepository) GetOrCreateUserByOIDCSubject(ctx context.Context, use
 	return &out, true, nil
 }
 
+func (r *MemoryRepository) findExistingOIDCUserLocked(user *domain.User) (*domain.User, error) {
+	if user.OIDCSubject != "" {
+		for _, u := range r.users {
+			if u.OrgID == user.OrgID && u.OIDCIssuer == user.OIDCIssuer && u.OIDCSubject == user.OIDCSubject {
+				cp := *u
+				return &cp, nil
+			}
+		}
+	}
+	if user.Email == "" {
+		return nil, nil
+	}
+	for _, u := range r.users {
+		if u.OrgID == user.OrgID && strings.EqualFold(strings.TrimSpace(u.Email), strings.TrimSpace(user.Email)) {
+			if u.OIDCIssuer != "" || user.OIDCIssuer != "" || (u.OIDCSubject != "" && user.OIDCSubject != "" && u.OIDCSubject != user.OIDCSubject) {
+				return nil, fmt.Errorf("user identity conflict: %w", ErrConflict)
+			}
+			cp := *u
+			return &cp, nil
+		}
+	}
+	return nil, nil
+}
+
 func jwtMappingTupleKey(orgID, issuer, claimName, claimValue string) string {
 	return orgID + "\x00" + issuer + "\x00" + claimName + "\x00" + claimValue
 }
 
-func (r *MemoryRepository) CreateJWTKeyMapping(ctx context.Context, mapping *domain.JWTKeyMapping) error {
+func (r *MemoryRepository) CreateJWTKeyMapping(_ context.Context, mapping *domain.JWTKeyMapping) error {
 	if mapping == nil {
 		return fmt.Errorf("jwt key mapping is required")
 	}
@@ -1121,7 +1131,7 @@ func (r *MemoryRepository) CreateJWTKeyMapping(ctx context.Context, mapping *dom
 	return nil
 }
 
-func (r *MemoryRepository) GetJWTKeyMapping(ctx context.Context, id string) (*domain.JWTKeyMapping, error) {
+func (r *MemoryRepository) GetJWTKeyMapping(_ context.Context, id string) (*domain.JWTKeyMapping, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	m, ok := r.jwtKeyMappings[id]
@@ -1132,7 +1142,7 @@ func (r *MemoryRepository) GetJWTKeyMapping(ctx context.Context, id string) (*do
 	return &cp, nil
 }
 
-func (r *MemoryRepository) ListJWTKeyMappings(ctx context.Context, orgID string) ([]*domain.JWTKeyMapping, error) {
+func (r *MemoryRepository) ListJWTKeyMappings(_ context.Context, orgID string) ([]*domain.JWTKeyMapping, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	var out []*domain.JWTKeyMapping
@@ -1151,7 +1161,7 @@ func (r *MemoryRepository) ListJWTKeyMappings(ctx context.Context, orgID string)
 	return out, nil
 }
 
-func (r *MemoryRepository) DeleteJWTKeyMapping(ctx context.Context, id string) error {
+func (r *MemoryRepository) DeleteJWTKeyMapping(_ context.Context, id string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	m, ok := r.jwtKeyMappings[id]
@@ -1194,7 +1204,7 @@ func cloneOperatorSession(sess *domain.OperatorSession) *domain.OperatorSession 
 	return &cp
 }
 
-func (r *MemoryRepository) CreateOperatorSession(ctx context.Context, session *domain.OperatorSession) error {
+func (r *MemoryRepository) CreateOperatorSession(_ context.Context, session *domain.OperatorSession) error {
 	if session == nil {
 		return fmt.Errorf("operator session is required")
 	}
@@ -1217,7 +1227,7 @@ func (r *MemoryRepository) CreateOperatorSession(ctx context.Context, session *d
 	return nil
 }
 
-func (r *MemoryRepository) GetOperatorSession(ctx context.Context, id string) (*domain.OperatorSession, error) {
+func (r *MemoryRepository) GetOperatorSession(_ context.Context, id string) (*domain.OperatorSession, error) {
 	id = strings.TrimSpace(id)
 	if id == "" {
 		return nil, fmt.Errorf("operator session %q %w", id, ErrNotFound)
@@ -1231,7 +1241,7 @@ func (r *MemoryRepository) GetOperatorSession(ctx context.Context, id string) (*
 	return cloneOperatorSession(sess), nil
 }
 
-func (r *MemoryRepository) RevokeOperatorSession(ctx context.Context, id string, revokedAt time.Time) error {
+func (r *MemoryRepository) RevokeOperatorSession(_ context.Context, id string, revokedAt time.Time) error {
 	id = strings.TrimSpace(id)
 	if id == "" {
 		return fmt.Errorf("operator session id is required")
@@ -1267,7 +1277,7 @@ func (r *MemoryRepository) RevokeAllUserSessions(ctx context.Context, userID str
 	return err
 }
 
-func (r *MemoryRepository) RevokeAllUserSessionsReturningIDs(ctx context.Context, userID string, revokedAt time.Time) ([]string, error) {
+func (r *MemoryRepository) RevokeAllUserSessionsReturningIDs(_ context.Context, userID string, revokedAt time.Time) ([]string, error) {
 	userID = strings.TrimSpace(userID)
 	if userID == "" {
 		return nil, fmt.Errorf("user_id is required")

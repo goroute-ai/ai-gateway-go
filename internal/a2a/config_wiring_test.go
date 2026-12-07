@@ -87,7 +87,7 @@ func TestRouterServiceEnforcesMaxTaskLifespan(t *testing.T) {
 		},
 	})
 	require.Error(t, err)
-	var a2aErr *A2AError
+	var a2aErr *Error
 	require.ErrorAs(t, err, &a2aErr)
 	assert.Equal(t, CodeTaskStateTransitionInvalid, a2aErr.Code)
 	assert.Contains(t, a2aErr.Message, "maximum task lifespan")

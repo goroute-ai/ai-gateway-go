@@ -40,7 +40,7 @@ func cloneAccessGroupRule(rule *domain.AccessGroupRule) *domain.AccessGroupRule 
 	return &cp
 }
 
-func (r *MemoryRepository) CreateAccessGroupRule(ctx context.Context, rule *domain.AccessGroupRule) error {
+func (r *MemoryRepository) CreateAccessGroupRule(_ context.Context, rule *domain.AccessGroupRule) error {
 	if rule == nil {
 		return fmt.Errorf("access group rule is required")
 	}
@@ -73,7 +73,7 @@ func (r *MemoryRepository) CreateAccessGroupRule(ctx context.Context, rule *doma
 	return nil
 }
 
-func (r *MemoryRepository) GetAccessGroupRule(ctx context.Context, id string) (*domain.AccessGroupRule, error) {
+func (r *MemoryRepository) GetAccessGroupRule(_ context.Context, id string) (*domain.AccessGroupRule, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	rule, ok := r.accessGroupRules[id]
@@ -83,7 +83,7 @@ func (r *MemoryRepository) GetAccessGroupRule(ctx context.Context, id string) (*
 	return cloneAccessGroupRule(rule), nil
 }
 
-func (r *MemoryRepository) ListAccessGroupRules(ctx context.Context, orgID string, activeOnly bool) ([]*domain.AccessGroupRule, error) {
+func (r *MemoryRepository) ListAccessGroupRules(_ context.Context, orgID string, activeOnly bool) ([]*domain.AccessGroupRule, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	var out []*domain.AccessGroupRule
@@ -108,7 +108,7 @@ func (r *MemoryRepository) ListAccessGroupRules(ctx context.Context, orgID strin
 	return out, nil
 }
 
-func (r *MemoryRepository) DeleteAccessGroupRule(ctx context.Context, id string) error {
+func (r *MemoryRepository) DeleteAccessGroupRule(_ context.Context, id string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if _, ok := r.accessGroupRules[id]; !ok {
@@ -152,7 +152,7 @@ func cloneVirtualKey(vk *domain.VirtualKey) *domain.VirtualKey {
 	return &cp
 }
 
-func (r *MemoryRepository) CreateVirtualKey(ctx context.Context, vk *domain.VirtualKey) error {
+func (r *MemoryRepository) CreateVirtualKey(_ context.Context, vk *domain.VirtualKey) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if vk.ID == "" {
@@ -171,7 +171,7 @@ func (r *MemoryRepository) CreateVirtualKey(ctx context.Context, vk *domain.Virt
 	return nil
 }
 
-func (r *MemoryRepository) UpdateVirtualKey(ctx context.Context, vk *domain.VirtualKey) error {
+func (r *MemoryRepository) UpdateVirtualKey(_ context.Context, vk *domain.VirtualKey) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if vk == nil || vk.ID == "" {
@@ -221,7 +221,7 @@ func (r *MemoryRepository) UpdateVirtualKey(ctx context.Context, vk *domain.Virt
 	return nil
 }
 
-func (r *MemoryRepository) GetVirtualKeyByHash(ctx context.Context, keyHash string) (*domain.VirtualKey, error) {
+func (r *MemoryRepository) GetVirtualKeyByHash(_ context.Context, keyHash string) (*domain.VirtualKey, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	vk, ok := r.keysByHash[keyHash]
@@ -231,7 +231,7 @@ func (r *MemoryRepository) GetVirtualKeyByHash(ctx context.Context, keyHash stri
 	return cloneVirtualKey(vk), nil
 }
 
-func (r *MemoryRepository) GetVirtualKeyByID(ctx context.Context, id string) (*domain.VirtualKey, error) {
+func (r *MemoryRepository) GetVirtualKeyByID(_ context.Context, id string) (*domain.VirtualKey, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	vk, ok := r.keysByID[id]
@@ -241,7 +241,7 @@ func (r *MemoryRepository) GetVirtualKeyByID(ctx context.Context, id string) (*d
 	return cloneVirtualKey(vk), nil
 }
 
-func (r *MemoryRepository) ListVirtualKeys(ctx context.Context, orgID string) ([]*domain.VirtualKey, error) {
+func (r *MemoryRepository) ListVirtualKeys(_ context.Context, orgID string) ([]*domain.VirtualKey, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	var out []*domain.VirtualKey
@@ -253,7 +253,7 @@ func (r *MemoryRepository) ListVirtualKeys(ctx context.Context, orgID string) ([
 	return out, nil
 }
 
-func (r *MemoryRepository) ListVirtualKeysByUserID(ctx context.Context, orgID, userID string) ([]*domain.VirtualKey, error) {
+func (r *MemoryRepository) ListVirtualKeysByUserID(_ context.Context, orgID, userID string) ([]*domain.VirtualKey, error) {
 	orgID = strings.TrimSpace(orgID)
 	userID = strings.TrimSpace(userID)
 	if userID == "" {
@@ -608,7 +608,7 @@ func (r *MemoryRepository) MarkVirtualKeyRotated(_ context.Context, keyID string
 	return nil
 }
 
-func (r *MemoryRepository) AddDeprecatedVirtualKeyHash(ctx context.Context, keyHash, virtualKeyID string, revokeAt time.Time) error {
+func (r *MemoryRepository) AddDeprecatedVirtualKeyHash(_ context.Context, keyHash, virtualKeyID string, revokeAt time.Time) error {
 	keyHash = strings.TrimSpace(keyHash)
 	virtualKeyID = strings.TrimSpace(virtualKeyID)
 	if keyHash == "" || virtualKeyID == "" {
@@ -631,7 +631,7 @@ func (r *MemoryRepository) AddDeprecatedVirtualKeyHash(ctx context.Context, keyH
 	return nil
 }
 
-func (r *MemoryRepository) GetActiveDeprecatedVirtualKey(ctx context.Context, keyHash string, now time.Time) (*domain.VirtualKey, time.Time, error) {
+func (r *MemoryRepository) GetActiveDeprecatedVirtualKey(_ context.Context, keyHash string, now time.Time) (*domain.VirtualKey, time.Time, error) {
 	keyHash = strings.TrimSpace(keyHash)
 	if keyHash == "" {
 		return nil, time.Time{}, fmt.Errorf("deprecated virtual key %w", ErrNotFound)
@@ -650,7 +650,7 @@ func (r *MemoryRepository) GetActiveDeprecatedVirtualKey(ctx context.Context, ke
 	return cloneVirtualKey(vk), entry.revokeAt, nil
 }
 
-func (r *MemoryRepository) DeleteExpiredDeprecatedVirtualKeyHashes(ctx context.Context, now time.Time) (int64, error) {
+func (r *MemoryRepository) DeleteExpiredDeprecatedVirtualKeyHashes(_ context.Context, now time.Time) (int64, error) {
 	nowUTC := now.UTC()
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -681,7 +681,7 @@ func (r *MemoryRepository) ListDeprecatedVirtualKeyHashesByKeyID(_ context.Conte
 	return hashes, nil
 }
 
-func (r *MemoryRepository) DeleteDeprecatedVirtualKeyHashesByKeyID(ctx context.Context, virtualKeyID string) ([]string, error) {
+func (r *MemoryRepository) DeleteDeprecatedVirtualKeyHashesByKeyID(_ context.Context, virtualKeyID string) ([]string, error) {
 	virtualKeyID = strings.TrimSpace(virtualKeyID)
 	if virtualKeyID == "" {
 		return nil, nil
@@ -699,7 +699,7 @@ func (r *MemoryRepository) DeleteDeprecatedVirtualKeyHashesByKeyID(ctx context.C
 	return hashes, nil
 }
 
-func (r *MemoryRepository) ListVirtualKeysDueForRotation(ctx context.Context, now time.Time, limit int) ([]*domain.VirtualKey, error) {
+func (r *MemoryRepository) ListVirtualKeysDueForRotation(_ context.Context, now time.Time, limit int) ([]*domain.VirtualKey, error) {
 	nowUTC := now.UTC()
 	r.mu.RLock()
 	defer r.mu.RUnlock()

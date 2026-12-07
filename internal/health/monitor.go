@@ -15,13 +15,14 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/logger"
 )
 
-// HealthState represents the active probe health of a deployment.
-type HealthState string
+// State represents the active probe health of a deployment.
+type State string
 
+// Active probe health states for deployments.
 const (
-	StateHealthy   HealthState = "healthy"
-	StateDegraded  HealthState = "degraded"
-	StateUnhealthy HealthState = "unhealthy"
+	StateHealthy   State = "healthy"
+	StateDegraded  State = "degraded"
+	StateUnhealthy State = "unhealthy"
 )
 
 const (
@@ -34,15 +35,15 @@ const (
 
 // DeploymentHealthReport captures the active health check status of a deployment.
 type DeploymentHealthReport struct {
-	DeploymentID        string      `json:"deployment_id"`
-	DeploymentName      string      `json:"deployment_name"`
-	Provider            string      `json:"provider"`
-	Model               string      `json:"model"`
-	Status              HealthState `json:"status"`
-	ConsecutiveFailures int         `json:"consecutive_failures"`
-	ProbeLatencyMs      int64       `json:"probe_latency_ms"`
-	LastError           string      `json:"last_error,omitempty"`
-	LastCheckedAt       time.Time   `json:"last_checked_at"`
+	DeploymentID        string    `json:"deployment_id"`
+	DeploymentName      string    `json:"deployment_name"`
+	Provider            string    `json:"provider"`
+	Model               string    `json:"model"`
+	Status              State     `json:"status"`
+	ConsecutiveFailures int       `json:"consecutive_failures"`
+	ProbeLatencyMs      int64     `json:"probe_latency_ms"`
+	LastError           string    `json:"last_error,omitempty"`
+	LastCheckedAt       time.Time `json:"last_checked_at"`
 }
 
 // MonitorStore is the narrow storage contract required by Monitor.
@@ -207,7 +208,7 @@ func (m *Monitor) IsHealthyWithMaxAge(depID string, maxAge time.Duration) bool {
 
 // ReportAge returns the recorded health state and elapsed duration since the last
 // probe for depID, along with whether a report exists.
-func (m *Monitor) ReportAge(depID string) (HealthState, time.Duration, bool) {
+func (m *Monitor) ReportAge(depID string) (State, time.Duration, bool) {
 	if m == nil {
 		return "", 0, false
 	}

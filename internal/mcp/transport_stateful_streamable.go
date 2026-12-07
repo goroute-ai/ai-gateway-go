@@ -33,8 +33,8 @@ type StatefulMCPSession struct {
 	ExpiresAt            time.Time `json:"expires_at"`
 }
 
-// MCP2025Session aliases StatefulMCPSession for existing package consumers.
-type MCP2025Session = StatefulMCPSession
+// StreamableSession aliases StatefulMCPSession for stateful Streamable HTTP consumers.
+type StreamableSession = StatefulMCPSession
 
 const maxStatefulMCPSessions = 4096
 
@@ -84,11 +84,12 @@ func (a *StatefulStreamableTransport) SetSessionTTL(ttl time.Duration) {
 	a.sessionTTL = ttl
 }
 
+// RoundTrip dispatches a stateful Streamable HTTP MCP request with session affinity mapping.
 func (a *StatefulStreamableTransport) RoundTrip(
 	ctx context.Context,
 	server *domain.MCPServer,
 	authStrategy upstream.Strategy,
-	authCtx *upstream.UpstreamAuthContext,
+	authCtx *upstream.AuthContext,
 	reqBytes []byte,
 	clientHeaders http.Header,
 ) (*JSONRPCResponse, http.Header, error) {

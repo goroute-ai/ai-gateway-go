@@ -100,6 +100,7 @@ func (r *MemoryRepository) UpdateSCIMGroup(_ context.Context, group *domain.Team
 	return nil
 }
 
+// UpdateSCIMGroup updates a SCIM-managed team name and membership set atomically.
 func (p *PostgresRepository) UpdateSCIMGroup(ctx context.Context, group *domain.Team, memberIDs []string, replace bool) error {
 	if p.pool == nil {
 		return errPostgresPoolUninitialized

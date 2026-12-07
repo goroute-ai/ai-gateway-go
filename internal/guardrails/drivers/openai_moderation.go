@@ -96,10 +96,12 @@ func resolveOpenAIModerationURL(baseURL string) string {
 	return trimmed + "/v1/moderations"
 }
 
+// Name returns the configured guardrail driver instance name.
 func (d *OpenAIModerationDriver) Name() string {
 	return d.name
 }
 
+// SupportedHooks returns the default text guardrail hooks supported by this driver.
 func (d *OpenAIModerationDriver) SupportedHooks() []domain.GuardrailHook {
 	return defaultTextHooks()
 }
@@ -131,6 +133,7 @@ type openAIModerationResult struct {
 	CategoryScores map[string]float64 `json:"category_scores"`
 }
 
+// Evaluate sends extracted text and image inputs to the OpenAI Moderations API and returns the decision.
 func (d *OpenAIModerationDriver) Evaluate(ctx context.Context, input *domain.GuardrailEvalInput) (*domain.GuardrailEvalResult, error) {
 	texts := extractTexts(input)
 	var images []domain.ImageURL

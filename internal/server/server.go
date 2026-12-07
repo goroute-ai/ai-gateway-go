@@ -82,7 +82,7 @@ type serverAuthRuntime struct {
 	cliLoginStore         *auth.CLILoginStore
 	authStartLimiter      *authStartRateLimiter
 	preAuthInvalidLimiter *preAuthInvalidRateLimiter
-	authResolver          *auth.AuthResolver
+	authResolver          *auth.Resolver
 	keyRotation           *rotation.KeyRotationManager
 	keyExpiryAlerts       *rotation.KeyExpiryAlertManager
 	kekCoordinator        *vault.KEKCoordinator
@@ -827,7 +827,7 @@ type serverAuthDeps struct {
 	ssoMgr          *auth.SSOProviderManager
 	ssoStateStore   *auth.SSOStateStore
 	cliLoginStore   *auth.CLILoginStore
-	authResolver    *auth.AuthResolver
+	authResolver    *auth.Resolver
 	rbac            *auth.RBACEngine
 	keyRotation     *auth.KeyRotationManager
 	keyExpiryAlerts *auth.KeyExpiryAlertManager
@@ -989,7 +989,7 @@ func buildAuthSubsystem(cfg *config.Config, repo storage.Repository, caps storag
 
 	introspector := buildOAuthIntrospector(cfg.Auth.Introspection, redisFabric, netPolicy)
 
-	authResolver := auth.NewAuthResolver(auth.ResolverConfig{
+	authResolver := auth.NewResolver(auth.ResolverConfig{
 		Service:                                authSvc,
 		Repo:                                   repo,
 		RBAC:                                   rbac,
@@ -1536,7 +1536,7 @@ func buildMCPAndA2ASubsystem(
 		RBAC:                 rbac,
 		Dispatcher:           mcpDispatcher,
 		AuthResolver:         mcpAuthResolver,
-		Cache:                mcp.NewMCPCache(mcpSecret, redisFabric),
+		Cache:                mcp.NewCache(mcpSecret, redisFabric),
 		MRTR:                 mcp.NewMRTRManager(vault, redisFabric, "mrtr_v1"),
 		Subscriptions:        mcp.NewSubscriptionManager(redisFabric),
 		Guardrails:           guardrailsEng,
@@ -1641,7 +1641,7 @@ func (s *GatewayServer) setupRoutes() {
 }
 
 func (s *GatewayServer) registerHealthAndMetricsRoutes(r chi.Router) {
-	r.Get("/healthz", func(w http.ResponseWriter, r *http.Request) {
+	r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "service": "ai-gateway-go"})
 	})
 	r.Get("/readyz", func(w http.ResponseWriter, r *http.Request) {
@@ -2230,7 +2230,7 @@ func (s *GatewayServer) CLILoginStore() *auth.CLILoginStore {
 }
 
 // AuthResolver returns the federated JWT/introspection/proxy auth resolver.
-func (s *GatewayServer) AuthResolver() *auth.AuthResolver {
+func (s *GatewayServer) AuthResolver() *auth.Resolver {
 	return s.authResolver
 }
 

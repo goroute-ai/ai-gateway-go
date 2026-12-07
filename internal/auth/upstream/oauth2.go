@@ -77,11 +77,13 @@ func (s *OAuth2Strategy) getOrInitTokenCache() *DistributedTokenCache {
 	return s.tokenCache
 }
 
+// Type returns the strategy identifier for OAuth 2.0 client credentials.
 func (s *OAuth2Strategy) Type() string {
 	return "oauth2_client_credentials"
 }
 
-func (s *OAuth2Strategy) Apply(ctx context.Context, req *http.Request, authCtx *UpstreamAuthContext) error {
+// Apply fetches or reuses a cached OAuth 2.0 client-credentials token and attaches it to req.
+func (s *OAuth2Strategy) Apply(ctx context.Context, req *http.Request, authCtx *AuthContext) error {
 	token, err := s.getToken(ctx, authCtx)
 	if err != nil {
 		return fmt.Errorf("oauth2 client credentials: %w", err)
@@ -100,7 +102,7 @@ func (s *OAuth2Strategy) Apply(ctx context.Context, req *http.Request, authCtx *
 	return nil
 }
 
-func (s *OAuth2Strategy) getToken(ctx context.Context, authCtx *UpstreamAuthContext) (string, error) {
+func (s *OAuth2Strategy) getToken(ctx context.Context, authCtx *AuthContext) (string, error) {
 	cacheKey := tokenCacheKey(authCtx, "oauth2", s.TokenEndpoint, s.ClientID, s.ClientSecret, strings.Join(s.Scopes, " "))
 	return s.getOrInitTokenCache().GetOrRefresh(ctx, cacheKey, func(refreshCtx context.Context) (string, time.Duration, error) {
 		form := url.Values{

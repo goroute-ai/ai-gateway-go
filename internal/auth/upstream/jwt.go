@@ -48,11 +48,13 @@ func NewJWTStrategy(keyID, signingKey, issuer string, trustedAudiences []string,
 	}, nil
 }
 
+// Type returns the strategy identifier for Vault-signed JWT authentication.
 func (s *JWTStrategy) Type() string {
 	return "vault_jwt"
 }
 
-func (s *JWTStrategy) Apply(ctx context.Context, req *http.Request, authCtx *UpstreamAuthContext) error {
+// Apply mints a short-lived signed JWT for the target audience and attaches it to req.
+func (s *JWTStrategy) Apply(_ context.Context, req *http.Request, authCtx *AuthContext) error {
 	if req == nil {
 		return fmt.Errorf("upstream jwt auth: nil request")
 	}

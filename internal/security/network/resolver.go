@@ -7,6 +7,7 @@ import (
 	"net"
 )
 
+// ErrNoValidIPFound is returned when DNS resolution produces no IP addresses permitted by the network policy.
 var (
 	ErrNoValidIPFound = errors.New("network: no permitted IP addresses found for host")
 )

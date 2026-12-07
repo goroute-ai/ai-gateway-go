@@ -18,7 +18,7 @@ func TestNewHubWithDeps(t *testing.T) {
 	rbac := auth.NewRBACEngine(repo)
 	gr := guardrails.NewEngine(repo)
 	lim := ratelimit.NewLimiter(nil, 60, 300)
-	cache := NewMCPCache([]byte("test-cache-secret"), nil)
+	cache := NewCache([]byte("test-cache-secret"), nil)
 	subs := NewSubscriptionManager(nil)
 	settings := domain.MCPRuntimeSettings{
 		ActiveProtocolVersion:  spec.DefaultVersion,

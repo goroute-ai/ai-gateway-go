@@ -11,7 +11,7 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 )
 
-func (r *MemoryRepository) SetGuardrailPolicy(ctx context.Context, pol *domain.GuardrailPolicy) error {
+func (r *MemoryRepository) SetGuardrailPolicy(_ context.Context, pol *domain.GuardrailPolicy) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if pol == nil || pol.OrgID == "" {
@@ -35,7 +35,7 @@ func (r *MemoryRepository) SetGuardrailPolicy(ctx context.Context, pol *domain.G
 	return nil
 }
 
-func (r *MemoryRepository) GetGuardrailPolicy(ctx context.Context, orgID string) (*domain.GuardrailPolicy, error) {
+func (r *MemoryRepository) GetGuardrailPolicy(_ context.Context, orgID string) (*domain.GuardrailPolicy, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	pol, ok := r.guardrails[orgID]
@@ -145,7 +145,7 @@ func sortGuardrailDefinitions(defs []*domain.GuardrailDefinition) {
 	})
 }
 
-func (r *MemoryRepository) CreateGuardrailDefinition(ctx context.Context, def *domain.GuardrailDefinition) error {
+func (r *MemoryRepository) CreateGuardrailDefinition(_ context.Context, def *domain.GuardrailDefinition) error {
 	if err := normalizeGuardrailDefinition(def); err != nil {
 		return err
 	}
@@ -168,7 +168,7 @@ func (r *MemoryRepository) CreateGuardrailDefinition(ctx context.Context, def *d
 	return nil
 }
 
-func (r *MemoryRepository) GetGuardrailDefinition(ctx context.Context, id string) (*domain.GuardrailDefinition, error) {
+func (r *MemoryRepository) GetGuardrailDefinition(_ context.Context, id string) (*domain.GuardrailDefinition, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	def, ok := r.guardrailDefs[id]
@@ -178,7 +178,7 @@ func (r *MemoryRepository) GetGuardrailDefinition(ctx context.Context, id string
 	return cloneGuardrailDefinition(def), nil
 }
 
-func (r *MemoryRepository) ListGuardrailDefinitions(ctx context.Context, orgID string, onlyEnabled bool) ([]*domain.GuardrailDefinition, error) {
+func (r *MemoryRepository) ListGuardrailDefinitions(_ context.Context, orgID string, onlyEnabled bool) ([]*domain.GuardrailDefinition, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	var out []*domain.GuardrailDefinition
@@ -195,7 +195,7 @@ func (r *MemoryRepository) ListGuardrailDefinitions(ctx context.Context, orgID s
 	return out, nil
 }
 
-func (r *MemoryRepository) UpdateGuardrailDefinition(ctx context.Context, def *domain.GuardrailDefinition) error {
+func (r *MemoryRepository) UpdateGuardrailDefinition(_ context.Context, def *domain.GuardrailDefinition) error {
 	if def == nil || def.ID == "" {
 		return fmt.Errorf("guardrail definition id is required")
 	}
@@ -219,7 +219,7 @@ func (r *MemoryRepository) UpdateGuardrailDefinition(ctx context.Context, def *d
 	return nil
 }
 
-func (r *MemoryRepository) DeleteGuardrailDefinition(ctx context.Context, id string) error {
+func (r *MemoryRepository) DeleteGuardrailDefinition(_ context.Context, id string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if _, ok := r.guardrailDefs[id]; !ok {
@@ -229,7 +229,7 @@ func (r *MemoryRepository) DeleteGuardrailDefinition(ctx context.Context, id str
 	return nil
 }
 
-func (r *MemoryRepository) RotateGuardrailSecrets(ctx context.Context, orgID, id, encryptedSecrets, encryptedDEK string) error {
+func (r *MemoryRepository) RotateGuardrailSecrets(_ context.Context, orgID, id, encryptedSecrets, encryptedDEK string) error {
 	if id == "" {
 		return fmt.Errorf("guardrail definition id is required")
 	}

@@ -12,7 +12,7 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 )
 
-func (r *MemoryRepository) CreateProviderCredential(ctx context.Context, cred *domain.ProviderCredential) error {
+func (r *MemoryRepository) CreateProviderCredential(_ context.Context, cred *domain.ProviderCredential) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if cred.ID == "" {
@@ -31,7 +31,7 @@ func (r *MemoryRepository) CreateProviderCredential(ctx context.Context, cred *d
 	return nil
 }
 
-func (r *MemoryRepository) UpdateProviderCredential(ctx context.Context, cred *domain.ProviderCredential) error {
+func (r *MemoryRepository) UpdateProviderCredential(_ context.Context, cred *domain.ProviderCredential) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if cred == nil || cred.ID == "" {
@@ -48,7 +48,7 @@ func (r *MemoryRepository) UpdateProviderCredential(ctx context.Context, cred *d
 	return nil
 }
 
-func (r *MemoryRepository) GetProviderCredential(ctx context.Context, id string) (*domain.ProviderCredential, error) {
+func (r *MemoryRepository) GetProviderCredential(_ context.Context, id string) (*domain.ProviderCredential, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	c, ok := r.credentials[id]
@@ -59,7 +59,7 @@ func (r *MemoryRepository) GetProviderCredential(ctx context.Context, id string)
 	return &cp, nil
 }
 
-func (r *MemoryRepository) ListProviderCredentials(ctx context.Context, orgID string) ([]*domain.ProviderCredential, error) {
+func (r *MemoryRepository) ListProviderCredentials(_ context.Context, orgID string) ([]*domain.ProviderCredential, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	var out []*domain.ProviderCredential
@@ -123,7 +123,7 @@ func cloneDeployment(d *domain.Deployment) *domain.Deployment {
 	return &cp
 }
 
-func (r *MemoryRepository) CreateModelGroup(ctx context.Context, mg *domain.ModelGroup) error {
+func (r *MemoryRepository) CreateModelGroup(_ context.Context, mg *domain.ModelGroup) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if mg.ID == "" {
@@ -141,7 +141,7 @@ func (r *MemoryRepository) CreateModelGroup(ctx context.Context, mg *domain.Mode
 	return nil
 }
 
-func (r *MemoryRepository) GetModelGroupByAlias(ctx context.Context, orgID, alias string) (*domain.ModelGroup, error) {
+func (r *MemoryRepository) GetModelGroupByAlias(_ context.Context, orgID, alias string) (*domain.ModelGroup, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	for _, mg := range r.groupsByID {
@@ -152,7 +152,7 @@ func (r *MemoryRepository) GetModelGroupByAlias(ctx context.Context, orgID, alia
 	return nil, fmt.Errorf("model group %q for org %q: %w", alias, orgID, ErrNotFound)
 }
 
-func (r *MemoryRepository) GetModelGroupByID(ctx context.Context, id string) (*domain.ModelGroup, error) {
+func (r *MemoryRepository) GetModelGroupByID(_ context.Context, id string) (*domain.ModelGroup, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	mg, ok := r.groupsByID[id]
@@ -162,7 +162,7 @@ func (r *MemoryRepository) GetModelGroupByID(ctx context.Context, id string) (*d
 	return cloneModelGroup(mg), nil
 }
 
-func (r *MemoryRepository) ListModelGroups(ctx context.Context, orgID string) ([]*domain.ModelGroup, error) {
+func (r *MemoryRepository) ListModelGroups(_ context.Context, orgID string) ([]*domain.ModelGroup, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	var out []*domain.ModelGroup
@@ -174,7 +174,7 @@ func (r *MemoryRepository) ListModelGroups(ctx context.Context, orgID string) ([
 	return out, nil
 }
 
-func (r *MemoryRepository) UpdateModelGroup(ctx context.Context, mg *domain.ModelGroup) error {
+func (r *MemoryRepository) UpdateModelGroup(_ context.Context, mg *domain.ModelGroup) error {
 	if mg == nil || strings.TrimSpace(mg.ID) == "" {
 		return fmt.Errorf("model group id is required")
 	}
@@ -204,7 +204,7 @@ func (r *MemoryRepository) UpdateModelGroup(ctx context.Context, mg *domain.Mode
 	return nil
 }
 
-func (r *MemoryRepository) DeleteModelGroup(ctx context.Context, id string) error {
+func (r *MemoryRepository) DeleteModelGroup(_ context.Context, id string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if _, ok := r.groupsByID[id]; !ok {
@@ -220,7 +220,7 @@ func (r *MemoryRepository) DeleteModelGroup(ctx context.Context, id string) erro
 	return nil
 }
 
-func (r *MemoryRepository) CreateDeployment(ctx context.Context, dep *domain.Deployment) error {
+func (r *MemoryRepository) CreateDeployment(_ context.Context, dep *domain.Deployment) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if dep.ID == "" {
@@ -241,7 +241,7 @@ func (r *MemoryRepository) CreateDeployment(ctx context.Context, dep *domain.Dep
 	return nil
 }
 
-func (r *MemoryRepository) GetDeployment(ctx context.Context, id string) (*domain.Deployment, error) {
+func (r *MemoryRepository) GetDeployment(_ context.Context, id string) (*domain.Deployment, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	d, ok := r.deployments[id]
@@ -259,7 +259,7 @@ func (r *MemoryRepository) GetDeployment(ctx context.Context, id string) (*domai
 	return cp, nil
 }
 
-func (r *MemoryRepository) UpdateDeployment(ctx context.Context, dep *domain.Deployment) error {
+func (r *MemoryRepository) UpdateDeployment(_ context.Context, dep *domain.Deployment) error {
 	if dep == nil || strings.TrimSpace(dep.ID) == "" {
 		return fmt.Errorf("deployment id is required")
 	}
@@ -304,7 +304,7 @@ func (r *MemoryRepository) UpdateDeployment(ctx context.Context, dep *domain.Dep
 	return nil
 }
 
-func (r *MemoryRepository) DeleteDeployment(ctx context.Context, id string) error {
+func (r *MemoryRepository) DeleteDeployment(_ context.Context, id string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if _, ok := r.deployments[id]; !ok {
@@ -315,7 +315,7 @@ func (r *MemoryRepository) DeleteDeployment(ctx context.Context, id string) erro
 	return nil
 }
 
-func (r *MemoryRepository) ListDeploymentsByGroup(ctx context.Context, groupID string) ([]*domain.Deployment, error) {
+func (r *MemoryRepository) ListDeploymentsByGroup(_ context.Context, groupID string) ([]*domain.Deployment, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	var out []*domain.Deployment
@@ -335,7 +335,7 @@ func (r *MemoryRepository) ListDeploymentsByGroup(ctx context.Context, groupID s
 	return out, nil
 }
 
-func (r *MemoryRepository) ListAllDeployments(ctx context.Context) ([]*domain.Deployment, error) {
+func (r *MemoryRepository) ListAllDeployments(_ context.Context) ([]*domain.Deployment, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	var out []*domain.Deployment
@@ -353,7 +353,7 @@ func (r *MemoryRepository) ListAllDeployments(ctx context.Context) ([]*domain.De
 	return out, nil
 }
 
-func (r *MemoryRepository) UpdateDeploymentStatus(ctx context.Context, depID string, status domain.DeploymentStatus) error {
+func (r *MemoryRepository) UpdateDeploymentStatus(_ context.Context, depID string, status domain.DeploymentStatus) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	dep, ok := r.deployments[depID]

@@ -439,7 +439,7 @@ func TestAuthResolver_ProjectsAccessGroupsAndDynamicAllowedModels(t *testing.T) 
 	svc.SetJWTVerifier(jwtVerifier)
 	rbac := auth.NewRBACEngine(repo)
 
-	resolver := auth.NewAuthResolver(auth.ResolverConfig{
+	resolver := auth.NewResolver(auth.ResolverConfig{
 		Service:            svc,
 		Repo:               repo,
 		RBAC:               rbac,

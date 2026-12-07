@@ -159,8 +159,8 @@ type nonChatExecState[T any] struct {
 }
 
 func executeNonChat[T any](
-	rm *ReliabilityManager,
 	ctx context.Context,
+	rm *ReliabilityManager,
 	idCtx *domain.IdentityContext,
 	spec nonChatSpec[T],
 ) (T, *ExecutionMeta, error) {
@@ -675,7 +675,7 @@ func (rm *ReliabilityManager) ExecuteEmbeddings(ctx context.Context, idCtx *doma
 	for _, s := range req.Input {
 		chars += len(s)
 	}
-	return executeNonChat(rm, ctx, idCtx, nonChatSpec[*domain.CanonicalEmbeddingResponse]{
+	return executeNonChat(ctx, rm, idCtx, nonChatSpec[*domain.CanonicalEmbeddingResponse]{
 		OperationLabel:     "embeddings",
 		RequestedModel:     req.Model,
 		NotFoundCode:       "embedding_model_not_found",
@@ -725,7 +725,7 @@ func (rm *ReliabilityManager) ExecuteModeration(ctx context.Context, idCtx *doma
 	for _, s := range req.Input {
 		chars += len(s)
 	}
-	return executeNonChat(rm, ctx, idCtx, nonChatSpec[*domain.CanonicalModerationResponse]{
+	return executeNonChat(ctx, rm, idCtx, nonChatSpec[*domain.CanonicalModerationResponse]{
 		OperationLabel:     "moderation",
 		RequestedModel:     req.Model,
 		NotFoundCode:       "moderation_model_not_found",
@@ -799,7 +799,7 @@ func completionRouterReq(req *domain.CanonicalCompletionRequest) (*domain.Canoni
 // ExecuteCompletion routes and executes a legacy `/v1/completions` request, falling back to ChatCompletion promotion if needed.
 func (rm *ReliabilityManager) ExecuteCompletion(ctx context.Context, idCtx *domain.IdentityContext, req *domain.CanonicalCompletionRequest) (*domain.CanonicalCompletionResponse, *ExecutionMeta, error) {
 	routerReq, estIn, estOut := completionRouterReq(req)
-	return executeNonChat(rm, ctx, idCtx, nonChatSpec[*domain.CanonicalCompletionResponse]{
+	return executeNonChat(ctx, rm, idCtx, nonChatSpec[*domain.CanonicalCompletionResponse]{
 		OperationLabel:     "completion",
 		RequestedModel:     req.Model,
 		NotFoundCode:       "completion_model_not_found",
@@ -905,7 +905,7 @@ func (rm *ReliabilityManager) ExecuteCompletionStream(ctx context.Context, idCtx
 func (rm *ReliabilityManager) ExecuteCompletionStreamWithCallback(ctx context.Context, idCtx *domain.IdentityContext, req *domain.CanonicalCompletionRequest, onSelected func(*domain.Deployment)) (<-chan domain.CanonicalStreamChunk, *ExecutionMeta, error) {
 	ctx = network.WithStreamingRequest(ctx)
 	routerReq, estIn, estOut := completionRouterReq(req)
-	return executeNonChat(rm, ctx, idCtx, nonChatSpec[<-chan domain.CanonicalStreamChunk]{
+	return executeNonChat(ctx, rm, idCtx, nonChatSpec[<-chan domain.CanonicalStreamChunk]{
 		OperationLabel:      "completion_stream",
 		RequestedModel:      req.Model,
 		NotFoundCode:        "completion_model_not_found",
@@ -1004,7 +1004,7 @@ func (rm *ReliabilityManager) ExecuteCompletionStreamWithCallback(ctx context.Co
 
 // ExecuteAudioTranscription routes and executes audio transcription or translation requests.
 func (rm *ReliabilityManager) ExecuteAudioTranscription(ctx context.Context, idCtx *domain.IdentityContext, req *domain.CanonicalAudioTranscriptionRequest) (*domain.CanonicalAudioResponse, *ExecutionMeta, error) {
-	return executeNonChat(rm, ctx, idCtx, nonChatSpec[*domain.CanonicalAudioResponse]{
+	return executeNonChat(ctx, rm, idCtx, nonChatSpec[*domain.CanonicalAudioResponse]{
 		OperationLabel:     "audio_transcription",
 		RequestedModel:     req.Model,
 		NotFoundCode:       "audio_model_not_found",
@@ -1059,7 +1059,7 @@ type speechStreamResult struct {
 // ExecuteAudioSpeech routes and executes a text-to-speech request, returning an audio stream.
 func (rm *ReliabilityManager) ExecuteAudioSpeech(ctx context.Context, idCtx *domain.IdentityContext, req *domain.CanonicalAudioSpeechRequest) (io.ReadCloser, string, *ExecutionMeta, error) {
 	ctx = network.WithStreamingRequest(ctx)
-	res, meta, err := executeNonChat(rm, ctx, idCtx, nonChatSpec[speechStreamResult]{
+	res, meta, err := executeNonChat(ctx, rm, idCtx, nonChatSpec[speechStreamResult]{
 		OperationLabel:     "audio_speech",
 		RequestedModel:     req.Model,
 		NotFoundCode:       "speech_model_not_found",
@@ -1137,7 +1137,7 @@ func (rm *ReliabilityManager) ExecuteImage(ctx context.Context, idCtx *domain.Id
 	case "variation":
 		imgOp = domain.OperationImageVariation
 	}
-	return executeNonChat(rm, ctx, idCtx, nonChatSpec[*domain.CanonicalImageResponse]{
+	return executeNonChat(ctx, rm, idCtx, nonChatSpec[*domain.CanonicalImageResponse]{
 		OperationLabel:     "image",
 		RequestedModel:     req.Model,
 		NotFoundCode:       "image_model_not_found",

@@ -83,7 +83,7 @@ func (b *OpenAIBridge) HandleChatCompletion(
 			httpx.WriteHTTPError(w, gwErr)
 			return
 		}
-		var a2aErr *A2AError
+		var a2aErr *Error
 		if errors.As(err, &a2aErr) {
 			statusCode := http.StatusInternalServerError
 			switch a2aErr.Code {
@@ -246,7 +246,7 @@ func extractResumptionParams(r *http.Request, chatReq *domain.CanonicalChatReque
 
 func (b *OpenAIBridge) handleSync(
 	w http.ResponseWriter,
-	idCtx *domain.IdentityContext,
+	_ *domain.IdentityContext,
 	agentSlug string,
 	resp *pb.SendMessageResponse,
 	contextID string,
@@ -343,7 +343,7 @@ func (b *OpenAIBridge) handleSync(
 func (b *OpenAIBridge) handleStream(
 	w http.ResponseWriter,
 	flusher http.Flusher,
-	idCtx *domain.IdentityContext,
+	_ *domain.IdentityContext,
 	agentSlug string,
 	resp *pb.SendMessageResponse,
 	contextID string,

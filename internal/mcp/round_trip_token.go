@@ -83,7 +83,7 @@ func NewMRTRManager(vault *auth.Vault, redis *storage.RedisFabric, keyID string)
 
 // IssueToken mints an AEAD-encrypted single-use MRTR token bound to caller identity and payload hash.
 func (m *MRTRManager) IssueToken(
-	ctx context.Context,
+	_ context.Context,
 	idCtx *domain.IdentityContext,
 	method string,
 	params []byte,

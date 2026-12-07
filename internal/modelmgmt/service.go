@@ -23,7 +23,7 @@ type ServiceStore interface {
 // Layer 1: Global Model Catalogue
 // Layer 2: Organization Provider Subscriptions
 // Layer 3: Organization Model Availability Policies
-// Layer 4: Customer Model Groups & Deployments
+// Layer 4: Customer Model Groups & Deployments.
 type Service struct {
 	repo ServiceStore
 	rbac *auth.RBACEngine
@@ -57,7 +57,7 @@ func (s *Service) LookupGlobalModel(ctx context.Context, provider domain.Provide
 // 1. Active Global Models (Layer 1)
 // 2. Organization Subscribed Providers (Layer 2)
 // 3. Organization Enabled Model Policies (Layer 3)
-// 4. Team & Virtual Key AllowedModels (Boundary 1 RBAC)
+// 4. Team & Virtual Key AllowedModels (Boundary 1 RBAC).
 func (s *Service) ListVisibleModelsForIdentity(ctx context.Context, idCtx *domain.IdentityContext) (*openapi.GatewayModelList, error) {
 	allGlobal, err := s.repo.ListGlobalModels(ctx)
 	if err != nil {

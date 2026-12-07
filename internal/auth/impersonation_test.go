@@ -67,7 +67,7 @@ func TestSCIMActiveEnforcementAndImmediateEviction(t *testing.T) {
 		t.Fatalf("expected 403 scim_deprovisioned, got %v", err)
 	}
 
-	// AuthResolver OIDC JWT auth also rejects !user.SCIMActive.
+	// Resolver OIDC JWT auth also rejects !user.SCIMActive.
 	idp := newTestOIDCIssuer(t)
 	jwtVerifier := auth.NewJWTVerifier(auth.JWTConfig{
 		Issuer:        idp.Issuer(),
@@ -83,7 +83,7 @@ func TestSCIMActiveEnforcementAndImmediateEviction(t *testing.T) {
 		Email:    user.Email,
 		OrgID:    user.OrgID,
 	})
-	resolver := auth.NewAuthResolver(auth.ResolverConfig{
+	resolver := auth.NewResolver(auth.ResolverConfig{
 		Service:            svc,
 		Repo:               repo,
 		JWTVerifier:        jwtVerifier,
@@ -94,7 +94,7 @@ func TestSCIMActiveEnforcementAndImmediateEviction(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer "+tok)
 	_, err = resolver.ResolveRequest(ctx, req)
 	if !errors.As(err, &gwErr) || gwErr.StatusCode != http.StatusForbidden || gwErr.Code != "scim_deprovisioned" {
-		t.Fatalf("expected AuthResolver 403 scim_deprovisioned, got %v", err)
+		t.Fatalf("expected Resolver 403 scim_deprovisioned, got %v", err)
 	}
 }
 

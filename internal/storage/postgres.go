@@ -182,7 +182,7 @@ type MigrationOptions struct {
 	DryRun bool
 }
 
-func withMigrationLock(ctx context.Context, pool *pgxpool.Pool, dryRun bool, fn func(conn *pgxpool.Conn) error) error {
+func withMigrationLock(ctx context.Context, pool *pgxpool.Pool, _ bool, fn func(conn *pgxpool.Conn) error) error {
 	if pool == nil {
 		return errors.New("postgres pool is nil")
 	}

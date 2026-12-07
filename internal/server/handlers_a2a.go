@@ -375,7 +375,7 @@ func (s *GatewayServer) handleA2AJSONRPCStream(
 		code := -32603
 		msg := err.Error()
 		var data map[string]any
-		if a2aErr, ok := errors.AsType[*a2a.A2AError](err); ok {
+		if a2aErr, ok := errors.AsType[*a2a.Error](err); ok {
 			code = a2aErr.Code
 			msg = a2aErr.Message
 			data = a2aErr.Data
@@ -653,7 +653,7 @@ func (s *GatewayServer) writeA2AError(w http.ResponseWriter, r *http.Request, er
 		return
 	}
 
-	var a2aErr *a2a.A2AError
+	var a2aErr *a2a.Error
 	if errors.As(err, &a2aErr) {
 		var statusCode int
 		var errCode string

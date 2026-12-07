@@ -151,10 +151,7 @@ func (s *GatewayServer) validateGuardrailOutboundURL(op *domain.OperatorContext,
 			}
 		}
 	}
-	if gwErr := s.authorizeCustomBaseURL(op, parsed.String()); gwErr != nil {
-		return gwErr
-	}
-	return nil
+	return s.authorizeCustomBaseURL(op, parsed.String())
 }
 
 func (s *GatewayServer) requestGuardrailAuthorizer(r *http.Request) guardrails.AdminAuthorizer {

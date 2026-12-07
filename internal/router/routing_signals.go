@@ -41,6 +41,7 @@ redis.call('EXPIRE', KEYS[1], ttl)
 return 1
 `)
 
+//nolint:dupword // Lua nested block terminators
 var endRoutingSignalScript = redis.NewScript(`
 local now = tonumber(ARGV[1])
 local delta_total = tonumber(ARGV[2]) or 0

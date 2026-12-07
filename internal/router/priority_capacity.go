@@ -30,6 +30,7 @@ const (
 // allowing idle-capacity borrowing (generous) or enforcing strict normalized weights.
 type CapacityMode string
 
+// Supported dynamic priority capacity modes.
 const (
 	CapacityModeGenerous CapacityMode = "generous"
 	CapacityModeStrict   CapacityMode = "strict"
@@ -70,6 +71,7 @@ func normalizeDynamicPriorityConfig(cfg DynamicPriorityConfig) DynamicPriorityCo
 	return cfg
 }
 
+//nolint:dupword // Lua nested block terminators
 var activeCallerRegisterScript = redis.NewScript(`
 local nowMs = tonumber(ARGV[1]) or 0
 local minScoreMs = tonumber(ARGV[2]) or 0
@@ -144,6 +146,7 @@ end
 return active_class_counts(minScoreMs, classPrefix)
 `)
 
+//nolint:dupword // Lua nested block terminators
 var activeCallerReadScript = redis.NewScript(`
 local minScoreMs = tonumber(ARGV[1]) or 0
 local classPrefix = ARGV[2] or ""
@@ -188,6 +191,7 @@ end
 return active_class_counts(minScoreMs, classPrefix)
 `)
 
+//nolint:dupword // Lua nested block terminators
 var acquireWindowRateScript = redis.NewScript(`
 local limRPM = tonumber(ARGV[1]) or 0
 local limTPM = tonumber(ARGV[2]) or 0

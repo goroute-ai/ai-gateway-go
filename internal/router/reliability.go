@@ -35,6 +35,7 @@ import (
 // CircuitState represents the 3-state circuit breaker status for a deployment.
 type CircuitState string
 
+// Circuit breaker states for deployment reliability tracking.
 const (
 	CircuitClosed    CircuitState = "closed"
 	CircuitOpen      CircuitState = "open"

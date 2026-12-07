@@ -157,6 +157,7 @@ type VirtualKeyBulkPatch struct {
 // EntitySpendScope identifies a persisted spend counter reset target.
 type EntitySpendScope string
 
+// Supported entity spend counter reset scopes.
 const (
 	EntitySpendScopeKey        EntitySpendScope = "key"
 	EntitySpendScopeTeamMember EntitySpendScope = "team_member"
@@ -461,7 +462,6 @@ type AuditSIEMOutboxConfigurer interface {
 	ConfigureAuditSIEMOutbox(limit int)
 }
 
-// Repository defines the persistence contract shared across Control Plane and Data Plane services.
 // IdentityRepository groups organization, team, user, and virtual-key identity
 // persistence used by authentication and tenant administration.
 type IdentityRepository interface {

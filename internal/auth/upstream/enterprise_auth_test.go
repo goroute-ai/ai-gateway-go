@@ -20,7 +20,7 @@ func TestSigV4Strategy_SignHTTP(t *testing.T) {
 	ctx := context.Background()
 	fixedTime := time.Date(2026, 11, 8, 12, 0, 0, 0, time.UTC)
 
-	strat, err := upstream.NewSigV4Strategy(upstream.SigV4Config{
+	strategy, err := upstream.NewSigV4Strategy(upstream.SigV4Config{
 		AccessKeyID:     "AKIAIOSFODNN7EXAMPLE",
 		SecretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
 		SessionToken:    "AQoDYXdzEJr1EXAMPLETOKEN",
@@ -32,8 +32,8 @@ func TestSigV4Strategy_SignHTTP(t *testing.T) {
 		t.Fatalf("new sigv4 strategy: %v", err)
 	}
 
-	if strat.Type() != "aws_sigv4" {
-		t.Fatalf("expected type aws_sigv4, got %s", strat.Type())
+	if strategy.Type() != "aws_sigv4" {
+		t.Fatalf("expected type aws_sigv4, got %s", strategy.Type())
 	}
 
 	bodyContent := `{"prompt": "Analyze systems architecture"}`
@@ -42,11 +42,11 @@ func TestSigV4Strategy_SignHTTP(t *testing.T) {
 		t.Fatalf("new request: %v", err)
 	}
 
-	authCtx := &upstream.UpstreamAuthContext{
+	authCtx := &upstream.AuthContext{
 		CallingOrgID: "org_prod_aws",
 	}
 
-	if err := strat.Apply(ctx, req, authCtx); err != nil {
+	if err := strategy.Apply(ctx, req, authCtx); err != nil {
 		t.Fatalf("apply sigv4: %v", err)
 	}
 
@@ -88,13 +88,13 @@ func TestSigV4Strategy_ValidationFailures(t *testing.T) {
 		t.Fatalf("expected error for empty access key")
 	}
 
-	strat, _ := upstream.NewSigV4Strategy(upstream.SigV4Config{
+	strategy, _ := upstream.NewSigV4Strategy(upstream.SigV4Config{
 		AccessKeyID:     "KEY",
 		SecretAccessKey: "SECRET",
 		Region:          "us-east-1",
 		Service:         "bedrock",
 	})
-	if err := strat.Apply(context.Background(), nil, nil); err == nil {
+	if err := strategy.Apply(context.Background(), nil, nil); err == nil {
 		t.Fatalf("expected error for nil request")
 	}
 }
@@ -248,7 +248,7 @@ func TestTokenExchangeStrategy(t *testing.T) {
 		AllowInsecureHTTP:    true,
 	}
 
-	strat, err := upstream.NewTokenExchangeStrategy(upstream.TokenExchangeConfig{
+	strategy, err := upstream.NewTokenExchangeStrategy(upstream.TokenExchangeConfig{
 		TokenEndpoint: mockAS.URL,
 		ClientID:      "gateway-client",
 		ClientSecret:  "gateway-secret",
@@ -260,16 +260,16 @@ func TestTokenExchangeStrategy(t *testing.T) {
 		t.Fatalf("new token exchange strategy: %v", err)
 	}
 
-	if strat.Type() != "rfc8693_token_exchange" {
-		t.Fatalf("unexpected type: %s", strat.Type())
+	if strategy.Type() != "rfc8693_token_exchange" {
+		t.Fatalf("unexpected type: %s", strategy.Type())
 	}
 
 	req, _ := http.NewRequest(http.MethodGet, "https://upstream.internal.net/mcp/tools", nil)
-	authCtx := &upstream.UpstreamAuthContext{
+	authCtx := &upstream.AuthContext{
 		DelegatedToken: "caller-initial-jwt-token",
 	}
 
-	if err := strat.Apply(ctx, req, authCtx); err != nil {
+	if err := strategy.Apply(ctx, req, authCtx); err != nil {
 		t.Fatalf("apply token exchange: %v", err)
 	}
 
@@ -279,7 +279,7 @@ func TestTokenExchangeStrategy(t *testing.T) {
 
 	// Second apply should hit cache
 	req2, _ := http.NewRequest(http.MethodGet, "https://upstream.internal.net/mcp/tools", nil)
-	if err := strat.Apply(ctx, req2, authCtx); err != nil {
+	if err := strategy.Apply(ctx, req2, authCtx); err != nil {
 		t.Fatalf("apply token exchange cached: %v", err)
 	}
 	if req2.Header.Get("Authorization") != "Bearer exchanged-upstream-token-xyz" {

@@ -53,8 +53,8 @@ func MergeForUpsert(prev, next *domain.GlobalModel) (*domain.GlobalModel, bool) 
 		preservedVerified = true
 	}
 
-	// Preserve union of SupportedOperations so discovery never drops operations
-	// (such as Ollama legacy /completions seeded by migration 0042).
+	// Preserve the union of SupportedOperations so model discovery never drops
+	// operations explicitly declared by the existing catalog record (such as legacy /completions).
 	merged.SupportedOperations = unionOperations(prev.SupportedOperations, next.SupportedOperations)
 
 	// Merge tri-state capabilities: keep prev's known value when next is unknown.

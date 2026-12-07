@@ -19,7 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// 1. Numeric Precision & Normalization Tests
+// 1. Numeric Precision & Normalization Tests.
 func TestNumericPrecisionAndNormalization(t *testing.T) {
 	// 42.0 == 42
 	assert.True(t, CompareNumericValues("42.0", "42"))
@@ -68,7 +68,7 @@ func TestNumericPrecisionAndNormalization(t *testing.T) {
 	assert.Equal(t, "0.123", cZeroFrac)
 }
 
-// 2. Base64 Sentinel Framing Tests
+// 2. Base64 Sentinel Framing Tests.
 func TestBase64SentinelFraming(t *testing.T) {
 	// Plain ASCII without sentinel
 	decoded, err := DecodeBase64Sentinel("hello world")
@@ -100,7 +100,7 @@ func stringsHasSuffix(s, suffix string) bool {
 	return len(s) >= len(suffix) && s[len(s)-len(suffix):] == suffix
 }
 
-// 3. Mirrored Header Parameter Validation Tests
+// 3. Mirrored Header Parameter Validation Tests.
 func TestMirroredHeaderParameterValidation(t *testing.T) {
 	req := &JSONRPCRequest{
 		JSONRPC: "2.0",
@@ -148,7 +148,7 @@ func TestMirroredHeaderParameterValidation(t *testing.T) {
 	assert.Equal(t, CodeHeaderMismatch, err.Code)
 }
 
-// 4. HTTP Transport Constraints & Negotiation Tests
+// 4. HTTP Transport Constraints & Negotiation Tests.
 func TestHTTPTransportConstraints(t *testing.T) {
 	// Rejection of GET method (405)
 	getReq := httptest.NewRequest(http.MethodGet, "/mcp", nil)
@@ -235,7 +235,7 @@ func TestHTTPTransportConstraints(t *testing.T) {
 	assert.Nil(t, okCap)
 }
 
-// 5. 2025 Session Expiry & Principal Digest Isolation Tests
+// 5. 2025 Session Expiry & Principal Digest Isolation Tests.
 func TestStreamableHTTP2025SessionSecurity(t *testing.T) {
 	ctx := context.Background()
 
@@ -294,14 +294,14 @@ func TestStreamableHTTP2025SessionSecurity(t *testing.T) {
 	adapter := NewStreamableHTTP2025Adapter(netPolicy, nil)
 	adapter.sessionTTL = 2 * time.Second
 
-	callerA := &upstream.UpstreamAuthContext{
+	callerA := &upstream.AuthContext{
 		ServerID:          srv.ID,
 		CallingOrgID:      "org_test",
 		CallingUserID:     "user_100",
 		CallingVirtualKey: "sk-gw-key-a",
 	}
 
-	callerB := &upstream.UpstreamAuthContext{
+	callerB := &upstream.AuthContext{
 		ServerID:          srv.ID,
 		CallingOrgID:      "org_test",
 		CallingUserID:     "user_200",
@@ -343,7 +343,7 @@ func TestStreamableHTTP2025SessionSecurity(t *testing.T) {
 	assert.Contains(t, jsonRPCErr.Message, "session_expired")
 }
 
-// 6. Hub Dispatch: Virtual Hub Aggregation, Scoped Routes & Toolsets
+// 6. Hub Dispatch: Virtual Hub Aggregation, Scoped Routes & Toolsets.
 func TestMCPHubDispatch(t *testing.T) {
 	ctx := context.Background()
 	repo := storage.NewMemoryRepository()
@@ -463,7 +463,7 @@ func TestMCPHubDispatch(t *testing.T) {
 	assert.Len(t, tsTools, 1)
 }
 
-// 7. DenyAll-Default RBAC Tests on MCP Routes
+// 7. DenyAll-Default RBAC Tests on MCP Routes.
 func TestMCPRBACRestrictions(t *testing.T) {
 	ctx := context.Background()
 	repo := storage.NewMemoryRepository()

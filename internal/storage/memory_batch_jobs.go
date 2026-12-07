@@ -17,7 +17,7 @@ func sanitizeLeaseOwner(workerID string) string {
 }
 
 // ClaimNextBatchJob leases the oldest claimable in-memory batch for workerID.
-func (r *MemoryRepository) ClaimNextBatchJob(ctx context.Context, workerID string, leaseTTL time.Duration, maxPerOrgInFlight int) (*domain.CanonicalBatch, error) {
+func (r *MemoryRepository) ClaimNextBatchJob(_ context.Context, workerID string, leaseTTL time.Duration, maxPerOrgInFlight int) (*domain.CanonicalBatch, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	now := time.Now().UTC()
@@ -71,7 +71,7 @@ func (r *MemoryRepository) activeOrgLeasesLocked(orgID, excludeBatchID string, n
 }
 
 // RenewBatchJobLease extends an in-memory lease for workerID.
-func (r *MemoryRepository) RenewBatchJobLease(ctx context.Context, batchID, workerID string, leaseTTL time.Duration, checkpointLine int64) (bool, error) {
+func (r *MemoryRepository) RenewBatchJobLease(_ context.Context, batchID, workerID string, leaseTTL time.Duration, checkpointLine int64) (bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	b, ok := r.batches[batchID]
@@ -92,7 +92,7 @@ func (r *MemoryRepository) RenewBatchJobLease(ctx context.Context, batchID, work
 }
 
 // CancelBatchIfNonTerminal transitions a non-terminal in-memory batch to cancelled.
-func (r *MemoryRepository) CancelBatchIfNonTerminal(ctx context.Context, orgID, batchID string) (*domain.CanonicalBatch, error) {
+func (r *MemoryRepository) CancelBatchIfNonTerminal(_ context.Context, orgID, batchID string) (*domain.CanonicalBatch, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	b, ok := r.batches[batchID]
@@ -112,7 +112,7 @@ func (r *MemoryRepository) CancelBatchIfNonTerminal(ctx context.Context, orgID, 
 }
 
 // FinalizeBatchJob transitions a leased in-memory batch only while workerID owns it.
-func (r *MemoryRepository) FinalizeBatchJob(ctx context.Context, batchID, workerID, status, outputFileID, errorFileID string, counts domain.BatchCounts, lastError string, completedAt *time.Time) error {
+func (r *MemoryRepository) FinalizeBatchJob(_ context.Context, batchID, workerID, status, outputFileID, errorFileID string, counts domain.BatchCounts, lastError string, completedAt *time.Time) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	b, ok := r.batches[batchID]

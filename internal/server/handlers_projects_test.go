@@ -282,7 +282,7 @@ func TestAdminProjectsAndTeamMemberships_RBACAndMNMultiTeam(t *testing.T) {
 	assert.Equal(t, 25, idCtx.TeamMemberRPMLimit)
 	assert.Equal(t, 5000, idCtx.TeamMemberTPMLimit)
 
-	// M:N AuthResolver: JWT with team_ids=["team_a2"] resolves usr_multi's team_a2 membership
+	// M:N Resolver: JWT with team_ids=["team_a2"] resolves usr_multi's team_a2 membership.
 	tok := idp.SignClaims(&auth.JWTClaims{
 		Subject:   "sub-multi",
 		Issuer:    cfg.Auth.JWTIssuer,

@@ -18,7 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// 1. MRTR Token Tests: Anti-Replay, Tamper Detection, Caller Binding
+// 1. MRTR Token Tests: Anti-Replay, Tamper Detection, Caller Binding.
 func TestMRTRTokenLifecycleAndSecurity(t *testing.T) {
 	ctx := context.Background()
 	vault, err := auth.NewVault("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
@@ -84,11 +84,11 @@ func TestMRTRTokenLifecycleAndSecurity(t *testing.T) {
 	assert.Contains(t, err.Error(), "expired")
 }
 
-// 2. MCP Cache: Length-Prefixed Keys, Storage, Non-Cacheable States
+// 2. MCP Cache: Length-Prefixed Keys, Storage, Non-Cacheable States.
 func TestMCPCacheBehavior(t *testing.T) {
 	ctx := context.Background()
 	secret := []byte("test-cache-secret-32-bytes-long!")
-	cache := NewMCPCache(secret, nil)
+	cache := NewCache(secret, nil)
 
 	// Length prefixing collision resistance test:
 	// "ab" + "c" vs "a" + "bc"
@@ -143,7 +143,7 @@ func TestMCPCacheBehavior(t *testing.T) {
 	assert.False(t, ShouldCache("tools/call", statefulResp))
 }
 
-// 3. MCP Guardrails: Anti-Tool-Poisoning & Tool Pinning
+// 3. MCP Guardrails: Anti-Tool-Poisoning & Tool Pinning.
 func TestMCPGuardrailsAndToolPinning(t *testing.T) {
 	repo := storage.NewMemoryRepository()
 	eng := guardrails.NewEngine(repo)
@@ -209,7 +209,7 @@ func TestMCPGuardrailsAndToolPinning(t *testing.T) {
 	assert.Contains(t, err.Error(), "Adversarial signature")
 }
 
-// 4. SSE Subscription Multiplexer Tests
+// 4. SSE Subscription Multiplexer Tests.
 func TestMCPSubscriptionsMultiplexing(t *testing.T) {
 	ctx := context.Background()
 	sm := NewSubscriptionManager(nil)
@@ -238,7 +238,7 @@ func TestMCPSubscriptionsMultiplexing(t *testing.T) {
 	}
 }
 
-// 5. End-to-End Hub Integration with Cache & Tool Pinning
+// 5. End-to-End Hub Integration with Cache & Tool Pinning.
 func TestMCPHubWithCacheAndPinning(t *testing.T) {
 	ctx := context.Background()
 	repo := storage.NewMemoryRepository()
@@ -287,7 +287,7 @@ func TestMCPHubWithCacheAndPinning(t *testing.T) {
 	authResolver := NewAuthResolver(vault, netPolicy)
 	hub := NewHub(repo, vault, rbac, dispatcher, authResolver)
 
-	cache := NewMCPCache([]byte("cache-key-secret-123"), nil)
+	cache := NewCache([]byte("cache-key-secret-123"), nil)
 	hub.SetCache(cache)
 	hub.SetGuardrails(eng)
 

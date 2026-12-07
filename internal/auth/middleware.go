@@ -247,7 +247,7 @@ func AuthenticateDataPlaneRequest(ctx context.Context, svc *Service, rbac *RBACE
 }
 
 // DataPlaneMiddleware authenticates Data Plane requests (`/v1/*`, `/mcp/*`, `/a2a/*`) using
-// the Service's configured AuthResolver when present, or Virtual API Keys (`sk-gw-...`) otherwise,
+// the Service's configured Resolver when present, or Virtual API Keys (`sk-gw-...`) otherwise,
 // and enforces endpoint RBAC.
 func DataPlaneMiddleware(svc *Service, rbac *RBACEngine) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
@@ -265,9 +265,9 @@ func DataPlaneMiddleware(svc *Service, rbac *RBACEngine) func(http.Handler) http
 	}
 }
 
-// DataPlaneMiddlewareWithResolver authenticates Data Plane requests via an explicit AuthResolver
+// DataPlaneMiddlewareWithResolver authenticates Data Plane requests via an explicit Resolver
 // and enforces endpoint RBAC.
-func DataPlaneMiddlewareWithResolver(resolver *AuthResolver, rbac *RBACEngine) func(http.Handler) http.Handler {
+func DataPlaneMiddlewareWithResolver(resolver *Resolver, rbac *RBACEngine) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			idCtx, err := resolver.ResolveRequest(r.Context(), r)

@@ -152,10 +152,7 @@ func (p *PostgresRepository) EnqueueSpendEventBounded(ctx context.Context, ev do
 		}
 		return fmt.Errorf("reserve spend outbox capacity: %w", err)
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return err
-	}
-	return nil
+	return tx.Commit(ctx)
 }
 
 func (p *PostgresRepository) ClaimSpendEvents(ctx context.Context, limit int, lease time.Duration) ([]domain.SpendEvent, error) {

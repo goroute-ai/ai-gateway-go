@@ -566,7 +566,7 @@ func TestLiveStack_EnterpriseUpstreamAuth(t *testing.T) {
 	ctx := context.Background()
 
 	// 1. AWS SigV4 Signer
-	strat, err := upstream.NewSigV4Strategy(upstream.SigV4Config{
+	strategy, err := upstream.NewSigV4Strategy(upstream.SigV4Config{
 		AccessKeyID:     "AKIAIOSFODNN7EXAMPLE",
 		SecretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
 		Region:          "us-east-1",
@@ -576,10 +576,10 @@ func TestLiveStack_EnterpriseUpstreamAuth(t *testing.T) {
 		t.Fatalf("new sigv4 strategy: %v", err)
 	}
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.internal.example.com/v1/invoke", strings.NewReader(`{"prompt":"hello"}`))
-	authCtx := &upstream.UpstreamAuthContext{
+	authCtx := &upstream.AuthContext{
 		CallingOrgID: "org_prod_aws",
 	}
-	if err := strat.Apply(ctx, req, authCtx); err != nil {
+	if err := strategy.Apply(ctx, req, authCtx); err != nil {
 		t.Fatalf("sign request: %v", err)
 	}
 	authHeader := req.Header.Get("Authorization")
@@ -650,7 +650,7 @@ func TestLiveStack_EnterpriseUpstreamAuth(t *testing.T) {
 		t.Fatalf("new token exchange: %v", err)
 	}
 	reqTE, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://upstream.internal.net/mcp/tools", nil)
-	authCtxTE := &upstream.UpstreamAuthContext{
+	authCtxTE := &upstream.AuthContext{
 		DelegatedToken: "caller-jwt-token-123",
 	}
 	if err := teStrat.Apply(ctx, reqTE, authCtxTE); err != nil {

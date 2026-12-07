@@ -263,7 +263,7 @@ func TestUpstreamStrategies_SharedDistributedTokenCacheAcrossPods(t *testing.T) 
 
 		// Tenant/server scoping must isolate tokens across CallingOrgID/ServerID.
 		reqOtherOrg, _ := http.NewRequest(http.MethodGet, "https://api.example.com", nil)
-		if err := s2.Apply(context.Background(), reqOtherOrg, &upstream.UpstreamAuthContext{
+		if err := s2.Apply(context.Background(), reqOtherOrg, &upstream.AuthContext{
 			CallingOrgID: "org-other",
 			ServerID:     "srv-2",
 		}); err != nil {
@@ -326,7 +326,7 @@ func TestUpstreamStrategies_SharedDistributedTokenCacheAcrossPods(t *testing.T) 
 			t.Fatalf("s2 init: %v", err)
 		}
 
-		authCtx := &upstream.UpstreamAuthContext{DelegatedToken: "sub-tok-abc"}
+		authCtx := &upstream.AuthContext{DelegatedToken: "sub-tok-abc"}
 		req1, _ := http.NewRequest(http.MethodGet, "https://mcp.internal/tools", nil)
 		if err := s1.Apply(context.Background(), req1, authCtx); err != nil {
 			t.Fatalf("s1 apply: %v", err)

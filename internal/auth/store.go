@@ -24,7 +24,7 @@ type DelegationStore interface {
 	ListUsers(ctx context.Context, orgID string) ([]*domain.User, error)
 }
 
-// ResolverStore is the narrow storage contract required by AuthResolver.
+// ResolverStore is the narrow storage contract required by Resolver.
 type ResolverStore interface {
 	DelegationStore
 	GetOrganization(ctx context.Context, id string) (*domain.Organization, error)

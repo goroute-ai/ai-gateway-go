@@ -107,7 +107,7 @@ func TestAuthResolver_FailClosedWhenDataPlaneJWTDisabled(t *testing.T) {
 		NetworkPolicy: idp.NetworkPolicy(),
 	})
 
-	resolver := auth.NewAuthResolver(auth.ResolverConfig{
+	resolver := auth.NewResolver(auth.ResolverConfig{
 		Service:            svc,
 		Repo:               repo,
 		JWTVerifier:        verifier,
@@ -225,7 +225,7 @@ func TestAuthResolver_JWTKeyMappingAndEmailDomainDeny(t *testing.T) {
 		},
 	})
 
-	resolver := auth.NewAuthResolver(auth.ResolverConfig{
+	resolver := auth.NewResolver(auth.ResolverConfig{
 		Service:            svc,
 		Repo:               repo,
 		JWTVerifier:        verifier,
@@ -327,7 +327,7 @@ func TestAuthResolver_JITProvisioningAndConcurrentRaceRecovery(t *testing.T) {
 		NetworkPolicy: idp.NetworkPolicy(),
 	})
 	svc := auth.NewService(repo, nil, "sk-gw-master-admin-secret", time.Minute, time.Minute)
-	resolver := auth.NewAuthResolver(auth.ResolverConfig{
+	resolver := auth.NewResolver(auth.ResolverConfig{
 		Service:            svc,
 		Repo:               repo,
 		JWTVerifier:        verifier,
@@ -401,7 +401,7 @@ func TestAuthResolver_JITProvisioningAndConcurrentRaceRecovery(t *testing.T) {
 		DefaultOrgID:  "org_jit",
 		NetworkPolicy: idp.NetworkPolicy(),
 	})
-	noJITResolver := auth.NewAuthResolver(auth.ResolverConfig{
+	noJITResolver := auth.NewResolver(auth.ResolverConfig{
 		Service:            svc,
 		Repo:               repo,
 		JWTVerifier:        noJITVerifier,
@@ -499,7 +499,7 @@ func TestAuthResolver_OpaqueIntrospectionViaOIDCDiscovery(t *testing.T) {
 	})
 
 	svc := auth.NewService(repo, nil, "sk-gw-master-admin-secret", time.Minute, time.Minute)
-	resolver := auth.NewAuthResolver(auth.ResolverConfig{
+	resolver := auth.NewResolver(auth.ResolverConfig{
 		Service:            svc,
 		Repo:               repo,
 		Introspector:       introspector,
@@ -605,7 +605,7 @@ func TestAuthResolver_JITSimulatedDBConflictReReadRecovery(t *testing.T) {
 		NetworkPolicy: idp.NetworkPolicy(),
 	})
 	svc := auth.NewService(raceRepo, nil, "sk-gw-master-admin-secret", time.Minute, time.Minute)
-	resolver := auth.NewAuthResolver(auth.ResolverConfig{
+	resolver := auth.NewResolver(auth.ResolverConfig{
 		Service:            svc,
 		Repo:               raceRepo,
 		JWTVerifier:        verifier,
@@ -699,7 +699,7 @@ func TestAuthResolver_OIDCIssuerIsolationLegacyAndNoEmailLink(t *testing.T) {
 		},
 	})
 	svc := auth.NewService(mem, nil, "sk-gw-master-admin-secret", time.Minute, time.Minute)
-	multiResolver := auth.NewAuthResolver(auth.ResolverConfig{
+	multiResolver := auth.NewResolver(auth.ResolverConfig{
 		Service:            svc,
 		Repo:               mem,
 		JWTVerifier:        multiVerifier,
@@ -772,7 +772,7 @@ func TestAuthResolver_OIDCIssuerIsolationLegacyAndNoEmailLink(t *testing.T) {
 		DefaultOrgID:  "org_m",
 		NetworkPolicy: idpA.NetworkPolicy(),
 	})
-	singleResolver := auth.NewAuthResolver(auth.ResolverConfig{
+	singleResolver := auth.NewResolver(auth.ResolverConfig{
 		Service:            svc,
 		Repo:               mem,
 		JWTVerifier:        singleVerifier,

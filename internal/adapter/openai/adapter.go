@@ -43,6 +43,7 @@ func (a *Adapter) SetSSRFPolicy(policy *network.Policy) {
 	a.ssrfPolicy = policy
 }
 
+// Provider returns domain.ProviderOpenAI.
 func (a *Adapter) Provider() domain.ProviderType {
 	return domain.ProviderOpenAI
 }
@@ -240,6 +241,7 @@ func marshalOpenAIRequestWithExtras(payload providers.OpenAIChatCompletionReques
 	return json.Marshal(merged)
 }
 
+// ChatCompletion executes a non-streaming OpenAI chat completion request.
 func (a *Adapter) ChatCompletion(ctx context.Context, dep *domain.Deployment, req *domain.CanonicalChatRequest) (*domain.CanonicalChatResponse, error) {
 	model := resolveModel(dep, req.ResolvedModel, req.Model)
 
@@ -337,6 +339,7 @@ func (a *Adapter) ChatCompletion(ctx context.Context, dep *domain.Deployment, re
 	}, nil
 }
 
+// StreamChatCompletion streams OpenAI chat completion SSE events and invokes onChunk for each delta.
 func (a *Adapter) StreamChatCompletion(ctx context.Context, dep *domain.Deployment, req *domain.CanonicalChatRequest, onChunk adapter.StreamChunkHandler) (*domain.TokenUsage, error) {
 	ctx = adapter.StreamingContext(ctx)
 	model := resolveModel(dep, req.ResolvedModel, req.Model)
@@ -398,6 +401,7 @@ func (a *Adapter) StreamChatCompletion(ctx context.Context, dep *domain.Deployme
 	return finalUsage, err
 }
 
+// Embeddings executes an OpenAI embeddings request for req.
 func (a *Adapter) Embeddings(ctx context.Context, dep *domain.Deployment, req *domain.CanonicalEmbeddingRequest) (*domain.CanonicalEmbeddingResponse, error) {
 	model := resolveModel(dep, req.ResolvedModel, req.Model)
 
@@ -469,6 +473,7 @@ func (a *Adapter) Embeddings(ctx context.Context, dep *domain.Deployment, req *d
 	}, nil
 }
 
+// ListModels discovers available OpenAI models using cred.
 func (a *Adapter) ListModels(ctx context.Context, cred *domain.ProviderCredential) ([]domain.DiscoveredModel, error) {
 	endpoint, err := a.resolveEndpoint(cred, "/models")
 	if err != nil {

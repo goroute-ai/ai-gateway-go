@@ -214,14 +214,11 @@ func (p *PostgresRepository) CreateGuardrailDefinition(ctx context.Context, def 
 			precedence, config, encrypted_secrets, encrypted_dek
 		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
 		RETURNING created_at, updated_at`
-	if err := p.pool.QueryRow(ctx, q,
+	return p.pool.QueryRow(ctx, q,
 		def.ID, def.OrgID, def.Name, def.Provider,
 		hooksJSON, def.Enabled, def.TimeoutMs, def.FailOpen,
 		def.Precedence, configJSON, def.EncryptedSecrets, def.EncryptedDEK,
-	).Scan(&def.CreatedAt, &def.UpdatedAt); err != nil {
-		return err
-	}
-	return nil
+	).Scan(&def.CreatedAt, &def.UpdatedAt)
 }
 
 func (p *PostgresRepository) GetGuardrailDefinition(ctx context.Context, id string) (*domain.GuardrailDefinition, error) {

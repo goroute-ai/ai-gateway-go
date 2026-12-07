@@ -57,7 +57,7 @@ func (r *AuthResolver) SetTokenCache(cache *upstream.DistributedTokenCache) {
 
 // ResolveStrategy determines the upstream authentication strategy for the given server.
 func (r *AuthResolver) ResolveStrategy(
-	ctx context.Context,
+	_ context.Context,
 	server *domain.MCPServer,
 	userCred *domain.MCPUserCredential,
 	clientHeaders http.Header,
@@ -250,9 +250,9 @@ func (r *AuthResolver) ResolveStrategy(
 	}
 }
 
-func (r *AuthResolver) resolveVaultJWTSigner(server *domain.MCPServer, secret string) (*MCPJWTSigner, error) {
+func (r *AuthResolver) resolveVaultJWTSigner(server *domain.MCPServer, secret string) (*JWTSigner, error) {
 	trimmed := strings.TrimSpace(secret)
-	var cfg MCPJWTSignerConfig
+	var cfg JWTSignerConfig
 	if strings.HasPrefix(trimmed, "{") {
 		if err := json.Unmarshal([]byte(trimmed), &cfg); err != nil {
 			return nil, fmt.Errorf("parse vault_jwt config: %w", err)
@@ -270,7 +270,7 @@ func (r *AuthResolver) resolveVaultJWTSigner(server *domain.MCPServer, secret st
 		cfg.TrustedAudiences = []string{server.EndpointURL}
 	}
 	cfg.NetPolicy = r.netPolicy
-	return NewMCPJWTSigner(cfg)
+	return NewJWTSigner(cfg)
 }
 
 type failingStrategy struct {
@@ -279,7 +279,7 @@ type failingStrategy struct {
 }
 
 func (s *failingStrategy) Type() string { return s.authType }
-func (s *failingStrategy) Apply(_ context.Context, _ *http.Request, _ *upstream.UpstreamAuthContext) error {
+func (s *failingStrategy) Apply(_ context.Context, _ *http.Request, _ *upstream.AuthContext) error {
 	return s.err
 }
 
@@ -313,9 +313,9 @@ func (r *RequiredClaimsSpec) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// MCPJWTSignerConfig configures incoming bearer verification, claim validation/transforms,
+// JWTSignerConfig configures incoming bearer verification, claim validation/transforms,
 // end-user sub/email mapping, and short-lived Vault JWT signing per upstream MCP hop.
-type MCPJWTSignerConfig struct {
+type JWTSignerConfig struct {
 	KeyID               string        `json:"key_id,omitempty"`
 	SigningKey          string        `json:"signing_key,omitempty"`
 	SigningAlgorithm    string        `json:"signing_algorithm,omitempty"` // "HS256" (default), "RS256", "ES256"
@@ -357,11 +357,11 @@ type signerCachedJWK struct {
 	alg string
 }
 
-// MCPJWTSigner implements upstream.Strategy for MCPAuthVaultJWT ("vault_jwt"), performing
+// JWTSigner implements upstream.Strategy for MCPAuthVaultJWT ("vault_jwt"), performing
 // incoming bearer token verification, claim validation/transformation, and short-lived
 // Vault JWT signing per upstream MCP hop.
-type MCPJWTSigner struct {
-	cfg           MCPJWTSignerConfig
+type JWTSigner struct {
+	cfg           JWTSignerConfig
 	signingAlg    string
 	hmacKey       []byte
 	rsaPriv       *rsa.PrivateKey
@@ -379,8 +379,8 @@ type MCPJWTSigner struct {
 	refreshGroup singleflight.Group
 }
 
-// NewMCPJWTSigner validates cfg and constructs an MCPJWTSigner.
-func NewMCPJWTSigner(cfg MCPJWTSignerConfig) (*MCPJWTSigner, error) {
+// NewJWTSigner validates cfg and constructs a JWTSigner.
+func NewJWTSigner(cfg JWTSignerConfig) (*JWTSigner, error) {
 	if strings.TrimSpace(cfg.SigningKey) == "" {
 		return nil, upstream.ErrMissingSigningKey
 	}
@@ -402,7 +402,7 @@ func NewMCPJWTSigner(cfg MCPJWTSignerConfig) (*MCPJWTSigner, error) {
 		alg = "HS256"
 	}
 
-	s := &MCPJWTSigner{
+	s := &JWTSigner{
 		cfg:        cfg,
 		signingAlg: alg,
 		now:        cfg.Now,
@@ -413,35 +413,11 @@ func NewMCPJWTSigner(cfg MCPJWTSignerConfig) (*MCPJWTSigner, error) {
 		s.now = time.Now
 	}
 
-	switch alg {
-	case "HS256":
-		s.hmacKey = []byte(cfg.SigningKey)
-	case "RS256":
-		priv, err := parseRSAPrivateKeyPEM(cfg.SigningKey)
-		if err != nil {
-			return nil, fmt.Errorf("mcp_jwt_signer: parse RS256 signing key: %w", err)
-		}
-		s.rsaPriv = priv
-	case "ES256":
-		priv, err := parseECPrivateKeyPEM(cfg.SigningKey)
-		if err != nil {
-			return nil, fmt.Errorf("mcp_jwt_signer: parse ES256 signing key: %w", err)
-		}
-		s.ecPriv = priv
-	default:
-		return nil, fmt.Errorf("mcp_jwt_signer: unsupported signing algorithm %q", alg)
+	if err := s.configureSigningKey(alg, cfg.SigningKey); err != nil {
+		return nil, err
 	}
-
-	if vKey := strings.TrimSpace(cfg.VerificationKey); vKey != "" {
-		if strings.Contains(vKey, "-----BEGIN ") {
-			pub, err := parsePublicKeyPEM(vKey)
-			if err != nil {
-				return nil, fmt.Errorf("mcp_jwt_signer: parse verification public key: %w", err)
-			}
-			s.verifyPubKey = pub
-		} else {
-			s.verifyHMACKey = []byte(vKey)
-		}
+	if err := s.configureVerificationKey(cfg.VerificationKey); err != nil {
+		return nil, err
 	}
 
 	if cfg.HTTPClient != nil {
@@ -453,14 +429,53 @@ func NewMCPJWTSigner(cfg MCPJWTSignerConfig) (*MCPJWTSigner, error) {
 	return s, nil
 }
 
+func (s *JWTSigner) configureSigningKey(alg, signingKey string) error {
+	switch alg {
+	case "HS256":
+		s.hmacKey = []byte(signingKey)
+	case "RS256":
+		priv, err := parseRSAPrivateKeyPEM(signingKey)
+		if err != nil {
+			return fmt.Errorf("mcp_jwt_signer: parse RS256 signing key: %w", err)
+		}
+		s.rsaPriv = priv
+	case "ES256":
+		priv, err := parseECPrivateKeyPEM(signingKey)
+		if err != nil {
+			return fmt.Errorf("mcp_jwt_signer: parse ES256 signing key: %w", err)
+		}
+		s.ecPriv = priv
+	default:
+		return fmt.Errorf("mcp_jwt_signer: unsupported signing algorithm %q", alg)
+	}
+	return nil
+}
+
+func (s *JWTSigner) configureVerificationKey(rawKey string) error {
+	vKey := strings.TrimSpace(rawKey)
+	if vKey == "" {
+		return nil
+	}
+	if strings.Contains(vKey, "-----BEGIN ") {
+		pub, err := parsePublicKeyPEM(vKey)
+		if err != nil {
+			return fmt.Errorf("mcp_jwt_signer: parse verification public key: %w", err)
+		}
+		s.verifyPubKey = pub
+		return nil
+	}
+	s.verifyHMACKey = []byte(vKey)
+	return nil
+}
+
 // Type returns the upstream authentication strategy identifier ("vault_jwt").
-func (s *MCPJWTSigner) Type() string {
+func (s *JWTSigner) Type() string {
 	return domain.MCPAuthVaultJWT
 }
 
 // Apply verifies optional incoming bearer tokens, validates required/optional claims,
 // applies configured claim transforms, and signs a short-lived Vault JWT on req.
-func (s *MCPJWTSigner) Apply(ctx context.Context, req *http.Request, authCtx *upstream.UpstreamAuthContext) error {
+func (s *JWTSigner) Apply(ctx context.Context, req *http.Request, authCtx *upstream.AuthContext) error {
 	if req == nil {
 		return errors.New("mcp_jwt_signer: nil request")
 	}
@@ -486,137 +501,150 @@ func (s *MCPJWTSigner) Apply(ctx context.Context, req *http.Request, authCtx *up
 
 // SignAndVerifyClaims verifies incomingToken (if configured/present), validates required & optional
 // claims, applies transforms, and signs a short-lived JWT returning the token string and claims.
-func (s *MCPJWTSigner) SignAndVerifyClaims(
+func (s *JWTSigner) SignAndVerifyClaims(
 	ctx context.Context,
 	incomingToken string,
-	authCtx *upstream.UpstreamAuthContext,
+	authCtx *upstream.AuthContext,
 	audience string,
 ) (string, map[string]any, error) {
 	if err := s.validateAudience(audience); err != nil {
 		return "", nil, err
 	}
 
-	incomingToken = stripBearerPrefix(incomingToken)
-	shouldVerify := s.cfg.VerifyIncoming || s.cfg.RequireIncomingToken || len(s.verifyHMACKey) > 0 || s.verifyPubKey != nil || strings.TrimSpace(s.cfg.VerificationJWKSURL) != ""
-
-	var verifiedClaims map[string]any
-	if incomingToken != "" && shouldVerify {
-		var err error
-		verifiedClaims, err = s.verifyIncomingToken(ctx, incomingToken)
-		if err != nil {
-			return "", nil, err
-		}
-	} else if incomingToken == "" && s.cfg.RequireIncomingToken {
-		return "", nil, errors.New("mcp_jwt_signer: incoming bearer token is required")
+	verifiedClaims, err := s.resolveVerifiedIncomingClaims(ctx, incomingToken)
+	if err != nil {
+		return "", nil, err
 	}
 
-	// Build baseline context claims for validation when no incoming token was supplied.
-	availableClaims := make(map[string]any)
-	for k, v := range verifiedClaims {
-		availableClaims[k] = v
-	}
-	if authCtx != nil {
-		if authCtx.CallingOrgID != "" && availableClaims["org_id"] == nil {
-			availableClaims["org_id"] = authCtx.CallingOrgID
-		}
-		if authCtx.CallingTeamID != "" && availableClaims["team_id"] == nil {
-			availableClaims["team_id"] = authCtx.CallingTeamID
-		}
-		if authCtx.CallingUserID != "" && availableClaims["user_id"] == nil {
-			availableClaims["user_id"] = authCtx.CallingUserID
-		}
-		if authCtx.CallingVirtualKey != "" && availableClaims["virtual_key_id"] == nil {
-			availableClaims["virtual_key_id"] = authCtx.CallingVirtualKey
-		}
-		if authCtx.CallingAgentID != "" && availableClaims["agent_id"] == nil {
-			availableClaims["agent_id"] = authCtx.CallingAgentID
-		}
-	}
-
-	// Validate required_claims.
+	availableClaims := buildSignerAvailableClaims(verifiedClaims, authCtx)
 	if err := validateSignerRequiredClaims(s.cfg.RequiredClaims, availableClaims); err != nil {
 		return "", nil, err
 	}
 
-	// Assemble outbound claims.
 	outbound := make(map[string]any)
-	forwardAllIncoming := true
-	if s.cfg.ForwardIncomingClaims != nil {
-		forwardAllIncoming = *s.cfg.ForwardIncomingClaims
-	}
+	s.forwardVerifiedClaims(outbound, verifiedClaims)
+	applySignerAuthContextClaims(outbound, authCtx)
+	s.applySignerIdentityAndTransforms(outbound, verifiedClaims, authCtx, audience)
 
-	if len(verifiedClaims) > 0 {
-		if len(s.cfg.OptionalClaims) > 0 || len(s.cfg.RequiredClaims) > 0 {
-			for k := range s.cfg.RequiredClaims {
-				if isReservedJWTEnvelopeClaim(k) {
-					continue
-				}
-				if val, ok := verifiedClaims[k]; ok {
-					outbound[k] = val
-				}
-			}
-			for _, optKey := range s.cfg.OptionalClaims {
-				k := strings.TrimSpace(optKey)
-				if k == "" || isReservedJWTEnvelopeClaim(k) {
-					continue
-				}
-				if val, ok := verifiedClaims[k]; ok {
-					outbound[k] = val
-				}
-			}
-			if forwardAllIncoming && len(s.cfg.OptionalClaims) == 0 {
-				for k, v := range verifiedClaims {
-					if !isReservedJWTEnvelopeClaim(k) && k != "sub" && k != "email" {
-						outbound[k] = v
-					}
-				}
-			}
-		} else if forwardAllIncoming {
-			for k, v := range verifiedClaims {
-				if !isReservedJWTEnvelopeClaim(k) && k != "sub" && k != "email" {
-					outbound[k] = v
-				}
-			}
-		}
+	signed, err := s.signClaims(outbound)
+	if err != nil {
+		return "", nil, err
 	}
+	return signed, outbound, nil
+}
 
-	if authCtx != nil {
-		if authCtx.CallingOrgID != "" {
-			outbound["org_id"] = authCtx.CallingOrgID
-		}
-		if authCtx.CallingTeamID != "" {
-			outbound["team_id"] = authCtx.CallingTeamID
-		}
-		if authCtx.CallingUserID != "" {
-			outbound["user_id"] = authCtx.CallingUserID
-		}
-		if authCtx.CallingVirtualKey != "" {
-			outbound["virtual_key_id"] = authCtx.CallingVirtualKey
-		}
-		if authCtx.CallingAgentID != "" {
-			outbound["agent_id"] = authCtx.CallingAgentID
-		}
+func (s *JWTSigner) resolveVerifiedIncomingClaims(ctx context.Context, incomingToken string) (map[string]any, error) {
+	incomingToken = stripBearerPrefix(incomingToken)
+	shouldVerify := s.cfg.VerifyIncoming || s.cfg.RequireIncomingToken || len(s.verifyHMACKey) > 0 || s.verifyPubKey != nil || strings.TrimSpace(s.cfg.VerificationJWKSURL) != ""
+	if incomingToken != "" && shouldVerify {
+		return s.verifyIncomingToken(ctx, incomingToken)
 	}
+	if incomingToken == "" && s.cfg.RequireIncomingToken {
+		return nil, errors.New("mcp_jwt_signer: incoming bearer token is required")
+	}
+	return nil, nil
+}
 
-	// End-user sub & email mapping.
-	forwardSub := true
-	if s.cfg.ForwardEndUserSub != nil {
-		forwardSub = *s.cfg.ForwardEndUserSub
+func buildSignerAvailableClaims(verifiedClaims map[string]any, authCtx *upstream.AuthContext) map[string]any {
+	availableClaims := make(map[string]any, len(verifiedClaims))
+	for k, v := range verifiedClaims {
+		availableClaims[k] = v
 	}
+	if authCtx == nil {
+		return availableClaims
+	}
+	if authCtx.CallingOrgID != "" && availableClaims["org_id"] == nil {
+		availableClaims["org_id"] = authCtx.CallingOrgID
+	}
+	if authCtx.CallingTeamID != "" && availableClaims["team_id"] == nil {
+		availableClaims["team_id"] = authCtx.CallingTeamID
+	}
+	if authCtx.CallingUserID != "" && availableClaims["user_id"] == nil {
+		availableClaims["user_id"] = authCtx.CallingUserID
+	}
+	if authCtx.CallingVirtualKey != "" && availableClaims["virtual_key_id"] == nil {
+		availableClaims["virtual_key_id"] = authCtx.CallingVirtualKey
+	}
+	if authCtx.CallingAgentID != "" && availableClaims["agent_id"] == nil {
+		availableClaims["agent_id"] = authCtx.CallingAgentID
+	}
+	return availableClaims
+}
+
+func (s *JWTSigner) forwardVerifiedClaims(outbound, verifiedClaims map[string]any) {
+	if len(verifiedClaims) == 0 {
+		return
+	}
+	forwardAllIncoming := s.cfg.ForwardIncomingClaims == nil || *s.cfg.ForwardIncomingClaims
+	if len(s.cfg.OptionalClaims) == 0 && len(s.cfg.RequiredClaims) == 0 {
+		if forwardAllIncoming {
+			copyForwardableClaims(outbound, verifiedClaims)
+		}
+		return
+	}
+	for k := range s.cfg.RequiredClaims {
+		if !isReservedJWTEnvelopeClaim(k) {
+			if val, ok := verifiedClaims[k]; ok {
+				outbound[k] = val
+			}
+		}
+	}
+	for _, optKey := range s.cfg.OptionalClaims {
+		k := strings.TrimSpace(optKey)
+		if k != "" && !isReservedJWTEnvelopeClaim(k) {
+			if val, ok := verifiedClaims[k]; ok {
+				outbound[k] = val
+			}
+		}
+	}
+	if forwardAllIncoming && len(s.cfg.OptionalClaims) == 0 {
+		copyForwardableClaims(outbound, verifiedClaims)
+	}
+}
+
+func copyForwardableClaims(dst, src map[string]any) {
+	for k, v := range src {
+		if !isReservedJWTEnvelopeClaim(k) && k != "sub" && k != "email" {
+			dst[k] = v
+		}
+	}
+}
+
+func applySignerAuthContextClaims(outbound map[string]any, authCtx *upstream.AuthContext) {
+	if authCtx == nil {
+		return
+	}
+	if authCtx.CallingOrgID != "" {
+		outbound["org_id"] = authCtx.CallingOrgID
+	}
+	if authCtx.CallingTeamID != "" {
+		outbound["team_id"] = authCtx.CallingTeamID
+	}
+	if authCtx.CallingUserID != "" {
+		outbound["user_id"] = authCtx.CallingUserID
+	}
+	if authCtx.CallingVirtualKey != "" {
+		outbound["virtual_key_id"] = authCtx.CallingVirtualKey
+	}
+	if authCtx.CallingAgentID != "" {
+		outbound["agent_id"] = authCtx.CallingAgentID
+	}
+}
+
+func (s *JWTSigner) applySignerIdentityAndTransforms(
+	outbound, verifiedClaims map[string]any,
+	authCtx *upstream.AuthContext,
+	audience string,
+) {
+	forwardSub := s.cfg.ForwardEndUserSub == nil || *s.cfg.ForwardEndUserSub
+	outbound["sub"] = "goroute-ai-gateway"
 	if forwardSub {
 		if sub := resolveEndUserSub(s.cfg.SubClaimSource, verifiedClaims, authCtx); sub != "" {
 			outbound["sub"] = sub
-		} else {
-			outbound["sub"] = "goroute-ai-gateway"
 		}
-	} else {
-		outbound["sub"] = "goroute-ai-gateway"
 	}
 
-	forwardEmail := true
-	if s.cfg.ForwardEmail != nil {
-		forwardEmail = *s.cfg.ForwardEmail
-	}
+	forwardEmail := s.cfg.ForwardEmail == nil || *s.cfg.ForwardEmail
 	if forwardEmail {
 		if email := resolveEndUserEmail(s.cfg.DefaultEmail, verifiedClaims, authCtx); email != "" {
 			outbound["email"] = email
@@ -644,15 +672,9 @@ func (s *MCPJWTSigner) SignAndVerifyClaims(
 	for _, k := range s.cfg.RemoveClaims {
 		delete(outbound, k)
 	}
-
-	signed, err := s.signClaims(outbound)
-	if err != nil {
-		return "", nil, err
-	}
-	return signed, outbound, nil
 }
 
-func (s *MCPJWTSigner) validateAudience(audience string) error {
+func (s *JWTSigner) validateAudience(audience string) error {
 	if len(s.cfg.TrustedAudiences) == 0 {
 		return nil
 	}
@@ -702,7 +724,7 @@ func parseNormalizedAudienceURL(raw string) (normalizedAudienceURL, bool) {
 	}, true
 }
 
-func (s *MCPJWTSigner) signClaims(claims map[string]any) (string, error) {
+func (s *JWTSigner) signClaims(claims map[string]any) (string, error) {
 	hdr := map[string]string{
 		"alg": s.signingAlg,
 		"typ": "JWT",
@@ -749,7 +771,7 @@ func (s *MCPJWTSigner) signClaims(claims map[string]any) (string, error) {
 	return signingInput + "." + base64.RawURLEncoding.EncodeToString(sig), nil
 }
 
-func (s *MCPJWTSigner) verifyIncomingToken(ctx context.Context, rawToken string) (map[string]any, error) {
+func (s *JWTSigner) verifyIncomingToken(ctx context.Context, rawToken string) (map[string]any, error) {
 	parts := strings.Split(strings.TrimSpace(rawToken), ".")
 	if len(parts) != 3 {
 		return nil, errors.New("mcp_jwt_signer: invalid incoming jwt format")
@@ -788,34 +810,39 @@ func (s *MCPJWTSigner) verifyIncomingToken(ctx context.Context, rawToken string)
 	if err := json.Unmarshal(payloadBytes, &claims); err != nil {
 		return nil, fmt.Errorf("mcp_jwt_signer: parse incoming jwt claims: %w", err)
 	}
+	if err := s.validateIncomingTokenClaims(claims); err != nil {
+		return nil, err
+	}
+	return claims, nil
+}
 
+func (s *JWTSigner) validateIncomingTokenClaims(claims map[string]any) error {
 	nowUnix := s.now().UTC().Unix()
 	if expVal, hasExp := numericClaimInt64(claims["exp"]); hasExp {
 		if nowUnix >= expVal {
-			return nil, errors.New("mcp_jwt_signer: incoming jwt token is expired")
+			return errors.New("mcp_jwt_signer: incoming jwt token is expired")
 		}
 	} else if !s.cfg.AllowMissingExp {
-		return nil, errors.New("mcp_jwt_signer: incoming jwt missing exp claim")
+		return errors.New("mcp_jwt_signer: incoming jwt missing exp claim")
 	}
 
 	if nbfVal, hasNbf := numericClaimInt64(claims["nbf"]); hasNbf && nowUnix < nbfVal {
-		return nil, errors.New("mcp_jwt_signer: incoming jwt token is not yet valid")
+		return errors.New("mcp_jwt_signer: incoming jwt token is not yet valid")
 	}
 
 	if s.cfg.VerificationIssuer != "" {
 		iss, _ := claims["iss"].(string)
 		if iss != s.cfg.VerificationIssuer {
-			return nil, fmt.Errorf("mcp_jwt_signer: incoming jwt issuer mismatch: got %q, want %q", iss, s.cfg.VerificationIssuer)
+			return fmt.Errorf("mcp_jwt_signer: incoming jwt issuer mismatch: got %q, want %q", iss, s.cfg.VerificationIssuer)
 		}
 	}
 	if s.cfg.VerificationAudience != "" && !claimAudienceContains(claims["aud"], s.cfg.VerificationAudience) {
-		return nil, fmt.Errorf("mcp_jwt_signer: incoming jwt audience %q not present", s.cfg.VerificationAudience)
+		return fmt.Errorf("mcp_jwt_signer: incoming jwt audience %q not present", s.cfg.VerificationAudience)
 	}
-
-	return claims, nil
+	return nil
 }
 
-func (s *MCPJWTSigner) verifyIncomingSignature(ctx context.Context, alg, kid, signingInput string, sigBytes []byte) error {
+func (s *JWTSigner) verifyIncomingSignature(ctx context.Context, alg, kid, signingInput string, sigBytes []byte) error {
 	switch alg {
 	case "HS256", "HS384", "HS512":
 		if len(s.verifyHMACKey) == 0 {
@@ -881,7 +908,7 @@ func (s *MCPJWTSigner) verifyIncomingSignature(ctx context.Context, alg, kid, si
 	}
 }
 
-func (s *MCPJWTSigner) resolveVerificationKey(ctx context.Context, kid, expectedAlg string) (any, error) {
+func (s *JWTSigner) resolveVerificationKey(ctx context.Context, kid, expectedAlg string) (any, error) {
 	if s.verifyPubKey != nil {
 		return s.verifyPubKey, nil
 	}
@@ -938,7 +965,7 @@ func (s *MCPJWTSigner) resolveVerificationKey(ctx context.Context, kid, expected
 	return entry.key, nil
 }
 
-func (s *MCPJWTSigner) lookupJWKSKeyLocked(kid string) (signerCachedJWK, bool) {
+func (s *JWTSigner) lookupJWKSKeyLocked(kid string) (signerCachedJWK, bool) {
 	if kid != "" {
 		k, ok := s.jwksKeys[kid]
 		return k, ok && k.key != nil
@@ -951,7 +978,7 @@ func (s *MCPJWTSigner) lookupJWKSKeyLocked(kid string) (signerCachedJWK, bool) {
 	return signerCachedJWK{}, false
 }
 
-func (s *MCPJWTSigner) refreshJWKS(ctx context.Context) error {
+func (s *JWTSigner) refreshJWKS(ctx context.Context) error {
 	if s.httpClient == nil {
 		return errors.New("mcp_jwt_signer: jwks http client is not initialized")
 	}
@@ -979,17 +1006,7 @@ func (s *MCPJWTSigner) refreshJWKS(ctx context.Context) error {
 	}
 
 	var doc struct {
-		Keys []struct {
-			Kty string `json:"kty"`
-			Kid string `json:"kid"`
-			Use string `json:"use,omitempty"`
-			Alg string `json:"alg,omitempty"`
-			N   string `json:"n,omitempty"`
-			E   string `json:"e,omitempty"`
-			Crv string `json:"crv,omitempty"`
-			X   string `json:"x,omitempty"`
-			Y   string `json:"y,omitempty"`
-		} `json:"keys"`
+		Keys []jwksKeyEntry `json:"keys"`
 	}
 	if err := json.Unmarshal(body, &doc); err != nil {
 		return fmt.Errorf("mcp_jwt_signer: parse jwks json: %w", err)
@@ -997,50 +1014,8 @@ func (s *MCPJWTSigner) refreshJWKS(ctx context.Context) error {
 
 	parsed := make(map[string]signerCachedJWK, len(doc.Keys))
 	for _, entry := range doc.Keys {
-		if entry.Use != "" && entry.Use != "sig" {
-			continue
-		}
-		var pub any
-		switch entry.Kty {
-		case "RSA":
-			nBytes, nErr := base64.RawURLEncoding.DecodeString(entry.N)
-			eBytes, eErr := base64.RawURLEncoding.DecodeString(entry.E)
-			if nErr != nil || eErr != nil || len(nBytes) == 0 || len(eBytes) == 0 {
-				continue
-			}
-			eInt := new(big.Int).SetBytes(eBytes).Int64()
-			if eInt <= 0 {
-				continue
-			}
-			pub = &rsa.PublicKey{N: new(big.Int).SetBytes(nBytes), E: int(eInt)}
-		case "EC":
-			var curve elliptic.Curve
-			switch entry.Crv {
-			case "P-256":
-				curve = elliptic.P256()
-			case "P-384":
-				curve = elliptic.P384()
-			case "P-521":
-				curve = elliptic.P521()
-			default:
-				continue
-			}
-			xBytes, xErr := base64.RawURLEncoding.DecodeString(entry.X)
-			yBytes, yErr := base64.RawURLEncoding.DecodeString(entry.Y)
-			coordSize := (curve.Params().BitSize + 7) / 8
-			if xErr != nil || yErr != nil || len(xBytes) == 0 || len(yBytes) == 0 || len(xBytes) > coordSize || len(yBytes) > coordSize {
-				continue
-			}
-			uncompressed := make([]byte, 1+2*coordSize)
-			uncompressed[0] = 0x04
-			copy(uncompressed[1+coordSize-len(xBytes):1+coordSize], xBytes)
-			copy(uncompressed[1+2*coordSize-len(yBytes):], yBytes)
-			ecPub, ecErr := ecdsa.ParseUncompressedPublicKey(curve, uncompressed)
-			if ecErr != nil {
-				continue
-			}
-			pub = ecPub
-		default:
+		pub, ok := parseJWKSKeyEntry(entry)
+		if !ok {
 			continue
 		}
 		kid := entry.Kid
@@ -1060,7 +1035,75 @@ func (s *MCPJWTSigner) refreshJWKS(ctx context.Context) error {
 	return nil
 }
 
-func resolveTargetAudience(req *http.Request, authCtx *upstream.UpstreamAuthContext) string {
+type jwksKeyEntry struct {
+	Kty string `json:"kty"`
+	Kid string `json:"kid"`
+	Use string `json:"use,omitempty"`
+	Alg string `json:"alg,omitempty"`
+	N   string `json:"n,omitempty"`
+	E   string `json:"e,omitempty"`
+	Crv string `json:"crv,omitempty"`
+	X   string `json:"x,omitempty"`
+	Y   string `json:"y,omitempty"`
+}
+
+func parseJWKSKeyEntry(entry jwksKeyEntry) (any, bool) {
+	if entry.Use != "" && entry.Use != "sig" {
+		return nil, false
+	}
+	switch entry.Kty {
+	case "RSA":
+		return parseJWKSRSAKey(entry)
+	case "EC":
+		return parseJWKSECKey(entry)
+	default:
+		return nil, false
+	}
+}
+
+func parseJWKSRSAKey(entry jwksKeyEntry) (any, bool) {
+	nBytes, nErr := base64.RawURLEncoding.DecodeString(entry.N)
+	eBytes, eErr := base64.RawURLEncoding.DecodeString(entry.E)
+	if nErr != nil || eErr != nil || len(nBytes) == 0 || len(eBytes) == 0 {
+		return nil, false
+	}
+	eInt := new(big.Int).SetBytes(eBytes).Int64()
+	if eInt <= 0 {
+		return nil, false
+	}
+	return &rsa.PublicKey{N: new(big.Int).SetBytes(nBytes), E: int(eInt)}, true
+}
+
+func parseJWKSECKey(entry jwksKeyEntry) (any, bool) {
+	var curve elliptic.Curve
+	switch entry.Crv {
+	case "P-256":
+		curve = elliptic.P256()
+	case "P-384":
+		curve = elliptic.P384()
+	case "P-521":
+		curve = elliptic.P521()
+	default:
+		return nil, false
+	}
+	xBytes, xErr := base64.RawURLEncoding.DecodeString(entry.X)
+	yBytes, yErr := base64.RawURLEncoding.DecodeString(entry.Y)
+	coordSize := (curve.Params().BitSize + 7) / 8
+	if xErr != nil || yErr != nil || len(xBytes) == 0 || len(yBytes) == 0 || len(xBytes) > coordSize || len(yBytes) > coordSize {
+		return nil, false
+	}
+	uncompressed := make([]byte, 1+2*coordSize)
+	uncompressed[0] = 0x04
+	copy(uncompressed[1+coordSize-len(xBytes):1+coordSize], xBytes)
+	copy(uncompressed[1+2*coordSize-len(yBytes):], yBytes)
+	ecPub, ecErr := ecdsa.ParseUncompressedPublicKey(curve, uncompressed)
+	if ecErr != nil {
+		return nil, false
+	}
+	return ecPub, true
+}
+
+func resolveTargetAudience(req *http.Request, authCtx *upstream.AuthContext) string {
 	if authCtx != nil {
 		if authCtx.TargetURL != "" {
 			return authCtx.TargetURL
@@ -1075,7 +1118,7 @@ func resolveTargetAudience(req *http.Request, authCtx *upstream.UpstreamAuthCont
 	return ""
 }
 
-func extractIncomingBearerToken(req *http.Request, authCtx *upstream.UpstreamAuthContext) string {
+func extractIncomingBearerToken(req *http.Request, authCtx *upstream.AuthContext) string {
 	if authCtx != nil && strings.TrimSpace(authCtx.DelegatedToken) != "" {
 		return authCtx.DelegatedToken
 	}
@@ -1171,7 +1214,7 @@ func toStringSlice(v any) ([]string, bool) {
 	}
 }
 
-func resolveEndUserSub(source string, verifiedClaims map[string]any, authCtx *upstream.UpstreamAuthContext) string {
+func resolveEndUserSub(source string, verifiedClaims map[string]any, authCtx *upstream.AuthContext) string {
 	incomingSub, _ := verifiedClaims["sub"].(string)
 	incomingSub = strings.TrimSpace(incomingSub)
 
@@ -1200,7 +1243,7 @@ func resolveEndUserSub(source string, verifiedClaims map[string]any, authCtx *up
 	}
 }
 
-func resolveEndUserEmail(defaultEmail string, verifiedClaims map[string]any, _ *upstream.UpstreamAuthContext) string {
+func resolveEndUserEmail(defaultEmail string, verifiedClaims map[string]any, _ *upstream.AuthContext) string {
 	if email, ok := verifiedClaims["email"].(string); ok && strings.TrimSpace(email) != "" {
 		return strings.TrimSpace(email)
 	}

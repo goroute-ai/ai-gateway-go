@@ -194,7 +194,7 @@ func NewMemoryRepository() *MemoryRepository {
 }
 
 // Ping verifies repository health (always succeeds for in-memory).
-func (r *MemoryRepository) Ping(ctx context.Context) error {
+func (r *MemoryRepository) Ping(_ context.Context) error {
 	return nil
 }
 
@@ -387,7 +387,7 @@ func (r *MemoryRepository) seedDefaultGlobalCatalogue() {
 	}
 }
 
-func (r *MemoryRepository) UpsertGlobalModel(ctx context.Context, m *domain.GlobalModel) error {
+func (r *MemoryRepository) UpsertGlobalModel(_ context.Context, m *domain.GlobalModel) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if m.ID == "" {
@@ -418,30 +418,7 @@ func (r *MemoryRepository) UpsertGlobalModel(ctx context.Context, m *domain.Glob
 	}
 	cp := cloneGlobalModel(m)
 	cp.PricingStatus = domain.ResolvePricingStatus(m)
-	if prev := r.globalModels[cp.ID]; prev != nil {
-		prevStatus := domain.ResolvePricingStatus(prev)
-		prevAttested := prevStatus == domain.PricingStatusVerified || prevStatus == domain.PricingStatusCustom
-		nextAttested := cp.PricingStatus == domain.PricingStatusVerified || cp.PricingStatus == domain.PricingStatusCustom
-		if prevAttested && !nextAttested {
-			cp.InputCostMicrosPer1M = prev.InputCostMicrosPer1M
-			cp.OutputCostMicrosPer1M = prev.OutputCostMicrosPer1M
-			cp.CachedInputCostMicrosPer1M = prev.CachedInputCostMicrosPer1M
-			cp.CacheWriteCostMicrosPer1M = prev.CacheWriteCostMicrosPer1M
-			cp.ReasoningCostMicrosPer1M = prev.ReasoningCostMicrosPer1M
-			cp.ImageCostMicrosBase = prev.ImageCostMicrosBase
-			cp.ImageCostMicrosHD = prev.ImageCostMicrosHD
-			cp.AudioSTTCostMicrosPerSecond = prev.AudioSTTCostMicrosPerSecond
-			cp.AudioTTSCostMicrosPer1KChars = prev.AudioTTSCostMicrosPer1KChars
-			if prev.ModalityPricingJSON != nil {
-				cp.ModalityPricingJSON = make(map[string]any, len(prev.ModalityPricingJSON))
-				maps.Copy(cp.ModalityPricingJSON, prev.ModalityPricingJSON)
-			}
-			cp.PricingVersion = prev.PricingVersion
-			cp.PricingStatus = prevStatus
-			cp.PricingProvenanceSource = prev.PricingProvenanceSource
-			cp.PricingEffectiveDate = prev.PricingEffectiveDate
-		}
-	}
+	preserveAttestedGlobalModelPricing(r.globalModels[cp.ID], cp)
 	r.globalModels[cp.ID] = cp
 	r.addGlobalModelNameIndex(cp)
 	r.globalModelRevision++
@@ -462,6 +439,35 @@ func (r *MemoryRepository) UpsertGlobalModel(ctx context.Context, m *domain.Glob
 		}
 	}
 	return nil
+}
+
+func preserveAttestedGlobalModelPricing(prev, cp *domain.GlobalModel) {
+	if prev == nil {
+		return
+	}
+	prevStatus := domain.ResolvePricingStatus(prev)
+	prevAttested := prevStatus == domain.PricingStatusVerified || prevStatus == domain.PricingStatusCustom
+	nextAttested := cp.PricingStatus == domain.PricingStatusVerified || cp.PricingStatus == domain.PricingStatusCustom
+	if !prevAttested || nextAttested {
+		return
+	}
+	cp.InputCostMicrosPer1M = prev.InputCostMicrosPer1M
+	cp.OutputCostMicrosPer1M = prev.OutputCostMicrosPer1M
+	cp.CachedInputCostMicrosPer1M = prev.CachedInputCostMicrosPer1M
+	cp.CacheWriteCostMicrosPer1M = prev.CacheWriteCostMicrosPer1M
+	cp.ReasoningCostMicrosPer1M = prev.ReasoningCostMicrosPer1M
+	cp.ImageCostMicrosBase = prev.ImageCostMicrosBase
+	cp.ImageCostMicrosHD = prev.ImageCostMicrosHD
+	cp.AudioSTTCostMicrosPerSecond = prev.AudioSTTCostMicrosPerSecond
+	cp.AudioTTSCostMicrosPer1KChars = prev.AudioTTSCostMicrosPer1KChars
+	if prev.ModalityPricingJSON != nil {
+		cp.ModalityPricingJSON = make(map[string]any, len(prev.ModalityPricingJSON))
+		maps.Copy(cp.ModalityPricingJSON, prev.ModalityPricingJSON)
+	}
+	cp.PricingVersion = prev.PricingVersion
+	cp.PricingStatus = prevStatus
+	cp.PricingProvenanceSource = prev.PricingProvenanceSource
+	cp.PricingEffectiveDate = prev.PricingEffectiveDate
 }
 
 func (r *MemoryRepository) addGlobalModelNameIndex(m *domain.GlobalModel) {
@@ -496,7 +502,7 @@ func (r *MemoryRepository) removeGlobalModelNameIndex(m *domain.GlobalModel) {
 	}
 }
 
-func (r *MemoryRepository) UpdateModelPricing(ctx context.Context, modelID string, inputMicros, outputMicros, cachedMicros, reasoningMicros int64, status domain.PricingStatus, provenance, effectiveDate, changedBy string) (*domain.GlobalModel, error) {
+func (r *MemoryRepository) UpdateModelPricing(_ context.Context, modelID string, inputMicros, outputMicros, cachedMicros, reasoningMicros int64, status domain.PricingStatus, provenance, effectiveDate, changedBy string) (*domain.GlobalModel, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	gm, ok := r.globalModels[modelID]
@@ -684,7 +690,7 @@ func (r *MemoryRepository) UpdateCatalogueModel(_ context.Context, m *domain.Glo
 	return cloneGlobalModel(next), nil
 }
 
-func (r *MemoryRepository) ListModelPricingHistory(ctx context.Context, modelID string) ([]*domain.ModelPricingHistory, error) {
+func (r *MemoryRepository) ListModelPricingHistory(_ context.Context, modelID string) ([]*domain.ModelPricingHistory, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	hist := r.pricingHistory[modelID]
@@ -726,7 +732,7 @@ func cloneGlobalModel(m *domain.GlobalModel) *domain.GlobalModel {
 	return &cp
 }
 
-func (r *MemoryRepository) GetGlobalModel(ctx context.Context, id string) (*domain.GlobalModel, error) {
+func (r *MemoryRepository) GetGlobalModel(_ context.Context, id string) (*domain.GlobalModel, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	if m, ok := r.globalModels[id]; ok {
@@ -745,7 +751,7 @@ func (r *MemoryRepository) GetGlobalModel(ctx context.Context, id string) (*doma
 	return nil, fmt.Errorf("global model %q: %w", id, ErrNotFound)
 }
 
-func (r *MemoryRepository) ListGlobalModels(ctx context.Context) ([]*domain.GlobalModel, error) {
+func (r *MemoryRepository) ListGlobalModels(_ context.Context) ([]*domain.GlobalModel, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	out := make([]*domain.GlobalModel, 0, len(r.globalModels))
@@ -758,7 +764,7 @@ func (r *MemoryRepository) ListGlobalModels(ctx context.Context) ([]*domain.Glob
 
 // ListGlobalModelsByName returns indexed model-name matches without cloning or
 // sorting the full catalogue. An empty provider selects matches from all providers.
-func (r *MemoryRepository) ListGlobalModelsByName(ctx context.Context, provider domain.ProviderType, modelName string) ([]*domain.GlobalModel, error) {
+func (r *MemoryRepository) ListGlobalModelsByName(_ context.Context, provider domain.ProviderType, modelName string) ([]*domain.GlobalModel, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	byProvider := r.globalModelsByName[modelName]

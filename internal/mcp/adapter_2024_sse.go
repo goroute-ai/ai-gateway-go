@@ -46,7 +46,7 @@ func NewHTTPSSEServer2024Transport(netPolicy *network.Policy) *HTTPSSEServer2024
 	}
 }
 
-func sseSessionKey(serverID string, authCtx *upstream.UpstreamAuthContext) string {
+func sseSessionKey(serverID string, authCtx *upstream.AuthContext) string {
 	principal := ""
 	if authCtx != nil {
 		principal = authCtx.PrincipalDigest()
@@ -59,9 +59,9 @@ func (t *HTTPSSEServer2024Transport) RoundTrip(
 	ctx context.Context,
 	server *domain.MCPServer,
 	authStrategy upstream.Strategy,
-	authCtx *upstream.UpstreamAuthContext,
+	authCtx *upstream.AuthContext,
 	reqBytes []byte,
-	clientHeaders http.Header,
+	_ http.Header,
 ) (*JSONRPCResponse, http.Header, error) {
 	if server == nil {
 		return nil, nil, errors.New("mcp 2024 sse: nil server")
@@ -133,10 +133,10 @@ func (t *HTTPSSEServer2024Transport) RoundTrip(
 }
 
 func (t *HTTPSSEServer2024Transport) getOrCreateSession(
-	ctx context.Context,
+	_ context.Context,
 	server *domain.MCPServer,
 	authStrategy upstream.Strategy,
-	authCtx *upstream.UpstreamAuthContext,
+	authCtx *upstream.AuthContext,
 ) (*sseSession, error) {
 	sessKey := sseSessionKey(server.ID, authCtx)
 

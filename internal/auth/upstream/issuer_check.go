@@ -30,7 +30,7 @@ func ValidateRFC9207Issuer(expectedIssuer, actualIssuer string) error {
 
 // ValidateRFC8707ResourceURI verifies that a resource indicator conforms to RFC 8707 Section 2:
 // - Must be an absolute URI (contains scheme)
-// - Must not include a URI fragment component ('#')
+// - Must not include a URI fragment component ('#').
 func ValidateRFC8707ResourceURI(uriStr string) error {
 	uriStr = strings.TrimSpace(uriStr)
 	if uriStr == "" {

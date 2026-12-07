@@ -197,7 +197,7 @@ func (t *OpenAPITransport) getOperations(
 	ctx context.Context,
 	server *domain.MCPServer,
 	authStrategy upstream.Strategy,
-	authCtx *upstream.UpstreamAuthContext,
+	authCtx *upstream.AuthContext,
 ) ([]OpenAPIOperation, http.Header, error) {
 	key := openAPISpecKey{serverID: server.ID, configVersion: server.ConfigVersion}
 	now := time.Now()
@@ -281,13 +281,14 @@ func (t *OpenAPITransport) getOperations(
 	return ops, nil, nil
 }
 
+// RoundTrip translates an MCP JSON-RPC request into an OpenAPI-backed HTTP call against server.
 func (t *OpenAPITransport) RoundTrip(
 	ctx context.Context,
 	server *domain.MCPServer,
 	authStrategy upstream.Strategy,
-	authCtx *upstream.UpstreamAuthContext,
+	authCtx *upstream.AuthContext,
 	reqBytes []byte,
-	clientHeaders http.Header,
+	_ http.Header,
 ) (*JSONRPCResponse, http.Header, error) {
 	if server == nil {
 		return nil, nil, errors.New("openapi: nil server")

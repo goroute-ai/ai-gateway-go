@@ -24,11 +24,13 @@ func NewDelegationStrategy(headerName string, forwardCallerIdent bool) *Delegati
 	}
 }
 
+// Type returns the strategy identifier for token delegation.
 func (s *DelegationStrategy) Type() string {
 	return "delegation"
 }
 
-func (s *DelegationStrategy) Apply(ctx context.Context, req *http.Request, authCtx *UpstreamAuthContext) error {
+// Apply forwards the caller's delegated bearer token and optional identity headers onto req.
+func (s *DelegationStrategy) Apply(_ context.Context, req *http.Request, authCtx *AuthContext) error {
 	if req == nil {
 		return fmt.Errorf("upstream delegation auth: nil request")
 	}

@@ -88,21 +88,21 @@ func TestLoadBalancer_RandomizedTieBreaking(t *testing.T) {
 		{ID: "dep-3", TPMCapacity: 1000, GlobalModel: &domain.GlobalModel{InputCostMicrosPer1M: 100, OutputCostMicrosPer1M: 100}},
 	}
 
-	for _, strat := range []domain.RoutingStrategy{
+	for _, strategy := range []domain.RoutingStrategy{
 		domain.StrategyLowestCost,
 		domain.StrategyLatencyBased,
 		domain.StrategyUsageBasedHeadroom,
 	} {
 		seen := make(map[string]int)
 		for i := 0; i < 60; i++ {
-			sel := lb.Select(strat, candidates)
+			sel := lb.Select(strategy, candidates)
 			if sel == nil {
-				t.Fatalf("strategy %s returned nil", strat)
+				t.Fatalf("strategy %s returned nil", strategy)
 			}
 			seen[sel.ID]++
 		}
 		if len(seen) < 2 {
-			t.Fatalf("strategy %s did not break ties randomly: %v", strat, seen)
+			t.Fatalf("strategy %s did not break ties randomly: %v", strategy, seen)
 		}
 	}
 }

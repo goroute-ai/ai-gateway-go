@@ -1298,7 +1298,7 @@ func (c *Client) AddMCPServer(ctx context.Context, srv MCPServerConfig) (string,
 	}
 	res, err := doJSON[struct {
 		Server domain.MCPServer `json:"server"`
-	}](c, ctx, http.MethodPost, "/admin/v1/mcp/servers", c.adminKey(), mcpServer)
+	}](ctx, c, http.MethodPost, "/admin/v1/mcp/servers", c.adminKey(), mcpServer)
 	if err != nil {
 		return "", err
 	}
@@ -1357,7 +1357,7 @@ func (c *Client) AddA2AAgent(ctx context.Context, agent A2AAgentConfig) (string,
 	}
 	res, err := doJSON[struct {
 		Agent domain.A2AAgent `json:"agent"`
-	}](c, ctx, http.MethodPost, "/admin/v1/a2a/agents", c.adminKey(), a2aAgent)
+	}](ctx, c, http.MethodPost, "/admin/v1/a2a/agents", c.adminKey(), a2aAgent)
 	if err != nil {
 		return "", err
 	}
@@ -1529,7 +1529,7 @@ func (c *Client) doRawPost(ctx context.Context, path, contentType string, body i
 	return c.remoteClient().DoRawPost(ctx, path, contentType, body)
 }
 
-func doJSONPost[Req any, Resp any](c *Client, ctx context.Context, path string, req Req) (*Resp, error) {
+func doJSONPost[Req any, Resp any](ctx context.Context, c *Client, path string, req Req) (*Resp, error) {
 	bodyBytes, err := json.Marshal(req)
 	if err != nil {
 		return nil, fmt.Errorf("marshal request for %s: %w", path, err)
@@ -1548,7 +1548,7 @@ func doJSONPost[Req any, Resp any](c *Client, ctx context.Context, path string, 
 // CreateCompletion executes a legacy text completion via `POST /v1/completions`.
 func (c *Client) CreateCompletion(ctx context.Context, req CompletionRequest) (*CompletionResponse, error) {
 	req.Stream = false
-	return doJSONPost[CompletionRequest, CompletionResponse](c, ctx, "/v1/completions", req)
+	return doJSONPost[CompletionRequest, CompletionResponse](ctx, c, "/v1/completions", req)
 }
 
 // StreamCompletion executes a streaming legacy text completion via `POST /v1/completions` (`stream: true`),
@@ -1688,7 +1688,7 @@ func (c *Client) Messages(ctx context.Context, req map[string]any) (map[string]a
 		payload[k] = v
 	}
 	payload["stream"] = false
-	out, err := doJSONPost[map[string]any, map[string]any](c, ctx, "/v1/messages", payload)
+	out, err := doJSONPost[map[string]any, map[string]any](ctx, c, "/v1/messages", payload)
 	if err != nil {
 		return nil, err
 	}
@@ -1871,7 +1871,7 @@ func (c *Client) doRequest(ctx context.Context, method, path, authToken, content
 	return c.remoteClient().DoRequest(ctx, method, path, authToken, contentType, body)
 }
 
-func doJSON[Resp any](c *Client, ctx context.Context, method, path, authToken string, reqBody any) (*Resp, error) {
+func doJSON[Resp any](ctx context.Context, c *Client, method, path, authToken string, reqBody any) (*Resp, error) {
 	return client.DoJSON[Resp](ctx, c.remoteClient(), method, path, authToken, reqBody)
 }
 
@@ -1919,7 +1919,7 @@ func (c *Client) ListFiles(ctx context.Context, purpose string) ([]FileObject, e
 	}
 	res, err := doJSON[struct {
 		Data []FileObject `json:"data"`
-	}](c, ctx, http.MethodGet, path, c.apiKey, nil)
+	}](ctx, c, http.MethodGet, path, c.apiKey, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -1928,7 +1928,7 @@ func (c *Client) ListFiles(ctx context.Context, purpose string) ([]FileObject, e
 
 // GetFile retrieves metadata for a single file via `GET /v1/files/{fileID}`.
 func (c *Client) GetFile(ctx context.Context, fileID string) (*FileObject, error) {
-	return doJSON[FileObject](c, ctx, http.MethodGet, "/v1/files/"+url.PathEscape(fileID), c.apiKey, nil)
+	return doJSON[FileObject](ctx, c, http.MethodGet, "/v1/files/"+url.PathEscape(fileID), c.apiKey, nil)
 }
 
 // GetFileContent downloads the raw bytes of an uploaded file via `GET /v1/files/{fileID}/content`.
@@ -1982,14 +1982,14 @@ func (c *Client) DeleteFile(ctx context.Context, fileID string) error {
 
 // CreateBatch submits an asynchronous batch job via `POST /v1/batches`.
 func (c *Client) CreateBatch(ctx context.Context, req BatchCreateRequest) (*BatchObject, error) {
-	return doJSON[BatchObject](c, ctx, http.MethodPost, "/v1/batches", c.apiKey, req)
+	return doJSON[BatchObject](ctx, c, http.MethodPost, "/v1/batches", c.apiKey, req)
 }
 
 // ListBatches lists batch jobs for the caller's organization via `GET /v1/batches`.
 func (c *Client) ListBatches(ctx context.Context) ([]BatchObject, error) {
 	res, err := doJSON[struct {
 		Data []BatchObject `json:"data"`
-	}](c, ctx, http.MethodGet, "/v1/batches", c.apiKey, nil)
+	}](ctx, c, http.MethodGet, "/v1/batches", c.apiKey, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -1998,22 +1998,22 @@ func (c *Client) ListBatches(ctx context.Context) ([]BatchObject, error) {
 
 // GetBatch retrieves a batch job by ID via `GET /v1/batches/{batchID}`.
 func (c *Client) GetBatch(ctx context.Context, batchID string) (*BatchObject, error) {
-	return doJSON[BatchObject](c, ctx, http.MethodGet, "/v1/batches/"+url.PathEscape(batchID), c.apiKey, nil)
+	return doJSON[BatchObject](ctx, c, http.MethodGet, "/v1/batches/"+url.PathEscape(batchID), c.apiKey, nil)
 }
 
 // CancelBatch cancels an in-progress batch job via `POST /v1/batches/{batchID}/cancel`.
 func (c *Client) CancelBatch(ctx context.Context, batchID string) (*BatchObject, error) {
-	return doJSON[BatchObject](c, ctx, http.MethodPost, "/v1/batches/"+url.PathEscape(batchID)+"/cancel", c.apiKey, nil)
+	return doJSON[BatchObject](ctx, c, http.MethodPost, "/v1/batches/"+url.PathEscape(batchID)+"/cancel", c.apiKey, nil)
 }
 
 // Tokenize counts tokens for a prompt or message list via `POST /v1/tokenize`.
 func (c *Client) Tokenize(ctx context.Context, req TokenizeRequest) (*TokenizeResponse, error) {
-	return doJSON[TokenizeResponse](c, ctx, http.MethodPost, "/v1/tokenize", c.apiKey, req)
+	return doJSON[TokenizeResponse](ctx, c, http.MethodPost, "/v1/tokenize", c.apiKey, req)
 }
 
 // CountTokens counts input tokens using the Anthropic-compatible `POST /v1/messages/count_tokens` endpoint.
 func (c *Client) CountTokens(ctx context.Context, req CountTokensRequest) (*CountTokensResponse, error) {
-	return doJSON[CountTokensResponse](c, ctx, http.MethodPost, "/v1/messages/count_tokens", c.apiKey, req)
+	return doJSON[CountTokensResponse](ctx, c, http.MethodPost, "/v1/messages/count_tokens", c.apiKey, req)
 }
 
 // ImageEdit edits an image via multipart `POST /v1/images/edits`, streaming the
@@ -2098,7 +2098,7 @@ func (c *Client) ImageVariation(ctx context.Context, req ImageVariationRequest) 
 
 // UpdateTeam updates a team's settings via `PUT /admin/v1/teams/{teamID}`.
 func (c *Client) UpdateTeam(ctx context.Context, teamID string, req TeamUpdateRequest) (*TeamConfig, error) {
-	return doJSON[TeamConfig](c, ctx, http.MethodPut, "/admin/v1/teams/"+url.PathEscape(teamID), c.adminKey(), req)
+	return doJSON[TeamConfig](ctx, c, http.MethodPut, "/admin/v1/teams/"+url.PathEscape(teamID), c.adminKey(), req)
 }
 
 // DeleteTeam deletes a team via `DELETE /admin/v1/teams/{teamID}`.
@@ -2109,7 +2109,7 @@ func (c *Client) DeleteTeam(ctx context.Context, teamID string) error {
 
 // UpdateUser updates a user's settings via `PUT /admin/v1/users/{userID}`.
 func (c *Client) UpdateUser(ctx context.Context, userID string, req UserUpdateRequest) (*UserConfig, error) {
-	return doJSON[UserConfig](c, ctx, http.MethodPut, "/admin/v1/users/"+url.PathEscape(userID), c.adminKey(), req)
+	return doJSON[UserConfig](ctx, c, http.MethodPut, "/admin/v1/users/"+url.PathEscape(userID), c.adminKey(), req)
 }
 
 // DeleteUser deletes a user via `DELETE /admin/v1/users/{userID}`.
@@ -2120,7 +2120,7 @@ func (c *Client) DeleteUser(ctx context.Context, userID string) error {
 
 // UpdateVirtualKey updates a virtual API key's limits, scope, or status via `PUT /admin/v1/keys/{keyID}`.
 func (c *Client) UpdateVirtualKey(ctx context.Context, keyID string, req VirtualKeyUpdateRequest) (*VirtualKeyConfig, error) {
-	return doJSON[VirtualKeyConfig](c, ctx, http.MethodPut, "/admin/v1/keys/"+url.PathEscape(keyID), c.adminKey(), req)
+	return doJSON[VirtualKeyConfig](ctx, c, http.MethodPut, "/admin/v1/keys/"+url.PathEscape(keyID), c.adminKey(), req)
 }
 
 // ListModelGroups retrieves configured model groups via `GET /admin/v1/model-groups`.
@@ -2131,7 +2131,7 @@ func (c *Client) ListModelGroups(ctx context.Context, orgID string) ([]ModelGrou
 	}
 	res, err := doJSON[struct {
 		Data []ModelGroupConfig `json:"data"`
-	}](c, ctx, http.MethodGet, path, c.adminKey(), nil)
+	}](ctx, c, http.MethodGet, path, c.adminKey(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -2140,12 +2140,12 @@ func (c *Client) ListModelGroups(ctx context.Context, orgID string) ([]ModelGrou
 
 // GetModelGroup retrieves a model group configuration via `GET /admin/v1/model-groups/{groupID}`.
 func (c *Client) GetModelGroup(ctx context.Context, groupID string) (*ModelGroupConfig, error) {
-	return doJSON[ModelGroupConfig](c, ctx, http.MethodGet, "/admin/v1/model-groups/"+url.PathEscape(groupID), c.adminKey(), nil)
+	return doJSON[ModelGroupConfig](ctx, c, http.MethodGet, "/admin/v1/model-groups/"+url.PathEscape(groupID), c.adminKey(), nil)
 }
 
 // UpdateModelGroup updates a model group via `PUT /admin/v1/model-groups/{groupID}`.
 func (c *Client) UpdateModelGroup(ctx context.Context, groupID string, req ModelGroupUpdateRequest) (*ModelGroupConfig, error) {
-	return doJSON[ModelGroupConfig](c, ctx, http.MethodPut, "/admin/v1/model-groups/"+url.PathEscape(groupID), c.adminKey(), req)
+	return doJSON[ModelGroupConfig](ctx, c, http.MethodPut, "/admin/v1/model-groups/"+url.PathEscape(groupID), c.adminKey(), req)
 }
 
 // DeleteModelGroup deletes a model group via `DELETE /admin/v1/model-groups/{groupID}`.
@@ -2162,7 +2162,7 @@ func (c *Client) ListDeployments(ctx context.Context, modelGroupID string) ([]De
 	}
 	res, err := doJSON[struct {
 		Data []DeploymentConfig `json:"data"`
-	}](c, ctx, http.MethodGet, path, c.adminKey(), nil)
+	}](ctx, c, http.MethodGet, path, c.adminKey(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -2171,12 +2171,12 @@ func (c *Client) ListDeployments(ctx context.Context, modelGroupID string) ([]De
 
 // GetDeployment retrieves a deployment via `GET /admin/v1/deployments/{depID}`.
 func (c *Client) GetDeployment(ctx context.Context, depID string) (*DeploymentConfig, error) {
-	return doJSON[DeploymentConfig](c, ctx, http.MethodGet, "/admin/v1/deployments/"+url.PathEscape(depID), c.adminKey(), nil)
+	return doJSON[DeploymentConfig](ctx, c, http.MethodGet, "/admin/v1/deployments/"+url.PathEscape(depID), c.adminKey(), nil)
 }
 
 // PatchDeployment applies partial updates (such as draining status or capacities) via `PATCH /admin/v1/deployments/{depID}`.
 func (c *Client) PatchDeployment(ctx context.Context, depID string, req DeploymentPatchRequest) (*DeploymentConfig, error) {
-	return doJSON[DeploymentConfig](c, ctx, http.MethodPatch, "/admin/v1/deployments/"+url.PathEscape(depID), c.adminKey(), req)
+	return doJSON[DeploymentConfig](ctx, c, http.MethodPatch, "/admin/v1/deployments/"+url.PathEscape(depID), c.adminKey(), req)
 }
 
 // DeleteDeployment deletes a deployment via `DELETE /admin/v1/deployments/{depID}`.
@@ -2187,12 +2187,12 @@ func (c *Client) DeleteDeployment(ctx context.Context, depID string) error {
 
 // RotateVirtualKey rotates a virtual API key via `POST /admin/v1/keys/{keyID}/rotate`, returning the one-time RawKey.
 func (c *Client) RotateVirtualKey(ctx context.Context, keyID string) (*VirtualKeyRotateResponse, error) {
-	return doJSON[VirtualKeyRotateResponse](c, ctx, http.MethodPost, "/admin/v1/keys/"+url.PathEscape(keyID)+"/rotate", c.adminKey(), nil)
+	return doJSON[VirtualKeyRotateResponse](ctx, c, http.MethodPost, "/admin/v1/keys/"+url.PathEscape(keyID)+"/rotate", c.adminKey(), nil)
 }
 
 // GetConfig retrieves the sanitized runtime gateway configuration via `GET /admin/v1/config`.
 func (c *Client) GetConfig(ctx context.Context) (map[string]any, error) {
-	res, err := doJSON[map[string]any](c, ctx, http.MethodGet, "/admin/v1/config", c.adminKey(), nil)
+	res, err := doJSON[map[string]any](ctx, c, http.MethodGet, "/admin/v1/config", c.adminKey(), nil)
 	if err != nil {
 		return nil, err
 	}

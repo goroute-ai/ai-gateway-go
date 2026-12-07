@@ -15,6 +15,7 @@ import (
 // FailureCategory classifies an execution error to select the appropriate specialized fallback chain.
 type FailureCategory string
 
+// Failure categories used to route execution errors to specialized fallback chains.
 const (
 	CategoryGeneral          FailureCategory = "general"
 	CategoryContextWindow    FailureCategory = "context_window"

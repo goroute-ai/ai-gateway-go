@@ -42,7 +42,7 @@ type Hub struct {
 	rbac                 *auth.RBACEngine
 	dispatcher           *TransportDispatcher
 	authResolver         *AuthResolver
-	cache                *MCPCache
+	cache                *Cache
 	mrtr                 *MRTRManager
 	subs                 *SubscriptionManager
 	guardrails           *guardrails.Engine
@@ -61,7 +61,7 @@ type Hub struct {
 func (h *Hub) SetInstruments(inst *observability.Instruments) { h.instruments = inst }
 
 // SetCache attaches the response cache used for cacheable MCP tool calls and listings.
-func (h *Hub) SetCache(c *MCPCache) { h.cache = c }
+func (h *Hub) SetCache(c *Cache) { h.cache = c }
 
 // SetMRTR attaches the multi-region tool routing manager to the MCP Hub.
 func (h *Hub) SetMRTR(m *MRTRManager) { h.mrtr = m }
@@ -115,7 +115,7 @@ func (h *Hub) SetProgressiveDiscovery(p *ProgressiveDiscoveryManager) {
 }
 
 // Cache returns the Hub's MCP tool metadata/result cache.
-func (h *Hub) Cache() *MCPCache { return h.cache }
+func (h *Hub) Cache() *Cache { return h.cache }
 
 // MRTR returns the Hub's multi-region tool routing manager.
 func (h *Hub) MRTR() *MRTRManager { return h.mrtr }
@@ -145,7 +145,7 @@ type HubDeps struct {
 	RBAC                 *auth.RBACEngine
 	Dispatcher           *TransportDispatcher
 	AuthResolver         *AuthResolver
-	Cache                *MCPCache
+	Cache                *Cache
 	MRTR                 *MRTRManager
 	Subscriptions        *SubscriptionManager
 	Guardrails           *guardrails.Engine
@@ -1042,7 +1042,7 @@ func (h *Hub) resolveUpstreamAuth(
 	server *domain.MCPServer,
 	callerMeta map[string]string,
 	baseHeaders http.Header,
-) (http.Header, *upstream.UpstreamAuthContext, upstream.Strategy) {
+) (http.Header, *upstream.AuthContext, upstream.Strategy) {
 	reqHeaders := baseHeaders
 	if reqHeaders == nil {
 		reqHeaders = make(http.Header)
@@ -1062,7 +1062,7 @@ func (h *Hub) resolveUpstreamAuth(
 		}
 	}
 
-	authCtx := &upstream.UpstreamAuthContext{
+	authCtx := &upstream.AuthContext{
 		ServerID:          server.ID,
 		ServerSlug:        server.Slug,
 		TargetURL:         server.EndpointURL,
@@ -1072,21 +1072,21 @@ func (h *Hub) resolveUpstreamAuth(
 		CallingVirtualKey: vkID,
 		DelegatedToken:    extractDelegatedBearerFromHeaders(reqHeaders),
 	}
-	strat, extraHeaders := h.authResolver.ResolveStrategy(ctx, server, userCred, reqHeaders)
+	strategy, extraHeaders := h.authResolver.ResolveStrategy(ctx, server, userCred, reqHeaders)
 	authCtx.ExtraHeaders = extraHeaders
-	return reqHeaders, authCtx, strat
+	return reqHeaders, authCtx, strategy
 }
 
 // ResolveServerSyncAuth resolves server-scoped upstream auth credentials and decrypted
 // static headers for admin tool-discovery sync calls (non-user-delegated auth types).
-func (h *Hub) ResolveServerSyncAuth(ctx context.Context, server *domain.MCPServer) (*upstream.UpstreamAuthContext, upstream.Strategy) {
+func (h *Hub) ResolveServerSyncAuth(ctx context.Context, server *domain.MCPServer) (*upstream.AuthContext, upstream.Strategy) {
 	if h == nil || h.authResolver == nil || server == nil {
 		return nil, nil
 	}
 	authType := strings.ToLower(strings.TrimSpace(server.AuthType))
 	switch authType {
 	case "", "none", "static", "oauth2_client_credentials", domain.MCPAuthVaultJWT, "aws_sigv4":
-		authCtx := &upstream.UpstreamAuthContext{
+		authCtx := &upstream.AuthContext{
 			ServerID:     server.ID,
 			ServerSlug:   server.Slug,
 			TargetURL:    server.EndpointURL,
@@ -1100,7 +1100,7 @@ func (h *Hub) ResolveServerSyncAuth(ctx context.Context, server *domain.MCPServe
 		// pass decrypted static headers when present.
 		decryptedStatic, err := DecryptStaticHeaders(h.vault, server.OrgID, server.ID, server.StaticHeaders)
 		if err != nil {
-			return &upstream.UpstreamAuthContext{
+			return &upstream.AuthContext{
 				ServerID:     server.ID,
 				ServerSlug:   server.Slug,
 				TargetURL:    server.EndpointURL,
@@ -1110,7 +1110,7 @@ func (h *Hub) ResolveServerSyncAuth(ctx context.Context, server *domain.MCPServe
 		if len(decryptedStatic) == 0 {
 			return nil, nil
 		}
-		return &upstream.UpstreamAuthContext{
+		return &upstream.AuthContext{
 			ServerID:     server.ID,
 			ServerSlug:   server.Slug,
 			TargetURL:    server.EndpointURL,

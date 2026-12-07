@@ -101,7 +101,7 @@ func TestMCPClientHeaderFilteringAndAuthPrecedence(t *testing.T) {
 	// Verify StaticAuthStrategy never permits caller ExtraHeaders to override primary Authorization or server Extra.
 	outReq, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://mcp.example.com", nil)
 	require.NoError(t, err)
-	err = authStrategy.Apply(ctx, outReq, &upstream.UpstreamAuthContext{
+	err = authStrategy.Apply(ctx, outReq, &upstream.AuthContext{
 		ExtraHeaders: map[string]string{
 			"Authorization": "Bearer caller-forged",
 			"X-Server-Tag":  "caller-forged-tag",

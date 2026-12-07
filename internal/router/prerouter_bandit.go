@@ -26,6 +26,7 @@ import (
 // TaskBucket categorizes an inference request for per-task bandit arm priors.
 type TaskBucket string
 
+// Supported task buckets for bandit arm prior selection.
 const (
 	TaskBucketSimpleQA    TaskBucket = "simple_qa"
 	TaskBucketCoding      TaskBucket = "coding"
@@ -751,7 +752,7 @@ func accumulateDelta(pending map[banditArmKey]BanditPrior, ev banditOutcomeEvent
 	pending[key] = cur
 }
 
-func (b *BanditPreRouter) applyAndPersistDeltas(ctx context.Context, deltas map[banditArmKey]BanditPrior) {
+func (b *BanditPreRouter) applyAndPersistDeltas(_ context.Context, deltas map[banditArmKey]BanditPrior) {
 	if len(deltas) == 0 {
 		return
 	}

@@ -83,8 +83,8 @@ func TestMCP2024SSE_SessionIsolationAndPolicyValidation(t *testing.T) {
 	}
 
 	reqBytes := []byte(`{"jsonrpc":"2.0","id":"1","method":"tools/list"}`)
-	authA := &upstream.UpstreamAuthContext{ServerID: srv.ID, CallingOrgID: "org_a", CallingUserID: "u_a"}
-	authB := &upstream.UpstreamAuthContext{ServerID: srv.ID, CallingOrgID: "org_b", CallingUserID: "u_b"}
+	authA := &upstream.AuthContext{ServerID: srv.ID, CallingOrgID: "org_a", CallingUserID: "u_a"}
+	authB := &upstream.AuthContext{ServerID: srv.ID, CallingOrgID: "org_b", CallingUserID: "u_b"}
 
 	_, _, err = transport.RoundTrip(ctx, srv, nil, authA, reqBytes, nil)
 	require.NoError(t, err)
@@ -311,13 +311,13 @@ func TestStdioTransport_DefaultDenyAndEnvAllowlist(t *testing.T) {
 func TestMCP2025SessionCacheAndOpenAPIBoundaries(t *testing.T) {
 	ctx := context.Background()
 
-	// NewMCPCacheStrict requires configured secret
-	_, err := mcp.NewMCPCacheStrict(nil, nil)
+	// NewCacheStrict requires configured secret
+	_, err := mcp.NewCacheStrict(nil, nil)
 	require.Error(t, err)
 
-	// NewMCPCache generates random non-hardcoded secret when empty
-	c1 := mcp.NewMCPCache(nil, nil)
-	c2 := mcp.NewMCPCache(nil, nil)
+	// NewCache generates random non-hardcoded secret when empty.
+	c1 := mcp.NewCache(nil, nil)
+	c2 := mcp.NewCache(nil, nil)
 	k1 := c1.ComputeCacheKey("org", "pfx", "srv", "tools/list", nil, 1)
 	k2 := c2.ComputeCacheKey("org", "pfx", "srv", "tools/list", nil, 1)
 	assert.NotEqual(t, k1, k2, "empty secret must generate distinct ephemeral secrets")
@@ -378,7 +378,7 @@ func TestMCPJWTSigner_VerifyTransformAndSign(t *testing.T) {
 	incomingSecret := "incoming-oidc-hs256-secret-32-bytes"
 	outboundSecret := "vault-outbound-hs256-secret-32b"
 
-	signer, err := mcp.NewMCPJWTSigner(mcp.MCPJWTSignerConfig{
+	signer, err := mcp.NewJWTSigner(mcp.JWTSignerConfig{
 		KeyID:                "vault-k1",
 		SigningKey:           outboundSecret,
 		Issuer:               "goroute-ai-gateway",
@@ -421,7 +421,7 @@ func TestMCPJWTSigner_VerifyTransformAndSign(t *testing.T) {
 
 	req, err := http.NewRequest(http.MethodPost, "https://mcp.internal/tools", nil)
 	require.NoError(t, err)
-	authCtx := &upstream.UpstreamAuthContext{
+	authCtx := &upstream.AuthContext{
 		TargetURL:      "https://mcp.internal/tools",
 		CallingOrgID:   "org-orig",
 		CallingTeamID:  "team-secret",
@@ -509,7 +509,7 @@ func TestMCPJWTSigner_VerifyTransformAndSign(t *testing.T) {
 	require.NoError(t, err)
 	incomingRSAToken := rsaInput + "." + base64.RawURLEncoding.EncodeToString(rsaSig)
 
-	esSigner, err := mcp.NewMCPJWTSigner(mcp.MCPJWTSignerConfig{
+	esSigner, err := mcp.NewJWTSigner(mcp.JWTSignerConfig{
 		KeyID:               "ec-k1",
 		SigningKey:          ecPEM,
 		SigningAlgorithm:    "ES256",
@@ -575,7 +575,7 @@ func TestHub_PipelineHooksAlongsideToolPinning(t *testing.T) {
 	}))
 	defer mockUpstream.Close()
 
-	jwtCfgJSON, err := json.Marshal(mcp.MCPJWTSignerConfig{
+	jwtCfgJSON, err := json.Marshal(mcp.JWTSignerConfig{
 		SigningKey: "hub-vault-jwt-secret-key-32-bytes",
 		AddClaims:  map[string]any{"mcp_env": "staging"},
 	})

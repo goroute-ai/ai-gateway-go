@@ -154,17 +154,17 @@ const modelGroupSelectCols = `id, org_id, alias, description, routing_strategy, 
 
 func scanModelGroup(row rowScanner) (*domain.ModelGroup, error) {
 	var g domain.ModelGroup
-	var strat string
+	var strategy string
 	var fbs []string
 	var rawCtxFbs, rawContentFbs, rawTargets, rawSatFbs, rawRetry, rawCooldown []byte
 	if err := row.Scan(
-		&g.ID, &g.OrgID, &g.Alias, &g.Description, &strat, &fbs,
+		&g.ID, &g.OrgID, &g.Alias, &g.Description, &strategy, &fbs,
 		&rawCtxFbs, &rawContentFbs, &rawTargets, &rawSatFbs, &g.DropUnsupportedParams, &g.DisableCooldowns, &rawRetry, &rawCooldown,
 		&g.MaxRetries, &g.CooldownSeconds, &g.FailureThreshold, &g.IsActive,
 	); err != nil {
 		return nil, err
 	}
-	g.RoutingStrategy = domain.RoutingStrategy(strat)
+	g.RoutingStrategy = domain.RoutingStrategy(strategy)
 	g.FallbackGroupIDs = fbs
 	if g.FallbackGroupIDs == nil {
 		g.FallbackGroupIDs = []string{}

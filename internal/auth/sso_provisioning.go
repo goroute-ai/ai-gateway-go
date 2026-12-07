@@ -45,7 +45,7 @@ type SSOServiceDeps struct {
 	UserLookup   storage.UserLookupRepository
 	LookupUser   func(ctx context.Context, userID string) (*domain.User, error)
 	AuthSvc      *Service
-	AuthResolver *AuthResolver
+	AuthResolver *Resolver
 	SessionMgr   *SessionManager
 	SSOMgr       *SSOProviderManager
 	SSOState     *SSOStateStore
@@ -64,7 +64,7 @@ type SSOService struct {
 	userLookup   storage.UserLookupRepository
 	lookupUser   func(ctx context.Context, userID string) (*domain.User, error)
 	authSvc      *Service
-	authResolver *AuthResolver
+	authResolver *Resolver
 	sessionMgr   *SessionManager
 	ssoMgr       *SSOProviderManager
 	ssoState     *SSOStateStore

@@ -19,6 +19,7 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/security/network"
 )
 
+// Built-in guardrail provider driver identifiers.
 const (
 	ProviderGenericHTTP      = DriverNameGenericHTTP
 	ProviderOpenAIModeration = "openai_moderation"

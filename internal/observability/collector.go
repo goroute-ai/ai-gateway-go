@@ -752,6 +752,7 @@ type deploymentSnapshot struct {
 	ttftHist    []int64
 }
 
+// Snapshot returns a point-in-time TelemetrySnapshot of all collected counters and histograms.
 func (c *Collector) Snapshot() TelemetrySnapshot {
 	c.mu.RLock()
 

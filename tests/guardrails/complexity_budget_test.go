@@ -57,14 +57,12 @@ var legacyComplexityBaseline = map[string]int{
 	"internal/adapter/gemini/adapter.go:(*Adapter).StreamChatCompletion":                     53,
 	"internal/adapter/gemini/adapter.go:(*Adapter).buildGeminiGenerateContentRequest":        39,
 	"internal/auth/impersonation.go:(*Service).ResolveImpersonatedOperator":                  48,
-	"internal/auth/resolver.go:(*AuthResolver).resolveOrProvisionUser":                       45,
 	"internal/auth/service.go:(*Service).AuthenticateOperatorWithSource":                     44,
 	"internal/auth/service.go:(*Service).AuthenticateSelfServiceUser":                        39,
 	"internal/auth/service.go:(*Service).UpdateVirtualKey":                                   36,
 	"internal/auth/service.go:(*Service).resolveVirtualKeyIdentity":                          36,
 	"internal/mcp/adapter_2024_sse.go:(*HTTPSSEServer2024Transport).getOrCreateSession":      38,
 	"internal/mcp/auth_resolver.go:(*AuthResolver).ResolveStrategy":                          47,
-	"internal/mcp/auth_resolver.go:(*MCPJWTSigner).SignAndVerifyClaims":                      64,
 	"internal/mcp/hub.go:(*Hub).acquireMCPToolQuota":                                         44,
 	"internal/mcp/hub.go:(*Hub).dispatchScopedRequest":                                       41,
 	"internal/modelcatalog/catalog.go:inferQualityTier":                                      49,
@@ -83,7 +81,6 @@ var legacyComplexityBaseline = map[string]int{
 	"internal/server/handlers_messages.go:(*GatewayServer).handleAnthropicMessages":          46,
 	"internal/server/handlers_messages.go:(*GatewayServer).streamAnthropicMessages":          52,
 	"internal/server/handlers_realtime.go:(*GatewayServer).handleRealtimeWebSocket":          36,
-	"internal/storage/memory_spend_audit.go:(*MemoryRepository).RecordSpendBatch":            44,
 }
 
 func TestCyclomaticComplexityBudgets(t *testing.T) {

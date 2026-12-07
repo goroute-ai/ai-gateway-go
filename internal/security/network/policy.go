@@ -41,7 +41,7 @@ func IsPreDispatchPolicyError(err error) bool {
 }
 
 var (
-	// Default blocked cloud metadata IPs
+	// Default blocked cloud metadata IPs.
 	metadataIPv4        = net.ParseIP("169.254.169.254")
 	metadataIPv6        = net.ParseIP("fd00:ec2::254")
 	ecsIPv4A            = net.ParseIP("169.254.170.2")
@@ -56,7 +56,7 @@ var (
 	sixToFourPrefix      = netip.MustParsePrefix("2002::/16")       // 6to4
 	teredoPrefix         = netip.MustParsePrefix("2001::/32")       // Teredo
 
-	// Standard private/local IP CIDR ranges
+	// Standard private/local IP CIDR ranges.
 	privateCIDRs []*net.IPNet
 )
 

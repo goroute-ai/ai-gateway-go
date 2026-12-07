@@ -450,7 +450,7 @@ func (s *GatewayServer) tryServeCachedChatCompletion(
 	r *http.Request,
 	idCtx *domain.IdentityContext,
 	prc guardrails.PipelineRequestContext,
-	chatReq *domain.CanonicalChatRequest,
+	_ *domain.CanonicalChatRequest,
 	origRequestedModel, reqID, traceID string,
 	cacheLookup cache.ChatLookupResult,
 	quotaSettlement *postDispatchSettlement,
@@ -724,7 +724,7 @@ func (s *GatewayServer) handleChatStreamError(
 func (s *GatewayServer) finalizeChatStreamSuccess(
 	r *http.Request,
 	idCtx *domain.IdentityContext,
-	prc guardrails.PipelineRequestContext,
+	_ guardrails.PipelineRequestContext,
 	chatReq *domain.CanonicalChatRequest,
 	origRequestedModel, reqID, traceID string,
 	estTokens int,

@@ -168,7 +168,7 @@ func (s *StreamSubscriber) SubscribeTaskStreamForAgent(
 	r *http.Request,
 	idCtx *domain.IdentityContext,
 	expectedAgentID string,
-	agentSlug string,
+	_ string,
 	taskID string,
 	visibilityMode string,
 ) {
