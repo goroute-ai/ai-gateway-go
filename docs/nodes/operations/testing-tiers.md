@@ -23,7 +23,7 @@ related:
   - protocols-operator-web-ui
   - platform-architecture-status
 rules:
-  - .agents/rules/00-core-invariants.md
+  - AGENTS.md
   - .agents/rules/50-testing.md
 skills:
   - goroute-verification-gate

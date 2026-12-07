@@ -32,7 +32,7 @@ related:
   - routing-filters-and-load-balancing
   - security-rbac-and-capabilities
 rules:
-  - .agents/rules/00-core-invariants.md
+  - AGENTS.md
   - .agents/rules/30-contracts-and-storage.md
 skills:
   - goroute-db-migration

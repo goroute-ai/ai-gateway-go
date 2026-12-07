@@ -8,7 +8,7 @@ description: >-
 
 # GoRoute Multi-Tier Verification Gate
 
-Follow [`.agents/rules/00-core-invariants.md`](../../rules/00-core-invariants.md) and [`.agents/rules/50-testing.md`](../../rules/50-testing.md). Always report exact commands run and any skipped live suites.
+Follow the core invariants in [`AGENTS.md`](../../../AGENTS.md) and [`.agents/rules/50-testing.md`](../../rules/50-testing.md). Always report exact commands run and any skipped live suites.
 
 ## Tier 0 + Tier 1 (No External Services Required)
 

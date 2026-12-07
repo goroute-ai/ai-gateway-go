@@ -20,8 +20,8 @@ func TestVerifyAndGenerateDocsGraph_RepoParity(t *testing.T) {
 	if stats.Nodes != 42 {
 		t.Fatalf("expected 42 atomic leaf nodes, got %d", stats.Nodes)
 	}
-	if stats.Rules != 8 {
-		t.Fatalf("expected 8 agent rules, got %d", stats.Rules)
+	if stats.Rules != 6 {
+		t.Fatalf("expected 6 agent rules, got %d", stats.Rules)
 	}
 	if stats.Skills != 8 {
 		t.Fatalf("expected 8 agent skills, got %d", stats.Skills)

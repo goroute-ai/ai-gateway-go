@@ -4,7 +4,7 @@
   "stats": {
     "hubs": 6,
     "nodes": 42,
-    "rules": 8,
+    "rules": 6,
     "skills": 8,
     "go_packages": 55,
     "adrs": 5
@@ -53,9 +53,9 @@
       "kind": "architecture",
       "hub": "finops-and-storage",
       "summary": "64-bit integer micro-dollar pricing ($1 = 1,000,000 µ$) with pico-dollar intermediates, modality upper-bound estimators, and append-only pricing history.",
-      "bytes": 4644,
+      "bytes": 4618,
       "lines": 70,
-      "tokens_est": 1161,
+      "tokens_est": 1155,
       "code_paths": [
         "internal/finops/a2a_reserve.go",
         "internal/finops/budget_policy.go",
@@ -80,8 +80,8 @@
         "routing-providers-matrix"
       ],
       "rules": [
-        ".agents/rules/00-core-invariants.md",
-        ".agents/rules/30-contracts-and-storage.md"
+        ".agents/rules/30-contracts-and-storage.md",
+        "AGENTS.md"
       ],
       "skills": [
         "goroute-go-review",
@@ -99,9 +99,9 @@
       "kind": "reference",
       "hub": "finops-and-storage",
       "summary": "Reversible 0001_initial_schema.{up,down}.sql baseline across 51 application tables, advisory-locked SHA-256 checksum verification, and ErrLegacyPreConsolidationSchema guard.",
-      "bytes": 4887,
+      "bytes": 4861,
       "lines": 71,
-      "tokens_est": 1222,
+      "tokens_est": 1216,
       "code_paths": [
         "internal/storage/dsn.go",
         "internal/storage/pg_errors.go",
@@ -132,8 +132,8 @@
         "security-vault-and-kek-rotation"
       ],
       "rules": [
-        ".agents/rules/00-core-invariants.md",
-        ".agents/rules/30-contracts-and-storage.md"
+        ".agents/rules/30-contracts-and-storage.md",
+        "AGENTS.md"
       ],
       "skills": [
         "goroute-db-migration",
@@ -151,9 +151,9 @@
       "kind": "architecture",
       "hub": "finops-and-storage",
       "summary": "Single-roundtrip Redis Cluster Lua scripts pinned to {org:<id>} hash slots, multi-window rolling_24h 288-bucket cold recovery, pre-flight tokenizer, and PTU borrowing.",
-      "bytes": 5761,
+      "bytes": 5735,
       "lines": 73,
-      "tokens_est": 1441,
+      "tokens_est": 1434,
       "code_paths": [
         "internal/ratelimit/batch_enqueued.go",
         "internal/ratelimit/descriptors.go",
@@ -186,8 +186,8 @@
         "security-rbac-and-capabilities"
       ],
       "rules": [
-        ".agents/rules/00-core-invariants.md",
-        ".agents/rules/30-contracts-and-storage.md"
+        ".agents/rules/30-contracts-and-storage.md",
+        "AGENTS.md"
       ],
       "skills": [
         "goroute-db-migration",
@@ -206,9 +206,9 @@
       "kind": "reference",
       "hub": "finops-and-storage",
       "summary": "Authoritative Redis key prefix, hash-tag slot pinning, TTL, auth invalidation epoch (gw:auth:key:v3:*), Pub/Sub channel, and TLS 1.2+ configuration reference.",
-      "bytes": 5628,
+      "bytes": 5602,
       "lines": 77,
-      "tokens_est": 1407,
+      "tokens_est": 1401,
       "code_paths": [
         "internal/storage/memory_auth_invalidation.go",
         "internal/storage/postgres_auth_invalidation.go",
@@ -234,8 +234,8 @@
         "security-upstream-auth"
       ],
       "rules": [
-        ".agents/rules/00-core-invariants.md",
-        ".agents/rules/30-contracts-and-storage.md"
+        ".agents/rules/30-contracts-and-storage.md",
+        "AGENTS.md"
       ],
       "skills": [
         "goroute-db-migration",
@@ -253,9 +253,9 @@
       "kind": "architecture",
       "hub": "finops-and-storage",
       "summary": "Durable audit_siem_outbox with HMAC webhooks, stream_accounting_sessions crash recovery, quota_recovery_operations compensation, leased batch workers, and tenant file quotas.",
-      "bytes": 5116,
+      "bytes": 5090,
       "lines": 78,
-      "tokens_est": 1279,
+      "tokens_est": 1273,
       "code_paths": [
         "internal/audit/key_rotation_sinks.go",
         "internal/audit/retention.go",
@@ -289,8 +289,8 @@
         "security-ssrf-and-redaction"
       ],
       "rules": [
-        ".agents/rules/00-core-invariants.md",
-        ".agents/rules/30-contracts-and-storage.md"
+        ".agents/rules/30-contracts-and-storage.md",
+        "AGENTS.md"
       ],
       "skills": [
         "goroute-db-migration",
@@ -310,9 +310,9 @@
       "kind": "architecture",
       "hub": "finops-and-storage",
       "summary": "Transactional spend_event_outbox persistence, 16-shard outbox_capacity_gauges, EvalPlanQual reservation, atomic CTE shard releases, reconciliation, and poison DLQ quarantine.",
-      "bytes": 5275,
+      "bytes": 5249,
       "lines": 83,
-      "tokens_est": 1319,
+      "tokens_est": 1313,
       "code_paths": [
         "internal/finops/spend_worker.go",
         "internal/storage/memory_spend_audit.go",
@@ -339,8 +339,8 @@
         "routing-response-caching"
       ],
       "rules": [
-        ".agents/rules/00-core-invariants.md",
-        ".agents/rules/30-contracts-and-storage.md"
+        ".agents/rules/30-contracts-and-storage.md",
+        "AGENTS.md"
       ],
       "skills": [
         "goroute-db-migration",
@@ -381,9 +381,9 @@
       "kind": "reference",
       "hub": "operations",
       "summary": "Authoritative YAML and environment variable reference for server, auth, security, storage, redis, logging, health, audit, and otel sections.",
-      "bytes": 5934,
+      "bytes": 5908,
       "lines": 97,
-      "tokens_est": 1484,
+      "tokens_est": 1477,
       "code_paths": [
         "configs/config.example.yaml",
         "internal/config/env.go",
@@ -410,8 +410,8 @@
         "security-ssrf-and-redaction"
       ],
       "rules": [
-        ".agents/rules/00-core-invariants.md",
-        ".agents/rules/20-security-and-auth.md"
+        ".agents/rules/20-security-and-auth.md",
+        "AGENTS.md"
       ],
       "skills": [
         "goroute-navigate"
@@ -431,9 +431,9 @@
       "kind": "reference",
       "hub": "operations",
       "summary": "Authoritative YAML and environment reference for router, providers, rate_limit, finops, cache, guardrails, mcp, a2a, orchestrator, realtime, and batch sections.",
-      "bytes": 6089,
+      "bytes": 6063,
       "lines": 84,
-      "tokens_est": 1523,
+      "tokens_est": 1516,
       "code_paths": [
         "configs/config.example.yaml",
         "internal/config/types_finops.go",
@@ -457,8 +457,8 @@
         "routing-response-caching"
       ],
       "rules": [
-        ".agents/rules/00-core-invariants.md",
-        ".agents/rules/10-go-architecture.md"
+        ".agents/rules/10-go-architecture.md",
+        "AGENTS.md"
       ],
       "skills": [
         "goroute-navigate"
@@ -477,9 +477,9 @@
       "kind": "guide",
       "hub": "operations",
       "summary": "Memory vs PostgreSQL modes, YAML vs env precedence, os.environ/ secret substitution, -validate-config preflight, and fail-closed staging/production startup gates.",
-      "bytes": 4487,
+      "bytes": 4461,
       "lines": 73,
-      "tokens_est": 1122,
+      "tokens_est": 1116,
       "code_paths": [
         "configs/config.example.yaml",
         "internal/config/config.go",
@@ -506,8 +506,8 @@
         "security-ssrf-and-redaction"
       ],
       "rules": [
-        ".agents/rules/00-core-invariants.md",
-        ".agents/rules/20-security-and-auth.md"
+        ".agents/rules/20-security-and-auth.md",
+        "AGENTS.md"
       ],
       "skills": [
         "goroute-go-review",
@@ -526,9 +526,9 @@
       "kind": "operation",
       "hub": "operations",
       "summary": "Distroless OCI image builds, TLS production Compose, hardened Helm chart with pre-install migration Job, PDB, destination-scoped NetworkPolicy, raw K8s manifests, and release workflow safety.",
-      "bytes": 4558,
+      "bytes": 4532,
       "lines": 63,
-      "tokens_est": 1140,
+      "tokens_est": 1133,
       "code_paths": [
         ".github/workflows/release.yml",
         "deployments/Dockerfile",
@@ -553,8 +553,8 @@
         "operations-verification-chaos-dr"
       ],
       "rules": [
-        ".agents/rules/00-core-invariants.md",
-        ".agents/rules/20-security-and-auth.md"
+        ".agents/rules/20-security-and-auth.md",
+        "AGENTS.md"
       ],
       "skills": [
         "goroute-verification-gate"
@@ -572,9 +572,9 @@
       "kind": "standard",
       "hub": "operations",
       "summary": "Go naming conventions, timeless comment rules, structured slog/ContextHandler logging, error wrapping, two-tier golangci-lint gates, and Conventional Commit PR standards.",
-      "bytes": 4769,
+      "bytes": 4743,
       "lines": 64,
-      "tokens_est": 1193,
+      "tokens_est": 1186,
       "code_paths": [
         ".gitleaks.toml",
         ".golangci.tier-a.yml",
@@ -596,9 +596,9 @@
         "security-ssrf-and-redaction"
       ],
       "rules": [
-        ".agents/rules/00-core-invariants.md",
         ".agents/rules/10-go-architecture.md",
-        ".agents/rules/60-documentation.md"
+        ".agents/rules/60-documentation.md",
+        "AGENTS.md"
       ],
       "skills": [
         "goroute-go-review",
@@ -617,9 +617,9 @@
       "kind": "operation",
       "hub": "operations",
       "summary": "Production PostgreSQL 16+ WAL compression (lz4), checkpoint sizing, per-table autovacuum and HOT fillfactor for outbox tables, and synchronous_commit durability trade-offs.",
-      "bytes": 4684,
+      "bytes": 4658,
       "lines": 87,
-      "tokens_est": 1171,
+      "tokens_est": 1165,
       "code_paths": [
         "internal/storage/postgres.go",
         "internal/storage/postgres_audit_siem_outbox.go",
@@ -640,8 +640,8 @@
         "operations-verification-chaos-dr"
       ],
       "rules": [
-        ".agents/rules/00-core-invariants.md",
-        ".agents/rules/30-contracts-and-storage.md"
+        ".agents/rules/30-contracts-and-storage.md",
+        "AGENTS.md"
       ],
       "skills": [
         "goroute-db-migration"
@@ -658,9 +658,9 @@
       "kind": "guide",
       "hub": "operations",
       "summary": "Boot GoRoute locally with Docker Compose or a pure-Go binary, run your first /v1/chat/completions request, and open the embedded Operator Web UI.",
-      "bytes": 3510,
+      "bytes": 3484,
       "lines": 89,
-      "tokens_est": 878,
+      "tokens_est": 871,
       "code_paths": [
         "cmd/gateway/main.go",
         "cmd/goroute/main.go",
@@ -681,7 +681,7 @@
         "protocols-operator-web-ui"
       ],
       "rules": [
-        ".agents/rules/00-core-invariants.md"
+        "AGENTS.md"
       ],
       "skills": [
         "goroute-navigate"
@@ -698,9 +698,9 @@
       "kind": "architecture",
       "hub": "operations",
       "summary": "Pure OTLP/HTTP (http/protobuf) 3-signal export over SSRF-governed transport, GenAI semantic conventions, dot-separated gateway.* metrics, post-scrub logs, export health, and alerts.",
-      "bytes": 5434,
+      "bytes": 5408,
       "lines": 64,
-      "tokens_est": 1359,
+      "tokens_est": 1352,
       "code_paths": [
         "deployments/monitoring/prometheus-alerts.yaml",
         "internal/observability/collector.go",
@@ -731,8 +731,8 @@
         "security-guardrails"
       ],
       "rules": [
-        ".agents/rules/00-core-invariants.md",
-        ".agents/rules/20-security-and-auth.md"
+        ".agents/rules/20-security-and-auth.md",
+        "AGENTS.md"
       ],
       "skills": [
         "goroute-go-review",
@@ -751,9 +751,9 @@
       "kind": "guide",
       "hub": "operations",
       "summary": "Local and CI testing tiers covering formatting, Tier-A lint, specgen, UI budgets, gitleaks, -race unit/guardrail suites, strict PostgreSQL/Redis live E2E, and Playwright Chromium UI E2E.",
-      "bytes": 4450,
+      "bytes": 4424,
       "lines": 82,
-      "tokens_est": 1113,
+      "tokens_est": 1106,
       "code_paths": [
         ".github/workflows/ci.yml",
         "Makefile",
@@ -777,8 +777,8 @@
         "protocols-operator-web-ui"
       ],
       "rules": [
-        ".agents/rules/00-core-invariants.md",
-        ".agents/rules/50-testing.md"
+        ".agents/rules/50-testing.md",
+        "AGENTS.md"
       ],
       "skills": [
         "goroute-operator-ui",
@@ -797,9 +797,9 @@
       "kind": "operation",
       "hub": "operations",
       "summary": "Zero-downtime upgrade procedures for the consolidated 0001_initial_schema baseline cutover, rolling_24h bucket cold recovery, multi-replica KEK rotation, and production security invariants.",
-      "bytes": 5079,
+      "bytes": 5053,
       "lines": 84,
-      "tokens_est": 1270,
+      "tokens_est": 1264,
       "code_paths": [
         "internal/auth/vault/vault.go",
         "internal/ratelimit/limiter.go",
@@ -823,8 +823,8 @@
         "operations-deployment-compose-k8s"
       ],
       "rules": [
-        ".agents/rules/00-core-invariants.md",
-        ".agents/rules/30-contracts-and-storage.md"
+        ".agents/rules/30-contracts-and-storage.md",
+        "AGENTS.md"
       ],
       "skills": [
         "goroute-db-migration",
@@ -842,9 +842,9 @@
       "kind": "operation",
       "hub": "operations",
       "summary": "Multi-replica TLS Docker verification stacks (OIDC, caching, OTLP/HTTP observability), 5-provider live matrix, k6 load testing, chaos fault injection, Redis/PG DR failover, and kind Helm rollouts.",
-      "bytes": 5025,
+      "bytes": 4999,
       "lines": 64,
-      "tokens_est": 1257,
+      "tokens_est": 1250,
       "code_paths": [
         "deployments/cache-prod-test/docker-compose.cache-prod.yml",
         "deployments/obs-prod-test/docker-compose.obs-prod.yml",
@@ -867,8 +867,8 @@
         "security-rbac-and-capabilities"
       ],
       "rules": [
-        ".agents/rules/00-core-invariants.md",
-        ".agents/rules/50-testing.md"
+        ".agents/rules/50-testing.md",
+        "AGENTS.md"
       ],
       "skills": [
         "goroute-verification-gate"
@@ -902,9 +902,9 @@
       "kind": "standard",
       "hub": "platform",
       "summary": "Enforced architectural invariants, automated CI verification gates, and authoritative links to ADR-0001 through ADR-0005.",
-      "bytes": 5475,
+      "bytes": 5449,
       "lines": 63,
-      "tokens_est": 1369,
+      "tokens_est": 1363,
       "code_paths": [
         ".golangci.tier-a.yml",
         "cmd/specgen/docs_graph.go",
@@ -926,9 +926,9 @@
         "operations-testing-tiers"
       ],
       "rules": [
-        ".agents/rules/00-core-invariants.md",
         ".agents/rules/10-go-architecture.md",
-        ".agents/rules/60-documentation.md"
+        ".agents/rules/60-documentation.md",
+        "AGENTS.md"
       ],
       "skills": [
         "goroute-openapi-contract",
@@ -1048,9 +1048,9 @@
       "kind": "architecture",
       "hub": "platform",
       "summary": "Step-by-step execution pipeline for synchronous /v1/* inference, real-time SSE streaming with 2 MB scanner buffers, and /admin/v1/* control-plane mutations.",
-      "bytes": 5938,
+      "bytes": 5912,
       "lines": 96,
-      "tokens_est": 1485,
+      "tokens_est": 1478,
       "code_paths": [
         "internal/adapter/sse",
         "internal/health/monitor.go",
@@ -1078,8 +1078,8 @@
         "security-guardrails"
       ],
       "rules": [
-        ".agents/rules/00-core-invariants.md",
-        ".agents/rules/10-go-architecture.md"
+        ".agents/rules/10-go-architecture.md",
+        "AGENTS.md"
       ],
       "skills": [
         "goroute-go-review",
@@ -1097,9 +1097,9 @@
       "kind": "architecture",
       "hub": "platform",
       "summary": "Single-binary pure-Go modular monolith topology, 4 concentric inward-dependency layers (0-3), and non-negotiable engineering invariants.",
-      "bytes": 4794,
+      "bytes": 4768,
       "lines": 68,
-      "tokens_est": 1199,
+      "tokens_est": 1192,
       "code_paths": [
         "cmd/gateway/main.go",
         "internal/bootstrap",
@@ -1118,8 +1118,8 @@
         "protocols-go-sdk-embedded"
       ],
       "rules": [
-        ".agents/rules/00-core-invariants.md",
-        ".agents/rules/10-go-architecture.md"
+        ".agents/rules/10-go-architecture.md",
+        "AGENTS.md"
       ],
       "skills": [
         "goroute-go-review",
@@ -1137,9 +1137,9 @@
       "kind": "architecture",
       "hub": "protocols-and-sdk",
       "summary": "Linux Foundation A2A v1.0 JCS/JWS signed agent cards (is_public fail-closed), native gRPC server, Subscribe-First SSE streaming, transactional outbox, and a2a/{slug} bridge.",
-      "bytes": 4800,
+      "bytes": 4774,
       "lines": 76,
-      "tokens_est": 1200,
+      "tokens_est": 1194,
       "code_paths": [
         "internal/a2a/admission.go",
         "internal/a2a/card.go",
@@ -1175,9 +1175,9 @@
         "security-upstream-auth"
       ],
       "rules": [
-        ".agents/rules/00-core-invariants.md",
         ".agents/rules/20-security-and-auth.md",
-        ".agents/rules/30-contracts-and-storage.md"
+        ".agents/rules/30-contracts-and-storage.md",
+        "AGENTS.md"
       ],
       "skills": [
         "goroute-go-review",
@@ -1215,9 +1215,9 @@
       "kind": "guide",
       "hub": "protocols-and-sdk",
       "summary": "Zero-internal-dependency remote HTTP/SSE/WebSocket Go client with bounded response reading, least-privilege key scoping (WithKey), Responses, Tokenize, MCP, Files, and Realtime APIs.",
-      "bytes": 3303,
+      "bytes": 3277,
       "lines": 65,
-      "tokens_est": 826,
+      "tokens_est": 820,
       "code_paths": [
         "pkg/gateway/client/client.go",
         "pkg/gateway/client/doc.go",
@@ -1240,8 +1240,8 @@
         "protocols-mcp-hub"
       ],
       "rules": [
-        ".agents/rules/00-core-invariants.md",
-        ".agents/rules/10-go-architecture.md"
+        ".agents/rules/10-go-architecture.md",
+        "AGENTS.md"
       ],
       "skills": [
         "goroute-go-review",
@@ -1259,9 +1259,9 @@
       "kind": "guide",
       "hub": "protocols-and-sdk",
       "summary": "Pure-public in-process GoRoute SDK with zero internal/ type leaks, PostgreSQL/Redis persistence options, custom auth/routing/guardrail hooks, and typed control-plane CRUD.",
-      "bytes": 4500,
+      "bytes": 4474,
       "lines": 91,
-      "tokens_est": 1125,
+      "tokens_est": 1119,
       "code_paths": [
         "pkg/gateway/a2a.go",
         "pkg/gateway/admin.go",
@@ -1297,8 +1297,8 @@
         "security-rbac-and-capabilities"
       ],
       "rules": [
-        ".agents/rules/00-core-invariants.md",
-        ".agents/rules/10-go-architecture.md"
+        ".agents/rules/10-go-architecture.md",
+        "AGENTS.md"
       ],
       "skills": [
         "goroute-go-review",
@@ -1317,9 +1317,9 @@
       "kind": "reference",
       "hub": "protocols-and-sdk",
       "summary": "Canonical endpoint families (/v1/*, /admin/v1/*, /auth/*, /scim/v2/*, /openai/v1/*, /anthropic/v1/*), inbound/outbound X-Gateway-* headers, and cursor pagination backed by OpenAPI specs.",
-      "bytes": 5060,
+      "bytes": 5034,
       "lines": 71,
-      "tokens_est": 1265,
+      "tokens_est": 1259,
       "code_paths": [
         "docs/openapi/a2a.openapi.yaml",
         "docs/openapi/gateway.openapi.yaml",
@@ -1350,8 +1350,8 @@
         "security-oidc-and-sessions"
       ],
       "rules": [
-        ".agents/rules/00-core-invariants.md",
-        ".agents/rules/30-contracts-and-storage.md"
+        ".agents/rules/30-contracts-and-storage.md",
+        "AGENTS.md"
       ],
       "skills": [
         "goroute-navigate",
@@ -1369,9 +1369,9 @@
       "kind": "architecture",
       "hub": "protocols-and-sdk",
       "summary": "5-release YAML spec-generated MCP engine (2024-11-05 to 2026-07-28), Streamable/SSE/Stdio/OpenAPI transports, AAD static-header Vault, progressive handles, MRTR tokens, and tool authz.",
-      "bytes": 5241,
+      "bytes": 5215,
       "lines": 77,
-      "tokens_est": 1311,
+      "tokens_est": 1304,
       "code_paths": [
         "cmd/mcpgen/main.go",
         "internal/mcp/adapter_2024_sse.go",
@@ -1412,9 +1412,9 @@
         "security-upstream-auth"
       ],
       "rules": [
-        ".agents/rules/00-core-invariants.md",
         ".agents/rules/20-security-and-auth.md",
-        ".agents/rules/30-contracts-and-storage.md"
+        ".agents/rules/30-contracts-and-storage.md",
+        "AGENTS.md"
       ],
       "skills": [
         "goroute-go-review",
@@ -1433,9 +1433,9 @@
       "kind": "architecture",
       "hub": "protocols-and-sdk",
       "summary": "Single-binary go:embed React 18 SPA served at /ui/* with OpenAPI typegen parity, strict CSP, check-budget.mjs size limits, OIDC/CSRF auth, and streaming chat playground.",
-      "bytes": 3655,
+      "bytes": 3629,
       "lines": 64,
-      "tokens_est": 914,
+      "tokens_est": 908,
       "code_paths": [
         "internal/ui/ui.go",
         "web/AGENTS.md",
@@ -1459,8 +1459,8 @@
         "platform-codebase-map"
       ],
       "rules": [
-        ".agents/rules/00-core-invariants.md",
-        ".agents/rules/40-operator-web-ui.md"
+        ".agents/rules/40-operator-web-ui.md",
+        "AGENTS.md"
       ],
       "skills": [
         "goroute-openapi-contract",
@@ -1478,9 +1478,9 @@
       "kind": "architecture",
       "hub": "protocols-and-sdk",
       "summary": "Multi-turn LLM + MCP server-side tool execution loop with iteration caps, per-tool/cumulative deadlines, output truncation, anti-double-billing consolidation, and max_spend_micros enforcement.",
-      "bytes": 3912,
+      "bytes": 3886,
       "lines": 77,
-      "tokens_est": 978,
+      "tokens_est": 972,
       "code_paths": [
         "internal/orchestrator/tool_loop.go",
         "internal/server/handlers_inference.go"
@@ -1501,8 +1501,8 @@
         "security-guardrails"
       ],
       "rules": [
-        ".agents/rules/00-core-invariants.md",
-        ".agents/rules/10-go-architecture.md"
+        ".agents/rules/10-go-architecture.md",
+        "AGENTS.md"
       ],
       "skills": [
         "goroute-go-review",
@@ -1639,9 +1639,9 @@
       "kind": "reference",
       "hub": "routing-and-providers",
       "summary": "6 OpenAPI-first upstream LLM adapters (OpenAI, Anthropic, Gemini, Groq, OpenRouter, Ollama), supported modalities, embedded 235-model catalog, and 4-layer discovery worker.",
-      "bytes": 5100,
+      "bytes": 5074,
       "lines": 73,
-      "tokens_est": 1275,
+      "tokens_est": 1269,
       "code_paths": [
         "internal/adapter",
         "internal/adapter/anthropic",
@@ -1672,8 +1672,8 @@
         "routing-reliability-and-fallbacks"
       ],
       "rules": [
-        ".agents/rules/00-core-invariants.md",
-        ".agents/rules/30-contracts-and-storage.md"
+        ".agents/rules/30-contracts-and-storage.md",
+        "AGENTS.md"
       ],
       "skills": [
         "goroute-add-provider",
@@ -1787,9 +1787,9 @@
       "kind": "architecture",
       "hub": "routing-and-providers",
       "summary": "Single-backend local LRU, Redis KV, and Redis 8 RediSearch semantic vector caching with strict tenant/parameter scope isolation, singleflight coalescing, and $0 spend audit.",
-      "bytes": 5135,
+      "bytes": 5109,
       "lines": 78,
-      "tokens_est": 1284,
+      "tokens_est": 1278,
       "code_paths": [
         "internal/cache/backend.go",
         "internal/cache/local_backend.go",
@@ -1817,8 +1817,8 @@
         "operations-config-runtime-reference"
       ],
       "rules": [
-        ".agents/rules/00-core-invariants.md",
-        ".agents/rules/20-security-and-auth.md"
+        ".agents/rules/20-security-and-auth.md",
+        "AGENTS.md"
       ],
       "skills": [
         "goroute-go-review",
@@ -1836,9 +1836,9 @@
       "kind": "architecture",
       "hub": "security-and-identity",
       "summary": "Tri-state JSON allowlist semantics (nil inherit vs [] deny all), JWT claim-to-key mappings, dynamic ABAC AccessGroupRules, atomic SCIM v2 sync, and narrowing delegation.",
-      "bytes": 5377,
+      "bytes": 5351,
       "lines": 81,
-      "tokens_est": 1345,
+      "tokens_est": 1338,
       "code_paths": [
         "internal/auth/access_rules.go",
         "internal/auth/impersonation.go",
@@ -1869,8 +1869,8 @@
         "protocols-mcp-hub"
       ],
       "rules": [
-        ".agents/rules/00-core-invariants.md",
-        ".agents/rules/20-security-and-auth.md"
+        ".agents/rules/20-security-and-auth.md",
+        "AGENTS.md"
       ],
       "skills": [
         "goroute-go-review",
@@ -1908,9 +1908,9 @@
       "kind": "architecture",
       "hub": "security-and-identity",
       "summary": "Zero-dependency built-in PII/secret/injection/toxicity/regex engine, SSRF-enforced generic_http and openai_moderation drivers, SSE sliding-window redactor, MCP leaf DLP, and dry-run simulator.",
-      "bytes": 5596,
+      "bytes": 5570,
       "lines": 86,
-      "tokens_est": 1399,
+      "tokens_est": 1393,
       "code_paths": [
         "internal/guardrails/admin_service.go",
         "internal/guardrails/drivers/generic_http.go",
@@ -1949,8 +1949,8 @@
         "protocols-mcp-hub"
       ],
       "rules": [
-        ".agents/rules/00-core-invariants.md",
-        ".agents/rules/20-security-and-auth.md"
+        ".agents/rules/20-security-and-auth.md",
+        "AGENTS.md"
       ],
       "skills": [
         "goroute-go-review",
@@ -1969,9 +1969,9 @@
       "kind": "architecture",
       "hub": "security-and-identity",
       "summary": "Vendor-neutral OIDC PKCE (browser and CLI), strict (org_id, oidc_issuer, oidc_subject) federation, HMAC goroute_session cookies, CSRF, RP-Initiated Logout, and break-glass master key isolation.",
-      "bytes": 5228,
+      "bytes": 5202,
       "lines": 73,
-      "tokens_est": 1307,
+      "tokens_est": 1301,
       "code_paths": [
         "internal/auth/introspection.go",
         "internal/auth/jwt.go",
@@ -2004,8 +2004,8 @@
         "security-rbac-and-capabilities"
       ],
       "rules": [
-        ".agents/rules/00-core-invariants.md",
-        ".agents/rules/20-security-and-auth.md"
+        ".agents/rules/20-security-and-auth.md",
+        "AGENTS.md"
       ],
       "skills": [
         "goroute-go-review",
@@ -2024,9 +2024,9 @@
       "kind": "reference",
       "hub": "security-and-identity",
       "summary": "7-role RBAC hierarchy, team_admin bounds, fail-closed pipeline, Webhook/OPA external authorizers, SDK hooks, and all 19 access-control capabilities.",
-      "bytes": 5996,
+      "bytes": 5970,
       "lines": 92,
-      "tokens_est": 1499,
+      "tokens_est": 1493,
       "code_paths": [
         "internal/auth/authorizer.go",
         "internal/auth/exports.go",
@@ -2057,8 +2057,8 @@
         "security-allowlists-and-scim"
       ],
       "rules": [
-        ".agents/rules/00-core-invariants.md",
-        ".agents/rules/20-security-and-auth.md"
+        ".agents/rules/20-security-and-auth.md",
+        "AGENTS.md"
       ],
       "skills": [
         "goroute-go-review",
@@ -2077,9 +2077,9 @@
       "kind": "architecture",
       "hub": "security-and-identity",
       "summary": "Centralized connect-time IP-pinning SSRF transport, IPv6/NAT64 protection, BaseURL and public media isolation, canonical internal/redaction scrubber, and CSP/HSTS/Host allowlist middleware.",
-      "bytes": 5466,
+      "bytes": 5440,
       "lines": 78,
-      "tokens_est": 1367,
+      "tokens_est": 1360,
       "code_paths": [
         "internal/adapter/base_url.go",
         "internal/adapter/media.go",
@@ -2112,8 +2112,8 @@
         "security-upstream-auth"
       ],
       "rules": [
-        ".agents/rules/00-core-invariants.md",
-        ".agents/rules/20-security-and-auth.md"
+        ".agents/rules/20-security-and-auth.md",
+        "AGENTS.md"
       ],
       "skills": [
         "goroute-go-review",
@@ -2132,9 +2132,9 @@
       "kind": "architecture",
       "hub": "security-and-identity",
       "summary": "Pluggable Boundary 2 upstream credential strategies (Static, OAuth2, JWT, AWS SigV4, RFC 8693 token exchange, delegation, CIMD), RFC 9207/8707 checks, DistributedTokenCache, and RDS IAM.",
-      "bytes": 4687,
+      "bytes": 4661,
       "lines": 74,
-      "tokens_est": 1172,
+      "tokens_est": 1166,
       "code_paths": [
         "internal/auth/upstream/cimd.go",
         "internal/auth/upstream/delegation.go",
@@ -2166,8 +2166,8 @@
         "routing-providers-matrix"
       ],
       "rules": [
-        ".agents/rules/00-core-invariants.md",
-        ".agents/rules/20-security-and-auth.md"
+        ".agents/rules/20-security-and-auth.md",
+        "AGENTS.md"
       ],
       "skills": [
         "goroute-go-review",
@@ -2185,9 +2185,9 @@
       "kind": "architecture",
       "hub": "security-and-identity",
       "summary": "2-tier AES-256-GCM envelope encryption with AAD binding, rolling KEKs, atomic multi-replica KEK staging/rotation, HKDF HMAC derivation, and virtual key grace-period rotation.",
-      "bytes": 5245,
+      "bytes": 5219,
       "lines": 73,
-      "tokens_est": 1312,
+      "tokens_est": 1305,
       "code_paths": [
         "internal/auth/rotation/expiry_alerts.go",
         "internal/auth/rotation/rotation.go",
@@ -2216,8 +2216,8 @@
         "security-upstream-auth"
       ],
       "rules": [
-        ".agents/rules/00-core-invariants.md",
-        ".agents/rules/20-security-and-auth.md"
+        ".agents/rules/20-security-and-auth.md",
+        "AGENTS.md"
       ],
       "skills": [
         "goroute-go-review",
@@ -2231,18 +2231,6 @@
     }
   ],
   "rules": [
-    {
-      "path": ".agents/rules/00-core-invariants.md",
-      "trigger": "always_on",
-      "description": "Seven non-negotiable repository-wide invariants for GoRoute AI Gateway.",
-      "bytes": 1700
-    },
-    {
-      "path": ".agents/rules/01-pair-programming.md",
-      "trigger": "always_on",
-      "description": "Strict Pair Programmer workflow: one Writer plus one Independent Read-Only Reviewer per atomic batch.",
-      "bytes": 1568
-    },
     {
       "path": ".agents/rules/10-go-architecture.md",
       "trigger": "glob",
@@ -2327,13 +2315,13 @@
       "name": "goroute-pair-programming",
       "path": ".agents/skills/goroute-pair-programming/SKILL.md",
       "description": "Execute GoRoute's strict Pair Programmer workflow (1 Implementation Writer + 1 Independent Read-Only Reviewer) with structured Handoff Packets, the 10-Point Audit Checklist, and bounded fix rounds. Use when coordinating or executing any multi-file code, migration, contract, UI, or documentation batch. Do not use for single-line read-only lookups or exploratory questions.",
-      "bytes": 2675
+      "bytes": 2665
     },
     {
       "name": "goroute-verification-gate",
       "path": ".agents/skills/goroute-verification-gate/SKILL.md",
       "description": "Run GoRoute's multi-tier verification gates (formatting, static analysis, Tier-A lint, OpenAPI/MCP/graph specgen, secret scan, Web UI bundle parity, race unit/guardrails tests, and optional live Postgres/Redis/Playwright/Docker E2E). Use before handing off a batch, opening a pull request, or claiming a fix is complete. Do not use to run make release-check blindly on a dirty worktree without checking prerequisites first (it requires live PostgreSQL/Redis and runs specgen).",
-      "bytes": 2813
+      "bytes": 2795
     }
   ],
   "go_packages": [

@@ -2,7 +2,7 @@
 
 # GoRoute AI Gateway — Knowledge Graph Index
 
-Machine-verified index of **6** domain hubs, **42** atomic leaf nodes, **8** rules, **8** skills, **55** Go packages, and **5** ADRs.
+Machine-verified index of **6** domain hubs, **42** atomic leaf nodes, **6** rules, **8** skills, **55** Go packages, and **5** ADRs.
 
 ## Knowledge Graph Hubs
 
@@ -40,50 +40,50 @@ flowchart TB
 | :--- | :--- | :--- | :--- | ---: | ---: | ---: |
 | `docs-root` | `root` | `-` | [docs/README.md](./README.md) | 2765 | 46 | 692 |
 | `finops-and-storage` | `hub` | `-` | [docs/hubs/finops-and-storage.md](./hubs/finops-and-storage.md) | 1996 | 33 | 499 |
-| `finops-microdollar-accounting` | `architecture` | `finops-and-storage` | [docs/nodes/finops/microdollar-accounting.md](./nodes/finops/microdollar-accounting.md) | 4644 | 70 | 1161 |
-| `finops-postgres-schema` | `reference` | `finops-and-storage` | [docs/nodes/finops/postgres-schema.md](./nodes/finops/postgres-schema.md) | 4887 | 71 | 1222 |
-| `finops-rate-limits-and-quotas` | `architecture` | `finops-and-storage` | [docs/nodes/finops/rate-limits-and-quotas.md](./nodes/finops/rate-limits-and-quotas.md) | 5761 | 73 | 1441 |
-| `finops-redis-keyspace` | `reference` | `finops-and-storage` | [docs/nodes/finops/redis-keyspace.md](./nodes/finops/redis-keyspace.md) | 5628 | 77 | 1407 |
-| `finops-siem-and-batch-outboxes` | `architecture` | `finops-and-storage` | [docs/nodes/finops/siem-and-batch-outboxes.md](./nodes/finops/siem-and-batch-outboxes.md) | 5116 | 78 | 1279 |
-| `finops-spend-outbox` | `architecture` | `finops-and-storage` | [docs/nodes/finops/spend-outbox.md](./nodes/finops/spend-outbox.md) | 5275 | 83 | 1319 |
+| `finops-microdollar-accounting` | `architecture` | `finops-and-storage` | [docs/nodes/finops/microdollar-accounting.md](./nodes/finops/microdollar-accounting.md) | 4618 | 70 | 1155 |
+| `finops-postgres-schema` | `reference` | `finops-and-storage` | [docs/nodes/finops/postgres-schema.md](./nodes/finops/postgres-schema.md) | 4861 | 71 | 1216 |
+| `finops-rate-limits-and-quotas` | `architecture` | `finops-and-storage` | [docs/nodes/finops/rate-limits-and-quotas.md](./nodes/finops/rate-limits-and-quotas.md) | 5735 | 73 | 1434 |
+| `finops-redis-keyspace` | `reference` | `finops-and-storage` | [docs/nodes/finops/redis-keyspace.md](./nodes/finops/redis-keyspace.md) | 5602 | 77 | 1401 |
+| `finops-siem-and-batch-outboxes` | `architecture` | `finops-and-storage` | [docs/nodes/finops/siem-and-batch-outboxes.md](./nodes/finops/siem-and-batch-outboxes.md) | 5090 | 78 | 1273 |
+| `finops-spend-outbox` | `architecture` | `finops-and-storage` | [docs/nodes/finops/spend-outbox.md](./nodes/finops/spend-outbox.md) | 5249 | 83 | 1313 |
 | `operations` | `hub` | `-` | [docs/hubs/operations.md](./hubs/operations.md) | 2845 | 43 | 712 |
-| `operations-config-core-reference` | `reference` | `operations` | [docs/nodes/operations/config-core-reference.md](./nodes/operations/config-core-reference.md) | 5934 | 97 | 1484 |
-| `operations-config-runtime-reference` | `reference` | `operations` | [docs/nodes/operations/config-runtime-reference.md](./nodes/operations/config-runtime-reference.md) | 6089 | 84 | 1523 |
-| `operations-configuration-overview` | `guide` | `operations` | [docs/nodes/operations/configuration-overview.md](./nodes/operations/configuration-overview.md) | 4487 | 73 | 1122 |
-| `operations-deployment-compose-k8s` | `operation` | `operations` | [docs/nodes/operations/deployment-compose-k8s.md](./nodes/operations/deployment-compose-k8s.md) | 4558 | 63 | 1140 |
-| `operations-development-standards` | `standard` | `operations` | [docs/nodes/operations/development-standards.md](./nodes/operations/development-standards.md) | 4769 | 64 | 1193 |
-| `operations-postgresql-tuning` | `operation` | `operations` | [docs/nodes/operations/postgresql-tuning.md](./nodes/operations/postgresql-tuning.md) | 4684 | 87 | 1171 |
-| `operations-quickstart` | `guide` | `operations` | [docs/nodes/operations/quickstart.md](./nodes/operations/quickstart.md) | 3510 | 89 | 878 |
-| `operations-telemetry-otlp` | `architecture` | `operations` | [docs/nodes/operations/telemetry-otlp.md](./nodes/operations/telemetry-otlp.md) | 5434 | 64 | 1359 |
-| `operations-testing-tiers` | `guide` | `operations` | [docs/nodes/operations/testing-tiers.md](./nodes/operations/testing-tiers.md) | 4450 | 82 | 1113 |
-| `operations-upgrading` | `operation` | `operations` | [docs/nodes/operations/upgrading.md](./nodes/operations/upgrading.md) | 5079 | 84 | 1270 |
-| `operations-verification-chaos-dr` | `operation` | `operations` | [docs/nodes/operations/verification-chaos-dr.md](./nodes/operations/verification-chaos-dr.md) | 5025 | 64 | 1257 |
+| `operations-config-core-reference` | `reference` | `operations` | [docs/nodes/operations/config-core-reference.md](./nodes/operations/config-core-reference.md) | 5908 | 97 | 1477 |
+| `operations-config-runtime-reference` | `reference` | `operations` | [docs/nodes/operations/config-runtime-reference.md](./nodes/operations/config-runtime-reference.md) | 6063 | 84 | 1516 |
+| `operations-configuration-overview` | `guide` | `operations` | [docs/nodes/operations/configuration-overview.md](./nodes/operations/configuration-overview.md) | 4461 | 73 | 1116 |
+| `operations-deployment-compose-k8s` | `operation` | `operations` | [docs/nodes/operations/deployment-compose-k8s.md](./nodes/operations/deployment-compose-k8s.md) | 4532 | 63 | 1133 |
+| `operations-development-standards` | `standard` | `operations` | [docs/nodes/operations/development-standards.md](./nodes/operations/development-standards.md) | 4743 | 64 | 1186 |
+| `operations-postgresql-tuning` | `operation` | `operations` | [docs/nodes/operations/postgresql-tuning.md](./nodes/operations/postgresql-tuning.md) | 4658 | 87 | 1165 |
+| `operations-quickstart` | `guide` | `operations` | [docs/nodes/operations/quickstart.md](./nodes/operations/quickstart.md) | 3484 | 89 | 871 |
+| `operations-telemetry-otlp` | `architecture` | `operations` | [docs/nodes/operations/telemetry-otlp.md](./nodes/operations/telemetry-otlp.md) | 5408 | 64 | 1352 |
+| `operations-testing-tiers` | `guide` | `operations` | [docs/nodes/operations/testing-tiers.md](./nodes/operations/testing-tiers.md) | 4424 | 82 | 1106 |
+| `operations-upgrading` | `operation` | `operations` | [docs/nodes/operations/upgrading.md](./nodes/operations/upgrading.md) | 5053 | 84 | 1264 |
+| `operations-verification-chaos-dr` | `operation` | `operations` | [docs/nodes/operations/verification-chaos-dr.md](./nodes/operations/verification-chaos-dr.md) | 4999 | 64 | 1250 |
 | `platform` | `hub` | `-` | [docs/hubs/platform.md](./hubs/platform.md) | 1625 | 31 | 407 |
-| `platform-architecture-status` | `standard` | `platform` | [docs/nodes/platform/architecture-status.md](./nodes/platform/architecture-status.md) | 5475 | 63 | 1369 |
+| `platform-architecture-status` | `standard` | `platform` | [docs/nodes/platform/architecture-status.md](./nodes/platform/architecture-status.md) | 5449 | 63 | 1363 |
 | `platform-codebase-map` | `reference` | `platform` | [docs/nodes/platform/codebase-map.md](./nodes/platform/codebase-map.md) | 6072 | 96 | 1518 |
 | `platform-error-taxonomy` | `reference` | `platform` | [docs/nodes/platform/error-taxonomy.md](./nodes/platform/error-taxonomy.md) | 4636 | 73 | 1159 |
-| `platform-request-lifecycle` | `architecture` | `platform` | [docs/nodes/platform/request-lifecycle.md](./nodes/platform/request-lifecycle.md) | 5938 | 96 | 1485 |
-| `platform-system-topology` | `architecture` | `platform` | [docs/nodes/platform/system-topology.md](./nodes/platform/system-topology.md) | 4794 | 68 | 1199 |
-| `protocols-a2a-protocol` | `architecture` | `protocols-and-sdk` | [docs/nodes/protocols/a2a-protocol.md](./nodes/protocols/a2a-protocol.md) | 4800 | 76 | 1200 |
+| `platform-request-lifecycle` | `architecture` | `platform` | [docs/nodes/platform/request-lifecycle.md](./nodes/platform/request-lifecycle.md) | 5912 | 96 | 1478 |
+| `platform-system-topology` | `architecture` | `platform` | [docs/nodes/platform/system-topology.md](./nodes/platform/system-topology.md) | 4768 | 68 | 1192 |
+| `protocols-a2a-protocol` | `architecture` | `protocols-and-sdk` | [docs/nodes/protocols/a2a-protocol.md](./nodes/protocols/a2a-protocol.md) | 4774 | 76 | 1194 |
 | `protocols-and-sdk` | `hub` | `-` | [docs/hubs/protocols-and-sdk.md](./hubs/protocols-and-sdk.md) | 2141 | 35 | 536 |
-| `protocols-go-sdk-client` | `guide` | `protocols-and-sdk` | [docs/nodes/protocols/go-sdk-client.md](./nodes/protocols/go-sdk-client.md) | 3303 | 65 | 826 |
-| `protocols-go-sdk-embedded` | `guide` | `protocols-and-sdk` | [docs/nodes/protocols/go-sdk-embedded.md](./nodes/protocols/go-sdk-embedded.md) | 4500 | 91 | 1125 |
-| `protocols-http-api-overview` | `reference` | `protocols-and-sdk` | [docs/nodes/protocols/http-api-overview.md](./nodes/protocols/http-api-overview.md) | 5060 | 71 | 1265 |
-| `protocols-mcp-hub` | `architecture` | `protocols-and-sdk` | [docs/nodes/protocols/mcp-hub.md](./nodes/protocols/mcp-hub.md) | 5241 | 77 | 1311 |
-| `protocols-operator-web-ui` | `architecture` | `protocols-and-sdk` | [docs/nodes/protocols/operator-web-ui.md](./nodes/protocols/operator-web-ui.md) | 3655 | 64 | 914 |
-| `protocols-tool-orchestrator` | `architecture` | `protocols-and-sdk` | [docs/nodes/protocols/tool-orchestrator.md](./nodes/protocols/tool-orchestrator.md) | 3912 | 77 | 978 |
+| `protocols-go-sdk-client` | `guide` | `protocols-and-sdk` | [docs/nodes/protocols/go-sdk-client.md](./nodes/protocols/go-sdk-client.md) | 3277 | 65 | 820 |
+| `protocols-go-sdk-embedded` | `guide` | `protocols-and-sdk` | [docs/nodes/protocols/go-sdk-embedded.md](./nodes/protocols/go-sdk-embedded.md) | 4474 | 91 | 1119 |
+| `protocols-http-api-overview` | `reference` | `protocols-and-sdk` | [docs/nodes/protocols/http-api-overview.md](./nodes/protocols/http-api-overview.md) | 5034 | 71 | 1259 |
+| `protocols-mcp-hub` | `architecture` | `protocols-and-sdk` | [docs/nodes/protocols/mcp-hub.md](./nodes/protocols/mcp-hub.md) | 5215 | 77 | 1304 |
+| `protocols-operator-web-ui` | `architecture` | `protocols-and-sdk` | [docs/nodes/protocols/operator-web-ui.md](./nodes/protocols/operator-web-ui.md) | 3629 | 64 | 908 |
+| `protocols-tool-orchestrator` | `architecture` | `protocols-and-sdk` | [docs/nodes/protocols/tool-orchestrator.md](./nodes/protocols/tool-orchestrator.md) | 3886 | 77 | 972 |
 | `routing-and-providers` | `hub` | `-` | [docs/hubs/routing-and-providers.md](./hubs/routing-and-providers.md) | 2110 | 33 | 528 |
 | `routing-filters-and-load-balancing` | `architecture` | `routing-and-providers` | [docs/nodes/routing/filters-and-load-balancing.md](./nodes/routing/filters-and-load-balancing.md) | 5763 | 84 | 1441 |
 | `routing-prerouter-and-aliases` | `architecture` | `routing-and-providers` | [docs/nodes/routing/prerouter-and-aliases.md](./nodes/routing/prerouter-and-aliases.md) | 4992 | 77 | 1248 |
-| `routing-providers-matrix` | `reference` | `routing-and-providers` | [docs/nodes/routing/providers-matrix.md](./nodes/routing/providers-matrix.md) | 5100 | 73 | 1275 |
+| `routing-providers-matrix` | `reference` | `routing-and-providers` | [docs/nodes/routing/providers-matrix.md](./nodes/routing/providers-matrix.md) | 5074 | 73 | 1269 |
 | `routing-reasoning-and-sanitization` | `reference` | `routing-and-providers` | [docs/nodes/routing/reasoning-and-sanitization.md](./nodes/routing/reasoning-and-sanitization.md) | 5105 | 74 | 1277 |
 | `routing-reliability-and-fallbacks` | `architecture` | `routing-and-providers` | [docs/nodes/routing/reliability-and-fallbacks.md](./nodes/routing/reliability-and-fallbacks.md) | 5485 | 84 | 1372 |
-| `routing-response-caching` | `architecture` | `routing-and-providers` | [docs/nodes/routing/response-caching.md](./nodes/routing/response-caching.md) | 5135 | 78 | 1284 |
-| `security-allowlists-and-scim` | `architecture` | `security-and-identity` | [docs/nodes/security/allowlists-and-scim.md](./nodes/security/allowlists-and-scim.md) | 5377 | 81 | 1345 |
+| `routing-response-caching` | `architecture` | `routing-and-providers` | [docs/nodes/routing/response-caching.md](./nodes/routing/response-caching.md) | 5109 | 78 | 1278 |
+| `security-allowlists-and-scim` | `architecture` | `security-and-identity` | [docs/nodes/security/allowlists-and-scim.md](./nodes/security/allowlists-and-scim.md) | 5351 | 81 | 1338 |
 | `security-and-identity` | `hub` | `-` | [docs/hubs/security-and-identity.md](./hubs/security-and-identity.md) | 2263 | 35 | 566 |
-| `security-guardrails` | `architecture` | `security-and-identity` | [docs/nodes/security/guardrails.md](./nodes/security/guardrails.md) | 5596 | 86 | 1399 |
-| `security-oidc-and-sessions` | `architecture` | `security-and-identity` | [docs/nodes/security/oidc-and-sessions.md](./nodes/security/oidc-and-sessions.md) | 5228 | 73 | 1307 |
-| `security-rbac-and-capabilities` | `reference` | `security-and-identity` | [docs/nodes/security/rbac-and-capabilities.md](./nodes/security/rbac-and-capabilities.md) | 5996 | 92 | 1499 |
-| `security-ssrf-and-redaction` | `architecture` | `security-and-identity` | [docs/nodes/security/ssrf-and-redaction.md](./nodes/security/ssrf-and-redaction.md) | 5466 | 78 | 1367 |
-| `security-upstream-auth` | `architecture` | `security-and-identity` | [docs/nodes/security/upstream-auth.md](./nodes/security/upstream-auth.md) | 4687 | 74 | 1172 |
-| `security-vault-and-kek-rotation` | `architecture` | `security-and-identity` | [docs/nodes/security/vault-and-kek-rotation.md](./nodes/security/vault-and-kek-rotation.md) | 5245 | 73 | 1312 |
+| `security-guardrails` | `architecture` | `security-and-identity` | [docs/nodes/security/guardrails.md](./nodes/security/guardrails.md) | 5570 | 86 | 1393 |
+| `security-oidc-and-sessions` | `architecture` | `security-and-identity` | [docs/nodes/security/oidc-and-sessions.md](./nodes/security/oidc-and-sessions.md) | 5202 | 73 | 1301 |
+| `security-rbac-and-capabilities` | `reference` | `security-and-identity` | [docs/nodes/security/rbac-and-capabilities.md](./nodes/security/rbac-and-capabilities.md) | 5970 | 92 | 1493 |
+| `security-ssrf-and-redaction` | `architecture` | `security-and-identity` | [docs/nodes/security/ssrf-and-redaction.md](./nodes/security/ssrf-and-redaction.md) | 5440 | 78 | 1360 |
+| `security-upstream-auth` | `architecture` | `security-and-identity` | [docs/nodes/security/upstream-auth.md](./nodes/security/upstream-auth.md) | 4661 | 74 | 1166 |
+| `security-vault-and-kek-rotation` | `architecture` | `security-and-identity` | [docs/nodes/security/vault-and-kek-rotation.md](./nodes/security/vault-and-kek-rotation.md) | 5219 | 73 | 1305 |

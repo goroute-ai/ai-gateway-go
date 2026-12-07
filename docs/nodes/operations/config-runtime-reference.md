@@ -23,7 +23,7 @@ related:
   - finops-rate-limits-and-quotas
   - protocols-tool-orchestrator
 rules:
-  - .agents/rules/00-core-invariants.md
+  - AGENTS.md
   - .agents/rules/10-go-architecture.md
 skills:
   - goroute-navigate

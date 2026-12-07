@@ -23,7 +23,7 @@ related:
   - operations-testing-tiers
   - operations-telemetry-otlp
 rules:
-  - .agents/rules/00-core-invariants.md
+  - AGENTS.md
   - .agents/rules/40-operator-web-ui.md
 skills:
   - goroute-operator-ui

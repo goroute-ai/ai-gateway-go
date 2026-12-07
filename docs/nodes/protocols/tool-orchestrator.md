@@ -20,7 +20,7 @@ related:
   - operations-config-runtime-reference
   - security-guardrails
 rules:
-  - .agents/rules/00-core-invariants.md
+  - AGENTS.md
   - .agents/rules/10-go-architecture.md
 skills:
   - goroute-navigate

@@ -27,7 +27,7 @@ related:
   - security-guardrails
   - finops-spend-outbox
 rules:
-  - .agents/rules/00-core-invariants.md
+  - AGENTS.md
   - .agents/rules/10-go-architecture.md
 skills:
   - goroute-navigate

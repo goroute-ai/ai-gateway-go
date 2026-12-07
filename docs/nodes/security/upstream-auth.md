@@ -31,7 +31,7 @@ related:
   - protocols-a2a-protocol
   - finops-redis-keyspace
 rules:
-  - .agents/rules/00-core-invariants.md
+  - AGENTS.md
   - .agents/rules/20-security-and-auth.md
 skills:
   - goroute-navigate

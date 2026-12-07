@@ -27,7 +27,7 @@ related:
   - finops-redis-keyspace
   - operations-config-runtime-reference
 rules:
-  - .agents/rules/00-core-invariants.md
+  - AGENTS.md
   - .agents/rules/20-security-and-auth.md
 skills:
   - goroute-navigate

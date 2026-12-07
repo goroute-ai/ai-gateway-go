@@ -20,7 +20,7 @@ related:
   - operations-deployment-compose-k8s
   - operations-verification-chaos-dr
 rules:
-  - .agents/rules/00-core-invariants.md
+  - AGENTS.md
   - .agents/rules/30-contracts-and-storage.md
 skills:
   - goroute-db-migration
