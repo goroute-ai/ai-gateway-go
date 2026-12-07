@@ -142,13 +142,23 @@ func main() {
 	}
 	logger.Info("Verified A2A v1.0 Protobuf (pb) SHA-256 digests", slog.Int64("bytes", a2aPbBytes))
 
-	// Verify Architecture Status Matrix and committed ADR references.
-	adrCount, err := verifyArchitectureDocs(*rootDir)
+	// Verify Knowledge Graph invariants, ADRs, markdown links, and Go package DAG,
+	// and deterministically regenerate docs/graph.json and docs/graph.md.
+	graphStats, err := verifyAndGenerateDocsGraph(*rootDir, true)
 	if err != nil {
-		logger.Error("specgen error: architecture docs verification failed", slog.Any("error", err))
+		logger.Error("specgen error: docs knowledge graph verification failed", slog.Any("error", err))
 		os.Exit(1)
 	}
-	logger.Info("Verified Architecture Status Matrix and ADR references", slog.Int("adrs", adrCount))
+	logger.Info(
+		"Verified Knowledge Graph and generated docs/graph.json and docs/graph.md",
+		slog.Int("hubs", graphStats.Hubs),
+		slog.Int("nodes", graphStats.Nodes),
+		slog.Int("rules", graphStats.Rules),
+		slog.Int("skills", graphStats.Skills),
+		slog.Int("go_packages", graphStats.GoPackages),
+		slog.Int("adrs", graphStats.ADRs),
+		slog.Int("link_files", graphStats.LinkFiles),
+	)
 }
 
 const (

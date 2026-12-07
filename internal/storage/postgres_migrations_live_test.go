@@ -180,8 +180,8 @@ func TestPostgres_LegacyPreConsolidationGuard(t *testing.T) {
 		if !errors.Is(err, ErrLegacyPreConsolidationSchema) {
 			t.Fatalf("%s: expected ErrLegacyPreConsolidationSchema, got %v", tc.name, err)
 		}
-		if !strings.Contains(err.Error(), "docs/UPGRADING.md") {
-			t.Fatalf("%s: expected docs/UPGRADING.md pointer in error, got %v", tc.name, err)
+		if !strings.Contains(err.Error(), "docs/nodes/operations/upgrading.md") {
+			t.Fatalf("%s: expected docs/nodes/operations/upgrading.md pointer in error, got %v", tc.name, err)
 		}
 	}
 

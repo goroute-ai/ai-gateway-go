@@ -156,8 +156,22 @@ def main(argv: list[str]) -> int:
         )
         return 1
 
-    with graph_path.open("r", encoding="utf-8") as fh:
-        graph = json.load(fh)
+    try:
+        with graph_path.open("r", encoding="utf-8") as fh:
+            graph = json.load(fh)
+    except (OSError, json.JSONDecodeError) as exc:
+        print(
+            f"Failed to read knowledge graph '{graph_path}': {exc}. Run 'make specgen' to regenerate docs/graph.json.",
+            file=sys.stderr,
+        )
+        return 1
+
+    if not isinstance(graph, dict):
+        print(
+            f"Malformed knowledge graph '{graph_path}': expected a JSON object. Run 'make specgen' to regenerate docs/graph.json.",
+            file=sys.stderr,
+        )
+        return 1
 
     nodes: list[dict[str, Any]] = graph.get("nodes") or []
     go_packages: list[dict[str, Any]] = graph.get("go_packages") or []

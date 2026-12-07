@@ -5,12 +5,12 @@ kind: standard
 hub: platform
 summary: Enforced architectural invariants, automated CI verification gates, and authoritative links to ADR-0001 through ADR-0005.
 code_paths:
-  - cmd/specgen/arch_docs.go
+  - cmd/specgen/docs_graph.go
   - tests/guardrails/arch_boundaries_test.go
   - tests/guardrails/complexity_budget_test.go
   - .golangci.tier-a.yml
 tests:
-  - cmd/specgen/arch_docs_test.go
+  - cmd/specgen/docs_graph_test.go
   - tests/guardrails/arch_boundaries_test.go
   - tests/guardrails/complexity_budget_test.go
   - pkg/gateway/public_api_surface_test.go

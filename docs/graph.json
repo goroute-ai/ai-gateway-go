@@ -1,0 +1,3199 @@
+{
+  "schema_version": "1.0",
+  "module": "github.com/goroute-ai/ai-gateway-go",
+  "stats": {
+    "hubs": 6,
+    "nodes": 42,
+    "rules": 8,
+    "skills": 8,
+    "go_packages": 55,
+    "adrs": 5
+  },
+  "nodes": [
+    {
+      "id": "docs-root",
+      "path": "docs/README.md",
+      "title": "GoRoute AI Gateway — Knowledge Graph Root",
+      "kind": "root",
+      "summary": "Minimal-token entrypoint to GoRoute's 6 domain hubs, 42 atomic leaf nodes, ADRs, and OpenAPI/protocol contracts.",
+      "bytes": 2765,
+      "lines": 46,
+      "tokens_est": 692,
+      "children": [
+        "finops-and-storage",
+        "operations",
+        "platform",
+        "protocols-and-sdk",
+        "routing-and-providers",
+        "security-and-identity"
+      ]
+    },
+    {
+      "id": "finops-and-storage",
+      "path": "docs/hubs/finops-and-storage.md",
+      "title": "FinOps Accounting, Quotas & Storage Engines",
+      "kind": "hub",
+      "summary": "Exact 64-bit integer micro-dollar accounting, Redis Cluster Lua rate limits and rolling budgets, durable spend/SIEM/batch outboxes, consolidated PostgreSQL schema, and Redis keyspace.",
+      "bytes": 1996,
+      "lines": 33,
+      "tokens_est": 499,
+      "children": [
+        "finops-microdollar-accounting",
+        "finops-postgres-schema",
+        "finops-rate-limits-and-quotas",
+        "finops-redis-keyspace",
+        "finops-siem-and-batch-outboxes",
+        "finops-spend-outbox"
+      ]
+    },
+    {
+      "id": "finops-microdollar-accounting",
+      "path": "docs/nodes/finops/microdollar-accounting.md",
+      "title": "Exact Integer Micro-Dollar Accounting & Pricing Provenance",
+      "kind": "architecture",
+      "hub": "finops-and-storage",
+      "summary": "64-bit integer micro-dollar pricing ($1 = 1,000,000 µ$) with pico-dollar intermediates, modality upper-bound estimators, and append-only pricing history.",
+      "bytes": 4644,
+      "lines": 70,
+      "tokens_est": 1161,
+      "code_paths": [
+        "internal/finops/a2a_reserve.go",
+        "internal/finops/budget_policy.go",
+        "internal/finops/calculator.go",
+        "internal/finops/modality.go",
+        "internal/storage/postgres_routing.go"
+      ],
+      "tests": [
+        "internal/finops/calculator_extensions_test.go",
+        "internal/finops/calculator_zero_test.go",
+        "internal/finops/finops_test.go",
+        "internal/finops/modality_test.go",
+        "internal/storage/postgres_pricing_live_test.go"
+      ],
+      "depends_on": [
+        "finops-postgres-schema",
+        "platform-system-topology"
+      ],
+      "related": [
+        "finops-rate-limits-and-quotas",
+        "finops-spend-outbox",
+        "routing-providers-matrix"
+      ],
+      "rules": [
+        ".agents/rules/00-core-invariants.md",
+        ".agents/rules/30-contracts-and-storage.md"
+      ],
+      "skills": [
+        "goroute-go-review",
+        "goroute-navigate"
+      ],
+      "source_of_truth": [
+        "internal/finops/calculator.go",
+        "internal/finops/modality.go"
+      ]
+    },
+    {
+      "id": "finops-postgres-schema",
+      "path": "docs/nodes/finops/postgres-schema.md",
+      "title": "Consolidated PostgreSQL 16 Schema & Migration Guard",
+      "kind": "reference",
+      "hub": "finops-and-storage",
+      "summary": "Reversible 0001_initial_schema.{up,down}.sql baseline across 51 application tables, advisory-locked SHA-256 checksum verification, and ErrLegacyPreConsolidationSchema guard.",
+      "bytes": 4887,
+      "lines": 71,
+      "tokens_est": 1222,
+      "code_paths": [
+        "internal/storage/dsn.go",
+        "internal/storage/pg_errors.go",
+        "internal/storage/postgres.go",
+        "internal/storage/rds_iam.go",
+        "internal/storage/repository.go",
+        "migrations/0001_initial_schema.down.sql",
+        "migrations/0001_initial_schema.up.sql",
+        "migrations/embed.go"
+      ],
+      "tests": [
+        "internal/storage/conformance_test.go",
+        "internal/storage/migrations_parity_test.go",
+        "internal/storage/postgres_migration_checksum_live_test.go",
+        "internal/storage/postgres_migrations_live_test.go",
+        "internal/storage/postgres_migrations_test.go",
+        "internal/storage/rds_iam_test.go"
+      ],
+      "depends_on": [
+        "platform-system-topology"
+      ],
+      "related": [
+        "finops-siem-and-batch-outboxes",
+        "finops-spend-outbox",
+        "operations-postgresql-tuning",
+        "operations-upgrading",
+        "security-allowlists-and-scim",
+        "security-vault-and-kek-rotation"
+      ],
+      "rules": [
+        ".agents/rules/00-core-invariants.md",
+        ".agents/rules/30-contracts-and-storage.md"
+      ],
+      "skills": [
+        "goroute-db-migration",
+        "goroute-navigate"
+      ],
+      "source_of_truth": [
+        "internal/storage/postgres.go",
+        "migrations/0001_initial_schema.up.sql"
+      ]
+    },
+    {
+      "id": "finops-rate-limits-and-quotas",
+      "path": "docs/nodes/finops/rate-limits-and-quotas.md",
+      "title": "Distributed Rate Limiting, Descriptor Quotas & PTU Sharing",
+      "kind": "architecture",
+      "hub": "finops-and-storage",
+      "summary": "Single-roundtrip Redis Cluster Lua scripts pinned to {org:<id>} hash slots, multi-window rolling_24h 288-bucket cold recovery, pre-flight tokenizer, and PTU borrowing.",
+      "bytes": 5761,
+      "lines": 73,
+      "tokens_est": 1441,
+      "code_paths": [
+        "internal/ratelimit/batch_enqueued.go",
+        "internal/ratelimit/descriptors.go",
+        "internal/ratelimit/limiter.go",
+        "internal/ratelimit/recovery.go",
+        "internal/ratelimit/scripts/check_descriptors.lua",
+        "internal/ratelimit/scripts/reconcile_descriptors.lua",
+        "internal/ratelimit/scripts/renew_descriptors.lua",
+        "internal/ratelimit/scripts/rollback_descriptors.lua",
+        "internal/ratelimit/tokenizer.go",
+        "internal/router/priority_capacity.go"
+      ],
+      "tests": [
+        "internal/ratelimit/descriptors_test.go",
+        "internal/ratelimit/limiter_budget_concurrency_test.go",
+        "internal/ratelimit/limiter_test.go",
+        "internal/ratelimit/quota_recovery_lifecycle_test.go",
+        "internal/ratelimit/redis_cluster_slot_test.go",
+        "internal/ratelimit/rolling24h_bucket_scale_test.go"
+      ],
+      "depends_on": [
+        "finops-microdollar-accounting",
+        "finops-redis-keyspace",
+        "platform-request-lifecycle"
+      ],
+      "related": [
+        "finops-siem-and-batch-outboxes",
+        "finops-spend-outbox",
+        "routing-filters-and-load-balancing",
+        "security-rbac-and-capabilities"
+      ],
+      "rules": [
+        ".agents/rules/00-core-invariants.md",
+        ".agents/rules/30-contracts-and-storage.md"
+      ],
+      "skills": [
+        "goroute-db-migration",
+        "goroute-go-review"
+      ],
+      "source_of_truth": [
+        "internal/ratelimit/descriptors.go",
+        "internal/ratelimit/limiter.go",
+        "internal/ratelimit/scripts/check_descriptors.lua"
+      ]
+    },
+    {
+      "id": "finops-redis-keyspace",
+      "path": "docs/nodes/finops/redis-keyspace.md",
+      "title": "Redis 8+ Keyspace, Hash Tags, TTLs & Verified TLS",
+      "kind": "reference",
+      "hub": "finops-and-storage",
+      "summary": "Authoritative Redis key prefix, hash-tag slot pinning, TTL, auth invalidation epoch (gw:auth:key:v3:*), Pub/Sub channel, and TLS 1.2+ configuration reference.",
+      "bytes": 5628,
+      "lines": 77,
+      "tokens_est": 1407,
+      "code_paths": [
+        "internal/storage/memory_auth_invalidation.go",
+        "internal/storage/postgres_auth_invalidation.go",
+        "internal/storage/redis.go",
+        "internal/storage/redis_tls.go"
+      ],
+      "tests": [
+        "internal/ratelimit/redis_cluster_slot_test.go",
+        "internal/storage/redis_cb_test.go",
+        "internal/storage/redis_test.go",
+        "internal/storage/redis_tls_config_test.go"
+      ],
+      "depends_on": [
+        "platform-system-topology"
+      ],
+      "related": [
+        "finops-rate-limits-and-quotas",
+        "routing-filters-and-load-balancing",
+        "routing-prerouter-and-aliases",
+        "routing-reliability-and-fallbacks",
+        "routing-response-caching",
+        "security-oidc-and-sessions",
+        "security-upstream-auth"
+      ],
+      "rules": [
+        ".agents/rules/00-core-invariants.md",
+        ".agents/rules/30-contracts-and-storage.md"
+      ],
+      "skills": [
+        "goroute-db-migration",
+        "goroute-navigate"
+      ],
+      "source_of_truth": [
+        "internal/storage/redis.go",
+        "internal/storage/redis_tls.go"
+      ]
+    },
+    {
+      "id": "finops-siem-and-batch-outboxes",
+      "path": "docs/nodes/finops/siem-and-batch-outboxes.md",
+      "title": "SIEM Outbox, Stream Crash Recovery, Quota Journal & Batch/Files",
+      "kind": "architecture",
+      "hub": "finops-and-storage",
+      "summary": "Durable audit_siem_outbox with HMAC webhooks, stream_accounting_sessions crash recovery, quota_recovery_operations compensation, leased batch workers, and tenant file quotas.",
+      "bytes": 5116,
+      "lines": 78,
+      "tokens_est": 1279,
+      "code_paths": [
+        "internal/audit/key_rotation_sinks.go",
+        "internal/audit/retention.go",
+        "internal/audit/siem_sink.go",
+        "internal/batches/processor.go",
+        "internal/batches/service.go",
+        "internal/batches/worker_pool.go",
+        "internal/files/service.go",
+        "internal/storage/memory_audit_siem_outbox.go",
+        "internal/storage/postgres_audit_siem_outbox.go",
+        "internal/storage/postgres_batch_jobs.go",
+        "internal/storage/postgres_quota_recovery.go",
+        "internal/storage/postgres_stream_accounting.go"
+      ],
+      "tests": [
+        "internal/audit/audit_test.go",
+        "internal/batches/service_test.go",
+        "internal/files/service_test.go",
+        "internal/storage/audit_siem_outbox_test.go",
+        "internal/storage/postgres_audit_siem_outbox_live_test.go",
+        "internal/storage/postgres_quota_recovery_live_test.go",
+        "internal/storage/postgres_stream_accounting_live_test.go"
+      ],
+      "depends_on": [
+        "finops-postgres-schema",
+        "finops-spend-outbox"
+      ],
+      "related": [
+        "finops-rate-limits-and-quotas",
+        "security-rbac-and-capabilities",
+        "security-ssrf-and-redaction"
+      ],
+      "rules": [
+        ".agents/rules/00-core-invariants.md",
+        ".agents/rules/30-contracts-and-storage.md"
+      ],
+      "skills": [
+        "goroute-db-migration",
+        "goroute-go-review"
+      ],
+      "source_of_truth": [
+        "internal/audit/siem_sink.go",
+        "internal/batches/worker_pool.go",
+        "internal/files/service.go",
+        "internal/storage/postgres_audit_siem_outbox.go"
+      ]
+    },
+    {
+      "id": "finops-spend-outbox",
+      "path": "docs/nodes/finops/spend-outbox.md",
+      "title": "Durable Spend Outbox & 16-Shard Capacity Gauges",
+      "kind": "architecture",
+      "hub": "finops-and-storage",
+      "summary": "Transactional spend_event_outbox persistence, 16-shard outbox_capacity_gauges, EvalPlanQual reservation, atomic CTE shard releases, reconciliation, and poison DLQ quarantine.",
+      "bytes": 5275,
+      "lines": 83,
+      "tokens_est": 1319,
+      "code_paths": [
+        "internal/finops/spend_worker.go",
+        "internal/storage/memory_spend_audit.go",
+        "internal/storage/postgres_spend_audit.go",
+        "migrations/0001_initial_schema.up.sql"
+      ],
+      "tests": [
+        "internal/finops/spend_outbox_bounds_test.go",
+        "internal/finops/spend_worker_backpressure_test.go",
+        "internal/finops/spend_worker_shutdown_test.go",
+        "internal/storage/outbox_shard_test.go",
+        "internal/storage/postgres_spend_outbox_live_test.go",
+        "tests/prod-docker/verification_crash_outbox_test.go"
+      ],
+      "depends_on": [
+        "finops-microdollar-accounting",
+        "finops-postgres-schema"
+      ],
+      "related": [
+        "finops-rate-limits-and-quotas",
+        "finops-siem-and-batch-outboxes",
+        "operations-postgresql-tuning",
+        "platform-request-lifecycle",
+        "routing-response-caching"
+      ],
+      "rules": [
+        ".agents/rules/00-core-invariants.md",
+        ".agents/rules/30-contracts-and-storage.md"
+      ],
+      "skills": [
+        "goroute-db-migration",
+        "goroute-go-review"
+      ],
+      "source_of_truth": [
+        "internal/finops/spend_worker.go",
+        "internal/storage/postgres_spend_audit.go"
+      ]
+    },
+    {
+      "id": "operations",
+      "path": "docs/hubs/operations.md",
+      "title": "Operations, Configuration, Telemetry & Verification",
+      "kind": "hub",
+      "summary": "Quickstart, YAML/env config, pure OTLP/HTTP telemetry, Compose/Helm/K8s deployment, PostgreSQL tuning, testing tiers, chaos/DR verification, upgrading, and standards.",
+      "bytes": 2845,
+      "lines": 43,
+      "tokens_est": 712,
+      "children": [
+        "operations-config-core-reference",
+        "operations-config-runtime-reference",
+        "operations-configuration-overview",
+        "operations-deployment-compose-k8s",
+        "operations-development-standards",
+        "operations-postgresql-tuning",
+        "operations-quickstart",
+        "operations-telemetry-otlp",
+        "operations-testing-tiers",
+        "operations-upgrading",
+        "operations-verification-chaos-dr"
+      ]
+    },
+    {
+      "id": "operations-config-core-reference",
+      "path": "docs/nodes/operations/config-core-reference.md",
+      "title": "Core Configuration Reference (server, auth, security, storage, redis, otel)",
+      "kind": "reference",
+      "hub": "operations",
+      "summary": "Authoritative YAML and environment variable reference for server, auth, security, storage, redis, logging, health, audit, and otel sections.",
+      "bytes": 5934,
+      "lines": 97,
+      "tokens_est": 1484,
+      "code_paths": [
+        "configs/config.example.yaml",
+        "internal/config/env.go",
+        "internal/config/types_auth.go",
+        "internal/config/types_otel.go",
+        "internal/config/types_server.go",
+        "internal/config/types_storage.go"
+      ],
+      "tests": [
+        "internal/config/config_test.go",
+        "internal/config/egress_proxy_validation_test.go",
+        "internal/config/otel_config_test.go",
+        "internal/config/retention_config_test.go"
+      ],
+      "depends_on": [
+        "operations-configuration-overview"
+      ],
+      "related": [
+        "finops-postgres-schema",
+        "finops-redis-keyspace",
+        "operations-config-runtime-reference",
+        "operations-telemetry-otlp",
+        "security-oidc-and-sessions",
+        "security-ssrf-and-redaction"
+      ],
+      "rules": [
+        ".agents/rules/00-core-invariants.md",
+        ".agents/rules/20-security-and-auth.md"
+      ],
+      "skills": [
+        "goroute-navigate"
+      ],
+      "source_of_truth": [
+        "configs/config.example.yaml",
+        "internal/config/types_auth.go",
+        "internal/config/types_otel.go",
+        "internal/config/types_server.go",
+        "internal/config/types_storage.go"
+      ]
+    },
+    {
+      "id": "operations-config-runtime-reference",
+      "path": "docs/nodes/operations/config-runtime-reference.md",
+      "title": "Runtime Configuration Reference (router, finops, rate_limit, cache, protocols)",
+      "kind": "reference",
+      "hub": "operations",
+      "summary": "Authoritative YAML and environment reference for router, providers, rate_limit, finops, cache, guardrails, mcp, a2a, orchestrator, realtime, and batch sections.",
+      "bytes": 6089,
+      "lines": 84,
+      "tokens_est": 1523,
+      "code_paths": [
+        "configs/config.example.yaml",
+        "internal/config/types_finops.go",
+        "internal/config/types_protocols.go",
+        "internal/config/types_router.go"
+      ],
+      "tests": [
+        "internal/config/batch_storage_validation_test.go",
+        "internal/config/config_test.go",
+        "internal/config/orchestrator_config_test.go"
+      ],
+      "depends_on": [
+        "operations-configuration-overview"
+      ],
+      "related": [
+        "finops-rate-limits-and-quotas",
+        "operations-config-core-reference",
+        "protocols-tool-orchestrator",
+        "routing-prerouter-and-aliases",
+        "routing-reliability-and-fallbacks",
+        "routing-response-caching"
+      ],
+      "rules": [
+        ".agents/rules/00-core-invariants.md",
+        ".agents/rules/10-go-architecture.md"
+      ],
+      "skills": [
+        "goroute-navigate"
+      ],
+      "source_of_truth": [
+        "configs/config.example.yaml",
+        "internal/config/types_finops.go",
+        "internal/config/types_protocols.go",
+        "internal/config/types_router.go"
+      ]
+    },
+    {
+      "id": "operations-configuration-overview",
+      "path": "docs/nodes/operations/configuration-overview.md",
+      "title": "Configuration Model, Precedence & Fail-Closed Startup Rules",
+      "kind": "guide",
+      "hub": "operations",
+      "summary": "Memory vs PostgreSQL modes, YAML vs env precedence, os.environ/ secret substitution, -validate-config preflight, and fail-closed staging/production startup gates.",
+      "bytes": 4487,
+      "lines": 73,
+      "tokens_est": 1122,
+      "code_paths": [
+        "configs/config.example.yaml",
+        "internal/config/config.go",
+        "internal/config/defaults.go",
+        "internal/config/env.go",
+        "internal/config/otel.go",
+        "internal/config/validate.go"
+      ],
+      "tests": [
+        "internal/config/auth_secrets_hardening_test.go",
+        "internal/config/config_test.go",
+        "internal/config/redis_storage_config_test.go",
+        "internal/config/storage_validation_test.go",
+        "internal/config/strict_config_test.go"
+      ],
+      "depends_on": [
+        "platform-system-topology"
+      ],
+      "related": [
+        "operations-config-core-reference",
+        "operations-config-runtime-reference",
+        "operations-deployment-compose-k8s",
+        "operations-quickstart",
+        "security-ssrf-and-redaction"
+      ],
+      "rules": [
+        ".agents/rules/00-core-invariants.md",
+        ".agents/rules/20-security-and-auth.md"
+      ],
+      "skills": [
+        "goroute-go-review",
+        "goroute-navigate"
+      ],
+      "source_of_truth": [
+        "configs/config.example.yaml",
+        "internal/config/env.go",
+        "internal/config/validate.go"
+      ]
+    },
+    {
+      "id": "operations-deployment-compose-k8s",
+      "path": "docs/nodes/operations/deployment-compose-k8s.md",
+      "title": "Production Deployment (Docker Compose, Helm & Kubernetes)",
+      "kind": "operation",
+      "hub": "operations",
+      "summary": "Distroless OCI image builds, TLS production Compose, hardened Helm chart with pre-install migration Job, PDB, destination-scoped NetworkPolicy, raw K8s manifests, and release workflow safety.",
+      "bytes": 4558,
+      "lines": 63,
+      "tokens_est": 1140,
+      "code_paths": [
+        ".github/workflows/release.yml",
+        "deployments/Dockerfile",
+        "deployments/docker-compose.prod.yml",
+        "deployments/helm/goroute/Chart.yaml",
+        "deployments/helm/goroute/values.yaml",
+        "deployments/k8s/gateway-deployment.yaml",
+        "deployments/k8s/kustomization.yaml"
+      ],
+      "tests": [
+        "tests/release/helm_security_test.sh",
+        "tests/release/release_gate_test.sh"
+      ],
+      "depends_on": [
+        "finops-postgres-schema",
+        "operations-configuration-overview"
+      ],
+      "related": [
+        "operations-postgresql-tuning",
+        "operations-quickstart",
+        "operations-upgrading",
+        "operations-verification-chaos-dr"
+      ],
+      "rules": [
+        ".agents/rules/00-core-invariants.md",
+        ".agents/rules/20-security-and-auth.md"
+      ],
+      "skills": [
+        "goroute-verification-gate"
+      ],
+      "source_of_truth": [
+        "deployments/docker-compose.prod.yml",
+        "deployments/helm/goroute/values.yaml",
+        "deployments/k8s/gateway-deployment.yaml"
+      ]
+    },
+    {
+      "id": "operations-development-standards",
+      "path": "docs/nodes/operations/development-standards.md",
+      "title": "Engineering Standards, Logging, Naming & PR Readiness",
+      "kind": "standard",
+      "hub": "operations",
+      "summary": "Go naming conventions, timeless comment rules, structured slog/ContextHandler logging, error wrapping, two-tier golangci-lint gates, and Conventional Commit PR standards.",
+      "bytes": 4727,
+      "lines": 64,
+      "tokens_est": 1182,
+      "code_paths": [
+        ".gitleaks.toml",
+        ".golangci.tier-a.yml",
+        ".golangci.yml",
+        "internal/logger/logger.go",
+        "internal/redaction/redaction.go"
+      ],
+      "tests": [
+        "internal/logger/logger_bench_test.go",
+        "tests/guardrails/arch_boundaries_test.go",
+        "tests/guardrails/complexity_budget_test.go"
+      ],
+      "depends_on": [
+        "platform-system-topology"
+      ],
+      "related": [
+        "operations-testing-tiers",
+        "platform-architecture-status",
+        "security-ssrf-and-redaction"
+      ],
+      "rules": [
+        ".agents/rules/00-core-invariants.md",
+        ".agents/rules/10-go-architecture.md",
+        ".agents/rules/60-documentation.md"
+      ],
+      "skills": [
+        "goroute-go-review",
+        "goroute-pair-programming"
+      ],
+      "source_of_truth": [
+        ".golangci.tier-a.yml",
+        ".golangci.yml",
+        "internal/logger/logger.go"
+      ]
+    },
+    {
+      "id": "operations-postgresql-tuning",
+      "path": "docs/nodes/operations/postgresql-tuning.md",
+      "title": "PostgreSQL 16+ High-Throughput WAL, Autovacuum & Durability Tuning",
+      "kind": "operation",
+      "hub": "operations",
+      "summary": "Production PostgreSQL 16+ WAL compression (lz4), checkpoint sizing, per-table autovacuum and HOT fillfactor for outbox tables, and synchronous_commit durability trade-offs.",
+      "bytes": 4684,
+      "lines": 87,
+      "tokens_est": 1171,
+      "code_paths": [
+        "internal/storage/postgres.go",
+        "internal/storage/postgres_audit_siem_outbox.go",
+        "internal/storage/postgres_spend_audit.go",
+        "migrations/0001_initial_schema.up.sql"
+      ],
+      "tests": [
+        "internal/storage/postgres_heap_live_test.go",
+        "internal/storage/postgres_spend_outbox_live_test.go"
+      ],
+      "depends_on": [
+        "finops-postgres-schema",
+        "finops-spend-outbox"
+      ],
+      "related": [
+        "finops-siem-and-batch-outboxes",
+        "operations-deployment-compose-k8s",
+        "operations-verification-chaos-dr"
+      ],
+      "rules": [
+        ".agents/rules/00-core-invariants.md",
+        ".agents/rules/30-contracts-and-storage.md"
+      ],
+      "skills": [
+        "goroute-db-migration"
+      ],
+      "source_of_truth": [
+        "internal/storage/postgres_spend_audit.go",
+        "migrations/0001_initial_schema.up.sql"
+      ]
+    },
+    {
+      "id": "operations-quickstart",
+      "path": "docs/nodes/operations/quickstart.md",
+      "title": "5-Minute Quickstart (Docker Compose & Standalone Binary)",
+      "kind": "guide",
+      "hub": "operations",
+      "summary": "Boot GoRoute locally with Docker Compose or a pure-Go binary, run your first /v1/chat/completions request, and open the embedded Operator Web UI.",
+      "bytes": 3510,
+      "lines": 89,
+      "tokens_est": 878,
+      "code_paths": [
+        "cmd/gateway/main.go",
+        "cmd/goroute/main.go",
+        "configs/config.example.yaml",
+        "deployments/docker-compose.yml"
+      ],
+      "tests": [
+        "internal/server/server_bootstrap_lifecycle_test.go",
+        "tests/e2e/core_gateway_test.go"
+      ],
+      "depends_on": [
+        "platform-system-topology"
+      ],
+      "related": [
+        "operations-configuration-overview",
+        "operations-deployment-compose-k8s",
+        "protocols-http-api-overview",
+        "protocols-operator-web-ui"
+      ],
+      "rules": [
+        ".agents/rules/00-core-invariants.md"
+      ],
+      "skills": [
+        "goroute-navigate"
+      ],
+      "source_of_truth": [
+        "cmd/gateway/main.go",
+        "deployments/docker-compose.yml"
+      ]
+    },
+    {
+      "id": "operations-telemetry-otlp",
+      "path": "docs/nodes/operations/telemetry-otlp.md",
+      "title": "Pure OTLP/HTTP Observability (Traces, Metrics & Logs)",
+      "kind": "architecture",
+      "hub": "operations",
+      "summary": "Pure OTLP/HTTP (http/protobuf) 3-signal export over SSRF-governed transport, GenAI semantic conventions, dot-separated gateway.* metrics, post-scrub logs, export health, and alerts.",
+      "bytes": 5434,
+      "lines": 64,
+      "tokens_est": 1359,
+      "code_paths": [
+        "deployments/monitoring/prometheus-alerts.yaml",
+        "internal/observability/collector.go",
+        "internal/observability/export_health.go",
+        "internal/observability/genai_spans.go",
+        "internal/observability/guardrails.go",
+        "internal/observability/instruments.go",
+        "internal/observability/log_filter.go",
+        "internal/observability/otel.go",
+        "internal/observability/resource.go",
+        "internal/observability/tracing_otlp.go"
+      ],
+      "tests": [
+        "internal/observability/cardinality_and_trace_header_test.go",
+        "internal/observability/observability_test.go",
+        "internal/observability/resource_and_export_health_test.go",
+        "internal/observability/span_redaction_test.go",
+        "internal/observability/tracing_otlp_test.go"
+      ],
+      "depends_on": [
+        "platform-request-lifecycle",
+        "security-ssrf-and-redaction"
+      ],
+      "related": [
+        "operations-config-core-reference",
+        "operations-verification-chaos-dr",
+        "protocols-operator-web-ui",
+        "security-guardrails"
+      ],
+      "rules": [
+        ".agents/rules/00-core-invariants.md",
+        ".agents/rules/20-security-and-auth.md"
+      ],
+      "skills": [
+        "goroute-go-review",
+        "goroute-navigate"
+      ],
+      "source_of_truth": [
+        "deployments/monitoring/prometheus-alerts.yaml",
+        "internal/observability/instruments.go",
+        "internal/observability/otel.go"
+      ]
+    },
+    {
+      "id": "operations-testing-tiers",
+      "path": "docs/nodes/operations/testing-tiers.md",
+      "title": "Multi-Tier Testing Strategy (Tier 0 Static, Tier 1 Race/Live, Tier 2 UI E2E)",
+      "kind": "guide",
+      "hub": "operations",
+      "summary": "Local and CI testing tiers covering formatting, Tier-A lint, specgen, UI budgets, gitleaks, -race unit/guardrail suites, strict PostgreSQL/Redis live E2E, and Playwright Chromium UI E2E.",
+      "bytes": 4450,
+      "lines": 82,
+      "tokens_est": 1113,
+      "code_paths": [
+        ".github/workflows/ci.yml",
+        "Makefile",
+        "deployments/docker-compose.test.yml",
+        "scripts/with-live-deps.sh",
+        "tests/ui-e2e/run_ui_e2e.sh"
+      ],
+      "tests": [
+        "internal/storage/conformance_test.go",
+        "tests/guardrails/arch_boundaries_test.go",
+        "tests/guardrails/complexity_budget_test.go",
+        "tests/ui-e2e/operator_ui.spec.mjs"
+      ],
+      "depends_on": [
+        "platform-system-topology"
+      ],
+      "related": [
+        "operations-development-standards",
+        "operations-verification-chaos-dr",
+        "platform-architecture-status",
+        "protocols-operator-web-ui"
+      ],
+      "rules": [
+        ".agents/rules/00-core-invariants.md",
+        ".agents/rules/50-testing.md"
+      ],
+      "skills": [
+        "goroute-operator-ui",
+        "goroute-verification-gate"
+      ],
+      "source_of_truth": [
+        ".github/workflows/ci.yml",
+        "Makefile",
+        "scripts/with-live-deps.sh"
+      ]
+    },
+    {
+      "id": "operations-upgrading",
+      "path": "docs/nodes/operations/upgrading.md",
+      "title": "Upgrade Checklist, Baseline Cutover, Rolling Budgets & KEK Rotation",
+      "kind": "operation",
+      "hub": "operations",
+      "summary": "Zero-downtime upgrade procedures for the consolidated 0001_initial_schema baseline cutover, rolling_24h bucket cold recovery, multi-replica KEK rotation, and production security invariants.",
+      "bytes": 5079,
+      "lines": 84,
+      "tokens_est": 1270,
+      "code_paths": [
+        "internal/auth/vault/vault.go",
+        "internal/ratelimit/limiter.go",
+        "internal/storage/postgres.go",
+        "migrations/0001_initial_schema.down.sql",
+        "migrations/0001_initial_schema.up.sql"
+      ],
+      "tests": [
+        "internal/storage/postgres_migration_checksum_live_test.go",
+        "internal/storage/postgres_migrations_live_test.go",
+        "tests/e2e/rolling_budget_recovery_test.go"
+      ],
+      "depends_on": [
+        "finops-postgres-schema",
+        "finops-rate-limits-and-quotas",
+        "security-vault-and-kek-rotation"
+      ],
+      "related": [
+        "finops-spend-outbox",
+        "operations-configuration-overview",
+        "operations-deployment-compose-k8s"
+      ],
+      "rules": [
+        ".agents/rules/00-core-invariants.md",
+        ".agents/rules/30-contracts-and-storage.md"
+      ],
+      "skills": [
+        "goroute-db-migration",
+        "goroute-verification-gate"
+      ],
+      "source_of_truth": [
+        "CHANGELOG.md",
+        "internal/storage/postgres.go"
+      ]
+    },
+    {
+      "id": "operations-verification-chaos-dr",
+      "path": "docs/nodes/operations/verification-chaos-dr.md",
+      "title": "Tier 3 Production Docker Stacks, Chaos, Load, DR & Kubernetes Verification",
+      "kind": "operation",
+      "hub": "operations",
+      "summary": "Multi-replica TLS Docker verification stacks (OIDC, caching, OTLP/HTTP observability), 5-provider live matrix, k6 load testing, chaos fault injection, Redis/PG DR failover, and kind Helm rollouts.",
+      "bytes": 5025,
+      "lines": 64,
+      "tokens_est": 1257,
+      "code_paths": [
+        "deployments/cache-prod-test/docker-compose.cache-prod.yml",
+        "deployments/obs-prod-test/docker-compose.obs-prod.yml",
+        "deployments/prod-test/docker-compose.prod-test.yml",
+        "tests/verification/README.md",
+        "tests/verification/run_verification.sh"
+      ],
+      "tests": [
+        "tests/prod-docker/prod_e2e_test.go",
+        "tests/prod-docker/verification_crash_outbox_test.go"
+      ],
+      "depends_on": [
+        "operations-deployment-compose-k8s",
+        "operations-testing-tiers"
+      ],
+      "related": [
+        "operations-postgresql-tuning",
+        "operations-telemetry-otlp",
+        "routing-response-caching",
+        "security-rbac-and-capabilities"
+      ],
+      "rules": [
+        ".agents/rules/00-core-invariants.md",
+        ".agents/rules/50-testing.md"
+      ],
+      "skills": [
+        "goroute-verification-gate"
+      ],
+      "source_of_truth": [
+        "tests/verification/README.md",
+        "tests/verification/run_verification.sh"
+      ]
+    },
+    {
+      "id": "platform",
+      "path": "docs/hubs/platform.md",
+      "title": "Platform Architecture & Core Topology",
+      "kind": "hub",
+      "summary": "Core system topology, 4-layer dependency hierarchy, data/control-plane lifecycles, 55-package codebase map, architecture status matrix, and unified error taxonomy.",
+      "bytes": 1625,
+      "lines": 31,
+      "tokens_est": 407,
+      "children": [
+        "platform-architecture-status",
+        "platform-codebase-map",
+        "platform-error-taxonomy",
+        "platform-request-lifecycle",
+        "platform-system-topology"
+      ]
+    },
+    {
+      "id": "platform-architecture-status",
+      "path": "docs/nodes/platform/architecture-status.md",
+      "title": "Architecture Status Matrix & ADRs",
+      "kind": "standard",
+      "hub": "platform",
+      "summary": "Enforced architectural invariants, automated CI verification gates, and authoritative links to ADR-0001 through ADR-0005.",
+      "bytes": 5414,
+      "lines": 63,
+      "tokens_est": 1354,
+      "code_paths": [
+        ".golangci.tier-a.yml",
+        "cmd/specgen/docs_graph.go",
+        "tests/guardrails/arch_boundaries_test.go",
+        "tests/guardrails/complexity_budget_test.go"
+      ],
+      "tests": [
+        "cmd/specgen/docs_graph_test.go",
+        "pkg/gateway/public_api_surface_test.go",
+        "tests/guardrails/arch_boundaries_test.go",
+        "tests/guardrails/complexity_budget_test.go"
+      ],
+      "depends_on": [
+        "platform-codebase-map",
+        "platform-system-topology"
+      ],
+      "related": [
+        "operations-development-standards",
+        "operations-testing-tiers"
+      ],
+      "rules": [
+        ".agents/rules/00-core-invariants.md",
+        ".agents/rules/10-go-architecture.md",
+        ".agents/rules/60-documentation.md"
+      ],
+      "skills": [
+        "goroute-openapi-contract",
+        "goroute-verification-gate"
+      ],
+      "source_of_truth": [
+        "docs/adr/0001-openapi-contract-strategy.md",
+        "docs/adr/0002-postgres-repository-independence.md",
+        "docs/adr/0003-server-application-service-extraction.md",
+        "docs/adr/0004-inward-import-boundaries.md",
+        "docs/adr/0005-quality-gate-ratchet.md"
+      ]
+    },
+    {
+      "id": "platform-codebase-map",
+      "path": "docs/nodes/platform/codebase-map.md",
+      "title": "Codebase Map (55 Go Packages, Web UI & Tests)",
+      "kind": "reference",
+      "hub": "platform",
+      "summary": "Authoritative directory and package ownership map covering all 55 Go packages, OpenAPI/protocol contracts, SQL migrations, Operator Web UI, and test suites.",
+      "bytes": 6072,
+      "lines": 96,
+      "tokens_est": 1518,
+      "code_paths": [
+        "cmd/catalog-sync",
+        "cmd/gateway",
+        "cmd/goroute",
+        "cmd/mcpgen",
+        "cmd/specgen",
+        "internal/admission",
+        "internal/bootstrap",
+        "internal/config",
+        "internal/controlplane",
+        "internal/domain",
+        "internal/health",
+        "internal/httpx",
+        "internal/logger",
+        "internal/openapi",
+        "internal/openapi/providers",
+        "internal/requestctx",
+        "internal/server",
+        "internal/validation"
+      ],
+      "tests": [
+        "internal/server/route_parity_test.go",
+        "tests/guardrails/arch_boundaries_test.go"
+      ],
+      "depends_on": [
+        "platform-system-topology"
+      ],
+      "related": [
+        "finops-postgres-schema",
+        "platform-architecture-status",
+        "protocols-operator-web-ui",
+        "routing-providers-matrix"
+      ],
+      "rules": [
+        ".agents/rules/10-go-architecture.md",
+        ".agents/rules/60-documentation.md"
+      ],
+      "skills": [
+        "goroute-navigate",
+        "goroute-openapi-contract"
+      ],
+      "source_of_truth": [
+        "Makefile",
+        "internal/server/server.go"
+      ]
+    },
+    {
+      "id": "platform-error-taxonomy",
+      "path": "docs/nodes/platform/error-taxonomy.md",
+      "title": "Unified Error Taxonomy & Wire Envelopes",
+      "kind": "reference",
+      "hub": "platform",
+      "summary": "Canonical GatewayError structure, non-leaking internal UpstreamCode classification, clean upstream JSON unwrapping, and OpenAI/Anthropic HTTP error envelopes.",
+      "bytes": 4636,
+      "lines": 73,
+      "tokens_est": 1159,
+      "code_paths": [
+        "internal/adapter/stream_error.go",
+        "internal/domain/errors.go",
+        "internal/httpx/errors.go",
+        "internal/server/http_conflict.go",
+        "internal/server/security_headers.go"
+      ],
+      "tests": [
+        "internal/domain/errors_test.go",
+        "internal/httpx/errors_test.go",
+        "internal/router/error_classification_test.go"
+      ],
+      "depends_on": [
+        "platform-system-topology"
+      ],
+      "related": [
+        "platform-request-lifecycle",
+        "protocols-http-api-overview",
+        "routing-reliability-and-fallbacks",
+        "security-ssrf-and-redaction"
+      ],
+      "rules": [
+        ".agents/rules/10-go-architecture.md"
+      ],
+      "skills": [
+        "goroute-go-review",
+        "goroute-openapi-contract"
+      ],
+      "source_of_truth": [
+        "internal/domain/errors.go",
+        "internal/httpx/errors.go"
+      ]
+    },
+    {
+      "id": "platform-request-lifecycle",
+      "path": "docs/nodes/platform/request-lifecycle.md",
+      "title": "Data-Plane & Control-Plane Request Lifecycle",
+      "kind": "architecture",
+      "hub": "platform",
+      "summary": "Step-by-step execution pipeline for synchronous /v1/* inference, real-time SSE streaming with 2 MB scanner buffers, and /admin/v1/* control-plane mutations.",
+      "bytes": 5938,
+      "lines": 96,
+      "tokens_est": 1485,
+      "code_paths": [
+        "internal/adapter/sse",
+        "internal/health/monitor.go",
+        "internal/server/admission.go",
+        "internal/server/handlers_inference.go",
+        "internal/server/request_id.go",
+        "internal/server/server.go",
+        "internal/validation/validator.go"
+      ],
+      "tests": [
+        "internal/health/health_test.go",
+        "internal/server/server_integration_test.go",
+        "internal/validation/validation_test.go"
+      ],
+      "depends_on": [
+        "platform-error-taxonomy",
+        "platform-system-topology"
+      ],
+      "related": [
+        "finops-spend-outbox",
+        "routing-filters-and-load-balancing",
+        "routing-prerouter-and-aliases",
+        "routing-reliability-and-fallbacks",
+        "routing-response-caching",
+        "security-guardrails"
+      ],
+      "rules": [
+        ".agents/rules/00-core-invariants.md",
+        ".agents/rules/10-go-architecture.md"
+      ],
+      "skills": [
+        "goroute-go-review",
+        "goroute-navigate"
+      ],
+      "source_of_truth": [
+        "internal/server/handlers_inference.go",
+        "internal/server/server.go"
+      ]
+    },
+    {
+      "id": "platform-system-topology",
+      "path": "docs/nodes/platform/system-topology.md",
+      "title": "System Topology & 4-Layer Architecture",
+      "kind": "architecture",
+      "hub": "platform",
+      "summary": "Single-binary pure-Go modular monolith topology, 4 concentric inward-dependency layers (0-3), and non-negotiable engineering invariants.",
+      "bytes": 4794,
+      "lines": 68,
+      "tokens_est": 1199,
+      "code_paths": [
+        "cmd/gateway/main.go",
+        "internal/bootstrap",
+        "internal/domain",
+        "internal/requestctx",
+        "internal/server/server.go"
+      ],
+      "tests": [
+        "internal/server/server_bootstrap_lifecycle_test.go",
+        "tests/guardrails/arch_boundaries_test.go"
+      ],
+      "related": [
+        "platform-architecture-status",
+        "platform-codebase-map",
+        "platform-request-lifecycle",
+        "protocols-go-sdk-embedded"
+      ],
+      "rules": [
+        ".agents/rules/00-core-invariants.md",
+        ".agents/rules/10-go-architecture.md"
+      ],
+      "skills": [
+        "goroute-go-review",
+        "goroute-navigate"
+      ],
+      "source_of_truth": [
+        "internal/server/server.go",
+        "tests/guardrails/arch_boundaries_test.go"
+      ]
+    },
+    {
+      "id": "protocols-a2a-protocol",
+      "path": "docs/nodes/protocols/a2a-protocol.md",
+      "title": "A2A v1.0 Protocol, Signed Cards, gRPC, SSE & OpenAI Bridge",
+      "kind": "architecture",
+      "hub": "protocols-and-sdk",
+      "summary": "Linux Foundation A2A v1.0 JCS/JWS signed agent cards (is_public fail-closed), native gRPC server, Subscribe-First SSE streaming, transactional outbox, and a2a/{slug} bridge.",
+      "bytes": 4800,
+      "lines": 76,
+      "tokens_est": 1200,
+      "code_paths": [
+        "internal/a2a/admission.go",
+        "internal/a2a/card.go",
+        "internal/a2a/grpc_server.go",
+        "internal/a2a/openai_bridge.go",
+        "internal/a2a/outbox_worker.go",
+        "internal/a2a/pb/a2a.pb.go",
+        "internal/a2a/pb/a2a_grpc.pb.go",
+        "internal/a2a/router_service.go",
+        "internal/a2a/stream_proxy.go",
+        "internal/a2a/stream_publisher.go",
+        "internal/a2a/stream_subscriber.go"
+      ],
+      "tests": [
+        "internal/a2a/a2a_test.go",
+        "internal/a2a/agent_isolation_and_push_security_test.go",
+        "internal/a2a/grpc_server_test.go",
+        "internal/a2a/openai_bridge_test.go",
+        "internal/a2a/outbox_durability_test.go",
+        "internal/a2a/pb/codec_test.go",
+        "internal/a2a/stream_proxy_test.go"
+      ],
+      "depends_on": [
+        "finops-postgres-schema",
+        "finops-redis-keyspace",
+        "platform-request-lifecycle",
+        "security-ssrf-and-redaction"
+      ],
+      "related": [
+        "protocols-go-sdk-embedded",
+        "protocols-http-api-overview",
+        "security-allowlists-and-scim",
+        "security-upstream-auth"
+      ],
+      "rules": [
+        ".agents/rules/00-core-invariants.md",
+        ".agents/rules/20-security-and-auth.md",
+        ".agents/rules/30-contracts-and-storage.md"
+      ],
+      "skills": [
+        "goroute-go-review",
+        "goroute-openapi-contract"
+      ],
+      "source_of_truth": [
+        "internal/a2a/card.go",
+        "internal/a2a/router_service.go",
+        "internal/a2a/stream_subscriber.go"
+      ]
+    },
+    {
+      "id": "protocols-and-sdk",
+      "path": "docs/hubs/protocols-and-sdk.md",
+      "title": "HTTP APIs, Agentic Protocols, Go SDK & Operator UI",
+      "kind": "hub",
+      "summary": "Unified OpenAPI HTTP surfaces, multi-release MCP Hub, A2A v1.0 durable agent protocol, autonomous tool orchestrator, embedded and remote Go SDKs, and embedded Operator Web UI.",
+      "bytes": 2141,
+      "lines": 35,
+      "tokens_est": 536,
+      "children": [
+        "protocols-a2a-protocol",
+        "protocols-go-sdk-client",
+        "protocols-go-sdk-embedded",
+        "protocols-http-api-overview",
+        "protocols-mcp-hub",
+        "protocols-operator-web-ui",
+        "protocols-tool-orchestrator"
+      ]
+    },
+    {
+      "id": "protocols-go-sdk-client",
+      "path": "docs/nodes/protocols/go-sdk-client.md",
+      "title": "Remote Go SDK Client (pkg/gateway/client)",
+      "kind": "guide",
+      "hub": "protocols-and-sdk",
+      "summary": "Zero-internal-dependency remote HTTP/SSE/WebSocket Go client with bounded response reading, least-privilege key scoping (WithKey), Responses, Tokenize, MCP, Files, and Realtime APIs.",
+      "bytes": 3264,
+      "lines": 64,
+      "tokens_est": 816,
+      "code_paths": [
+        "pkg/gateway/client/client.go",
+        "pkg/gateway/client/doc.go",
+        "pkg/gateway/client/options.go",
+        "pkg/gateway/client/realtime.go",
+        "pkg/gateway/client/streaming.go",
+        "pkg/gateway/client/types.go"
+      ],
+      "tests": [
+        "pkg/gateway/client/client_test.go",
+        "pkg/gateway/client_security_test.go"
+      ],
+      "depends_on": [
+        "protocols-http-api-overview"
+      ],
+      "related": [
+        "platform-error-taxonomy",
+        "protocols-go-sdk-embedded",
+        "protocols-mcp-hub"
+      ],
+      "rules": [
+        ".agents/rules/00-core-invariants.md",
+        ".agents/rules/10-go-architecture.md"
+      ],
+      "skills": [
+        "goroute-go-review",
+        "goroute-navigate"
+      ],
+      "source_of_truth": [
+        "pkg/gateway/client/client.go",
+        "pkg/gateway/client/options.go"
+      ]
+    },
+    {
+      "id": "protocols-go-sdk-embedded",
+      "path": "docs/nodes/protocols/go-sdk-embedded.md",
+      "title": "Embedded Go SDK (pkg/gateway)",
+      "kind": "guide",
+      "hub": "protocols-and-sdk",
+      "summary": "Pure-public in-process GoRoute SDK with zero internal/ type leaks, PostgreSQL/Redis persistence options, custom auth/routing/guardrail hooks, and typed control-plane CRUD.",
+      "bytes": 4500,
+      "lines": 91,
+      "tokens_est": 1125,
+      "code_paths": [
+        "pkg/gateway/a2a.go",
+        "pkg/gateway/admin.go",
+        "pkg/gateway/auth.go",
+        "pkg/gateway/authz.go",
+        "pkg/gateway/doc.go",
+        "pkg/gateway/guardrails.go",
+        "pkg/gateway/mock_embeddings.go",
+        "pkg/gateway/routing.go",
+        "pkg/gateway/sdk.go",
+        "pkg/gateway/types.go"
+      ],
+      "tests": [
+        "pkg/gateway/auth_test.go",
+        "pkg/gateway/authz_test.go",
+        "pkg/gateway/example_test.go",
+        "pkg/gateway/guardrails_test.go",
+        "pkg/gateway/public_api_surface_test.go",
+        "pkg/gateway/sdk_routing_parity_test.go",
+        "pkg/gateway/sdk_test.go",
+        "pkg/gateway/streaming_sdk_test.go",
+        "pkg/gateway/tristate_allowlist_test.go"
+      ],
+      "depends_on": [
+        "finops-postgres-schema",
+        "platform-system-topology"
+      ],
+      "related": [
+        "protocols-a2a-protocol",
+        "protocols-go-sdk-client",
+        "routing-prerouter-and-aliases",
+        "security-guardrails",
+        "security-rbac-and-capabilities"
+      ],
+      "rules": [
+        ".agents/rules/00-core-invariants.md",
+        ".agents/rules/10-go-architecture.md"
+      ],
+      "skills": [
+        "goroute-go-review",
+        "goroute-navigate"
+      ],
+      "source_of_truth": [
+        "pkg/gateway/public_api_surface_test.go",
+        "pkg/gateway/sdk.go",
+        "pkg/gateway/types.go"
+      ]
+    },
+    {
+      "id": "protocols-http-api-overview",
+      "path": "docs/nodes/protocols/http-api-overview.md",
+      "title": "Unified HTTP API Surfaces, Headers & OpenAPI SSOT",
+      "kind": "reference",
+      "hub": "protocols-and-sdk",
+      "summary": "Canonical endpoint families (/v1/*, /admin/v1/*, /auth/*, /scim/v2/*, /openai/v1/*, /anthropic/v1/*), inbound/outbound X-Gateway-* headers, and cursor pagination backed by OpenAPI specs.",
+      "bytes": 5060,
+      "lines": 71,
+      "tokens_est": 1265,
+      "code_paths": [
+        "docs/openapi/a2a.openapi.yaml",
+        "docs/openapi/gateway.openapi.yaml",
+        "docs/openapi/mcp.openapi.yaml",
+        "docs/openapi/scim.openapi.yaml",
+        "internal/openapi/gateway.gen.go",
+        "internal/server/handlers_admin.go",
+        "internal/server/handlers_completions.go",
+        "internal/server/handlers_messages.go",
+        "internal/server/handlers_responses.go",
+        "internal/server/server.go"
+      ],
+      "tests": [
+        "internal/server/openapi_contract_test.go",
+        "internal/server/openapi_control_plane_contract_test.go",
+        "tests/e2e/core_gateway_test.go"
+      ],
+      "depends_on": [
+        "platform-error-taxonomy",
+        "platform-request-lifecycle"
+      ],
+      "related": [
+        "protocols-a2a-protocol",
+        "protocols-go-sdk-client",
+        "protocols-mcp-hub",
+        "protocols-operator-web-ui",
+        "routing-reasoning-and-sanitization",
+        "security-oidc-and-sessions"
+      ],
+      "rules": [
+        ".agents/rules/00-core-invariants.md",
+        ".agents/rules/30-contracts-and-storage.md"
+      ],
+      "skills": [
+        "goroute-navigate",
+        "goroute-openapi-contract"
+      ],
+      "source_of_truth": [
+        "docs/openapi/gateway.openapi.yaml",
+        "internal/server/server.go"
+      ]
+    },
+    {
+      "id": "protocols-mcp-hub",
+      "path": "docs/nodes/protocols/mcp-hub.md",
+      "title": "Multi-Release MCP Hub, Transports, Vault & Progressive Discovery",
+      "kind": "architecture",
+      "hub": "protocols-and-sdk",
+      "summary": "5-release YAML spec-generated MCP engine (2024-11-05 to 2026-07-28), Streamable/SSE/Stdio/OpenAPI transports, AAD static-header Vault, progressive handles, MRTR tokens, and tool authz.",
+      "bytes": 5241,
+      "lines": 77,
+      "tokens_est": 1311,
+      "code_paths": [
+        "cmd/mcpgen/main.go",
+        "internal/mcp/adapter_2024_sse.go",
+        "internal/mcp/cache.go",
+        "internal/mcp/hub.go",
+        "internal/mcp/progressive_discovery.go",
+        "internal/mcp/rest_bridge.go",
+        "internal/mcp/round_trip_token.go",
+        "internal/mcp/spec/registry.gen.go",
+        "internal/mcp/spec/validator.go",
+        "internal/mcp/spec_profile.go",
+        "internal/mcp/static_headers_vault.go",
+        "internal/mcp/tool_authz.go",
+        "internal/mcp/transport.go",
+        "internal/mcp/transport_openapi.go",
+        "internal/mcp/transport_stateful_streamable.go",
+        "internal/mcp/transport_stdio.go"
+      ],
+      "tests": [
+        "internal/mcp/mcp_test.go",
+        "internal/mcp/progressive_and_openapi_test.go",
+        "internal/mcp/schema_conformance_test.go",
+        "internal/mcp/session_pinning_and_discovery_test.go",
+        "internal/mcp/spec/registry_test.go",
+        "internal/mcp/static_headers_vault_test.go",
+        "internal/mcp/tool_authz_test.go"
+      ],
+      "depends_on": [
+        "platform-request-lifecycle",
+        "security-allowlists-and-scim",
+        "security-guardrails",
+        "security-vault-and-kek-rotation"
+      ],
+      "related": [
+        "finops-redis-keyspace",
+        "protocols-http-api-overview",
+        "protocols-tool-orchestrator",
+        "security-upstream-auth"
+      ],
+      "rules": [
+        ".agents/rules/00-core-invariants.md",
+        ".agents/rules/20-security-and-auth.md",
+        ".agents/rules/30-contracts-and-storage.md"
+      ],
+      "skills": [
+        "goroute-go-review",
+        "goroute-openapi-contract"
+      ],
+      "source_of_truth": [
+        "internal/mcp/hub.go",
+        "internal/mcp/spec_profile.go",
+        "internal/mcp/static_headers_vault.go"
+      ]
+    },
+    {
+      "id": "protocols-operator-web-ui",
+      "path": "docs/nodes/protocols/operator-web-ui.md",
+      "title": "Embedded Operator Web UI (React 18 + Vite + Tailwind)",
+      "kind": "architecture",
+      "hub": "protocols-and-sdk",
+      "summary": "Single-binary go:embed React 18 SPA served at /ui/* with OpenAPI typegen parity, strict CSP, check-budget.mjs size limits, OIDC/CSRF auth, and streaming chat playground.",
+      "bytes": 3655,
+      "lines": 64,
+      "tokens_est": 914,
+      "code_paths": [
+        "internal/ui/ui.go",
+        "web/AGENTS.md",
+        "web/scripts/check-budget.mjs",
+        "web/src/App.tsx",
+        "web/src/views/agentic/A2ATab.tsx",
+        "web/src/views/agentic/MCPTab.tsx"
+      ],
+      "tests": [
+        "internal/ui/ui_bench_test.go",
+        "internal/ui/ui_test.go",
+        "tests/ui-e2e/operator_ui.spec.mjs"
+      ],
+      "depends_on": [
+        "protocols-http-api-overview",
+        "security-oidc-and-sessions"
+      ],
+      "related": [
+        "operations-telemetry-otlp",
+        "operations-testing-tiers",
+        "platform-codebase-map"
+      ],
+      "rules": [
+        ".agents/rules/00-core-invariants.md",
+        ".agents/rules/40-operator-web-ui.md"
+      ],
+      "skills": [
+        "goroute-openapi-contract",
+        "goroute-operator-ui"
+      ],
+      "source_of_truth": [
+        "internal/ui/ui.go",
+        "web/scripts/check-budget.mjs"
+      ]
+    },
+    {
+      "id": "protocols-tool-orchestrator",
+      "path": "docs/nodes/protocols/tool-orchestrator.md",
+      "title": "Server-Side Autonomous Tool Loop Orchestrator",
+      "kind": "architecture",
+      "hub": "protocols-and-sdk",
+      "summary": "Multi-turn LLM + MCP server-side tool execution loop with iteration caps, per-tool/cumulative deadlines, output truncation, anti-double-billing consolidation, and max_spend_micros enforcement.",
+      "bytes": 3912,
+      "lines": 77,
+      "tokens_est": 978,
+      "code_paths": [
+        "internal/orchestrator/tool_loop.go",
+        "internal/server/handlers_inference.go"
+      ],
+      "tests": [
+        "internal/orchestrator/tool_injection_test.go",
+        "internal/orchestrator/tool_loop_spend_cap_test.go",
+        "internal/orchestrator/tool_loop_test.go"
+      ],
+      "depends_on": [
+        "finops-microdollar-accounting",
+        "platform-request-lifecycle",
+        "protocols-mcp-hub"
+      ],
+      "related": [
+        "finops-rate-limits-and-quotas",
+        "operations-config-runtime-reference",
+        "security-guardrails"
+      ],
+      "rules": [
+        ".agents/rules/00-core-invariants.md",
+        ".agents/rules/10-go-architecture.md"
+      ],
+      "skills": [
+        "goroute-go-review",
+        "goroute-navigate"
+      ],
+      "source_of_truth": [
+        "internal/orchestrator/tool_loop.go"
+      ]
+    },
+    {
+      "id": "routing-and-providers",
+      "path": "docs/hubs/routing-and-providers.md",
+      "title": "Routing, Load Balancing, Providers & Caching",
+      "kind": "hub",
+      "summary": "Stage 0–5 intelligent routing, smart aliases, candidate filters, priority tiers, 7 LB strategies, reliability/fallbacks, 6 provider adapters, reasoning sanitization, and response caching.",
+      "bytes": 2110,
+      "lines": 33,
+      "tokens_est": 528,
+      "children": [
+        "routing-filters-and-load-balancing",
+        "routing-prerouter-and-aliases",
+        "routing-providers-matrix",
+        "routing-reasoning-and-sanitization",
+        "routing-reliability-and-fallbacks",
+        "routing-response-caching"
+      ]
+    },
+    {
+      "id": "routing-filters-and-load-balancing",
+      "path": "docs/nodes/routing/filters-and-load-balancing.md",
+      "title": "Stages 2-5 Candidate Filters, Priority Tiers, Load Balancing & Scheduling",
+      "kind": "architecture",
+      "hub": "routing-and-providers",
+      "summary": "DeploymentFilterChain gates, priority tiers, 7 load-balancing strategies, Redis shared routing signals, PTU capacity borrowing, hedged racing, and PriorityScheduler.",
+      "bytes": 5763,
+      "lines": 84,
+      "tokens_est": 1441,
+      "code_paths": [
+        "internal/router/affinity.go",
+        "internal/router/deployment_budgets.go",
+        "internal/router/filters.go",
+        "internal/router/hedged.go",
+        "internal/router/load_balancer.go",
+        "internal/router/priority_capacity.go",
+        "internal/router/priority_tiers.go",
+        "internal/router/routing_signals.go",
+        "internal/router/scheduler.go"
+      ],
+      "tests": [
+        "internal/router/affinity_test.go",
+        "internal/router/filters_test.go",
+        "internal/router/hedged_test.go",
+        "internal/router/load_balancer_test.go",
+        "internal/router/priority_capacity_test.go",
+        "internal/router/priority_tiers_test.go",
+        "internal/router/scheduler_test.go"
+      ],
+      "depends_on": [
+        "platform-request-lifecycle",
+        "routing-prerouter-and-aliases",
+        "security-rbac-and-capabilities"
+      ],
+      "related": [
+        "finops-rate-limits-and-quotas",
+        "finops-redis-keyspace",
+        "routing-reasoning-and-sanitization",
+        "routing-reliability-and-fallbacks"
+      ],
+      "rules": [
+        ".agents/rules/10-go-architecture.md",
+        ".agents/rules/20-security-and-auth.md"
+      ],
+      "skills": [
+        "goroute-go-review",
+        "goroute-navigate"
+      ],
+      "source_of_truth": [
+        "internal/router/filters.go",
+        "internal/router/load_balancer.go"
+      ]
+    },
+    {
+      "id": "routing-prerouter-and-aliases",
+      "path": "docs/nodes/routing/prerouter-and-aliases.md",
+      "title": "Stage 0 Pre-Router & Smart Aliases",
+      "kind": "architecture",
+      "hub": "routing-and-providers",
+      "summary": "Stage 0 PreRouterRegistry modes (heuristic, semantic centroids, quality tiers, Thompson-sampling bandit), smart aliases (auto/fast/reasoning/coding), and Stage 1 target re-authorization.",
+      "bytes": 4992,
+      "lines": 77,
+      "tokens_est": 1248,
+      "code_paths": [
+        "internal/domain/smart_aliases.go",
+        "internal/router/intelligent_router.go",
+        "internal/router/prerouter.go",
+        "internal/router/prerouter_bandit.go",
+        "internal/router/prerouter_quality.go",
+        "internal/router/prerouter_semantic.go",
+        "internal/router/routing_snapshot.go"
+      ],
+      "tests": [
+        "internal/domain/aliases_and_provider_test.go",
+        "internal/router/intelligent_router_prerouting_test.go",
+        "internal/router/prerouter_bandit_test.go",
+        "internal/router/prerouter_test.go"
+      ],
+      "depends_on": [
+        "platform-request-lifecycle",
+        "security-rbac-and-capabilities"
+      ],
+      "related": [
+        "finops-redis-keyspace",
+        "operations-config-runtime-reference",
+        "routing-filters-and-load-balancing",
+        "routing-reliability-and-fallbacks"
+      ],
+      "rules": [
+        ".agents/rules/10-go-architecture.md",
+        ".agents/rules/20-security-and-auth.md"
+      ],
+      "skills": [
+        "goroute-go-review",
+        "goroute-navigate"
+      ],
+      "source_of_truth": [
+        "internal/domain/smart_aliases.go",
+        "internal/router/prerouter.go"
+      ]
+    },
+    {
+      "id": "routing-providers-matrix",
+      "path": "docs/nodes/routing/providers-matrix.md",
+      "title": "First-Class Provider Adapters, Modality Matrix & Model Catalog",
+      "kind": "reference",
+      "hub": "routing-and-providers",
+      "summary": "6 OpenAPI-first upstream LLM adapters (OpenAI, Anthropic, Gemini, Groq, OpenRouter, Ollama), supported modalities, embedded 235-model catalog, and 4-layer discovery worker.",
+      "bytes": 5100,
+      "lines": 73,
+      "tokens_est": 1275,
+      "code_paths": [
+        "internal/adapter",
+        "internal/adapter/anthropic",
+        "internal/adapter/gemini",
+        "internal/adapter/groq",
+        "internal/adapter/ollama",
+        "internal/adapter/openai",
+        "internal/adapter/openrouter",
+        "internal/domain/provider_normalize.go",
+        "internal/modelcatalog",
+        "internal/modelmgmt"
+      ],
+      "tests": [
+        "internal/adapter/adapter_test.go",
+        "internal/modelcatalog/catalog_test.go",
+        "internal/modelmgmt/modelmgmt_test.go",
+        "tests/e2e/gemini_provider_test.go",
+        "tests/e2e/ollama_provider_test.go"
+      ],
+      "depends_on": [
+        "platform-system-topology",
+        "security-ssrf-and-redaction",
+        "security-upstream-auth"
+      ],
+      "related": [
+        "finops-microdollar-accounting",
+        "routing-reasoning-and-sanitization",
+        "routing-reliability-and-fallbacks"
+      ],
+      "rules": [
+        ".agents/rules/00-core-invariants.md",
+        ".agents/rules/30-contracts-and-storage.md"
+      ],
+      "skills": [
+        "goroute-add-provider",
+        "goroute-openapi-contract"
+      ],
+      "source_of_truth": [
+        "internal/adapter/adapter.go",
+        "internal/modelcatalog/catalog.go"
+      ]
+    },
+    {
+      "id": "routing-reasoning-and-sanitization",
+      "path": "docs/nodes/routing/reasoning-and-sanitization.md",
+      "title": "Reasoning Models, Parameter Sanitization & SSE Continuation",
+      "kind": "reference",
+      "hub": "routing-and-providers",
+      "summary": "Canonical OpenAI reasoning model detection, capability-driven parameter stripping (X-Gateway-Dropped-Params), reasoning delta normalization, and mid-stream SSE continuation.",
+      "bytes": 5105,
+      "lines": 74,
+      "tokens_est": 1277,
+      "code_paths": [
+        "internal/adapter/custom_headers.go",
+        "internal/adapter/sse",
+        "internal/domain/reasoning.go",
+        "internal/router/sanitization.go",
+        "internal/router/stream_continuation.go"
+      ],
+      "tests": [
+        "internal/adapter/prefill_test.go",
+        "internal/domain/reasoning_effort_test.go",
+        "internal/domain/reasoning_test.go",
+        "internal/router/sanitization_test.go",
+        "internal/router/stream_continuation_test.go"
+      ],
+      "depends_on": [
+        "routing-filters-and-load-balancing",
+        "routing-providers-matrix"
+      ],
+      "related": [
+        "platform-request-lifecycle",
+        "protocols-http-api-overview",
+        "routing-reliability-and-fallbacks"
+      ],
+      "rules": [
+        ".agents/rules/10-go-architecture.md"
+      ],
+      "skills": [
+        "goroute-go-review",
+        "goroute-navigate"
+      ],
+      "source_of_truth": [
+        "internal/domain/reasoning.go",
+        "internal/router/sanitization.go",
+        "internal/router/stream_continuation.go"
+      ]
+    },
+    {
+      "id": "routing-reliability-and-fallbacks",
+      "path": "docs/nodes/routing/reliability-and-fallbacks.md",
+      "title": "Reliability Manager, Circuit Breakers & Fallback Chains",
+      "kind": "architecture",
+      "hub": "routing-and-providers",
+      "summary": "Per-exception RetryPolicy, distributed 3-state adaptive circuit breakers, lone-deployment safety net, priority tier step-downs, and specialized fallback chains.",
+      "bytes": 5485,
+      "lines": 84,
+      "tokens_est": 1372,
+      "code_paths": [
+        "internal/router/chat_execution.go",
+        "internal/router/circuit_breaker_scripts.go",
+        "internal/router/fallback_chains.go",
+        "internal/router/nonchat_execution.go",
+        "internal/router/provider_dispatch.go",
+        "internal/router/reliability.go",
+        "internal/router/retry_policy.go"
+      ],
+      "tests": [
+        "internal/router/fallback_auth_test.go",
+        "internal/router/fallback_chains_test.go",
+        "internal/router/nonidempotent_dispatch_test.go",
+        "internal/router/reliability_circuit_breaker_test.go",
+        "internal/router/reliability_fallback_test.go",
+        "internal/router/retry_policy_test.go"
+      ],
+      "depends_on": [
+        "platform-error-taxonomy",
+        "routing-filters-and-load-balancing",
+        "routing-providers-matrix"
+      ],
+      "related": [
+        "finops-redis-keyspace",
+        "operations-config-runtime-reference",
+        "routing-reasoning-and-sanitization"
+      ],
+      "rules": [
+        ".agents/rules/10-go-architecture.md",
+        ".agents/rules/20-security-and-auth.md"
+      ],
+      "skills": [
+        "goroute-go-review",
+        "goroute-navigate"
+      ],
+      "source_of_truth": [
+        "internal/router/fallback_chains.go",
+        "internal/router/reliability.go"
+      ]
+    },
+    {
+      "id": "routing-response-caching",
+      "path": "docs/nodes/routing/response-caching.md",
+      "title": "Single-Backend Response & Semantic Vector Caching",
+      "kind": "architecture",
+      "hub": "routing-and-providers",
+      "summary": "Single-backend local LRU, Redis KV, and Redis 8 RediSearch semantic vector caching with strict tenant/parameter scope isolation, singleflight coalescing, and $0 spend audit.",
+      "bytes": 5135,
+      "lines": 78,
+      "tokens_est": 1284,
+      "code_paths": [
+        "internal/cache/backend.go",
+        "internal/cache/local_backend.go",
+        "internal/cache/redis_backend.go",
+        "internal/cache/redis_semantic_backend.go",
+        "internal/cache/response_cache.go"
+      ],
+      "tests": [
+        "internal/cache/local_backend_test.go",
+        "internal/cache/redis_backend_test.go",
+        "internal/cache/redis_semantic_backend_test.go",
+        "internal/cache/response_cache_test.go",
+        "internal/cache/scope_isolation_and_threshold_test.go",
+        "internal/cache/semantic_cache_security_test.go",
+        "internal/cache/singleflight_test.go",
+        "tests/e2e/cache_semantic_test.go"
+      ],
+      "depends_on": [
+        "platform-request-lifecycle",
+        "security-rbac-and-capabilities"
+      ],
+      "related": [
+        "finops-redis-keyspace",
+        "finops-spend-outbox",
+        "operations-config-runtime-reference"
+      ],
+      "rules": [
+        ".agents/rules/00-core-invariants.md",
+        ".agents/rules/20-security-and-auth.md"
+      ],
+      "skills": [
+        "goroute-go-review",
+        "goroute-navigate"
+      ],
+      "source_of_truth": [
+        "internal/cache/redis_semantic_backend.go",
+        "internal/cache/response_cache.go"
+      ]
+    },
+    {
+      "id": "security-allowlists-and-scim",
+      "path": "docs/nodes/security/allowlists-and-scim.md",
+      "title": "Tri-State Allowlists, ABAC Rules, JWT Mappings, SCIM v2 & Delegation",
+      "kind": "architecture",
+      "hub": "security-and-identity",
+      "summary": "Tri-state JSON allowlist semantics (nil inherit vs [] deny all), JWT claim-to-key mappings, dynamic ABAC AccessGroupRules, atomic SCIM v2 sync, and narrowing delegation.",
+      "bytes": 5377,
+      "lines": 81,
+      "tokens_est": 1345,
+      "code_paths": [
+        "internal/auth/access_rules.go",
+        "internal/auth/impersonation.go",
+        "internal/auth/invalidation_replay.go",
+        "internal/auth/resolver.go",
+        "internal/scim/groups.go",
+        "internal/scim/service.go",
+        "internal/scim/users.go",
+        "internal/server/handlers_access_rules.go",
+        "internal/server/handlers_jwt_mappings.go",
+        "internal/server/handlers_scim.go"
+      ],
+      "tests": [
+        "internal/auth/access_rules_test.go",
+        "internal/auth/client_app_middleware_test.go",
+        "internal/auth/delegation_narrowing_test.go",
+        "internal/scim/scim_test.go",
+        "internal/server/admin_tristate_and_aliases_test.go",
+        "tests/e2e/identity_lifecycle_scim_test.go"
+      ],
+      "depends_on": [
+        "security-oidc-and-sessions",
+        "security-rbac-and-capabilities"
+      ],
+      "related": [
+        "finops-postgres-schema",
+        "protocols-a2a-protocol",
+        "protocols-mcp-hub"
+      ],
+      "rules": [
+        ".agents/rules/00-core-invariants.md",
+        ".agents/rules/20-security-and-auth.md"
+      ],
+      "skills": [
+        "goroute-go-review",
+        "goroute-navigate"
+      ],
+      "source_of_truth": [
+        "internal/auth/access_rules.go",
+        "internal/auth/rbac.go",
+        "internal/scim/service.go"
+      ]
+    },
+    {
+      "id": "security-and-identity",
+      "path": "docs/hubs/security-and-identity.md",
+      "title": "Security, Identity, Cryptography & Guardrails",
+      "kind": "hub",
+      "summary": "OIDC PKCE federation and sessions, 7-role RBAC and 19 access-control capabilities, tri-state allowlists and SCIM v2, upstream auth, Vault/KEK rotation, SSRF/redaction, and guardrails.",
+      "bytes": 2263,
+      "lines": 35,
+      "tokens_est": 566,
+      "children": [
+        "security-allowlists-and-scim",
+        "security-guardrails",
+        "security-oidc-and-sessions",
+        "security-rbac-and-capabilities",
+        "security-ssrf-and-redaction",
+        "security-upstream-auth",
+        "security-vault-and-kek-rotation"
+      ]
+    },
+    {
+      "id": "security-guardrails",
+      "path": "docs/nodes/security/guardrails.md",
+      "title": "Guardrails Engine, External Drivers, Streaming & MCP DLP",
+      "kind": "architecture",
+      "hub": "security-and-identity",
+      "summary": "Zero-dependency built-in PII/secret/injection/toxicity/regex engine, SSRF-enforced generic_http and openai_moderation drivers, SSE sliding-window redactor, MCP leaf DLP, and dry-run simulator.",
+      "bytes": 5596,
+      "lines": 86,
+      "tokens_est": 1399,
+      "code_paths": [
+        "internal/guardrails/admin_service.go",
+        "internal/guardrails/drivers/generic_http.go",
+        "internal/guardrails/drivers/openai_moderation.go",
+        "internal/guardrails/drivers/registry.go",
+        "internal/guardrails/engine.go",
+        "internal/guardrails/mcp.go",
+        "internal/guardrails/pipeline.go",
+        "internal/guardrails/resolver.go",
+        "internal/guardrails/sanitize.go",
+        "internal/guardrails/stream_filter.go",
+        "internal/guardrails/stream_session.go",
+        "internal/guardrails/toxicity.go",
+        "internal/guardrails/validation.go",
+        "internal/server/guardrails.go",
+        "internal/server/handlers_guardrails.go"
+      ],
+      "tests": [
+        "internal/guardrails/action_precedence_test.go",
+        "internal/guardrails/drivers/generic_http_test.go",
+        "internal/guardrails/guardrails_test.go",
+        "internal/guardrails/mcp_leaf_redaction_test.go",
+        "internal/guardrails/stream_filter_failclosed_test.go",
+        "internal/guardrails/stream_filter_test.go",
+        "tests/e2e/guardrails_live_test.go",
+        "tests/guardrails/external_drivers_test.go"
+      ],
+      "depends_on": [
+        "platform-request-lifecycle",
+        "security-ssrf-and-redaction",
+        "security-vault-and-kek-rotation"
+      ],
+      "related": [
+        "operations-telemetry-otlp",
+        "protocols-go-sdk-embedded",
+        "protocols-mcp-hub"
+      ],
+      "rules": [
+        ".agents/rules/00-core-invariants.md",
+        ".agents/rules/20-security-and-auth.md"
+      ],
+      "skills": [
+        "goroute-go-review",
+        "goroute-navigate"
+      ],
+      "source_of_truth": [
+        "internal/guardrails/engine.go",
+        "internal/guardrails/pipeline.go",
+        "internal/guardrails/stream_filter.go"
+      ]
+    },
+    {
+      "id": "security-oidc-and-sessions",
+      "path": "docs/nodes/security/oidc-and-sessions.md",
+      "title": "OIDC Federation, Operator Sessions & Break-Glass Auth",
+      "kind": "architecture",
+      "hub": "security-and-identity",
+      "summary": "Vendor-neutral OIDC PKCE (browser and CLI), strict (org_id, oidc_issuer, oidc_subject) federation, HMAC goroute_session cookies, CSRF, RP-Initiated Logout, and break-glass master key isolation.",
+      "bytes": 5228,
+      "lines": 73,
+      "tokens_est": 1307,
+      "code_paths": [
+        "internal/auth/introspection.go",
+        "internal/auth/jwt.go",
+        "internal/auth/role_mapping.go",
+        "internal/auth/session/session.go",
+        "internal/auth/sso.go",
+        "internal/auth/sso_provisioning.go",
+        "internal/auth/sso_service.go",
+        "internal/server/auth_rate_limit.go",
+        "internal/server/handlers_sso.go"
+      ],
+      "tests": [
+        "internal/auth/jwt_multi_issuer_test.go",
+        "internal/auth/session/session_test.go",
+        "internal/auth/sso_service_test.go",
+        "internal/auth/sso_test.go",
+        "internal/server/cli_sso_approval_test.go",
+        "internal/server/handlers_sso_oidc_test.go",
+        "tests/e2e/operator_sso_iam_test.go"
+      ],
+      "depends_on": [
+        "platform-system-topology",
+        "security-ssrf-and-redaction",
+        "security-vault-and-kek-rotation"
+      ],
+      "related": [
+        "finops-redis-keyspace",
+        "protocols-operator-web-ui",
+        "security-allowlists-and-scim",
+        "security-rbac-and-capabilities"
+      ],
+      "rules": [
+        ".agents/rules/00-core-invariants.md",
+        ".agents/rules/20-security-and-auth.md"
+      ],
+      "skills": [
+        "goroute-go-review",
+        "goroute-navigate"
+      ],
+      "source_of_truth": [
+        "internal/auth/jwt.go",
+        "internal/auth/session/session.go",
+        "internal/auth/sso.go"
+      ]
+    },
+    {
+      "id": "security-rbac-and-capabilities",
+      "path": "docs/nodes/security/rbac-and-capabilities.md",
+      "title": "RBAC Hierarchy, External Authorizers & 19 Capabilities",
+      "kind": "reference",
+      "hub": "security-and-identity",
+      "summary": "7-role RBAC hierarchy, team_admin bounds, fail-closed pipeline, Webhook/OPA external authorizers, SDK hooks, and all 19 access-control capabilities.",
+      "bytes": 5996,
+      "lines": 92,
+      "tokens_est": 1499,
+      "code_paths": [
+        "internal/auth/authorizer.go",
+        "internal/auth/exports.go",
+        "internal/auth/extractor.go",
+        "internal/auth/middleware.go",
+        "internal/auth/rbac.go",
+        "internal/auth/service.go",
+        "internal/controlplane/validation.go",
+        "internal/domain/identity.go"
+      ],
+      "tests": [
+        "internal/auth/authorizer_test.go",
+        "internal/auth/control_plane_endpoint_policy_test.go",
+        "internal/server/admin_rbac_test.go",
+        "internal/server/handlers_authorization_test.go",
+        "internal/server/team_admin_rbac_test.go",
+        "tests/e2e/security_boundaries_test.go"
+      ],
+      "depends_on": [
+        "platform-error-taxonomy",
+        "platform-system-topology",
+        "security-oidc-and-sessions"
+      ],
+      "related": [
+        "finops-rate-limits-and-quotas",
+        "finops-siem-and-batch-outboxes",
+        "protocols-go-sdk-embedded",
+        "security-allowlists-and-scim"
+      ],
+      "rules": [
+        ".agents/rules/00-core-invariants.md",
+        ".agents/rules/20-security-and-auth.md"
+      ],
+      "skills": [
+        "goroute-go-review",
+        "goroute-navigate"
+      ],
+      "source_of_truth": [
+        "internal/auth/authorizer.go",
+        "internal/auth/rbac.go",
+        "internal/domain/identity.go"
+      ]
+    },
+    {
+      "id": "security-ssrf-and-redaction",
+      "path": "docs/nodes/security/ssrf-and-redaction.md",
+      "title": "Outbound SSRF Protection, Canonical Redaction & HTTP Security Headers",
+      "kind": "architecture",
+      "hub": "security-and-identity",
+      "summary": "Centralized connect-time IP-pinning SSRF transport, IPv6/NAT64 protection, BaseURL and public media isolation, canonical internal/redaction scrubber, and CSP/HSTS/Host allowlist middleware.",
+      "bytes": 5466,
+      "lines": 78,
+      "tokens_est": 1367,
+      "code_paths": [
+        "internal/adapter/base_url.go",
+        "internal/adapter/media.go",
+        "internal/logger/scrub.go",
+        "internal/redaction/redaction.go",
+        "internal/security/network/ambient_iam.go",
+        "internal/security/network/client.go",
+        "internal/security/network/config.go",
+        "internal/security/network/policy.go",
+        "internal/security/network/resolver.go",
+        "internal/server/audit_redaction.go",
+        "internal/server/security_headers.go"
+      ],
+      "tests": [
+        "internal/redaction/redaction_test.go",
+        "internal/security/network/ipv6_nat64_policy_test.go",
+        "internal/security/network/loopback_targets_test.go",
+        "internal/security/network/network_test.go",
+        "internal/security/network/redirect_and_dns_security_test.go",
+        "internal/server/audit_redaction_test.go",
+        "internal/server/security_headers_test.go"
+      ],
+      "depends_on": [
+        "platform-system-topology"
+      ],
+      "related": [
+        "operations-telemetry-otlp",
+        "routing-providers-matrix",
+        "security-guardrails",
+        "security-upstream-auth"
+      ],
+      "rules": [
+        ".agents/rules/00-core-invariants.md",
+        ".agents/rules/20-security-and-auth.md"
+      ],
+      "skills": [
+        "goroute-go-review",
+        "goroute-navigate"
+      ],
+      "source_of_truth": [
+        "internal/redaction/redaction.go",
+        "internal/security/network/policy.go",
+        "internal/server/security_headers.go"
+      ]
+    },
+    {
+      "id": "security-upstream-auth",
+      "path": "docs/nodes/security/upstream-auth.md",
+      "title": "Upstream Authentication Strategies & Cloud IAM",
+      "kind": "architecture",
+      "hub": "security-and-identity",
+      "summary": "Pluggable Boundary 2 upstream credential strategies (Static, OAuth2, JWT, AWS SigV4, RFC 8693 token exchange, delegation, CIMD), RFC 9207/8707 checks, DistributedTokenCache, and RDS IAM.",
+      "bytes": 4687,
+      "lines": 74,
+      "tokens_est": 1172,
+      "code_paths": [
+        "internal/auth/upstream/cimd.go",
+        "internal/auth/upstream/delegation.go",
+        "internal/auth/upstream/issuer_check.go",
+        "internal/auth/upstream/jwt.go",
+        "internal/auth/upstream/oauth2.go",
+        "internal/auth/upstream/redaction.go",
+        "internal/auth/upstream/sigv4.go",
+        "internal/auth/upstream/static.go",
+        "internal/auth/upstream/strategy.go",
+        "internal/auth/upstream/token_cache.go",
+        "internal/auth/upstream/token_exchange.go",
+        "internal/storage/rds_iam.go"
+      ],
+      "tests": [
+        "internal/auth/upstream/enterprise_auth_test.go",
+        "internal/auth/upstream/token_cache_test.go",
+        "internal/auth/upstream/upstream_test.go",
+        "internal/storage/rds_iam_test.go"
+      ],
+      "depends_on": [
+        "security-ssrf-and-redaction",
+        "security-vault-and-kek-rotation"
+      ],
+      "related": [
+        "finops-redis-keyspace",
+        "protocols-a2a-protocol",
+        "protocols-mcp-hub",
+        "routing-providers-matrix"
+      ],
+      "rules": [
+        ".agents/rules/00-core-invariants.md",
+        ".agents/rules/20-security-and-auth.md"
+      ],
+      "skills": [
+        "goroute-go-review",
+        "goroute-navigate"
+      ],
+      "source_of_truth": [
+        "internal/auth/upstream/strategy.go",
+        "internal/auth/upstream/token_cache.go"
+      ]
+    },
+    {
+      "id": "security-vault-and-kek-rotation",
+      "path": "docs/nodes/security/vault-and-kek-rotation.md",
+      "title": "AES-256-GCM Vault, Multi-Replica KEK Rotation & Key Grace Windows",
+      "kind": "architecture",
+      "hub": "security-and-identity",
+      "summary": "2-tier AES-256-GCM envelope encryption with AAD binding, rolling KEKs, atomic multi-replica KEK staging/rotation, HKDF HMAC derivation, and virtual key grace-period rotation.",
+      "bytes": 5245,
+      "lines": 73,
+      "tokens_est": 1312,
+      "code_paths": [
+        "internal/auth/rotation/expiry_alerts.go",
+        "internal/auth/rotation/rotation.go",
+        "internal/auth/rotation/webhook.go",
+        "internal/auth/vault/kek_coordinator.go",
+        "internal/auth/vault/vault.go",
+        "internal/controlplane/kek_rotation.go",
+        "internal/domain/kek_state.go",
+        "internal/mcp/cache.go"
+      ],
+      "tests": [
+        "internal/auth/rotation/rotation_test.go",
+        "internal/auth/vault/kek_coordinator_test.go",
+        "internal/auth/vault/vault_crypto_and_kek_test.go",
+        "internal/mcp/cache_key_derivation_test.go",
+        "internal/server/kek_rotation_safety_test.go",
+        "internal/server/key_rotation_delivery_test.go"
+      ],
+      "depends_on": [
+        "platform-system-topology"
+      ],
+      "related": [
+        "finops-postgres-schema",
+        "operations-upgrading",
+        "security-oidc-and-sessions",
+        "security-upstream-auth"
+      ],
+      "rules": [
+        ".agents/rules/00-core-invariants.md",
+        ".agents/rules/20-security-and-auth.md"
+      ],
+      "skills": [
+        "goroute-go-review",
+        "goroute-navigate"
+      ],
+      "source_of_truth": [
+        "internal/auth/vault/kek_coordinator.go",
+        "internal/auth/vault/vault.go",
+        "internal/controlplane/kek_rotation.go"
+      ]
+    }
+  ],
+  "rules": [
+    {
+      "path": ".agents/rules/00-core-invariants.md",
+      "trigger": "always_on",
+      "description": "Seven non-negotiable repository-wide invariants for GoRoute AI Gateway.",
+      "bytes": 1700
+    },
+    {
+      "path": ".agents/rules/01-pair-programming.md",
+      "trigger": "always_on",
+      "description": "Strict Pair Programmer workflow: one Writer plus one Independent Read-Only Reviewer per atomic batch.",
+      "bytes": 1568
+    },
+    {
+      "path": ".agents/rules/10-go-architecture.md",
+      "trigger": "glob",
+      "globs": "**/*.go, go.mod",
+      "description": "Go 1.26 architecture, inward layer boundaries, SDK isolation, router hot-path limits, and code quality standards.",
+      "bytes": 2712
+    },
+    {
+      "path": ".agents/rules/20-security-and-auth.md",
+      "trigger": "glob",
+      "globs": "internal/auth/**, internal/security/**, internal/server/**, internal/guardrails/**, internal/redaction/**, internal/config/**",
+      "description": "OIDC-only federation, tri-state allowlists, SSRF/media isolation, Vault AAD/KEK, HTTP headers, redaction, and guardrails.",
+      "bytes": 2900
+    },
+    {
+      "path": ".agents/rules/30-contracts-and-storage.md",
+      "trigger": "glob",
+      "globs": "docs/openapi/**, docs/specs/**, migrations/**, internal/storage/**, internal/ratelimit/**",
+      "description": "OpenAPI 3.1 parity, 5-release MCP codegen, 0001_initial_schema baseline, Memory/Postgres parity, Redis Cluster Lua slots, and TLS.",
+      "bytes": 2775
+    },
+    {
+      "path": ".agents/rules/40-operator-web-ui.md",
+      "trigger": "glob",
+      "globs": "web/**, internal/ui/**, tests/ui-e2e/**",
+      "description": "Embedded React 18 Operator Web UI rules: go:embed dist parity, strict CSP, bundle budgets, in-memory auth, and Playwright isolation.",
+      "bytes": 2013
+    },
+    {
+      "path": ".agents/rules/50-testing.md",
+      "trigger": "glob",
+      "globs": "**/*_test.go, tests/**, web/src/**/*.test.*",
+      "description": "Go and frontend testing discipline: table-driven subtests, race safety, synthetic fixtures, repo conformance parity, and coverage floor.",
+      "bytes": 2272
+    },
+    {
+      "path": ".agents/rules/60-documentation.md",
+      "trigger": "glob",
+      "globs": "docs/**, **/*.md, .agents/**, **/doc.go",
+      "description": "Atomic Knowledge Graph node budgets, frontmatter contract, generic present-tense code comments, and Go godoc rules.",
+      "bytes": 2299
+    }
+  ],
+  "skills": [
+    {
+      "name": "goroute-add-provider",
+      "path": ".agents/skills/goroute-add-provider/SKILL.md",
+      "description": "Add a new first-class upstream LLM provider to GoRoute AI Gateway following its OpenAPI-first adapter architecture. Use when integrating a new model vendor (OpenAI-compatible or custom wire protocol), generating provider DTOs, registering provider enums/adapters, or wiring a provider across router, catalog, SDK, and Operator Web UI. Do not use for modifying existing /v1 or /admin/v1 gateway routes only (use goroute-openapi-contract instead).",
+      "bytes": 4894
+    },
+    {
+      "name": "goroute-db-migration",
+      "path": ".agents/skills/goroute-db-migration/SKILL.md",
+      "description": "Author paired PostgreSQL forward/down SQL migrations, maintain memory and Postgres repository parity, and update Redis Cluster Lua quota scripts safely. Use when adding tables or columns, altering internal/storage/ repositories, or changing internal/ratelimit/scripts/*.lua. Do not use for HTTP-only or frontend-only tasks.",
+      "bytes": 2355
+    },
+    {
+      "name": "goroute-go-review",
+      "path": ".agents/skills/goroute-go-review/SKILL.md",
+      "description": "Run deep Go 1.26 code review, refactoring, safety and concurrency auditing, godoc polishing, and runnable Example* verification across GoRoute AI Gateway. Use when refactoring Go packages, auditing concurrency/nil/slice safety, fixing golangci-lint findings, or documenting pkg/gateway and internal packages. Do not use for frontend-only or SQL-only edits.",
+      "bytes": 3265
+    },
+    {
+      "name": "goroute-navigate",
+      "path": ".agents/skills/goroute-navigate/SKILL.md",
+      "description": "Navigate GoRoute AI Gateway's Atomic Knowledge Graph (docs/README.md, docs/hubs/, docs/graph.json) and Go package dependency DAG using query_graph.py for minimal-token codebase orientation. Use when starting an unfamiliar task, tracing a request path, checking package blast radius, or locating exact docs, tests, rules, and skills for a file. Do not use for executing migrations, contract regeneration, or UI builds directly (use the dedicated domain skills instead).",
+      "bytes": 3267
+    },
+    {
+      "name": "goroute-openapi-contract",
+      "path": ".agents/skills/goroute-openapi-contract/SKILL.md",
+      "description": "Update OpenAPI 3.1/3.0 contracts, add or modify HTTP endpoints or provider adapters, and regenerate Go DTOs and MCP protocol packages via make specgen. Use when changing /v1, /admin/v1, /auth routes, provider specs (openai, anthropic, groq, openrouter, ollama, gemini), or MCP YAML schemas. Do not use for database-only or UI-only edits; use goroute-add-provider when onboarding a brand-new upstream provider.",
+      "bytes": 2366
+    },
+    {
+      "name": "goroute-operator-ui",
+      "path": ".agents/skills/goroute-operator-ui/SKILL.md",
+      "description": "Develop, typecheck, build, budget-check, embed, and E2E-test GoRoute's React Operator Web UI (web/ -> internal/ui/dist/). Use when modifying frontend views, components, Tailwind styles, API clients in web/src/, or Playwright tests in tests/ui-e2e/. Do not use for pure Go backend tasks.",
+      "bytes": 1913
+    },
+    {
+      "name": "goroute-pair-programming",
+      "path": ".agents/skills/goroute-pair-programming/SKILL.md",
+      "description": "Execute GoRoute's strict Pair Programmer workflow (1 Implementation Writer + 1 Independent Read-Only Reviewer) with structured Handoff Packets, the 10-Point Audit Checklist, and bounded fix rounds. Use when coordinating or executing any multi-file code, migration, contract, UI, or documentation batch. Do not use for single-line read-only lookups or exploratory questions.",
+      "bytes": 2675
+    },
+    {
+      "name": "goroute-verification-gate",
+      "path": ".agents/skills/goroute-verification-gate/SKILL.md",
+      "description": "Run GoRoute's multi-tier verification gates (formatting, static analysis, Tier-A lint, OpenAPI/MCP/graph specgen, secret scan, Web UI bundle parity, race unit/guardrails tests, and optional live Postgres/Redis/Playwright/Docker E2E). Use before handing off a batch, opening a pull request, or claiming a fix is complete. Do not use to run make release-check blindly on a dirty worktree without checking prerequisites first (it requires live PostgreSQL/Redis and runs specgen).",
+      "bytes": 2813
+    }
+  ],
+  "go_packages": [
+    {
+      "pkg": "cmd/catalog-sync",
+      "layer": 3,
+      "files": 2,
+      "imports": [
+        "internal/config",
+        "internal/domain",
+        "internal/modelcatalog"
+      ],
+      "doc_nodes": [
+        "platform-codebase-map"
+      ]
+    },
+    {
+      "pkg": "cmd/gateway",
+      "layer": 3,
+      "files": 2,
+      "imports": [
+        "internal/config",
+        "internal/logger",
+        "internal/security/network",
+        "internal/server",
+        "internal/storage",
+        "migrations"
+      ],
+      "doc_nodes": [
+        "operations-quickstart",
+        "platform-codebase-map",
+        "platform-system-topology"
+      ]
+    },
+    {
+      "pkg": "cmd/goroute",
+      "layer": 3,
+      "files": 4,
+      "imports": [],
+      "doc_nodes": [
+        "operations-quickstart",
+        "platform-codebase-map"
+      ]
+    },
+    {
+      "pkg": "cmd/mcpgen",
+      "layer": 3,
+      "files": 2,
+      "imports": [],
+      "doc_nodes": [
+        "platform-codebase-map",
+        "protocols-mcp-hub"
+      ]
+    },
+    {
+      "pkg": "cmd/specgen",
+      "layer": 3,
+      "files": 4,
+      "imports": [
+        "internal/logger"
+      ],
+      "doc_nodes": [
+        "platform-architecture-status",
+        "platform-codebase-map"
+      ]
+    },
+    {
+      "pkg": "internal/a2a",
+      "layer": 2,
+      "files": 16,
+      "imports": [
+        "internal/a2a/pb",
+        "internal/auth",
+        "internal/config",
+        "internal/domain",
+        "internal/guardrails",
+        "internal/httpx",
+        "internal/logger",
+        "internal/observability",
+        "internal/redaction",
+        "internal/security/network",
+        "internal/storage"
+      ],
+      "doc_nodes": [
+        "protocols-a2a-protocol"
+      ]
+    },
+    {
+      "pkg": "internal/a2a/pb",
+      "layer": 1,
+      "files": 2,
+      "imports": [],
+      "doc_nodes": [
+        "protocols-a2a-protocol"
+      ]
+    },
+    {
+      "pkg": "internal/adapter",
+      "layer": 1,
+      "files": 7,
+      "imports": [
+        "internal/domain",
+        "internal/security/network"
+      ],
+      "doc_nodes": [
+        "platform-error-taxonomy",
+        "platform-request-lifecycle",
+        "routing-providers-matrix",
+        "routing-reasoning-and-sanitization",
+        "security-ssrf-and-redaction"
+      ]
+    },
+    {
+      "pkg": "internal/adapter/anthropic",
+      "layer": 1,
+      "files": 2,
+      "imports": [
+        "internal/adapter",
+        "internal/adapter/sse",
+        "internal/domain",
+        "internal/observability",
+        "internal/openapi/providers",
+        "internal/security/network"
+      ],
+      "doc_nodes": [
+        "routing-providers-matrix"
+      ]
+    },
+    {
+      "pkg": "internal/adapter/gemini",
+      "layer": 1,
+      "files": 2,
+      "imports": [
+        "internal/adapter",
+        "internal/adapter/sse",
+        "internal/domain",
+        "internal/logger",
+        "internal/observability",
+        "internal/openapi/providers",
+        "internal/security/network"
+      ],
+      "doc_nodes": [
+        "routing-providers-matrix"
+      ]
+    },
+    {
+      "pkg": "internal/adapter/groq",
+      "layer": 1,
+      "files": 2,
+      "imports": [
+        "internal/adapter",
+        "internal/adapter/sse",
+        "internal/domain",
+        "internal/observability",
+        "internal/openapi/providers",
+        "internal/security/network"
+      ],
+      "doc_nodes": [
+        "routing-providers-matrix"
+      ]
+    },
+    {
+      "pkg": "internal/adapter/ollama",
+      "layer": 1,
+      "files": 2,
+      "imports": [
+        "internal/adapter",
+        "internal/adapter/sse",
+        "internal/domain",
+        "internal/observability",
+        "internal/openapi/providers",
+        "internal/security/network"
+      ],
+      "doc_nodes": [
+        "routing-providers-matrix"
+      ]
+    },
+    {
+      "pkg": "internal/adapter/openai",
+      "layer": 1,
+      "files": 2,
+      "imports": [
+        "internal/adapter",
+        "internal/adapter/sse",
+        "internal/domain",
+        "internal/observability",
+        "internal/openapi/providers",
+        "internal/security/network"
+      ],
+      "doc_nodes": [
+        "routing-providers-matrix"
+      ]
+    },
+    {
+      "pkg": "internal/adapter/openrouter",
+      "layer": 1,
+      "files": 2,
+      "imports": [
+        "internal/adapter",
+        "internal/adapter/sse",
+        "internal/domain",
+        "internal/observability",
+        "internal/openapi/providers",
+        "internal/security/network"
+      ],
+      "doc_nodes": [
+        "routing-providers-matrix"
+      ]
+    },
+    {
+      "pkg": "internal/adapter/sse",
+      "layer": 1,
+      "files": 2,
+      "imports": [
+        "internal/domain"
+      ],
+      "doc_nodes": [
+        "platform-request-lifecycle",
+        "routing-reasoning-and-sanitization"
+      ]
+    },
+    {
+      "pkg": "internal/admission",
+      "layer": 2,
+      "files": 8,
+      "imports": [
+        "internal/a2a",
+        "internal/auth",
+        "internal/config",
+        "internal/domain",
+        "internal/finops",
+        "internal/httpx",
+        "internal/logger",
+        "internal/observability",
+        "internal/ratelimit",
+        "internal/router",
+        "internal/storage"
+      ],
+      "doc_nodes": [
+        "platform-codebase-map"
+      ]
+    },
+    {
+      "pkg": "internal/audit",
+      "layer": 2,
+      "files": 5,
+      "imports": [
+        "internal/auth/rotation",
+        "internal/config",
+        "internal/domain",
+        "internal/logger",
+        "internal/redaction",
+        "internal/security/network",
+        "internal/storage"
+      ],
+      "doc_nodes": [
+        "finops-siem-and-batch-outboxes"
+      ]
+    },
+    {
+      "pkg": "internal/auth",
+      "layer": 1,
+      "files": 18,
+      "imports": [
+        "internal/auth/rotation",
+        "internal/auth/session",
+        "internal/auth/upstream",
+        "internal/auth/vault",
+        "internal/domain",
+        "internal/httpx",
+        "internal/logger",
+        "internal/redaction",
+        "internal/security/network",
+        "internal/storage"
+      ],
+      "doc_nodes": [
+        "security-allowlists-and-scim",
+        "security-oidc-and-sessions",
+        "security-rbac-and-capabilities"
+      ]
+    },
+    {
+      "pkg": "internal/auth/rotation",
+      "layer": 1,
+      "files": 4,
+      "imports": [
+        "internal/auth/vault",
+        "internal/domain",
+        "internal/redaction",
+        "internal/security/network",
+        "internal/storage"
+      ],
+      "doc_nodes": [
+        "security-vault-and-kek-rotation"
+      ]
+    },
+    {
+      "pkg": "internal/auth/session",
+      "layer": 1,
+      "files": 2,
+      "imports": [
+        "internal/auth/vault",
+        "internal/domain",
+        "internal/storage"
+      ],
+      "doc_nodes": [
+        "security-oidc-and-sessions"
+      ]
+    },
+    {
+      "pkg": "internal/auth/upstream",
+      "layer": 1,
+      "files": 13,
+      "imports": [
+        "internal/security/network",
+        "internal/storage"
+      ],
+      "doc_nodes": [
+        "security-upstream-auth"
+      ]
+    },
+    {
+      "pkg": "internal/auth/vault",
+      "layer": 1,
+      "files": 3,
+      "imports": [
+        "internal/domain",
+        "internal/storage"
+      ],
+      "doc_nodes": [
+        "operations-upgrading",
+        "security-vault-and-kek-rotation"
+      ]
+    },
+    {
+      "pkg": "internal/batches",
+      "layer": 2,
+      "files": 5,
+      "imports": [
+        "internal/auth",
+        "internal/domain",
+        "internal/finops",
+        "internal/guardrails",
+        "internal/logger",
+        "internal/ratelimit",
+        "internal/router",
+        "internal/storage"
+      ],
+      "doc_nodes": [
+        "finops-siem-and-batch-outboxes"
+      ]
+    },
+    {
+      "pkg": "internal/bootstrap",
+      "layer": 2,
+      "files": 3,
+      "imports": [
+        "internal/auth",
+        "internal/config",
+        "internal/domain",
+        "internal/logger",
+        "internal/modelcatalog",
+        "internal/modelmgmt",
+        "internal/storage"
+      ],
+      "doc_nodes": [
+        "platform-codebase-map",
+        "platform-system-topology"
+      ]
+    },
+    {
+      "pkg": "internal/cache",
+      "layer": 2,
+      "files": 6,
+      "imports": [
+        "internal/config",
+        "internal/domain",
+        "internal/storage"
+      ],
+      "doc_nodes": [
+        "routing-response-caching"
+      ]
+    },
+    {
+      "pkg": "internal/config",
+      "layer": 1,
+      "files": 13,
+      "imports": [
+        "internal/domain",
+        "internal/redaction",
+        "internal/security/network"
+      ],
+      "doc_nodes": [
+        "operations-config-core-reference",
+        "operations-config-runtime-reference",
+        "operations-configuration-overview",
+        "platform-codebase-map"
+      ]
+    },
+    {
+      "pkg": "internal/controlplane",
+      "layer": 2,
+      "files": 21,
+      "imports": [
+        "internal/a2a",
+        "internal/adapter",
+        "internal/auth",
+        "internal/config",
+        "internal/domain",
+        "internal/guardrails",
+        "internal/logger",
+        "internal/mcp",
+        "internal/modelcatalog",
+        "internal/security/network",
+        "internal/storage"
+      ],
+      "doc_nodes": [
+        "platform-codebase-map",
+        "security-rbac-and-capabilities",
+        "security-vault-and-kek-rotation"
+      ]
+    },
+    {
+      "pkg": "internal/domain",
+      "layer": 0,
+      "files": 18,
+      "imports": [],
+      "doc_nodes": [
+        "platform-codebase-map",
+        "platform-error-taxonomy",
+        "platform-system-topology",
+        "routing-prerouter-and-aliases",
+        "routing-providers-matrix",
+        "routing-reasoning-and-sanitization",
+        "security-rbac-and-capabilities",
+        "security-vault-and-kek-rotation"
+      ]
+    },
+    {
+      "pkg": "internal/files",
+      "layer": 2,
+      "files": 3,
+      "imports": [
+        "internal/domain",
+        "internal/logger"
+      ],
+      "doc_nodes": [
+        "finops-siem-and-batch-outboxes"
+      ]
+    },
+    {
+      "pkg": "internal/finops",
+      "layer": 2,
+      "files": 6,
+      "imports": [
+        "internal/config",
+        "internal/domain",
+        "internal/logger",
+        "internal/observability",
+        "internal/ratelimit",
+        "internal/security/network",
+        "internal/storage"
+      ],
+      "doc_nodes": [
+        "finops-microdollar-accounting",
+        "finops-spend-outbox"
+      ]
+    },
+    {
+      "pkg": "internal/guardrails",
+      "layer": 2,
+      "files": 11,
+      "imports": [
+        "internal/domain",
+        "internal/logger"
+      ],
+      "doc_nodes": [
+        "security-guardrails"
+      ]
+    },
+    {
+      "pkg": "internal/guardrails/drivers",
+      "layer": 2,
+      "files": 4,
+      "imports": [
+        "internal/adapter",
+        "internal/domain",
+        "internal/guardrails",
+        "internal/security/network"
+      ],
+      "doc_nodes": [
+        "security-guardrails"
+      ]
+    },
+    {
+      "pkg": "internal/health",
+      "layer": 1,
+      "files": 2,
+      "imports": [
+        "internal/adapter",
+        "internal/auth",
+        "internal/domain",
+        "internal/logger"
+      ],
+      "doc_nodes": [
+        "platform-codebase-map",
+        "platform-request-lifecycle"
+      ]
+    },
+    {
+      "pkg": "internal/httpx",
+      "layer": 0,
+      "files": 2,
+      "imports": [
+        "internal/domain"
+      ],
+      "doc_nodes": [
+        "platform-codebase-map",
+        "platform-error-taxonomy"
+      ]
+    },
+    {
+      "pkg": "internal/logger",
+      "layer": 1,
+      "files": 5,
+      "imports": [
+        "internal/redaction",
+        "internal/requestctx"
+      ],
+      "doc_nodes": [
+        "operations-development-standards",
+        "platform-codebase-map",
+        "security-ssrf-and-redaction"
+      ]
+    },
+    {
+      "pkg": "internal/mcp",
+      "layer": 2,
+      "files": 22,
+      "imports": [
+        "internal/auth",
+        "internal/auth/upstream",
+        "internal/config",
+        "internal/domain",
+        "internal/guardrails",
+        "internal/logger",
+        "internal/mcp/spec",
+        "internal/observability",
+        "internal/ratelimit",
+        "internal/redaction",
+        "internal/security/network",
+        "internal/storage"
+      ],
+      "doc_nodes": [
+        "protocols-mcp-hub",
+        "security-vault-and-kek-rotation"
+      ]
+    },
+    {
+      "pkg": "internal/mcp/spec",
+      "layer": 1,
+      "files": 4,
+      "imports": [],
+      "doc_nodes": [
+        "protocols-mcp-hub"
+      ]
+    },
+    {
+      "pkg": "internal/modelcatalog",
+      "layer": 1,
+      "files": 4,
+      "imports": [
+        "internal/domain"
+      ],
+      "doc_nodes": [
+        "routing-providers-matrix"
+      ]
+    },
+    {
+      "pkg": "internal/modelmgmt",
+      "layer": 2,
+      "files": 4,
+      "imports": [
+        "internal/adapter",
+        "internal/auth",
+        "internal/domain",
+        "internal/logger",
+        "internal/modelcatalog",
+        "internal/openapi",
+        "internal/redaction",
+        "internal/storage"
+      ],
+      "doc_nodes": [
+        "routing-providers-matrix"
+      ]
+    },
+    {
+      "pkg": "internal/observability",
+      "layer": 1,
+      "files": 11,
+      "imports": [
+        "internal/config",
+        "internal/domain",
+        "internal/logger",
+        "internal/redaction",
+        "internal/requestctx",
+        "internal/security/network"
+      ],
+      "doc_nodes": [
+        "operations-telemetry-otlp"
+      ]
+    },
+    {
+      "pkg": "internal/openapi",
+      "layer": 1,
+      "files": 4,
+      "imports": [],
+      "doc_nodes": [
+        "platform-codebase-map",
+        "protocols-http-api-overview"
+      ]
+    },
+    {
+      "pkg": "internal/openapi/providers",
+      "layer": 1,
+      "files": 7,
+      "imports": [],
+      "doc_nodes": [
+        "platform-codebase-map"
+      ]
+    },
+    {
+      "pkg": "internal/orchestrator",
+      "layer": 2,
+      "files": 2,
+      "imports": [
+        "internal/adapter",
+        "internal/domain",
+        "internal/finops",
+        "internal/mcp",
+        "internal/router"
+      ],
+      "doc_nodes": [
+        "protocols-tool-orchestrator"
+      ]
+    },
+    {
+      "pkg": "internal/ratelimit",
+      "layer": 1,
+      "files": 6,
+      "imports": [
+        "internal/domain",
+        "internal/storage"
+      ],
+      "doc_nodes": [
+        "finops-rate-limits-and-quotas",
+        "operations-upgrading"
+      ]
+    },
+    {
+      "pkg": "internal/redaction",
+      "layer": 0,
+      "files": 2,
+      "imports": [],
+      "doc_nodes": [
+        "operations-development-standards",
+        "security-ssrf-and-redaction"
+      ]
+    },
+    {
+      "pkg": "internal/requestctx",
+      "layer": 0,
+      "files": 2,
+      "imports": [],
+      "doc_nodes": [
+        "platform-codebase-map",
+        "platform-system-topology"
+      ]
+    },
+    {
+      "pkg": "internal/router",
+      "layer": 2,
+      "files": 28,
+      "imports": [
+        "internal/adapter",
+        "internal/auth",
+        "internal/config",
+        "internal/domain",
+        "internal/health",
+        "internal/logger",
+        "internal/modelcatalog",
+        "internal/modelmgmt",
+        "internal/observability",
+        "internal/ratelimit",
+        "internal/security/network",
+        "internal/storage"
+      ],
+      "doc_nodes": [
+        "finops-rate-limits-and-quotas",
+        "routing-filters-and-load-balancing",
+        "routing-prerouter-and-aliases",
+        "routing-reasoning-and-sanitization",
+        "routing-reliability-and-fallbacks"
+      ]
+    },
+    {
+      "pkg": "internal/scim",
+      "layer": 2,
+      "files": 6,
+      "imports": [
+        "internal/auth",
+        "internal/domain",
+        "internal/storage"
+      ],
+      "doc_nodes": [
+        "security-allowlists-and-scim"
+      ]
+    },
+    {
+      "pkg": "internal/security/network",
+      "layer": 1,
+      "files": 6,
+      "imports": [],
+      "doc_nodes": [
+        "security-ssrf-and-redaction"
+      ]
+    },
+    {
+      "pkg": "internal/server",
+      "layer": 3,
+      "files": 50,
+      "imports": [
+        "internal/a2a",
+        "internal/a2a/pb",
+        "internal/adapter",
+        "internal/adapter/anthropic",
+        "internal/adapter/gemini",
+        "internal/adapter/groq",
+        "internal/adapter/ollama",
+        "internal/adapter/openai",
+        "internal/adapter/openrouter",
+        "internal/adapter/sse",
+        "internal/admission",
+        "internal/audit",
+        "internal/auth",
+        "internal/auth/rotation",
+        "internal/auth/session",
+        "internal/auth/upstream",
+        "internal/auth/vault",
+        "internal/batches",
+        "internal/bootstrap",
+        "internal/cache",
+        "internal/config",
+        "internal/controlplane",
+        "internal/domain",
+        "internal/files",
+        "internal/finops",
+        "internal/guardrails",
+        "internal/guardrails/drivers",
+        "internal/health",
+        "internal/httpx",
+        "internal/logger",
+        "internal/mcp",
+        "internal/mcp/spec",
+        "internal/modelmgmt",
+        "internal/observability",
+        "internal/orchestrator",
+        "internal/ratelimit",
+        "internal/redaction",
+        "internal/router",
+        "internal/scim",
+        "internal/security/network",
+        "internal/storage",
+        "internal/ui",
+        "internal/validation"
+      ],
+      "doc_nodes": [
+        "platform-codebase-map",
+        "platform-error-taxonomy",
+        "platform-request-lifecycle",
+        "platform-system-topology",
+        "protocols-http-api-overview",
+        "protocols-tool-orchestrator",
+        "security-allowlists-and-scim",
+        "security-guardrails",
+        "security-oidc-and-sessions",
+        "security-ssrf-and-redaction"
+      ]
+    },
+    {
+      "pkg": "internal/storage",
+      "layer": 1,
+      "files": 47,
+      "imports": [
+        "internal/domain",
+        "internal/redaction",
+        "internal/security/network"
+      ],
+      "doc_nodes": [
+        "finops-microdollar-accounting",
+        "finops-postgres-schema",
+        "finops-redis-keyspace",
+        "finops-siem-and-batch-outboxes",
+        "finops-spend-outbox",
+        "operations-postgresql-tuning",
+        "operations-upgrading",
+        "security-upstream-auth"
+      ]
+    },
+    {
+      "pkg": "internal/ui",
+      "layer": 1,
+      "files": 2,
+      "imports": [],
+      "doc_nodes": [
+        "protocols-operator-web-ui"
+      ]
+    },
+    {
+      "pkg": "internal/validation",
+      "layer": 1,
+      "files": 2,
+      "imports": [
+        "internal/domain"
+      ],
+      "doc_nodes": [
+        "platform-codebase-map",
+        "platform-request-lifecycle"
+      ]
+    },
+    {
+      "pkg": "pkg/gateway",
+      "layer": 3,
+      "files": 10,
+      "imports": [
+        "internal/a2a",
+        "internal/a2a/pb",
+        "internal/auth",
+        "internal/config",
+        "internal/domain",
+        "internal/guardrails",
+        "internal/logger",
+        "internal/router",
+        "internal/security/network",
+        "internal/server",
+        "internal/storage",
+        "migrations",
+        "pkg/gateway/client"
+      ],
+      "doc_nodes": [
+        "protocols-go-sdk-embedded"
+      ]
+    },
+    {
+      "pkg": "pkg/gateway/client",
+      "layer": 3,
+      "files": 6,
+      "imports": [],
+      "doc_nodes": [
+        "protocols-go-sdk-client"
+      ]
+    }
+  ]
+}

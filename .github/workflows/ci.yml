@@ -33,6 +33,7 @@ jobs:
       docker: ${{ steps.filter.outputs.docker }}
       deploy: ${{ steps.filter.outputs.deploy }}
       ci: ${{ steps.filter.outputs.ci }}
+      docs: ${{ steps.filter.outputs.docs }}
     steps:
       - name: Checkout code
         if: github.event_name == 'pull_request'
@@ -53,13 +54,14 @@ jobs:
           DOCKER=false
           DEPLOY=false
           CI=false
+          DOCS=false
 
           if [ "${GITHUB_EVENT_NAME}" != "pull_request" ]; then
             echo "Non-PR event (${GITHUB_EVENT_NAME}); enabling all CI checks."
-            GO=true; WEB=true; UI=true; DOCKER=true; DEPLOY=true; CI=true
+            GO=true; WEB=true; UI=true; DOCKER=true; DEPLOY=true; CI=true; DOCS=true
           elif [ -z "${BASE_SHA}" ] || ! git rev-parse --verify "${BASE_SHA}^{commit}" >/dev/null 2>&1; then
             echo "Base commit unavailable; failing safe by enabling all CI checks."
-            GO=true; WEB=true; UI=true; DOCKER=true; DEPLOY=true; CI=true
+            GO=true; WEB=true; UI=true; DOCKER=true; DEPLOY=true; CI=true; DOCS=true
           else
             CHANGED=$(git diff --name-only "${BASE_SHA}...HEAD")
             echo "Changed files:"
@@ -84,6 +86,9 @@ jobs:
               case "${file}" in
                 .github/workflows/*|.github/dependabot.yml|.github/codeql/*|.github/security-exceptions.yml|scripts/with-live-deps.sh|scripts/materialize-trivyignore.py|tests/release/*|tests/docker/*) CI=true ;;
               esac
+              case "${file}" in
+                docs/*|.agents/*|README.md|AGENTS.md|CLAUDE.md|CONTRIBUTING.md|SECURITY.md|web/AGENTS.md|migrations/AGENTS.md|migrations/README.md|pkg/gateway/AGENTS.md|tests/verification/README.md|tests/guardrails/README.md) DOCS=true ;;
+              esac
             done <<< "${CHANGED}"
           fi
 
@@ -94,13 +99,14 @@ jobs:
             echo "docker=${DOCKER}"
             echo "deploy=${DEPLOY}"
             echo "ci=${CI}"
+            echo "docs=${DOCS}"
           } >> "$GITHUB_OUTPUT"
-          echo "Detected changes: go=${GO} web=${WEB} ui=${UI} docker=${DOCKER} deploy=${DEPLOY} ci=${CI}"
+          echo "Detected changes: go=${GO} web=${WEB} ui=${UI} docker=${DOCKER} deploy=${DEPLOY} ci=${CI} docs=${DOCS}"
 
   lint-and-validate:
     name: Lint, Contracts & Pure-Go Build
     needs: [changes]
-    if: ${{ needs.changes.outputs.go == 'true' || needs.changes.outputs.ci == 'true' }}
+    if: ${{ needs.changes.outputs.go == 'true' || needs.changes.outputs.ci == 'true' || needs.changes.outputs.docs == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -140,11 +146,11 @@ jobs:
             exit 1
           fi
 
-      - name: Validate OpenAPI & MCP Contracts (specgen + mcpgen)
+      - name: Validate OpenAPI, MCP Contracts & Docs Knowledge Graph (specgen + mcpgen)
         run: |
           go generate ./internal/mcp/spec
           go generate ./internal/openapi
-          git diff --exit-code -- internal/openapi/ internal/mcp/spec/
+          git diff --exit-code -- internal/openapi/ internal/mcp/spec/ docs/graph.json docs/graph.md
 
       - name: Verify Pure-Go Build (CGO_ENABLED=0)
         env:

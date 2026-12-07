@@ -19,7 +19,7 @@ reversible baseline pair:
 If `schema_migrations` already contains pre-consolidation filenames (such as
 `0001_init_schema.up.sql`) without `0001_initial_schema.up.sql`, the migration
 runner fails fast with `storage.ErrLegacyPreConsolidationSchema`. See
-[`docs/UPGRADING.md`](../docs/UPGRADING.md) for the baseline cutover runbook.
+[`docs/nodes/operations/upgrading.md`](../docs/nodes/operations/upgrading.md) for the baseline cutover runbook.
 
 ## Numbering rules
 
@@ -54,4 +54,4 @@ runner fails fast with `storage.ErrLegacyPreConsolidationSchema`. See
 - Full forward/rollback lifecycle and legacy-guard checks against PostgreSQL:
   `make test-postgres` (auto-provisions Docker PostgreSQL 16 + Redis 8 via
   `scripts/with-live-deps.sh` if not already running, or reuses
-  `GATEWAY_POSTGRES_DSN`; see [`docs/TESTING.md`](../docs/TESTING.md)).
+  `GATEWAY_POSTGRES_DSN`; see [`docs/nodes/operations/testing-tiers.md`](../docs/nodes/operations/testing-tiers.md)).

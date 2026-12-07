@@ -32,7 +32,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **OpenAPI Contracts, Web UI Typegen, ADRs & Quality Ratchets**:
   - Re-scoped `gateway.codegen.yaml` to `models: true` (`-17,326` dead generated LOC), added `docs/openapi/scim.openapi.yaml`, live `chi.Walk` 11-group route parity (`route_parity_test.go`), expanded `kin-openapi` data-plane/control-plane schema tests, and A2A protobuf SHA-256 verification.
   - Added pinned `openapi-typescript` Web UI DTO generation (`web/src/types/openapi.gen.ts`), compile-time contract drift checks, and CI freshness + Vitest gates.
-  - Enforced full-repo Tier-A `golangci-lint` zero baseline (`.golangci.tier-a.yml` / `make lint-tier-a`), AST cyclomatic complexity budgets (`complexity_budget_test.go`), a `70.0%` handwritten statement coverage floor, `docs/adr/0001`–`0005`, and a `cmd/specgen`-verified Architecture Status Matrix in `docs/ARCHITECTURE.md`.
+  - Enforced full-repo Tier-A `golangci-lint` zero baseline (`.golangci.tier-a.yml` / `make lint-tier-a`), AST cyclomatic complexity budgets (`complexity_budget_test.go`), a `70.0%` handwritten statement coverage floor, `docs/adr/0001`–`0005`, and a `cmd/specgen`-verified Architecture Status Matrix in `docs/nodes/platform/architecture-status.md`.
+- **Atomic Knowledge Graph, `.agents/` Redesign & `cmd/specgen` Graph Gate**:
+  - Replaced monolithic root documentation with a token-budgeted Atomic Knowledge Graph (`docs/README.md`, 6 domain hubs in `docs/hubs/*.md`, and 42 atomic leaf nodes in `docs/nodes/<domain>/*.md` with strict YAML frontmatter), normalized legacy Go/config/test filenames, and redesigned `.agents/rules/` (8 scoped rules) and `.agents/skills/` (8 on-demand procedural skills including `goroute-navigate` + `query_graph.py`).
+  - Replaced `cmd/specgen/arch_docs.go` with `cmd/specgen/docs_graph.go` to enforce all 9 Knowledge Graph invariants (frontmatter schemas, byte/line budgets, acyclic `depends_on` DAG, 1:1 hub/leaf parity, `code_paths`/`tests`/`rules`/`skills` disk existence, zero broken relative markdown links, ADR references, and 55/55 live Go package DAG coverage), deterministically generating `docs/graph.json` and `docs/graph.md` with CI drift verification.
 
 ---
 

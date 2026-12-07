@@ -319,7 +319,7 @@ func checkLegacyPreConsolidationSchema(ctx context.Context, conn *pgxpool.Conn, 
 		return nil
 	}
 	return fmt.Errorf(
-		"%w: found %d unrecognized pre-consolidation row(s) in schema_migrations (first: %s) without %s; see docs/UPGRADING.md for baseline cutover instructions",
+		"%w: found %d unrecognized pre-consolidation row(s) in schema_migrations (first: %s) without %s; see docs/nodes/operations/upgrading.md for baseline cutover instructions",
 		ErrLegacyPreConsolidationSchema,
 		len(legacy),
 		legacy[0],

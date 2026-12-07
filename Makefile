@@ -72,7 +72,7 @@ deadcode:
 	fi
 
 specgen:
-	@echo "==> Regenerating gateway OpenAPI + MCP spec types and validating contracts..."
+	@echo "==> Regenerating gateway OpenAPI + MCP spec types, validating contracts, and updating docs knowledge graph..."
 	@go generate ./internal/mcp/spec
 	@go generate ./internal/openapi
 

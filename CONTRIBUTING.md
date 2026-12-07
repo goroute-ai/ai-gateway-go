@@ -14,7 +14,7 @@ We are committed to providing a welcoming, inclusive, and harassment-free enviro
 
 ## Architectural Invariants
 
-Before writing code, review [`CLAUDE.md`](./CLAUDE.md) for Claude Code workflow and shared [repository guidance in `AGENTS.md`](./AGENTS.md), which the Claude guide imports. Use the [`codebase map`](./docs/CODEBASE_MAP.md) to locate implementation and tests:
+Before writing code, review [`CLAUDE.md`](./CLAUDE.md) for Claude Code workflow and shared [repository guidance in `AGENTS.md`](./AGENTS.md), which the Claude guide imports. Use the [`codebase map`](./docs/nodes/platform/codebase-map.md) (or [`docs/README.md`](./docs/README.md)) to locate implementation and tests:
 
 1. **100% Pure Go, Zero CGO**: All adapters, protocol parsers, and utilities must compile with `CGO_ENABLED=0` across Linux, macOS, and Windows.
 2. **FinOps Integer Accounting**: All financial calculations use 64-bit integer micro-dollars (`$1.00 = 1,000,000 µ$`). Never use floating-point math for cost accumulation or pricing.
@@ -58,7 +58,7 @@ make ui-build
 # Build the gateway executable (with embedded UI)
 make build
 
-# Optional: strict live-stack Go & Browser UI E2E tests (auto-provisions Docker PostgreSQL 16 + Redis 8 via scripts/with-live-deps.sh, or reuses an active `make test-live-up` stack; see docs/TESTING.md)
+# Optional: strict live-stack Go & Browser UI E2E tests (auto-provisions Docker PostgreSQL 16 + Redis 8 via scripts/with-live-deps.sh, or reuses an active `make test-live-up` stack; see docs/nodes/operations/testing-tiers.md)
 make test-e2e-strict
 make test-ui-e2e
 
@@ -140,9 +140,9 @@ test -z "$(gofmt -l .)"
 # 2. Static analysis
 go vet ./...
 
-# 3. OpenAPI / Protobuf contract regeneration & parity check
+# 3. OpenAPI / MCP / Knowledge Graph regeneration & parity check
 make specgen
-git diff --exit-code -- internal/openapi/gateway.gen.go
+git diff --exit-code -- internal/openapi/ internal/mcp/spec/ docs/graph.json docs/graph.md
 
 # 4. Unit tests with race detector
 go test -race -count=1 ./internal/... ./pkg/... ./cmd/... ./tests/guardrails/...
@@ -157,7 +157,7 @@ gitleaks detect --source=. --config=.gitleaks.toml --no-git
 go build -o /dev/null ./cmd/gateway
 ```
 
-When changing storage, auth, caching, FinOps, or HTTP/UI routes, also verify live PostgreSQL + Redis Go and Playwright UI E2E tests (`make test-e2e-strict && make test-ui-e2e`, which auto-provision Docker PostgreSQL 16 + Redis 8 via `scripts/with-live-deps.sh`; see [`docs/TESTING.md`](./docs/TESTING.md)).
+When changing storage, auth, caching, FinOps, or HTTP/UI routes, also verify live PostgreSQL + Redis Go and Playwright UI E2E tests (`make test-e2e-strict && make test-ui-e2e`, which auto-provision Docker PostgreSQL 16 + Redis 8 via `scripts/with-live-deps.sh`; see [`docs/nodes/operations/testing-tiers.md`](./docs/nodes/operations/testing-tiers.md)).
 
 ---
 
