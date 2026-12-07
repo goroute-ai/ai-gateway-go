@@ -118,7 +118,7 @@ func TestPostgresSpendOutboxCapacityGaugeAndPoisonQuarantine(t *testing.T) {
 	if _, err := pool.Exec(ctx, `INSERT INTO spend_event_outbox (id, payload_json) VALUES ('live-corrupt', '"corrupt"')`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `UPDATE outbox_capacity_gauges SET pending_count = pending_count + 1 WHERE outbox_name = 'spend'`); err != nil {
+	if _, err := pool.Exec(ctx, `UPDATE outbox_capacity_gauges SET pending_count = pending_count + 1 WHERE outbox_name = 'spend' AND shard_id = 0`); err != nil {
 		t.Fatal(err)
 	}
 	claimed, err = first.ClaimSpendEvents(ctx, 10, time.Minute)
@@ -205,13 +205,227 @@ func TestPostgresSpendOutboxCapacityGaugeAndPoisonQuarantine(t *testing.T) {
 	}
 }
 
+func TestPostgresSpendOutboxMultiShardConcurrencyAndReconcile(t *testing.T) {
+	ctx := t.Context()
+	pool, err := NewPostgresPool(ctx, livePostgresDSN())
+	if err != nil {
+		if os.Getenv("GATEWAY_REQUIRE_LIVE_DEPS") == "1" {
+			t.Fatalf("PostgreSQL is required: %v", err)
+		}
+		t.Skipf("skipping live PostgreSQL multi-shard outbox test: %v", err)
+	}
+	defer pool.Close()
+	if _, err := pool.Exec(ctx, `DROP SCHEMA public CASCADE; CREATE SCHEMA public;`); err != nil {
+		t.Fatal(err)
+	}
+	if err := RunMigrationsDir(ctx, pool, filepath.Join("..", "..", "migrations")); err != nil {
+		t.Fatal(err)
+	}
+	first, err := NewPostgresRepository(ctx, pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := NewPostgresRepository(ctx, pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("ConcurrentSpendEnqueueQuarantineAndDelivery", func(t *testing.T) {
+		verifyMultiShardSpendLifecycle(t, ctx, pool, first, second)
+	})
+	t.Run("ReconcileSpendShardDrift", func(t *testing.T) {
+		verifySpendShardReconciliation(t, ctx, pool, first)
+	})
+	t.Run("MultiShardAuditSIEMDeliveryAndReconcile", func(t *testing.T) {
+		verifyMultiShardAuditSIEMLifecycle(t, ctx, pool, first)
+	})
+}
+
+func verifyMultiShardSpendLifecycle(t *testing.T, ctx context.Context, pool *pgxpool.Pool, first, second *PostgresRepository) {
+	t.Helper()
+	const limit = 64
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	var inserted atomic.Int64
+	for i := range limit {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			repo := first
+			if i%2 == 1 {
+				repo = second
+			}
+			ev := domain.SpendEvent{
+				ID:         fmt.Sprintf("multi-shard-%03d", i),
+				OrgID:      "org",
+				CostMicros: 1,
+			}
+			if err := repo.EnqueueSpendEventBounded(ctx, ev, limit); err != nil {
+				t.Errorf("concurrent multi-shard enqueue %d: %v", i, err)
+				return
+			}
+			inserted.Add(1)
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+	if inserted.Load() != limit {
+		t.Fatalf("inserted = %d, want %d", inserted.Load(), limit)
+	}
+	assertSpendGauge(t, ctx, pool, limit)
+
+	// Saturated sum across all 16 shards must reject additional bounded inserts.
+	if err := first.EnqueueSpendEventBounded(ctx, domain.SpendEvent{ID: "multi-shard-overflow", OrgID: "org", CostMicros: 1}, limit); !errors.Is(err, ErrSpendOutboxCapacity) {
+		t.Fatalf("overflow enqueue err = %v, want ErrSpendOutboxCapacity", err)
+	}
+
+	assertMultiShardSpread(t, ctx, pool, "spend", "spend_event_outbox", `id LIKE 'multi-shard-%'`)
+	assertPerShardGaugeMatchesOutbox(t, ctx, pool, "spend", "spend_event_outbox")
+
+	// Inject a corrupt poison row on a non-zero shard (shard 5) and verify
+	// claim + poison quarantine + delivery returns every single shard to zero.
+	if _, err := pool.Exec(ctx, `INSERT INTO spend_event_outbox (id, payload_json, gauge_shard) VALUES ('multi-shard-corrupt', '"corrupt"', 5)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE outbox_capacity_gauges SET pending_count = pending_count + 1 WHERE outbox_name = 'spend' AND shard_id = 5`); err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := first.ClaimSpendEvents(ctx, limit+10, time.Minute)
+	if err != nil || len(claimed) != limit {
+		t.Fatalf("claimed healthy = %d err=%v, want %d", len(claimed), err, limit)
+	}
+	ids := make([]string, 0, len(claimed))
+	for _, ev := range claimed {
+		ids = append(ids, ev.ID)
+	}
+	if err := first.MarkSpendEventsDelivered(ctx, ids); err != nil {
+		t.Fatal(err)
+	}
+	assertSpendGauge(t, ctx, pool, 0)
+	assertAllGaugeShardsZero(t, ctx, pool, "spend")
+}
+
+func verifySpendShardReconciliation(t *testing.T, ctx context.Context, pool *pgxpool.Pool, repo *PostgresRepository) {
+	t.Helper()
+	for i := range 3 {
+		if err := repo.EnqueueSpendEvent(ctx, domain.SpendEvent{
+			ID:         fmt.Sprintf("reconcile-spend-%d", i),
+			OrgID:      "org",
+			CostMicros: 1,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := pool.Exec(ctx, `UPDATE outbox_capacity_gauges SET pending_count = shard_id * 10 + 7 WHERE outbox_name = 'spend'`); err != nil {
+		t.Fatal(err)
+	}
+	reconciled, err := repo.ReconcileSpendOutboxCapacity(ctx)
+	if err != nil || reconciled != 3 {
+		t.Fatalf("reconciled spend count = %d err=%v, want 3", reconciled, err)
+	}
+	assertSpendGauge(t, ctx, pool, 3)
+	assertPerShardGaugeMatchesOutbox(t, ctx, pool, "spend", "spend_event_outbox")
+}
+
+func verifyMultiShardAuditSIEMLifecycle(t *testing.T, ctx context.Context, pool *pgxpool.Pool, repo *PostgresRepository) {
+	t.Helper()
+	for i := range 24 {
+		if err := repo.EnqueueAuditSIEMOutboxEvent(ctx, &domain.AuditLog{
+			ID:     fmt.Sprintf("siem-multi-%02d", i),
+			Action: "key.created",
+		}, 64); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertMultiShardSpread(t, ctx, pool, "audit_siem", "audit_siem_outbox", "TRUE")
+	if _, err := pool.Exec(ctx, `UPDATE outbox_capacity_gauges SET pending_count = 77 WHERE outbox_name = 'audit_siem'`); err != nil {
+		t.Fatal(err)
+	}
+	siemTotal, err := repo.ReconcileAuditSIEMOutboxCapacity(ctx)
+	if err != nil || siemTotal != 24 {
+		t.Fatalf("reconcile SIEM count=%d err=%v, want 24", siemTotal, err)
+	}
+	assertPerShardGaugeMatchesOutbox(t, ctx, pool, "audit_siem", "audit_siem_outbox")
+	siemClaimed, err := repo.ClaimAuditSIEMOutboxBatch(ctx, "owner-multi", 32, time.Minute)
+	if err != nil || len(siemClaimed) != 24 {
+		t.Fatalf("claim SIEM = %d err=%v, want 24", len(siemClaimed), err)
+	}
+	siemIDs := make([]string, 0, len(siemClaimed))
+	for _, ev := range siemClaimed {
+		siemIDs = append(siemIDs, ev.ID)
+	}
+	if err := repo.MarkAuditSIEMOutboxDelivered(ctx, "owner-multi", siemIDs); err != nil {
+		t.Fatal(err)
+	}
+	pending, dead, err := repo.GetAuditSIEMOutboxDepths(ctx)
+	if err != nil || pending != 0 || dead != 0 {
+		t.Fatalf("after SIEM delivery pending=%d dead=%d err=%v, want 0/0", pending, dead, err)
+	}
+	assertAllGaugeShardsZero(t, ctx, pool, "audit_siem")
+}
+
+func assertMultiShardSpread(t *testing.T, ctx context.Context, pool *pgxpool.Pool, outboxName, tableName, predicate string) {
+	t.Helper()
+	var distinctRowShards, activeGaugeShards int
+	rowQuery := fmt.Sprintf(`SELECT COUNT(DISTINCT gauge_shard) FROM %s WHERE %s`, tableName, predicate)
+	if err := pool.QueryRow(ctx, rowQuery).Scan(&distinctRowShards); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM outbox_capacity_gauges WHERE outbox_name = $1 AND pending_count > 0`, outboxName).Scan(&activeGaugeShards); err != nil {
+		t.Fatal(err)
+	}
+	if distinctRowShards <= 1 || activeGaugeShards <= 1 {
+		t.Fatalf("expected multi-shard distribution for %s, got rowShards=%d gaugeShards=%d", outboxName, distinctRowShards, activeGaugeShards)
+	}
+}
+
+func assertAllGaugeShardsZero(t *testing.T, ctx context.Context, pool *pgxpool.Pool, outboxName string) {
+	t.Helper()
+	var nonZeroShards int
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM outbox_capacity_gauges WHERE outbox_name = $1 AND pending_count <> 0`, outboxName).Scan(&nonZeroShards); err != nil {
+		t.Fatal(err)
+	}
+	if nonZeroShards != 0 {
+		t.Fatalf("expected all 16 %s gauge shards at 0, got %d non-zero shards", outboxName, nonZeroShards)
+	}
+}
+
 func assertSpendGauge(t *testing.T, ctx context.Context, pool *pgxpool.Pool, want int64) {
 	t.Helper()
 	var got int64
-	if err := pool.QueryRow(ctx, `SELECT pending_count FROM outbox_capacity_gauges WHERE outbox_name = 'spend'`).Scan(&got); err != nil {
+	if err := pool.QueryRow(ctx, `SELECT COALESCE(SUM(pending_count), 0) FROM outbox_capacity_gauges WHERE outbox_name = 'spend'`).Scan(&got); err != nil {
 		t.Fatalf("read spend capacity gauge: %v", err)
 	}
 	if got != want {
 		t.Fatalf("spend capacity gauge = %d, want %d", got, want)
+	}
+}
+
+func assertPerShardGaugeMatchesOutbox(t *testing.T, ctx context.Context, pool *pgxpool.Pool, outboxName, tableName string) {
+	t.Helper()
+	query := fmt.Sprintf(`
+		WITH expected AS (
+			SELECT s.shard_id::SMALLINT AS shard_id,
+			       COALESCE(c.cnt, 0) AS expected_cnt
+			FROM generate_series(0, 15) AS s(shard_id)
+			LEFT JOIN (
+				SELECT gauge_shard, COUNT(*)::BIGINT AS cnt
+				FROM %s
+				WHERE status IN ('pending', 'processing')
+				GROUP BY gauge_shard
+			) c ON c.gauge_shard = s.shard_id
+		)
+		SELECT COUNT(*)
+		FROM expected e
+		LEFT JOIN outbox_capacity_gauges g
+		  ON g.outbox_name = $1 AND g.shard_id = e.shard_id
+		WHERE COALESCE(g.pending_count, -1) <> e.expected_cnt`, tableName)
+	var mismatches int
+	if err := pool.QueryRow(ctx, query, outboxName).Scan(&mismatches); err != nil {
+		t.Fatalf("verify per-shard gauge parity for %s: %v", outboxName, err)
+	}
+	if mismatches != 0 {
+		t.Fatalf("found %d mismatched gauge shards for %s", mismatches, outboxName)
 	}
 }

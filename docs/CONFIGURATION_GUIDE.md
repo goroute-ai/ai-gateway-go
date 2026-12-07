@@ -916,3 +916,49 @@ Scheduled key rotation requires either an in-process Go SDK `KeySecretSink`, `au
 For zero-downtime master KEK rotation (`POST /admin/v1/security/rotate-kek`), `RotateKEKsTransactionally` atomically re-wraps all provider credentials, MCP servers, A2A agents, guardrail definitions, and `virtual_keys.staged_key_dek` rows before promoting the new KEK locally. During rolling multi-pod restarts, keep the retired key in `auth.previous_master_encryption_keys` (or `GATEWAY_PREVIOUS_MASTER_ENCRYPTION_KEYS`) until all replicas have rolled onto the new primary KEK.
 
 For RDS IAM, enable `storage.rds_iam.enabled`, set the region, and use the actual RDS endpoint and database user in a PostgreSQL DSN with `sslmode=verify-full`. Both startup and migration-only mode refresh IAM tokens on new connections. Use explicit credentials or configure the role and web identity token file. Set `auth.allow_ambient_cloud_iam` to opt in to RDS ambient credential resolution. Gateway replicas sharing a Redis upstream cache must use the same master encryption key.
+
+### PostgreSQL High-Throughput Tuning
+
+Under sustained multi-replica inference traffic, GoRoute writes every billable spend event and SIEM audit record to transactional outbox tables (`spend_event_outbox`, `audit_siem_outbox`) and tracks cluster-wide admission capacity across 16 sharded rows per outbox in `outbox_capacity_gauges` (migration `0058`). Tuning PostgreSQL 16+ WAL, checkpoint, and per-table autovacuum parameters keeps p95 write latency flat during traffic spikes:
+
+```ini
+# postgresql.conf — WAL and checkpoint sizing for bursty outbox writes
+wal_compression = lz4          # Reduces full-page-write WAL volume and disk I/O with minimal CPU overhead
+checkpoint_timeout = 15min     # Spreads dirty-buffer flushes to avoid periodic write stalls
+max_wal_size = 4GB             # Prevents premature forced checkpoints under burst traffic (increase to 8GB–16GB on busy clusters)
+checkpoint_completion_target = 0.9
+```
+
+Because `spend_event_outbox` and `audit_siem_outbox` experience rapid `INSERT` → `UPDATE` (`processing` → `delivered`) → `DELETE` churn, configure aggressive per-table `autovacuum` so dead tuples and partial indexes (`idx_spend_event_outbox_pending`, `idx_audit_siem_outbox_claimable`) stay compact:
+
+```sql
+ALTER TABLE spend_event_outbox SET (
+    autovacuum_vacuum_scale_factor = 0.01,
+    autovacuum_vacuum_threshold = 500,
+    autovacuum_analyze_scale_factor = 0.01,
+    autovacuum_vacuum_cost_delay = 2
+);
+
+ALTER TABLE audit_siem_outbox SET (
+    autovacuum_vacuum_scale_factor = 0.01,
+    autovacuum_vacuum_threshold = 500,
+    autovacuum_analyze_scale_factor = 0.01,
+    autovacuum_vacuum_cost_delay = 2
+);
+
+-- Keep the 32-row sharded gauge table HOT-update friendly and bloat-free.
+ALTER TABLE outbox_capacity_gauges SET (
+    fillfactor = 50,
+    autovacuum_vacuum_scale_factor = 0.0,
+    autovacuum_vacuum_threshold = 200,
+    autovacuum_vacuum_cost_delay = 2
+);
+```
+
+#### `synchronous_commit` Trade-Offs
+
+| Setting | Latency Impact | Durability & FinOps Semantics | Recommendation |
+| :--- | :--- | :--- | :--- |
+| `on` (default) | Waits for local WAL flush (and synchronous standby flush if configured) on every commit. | **Strict zero-loss durability**: once a gateway response returns `200 OK`, its `spend_event_outbox` and `audit_logs` rows survive a PostgreSQL crash or failover. | **Recommended default** for regulated, billing-authoritative, and hard-budget production deployments. |
+| `local` | Flushes WAL to local primary disk without waiting for synchronous standbys. | Survives primary process crash; most recent committed rows may be lost on ungraceful primary hardware failover. | Acceptable when low cross-AZ latency is prioritized over synchronous replica RPO=0. |
+| `off` | Returns immediately after writing WAL to memory buffers (flushed asynchronously every `wal_writer_delay`, typically `200ms`). | **Non-zero RPO window** (up to `3 * wal_writer_delay`, ~600ms of committed spend/audit events can be lost on an ungraceful database crash; database remains consistent). | Use **only** when latency budgets require asynchronous WAL flush and operators explicitly accept losing up to ~600ms of tail spend/audit records on hard DB crash. |

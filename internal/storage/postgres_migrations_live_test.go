@@ -539,6 +539,9 @@ func TestPostgres_MigrationLifecycle_0001_to_0042(t *testing.T) {
 		{"operator_sessions", "encrypted_id_token"},
 		{"operator_sessions", "encrypted_id_token_dek"},
 		{"mcp_servers", "allowed_client_headers"},
+		{"outbox_capacity_gauges", "shard_id"},
+		{"spend_event_outbox", "gauge_shard"},
+		{"audit_siem_outbox", "gauge_shard"},
 	}
 	for _, tc := range expectedCols {
 		var exists bool
@@ -547,7 +550,7 @@ func TestPostgres_MigrationLifecycle_0001_to_0042(t *testing.T) {
 				SELECT 1 FROM information_schema.columns
 				WHERE table_schema = 'public' AND table_name = $1 AND column_name = $2
 			)`, tc.table, tc.col).Scan(&exists); err != nil || !exists {
-			t.Fatalf("expected column %s.%s after 0001..0057 (exists=%v, err=%v)", tc.table, tc.col, exists, err)
+			t.Fatalf("expected column %s.%s after 0001..0058 (exists=%v, err=%v)", tc.table, tc.col, exists, err)
 		}
 	}
 
@@ -557,11 +560,11 @@ func TestPostgres_MigrationLifecycle_0001_to_0042(t *testing.T) {
 			SELECT EXISTS (
 				SELECT 1 FROM pg_indexes WHERE schemaname = 'public' AND indexname = $1
 			)`, idx).Scan(&exists); err != nil || !exists {
-			t.Fatalf("expected index %s after 0001..0057 (exists=%v, err=%v)", idx, exists, err)
+			t.Fatalf("expected index %s after 0001..0058 (exists=%v, err=%v)", idx, exists, err)
 		}
 	}
 
-	// Exercise reverse down migrations from latest (0052) down through 0022.
+	// Exercise reverse down migrations from latest (0058) down through 0022.
 	entries, err := os.ReadDir(migrationsDir)
 	if err != nil {
 		t.Fatalf("read migrations dir: %v", err)
@@ -574,8 +577,8 @@ func TestPostgres_MigrationLifecycle_0001_to_0042(t *testing.T) {
 		}
 	}
 	sort.Sort(sort.Reverse(sort.StringSlice(waveDowns)))
-	if len(waveDowns) != 36 {
-		t.Fatalf("expected 36 down migrations for 0022..0057, got %d: %v", len(waveDowns), waveDowns)
+	if len(waveDowns) != 37 {
+		t.Fatalf("expected 37 down migrations for 0022..0058, got %d: %v", len(waveDowns), waveDowns)
 	}
 	for _, tbl := range []string{"auth_invalidation_events", "auth_invalidation_cursors", "stream_accounting_sessions", "quota_recovery_operations"} {
 		var exists bool
@@ -640,9 +643,9 @@ func TestPostgres_MigrationLifecycle_0001_to_0042(t *testing.T) {
 		}
 	}
 
-	// Reapply 0022..0057 cleanly and verify idempotency.
+	// Reapply 0022..0058 cleanly and verify idempotency.
 	if err := RunMigrationsDir(ctx, pool, migrationsDir); err != nil {
-		t.Fatalf("RunMigrationsDir reapply 0022..0057 failed: %v", err)
+		t.Fatalf("RunMigrationsDir reapply 0022..0058 failed: %v", err)
 	}
 	if err := RunMigrationsDir(ctx, pool, migrationsDir); err != nil {
 		t.Fatalf("RunMigrationsDir second idempotent reapply failed: %v", err)
