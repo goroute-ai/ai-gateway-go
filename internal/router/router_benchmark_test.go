@@ -300,7 +300,12 @@ func TestRouter_HotPathLatencyBudget(t *testing.T) {
 	}
 
 	const iterations = 5_000
-	const maxFastPathNsPerOp = 50_000 // 50 µs budget
+	var maxFastPathNsPerOp int64 = 50_000 // 50 µs budget in normal uninstrumented runs
+	if testing.CoverMode() != "" {
+		// Race + cross-package coverage instrumentation (-race -coverpkg=...) adds substantial
+		// per-statement overhead on shared CI runners while 0 allocs/op remains strictly enforced below.
+		maxFastPathNsPerOp = 250_000
+	}
 	start := time.Now()
 	for range iterations {
 		decision, err := ir.ResolveGroup(ctx, orgID, req)
@@ -316,9 +321,9 @@ func TestRouter_HotPathLatencyBudget(t *testing.T) {
 		benchDepSink = lb.Select(decision.ModelGroup.RoutingStrategy, tiers[0])
 	}
 	nsPerOp := time.Since(start).Nanoseconds() / iterations
-	t.Logf("ResolveGroupAndSelect_FastPath: %d ns/op (%d iterations)", nsPerOp, iterations)
+	t.Logf("ResolveGroupAndSelect_FastPath: %d ns/op (%d iterations, budget=%d ns/op, coverMode=%q)", nsPerOp, iterations, maxFastPathNsPerOp, testing.CoverMode())
 	if nsPerOp >= maxFastPathNsPerOp {
-		t.Fatalf("hot-path latency %d ns/op exceeded 50µs budget (%d ns/op)", nsPerOp, maxFastPathNsPerOp)
+		t.Fatalf("hot-path latency %d ns/op exceeded budget (%d ns/op)", nsPerOp, maxFastPathNsPerOp)
 	}
 
 	stage2Allocs := testing.AllocsPerRun(500, func() {

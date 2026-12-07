@@ -500,6 +500,21 @@ func (s *Service) buildQuotaSettlementHandle(
 	return QuotaSettlementHandle{reconcile: reconcile, cancel: cancel}
 }
 
+func sanitizeReconciledTokenUsage(actualInput, actualOutput int) (domain.TokenUsage, bool) {
+	var expectedTotal int
+	if actualInput >= 0 && actualOutput >= 0 {
+		sum := int64(actualInput) + int64(actualOutput)
+		if sum <= domain.MaxSafeTokenCount {
+			expectedTotal = int(sum)
+		}
+	}
+	return domain.SanitizeTokenUsage(&domain.TokenUsage{
+		PromptTokens:     actualInput,
+		CompletionTokens: actualOutput,
+		TotalTokens:      expectedTotal,
+	})
+}
+
 func (s *Service) reconcileQuotaUsage(
 	ctx context.Context,
 	prep preparedQuotaReserve,
@@ -508,10 +523,7 @@ func (s *Service) reconcileQuotaUsage(
 	actualInput, actualOutput int,
 	overrideCostMicros int64,
 ) {
-	usage, anomaly := domain.SanitizeTokenUsage(&domain.TokenUsage{
-		PromptTokens:     actualInput,
-		CompletionTokens: actualOutput,
-	})
+	usage, anomaly := sanitizeReconciledTokenUsage(actualInput, actualOutput)
 	if anomaly {
 		logger.WarnContext(ctx, "sanitized anomalous upstream token usage before quota reconciliation",
 			"component", "finops",

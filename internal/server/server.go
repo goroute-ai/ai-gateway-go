@@ -987,28 +987,7 @@ func buildAuthSubsystem(cfg *config.Config, repo storage.Repository, caps storag
 	ssoStateStore := auth.NewSSOStateStore(redisFabric)
 	cliLoginStore := auth.NewCLILoginStore(redisFabric, v)
 
-	var introspector *auth.OAuthIntrospector
-	if strings.TrimSpace(cfg.Auth.Introspection.TokenInfoEndpoint) != "" ||
-		strings.TrimSpace(cfg.Auth.Introspection.DiscoveryURL) != "" ||
-		strings.TrimSpace(cfg.Auth.Introspection.Issuer) != "" {
-		introspector = auth.NewOAuthIntrospector(auth.IntrospectionConfig{
-			TokenInfoEndpoint: cfg.Auth.Introspection.TokenInfoEndpoint,
-			Issuer:            cfg.Auth.Introspection.Issuer,
-			Audience:          cfg.Auth.Introspection.Audience,
-			DiscoveryURL:      cfg.Auth.Introspection.DiscoveryURL,
-			ClientID:          config.ResolveEnvValue(cfg.Auth.Introspection.ClientID),
-			ClientSecret:      config.ResolveEnvValue(cfg.Auth.Introspection.ClientSecret),
-			Mode:              cfg.Auth.Introspection.Mode,
-			UserIDField:       cfg.Auth.Introspection.UserIDField,
-			EmailField:        cfg.Auth.Introspection.EmailField,
-			RoleField:         cfg.Auth.Introspection.RoleField,
-			OrgIDField:        cfg.Auth.Introspection.OrgIDField,
-			TeamIDField:       cfg.Auth.Introspection.TeamIDField,
-			CacheTTL:          cfg.Auth.Introspection.CacheTTL,
-			NetworkPolicy:     netPolicy,
-			Redis:             redisFabric,
-		})
-	}
+	introspector := buildOAuthIntrospector(cfg.Auth.Introspection, redisFabric, netPolicy)
 
 	authResolver := auth.NewAuthResolver(auth.ResolverConfig{
 		Service:                                authSvc,
@@ -1030,25 +1009,10 @@ func buildAuthSubsystem(cfg *config.Config, repo storage.Repository, caps storag
 	})
 	authSvc.SetDataPlaneResolver(authResolver)
 
-	delivery, err := newKeyRotationDelivery(cfg.Auth, netPolicy)
+	keyRotation, keyExpiryAlerts, err := buildKeyRotationManagers(cfg.Auth, authSvc, repo, redisFabric, netPolicy)
 	if err != nil {
 		return nil, err
 	}
-	secretSink, err := newKeyRotationSecretSink(cfg.Auth, netPolicy)
-	if err != nil {
-		return nil, err
-	}
-	keyRotation := rotation.NewKeyRotationManager(authSvc, repo, redisFabric, rotation.KeyRotationConfig{
-		Deliver:       delivery,
-		SecretSink:    secretSink,
-		PollInterval:  cfg.Auth.KeyRotationPollInterval,
-		GracePeriod:   cfg.Auth.KeyRotationGracePeriod,
-		NetworkPolicy: netPolicy,
-	})
-	keyExpiryAlerts := rotation.NewKeyExpiryAlertManager(repo, redisFabric, rotation.KeyExpiryAlertConfig{
-		PollInterval:  cfg.Auth.KeyExpiryAlertPollInterval,
-		NetworkPolicy: netPolicy,
-	})
 
 	return &serverAuthDeps{
 		vault:           v,
@@ -1062,6 +1026,64 @@ func buildAuthSubsystem(cfg *config.Config, repo storage.Repository, caps storag
 		keyRotation:     keyRotation,
 		keyExpiryAlerts: keyExpiryAlerts,
 	}, nil
+}
+
+func buildOAuthIntrospector(
+	cfg config.IntrospectionConfig,
+	redisFabric *storage.RedisFabric,
+	netPolicy *network.Policy,
+) *auth.OAuthIntrospector {
+	if strings.TrimSpace(cfg.TokenInfoEndpoint) == "" &&
+		strings.TrimSpace(cfg.DiscoveryURL) == "" &&
+		strings.TrimSpace(cfg.Issuer) == "" {
+		return nil
+	}
+	return auth.NewOAuthIntrospector(auth.IntrospectionConfig{
+		TokenInfoEndpoint: cfg.TokenInfoEndpoint,
+		Issuer:            cfg.Issuer,
+		Audience:          cfg.Audience,
+		DiscoveryURL:      cfg.DiscoveryURL,
+		ClientID:          config.ResolveEnvValue(cfg.ClientID),
+		ClientSecret:      config.ResolveEnvValue(cfg.ClientSecret),
+		Mode:              cfg.Mode,
+		UserIDField:       cfg.UserIDField,
+		EmailField:        cfg.EmailField,
+		RoleField:         cfg.RoleField,
+		OrgIDField:        cfg.OrgIDField,
+		TeamIDField:       cfg.TeamIDField,
+		CacheTTL:          cfg.CacheTTL,
+		NetworkPolicy:     netPolicy,
+		Redis:             redisFabric,
+	})
+}
+
+func buildKeyRotationManagers(
+	cfg config.AuthConfig,
+	authSvc *auth.Service,
+	repo storage.Repository,
+	redisFabric *storage.RedisFabric,
+	netPolicy *network.Policy,
+) (*rotation.KeyRotationManager, *rotation.KeyExpiryAlertManager, error) {
+	delivery, err := newKeyRotationDelivery(cfg, netPolicy)
+	if err != nil {
+		return nil, nil, err
+	}
+	secretSink, err := newKeyRotationSecretSink(cfg, netPolicy)
+	if err != nil {
+		return nil, nil, err
+	}
+	keyRotation := rotation.NewKeyRotationManager(authSvc, repo, redisFabric, rotation.KeyRotationConfig{
+		Deliver:       delivery,
+		SecretSink:    secretSink,
+		PollInterval:  cfg.KeyRotationPollInterval,
+		GracePeriod:   cfg.KeyRotationGracePeriod,
+		NetworkPolicy: netPolicy,
+	})
+	keyExpiryAlerts := rotation.NewKeyExpiryAlertManager(repo, redisFabric, rotation.KeyExpiryAlertConfig{
+		PollInterval:  cfg.KeyExpiryAlertPollInterval,
+		NetworkPolicy: netPolicy,
+	})
+	return keyRotation, keyExpiryAlerts, nil
 }
 
 func buildRateLimiter(
