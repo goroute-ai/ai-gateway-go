@@ -2281,7 +2281,8 @@ func (rm *ReliabilityManager) recordFailureWithDuration(ctx context.Context, dep
 					logger.ErrorContext(ctx, "Circuit breaker tripped to OPEN",
 						slog.String("component", "circuit_breaker"),
 						slog.String("deployment_id", depID),
-						slog.Duration("cooldown", cooldownDur),
+						slog.Int64("cooldown_ms", cooldownDur.Milliseconds()),
+						slog.String("cooldown", cooldownDur.String()),
 					)
 					return true
 				}
@@ -2359,7 +2360,8 @@ func (rm *ReliabilityManager) tripCooldownDuration(ctx context.Context, depID st
 	logger.ErrorContext(ctx, "Circuit breaker tripped to OPEN",
 		slog.String("component", "circuit_breaker"),
 		slog.String("deployment_id", depID),
-		slog.Duration("cooldown", dur),
+		slog.Int64("cooldown_ms", dur.Milliseconds()),
+		slog.String("cooldown", dur.String()),
 	)
 }
 

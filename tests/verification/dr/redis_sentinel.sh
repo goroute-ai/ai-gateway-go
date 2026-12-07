@@ -105,6 +105,10 @@ if [[ "$code2" != "200" ]]; then
   dlog "FAIL: post-failover /v1/models returned $code2 (want 200)"
   exit 1
 fi
-# Verify direct PING + SET/GET on promoted master via Sentinel-discovered host.
-role="$(compose exec -T "$after_master" redis-cli -a sentinel-dr-pass-2026 role 2>/dev/null | head -n 1 | tr -d '\r' || true)"
+# Verify promoted master reports role=master via Sentinel-discovered host.
+role="$(compose exec -T sentinel-1 redis-cli -h "$after_master" -p 6379 -a sentinel-dr-pass-2026 role 2>/dev/null | head -n 1 | tr -d '\r' || true)"
+if [[ "$role" != "master" ]]; then
+  dlog "FAIL: expected promoted host $after_master to report role=master, got '${role:-empty}'"
+  exit 1
+fi
 dlog "PASS: Sentinel failover succeeded ($before_master -> $after_master [role=$role], promotion=${promo_s}, gateway ready=${total_s}, /v1/models=200)"

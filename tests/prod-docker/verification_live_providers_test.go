@@ -4,6 +4,7 @@ package proddocker_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -15,6 +16,8 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -97,19 +100,20 @@ func newDirectHTTPClient() *http.Client {
 	return &http.Client{Timeout: 25 * time.Second}
 }
 
-func directJSON(t *testing.T, client *http.Client, method, url string, headers map[string]string, body any) (int, []byte) {
-	t.Helper()
+func directJSON(client *http.Client, method, url string, headers map[string]string, body any) (int, []byte, error) {
 	var rdr io.Reader
 	if body != nil {
 		raw, err := json.Marshal(body)
 		if err != nil {
-			t.Fatalf("marshal direct request: %v", err)
+			return 0, nil, fmt.Errorf("marshal direct request: %w", err)
 		}
-		rdr = strings.NewReader(string(raw))
+		rdr = bytes.NewReader(raw)
 	}
-	req, err := http.NewRequest(method, url, rdr)
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, method, url, rdr)
 	if err != nil {
-		t.Fatalf("new direct request: %v", err)
+		return 0, nil, fmt.Errorf("new direct request: %w", err)
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -119,58 +123,166 @@ func directJSON(t *testing.T, client *http.Client, method, url string, headers m
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		t.Fatalf("direct %s %s: %v", method, url, err)
+		return 0, nil, fmt.Errorf("direct %s %s: %w", method, url, err)
 	}
-	defer resp.Body.Close()
-	data, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
-	return resp.StatusCode, data
+	defer func() {
+		_ = resp.Body.Close()
+	}()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	if err != nil {
+		return resp.StatusCode, nil, fmt.Errorf("read direct response %s %s: %w", method, url, err)
+	}
+	return resp.StatusCode, data, nil
 }
 
-func preflightProvider(t *testing.T, client *http.Client, p liveProviderSpec) (int, string) {
-	t.Helper()
+type providerPreflightResult struct {
+	configured bool
+	apiKey     string
+	status     int
+	body       string
+	err        error
+}
+
+func (r providerPreflightResult) ok() bool {
+	return r.configured && r.err == nil && r.status >= 200 && r.status < 300
+}
+
+func (r providerPreflightResult) failureSummary() string {
+	if r.err != nil {
+		return fmt.Sprintf("transport error: %v", r.err)
+	}
+	return fmt.Sprintf("status=%d body=%s", r.status, truncateForLog(r.body, 300))
+}
+
+type providerPreflightEntry struct {
+	once   sync.Once
+	result providerPreflightResult
+}
+
+type providerPreflightCache struct {
+	mu    sync.Mutex
+	entry map[string]*providerPreflightEntry
+	runFn func(liveProviderSpec) providerPreflightResult
+}
+
+func newProviderPreflightCache(runFn func(liveProviderSpec) providerPreflightResult) *providerPreflightCache {
+	return &providerPreflightCache{
+		entry: make(map[string]*providerPreflightEntry),
+		runFn: runFn,
+	}
+}
+
+func (c *providerPreflightCache) check(p liveProviderSpec) providerPreflightResult {
+	c.mu.Lock()
+	e, ok := c.entry[p.Name]
+	if !ok {
+		e = &providerPreflightEntry{}
+		c.entry[p.Name] = e
+	}
+	c.mu.Unlock()
+
+	e.once.Do(func() {
+		e.result = c.runFn(p)
+	})
+	return e.result
+}
+
+var sharedProviderPreflight = newProviderPreflightCache(func(p liveProviderSpec) providerPreflightResult {
+	return runProviderPreflight(newDirectHTTPClient(), p)
+})
+
+func runProviderPreflight(client *http.Client, p liveProviderSpec) providerPreflightResult {
 	key := firstEnv(p.EnvNames...)
 	if key == "" {
-		return 0, "credential not configured"
+		return providerPreflightResult{configured: false, body: "credential not configured"}
 	}
+	var (
+		status int
+		body   []byte
+		err    error
+	)
 	switch p.Provider {
 	case "openai":
-		status, body := directJSON(t, client, http.MethodPost, "https://api.openai.com/v1/chat/completions", map[string]string{"Authorization": "Bearer " + key}, map[string]any{
+		status, body, err = directJSON(client, http.MethodPost, "https://api.openai.com/v1/chat/completions", map[string]string{"Authorization": "Bearer " + key}, map[string]any{
 			"model": p.ModelName, "max_tokens": 1,
 			"messages": []map[string]any{{"role": "user", "content": "OK"}},
 		})
-		return status, string(body)
 	case "anthropic":
-		status, body := directJSON(t, client, http.MethodPost, "https://api.anthropic.com/v1/messages", map[string]string{
+		status, body, err = directJSON(client, http.MethodPost, "https://api.anthropic.com/v1/messages", map[string]string{
 			"x-api-key": key, "anthropic-version": "2023-06-01",
 		}, map[string]any{
 			"model": p.ModelName, "max_tokens": 1,
 			"messages": []map[string]any{{"role": "user", "content": "OK"}},
 		})
-		return status, string(body)
 	case "gemini":
-		status, body := directJSON(t, client, http.MethodPost,
+		status, body, err = directJSON(client, http.MethodPost,
 			"https://generativelanguage.googleapis.com/v1beta/models/"+p.ModelName+":generateContent",
 			map[string]string{"x-goog-api-key": key},
 			map[string]any{
 				"contents":         []map[string]any{{"parts": []map[string]any{{"text": "OK"}}}},
 				"generationConfig": map[string]any{"maxOutputTokens": 1},
 			})
-		return status, string(body)
 	case "groq":
-		status, body := directJSON(t, client, http.MethodPost, "https://api.groq.com/openai/v1/chat/completions", map[string]string{"Authorization": "Bearer " + key}, map[string]any{
+		status, body, err = directJSON(client, http.MethodPost, "https://api.groq.com/openai/v1/chat/completions", map[string]string{"Authorization": "Bearer " + key}, map[string]any{
 			"model": p.ModelName, "max_tokens": 1,
 			"messages": []map[string]any{{"role": "user", "content": "OK"}},
 		})
-		return status, string(body)
 	case "openrouter":
-		status, body := directJSON(t, client, http.MethodPost, "https://openrouter.ai/api/v1/chat/completions", map[string]string{"Authorization": "Bearer " + key}, map[string]any{
+		status, body, err = directJSON(client, http.MethodPost, "https://openrouter.ai/api/v1/chat/completions", map[string]string{"Authorization": "Bearer " + key}, map[string]any{
 			"model": p.ModelName, "max_tokens": 1,
 			"messages": []map[string]any{{"role": "user", "content": "OK"}},
 		})
-		return status, string(body)
 	default:
-		return 0, "unknown provider"
+		return providerPreflightResult{configured: true, apiKey: key, err: fmt.Errorf("unknown provider %q", p.Provider)}
 	}
+	return providerPreflightResult{
+		configured: true,
+		apiKey:     key,
+		status:     status,
+		body:       string(body),
+		err:        err,
+	}
+}
+
+func continueOnPreflightFail() bool {
+	return strings.TrimSpace(os.Getenv("VERIFY_CONTINUE_ON_PREFLIGHT_FAIL")) == "1"
+}
+
+func evaluateProviderPreflight(p liveProviderSpec, res providerPreflightResult, continueOnFail bool) (apiKey, skipReason, failReason string) {
+	if !res.configured {
+		return "", p.Name + " credential not configured", ""
+	}
+	if res.ok() {
+		return res.apiKey, "", ""
+	}
+	if continueOnFail {
+		return "", fmt.Sprintf("%s credential failed direct preflight (%s); skipping because VERIFY_CONTINUE_ON_PREFLIGHT_FAIL=1", p.Name, res.failureSummary()), ""
+	}
+	return "", "", fmt.Sprintf("%s credential failed direct preflight (%s); set VERIFY_CONTINUE_ON_PREFLIGHT_FAIL=1 to skip", p.Name, res.failureSummary())
+}
+
+func ensureProviderPreflightReady(t *testing.T, p liveProviderSpec) string {
+	t.Helper()
+	res := sharedProviderPreflight.check(p)
+	apiKey, skipReason, failReason := evaluateProviderPreflight(p, res, continueOnPreflightFail())
+	if skipReason != "" {
+		t.Skip(skipReason)
+	}
+	if failReason != "" {
+		t.Fatal(failReason)
+	}
+	return apiKey
+}
+
+func ensureProviderPreflightReadyByName(t *testing.T, name string) string {
+	t.Helper()
+	for _, p := range liveProviders() {
+		if p.Name == name || p.Provider == name {
+			return ensureProviderPreflightReady(t, p)
+		}
+	}
+	t.Fatalf("unknown live provider %q", name)
+	return ""
 }
 
 func createVerificationOrg(t *testing.T, client *http.Client, label string) string {
@@ -296,7 +408,6 @@ func setupLiveMatrixProvider(t *testing.T, client *http.Client, label, provider,
 
 // TestVerification_LiveProviderPreflight validates configured upstream provider credentials directly.
 func TestVerification_LiveProviderPreflight(t *testing.T) {
-	client := newDirectHTTPClient()
 	anyConfigured := false
 	for _, p := range liveProviders() {
 		if firstEnv(p.EnvNames...) != "" {
@@ -310,19 +421,19 @@ func TestVerification_LiveProviderPreflight(t *testing.T) {
 	for _, p := range liveProviders() {
 		p := p
 		t.Run(p.Name, func(t *testing.T) {
-			status, body := preflightProvider(t, client, p)
-			if status == 0 {
+			res := sharedProviderPreflight.check(p)
+			if !res.configured {
 				t.Skipf("%s credential not configured", p.Name)
 			}
-			if status < 200 || status >= 300 {
-				snippet := strings.TrimSpace(body)
-				if len(snippet) > 400 {
-					snippet = snippet[:400]
+			if !res.ok() {
+				if res.err != nil {
+					t.Errorf("%s preflight failed: %v", p.Name, res.err)
+					return
 				}
-				t.Errorf("%s preflight failed: status=%d body=%s", p.Name, status, snippet)
+				t.Errorf("%s preflight failed: status=%d body=%s", p.Name, res.status, truncateForLog(res.body, 400))
 				return
 			}
-			t.Logf("%s preflight OK (status=%d, model=%s)", p.Name, status, p.ModelName)
+			t.Logf("%s preflight OK (status=%d, model=%s)", p.Name, res.status, p.ModelName)
 		})
 	}
 }
@@ -331,24 +442,12 @@ func TestVerification_LiveProviderPreflight(t *testing.T) {
 // tool calls, and durable spend_logs settlement across configured live providers.
 func TestVerification_LiveProviderContract(t *testing.T) {
 	client := newProdTLSClient(t, false)
-	direct := newDirectHTTPClient()
 	anyDone := false
 	for _, p := range liveProviders() {
 		p := p
 		t.Run(p.Name, func(t *testing.T) {
-			status, body := preflightProvider(t, direct, p)
-			if status == 0 {
-				t.Skipf("%s credential not configured", p.Name)
-			}
-			if status < 200 || status >= 300 {
-				snippet := strings.TrimSpace(body)
-				if len(snippet) > 300 {
-					snippet = snippet[:300]
-				}
-				t.Skipf("%s credential failed direct preflight (status=%d body=%s)", p.Name, status, snippet)
-			}
+			apiKey := ensureProviderPreflightReady(t, p)
 			anyDone = true
-			apiKey := firstEnv(p.EnvNames...)
 			orgID := createVerificationOrg(t, client, p.Name)
 			enableVerificationSubscription(t, client, orgID, p.Provider)
 			alias := "verify-" + p.Name
@@ -439,7 +538,7 @@ func TestVerification_LiveProviderContract(t *testing.T) {
 			}
 		})
 	}
-	if !anyDone {
+	if !anyDone && !t.Failed() {
 		t.Skip("no live provider credentials passed preflight")
 	}
 }
@@ -480,10 +579,7 @@ func TestVerification_LiveProviderModalityMatrix(t *testing.T) {
 		for _, tc := range targets {
 			tc := tc
 			t.Run(tc.name, func(t *testing.T) {
-				apiKey := keys[tc.name]
-				if apiKey == "" {
-					t.Skipf("%s key not configured", tc.name)
-				}
+				apiKey := ensureProviderPreflightReadyByName(t, tc.provider)
 				orgID, alias, rawKey := setupLiveMatrixProvider(t, client, "so-"+tc.name, tc.provider, tc.globalID, tc.model, tc.inMicros, tc.outMicros, apiKey)
 				respFmt := map[string]any{"type": "json_object"}
 				if tc.useJSONSchema {
@@ -562,8 +658,9 @@ func TestVerification_LiveProviderModalityMatrix(t *testing.T) {
 
 	t.Run("ReasoningTokens", func(t *testing.T) {
 		// 1. Gemini 2.5 Flash reasoning_effort and thinking tokens.
-		if apiKey := keys["gemini"]; apiKey != "" {
+		if keys["gemini"] != "" {
 			t.Run("gemini", func(t *testing.T) {
+				apiKey := ensureProviderPreflightReadyByName(t, "gemini")
 				orgID, alias, rawKey := setupLiveMatrixProvider(t, client, "rsn-gemini", "gemini", "gemini/gemini-2.5-flash", "gemini-2.5-flash", 300000, 2500000, apiKey)
 				t0 := time.Now()
 				r, b := doReq(t, client, http.MethodPost, prodLBBase+"/v1/chat/completions", map[string]any{
@@ -583,8 +680,9 @@ func TestVerification_LiveProviderModalityMatrix(t *testing.T) {
 		}
 
 		// 2. Groq reasoning model (openai/gpt-oss-20b).
-		if apiKey := keys["groq"]; apiKey != "" {
+		if keys["groq"] != "" {
 			t.Run("groq", func(t *testing.T) {
+				apiKey := ensureProviderPreflightReadyByName(t, "groq")
 				orgID, alias, rawKey := setupLiveMatrixProvider(t, client, "rsn-groq", "groq", "groq/"+groqModel, groqModel, 100000, 300000, apiKey)
 				t0 := time.Now()
 				r, b := doReq(t, client, http.MethodPost, prodLBBase+"/v1/chat/completions", map[string]any{
@@ -604,8 +702,9 @@ func TestVerification_LiveProviderModalityMatrix(t *testing.T) {
 		}
 
 		// 3. OpenAI gpt-5-nano reasoning with conflicting temperature (verifies parameter suppression).
-		if apiKey := keys["openai"]; apiKey != "" {
+		if keys["openai"] != "" {
 			t.Run("openai_gpt5_nano_temp_suppression", func(t *testing.T) {
+				apiKey := ensureProviderPreflightReadyByName(t, "openai")
 				orgID, alias, rawKey := setupLiveMatrixProvider(t, client, "rsn-oai", "openai", "openai/gpt-5-nano", "gpt-5-nano", 50000, 400000, apiKey)
 				t0 := time.Now()
 				r, b := doReq(t, client, http.MethodPost, prodLBBase+"/v1/chat/completions", map[string]any{
@@ -627,8 +726,9 @@ func TestVerification_LiveProviderModalityMatrix(t *testing.T) {
 		}
 
 		// 4. Anthropic extended thinking via native /v1/messages.
-		if apiKey := keys["anthropic"]; apiKey != "" {
+		if keys["anthropic"] != "" {
 			t.Run("anthropic_thinking", func(t *testing.T) {
+				apiKey := ensureProviderPreflightReadyByName(t, "anthropic")
 				orgID, alias, rawKey := setupLiveMatrixProvider(t, client, "rsn-ant", "anthropic", "anthropic/claude-haiku-4-5-20251001", "claude-haiku-4-5-20251001", 800000, 4000000, apiKey)
 				t0 := time.Now()
 				r, b := doReq(t, client, http.MethodPost, prodLBBase+"/v1/messages", map[string]any{
@@ -665,10 +765,7 @@ func TestVerification_LiveProviderModalityMatrix(t *testing.T) {
 		for _, tc := range visionTargets {
 			tc := tc
 			t.Run(tc.name, func(t *testing.T) {
-				apiKey := keys[tc.provider]
-				if apiKey == "" {
-					t.Skipf("%s key not configured", tc.provider)
-				}
+				apiKey := ensureProviderPreflightReadyByName(t, tc.provider)
 				orgID, alias, rawKey := setupLiveMatrixProvider(t, client, "vis-"+tc.name, tc.provider, tc.globalID, tc.model, tc.inMicros, tc.outMicros, apiKey)
 				t0 := time.Now()
 				r, b := doReq(t, client, http.MethodPost, prodLBBase+"/v1/chat/completions", map[string]any{
@@ -715,10 +812,7 @@ func TestVerification_LiveProviderModalityMatrix(t *testing.T) {
 		for _, tc := range embTargets {
 			tc := tc
 			t.Run(tc.name, func(t *testing.T) {
-				apiKey := keys[tc.provider]
-				if apiKey == "" {
-					t.Skipf("%s key not configured", tc.provider)
-				}
+				apiKey := ensureProviderPreflightReadyByName(t, tc.provider)
 				orgID, alias, rawKey := setupLiveMatrixProvider(t, client, "emb-"+tc.name, tc.provider, tc.globalID, tc.model, tc.inMicros, 0, apiKey)
 				// Single and batch embeddings.
 				for _, tcIn := range []struct {
@@ -773,8 +867,9 @@ func TestVerification_LiveProviderModalityMatrix(t *testing.T) {
 
 	t.Run("NativeEndpoints", func(t *testing.T) {
 		// 1. OpenAI native /v1/responses (sync and stream) and /openai/v1/responses.
-		if apiKey := keys["openai"]; apiKey != "" {
+		if keys["openai"] != "" {
 			t.Run("openai_responses", func(t *testing.T) {
+				apiKey := ensureProviderPreflightReadyByName(t, "openai")
 				orgID, alias, rawKey := setupLiveMatrixProvider(t, client, "nat-oai", "openai", "openai/gpt-4o-mini", "gpt-4o-mini", 150000, 600000, apiKey)
 				for _, path := range []string{"/v1/responses", "/openai/v1/responses"} {
 					t0 := time.Now()
@@ -810,51 +905,51 @@ func TestVerification_LiveProviderModalityMatrix(t *testing.T) {
 		}
 
 		// 2. Anthropic native /v1/messages, /anthropic/v1/messages, and count_tokens.
-		if apiKey := keys["anthropic"]; apiKey != "" {
-			t.Run("anthropic_messages_and_count_tokens", func(t *testing.T) {
-				orgID, alias, rawKey := setupLiveMatrixProvider(t, client, "nat-ant", "anthropic", "anthropic/claude-haiku-4-5-20251001", "claude-haiku-4-5-20251001", 800000, 4000000, apiKey)
-				hdrs := map[string]string{"Authorization": "Bearer " + rawKey, "anthropic-version": "2023-06-01"}
-				for _, path := range []string{"/v1/messages", "/anthropic/v1/messages"} {
-					t0 := time.Now()
-					r, b := doReq(t, client, http.MethodPost, prodLBBase+path, map[string]any{
-						"model":      alias,
-						"max_tokens": 16,
-						"messages":   []map[string]any{{"role": "user", "content": "Reply with exactly OK"}},
-					}, hdrs)
-					if r.StatusCode != http.StatusOK {
-						t.Fatalf("[anthropic %s] failed: status=%d body=%s", path, r.StatusCode, truncateForLog(string(b), 400))
-					}
-					if !strings.Contains(string(b), `"content"`) || !strings.Contains(string(b), `"usage"`) {
-						t.Errorf("[anthropic %s] missing content/usage: %s", path, truncateForLog(string(b), 300))
-					}
-					t.Logf("[anthropic %s] OK (latency=%s, cost=%s)", path, time.Since(t0).Round(time.Millisecond), r.Header.Get("X-Gateway-Cost-Micros"))
+		t.Run("anthropic_messages_and_count_tokens", func(t *testing.T) {
+			apiKey := ensureProviderPreflightReadyByName(t, "anthropic")
+			orgID, alias, rawKey := setupLiveMatrixProvider(t, client, "nat-ant", "anthropic", "anthropic/claude-haiku-4-5-20251001", "claude-haiku-4-5-20251001", 800000, 4000000, apiKey)
+			hdrs := map[string]string{"Authorization": "Bearer " + rawKey, "anthropic-version": "2023-06-01"}
+			for _, path := range []string{"/v1/messages", "/anthropic/v1/messages"} {
+				t0 := time.Now()
+				r, b := doReq(t, client, http.MethodPost, prodLBBase+path, map[string]any{
+					"model":      alias,
+					"max_tokens": 16,
+					"messages":   []map[string]any{{"role": "user", "content": "Reply with exactly OK"}},
+				}, hdrs)
+				if r.StatusCode != http.StatusOK {
+					t.Fatalf("[anthropic %s] failed: status=%d body=%s", path, r.StatusCode, truncateForLog(string(b), 400))
 				}
-				for _, path := range []string{"/v1/messages/count_tokens", "/anthropic/v1/messages/count_tokens"} {
-					r, b := doReq(t, client, http.MethodPost, prodLBBase+path, map[string]any{
-						"model":    alias,
-						"messages": []map[string]any{{"role": "user", "content": "Count the tokens in this sentence."}},
-					}, hdrs)
-					if r.StatusCode != http.StatusOK {
-						t.Fatalf("[anthropic %s] failed: status=%d body=%s", path, r.StatusCode, truncateForLog(string(b), 400))
-					}
-					var ct struct {
-						InputTokens int `json:"input_tokens"`
-					}
-					if err := json.Unmarshal(b, &ct); err != nil || ct.InputTokens <= 0 {
-						t.Errorf("[anthropic %s] expected input_tokens > 0, got %s", path, string(b))
-					} else {
-						t.Logf("[anthropic %s] OK (input_tokens=%d)", path, ct.InputTokens)
-					}
+				if !strings.Contains(string(b), `"content"`) || !strings.Contains(string(b), `"usage"`) {
+					t.Errorf("[anthropic %s] missing content/usage: %s", path, truncateForLog(string(b), 300))
 				}
-				if got := waitForSpendSum(t, orgID, 1, 10*time.Second); got < 1 {
-					t.Errorf("[anthropic native] expected spend_logs > 0")
+				t.Logf("[anthropic %s] OK (latency=%s, cost=%s)", path, time.Since(t0).Round(time.Millisecond), r.Header.Get("X-Gateway-Cost-Micros"))
+			}
+			for _, path := range []string{"/v1/messages/count_tokens", "/anthropic/v1/messages/count_tokens"} {
+				r, b := doReq(t, client, http.MethodPost, prodLBBase+path, map[string]any{
+					"model":    alias,
+					"messages": []map[string]any{{"role": "user", "content": "Count the tokens in this sentence."}},
+				}, hdrs)
+				if r.StatusCode != http.StatusOK {
+					t.Fatalf("[anthropic %s] failed: status=%d body=%s", path, r.StatusCode, truncateForLog(string(b), 400))
 				}
-			})
-		}
+				var ct struct {
+					InputTokens int `json:"input_tokens"`
+				}
+				if err := json.Unmarshal(b, &ct); err != nil || ct.InputTokens <= 0 {
+					t.Errorf("[anthropic %s] expected input_tokens > 0, got %s", path, string(b))
+				} else {
+					t.Logf("[anthropic %s] OK (input_tokens=%d)", path, ct.InputTokens)
+				}
+			}
+			if got := waitForSpendSum(t, orgID, 1, 10*time.Second); got < 1 {
+				t.Errorf("[anthropic native] expected spend_logs > 0")
+			}
+		})
 
 		// 3. Gemini via /v1/responses and /v1/tokenize.
-		if apiKey := keys["gemini"]; apiKey != "" {
+		if keys["gemini"] != "" {
 			t.Run("gemini_responses_and_tokenize", func(t *testing.T) {
+				apiKey := ensureProviderPreflightReadyByName(t, "gemini")
 				orgID, alias, rawKey := setupLiveMatrixProvider(t, client, "nat-gem", "gemini", "gemini/gemini-2.5-flash", "gemini-2.5-flash", 300000, 2500000, apiKey)
 				t0 := time.Now()
 				r, b := doReq(t, client, http.MethodPost, prodLBBase+"/v1/responses", map[string]any{
@@ -879,6 +974,93 @@ func TestVerification_LiveProviderModalityMatrix(t *testing.T) {
 					t.Errorf("[gemini responses] expected spend_logs > 0")
 				}
 			})
+		}
+	})
+}
+
+func TestProviderPreflightCache(t *testing.T) {
+	t.Run("deduplicates_concurrent_preflight", func(t *testing.T) {
+		var calls atomic.Int32
+		cache := newProviderPreflightCache(func(p liveProviderSpec) providerPreflightResult {
+			calls.Add(1)
+			if p.Name == "openrouter" {
+				return providerPreflightResult{
+					configured: true,
+					apiKey:     "test-openrouter-placeholder",
+					status:     http.StatusPaymentRequired,
+					body:       `{"error":{"message":"insufficient credits"}}`,
+				}
+			}
+			return providerPreflightResult{
+				configured: true,
+				apiKey:     "test-" + p.Name + "-placeholder",
+				status:     http.StatusOK,
+				body:       `{"ok":true}`,
+			}
+		})
+
+		spec := liveProviderSpec{Name: "openrouter", Provider: "openrouter"}
+		const workers = 8
+		var wg sync.WaitGroup
+		results := make([]providerPreflightResult, workers)
+		for i := range workers {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				results[idx] = cache.check(spec)
+			}(i)
+		}
+		wg.Wait()
+
+		if got := calls.Load(); got != 1 {
+			t.Fatalf("preflight executed %d times for openrouter, want 1", got)
+		}
+		for i, res := range results {
+			if res.status != http.StatusPaymentRequired {
+				t.Fatalf("worker %d got status %d, want %d", i, res.status, http.StatusPaymentRequired)
+			}
+		}
+
+		okRes := cache.check(liveProviderSpec{Name: "openai", Provider: "openai"})
+		if okRes.status != http.StatusOK || calls.Load() != 2 {
+			t.Fatalf("second provider check status=%d calls=%d, want 200 and 2", okRes.status, calls.Load())
+		}
+	})
+
+	t.Run("evaluate_preflight_policy", func(t *testing.T) {
+		spec := liveProviderSpec{Name: "openrouter", Provider: "openrouter"}
+		failedRes := providerPreflightResult{
+			configured: true,
+			apiKey:     "test-openrouter-placeholder",
+			status:     http.StatusPaymentRequired,
+			body:       `{"error":{"message":"insufficient credits"}}`,
+		}
+		okRes := providerPreflightResult{
+			configured: true,
+			apiKey:     "test-openai-placeholder",
+			status:     http.StatusOK,
+			body:       `{"ok":true}`,
+		}
+
+		cases := []struct {
+			name           string
+			res            providerPreflightResult
+			continueOnFail bool
+			wantKey        string
+			wantSkip       bool
+			wantFail       bool
+		}{
+			{name: "failed_with_continue_skips", res: failedRes, continueOnFail: true, wantSkip: true},
+			{name: "failed_without_continue_fails", res: failedRes, continueOnFail: false, wantFail: true},
+			{name: "healthy_returns_key", res: okRes, continueOnFail: false, wantKey: "test-openai-placeholder"},
+			{name: "unconfigured_skips", res: providerPreflightResult{configured: false}, continueOnFail: false, wantSkip: true},
+		}
+		for _, tc := range cases {
+			apiKey, skipReason, failReason := evaluateProviderPreflight(spec, tc.res, tc.continueOnFail)
+			if apiKey != tc.wantKey || (skipReason != "") != tc.wantSkip || (failReason != "") != tc.wantFail {
+				t.Errorf("%s: got apiKey=%q skip=%q fail=%q, want key=%q skip=%v fail=%v",
+					tc.name, apiKey, skipReason, failReason, tc.wantKey, tc.wantSkip, tc.wantFail)
+			}
 		}
 	})
 }
