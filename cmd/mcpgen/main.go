@@ -1,5 +1,3 @@
-// Command mcpgen generates strongly typed Go protocol packages, capability metadata,
-// and embedded YAML Schema validators from vendored official MCP schemas under docs/specs/mcp/.
 package main
 
 import (

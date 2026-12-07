@@ -7,11 +7,11 @@ import { BTN_PRIMARY, BTN_ELEV } from '../components/common/Modal';
 import { ErrorAlert } from '../components/common/ErrorAlert';
 import type { MCPServer, MCPSpecInfo, MCPRuntimeSpecState } from '../types';
 import { Activity, Bot, Layers, Plus, RefreshCw, Search } from 'lucide-react';
-import { McpTab } from './agentic/McpTab';
-import { McpServerModals } from './agentic/McpServerModals';
-import { McpToolsetCredModals } from './agentic/McpToolsetCredModals';
-import { A2aTab } from './agentic/A2aTab';
-import { A2aModals } from './agentic/A2aModals';
+import { McpTab } from './agentic/MCPTab';
+import { McpServerModals } from './agentic/MCPServerModals';
+import { McpToolsetCredModals } from './agentic/MCPToolsetCredModals';
+import { A2aTab } from './agentic/A2ATab';
+import { A2aModals } from './agentic/A2AModals';
 
 export const AgenticView: React.FC = () => {
   const { adminKey, isUnlocked, sessionVersion, activeOrgId } = useAuth();

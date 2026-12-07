@@ -1,4 +1,3 @@
-// Package providers contains upstream LLM provider wire-format DTOs.
 package providers
 
 // OpenAIChatCompletionRequest matches CreateChatCompletionRequest in openai.openapi.yaml.
