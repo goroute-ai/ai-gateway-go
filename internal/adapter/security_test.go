@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/goroute-ai/ai-gateway-go/internal/adapter"
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/security/network"
 )
@@ -47,7 +46,7 @@ func TestFetchRemoteDataURI_SecurityControls(t *testing.T) {
 }
 
 func TestValidateAndResolveBaseURL(t *testing.T) {
-	pol, err := network.NewPolicy(config.OutboundSSRFConfig{
+	pol, err := network.NewPolicy(network.OutboundSSRFConfig{
 		AllowPrivateNetworks: false,
 		AllowInsecureHTTP:    false,
 	})
@@ -112,7 +111,7 @@ func TestFetchRemoteDataURIWithPolicy_Non443PortAndNonNilClientRedirect(t *testi
 	}
 
 	// Caller-supplied http.Client (without CheckRedirect) must still be hardened without mutating caller client.
-	loopbackAllowPublicRedirectPol, err := network.NewPolicy(config.OutboundSSRFConfig{
+	loopbackAllowPublicRedirectPol, err := network.NewPolicy(network.OutboundSSRFConfig{
 		AllowedSchemes: []string{"https"},
 		AllowedPrivateCIDRs: []string{
 			"10.0.0.0/8", // allow non-loopback CIDR so redirectSrv itself requires loopbackPol -> test port & redirect block cleanly
@@ -138,7 +137,7 @@ func TestFetchRemoteDataURIWithPolicy_Non443PortAndNonNilClientRedirect(t *testi
 	}))
 	defer metaRedirectSrv.Close()
 
-	loopbackPol, err := network.NewPolicy(config.OutboundSSRFConfig{
+	loopbackPol, err := network.NewPolicy(network.OutboundSSRFConfig{
 		AllowedPrivateCIDRs: []string{"127.0.0.1/32", "::1/128"},
 		AllowedSchemes:      []string{"https"},
 	})

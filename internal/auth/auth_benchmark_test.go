@@ -147,14 +147,14 @@ func BenchmarkAuthorizeRequestedModelWithEval(b *testing.B) {
 		b.Fatal(err)
 	}
 	// Warm cached model access group slice.
-	if _, err := rbac.AuthorizeRequestedModelWithEval(idCtx, "gpt-4o-mini"); err != nil {
+	if _, err := rbac.AuthorizeRequestedModelWithEval(ctx, idCtx, "gpt-4o-mini"); err != nil {
 		b.Fatal(err)
 	}
 
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		if _, err := rbac.AuthorizeRequestedModelWithEval(idCtx, "gpt-4o-mini"); err != nil {
+		if _, err := rbac.AuthorizeRequestedModelWithEval(ctx, idCtx, "gpt-4o-mini"); err != nil {
 			b.Fatal(err)
 		}
 	}

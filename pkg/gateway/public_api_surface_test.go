@@ -8,6 +8,7 @@ import (
 	"go/token"
 	"net/http"
 	"net/http/httptest"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"runtime"
@@ -349,4 +350,39 @@ func TestPurePublicA2AMCPAndCustomRequestOption(t *testing.T) {
 	cancelledTask, err := client.CancelA2ATask(ctx, "researcher", "task_42")
 	require.NoError(t, err)
 	assert.Equal(t, "TASK_STATE_CANCELED", cancelledTask.Status.State)
+}
+
+func TestClientSubpackageDependencyClosure(t *testing.T) {
+	t.Parallel()
+
+	_, thisFile, _, ok := runtime.Caller(0)
+	require.True(t, ok, "runtime.Caller failed")
+	repoRoot := filepath.Clean(filepath.Join(filepath.Dir(thisFile), "..", ".."))
+
+	cmd := exec.CommandContext(t.Context(), "go", "list", "-deps", "./pkg/gateway/client")
+	cmd.Dir = repoRoot
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "go list -deps ./pkg/gateway/client failed: %s", string(out))
+
+	forbiddenSubstrings := []string{
+		"internal/server",
+		"internal/storage",
+		"github.com/jackc/pgx",
+		"github.com/redis/go-redis",
+		"go.opentelemetry.io/otel/sdk",
+		"github.com/goroute-ai/ai-gateway-go/internal/",
+	}
+	var violations []string
+	for dep := range strings.SplitSeq(string(out), "\n") {
+		dep = strings.TrimSpace(dep)
+		if dep == "" {
+			continue
+		}
+		for _, forbidden := range forbiddenSubstrings {
+			if strings.Contains(dep, forbidden) {
+				violations = append(violations, dep+" (forbidden: "+forbidden+")")
+			}
+		}
+	}
+	assert.Empty(t, violations, "pkg/gateway/client transitive dependencies must remain thin:\n%s", strings.Join(violations, "\n"))
 }

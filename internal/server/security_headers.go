@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
+	"github.com/goroute-ai/ai-gateway-go/internal/httpx"
 	"github.com/goroute-ai/ai-gateway-go/internal/logger"
 	"github.com/goroute-ai/ai-gateway-go/internal/ui"
 )
@@ -25,7 +26,7 @@ func writeInternalServerError(w http.ResponseWriter, r *http.Request, code, publ
 			slog.String("error", logger.SanitizeError(err)),
 		)
 	}
-	domain.WriteHTTPError(w, &domain.GatewayError{
+	httpx.WriteHTTPError(w, &domain.GatewayError{
 		StatusCode: http.StatusInternalServerError,
 		Type:       domain.ErrorTypeServer,
 		Code:       code,
@@ -48,7 +49,7 @@ func HostAllowlistMiddleware(allowedHosts []string) func(http.Handler) http.Hand
 			}
 			parsedHost, err := parseStrictHostHeader(r.Host)
 			if err != nil {
-				domain.WriteHTTPError(w, &domain.GatewayError{
+				httpx.WriteHTTPError(w, &domain.GatewayError{
 					StatusCode: http.StatusBadRequest,
 					Type:       domain.ErrorTypeInvalidRequest,
 					Code:       "invalid_host",
@@ -63,7 +64,7 @@ func HostAllowlistMiddleware(allowedHosts []string) func(http.Handler) http.Hand
 				scheme = schemeHTTPS
 			}
 			if !hostMatchesAllowlist(parsedHost, scheme, allowed) {
-				domain.WriteHTTPError(w, &domain.GatewayError{
+				httpx.WriteHTTPError(w, &domain.GatewayError{
 					StatusCode: http.StatusForbidden,
 					Type:       domain.ErrorTypeInvalidRequest,
 					Code:       "untrusted_host",

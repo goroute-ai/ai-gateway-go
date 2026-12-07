@@ -86,19 +86,17 @@ curl http://localhost:8080/v1/chat/completions \
 
 ## Documentation
 
-Looking for technical setup, API details, or architecture guides? Everything lives in [`docs/`](./docs/README.md):
+Looking for technical setup, API details, or architecture guides? Everything lives in GoRoute's Atomic Knowledge Graph at [`docs/`](./docs/README.md) (plus the machine-generated index in [`docs/graph.md`](./docs/graph.md)):
 
-| Guide | What It Covers |
+| Guide / Domain Hub | What It Covers |
 | :--- | :--- |
-| **[Documentation Index](./docs/README.md)** | Full map of all technical guides and protocol specifications. |
-| **[Configuration Guide](./docs/CONFIGURATION_GUIDE.md)** | YAML setup, environment variables, SSO login, and Go SDK examples. |
-| **[API Reference](./docs/API_REFERENCE.md)** | REST endpoints, team keys, MCP tools, A2A agents, and metrics. |
-| **[Authorization & Access Control](./docs/AUTHORIZATION_AND_ACCESS_CONTROL.md)** | 19-capability RBAC, tri-state allowlists, SSO/JWT, quotas, and audit guide. |
-| **[System Architecture](./docs/ARCHITECTURE.md)** | System design, database schema, and scaling model. |
-| **[Deployment Guide](./docs/DEPLOYMENT.md)** | Kubernetes, Helm `NetworkPolicy`, migration Jobs, and production rollout. |
-| **[Upgrade & Rollback Guide](./docs/UPGRADING.md)** | Zero-downtime migrations, KEK rotation, and release compatibility notes. |
-| **[Development Standards](./docs/DEVELOPMENT_STANDARDS.md)** | Go conventions, structured logging, naming, and verification gates. |
-| **[Testing Guide](./docs/TESTING.md)** | Unit, database, browser UI, and Docker verification suites. |
+| **[Knowledge Graph Root](./docs/README.md)** | Entrypoint to all 6 domain hubs, 42 atomic nodes, ADRs, and OpenAPI/protocol contracts. |
+| **[Platform Hub](./docs/hubs/platform.md)** | [System Topology](./docs/nodes/platform/system-topology.md), [Request Lifecycle](./docs/nodes/platform/request-lifecycle.md), [Codebase Map](./docs/nodes/platform/codebase-map.md), [ADRs](./docs/nodes/platform/architecture-status.md), and errors. |
+| **[Routing & Providers Hub](./docs/hubs/routing-and-providers.md)** | Stage 0–5 routing, smart aliases, 7 LB strategies, reliability/fallbacks, 6 provider adapters, and response caching. |
+| **[Security & Identity Hub](./docs/hubs/security-and-identity.md)** | OIDC PKCE/sessions, [RBAC & Capabilities](./docs/nodes/security/rbac-and-capabilities.md), tri-state allowlists, SCIM, Vault/KEK, SSRF, and guardrails. |
+| **[FinOps & Storage Hub](./docs/hubs/finops-and-storage.md)** | `int64` micro-dollar accounting, Redis Cluster Lua quotas, spend/SIEM/batch outboxes, and PostgreSQL schema. |
+| **[Protocols & SDK Hub](./docs/hubs/protocols-and-sdk.md)** | [HTTP API Reference](./docs/nodes/protocols/http-api-overview.md), MCP Hub, A2A v1.0, Go SDKs, and Operator Web UI. |
+| **[Operations Hub](./docs/hubs/operations.md)** | [Quickstart](./docs/nodes/operations/quickstart.md), [Configuration](./docs/nodes/operations/configuration-overview.md), [Deployment](./docs/nodes/operations/deployment-compose-k8s.md), [Upgrading](./docs/nodes/operations/upgrading.md), [Development Standards](./docs/nodes/operations/development-standards.md), and [Testing Tiers](./docs/nodes/operations/testing-tiers.md). |
 | **[Security Policy](./SECURITY.md)** | Vulnerability reporting and security architecture guarantees. |
 | **[Contributing Guide](./CONTRIBUTING.md)** | How to build, test, and submit pull requests. |
 

@@ -43,7 +43,7 @@ type routingSnapshot struct {
 	now          func() time.Time
 }
 
-func newRoutingSnapshot(repo storage.Repository, ttl time.Duration) *routingSnapshot {
+func newRoutingSnapshot(repo any, ttl time.Duration) *routingSnapshot {
 	if ttl < 0 {
 		ttl = 0
 	}
@@ -150,25 +150,27 @@ func fetchSnapshotEntry[T any](
 	return clone(val), nil
 }
 
-func (s *routingSnapshot) getModelGroupByAlias(ctx context.Context, repo storage.Repository, orgID, alias string) (*domain.ModelGroup, error) {
+func (s *routingSnapshot) getModelGroupByAlias(ctx context.Context, repo ModelGroupLookupStore, orgID, alias string) (*domain.ModelGroup, error) {
 	return fetchSnapshotEntry(s, &s.groupByAliasMu, &s.groupByAlias, orgID+"\x00"+alias, func() (*domain.ModelGroup, error) {
 		return repo.GetModelGroupByAlias(ctx, orgID, alias)
 	}, cloneModelGroupForSnapshot)
 }
 
-func (s *routingSnapshot) getModelGroupByID(ctx context.Context, repo storage.Repository, id string) (*domain.ModelGroup, error) {
+func (s *routingSnapshot) getModelGroupByID(ctx context.Context, repo ModelGroupLookupStore, id string) (*domain.ModelGroup, error) {
 	return fetchSnapshotEntry(s, &s.groupByIDMu, &s.groupByID, id, func() (*domain.ModelGroup, error) {
 		return repo.GetModelGroupByID(ctx, id)
 	}, cloneModelGroupForSnapshot)
 }
 
-func (s *routingSnapshot) listModelGroups(ctx context.Context, repo storage.Repository, orgID string) ([]*domain.ModelGroup, error) {
+func (s *routingSnapshot) listModelGroups(ctx context.Context, repo BanditStore, orgID string) ([]*domain.ModelGroup, error) {
 	return fetchSnapshotEntry(s, &s.groupListMu, &s.groupList, orgID, func() ([]*domain.ModelGroup, error) {
 		return repo.ListModelGroups(ctx, orgID)
 	}, cloneModelGroupsForSnapshot)
 }
 
-func (s *routingSnapshot) listDeploymentsByGroup(ctx context.Context, repo storage.Repository, groupID string) ([]*domain.Deployment, error) {
+func (s *routingSnapshot) listDeploymentsByGroup(ctx context.Context, repo interface {
+	ListDeploymentsByGroup(ctx context.Context, groupID string) ([]*domain.Deployment, error)
+}, groupID string) ([]*domain.Deployment, error) {
 	return fetchSnapshotEntry(s, &s.deploymentsMu, &s.deployments, groupID, func() ([]*domain.Deployment, error) {
 		return repo.ListDeploymentsByGroup(ctx, groupID)
 	}, cloneDeploymentsForSnapshot)

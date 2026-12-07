@@ -608,7 +608,7 @@ func TestDeploymentFilter_CapacitySaturationGate(t *testing.T) {
 		}
 		assertDeploymentIDs(t, eligible, "dep-free")
 
-		for _, strat := range []domain.RoutingStrategy{
+		for _, strategy := range []domain.RoutingStrategy{
 			domain.StrategyWeightedShuffle,
 			domain.StrategyLeastBusy,
 			domain.StrategyLatencyBased,
@@ -616,8 +616,8 @@ func TestDeploymentFilter_CapacitySaturationGate(t *testing.T) {
 			domain.StrategyLowestCost,
 			domain.StrategyRoundRobin,
 		} {
-			if sel := lb.Select(strat, eligible); sel == nil || sel.ID != "dep-free" {
-				t.Fatalf("strategy %s: expected dep-free, got %v", strat, sel)
+			if sel := lb.Select(strategy, eligible); sel == nil || sel.ID != "dep-free" {
+				t.Fatalf("strategy %s: expected dep-free, got %v", strategy, sel)
 			}
 		}
 

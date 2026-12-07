@@ -19,6 +19,7 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 )
 
+// Sentinel errors returned by StdioTransport when subprocess validation or execution fails.
 var (
 	ErrBinaryNotAllowed   = errors.New("mcp: stdio binary is not in approved allowlist")
 	ErrStdioProcessFailed = errors.New("mcp: stdio subprocess failed")
@@ -149,10 +150,10 @@ func canonicalExecutablePath(path string) (string, error) {
 func (t *StdioTransport) RoundTrip(
 	ctx context.Context,
 	server *domain.MCPServer,
-	authStrategy upstream.Strategy,
-	authCtx *upstream.UpstreamAuthContext,
+	_ upstream.Strategy,
+	_ *upstream.AuthContext,
 	reqBytes []byte,
-	clientHeaders http.Header,
+	_ http.Header,
 ) (*JSONRPCResponse, http.Header, error) {
 	if server == nil {
 		return nil, nil, errors.New("mcp stdio: nil server")
@@ -213,7 +214,7 @@ func (t *StdioTransport) RoundTrip(
 
 	// Write newline-delimited JSON-RPC request
 	go func() {
-		defer stdin.Close()
+		defer func() { _ = stdin.Close() }()
 		_, _ = stdin.Write(reqBytes)
 		_, _ = stdin.Write([]byte("\n"))
 	}()
@@ -273,7 +274,7 @@ func isAllowedStdioEnvKey(key string) bool {
 	}
 	for i := 0; i < len(key); i++ {
 		c := key[i]
-		if !((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_') {
+		if (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '_' {
 			return false
 		}
 	}

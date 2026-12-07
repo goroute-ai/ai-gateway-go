@@ -16,7 +16,6 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/adapter/ollama"
 	"github.com/goroute-ai/ai-gateway-go/internal/adapter/openai"
 	"github.com/goroute-ai/ai-gateway-go/internal/adapter/openrouter"
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/security/network"
 )
@@ -118,7 +117,7 @@ func TestAllProviderAdapters_ChatStreamEmbeddingsAndModels(t *testing.T) {
 	}))
 	defer gemSrv.Close()
 
-	loopbackPol, err := network.NewPolicy(config.OutboundSSRFConfig{
+	loopbackPol, err := network.NewPolicy(network.OutboundSSRFConfig{
 		AllowPrivateNetworks: true,
 		AllowInsecureHTTP:    true,
 	})

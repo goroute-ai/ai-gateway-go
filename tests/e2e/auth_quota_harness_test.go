@@ -139,6 +139,11 @@ func setupConfigurableDualNodeCluster(t *testing.T, mutateCfg func(cfg *config.C
 		pool.Close()
 		t.Fatalf("server.New(node1): %v", err)
 	}
+	if err := node1.Bootstrap(ctx); err != nil {
+		_ = node1.Shutdown(ctx)
+		pool.Close()
+		t.Fatalf("node1.Bootstrap: %v", err)
+	}
 	node1.StartWorkers(ctx)
 	ts1 := httptest.NewServer(node1.Handler())
 
@@ -148,6 +153,13 @@ func setupConfigurableDualNodeCluster(t *testing.T, mutateCfg func(cfg *config.C
 		node1.Shutdown(ctx)
 		pool.Close()
 		t.Fatalf("server.New(node2): %v", err)
+	}
+	if err := node2.Bootstrap(ctx); err != nil {
+		_ = node2.Shutdown(ctx)
+		ts1.Close()
+		_ = node1.Shutdown(ctx)
+		pool.Close()
+		t.Fatalf("node2.Bootstrap: %v", err)
 	}
 	node2.StartWorkers(ctx)
 	ts2 := httptest.NewServer(node2.Handler())
@@ -578,10 +590,12 @@ func jwkRSA(kid, alg string, pub *rsa.PublicKey) map[string]any {
 }
 
 func jwkEC(kid, alg, crv string, pub *ecdsa.PublicKey, coordSize int) map[string]any {
-	xb, yb := make([]byte, coordSize), make([]byte, coordSize)
-	px, py := pub.X.Bytes(), pub.Y.Bytes()
-	copy(xb[coordSize-len(px):], px)
-	copy(yb[coordSize-len(py):], py)
+	raw, err := pub.Bytes()
+	if err != nil {
+		panic(err)
+	}
+	xb := raw[1 : 1+coordSize]
+	yb := raw[1+coordSize : 1+2*coordSize]
 	return map[string]any{
 		"kty": "EC", "kid": kid, "use": "sig", "alg": alg, "crv": crv,
 		"x": base64.RawURLEncoding.EncodeToString(xb),
@@ -849,8 +863,8 @@ func (s *mockSecurityAndWebhookSink) HTTPSRotationDeliverFunc() func(ctx context
 }
 
 func (s *mockSecurityAndWebhookSink) handleHTTP(w http.ResponseWriter, r *http.Request) {
-	switch {
-	case r.URL.Path == "/webhooks/soft-budget":
+	switch r.URL.Path {
+	case "/webhooks/soft-budget":
 		raw, _ := io.ReadAll(r.Body)
 		var ev map[string]any
 		_ = json.Unmarshal(raw, &ev)

@@ -3,7 +3,6 @@ package storage
 import (
 	"context"
 	"crypto/sha256"
-	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -19,6 +18,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
+	"github.com/goroute-ai/ai-gateway-go/internal/security/network"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -32,6 +32,53 @@ type PostgresPoolOptions struct {
 	MaxConnLifetime time.Duration
 	MaxConnIdleTime time.Duration
 	RDSIAM          *RDSIAMConfig
+}
+
+// PostgresPoolConfigInput captures resolved pool sizing and optional AWS RDS IAM
+// authentication parameters without coupling internal/storage to internal/config.
+type PostgresPoolConfigInput struct {
+	MaxConns             int32
+	MinConns             int32
+	MaxConnLifetime      time.Duration
+	MaxConnIdleTime      time.Duration
+	RDSIAMEnabled        bool
+	AllowAmbientCloudIAM bool
+	RDSIAMRegion         string
+	RDSIAMAccessKeyID    string
+	RDSIAMSecretKey      string
+	RDSIAMSessionToken   string
+	RDSIAMRoleARN        string
+	RDSIAMWebIdentity    string
+	NetPolicy            *network.Policy
+}
+
+// BuildPostgresPoolOptions builds PostgresPoolOptions from resolved configuration
+// parameters. When RDSIAMEnabled is true, a non-nil outbound NetPolicy is required.
+func BuildPostgresPoolOptions(in PostgresPoolConfigInput) (PostgresPoolOptions, error) {
+	opts := PostgresPoolOptions{
+		MaxConns:        in.MaxConns,
+		MinConns:        in.MinConns,
+		MaxConnLifetime: in.MaxConnLifetime,
+		MaxConnIdleTime: in.MaxConnIdleTime,
+	}
+	if !in.RDSIAMEnabled {
+		return opts, nil
+	}
+	if in.NetPolicy == nil {
+		return PostgresPoolOptions{}, errors.New("rds_iam: outbound network policy is required")
+	}
+	opts.RDSIAM = &RDSIAMConfig{
+		Enabled:              true,
+		AllowAmbientCloudIAM: in.AllowAmbientCloudIAM,
+		Region:               in.RDSIAMRegion,
+		AccessKeyID:          in.RDSIAMAccessKeyID,
+		SecretAccessKey:      in.RDSIAMSecretKey,
+		SessionToken:         in.RDSIAMSessionToken,
+		RoleARN:              in.RDSIAMRoleARN,
+		WebIdentityTokenFile: in.RDSIAMWebIdentity,
+		NetPolicy:            in.NetPolicy,
+	}
+	return opts, nil
 }
 
 func dsnHasPoolParam(dsn, param string) bool {
@@ -93,11 +140,6 @@ func configurePostgresPool(dsn string, opts PostgresPoolOptions) (*pgxpool.Confi
 
 var errRDSIAMVerifiedTLS = errors.New("rds_iam: PostgreSQL requires certificate-verified TLS for every connection (use sslmode=verify-full or verify-ca)")
 
-func postgresTLSVerifiesCertificate(cfg *tls.Config) bool {
-	// pgx implements verify-ca with its own certificate chain verifier.
-	return cfg != nil && (!cfg.InsecureSkipVerify || cfg.VerifyPeerCertificate != nil)
-}
-
 // NewPostgresPool creates a configured pgxpool.Pool for PostgreSQL 16+ persistence.
 func NewPostgresPool(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
 	return NewPostgresPoolWithOptions(ctx, dsn, PostgresPoolOptions{})
@@ -123,7 +165,15 @@ func NewPostgresPoolWithOptions(ctx context.Context, dsn string, opts PostgresPo
 	return pool, nil
 }
 
-const schemaMigrationsAdvisoryLockID int64 = 0x676f726f75746501
+const (
+	schemaMigrationsAdvisoryLockID int64 = 0x676f726f75746501
+	consolidatedBaselineMigration        = "0001_initial_schema.up.sql"
+)
+
+// ErrLegacyPreConsolidationSchema is returned when schema_migrations contains
+// legacy pre-consolidation migration entries while the consolidated baseline
+// migration (0001_initial_schema.up.sql) has not been recorded.
+var ErrLegacyPreConsolidationSchema = errors.New("legacy pre-consolidation schema migrations detected")
 
 // MigrationOptions controls schema migration execution.
 type MigrationOptions struct {
@@ -132,7 +182,7 @@ type MigrationOptions struct {
 	DryRun bool
 }
 
-func withMigrationLock(ctx context.Context, pool *pgxpool.Pool, dryRun bool, fn func(conn *pgxpool.Conn) error) error {
+func withMigrationLock(ctx context.Context, pool *pgxpool.Pool, _ bool, fn func(conn *pgxpool.Conn) error) error {
 	if pool == nil {
 		return errors.New("postgres pool is nil")
 	}
@@ -228,10 +278,64 @@ func applyMigrationFile(ctx context.Context, conn *pgxpool.Conn, migrationFilePa
 	return applyMigrationSQL(ctx, conn, filename, sqlBytes, options)
 }
 
+func checkLegacyPreConsolidationSchema(ctx context.Context, conn *pgxpool.Conn, targetUpFilenames []string) error {
+	targetSet := make(map[string]struct{}, len(targetUpFilenames))
+	hasBaseline := false
+	for _, name := range targetUpFilenames {
+		targetSet[name] = struct{}{}
+		if name == consolidatedBaselineMigration {
+			hasBaseline = true
+		}
+	}
+	if !hasBaseline {
+		return nil
+	}
+
+	rows, err := conn.Query(ctx, `SELECT filename FROM schema_migrations ORDER BY filename ASC`)
+	if err != nil {
+		return fmt.Errorf("list applied schema migrations: %w", err)
+	}
+	defer rows.Close()
+
+	var legacy []string
+	baselineApplied := false
+	for rows.Next() {
+		var filename string
+		if scanErr := rows.Scan(&filename); scanErr != nil {
+			return fmt.Errorf("scan applied schema migration: %w", scanErr)
+		}
+		if filename == consolidatedBaselineMigration {
+			baselineApplied = true
+			continue
+		}
+		if _, known := targetSet[filename]; !known {
+			legacy = append(legacy, filename)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("iterate applied schema migrations: %w", err)
+	}
+	if baselineApplied || len(legacy) == 0 {
+		return nil
+	}
+	return fmt.Errorf(
+		"%w: found %d unrecognized pre-consolidation row(s) in schema_migrations (first: %s) without %s; see docs/nodes/operations/upgrading.md for baseline cutover instructions",
+		ErrLegacyPreConsolidationSchema,
+		len(legacy),
+		legacy[0],
+		consolidatedBaselineMigration,
+	)
+}
+
 // RunMigrations executes a single SQL schema migration file on the PostgreSQL pool
 // under a PostgreSQL advisory lock, skipping it if already recorded in schema_migrations.
 func RunMigrations(ctx context.Context, pool *pgxpool.Pool, migrationFilePath string) error {
+	cleanPath := filepath.Clean(migrationFilePath)
+	filename := filepath.Base(cleanPath)
 	return withMigrationLock(ctx, pool, false, func(conn *pgxpool.Conn) error {
+		if err := checkLegacyPreConsolidationSchema(ctx, conn, []string{filename}); err != nil {
+			return err
+		}
 		return applyMigrationFile(ctx, conn, migrationFilePath, MigrationOptions{})
 	})
 }
@@ -249,14 +353,20 @@ func RunMigrationsDirWithOptions(ctx context.Context, pool *pgxpool.Pool, dir st
 		return fmt.Errorf("read migrations dir %s: %w", dir, err)
 	}
 	var upFiles []string
+	var upNames []string
 	for _, e := range entries {
 		if !e.IsDir() && strings.HasSuffix(e.Name(), ".up.sql") {
 			upFiles = append(upFiles, filepath.Join(dir, e.Name()))
+			upNames = append(upNames, e.Name())
 		}
 	}
 	sort.Strings(upFiles)
+	sort.Strings(upNames)
 
 	return withMigrationLock(ctx, pool, options.DryRun, func(conn *pgxpool.Conn) error {
+		if err := checkLegacyPreConsolidationSchema(ctx, conn, upNames); err != nil {
+			return err
+		}
 		for _, file := range upFiles {
 			if err := applyMigrationFile(ctx, conn, file, options); err != nil {
 				return err
@@ -290,6 +400,9 @@ func RunMigrationsFSWithOptions(ctx context.Context, pool *pgxpool.Pool, fsys fs
 	sort.Strings(upFiles)
 
 	return withMigrationLock(ctx, pool, options.DryRun, func(conn *pgxpool.Conn) error {
+		if err := checkLegacyPreConsolidationSchema(ctx, conn, upFiles); err != nil {
+			return err
+		}
 		for _, name := range upFiles {
 			sqlBytes, readErr := fs.ReadFile(fsys, name)
 			if readErr != nil {
@@ -326,11 +439,9 @@ func RunMigrationsDirOrFSWithOptions(ctx context.Context, pool *pgxpool.Pool, di
 	return RunMigrationsFSWithOptions(ctx, pool, fallback, options)
 }
 
-// PostgresRepository implements Repository backed by PostgreSQL 16+ with a synchronized write-through
-// in-memory projection for ultra-fast relational joins on deployments and global models.
+// PostgresRepository implements Repository backed directly by PostgreSQL 16+.
 type PostgresRepository struct {
 	pool                     *pgxpool.Pool
-	mem                      *MemoryRepository
 	auditObserverMu          sync.RWMutex
 	auditObserver            func(*domain.AuditLog) error
 	auditSIEMConfigureMu     sync.RWMutex
@@ -435,26 +546,27 @@ func (p *PostgresRepository) LookupQueryStats() (uint64, uint64, uint64, uint64)
 	return p.subscriptionQueries.Load(), p.emptySubscriptionQueries.Load(), p.guardrailQueries.Load(), p.missingGuardrailQueries.Load()
 }
 
-// NewPostgresRepository wraps a pgxpool.Pool with Repository persistence and
-// seeds the embedded global model catalog.
-func NewPostgresRepository(ctx context.Context, pool *pgxpool.Pool) (*PostgresRepository, error) {
-	pr := &PostgresRepository{
+// NewPostgresRepository wraps a live pgxpool.Pool with Repository persistence.
+// Callers that want the default global model catalogue seeded in PostgreSQL
+// should invoke SeedGlobalCatalogue explicitly (for example during Bootstrap).
+func NewPostgresRepository(_ context.Context, pool *pgxpool.Pool) (*PostgresRepository, error) {
+	if pool == nil {
+		return nil, errPostgresPoolUninitialized
+	}
+	return &PostgresRepository{
 		pool:        pool,
-		mem:         NewMemoryRepository(),
 		lookupCalls: make(map[string]*postgresLookupCall),
-	}
-	// Seed default global catalogue into PostgreSQL
-	models, _ := pr.mem.ListGlobalModels(ctx)
-	for _, m := range models {
-		_ = pr.UpsertGlobalModel(ctx, m)
-	}
-	return pr, nil
+	}, nil
 }
+
+// errPostgresPoolUninitialized is returned when a PostgresRepository method is
+// invoked without an initialized database connection pool.
+var errPostgresPoolUninitialized = errors.New("storage: postgres pool is uninitialized")
 
 // Ping verifies PostgreSQL database pool connectivity.
 func (p *PostgresRepository) Ping(ctx context.Context) error {
 	if p.pool == nil {
-		return fmt.Errorf("postgres pool is uninitialized")
+		return errPostgresPoolUninitialized
 	}
 	return p.pool.Ping(ctx)
 }
@@ -539,10 +651,7 @@ const upsertGlobalModelSQL = `
 			updated_at = NOW()
 		RETURNING pricing_version, discovered_at, updated_at`
 
-// upsertGlobalModelWith performs the shared global-model upsert against either a
-// pool or a transaction so dynamic provisioning can keep catalogue, group, and
-// deployment writes atomic.
-func upsertGlobalModelWith(ctx context.Context, q globalModelQueryRower, m *domain.GlobalModel) error {
+func upsertGlobalModelArgs(m *domain.GlobalModel) []any {
 	if m.ID == "" {
 		m.ID = fmt.Sprintf("%s/%s", m.Provider, m.ModelName)
 	}
@@ -563,7 +672,7 @@ func upsertGlobalModelWith(ctx context.Context, q globalModelQueryRower, m *doma
 		pv = 1
 	}
 	pricingStatus := string(domain.ResolvePricingStatus(m))
-	err := q.QueryRow(ctx, upsertGlobalModelSQL,
+	return []any{
 		m.ID, string(m.Provider), m.ModelName, m.DisplayName, m.MaxInputTokens, m.MaxOutputTokens,
 		m.SupportsStreaming, m.SupportsTools, m.SupportsVision, m.SupportsReasoning, m.SupportsEmbeddings,
 		m.InputCostMicrosPer1M, m.OutputCostMicrosPer1M, m.CachedInputCostMicrosPer1M,
@@ -573,16 +682,66 @@ func upsertGlobalModelWith(ctx context.Context, q globalModelQueryRower, m *doma
 		pv, pricingStatus, m.PricingProvenanceSource,
 		m.PricingEffectiveDate, m.QualityTier, string(m.LifecycleStatus), m.DeprecationDate, capsJSON, opsJSON,
 		m.SupportsInference, m.PricingVersion <= 0,
-	).Scan(&m.PricingVersion, &m.DiscoveredAt, &m.UpdatedAt)
+	}
+}
+
+// upsertGlobalModelWith performs the shared global-model upsert against either a
+// pool or a transaction so dynamic provisioning can keep catalogue, group, and
+// deployment writes atomic.
+func upsertGlobalModelWith(ctx context.Context, q globalModelQueryRower, m *domain.GlobalModel) error {
+	err := q.QueryRow(ctx, upsertGlobalModelSQL, upsertGlobalModelArgs(m)...).Scan(&m.PricingVersion, &m.DiscoveredAt, &m.UpdatedAt)
 	if err != nil {
 		return mapUniqueViolation(err, fmt.Sprintf("global model (%s, %s)", m.Provider, m.ModelName))
 	}
 	return nil
 }
 
+// SeedGlobalCatalogue upserts the provided GlobalModel entries in a single
+// transactional pgx.Batch so startup seeding avoids N sequential round-trips
+// and propagates any persistence failure explicitly.
+func (p *PostgresRepository) SeedGlobalCatalogue(ctx context.Context, models []*domain.GlobalModel) error {
+	if p == nil || p.pool == nil {
+		return errPostgresPoolUninitialized
+	}
+	queued := make([]*domain.GlobalModel, 0, len(models))
+	batch := &pgx.Batch{}
+	for _, m := range models {
+		if m == nil {
+			continue
+		}
+		batch.Queue(upsertGlobalModelSQL, upsertGlobalModelArgs(m)...)
+		queued = append(queued, m)
+	}
+	if len(queued) == 0 {
+		return nil
+	}
+
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin seed global catalogue tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	br := tx.SendBatch(ctx, batch)
+	for _, m := range queued {
+		if err := br.QueryRow().Scan(&m.PricingVersion, &m.DiscoveredAt, &m.UpdatedAt); err != nil {
+			_ = br.Close()
+			return mapUniqueViolation(err, fmt.Sprintf("global model (%s, %s)", m.Provider, m.ModelName))
+		}
+	}
+	if err := br.Close(); err != nil {
+		return fmt.Errorf("close seed global catalogue batch: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit seed global catalogue tx: %w", err)
+	}
+	p.invalidatePricingSummaryCache()
+	return nil
+}
+
 func (p *PostgresRepository) UpsertGlobalModel(ctx context.Context, m *domain.GlobalModel) error {
 	if p.pool == nil {
-		return p.mem.UpsertGlobalModel(ctx, m)
+		return errPostgresPoolUninitialized
 	}
 	if err := upsertGlobalModelWith(ctx, p.pool, m); err != nil {
 		return err
@@ -625,7 +784,7 @@ func insertPricingHistoryTx(ctx context.Context, tx pgx.Tx, gm *domain.GlobalMod
 // verified/custom pricing, records version 1 in model_pricing_history.
 func (p *PostgresRepository) CreateCatalogueModel(ctx context.Context, m *domain.GlobalModel, changedBy string) (*domain.GlobalModel, error) {
 	if p.pool == nil {
-		return p.mem.CreateCatalogueModel(ctx, m, changedBy)
+		return nil, errPostgresPoolUninitialized
 	}
 	if m == nil {
 		return nil, errors.New("global model is required")
@@ -668,8 +827,9 @@ func (p *PostgresRepository) CreateCatalogueModel(ctx context.Context, m *domain
 			pricing_version, pricing_status, pricing_provenance_source,
 			pricing_effective_date, quality_tier, lifecycle_status, deprecation_date, capabilities, supported_operations,
 			supports_inference, discovered_at, updated_at
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,NOW(),NOW())`
-	if _, err := tx.Exec(ctx, q,
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,NOW(),NOW())
+		RETURNING discovered_at, updated_at`
+	if err := tx.QueryRow(ctx, q,
 		cp.ID, string(cp.Provider), cp.ModelName, cp.DisplayName, cp.MaxInputTokens, cp.MaxOutputTokens,
 		cp.SupportsStreaming, cp.SupportsTools, cp.SupportsVision, cp.SupportsReasoning, cp.SupportsEmbeddings,
 		cp.InputCostMicrosPer1M, cp.OutputCostMicrosPer1M, cp.CachedInputCostMicrosPer1M,
@@ -679,7 +839,7 @@ func (p *PostgresRepository) CreateCatalogueModel(ctx context.Context, m *domain
 		cp.PricingVersion, string(cp.PricingStatus), cp.PricingProvenanceSource,
 		cp.PricingEffectiveDate, cp.QualityTier, string(cp.LifecycleStatus), cp.DeprecationDate, capsJSON, opsJSON,
 		cp.SupportsInference,
-	); err != nil {
+	).Scan(&cp.DiscoveredAt, &cp.UpdatedAt); err != nil {
 		return nil, mapUniqueViolation(err, fmt.Sprintf("global model (%s, %s)", cp.Provider, cp.ModelName))
 	}
 
@@ -692,7 +852,6 @@ func (p *PostgresRepository) CreateCatalogueModel(ctx context.Context, m *domain
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("commit create catalogue model tx %s: %w", cp.ID, err)
 	}
-	_, _ = p.mem.CreateCatalogueModel(ctx, &cp, changedBy)
 	p.invalidatePricingSummaryCache()
 	return &cp, nil
 }
@@ -702,7 +861,7 @@ func (p *PostgresRepository) CreateCatalogueModel(ctx context.Context, m *domain
 // status, or provenance changed, and maps unique constraint violations to ErrConflict.
 func (p *PostgresRepository) UpdateCatalogueModel(ctx context.Context, m *domain.GlobalModel, changedBy string) (*domain.GlobalModel, error) {
 	if p.pool == nil {
-		return p.mem.UpdateCatalogueModel(ctx, m, changedBy)
+		return nil, errPostgresPoolUninitialized
 	}
 	if m == nil || strings.TrimSpace(m.ID) == "" {
 		return nil, errors.New("global model id is required")
@@ -780,8 +939,9 @@ func (p *PostgresRepository) UpdateCatalogueModel(ctx context.Context, m *domain
 			supported_operations = $30,
 			supports_inference = $31,
 			updated_at = NOW()
-		WHERE id = $1`
-	tag, err := tx.Exec(ctx, q,
+		WHERE id = $1
+		RETURNING discovered_at, updated_at`
+	if err := tx.QueryRow(ctx, q,
 		next.ID, string(next.Provider), next.ModelName, next.DisplayName, next.MaxInputTokens, next.MaxOutputTokens,
 		next.SupportsStreaming, next.SupportsTools, next.SupportsVision, next.SupportsReasoning, next.SupportsEmbeddings,
 		next.InputCostMicrosPer1M, next.OutputCostMicrosPer1M, next.CachedInputCostMicrosPer1M,
@@ -791,12 +951,11 @@ func (p *PostgresRepository) UpdateCatalogueModel(ctx context.Context, m *domain
 		next.PricingVersion, string(next.PricingStatus), next.PricingProvenanceSource,
 		next.PricingEffectiveDate, next.QualityTier, string(next.LifecycleStatus), next.DeprecationDate, capsJSON, opsJSON,
 		next.SupportsInference,
-	)
-	if err != nil {
+	).Scan(&next.DiscoveredAt, &next.UpdatedAt); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
 		return nil, mapUniqueViolation(err, fmt.Sprintf("global model (%s, %s)", next.Provider, next.ModelName))
-	}
-	if tag.RowsAffected() == 0 {
-		return nil, ErrNotFound
 	}
 	if pricingChanged {
 		if err := insertPricingHistoryTx(ctx, tx, &next, changedBy); err != nil {
@@ -806,12 +965,11 @@ func (p *PostgresRepository) UpdateCatalogueModel(ctx context.Context, m *domain
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("commit update catalogue model tx %s: %w", next.ID, err)
 	}
-	_, _ = p.mem.UpdateCatalogueModel(ctx, &next, changedBy)
 	p.invalidatePricingSummaryCache()
 	return &next, nil
 }
 
-const globalModelSelectCols = `id, provider, model_name, display_name, max_input_tokens, max_output_tokens, supports_streaming, supports_tools, supports_vision, supports_reasoning, supports_embeddings, input_cost_micros_per_1m, output_cost_micros_per_1m, cached_input_cost_micros_per_1m, cache_write_cost_micros_per_1m, reasoning_cost_micros_per_1m, image_cost_micros_base, image_cost_micros_hd, audio_stt_cost_micros_per_second, audio_tts_cost_micros_per_1k_chars, COALESCE(modality_pricing_json, '{}'::jsonb), pricing_version, COALESCE(pricing_status, 'unknown'), COALESCE(pricing_provenance_source, ''), COALESCE(pricing_effective_date, ''), COALESCE(quality_tier, 0), lifecycle_status, deprecation_date, COALESCE(capabilities, '{}'::jsonb), COALESCE(supported_operations, '[]'::jsonb), supports_inference`
+const globalModelSelectCols = `id, provider, model_name, display_name, max_input_tokens, max_output_tokens, supports_streaming, supports_tools, supports_vision, supports_reasoning, supports_embeddings, input_cost_micros_per_1m, output_cost_micros_per_1m, cached_input_cost_micros_per_1m, cache_write_cost_micros_per_1m, reasoning_cost_micros_per_1m, image_cost_micros_base, image_cost_micros_hd, audio_stt_cost_micros_per_second, audio_tts_cost_micros_per_1k_chars, COALESCE(modality_pricing_json, '{}'::jsonb), pricing_version, COALESCE(pricing_status, 'unknown'), COALESCE(pricing_provenance_source, ''), COALESCE(pricing_effective_date, ''), COALESCE(quality_tier, 0), lifecycle_status, deprecation_date, COALESCE(capabilities, '{}'::jsonb), COALESCE(supported_operations, '[]'::jsonb), supports_inference, discovered_at, updated_at`
 
 func scanGlobalModel(row rowScanner) (*domain.GlobalModel, error) {
 	var m domain.GlobalModel
@@ -826,6 +984,7 @@ func scanGlobalModel(row rowScanner) (*domain.GlobalModel, error) {
 		&m.AudioSTTCostMicrosPerSecond, &m.AudioTTSCostMicrosPer1KChars, &rawModPricing,
 		&m.PricingVersion, &pricingStatus, &m.PricingProvenanceSource,
 		&m.PricingEffectiveDate, &m.QualityTier, &status, &m.DeprecationDate, &rawCaps, &rawOps, &m.SupportsInference,
+		&m.DiscoveredAt, &m.UpdatedAt,
 	); err != nil {
 		return nil, err
 	}
@@ -859,40 +1018,57 @@ func lockGlobalModelTx(ctx context.Context, tx pgx.Tx, id string) (*domain.Globa
 
 func (p *PostgresRepository) GetGlobalModel(ctx context.Context, id string) (*domain.GlobalModel, error) {
 	if p.pool == nil {
-		return p.mem.GetGlobalModel(ctx, id)
+		return nil, errPostgresPoolUninitialized
 	}
 	const q = `SELECT ` + globalModelSelectCols + ` FROM global_models WHERE id = $1`
 	m, err := scanGlobalModel(p.pool.QueryRow(ctx, q, id))
 	if err != nil {
 		return nil, mapRoutingLookupError(err, fmt.Sprintf("global model %q", id))
 	}
-	_ = p.mem.UpsertGlobalModel(ctx, m)
 	return m, nil
 }
 
-func (p *PostgresRepository) hydrateGlobalModels(ctx context.Context, ids []string) error {
+func hydrateByIDs[T any](
+	ctx context.Context,
+	pool *pgxpool.Pool,
+	query string,
+	ids []string,
+	scan func(rowScanner) (T, error),
+	key func(T) string,
+) (map[string]T, error) {
 	if len(ids) == 0 {
-		return nil
+		return nil, nil
 	}
-	const q = `SELECT ` + globalModelSelectCols + ` FROM global_models WHERE id = ANY($1)`
-	rows, err := p.pool.Query(ctx, q, ids)
+	if pool == nil {
+		return nil, errPostgresPoolUninitialized
+	}
+	rows, err := pool.Query(ctx, query, ids)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer rows.Close()
+	out := make(map[string]T, len(ids))
 	for rows.Next() {
-		m, err := scanGlobalModel(rows)
+		item, err := scan(rows)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		_ = p.mem.UpsertGlobalModel(ctx, m)
+		out[key(item)] = item
 	}
-	return rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (p *PostgresRepository) hydrateGlobalModels(ctx context.Context, ids []string) (map[string]*domain.GlobalModel, error) {
+	const q = `SELECT ` + globalModelSelectCols + ` FROM global_models WHERE id = ANY($1)`
+	return hydrateByIDs(ctx, p.pool, q, ids, scanGlobalModel, func(m *domain.GlobalModel) string { return m.ID })
 }
 
 func (p *PostgresRepository) ListGlobalModels(ctx context.Context) ([]*domain.GlobalModel, error) {
 	if p.pool == nil {
-		return p.mem.ListGlobalModels(ctx)
+		return nil, errPostgresPoolUninitialized
 	}
 	const q = `SELECT ` + globalModelSelectCols + ` FROM global_models ORDER BY id ASC LIMIT 1001`
 	rows, err := p.pool.Query(ctx, q)
@@ -906,7 +1082,6 @@ func (p *PostgresRepository) ListGlobalModels(ctx context.Context) ([]*domain.Gl
 		if err != nil {
 			return nil, err
 		}
-		_ = p.mem.UpsertGlobalModel(ctx, m)
 		out = append(out, m)
 	}
 	if err := rows.Err(); err != nil {
@@ -917,7 +1092,7 @@ func (p *PostgresRepository) ListGlobalModels(ctx context.Context) ([]*domain.Gl
 
 func (p *PostgresRepository) ListGlobalModelsByName(ctx context.Context, provider domain.ProviderType, modelName string) ([]*domain.GlobalModel, error) {
 	if p.pool == nil {
-		return p.mem.ListGlobalModelsByName(ctx, provider, modelName)
+		return nil, errPostgresPoolUninitialized
 	}
 	var (
 		rows pgx.Rows
@@ -940,7 +1115,6 @@ func (p *PostgresRepository) ListGlobalModelsByName(ctx context.Context, provide
 		if err != nil {
 			return nil, err
 		}
-		_ = p.mem.UpsertGlobalModel(ctx, m)
 		out = append(out, m)
 	}
 	if err := rows.Err(); err != nil {
@@ -951,7 +1125,7 @@ func (p *PostgresRepository) ListGlobalModelsByName(ctx context.Context, provide
 
 func (p *PostgresRepository) GlobalModelCatalogSize() int {
 	if p.pool == nil {
-		return p.mem.GlobalModelCatalogSize()
+		return 0
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
@@ -964,7 +1138,7 @@ func (p *PostgresRepository) GlobalModelCatalogSize() int {
 
 func (p *PostgresRepository) GetGlobalModelPricingSummary(ctx context.Context) (GlobalModelPricingSummary, error) {
 	if p.pool == nil {
-		return p.mem.GetGlobalModelPricingSummary(ctx)
+		return GlobalModelPricingSummary{}, errPostgresPoolUninitialized
 	}
 	p.pricingSummaryMu.Lock()
 	if !p.pricingSummaryAt.IsZero() && time.Since(p.pricingSummaryAt) < postgresPricingSummaryTTL {
@@ -1012,15 +1186,12 @@ func (p *PostgresRepository) GetGlobalModelPricingSummary(ctx context.Context) (
 }
 
 func (p *PostgresRepository) PricingSummaryRebuilds() uint64 {
-	if p.pool == nil {
-		return p.mem.PricingSummaryRebuilds()
-	}
 	return p.pricingSummaryRebuilds.Load()
 }
 
 func (p *PostgresRepository) UpdateModelPricing(ctx context.Context, modelID string, inputMicros, outputMicros, cachedMicros, reasoningMicros int64, status domain.PricingStatus, provenance, effectiveDate, changedBy string) (*domain.GlobalModel, error) {
 	if p.pool == nil {
-		return p.mem.UpdateModelPricing(ctx, modelID, inputMicros, outputMicros, cachedMicros, reasoningMicros, status, provenance, effectiveDate, changedBy)
+		return nil, errPostgresPoolUninitialized
 	}
 	var resolvedID string
 	if existing, err := p.GetGlobalModel(ctx, modelID); err == nil && existing != nil {
@@ -1074,7 +1245,7 @@ func (p *PostgresRepository) UpdateModelPricing(ctx context.Context, modelID str
 		changedBy = "admin"
 	}
 
-	tag, err := tx.Exec(ctx, `
+	if err := tx.QueryRow(ctx, `
 		UPDATE global_models SET
 			pricing_version = $2,
 			input_cost_micros_per_1m = $3,
@@ -1085,15 +1256,15 @@ func (p *PostgresRepository) UpdateModelPricing(ctx context.Context, modelID str
 			pricing_provenance_source = $8,
 			pricing_effective_date = $9,
 			updated_at = NOW()
-		WHERE id = $1`,
+		WHERE id = $1
+		RETURNING updated_at`,
 		next.ID, next.PricingVersion, next.InputCostMicrosPer1M, next.OutputCostMicrosPer1M, next.CachedInputCostMicrosPer1M, next.ReasoningCostMicrosPer1M,
 		string(next.PricingStatus), next.PricingProvenanceSource, next.PricingEffectiveDate,
-	)
-	if err != nil {
+	).Scan(&next.UpdatedAt); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
 		return nil, fmt.Errorf("update global_models pricing %s: %w", next.ID, err)
-	}
-	if tag.RowsAffected() == 0 {
-		return nil, ErrNotFound
 	}
 
 	if err := insertPricingHistoryTx(ctx, tx, &next, changedBy); err != nil {
@@ -1104,19 +1275,13 @@ func (p *PostgresRepository) UpdateModelPricing(ctx context.Context, modelID str
 		return nil, fmt.Errorf("commit pricing update tx %s: %w", next.ID, err)
 	}
 
-	// Synchronize in-memory projection only after PostgreSQL commit succeeds.
-	gm, memErr := p.mem.UpdateModelPricing(ctx, next.ID, inputMicros, outputMicros, cachedMicros, reasoningMicros, next.PricingStatus, next.PricingProvenanceSource, next.PricingEffectiveDate, changedBy)
-	if memErr != nil {
-		_ = p.mem.UpsertGlobalModel(ctx, &next)
-		gm = &next
-	}
 	p.invalidatePricingSummaryCache()
-	return gm, nil
+	return &next, nil
 }
 
 func (p *PostgresRepository) ListModelPricingHistory(ctx context.Context, modelID string) ([]*domain.ModelPricingHistory, error) {
 	if p.pool == nil {
-		return p.mem.ListModelPricingHistory(ctx, modelID)
+		return nil, errPostgresPoolUninitialized
 	}
 	const q = `
 		SELECT h.id, h.global_model_id, h.pricing_version,
@@ -1163,7 +1328,7 @@ func (p *PostgresRepository) ListModelPricingHistory(ctx context.Context, modelI
 // GetKEKState loads the authoritative active Vault KEK fingerprint from PostgreSQL.
 func (p *PostgresRepository) GetKEKState(ctx context.Context) (*domain.KEKState, error) {
 	if p.pool == nil {
-		return p.mem.GetKEKState(ctx)
+		return nil, errPostgresPoolUninitialized
 	}
 	var st domain.KEKState
 	err := p.pool.QueryRow(ctx, `
@@ -1182,7 +1347,7 @@ func (p *PostgresRepository) GetKEKState(ctx context.Context) (*domain.KEKState,
 // UpsertKEKState records the newly active Vault KEK fingerprint in PostgreSQL atomically.
 func (p *PostgresRepository) UpsertKEKState(ctx context.Context, activeFingerprint, rotatedBy string) (*domain.KEKState, error) {
 	if p.pool == nil {
-		return p.mem.UpsertKEKState(ctx, activeFingerprint, rotatedBy)
+		return nil, errPostgresPoolUninitialized
 	}
 	if rotatedBy == "" {
 		rotatedBy = "system"
@@ -1202,7 +1367,6 @@ func (p *PostgresRepository) UpsertKEKState(ctx context.Context, activeFingerpri
 	if err != nil {
 		return nil, fmt.Errorf("upsert kek_state: %w", err)
 	}
-	_, _ = p.mem.UpsertKEKState(ctx, activeFingerprint, rotatedBy)
 	return &st, nil
 }
 

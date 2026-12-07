@@ -35,7 +35,7 @@ func cloneMCPServer(s *domain.MCPServer) *domain.MCPServer {
 	return &cp
 }
 
-func (r *MemoryRepository) CreateMCPServer(ctx context.Context, server *domain.MCPServer) error {
+func (r *MemoryRepository) CreateMCPServer(_ context.Context, server *domain.MCPServer) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if server.ID == "" {
@@ -59,7 +59,7 @@ func (r *MemoryRepository) CreateMCPServer(ctx context.Context, server *domain.M
 	return nil
 }
 
-func (r *MemoryRepository) UpdateMCPServer(ctx context.Context, server *domain.MCPServer) error {
+func (r *MemoryRepository) UpdateMCPServer(_ context.Context, server *domain.MCPServer) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	existing, ok := r.mcpServers[server.ID]
@@ -79,7 +79,7 @@ func (r *MemoryRepository) UpdateMCPServer(ctx context.Context, server *domain.M
 	return nil
 }
 
-func (r *MemoryRepository) GetMCPServer(ctx context.Context, id string) (*domain.MCPServer, error) {
+func (r *MemoryRepository) GetMCPServer(_ context.Context, id string) (*domain.MCPServer, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	s, ok := r.mcpServers[id]
@@ -89,7 +89,7 @@ func (r *MemoryRepository) GetMCPServer(ctx context.Context, id string) (*domain
 	return cloneMCPServer(s), nil
 }
 
-func (r *MemoryRepository) GetMCPServerBySlug(ctx context.Context, orgID, slug string) (*domain.MCPServer, error) {
+func (r *MemoryRepository) GetMCPServerBySlug(_ context.Context, orgID, slug string) (*domain.MCPServer, error) {
 	if strings.TrimSpace(orgID) == "" {
 		return nil, ErrOrgIDRequired
 	}
@@ -103,7 +103,7 @@ func (r *MemoryRepository) GetMCPServerBySlug(ctx context.Context, orgID, slug s
 	return nil, fmt.Errorf("mcp server with slug %q not found", slug)
 }
 
-func (r *MemoryRepository) ListMCPServers(ctx context.Context, orgID string) ([]*domain.MCPServer, error) {
+func (r *MemoryRepository) ListMCPServers(_ context.Context, orgID string) ([]*domain.MCPServer, error) {
 	if strings.TrimSpace(orgID) == "" {
 		return nil, ErrOrgIDRequired
 	}
@@ -119,7 +119,7 @@ func (r *MemoryRepository) ListMCPServers(ctx context.Context, orgID string) ([]
 	return out, nil
 }
 
-func (r *MemoryRepository) DeleteMCPServer(ctx context.Context, id string) error {
+func (r *MemoryRepository) DeleteMCPServer(_ context.Context, id string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	delete(r.mcpServers, id)
@@ -131,7 +131,7 @@ func (r *MemoryRepository) DeleteMCPServer(ctx context.Context, id string) error
 	return nil
 }
 
-func (r *MemoryRepository) UpsertMCPTools(ctx context.Context, serverID, orgID string, tools []*domain.MCPTool) error {
+func (r *MemoryRepository) UpsertMCPTools(_ context.Context, serverID, orgID string, tools []*domain.MCPTool) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	now := time.Now().UTC()
@@ -151,7 +151,7 @@ func (r *MemoryRepository) UpsertMCPTools(ctx context.Context, serverID, orgID s
 	return nil
 }
 
-func (r *MemoryRepository) ListMCPTools(ctx context.Context, serverID string) ([]*domain.MCPTool, error) {
+func (r *MemoryRepository) ListMCPTools(_ context.Context, serverID string) ([]*domain.MCPTool, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	var out []*domain.MCPTool
@@ -165,7 +165,7 @@ func (r *MemoryRepository) ListMCPTools(ctx context.Context, serverID string) ([
 	return out, nil
 }
 
-func (r *MemoryRepository) GetMCPTool(ctx context.Context, id string) (*domain.MCPTool, error) {
+func (r *MemoryRepository) GetMCPTool(_ context.Context, id string) (*domain.MCPTool, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	t, ok := r.mcpTools[id]
@@ -176,7 +176,7 @@ func (r *MemoryRepository) GetMCPTool(ctx context.Context, id string) (*domain.M
 	return &cp, nil
 }
 
-func (r *MemoryRepository) CreateMCPToolset(ctx context.Context, toolset *domain.MCPToolset) error {
+func (r *MemoryRepository) CreateMCPToolset(_ context.Context, toolset *domain.MCPToolset) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if toolset.ID == "" {
@@ -191,7 +191,7 @@ func (r *MemoryRepository) CreateMCPToolset(ctx context.Context, toolset *domain
 	return nil
 }
 
-func (r *MemoryRepository) GetMCPToolsetBySlug(ctx context.Context, orgID, slug string) (*domain.MCPToolset, error) {
+func (r *MemoryRepository) GetMCPToolsetBySlug(_ context.Context, orgID, slug string) (*domain.MCPToolset, error) {
 	if strings.TrimSpace(orgID) == "" {
 		return nil, ErrOrgIDRequired
 	}
@@ -206,7 +206,7 @@ func (r *MemoryRepository) GetMCPToolsetBySlug(ctx context.Context, orgID, slug 
 	return nil, fmt.Errorf("mcp toolset %q not found", slug)
 }
 
-func (r *MemoryRepository) ListMCPToolsets(ctx context.Context, orgID string) ([]*domain.MCPToolset, error) {
+func (r *MemoryRepository) ListMCPToolsets(_ context.Context, orgID string) ([]*domain.MCPToolset, error) {
 	if strings.TrimSpace(orgID) == "" {
 		return nil, ErrOrgIDRequired
 	}
@@ -222,7 +222,7 @@ func (r *MemoryRepository) ListMCPToolsets(ctx context.Context, orgID string) ([
 	return out, nil
 }
 
-func (r *MemoryRepository) SetMCPUserCredential(ctx context.Context, cred *domain.MCPUserCredential) error {
+func (r *MemoryRepository) SetMCPUserCredential(_ context.Context, cred *domain.MCPUserCredential) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if cred.ID == "" {
@@ -237,7 +237,7 @@ func (r *MemoryRepository) SetMCPUserCredential(ctx context.Context, cred *domai
 	return nil
 }
 
-func (r *MemoryRepository) GetMCPUserCredential(ctx context.Context, serverID, userID string) (*domain.MCPUserCredential, error) {
+func (r *MemoryRepository) GetMCPUserCredential(_ context.Context, serverID, userID string) (*domain.MCPUserCredential, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	c, ok := r.mcpUserCreds[serverID+":"+userID]
@@ -249,7 +249,7 @@ func (r *MemoryRepository) GetMCPUserCredential(ctx context.Context, serverID, u
 }
 
 // GetMCPRuntimeSettings returns the active gateway-wide MCP protocol specification settings.
-func (r *MemoryRepository) GetMCPRuntimeSettings(ctx context.Context) (*domain.MCPRuntimeSettings, error) {
+func (r *MemoryRepository) GetMCPRuntimeSettings(_ context.Context) (*domain.MCPRuntimeSettings, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	if r.mcpRuntimeSetting == nil {
@@ -263,7 +263,7 @@ func (r *MemoryRepository) GetMCPRuntimeSettings(ctx context.Context) (*domain.M
 }
 
 // UpdateMCPRuntimeSettings updates the gateway-wide MCP protocol specification settings.
-func (r *MemoryRepository) UpdateMCPRuntimeSettings(ctx context.Context, settings *domain.MCPRuntimeSettings) error {
+func (r *MemoryRepository) UpdateMCPRuntimeSettings(_ context.Context, settings *domain.MCPRuntimeSettings) error {
 	if settings == nil {
 		return fmt.Errorf("mcp runtime settings cannot be nil")
 	}
@@ -281,7 +281,7 @@ func (r *MemoryRepository) UpdateMCPRuntimeSettings(ctx context.Context, setting
 // A2A: Agents, Tasks, Events, Publications & Outbox
 // -----------------------------------------------------------------------------
 
-func (r *MemoryRepository) CreateA2AAgent(ctx context.Context, agent *domain.A2AAgent) error {
+func (r *MemoryRepository) CreateA2AAgent(_ context.Context, agent *domain.A2AAgent) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if agent.ID == "" {
@@ -309,7 +309,7 @@ func (r *MemoryRepository) CreateA2AAgent(ctx context.Context, agent *domain.A2A
 	return nil
 }
 
-func (r *MemoryRepository) UpdateA2AAgent(ctx context.Context, agent *domain.A2AAgent) error {
+func (r *MemoryRepository) UpdateA2AAgent(_ context.Context, agent *domain.A2AAgent) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if _, ok := r.a2aAgents[agent.ID]; !ok {
@@ -328,7 +328,7 @@ func (r *MemoryRepository) UpdateA2AAgent(ctx context.Context, agent *domain.A2A
 	return nil
 }
 
-func (r *MemoryRepository) GetA2AAgent(ctx context.Context, id string) (*domain.A2AAgent, error) {
+func (r *MemoryRepository) GetA2AAgent(_ context.Context, id string) (*domain.A2AAgent, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	a, ok := r.a2aAgents[id]
@@ -339,7 +339,7 @@ func (r *MemoryRepository) GetA2AAgent(ctx context.Context, id string) (*domain.
 	return &cp, nil
 }
 
-func (r *MemoryRepository) GetA2AAgentBySlug(ctx context.Context, orgID, slug string) (*domain.A2AAgent, error) {
+func (r *MemoryRepository) GetA2AAgentBySlug(_ context.Context, orgID, slug string) (*domain.A2AAgent, error) {
 	if strings.TrimSpace(orgID) == "" {
 		return nil, ErrOrgIDRequired
 	}
@@ -354,7 +354,7 @@ func (r *MemoryRepository) GetA2AAgentBySlug(ctx context.Context, orgID, slug st
 	return nil, fmt.Errorf("a2a agent %q not found", slug)
 }
 
-func (r *MemoryRepository) ListA2AAgents(ctx context.Context, orgID string) ([]*domain.A2AAgent, error) {
+func (r *MemoryRepository) ListA2AAgents(_ context.Context, orgID string) ([]*domain.A2AAgent, error) {
 	if strings.TrimSpace(orgID) == "" {
 		return nil, ErrOrgIDRequired
 	}
@@ -378,8 +378,8 @@ func (r *MemoryRepository) ListPublicA2AAgents(_ context.Context) ([]*domain.A2A
 	var agents []*domain.A2AAgent
 	for _, agent := range r.a2aAgents {
 		if agent.IsPublic && agent.IsActive {
-			copy := *agent
-			agents = append(agents, &copy)
+			agentCopy := *agent
+			agents = append(agents, &agentCopy)
 		}
 	}
 	sort.Slice(agents, func(i, j int) bool {
@@ -391,7 +391,7 @@ func (r *MemoryRepository) ListPublicA2AAgents(_ context.Context) ([]*domain.A2A
 	return agents, nil
 }
 
-func (r *MemoryRepository) SetA2AAgentKillSwitch(ctx context.Context, id string, killed bool) error {
+func (r *MemoryRepository) SetA2AAgentKillSwitch(_ context.Context, id string, killed bool) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	a, ok := r.a2aAgents[id]
@@ -403,7 +403,7 @@ func (r *MemoryRepository) SetA2AAgentKillSwitch(ctx context.Context, id string,
 	return nil
 }
 
-func (r *MemoryRepository) CreateA2ATask(ctx context.Context, task *domain.A2ATask) error {
+func (r *MemoryRepository) CreateA2ATask(_ context.Context, task *domain.A2ATask) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if task.ID == "" {
@@ -421,7 +421,7 @@ func (r *MemoryRepository) CreateA2ATask(ctx context.Context, task *domain.A2ATa
 	return nil
 }
 
-func (r *MemoryRepository) UpdateA2ATaskState(ctx context.Context, taskID, state string, outputJSON string, costMicros int64) error {
+func (r *MemoryRepository) UpdateA2ATaskState(_ context.Context, taskID, state string, outputJSON string, costMicros int64) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	t, ok := r.a2aTasks[taskID]
@@ -443,7 +443,7 @@ func (r *MemoryRepository) UpdateA2ATaskState(ctx context.Context, taskID, state
 	return nil
 }
 
-func (r *MemoryRepository) GetA2ATask(ctx context.Context, id string) (*domain.A2ATask, error) {
+func (r *MemoryRepository) GetA2ATask(_ context.Context, id string) (*domain.A2ATask, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	t, ok := r.a2aTasks[id]
@@ -454,7 +454,7 @@ func (r *MemoryRepository) GetA2ATask(ctx context.Context, id string) (*domain.A
 	return &cp, nil
 }
 
-func (r *MemoryRepository) ListA2ATasks(ctx context.Context, agentID, virtualKeyID string, limit int) ([]*domain.A2ATask, error) {
+func (r *MemoryRepository) ListA2ATasks(_ context.Context, agentID, virtualKeyID string, limit int) ([]*domain.A2ATask, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	if limit <= 0 {
@@ -474,7 +474,7 @@ func (r *MemoryRepository) ListA2ATasks(ctx context.Context, agentID, virtualKey
 	return out, nil
 }
 
-func (r *MemoryRepository) AppendA2ATaskEvent(ctx context.Context, taskID, eventType, payloadJSON string) (*domain.A2ATaskEvent, error) {
+func (r *MemoryRepository) AppendA2ATaskEvent(_ context.Context, taskID, eventType, payloadJSON string) (*domain.A2ATaskEvent, error) {
 	if !json.Valid([]byte(payloadJSON)) {
 		return nil, fmt.Errorf("invalid A2A event payload JSON")
 	}
@@ -536,7 +536,7 @@ func (r *MemoryRepository) AppendA2ATaskEvent(ctx context.Context, taskID, event
 	return &cp, nil
 }
 
-func (r *MemoryRepository) ListA2ATaskEvents(ctx context.Context, taskID string, afterSeq int64, limit int) ([]*domain.A2ATaskEvent, error) {
+func (r *MemoryRepository) ListA2ATaskEvents(_ context.Context, taskID string, afterSeq int64, limit int) ([]*domain.A2ATaskEvent, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	if limit <= 0 {
@@ -556,7 +556,7 @@ func (r *MemoryRepository) ListA2ATaskEvents(ctx context.Context, taskID string,
 	return out, nil
 }
 
-func (r *MemoryRepository) ClaimPendingA2AStreamPublications(ctx context.Context, batchSize int) ([]*domain.A2AStreamPublication, error) {
+func (r *MemoryRepository) ClaimPendingA2AStreamPublications(_ context.Context, batchSize int) ([]*domain.A2AStreamPublication, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if batchSize <= 0 {
@@ -578,7 +578,7 @@ func (r *MemoryRepository) ClaimPendingA2AStreamPublications(ctx context.Context
 	return out, nil
 }
 
-func (r *MemoryRepository) MarkA2AStreamPublicationSuccess(ctx context.Context, id string) error {
+func (r *MemoryRepository) MarkA2AStreamPublicationSuccess(_ context.Context, id string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, p := range r.a2aStreamPubs {
@@ -590,7 +590,7 @@ func (r *MemoryRepository) MarkA2AStreamPublicationSuccess(ctx context.Context, 
 	return nil
 }
 
-func (r *MemoryRepository) CreateA2AOutboxEvent(ctx context.Context, event *domain.A2AOutboxEvent) error {
+func (r *MemoryRepository) CreateA2AOutboxEvent(_ context.Context, event *domain.A2AOutboxEvent) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if event.ID == "" {
@@ -607,7 +607,7 @@ func (r *MemoryRepository) CreateA2AOutboxEvent(ctx context.Context, event *doma
 	return nil
 }
 
-func (r *MemoryRepository) ClaimPendingA2AOutboxEvents(ctx context.Context, batchSize int) ([]*domain.A2AOutboxEvent, error) {
+func (r *MemoryRepository) ClaimPendingA2AOutboxEvents(_ context.Context, batchSize int) ([]*domain.A2AOutboxEvent, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if batchSize <= 0 {
@@ -629,7 +629,7 @@ func (r *MemoryRepository) ClaimPendingA2AOutboxEvents(ctx context.Context, batc
 	return out, nil
 }
 
-func (r *MemoryRepository) UpdateA2AOutboxEvent(ctx context.Context, ev *domain.A2AOutboxEvent) error {
+func (r *MemoryRepository) UpdateA2AOutboxEvent(_ context.Context, ev *domain.A2AOutboxEvent) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for i, o := range r.a2aOutbox {
@@ -642,7 +642,7 @@ func (r *MemoryRepository) UpdateA2AOutboxEvent(ctx context.Context, ev *domain.
 	return fmt.Errorf("outbox event %s not found", ev.ID)
 }
 
-func (r *MemoryRepository) UpdateA2AOutboxEventStatus(ctx context.Context, id, status string) error {
+func (r *MemoryRepository) UpdateA2AOutboxEventStatus(_ context.Context, id, status string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, o := range r.a2aOutbox {
@@ -654,7 +654,7 @@ func (r *MemoryRepository) UpdateA2AOutboxEventStatus(ctx context.Context, id, s
 	return nil
 }
 
-func (r *MemoryRepository) GetA2AOutboxEvent(ctx context.Context, id string) (*domain.A2AOutboxEvent, error) {
+func (r *MemoryRepository) GetA2AOutboxEvent(_ context.Context, id string) (*domain.A2AOutboxEvent, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	for _, o := range r.a2aOutbox {
@@ -666,7 +666,7 @@ func (r *MemoryRepository) GetA2AOutboxEvent(ctx context.Context, id string) (*d
 	return nil, fmt.Errorf("outbox event %s not found", id)
 }
 
-func (r *MemoryRepository) SetA2APushNotificationConfig(ctx context.Context, cfg *domain.A2APushNotificationConfig) error {
+func (r *MemoryRepository) SetA2APushNotificationConfig(_ context.Context, cfg *domain.A2APushNotificationConfig) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if cfg.ID == "" {
@@ -680,7 +680,7 @@ func (r *MemoryRepository) SetA2APushNotificationConfig(ctx context.Context, cfg
 	return nil
 }
 
-func (r *MemoryRepository) GetA2APushNotificationConfig(ctx context.Context, taskID string) (*domain.A2APushNotificationConfig, error) {
+func (r *MemoryRepository) GetA2APushNotificationConfig(_ context.Context, taskID string) (*domain.A2APushNotificationConfig, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	c, ok := r.a2aPushConfigs[taskID]
@@ -693,7 +693,7 @@ func (r *MemoryRepository) GetA2APushNotificationConfig(ctx context.Context, tas
 
 // Files Management
 
-func (r *MemoryRepository) CreateFile(ctx context.Context, file *domain.CanonicalFile) error {
+func (r *MemoryRepository) CreateFile(_ context.Context, file *domain.CanonicalFile) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if file.ID == "" {
@@ -707,7 +707,7 @@ func (r *MemoryRepository) CreateFile(ctx context.Context, file *domain.Canonica
 	return nil
 }
 
-func (r *MemoryRepository) GetFile(ctx context.Context, orgID, fileID string) (*domain.CanonicalFile, error) {
+func (r *MemoryRepository) GetFile(_ context.Context, orgID, fileID string) (*domain.CanonicalFile, error) {
 	if strings.TrimSpace(orgID) == "" {
 		return nil, ErrOrgIDRequired
 	}
@@ -721,7 +721,7 @@ func (r *MemoryRepository) GetFile(ctx context.Context, orgID, fileID string) (*
 	return &cp, nil
 }
 
-func (r *MemoryRepository) ListFiles(ctx context.Context, orgID string, purpose string) ([]*domain.CanonicalFile, error) {
+func (r *MemoryRepository) ListFiles(_ context.Context, orgID string, purpose string) ([]*domain.CanonicalFile, error) {
 	if strings.TrimSpace(orgID) == "" {
 		return nil, ErrOrgIDRequired
 	}
@@ -738,7 +738,7 @@ func (r *MemoryRepository) ListFiles(ctx context.Context, orgID string, purpose 
 	return out, nil
 }
 
-func (r *MemoryRepository) DeleteFile(ctx context.Context, orgID, fileID string) error {
+func (r *MemoryRepository) DeleteFile(_ context.Context, orgID, fileID string) error {
 	if strings.TrimSpace(orgID) == "" {
 		return ErrOrgIDRequired
 	}
@@ -754,7 +754,7 @@ func (r *MemoryRepository) DeleteFile(ctx context.Context, orgID, fileID string)
 
 // Batches Management
 
-func (r *MemoryRepository) CreateBatch(ctx context.Context, batch *domain.CanonicalBatch) error {
+func (r *MemoryRepository) CreateBatch(_ context.Context, batch *domain.CanonicalBatch) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if batch.ID == "" {
@@ -768,7 +768,7 @@ func (r *MemoryRepository) CreateBatch(ctx context.Context, batch *domain.Canoni
 	return nil
 }
 
-func (r *MemoryRepository) GetBatch(ctx context.Context, orgID, batchID string) (*domain.CanonicalBatch, error) {
+func (r *MemoryRepository) GetBatch(_ context.Context, orgID, batchID string) (*domain.CanonicalBatch, error) {
 	if strings.TrimSpace(orgID) == "" {
 		return nil, ErrOrgIDRequired
 	}
@@ -782,7 +782,7 @@ func (r *MemoryRepository) GetBatch(ctx context.Context, orgID, batchID string) 
 	return &cp, nil
 }
 
-func (r *MemoryRepository) ListBatches(ctx context.Context, orgID string, limit int) ([]*domain.CanonicalBatch, error) {
+func (r *MemoryRepository) ListBatches(_ context.Context, orgID string, limit int) ([]*domain.CanonicalBatch, error) {
 	if strings.TrimSpace(orgID) == "" {
 		return nil, ErrOrgIDRequired
 	}
@@ -805,7 +805,7 @@ func (r *MemoryRepository) ListBatches(ctx context.Context, orgID string, limit 
 	return out, nil
 }
 
-func (r *MemoryRepository) UpdateBatchStatus(ctx context.Context, batchID string, status string, outputFileID string, counts domain.BatchCounts, completedAt *time.Time) error {
+func (r *MemoryRepository) UpdateBatchStatus(_ context.Context, batchID string, status string, outputFileID string, counts domain.BatchCounts, completedAt *time.Time) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	b, ok := r.batches[batchID]

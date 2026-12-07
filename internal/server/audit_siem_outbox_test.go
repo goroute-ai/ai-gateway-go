@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/goroute-ai/ai-gateway-go/internal/audit"
 	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/security/network"
@@ -37,7 +38,7 @@ func auditSIEMTestConfig(url string) AuditSIEMSinkConfig {
 
 func TestAuditSIEMOverflowSurfacesRecordAuditLogErrorAndRetainsLocal(t *testing.T) {
 	repo := storage.NewMemoryRepository()
-	sink := &AuditSIEMSink{repo: repo, maxQueueSize: 1, notify: make(chan struct{}, 1)}
+	sink := audit.NewPassiveSIEMSink(repo, 1)
 	repo.SetAuditLogObserver(sink.Enqueue)
 	if err := repo.RecordAuditLog(t.Context(), &domain.AuditLog{ID: "accepted", OrgID: "org", Action: "key.created"}); err != nil {
 		t.Fatalf("first RecordAuditLog: %v", err)
@@ -107,7 +108,7 @@ func TestAuditSIEMRetryExhaustionDeadLettersWithoutDeleting(t *testing.T) {
 		t.Fatal(err)
 	}
 	sink := NewAuditSIEMSink(auditSIEMTestConfig(server.URL), auditSIEMTestPolicy(t), repo)
-	sink.maxAttempts = 2
+	sink.SetMaxAttempts(2)
 	defer sink.Close(context.Background())
 	if err := sink.Flush(t.Context()); err == nil {
 		t.Fatal("first attempt must fail")

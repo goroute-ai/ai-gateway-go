@@ -93,18 +93,6 @@ func TestKeyRotationRepository_MemoryAndPostgresFallback(t *testing.T) {
 				return NewMemoryRepository()
 			},
 		},
-		{
-			name: "PostgresRepository_PoolNilFallback",
-			new: func() interface {
-				Repository
-				KeyRotationRepository
-				DeprecatedKeyLookupRepository
-				DeprecatedKeyRevocationRepository
-				KeyGovernanceRepository
-			} {
-				return &PostgresRepository{mem: NewMemoryRepository()}
-			},
-		},
 	}
 
 	for _, tc := range cases {
@@ -273,5 +261,37 @@ func TestKeyRotationRepository_MemoryAndPostgresFallback(t *testing.T) {
 				t.Fatalf("expected deprecated hashes cleared after bulk disable, got=%v err=%v", remaining, err)
 			}
 		})
+	}
+}
+
+func TestKeyRotationRepository_PostgresNilPoolFailsClosed(t *testing.T) {
+	ctx := t.Context()
+	pg := &PostgresRepository{}
+	now := time.Now().UTC()
+
+	checks := []struct {
+		name string
+		err  error
+	}{
+		{"CreateVirtualKey", pg.CreateVirtualKey(ctx, &domain.VirtualKey{ID: "vk-1", OrgID: "org-1"})},
+		{"UpdateVirtualKey", pg.UpdateVirtualKey(ctx, &domain.VirtualKey{ID: "vk-1", OrgID: "org-1"})},
+		{"GetVirtualKeyByHash", func() error { _, err := pg.GetVirtualKeyByHash(ctx, "h"); return err }()},
+		{"GetVirtualKeyByID", func() error { _, err := pg.GetVirtualKeyByID(ctx, "vk-1"); return err }()},
+		{"ListVirtualKeys", func() error { _, err := pg.ListVirtualKeys(ctx, "org-1"); return err }()},
+		{"RevokeVirtualKeyWithActor", pg.RevokeVirtualKeyWithActor(ctx, "vk-1", "actor")},
+		{"UnblockVirtualKey", pg.UnblockVirtualKey(ctx, "vk-1")},
+		{"GetVirtualKeyAuthBundleByHash", func() error { _, err := pg.GetVirtualKeyAuthBundleByHash(ctx, "h", now); return err }()},
+		{"MarkVirtualKeyRotated", pg.MarkVirtualKeyRotated(ctx, "vk-1", now)},
+		{"AddDeprecatedVirtualKeyHash", pg.AddDeprecatedVirtualKeyHash(ctx, "h", "vk-1", now)},
+		{"GetActiveDeprecatedVirtualKey", func() error { _, _, err := pg.GetActiveDeprecatedVirtualKey(ctx, "h", now); return err }()},
+		{"DeleteExpiredDeprecatedVirtualKeyHashes", func() error { _, err := pg.DeleteExpiredDeprecatedVirtualKeyHashes(ctx, now); return err }()},
+		{"ListDeprecatedVirtualKeyHashesByKeyID", func() error { _, err := pg.ListDeprecatedVirtualKeyHashesByKeyID(ctx, "vk-1"); return err }()},
+		{"DeleteDeprecatedVirtualKeyHashesByKeyID", func() error { _, err := pg.DeleteDeprecatedVirtualKeyHashesByKeyID(ctx, "vk-1"); return err }()},
+		{"ListVirtualKeysDueForRotation", func() error { _, err := pg.ListVirtualKeysDueForRotation(ctx, now, 10); return err }()},
+	}
+	for _, tc := range checks {
+		if !errors.Is(tc.err, errPostgresPoolUninitialized) {
+			t.Errorf("%s: got %v, want %v", tc.name, tc.err, errPostgresPoolUninitialized)
+		}
 	}
 }

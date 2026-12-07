@@ -159,6 +159,12 @@ func TestJWTVerifier_OIDCJWKS_RS256AndES256(t *testing.T) {
 		t.Fatalf("generate ec key: %v", err)
 	}
 
+	ecRaw, err := ecPriv.PublicKey.Bytes()
+	if err != nil {
+		t.Fatalf("encode ec public key: %v", err)
+	}
+	ecCoordSize := (len(ecRaw) - 1) / 2
+
 	jwksSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		doc := map[string]any{
 			"keys": []map[string]any{
@@ -167,8 +173,8 @@ func TestJWTVerifier_OIDCJWKS_RS256AndES256(t *testing.T) {
 					"kid": "rsa-key-1",
 					"use": "sig",
 					"alg": "RS256",
-					"n":   base64.RawURLEncoding.EncodeToString(rsaPriv.PublicKey.N.Bytes()),
-					"e":   base64.RawURLEncoding.EncodeToString(big.NewInt(int64(rsaPriv.PublicKey.E)).Bytes()),
+					"n":   base64.RawURLEncoding.EncodeToString(rsaPriv.N.Bytes()),
+					"e":   base64.RawURLEncoding.EncodeToString(big.NewInt(int64(rsaPriv.E)).Bytes()),
 				},
 				{
 					"kty": "EC",
@@ -176,8 +182,8 @@ func TestJWTVerifier_OIDCJWKS_RS256AndES256(t *testing.T) {
 					"use": "sig",
 					"alg": "ES256",
 					"crv": "P-256",
-					"x":   base64.RawURLEncoding.EncodeToString(ecPriv.PublicKey.X.Bytes()),
-					"y":   base64.RawURLEncoding.EncodeToString(ecPriv.PublicKey.Y.Bytes()),
+					"x":   base64.RawURLEncoding.EncodeToString(ecRaw[1 : 1+ecCoordSize]),
+					"y":   base64.RawURLEncoding.EncodeToString(ecRaw[1+ecCoordSize:]),
 				},
 			},
 		}

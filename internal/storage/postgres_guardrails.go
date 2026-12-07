@@ -16,7 +16,7 @@ func (p *PostgresRepository) SetGuardrailPolicy(ctx context.Context, pol *domain
 		return errors.New("org_id is required for guardrail policy")
 	}
 	if p.pool == nil {
-		return p.mem.SetGuardrailPolicy(ctx, pol)
+		return errPostgresPoolUninitialized
 	}
 	const q = `
 		INSERT INTO guardrail_policies (
@@ -94,7 +94,7 @@ func (p *PostgresRepository) SetGuardrailPolicy(ctx context.Context, pol *domain
 
 func (p *PostgresRepository) GetGuardrailPolicy(ctx context.Context, orgID string) (*domain.GuardrailPolicy, error) {
 	if p.pool == nil {
-		return p.mem.GetGuardrailPolicy(ctx, orgID)
+		return nil, errPostgresPoolUninitialized
 	}
 	value, err := p.coalesceLookup(ctx, "guardrail:"+orgID, func(lookupCtx context.Context) (any, error) {
 		p.guardrailQueries.Add(1)
@@ -128,9 +128,6 @@ func (p *PostgresRepository) GetGuardrailPolicy(ctx context.Context, orgID strin
 		}
 		if pol.ContentExceptions == nil {
 			pol.ContentExceptions = []string{}
-		}
-		if p.mem != nil {
-			_ = p.mem.SetGuardrailPolicy(lookupCtx, &pol)
 		}
 		return &pol, nil
 	})
@@ -197,18 +194,9 @@ func scanGuardrailDefinition(row rowScanner) (*domain.GuardrailDefinition, error
 	return &def, nil
 }
 
-func (p *PostgresRepository) syncGuardrailDefinitionMem(def *domain.GuardrailDefinition) {
-	if p.mem == nil || def == nil {
-		return
-	}
-	p.mem.mu.Lock()
-	p.mem.guardrailDefs[def.ID] = cloneGuardrailDefinition(def)
-	p.mem.mu.Unlock()
-}
-
 func (p *PostgresRepository) CreateGuardrailDefinition(ctx context.Context, def *domain.GuardrailDefinition) error {
 	if p.pool == nil {
-		return p.mem.CreateGuardrailDefinition(ctx, def)
+		return errPostgresPoolUninitialized
 	}
 	if err := normalizeGuardrailDefinition(def); err != nil {
 		return err
@@ -226,20 +214,16 @@ func (p *PostgresRepository) CreateGuardrailDefinition(ctx context.Context, def 
 			precedence, config, encrypted_secrets, encrypted_dek
 		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
 		RETURNING created_at, updated_at`
-	if err := p.pool.QueryRow(ctx, q,
+	return p.pool.QueryRow(ctx, q,
 		def.ID, def.OrgID, def.Name, def.Provider,
 		hooksJSON, def.Enabled, def.TimeoutMs, def.FailOpen,
 		def.Precedence, configJSON, def.EncryptedSecrets, def.EncryptedDEK,
-	).Scan(&def.CreatedAt, &def.UpdatedAt); err != nil {
-		return err
-	}
-	p.syncGuardrailDefinitionMem(def)
-	return nil
+	).Scan(&def.CreatedAt, &def.UpdatedAt)
 }
 
 func (p *PostgresRepository) GetGuardrailDefinition(ctx context.Context, id string) (*domain.GuardrailDefinition, error) {
 	if p.pool == nil {
-		return p.mem.GetGuardrailDefinition(ctx, id)
+		return nil, errPostgresPoolUninitialized
 	}
 	const q = `SELECT ` + guardrailDefinitionSelectCols + ` FROM guardrail_definitions WHERE id = $1`
 	def, err := scanGuardrailDefinition(p.pool.QueryRow(ctx, q, id))
@@ -249,13 +233,12 @@ func (p *PostgresRepository) GetGuardrailDefinition(ctx context.Context, id stri
 		}
 		return nil, err
 	}
-	p.syncGuardrailDefinitionMem(def)
 	return def, nil
 }
 
 func (p *PostgresRepository) ListGuardrailDefinitions(ctx context.Context, orgID string, onlyEnabled bool) ([]*domain.GuardrailDefinition, error) {
 	if p.pool == nil {
-		return p.mem.ListGuardrailDefinitions(ctx, orgID, onlyEnabled)
+		return nil, errPostgresPoolUninitialized
 	}
 	const q = `
 		SELECT ` + guardrailDefinitionSelectCols + `
@@ -275,7 +258,6 @@ func (p *PostgresRepository) ListGuardrailDefinitions(ctx context.Context, orgID
 		if err != nil {
 			return nil, err
 		}
-		p.syncGuardrailDefinitionMem(def)
 		out = append(out, def)
 	}
 	if err := rows.Err(); err != nil {
@@ -286,7 +268,7 @@ func (p *PostgresRepository) ListGuardrailDefinitions(ctx context.Context, orgID
 
 func (p *PostgresRepository) UpdateGuardrailDefinition(ctx context.Context, def *domain.GuardrailDefinition) error {
 	if p.pool == nil {
-		return p.mem.UpdateGuardrailDefinition(ctx, def)
+		return errPostgresPoolUninitialized
 	}
 	if def == nil || def.ID == "" {
 		return fmt.Errorf("guardrail definition id is required")
@@ -312,28 +294,23 @@ func (p *PostgresRepository) UpdateGuardrailDefinition(ctx context.Context, def 
 			encrypted_dek = CASE WHEN $11 <> '' OR $12 <> '' THEN $12 ELSE encrypted_dek END,
 			updated_at = NOW()
 		WHERE id = $1 AND org_id = $2
-		RETURNING created_at, updated_at, encrypted_secrets, encrypted_dek`
-	var encSecrets, encDEK string
+		RETURNING created_at, updated_at`
 	if err := p.pool.QueryRow(ctx, q,
 		def.ID, def.OrgID, def.Name, def.Provider,
 		hooksJSON, def.Enabled, def.TimeoutMs, def.FailOpen,
 		def.Precedence, configJSON, def.EncryptedSecrets, def.EncryptedDEK,
-	).Scan(&def.CreatedAt, &def.UpdatedAt, &encSecrets, &encDEK); err != nil {
+	).Scan(&def.CreatedAt, &def.UpdatedAt); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("guardrail definition %q %w", def.ID, ErrNotFound)
 		}
 		return err
 	}
-	stored := cloneGuardrailDefinition(def)
-	stored.EncryptedSecrets = encSecrets
-	stored.EncryptedDEK = encDEK
-	p.syncGuardrailDefinitionMem(stored)
 	return nil
 }
 
 func (p *PostgresRepository) DeleteGuardrailDefinition(ctx context.Context, id string) error {
 	if p.pool == nil {
-		return p.mem.DeleteGuardrailDefinition(ctx, id)
+		return errPostgresPoolUninitialized
 	}
 	tag, err := p.pool.Exec(ctx, `DELETE FROM guardrail_definitions WHERE id = $1`, id)
 	if err != nil {
@@ -341,9 +318,6 @@ func (p *PostgresRepository) DeleteGuardrailDefinition(ctx context.Context, id s
 	}
 	if tag.RowsAffected() == 0 {
 		return fmt.Errorf("guardrail definition %q %w", id, ErrNotFound)
-	}
-	if p.mem != nil {
-		_ = p.mem.DeleteGuardrailDefinition(ctx, id)
 	}
 	return nil
 }
@@ -353,7 +327,7 @@ func (p *PostgresRepository) RotateGuardrailSecrets(ctx context.Context, orgID, 
 		return fmt.Errorf("guardrail definition id is required")
 	}
 	if p.pool == nil {
-		return p.mem.RotateGuardrailSecrets(ctx, orgID, id, encryptedSecrets, encryptedDEK)
+		return errPostgresPoolUninitialized
 	}
 	tag, err := p.pool.Exec(ctx, `
 		UPDATE guardrail_definitions
@@ -366,9 +340,6 @@ func (p *PostgresRepository) RotateGuardrailSecrets(ctx context.Context, orgID, 
 	}
 	if tag.RowsAffected() == 0 {
 		return fmt.Errorf("guardrail definition %q %w", id, ErrNotFound)
-	}
-	if p.mem != nil {
-		_ = p.mem.RotateGuardrailSecrets(ctx, orgID, id, encryptedSecrets, encryptedDEK)
 	}
 	return nil
 }

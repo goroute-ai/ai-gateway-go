@@ -12,10 +12,12 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/google/uuid"
+	"github.com/goroute-ai/ai-gateway-go/internal/admission"
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/finops"
 	"github.com/goroute-ai/ai-gateway-go/internal/guardrails"
+	"github.com/goroute-ai/ai-gateway-go/internal/httpx"
 	"github.com/goroute-ai/ai-gateway-go/internal/logger"
 	"github.com/goroute-ai/ai-gateway-go/internal/ratelimit"
 )
@@ -486,7 +488,7 @@ func (rs *realtimeSession) emitResponseCompleted(respID, itemMsgID, replyContent
 func (s *GatewayServer) handleRealtimeWebSocket(w http.ResponseWriter, r *http.Request) {
 	idCtx := auth.IdentityFromContext(r.Context())
 	if idCtx == nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusUnauthorized,
 			Type:       domain.ErrorTypeAuthentication,
 			Code:       "unauthenticated",
@@ -505,24 +507,24 @@ func (s *GatewayServer) handleRealtimeWebSocket(w http.ResponseWriter, r *http.R
 	})
 
 	if err := s.authorizeInferenceModel(r.Context(), idCtx, model, r.Method, r.URL.Path); err != nil {
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 
 	var baseSessionExt *domain.GoRouteExtensions
 	if gwErr := s.applyRoutingHints(r, idCtx, &baseSessionExt); gwErr != nil {
 		s.collector.Record(admissionFailureObservation(gwErr))
-		domain.WriteHTTPError(w, gwErr)
+		httpx.WriteHTTPError(w, gwErr)
 		return
 	}
 
 	if s.limiter != nil {
 		releaseSession, rlMeta, err := s.limiter.AcquireSessionWithMeta(r.Context(), idCtx)
 		if err != nil {
-			domain.WriteHTTPError(w, err)
+			httpx.WriteHTTPError(w, err)
 			return
 		}
-		domain.WriteRateLimitHeaders(w, rlMeta)
+		httpx.WriteRateLimitHeaders(w, rlMeta)
 		defer releaseSession()
 	}
 
@@ -548,7 +550,7 @@ func (s *GatewayServer) handleRealtimeWebSocket(w http.ResponseWriter, r *http.R
 		logger.Error("Failed to accept realtime websocket connection", "err", err)
 		return
 	}
-	defer conn.Close(websocket.StatusNormalClosure, "session closed")
+	defer func() { _ = conn.Close(websocket.StatusNormalClosure, "session closed") }()
 
 	sessionID := "sess_" + uuid.NewString()
 	startTime := time.Now()
@@ -717,7 +719,7 @@ func (s *GatewayServer) executeRealtimeTurn(
 	sessionID string,
 	requestedModel string,
 	turnReqID string,
-	prc guardrails.PipelineRequestContext,
+	_ guardrails.PipelineRequestContext,
 	chatReq *domain.CanonicalChatRequest,
 	estTokens int,
 	budgetInputTokens int,
@@ -727,7 +729,7 @@ func (s *GatewayServer) executeRealtimeTurn(
 	if state := requestQuotaStateFromContext(ctx); state != nil {
 		turnState := *state
 		turnState.Tags = append([]string(nil), state.Tags...)
-		ctx = context.WithValue(ctx, requestQuotaStateContextKey{}, &turnState)
+		ctx = admission.WithRequestQuotaStateValue(ctx, &turnState)
 	}
 	if strings.TrimSpace(turnReqID) == "" {
 		turnReqID = "rt_" + strings.ReplaceAll(uuid.NewString(), "-", "")
@@ -747,15 +749,15 @@ func (s *GatewayServer) executeRealtimeTurn(
 	}
 
 	quotaSettlement := &postDispatchSettlement{
-		idCtx:          idCtx,
-		reqID:          turnReqID,
-		endpoint:       "/v1/realtime",
-		modality:       domain.ModalityRealtime,
-		requestedModel: requestedModel,
-		estTokens:      estTokens,
-		reqCtx:         ctx,
-		releaseUsage:   releaseTurnQuota,
-		cancelQuota:    cancelTurnQuota,
+		IDCtx:          idCtx,
+		ReqID:          turnReqID,
+		Endpoint:       "/v1/realtime",
+		Modality:       domain.ModalityRealtime,
+		RequestedModel: requestedModel,
+		EstTokens:      estTokens,
+		ReqCtx:         ctx,
+		ReleaseUsage:   releaseTurnQuota,
+		CancelQuota:    cancelTurnQuota,
 	}
 	defer s.settleQuotaOnReturn(quotaSettlement)
 
@@ -763,10 +765,10 @@ func (s *GatewayServer) executeRealtimeTurn(
 		onAdmitted()
 	}
 
-	upstreamCtx := quotaSettlement.trackDispatch(ctx)
+	upstreamCtx := quotaSettlement.TrackDispatch(ctx)
 	resp, meta, err := s.reliability.ExecuteChat(upstreamCtx, idCtx, chatReq)
-	quotaSettlement.meta = meta
-	quotaSettlement.dispatchErr = err
+	quotaSettlement.Meta = meta
+	quotaSettlement.DispatchErr = err
 	if err != nil {
 		return nil, err
 	}
@@ -794,7 +796,7 @@ func (s *GatewayServer) executeRealtimeTurn(
 	if actualInput+actualOutput <= 0 {
 		actualInput = estTokens
 	}
-	quotaSettlement.actualTokensReconciled = true
+	quotaSettlement.ActualTokensReconciled = true
 	if releaseTurnQuota != nil {
 		releaseTurnQuota(actualInput, actualOutput, turnCost)
 	}

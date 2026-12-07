@@ -139,7 +139,7 @@ func (sw *Writer) WriteError(err error) error {
 		Code:       "mid_stream_interrupted",
 		Message:    err.Error(),
 	}
-	if e, ok := err.(*domain.GatewayError); ok {
+	if e, ok := errors.AsType[*domain.GatewayError](err); ok {
 		gwErr = e
 	}
 	b, _ := json.Marshal(domain.OpenAIErrorEnvelope{Error: gwErr})

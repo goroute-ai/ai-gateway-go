@@ -12,7 +12,7 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/a2a/pb"
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
-	"github.com/goroute-ai/ai-gateway-go/internal/storage"
+	"github.com/goroute-ai/ai-gateway-go/internal/httpx"
 )
 
 // OpenAIBridge provides compatibility translation allowing any standard OpenAI
@@ -20,7 +20,7 @@ import (
 type OpenAIBridge struct {
 	router  *RouterService
 	streams *StreamSubscriber
-	repo    storage.Repository
+	repo    RouterStore
 	rbac    *auth.RBACEngine
 }
 
@@ -28,7 +28,7 @@ type OpenAIBridge struct {
 func NewOpenAIBridge(
 	router *RouterService,
 	streams *StreamSubscriber,
-	repo storage.Repository,
+	repo RouterStore,
 	rbac *auth.RBACEngine,
 ) *OpenAIBridge {
 	return &OpenAIBridge{
@@ -52,7 +52,7 @@ func (b *OpenAIBridge) HandleChatCompletion(
 	// 1. RBAC check for the requested A2A agent
 	if b.rbac != nil {
 		if err := b.rbac.AuthorizeA2AAgent(idCtx, agentSlug); err != nil {
-			domain.WriteHTTPError(w, err)
+			httpx.WriteHTTPError(w, err)
 			return
 		}
 	}
@@ -62,7 +62,7 @@ func (b *OpenAIBridge) HandleChatCompletion(
 	// 2. Build A2A message from conversation history
 	pbMsg, err := b.buildA2AMessage(chatReq, contextID, taskID)
 	if err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "invalid_messages",
@@ -80,20 +80,21 @@ func (b *OpenAIBridge) HandleChatCompletion(
 	if err != nil {
 		var gwErr *domain.GatewayError
 		if errors.As(err, &gwErr) {
-			domain.WriteHTTPError(w, gwErr)
+			httpx.WriteHTTPError(w, gwErr)
 			return
 		}
-		var a2aErr *A2AError
+		var a2aErr *Error
 		if errors.As(err, &a2aErr) {
 			statusCode := http.StatusInternalServerError
-			if a2aErr.Code == CodeTaskNotFound {
+			switch a2aErr.Code {
+			case CodeTaskNotFound:
 				statusCode = http.StatusNotFound
-			} else if a2aErr.Code == CodeAgentKilled {
+			case CodeAgentKilled:
 				statusCode = http.StatusServiceUnavailable
-			} else if a2aErr.Code == CodeInvalidTaskPayload || a2aErr.Code == CodeTaskStateTransitionInvalid {
+			case CodeInvalidTaskPayload, CodeTaskStateTransitionInvalid:
 				statusCode = http.StatusBadRequest
 			}
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: statusCode,
 				Type:       domain.ErrorTypeServer,
 				Code:       fmt.Sprintf("a2a_error_%d", a2aErr.Code),
@@ -101,7 +102,7 @@ func (b *OpenAIBridge) HandleChatCompletion(
 			})
 			return
 		}
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadGateway,
 			Type:       domain.ErrorTypeServer,
 			Code:       "a2a_dispatch_error",
@@ -114,7 +115,7 @@ func (b *OpenAIBridge) HandleChatCompletion(
 	if chatReq.Stream {
 		flusher, ok := w.(http.Flusher)
 		if !ok {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusInternalServerError,
 				Type:       domain.ErrorTypeServer,
 				Code:       "streaming_unsupported",
@@ -245,14 +246,14 @@ func extractResumptionParams(r *http.Request, chatReq *domain.CanonicalChatReque
 
 func (b *OpenAIBridge) handleSync(
 	w http.ResponseWriter,
-	idCtx *domain.IdentityContext,
+	_ *domain.IdentityContext,
 	agentSlug string,
 	resp *pb.SendMessageResponse,
 	contextID string,
 	taskID string,
 ) {
 	if resp == nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadGateway,
 			Type:       domain.ErrorTypeServer,
 			Code:       "a2a_empty_response",
@@ -285,7 +286,7 @@ func (b *OpenAIBridge) handleSync(
 				taskState = "auth_required"
 				content = extractTaskContent(task)
 			case pb.TaskState_TASK_STATE_FAILED, pb.TaskState_TASK_STATE_CANCELED, pb.TaskState_TASK_STATE_REJECTED:
-				domain.WriteHTTPError(w, &domain.GatewayError{
+				httpx.WriteHTTPError(w, &domain.GatewayError{
 					StatusCode: http.StatusBadGateway,
 					Type:       domain.ErrorTypeServer,
 					Code:       "a2a_task_failed",
@@ -342,7 +343,7 @@ func (b *OpenAIBridge) handleSync(
 func (b *OpenAIBridge) handleStream(
 	w http.ResponseWriter,
 	flusher http.Flusher,
-	idCtx *domain.IdentityContext,
+	_ *domain.IdentityContext,
 	agentSlug string,
 	resp *pb.SendMessageResponse,
 	contextID string,
@@ -403,8 +404,8 @@ func (b *OpenAIBridge) handleStream(
 					},
 				}
 				chunkBytes, _ := json.Marshal(chunk)
-				fmt.Fprintf(w, "data: %s\n\n", chunkBytes)
-				fmt.Fprintf(w, "data: [DONE]\n\n")
+				_, _ = fmt.Fprintf(w, "data: %s\n\n", chunkBytes)
+				_, _ = fmt.Fprintf(w, "data: [DONE]\n\n")
 				flusher.Flush()
 				return
 			}
@@ -418,7 +419,7 @@ func (b *OpenAIBridge) handleStream(
 		return
 	}
 
-	fmt.Fprintf(w, "data: [DONE]\n\n")
+	_, _ = fmt.Fprintf(w, "data: [DONE]\n\n")
 	flusher.Flush()
 }
 
@@ -429,8 +430,8 @@ func emitSSEError(w http.ResponseWriter, flusher http.Flusher, code, message str
 			"message": message,
 		},
 	})
-	fmt.Fprintf(w, "event: error\ndata: %s\n\n", errPayload)
-	fmt.Fprintf(w, "data: [DONE]\n\n")
+	_, _ = fmt.Fprintf(w, "event: error\ndata: %s\n\n", errPayload)
+	_, _ = fmt.Fprintf(w, "data: [DONE]\n\n")
 	flusher.Flush()
 }
 
@@ -460,7 +461,7 @@ func emitSSEChunks(w http.ResponseWriter, flusher http.Flusher, completionID, ag
 			},
 		}
 		chunkBytes, _ := json.Marshal(chunk)
-		fmt.Fprintf(w, "data: %s\n\n", chunkBytes)
+		_, _ = fmt.Fprintf(w, "data: %s\n\n", chunkBytes)
 		flusher.Flush()
 	}
 
@@ -483,8 +484,8 @@ func emitSSEChunks(w http.ResponseWriter, flusher http.Flusher, completionID, ag
 		},
 	}
 	stopBytes, _ := json.Marshal(stopChunk)
-	fmt.Fprintf(w, "data: %s\n\n", stopBytes)
-	fmt.Fprintf(w, "data: [DONE]\n\n")
+	_, _ = fmt.Fprintf(w, "data: %s\n\n", stopBytes)
+	_, _ = fmt.Fprintf(w, "data: [DONE]\n\n")
 	flusher.Flush()
 }
 

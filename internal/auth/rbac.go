@@ -17,20 +17,6 @@ import (
 	"golang.org/x/sync/singleflight"
 )
 
-// SmartAliases lists the built-in intelligent routing aliases that bypass single-model name checks at ingress
-// (their resolved concrete models are still validated against Org Subscriptions and Policies).
-var SmartAliases = []string{"auto", "fast", "reasoning", "coding"}
-
-type cachedOrgSubs struct {
-	subs      []*domain.OrgProviderSubscription
-	expiresAt time.Time
-}
-
-type cachedOrgPolicies struct {
-	policies  []*domain.OrgModelPolicy
-	expiresAt time.Time
-}
-
 type cachedAccessRules struct {
 	rules     []*domain.AccessGroupRule
 	expiresAt time.Time
@@ -39,11 +25,11 @@ type cachedAccessRules struct {
 // RBACEngine enforces Endpoint permissions, Virtual Key model scopes, Team model scopes,
 // Dynamic Access Group Rules, Organization Model Policies (Layer 3), and Organization Provider Subscriptions (Layer 2).
 type RBACEngine struct {
-	repo               storage.Repository
+	repo               RBACStore
 	redis              *storage.RedisFabric
 	cacheTTL           time.Duration
-	subCache           sync.Map                     // orgID -> cachedOrgSubs
-	polCache           sync.Map                     // orgID -> cachedOrgPolicies
+	subCache           sync.Map                     // orgID -> cachedSlice[*domain.OrgProviderSubscription]
+	polCache           sync.Map                     // orgID -> cachedSlice[*domain.OrgModelPolicy]
 	ruleCache          sync.Map                     // orgID -> cachedAccessRules
 	magCache           sync.Map                     // orgID -> cachedSlice[*domain.ModelAccessGroup]
 	quotaPolicyCache   sync.Map                     // orgID -> cachedSlice[*domain.QuotaPolicy]
@@ -122,7 +108,7 @@ func (e *RBACEngine) removeEndUserOrderLocked(key string) {
 }
 
 // NewRBACEngine creates an RBACEngine backed by repo with a 15-second local policy cache TTL.
-func NewRBACEngine(repo storage.Repository) *RBACEngine {
+func NewRBACEngine(repo RBACStore) *RBACEngine {
 	return &RBACEngine{
 		repo:         repo,
 		cacheTTL:     15 * time.Second,
@@ -382,16 +368,24 @@ func AuthorizeOperatorEndpoint(op *domain.OperatorContext, method, path string) 
 	return nil
 }
 
+func normalizeAuthzContext(ctx context.Context) context.Context {
+	if ctx == nil {
+		return context.Background()
+	}
+	return ctx
+}
+
 // AuthorizeRequestedModel verifies Virtual Key, Project, Team Member, Team, and dynamic access group model allowlists
 // for the requested model or smart alias, and enforces project model quota declaration requirements when configured.
-func (e *RBACEngine) AuthorizeRequestedModel(idCtx *domain.IdentityContext, requestedModel string) error {
-	_, err := e.AuthorizeRequestedModelWithEval(idCtx, requestedModel)
+func (e *RBACEngine) AuthorizeRequestedModel(ctx context.Context, idCtx *domain.IdentityContext, requestedModel string) error {
+	_, err := e.AuthorizeRequestedModelWithEval(ctx, idCtx, requestedModel)
 	return err
 }
 
 // AuthorizeRequestedModelWithEval enforces AuthorizeRequestedModel and returns the ModelAccessGroupEvaluation
 // computed during authorization so downstream quota descriptor builders can reuse it with zero extra lookups.
-func (e *RBACEngine) AuthorizeRequestedModelWithEval(idCtx *domain.IdentityContext, requestedModel string) (ModelAccessGroupEvaluation, error) {
+func (e *RBACEngine) AuthorizeRequestedModelWithEval(ctx context.Context, idCtx *domain.IdentityContext, requestedModel string) (ModelAccessGroupEvaluation, error) {
+	ctx = normalizeAuthzContext(ctx)
 	if idCtx == nil {
 		return ModelAccessGroupEvaluation{}, &domain.GatewayError{
 			StatusCode: http.StatusUnauthorized,
@@ -400,40 +394,13 @@ func (e *RBACEngine) AuthorizeRequestedModelWithEval(idCtx *domain.IdentityConte
 			Message:    "No identity context present on request",
 		}
 	}
-	keyRestricted := len(idCtx.KeyAllowedModels) > 0 && !matchesModelAllowlist(idCtx.KeyAllowedModels, requestedModel)
-	projectRestricted := len(idCtx.ProjectAllowedModels) > 0 && !matchesModelAllowlist(idCtx.ProjectAllowedModels, requestedModel)
-	memberRestricted := len(idCtx.TeamMemberAllowedModels) > 0 && !matchesModelAllowlist(idCtx.TeamMemberAllowedModels, requestedModel)
-	teamRestricted := len(idCtx.TeamAllowedModels) > 0 && !matchesModelAllowlist(idCtx.TeamAllowedModels, requestedModel)
+	r := evaluateStaticModelRestrictions(idCtx, requestedModel)
+	accessGroups, dynamicAllowedModels := e.resolveDynamicModelAccess(ctx, idCtx, r)
 
-	allowDynamic := !projectRestricted && !memberRestricted && idCtx.DelegatedUserID == "" && idCtx.DelegatedTeamID == ""
-	accessGroups := idCtx.AccessGroups
-	dynamicAllowedModels := idCtx.DynamicAllowedModels
-	if idCtx.DelegatedUserID == "" && idCtx.DelegatedTeamID == "" && e != nil && (len(accessGroups) == 0 || (allowDynamic && len(dynamicAllowedModels) == 0 && (keyRestricted || teamRestricted))) {
-		if eval, err := e.EvaluateIdentityAccessRules(context.Background(), idCtx); err == nil {
-			if len(accessGroups) == 0 && len(eval.AccessGroups) > 0 {
-				accessGroups = eval.AccessGroups
-			}
-			if allowDynamic && len(dynamicAllowedModels) == 0 && len(eval.AllowedModels) > 0 {
-				dynamicAllowedModels = eval.AllowedModels
-			}
-		}
+	magEval, err := e.evaluateModelAccessGroupsForAuthz(ctx, idCtx, requestedModel, accessGroups)
+	if err != nil {
+		return ModelAccessGroupEvaluation{}, err
 	}
-
-	var magEval ModelAccessGroupEvaluation
-	if e != nil && e.repo != nil {
-		eval, err := e.EvaluateModelAccessGroupsWithCache(context.Background(), idCtx, requestedModel, accessGroups)
-		if err != nil {
-			return ModelAccessGroupEvaluation{}, &domain.GatewayError{
-				StatusCode: http.StatusServiceUnavailable,
-				Type:       domain.ErrorTypeServer,
-				Code:       "model_access_group_unavailable",
-				Message:    "Unable to evaluate model access group policies",
-				Retryable:  true,
-			}
-		}
-		magEval = eval
-	}
-
 	if magEval.GatedByGroup && !magEval.MatchedGatedGroup {
 		return magEval, &domain.GatewayError{
 			StatusCode: http.StatusForbidden,
@@ -442,95 +409,192 @@ func (e *RBACEngine) AuthorizeRequestedModelWithEval(idCtx *domain.IdentityConte
 			Message:    fmt.Sprintf("Identity %s is not a member of any model access group authorizing model %q", idCtx.KeyPrefix, requestedModel),
 		}
 	}
-
-	if keyRestricted || projectRestricted || memberRestricted || teamRestricted {
-		// Dynamic access group rules or ModelAccessGroup memberships may grant additional models,
-		// unless explicitly restricted by project, team-member, or delegated agent narrowing.
-		dynamicallyAllowed := allowDynamic && len(dynamicAllowedModels) > 0 && matchesModelAllowlist(dynamicAllowedModels, requestedModel)
-		if !dynamicallyAllowed {
-			dynamicallyAllowed = (!keyRestricted || magEval.GrantedForKey) &&
-				(!projectRestricted || magEval.GrantedForProject) &&
-				(!memberRestricted || magEval.GrantedForMember) &&
-				(!teamRestricted || magEval.GrantedForTeam) &&
-				magEval.GrantedForAny
-		}
-		if !dynamicallyAllowed {
-			if keyRestricted {
-				return magEval, &domain.GatewayError{
-					StatusCode: http.StatusForbidden,
-					Type:       domain.ErrorTypePermission,
-					Code:       "key_model_restricted",
-					Message:    fmt.Sprintf("Virtual key %s is not authorized to use model %q", idCtx.KeyPrefix, requestedModel),
-				}
-			}
-			if projectRestricted {
-				return magEval, &domain.GatewayError{
-					StatusCode: http.StatusForbidden,
-					Type:       domain.ErrorTypePermission,
-					Code:       "project_model_restricted",
-					Message:    fmt.Sprintf("Project %q is not authorized to use model %q", idCtx.ProjectID, requestedModel),
-				}
-			}
-			if memberRestricted {
-				return magEval, &domain.GatewayError{
-					StatusCode: http.StatusForbidden,
-					Type:       domain.ErrorTypePermission,
-					Code:       "team_member_model_restricted",
-					Message:    fmt.Sprintf("Team member is not authorized to use model %q", requestedModel),
-				}
-			}
-			return magEval, &domain.GatewayError{
-				StatusCode: http.StatusForbidden,
-				Type:       domain.ErrorTypePermission,
-				Code:       "team_model_restricted",
-				Message:    fmt.Sprintf("Team is not authorized to use model %q", requestedModel),
-			}
-		}
+	if err := checkModelRestrictions(idCtx, requestedModel, r, dynamicAllowedModels, magEval); err != nil {
+		return magEval, err
 	}
-
-	if idCtx.ProjectID != "" && idCtx.ProjectEnforceModelQuota {
-		if !e.hasDeclaredProjectModelQuota(idCtx, requestedModel) {
-			return magEval, &domain.GatewayError{
-				StatusCode: http.StatusForbidden,
-				Type:       domain.ErrorTypePermission,
-				Code:       "project_model_quota_required",
-				Message:    fmt.Sprintf("Project %q requires positive model RPM/TPM quota limits for key %s before admitting model %q", idCtx.ProjectID, idCtx.KeyPrefix, requestedModel),
-			}
+	if idCtx.ProjectID != "" && idCtx.ProjectEnforceModelQuota && !e.hasDeclaredProjectModelQuota(ctx, idCtx, requestedModel) {
+		return magEval, &domain.GatewayError{
+			StatusCode: http.StatusForbidden,
+			Type:       domain.ErrorTypePermission,
+			Code:       "project_model_quota_required",
+			Message:    fmt.Sprintf("Project %q requires positive model RPM/TPM quota limits for key %s before admitting model %q", idCtx.ProjectID, idCtx.KeyPrefix, requestedModel),
 		}
 	}
 	return magEval, nil
 }
 
-func (e *RBACEngine) hasDeclaredProjectModelQuota(idCtx *domain.IdentityContext, requestedModel string) bool {
+type staticModelRestrictions struct {
+	key          bool
+	project      bool
+	member       bool
+	team         bool
+	allowDynamic bool
+}
+
+func (r staticModelRestrictions) any() bool {
+	return r.key || r.project || r.member || r.team
+}
+
+func evaluateStaticModelRestrictions(idCtx *domain.IdentityContext, requestedModel string) staticModelRestrictions {
+	keyRestricted := len(idCtx.KeyAllowedModels) > 0 && !matchesModelAllowlist(idCtx.KeyAllowedModels, requestedModel)
+	projectRestricted := len(idCtx.ProjectAllowedModels) > 0 && !matchesModelAllowlist(idCtx.ProjectAllowedModels, requestedModel)
+	memberRestricted := len(idCtx.TeamMemberAllowedModels) > 0 && !matchesModelAllowlist(idCtx.TeamMemberAllowedModels, requestedModel)
+	teamRestricted := len(idCtx.TeamAllowedModels) > 0 && !matchesModelAllowlist(idCtx.TeamAllowedModels, requestedModel)
+	return staticModelRestrictions{
+		key:          keyRestricted,
+		project:      projectRestricted,
+		member:       memberRestricted,
+		team:         teamRestricted,
+		allowDynamic: !projectRestricted && !memberRestricted && idCtx.DelegatedUserID == "" && idCtx.DelegatedTeamID == "",
+	}
+}
+
+func (e *RBACEngine) resolveDynamicModelAccess(ctx context.Context, idCtx *domain.IdentityContext, r staticModelRestrictions) ([]string, []string) {
+	accessGroups := idCtx.AccessGroups
+	dynamicAllowedModels := idCtx.DynamicAllowedModels
+	if e == nil || idCtx.DelegatedUserID != "" || idCtx.DelegatedTeamID != "" {
+		return accessGroups, dynamicAllowedModels
+	}
+	needsEval := len(accessGroups) == 0 || (r.allowDynamic && len(dynamicAllowedModels) == 0 && (r.key || r.team))
+	if !needsEval {
+		return accessGroups, dynamicAllowedModels
+	}
+	eval, err := e.EvaluateIdentityAccessRules(ctx, idCtx)
+	if err != nil {
+		return accessGroups, dynamicAllowedModels
+	}
+	if len(accessGroups) == 0 && len(eval.AccessGroups) > 0 {
+		accessGroups = eval.AccessGroups
+	}
+	if r.allowDynamic && len(dynamicAllowedModels) == 0 && len(eval.AllowedModels) > 0 {
+		dynamicAllowedModels = eval.AllowedModels
+	}
+	return accessGroups, dynamicAllowedModels
+}
+
+func (e *RBACEngine) evaluateModelAccessGroupsForAuthz(
+	ctx context.Context,
+	idCtx *domain.IdentityContext,
+	requestedModel string,
+	accessGroups []string,
+) (ModelAccessGroupEvaluation, error) {
+	if e == nil || e.repo == nil {
+		return ModelAccessGroupEvaluation{}, nil
+	}
+	eval, err := e.EvaluateModelAccessGroupsWithCache(ctx, idCtx, requestedModel, accessGroups)
+	if err != nil {
+		return ModelAccessGroupEvaluation{}, &domain.GatewayError{
+			StatusCode: http.StatusServiceUnavailable,
+			Type:       domain.ErrorTypeServer,
+			Code:       "model_access_group_unavailable",
+			Message:    "Unable to evaluate model access group policies",
+			Retryable:  true,
+		}
+	}
+	return eval, nil
+}
+
+func checkModelRestrictions(
+	idCtx *domain.IdentityContext,
+	requestedModel string,
+	r staticModelRestrictions,
+	dynamicAllowedModels []string,
+	magEval ModelAccessGroupEvaluation,
+) error {
+	if !r.any() {
+		return nil
+	}
+	if isDynamicallyAuthorizedForModel(r, dynamicAllowedModels, requestedModel, magEval) {
+		return nil
+	}
+	return modelRestrictionError(idCtx, requestedModel, r)
+}
+
+func isDynamicallyAuthorizedForModel(
+	r staticModelRestrictions,
+	dynamicAllowedModels []string,
+	requestedModel string,
+	magEval ModelAccessGroupEvaluation,
+) bool {
+	if r.allowDynamic && len(dynamicAllowedModels) > 0 && matchesModelAllowlist(dynamicAllowedModels, requestedModel) {
+		return true
+	}
+	return (!r.key || magEval.GrantedForKey) &&
+		(!r.project || magEval.GrantedForProject) &&
+		(!r.member || magEval.GrantedForMember) &&
+		(!r.team || magEval.GrantedForTeam) &&
+		magEval.GrantedForAny
+}
+
+func modelRestrictionError(idCtx *domain.IdentityContext, requestedModel string, r staticModelRestrictions) error {
+	if r.key {
+		return &domain.GatewayError{
+			StatusCode: http.StatusForbidden,
+			Type:       domain.ErrorTypePermission,
+			Code:       "key_model_restricted",
+			Message:    fmt.Sprintf("Virtual key %s is not authorized to use model %q", idCtx.KeyPrefix, requestedModel),
+		}
+	}
+	if r.project {
+		return &domain.GatewayError{
+			StatusCode: http.StatusForbidden,
+			Type:       domain.ErrorTypePermission,
+			Code:       "project_model_restricted",
+			Message:    fmt.Sprintf("Project %q is not authorized to use model %q", idCtx.ProjectID, requestedModel),
+		}
+	}
+	if r.member {
+		return &domain.GatewayError{
+			StatusCode: http.StatusForbidden,
+			Type:       domain.ErrorTypePermission,
+			Code:       "team_member_model_restricted",
+			Message:    fmt.Sprintf("Team member is not authorized to use model %q", requestedModel),
+		}
+	}
+	return &domain.GatewayError{
+		StatusCode: http.StatusForbidden,
+		Type:       domain.ErrorTypePermission,
+		Code:       "team_model_restricted",
+		Message:    fmt.Sprintf("Team is not authorized to use model %q", requestedModel),
+	}
+}
+
+func (e *RBACEngine) hasDeclaredProjectModelQuota(ctx context.Context, idCtx *domain.IdentityContext, requestedModel string) bool {
 	if idCtx == nil {
 		return false
 	}
 	if idCtx.KeyRPMLimit > 0 || idCtx.KeyTPMLimit > 0 {
 		return true
 	}
-	if e != nil {
-		policies, err := e.GetCachedQuotaPolicies(context.Background(), idCtx.OrgID)
-		if err == nil {
-			for _, qp := range policies {
-				if qp == nil || !qp.IsActive {
-					continue
-				}
-				matchesScope := ((qp.ScopeType == domain.QuotaScopeProject || qp.ScopeType == domain.QuotaScopeModelPerProject) && qp.ScopeID == idCtx.ProjectID) ||
-					(qp.ScopeType == domain.QuotaScopeModelPerKey && idCtx.VirtualKeyID != "" && qp.ScopeID == idCtx.VirtualKeyID)
-				if !matchesScope {
-					continue
-				}
-				pattern := strings.TrimSpace(qp.ModelPattern)
-				if pattern != "" && pattern != "*" && !matchesModelAllowlist([]string{pattern}, requestedModel) {
-					continue
-				}
-				if qp.RPMLimit > 0 || qp.TPMLimit > 0 || qp.ITPMLimit > 0 || qp.OTPMLimit > 0 || qp.TPDLimit > 0 {
-					return true
-				}
-			}
+	if e == nil {
+		return false
+	}
+	policies, err := e.GetCachedQuotaPolicies(normalizeAuthzContext(ctx), idCtx.OrgID)
+	if err != nil {
+		return false
+	}
+	for _, qp := range policies {
+		if quotaPolicyCoversProjectModel(qp, idCtx, requestedModel) {
+			return true
 		}
 	}
 	return false
+}
+
+func quotaPolicyCoversProjectModel(qp *domain.QuotaPolicy, idCtx *domain.IdentityContext, requestedModel string) bool {
+	if qp == nil || !qp.IsActive {
+		return false
+	}
+	matchesScope := ((qp.ScopeType == domain.QuotaScopeProject || qp.ScopeType == domain.QuotaScopeModelPerProject) && qp.ScopeID == idCtx.ProjectID) ||
+		(qp.ScopeType == domain.QuotaScopeModelPerKey && idCtx.VirtualKeyID != "" && qp.ScopeID == idCtx.VirtualKeyID)
+	if !matchesScope {
+		return false
+	}
+	pattern := strings.TrimSpace(qp.ModelPattern)
+	if pattern != "" && pattern != "*" && !matchesModelAllowlist([]string{pattern}, requestedModel) {
+		return false
+	}
+	return qp.RPMLimit > 0 || qp.TPMLimit > 0 || qp.ITPMLimit > 0 || qp.OTPMLimit > 0 || qp.TPDLimit > 0
 }
 
 // AuthorizeMCPServer checks 3-state RBAC allowlists across Key -> Project -> Team scopes
@@ -766,80 +830,68 @@ func (e *RBACEngine) AuthorizeDeployment(ctx context.Context, orgID string, dep 
 	return nil
 }
 
-func (e *RBACEngine) getOrgProviderSubscriptions(ctx context.Context, orgID string) ([]*domain.OrgProviderSubscription, error) {
+func getOrLoadCached[T any](
+	ctx context.Context,
+	redisFabric *storage.RedisFabric,
+	cacheTTL time.Duration,
+	cache *sync.Map,
+	orgID, redisKey string,
+	loader func(context.Context, string) ([]T, error),
+) ([]T, error) {
 	now := time.Now().UTC()
-	if val, ok := e.subCache.Load(orgID); ok {
-		entry := val.(cachedOrgSubs)
+	if val, ok := cache.Load(orgID); ok {
+		entry := val.(cachedSlice[T])
 		if now.Before(entry.expiresAt) {
-			return entry.subs, nil
+			return entry.items, nil
 		}
-		e.subCache.Delete(orgID)
+		cache.Delete(orgID)
 	}
-	if e.redis != nil {
-		res, err := e.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
-			return rdb.Get(ctx, rbacSubsCacheKey(orgID)).Result()
-		})
-		if err == nil {
-			if jsonStr, ok := res.(string); ok && jsonStr != "" {
-				var subs []*domain.OrgProviderSubscription
-				if json.Unmarshal([]byte(jsonStr), &subs) == nil {
-					e.subCache.Store(orgID, cachedOrgSubs{subs: subs, expiresAt: now.Add(e.cacheTTL)})
-					return subs, nil
-				}
-			}
-		}
+	if items, ok := loadSliceFromRedis[T](ctx, redisFabric, redisKey); ok {
+		cache.Store(orgID, cachedSlice[T]{items: items, expiresAt: now.Add(cacheTTL)})
+		return items, nil
 	}
-	subs, err := e.repo.GetOrgProviderSubscriptions(ctx, orgID)
+	items, err := loader(ctx, orgID)
 	if err != nil {
 		return nil, err
 	}
-	if e.redis != nil {
-		if b, mErr := json.Marshal(subs); mErr == nil {
-			_, _ = e.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
-				return rdb.Set(ctx, rbacSubsCacheKey(orgID), b, e.cacheTTL).Result()
+	if redisFabric != nil {
+		if b, mErr := json.Marshal(items); mErr == nil {
+			_, _ = redisFabric.Execute(func(rdb redis.UniversalClient) (any, error) {
+				return rdb.Set(ctx, redisKey, b, cacheTTL).Result()
 			})
 		}
 	}
-	e.subCache.Store(orgID, cachedOrgSubs{subs: subs, expiresAt: now.Add(e.cacheTTL)})
-	return subs, nil
+	cache.Store(orgID, cachedSlice[T]{items: items, expiresAt: now.Add(cacheTTL)})
+	return items, nil
+}
+
+func loadSliceFromRedis[T any](ctx context.Context, redisFabric *storage.RedisFabric, redisKey string) ([]T, bool) {
+	if redisFabric == nil {
+		return nil, false
+	}
+	res, err := redisFabric.Execute(func(rdb redis.UniversalClient) (any, error) {
+		return rdb.Get(ctx, redisKey).Result()
+	})
+	if err != nil {
+		return nil, false
+	}
+	jsonStr, ok := res.(string)
+	if !ok || jsonStr == "" {
+		return nil, false
+	}
+	var items []T
+	if json.Unmarshal([]byte(jsonStr), &items) != nil {
+		return nil, false
+	}
+	return items, true
+}
+
+func (e *RBACEngine) getOrgProviderSubscriptions(ctx context.Context, orgID string) ([]*domain.OrgProviderSubscription, error) {
+	return getOrLoadCached(ctx, e.redis, e.cacheTTL, &e.subCache, orgID, rbacSubsCacheKey(orgID), e.repo.GetOrgProviderSubscriptions)
 }
 
 func (e *RBACEngine) getOrgModelPolicies(ctx context.Context, orgID string) ([]*domain.OrgModelPolicy, error) {
-	now := time.Now().UTC()
-	if val, ok := e.polCache.Load(orgID); ok {
-		entry := val.(cachedOrgPolicies)
-		if now.Before(entry.expiresAt) {
-			return entry.policies, nil
-		}
-		e.polCache.Delete(orgID)
-	}
-	if e.redis != nil {
-		res, err := e.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
-			return rdb.Get(ctx, rbacPoliciesCacheKey(orgID)).Result()
-		})
-		if err == nil {
-			if jsonStr, ok := res.(string); ok && jsonStr != "" {
-				var policies []*domain.OrgModelPolicy
-				if json.Unmarshal([]byte(jsonStr), &policies) == nil {
-					e.polCache.Store(orgID, cachedOrgPolicies{policies: policies, expiresAt: now.Add(e.cacheTTL)})
-					return policies, nil
-				}
-			}
-		}
-	}
-	policies, err := e.repo.GetOrgModelPolicies(ctx, orgID)
-	if err != nil {
-		return nil, err
-	}
-	if e.redis != nil {
-		if b, mErr := json.Marshal(policies); mErr == nil {
-			_, _ = e.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
-				return rdb.Set(ctx, rbacPoliciesCacheKey(orgID), b, e.cacheTTL).Result()
-			})
-		}
-	}
-	e.polCache.Store(orgID, cachedOrgPolicies{policies: policies, expiresAt: now.Add(e.cacheTTL)})
-	return policies, nil
+	return getOrLoadCached(ctx, e.redis, e.cacheTTL, &e.polCache, orgID, rbacPoliciesCacheKey(orgID), e.repo.GetOrgModelPolicies)
 }
 
 // AuthorizeAdminAction enforces operator RBAC, organization isolation, and read-only viewer restrictions
@@ -1025,6 +1077,10 @@ func loadOrgCachedSlice[T any](
 	orgID string,
 	fetcher func(context.Context) ([]T, error),
 ) ([]T, error) {
+	ctx = normalizeAuthzContext(ctx)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if e == nil || orgID == "" {
 		return fetcher(ctx)
 	}
@@ -1239,6 +1295,10 @@ func (e *RBACEngine) EvaluateModelAccessGroupsWithCache(
 	accessGroups []string,
 ) (ModelAccessGroupEvaluation, error) {
 	var eval ModelAccessGroupEvaluation
+	ctx = normalizeAuthzContext(ctx)
+	if err := ctx.Err(); err != nil {
+		return eval, err
+	}
 	if e == nil || e.repo == nil || idCtx == nil || idCtx.OrgID == "" || strings.TrimSpace(requestedModel) == "" {
 		return eval, nil
 	}
@@ -1273,21 +1333,23 @@ func (e *RBACEngine) EvaluateModelAccessGroupsWithCache(
 	return evaluateModelAccessGroupsFromData(idCtx, requestedModel, accessGroups, groups, members), nil
 }
 
+// ModelAccessGroupReader is the narrow storage contract required to evaluate org model access groups.
+type ModelAccessGroupReader interface {
+	ListModelAccessGroups(ctx context.Context, filter storage.ModelAccessGroupFilter) ([]*domain.ModelAccessGroup, error)
+	ListModelAccessGroupMembersByOrg(ctx context.Context, orgID string) ([]*domain.ModelAccessGroupMember, error)
+}
+
 // EvaluateModelAccessGroups evaluates active org-scoped ModelAccessGroups and their members
 // against an authenticated IdentityContext and requested model.
 func EvaluateModelAccessGroups(
 	ctx context.Context,
-	repo storage.Repository,
+	magRepo ModelAccessGroupReader,
 	idCtx *domain.IdentityContext,
 	requestedModel string,
 	accessGroups []string,
 ) (ModelAccessGroupEvaluation, error) {
 	var eval ModelAccessGroupEvaluation
-	if repo == nil || idCtx == nil || idCtx.OrgID == "" || strings.TrimSpace(requestedModel) == "" {
-		return eval, nil
-	}
-	magRepo, ok := repo.(storage.ModelAccessGroupRepository)
-	if !ok || magRepo == nil {
+	if magRepo == nil || idCtx == nil || idCtx.OrgID == "" || strings.TrimSpace(requestedModel) == "" {
 		return eval, nil
 	}
 	groups, err := magRepo.ListModelAccessGroups(ctx, storage.ModelAccessGroupFilter{
@@ -1307,6 +1369,30 @@ func EvaluateModelAccessGroups(
 	return evaluateModelAccessGroupsFromData(idCtx, requestedModel, accessGroups, groups, members), nil
 }
 
+type groupPrincipalMatches struct {
+	key     bool
+	team    bool
+	user    bool
+	project bool
+	org     bool
+}
+
+func (m groupPrincipalMatches) any() bool {
+	return m.key || m.team || m.user || m.project || m.org
+}
+
+type groupIdentityRefs struct {
+	key    bool
+	team   bool
+	proj   bool
+	member bool
+	dyn    bool
+}
+
+func (r groupIdentityRefs) any() bool {
+	return r.key || r.team || r.proj || r.member || r.dyn
+}
+
 func evaluateModelAccessGroupsFromData(
 	idCtx *domain.IdentityContext,
 	requestedModel string,
@@ -1315,10 +1401,34 @@ func evaluateModelAccessGroupsFromData(
 	members []*domain.ModelAccessGroupMember,
 ) ModelAccessGroupEvaluation {
 	var eval ModelAccessGroupEvaluation
+	modelMembersByGroup, principalMembersByGroup := partitionModelAccessGroupMembers(idCtx.OrgID, members)
+	allowDynamic := idCtx.DelegatedUserID == "" && idCtx.DelegatedTeamID == ""
+
+	for _, g := range groups {
+		if g == nil || !g.IsActive || g.OrgID != idCtx.OrgID {
+			continue
+		}
+		if !matchesModelAllowlist(modelMembersByGroup[g.ID], requestedModel) {
+			continue
+		}
+		principals := principalMembersByGroup[g.ID]
+		ruleGroupMatch := allowDynamic && hasModelAccessGroupRef(accessGroups, g)
+		refs := collectGroupIdentityRefs(idCtx, g, allowDynamic)
+		if len(principals) > 0 {
+			pm := matchGroupPrincipals(idCtx, principals)
+			applyGatedGroupEvaluation(&eval, idCtx, g, pm, refs, ruleGroupMatch)
+			continue
+		}
+		applyUngatedGroupEvaluation(&eval, idCtx, g, refs, ruleGroupMatch)
+	}
+	return eval
+}
+
+func partitionModelAccessGroupMembers(orgID string, members []*domain.ModelAccessGroupMember) (map[string][]string, map[string][]*domain.ModelAccessGroupMember) {
 	modelMembersByGroup := make(map[string][]string)
 	principalMembersByGroup := make(map[string][]*domain.ModelAccessGroupMember)
 	for _, m := range members {
-		if m == nil || m.OrgID != idCtx.OrgID || m.GroupID == "" {
+		if m == nil || m.OrgID != orgID || m.GroupID == "" {
 			continue
 		}
 		if m.MemberType == domain.ModelAccessGroupMemberModel {
@@ -1327,99 +1437,89 @@ func evaluateModelAccessGroupsFromData(
 		}
 		principalMembersByGroup[m.GroupID] = append(principalMembersByGroup[m.GroupID], m)
 	}
+	return modelMembersByGroup, principalMembersByGroup
+}
 
-	allowDynamic := idCtx.DelegatedUserID == "" && idCtx.DelegatedTeamID == ""
-	for _, g := range groups {
-		if g == nil || !g.IsActive || g.OrgID != idCtx.OrgID {
-			continue
+func matchGroupPrincipals(idCtx *domain.IdentityContext, principals []*domain.ModelAccessGroupMember) groupPrincipalMatches {
+	var pm groupPrincipalMatches
+	for _, m := range principals {
+		applyPrincipalMemberMatch(&pm, idCtx, m)
+	}
+	return pm
+}
+
+func applyPrincipalMemberMatch(pm *groupPrincipalMatches, idCtx *domain.IdentityContext, m *domain.ModelAccessGroupMember) {
+	switch m.MemberType {
+	case domain.ModelAccessGroupMemberKey:
+		if idCtx.VirtualKeyID != "" && m.MemberID == idCtx.VirtualKeyID {
+			pm.key = true
 		}
-		if !matchesModelAllowlist(modelMembersByGroup[g.ID], requestedModel) {
-			continue
+	case domain.ModelAccessGroupMemberTeam:
+		if idCtx.TeamID != "" && idCtx.DelegatedTeamID == "" && m.MemberID == idCtx.TeamID {
+			pm.team = true
 		}
-
-		principals := principalMembersByGroup[g.ID]
-		keyMatch := false
-		teamMatch := false
-		userMatch := false
-		projectMatch := false
-		orgMatch := false
-		for _, m := range principals {
-			switch m.MemberType {
-			case domain.ModelAccessGroupMemberKey:
-				if idCtx.VirtualKeyID != "" && m.MemberID == idCtx.VirtualKeyID {
-					keyMatch = true
-				}
-			case domain.ModelAccessGroupMemberTeam:
-				if idCtx.TeamID != "" && idCtx.DelegatedTeamID == "" && m.MemberID == idCtx.TeamID {
-					teamMatch = true
-				}
-			case domain.ModelAccessGroupMemberUser:
-				if idCtx.UserID != "" && idCtx.DelegatedUserID == "" && m.MemberID == idCtx.UserID {
-					userMatch = true
-				}
-			case domain.ModelAccessGroupMemberProject:
-				if idCtx.ProjectID != "" && m.MemberID == idCtx.ProjectID {
-					projectMatch = true
-				}
-			case domain.ModelAccessGroupMemberOrg:
-				if idCtx.OrgID != "" && m.MemberID == idCtx.OrgID {
-					orgMatch = true
-				}
-			}
+	case domain.ModelAccessGroupMemberUser:
+		if idCtx.UserID != "" && idCtx.DelegatedUserID == "" && m.MemberID == idCtx.UserID {
+			pm.user = true
 		}
-		ruleGroupMatch := allowDynamic && hasModelAccessGroupRef(accessGroups, g)
-		principalMatched := keyMatch || teamMatch || userMatch || projectMatch || orgMatch || ruleGroupMatch
-
-		keyRef := hasModelAccessGroupRef(idCtx.KeyAllowedModels, g)
-		teamRef := hasModelAccessGroupRef(idCtx.TeamAllowedModels, g)
-		projRef := hasModelAccessGroupRef(idCtx.ProjectAllowedModels, g)
-		memberRef := hasModelAccessGroupRef(idCtx.TeamMemberAllowedModels, g)
-		dynRef := allowDynamic && hasModelAccessGroupRef(idCtx.DynamicAllowedModels, g)
-
-		if len(principals) > 0 {
-			eval.GatedByGroup = true
-			if !principalMatched {
-				continue
-			}
-			eval.MatchedGatedGroup = true
-			eval.MatchingGroups = append(eval.MatchingGroups, g)
-			eval.GrantedForAny = true
-			if keyMatch || keyRef || ruleGroupMatch || len(idCtx.KeyAllowedModels) == 0 {
-				eval.GrantedForKey = true
-			}
-			if teamMatch || teamRef || ruleGroupMatch || len(idCtx.TeamAllowedModels) == 0 {
-				eval.GrantedForTeam = true
-			}
-			if projectMatch || projRef || len(idCtx.ProjectAllowedModels) == 0 {
-				eval.GrantedForProject = true
-			}
-			if userMatch || memberRef || len(idCtx.TeamMemberAllowedModels) == 0 {
-				eval.GrantedForMember = true
-			}
-			continue
+	case domain.ModelAccessGroupMemberProject:
+		if idCtx.ProjectID != "" && m.MemberID == idCtx.ProjectID {
+			pm.project = true
 		}
-
-		// Ungated group: applies as a shared org-wide quota pool and also grants access
-		// when referenced by name or ID in an identity allowlist or AccessGroups.
-		eval.MatchingGroups = append(eval.MatchingGroups, g)
-		if keyRef || teamRef || projRef || memberRef || dynRef || ruleGroupMatch {
-			eval.GrantedForAny = true
-			if keyRef || ruleGroupMatch || len(idCtx.KeyAllowedModels) == 0 {
-				eval.GrantedForKey = true
-			}
-			if teamRef || ruleGroupMatch || len(idCtx.TeamAllowedModels) == 0 {
-				eval.GrantedForTeam = true
-			}
-			if projRef || len(idCtx.ProjectAllowedModels) == 0 {
-				eval.GrantedForProject = true
-			}
-			if memberRef || len(idCtx.TeamMemberAllowedModels) == 0 {
-				eval.GrantedForMember = true
-			}
+	case domain.ModelAccessGroupMemberOrg:
+		if idCtx.OrgID != "" && m.MemberID == idCtx.OrgID {
+			pm.org = true
 		}
 	}
+}
 
-	return eval
+func collectGroupIdentityRefs(idCtx *domain.IdentityContext, g *domain.ModelAccessGroup, allowDynamic bool) groupIdentityRefs {
+	return groupIdentityRefs{
+		key:    hasModelAccessGroupRef(idCtx.KeyAllowedModels, g),
+		team:   hasModelAccessGroupRef(idCtx.TeamAllowedModels, g),
+		proj:   hasModelAccessGroupRef(idCtx.ProjectAllowedModels, g),
+		member: hasModelAccessGroupRef(idCtx.TeamMemberAllowedModels, g),
+		dyn:    allowDynamic && hasModelAccessGroupRef(idCtx.DynamicAllowedModels, g),
+	}
+}
+
+func applyGatedGroupEvaluation(
+	eval *ModelAccessGroupEvaluation,
+	idCtx *domain.IdentityContext,
+	g *domain.ModelAccessGroup,
+	pm groupPrincipalMatches,
+	refs groupIdentityRefs,
+	ruleGroupMatch bool,
+) {
+	eval.GatedByGroup = true
+	if !pm.any() && !ruleGroupMatch {
+		return
+	}
+	eval.MatchedGatedGroup = true
+	eval.MatchingGroups = append(eval.MatchingGroups, g)
+	eval.GrantedForAny = true
+	eval.GrantedForKey = eval.GrantedForKey || pm.key || refs.key || ruleGroupMatch || len(idCtx.KeyAllowedModels) == 0
+	eval.GrantedForTeam = eval.GrantedForTeam || pm.team || refs.team || ruleGroupMatch || len(idCtx.TeamAllowedModels) == 0
+	eval.GrantedForProject = eval.GrantedForProject || pm.project || refs.proj || len(idCtx.ProjectAllowedModels) == 0
+	eval.GrantedForMember = eval.GrantedForMember || pm.user || refs.member || len(idCtx.TeamMemberAllowedModels) == 0
+}
+
+func applyUngatedGroupEvaluation(
+	eval *ModelAccessGroupEvaluation,
+	idCtx *domain.IdentityContext,
+	g *domain.ModelAccessGroup,
+	refs groupIdentityRefs,
+	ruleGroupMatch bool,
+) {
+	eval.MatchingGroups = append(eval.MatchingGroups, g)
+	if !refs.any() && !ruleGroupMatch {
+		return
+	}
+	eval.GrantedForAny = true
+	eval.GrantedForKey = eval.GrantedForKey || refs.key || ruleGroupMatch || len(idCtx.KeyAllowedModels) == 0
+	eval.GrantedForTeam = eval.GrantedForTeam || refs.team || ruleGroupMatch || len(idCtx.TeamAllowedModels) == 0
+	eval.GrantedForProject = eval.GrantedForProject || refs.proj || len(idCtx.ProjectAllowedModels) == 0
+	eval.GrantedForMember = eval.GrantedForMember || refs.member || len(idCtx.TeamMemberAllowedModels) == 0
 }
 
 func hasModelAccessGroupRef(list []string, g *domain.ModelAccessGroup) bool {

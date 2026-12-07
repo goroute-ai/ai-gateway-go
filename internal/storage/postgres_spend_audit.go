@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"sort"
 	"strings"
 	"time"
@@ -15,28 +16,49 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const spendOutboxGaugeName = "spend"
+const outboxCapacityShards = 16
+
+// outboxShardForEvent deterministically maps an event identifier to one of the
+// 16 outbox_capacity_gauges shards. Small positive limits (< 16) pin to shard 0
+// so strict low-capacity bounds serialize on a single gauge row with zero overshoot.
+func outboxShardForEvent(id string, limit int64) int16 {
+	if limit > 0 && limit < outboxCapacityShards {
+		return 0
+	}
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(id))
+	shards := [outboxCapacityShards]int16{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}
+	return shards[h.Sum32()%outboxCapacityShards]
+}
 
 const reserveSpendOutboxCapacitySQL = `
-	INSERT INTO outbox_capacity_gauges (outbox_name, pending_count)
-	VALUES ('spend', 1)
-	ON CONFLICT (outbox_name) DO UPDATE
-	SET pending_count = outbox_capacity_gauges.pending_count + 1,
+	UPDATE outbox_capacity_gauges
+	SET pending_count = pending_count + 1,
 	    updated_at = NOW()
-	WHERE outbox_capacity_gauges.pending_count < $1
+	WHERE outbox_name = 'spend'
+	  AND shard_id = $1
+	  AND pending_count + COALESCE(
+	      (SELECT SUM(other.pending_count)
+	       FROM outbox_capacity_gauges other
+	       WHERE other.outbox_name = 'spend'
+	         AND other.shard_id <> outbox_capacity_gauges.shard_id),
+	      0
+	  ) < $2
 	RETURNING pending_count`
 
 const incrementSpendOutboxCapacitySQL = `
-	INSERT INTO outbox_capacity_gauges (outbox_name, pending_count)
-	VALUES ('spend', 1)
-	ON CONFLICT (outbox_name) DO UPDATE
-	SET pending_count = outbox_capacity_gauges.pending_count + 1,
-	    updated_at = NOW()`
-
-const releaseSpendOutboxCapacitySQL = `
 	UPDATE outbox_capacity_gauges
-	SET pending_count = GREATEST(pending_count - $1, 0), updated_at = NOW()
-	WHERE outbox_name = 'spend'`
+	SET pending_count = pending_count + 1,
+	    updated_at = NOW()
+	WHERE outbox_name = 'spend'
+	  AND shard_id = $1`
+
+const releaseSpendOutboxShardCapacitySQL = `
+	UPDATE outbox_capacity_gauges
+	SET pending_count = GREATEST(pending_count - $2, 0),
+	    updated_at = NOW()
+	WHERE outbox_name = 'spend'
+	  AND shard_id = $1`
 
 // SetSpendOutboxPoisonObserver registers a callback invoked whenever the
 // repository quarantines a permanently undecodable spend outbox row.
@@ -72,13 +94,14 @@ func (p *PostgresRepository) EnqueueSpendEvent(ctx context.Context, ev domain.Sp
 	if err != nil {
 		return fmt.Errorf("marshal spend event: %w", err)
 	}
-	tag, err := p.pool.Exec(ctx, `INSERT INTO spend_event_outbox (id, payload_json) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING`, ev.ID, payload)
+	shard := outboxShardForEvent(ev.ID, 0)
+	tag, err := p.pool.Exec(ctx, `INSERT INTO spend_event_outbox (id, payload_json, gauge_shard) VALUES ($1, $2, $3) ON CONFLICT (id) DO NOTHING`, ev.ID, payload, shard)
 	if err != nil {
 		return fmt.Errorf("persist spend event outbox: %w", err)
 	}
 	if tag.RowsAffected() > 0 {
 		// The gauge is best-effort on the unbounded path; reconciliation repairs drift.
-		_, _ = p.pool.Exec(ctx, incrementSpendOutboxCapacitySQL)
+		_, _ = p.pool.Exec(ctx, incrementSpendOutboxCapacitySQL, shard)
 	}
 	return nil
 }
@@ -87,7 +110,7 @@ func (p *PostgresRepository) EnqueueSpendEvent(ctx context.Context, ev domain.Sp
 // capacity before inserting the event, so concurrent replicas cannot exceed limit.
 func (p *PostgresRepository) EnqueueSpendEventBounded(ctx context.Context, ev domain.SpendEvent, limit int64) error {
 	if p.pool == nil {
-		return p.mem.EnqueueSpendEventBounded(ctx, ev, limit)
+		return errPostgresPoolUninitialized
 	}
 	if limit <= 0 {
 		return p.EnqueueSpendEvent(ctx, ev)
@@ -105,6 +128,7 @@ func (p *PostgresRepository) EnqueueSpendEventBounded(ctx context.Context, ev do
 	if err != nil {
 		return fmt.Errorf("marshal spend event: %w", err)
 	}
+	shard := outboxShardForEvent(ev.ID, limit)
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -113,7 +137,7 @@ func (p *PostgresRepository) EnqueueSpendEventBounded(ctx context.Context, ev do
 
 	// Insert first so an already-durable duplicate succeeds even at capacity; the
 	// row and the reservation are committed together or rolled back together.
-	tag, err := tx.Exec(ctx, `INSERT INTO spend_event_outbox (id, payload_json) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING`, ev.ID, payload)
+	tag, err := tx.Exec(ctx, `INSERT INTO spend_event_outbox (id, payload_json, gauge_shard) VALUES ($1, $2, $3) ON CONFLICT (id) DO NOTHING`, ev.ID, payload, shard)
 	if err != nil {
 		return fmt.Errorf("persist bounded spend event: %w", err)
 	}
@@ -121,17 +145,14 @@ func (p *PostgresRepository) EnqueueSpendEventBounded(ctx context.Context, ev do
 		return nil
 	}
 	var pending int64
-	if err := tx.QueryRow(ctx, reserveSpendOutboxCapacitySQL, limit).Scan(&pending); err != nil {
+	if err := tx.QueryRow(ctx, reserveSpendOutboxCapacitySQL, shard, limit).Scan(&pending); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			// Rolling back removes the just-inserted row, preserving the bound.
 			return ErrSpendOutboxCapacity
 		}
 		return fmt.Errorf("reserve spend outbox capacity: %w", err)
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return err
-	}
-	return nil
+	return tx.Commit(ctx)
 }
 
 func (p *PostgresRepository) ClaimSpendEvents(ctx context.Context, limit int, lease time.Duration) ([]domain.SpendEvent, error) {
@@ -145,7 +166,7 @@ func (p *PostgresRepository) ClaimSpendEvents(ctx context.Context, limit int, le
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	rows, err := tx.Query(ctx, `
 		WITH candidates AS (
 			SELECT id FROM spend_event_outbox
@@ -188,11 +209,26 @@ func (p *PostgresRepository) ClaimSpendEvents(ctx context.Context, limit int, le
 	rows.Close()
 	for _, row := range poisoned {
 		message := "corrupt payload_json: " + row.err.Error()
-		if _, err := tx.Exec(ctx, `UPDATE spend_event_outbox SET status='dead_letter', locked_at=NULL, last_error=$2, updated_at=NOW() WHERE id=$1`, row.id, message); err != nil {
+		if _, err := tx.Exec(ctx, `
+			WITH released AS (
+				UPDATE spend_event_outbox
+				SET status = 'dead_letter', locked_at = NULL, last_error = $2, updated_at = NOW()
+				WHERE id = $1 AND status IN ('pending', 'processing')
+				RETURNING gauge_shard
+			),
+			agg AS (
+				SELECT gauge_shard, COUNT(*) AS cnt
+				FROM released
+				GROUP BY gauge_shard
+				ORDER BY gauge_shard
+			)
+			UPDATE outbox_capacity_gauges g
+			SET pending_count = GREATEST(g.pending_count - agg.cnt, 0),
+			    updated_at = NOW()
+			FROM agg
+			WHERE g.outbox_name = 'spend'
+			  AND g.shard_id = agg.gauge_shard`, row.id, message); err != nil {
 			return nil, fmt.Errorf("quarantine corrupt spend outbox row: %w", err)
-		}
-		if _, err := tx.Exec(ctx, releaseSpendOutboxCapacitySQL, int64(1)); err != nil {
-			return nil, fmt.Errorf("release quarantined spend outbox capacity: %w", err)
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -212,21 +248,28 @@ func (p *PostgresRepository) MarkSpendEventsDelivered(ctx context.Context, ids [
 	if len(ids) == 0 {
 		return nil
 	}
-	tx, err := p.pool.Begin(ctx)
-	if err != nil {
-		return err
+	if _, err := p.pool.Exec(ctx, `
+		WITH released AS (
+			UPDATE spend_event_outbox
+			SET status = 'delivered', locked_at = NULL, last_error = NULL, updated_at = NOW()
+			WHERE id = ANY($1) AND status IN ('pending', 'processing')
+			RETURNING gauge_shard
+		),
+		agg AS (
+			SELECT gauge_shard, COUNT(*) AS cnt
+			FROM released
+			GROUP BY gauge_shard
+			ORDER BY gauge_shard
+		)
+		UPDATE outbox_capacity_gauges g
+		SET pending_count = GREATEST(g.pending_count - agg.cnt, 0),
+		    updated_at = NOW()
+		FROM agg
+		WHERE g.outbox_name = 'spend'
+		  AND g.shard_id = agg.gauge_shard`, ids); err != nil {
+		return fmt.Errorf("mark spend events delivered: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	tag, err := tx.Exec(ctx, `UPDATE spend_event_outbox SET status='delivered', locked_at=NULL, last_error=NULL, updated_at=NOW() WHERE id = ANY($1) AND status IN ('pending', 'processing')`, ids)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() > 0 {
-		if _, err := tx.Exec(ctx, releaseSpendOutboxCapacitySQL, tag.RowsAffected()); err != nil {
-			return fmt.Errorf("release delivered spend outbox capacity: %w", err)
-		}
-	}
-	return tx.Commit(ctx)
+	return nil
 }
 
 func (p *PostgresRepository) CountPendingSpendEvents(ctx context.Context) (int64, error) {
@@ -237,24 +280,35 @@ func (p *PostgresRepository) CountPendingSpendEvents(ctx context.Context) (int64
 	return count, nil
 }
 
-// ReconcileSpendOutboxCapacity rewrites the durable gauge from the authoritative
-// outbox row count so restart/drift cannot leave admission permanently skewed.
+// ReconcileSpendOutboxCapacity rewrites all 16 durable gauge shards from the
+// authoritative outbox row counts so restart/drift cannot leave admission skewed.
 func (p *PostgresRepository) ReconcileSpendOutboxCapacity(ctx context.Context) (int64, error) {
 	if p.pool == nil {
-		return p.mem.CountPendingSpendEvents(ctx)
+		return 0, errPostgresPoolUninitialized
 	}
-	var count int64
-	if err := p.pool.QueryRow(ctx, `SELECT COUNT(*) FROM spend_event_outbox WHERE status IN ('pending', 'processing')`).Scan(&count); err != nil {
-		return 0, err
+	var total int64
+	if err := p.pool.QueryRow(ctx, `
+		WITH counts AS (
+			SELECT gauge_shard AS shard_id, COUNT(*)::BIGINT AS cnt
+			FROM spend_event_outbox
+			WHERE status IN ('pending', 'processing')
+			GROUP BY gauge_shard
+		),
+		upserted AS (
+			INSERT INTO outbox_capacity_gauges (outbox_name, shard_id, pending_count, updated_at)
+			SELECT 'spend', s.shard_id::SMALLINT, COALESCE(c.cnt, 0), NOW()
+			FROM generate_series(0, 15) AS s(shard_id)
+			LEFT JOIN counts c ON c.shard_id = s.shard_id
+			ORDER BY s.shard_id
+			ON CONFLICT (outbox_name, shard_id) DO UPDATE
+			SET pending_count = EXCLUDED.pending_count,
+			    updated_at = NOW()
+			RETURNING pending_count
+		)
+		SELECT COALESCE(SUM(pending_count), 0) FROM upserted`).Scan(&total); err != nil {
+		return 0, fmt.Errorf("reconcile spend outbox capacity: %w", err)
 	}
-	if _, err := p.pool.Exec(ctx, `
-		INSERT INTO outbox_capacity_gauges (outbox_name, pending_count)
-		VALUES ('spend', $1)
-		ON CONFLICT (outbox_name) DO UPDATE
-		SET pending_count = EXCLUDED.pending_count, updated_at = NOW()`, count); err != nil {
-		return count, fmt.Errorf("reconcile spend outbox capacity: %w", err)
-	}
-	return count, nil
+	return total, nil
 }
 
 func (p *PostgresRepository) PruneDeliveredSpendEvents(ctx context.Context, olderThan time.Time, limit int) (int64, error) {
@@ -286,11 +340,12 @@ func (p *PostgresRepository) RetrySpendEvent(ctx context.Context, id string, cau
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	var status string
+	var shard int16
 	err = tx.QueryRow(ctx, `UPDATE spend_event_outbox
 		SET status=CASE WHEN attempt_count >= $4 THEN 'dead_letter' ELSE 'pending' END,
 		    next_attempt_at=$3, locked_at=NULL, last_error=$2, updated_at=NOW()
-		WHERE id=$1 AND status <> 'dead_letter'
-		RETURNING status`, id, message, retryAt, maxAttempts).Scan(&status)
+		WHERE id=$1 AND status IN ('pending', 'processing')
+		RETURNING status, gauge_shard`, id, message, retryAt, maxAttempts).Scan(&status, &shard)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -298,7 +353,7 @@ func (p *PostgresRepository) RetrySpendEvent(ctx context.Context, id string, cau
 		return err
 	}
 	if status == "dead_letter" {
-		if _, err := tx.Exec(ctx, releaseSpendOutboxCapacitySQL, int64(1)); err != nil {
+		if _, err := tx.Exec(ctx, releaseSpendOutboxShardCapacitySQL, shard, int64(1)); err != nil {
 			return fmt.Errorf("release dead-lettered spend outbox capacity: %w", err)
 		}
 	}
@@ -530,7 +585,7 @@ func (p *PostgresRepository) RecordSpendBatch(ctx context.Context, events []doma
 		return nil
 	}
 	if p.pool == nil {
-		return p.mem.RecordSpendBatch(ctx, events)
+		return errPostgresPoolUninitialized
 	}
 	nowFallback := time.Now().UTC()
 
@@ -642,16 +697,26 @@ func (p *PostgresRepository) quarantineSpendEvent(ctx context.Context, tx pgx.Tx
 		return nil
 	}
 	message := "quarantine spend event: " + cause.Error()
-	tag, err := tx.Exec(ctx, `UPDATE spend_event_outbox
-		SET status='dead_letter', locked_at=NULL, last_error=$2, updated_at=NOW()
-		WHERE id=$1 AND status <> 'dead_letter'`, ev.ID, message)
-	if err != nil {
+	if _, err := tx.Exec(ctx, `
+		WITH released AS (
+			UPDATE spend_event_outbox
+			SET status = 'dead_letter', locked_at = NULL, last_error = $2, updated_at = NOW()
+			WHERE id = $1 AND status IN ('pending', 'processing')
+			RETURNING gauge_shard
+		),
+		agg AS (
+			SELECT gauge_shard, COUNT(*) AS cnt
+			FROM released
+			GROUP BY gauge_shard
+			ORDER BY gauge_shard
+		)
+		UPDATE outbox_capacity_gauges g
+		SET pending_count = GREATEST(g.pending_count - agg.cnt, 0),
+		    updated_at = NOW()
+		FROM agg
+		WHERE g.outbox_name = 'spend'
+		  AND g.shard_id = agg.gauge_shard`, ev.ID, message); err != nil {
 		return fmt.Errorf("quarantine spend event %s: %w", ev.ID, err)
-	}
-	if tag.RowsAffected() > 0 {
-		if _, err := tx.Exec(ctx, releaseSpendOutboxCapacitySQL, int64(1)); err != nil {
-			return fmt.Errorf("release quarantined spend event capacity: %w", err)
-		}
 	}
 	return nil
 }
@@ -835,7 +900,7 @@ func applySpendBreakdownRows(rows pgx.Rows, sum *SpendSummary) error {
 
 func (p *PostgresRepository) GetSpendSummary(ctx context.Context, orgID string, windows ...SpendSummaryWindow) (*SpendSummary, error) {
 	if p.pool == nil {
-		return p.mem.GetSpendSummary(ctx, orgID, windows...)
+		return nil, errPostgresPoolUninitialized
 	}
 	now := time.Now().UTC()
 	window, err := NormalizeSpendSummaryWindow(firstSpendSummaryWindow(windows), DefaultMaxSpendSummaryWindowDays, now)
@@ -906,7 +971,7 @@ func (p *PostgresRepository) GetSpendSummary(ctx context.Context, orgID string, 
 
 func (p *PostgresRepository) ListSpendLogs(ctx context.Context, orgID string, limit int) ([]domain.SpendEvent, error) {
 	if p.pool == nil {
-		return p.mem.ListSpendLogs(ctx, orgID, limit)
+		return nil, errPostgresPoolUninitialized
 	}
 	if limit <= 0 {
 		limit = 100
@@ -963,7 +1028,7 @@ func (p *PostgresRepository) ListSpendLogs(ctx context.Context, orgID string, li
 
 func (p *PostgresRepository) GetTeamSpendSummary(ctx context.Context, orgID, teamID string, windows ...SpendSummaryWindow) (*SpendSummary, error) {
 	if p.pool == nil {
-		return p.mem.GetTeamSpendSummary(ctx, orgID, teamID, windows...)
+		return nil, errPostgresPoolUninitialized
 	}
 	now := time.Now().UTC()
 	window, err := NormalizeSpendSummaryWindow(firstSpendSummaryWindow(windows), DefaultMaxSpendSummaryWindowDays, now)
@@ -1034,7 +1099,7 @@ func (p *PostgresRepository) GetTeamSpendSummary(ctx context.Context, orgID, tea
 
 func (p *PostgresRepository) ListTeamSpendLogs(ctx context.Context, orgID, teamID string, limit int) ([]domain.SpendEvent, error) {
 	if p.pool == nil {
-		return p.mem.ListTeamSpendLogs(ctx, orgID, teamID, limit)
+		return nil, errPostgresPoolUninitialized
 	}
 	if limit <= 0 {
 		limit = 100
@@ -1087,13 +1152,13 @@ func (p *PostgresRepository) ResetExpiredBudgets(ctx context.Context, now time.T
 
 func (p *PostgresRepository) ResetExpiredBudgetsWithIDs(ctx context.Context, now time.Time) (BudgetResetResult, error) {
 	if p.pool == nil {
-		return p.mem.ResetExpiredBudgetsWithIDs(ctx, now)
+		return BudgetResetResult{}, errPostgresPoolUninitialized
 	}
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {
 		return BudgetResetResult{}, fmt.Errorf("begin reset budgets tx: %w", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 
 	var res BudgetResetResult
 	queries := []struct {
@@ -1208,7 +1273,7 @@ func (p *PostgresRepository) ResetExpiredBudgetsWithIDs(ctx context.Context, now
 // GetBudgetSpendEpochs returns the last committed reset for each requested scope.
 func (p *PostgresRepository) GetBudgetSpendEpochs(ctx context.Context, orgID, keyID, teamID, userID string) (BudgetSpendEpochs, error) {
 	if p.pool == nil {
-		return p.mem.GetBudgetSpendEpochs(ctx, orgID, keyID, teamID, userID)
+		return BudgetSpendEpochs{}, errPostgresPoolUninitialized
 	}
 	const query = `
 		SELECT COALESCE(MAX(epoch) FILTER (WHERE requested.scope = 'key'), 0),
@@ -1262,10 +1327,6 @@ func (p *PostgresRepository) MarkBudgetResetsDelivered(ctx context.Context, ids 
 
 // SetAuditLogObserver forwards audit log events recorded through PostgresRepository to fn.
 func (p *PostgresRepository) SetAuditLogObserver(fn func(*domain.AuditLog) error) {
-	if p.pool == nil {
-		p.mem.SetAuditLogObserver(fn)
-		return
-	}
 	p.auditObserverMu.Lock()
 	p.auditObserver = fn
 	p.auditObserverMu.Unlock()
@@ -1276,7 +1337,7 @@ func (p *PostgresRepository) RecordAuditLog(ctx context.Context, log *domain.Aud
 		log.ID = uuid.NewString()
 	}
 	if p.pool == nil {
-		return p.mem.RecordAuditLog(ctx, log)
+		return errPostgresPoolUninitialized
 	}
 	cp := *log
 	cp.Details = redaction.Map(log.Details)
@@ -1344,7 +1405,7 @@ func (p *PostgresRepository) ListAuditLogs(ctx context.Context, orgID string, li
 
 func (p *PostgresRepository) ListAuditLogsFiltered(ctx context.Context, filter domain.AuditLogFilter) ([]*domain.AuditLog, string, error) {
 	if p.pool == nil {
-		return p.mem.ListAuditLogsFiltered(ctx, filter)
+		return nil, "", errPostgresPoolUninitialized
 	}
 	limit := filter.Limit
 	if limit <= 0 {
@@ -1444,7 +1505,7 @@ const ledgerRetentionAdvisoryLockKey int64 = 684201125
 // replicas that lose the race return (0, nil) without deleting anything.
 func (p *PostgresRepository) PruneSpendLogsBefore(ctx context.Context, before time.Time, limit int) (int64, error) {
 	if p.pool == nil {
-		return p.mem.PruneSpendLogsBefore(ctx, before, limit)
+		return 0, errPostgresPoolUninitialized
 	}
 	return p.pruneLedgerRowsBefore(ctx, "spend_logs", before, limit)
 }
@@ -1452,7 +1513,7 @@ func (p *PostgresRepository) PruneSpendLogsBefore(ctx context.Context, before ti
 // PruneAuditLogsBefore deletes at most limit audit-log rows older than before.
 func (p *PostgresRepository) PruneAuditLogsBefore(ctx context.Context, before time.Time, limit int) (int64, error) {
 	if p.pool == nil {
-		return p.mem.PruneAuditLogsBefore(ctx, before, limit)
+		return 0, errPostgresPoolUninitialized
 	}
 	return p.pruneLedgerRowsBefore(ctx, "audit_logs", before, limit)
 }

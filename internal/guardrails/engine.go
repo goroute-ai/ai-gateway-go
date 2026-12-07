@@ -12,7 +12,6 @@ import (
 
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/logger"
-	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 )
 
 var (
@@ -162,13 +161,18 @@ func promoteOutcomeAction(outcome *CheckOutcome, action domain.GuardrailAction) 
 	outcome.AppliedAction = domain.PromoteGuardrailAction(outcome.AppliedAction, action)
 }
 
+// PolicyStore is the narrow storage contract required by Engine.
+type PolicyStore interface {
+	GetGuardrailPolicy(ctx context.Context, orgID string) (*domain.GuardrailPolicy, error)
+}
+
 // Engine evaluates input prompts and output completions against an Organization's GuardrailPolicy.
 type Engine struct {
-	repo storage.Repository
+	repo PolicyStore
 }
 
 // NewEngine creates a guardrail Engine backed by repo.
-func NewEngine(repo storage.Repository) *Engine {
+func NewEngine(repo PolicyStore) *Engine {
 	return &Engine{repo: repo}
 }
 

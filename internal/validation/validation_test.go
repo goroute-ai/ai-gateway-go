@@ -128,7 +128,7 @@ func TestValidatorTriStateCapabilities(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for streaming on unsupported model")
 	}
-	if gwErr, ok := err.(*domain.GatewayError); !ok || gwErr.StatusCode != 400 || gwErr.Code != "capability_not_supported" {
+	if gwErr, ok := errors.AsType[*domain.GatewayError](err); !ok || gwErr.StatusCode != http.StatusBadRequest || gwErr.Code != "capability_not_supported" {
 		t.Fatalf("expected 400 capability_not_supported, got %+v", err)
 	}
 
@@ -143,7 +143,7 @@ func TestValidatorTriStateCapabilities(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for tools on unsupported model")
 	}
-	if gwErr, ok := err.(*domain.GatewayError); !ok || gwErr.StatusCode != 400 || gwErr.Code != "capability_not_supported" {
+	if gwErr, ok := errors.AsType[*domain.GatewayError](err); !ok || gwErr.StatusCode != http.StatusBadRequest || gwErr.Code != "capability_not_supported" {
 		t.Fatalf("expected 400 capability_not_supported, got %+v", err)
 	}
 
@@ -162,7 +162,7 @@ func TestValidatorTriStateCapabilities(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for vision on unsupported model")
 	}
-	if gwErr, ok := err.(*domain.GatewayError); !ok || gwErr.StatusCode != 400 || gwErr.Code != "capability_not_supported" {
+	if gwErr, ok := errors.AsType[*domain.GatewayError](err); !ok || gwErr.StatusCode != http.StatusBadRequest || gwErr.Code != "capability_not_supported" {
 		t.Fatalf("expected 400 capability_not_supported, got %+v", err)
 	}
 }
@@ -216,7 +216,7 @@ func TestValidatorContextWindowFallbackHandoff(t *testing.T) {
 		Messages: []domain.CanonicalMessage{{Role: "user", Content: "long prompt"}},
 	}
 	err := val.ValidateChatRequest(ctx, orgID, reqNoFB, 50000)
-	if gwErr, ok := err.(*domain.GatewayError); !ok || gwErr.StatusCode != 400 || gwErr.Code != "context_length_exceeded" {
+	if gwErr, ok := errors.AsType[*domain.GatewayError](err); !ok || gwErr.StatusCode != http.StatusBadRequest || gwErr.Code != "context_length_exceeded" {
 		t.Fatalf("expected 400 context_length_exceeded, got %+v", err)
 	}
 
@@ -227,7 +227,7 @@ func TestValidatorContextWindowFallbackHandoff(t *testing.T) {
 	}
 	val.SetAllowDefaultFallbacks(false)
 	err = val.ValidateChatRequest(ctx, orgID, reqNoFB, 50000)
-	if gwErr, ok := err.(*domain.GatewayError); !ok || gwErr.Code != "context_length_exceeded" {
+	if gwErr, ok := errors.AsType[*domain.GatewayError](err); !ok || gwErr.Code != "context_length_exceeded" {
 		t.Fatalf("expected context_length_exceeded after disabling allowDefaultFallbacks, got %+v", err)
 	}
 
@@ -294,7 +294,7 @@ func TestValidatorContextWindowFallbackHandoff(t *testing.T) {
 		t.Fatalf("expected 50k prompt to pass with 128k deployment in group, got: %v", err)
 	}
 	err = val.ValidateChatRequest(ctx, orgID, mixedReq, 200000)
-	if gwErr, ok := err.(*domain.GatewayError); !ok || gwErr.Code != "context_length_exceeded" {
+	if gwErr, ok := errors.AsType[*domain.GatewayError](err); !ok || gwErr.Code != "context_length_exceeded" {
 		t.Fatalf("expected 200k prompt to still fail with context_length_exceeded, got %+v", err)
 	}
 
@@ -324,7 +324,7 @@ func TestValidatorContextWindowFallbackHandoff(t *testing.T) {
 		Model:    "disabled-large-dep",
 		Messages: []domain.CanonicalMessage{{Role: "user", Content: "long prompt"}},
 	}, 50000)
-	if gwErr, ok := err.(*domain.GatewayError); !ok || gwErr.Code != "context_length_exceeded" {
+	if gwErr, ok := errors.AsType[*domain.GatewayError](err); !ok || gwErr.Code != "context_length_exceeded" {
 		t.Fatalf("expected disabled large deployment not to bypass context_length_exceeded, got %+v", err)
 	}
 
@@ -365,7 +365,7 @@ func TestValidatorContextWindowFallbackHandoff(t *testing.T) {
 		Model:    "small-fb-only",
 		Messages: []domain.CanonicalMessage{{Role: "user", Content: "long prompt"}},
 	}, 50000)
-	if gwErr, ok := err.(*domain.GatewayError); !ok || gwErr.Code != "context_length_exceeded" {
+	if gwErr, ok := errors.AsType[*domain.GatewayError](err); !ok || gwErr.Code != "context_length_exceeded" {
 		t.Fatalf("expected small-only regular fallback to fail with context_length_exceeded, got %+v", err)
 	}
 

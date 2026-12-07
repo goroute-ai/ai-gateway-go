@@ -39,36 +39,6 @@ const (
 	maxJWTDocumentBytes = 1 << 20 // 1 MiB cap for discovery & JWKS payloads
 )
 
-// AudienceClaim supports RFC 7519 `aud` values encoded as either a single string or a string array.
-type AudienceClaim []string
-
-// UnmarshalJSON decodes a string or []string JSON value into AudienceClaim.
-func (a *AudienceClaim) UnmarshalJSON(data []byte) error {
-	var single string
-	if err := json.Unmarshal(data, &single); err == nil {
-		if single != "" {
-			*a = AudienceClaim{single}
-		}
-		return nil
-	}
-	var multi []string
-	if err := json.Unmarshal(data, &multi); err != nil {
-		return err
-	}
-	*a = AudienceClaim(multi)
-	return nil
-}
-
-// Contains returns true if the audience list contains target.
-func (a AudienceClaim) Contains(target string) bool {
-	for _, item := range a {
-		if item == target {
-			return true
-		}
-	}
-	return false
-}
-
 // JWTClaims represents validated inbound JWT claims for Control Plane and Data Plane authentication.
 type JWTClaims struct {
 	Subject       string         `json:"sub"`
@@ -1439,7 +1409,7 @@ func (o *OIDCVerifier) refreshJWKS(ctx context.Context, jwksURL string) error {
 	if err != nil {
 		return fmt.Errorf("fetch jwks: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("fetch jwks: unexpected status %d", resp.StatusCode)
 	}
@@ -1538,12 +1508,16 @@ func parseJWKPublicKey(entry jwkEntry) (any, error) {
 		if err != nil || len(yBytes) == 0 {
 			return nil, errors.New("invalid EC y coordinate")
 		}
-		pub := &ecdsa.PublicKey{
-			Curve: curve,
-			X:     new(big.Int).SetBytes(xBytes),
-			Y:     new(big.Int).SetBytes(yBytes),
+		coordSize := (curve.Params().BitSize + 7) / 8
+		if len(xBytes) > coordSize || len(yBytes) > coordSize {
+			return nil, errors.New("invalid EC coordinate length")
 		}
-		if _, err := pub.ECDH(); err != nil {
+		uncompressed := make([]byte, 1+2*coordSize)
+		uncompressed[0] = 0x04
+		copy(uncompressed[1+coordSize-len(xBytes):1+coordSize], xBytes)
+		copy(uncompressed[1+2*coordSize-len(yBytes):], yBytes)
+		pub, err := ecdsa.ParseUncompressedPublicKey(curve, uncompressed)
+		if err != nil {
 			return nil, errors.New("EC public key is not on curve")
 		}
 		return pub, nil

@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/goroute-ai/ai-gateway-go/internal/adapter"
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/security/network"
 )
@@ -20,7 +19,7 @@ func TestOpenAI_LegacyStreamCompletion_TruncatedEOFEmitsErrorChunk(t *testing.T)
 	}))
 	defer srv.Close()
 
-	policy, err := network.NewPolicy(config.OutboundSSRFConfig{AllowPrivateNetworks: true, AllowInsecureHTTP: true})
+	policy, err := network.NewPolicy(network.OutboundSSRFConfig{AllowPrivateNetworks: true, AllowInsecureHTTP: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +67,7 @@ func TestOpenAI_LegacyStreamCompletion_RequireStreamDoneToggle(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	policy, err := network.NewPolicy(config.OutboundSSRFConfig{AllowPrivateNetworks: true, AllowInsecureHTTP: true})
+	policy, err := network.NewPolicy(network.OutboundSSRFConfig{AllowPrivateNetworks: true, AllowInsecureHTTP: true})
 	if err != nil {
 		t.Fatal(err)
 	}

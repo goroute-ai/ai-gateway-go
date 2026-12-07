@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/goroute-ai/ai-gateway-go/internal/audit"
 	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/guardrails"
@@ -20,7 +21,7 @@ import (
 func TestGuardrailAuditAndAuditWithDiff_ScrubsSecretsAcrossMapsAndSlices(t *testing.T) {
 	ctx := context.Background()
 	repo := storage.NewMemoryRepository()
-	srv := &GatewayServer{repo: repo}
+	srv := &GatewayServer{serverInfra: serverInfra{repo: repo}}
 
 	apiKey := "sk-" + "proj-auditsecret123456"
 	// 1. recordGuardrailAuditHook scrubs error_message and violations.
@@ -157,12 +158,12 @@ func TestSIEMWebhookConfigValidationAndFailureLogSanitization(t *testing.T) {
 	if err != nil {
 		t.Fatalf("network.NewPolicy: %v", err)
 	}
-	sink := &AuditSIEMSink{
-		url:        "http://siemuser:siempass@127.0.0.1:1/ingest?token=siemquerysecret",
-		timeout:    100 * time.Millisecond,
-		httpClient: network.NewNoRedirectHTTPClient(netPol),
-	}
-	sink.deliverBatch(context.Background(), []*domain.AuditLog{{ID: "aud-1", OrgID: "org-1", Action: "test"}}, []string{"aud-1"})
+	sink := audit.NewDeliveryOnlySIEMSink(
+		"http://siemuser:siempass@127.0.0.1:1/ingest?token=siemquerysecret",
+		100*time.Millisecond,
+		network.NewNoRedirectHTTPClient(netPol),
+	)
+	_ = sink.DeliverBatch(context.Background(), []*domain.AuditLog{{ID: "aud-1", OrgID: "org-1", Action: "test"}}, []string{"aud-1"})
 
 	logged := logBuf.String()
 	for _, forbidden := range []string{"siemuser", "siempass", "siemquerysecret"} {

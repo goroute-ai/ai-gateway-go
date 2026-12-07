@@ -1,16 +1,15 @@
 package network
 
 import (
+	"errors"
 	"net"
 	"net/http"
 	"net/url"
 	"testing"
-
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 )
 
 func TestValidateResolvedIP_BlocksNonLoopbackDomainResolvingToLoopback(t *testing.T) {
-	pol, err := NewPolicy(config.OutboundSSRFConfig{
+	pol, err := NewPolicy(OutboundSSRFConfig{
 		AllowLoopbackHTTP:    true,
 		AllowPrivateNetworks: false,
 	})
@@ -31,7 +30,7 @@ func TestValidateResolvedIP_BlocksNonLoopbackDomainResolvingToLoopback(t *testin
 }
 
 func TestWrapCheckRedirect_StripsSensitiveHeadersCrossOriginAndSubdomain(t *testing.T) {
-	pol, err := NewPolicy(config.OutboundSSRFConfig{})
+	pol, err := NewPolicy(OutboundSSRFConfig{})
 	if err != nil {
 		t.Fatalf("NewPolicy: %v", err)
 	}
@@ -68,7 +67,7 @@ func TestWrapCheckRedirect_StripsSensitiveHeadersCrossOriginAndSubdomain(t *test
 	if got := nextReq.Header.Get("Accept"); got != "application/json" {
 		t.Fatalf("expected safe Accept header to remain, got %q", got)
 	}
-	if err := NoRedirectCheckRedirect(nextReq, []*http.Request{prevReq}); err != http.ErrUseLastResponse {
+	if err := NoRedirectCheckRedirect(nextReq, []*http.Request{prevReq}); !errors.Is(err, http.ErrUseLastResponse) {
 		t.Fatalf("expected http.ErrUseLastResponse, got %v", err)
 	}
 
@@ -76,7 +75,7 @@ func TestWrapCheckRedirect_StripsSensitiveHeadersCrossOriginAndSubdomain(t *test
 	if noRedirClient.CheckRedirect == nil {
 		t.Fatalf("expected NewNoRedirectHTTPClient to install CheckRedirect")
 	}
-	if err := noRedirClient.CheckRedirect(nextReq, []*http.Request{prevReq}); err != http.ErrUseLastResponse {
+	if err := noRedirClient.CheckRedirect(nextReq, []*http.Request{prevReq}); !errors.Is(err, http.ErrUseLastResponse) {
 		t.Fatalf("expected NewNoRedirectHTTPClient to return http.ErrUseLastResponse, got %v", err)
 	}
 }

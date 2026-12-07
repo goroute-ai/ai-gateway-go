@@ -119,6 +119,7 @@ func (s *TokenExchangeStrategy) getOrInitTokenCache() *DistributedTokenCache {
 	return s.tokenCache
 }
 
+// Type returns the strategy identifier for RFC 8693 token exchange.
 func (s *TokenExchangeStrategy) Type() string {
 	return "rfc8693_token_exchange"
 }
@@ -132,7 +133,8 @@ type tokenExchangeResponse struct {
 	ErrorDesc       string `json:"error_description,omitempty"`
 }
 
-func (s *TokenExchangeStrategy) Apply(ctx context.Context, req *http.Request, authCtx *UpstreamAuthContext) error {
+// Apply exchanges the caller's delegated subject token via RFC 8693 and attaches the issued token to req.
+func (s *TokenExchangeStrategy) Apply(ctx context.Context, req *http.Request, authCtx *AuthContext) error {
 	if req == nil {
 		return errors.New("token_exchange: nil request")
 	}
@@ -146,65 +148,7 @@ func (s *TokenExchangeStrategy) Apply(ctx context.Context, req *http.Request, au
 		subjectToken, s.subjectTokenType, s.resource, s.audience, s.scope)
 
 	accessToken, err := s.getOrInitTokenCache().GetOrRefresh(ctx, cacheKey, func(refreshCtx context.Context) (string, time.Duration, error) {
-		// Perform RFC 8693 Token Exchange POST
-		form := url.Values{}
-		form.Set("grant_type", GrantTypeTokenExchange)
-		form.Set("subject_token", subjectToken)
-		form.Set("subject_token_type", s.subjectTokenType)
-
-		if s.resource != "" {
-			form.Set("resource", s.resource)
-		}
-		if s.audience != "" {
-			form.Set("audience", s.audience)
-		}
-		if s.scope != "" {
-			form.Set("scope", s.scope)
-		}
-		if s.clientID != "" && s.clientSecret == "" {
-			form.Set("client_id", s.clientID)
-		}
-
-		httpReq, err := http.NewRequestWithContext(refreshCtx, http.MethodPost, s.tokenEndpoint, strings.NewReader(form.Encode()))
-		if err != nil {
-			return "", 0, fmt.Errorf("token_exchange: create request: %w", err)
-		}
-		httpReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		httpReq.Header.Set("Accept", "application/json")
-
-		if s.clientID != "" && s.clientSecret != "" {
-			httpReq.SetBasicAuth(s.clientID, s.clientSecret)
-		}
-
-		resp, err := s.httpClient.Do(httpReq)
-		if err != nil {
-			return "", 0, fmt.Errorf("token_exchange: post to token endpoint: %w", err)
-		}
-		defer resp.Body.Close()
-
-		bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
-		if err != nil {
-			return "", 0, fmt.Errorf("token_exchange: read response: %w", err)
-		}
-
-		if resp.StatusCode != http.StatusOK {
-			return "", 0, fmt.Errorf("token_exchange: endpoint returned HTTP %d: %s", resp.StatusCode, string(bodyBytes))
-		}
-
-		var exResp tokenExchangeResponse
-		if err := json.Unmarshal(bodyBytes, &exResp); err != nil {
-			return "", 0, fmt.Errorf("token_exchange: decode json response: %w", err)
-		}
-
-		if exResp.AccessToken == "" {
-			return "", 0, fmt.Errorf("token_exchange: missing access_token in response: %s", string(bodyBytes))
-		}
-
-		ttl := 3600 * time.Second
-		if exResp.ExpiresIn > 0 {
-			ttl = time.Duration(exResp.ExpiresIn) * time.Second
-		}
-		return exResp.AccessToken, ttl, nil
+		return s.exchangeToken(refreshCtx, subjectToken)
 	})
 	if err != nil {
 		return err
@@ -212,4 +156,70 @@ func (s *TokenExchangeStrategy) Apply(ctx context.Context, req *http.Request, au
 
 	req.Header.Set(s.headerName, "Bearer "+accessToken)
 	return nil
+}
+
+func (s *TokenExchangeStrategy) exchangeToken(ctx context.Context, subjectToken string) (string, time.Duration, error) {
+	form := s.buildExchangeForm(subjectToken)
+
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, s.tokenEndpoint, strings.NewReader(form.Encode()))
+	if err != nil {
+		return "", 0, fmt.Errorf("token_exchange: create request: %w", err)
+	}
+	httpReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	httpReq.Header.Set("Accept", "application/json")
+
+	if s.clientID != "" && s.clientSecret != "" {
+		httpReq.SetBasicAuth(s.clientID, s.clientSecret)
+	}
+
+	resp, err := s.httpClient.Do(httpReq)
+	if err != nil {
+		return "", 0, fmt.Errorf("token_exchange: post to token endpoint: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	if err != nil {
+		return "", 0, fmt.Errorf("token_exchange: read response: %w", err)
+	}
+
+	if resp.StatusCode != http.StatusOK {
+		return "", 0, fmt.Errorf("token_exchange: endpoint returned HTTP %d: %s", resp.StatusCode, string(bodyBytes))
+	}
+
+	var exResp tokenExchangeResponse
+	if err := json.Unmarshal(bodyBytes, &exResp); err != nil {
+		return "", 0, fmt.Errorf("token_exchange: decode json response: %w", err)
+	}
+
+	if exResp.AccessToken == "" {
+		return "", 0, fmt.Errorf("token_exchange: missing access_token in response: %s", string(bodyBytes))
+	}
+
+	ttl := 3600 * time.Second
+	if exResp.ExpiresIn > 0 {
+		ttl = time.Duration(exResp.ExpiresIn) * time.Second
+	}
+	return exResp.AccessToken, ttl, nil
+}
+
+func (s *TokenExchangeStrategy) buildExchangeForm(subjectToken string) url.Values {
+	form := url.Values{}
+	form.Set("grant_type", GrantTypeTokenExchange)
+	form.Set("subject_token", subjectToken)
+	form.Set("subject_token_type", s.subjectTokenType)
+
+	if s.resource != "" {
+		form.Set("resource", s.resource)
+	}
+	if s.audience != "" {
+		form.Set("audience", s.audience)
+	}
+	if s.scope != "" {
+		form.Set("scope", s.scope)
+	}
+	if s.clientID != "" && s.clientSecret == "" {
+		form.Set("client_id", s.clientID)
+	}
+	return form
 }

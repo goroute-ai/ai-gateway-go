@@ -8,7 +8,6 @@ import (
 	"path"
 	"strings"
 
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/security/network"
 )
@@ -84,7 +83,7 @@ func ValidateAndResolveBaseURL(rawBaseURL, defaultBaseURL string, policy *networ
 		}
 	}
 	if policy == nil {
-		strictPol, err := network.NewPolicy(config.OutboundSSRFConfig{})
+		strictPol, err := network.NewPolicy(network.OutboundSSRFConfig{})
 		if err != nil {
 			return "", fmt.Errorf("default outbound network policy: %w", err)
 		}

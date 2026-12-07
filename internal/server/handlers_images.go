@@ -17,6 +17,7 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/finops"
+	"github.com/goroute-ai/ai-gateway-go/internal/httpx"
 	"github.com/goroute-ai/ai-gateway-go/internal/logger"
 	"github.com/goroute-ai/ai-gateway-go/internal/observability"
 	"github.com/goroute-ai/ai-gateway-go/internal/ratelimit"
@@ -31,14 +32,14 @@ func readImageMultipart(w http.ResponseWriter, r *http.Request, requirePrompt bo
 		return
 	}
 	if r.MultipartForm != nil {
-		defer r.MultipartForm.RemoveAll()
+		defer func() { _ = r.MultipartForm.RemoveAll() }()
 	}
 	image, imageHeader, openErr := r.FormFile("image")
 	if openErr != nil {
 		err = fmt.Errorf("image is required in 'image' form field")
 		return
 	}
-	defer image.Close()
+	defer func() { _ = image.Close() }()
 	imageData, err = io.ReadAll(io.LimitReader(image, maxImageUploadBytes+1))
 	if err != nil {
 		return
@@ -57,7 +58,7 @@ func readImageMultipart(w http.ResponseWriter, r *http.Request, requirePrompt bo
 		return
 	}
 	if mask, maskHeader, maskErr := r.FormFile("mask"); maskErr == nil {
-		defer mask.Close()
+		defer func() { _ = mask.Close() }()
 		maskData, err = io.ReadAll(io.LimitReader(mask, maxImageUploadBytes+1))
 		if err != nil {
 			return
@@ -83,7 +84,7 @@ func (s *GatewayServer) handleImageGenerations(w http.ResponseWriter, r *http.Re
 
 	idCtx := auth.IdentityFromContext(r.Context())
 	if idCtx == nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusUnauthorized,
 			Type:       domain.ErrorTypeAuthentication,
 			Code:       "unauthenticated",
@@ -94,7 +95,7 @@ func (s *GatewayServer) handleImageGenerations(w http.ResponseWriter, r *http.Re
 
 	var req domain.CanonicalImageRequest
 	if gwErr := decodeBoundedJSON(w, r, maxDataPlaneSmallBodyBytes, &req, "Failed to parse Image Generation request body"); gwErr != nil {
-		domain.WriteHTTPError(w, gwErr)
+		httpx.WriteHTTPError(w, gwErr)
 		return
 	}
 
@@ -105,7 +106,7 @@ func (s *GatewayServer) handleImageGenerations(w http.ResponseWriter, r *http.Re
 		req.Model = "dall-e-3"
 	}
 	if strings.TrimSpace(req.Prompt) == "" {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_prompt",
@@ -117,24 +118,24 @@ func (s *GatewayServer) handleImageGenerations(w http.ResponseWriter, r *http.Re
 		req.N = 1
 	}
 	if req.N > maxImagesPerRequest {
-		domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusBadRequest, Type: domain.ErrorTypeInvalidRequest, Code: "invalid_image_count", Message: fmt.Sprintf("n must be between 1 and %d", maxImagesPerRequest)})
+		httpx.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusBadRequest, Type: domain.ErrorTypeInvalidRequest, Code: "invalid_image_count", Message: fmt.Sprintf("n must be between 1 and %d", maxImagesPerRequest)})
 		return
 	}
 
 	// 1. RBAC Model Allowlist + Custom Authorizer Check
 	if err := s.authorizeInferenceModel(r.Context(), idCtx, req.Model, r.Method, r.URL.Path); err != nil {
 		s.collector.Record(observability.RequestObservation{StatusCode: http.StatusForbidden})
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 	if gwErr := s.applyRoutingHints(r, idCtx, &req.GoRouteExtensions); gwErr != nil {
 		s.collector.Record(admissionFailureObservation(gwErr))
-		domain.WriteHTTPError(w, gwErr)
+		httpx.WriteHTTPError(w, gwErr)
 		return
 	}
 	guardedPrompt, guardrailErr := s.evaluateNonChatTextGuardrails(r.Context(), w, r, idCtx, &req.Model, req.GoRouteExtensions, "image_generation", req.Prompt)
 	if guardrailErr != nil {
-		domain.WriteHTTPError(w, guardrailErr)
+		httpx.WriteHTTPError(w, guardrailErr)
 		return
 	}
 	req.Prompt = guardedPrompt[0]
@@ -143,16 +144,16 @@ func (s *GatewayServer) handleImageGenerations(w http.ResponseWriter, r *http.Re
 	estTokens := ratelimit.EstimateImageGenerationTokens(req.Model, req.Prompt, req.N)
 	quotaCtx, _, qErr := withRequestQuotaState(r.Context(), r, idCtx, req.User, nil, req.GoRouteExtensions)
 	if qErr != nil {
-		domain.WriteHTTPError(w, qErr)
+		httpx.WriteHTTPError(w, qErr)
 		return
 	}
 	r = r.WithContext(quotaCtx)
-	releaseQuota, err := s.acquireModalityBudgetWithHeaders(w, r.Context(), idCtx, req.Model, estTokens, reqID, func(gm *domain.GlobalModel) (int64, bool) {
+	releaseQuota, err := s.acquireModalityBudgetWithHeaders(r.Context(), w, idCtx, req.Model, estTokens, reqID, func(gm *domain.GlobalModel) (int64, bool) {
 		return finops.EstimateImageCostUpperBound(gm, req.Quality, req.Size, req.N)
 	})
 	if err != nil {
 		s.collector.Record(admissionFailureObservation(err))
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 
@@ -163,7 +164,7 @@ func (s *GatewayServer) handleImageGenerations(w http.ResponseWriter, r *http.Re
 		s.collector.Record(observability.RequestObservation{
 			StatusCode: http.StatusBadGateway,
 		})
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 
@@ -245,7 +246,7 @@ func (s *GatewayServer) handleImageGenerations(w http.ResponseWriter, r *http.Re
 		return
 	}
 	if outputErr != nil {
-		domain.WriteHTTPError(w, outputErr)
+		httpx.WriteHTTPError(w, outputErr)
 		return
 	}
 	_ = json.NewEncoder(w).Encode(resp)
@@ -267,7 +268,7 @@ func (s *GatewayServer) handleImageEdits(w http.ResponseWriter, r *http.Request)
 
 	idCtx := auth.IdentityFromContext(r.Context())
 	if idCtx == nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusUnauthorized,
 			Type:       domain.ErrorTypeAuthentication,
 			Code:       "unauthenticated",
@@ -278,7 +279,7 @@ func (s *GatewayServer) handleImageEdits(w http.ResponseWriter, r *http.Request)
 
 	imageData, imageName, maskData, maskName, err := readImageMultipart(w, r, true)
 	if err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "invalid_multipart",
@@ -289,7 +290,7 @@ func (s *GatewayServer) handleImageEdits(w http.ResponseWriter, r *http.Request)
 
 	prompt := strings.TrimSpace(r.FormValue("prompt"))
 	if prompt == "" {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_prompt",
@@ -304,18 +305,18 @@ func (s *GatewayServer) handleImageEdits(w http.ResponseWriter, r *http.Request)
 	}
 
 	if err := s.authorizeInferenceModel(r.Context(), idCtx, model, r.Method, r.URL.Path); err != nil {
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 	var editExt *domain.GoRouteExtensions
 	if gwErr := s.applyRoutingHints(r, idCtx, &editExt); gwErr != nil {
 		s.collector.Record(admissionFailureObservation(gwErr))
-		domain.WriteHTTPError(w, gwErr)
+		httpx.WriteHTTPError(w, gwErr)
 		return
 	}
 	guardedPrompt, guardrailErr := s.evaluateNonChatTextGuardrails(r.Context(), w, r, idCtx, &model, editExt, "image_edit", prompt)
 	if guardrailErr != nil {
-		domain.WriteHTTPError(w, guardrailErr)
+		httpx.WriteHTTPError(w, guardrailErr)
 		return
 	}
 	prompt = guardedPrompt[0]
@@ -324,7 +325,7 @@ func (s *GatewayServer) handleImageEdits(w http.ResponseWriter, r *http.Request)
 	if nStr := r.FormValue("n"); nStr != "" {
 		parsed, parseErr := strconv.Atoi(nStr)
 		if parseErr != nil || parsed < 1 || parsed > maxImagesPerRequest {
-			domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusBadRequest, Type: domain.ErrorTypeInvalidRequest, Code: "invalid_image_count", Message: fmt.Sprintf("n must be between 1 and %d", maxImagesPerRequest)})
+			httpx.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusBadRequest, Type: domain.ErrorTypeInvalidRequest, Code: "invalid_image_count", Message: fmt.Sprintf("n must be between 1 and %d", maxImagesPerRequest)})
 			return
 		}
 		n = parsed
@@ -352,16 +353,16 @@ func (s *GatewayServer) handleImageEdits(w http.ResponseWriter, r *http.Request)
 	estTokens := ratelimit.EstimateImageGenerationTokens(req.Model, req.Prompt, req.N)
 	quotaCtx, _, qErr := withRequestQuotaState(r.Context(), r, idCtx, "", nil, req.GoRouteExtensions)
 	if qErr != nil {
-		domain.WriteHTTPError(w, qErr)
+		httpx.WriteHTTPError(w, qErr)
 		return
 	}
 	r = r.WithContext(quotaCtx)
-	releaseQuota, err := s.acquireModalityBudgetWithHeaders(w, r.Context(), idCtx, req.Model, estTokens, reqID, func(gm *domain.GlobalModel) (int64, bool) {
+	releaseQuota, err := s.acquireModalityBudgetWithHeaders(r.Context(), w, idCtx, req.Model, estTokens, reqID, func(gm *domain.GlobalModel) (int64, bool) {
 		return finops.EstimateImageCostUpperBound(gm, "standard", req.Size, req.N)
 	})
 	if err != nil {
 		s.collector.Record(admissionFailureObservation(err))
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 
@@ -369,7 +370,7 @@ func (s *GatewayServer) handleImageEdits(w http.ResponseWriter, r *http.Request)
 	if err != nil {
 		releaseQuota(-1, -1)
 		s.emitRoutingTelemetryAndDebugHeaders(w, r, meta)
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 
@@ -424,7 +425,7 @@ func (s *GatewayServer) handleImageEdits(w http.ResponseWriter, r *http.Request)
 	s.emitRoutingTelemetryAndDebugHeaders(w, r, meta)
 	w.Header().Set("Content-Type", "application/json")
 	if outputErr != nil {
-		domain.WriteHTTPError(w, outputErr)
+		httpx.WriteHTTPError(w, outputErr)
 		return
 	}
 	_ = json.NewEncoder(w).Encode(resp)
@@ -437,7 +438,7 @@ func (s *GatewayServer) handleImageVariations(w http.ResponseWriter, r *http.Req
 
 	idCtx := auth.IdentityFromContext(r.Context())
 	if idCtx == nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusUnauthorized,
 			Type:       domain.ErrorTypeAuthentication,
 			Code:       "unauthenticated",
@@ -448,7 +449,7 @@ func (s *GatewayServer) handleImageVariations(w http.ResponseWriter, r *http.Req
 
 	imageData, imageName, _, _, err := readImageMultipart(w, r, false)
 	if err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "invalid_multipart",
@@ -463,24 +464,24 @@ func (s *GatewayServer) handleImageVariations(w http.ResponseWriter, r *http.Req
 	}
 
 	if err := s.authorizeInferenceModel(r.Context(), idCtx, model, r.Method, r.URL.Path); err != nil {
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 	var varExt *domain.GoRouteExtensions
 	if gwErr := s.applyRoutingHints(r, idCtx, &varExt); gwErr != nil {
 		s.collector.Record(admissionFailureObservation(gwErr))
-		domain.WriteHTTPError(w, gwErr)
+		httpx.WriteHTTPError(w, gwErr)
 		return
 	}
 	if _, guardrailErr := s.evaluateNonChatTextGuardrails(r.Context(), w, r, idCtx, &model, varExt, "image_variation"); guardrailErr != nil {
-		domain.WriteHTTPError(w, guardrailErr)
+		httpx.WriteHTTPError(w, guardrailErr)
 		return
 	}
 	n := 1
 	if nStr := r.FormValue("n"); nStr != "" {
 		parsed, parseErr := strconv.Atoi(nStr)
 		if parseErr != nil || parsed < 1 || parsed > maxImagesPerRequest {
-			domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusBadRequest, Type: domain.ErrorTypeInvalidRequest, Code: "invalid_image_count", Message: fmt.Sprintf("n must be between 1 and %d", maxImagesPerRequest)})
+			httpx.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusBadRequest, Type: domain.ErrorTypeInvalidRequest, Code: "invalid_image_count", Message: fmt.Sprintf("n must be between 1 and %d", maxImagesPerRequest)})
 			return
 		}
 		n = parsed
@@ -506,16 +507,16 @@ func (s *GatewayServer) handleImageVariations(w http.ResponseWriter, r *http.Req
 	estTokens := ratelimit.EstimateImageGenerationTokens(req.Model, req.Prompt, req.N)
 	quotaCtx, _, qErr := withRequestQuotaState(r.Context(), r, idCtx, "", nil, req.GoRouteExtensions)
 	if qErr != nil {
-		domain.WriteHTTPError(w, qErr)
+		httpx.WriteHTTPError(w, qErr)
 		return
 	}
 	r = r.WithContext(quotaCtx)
-	releaseQuota, err := s.acquireModalityBudgetWithHeaders(w, r.Context(), idCtx, req.Model, estTokens, reqID, func(gm *domain.GlobalModel) (int64, bool) {
+	releaseQuota, err := s.acquireModalityBudgetWithHeaders(r.Context(), w, idCtx, req.Model, estTokens, reqID, func(gm *domain.GlobalModel) (int64, bool) {
 		return finops.EstimateImageCostUpperBound(gm, "standard", req.Size, req.N)
 	})
 	if err != nil {
 		s.collector.Record(admissionFailureObservation(err))
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 
@@ -523,7 +524,7 @@ func (s *GatewayServer) handleImageVariations(w http.ResponseWriter, r *http.Req
 	if err != nil {
 		releaseQuota(-1, -1)
 		s.emitRoutingTelemetryAndDebugHeaders(w, r, meta)
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 
@@ -578,7 +579,7 @@ func (s *GatewayServer) handleImageVariations(w http.ResponseWriter, r *http.Req
 	s.emitRoutingTelemetryAndDebugHeaders(w, r, meta)
 	w.Header().Set("Content-Type", "application/json")
 	if outputErr != nil {
-		domain.WriteHTTPError(w, outputErr)
+		httpx.WriteHTTPError(w, outputErr)
 		return
 	}
 	_ = json.NewEncoder(w).Encode(resp)

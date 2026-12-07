@@ -17,7 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// 1. Transactional Outbox Retries & Dead-Letter Queue
+// 1. Transactional Outbox Retries & Dead-Letter Queue.
 func TestOutboxWorkerRetriesAndDeadLetterQueue(t *testing.T) {
 	repo := storage.NewMemoryRepository()
 	netPolicy, err := network.NewPolicy(config.OutboundSSRFConfig{
@@ -107,7 +107,7 @@ func TestOutboxWorkerRetriesAndDeadLetterQueue(t *testing.T) {
 	assert.Equal(t, domain.OutboxStatusDeadLetter, deadStored.Status, "Exceeding max retries must move outbox event to dead_letter (DLQ)")
 }
 
-// 2. Stream Subscriber Subscribe-First Pattern & Historical Backfill Deduplication
+// 2. Stream Subscriber Subscribe-First Pattern & Historical Backfill Deduplication.
 func TestStreamSubscriberSubscribeFirstAndDeduplication(t *testing.T) {
 	repo := storage.NewMemoryRepository()
 	subscriber := NewStreamSubscriber(repo, nil)
@@ -211,7 +211,7 @@ func TestStreamPublisherRequiresRedis(t *testing.T) {
 	assert.False(t, pubs[0].Published)
 }
 
-// 4. Budget & Iteration Cap Enforcement
+// 4. Budget & Iteration Cap Enforcement.
 func TestTaskBudgetAndIterationCapEnforcement(t *testing.T) {
 	repo := storage.NewMemoryRepository()
 	netPolicy, err := network.NewPolicy(config.OutboundSSRFConfig{
@@ -266,7 +266,7 @@ func TestTaskBudgetAndIterationCapEnforcement(t *testing.T) {
 	}
 	_, err = router.SendMessage(ctx, idCtx, agent.Slug, req)
 	require.Error(t, err)
-	var a2aErr *A2AError
+	var a2aErr *Error
 	require.ErrorAs(t, err, &a2aErr)
 	assert.Equal(t, CodeBudgetExceeded, a2aErr.Code, "Must return CodeBudgetExceeded (-32000) when cost exceeds budget")
 

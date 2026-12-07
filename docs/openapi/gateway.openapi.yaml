@@ -1164,6 +1164,40 @@ components:
                 type: string
         usage:
           $ref: '#/components/schemas/TokenUsage'
+    AdminUserRequest:
+      type: object
+      properties:
+        id:
+          type: string
+        org_id:
+          type: string
+        team_id:
+          type: string
+        email:
+          type: string
+        name:
+          type: string
+        role:
+          type: string
+          enum: [platform_admin, org_admin, org_viewer, team_admin, developer, service_account, viewer]
+        max_budget_micros:
+          type: integer
+          format: int64
+        soft_budget_micros:
+          type: integer
+          format: int64
+        throttle_on_budget_exceeded:
+          type: boolean
+        budget_reset_period:
+          type: string
+        rpm_limit:
+          type: integer
+        tpm_limit:
+          type: integer
+        max_concurrent_requests:
+          type: integer
+        is_active:
+          type: boolean
     AdminUser:
       type: object
       required:
@@ -1285,6 +1319,52 @@ components:
         approved_at:
           type: string
           format: date-time
+    AdminDeploymentRequest:
+      type: object
+      required:
+        - model_group_id
+        - global_model_id
+      properties:
+        id:
+          type: string
+        model_group_id:
+          type: string
+        global_model_id:
+          type: string
+        credential_id:
+          type: string
+        deployment_name:
+          type: string
+        region:
+          type: string
+        weight:
+          type: integer
+        rpm_capacity:
+          type: integer
+        tpm_capacity:
+          type: integer
+        itpm_capacity:
+          type: integer
+        otpm_capacity:
+          type: integer
+        max_parallel_requests:
+          type: integer
+        timeout_ms:
+          type: integer
+        priority:
+          type: integer
+        tags:
+          type: array
+          items:
+            type: string
+        max_budget_micros:
+          type: integer
+          format: int64
+        budget_reset_period:
+          type: string
+        status:
+          type: string
+          enum: [active, cooldown, disabled]
     AdminDeployment:
       type: object
       required:
@@ -1507,6 +1587,77 @@ components:
           format: int64
         discovered_models:
           type: integer
+    AdminTeamRequest:
+      type: object
+      properties:
+        id:
+          type: string
+        org_id:
+          type: string
+        name:
+          type: string
+        max_budget_micros:
+          type: integer
+          format: int64
+        soft_budget_micros:
+          type: integer
+          format: int64
+        throttle_on_budget_exceeded:
+          type: boolean
+        budget_reset_period:
+          type: string
+        rpm_limit:
+          type: integer
+        tpm_limit:
+          type: integer
+        max_concurrent_requests:
+          type: integer
+        allowed_models:
+          type: array
+          items:
+            type: string
+        allowed_deployments:
+          type: array
+          items:
+            type: string
+        allowed_routing_tags:
+          type: array
+          items:
+            type: string
+        allowed_mcp_servers:
+          oneOf:
+            - type: array
+              items:
+                type: string
+            - type: 'null'
+        allowed_mcp_tools:
+          oneOf:
+            - type: array
+              items:
+                type: string
+            - type: 'null'
+        allowed_mcp_toolsets:
+          oneOf:
+            - type: array
+              items:
+                type: string
+            - type: 'null'
+        allowed_a2a_agents:
+          oneOf:
+            - type: array
+              items:
+                type: string
+            - type: 'null'
+        allowed_client_apps:
+          oneOf:
+            - type: array
+              items:
+                type: string
+            - type: 'null'
+        enforce_guaranteed_throughput:
+          type: boolean
+        is_active:
+          type: boolean
     AdminTeam:
       type: object
       required:
@@ -1562,17 +1713,23 @@ components:
           items:
             type: string
         allowed_mcp_servers:
-          type: array
-          items:
-            type: string
+          oneOf:
+            - type: array
+              items:
+                type: string
+            - type: 'null'
         allowed_a2a_agents:
-          type: array
-          items:
-            type: string
+          oneOf:
+            - type: array
+              items:
+                type: string
+            - type: 'null'
         allowed_client_apps:
-          type: array
-          items:
-            type: string
+          oneOf:
+            - type: array
+              items:
+                type: string
+            - type: 'null'
         enforce_guaranteed_throughput:
           type: boolean
         default_member_max_budget_micros:
@@ -1620,6 +1777,104 @@ components:
         updated_at:
           type: string
           format: date-time
+    AdminVirtualKeyRequest:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        org_id:
+          type: string
+        team_id:
+          type: string
+        project_id:
+          type: string
+        user_id:
+          type: string
+        role:
+          type: string
+          enum: [platform_admin, org_admin, org_viewer, team_admin, developer, service_account, viewer]
+        key_type:
+          type: string
+          enum: [default, llm_api, management, read_only, service_account]
+        allowed_models:
+          type: array
+          items:
+            type: string
+        allowed_endpoints:
+          type: array
+          items:
+            type: string
+        allowed_deployments:
+          type: array
+          items:
+            type: string
+        allowed_mcp_servers:
+          oneOf:
+            - type: array
+              items:
+                type: string
+            - type: 'null'
+        allowed_mcp_tools:
+          oneOf:
+            - type: array
+              items:
+                type: string
+            - type: 'null'
+        allowed_mcp_toolsets:
+          oneOf:
+            - type: array
+              items:
+                type: string
+            - type: 'null'
+        allowed_a2a_agents:
+          oneOf:
+            - type: array
+              items:
+                type: string
+            - type: 'null'
+        allowed_client_apps:
+          oneOf:
+            - type: array
+              items:
+                type: string
+            - type: 'null'
+        max_budget_micros:
+          type: integer
+          format: int64
+        soft_budget_micros:
+          type: integer
+          format: int64
+        throttle_on_budget_exceeded:
+          type: boolean
+        budget_reset_period:
+          type: string
+        rpm_limit:
+          type: integer
+        tpm_limit:
+          type: integer
+        max_concurrent_requests:
+          type: integer
+        is_active:
+          type: boolean
+    GatewayErrorEnvelope:
+      type: object
+      required:
+        - error
+      properties:
+        error:
+          type: object
+          required:
+            - type
+            - message
+          properties:
+            type:
+              type: string
+            code:
+              type: string
+            message:
+              type: string
     AdminVirtualKey:
       type: object
       required:
@@ -1665,17 +1920,23 @@ components:
           items:
             type: string
         allowed_mcp_servers:
-          type: array
-          items:
-            type: string
+          oneOf:
+            - type: array
+              items:
+                type: string
+            - type: 'null'
         allowed_a2a_agents:
-          type: array
-          items:
-            type: string
+          oneOf:
+            - type: array
+              items:
+                type: string
+            - type: 'null'
         allowed_client_apps:
-          type: array
-          items:
-            type: string
+          oneOf:
+            - type: array
+              items:
+                type: string
+            - type: 'null'
         max_budget_micros:
           type: integer
           format: int64
@@ -2602,6 +2863,7 @@ components:
       required:
         - slug
         - name
+        - endpoint_url
       properties:
         org_id:
           type: string
@@ -2624,34 +2886,12 @@ components:
             - http_sse_2024
             - stdio
             - openapi
-        transport:
-          type: string
-          enum:
-            - stdio
-            - sse
-            - streamable_http
-            - http_sse_2024
-            - openapi
         endpoint_url:
           type: string
-        command:
-          type: string
-        args:
-          type: array
-          items:
-            type: string
-        env:
-          type: object
-          additionalProperties:
-            type: string
         auth_type:
           type: string
-        auth_token:
+        auth_secret:
           type: string
-        headers:
-          type: object
-          additionalProperties:
-            type: string
         static_headers:
           type: object
           additionalProperties:
@@ -2660,6 +2900,18 @@ components:
           type: array
           items:
             type: string
+        oauth2_endpoint:
+          type: string
+        oauth2_client_id:
+          type: string
+        oauth2_scopes:
+          type: array
+          items:
+            type: string
+        pinned_tool_hash:
+          type: string
+        rpm_limit:
+          type: integer
     AdminMCPToolsetCreateRequest:
       type: object
       required:
@@ -2700,7 +2952,7 @@ components:
       required:
         - slug
         - name
-        - card_url
+        - endpoint_url
       properties:
         org_id:
           type: string
@@ -2708,13 +2960,25 @@ components:
           type: string
         name:
           type: string
-        card_url:
+        endpoint_url:
           type: string
+        agent_card_url:
+          type: string
+        agent_card_json:
+          type: string
+        task_visibility_mode:
+          type: string
+          enum: [key_strict, user_strict, team, org_admin]
         auth_type:
           type: string
-        auth_token:
+        auth_secret:
           type: string
-        is_active:
+        max_task_iterations:
+          type: integer
+        max_task_budget_micros:
+          type: integer
+          format: int64
+        is_public:
           type: boolean
     AdminA2AKillSwitchRequest:
       type: object
@@ -4193,7 +4457,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/AdminUser'
+              $ref: '#/components/schemas/AdminUserRequest'
       responses:
         '201':
           description: Created user
@@ -4321,7 +4585,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/AdminDeployment'
+              $ref: '#/components/schemas/AdminDeploymentRequest'
       responses:
         '201':
           description: Created deployment
@@ -4620,7 +4884,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/AdminTeam'
+              $ref: '#/components/schemas/AdminTeamRequest'
       responses:
         '200':
           description: Updated team
@@ -4835,7 +5099,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/AdminUser'
+              $ref: '#/components/schemas/AdminUserRequest'
       responses:
         '200':
           description: Updated user
@@ -4878,6 +5142,24 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AdminVirtualKey'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayErrorEnvelope'
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayErrorEnvelope'
+        '404':
+          description: Virtual API key not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayErrorEnvelope'
     put:
       operationId: updateVirtualKey
       summary: Update a virtual API key's metadata, scopes, budgets, and rate limits
@@ -4892,7 +5174,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/AdminVirtualKey'
+              $ref: '#/components/schemas/AdminVirtualKeyRequest'
       responses:
         '200':
           description: Updated virtual API key
@@ -4939,6 +5221,30 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AdminVirtualKey'
+        '400':
+          description: Invalid key rotation payload
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayErrorEnvelope'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayErrorEnvelope'
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayErrorEnvelope'
+        '404':
+          description: Virtual API key not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayErrorEnvelope'
   /admin/v1/config:
     get:
       operationId: getRuntimeConfig
@@ -4951,6 +5257,18 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayErrorEnvelope'
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayErrorEnvelope'
   /admin/v1/organizations:
     post:
       operationId: createOrganization
@@ -4968,6 +5286,24 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AdminOrganization'
+        '400':
+          description: Invalid organization payload
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayErrorEnvelope'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayErrorEnvelope'
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayErrorEnvelope'
     get:
       operationId: listOrganizations
       summary: List organizations
@@ -4986,6 +5322,18 @@ paths:
                     type: array
                     items:
                       $ref: '#/components/schemas/AdminOrganization'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayErrorEnvelope'
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayErrorEnvelope'
   /admin/v1/organizations/{orgID}/guardrails:
     post:
       operationId: setGuardrailPolicy
@@ -5034,7 +5382,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/AdminTeam'
+              $ref: '#/components/schemas/AdminTeamRequest'
       responses:
         '201':
           description: Created team
@@ -5042,6 +5390,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AdminTeam'
+        '400':
+          description: Invalid team payload
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayErrorEnvelope'
     get:
       operationId: listTeams
       summary: List teams for an organization
@@ -5074,7 +5428,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/AdminVirtualKey'
+              $ref: '#/components/schemas/AdminVirtualKeyRequest'
       responses:
         '201':
           description: Issued virtual API key with one-time raw_key secret

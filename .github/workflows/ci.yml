@@ -33,6 +33,7 @@ jobs:
       docker: ${{ steps.filter.outputs.docker }}
       deploy: ${{ steps.filter.outputs.deploy }}
       ci: ${{ steps.filter.outputs.ci }}
+      docs: ${{ steps.filter.outputs.docs }}
     steps:
       - name: Checkout code
         if: github.event_name == 'pull_request'
@@ -53,13 +54,14 @@ jobs:
           DOCKER=false
           DEPLOY=false
           CI=false
+          DOCS=false
 
           if [ "${GITHUB_EVENT_NAME}" != "pull_request" ]; then
             echo "Non-PR event (${GITHUB_EVENT_NAME}); enabling all CI checks."
-            GO=true; WEB=true; UI=true; DOCKER=true; DEPLOY=true; CI=true
+            GO=true; WEB=true; UI=true; DOCKER=true; DEPLOY=true; CI=true; DOCS=true
           elif [ -z "${BASE_SHA}" ] || ! git rev-parse --verify "${BASE_SHA}^{commit}" >/dev/null 2>&1; then
             echo "Base commit unavailable; failing safe by enabling all CI checks."
-            GO=true; WEB=true; UI=true; DOCKER=true; DEPLOY=true; CI=true
+            GO=true; WEB=true; UI=true; DOCKER=true; DEPLOY=true; CI=true; DOCS=true
           else
             CHANGED=$(git diff --name-only "${BASE_SHA}...HEAD")
             echo "Changed files:"
@@ -67,10 +69,10 @@ jobs:
             while IFS= read -r file; do
               [ -z "${file}" ] && continue
               case "${file}" in
-                go.mod|go.sum|*.go|migrations/*) GO=true ;;
+                go.mod|go.sum|*.go|migrations/*|internal/ratelimit/scripts/*.lua|internal/mcp/spec/schemas/*|internal/guardrails/toxicity_packs/*.json|internal/modelcatalog/catalog.json.gz|internal/modelcatalog/verified_overrides.json|docs/openapi/*|docs/specs/*|.golangci.yml|.golangci.tier-a.yml) GO=true ;;
               esac
               case "${file}" in
-                web/*|internal/ui/*|.nvmrc) WEB=true ;;
+                web/*|internal/ui/*|docs/openapi/gateway.openapi.yaml|.nvmrc) WEB=true ;;
               esac
               case "${file}" in
                 web/*|internal/ui/*|internal/server/*|tests/ui-e2e/*|.nvmrc) UI=true ;;
@@ -84,6 +86,9 @@ jobs:
               case "${file}" in
                 .github/workflows/*|.github/dependabot.yml|.github/codeql/*|.github/security-exceptions.yml|scripts/with-live-deps.sh|scripts/materialize-trivyignore.py|tests/release/*|tests/docker/*) CI=true ;;
               esac
+              case "${file}" in
+                docs/*|.agents/*|README.md|AGENTS.md|CLAUDE.md|CONTRIBUTING.md|SECURITY.md|web/AGENTS.md|migrations/AGENTS.md|migrations/README.md|pkg/gateway/AGENTS.md|tests/verification/README.md|tests/guardrails/README.md) DOCS=true ;;
+              esac
             done <<< "${CHANGED}"
           fi
 
@@ -94,13 +99,14 @@ jobs:
             echo "docker=${DOCKER}"
             echo "deploy=${DEPLOY}"
             echo "ci=${CI}"
+            echo "docs=${DOCS}"
           } >> "$GITHUB_OUTPUT"
-          echo "Detected changes: go=${GO} web=${WEB} ui=${UI} docker=${DOCKER} deploy=${DEPLOY} ci=${CI}"
+          echo "Detected changes: go=${GO} web=${WEB} ui=${UI} docker=${DOCKER} deploy=${DEPLOY} ci=${CI} docs=${DOCS}"
 
   lint-and-validate:
     name: Lint, Contracts & Pure-Go Build
     needs: [changes]
-    if: ${{ needs.changes.outputs.go == 'true' || needs.changes.outputs.ci == 'true' }}
+    if: ${{ needs.changes.outputs.go == 'true' || needs.changes.outputs.ci == 'true' || needs.changes.outputs.docs == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -140,11 +146,11 @@ jobs:
             exit 1
           fi
 
-      - name: Validate OpenAPI & MCP Contracts (specgen + mcpgen)
+      - name: Validate OpenAPI, MCP Contracts & Docs Knowledge Graph (specgen + mcpgen)
         run: |
           go generate ./internal/mcp/spec
           go generate ./internal/openapi
-          git diff --exit-code -- internal/openapi/ internal/mcp/spec/
+          git diff --exit-code -- internal/openapi/ internal/mcp/spec/ docs/graph.json docs/graph.md
 
       - name: Verify Pure-Go Build (CGO_ENABLED=0)
         env:
@@ -172,6 +178,12 @@ jobs:
         with:
           go-version-file: 'go.mod'
           cache: true
+
+      - name: Run full-repo Tier-A golangci-lint (zero baseline)
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          version: v2.15.0
+          args: -c .golangci.tier-a.yml
 
       - name: Run pinned golangci-lint on new code
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
@@ -223,7 +235,7 @@ jobs:
         if: ${{ needs.changes.outputs.go == 'true' || needs.changes.outputs.ci == 'true' }}
         env:
           GOSEC_BASELINE: >-
-            cmd/catalog-sync/main.go:G301,G306;cmd/gateway/main.go:G704;cmd/goroute/client.go:G304,G703,G704;cmd/goroute/credentials.go:G117,G304,G703;cmd/mcpgen/main.go:G301,G304,G306,G703;cmd/specgen/main.go:G304;internal/a2a/router_service.go:G704;internal/auth/extractor.go:G101;internal/auth/upstream/token_cache.go:G101,G117,G407;internal/auth/upstream/token_exchange.go:G101;internal/config/config.go:G304;internal/finops/budget_policy.go:G118;internal/health/monitor.go:G404;internal/mcp/transport_stdio.go:G204;internal/router/deployment_slots.go:G404;internal/router/load_balancer.go:G404;internal/router/prerouter_bandit.go:G118,G404;internal/router/reliability.go:G404;internal/security/network/client.go:G115;internal/server/audit_siem_sink.go:G118,G404;internal/server/handlers_a2a.go:G705;internal/server/handlers_admin_mcp.go:G704;internal/server/handlers_audio.go:G120;internal/server/handlers_batches.go:G304;internal/server/handlers_files.go:G120,G302,G304,G703;internal/server/handlers_images.go:G120;internal/server/handlers_messages.go:G705;internal/server/handlers_sso.go:G710;internal/server/server.go:G115;internal/storage/postgres.go:G115;internal/storage/postgres_keys_access.go:G115;internal/storage/postgres_routing.go:G101;internal/storage/redis_tls.go:G304;pkg/gateway/sdk.go:G101;tests/obs-prod-docker/fixtures/main.go:G706;tests/prod-docker/fixtures/main.go:G706
+            cmd/catalog-sync/main.go:G301,G306;cmd/gateway/main.go:G704;cmd/goroute/client.go:G304,G703,G704;cmd/goroute/credentials.go:G117,G304,G703;cmd/mcpgen/main.go:G301,G304,G306,G703;cmd/specgen/main.go:G304;internal/a2a/router_service.go:G704;internal/audit/siem_sink.go:G404;internal/auth/extractor.go:G101;internal/auth/upstream/token_cache.go:G101,G117,G407;internal/auth/upstream/token_exchange.go:G101;internal/config/config.go:G304;internal/files/service.go:G302,G703;internal/finops/budget_policy.go:G118;internal/health/monitor.go:G404;internal/mcp/transport_stdio.go:G204;internal/router/deployment_slots.go:G404;internal/router/load_balancer.go:G404;internal/router/prerouter_bandit.go:G118,G404;internal/router/reliability.go:G404;internal/security/network/client.go:G115;internal/server/handlers_a2a.go:G705;internal/server/handlers_audio.go:G120;internal/server/handlers_files.go:G120;internal/server/handlers_images.go:G120;internal/server/handlers_messages.go:G705;internal/server/handlers_sso.go:G710;internal/server/server.go:G115;internal/storage/postgres.go:G115;internal/storage/postgres_keys_access.go:G115;internal/storage/postgres_routing.go:G101;internal/storage/redis_tls.go:G304;pkg/gateway/sdk.go:G101;tests/obs-prod-docker/fixtures/main.go:G706;tests/prod-docker/fixtures/main.go:G706
         run: |
           go run github.com/securego/gosec/v2/cmd/gosec@v2.30.0 \
             -exclude-generated \
@@ -281,13 +293,14 @@ jobs:
           cache: true
 
       - name: Run Unit & Guardrails Tests with Race Detector
-        run: go test -race -count=1 -coverprofile=coverage.out ./internal/... ./pkg/... ./cmd/... ./tests/guardrails/...
+        run: go test -race -count=1 -coverpkg=./internal/...,./pkg/...,./cmd/... -coverprofile=coverage.out ./internal/... ./pkg/... ./cmd/... ./tests/guardrails/...
 
-      - name: Enforce Go Coverage Floor (55.6%)
+      - name: Enforce Go Coverage Floor (70.0%)
         run: |
-          COVERAGE=$(go tool cover -func=coverage.out | awk '/^total:/ {gsub(/%/,"",$3); print $3}')
-          echo "Go coverage: ${COVERAGE}%"
-          awk -v c="$COVERAGE" 'BEGIN { if (c+0 < 55.6) { printf "coverage %.2f%% is below the 55.6%% floor\n", c; exit 1 } }'
+          awk 'NR==1 || !(/\.gen\.go:/ || /\.pb\.go:/ || /\/internal\/mcp\/spec\/v[0-9]/)' coverage.out > coverage.filtered.out
+          COVERAGE=$(go tool cover -func=coverage.filtered.out | awk '/^total:/ {gsub(/%/,"",$3); print $3}')
+          echo "Go coverage (handwritten): ${COVERAGE}%"
+          awk -v c="$COVERAGE" 'BEGIN { if (c+0 < 70.0) { printf "coverage %.2f%% is below the 70.0%% floor\n", c; exit 1 } }'
 
   e2e-live:
     name: Live Postgres & Redis E2E (Strict)
@@ -373,9 +386,19 @@ jobs:
         working-directory: web
         run: npm ci
 
+      - name: Verify OpenAPI TypeScript Types Freshness
+        working-directory: web
+        run: |
+          npm run gen:types
+          git diff --exit-code -- src/types/openapi.gen.ts
+
       - name: Typecheck UI (tsc --noEmit)
         working-directory: web
         run: npx tsc --noEmit
+
+      - name: Run UI Unit Tests (Vitest)
+        working-directory: web
+        run: npm test
 
       - name: Build UI & Check Bundle Budget
         working-directory: web

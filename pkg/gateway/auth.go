@@ -72,6 +72,7 @@ func wrapKeySecretSink(sink KeySecretSink) auth.KeySecretSink {
 // embedded identity resolution; supply explicit endpoint patterns (e.g. ["/v1/chat/completions"])
 // to restrict endpoints. When AuthDecision.RunPostChecks is false, inline allowlists and
 // rate/budget limits on Identity are skipped and AllowedEndpoints defaults to ["*"].
+// MaxBudgetMicros is denominated in exact integer micro-dollars ($1.00 = 1,000,000 µ$).
 type Identity struct {
 	VirtualKeyID          string   `json:"virtual_key_id,omitempty"`
 	KeyPrefix             string   `json:"key_prefix,omitempty"`

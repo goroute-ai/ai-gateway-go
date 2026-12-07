@@ -339,16 +339,16 @@ func TestRBACEngine_AccessRulesCachingL1L2AndPubSubInvalidation(t *testing.T) {
 	}
 
 	// 1. Cold evaluation on rbac1 queries repository once and populates L1 + L2 Redis ("gw:rbac:access_rules:org_dyn").
-	if err := rbac1.AuthorizeRequestedModel(researcherCtx, "claude-opus-4"); err != nil {
+	if err := rbac1.AuthorizeRequestedModel(ctx, researcherCtx, "claude-opus-4"); err != nil {
 		t.Fatalf("expected claude-opus-4 to be allowed via dynamic rule on rbac1: %v", err)
 	}
-	if err := rbac1.AuthorizeRequestedModel(researcherCtx, "openai/o3-pro"); err != nil {
+	if err := rbac1.AuthorizeRequestedModel(ctx, researcherCtx, "openai/o3-pro"); err != nil {
 		t.Fatalf("expected openai/o3-pro to be allowed via wildcard dynamic rule on rbac1: %v", err)
 	}
-	if err := rbac1.AuthorizeRequestedModel(researcherCtx, "gemini-2.5-pro"); err == nil {
+	if err := rbac1.AuthorizeRequestedModel(ctx, researcherCtx, "gemini-2.5-pro"); err == nil {
 		t.Fatal("expected unlisted gemini-2.5-pro to be rejected")
 	}
-	if err := rbac1.AuthorizeRequestedModel(nonMatchingCtx, "claude-opus-4"); err == nil {
+	if err := rbac1.AuthorizeRequestedModel(ctx, nonMatchingCtx, "claude-opus-4"); err == nil {
 		t.Fatal("expected non-matching caller to be rejected for claude-opus-4")
 	}
 	if got := repo.listCalls.Load(); got != 1 {
@@ -359,7 +359,7 @@ func TestRBACEngine_AccessRulesCachingL1L2AndPubSubInvalidation(t *testing.T) {
 	}
 
 	// 2. rbac2 (second replica) resolves from L2 Redis without hitting the repository!
-	if err := rbac2.AuthorizeRequestedModel(researcherCtx, "claude-opus-4"); err != nil {
+	if err := rbac2.AuthorizeRequestedModel(ctx, researcherCtx, "claude-opus-4"); err != nil {
 		t.Fatalf("expected claude-opus-4 to be allowed on rbac2 via L2 cache: %v", err)
 	}
 	if got := repo.listCalls.Load(); got != 1 {
@@ -376,19 +376,19 @@ func TestRBACEngine_AccessRulesCachingL1L2AndPubSubInvalidation(t *testing.T) {
 	if mr.Exists("gw:rbac:access_rules:org_dyn") {
 		t.Fatal("expected gw:rbac:access_rules:org_dyn to be evicted from Redis after InvalidateAccessGroupRules")
 	}
-	if err := rbac1.AuthorizeRequestedModel(researcherCtx, "claude-opus-4"); err == nil {
+	if err := rbac1.AuthorizeRequestedModel(ctx, researcherCtx, "claude-opus-4"); err == nil {
 		t.Fatal("expected claude-opus-4 to be denied on rbac1 after rule deletion and invalidation")
 	}
 
 	// 4. Wait briefly for Pub/Sub invalidation to reach rbac2 and verify rbac2 also denies claude-opus-4.
 	deadline := time.Now().Add(500 * time.Millisecond)
 	for time.Now().Before(deadline) {
-		if err := rbac2.AuthorizeRequestedModel(researcherCtx, "claude-opus-4"); err != nil {
+		if err := rbac2.AuthorizeRequestedModel(ctx, researcherCtx, "claude-opus-4"); err != nil {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if err := rbac2.AuthorizeRequestedModel(researcherCtx, "claude-opus-4"); err == nil {
+	if err := rbac2.AuthorizeRequestedModel(ctx, researcherCtx, "claude-opus-4"); err == nil {
 		t.Fatal("expected claude-opus-4 to be denied on rbac2 after Pub/Sub cache invalidation")
 	}
 }
@@ -439,7 +439,7 @@ func TestAuthResolver_ProjectsAccessGroupsAndDynamicAllowedModels(t *testing.T) 
 	svc.SetJWTVerifier(jwtVerifier)
 	rbac := auth.NewRBACEngine(repo)
 
-	resolver := auth.NewAuthResolver(auth.ResolverConfig{
+	resolver := auth.NewResolver(auth.ResolverConfig{
 		Service:            svc,
 		Repo:               repo,
 		RBAC:               rbac,
@@ -472,7 +472,7 @@ func TestAuthResolver_ProjectsAccessGroupsAndDynamicAllowedModels(t *testing.T) 
 	if !reflect.DeepEqual(idCtx.DynamicAllowedModels, []string{"claude-opus-4"}) {
 		t.Fatalf("expected DynamicAllowedModels=[claude-opus-4], got %v", idCtx.DynamicAllowedModels)
 	}
-	if err := rbac.AuthorizeRequestedModel(idCtx, "claude-opus-4"); err != nil {
+	if err := rbac.AuthorizeRequestedModel(ctx, idCtx, "claude-opus-4"); err != nil {
 		t.Fatalf("expected AuthorizeRequestedModel(claude-opus-4) to succeed: %v", err)
 	}
 }
@@ -669,7 +669,7 @@ func TestRBAC_ModelAccessGroupAuthorization(t *testing.T) {
 		OrgID:        "org-1",
 		TeamID:       "team-vip",
 	}
-	if err := rbac.AuthorizeRequestedModel(vipCtx, "o1-pro"); err != nil {
+	if err := rbac.AuthorizeRequestedModel(ctx, vipCtx, "o1-pro"); err != nil {
 		t.Fatalf("expected team-vip to access o1-pro: %v", err)
 	}
 
@@ -680,7 +680,7 @@ func TestRBAC_ModelAccessGroupAuthorization(t *testing.T) {
 		OrgID:        "org-1",
 		TeamID:       "team-regular",
 	}
-	err := rbac.AuthorizeRequestedModel(otherCtx, "o1-pro")
+	err := rbac.AuthorizeRequestedModel(ctx, otherCtx, "o1-pro")
 	var gwErr *domain.GatewayError
 	if !errors.As(err, &gwErr) || gwErr.StatusCode != http.StatusForbidden || gwErr.Code != "model_access_group_denied" {
 		t.Fatalf("expected 403 model_access_group_denied, got %v", err)
@@ -693,15 +693,15 @@ func TestRBAC_ModelAccessGroupAuthorization(t *testing.T) {
 		OrgID:            "org-1",
 		KeyAllowedModels: []string{"tier-gold"},
 	}
-	if err := rbac.AuthorizeRequestedModel(goldCtx, "claude-3-5-sonnet"); err != nil {
+	if err := rbac.AuthorizeRequestedModel(ctx, goldCtx, "claude-3-5-sonnet"); err != nil {
 		t.Fatalf("expected tier-gold key to access claude-3-5-sonnet: %v", err)
 	}
-	if err := rbac.AuthorizeRequestedModel(goldCtx, "gpt-4o"); err == nil {
+	if err := rbac.AuthorizeRequestedModel(ctx, goldCtx, "gpt-4o"); err == nil {
 		t.Fatal("expected tier-gold key to be denied gpt-4o")
 	}
 
 	// 4. Org-2 gating on gpt-4o does not block org-1.
-	if err := rbac.AuthorizeRequestedModel(otherCtx, "gpt-4o"); err != nil {
+	if err := rbac.AuthorizeRequestedModel(ctx, otherCtx, "gpt-4o"); err != nil {
 		t.Fatalf("expected org-1 to access gpt-4o unaffected by org-2 group: %v", err)
 	}
 
@@ -717,7 +717,7 @@ func TestRBAC_ModelAccessGroupAuthorization(t *testing.T) {
 		DynamicAllowedModels: []string{"claude-3-5-sonnet", "gpt-4o"},
 		AccessGroups:         []string{"tier-gold"},
 	}
-	err = rbac.AuthorizeRequestedModel(projRestrictedCtx, "claude-3-5-sonnet")
+	err = rbac.AuthorizeRequestedModel(ctx, projRestrictedCtx, "claude-3-5-sonnet")
 	if !errors.As(err, &gwErr) || gwErr.Code != "project_model_restricted" {
 		t.Fatalf("expected project_model_restricted despite dynamic grant, got %v", err)
 	}
@@ -731,7 +731,7 @@ func TestRBAC_ModelAccessGroupAuthorization(t *testing.T) {
 		DynamicAllowedModels:    []string{"claude-3-5-sonnet"},
 		AccessGroups:            []string{"tier-gold"},
 	}
-	err = rbac.AuthorizeRequestedModel(memberRestrictedCtx, "claude-3-5-sonnet")
+	err = rbac.AuthorizeRequestedModel(ctx, memberRestrictedCtx, "claude-3-5-sonnet")
 	if !errors.As(err, &gwErr) || gwErr.Code != "team_member_model_restricted" {
 		t.Fatalf("expected team_member_model_restricted despite dynamic grant, got %v", err)
 	}
@@ -744,7 +744,7 @@ func TestRBAC_ModelAccessGroupAuthorization(t *testing.T) {
 		ProjectAllowedModels:    []string{"tier-gold"},
 		TeamMemberAllowedModels: []string{"tier-gold"},
 	}
-	if err := rbac.AuthorizeRequestedModel(explicitMAGMemberAndProjCtx, "claude-3-5-sonnet"); err != nil {
+	if err := rbac.AuthorizeRequestedModel(ctx, explicitMAGMemberAndProjCtx, "claude-3-5-sonnet"); err != nil {
 		t.Fatalf("expected explicit tier-gold reference in project & member allowlists to authorize: %v", err)
 	}
 }

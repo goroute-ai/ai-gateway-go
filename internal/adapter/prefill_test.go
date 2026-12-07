@@ -15,7 +15,6 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/adapter/ollama"
 	"github.com/goroute-ai/ai-gateway-go/internal/adapter/openai"
 	"github.com/goroute-ai/ai-gateway-go/internal/adapter/openrouter"
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/security/network"
 )
@@ -77,7 +76,7 @@ func TestSupportsAssistantPrefill_Matrix(t *testing.T) {
 
 func TestTrailingAssistantMessageSerializationAcrossAdapters(t *testing.T) {
 	ctx := context.Background()
-	pol, err := network.NewPolicy(config.OutboundSSRFConfig{
+	pol, err := network.NewPolicy(network.OutboundSSRFConfig{
 		AllowPrivateNetworks: true,
 		AllowInsecureHTTP:    true,
 	})

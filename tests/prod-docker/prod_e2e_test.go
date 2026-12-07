@@ -357,36 +357,36 @@ func TestProdDocker_Suite1_HealthMigrationsHeadersAndRemovedRoutes(t *testing.T)
 		}
 	}
 
-	// Verify PostgreSQL migrations 0039, 0040, and 0041 schema parity
+	// Verify PostgreSQL schema parity for removed tables, session columns, key allowlists, and audit indexes.
 	tblOut := psqlExec(t, "SELECT to_regclass('public.user_credentials');")
 	if strings.TrimSpace(tblOut) != "" {
-		t.Fatalf("expected user_credentials table dropped by migration 0039, got %q", strings.TrimSpace(tblOut))
+		t.Fatalf("expected user_credentials table not to exist, got %q", strings.TrimSpace(tblOut))
 	}
 	colsOut := psqlExec(t, "SELECT column_name FROM information_schema.columns WHERE table_name='operator_sessions' AND column_name IN ('provider_id','encrypted_id_token','encrypted_id_token_dek') ORDER BY column_name;")
 	for _, col := range []string{"encrypted_id_token", "encrypted_id_token_dek", "provider_id"} {
 		if !strings.Contains(colsOut, col) {
-			t.Fatalf("migration 0040 column %q missing from operator_sessions: %q", col, colsOut)
+			t.Fatalf("column %q missing from operator_sessions: %q", col, colsOut)
 		}
 	}
 	vkCols := psqlExec(t, "SELECT column_name FROM information_schema.columns WHERE table_name='virtual_keys' AND column_name IN ('allowed_deployments','allowed_mcp_tools','allowed_mcp_toolsets') ORDER BY column_name;")
 	for _, col := range []string{"allowed_deployments", "allowed_mcp_tools", "allowed_mcp_toolsets"} {
 		if !strings.Contains(vkCols, col) {
-			t.Fatalf("migration 0041 column %q missing from virtual_keys: %q", col, vkCols)
+			t.Fatalf("column %q missing from virtual_keys: %q", col, vkCols)
 		}
 	}
 	idxOut := psqlExec(t, "SELECT indexname FROM pg_indexes WHERE schemaname='public' AND indexname='idx_audit_logs_org_created_id';")
 	if !strings.Contains(idxOut, "idx_audit_logs_org_created_id") {
-		t.Fatalf("migration 0041 audit_logs index missing: %q", idxOut)
+		t.Fatalf("audit_logs index idx_audit_logs_org_created_id missing: %q", idxOut)
 	}
 
-	// Verify migration 0044_simplify_guardrails schema parity & removed guardrail routes
+	// Verify simplified guardrail schema parity and removed guardrail routes.
 	gpCols := psqlExec(t, "SELECT column_name FROM information_schema.columns WHERE table_name='guardrail_policies' AND column_name='blocked_patterns';")
 	if !strings.Contains(gpCols, "blocked_patterns") {
-		t.Fatalf("migration 0044 column blocked_patterns missing from guardrail_policies: %q", gpCols)
+		t.Fatalf("column blocked_patterns missing from guardrail_policies: %q", gpCols)
 	}
 	gdCols := psqlExec(t, "SELECT column_name FROM information_schema.columns WHERE table_name='guardrail_definitions' AND column_name='enabled';")
 	if !strings.Contains(gdCols, "enabled") {
-		t.Fatalf("migration 0044 column enabled missing from guardrail_definitions: %q", gdCols)
+		t.Fatalf("column enabled missing from guardrail_definitions: %q", gdCols)
 	}
 	for _, droppedTbl := range []string{
 		"guardrail_bindings",
@@ -396,7 +396,7 @@ func TestProdDocker_Suite1_HealthMigrationsHeadersAndRemovedRoutes(t *testing.T)
 		"spend_log_guardrails",
 	} {
 		if got := strings.TrimSpace(psqlExec(t, fmt.Sprintf("SELECT to_regclass('public.%s');", droppedTbl))); got != "" {
-			t.Fatalf("expected table %s dropped by migration 0044, got %q", droppedTbl, got)
+			t.Fatalf("expected legacy table %s not to exist, got %q", droppedTbl, got)
 		}
 	}
 	v1Token := mintKeycloakToken(t, client, "goroute-prod", "goroute-ci-mint", "goroute-ci-mint-secret-2026", "orgadmin@goroute.local", "ProdOrgAdmin!2026")

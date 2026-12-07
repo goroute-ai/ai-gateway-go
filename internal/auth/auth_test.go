@@ -82,11 +82,11 @@ func TestVaultEnvelopeEncryptionAndVirtualKeyRBAC(t *testing.T) {
 	}
 
 	// RBAC: Allowed model ("gpt-4.1") passes
-	if err := rbac.AuthorizeRequestedModel(idCtx, "gpt-4.1"); err != nil {
+	if err := rbac.AuthorizeRequestedModel(ctx, idCtx, "gpt-4.1"); err != nil {
 		t.Fatalf("expected gpt-4.1 to be allowed: %v", err)
 	}
 	// RBAC: Disallowed model ("claude-sonnet-4") fails
-	if err := rbac.AuthorizeRequestedModel(idCtx, "claude-sonnet-4"); err == nil {
+	if err := rbac.AuthorizeRequestedModel(ctx, idCtx, "claude-sonnet-4"); err == nil {
 		t.Fatalf("expected claude-sonnet-4 to be rejected by key allowlist")
 	}
 
@@ -142,7 +142,7 @@ func TestExtractGatewayCredentialsAmbiguity(t *testing.T) {
 		if err == nil {
 			t.Fatalf("expected ambiguous_gateway_credentials error, got token=%q", token)
 		}
-		gwErr, ok := err.(*domain.GatewayError)
+		gwErr, ok := errors.AsType[*domain.GatewayError](err)
 		if !ok || gwErr.StatusCode != http.StatusBadRequest || gwErr.Code != "ambiguous_gateway_credentials" {
 			t.Fatalf("unexpected error: %+v", err)
 		}
@@ -176,7 +176,7 @@ func TestAuthenticateVirtualKeyRejectsExpiredL1Identity(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected expired cached identity to be rejected")
 	}
-	gwErr, ok := err.(*domain.GatewayError)
+	gwErr, ok := errors.AsType[*domain.GatewayError](err)
 	if !ok || gwErr.Code != "expired_api_key" || gwErr.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("unexpected expiration error: %+v", err)
 	}
@@ -379,7 +379,7 @@ func TestRBACEngine_AuthorizeDeploymentFailClosed(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected AuthorizeDeployment to fail closed on subscription repo error, got nil")
 	}
-	gwErr, ok := err.(*domain.GatewayError)
+	gwErr, ok := errors.AsType[*domain.GatewayError](err)
 	if !ok || gwErr.StatusCode != http.StatusInternalServerError || gwErr.Code != "auth_repository_error" {
 		t.Fatalf("expected 500 auth_repository_error, got %+v", err)
 	}
@@ -391,7 +391,7 @@ func TestRBACEngine_AuthorizeDeploymentFailClosed(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected AuthorizeDeployment to fail closed on model policy repo error, got nil")
 	}
-	gwErr, ok = err.(*domain.GatewayError)
+	gwErr, ok = errors.AsType[*domain.GatewayError](err)
 	if !ok || gwErr.StatusCode != http.StatusInternalServerError || gwErr.Code != "auth_repository_error" {
 		t.Fatalf("expected 500 auth_repository_error, got %+v", err)
 	}
@@ -439,7 +439,7 @@ func TestAuthenticateVirtualKey_TeamFailClosed(t *testing.T) {
 		if err == nil {
 			t.Fatal("expected AuthenticateVirtualKey to fail closed on GetTeam DB error")
 		}
-		gwErr, ok := err.(*domain.GatewayError)
+		gwErr, ok := errors.AsType[*domain.GatewayError](err)
 		if !ok || gwErr.StatusCode != http.StatusServiceUnavailable || gwErr.Code != "team_policy_unavailable" {
 			t.Fatalf("expected 503 team_policy_unavailable, got %+v", err)
 		}
@@ -489,7 +489,7 @@ func TestAuthenticateVirtualKey_TeamFailClosed(t *testing.T) {
 		if err == nil {
 			t.Fatal("expected AuthenticateVirtualKey to reject missing team")
 		}
-		gwErr, ok := err.(*domain.GatewayError)
+		gwErr, ok := errors.AsType[*domain.GatewayError](err)
 		if !ok || gwErr.StatusCode != http.StatusForbidden || gwErr.Code != "team_not_found" {
 			t.Fatalf("expected 403 team_not_found, got %+v", err)
 		}
@@ -525,7 +525,7 @@ func TestAuthenticateVirtualKey_TeamFailClosed(t *testing.T) {
 		if err == nil {
 			t.Fatal("expected AuthenticateVirtualKey to reject inactive team")
 		}
-		gwErr, ok := err.(*domain.GatewayError)
+		gwErr, ok := errors.AsType[*domain.GatewayError](err)
 		if !ok || gwErr.StatusCode != http.StatusForbidden || gwErr.Code != "team_inactive" {
 			t.Fatalf("expected 403 team_inactive, got %+v", err)
 		}

@@ -57,10 +57,19 @@ func run() int {
 		return runHealthcheck()
 	}
 
+	const storageModePostgres = "postgres"
+
 	cfg, err := config.Load(*configPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[ai-gateway] failed to load config: %s\n", logger.SanitizeError(err))
 		return 1
+	}
+	if cfg.Storage.Mode == storageModePostgres {
+		requireVerifiedTLS := cfg.IsNonDevEnvironment() && !cfg.Storage.AllowInsecurePostgresTLS
+		if err := storage.ValidatePostgresDSN(cfg.Storage.PostgresDSN, requireVerifiedTLS); err != nil {
+			fmt.Fprintf(os.Stderr, "[ai-gateway] failed to validate postgres config: %s\n", logger.SanitizeError(err))
+			return 1
+		}
 	}
 	if *validateConfig {
 		return 0
@@ -90,13 +99,13 @@ func run() int {
 		if cfg.Storage.Mode == "memory" && cfg.Storage.AllowUnsafeMemoryInProduction {
 			l.Warn("Non-development gateway is using ephemeral memory storage")
 		}
-		if cfg.Storage.Mode == "postgres" && cfg.Storage.AllowInsecurePostgresTLS {
+		if cfg.Storage.Mode == storageModePostgres && cfg.Storage.AllowInsecurePostgresTLS {
 			l.Warn("Non-development PostgreSQL TLS verification requirement has been disabled")
 		}
 	}
 
 	if *migrateOnly {
-		if cfg.Storage.Mode != "postgres" {
+		if cfg.Storage.Mode != storageModePostgres {
 			logger.Error("Migration mode requires storage.mode=postgres")
 			return 1
 		}
@@ -110,7 +119,7 @@ func run() int {
 
 	var repo storage.Repository
 	switch cfg.Storage.Mode {
-	case "postgres":
+	case storageModePostgres:
 		pool, err := storage.NewPostgresPoolWithOptions(ctx, cfg.Storage.PostgresDSN, poolOptions)
 		if err != nil {
 			logger.Error("Failed to connect to PostgreSQL", slog.String("error", err.Error()))
@@ -155,6 +164,12 @@ func run() int {
 		logger.Error("Failed to initialize server", slog.String("error", err.Error()))
 		return 1
 	}
+	if err := gw.Bootstrap(ctx); err != nil {
+		logger.Error("Failed to bootstrap server", slog.String("error", err.Error()))
+		_ = gw.Shutdown(context.Background())
+		return 1
+	}
+	gw.Warmup(ctx)
 	gw.StartWorkers(ctx)
 
 	addr := fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port)
@@ -213,7 +228,7 @@ func run() int {
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 
 	exitCode := 0
-	runtimeErr, sig := waitForGatewayTermination(sigCh, errCh)
+	sig, runtimeErr := waitForGatewayTermination(sigCh, errCh)
 	if runtimeErr != nil {
 		logger.Error("Gateway server runtime error; entering coordinated shutdown", slog.String("error", runtimeErr.Error()))
 		exitCode = 1
@@ -241,12 +256,12 @@ func run() int {
 	return exitCode
 }
 
-func waitForGatewayTermination(sigCh <-chan os.Signal, errCh <-chan error) (error, os.Signal) {
+func waitForGatewayTermination(sigCh <-chan os.Signal, errCh <-chan error) (os.Signal, error) {
 	select {
 	case err := <-errCh:
-		return err, nil
+		return nil, err
 	case sig := <-sigCh:
-		return nil, sig
+		return sig, nil
 	}
 }
 
@@ -305,25 +320,29 @@ func runCoordinatedShutdown(gw *server.GatewayServer, httpSrv *http.Server, grpc
 }
 
 func postgresPoolOptions(cfg *config.Config) (storage.PostgresPoolOptions, error) {
-	iam := cfg.Storage.RDSIAM
-	if !iam.Enabled {
+	if cfg == nil {
 		return storage.PostgresPoolOptions{}, nil
 	}
-	policy, err := network.NewPolicy(cfg.Security.Network.OutboundSSRF)
-	if err != nil {
-		return storage.PostgresPoolOptions{}, err
+	iam := cfg.Storage.RDSIAM
+	var policy *network.Policy
+	if iam.Enabled {
+		var err error
+		policy, err = network.NewPolicy(cfg.Security.Network.OutboundSSRF)
+		if err != nil {
+			return storage.PostgresPoolOptions{}, err
+		}
 	}
-	return storage.PostgresPoolOptions{RDSIAM: &storage.RDSIAMConfig{
-		Enabled:              true,
+	return storage.BuildPostgresPoolOptions(storage.PostgresPoolConfigInput{
+		RDSIAMEnabled:        iam.Enabled,
 		AllowAmbientCloudIAM: cfg.Auth.AllowAmbientCloudIAM,
-		Region:               config.ResolveEnvValue(iam.Region),
-		AccessKeyID:          config.ResolveEnvValue(iam.AccessKeyID),
-		SecretAccessKey:      config.ResolveEnvValue(iam.SecretAccessKey),
-		SessionToken:         config.ResolveEnvValue(iam.SessionToken),
-		RoleARN:              config.ResolveEnvValue(iam.RoleARN),
-		WebIdentityTokenFile: config.ResolveEnvValue(iam.WebIdentityFile),
+		RDSIAMRegion:         config.ResolveEnvValue(iam.Region),
+		RDSIAMAccessKeyID:    config.ResolveEnvValue(iam.AccessKeyID),
+		RDSIAMSecretKey:      config.ResolveEnvValue(iam.SecretAccessKey),
+		RDSIAMSessionToken:   config.ResolveEnvValue(iam.SessionToken),
+		RDSIAMRoleARN:        config.ResolveEnvValue(iam.RoleARN),
+		RDSIAMWebIdentity:    config.ResolveEnvValue(iam.WebIdentityFile),
 		NetPolicy:            policy,
-	}}, nil
+	})
 }
 
 // storageRedisOptions builds Redis universal options, honoring rediss:// URLs and
@@ -444,7 +463,7 @@ func runHealthcheck() int {
 		fmt.Fprintf(os.Stderr, "[ai-gateway] healthcheck failed: %v\n", err)
 		return 1
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		fmt.Fprintf(os.Stderr, "[ai-gateway] healthcheck returned HTTP %d\n", resp.StatusCode)
 		return 1

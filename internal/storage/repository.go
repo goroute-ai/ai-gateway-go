@@ -157,6 +157,7 @@ type VirtualKeyBulkPatch struct {
 // EntitySpendScope identifies a persisted spend counter reset target.
 type EntitySpendScope string
 
+// Supported entity spend counter reset scopes.
 const (
 	EntitySpendScopeKey        EntitySpendScope = "key"
 	EntitySpendScopeTeamMember EntitySpendScope = "team_member"
@@ -461,7 +462,6 @@ type AuditSIEMOutboxConfigurer interface {
 	ConfigureAuditSIEMOutbox(limit int)
 }
 
-// Repository defines the persistence contract shared across Control Plane and Data Plane services.
 // IdentityRepository groups organization, team, user, and virtual-key identity
 // persistence used by authentication and tenant administration.
 type IdentityRepository interface {
@@ -645,6 +645,12 @@ type Repository interface {
 // routing L1 caches detect direct mutations immediately without polling or stale windows.
 type RoutingRevisionProvider interface {
 	RoutingRevision() uint64
+}
+
+// GlobalCatalogueSeeder is optionally implemented by persistent repositories
+// to batch-seed default GlobalModel catalogue entries during server bootstrap.
+type GlobalCatalogueSeeder interface {
+	SeedGlobalCatalogue(ctx context.Context, models []*domain.GlobalModel) error
 }
 
 // MCPRuntimeSettingsRepository is optionally implemented by repositories that persist

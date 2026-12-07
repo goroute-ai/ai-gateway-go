@@ -38,7 +38,7 @@ type cachedQualityModel struct {
 // minimum model quality tier (1=economy, 2=standard, 3=frontier, 4=reasoning)
 // and selects the cheapest eligible active ModelGroup/Deployment meeting that tier.
 type QualityPreRouter struct {
-	repo storage.Repository
+	repo QualityPreRouterStore
 	cfg  config.RouterConfig
 
 	cacheMu     sync.RWMutex
@@ -68,7 +68,7 @@ func (q *QualityPreRouter) InvalidateCache(ev storage.InvalidationEvent) {
 }
 
 // NewQualityPreRouter constructs a QualityPreRouter backed by repo and RouterConfig.
-func NewQualityPreRouter(repo storage.Repository, cfg config.RouterConfig) *QualityPreRouter {
+func NewQualityPreRouter(repo QualityPreRouterStore, cfg config.RouterConfig) *QualityPreRouter {
 	return &QualityPreRouter{
 		repo: repo,
 		cfg:  normalizeRouterConfigDefaults(cfg),

@@ -3,12 +3,14 @@ package server
 import (
 	"bufio"
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/goroute-ai/ai-gateway-go/internal/batches"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 )
@@ -41,15 +43,15 @@ func TestBatchWorker_PanicIsolationMarksOnlyBatchFailed(t *testing.T) {
 
 	cfg := defaultTestConfig()
 	cfg.Server.FileStorageDir = dir
-	srv := &GatewayServer{cfg: cfg, repo: repo}
-	srv.batchPool = newBatchWorkerPool(srv)
+	srv := &GatewayServer{cfg: cfg, serverInfra: serverInfra{repo: repo}}
+	srv.batchesSvc = srv.newBatchesService()
 	// Force a deterministic panic inside the item loop without crashing the test
 	// process; the pool's recover must mark only this batch failed.
 	srv.rbac = nil
 
-	srv.batchPool.runJob(ctx, claimed)
+	srv.batchesSvc.Pool().RunJob(ctx, claimed)
 
-	if got := srv.batchPool.PanicCount(); got != 1 {
+	if got := srv.batchesSvc.Pool().PanicCount(); got != 1 {
 		t.Fatalf("expected 1 recovered panic, got %d", got)
 	}
 	final, err := repo.GetBatch(ctx, "org-panic", "batch-panic")
@@ -67,17 +69,17 @@ func TestBatchWorker_PanicIsolationMarksOnlyBatchFailed(t *testing.T) {
 	}
 
 	// The pool must still be usable for subsequent work.
-	if srv.batchPool.active.Load() != 0 {
+	if srv.batchesSvc.Pool().ActiveCount() != 0 {
 		t.Fatalf("expected no active jobs after panic recovery")
 	}
 }
 
 func TestBatchOutputWriter_OverflowIsReported(t *testing.T) {
-	w := &batchOutputWriter{w: bufio.NewWriter(io.Discard), maxBytes: 8}
+	w := batches.NewOutputWriter(bufio.NewWriter(io.Discard), 8)
 	if err := w.Append([]byte("1234")); err != nil {
 		t.Fatalf("first append: %v", err)
 	}
-	if err := w.Append([]byte("5678")); err == nil || err != errBatchOutputLimit {
+	if err := w.Append([]byte("5678")); !errors.Is(err, batches.ErrOutputLimit) {
 		t.Fatalf("expected output limit error, got %v", err)
 	}
 }

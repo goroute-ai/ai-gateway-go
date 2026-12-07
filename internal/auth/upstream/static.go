@@ -40,7 +40,7 @@ func (s *NoAuthStrategy) Type() string {
 
 // Apply attaches request-scoped extra headers first and configured static headers last
 // so caller-supplied headers can never override server-configured static headers.
-func (s *NoAuthStrategy) Apply(_ context.Context, req *http.Request, authCtx *UpstreamAuthContext) error {
+func (s *NoAuthStrategy) Apply(_ context.Context, req *http.Request, authCtx *AuthContext) error {
 	if req == nil {
 		return errors.New("upstream none auth: nil request")
 	}
@@ -86,11 +86,13 @@ func NewStaticStrategy(headerName, headerValue string, extra map[string]string) 
 	}
 }
 
+// Type returns the strategy identifier for static header authentication.
 func (s *StaticStrategy) Type() string {
 	return "static"
 }
 
-func (s *StaticStrategy) Apply(ctx context.Context, req *http.Request, authCtx *UpstreamAuthContext) error {
+// Apply attaches the configured static credential and extra headers to req.
+func (s *StaticStrategy) Apply(_ context.Context, req *http.Request, authCtx *AuthContext) error {
 	if req == nil {
 		return errors.New("upstream static auth: nil request")
 	}

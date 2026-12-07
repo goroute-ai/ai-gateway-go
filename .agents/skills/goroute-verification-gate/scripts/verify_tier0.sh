@@ -19,10 +19,17 @@ if [ -n "$(go mod tidy -diff)" ]; then
   exit 1
 fi
 
-echo "==> [3/9] Validating OpenAPI & 5-release MCP contracts (make specgen)..."
+echo "==> [3/9] Validating OpenAPI, 5-release MCP & Knowledge Graph contracts (make specgen)..."
 make specgen
-if ! git diff --exit-code -- internal/openapi internal/mcp/spec; then
-  echo "❌ Generated OpenAPI/MCP artifacts are stale; run 'make specgen' and commit the regenerated files."
+SPECGEN_PATHS=(internal/openapi internal/mcp/spec)
+if [ -f docs/graph.json ]; then
+  SPECGEN_PATHS+=(docs/graph.json)
+fi
+if [ -f docs/graph.md ]; then
+  SPECGEN_PATHS+=(docs/graph.md)
+fi
+if ! git diff --exit-code -- "${SPECGEN_PATHS[@]}"; then
+  echo "❌ Generated OpenAPI/MCP/Graph artifacts are stale; run 'make specgen' and commit the regenerated files."
   exit 1
 fi
 
@@ -35,7 +42,7 @@ if [ -d web/node_modules ] && command -v npm >/dev/null 2>&1; then
   (cd web && npm run typecheck && npm test)
 fi
 
-echo "==> [6/9] Compiling gateway and goroute CLI binaries..."
+echo "==> [6/9] Compiling gateway and goroute CLI binaries (CGO_ENABLED=0)..."
 CGO_ENABLED=0 go build -trimpath -o /dev/null ./cmd/gateway
 CGO_ENABLED=0 go build -trimpath -o /dev/null ./cmd/goroute
 
@@ -45,22 +52,15 @@ go test -race -count=1 ./internal/... ./pkg/... ./cmd/... ./tests/guardrails/...
 echo "==> [8/9] Running release workflow, Compose & Helm security gate tests..."
 make release-gate-test
 
-echo "==> [9/9] Running optional local incremental lint & secret hygiene scans..."
-LINT_BASE_REV="HEAD~1"
-if git rev-parse --verify origin/main >/dev/null 2>&1; then
-  LINT_BASE_REV="origin/main"
-fi
-if command -v golangci-lint >/dev/null 2>&1; then
-  golangci-lint run --new-from-rev="$LINT_BASE_REV" ./...
-elif [ -x "$(go env GOPATH)/bin/golangci-lint" ]; then
-  "$(go env GOPATH)/bin/golangci-lint" run --new-from-rev="$LINT_BASE_REV" ./...
+echo "==> [9/9] Running Tier-A lint & secret hygiene scans (when installed)..."
+if command -v golangci-lint >/dev/null 2>&1 || [ -x "$(go env GOPATH)/bin/golangci-lint" ]; then
+  make lint-tier-a
 else
-  echo "ℹ️  golangci-lint not installed; skipping local incremental lint."
+  echo "ℹ️  golangci-lint not installed; skipping Tier-A lint."
 fi
 
 if command -v gitleaks >/dev/null 2>&1; then
-  gitleaks protect --config=.gitleaks.toml --redact
-  gitleaks protect --staged --config=.gitleaks.toml --redact
+  make security-scan
 else
   echo "ℹ️  gitleaks not installed; skipping working-tree secret scan."
 fi

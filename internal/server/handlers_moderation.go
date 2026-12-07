@@ -14,6 +14,7 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/finops"
+	"github.com/goroute-ai/ai-gateway-go/internal/httpx"
 	"github.com/goroute-ai/ai-gateway-go/internal/logger"
 	"github.com/goroute-ai/ai-gateway-go/internal/observability"
 	"github.com/goroute-ai/ai-gateway-go/internal/ratelimit"
@@ -27,7 +28,7 @@ func (s *GatewayServer) handleModerations(w http.ResponseWriter, r *http.Request
 
 	idCtx := auth.IdentityFromContext(r.Context())
 	if idCtx == nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusUnauthorized,
 			Type:       domain.ErrorTypeAuthentication,
 			Code:       "unauthenticated",
@@ -42,17 +43,17 @@ func (s *GatewayServer) handleModerations(w http.ResponseWriter, r *http.Request
 		GoRouteExtensions *domain.GoRouteExtensions `json:"goroute_extensions,omitempty"`
 	}
 	if gwErr := decodeBoundedJSON(w, r, maxDataPlaneSmallBodyBytes, &raw, "Failed to parse Moderation request body"); gwErr != nil {
-		domain.WriteHTTPError(w, gwErr)
+		httpx.WriteHTTPError(w, gwErr)
 		return
 	}
 
 	inputs, parts, parseErr := parseModerationInput(raw.Input)
 	if parseErr != nil {
-		domain.WriteHTTPError(w, parseErr)
+		httpx.WriteHTTPError(w, parseErr)
 		return
 	}
 	if len(inputs) == 0 && len(parts) == 0 {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_input",
@@ -69,18 +70,18 @@ func (s *GatewayServer) handleModerations(w http.ResponseWriter, r *http.Request
 	// 1. RBAC Model Allowlist + Custom Authorizer Check
 	if err := s.authorizeInferenceModel(r.Context(), idCtx, model, r.Method, r.URL.Path); err != nil {
 		s.collector.Record(observability.RequestObservation{StatusCode: http.StatusForbidden})
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 	if gwErr := s.applyRoutingHints(r, idCtx, &raw.GoRouteExtensions); gwErr != nil {
 		s.collector.Record(admissionFailureObservation(gwErr))
-		domain.WriteHTTPError(w, gwErr)
+		httpx.WriteHTTPError(w, gwErr)
 		return
 	}
 	if len(inputs) > 0 {
 		guardedInputs, guardrailErr := s.evaluateNonChatTextGuardrails(r.Context(), w, r, idCtx, &model, raw.GoRouteExtensions, "moderation", inputs...)
 		if guardrailErr != nil {
-			domain.WriteHTTPError(w, guardrailErr)
+			httpx.WriteHTTPError(w, guardrailErr)
 			return
 		}
 		inputs = guardedInputs
@@ -103,16 +104,16 @@ func (s *GatewayServer) handleModerations(w http.ResponseWriter, r *http.Request
 	}
 	quotaCtx, _, qErr := withRequestQuotaState(r.Context(), r, idCtx, "", nil, raw.GoRouteExtensions)
 	if qErr != nil {
-		domain.WriteHTTPError(w, qErr)
+		httpx.WriteHTTPError(w, qErr)
 		return
 	}
 	r = r.WithContext(quotaCtx)
-	releaseQuota, err := s.acquireModalityBudgetWithHeaders(w, r.Context(), idCtx, model, estTokens, reqID, func(gm *domain.GlobalModel) (int64, bool) {
+	releaseQuota, err := s.acquireModalityBudgetWithHeaders(r.Context(), w, idCtx, model, estTokens, reqID, func(gm *domain.GlobalModel) (int64, bool) {
 		return finops.EstimateModerationCostUpperBound(gm, estTokens)
 	})
 	if err != nil {
 		s.collector.Record(admissionFailureObservation(err))
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 
@@ -131,7 +132,7 @@ func (s *GatewayServer) handleModerations(w http.ResponseWriter, r *http.Request
 		s.collector.Record(observability.RequestObservation{
 			StatusCode: http.StatusBadGateway,
 		})
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 

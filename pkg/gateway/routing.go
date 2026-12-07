@@ -4,10 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
-	"math"
-	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -15,13 +12,11 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/router"
 	"github.com/goroute-ai/ai-gateway-go/internal/server"
+	"github.com/goroute-ai/ai-gateway-go/pkg/gateway/client"
 )
 
 // FallbackTarget specifies a fallback model group alias along with optional parameter overrides.
-type FallbackTarget struct {
-	Target    string         `json:"target" yaml:"target"`
-	Overrides map[string]any `json:"overrides,omitempty" yaml:"overrides,omitempty"`
-}
+type FallbackTarget = client.FallbackTarget
 
 // RoutingCandidate describes an active deployment candidate evaluated by a custom RoutingPluginFunc.
 type RoutingCandidate struct {
@@ -56,6 +51,8 @@ type PreRouterFunc func(ctx context.Context, orgID string, req ChatRequest) (tar
 
 // RouterOptions configures embedded router defaults for pre-routing, fallbacks,
 // mid-stream continuation, hedged requests, and session affinity.
+// ProviderBudgets maps provider names to spend caps in exact integer micro-dollars
+// ($1.00 = 1,000,000 µ$).
 type RouterOptions struct {
 	PreRouterMode                  string
 	DefaultFastAlias               string
@@ -614,122 +611,4 @@ func toSDKChatRequest(req *domain.CanonicalChatRequest) ChatRequest {
 		}
 	}
 	return out
-}
-
-func toDomainGoRouteExtensions(hints *RoutingHints) *domain.GoRouteExtensions {
-	if hints == nil {
-		return nil
-	}
-	var dropPtr *bool
-	if hints.DropUnsupportedParams != nil {
-		drop := *hints.DropUnsupportedParams
-		dropPtr = &drop
-	}
-	return &domain.GoRouteExtensions{
-		AllowedRegion:         strings.TrimSpace(hints.AllowedRegion),
-		Tags:                  slices.Clone(hints.Tags),
-		SessionID:             strings.TrimSpace(hints.SessionID),
-		PreferredDeploymentID: strings.TrimSpace(hints.PreferredDeploymentID),
-		Priority:              hints.Priority,
-		HedgeAfterMs:          hints.HedgeAfterMs,
-		RoutingStrategy:       strings.TrimSpace(hints.RoutingStrategy),
-		DropUnsupportedParams: dropPtr,
-	}
-}
-
-func populateChatResultFromHeaders(res *ChatResult, hdr http.Header) {
-	if res == nil || hdr == nil {
-		return
-	}
-	if v := strings.TrimSpace(hdr.Get("X-Gateway-Provider")); v != "" {
-		res.Provider = v
-	}
-	if v := strings.TrimSpace(hdr.Get("X-Gateway-Model")); v != "" {
-		res.Model = v
-	}
-	if v := strings.TrimSpace(hdr.Get("X-Gateway-Request-Id")); v != "" {
-		res.RequestID = v
-	}
-	if v := strings.TrimSpace(hdr.Get("X-Gateway-Cache")); v != "" {
-		res.CacheStatus = v
-	}
-	if v := strings.TrimSpace(hdr.Get("X-Gateway-Cache-Type")); v != "" {
-		res.CacheType = v
-	}
-	if v := strings.TrimSpace(hdr.Get("X-Gateway-Cache-Similarity")); v != "" {
-		if f, err := strconv.ParseFloat(v, 64); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) && f > 0 && f <= 1.0 {
-			res.CacheSimilarity = f
-		}
-	}
-	if v := strings.TrimSpace(hdr.Get("X-Gateway-Guardrail-Action")); v != "" {
-		res.GuardrailAction = v
-		if strings.EqualFold(v, "redact") {
-			res.GuardrailRedacted = true
-		}
-	}
-	if strings.EqualFold(strings.TrimSpace(hdr.Get("X-Gateway-Output-Redacted")), "true") {
-		res.GuardrailRedacted = true
-	}
-	if v := strings.TrimSpace(hdr.Get("X-Gateway-Pricing-Status")); v != "" {
-		res.PricingStatus = v
-	}
-	if v := strings.TrimSpace(hdr.Get("X-Gateway-Route-Reason")); v != "" {
-		res.RouteReason = v
-	}
-	if strings.EqualFold(strings.TrimSpace(hdr.Get("X-Gateway-Fallback-Attempted")), "true") {
-		res.FallbackAttempted = true
-	}
-	if v := strings.TrimSpace(hdr.Get("X-Gateway-Tier-Stepdowns")); v != "" {
-		res.TierStepdowns = parseHeaderNonNegInt(v)
-	}
-	if strings.EqualFold(strings.TrimSpace(hdr.Get("X-Gateway-Stream-Continued")), "true") {
-		res.StreamContinued = true
-	}
-	if v := strings.TrimSpace(hdr.Get("X-Gateway-Fallback-Reason")); v != "" {
-		res.FallbackReason = v
-	} else if (res.FallbackAttempted || res.TierStepdowns > 0) && res.RouteReason != "" {
-		res.FallbackReason = res.RouteReason
-	}
-	if v := strings.TrimSpace(hdr.Get("X-Gateway-Cost-Micros")); v != "" {
-		res.CostMicros = parseHeaderInt64(v)
-	}
-	if v := strings.TrimSpace(hdr.Get("X-Gateway-Routing-Micros")); v != "" {
-		res.RoutingMicros = parseHeaderInt64(v)
-	}
-	if v := strings.TrimSpace(hdr.Get("X-Gateway-Retry-Count")); v != "" {
-		res.RetryCount = parseHeaderNonNegInt(v)
-	}
-	if v := strings.TrimSpace(hdr.Get("X-Gateway-Dropped-Params")); v != "" {
-		var dropped []string
-		for _, part := range strings.Split(v, ",") {
-			if p := strings.TrimSpace(part); p != "" {
-				dropped = append(dropped, p)
-			}
-		}
-		if len(dropped) > 0 {
-			res.DroppedParams = dropped
-		}
-	}
-	if v := strings.TrimSpace(hdr.Get("X-Gateway-Deployment-Id")); v != "" {
-		res.WinningDeployment = v
-	} else if res.WinningDeployment == "" {
-		switch {
-		case res.Model != "" && strings.Contains(res.Model, "/"):
-			res.WinningDeployment = res.Model
-		case res.Provider != "" && res.Model != "":
-			res.WinningDeployment = res.Provider + "/" + res.Model
-		case res.Model != "":
-			res.WinningDeployment = res.Model
-		case res.Provider != "":
-			res.WinningDeployment = res.Provider
-		}
-	}
-}
-
-func parseHeaderNonNegInt(v string) int {
-	n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
-	if err != nil || n < 0 || n > math.MaxInt32 {
-		return 0
-	}
-	return int(n)
 }

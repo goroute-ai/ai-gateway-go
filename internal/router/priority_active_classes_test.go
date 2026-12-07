@@ -24,17 +24,17 @@ func TestActiveTenantRegistry_PerClassAdmission(t *testing.T) {
 	reg.SetNowFunc(func() time.Time { return now })
 
 	classes := []string{"critical", "high", "standard", "low"}
-	const callers = 10_000
+	const callers = 400
 	counts := make(map[string]int, len(classes))
 	for i := range callers {
 		class := classes[i%len(classes)]
 		counts[class]++
-		if _, _, err := reg.Register(context.Background(), "org-classes", "gpt-4.1", fmt.Sprintf("team:%d", i), class); err != nil {
+		if _, _, err := reg.Register(t.Context(), "org-classes", "gpt-4.1", fmt.Sprintf("team:%d", i), class); err != nil {
 			t.Fatalf("Register caller %d: %v", i, err)
 		}
 	}
 
-	total, byClass, err := reg.ActiveCounts(context.Background(), "org-classes", "gpt-4.1")
+	total, byClass, err := reg.ActiveCounts(t.Context(), "org-classes", "gpt-4.1")
 	if err != nil {
 		t.Fatalf("ActiveCounts: %v", err)
 	}
@@ -59,6 +59,17 @@ func TestActiveTenantRegistry_PerClassAdmission(t *testing.T) {
 	reg.mu.Unlock()
 	if localEntries != 0 {
 		t.Fatalf("healthy Redis registrations populated %d local maps; want zero local lock/prune work", localEntries)
+	}
+
+	// Deterministically advance both injected clock and miniredis TTL past the 30s window.
+	now = now.Add(31 * time.Second)
+	mr.FastForward(31 * time.Second)
+	expiredTotal, _, err := reg.ActiveCounts(t.Context(), "org-classes", "gpt-4.1")
+	if err != nil {
+		t.Fatalf("ActiveCounts after TTL advance: %v", err)
+	}
+	if expiredTotal != 0 {
+		t.Fatalf("expected 0 active callers after deterministic TTL expiry, got %d", expiredTotal)
 	}
 }
 

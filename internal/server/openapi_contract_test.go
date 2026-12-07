@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -27,6 +28,7 @@ import (
 )
 
 type specValidator struct {
+	doc    *openapi3.T
 	router routers.Router
 }
 
@@ -61,12 +63,69 @@ func loadSpecValidator(t *testing.T, relPath string) *specValidator {
 		openapi3.DisableSchemaDefaultsValidation(),
 	)
 	require.NoError(t, err)
-	return &specValidator{router: rtr}
+	return &specValidator{doc: doc, router: rtr}
+}
+
+func (v *specValidator) findRoute(req *http.Request) (*routers.Route, map[string]string, error) {
+	route, pathParams, err := v.router.FindRoute(req)
+	if err == nil {
+		return route, pathParams, nil
+	}
+	if v.doc == nil || v.doc.Paths == nil {
+		return nil, nil, err
+	}
+	reqSegs := strings.Split(strings.Trim(req.URL.Path, "/"), "/")
+	for tmpl, pathItem := range v.doc.Paths.Map() {
+		if pathItem == nil {
+			continue
+		}
+		op := pathItem.GetOperation(req.Method)
+		if op == nil {
+			continue
+		}
+		tmplSegs := strings.Split(strings.Trim(tmpl, "/"), "/")
+		if len(tmplSegs) != len(reqSegs) {
+			continue
+		}
+		params := make(map[string]string)
+		matched := true
+		for i, ts := range tmplSegs {
+			rs := reqSegs[i]
+			switch {
+			case ts == rs:
+			case strings.HasPrefix(ts, "{") && strings.HasSuffix(ts, "}"):
+				params[ts[1:len(ts)-1]] = rs
+			case strings.HasPrefix(ts, "{") && strings.Contains(ts, "}:"):
+				name, suffix, _ := strings.Cut(ts[1:], "}:")
+				action := ":" + suffix
+				if !strings.HasSuffix(rs, action) || len(rs) <= len(action) {
+					matched = false
+				} else {
+					params[name] = strings.TrimSuffix(rs, action)
+				}
+			default:
+				matched = false
+			}
+			if !matched {
+				break
+			}
+		}
+		if matched {
+			return &routers.Route{
+				Spec:      v.doc,
+				Path:      tmpl,
+				PathItem:  pathItem,
+				Method:    req.Method,
+				Operation: op,
+			}, params, nil
+		}
+	}
+	return nil, nil, err
 }
 
 func (v *specValidator) assertRequestResponse(t *testing.T, req *http.Request, reqBody []byte, status int, hdr http.Header, respBody []byte) {
 	t.Helper()
-	route, pathParams, err := v.router.FindRoute(req)
+	route, pathParams, err := v.findRoute(req)
 	if err != nil {
 		t.Errorf("OpenAPI route missing for %s %s: %v", req.Method, req.URL.Path, err)
 		return
@@ -116,6 +175,8 @@ func TestDataPlane_OpenAPIContract(t *testing.T) {
 	antValidator := loadSpecValidator(t, filepath.Join("docs", "openapi", "anthropic.openapi.yaml"))
 	groqValidator := loadSpecValidator(t, filepath.Join("docs", "openapi", "groq.openapi.yaml"))
 	orValidator := loadSpecValidator(t, filepath.Join("docs", "openapi", "openrouter.openapi.yaml"))
+	geminiValidator := loadSpecValidator(t, filepath.Join("docs", "openapi", "gemini.openapi.yaml"))
+	ollamaValidator := loadSpecValidator(t, filepath.Join("docs", "openapi", "ollama.openapi.yaml"))
 
 	const tinyPNG = "\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc`\x00\x00\x00\x02\x00\x01H\xaf\xa4q\x00\x00\x00\x00IEND\xaeB`\x82"
 
@@ -188,6 +249,27 @@ func TestDataPlane_OpenAPIContract(t *testing.T) {
 		_, _ = w.Write(respBytes)
 	}))
 	defer openRouterSrv.Close()
+
+	var geminiHits, ollamaHits atomic.Int32
+	geminiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		geminiHits.Add(1)
+		raw, _ := io.ReadAll(r.Body)
+		respBytes := []byte(`{"responseId":"resp-gem-1","modelVersion":"gemini-2.5-flash","candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":5,"candidatesTokenCount":1,"totalTokenCount":6}}`)
+		geminiValidator.assertRequestResponse(t, cloneReqForPath(r, r.URL.Path), raw, http.StatusOK, http.Header{"Content-Type": {"application/json"}}, respBytes)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(respBytes)
+	}))
+	defer geminiSrv.Close()
+
+	ollamaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ollamaHits.Add(1)
+		raw, _ := io.ReadAll(r.Body)
+		respBytes := []byte(`{"id":"chatcmpl-ollama-1","object":"chat.completion","created":1730000000,"model":"llama3.2","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":1,"total_tokens":6}}`)
+		ollamaValidator.assertRequestResponse(t, cloneReqForPath(r, r.URL.Path), raw, http.StatusOK, http.Header{"Content-Type": {"application/json"}}, respBytes)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(respBytes)
+	}))
+	defer ollamaSrv.Close()
 
 	ctx := context.Background()
 	repo := storage.NewMemoryRepository()
@@ -264,6 +346,8 @@ func TestDataPlane_OpenAPIContract(t *testing.T) {
 	setupModel(domain.ProviderAnthropic, anthropicSrv.URL, "ant-chat", "claude-haiku-4-5-20251001")
 	setupModel(domain.ProviderGroq, groqSrv.URL+"/openai/v1", "groq-chat", "openai/gpt-oss-20b")
 	setupModel(domain.ProviderOpenRouter, openRouterSrv.URL+"/api/v1", "or-chat", "openai/gpt-4o-mini")
+	setupModel(domain.ProviderGemini, geminiSrv.URL, "gem-chat", "gemini-2.5-flash")
+	setupModel(domain.ProviderOllama, ollamaSrv.URL, "ollama-chat", "llama3.2")
 
 	callJSON := func(method, path string, body any) (int, []byte) {
 		t.Helper()
@@ -287,7 +371,7 @@ func TestDataPlane_OpenAPIContract(t *testing.T) {
 	// Core text, tools, embeddings, moderations, responses, anthropic messages, tokenize
 	callJSON(http.MethodGet, "/v1/models", nil)
 	callJSON(http.MethodPost, "/v1/tokenize", map[string]any{"model": "oai-chat", "prompt": "hello"})
-	for _, alias := range []string{"oai-chat", "ant-chat", "groq-chat", "or-chat"} {
+	for _, alias := range []string{"oai-chat", "ant-chat", "groq-chat", "or-chat", "gem-chat", "ollama-chat"} {
 		st, _ := callJSON(http.MethodPost, "/v1/chat/completions", map[string]any{
 			"model":      alias,
 			"max_tokens": 8,
@@ -295,6 +379,8 @@ func TestDataPlane_OpenAPIContract(t *testing.T) {
 		})
 		require.Equal(t, http.StatusOK, st)
 	}
+	require.Equal(t, int32(1), geminiHits.Load(), "expected Gemini upstream contract mock to be invoked")
+	require.Equal(t, int32(1), ollamaHits.Load(), "expected Ollama upstream contract mock to be invoked")
 	st, _ := callJSON(http.MethodPost, "/v1/chat/completions", map[string]any{
 		"model":       "oai-chat",
 		"max_tokens":  16,

@@ -471,11 +471,12 @@ func TestE2E_Quota_AtomicDescriptorEngineNoPartialLeakAndIdempotency(t *testing.
 			cl = cluster.c2
 		}
 		r, _ := cl.doJSON(http.MethodPost, "/v1/chat/completions", hdrs, reqBody, nil)
-		if r.StatusCode == http.StatusOK {
+		switch r.StatusCode {
+		case http.StatusOK:
 			okCnt++
-		} else if r.StatusCode == http.StatusTooManyRequests {
+		case http.StatusTooManyRequests:
 			denyCnt++
-		} else {
+		default:
 			t.Fatalf("unexpected status %d", r.StatusCode)
 		}
 	}

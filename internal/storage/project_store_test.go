@@ -197,9 +197,9 @@ func TestProjectAndMembershipRepository_MemoryCRUDAndVirtualKeyBinding(t *testin
 	}
 }
 
-func TestProjectAndMembershipRepository_PostgresNilPoolFallbackAndScanners(t *testing.T) {
-	ctx := context.Background()
-	pgNil := &PostgresRepository{mem: NewMemoryRepository()}
+func TestProjectAndMembershipRepository_PostgresNilPoolFailsClosedAndScanners(t *testing.T) {
+	ctx := t.Context()
+	pgNil := &PostgresRepository{}
 	var pmRepo ProjectAndMembershipRepository = pgNil
 
 	m := &domain.TeamMembership{
@@ -209,12 +209,6 @@ func TestProjectAndMembershipRepository_PostgresNilPoolFallbackAndScanners(t *te
 		Role:          domain.RoleDeveloper,
 		AllowedModels: []string{"gpt-4.1"},
 	}
-	if err := pmRepo.UpsertTeamMembership(ctx, m); err != nil {
-		t.Fatalf("pgNil UpsertTeamMembership: %v", err)
-	}
-	if got, err := pmRepo.GetTeamMembership(ctx, "team-1", "user-1"); err != nil || got.ID != m.ID {
-		t.Fatalf("pgNil GetTeamMembership: got=%+v err=%v", got, err)
-	}
 	proj := &domain.Project{
 		ID:                       "proj-pgnil",
 		OrgID:                    "org-1",
@@ -223,11 +217,24 @@ func TestProjectAndMembershipRepository_PostgresNilPoolFallbackAndScanners(t *te
 		EnforceProjectModelQuota: true,
 		IsActive:                 true,
 	}
-	if err := pmRepo.CreateProject(ctx, proj); err != nil {
-		t.Fatalf("pgNil CreateProject: %v", err)
+	nilChecks := []struct {
+		name string
+		err  error
+	}{
+		{"UpsertTeamMembership", pmRepo.UpsertTeamMembership(ctx, m)},
+		{"GetTeamMembership", func() error { _, err := pmRepo.GetTeamMembership(ctx, "team-1", "user-1"); return err }()},
+		{"ListTeamMemberships", func() error { _, err := pmRepo.ListTeamMemberships(ctx, "org-1", "team-1", ""); return err }()},
+		{"DeleteTeamMembership", pmRepo.DeleteTeamMembership(ctx, "team-1", "user-1")},
+		{"CreateProject", pmRepo.CreateProject(ctx, proj)},
+		{"GetProject", func() error { _, err := pmRepo.GetProject(ctx, proj.ID); return err }()},
+		{"ListProjects", func() error { _, err := pmRepo.ListProjects(ctx, "org-1", "team-1"); return err }()},
+		{"UpdateProject", pmRepo.UpdateProject(ctx, proj)},
+		{"DeleteProject", pmRepo.DeleteProject(ctx, proj.ID)},
 	}
-	if gotP, err := pmRepo.GetProject(ctx, proj.ID); err != nil || !gotP.EnforceProjectModelQuota {
-		t.Fatalf("pgNil GetProject: got=%+v err=%v", gotP, err)
+	for _, tc := range nilChecks {
+		if !errors.Is(tc.err, errPostgresPoolUninitialized) {
+			t.Errorf("pgNil %s = %v, want %v", tc.name, tc.err, errPostgresPoolUninitialized)
+		}
 	}
 
 	now := time.Now().UTC()

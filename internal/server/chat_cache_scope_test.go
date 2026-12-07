@@ -43,6 +43,9 @@ func setupChatCacheScopeTestGateway(t *testing.T, upstreamURL string) *server.Ga
 		t.Fatalf("server.New: %v", err)
 	}
 	t.Cleanup(func() { gw.Shutdown(context.Background()) })
+	if err := gw.Bootstrap(t.Context()); err != nil {
+		t.Fatalf("server.Bootstrap: %v", err)
+	}
 
 	ctx := context.Background()
 	orgID := "org_default"

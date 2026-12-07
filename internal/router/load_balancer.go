@@ -92,7 +92,7 @@ func (m *deploymentTelemetry) checkWindow(now time.Time) {
 // 2. least-busy
 // 3. latency-based (EWMA TTFT / normalized latency + tolerance band)
 // 4. usage-based-headroom
-// 5. lowest-cost
+// 5. lowest-cost.
 type LoadBalancer struct {
 	mu                  sync.RWMutex
 	metrics             map[string]*deploymentTelemetry

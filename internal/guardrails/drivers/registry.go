@@ -19,6 +19,7 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/security/network"
 )
 
+// Built-in guardrail provider driver identifiers.
 const (
 	ProviderGenericHTTP      = DriverNameGenericHTTP
 	ProviderOpenAIModeration = "openai_moderation"
@@ -464,7 +465,7 @@ func doJSONRequest(
 	if err != nil {
 		return 0, nil, fmt.Errorf("%s request failed: %w", provider, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	respBytes, err := adapter.ReadBoundedBody(resp.Body, defaultMaxGuardrailResponseBytes, provider)
 	if err != nil {

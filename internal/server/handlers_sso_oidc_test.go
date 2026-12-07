@@ -461,7 +461,7 @@ func TestAuthSSO_CLIFlow_StartCompletePoll_RateLimitAndSingleUse(t *testing.T) {
 		Name:     "CLI Team",
 		IsActive: true,
 	}
-	if err := srv.AuthService().Repo().CreateTeam(ctx, team); err != nil {
+	if err := srv.AuthService().Repo().(storage.Repository).CreateTeam(ctx, team); err != nil {
 		t.Fatalf("CreateTeam: %v", err)
 	}
 

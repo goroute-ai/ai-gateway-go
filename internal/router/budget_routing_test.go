@@ -2,6 +2,7 @@ package router_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -166,7 +167,7 @@ func TestBudgetAwareRouting_FallbackChain(t *testing.T) {
 		},
 	})
 	require.Error(t, err)
-	gwErr, ok := err.(*domain.GatewayError)
+	gwErr, ok := errors.AsType[*domain.GatewayError](err)
 	require.True(t, ok)
 	assert.Equal(t, http.StatusForbidden, gwErr.StatusCode)
 	assert.Equal(t, "pricing_unknown_budget_restricted", gwErr.Code)

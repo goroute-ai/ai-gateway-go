@@ -20,6 +20,7 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/finops"
 	"github.com/goroute-ai/ai-gateway-go/internal/guardrails"
+	"github.com/goroute-ai/ai-gateway-go/internal/httpx"
 	"github.com/goroute-ai/ai-gateway-go/internal/logger"
 	"github.com/goroute-ai/ai-gateway-go/internal/observability"
 	"github.com/goroute-ai/ai-gateway-go/internal/ratelimit"
@@ -27,18 +28,6 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 )
-
-func admissionFailureObservation(err error) observability.RequestObservation {
-	statusCode := http.StatusTooManyRequests
-	var gatewayErr *domain.GatewayError
-	if errors.As(err, &gatewayErr) && gatewayErr.StatusCode >= http.StatusBadRequest {
-		statusCode = gatewayErr.StatusCode
-	}
-	return observability.RequestObservation{
-		StatusCode:  statusCode,
-		RateLimited: statusCode == http.StatusTooManyRequests,
-	}
-}
 
 var knownChatRequestFields = map[string]struct{}{
 	"request_id":         {},
@@ -250,14 +239,14 @@ func (s *GatewayServer) handleChatCompletions(w http.ResponseWriter, r *http.Req
 		return
 	}
 	if _, err := s.resolveToolExecutionMode(r, chatReq); err != nil {
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 
 	// Security Guardrails Evaluation (Layer 0 Engine + Layer 1 pre_call Pipeline)
 	prc, guardrailRedacted, err := s.evaluateChatInputGuardrails(r.Context(), w, r, idCtx, chatReq, "chat_completion")
 	if err != nil {
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 
@@ -298,7 +287,7 @@ func (s *GatewayServer) handleChatCompletions(w http.ResponseWriter, r *http.Req
 func (s *GatewayServer) decodeAndValidateChatRequest(w http.ResponseWriter, r *http.Request, reqID string) (*domain.IdentityContext, *domain.CanonicalChatRequest, int, bool) {
 	idCtx := auth.IdentityFromContext(r.Context())
 	if idCtx == nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusUnauthorized,
 			Type:       domain.ErrorTypeAuthentication,
 			Code:       "unauthenticated",
@@ -312,7 +301,7 @@ func (s *GatewayServer) decodeAndValidateChatRequest(w http.ResponseWriter, r *h
 	if err := decodeChatCompletionRequest(r.Body, &chatReq); err != nil {
 		var maxBytesErr *http.MaxBytesError
 		if errors.As(err, &maxBytesErr) {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusRequestEntityTooLarge,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "request_body_too_large",
@@ -320,7 +309,7 @@ func (s *GatewayServer) decodeAndValidateChatRequest(w http.ResponseWriter, r *h
 			})
 			return nil, nil, 0, false
 		}
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "invalid_json_body",
@@ -334,7 +323,7 @@ func (s *GatewayServer) decodeAndValidateChatRequest(w http.ResponseWriter, r *h
 		chatReq.Model = "auto"
 	}
 	if len(chatReq.Messages) == 0 {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_messages",
@@ -344,13 +333,13 @@ func (s *GatewayServer) decodeAndValidateChatRequest(w http.ResponseWriter, r *h
 	}
 	if gwErr := s.applyChatRoutingHints(r, idCtx, &chatReq); gwErr != nil {
 		s.collector.Record(admissionFailureObservation(gwErr))
-		domain.WriteHTTPError(w, gwErr)
+		httpx.WriteHTTPError(w, gwErr)
 		return nil, nil, 0, false
 	}
 
 	if err := s.authorizeInferenceModel(r.Context(), idCtx, chatReq.Model, r.Method, r.URL.Path); err != nil {
 		s.collector.Record(observability.RequestObservation{StatusCode: http.StatusForbidden})
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return nil, nil, 0, false
 	}
 
@@ -359,7 +348,7 @@ func (s *GatewayServer) decodeAndValidateChatRequest(w http.ResponseWriter, r *h
 
 	if err := s.validator.ValidateChatRequest(r.Context(), idCtx.OrgID, &chatReq, estTokens); err != nil {
 		s.collector.Record(observability.RequestObservation{StatusCode: http.StatusBadRequest})
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return nil, nil, 0, false
 	}
 	return idCtx, &chatReq, estTokens, true
@@ -386,7 +375,7 @@ func (s *GatewayServer) dispatchA2ACompatChat(
 		s.a2aBridge.HandleChatCompletion(w, r, idCtx, agentSlug, chatReq)
 		return
 	}
-	domain.WriteHTTPError(w, &domain.GatewayError{
+	httpx.WriteHTTPError(w, &domain.GatewayError{
 		StatusCode: http.StatusServiceUnavailable,
 		Type:       domain.ErrorTypeServer,
 		Code:       "a2a_bridge_disabled",
@@ -404,7 +393,7 @@ func (s *GatewayServer) acquireChatQuotaAndSettlement(
 ) (*http.Request, *postDispatchSettlement, bool) {
 	qCtx, _, qErr := withRequestQuotaState(r.Context(), r, idCtx, chatReq.User, chatReq.Metadata, chatReq.GoRouteExtensions)
 	if qErr != nil {
-		domain.WriteHTTPError(w, qErr)
+		httpx.WriteHTTPError(w, qErr)
 		return r, nil, false
 	}
 	r = r.WithContext(qCtx)
@@ -416,7 +405,7 @@ func (s *GatewayServer) acquireChatQuotaAndSettlement(
 	if s.requestHasBudget(r.Context(), idCtx, chatReq.Model) {
 		encoded, encodeErr := json.Marshal(chatReq)
 		if encodeErr != nil {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusServiceUnavailable,
 				Type:       domain.ErrorTypeBudgetExceeded,
 				Code:       "budget_estimate_unavailable",
@@ -432,7 +421,7 @@ func (s *GatewayServer) acquireChatQuotaAndSettlement(
 	acq, err := s.acquireQuotaWithBudgetPolicy(r.Context(), idCtx, chatReq.Model, estTokens, budgetInputTokens, maxOutput, reqID)
 	if err != nil {
 		s.collector.Record(admissionFailureObservation(err))
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return r, nil, false
 	}
 	if acq.FallbackApplied && acq.EffectiveModel != "" {
@@ -441,18 +430,18 @@ func (s *GatewayServer) acquireChatQuotaAndSettlement(
 	applyBudgetPolicyHeaders(w, origRequestedModel, acq)
 
 	return r, &postDispatchSettlement{
-		idCtx:          idCtx,
-		reqID:          reqID,
-		traceID:        traceID,
-		endpoint:       "/v1/chat/completions",
-		modality:       domain.ModalityChat,
-		requestedModel: origRequestedModel,
-		estTokens:      estTokens,
-		isStream:       chatReq.Stream,
-		reqCtx:         r.Context(),
-		releaseQuota:   acq.ReleaseQuota,
-		releaseUsage:   acq.ReleaseUsage,
-		cancelQuota:    acq.CancelQuota,
+		IDCtx:          idCtx,
+		ReqID:          reqID,
+		TraceID:        traceID,
+		Endpoint:       "/v1/chat/completions",
+		Modality:       domain.ModalityChat,
+		RequestedModel: origRequestedModel,
+		EstTokens:      estTokens,
+		IsStream:       chatReq.Stream,
+		ReqCtx:         r.Context(),
+		ReleaseQuota:   acq.ReleaseQuota,
+		ReleaseUsage:   acq.ReleaseUsage,
+		CancelQuota:    acq.CancelQuota,
 	}, true
 }
 
@@ -461,7 +450,7 @@ func (s *GatewayServer) tryServeCachedChatCompletion(
 	r *http.Request,
 	idCtx *domain.IdentityContext,
 	prc guardrails.PipelineRequestContext,
-	chatReq *domain.CanonicalChatRequest,
+	_ *domain.CanonicalChatRequest,
 	origRequestedModel, reqID, traceID string,
 	cacheLookup cache.ChatLookupResult,
 	quotaSettlement *postDispatchSettlement,
@@ -473,14 +462,14 @@ func (s *GatewayServer) tryServeCachedChatCompletion(
 	}
 	redacted, sanitizeErr := s.evaluateChatOutputGuardrails(r.Context(), w, prc, cachedResp, "chat_completion")
 	if sanitizeErr != nil {
-		domain.WriteHTTPError(w, sanitizeErr)
+		httpx.WriteHTTPError(w, sanitizeErr)
 		return true
 	}
 	if redacted {
 		guardrailRedacted = true
 	}
-	quotaSettlement.actualTokensReconciled = true
-	quotaSettlement.releaseQuota(0, -2)
+	quotaSettlement.ActualTokensReconciled = true
+	quotaSettlement.ReleaseQuota(0, -2)
 	s.collector.Record(observability.RequestObservation{
 		Provider:          string(cachedResp.Provider),
 		Model:             cachedResp.Model,
@@ -529,10 +518,7 @@ func (s *GatewayServer) recordCacheHitSpendAudit(
 	resolvedModel string,
 	usage domain.TokenUsage,
 ) bool {
-	cachedGM, _ := s.repo.GetGlobalModel(r.Context(), string(provider)+"/"+resolvedModel)
-	if cachedGM == nil {
-		cachedGM, _ = s.repo.GetGlobalModel(r.Context(), resolvedModel)
-	}
+	cachedGM := s.modelMgmtService().LookupGlobalModel(r.Context(), provider, resolvedModel)
 	cachePricingStatus := domain.ResolvePricingStatus(cachedGM)
 	var cacheProvenance string
 	if cachedGM != nil {
@@ -575,7 +561,7 @@ func (s *GatewayServer) handleChatCompletionsStream(
 ) {
 	streamSession, sessionErr := s.newStreamGuardrailSession(r.Context(), prc)
 	if sessionErr != nil {
-		domain.WriteHTTPError(w, sessionErr)
+		httpx.WriteHTTPError(w, sessionErr)
 		return
 	}
 	defer streamSession.Close()
@@ -583,21 +569,21 @@ func (s *GatewayServer) handleChatCompletionsStream(
 	w = newProgressDeadlineWriter(w, s.streamWriteTimeout())
 	sseWriter, err := sse.NewWriter(w)
 	if err != nil {
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 	accounting, accErr := s.requireStreamAccounting(r.Context(), idCtx, reqID, "/v1/chat/completions", origRequestedModel, estTokens)
 	if accErr != nil {
-		domain.WriteHTTPError(w, accErr)
+		httpx.WriteHTTPError(w, accErr)
 		return
 	}
-	quotaSettlement.streamAccounting = accounting
+	quotaSettlement.StreamAccounting = accounting
 
 	writeChunk := func(chunk *domain.CanonicalStreamChunk) error {
 		if chunk == nil {
 			return nil
 		}
-		quotaSettlement.recordOutputChunk(chunk)
+		quotaSettlement.RecordOutputChunk(chunk)
 		c := cloneSingleStreamChunk(*chunk)
 		if len(c.Choices) > 0 {
 			hasSignal, procErr := streamSession.ProcessChunk(r.Context(), &c)
@@ -623,14 +609,14 @@ func (s *GatewayServer) handleChatCompletionsStream(
 	streamStarted := time.Now()
 
 	onSelected := func(dep *domain.Deployment) {
-		quotaSettlement.selectedDep = dep
+		quotaSettlement.SelectedDep = dep
 		accounting.Select(dep)
 		setPreStreamSelectedHeaders(w, dep, sseWriter.Started())
 	}
 
 	upstreamCtx := attachStreamDroppedParamsObserver(r.Context(), w, sseWriter.Started)
 	upstreamCtx = s.attachStreamRouteMetaObserver(upstreamCtx, w, r, sseWriter.Started)
-	upstreamCtx = quotaSettlement.trackDispatch(upstreamCtx)
+	upstreamCtx = quotaSettlement.TrackDispatch(upstreamCtx)
 	toolExecMode, _ := s.resolveToolExecutionMode(r, chatReq)
 	onToolsExecuted := func(tools []string, rounds int) {
 		setPreStreamMCPHeaders(w, tools, rounds, sseWriter.Started())
@@ -644,8 +630,8 @@ func (s *GatewayServer) handleChatCompletionsStream(
 	if err == nil && flushErr != nil {
 		err = flushErr
 	}
-	quotaSettlement.meta = meta
-	quotaSettlement.dispatchErr = err
+	quotaSettlement.Meta = meta
+	quotaSettlement.DispatchErr = err
 	if streamSession.Redacted() {
 		guardrailRedacted = true
 	}
@@ -669,7 +655,7 @@ func (s *GatewayServer) handleChatCompletionsStream(
 	}
 	if len(streamFlushDeltas) > 0 {
 		if writeErr := writeStreamFlushDeltas(sseWriter, streamSession, "chatcmpl-"+reqID, "chat.completion.chunk", time.Now().Unix(), chatReq.Model, "assistant", streamFlushDeltas); writeErr != nil {
-			quotaSettlement.dispatchErr = writeErr
+			quotaSettlement.DispatchErr = writeErr
 			_ = sseWriter.WriteError(writeErr)
 			return
 		}
@@ -723,7 +709,7 @@ func (s *GatewayServer) handleChatStreamError(
 		GuardrailRedacted: guardrailRedacted,
 	})
 	if !sseWriter.Started() && !legacyStreamBlocked {
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 	// Mid-stream failure or stream output guardrail block:
@@ -738,7 +724,7 @@ func (s *GatewayServer) handleChatStreamError(
 func (s *GatewayServer) finalizeChatStreamSuccess(
 	r *http.Request,
 	idCtx *domain.IdentityContext,
-	prc guardrails.PipelineRequestContext,
+	_ guardrails.PipelineRequestContext,
 	chatReq *domain.CanonicalChatRequest,
 	origRequestedModel, reqID, traceID string,
 	estTokens int,
@@ -777,17 +763,17 @@ func (s *GatewayServer) finalizeChatStreamSuccess(
 	}
 	costMicros := finops.CalculateCostMicros(gm, usageVal)
 	extraAttempts := aggregateAdditionalBillableAttempts(meta)
-	totalCostMicros := costMicros + extraAttempts.costMicros
-	settlement, settleErr := quotaSettlement.streamAccounting.Finish(&usageVal, meta, http.StatusOK, nil)
+	totalCostMicros := costMicros + extraAttempts.CostMicros
+	settlement, settleErr := quotaSettlement.StreamAccounting.Finish(&usageVal, meta, http.StatusOK, nil)
 	if settleErr != nil {
 		_ = sseWriter.WriteError(&domain.GatewayError{StatusCode: http.StatusServiceUnavailable, Type: domain.ErrorTypeServer, Code: errCodeSpendPersistenceUnavailable, Message: errMsgSpendPersistenceUnavailable})
 		return
 	}
-	quotaSettlement.actualTokensReconciled = true
-	if quotaSettlement.releaseUsage != nil {
-		quotaSettlement.releaseUsage(usageVal.PromptTokens+extraAttempts.promptTokens, usageVal.CompletionTokens+extraAttempts.completionTokens, totalCostMicros)
+	quotaSettlement.ActualTokensReconciled = true
+	if quotaSettlement.ReleaseUsage != nil {
+		quotaSettlement.ReleaseUsage(usageVal.PromptTokens+extraAttempts.PromptTokens, usageVal.CompletionTokens+extraAttempts.CompletionTokens, totalCostMicros)
 	} else {
-		quotaSettlement.releaseQuota(totalTok+extraAttempts.totalTokens, -2)
+		quotaSettlement.ReleaseQuota(totalTok+extraAttempts.TotalTokens, -2)
 	}
 	s.collector.Record(observability.RequestObservation{
 		Provider:          string(provider),
@@ -884,7 +870,7 @@ func (s *GatewayServer) handleChatCompletionsSync(
 	var meta *router.ExecutionMeta
 	var err error
 
-	upstreamCtx := quotaSettlement.trackDispatch(r.Context())
+	upstreamCtx := quotaSettlement.TrackDispatch(r.Context())
 	runUpstream := func() (*domain.CanonicalChatResponse, *router.ExecutionMeta, error) {
 		toolExecMode, _ := s.resolveToolExecutionMode(r, chatReq)
 		if s.orchestrator != nil && len(chatReq.Tools) > 0 && toolExecMode == "server" {
@@ -917,8 +903,8 @@ func (s *GatewayServer) handleChatCompletionsSync(
 	} else {
 		resp, meta, err = runUpstream()
 	}
-	quotaSettlement.meta = meta
-	quotaSettlement.dispatchErr = err
+	quotaSettlement.Meta = meta
+	quotaSettlement.DispatchErr = err
 	if err != nil {
 		statusCode := http.StatusBadGateway
 		var gwErr *domain.GatewayError
@@ -944,7 +930,7 @@ func (s *GatewayServer) handleChatCompletionsSync(
 			GuardrailRedacted: guardrailRedacted,
 		})
 		s.emitRoutingTelemetryAndDebugHeaders(w, r, meta)
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 
@@ -964,14 +950,14 @@ func (s *GatewayServer) handleChatCompletionsSync(
 	}
 	costMicros := finops.CalculateCostMicros(gm, resp.Usage)
 	extraAttempts := aggregateAdditionalBillableAttempts(meta)
-	totalCostMicros := costMicros + extraAttempts.costMicros
+	totalCostMicros := costMicros + extraAttempts.CostMicros
 
-	quotaSettlement.actualTokensReconciled = true
-	if quotaSettlement.releaseUsage != nil {
-		releaseUsage := quotaSettlement.releaseUsage
-		releaseUsage(resp.Usage.PromptTokens+extraAttempts.promptTokens, resp.Usage.CompletionTokens+extraAttempts.completionTokens, totalCostMicros)
+	quotaSettlement.ActualTokensReconciled = true
+	if quotaSettlement.ReleaseUsage != nil {
+		releaseUsage := quotaSettlement.ReleaseUsage
+		releaseUsage(resp.Usage.PromptTokens+extraAttempts.PromptTokens, resp.Usage.CompletionTokens+extraAttempts.CompletionTokens, totalCostMicros)
 	} else {
-		quotaSettlement.releaseQuota(resp.Usage.TotalTokens+extraAttempts.totalTokens, -2)
+		quotaSettlement.ReleaseQuota(resp.Usage.TotalTokens+extraAttempts.TotalTokens, -2)
 	}
 
 	// Output Guardrail Evaluation (Layer 0 Engine + Layer 1 post_call Pipeline)
@@ -983,7 +969,7 @@ func (s *GatewayServer) handleChatCompletionsSync(
 	responseStatus := http.StatusOK
 	if guardrailOutputErr != nil {
 		responseStatus = http.StatusServiceUnavailable
-		if gwErr, ok := guardrailOutputErr.(*domain.GatewayError); ok && gwErr.StatusCode > 0 {
+		if gwErr, ok := errors.AsType[*domain.GatewayError](guardrailOutputErr); ok && gwErr.StatusCode > 0 {
 			responseStatus = gwErr.StatusCode
 		}
 	}
@@ -1064,7 +1050,7 @@ func (s *GatewayServer) handleChatCompletionsSync(
 		return
 	}
 	if err := s.persistAdditionalBillableAttempts(r.Context(), idCtx, reqID, traceID, "/v1/chat/completions", domain.ModalityChat, origRequestedModel, false, extraAttempts); err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusServiceUnavailable, Type: domain.ErrorTypeServer, Code: errCodeSpendPersistenceUnavailable, Message: errMsgSpendPersistenceUnavailable})
+		httpx.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusServiceUnavailable, Type: domain.ErrorTypeServer, Code: errCodeSpendPersistenceUnavailable, Message: errMsgSpendPersistenceUnavailable})
 		return
 	}
 	// Publish to the response cache only after durable spend persistence succeeds so an
@@ -1073,7 +1059,7 @@ func (s *GatewayServer) handleChatCompletionsSync(
 		s.respCache.StoreChat(r.Context(), cacheLookup, idCtx.OrgID, resp)
 	}
 	if guardrailOutputErr != nil {
-		domain.WriteHTTPError(w, guardrailOutputErr)
+		httpx.WriteHTTPError(w, guardrailOutputErr)
 		return
 	}
 	_ = json.NewEncoder(w).Encode(resp)
@@ -1148,7 +1134,7 @@ func (s *GatewayServer) handleEmbeddings(w http.ResponseWriter, r *http.Request)
 		GoRouteExtensions *domain.GoRouteExtensions `json:"goroute_extensions,omitempty"`
 	}
 	if gwErr := decodeBoundedJSON(w, r, maxEmbeddingBodyBytes, &raw, ""); gwErr != nil {
-		domain.WriteHTTPError(w, gwErr)
+		httpx.WriteHTTPError(w, gwErr)
 		return
 	}
 
@@ -1158,7 +1144,7 @@ func (s *GatewayServer) handleEmbeddings(w http.ResponseWriter, r *http.Request)
 		inputs = []string{v}
 	case []any:
 		if len(v) > maxEmbeddingBatchItems {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusBadRequest,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "invalid_embedding_batch_size",
@@ -1169,7 +1155,7 @@ func (s *GatewayServer) handleEmbeddings(w http.ResponseWriter, r *http.Request)
 		for _, item := range v {
 			str, ok := item.(string)
 			if !ok {
-				domain.WriteHTTPError(w, &domain.GatewayError{
+				httpx.WriteHTTPError(w, &domain.GatewayError{
 					StatusCode: http.StatusBadRequest,
 					Type:       domain.ErrorTypeInvalidRequest,
 					Code:       "invalid_embedding_request",
@@ -1181,7 +1167,7 @@ func (s *GatewayServer) handleEmbeddings(w http.ResponseWriter, r *http.Request)
 		}
 	}
 	if len(inputs) == 0 || raw.Model == "" {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "invalid_embedding_request",
@@ -1190,17 +1176,17 @@ func (s *GatewayServer) handleEmbeddings(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if err := s.authorizeInferenceModel(r.Context(), idCtx, raw.Model, r.Method, r.URL.Path); err != nil {
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 	if gwErr := s.applyRoutingHints(r, idCtx, &raw.GoRouteExtensions); gwErr != nil {
 		s.collector.Record(admissionFailureObservation(gwErr))
-		domain.WriteHTTPError(w, gwErr)
+		httpx.WriteHTTPError(w, gwErr)
 		return
 	}
 	guardedInputs, guardrailErr := s.evaluateNonChatTextGuardrails(r.Context(), w, r, idCtx, &raw.Model, raw.GoRouteExtensions, "embeddings", inputs...)
 	if guardrailErr != nil {
-		domain.WriteHTTPError(w, guardrailErr)
+		httpx.WriteHTTPError(w, guardrailErr)
 		return
 	}
 	inputs = guardedInputs
@@ -1213,14 +1199,14 @@ func (s *GatewayServer) handleEmbeddings(w http.ResponseWriter, r *http.Request)
 	origRequestedModel := raw.Model
 	qCtx, _, qErr := withRequestQuotaState(r.Context(), r, idCtx, raw.User, raw.Metadata, raw.GoRouteExtensions)
 	if qErr != nil {
-		domain.WriteHTTPError(w, qErr)
+		httpx.WriteHTTPError(w, qErr)
 		return
 	}
 	r = r.WithContext(qCtx)
 	acq, err := s.acquireQuotaWithBudgetPolicy(r.Context(), idCtx, raw.Model, estTokens, inputByteBound, -1, reqID)
 	if err != nil {
 		s.collector.Record(admissionFailureObservation(err))
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 	if acq.FallbackApplied && acq.EffectiveModel != "" {
@@ -1230,16 +1216,16 @@ func (s *GatewayServer) handleEmbeddings(w http.ResponseWriter, r *http.Request)
 	releaseQuota := acq.ReleaseQuota
 	releaseUsage := acq.ReleaseUsage
 	quotaSettlement := &postDispatchSettlement{
-		idCtx:          idCtx,
-		reqID:          reqID,
-		traceID:        traceID,
-		endpoint:       "/v1/embeddings",
-		modality:       domain.ModalityEmbedding,
-		requestedModel: origRequestedModel,
-		estTokens:      estTokens,
-		reqCtx:         r.Context(),
-		releaseQuota:   releaseQuota,
-		releaseUsage:   releaseUsage,
+		IDCtx:          idCtx,
+		ReqID:          reqID,
+		TraceID:        traceID,
+		Endpoint:       "/v1/embeddings",
+		Modality:       domain.ModalityEmbedding,
+		RequestedModel: origRequestedModel,
+		EstTokens:      estTokens,
+		ReqCtx:         r.Context(),
+		ReleaseQuota:   releaseQuota,
+		ReleaseUsage:   releaseUsage,
 	}
 	defer s.settleQuotaOnReturn(quotaSettlement)
 
@@ -1274,7 +1260,7 @@ func (s *GatewayServer) handleEmbeddings(w http.ResponseWriter, r *http.Request)
 		w.Header().Set("X-Gateway-Cache", "MISS")
 	}
 
-	upstreamCtx := quotaSettlement.trackDispatch(r.Context())
+	upstreamCtx := quotaSettlement.TrackDispatch(r.Context())
 	runUpstream := func() (*domain.CanonicalEmbeddingResponse, *router.ExecutionMeta, error) {
 		return s.reliability.ExecuteEmbeddings(upstreamCtx, idCtx, embReq)
 	}
@@ -1295,11 +1281,11 @@ func (s *GatewayServer) handleEmbeddings(w http.ResponseWriter, r *http.Request)
 	} else {
 		resp, meta, err = runUpstream()
 	}
-	quotaSettlement.meta = meta
-	quotaSettlement.dispatchErr = err
+	quotaSettlement.Meta = meta
+	quotaSettlement.DispatchErr = err
 	if err != nil {
 		s.emitRoutingTelemetryAndDebugHeaders(w, r, meta)
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 	if coalesced && resp != nil {
@@ -1326,7 +1312,7 @@ func (s *GatewayServer) handleEmbeddings(w http.ResponseWriter, r *http.Request)
 	}
 	costMicros := finops.CalculateCostMicros(gm, resp.Usage)
 
-	quotaSettlement.actualTokensReconciled = true
+	quotaSettlement.ActualTokensReconciled = true
 	if releaseUsage != nil {
 		releaseUsage(resp.Usage.PromptTokens, resp.Usage.CompletionTokens, costMicros)
 	} else {
@@ -1413,8 +1399,8 @@ func (s *GatewayServer) serveCachedEmbedding(
 	quotaSettlement *postDispatchSettlement,
 	resp *domain.CanonicalEmbeddingResponse,
 ) {
-	quotaSettlement.actualTokensReconciled = true
-	quotaSettlement.releaseQuota(0, -2)
+	quotaSettlement.ActualTokensReconciled = true
+	quotaSettlement.ReleaseQuota(0, -2)
 	s.collector.Record(observability.RequestObservation{
 		Provider:   string(resp.Provider),
 		Model:      resp.Model,
@@ -1437,12 +1423,12 @@ func (s *GatewayServer) serveCachedEmbedding(
 	if !s.recordCacheHitSpendAudit(
 		w,
 		r,
-		quotaSettlement.idCtx,
-		quotaSettlement.endpoint,
-		quotaSettlement.modality,
-		quotaSettlement.requestedModel,
-		quotaSettlement.reqID,
-		quotaSettlement.traceID,
+		quotaSettlement.IDCtx,
+		quotaSettlement.Endpoint,
+		quotaSettlement.Modality,
+		quotaSettlement.RequestedModel,
+		quotaSettlement.ReqID,
+		quotaSettlement.TraceID,
 		resp.Provider,
 		resp.Model,
 		resp.Usage,
@@ -1457,7 +1443,7 @@ func (s *GatewayServer) handleListModels(w http.ResponseWriter, r *http.Request)
 	idCtx := auth.IdentityFromContext(r.Context())
 	list, err := s.modelMgmt.ListVisibleModelsForIdentity(r.Context(), idCtx)
 	if err != nil {
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -1598,11 +1584,6 @@ func isAllASCIIDigits(s string) bool {
 	return true
 }
 
-const (
-	maxRoutingTags     = 64
-	maxRoutingTagBytes = 128
-)
-
 func appendUniqueRoutingTag(tags []string, tag string) []string {
 	tag = strings.TrimSpace(tag)
 	if tag == "" || len(tag) > maxRoutingTagBytes {
@@ -1614,85 +1595,6 @@ func appendUniqueRoutingTag(tags []string, tag string) []string {
 		}
 	}
 	return append(tags, tag)
-}
-
-// normalizeAndDeduplicateTags validates tag count/byte bounds and deduplicates
-// case-insensitively in O(n) so caller-supplied tags cannot trigger O(n^2) scans.
-func normalizeAndDeduplicateTags(tags []string) ([]string, *domain.GatewayError) {
-	out := make([]string, 0, min(len(tags), maxRoutingTags))
-	seen := make(map[string]struct{}, len(tags))
-	for _, raw := range tags {
-		tag := strings.TrimSpace(raw)
-		if tag == "" {
-			continue
-		}
-		if len(tag) > maxRoutingTagBytes {
-			return nil, &domain.GatewayError{
-				StatusCode: http.StatusBadRequest,
-				Type:       domain.ErrorTypeInvalidRequest,
-				Code:       "routing_tag_too_long",
-				Message:    fmt.Sprintf("routing tag exceeds %d bytes", maxRoutingTagBytes),
-			}
-		}
-		key := strings.ToLower(tag)
-		if _, dup := seen[key]; dup {
-			continue
-		}
-		seen[key] = struct{}{}
-		out = append(out, tag)
-	}
-	if len(out) > maxRoutingTags {
-		return nil, &domain.GatewayError{
-			StatusCode: http.StatusBadRequest,
-			Type:       domain.ErrorTypeInvalidRequest,
-			Code:       "too_many_routing_tags",
-			Message:    fmt.Sprintf("at most %d routing tags are allowed", maxRoutingTags),
-		}
-	}
-	return out, nil
-}
-
-type routingTagCollector struct {
-	tags []string
-	seen map[string]struct{}
-}
-
-func newRoutingTagCollector(initial []string) *routingTagCollector {
-	c := &routingTagCollector{seen: make(map[string]struct{}, min(len(initial)+1, maxRoutingTags+1))}
-	for _, tag := range initial {
-		_ = c.add(tag)
-	}
-	return c
-}
-
-func (c *routingTagCollector) add(raw string) *domain.GatewayError {
-	tag := strings.TrimSpace(raw)
-	if tag == "" {
-		return nil
-	}
-	if len(tag) > maxRoutingTagBytes {
-		return &domain.GatewayError{
-			StatusCode: http.StatusBadRequest,
-			Type:       domain.ErrorTypeInvalidRequest,
-			Code:       "routing_tag_too_long",
-			Message:    fmt.Sprintf("routing tag exceeds %d bytes", maxRoutingTagBytes),
-		}
-	}
-	key := strings.ToLower(tag)
-	if _, dup := c.seen[key]; dup {
-		return nil
-	}
-	if len(c.tags) >= maxRoutingTags {
-		return &domain.GatewayError{
-			StatusCode: http.StatusBadRequest,
-			Type:       domain.ErrorTypeInvalidRequest,
-			Code:       "too_many_routing_tags",
-			Message:    fmt.Sprintf("at most %d routing tags are allowed", maxRoutingTags),
-		}
-	}
-	c.seen[key] = struct{}{}
-	c.tags = append(c.tags, tag)
-	return nil
 }
 
 func (s *GatewayServer) applyChatRoutingHints(r *http.Request, idCtx *domain.IdentityContext, chatReq *domain.CanonicalChatRequest) *domain.GatewayError {
@@ -1820,7 +1722,7 @@ func applyRoutingHintHeadersToExtensions(r *http.Request, idCtx *domain.Identity
 
 	for _, raw := range r.Header.Values("X-Gateway-Tags") {
 		for _, part := range strings.Split(raw, ",") {
-			if err := tags.add(part); err != nil {
+			if err := tags.Add(part); err != nil {
 				return err
 			}
 		}
@@ -1842,25 +1744,25 @@ func applyRoutingHintHeadersToExtensions(r *http.Request, idCtx *domain.Identity
 					continue
 				}
 				if strings.HasPrefix(item, "&") || strings.HasPrefix(item, "!") || strings.Contains(item, ":") || suffix == "" || isAllASCIIDigits(suffix) {
-					if err := tags.add(item); err != nil {
+					if err := tags.Add(item); err != nil {
 						return err
 					}
 					continue
 				}
 				if !strings.EqualFold(suffix, item) {
-					if err := tags.add(suffix + ":" + item); err != nil {
+					if err := tags.Add(suffix + ":" + item); err != nil {
 						return err
 					}
 				}
-				if err := tags.add(item); err != nil {
+				if err := tags.Add(item); err != nil {
 					return err
 				}
 			}
 		}
 	}
-	if len(tags.tags) > 0 || (*extPtr != nil && len((*extPtr).Tags) > 0) {
+	if len(tags.Tags) > 0 || (*extPtr != nil && len((*extPtr).Tags) > 0) {
 		ext := ensureExt()
-		ext.Tags = tags.tags
+		ext.Tags = tags.Tags
 	}
 	return nil
 }

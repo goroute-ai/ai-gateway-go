@@ -335,7 +335,7 @@ func authorizeImpersonationRole(caller *domain.OperatorContext, targetRole domai
 // ApplyDelegatedCallerNarrowing narrows a Data Plane IdentityContext when
 // X-Gateway-Delegated-User-Id and/or X-Gateway-Delegated-Team-Id are supplied.
 // Permissions and ceilings can only be narrowed (strict intersection / min), never widened.
-func ApplyDelegatedCallerNarrowing(ctx context.Context, repo storage.Repository, idCtx *domain.IdentityContext, r *http.Request) (*domain.IdentityContext, error) {
+func ApplyDelegatedCallerNarrowing(ctx context.Context, repo DelegationStore, idCtx *domain.IdentityContext, r *http.Request) (*domain.IdentityContext, error) {
 	if idCtx == nil || r == nil {
 		return idCtx, nil
 	}
@@ -359,90 +359,13 @@ func ApplyDelegatedCallerNarrowing(ctx context.Context, repo storage.Repository,
 		}
 	}
 
-	var delegatedUser *domain.User
-	if delegatedUserID != "" {
-		u, uErr := lookupUserByIDAnyOrg(ctx, repo, delegatedUserID)
-		if uErr != nil {
-			if errors.Is(uErr, storage.ErrNotFound) || strings.Contains(strings.ToLower(uErr.Error()), "not found") {
-				return nil, &domain.GatewayError{
-					StatusCode: http.StatusForbidden,
-					Type:       domain.ErrorTypePermission,
-					Code:       "delegated_user_not_found",
-					Message:    "Delegated user was not found",
-				}
-			}
-			return nil, &domain.GatewayError{
-				StatusCode: http.StatusServiceUnavailable,
-				Type:       domain.ErrorTypeServer,
-				Code:       "user_lookup_unavailable",
-				Message:    "Unable to resolve delegated user identity",
-				Retryable:  true,
-			}
-		}
-		if u.OrgID != idCtx.OrgID {
-			return nil, &domain.GatewayError{
-				StatusCode: http.StatusForbidden,
-				Type:       domain.ErrorTypePermission,
-				Code:       "cross_org_access_denied",
-				Message:    "Delegated user does not belong to caller organization",
-			}
-		}
-		if !u.IsActive {
-			return nil, &domain.GatewayError{
-				StatusCode: http.StatusForbidden,
-				Type:       domain.ErrorTypePermission,
-				Code:       "user_inactive",
-				Message:    "Delegated user is inactive",
-			}
-		}
-		if !u.SCIMActive {
-			return nil, &domain.GatewayError{
-				StatusCode: http.StatusForbidden,
-				Type:       domain.ErrorTypePermission,
-				Code:       "scim_deprovisioned",
-				Message:    "Delegated user has been deprovisioned via SCIM",
-			}
-		}
-		delegatedUser = u
+	delegatedUser, err := resolveDelegatedUser(ctx, repo, idCtx.OrgID, delegatedUserID)
+	if err != nil {
+		return nil, err
 	}
-
-	var delegatedTeam *domain.Team
-	if delegatedTeamID != "" {
-		team, tErr := repo.GetTeam(ctx, delegatedTeamID)
-		if tErr != nil || team == nil {
-			if tErr == nil || errors.Is(tErr, storage.ErrNotFound) || strings.Contains(strings.ToLower(tErr.Error()), "not found") {
-				return nil, &domain.GatewayError{
-					StatusCode: http.StatusForbidden,
-					Type:       domain.ErrorTypePermission,
-					Code:       "delegated_team_not_found",
-					Message:    "Delegated team was not found",
-				}
-			}
-			return nil, &domain.GatewayError{
-				StatusCode: http.StatusServiceUnavailable,
-				Type:       domain.ErrorTypeServer,
-				Code:       "team_policy_unavailable",
-				Message:    "Unable to resolve delegated team policy",
-				Retryable:  true,
-			}
-		}
-		if team.OrgID != idCtx.OrgID {
-			return nil, &domain.GatewayError{
-				StatusCode: http.StatusForbidden,
-				Type:       domain.ErrorTypePermission,
-				Code:       "cross_org_access_denied",
-				Message:    "Delegated team does not belong to caller organization",
-			}
-		}
-		if !team.IsActive {
-			return nil, &domain.GatewayError{
-				StatusCode: http.StatusForbidden,
-				Type:       domain.ErrorTypePermission,
-				Code:       "team_inactive",
-				Message:    "Delegated team is inactive",
-			}
-		}
-		delegatedTeam = team
+	delegatedTeam, err := resolveDelegatedTeam(ctx, repo, idCtx.OrgID, delegatedTeamID)
+	if err != nil {
+		return nil, err
 	}
 
 	out := cloneIdentityContext(idCtx)
@@ -455,61 +378,168 @@ func ApplyDelegatedCallerNarrowing(ctx context.Context, repo storage.Repository,
 	if delegatedTeam != nil {
 		narrowDelegatedTeamPolicy(out, delegatedTeam)
 	}
-
-	if delegatedUser != nil {
-		out.DelegatedUserID = delegatedUser.ID
-		out.UserID = delegatedUser.ID
-		out.SCIMActive = out.SCIMActive && delegatedUser.SCIMActive
-
-		out.UserRPMLimit = minPositiveInt(out.KeyRPMLimit, out.UserRPMLimit, delegatedUser.RPMLimit)
-		out.UserTPMLimit = minPositiveInt(out.KeyTPMLimit, out.UserTPMLimit, delegatedUser.TPMLimit)
-		out.UserMaxConcurrent = minPositiveInt(out.KeyMaxConcurrent, out.UserMaxConcurrent, delegatedUser.MaxConcurrentRequests)
-		out.UserBatchEnqueuedTokenLimit = minPositiveInt64(out.KeyBatchEnqueuedTokenLimit, out.UserBatchEnqueuedTokenLimit, delegatedUser.BatchEnqueuedTokenLimit)
-		out.UserMaxBudgetMicros, out.UserSpentMicros = narrowBudgetScope(
-			out.KeyMaxBudgetMicros, out.KeySpentMicros,
-			out.UserMaxBudgetMicros, out.UserSpentMicros,
-			delegatedUser.MaxBudgetMicros, delegatedUser.SpentMicros,
-		)
-
-		if out.TeamID != "" {
-			if pmRepo, ok := repo.(storage.ProjectAndMembershipRepository); ok && pmRepo != nil {
-				membership, mErr := pmRepo.GetTeamMembership(ctx, out.TeamID, delegatedUser.ID)
-				if mErr == nil && membership != nil && membership.OrgID == out.OrgID && membership.TeamID == out.TeamID {
-					if len(membership.AllowedModels) > 0 {
-						out.TeamMemberAllowedModels = intersectModelAllowlists(out.TeamMemberAllowedModels, membership.AllowedModels)
-						if len(out.KeyAllowedModels) > 0 {
-							out.KeyAllowedModels = intersectModelAllowlists(out.KeyAllowedModels, membership.AllowedModels)
-						}
-					}
-					out.TeamMemberRPMLimit = minPositiveInt(out.TeamMemberRPMLimit, membership.RPMLimit)
-					out.TeamMemberTPMLimit = minPositiveInt(out.TeamMemberTPMLimit, membership.TPMLimit)
-					out.TeamMemberMaxBudgetMicros, out.TeamMemberSpentMicros = narrowBudgetScope(
-						0, 0,
-						out.TeamMemberMaxBudgetMicros, out.TeamMemberSpentMicros,
-						membership.MaxBudgetMicros, membership.SpentMicros,
-					)
-					// Mirror member ceilings onto User limits so Limiter enforces them.
-					out.UserRPMLimit = minPositiveInt(out.UserRPMLimit, membership.RPMLimit)
-					out.UserTPMLimit = minPositiveInt(out.UserTPMLimit, membership.TPMLimit)
-					out.UserMaxBudgetMicros, out.UserSpentMicros = narrowBudgetScope(
-						0, 0,
-						out.UserMaxBudgetMicros, out.UserSpentMicros,
-						membership.MaxBudgetMicros, membership.SpentMicros,
-					)
-				} else if mErr != nil && !errors.Is(mErr, storage.ErrNotFound) {
-					return nil, &domain.GatewayError{
-						StatusCode: http.StatusServiceUnavailable,
-						Type:       domain.ErrorTypeServer,
-						Code:       "team_membership_unavailable",
-						Message:    "Unable to resolve delegated team membership policy",
-						Retryable:  true,
-					}
-				}
-			}
-		}
+	if err := narrowDelegatedUserPolicy(ctx, repo, out, delegatedUser); err != nil {
+		return nil, err
 	}
 
 	return out, nil
+}
+
+func resolveDelegatedUser(ctx context.Context, repo DelegationStore, callerOrgID, delegatedUserID string) (*domain.User, error) {
+	if delegatedUserID == "" {
+		return nil, nil
+	}
+	u, uErr := lookupUserByIDAnyOrg(ctx, repo, delegatedUserID)
+	if uErr != nil {
+		if errors.Is(uErr, storage.ErrNotFound) || strings.Contains(strings.ToLower(uErr.Error()), "not found") {
+			return nil, &domain.GatewayError{
+				StatusCode: http.StatusForbidden,
+				Type:       domain.ErrorTypePermission,
+				Code:       "delegated_user_not_found",
+				Message:    "Delegated user was not found",
+			}
+		}
+		return nil, &domain.GatewayError{
+			StatusCode: http.StatusServiceUnavailable,
+			Type:       domain.ErrorTypeServer,
+			Code:       "user_lookup_unavailable",
+			Message:    "Unable to resolve delegated user identity",
+			Retryable:  true,
+		}
+	}
+	if u.OrgID != callerOrgID {
+		return nil, &domain.GatewayError{
+			StatusCode: http.StatusForbidden,
+			Type:       domain.ErrorTypePermission,
+			Code:       "cross_org_access_denied",
+			Message:    "Delegated user does not belong to caller organization",
+		}
+	}
+	if !u.IsActive {
+		return nil, &domain.GatewayError{
+			StatusCode: http.StatusForbidden,
+			Type:       domain.ErrorTypePermission,
+			Code:       "user_inactive",
+			Message:    "Delegated user is inactive",
+		}
+	}
+	if !u.SCIMActive {
+		return nil, &domain.GatewayError{
+			StatusCode: http.StatusForbidden,
+			Type:       domain.ErrorTypePermission,
+			Code:       "scim_deprovisioned",
+			Message:    "Delegated user has been deprovisioned via SCIM",
+		}
+	}
+	return u, nil
+}
+
+func resolveDelegatedTeam(ctx context.Context, repo DelegationStore, callerOrgID, delegatedTeamID string) (*domain.Team, error) {
+	if delegatedTeamID == "" {
+		return nil, nil
+	}
+	team, tErr := repo.GetTeam(ctx, delegatedTeamID)
+	if tErr != nil || team == nil {
+		if tErr == nil || errors.Is(tErr, storage.ErrNotFound) || strings.Contains(strings.ToLower(tErr.Error()), "not found") {
+			return nil, &domain.GatewayError{
+				StatusCode: http.StatusForbidden,
+				Type:       domain.ErrorTypePermission,
+				Code:       "delegated_team_not_found",
+				Message:    "Delegated team was not found",
+			}
+		}
+		return nil, &domain.GatewayError{
+			StatusCode: http.StatusServiceUnavailable,
+			Type:       domain.ErrorTypeServer,
+			Code:       "team_policy_unavailable",
+			Message:    "Unable to resolve delegated team policy",
+			Retryable:  true,
+		}
+	}
+	if team.OrgID != callerOrgID {
+		return nil, &domain.GatewayError{
+			StatusCode: http.StatusForbidden,
+			Type:       domain.ErrorTypePermission,
+			Code:       "cross_org_access_denied",
+			Message:    "Delegated team does not belong to caller organization",
+		}
+	}
+	if !team.IsActive {
+		return nil, &domain.GatewayError{
+			StatusCode: http.StatusForbidden,
+			Type:       domain.ErrorTypePermission,
+			Code:       "team_inactive",
+			Message:    "Delegated team is inactive",
+		}
+	}
+	return team, nil
+}
+
+const errCodeTeamMembershipUnavailable = "team_membership_unavailable"
+
+func narrowDelegatedUserPolicy(ctx context.Context, repo DelegationStore, out *domain.IdentityContext, delegatedUser *domain.User) error {
+	if delegatedUser == nil {
+		return nil
+	}
+	out.DelegatedUserID = delegatedUser.ID
+	out.UserID = delegatedUser.ID
+	out.SCIMActive = out.SCIMActive && delegatedUser.SCIMActive
+
+	out.UserRPMLimit = minPositiveInt(out.KeyRPMLimit, out.UserRPMLimit, delegatedUser.RPMLimit)
+	out.UserTPMLimit = minPositiveInt(out.KeyTPMLimit, out.UserTPMLimit, delegatedUser.TPMLimit)
+	out.UserMaxConcurrent = minPositiveInt(out.KeyMaxConcurrent, out.UserMaxConcurrent, delegatedUser.MaxConcurrentRequests)
+	out.UserBatchEnqueuedTokenLimit = minPositiveInt64(out.KeyBatchEnqueuedTokenLimit, out.UserBatchEnqueuedTokenLimit, delegatedUser.BatchEnqueuedTokenLimit)
+	out.UserMaxBudgetMicros, out.UserSpentMicros = narrowBudgetScope(
+		out.KeyMaxBudgetMicros, out.KeySpentMicros,
+		out.UserMaxBudgetMicros, out.UserSpentMicros,
+		delegatedUser.MaxBudgetMicros, delegatedUser.SpentMicros,
+	)
+
+	if out.TeamID == "" {
+		return nil
+	}
+	pmRepo, ok := repo.(storage.ProjectAndMembershipRepository)
+	if !ok || pmRepo == nil {
+		return nil
+	}
+	membership, mErr := pmRepo.GetTeamMembership(ctx, out.TeamID, delegatedUser.ID)
+	if mErr != nil {
+		if errors.Is(mErr, storage.ErrNotFound) {
+			return nil
+		}
+		return &domain.GatewayError{
+			StatusCode: http.StatusServiceUnavailable,
+			Type:       domain.ErrorTypeServer,
+			Code:       errCodeTeamMembershipUnavailable,
+			Message:    "Unable to resolve delegated team membership policy",
+			Retryable:  true,
+		}
+	}
+	if membership == nil || membership.OrgID != out.OrgID || membership.TeamID != out.TeamID {
+		return nil
+	}
+	if len(membership.AllowedModels) > 0 {
+		out.TeamMemberAllowedModels = intersectModelAllowlists(out.TeamMemberAllowedModels, membership.AllowedModels)
+		if len(out.KeyAllowedModels) > 0 {
+			out.KeyAllowedModels = intersectModelAllowlists(out.KeyAllowedModels, membership.AllowedModels)
+		}
+	}
+	out.TeamMemberRPMLimit = minPositiveInt(out.TeamMemberRPMLimit, membership.RPMLimit)
+	out.TeamMemberTPMLimit = minPositiveInt(out.TeamMemberTPMLimit, membership.TPMLimit)
+	out.TeamMemberMaxBudgetMicros, out.TeamMemberSpentMicros = narrowBudgetScope(
+		0, 0,
+		out.TeamMemberMaxBudgetMicros, out.TeamMemberSpentMicros,
+		membership.MaxBudgetMicros, membership.SpentMicros,
+	)
+	// Mirror member ceilings onto User limits so Limiter enforces them.
+	out.UserRPMLimit = minPositiveInt(out.UserRPMLimit, membership.RPMLimit)
+	out.UserTPMLimit = minPositiveInt(out.UserTPMLimit, membership.TPMLimit)
+	out.UserMaxBudgetMicros, out.UserSpentMicros = narrowBudgetScope(
+		0, 0,
+		out.UserMaxBudgetMicros, out.UserSpentMicros,
+		membership.MaxBudgetMicros, membership.SpentMicros,
+	)
+	return nil
 }
 
 func cloneIdentityContext(idCtx *domain.IdentityContext) *domain.IdentityContext {
@@ -797,7 +827,7 @@ func narrowBudgetScope(keyMax, keySpent, scopeMax, scopeSpent, targetMax, target
 	return targetSpent + minRem, targetSpent
 }
 
-func lookupUserByIDAnyOrg(ctx context.Context, repo storage.Repository, userID string) (*domain.User, error) {
+func lookupUserByIDAnyOrg(ctx context.Context, repo DelegationStore, userID string) (*domain.User, error) {
 	if ul, ok := repo.(storage.UserLookupRepository); ok && ul != nil {
 		return ul.GetUser(ctx, userID)
 	}
@@ -822,12 +852,13 @@ func lookupUserByIDAnyOrg(ctx context.Context, repo storage.Repository, userID s
 	return nil, storage.ErrNotFound
 }
 
-func lookupUserByEmailAnyOrg(ctx context.Context, repo storage.Repository, scopedOrgID, email string) (*domain.User, error) {
+func lookupUserByEmailAnyOrg(ctx context.Context, repo DelegationStore, scopedOrgID, email string) (*domain.User, error) {
 	scopedOrgID = strings.TrimSpace(scopedOrgID)
 	if oidcRepo, ok := repo.(storage.OIDCUserRepository); ok && oidcRepo != nil {
 		if scopedOrgID != "" {
 			return oidcRepo.GetUserByOrgAndEmail(ctx, scopedOrgID, email)
 		}
+		//nolint:staticcheck // intentional global email lookup only when master operator has empty scopedOrgID; repo returns ErrConflict on cross-org collision
 		return oidcRepo.GetUserByEmail(ctx, email)
 	}
 	if scopedOrgID != "" {

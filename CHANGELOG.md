@@ -9,6 +9,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Runtime Safety, Lifecycle Cleanup & Persistence Leaks**:
+  - Eliminated the `GatewayServer` memory leak in the package-global `serverPipelines` map by moving guardrail pipeline initialization to an instance-scoped `sync.Once` field verified by GC reclamation tests.
+  - Added LIFO partial-initialization cleanup in `server.New`, explicit rejection of `nil` config/repository inputs, and fail-closed dedicated cache Redis TLS validation (removing silent fallback to primary Redis).
+  - Bounded and observed failed A2A streaming task-state persistence with `context.WithoutCancel` timeouts, scrubbed logging, and atomic error counters; resolved `SA4006` dead assignment in `internal/mcp/hub.go`; fixed a WebSocket handshake response body leak in `pkg/gateway/sdk.go`.
+  - Removed the unbounded shadow `MemoryRepository` mirror (`316` calls) from `PostgresRepository`, rejected `nil` pools, replaced 235 sequential startup catalogue upserts with transactional `pgx.Batch` `SeedGlobalCatalogue`, and locked backend parity via compile-time assertions (`57/57`), shared conformance tests, and a 10k-key live heap-stability test.
+  - Threaded caller `context.Context` through `RBACEngine.AuthorizeRequestedModel*`, `hasDeclaredProjectModelQuota`, and `auth.Service.identityFromAuthBundle` (failing closed on cancellation), and propagated `GatewayServer.SetNowFunc` across all 11 clock-aware components.
+
+### Changed
+- **Consolidated Reversible PostgreSQL Schema Baseline (`migrations/0001_initial_schema.{up,down}.sql`)**:
+  - Consolidated all `113` historical SQL files (`0001_init_schema`–`0058_outbox_capacity_gauge_shards`) into a single schema- and seed-equivalent reversible baseline pair (`51` application tables, `757` columns, `154` indexes, `141` constraints, `16`-shard `outbox_capacity_gauges`, `mcp_runtime_settings`, and `10` verified baseline `global_models` rows) with zero explicit `BEGIN;`/`COMMIT;` statements.
+  - Added fail-fast `storage.ErrLegacyPreConsolidationSchema` detection before applying `0001_initial_schema.up.sql` on databases with pre-consolidation `schema_migrations` records, removed all legacy exceptions from `TestMigrationPairParity`, and modernized live PostgreSQL migration lifecycle tests.
+- **Modular Application Services, Boundaries & Dependency Injection**:
+  - Extracted application services out of `internal/server` into dedicated packages (`internal/files`, `internal/batches`, `internal/admission`, `internal/scim`, `internal/bootstrap`, `internal/audit`, `internal/controlplane`) and domain admin/SSO services (`internal/mcp`, `internal/a2a`, `internal/guardrails`, `internal/auth`), shrunk `GatewayServer` to 8 cohesive top-level fields, replaced imperative runtime config sanitization with recursive `redact:"secret|url|omit"` struct tags, converted 4 core engines to immutable `Deps`/`Options` constructors, and banned direct `s.repo.*` handler calls via AST guardrails.
+  - Severed inward import-boundary inversions (`internal/domain` and `internal/requestctx` are pure stdlib; HTTP error/header writers live in `internal/httpx`; `OutboundSSRFConfig` lives in `internal/security/network`; `internal/config` is modularized across domain files with `pgxpool` TLS validation in `internal/storage/dsn.go`) and enforced boundaries via `tests/guardrails/arch_boundaries_test.go` and `depguard`.
+  - Extracted isolated leaf subpackages `internal/auth/vault`, `internal/auth/session`, and `internal/auth/rotation`, narrowed all domain service constructors off the monolithic `storage.Repository` interface, and resolved `storage.Capabilities` once at startup.
+  - Burned down top-10 cyclomatic complexity hotspots to `<= 13`, generalized duplicated auth/cache helpers, accelerated `internal/router` `-race` tests from `~74s` to `< 10s`, and decomposed the 4 `> 1,000`-LOC Operator Web UI views (`AgenticView`, `PlaygroundView`, `ModelsView`, `GuardrailsView`) into `< 500`-LOC subcomponents.
+
+### Added
+- **Lightweight Remote Go SDK (`pkg/gateway/client`)**: Added a zero-server/zero-DB/zero-Redis/zero-OTel-SDK remote HTTP/SSE/WebSocket client subpackage (Go stdlib + `coder/websocket` only) delegated from `pkg/gateway.New(WithRemote(...))` with 100% backwards-compatible DTO aliases and dependency-closure tests.
+- **OpenAPI Contracts, Web UI Typegen, ADRs & Quality Ratchets**:
+  - Re-scoped `gateway.codegen.yaml` to `models: true` (`-17,326` dead generated LOC), added `docs/openapi/scim.openapi.yaml`, live `chi.Walk` 11-group route parity (`route_parity_test.go`), expanded `kin-openapi` data-plane/control-plane schema tests, and A2A protobuf SHA-256 verification.
+  - Added pinned `openapi-typescript` Web UI DTO generation (`web/src/types/openapi.gen.ts`), compile-time contract drift checks, and CI freshness + Vitest gates.
+  - Enforced full-repo Tier-A `golangci-lint` zero baseline (`.golangci.tier-a.yml` / `make lint-tier-a`), AST cyclomatic complexity budgets (`complexity_budget_test.go`), a `70.0%` handwritten statement coverage floor, `docs/adr/0001`–`0005`, and a `cmd/specgen`-verified Architecture Status Matrix in `docs/nodes/platform/architecture-status.md`.
+- **Atomic Knowledge Graph, `.agents/` Redesign & `cmd/specgen` Graph Gate**:
+  - Replaced monolithic root documentation with a token-budgeted Atomic Knowledge Graph (`docs/README.md`, 6 domain hubs in `docs/hubs/*.md`, and 42 atomic leaf nodes in `docs/nodes/<domain>/*.md` with strict YAML frontmatter), normalized legacy Go/config/test filenames, and redesigned `.agents/rules/` (8 scoped rules) and `.agents/skills/` (8 on-demand procedural skills including `goroute-navigate` + `query_graph.py`).
+  - Replaced `cmd/specgen/arch_docs.go` with `cmd/specgen/docs_graph.go` to enforce all 9 Knowledge Graph invariants (frontmatter schemas, byte/line budgets, acyclic `depends_on` DAG, 1:1 hub/leaf parity, `code_paths`/`tests`/`rules`/`skills` disk existence, zero broken relative markdown links, ADR references, and 55/55 live Go package DAG coverage), deterministically generating `docs/graph.json` and `docs/graph.md` with CI drift verification.
+
 ---
 
 ## [0.4.0] - 2026-12-05

@@ -9,7 +9,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
-	"github.com/goroute-ai/ai-gateway-go/internal/domain"
+	"github.com/goroute-ai/ai-gateway-go/internal/httpx"
 	"github.com/goroute-ai/ai-gateway-go/internal/logger"
 	"github.com/goroute-ai/ai-gateway-go/internal/mcp"
 )
@@ -210,7 +210,7 @@ func (s *GatewayServer) handleMCPRegistryFeed(w http.ResponseWriter, r *http.Req
 
 	feed, err := s.mcpHub.ProgressiveDiscovery().BuildRegistryFeed(r.Context(), idCtx)
 	if err != nil {
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 	if feed == nil {

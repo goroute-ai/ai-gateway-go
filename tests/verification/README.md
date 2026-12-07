@@ -1,6 +1,6 @@
 # GoRoute Verification & Resilience Suite
 
-End-to-end verification harness for GoRoute AI Gateway. It extends the unit, E2E,
+End-to-end verification harness for GoRoute AI Gateway (see [Verification, Chaos & DR](../../docs/nodes/operations/verification-chaos-dr.md) and [Testing Tiers](../../docs/nodes/operations/testing-tiers.md)). It extends the unit, E2E,
 and production Docker suites with live multi-provider contract and modality tests,
 FinOps reconciliation, response cache correctness, k6 load/soak profiles,
 dependency chaos, mid-stream crash and outbox resilience, disaster-recovery (DR)

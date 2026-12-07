@@ -389,7 +389,7 @@ func TestIntelligentRouter_VirtualAliasSmartFallbackAndExplicitNoRegression(t *t
 		Model:    "anthropic/claude-3-opus",
 		Messages: []domain.CanonicalMessage{{Role: "user", Content: "Hi"}},
 	})
-	gwErr, ok := err.(*domain.GatewayError)
+	gwErr, ok := errors.AsType[*domain.GatewayError](err)
 	if !ok || gwErr.StatusCode != 404 || gwErr.Code != "model_group_not_found" {
 		t.Fatalf("expected 404 model_group_not_found for explicit unconfigured model, got %+v", err)
 	}

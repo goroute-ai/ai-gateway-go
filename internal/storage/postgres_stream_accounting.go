@@ -58,7 +58,7 @@ func streamAccountingArgs(session *domain.StreamAccountingSession) ([]any, error
 // StartStreamAccounting inserts a new request_started stream accounting session row.
 func (p *PostgresRepository) StartStreamAccounting(ctx context.Context, session *domain.StreamAccountingSession) error {
 	if p.pool == nil {
-		return p.mem.StartStreamAccounting(ctx, session)
+		return errPostgresPoolUninitialized
 	}
 	cp := cloneStreamAccountingSession(session)
 	if cp == nil {
@@ -84,7 +84,7 @@ func (p *PostgresRepository) StartStreamAccounting(ctx context.Context, session 
 // UpdateStreamAccounting updates an active request_started stream accounting session.
 func (p *PostgresRepository) UpdateStreamAccounting(ctx context.Context, session *domain.StreamAccountingSession) error {
 	if p.pool == nil {
-		return p.mem.UpdateStreamAccounting(ctx, session)
+		return errPostgresPoolUninitialized
 	}
 	cp := cloneStreamAccountingSession(session)
 	if cp == nil {
@@ -120,7 +120,7 @@ func (p *PostgresRepository) SettleStreamAccounting(ctx context.Context, session
 		return domain.StreamSettlement{}, errors.New("invalid terminal stream accounting status")
 	}
 	if p.pool == nil {
-		return p.mem.SettleStreamAccounting(ctx, session)
+		return domain.StreamSettlement{}, errPostgresPoolUninitialized
 	}
 	if err := validateStreamAccountingSession(session); err != nil {
 		return domain.StreamSettlement{}, err
@@ -257,7 +257,7 @@ func (p *PostgresRepository) SettleStreamAccounting(ctx context.Context, session
 // TouchStreamAccountingSession refreshes the heartbeat of an active stream accounting session.
 func (p *PostgresRepository) TouchStreamAccountingSession(ctx context.Context, requestID string, now time.Time) error {
 	if p.pool == nil {
-		return p.mem.TouchStreamAccountingSession(ctx, requestID, now)
+		return errPostgresPoolUninitialized
 	}
 	_, err := p.pool.Exec(ctx, `UPDATE stream_accounting_sessions SET updated_at=$2 WHERE request_id=$1 AND status='request_started'`, requestID, now.UTC())
 	if err != nil {
@@ -269,7 +269,7 @@ func (p *PostgresRepository) TouchStreamAccountingSession(ctx context.Context, r
 // GetStreamAccounting loads a persisted stream accounting session by request ID.
 func (p *PostgresRepository) GetStreamAccounting(ctx context.Context, requestID string) (*domain.StreamAccountingSession, error) {
 	if p.pool == nil {
-		return p.mem.GetStreamAccounting(ctx, requestID)
+		return nil, errPostgresPoolUninitialized
 	}
 	session, err := scanStreamAccountingSession(p.pool.QueryRow(ctx, `SELECT `+streamAccountingSelectCols+` FROM stream_accounting_sessions WHERE request_id=$1`, strings.TrimSpace(requestID)))
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -282,7 +282,7 @@ func (p *PostgresRepository) GetStreamAccounting(ctx context.Context, requestID 
 // under FOR UPDATE SKIP LOCKED while keeping status='request_started' until spend recovery persists.
 func (p *PostgresRepository) ClaimStaleStreamAccountingSessions(ctx context.Context, olderThan time.Time, limit int) ([]*domain.StreamAccountingSession, error) {
 	if p.pool == nil {
-		return p.mem.ClaimStaleStreamAccountingSessions(ctx, olderThan, limit)
+		return nil, errPostgresPoolUninitialized
 	}
 	if limit <= 0 {
 		limit = 100
@@ -327,7 +327,7 @@ func (p *PostgresRepository) ClaimStaleStreamAccountingSessions(ctx context.Cont
 // RecoverAbandonedStreamAccounting claims stale request_started sessions and marks them abandoned.
 func (p *PostgresRepository) RecoverAbandonedStreamAccounting(ctx context.Context, olderThan time.Time, limit int) ([]*domain.StreamAccountingSession, error) {
 	if p.pool == nil {
-		return p.mem.RecoverAbandonedStreamAccounting(ctx, olderThan, limit)
+		return nil, errPostgresPoolUninitialized
 	}
 	if limit <= 0 {
 		limit = 100
@@ -375,7 +375,7 @@ func (p *PostgresRepository) RecoverAbandonedStreamAccounting(ctx context.Contex
 // PruneTerminalStreamAccountingSessionsBefore deletes settled, adjusted, or abandoned sessions older than before.
 func (p *PostgresRepository) PruneTerminalStreamAccountingSessionsBefore(ctx context.Context, before time.Time) (int64, error) {
 	if p.pool == nil {
-		return p.mem.PruneTerminalStreamAccountingSessionsBefore(ctx, before)
+		return 0, errPostgresPoolUninitialized
 	}
 	tag, err := p.pool.Exec(ctx, `
 		DELETE FROM stream_accounting_sessions

@@ -49,9 +49,9 @@ func TestAuthResolver_FailClosedDoesNotLeakSecretsInAuthorizationHeader(t *testi
 			EncryptedAuthSecret: tc.cipher,
 			EncryptedAuthDEK:    tc.dek,
 		}
-		strat, _ := resolver.ResolveStrategy(context.Background(), srv, nil, nil)
+		strategy, _ := resolver.ResolveStrategy(context.Background(), srv, nil, nil)
 		req := httptest.NewRequest(http.MethodPost, "https://mcp.example.com", nil)
-		err := strat.Apply(context.Background(), req, &upstream.UpstreamAuthContext{})
+		err := strategy.Apply(context.Background(), req, &upstream.AuthContext{})
 		if err == nil {
 			t.Fatalf("auth_type=%s: expected strategy Apply to fail closed, but it succeeded", tc.authType)
 		}
@@ -61,9 +61,9 @@ func TestAuthResolver_FailClosedDoesNotLeakSecretsInAuthorizationHeader(t *testi
 	}
 }
 
-func TestMCPJWTSigner_ValidateAudienceRejectsPrefixConfusion(t *testing.T) {
-	signer := &MCPJWTSigner{
-		cfg: MCPJWTSignerConfig{
+func TestJWTSigner_ValidateAudienceRejectsPrefixConfusion(t *testing.T) {
+	signer := &JWTSigner{
+		cfg: JWTSignerConfig{
 			TrustedAudiences: []string{"https://mcp.example.com"},
 		},
 	}
@@ -80,8 +80,8 @@ func TestMCPJWTSigner_ValidateAudienceRejectsPrefixConfusion(t *testing.T) {
 		t.Fatalf("expected case-insensitive scheme/host match to succeed: %v", err)
 	}
 
-	scopedSigner := &MCPJWTSigner{
-		cfg: MCPJWTSignerConfig{
+	scopedSigner := &JWTSigner{
+		cfg: JWTSignerConfig{
 			TrustedAudiences: []string{"https://mcp.example.com/api"},
 		},
 	}
@@ -135,9 +135,9 @@ func TestAuthResolver_FailClosedOnVaultDecryptErrorsAndMissingOAuth2Endpoint(t *
 		EncryptedToken: badByokCipher,
 		EncryptedDEK:   badByokDEK,
 	}
-	strat, _ := resolver.ResolveStrategy(context.Background(), srvWithShared, badCred, nil)
+	strategy, _ := resolver.ResolveStrategy(context.Background(), srvWithShared, badCred, nil)
 	req := httptest.NewRequest(http.MethodPost, "https://mcp.example.com", nil)
-	if err := strat.Apply(context.Background(), req, &upstream.UpstreamAuthContext{}); err == nil {
+	if err := strategy.Apply(context.Background(), req, &upstream.AuthContext{}); err == nil {
 		t.Fatalf("expected BYOK decrypt failure to fail closed, not fall back to shared server auth")
 	}
 	if got := req.Header.Get("Authorization"); got != "" {
@@ -157,7 +157,7 @@ func TestAuthResolver_FailClosedOnVaultDecryptErrorsAndMissingOAuth2Endpoint(t *
 		}
 		st, _ := resolver.ResolveStrategy(context.Background(), srv, nil, nil)
 		r := httptest.NewRequest(http.MethodPost, "https://mcp.example.com", nil)
-		if err := st.Apply(context.Background(), r, &upstream.UpstreamAuthContext{}); err == nil {
+		if err := st.Apply(context.Background(), r, &upstream.AuthContext{}); err == nil {
 			t.Fatalf("auth_type=%s: expected server secret decrypt error to fail closed", authType)
 		}
 	}
@@ -173,7 +173,7 @@ func TestAuthResolver_FailClosedOnVaultDecryptErrorsAndMissingOAuth2Endpoint(t *
 	}
 	stOAuth, _ := resolver.ResolveStrategy(context.Background(), srvNoOAuthEP, nil, nil)
 	rOAuth := httptest.NewRequest(http.MethodPost, "https://mcp.example.com", nil)
-	if err := stOAuth.Apply(context.Background(), rOAuth, &upstream.UpstreamAuthContext{}); err == nil {
+	if err := stOAuth.Apply(context.Background(), rOAuth, &upstream.AuthContext{}); err == nil {
 		t.Fatalf("expected oauth2 with empty endpoint to fail closed")
 	}
 
@@ -181,7 +181,7 @@ func TestAuthResolver_FailClosedOnVaultDecryptErrorsAndMissingOAuth2Endpoint(t *
 	nilVaultResolver := NewAuthResolver(nil, nil)
 	stNilVault, _ := nilVaultResolver.ResolveStrategy(context.Background(), srvWithShared, nil, nil)
 	rNil := httptest.NewRequest(http.MethodPost, "https://mcp.example.com", nil)
-	if err := stNilVault.Apply(context.Background(), rNil, &upstream.UpstreamAuthContext{}); err == nil {
+	if err := stNilVault.Apply(context.Background(), rNil, &upstream.AuthContext{}); err == nil {
 		t.Fatalf("expected nil vault with encrypted secret to fail closed")
 	}
 }

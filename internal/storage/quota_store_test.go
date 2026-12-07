@@ -149,8 +149,8 @@ func TestQuotaPolicyRepository_MemoryCRUDAndSpend(t *testing.T) {
 		t.Fatal("expected error for negative deltaMicros")
 	}
 
-	// Verify PostgresRepository with nil pool cleanly delegates to in-memory store.
-	pgNil := &PostgresRepository{mem: NewMemoryRepository()}
+	// Verify PostgresRepository with nil pool fails closed instead of falling back to memory.
+	pgNil := &PostgresRepository{}
 	var qRepo QuotaPolicyRepository = pgNil
 	pNil := &domain.QuotaPolicy{
 		OrgID:     "org-pg-nil",
@@ -159,14 +159,22 @@ func TestQuotaPolicyRepository_MemoryCRUDAndSpend(t *testing.T) {
 		RPMLimit:  30,
 		IsActive:  true,
 	}
-	if err := qRepo.UpsertQuotaPolicy(ctx, pNil); err != nil {
-		t.Fatalf("pgNil UpsertQuotaPolicy: %v", err)
+	nilChecks := []struct {
+		name string
+		err  error
+	}{
+		{"UpsertQuotaPolicy", qRepo.UpsertQuotaPolicy(ctx, pNil)},
+		{"GetQuotaPolicy", func() error { _, err := qRepo.GetQuotaPolicy(ctx, "qp-1"); return err }()},
+		{"ListQuotaPolicies", func() error {
+			_, err := qRepo.ListQuotaPolicies(ctx, QuotaPolicyFilter{OrgID: "org-pg-nil"})
+			return err
+		}()},
+		{"DeleteQuotaPolicy", qRepo.DeleteQuotaPolicy(ctx, "qp-1")},
+		{"IncrementQuotaPolicySpend", qRepo.IncrementQuotaPolicySpend(ctx, "qp-1", 500)},
 	}
-	if err := qRepo.IncrementQuotaPolicySpend(ctx, pNil.ID, 500); err != nil {
-		t.Fatalf("pgNil IncrementQuotaPolicySpend: %v", err)
-	}
-	gotNil, err := qRepo.GetQuotaPolicy(ctx, pNil.ID)
-	if err != nil || gotNil.SpentMicros != 500 {
-		t.Fatalf("pgNil GetQuotaPolicy = %+v (err=%v), want spent=500", gotNil, err)
+	for _, tc := range nilChecks {
+		if !errors.Is(tc.err, errPostgresPoolUninitialized) {
+			t.Errorf("pgNil %s = %v, want %v", tc.name, tc.err, errPostgresPoolUninitialized)
+		}
 	}
 }

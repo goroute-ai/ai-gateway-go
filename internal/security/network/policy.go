@@ -8,8 +8,6 @@ import (
 	"net/url"
 	"strings"
 	"time"
-
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 )
 
 // Sentinel errors returned by outbound network policy checks and transports.
@@ -43,7 +41,7 @@ func IsPreDispatchPolicyError(err error) bool {
 }
 
 var (
-	// Default blocked cloud metadata IPs
+	// Default blocked cloud metadata IPs.
 	metadataIPv4        = net.ParseIP("169.254.169.254")
 	metadataIPv6        = net.ParseIP("fd00:ec2::254")
 	ecsIPv4A            = net.ParseIP("169.254.170.2")
@@ -58,7 +56,7 @@ var (
 	sixToFourPrefix      = netip.MustParsePrefix("2002::/16")       // 6to4
 	teredoPrefix         = netip.MustParsePrefix("2001::/32")       // Teredo
 
-	// Standard private/local IP CIDR ranges
+	// Standard private/local IP CIDR ranges.
 	privateCIDRs []*net.IPNet
 )
 
@@ -114,8 +112,8 @@ type Policy struct {
 }
 
 // NewPolicy constructs an active network security policy from configuration.
-func NewPolicy(cfg config.OutboundSSRFConfig) (*Policy, error) {
-	proxyURL, err := config.ValidateEgressProxyURL(cfg.EgressProxyURL)
+func NewPolicy(cfg OutboundSSRFConfig) (*Policy, error) {
+	proxyURL, err := ValidateEgressProxyURL(cfg.EgressProxyURL)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrInvalidEgressProxy, err)
 	}
@@ -636,7 +634,7 @@ func (p *Policy) EgressProxyParsedURL() (*url.URL, error) {
 		u := *p.egressProxyURL
 		return &u, nil
 	}
-	u, err := config.ValidateEgressProxyURL(p.EgressProxyURL)
+	u, err := ValidateEgressProxyURL(p.EgressProxyURL)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrInvalidEgressProxy, err)
 	}

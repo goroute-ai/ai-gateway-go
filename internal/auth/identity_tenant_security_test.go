@@ -136,7 +136,7 @@ func TestTeamMembershipOverrideRequiresVerifiedMembership(t *testing.T) {
 	}))
 
 	svc := NewService(repo, nil, "admin", time.Minute, time.Minute)
-	resolver := NewAuthResolver(ResolverConfig{Service: svc, Repo: repo})
+	resolver := NewResolver(ResolverConfig{Service: svc, Repo: repo})
 
 	// User without primary team requesting unjoined team must be rejected with 403.
 	_, err := resolver.resolveMemberTeamIDOverride(ctx, "org_a", user, "team_victim")

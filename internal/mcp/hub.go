@@ -37,12 +37,12 @@ func WithLimiter(l *ratelimit.Limiter) HubOption {
 
 // Hub orchestrates multi-server MCP routing, tool aggregation, toolsets, and security enforcement.
 type Hub struct {
-	repo                 storage.Repository
+	repo                 HubStore
 	vault                *auth.Vault
 	rbac                 *auth.RBACEngine
 	dispatcher           *TransportDispatcher
 	authResolver         *AuthResolver
-	cache                *MCPCache
+	cache                *Cache
 	mrtr                 *MRTRManager
 	subs                 *SubscriptionManager
 	guardrails           *guardrails.Engine
@@ -61,7 +61,7 @@ type Hub struct {
 func (h *Hub) SetInstruments(inst *observability.Instruments) { h.instruments = inst }
 
 // SetCache attaches the response cache used for cacheable MCP tool calls and listings.
-func (h *Hub) SetCache(c *MCPCache) { h.cache = c }
+func (h *Hub) SetCache(c *Cache) { h.cache = c }
 
 // SetMRTR attaches the multi-region tool routing manager to the MCP Hub.
 func (h *Hub) SetMRTR(m *MRTRManager) { h.mrtr = m }
@@ -115,7 +115,7 @@ func (h *Hub) SetProgressiveDiscovery(p *ProgressiveDiscoveryManager) {
 }
 
 // Cache returns the Hub's MCP tool metadata/result cache.
-func (h *Hub) Cache() *MCPCache { return h.cache }
+func (h *Hub) Cache() *Cache { return h.cache }
 
 // MRTR returns the Hub's multi-region tool routing manager.
 func (h *Hub) MRTR() *MRTRManager { return h.mrtr }
@@ -138,31 +138,89 @@ func (h *Hub) ProgressiveDiscovery() *ProgressiveDiscoveryManager { return h.pro
 // Dispatcher returns the underlying MCP TransportDispatcher.
 func (h *Hub) Dispatcher() *TransportDispatcher { return h.dispatcher }
 
+// HubDeps configures all dependencies and startup policy knobs for an MCP Hub.
+type HubDeps struct {
+	Store                HubStore
+	Vault                *auth.Vault
+	RBAC                 *auth.RBACEngine
+	Dispatcher           *TransportDispatcher
+	AuthResolver         *AuthResolver
+	Cache                *Cache
+	MRTR                 *MRTRManager
+	Subscriptions        *SubscriptionManager
+	Guardrails           *guardrails.Engine
+	GuardrailPipeline    *guardrails.Pipeline
+	Limiter              *ratelimit.Limiter
+	SpendRecorder        SpendRecorder
+	ProgressiveDiscovery *ProgressiveDiscoveryManager
+	CustomAuthorizer     auth.Authorizer
+	Instruments          *observability.Instruments
+	RuntimeSettings      *domain.MCPRuntimeSettings
+	ScopedResourcePolicy string
+	MaxBatchSize         int
+}
+
+// NewHubWithDeps constructs a new MCP Hub with all dependencies and startup
+// policy knobs wired immutably at construction time.
+func NewHubWithDeps(deps HubDeps) *Hub {
+	pdm := deps.ProgressiveDiscovery
+	if pdm == nil {
+		pdm = NewProgressiveDiscoveryManager(deps.Store, nil, HandleTTL)
+	}
+	if pdm.rbac == nil {
+		pdm.SetRBAC(deps.RBAC)
+	}
+	if deps.Dispatcher != nil && deps.Vault != nil {
+		deps.Dispatcher.SetVault(deps.Vault)
+	}
+	guardrailsEng := deps.Guardrails
+	if guardrailsEng == nil && deps.GuardrailPipeline != nil && deps.GuardrailPipeline.Engine() != nil {
+		guardrailsEng = deps.GuardrailPipeline.Engine()
+	}
+	h := &Hub{
+		repo:                 deps.Store,
+		vault:                deps.Vault,
+		rbac:                 deps.RBAC,
+		dispatcher:           deps.Dispatcher,
+		authResolver:         deps.AuthResolver,
+		cache:                deps.Cache,
+		mrtr:                 deps.MRTR,
+		subs:                 deps.Subscriptions,
+		guardrails:           guardrailsEng,
+		pipeline:             deps.GuardrailPipeline,
+		limiter:              deps.Limiter,
+		spendRecorder:        deps.SpendRecorder,
+		progressive:          pdm,
+		customAuthorizer:     deps.CustomAuthorizer,
+		instruments:          deps.Instruments,
+		scopedResourcePolicy: strings.ToLower(strings.TrimSpace(deps.ScopedResourcePolicy)),
+		maxBatchSize:         deps.MaxBatchSize,
+	}
+	initialSettings := domain.MCPRuntimeSettings{
+		ActiveProtocolVersion: spec.DefaultVersion,
+	}
+	if deps.RuntimeSettings != nil {
+		initialSettings = *deps.RuntimeSettings
+	}
+	h.SetRuntimeSettings(initialSettings)
+	return h
+}
+
 // NewHub constructs a new MCP Hub instance.
 func NewHub(
-	repo storage.Repository,
+	repo HubStore,
 	vault *auth.Vault,
 	rbac *auth.RBACEngine,
 	dispatcher *TransportDispatcher,
 	authResolver *AuthResolver,
 ) *Hub {
-	pdm := NewProgressiveDiscoveryManager(repo, nil, HandleTTL)
-	pdm.SetRBAC(rbac)
-	if dispatcher != nil && vault != nil {
-		dispatcher.SetVault(vault)
-	}
-	h := &Hub{
-		repo:         repo,
-		vault:        vault,
-		rbac:         rbac,
-		dispatcher:   dispatcher,
-		authResolver: authResolver,
-		progressive:  pdm,
-	}
-	h.SetRuntimeSettings(domain.MCPRuntimeSettings{
-		ActiveProtocolVersion: spec.DefaultVersion,
+	return NewHubWithDeps(HubDeps{
+		Store:        repo,
+		Vault:        vault,
+		RBAC:         rbac,
+		Dispatcher:   dispatcher,
+		AuthResolver: authResolver,
 	})
-	return h
 }
 
 // SetRuntimeSettings updates the active gateway-wide MCP API specification selected via Web UI.
@@ -619,12 +677,11 @@ func (h *Hub) resolveToolTarget(
 	orgID string,
 	input ToolCallInput,
 ) (*domain.MCPServer, *domain.MCPTool, string, error) {
-	var targetTool *domain.MCPTool
 	toolName := input.ToolName
 	serverSlug := strings.TrimSpace(input.ServerSlug)
 
 	if strings.HasPrefix(toolName, HandlePrefix) && h.progressive != nil {
-		rec, tool, err := h.progressive.ResolveHandleForIdentity(ctx, idCtx, toolName)
+		rec, _, err := h.progressive.ResolveHandleForIdentity(ctx, idCtx, toolName)
 		if err != nil {
 			return nil, nil, toolName, err
 		}
@@ -646,7 +703,6 @@ func (h *Hub) resolveToolTarget(
 		}
 		toolName = rec.ToolName
 		serverSlug = rec.ServerSlug
-		targetTool = tool
 	}
 
 	if serverSlug != "" {
@@ -664,7 +720,7 @@ func (h *Hub) resolveToolTarget(
 				return nil, nil, toolName, err
 			}
 		}
-		targetTool = nil
+		var targetTool *domain.MCPTool
 		tools, listErr := h.repo.ListMCPTools(ctx, server.ID)
 		if listErr != nil {
 			return nil, nil, toolName, fmt.Errorf("failed to list mcp tools for server %q: %w", server.Slug, listErr)
@@ -986,7 +1042,7 @@ func (h *Hub) resolveUpstreamAuth(
 	server *domain.MCPServer,
 	callerMeta map[string]string,
 	baseHeaders http.Header,
-) (http.Header, *upstream.UpstreamAuthContext, upstream.Strategy) {
+) (http.Header, *upstream.AuthContext, upstream.Strategy) {
 	reqHeaders := baseHeaders
 	if reqHeaders == nil {
 		reqHeaders = make(http.Header)
@@ -1006,7 +1062,7 @@ func (h *Hub) resolveUpstreamAuth(
 		}
 	}
 
-	authCtx := &upstream.UpstreamAuthContext{
+	authCtx := &upstream.AuthContext{
 		ServerID:          server.ID,
 		ServerSlug:        server.Slug,
 		TargetURL:         server.EndpointURL,
@@ -1016,21 +1072,21 @@ func (h *Hub) resolveUpstreamAuth(
 		CallingVirtualKey: vkID,
 		DelegatedToken:    extractDelegatedBearerFromHeaders(reqHeaders),
 	}
-	strat, extraHeaders := h.authResolver.ResolveStrategy(ctx, server, userCred, reqHeaders)
+	strategy, extraHeaders := h.authResolver.ResolveStrategy(ctx, server, userCred, reqHeaders)
 	authCtx.ExtraHeaders = extraHeaders
-	return reqHeaders, authCtx, strat
+	return reqHeaders, authCtx, strategy
 }
 
 // ResolveServerSyncAuth resolves server-scoped upstream auth credentials and decrypted
 // static headers for admin tool-discovery sync calls (non-user-delegated auth types).
-func (h *Hub) ResolveServerSyncAuth(ctx context.Context, server *domain.MCPServer) (*upstream.UpstreamAuthContext, upstream.Strategy) {
+func (h *Hub) ResolveServerSyncAuth(ctx context.Context, server *domain.MCPServer) (*upstream.AuthContext, upstream.Strategy) {
 	if h == nil || h.authResolver == nil || server == nil {
 		return nil, nil
 	}
 	authType := strings.ToLower(strings.TrimSpace(server.AuthType))
 	switch authType {
 	case "", "none", "static", "oauth2_client_credentials", domain.MCPAuthVaultJWT, "aws_sigv4":
-		authCtx := &upstream.UpstreamAuthContext{
+		authCtx := &upstream.AuthContext{
 			ServerID:     server.ID,
 			ServerSlug:   server.Slug,
 			TargetURL:    server.EndpointURL,
@@ -1044,7 +1100,7 @@ func (h *Hub) ResolveServerSyncAuth(ctx context.Context, server *domain.MCPServe
 		// pass decrypted static headers when present.
 		decryptedStatic, err := DecryptStaticHeaders(h.vault, server.OrgID, server.ID, server.StaticHeaders)
 		if err != nil {
-			return &upstream.UpstreamAuthContext{
+			return &upstream.AuthContext{
 				ServerID:     server.ID,
 				ServerSlug:   server.Slug,
 				TargetURL:    server.EndpointURL,
@@ -1054,7 +1110,7 @@ func (h *Hub) ResolveServerSyncAuth(ctx context.Context, server *domain.MCPServe
 		if len(decryptedStatic) == 0 {
 			return nil, nil
 		}
-		return &upstream.UpstreamAuthContext{
+		return &upstream.AuthContext{
 			ServerID:     server.ID,
 			ServerSlug:   server.Slug,
 			TargetURL:    server.EndpointURL,
@@ -1130,6 +1186,7 @@ func (h *Hub) DispatchHTTP(
 			JSONRPC: "2.0",
 			Error:   rpcErr,
 		}
+		//nolint:nilerr // MCP JSON-RPC returns parse/validation errors inside JSONRPCResponse.Error
 		return &HTTPDispatchResult{
 			HTTPStatus:     profile.HTTPStatusForResponse(false, resp),
 			SingleResponse: resp,
@@ -1224,6 +1281,7 @@ func (h *Hub) DispatchVirtualHub(
 	req := &http.Request{Header: reqHeaders}
 	msgs, _, rpcErr := profile.ParseAndValidateBody(req, reqBody, false)
 	if rpcErr != nil {
+		//nolint:nilerr // MCP JSON-RPC returns parse/validation errors inside JSONRPCResponse.Error
 		return &JSONRPCResponse{
 			JSONRPC: "2.0",
 			Error:   rpcErr,
@@ -1336,6 +1394,7 @@ func (h *Hub) DispatchScopedServer(
 	profile := h.ActiveProfile()
 	msgs, _, rpcErr := profile.ParseAndValidateBody(&http.Request{Header: reqHeaders}, reqBody, false)
 	if rpcErr != nil {
+		//nolint:nilerr // MCP JSON-RPC returns parse/validation errors inside JSONRPCResponse.Error
 		return &JSONRPCResponse{
 			JSONRPC: "2.0",
 			Error:   rpcErr,
@@ -1635,6 +1694,7 @@ func (h *Hub) DispatchToolset(
 	profile := h.ActiveProfile()
 	msgs, _, rpcErr := profile.ParseAndValidateBody(&http.Request{Header: reqHeaders}, reqBody, false)
 	if rpcErr != nil {
+		//nolint:nilerr // MCP JSON-RPC returns parse/validation errors inside JSONRPCResponse.Error
 		return &JSONRPCResponse{
 			JSONRPC: "2.0",
 			Error:   rpcErr,
@@ -1658,7 +1718,8 @@ func (h *Hub) dispatchToolsetRequest(
 	}
 
 	toolset, err := h.repo.GetMCPToolsetBySlug(ctx, orgID, toolsetSlug)
-	if err != nil || !toolset.IsActive {
+	if err != nil || toolset == nil || !toolset.IsActive {
+		//nolint:nilerr // MCP JSON-RPC returns missing or inactive toolset inside JSONRPCResponse.Error
 		return &JSONRPCResponse{
 			JSONRPC: "2.0",
 			ID:      jsonReq.ID,

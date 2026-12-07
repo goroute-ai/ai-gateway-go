@@ -18,13 +18,14 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 )
 
+// ErrStdioDisabled is returned when stdio subprocess execution is requested without sandboxing enabled.
 var (
 	ErrStdioDisabled = errors.New("mcp: stdio subprocess transport is disabled (OS-level sandboxing BL-02 required)")
 )
 
-// MCPTransport defines the round-trip interface for dispatching requests to upstream MCP servers.
-type MCPTransport interface {
-	RoundTrip(ctx context.Context, server *domain.MCPServer, authStrategy upstream.Strategy, authCtx *upstream.UpstreamAuthContext, reqBytes []byte, clientHeaders http.Header) (*JSONRPCResponse, http.Header, error)
+// Transport defines the round-trip interface for dispatching requests to upstream MCP servers.
+type Transport interface {
+	RoundTrip(ctx context.Context, server *domain.MCPServer, authStrategy upstream.Strategy, authCtx *upstream.AuthContext, reqBytes []byte, clientHeaders http.Header) (*JSONRPCResponse, http.Header, error)
 }
 
 // StreamableHTTP2026Transport implements MCP 2026-07-28 stateless Streamable HTTP transport.
@@ -39,11 +40,12 @@ func NewStreamableHTTP2026Transport(netPolicy *network.Policy) *StreamableHTTP20
 	}
 }
 
+// RoundTrip dispatches a stateless MCP 2026-07-28 Streamable HTTP request to server.
 func (t *StreamableHTTP2026Transport) RoundTrip(
 	ctx context.Context,
 	server *domain.MCPServer,
 	authStrategy upstream.Strategy,
-	authCtx *upstream.UpstreamAuthContext,
+	authCtx *upstream.AuthContext,
 	reqBytes []byte,
 	clientHeaders http.Header,
 ) (*JSONRPCResponse, http.Header, error) {
@@ -93,7 +95,7 @@ func (t *StreamableHTTP2026Transport) RoundTrip(
 	if err != nil {
 		return nil, nil, fmt.Errorf("upstream mcp request failed: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	jsonResp, rpcErr := parseMCPHTTPResponse(resp)
 	if rpcErr != nil {
@@ -217,7 +219,7 @@ func (d *TransportDispatcher) Dispatch(
 	ctx context.Context,
 	server *domain.MCPServer,
 	authStrategy upstream.Strategy,
-	authCtx *upstream.UpstreamAuthContext,
+	authCtx *upstream.AuthContext,
 	reqBytes []byte,
 	clientHeaders http.Header,
 ) (*JSONRPCResponse, http.Header, error) {

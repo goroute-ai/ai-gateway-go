@@ -7,7 +7,6 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/security/network"
 )
@@ -94,7 +93,7 @@ func TestOpenAIModeration(t *testing.T) {
 	defer srv.Close()
 
 	adp := NewAdapter(srv.Client())
-	pol, err := network.NewPolicy(config.OutboundSSRFConfig{
+	pol, err := network.NewPolicy(network.OutboundSSRFConfig{
 		AllowPrivateNetworks: true,
 		AllowInsecureHTTP:    true,
 	})
@@ -226,7 +225,7 @@ func TestOpenAIAdapter_ModerateUsesResolvedModel(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	pol, err := network.NewPolicy(config.OutboundSSRFConfig{AllowPrivateNetworks: true, AllowInsecureHTTP: true})
+	pol, err := network.NewPolicy(network.OutboundSSRFConfig{AllowPrivateNetworks: true, AllowInsecureHTTP: true})
 	if err != nil {
 		t.Fatalf("NewPolicy: %v", err)
 	}

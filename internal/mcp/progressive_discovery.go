@@ -17,12 +17,14 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
+// Sentinel errors returned when resolving opaque progressive-discovery tool handles.
 var (
 	ErrHandleNotFound  = errors.New("mcp: opaque tool handle not found or expired")
 	ErrStaleToolHandle = errors.New("mcp: stale tool handle (upstream schema changed)")
 	ErrInvalidHandle   = errors.New("mcp: invalid tool handle format")
 )
 
+// Opaque tool handle formatting, TTL, and Redis key constants.
 const (
 	HandlePrefix     = "tool_hdl_"
 	HandleTTL        = 1 * time.Hour
@@ -46,7 +48,7 @@ type ToolHandleRecord struct {
 // ProgressiveDiscoveryManager manages progressive tool discovery, opaque handle issuance,
 // schema verification, and meta-tool execution.
 type ProgressiveDiscoveryManager struct {
-	repo        storage.Repository
+	repo        ProgressiveDiscoveryStore
 	redisFabric *storage.RedisFabric
 	rbac        *auth.RBACEngine
 	ttl         time.Duration
@@ -61,7 +63,7 @@ func (m *ProgressiveDiscoveryManager) SetRBAC(rbac *auth.RBACEngine) {
 }
 
 // NewProgressiveDiscoveryManager creates a new ProgressiveDiscoveryManager.
-func NewProgressiveDiscoveryManager(repo storage.Repository, redisFabric *storage.RedisFabric, ttl time.Duration) *ProgressiveDiscoveryManager {
+func NewProgressiveDiscoveryManager(repo ProgressiveDiscoveryStore, redisFabric *storage.RedisFabric, ttl time.Duration) *ProgressiveDiscoveryManager {
 	if ttl <= 0 {
 		ttl = HandleTTL
 	}

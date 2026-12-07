@@ -379,7 +379,7 @@ func (a *Adapter) ChatCompletion(ctx context.Context, dep *domain.Deployment, re
 			Retryable:  true,
 		}
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	respBytes, err := adapter.ReadBoundedBody(resp.Body, adapter.DefaultMaxResponseBytes, domain.ProviderOllama)
 	if err != nil {
@@ -487,7 +487,7 @@ func (a *Adapter) StreamChatCompletion(ctx context.Context, dep *domain.Deployme
 			Retryable:  true,
 		}
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		errBody, readErr := adapter.ReadBoundedBody(resp.Body, adapter.DefaultMaxErrorBytes, domain.ProviderOllama)
@@ -504,6 +504,7 @@ func (a *Adapter) StreamChatCompletion(ctx context.Context, dep *domain.Deployme
 		}
 		var raw providers.OllamaStreamChunk
 		if err := json.Unmarshal([]byte(ev.Data), &raw); err != nil {
+			//nolint:nilerr // skip malformed SSE data frame without aborting the stream
 			return nil
 		}
 		chunk := domain.CanonicalStreamChunk{
@@ -619,7 +620,7 @@ func (a *Adapter) Embeddings(ctx context.Context, dep *domain.Deployment, req *d
 			Retryable:  true,
 		}
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	respBytes, err := adapter.ReadBoundedBody(resp.Body, adapter.DefaultMaxResponseBytes, domain.ProviderOllama)
 	if err != nil {
@@ -719,7 +720,7 @@ func (a *Adapter) TextCompletion(ctx context.Context, dep *domain.Deployment, re
 			Retryable:  true,
 		}
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	respBytes, err := adapter.ReadBoundedBody(resp.Body, adapter.DefaultMaxResponseBytes, domain.ProviderOllama)
 	if err != nil {
@@ -808,6 +809,7 @@ func (a *Adapter) StreamTextCompletion(ctx context.Context, dep *domain.Deployme
 	if err := applyOptionalAuthAndHeaders(httpReq, cred); err != nil {
 		return nil, err
 	}
+	//nolint:bodyclose // closed on error path below or by streaming goroutine
 	resp, err := a.client.Do(httpReq)
 	if err != nil {
 		return nil, &domain.GatewayError{
@@ -830,7 +832,7 @@ func (a *Adapter) StreamTextCompletion(ctx context.Context, dep *domain.Deployme
 
 	ch := make(chan domain.CanonicalStreamChunk, 16)
 	go func() {
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		defer close(ch)
 		var sawDone, sawFinish bool
 		readErr := sse.ReadEvents(resp.Body, func(ev sse.Event) error {
@@ -843,6 +845,7 @@ func (a *Adapter) StreamTextCompletion(ctx context.Context, dep *domain.Deployme
 			}
 			var raw providers.OllamaCompletionStreamChunk
 			if err := json.Unmarshal([]byte(ev.Data), &raw); err != nil {
+				//nolint:nilerr // skip malformed SSE data frame without aborting the stream
 				return nil
 			}
 			choices := make([]domain.CanonicalStreamChoice, 0, len(raw.Choices))
@@ -910,7 +913,7 @@ func (a *Adapter) ListModels(ctx context.Context, cred *domain.ProviderCredentia
 	if err != nil {
 		return nil, fmt.Errorf("ollama list tags: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode == http.StatusNotFound {
 		return a.listModelsV1(ctx, cred)
@@ -970,7 +973,7 @@ func (a *Adapter) listModelsV1(ctx context.Context, cred *domain.ProviderCredent
 	if err != nil {
 		return nil, fmt.Errorf("ollama list models: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	bodyBytes, err := adapter.ReadBoundedBody(resp.Body, adapter.DefaultMaxResponseBytes, domain.ProviderOllama)
 	if err != nil {

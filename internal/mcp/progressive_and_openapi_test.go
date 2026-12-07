@@ -3,6 +3,7 @@ package mcp_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -83,7 +84,7 @@ func TestProgressiveDiscovery_HandlesAndFreshness(t *testing.T) {
 
 	// 4. Invalid handle rejection
 	_, _, err = pdm.ResolveHandle(ctx, "invalid_handle_xyz")
-	if err != mcp.ErrInvalidHandle {
+	if !errors.Is(err, mcp.ErrInvalidHandle) {
 		t.Fatalf("expected ErrInvalidHandle, got: %v", err)
 	}
 }

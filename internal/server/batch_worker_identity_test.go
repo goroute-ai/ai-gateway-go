@@ -150,7 +150,7 @@ func TestBatchWorker_RemoteClaimHydratesVirtualKeyPolicy(t *testing.T) {
 	claimed1, err := repo.ClaimNextBatchJob(ctx, "replica-2", time.Minute, 4)
 	require.NoError(t, err)
 	require.NotNil(t, claimed1)
-	srv.batchPool.runJob(ctx, claimed1)
+	srv.batchesSvc.Pool().RunJob(ctx, claimed1)
 
 	final1, err := repo.GetBatch(ctx, org.ID, batch1.ID)
 	require.NoError(t, err)
@@ -178,7 +178,7 @@ func TestBatchWorker_RemoteClaimHydratesVirtualKeyPolicy(t *testing.T) {
 	claimed2, err := repo.ClaimNextBatchJob(ctx, "replica-2", time.Minute, 4)
 	require.NoError(t, err)
 	require.NotNil(t, claimed2)
-	srv.batchPool.runJob(ctx, claimed2)
+	srv.batchesSvc.Pool().RunJob(ctx, claimed2)
 
 	final2, err := repo.GetBatch(ctx, org.ID, batch2.ID)
 	require.NoError(t, err)

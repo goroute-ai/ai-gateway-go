@@ -173,14 +173,14 @@ func TestVerification_MidStreamCrashAndOutboxResilience(t *testing.T) {
 		before1, before2 := fetchReplicaObsMetrics(t, client)
 		beforeBP := before1.FinOpsOutboxBackpressure + before2.FinOpsOutboxBackpressure
 
-		// Always restore outbox_capacity_gauges to the true pending count.
+		// Always restore all 16 outbox_capacity_gauges shards to the true per-shard pending counts.
 		restoreGauge := func() {
-			psqlExec(t, `UPDATE outbox_capacity_gauges SET pending_count = (SELECT COUNT(*) FROM spend_event_outbox WHERE status IN ('pending','processing')) WHERE outbox_name = 'spend';`)
+			psqlExec(t, `WITH counts AS (SELECT gauge_shard AS shard_id, COUNT(*)::BIGINT AS cnt FROM spend_event_outbox WHERE status IN ('pending','processing') GROUP BY gauge_shard) INSERT INTO outbox_capacity_gauges (outbox_name, shard_id, pending_count, updated_at) SELECT 'spend', s.shard_id::SMALLINT, COALESCE(c.cnt, 0), NOW() FROM generate_series(0, 15) AS s(shard_id) LEFT JOIN counts c ON c.shard_id = s.shard_id ON CONFLICT (outbox_name, shard_id) DO UPDATE SET pending_count = EXCLUDED.pending_count, updated_at = NOW();`)
 		}
 		t.Cleanup(restoreGauge)
 
-		// Saturate durable spend outbox gauge at ChannelBufferSize (16384).
-		psqlExec(t, `UPDATE outbox_capacity_gauges SET pending_count = 16384 WHERE outbox_name = 'spend';`)
+		// Saturate durable spend outbox gauge at ChannelBufferSize (16384) across shards.
+		psqlExec(t, `UPDATE outbox_capacity_gauges SET pending_count = CASE WHEN shard_id = 0 THEN 16384 ELSE 0 END WHERE outbox_name = 'spend';`)
 
 		rBP, bBP := doReq(t, client, http.MethodPost, prodLBBase+"/v1/chat/completions", map[string]any{
 			"model": alias, "max_tokens": 32,
@@ -226,12 +226,12 @@ func TestVerification_MidStreamCrashAndOutboxResilience(t *testing.T) {
 
 		t.Cleanup(func() {
 			psqlExec(t, fmt.Sprintf("DELETE FROM spend_event_outbox WHERE id = '%s';", poisonID))
-			psqlExec(t, `UPDATE outbox_capacity_gauges SET pending_count = (SELECT COUNT(*) FROM spend_event_outbox WHERE status IN ('pending','processing')) WHERE outbox_name = 'spend';`)
+			psqlExec(t, `WITH counts AS (SELECT gauge_shard AS shard_id, COUNT(*)::BIGINT AS cnt FROM spend_event_outbox WHERE status IN ('pending','processing') GROUP BY gauge_shard) INSERT INTO outbox_capacity_gauges (outbox_name, shard_id, pending_count, updated_at) SELECT 'spend', s.shard_id::SMALLINT, COALESCE(c.cnt, 0), NOW() FROM generate_series(0, 15) AS s(shard_id) LEFT JOIN counts c ON c.shard_id = s.shard_id ON CONFLICT (outbox_name, shard_id) DO UPDATE SET pending_count = EXCLUDED.pending_count, updated_at = NOW();`)
 		})
 
-		// Inject a corrupt poison outbox payload alongside a healthy billable request.
+		// Inject a corrupt poison outbox payload (default gauge_shard = 0) alongside a healthy billable request.
 		psqlExec(t, fmt.Sprintf(`INSERT INTO spend_event_outbox (id, payload_json) VALUES ('%s', '"corrupt"');`, poisonID))
-		psqlExec(t, `UPDATE outbox_capacity_gauges SET pending_count = pending_count + 1 WHERE outbox_name = 'spend';`)
+		psqlExec(t, `UPDATE outbox_capacity_gauges SET pending_count = pending_count + 1 WHERE outbox_name = 'spend' AND shard_id = 0;`)
 
 		rGood, bGood := doReq(t, client, http.MethodPost, prodLBBase+"/v1/chat/completions", map[string]any{
 			"model": alias, "max_tokens": 32,

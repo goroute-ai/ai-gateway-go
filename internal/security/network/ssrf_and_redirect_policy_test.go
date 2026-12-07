@@ -7,7 +7,6 @@ import (
 	"net/url"
 	"testing"
 
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/security/network"
 )
 
@@ -17,7 +16,7 @@ func TestRoundTrip_ValidatesURLWithEgressProxy(t *testing.T) {
 	}))
 	defer proxySrv.Close()
 
-	pol, err := network.NewPolicy(config.OutboundSSRFConfig{
+	pol, err := network.NewPolicy(network.OutboundSSRFConfig{
 		AllowPrivateNetworks: false,
 		AllowInsecureHTTP:    false,
 		EgressProxyURL:       proxySrv.URL,
@@ -54,7 +53,7 @@ func TestCheckRedirect_StripsAPIKeyHeadersCrossOrigin(t *testing.T) {
 	}))
 	defer originSrv.Close()
 
-	pol, err := network.NewPolicy(config.OutboundSSRFConfig{
+	pol, err := network.NewPolicy(network.OutboundSSRFConfig{
 		AllowPrivateNetworks: true,
 		AllowInsecureHTTP:    true,
 		MaxRedirects:         3,
@@ -86,7 +85,7 @@ func TestCheckRedirect_StripsAPIKeyHeadersCrossOrigin(t *testing.T) {
 }
 
 func TestPolicyValidateURL_IPv6UnspecifiedNAT64AndTrailingDot(t *testing.T) {
-	p, err := network.NewPolicy(config.OutboundSSRFConfig{})
+	p, err := network.NewPolicy(network.OutboundSSRFConfig{})
 	if err != nil {
 		t.Fatalf("new policy: %v", err)
 	}
@@ -108,7 +107,7 @@ func TestPolicyValidateURL_IPv6UnspecifiedNAT64AndTrailingDot(t *testing.T) {
 }
 
 func TestPolicyValidateURL_LocalhostAndAzureMetadata(t *testing.T) {
-	strictPol, err := network.NewPolicy(config.OutboundSSRFConfig{})
+	strictPol, err := network.NewPolicy(network.OutboundSSRFConfig{})
 	if err != nil {
 		t.Fatalf("new strict policy: %v", err)
 	}
@@ -127,7 +126,7 @@ func TestPolicyValidateURL_LocalhostAndAzureMetadata(t *testing.T) {
 		}
 	}
 
-	privatePol, err := network.NewPolicy(config.OutboundSSRFConfig{
+	privatePol, err := network.NewPolicy(network.OutboundSSRFConfig{
 		AllowPrivateNetworks: true,
 		AllowInsecureHTTP:    true,
 	})
@@ -141,7 +140,7 @@ func TestPolicyValidateURL_LocalhostAndAzureMetadata(t *testing.T) {
 }
 
 func TestPolicyValidateIP_MulticastUnspecifiedAndNonGlobalUnicast(t *testing.T) {
-	strictPol, err := network.NewPolicy(config.OutboundSSRFConfig{})
+	strictPol, err := network.NewPolicy(network.OutboundSSRFConfig{})
 	if err != nil {
 		t.Fatalf("new strict policy: %v", err)
 	}
@@ -155,7 +154,7 @@ func TestPolicyValidateIP_MulticastUnspecifiedAndNonGlobalUnicast(t *testing.T) 
 		}
 	}
 
-	privatePol, err := network.NewPolicy(config.OutboundSSRFConfig{AllowPrivateNetworks: true})
+	privatePol, err := network.NewPolicy(network.OutboundSSRFConfig{AllowPrivateNetworks: true})
 	if err != nil {
 		t.Fatalf("new private policy: %v", err)
 	}
@@ -167,7 +166,7 @@ func TestPolicyValidateIP_MulticastUnspecifiedAndNonGlobalUnicast(t *testing.T) 
 }
 
 func TestWrapTransport_NilBaseAndCustomTransportPolicyEnforcement(t *testing.T) {
-	strictPol, err := network.NewPolicy(config.OutboundSSRFConfig{
+	strictPol, err := network.NewPolicy(network.OutboundSSRFConfig{
 		AllowPrivateNetworks: false,
 		AllowInsecureHTTP:    false,
 	})

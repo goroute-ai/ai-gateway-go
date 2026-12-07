@@ -3,11 +3,15 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"flag"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/goroute-ai/ai-gateway-go/internal/logger"
@@ -44,6 +48,7 @@ func main() {
 		{Name: "Gemini Official Spec", Path: filepath.Join(targetDir, "gemini.openapi.yaml")},
 		{Name: "MCP Protocol Spec", Path: filepath.Join(targetDir, "mcp.openapi.yaml")},
 		{Name: "A2A Protocol Spec", Path: filepath.Join(targetDir, "a2a.openapi.yaml")},
+		{Name: "SCIM v2 Provisioning Spec", Path: filepath.Join(targetDir, "scim.openapi.yaml")},
 	}
 
 	for _, s := range specs {
@@ -81,7 +86,7 @@ func main() {
 				logger.Error("specgen route coverage failed", slog.Any("error", err))
 				os.Exit(1)
 			}
-			logger.Info("Verified /v1, /admin/v1, and /auth route/spec parity")
+			logger.Info("Verified /v1, /v1/self, /v1/goroute/mcp, /admin/v1, /auth, /openai/v1, and /anthropic/v1 route/spec parity")
 		}
 		pathList := make([]string, 0, len(doc.Paths))
 		for k := range doc.Paths {
@@ -129,12 +134,85 @@ func main() {
 		}
 	}
 
-	// Verify A2A Protobuf generated code freshness
-	a2aPbPath := filepath.Join(*rootDir, "internal", "a2a", "pb", "a2a.pb.go")
-	if stat, err := os.Stat(a2aPbPath); err != nil || stat.Size() == 0 {
-		logger.Error("specgen error: A2A protobuf code missing or empty", slog.String("path", a2aPbPath))
+	// Verify A2A Protobuf generated code freshness against committed SHA-256 digests.
+	a2aPbBytes, err := verifyA2AProtoDigests(*rootDir)
+	if err != nil {
+		logger.Error("specgen error: A2A protobuf digest verification failed", slog.Any("error", err))
 		os.Exit(1)
-	} else {
-		logger.Info("Verified A2A v1.0 Protobuf (pb)", slog.Int64("bytes", stat.Size()))
 	}
+	logger.Info("Verified A2A v1.0 Protobuf (pb) SHA-256 digests", slog.Int64("bytes", a2aPbBytes))
+
+	// Verify Knowledge Graph invariants, ADRs, markdown links, and Go package DAG,
+	// and deterministically regenerate docs/graph.json and docs/graph.md.
+	graphStats, err := verifyAndGenerateDocsGraph(*rootDir, true)
+	if err != nil {
+		logger.Error("specgen error: docs knowledge graph verification failed", slog.Any("error", err))
+		os.Exit(1)
+	}
+	logger.Info(
+		"Verified Knowledge Graph and generated docs/graph.json and docs/graph.md",
+		slog.Int("hubs", graphStats.Hubs),
+		slog.Int("nodes", graphStats.Nodes),
+		slog.Int("rules", graphStats.Rules),
+		slog.Int("skills", graphStats.Skills),
+		slog.Int("go_packages", graphStats.GoPackages),
+		slog.Int("adrs", graphStats.ADRs),
+		slog.Int("link_files", graphStats.LinkFiles),
+	)
+}
+
+const (
+	a2aProtoRelPath  = "docs/specs/a2a/v1.0/a2a.proto"
+	a2aPbRelPath     = "internal/a2a/pb/a2a.pb.go"
+	a2aDigestRelPath = "docs/specs/a2a/v1.0/a2a.proto.sha256"
+)
+
+func verifyA2AProtoDigests(rootDir string) (int64, error) {
+	root, err := os.OpenRoot(rootDir)
+	if err != nil {
+		return 0, fmt.Errorf("open repository root %s: %w", rootDir, err)
+	}
+	defer func() { _ = root.Close() }()
+
+	raw, err := root.ReadFile(a2aDigestRelPath)
+	if err != nil {
+		return 0, fmt.Errorf("read A2A digest manifest %s: %w", a2aDigestRelPath, err)
+	}
+
+	expected := make(map[string]string, 2)
+	for line := range strings.SplitSeq(string(raw), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		fields := strings.Fields(trimmed)
+		if len(fields) != 2 {
+			return 0, fmt.Errorf("malformed digest entry in %s: %q", a2aDigestRelPath, trimmed)
+		}
+		expected[fields[1]] = strings.ToLower(fields[0])
+	}
+
+	var pbBytes int64
+	for _, relPath := range []string{a2aProtoRelPath, a2aPbRelPath} {
+		wantDigest, ok := expected[relPath]
+		if !ok || len(wantDigest) != 64 {
+			return 0, fmt.Errorf("missing or invalid SHA-256 digest for %s in %s", relPath, a2aDigestRelPath)
+		}
+		data, err := root.ReadFile(relPath)
+		if err != nil {
+			return 0, fmt.Errorf("read %s: %w", relPath, err)
+		}
+		if len(data) == 0 {
+			return 0, fmt.Errorf("%s is empty", relPath)
+		}
+		sum := sha256.Sum256(data)
+		gotDigest := hex.EncodeToString(sum[:])
+		if gotDigest != wantDigest {
+			return 0, fmt.Errorf("SHA-256 mismatch for %s (got %s, manifest has %s); regenerate protobuf and refresh %s", relPath, gotDigest, wantDigest, a2aDigestRelPath)
+		}
+		if relPath == a2aPbRelPath {
+			pbBytes = int64(len(data))
+		}
+	}
+	return pbBytes, nil
 }

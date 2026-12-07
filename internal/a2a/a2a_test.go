@@ -25,7 +25,7 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 )
 
-// 1. Strict ProtoJSON Unknown-Field Rejection Tests
+// 1. Strict ProtoJSON Unknown-Field Rejection Tests.
 func TestStrictProtoJSONRejection(t *testing.T) {
 	// Valid message payload
 	validJSON := []byte(`{
@@ -55,7 +55,7 @@ func TestStrictProtoJSONRejection(t *testing.T) {
 	assert.Contains(t, err.Error(), "unknown field")
 }
 
-// 2. RFC 8785 JCS Canonicalization and AgentCard JWS Signing & Verification Tests
+// 2. RFC 8785 JCS Canonicalization and AgentCard JWS Signing & Verification Tests.
 func TestAgentCardJCSSigningAndVerification(t *testing.T) {
 	// Generate upstream ECDSA key pair
 	upstreamPriv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -119,7 +119,7 @@ func TestAgentCardJCSSigningAndVerification(t *testing.T) {
 	assert.NoError(t, gwVerifier.VerifyAgentCard(gwSignedCard, gwJWS))
 }
 
-// 3. Task State Machine Transition Tests
+// 3. Task State Machine Transition Tests.
 func TestTaskStateMachineTransitions(t *testing.T) {
 	// Legal transitions
 	assert.NoError(t, ValidateStateTransition(pb.TaskState_TASK_STATE_SUBMITTED, pb.TaskState_TASK_STATE_WORKING))
@@ -148,7 +148,7 @@ func TestTaskStateMachineTransitions(t *testing.T) {
 	assert.Contains(t, err.Error(), "terminal state")
 }
 
-// 4. Task Visibility Isolation Tests
+// 4. Task Visibility Isolation Tests.
 func TestTaskVisibilityIsolationModes(t *testing.T) {
 	task := &domain.A2ATask{
 		ID:           "task_sec_001",
@@ -218,7 +218,7 @@ func TestTaskVisibilityIsolationModes(t *testing.T) {
 	assert.False(t, CheckTaskVisibility(&domain.A2ATask{ID: "t_empty"}, &domain.IdentityContext{}, domain.TaskVisibilityKeyStrict))
 }
 
-// 5. End-to-End RouterService Operations: Monotonic Event Sequencing, Kill-Switch, Cancel
+// 5. End-to-End RouterService Operations: Monotonic Event Sequencing, Kill-Switch, Cancel.
 func TestRouterServiceOperations(t *testing.T) {
 	ctx := context.Background()
 	repo := storage.NewMemoryRepository()
@@ -317,7 +317,7 @@ func TestRouterServiceOperations(t *testing.T) {
 	// 3. CancelTask on completed task -> Must fail with CodeTaskAlreadyCompleted
 	_, err = routerSvc.CancelTask(ctx, idCtx, "test-agent", task.ID)
 	require.Error(t, err)
-	var a2aErr *A2AError
+	var a2aErr *Error
 	require.ErrorAs(t, err, &a2aErr)
 	assert.Equal(t, CodeTaskAlreadyCompleted, a2aErr.Code)
 

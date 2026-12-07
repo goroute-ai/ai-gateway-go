@@ -2,31 +2,54 @@ package modelmgmt
 
 import (
 	"context"
+	"time"
 
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/openapi"
-	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 )
+
+// ServiceStore is the narrow storage contract required by Service.
+type ServiceStore interface {
+	GetGlobalModel(ctx context.Context, id string) (*domain.GlobalModel, error)
+	ListGlobalModels(ctx context.Context) ([]*domain.GlobalModel, error)
+	GetOrgProviderSubscriptions(ctx context.Context, orgID string) ([]*domain.OrgProviderSubscription, error)
+	GetOrgModelPolicies(ctx context.Context, orgID string) ([]*domain.OrgModelPolicy, error)
+	ListModelGroups(ctx context.Context, orgID string) ([]*domain.ModelGroup, error)
+	ListDeploymentsByGroup(ctx context.Context, groupID string) ([]*domain.Deployment, error)
+}
 
 // Service coordinates the 4-Layer Model Management architecture:
 // Layer 1: Global Model Catalogue
 // Layer 2: Organization Provider Subscriptions
 // Layer 3: Organization Model Availability Policies
-// Layer 4: Customer Model Groups & Deployments
+// Layer 4: Customer Model Groups & Deployments.
 type Service struct {
-	repo storage.Repository
+	repo ServiceStore
 	rbac *auth.RBACEngine
 }
 
 // NewService creates a model management Service backed by repo.
-func NewService(repo storage.Repository) *Service {
+func NewService(repo ServiceStore) *Service {
 	return &Service{repo: repo}
 }
 
 // NewServiceWithRBAC constructs a model management service backed by a shared cached RBACEngine.
-func NewServiceWithRBAC(repo storage.Repository, rbac *auth.RBACEngine) *Service {
+func NewServiceWithRBAC(repo ServiceStore, rbac *auth.RBACEngine) *Service {
 	return &Service{repo: repo, rbac: rbac}
+}
+
+// LookupGlobalModel resolves a GlobalModel by "<provider>/<model>" first and then by raw model ID.
+func (s *Service) LookupGlobalModel(ctx context.Context, provider domain.ProviderType, resolvedModel string) *domain.GlobalModel {
+	if s == nil || s.repo == nil {
+		return nil
+	}
+	gm, _ := s.repo.GetGlobalModel(ctx, string(provider)+"/"+resolvedModel)
+	if gm != nil {
+		return gm
+	}
+	gm, _ = s.repo.GetGlobalModel(ctx, resolvedModel)
+	return gm
 }
 
 // ListVisibleModelsForIdentity computes the exact tenant-isolated model list returned by `GET /v1/models`:
@@ -34,7 +57,7 @@ func NewServiceWithRBAC(repo storage.Repository, rbac *auth.RBACEngine) *Service
 // 1. Active Global Models (Layer 1)
 // 2. Organization Subscribed Providers (Layer 2)
 // 3. Organization Enabled Model Policies (Layer 3)
-// 4. Team & Virtual Key AllowedModels (Boundary 1 RBAC)
+// 4. Team & Virtual Key AllowedModels (Boundary 1 RBAC).
 func (s *Service) ListVisibleModelsForIdentity(ctx context.Context, idCtx *domain.IdentityContext) (*openapi.GatewayModelList, error) {
 	allGlobal, err := s.repo.ListGlobalModels(ctx)
 	if err != nil {
@@ -114,7 +137,7 @@ func (s *Service) ListVisibleModelsForIdentity(ctx context.Context, idCtx *domai
 		cards = append(cards, openapi.GatewayModelCard{
 			ID:                 gm.ModelName,
 			Object:             "model",
-			Created:            gm.DiscoveredAt.Unix(),
+			Created:            unixOrZero(gm.DiscoveredAt),
 			OwnedBy:            string(gm.Provider),
 			Provider:           string(gm.Provider),
 			MaxInputTokens:     gm.MaxInputTokens,
@@ -177,7 +200,7 @@ func (s *Service) ListVisibleModelsForIdentity(ctx context.Context, idCtx *domai
 				cards = append(cards, openapi.GatewayModelCard{
 					ID:       mg.Alias,
 					Object:   "model",
-					Created:  mg.CreatedAt.Unix(),
+					Created:  unixOrZero(mg.CreatedAt),
 					OwnedBy:  string(matchedProvider),
 					Provider: string(matchedProvider),
 				})
@@ -205,8 +228,8 @@ func (s *Service) isModelVisibleToIdentity(ctx context.Context, idCtx *domain.Id
 	var err error
 	if s.rbac != nil {
 		magEval, err = s.rbac.EvaluateModelAccessGroupsWithCache(ctx, idCtx, modelName, idCtx.AccessGroups)
-	} else if s.repo != nil {
-		magEval, err = auth.EvaluateModelAccessGroups(ctx, s.repo, idCtx, modelName, idCtx.AccessGroups)
+	} else if magRepo, ok := s.repo.(auth.ModelAccessGroupReader); ok && magRepo != nil {
+		magEval, err = auth.EvaluateModelAccessGroups(ctx, magRepo, idCtx, modelName, idCtx.AccessGroups)
 	}
 	if err != nil {
 		return false
@@ -225,6 +248,13 @@ func (s *Service) isModelVisibleToIdentity(ctx context.Context, idCtx *domain.Id
 		(!memberRestricted || magEval.GrantedForAny) &&
 		(!teamRestricted || magEval.GrantedForTeam) &&
 		magEval.GrantedForAny
+}
+
+func unixOrZero(t time.Time) int64 {
+	if t.IsZero() {
+		return 0
+	}
+	return t.Unix()
 }
 
 func allowsModel(allowlist []string, modelName, globalID string) bool {

@@ -344,10 +344,14 @@ func TestSCIMAndGuardrailHTTP500ErrorsScrubbed(t *testing.T) {
 		t.Fatalf("server.New: %v", err)
 	}
 	t.Cleanup(func() { _ = gw.Shutdown(context.Background()) })
+	if err := gw.Bootstrap(t.Context()); err != nil {
+		t.Fatalf("server.Bootstrap: %v", err)
+	}
 
 	// Inject failing repo after bootstrap so startup completes normally.
 	const leakedDetail = "pgx internal secret dsn://leak-detail-xyz"
 	gw.repo = &errGuardrailAndSCIMRepo{MemoryRepository: baseRepo, sentinel: leakedDetail}
+	gw.caps = storage.ResolveCapabilities(gw.repo)
 
 	ts := httptest.NewServer(gw.Handler())
 	defer ts.Close()

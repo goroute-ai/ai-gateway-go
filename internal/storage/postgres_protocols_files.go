@@ -22,7 +22,7 @@ func (p *PostgresRepository) CreateMCPServer(ctx context.Context, server *domain
 		server.ID = uuid.NewString()
 	}
 	if p.pool == nil {
-		return p.mem.CreateMCPServer(ctx, server)
+		return errPostgresPoolUninitialized
 	}
 	headersJSON, _ := json.Marshal(server.StaticHeaders)
 	allowedClientHeaders := server.AllowedClientHeaders
@@ -49,7 +49,7 @@ func (p *PostgresRepository) CreateMCPServer(ctx context.Context, server *domain
 
 func (p *PostgresRepository) UpdateMCPServer(ctx context.Context, server *domain.MCPServer) error {
 	if p.pool == nil {
-		return p.mem.UpdateMCPServer(ctx, server)
+		return errPostgresPoolUninitialized
 	}
 	headersJSON, _ := json.Marshal(server.StaticHeaders)
 	allowedClientHeaders := server.AllowedClientHeaders
@@ -78,7 +78,7 @@ func (p *PostgresRepository) UpdateMCPServer(ctx context.Context, server *domain
 
 func (p *PostgresRepository) GetMCPServer(ctx context.Context, id string) (*domain.MCPServer, error) {
 	if p.pool == nil {
-		return p.mem.GetMCPServer(ctx, id)
+		return nil, errPostgresPoolUninitialized
 	}
 	const q = `
 		SELECT id, org_id, name, slug, protocol_version, transport_type, endpoint_url,
@@ -107,7 +107,7 @@ func (p *PostgresRepository) GetMCPServerBySlug(ctx context.Context, orgID, slug
 		return nil, ErrOrgIDRequired
 	}
 	if p.pool == nil {
-		return p.mem.GetMCPServerBySlug(ctx, orgID, slug)
+		return nil, errPostgresPoolUninitialized
 	}
 	const q = `
 		SELECT id, org_id, name, slug, protocol_version, transport_type, endpoint_url,
@@ -136,7 +136,7 @@ func (p *PostgresRepository) ListMCPServers(ctx context.Context, orgID string) (
 		return nil, ErrOrgIDRequired
 	}
 	if p.pool == nil {
-		return p.mem.ListMCPServers(ctx, orgID)
+		return nil, errPostgresPoolUninitialized
 	}
 	const q = `
 		SELECT id, org_id, name, slug, protocol_version, transport_type, endpoint_url,
@@ -174,7 +174,7 @@ func (p *PostgresRepository) ListMCPServers(ctx context.Context, orgID string) (
 
 func (p *PostgresRepository) DeleteMCPServer(ctx context.Context, id string) error {
 	if p.pool == nil {
-		return p.mem.DeleteMCPServer(ctx, id)
+		return errPostgresPoolUninitialized
 	}
 	_, err := p.pool.Exec(ctx, `DELETE FROM mcp_servers WHERE id = $1`, id)
 	return err
@@ -182,7 +182,7 @@ func (p *PostgresRepository) DeleteMCPServer(ctx context.Context, id string) err
 
 func (p *PostgresRepository) UpsertMCPTools(ctx context.Context, serverID, orgID string, tools []*domain.MCPTool) error {
 	if p.pool == nil {
-		return p.mem.UpsertMCPTools(ctx, serverID, orgID, tools)
+		return errPostgresPoolUninitialized
 	}
 	if len(tools) == 0 {
 		return nil
@@ -212,15 +212,12 @@ func (p *PostgresRepository) UpsertMCPTools(ctx context.Context, serverID, orgID
 			return err
 		}
 	}
-	if err := br.Close(); err != nil {
-		return err
-	}
-	return nil
+	return br.Close()
 }
 
 func (p *PostgresRepository) ListMCPTools(ctx context.Context, serverID string) ([]*domain.MCPTool, error) {
 	if p.pool == nil {
-		return p.mem.ListMCPTools(ctx, serverID)
+		return nil, errPostgresPoolUninitialized
 	}
 	const q = `SELECT id, server_id, org_id, name, description, input_schema, tool_def_hash, cost_per_call_micros, is_active, created_at, updated_at FROM mcp_tools WHERE server_id = $1 AND is_active = TRUE ORDER BY name ASC LIMIT 1001`
 	rows, err := p.pool.Query(ctx, q, serverID)
@@ -248,7 +245,7 @@ func (p *PostgresRepository) ListMCPTools(ctx context.Context, serverID string) 
 
 func (p *PostgresRepository) GetMCPTool(ctx context.Context, id string) (*domain.MCPTool, error) {
 	if p.pool == nil {
-		return p.mem.GetMCPTool(ctx, id)
+		return nil, errPostgresPoolUninitialized
 	}
 	const q = `SELECT id, server_id, org_id, name, description, input_schema, tool_def_hash, cost_per_call_micros, is_active, created_at, updated_at FROM mcp_tools WHERE id = $1`
 	var t domain.MCPTool
@@ -343,7 +340,7 @@ func (p *PostgresRepository) GetMCPUserCredential(ctx context.Context, serverID,
 // GetMCPRuntimeSettings returns the active gateway-wide MCP protocol specification settings.
 func (p *PostgresRepository) GetMCPRuntimeSettings(ctx context.Context) (*domain.MCPRuntimeSettings, error) {
 	if p.pool == nil {
-		return p.mem.GetMCPRuntimeSettings(ctx)
+		return nil, errPostgresPoolUninitialized
 	}
 	const q = `
 		SELECT active_protocol_version, strict_schema_validation, updated_by, updated_at
@@ -367,7 +364,7 @@ func (p *PostgresRepository) UpdateMCPRuntimeSettings(ctx context.Context, setti
 		return fmt.Errorf("mcp runtime settings cannot be nil")
 	}
 	if p.pool == nil {
-		return p.mem.UpdateMCPRuntimeSettings(ctx, settings)
+		return errPostgresPoolUninitialized
 	}
 	const q = `
 		INSERT INTO mcp_runtime_settings (id, active_protocol_version, strict_schema_validation, updated_by, updated_at)
@@ -399,7 +396,7 @@ func (p *PostgresRepository) CreateA2AAgent(ctx context.Context, agent *domain.A
 		agent.ID = uuid.NewString()
 	}
 	if p.pool == nil {
-		return p.mem.CreateA2AAgent(ctx, agent)
+		return errPostgresPoolUninitialized
 	}
 	const q = `
 		INSERT INTO a2a_agents (
@@ -419,7 +416,7 @@ func (p *PostgresRepository) CreateA2AAgent(ctx context.Context, agent *domain.A
 
 func (p *PostgresRepository) UpdateA2AAgent(ctx context.Context, agent *domain.A2AAgent) error {
 	if p.pool == nil {
-		return p.mem.UpdateA2AAgent(ctx, agent)
+		return errPostgresPoolUninitialized
 	}
 	const q = `
 		UPDATE a2a_agents SET
@@ -440,7 +437,7 @@ func (p *PostgresRepository) UpdateA2AAgent(ctx context.Context, agent *domain.A
 
 func (p *PostgresRepository) GetA2AAgent(ctx context.Context, id string) (*domain.A2AAgent, error) {
 	if p.pool == nil {
-		return p.mem.GetA2AAgent(ctx, id)
+		return nil, errPostgresPoolUninitialized
 	}
 	const q = `
 		SELECT id, org_id, name, slug, endpoint_url, agent_card_url, agent_card_json,
@@ -465,7 +462,7 @@ func (p *PostgresRepository) GetA2AAgentBySlug(ctx context.Context, orgID, slug 
 		return nil, ErrOrgIDRequired
 	}
 	if p.pool == nil {
-		return p.mem.GetA2AAgentBySlug(ctx, orgID, slug)
+		return nil, errPostgresPoolUninitialized
 	}
 	const q = `
 		SELECT id, org_id, name, slug, endpoint_url, agent_card_url, agent_card_json,
@@ -490,7 +487,7 @@ func (p *PostgresRepository) ListA2AAgents(ctx context.Context, orgID string) ([
 		return nil, ErrOrgIDRequired
 	}
 	if p.pool == nil {
-		return p.mem.ListA2AAgents(ctx, orgID)
+		return nil, errPostgresPoolUninitialized
 	}
 	return p.listA2AAgents(ctx, "org_id = $1", orgID)
 }
@@ -498,7 +495,7 @@ func (p *PostgresRepository) ListA2AAgents(ctx context.Context, orgID string) ([
 // ListPublicA2AAgents returns agents eligible for public discovery.
 func (p *PostgresRepository) ListPublicA2AAgents(ctx context.Context) ([]*domain.A2AAgent, error) {
 	if p.pool == nil {
-		return p.mem.ListPublicA2AAgents(ctx)
+		return nil, errPostgresPoolUninitialized
 	}
 	return p.listA2AAgents(ctx, "is_public AND is_active")
 }
@@ -534,7 +531,7 @@ func (p *PostgresRepository) listA2AAgents(ctx context.Context, condition string
 
 func (p *PostgresRepository) SetA2AAgentKillSwitch(ctx context.Context, id string, killed bool) error {
 	if p.pool == nil {
-		return p.mem.SetA2AAgentKillSwitch(ctx, id, killed)
+		return errPostgresPoolUninitialized
 	}
 	_, err := p.pool.Exec(ctx, `UPDATE a2a_agents SET is_killed = $2, updated_at = NOW() WHERE id = $1`, id, killed)
 	return err
@@ -638,7 +635,7 @@ func (p *PostgresRepository) AppendA2ATaskEvent(ctx context.Context, taskID, eve
 	if err != nil {
 		return nil, fmt.Errorf("begin task event tx: %w", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 
 	// Atomic sequence increment with row lock on task:
 	var nextSeq int64

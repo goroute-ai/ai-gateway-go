@@ -1,6 +1,6 @@
 # Guardrails Test Module (`tests/guardrails`)
 
-An isolated, dependency-free Go test harness (`MemoryRepository` + `miniredis` + mock upstreams + mock HTTP webhook servers) for validating GoRoute AI Gateway guardrails without running PostgreSQL, Redis, or live upstream LLM providers.
+An isolated, dependency-free Go test harness (`MemoryRepository` + `miniredis` + mock upstreams + mock HTTP webhook servers) for validating GoRoute AI Gateway guardrails without running PostgreSQL, Redis, or live upstream LLM providers (see [Guardrails](../../docs/nodes/security/guardrails.md) and [Testing Tiers](../../docs/nodes/operations/testing-tiers.md)).
 
 ## Running Only Guardrails Tests
 

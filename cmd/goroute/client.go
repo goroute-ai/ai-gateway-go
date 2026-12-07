@@ -135,7 +135,7 @@ func runDeviceLogin(ctx context.Context, client *apiClient, provider string, ope
 		_, _ = fmt.Fprintf(out, "User Code: %s\n", started.UserCode)
 	}
 	if openBrowser && started.VerificationURL != "" {
-		_ = tryOpenBrowser(started.VerificationURL)
+		_ = tryOpenBrowser(ctx, started.VerificationURL)
 	}
 
 	interval := time.Duration(started.Interval) * time.Second
@@ -190,7 +190,7 @@ func runDeviceLogin(ctx context.Context, client *apiClient, provider string, ope
 	}
 }
 
-func tryOpenBrowser(targetURL string) error {
+func tryOpenBrowser(ctx context.Context, targetURL string) error {
 	parsed, err := url.Parse(strings.TrimSpace(targetURL))
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
 		return fmt.Errorf("refusing to open non-HTTP(S) URL in browser")
@@ -199,11 +199,11 @@ func tryOpenBrowser(targetURL string) error {
 	var cmd *exec.Cmd
 	switch runtime.GOOS {
 	case "darwin":
-		cmd = exec.Command("open", safeURL) // #nosec G204 -- safeURL is validated to http/https scheme
+		cmd = exec.CommandContext(ctx, "open", safeURL) // #nosec G204 -- safeURL is validated to http/https scheme
 	case "linux":
-		cmd = exec.Command("xdg-open", safeURL) // #nosec G204 -- safeURL is validated to http/https scheme
+		cmd = exec.CommandContext(ctx, "xdg-open", safeURL) // #nosec G204 -- safeURL is validated to http/https scheme
 	case "windows":
-		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", safeURL) // #nosec G204 -- safeURL is validated to http/https scheme
+		cmd = exec.CommandContext(ctx, "rundll32", "url.dll,FileProtocolHandler", safeURL) // #nosec G204 -- safeURL is validated to http/https scheme
 	default:
 		return nil
 	}

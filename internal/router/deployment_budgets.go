@@ -23,6 +23,7 @@ const (
 	monthlyBudgetTTLSeconds   = int64(35 * 24 * 3600)
 )
 
+//nolint:dupword // Lua nested block terminators
 var recordDeploymentBudgetScript = redis.NewScript(`
 local cost = tonumber(ARGV[1]) or 0
 local event_id = ARGV[#ARGV] or ""

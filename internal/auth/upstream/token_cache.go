@@ -419,7 +419,7 @@ func (c *DistributedTokenCache) lockKey(digest string) string {
 	return c.keyPrefix + "lock:" + digest
 }
 
-func tokenCacheKey(authCtx *UpstreamAuthContext, fields ...string) string {
+func tokenCacheKey(authCtx *AuthContext, fields ...string) string {
 	orgID, serverID := "", ""
 	if authCtx != nil {
 		orgID, serverID = authCtx.CallingOrgID, authCtx.ServerID

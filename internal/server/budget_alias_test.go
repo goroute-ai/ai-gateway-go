@@ -69,7 +69,7 @@ func TestTokenBudgetUpperBound_AliasResolutionAndZeroCostAttested(t *testing.T) 
 	_ = repo.CreateModelGroup(ctx, mgB)
 	_ = repo.CreateDeployment(ctx, &domain.Deployment{ID: "dep-ca", ModelGroupID: mgA.ID, GlobalModelID: "ollama/qwen2.5:0.5b", Status: domain.DeploymentStatusActive})
 
-	s := &GatewayServer{repo: repo, budgetStats: &budgetLookupStats{}}
+	s := &GatewayServer{serverInfra: serverInfra{repo: repo}, serverFinOpsObs: serverFinOpsObs{budgetStats: &budgetLookupStats{}}}
 
 	// 1. Canonical alias "qwen2.5:0.5b" with attested $0 pricing admits budget-neutrally (0 micros, not 503!)
 	boundCanon, err := s.tokenBudgetUpperBound(ctx, "org-1", "qwen2.5:0.5b", 100, 32)
@@ -90,12 +90,12 @@ func TestTokenBudgetUpperBound_AliasResolutionAndZeroCostAttested(t *testing.T) 
 	}
 
 	// 3. Second call hits alias cache without re-resolving
-	beforeHits := s.budgetStats.aliasCacheHits.Load()
+	beforeHits := s.budgetStats.AliasCacheHits.Load()
 	boundAlias2, err := s.tokenBudgetUpperBound(ctx, "org-1", "ollama-real-qwen", 100, 32)
 	if err != nil || boundAlias2 != 0 {
 		t.Fatalf("cached alias bound = (%d, %v), want (0, nil)", boundAlias2, err)
 	}
-	if s.budgetStats.aliasCacheHits.Load() <= beforeHits {
+	if s.budgetStats.AliasCacheHits.Load() <= beforeHits {
 		t.Fatal("expected second alias resolution to hit aliasBudgetCache")
 	}
 

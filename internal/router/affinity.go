@@ -346,7 +346,7 @@ func (s *AffinityStore) SelectOrPin(depID string, candidates []*domain.Deploymen
 
 // PinAsync synchronously stores the affinity mapping in the process-local LRU
 // and asynchronously persists it to Redis with a bounded timeout.
-func (s *AffinityStore) PinAsync(orgID, key, depID string, ttl time.Duration) {
+func (s *AffinityStore) PinAsync(_, key, depID string, ttl time.Duration) {
 	if s == nil || key == "" || depID == "" {
 		return
 	}

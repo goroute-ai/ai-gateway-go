@@ -7,7 +7,6 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/security/network"
 )
@@ -24,7 +23,7 @@ func TestAdapter_Moderate_ForwardsMultimodalParts(t *testing.T) {
 	defer ts.Close()
 
 	adp := NewAdapter(ts.Client())
-	pol, err := network.NewPolicy(config.OutboundSSRFConfig{AllowPrivateNetworks: true, AllowInsecureHTTP: true})
+	pol, err := network.NewPolicy(network.OutboundSSRFConfig{AllowPrivateNetworks: true, AllowInsecureHTTP: true})
 	if err != nil {
 		t.Fatalf("network.NewPolicy: %v", err)
 	}

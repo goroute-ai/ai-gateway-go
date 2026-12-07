@@ -6,9 +6,7 @@ import (
 	"log/slog"
 	"testing"
 
-	"github.com/goroute-ai/ai-gateway-go/internal/auth"
-	"github.com/goroute-ai/ai-gateway-go/internal/domain"
-	"github.com/goroute-ai/ai-gateway-go/internal/observability"
+	"github.com/goroute-ai/ai-gateway-go/internal/requestctx"
 )
 
 type discardOTLPHandler struct{}
@@ -21,7 +19,7 @@ func (d discardOTLPHandler) WithGroup(string) slog.Handler           { return d 
 func BenchmarkContextHandlerHandle_SuppressedDebugWithOTLP(b *testing.B) {
 	filtered := NewFilterHandler(discardOTLPHandler{}, slog.LevelInfo, 1.0)
 	l := NewWithOTLPHandler(Config{Level: "info", Format: "json", Output: io.Discard}, filtered)
-	ctx := observability.WithTraceContext(context.Background(), observability.TraceContext{
+	ctx := requestctx.WithTraceContext(context.Background(), requestctx.TraceContext{
 		TraceID: "0123456789abcdef0123456789abcdef",
 		SpanID:  "0123456789abcdef",
 	})
@@ -33,12 +31,12 @@ func BenchmarkContextHandlerHandle_SuppressedDebugWithOTLP(b *testing.B) {
 }
 
 func BenchmarkContextHandlerHandle_CleanInfoFullAndSampled(b *testing.B) {
-	ctx := observability.WithTraceContext(context.Background(), observability.TraceContext{
+	ctx := requestctx.WithTraceContext(context.Background(), requestctx.TraceContext{
 		TraceID: "0123456789abcdef0123456789abcdef",
 		SpanID:  "0123456789abcdef",
 	})
 	ctx = WithRequestID(ctx, "req_bench_1")
-	ctx = auth.WithIdentity(ctx, &domain.IdentityContext{
+	ctx = WithRequestIdentity(ctx, RequestIdentity{
 		OrgID:        "org_bench",
 		TeamID:       "team_bench",
 		VirtualKeyID: "vk_bench",

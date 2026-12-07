@@ -1,0 +1,169 @@
+version: "2"
+
+run:
+  concurrency: 4
+  timeout: 5m
+  tests: true
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
+
+linters:
+  default: none
+  enable:
+    - govet
+    - staticcheck
+    - unused
+    - errcheck
+    - errorlint
+    - noctx
+    - nilerr
+    - sqlclosecheck
+    - rowserrcheck
+    - bodyclose
+    - unconvert
+    - predeclared
+    - errname
+    - copyloopvar
+    - durationcheck
+    - reassign
+    - ineffassign
+    - bidichk
+    - asciicheck
+    - nolintlint
+    - depguard
+    - revive
+    - godot
+    - misspell
+    - dupword
+
+  exclusions:
+    generated: lax
+    paths:
+      - vendor$
+      - third_party$
+      - testutils$
+      - examples$
+      - internal/openapi/.*\.gen\.go$
+      - internal/a2a/pb/.*\.pb\.go$
+    rules:
+      - path: _test\.go
+        linters:
+          - noctx
+          - errcheck
+          - bodyclose
+      - path: tests/
+        linters:
+          - noctx
+          - errcheck
+          - bodyclose
+      # Keep revive doc-comment checks strict on exported APIs while allowing test helpers.
+      - path: _test\.go
+        linters:
+          - revive
+      - path: internal/storage/(memory|postgres).*\.go
+        linters:
+          - revive
+        text: "exported method .* should have comment"
+
+  settings:
+    depguard:
+      rules:
+        domain-leaf:
+          files:
+            - "**/internal/domain/*.go"
+            - "!**/*_test.go"
+          allow:
+            - $gostd
+          deny:
+            - pkg: "net/http"
+              desc: "internal/domain must stay transport-agnostic (use internal/httpx for HTTP writers)"
+        pure-leaves:
+          files:
+            - "**/internal/requestctx/*.go"
+            - "**/internal/redaction/*.go"
+            - "!**/*_test.go"
+          allow:
+            - $gostd
+        logger-boundaries:
+          files:
+            - "**/internal/logger/*.go"
+          deny:
+            - pkg: "github.com/goroute-ai/ai-gateway-go/internal/auth"
+              desc: "internal/logger must not import internal/auth"
+            - pkg: "github.com/goroute-ai/ai-gateway-go/internal/observability"
+              desc: "internal/logger must not import internal/observability (use internal/requestctx)"
+            - pkg: "github.com/goroute-ai/ai-gateway-go/internal/storage"
+              desc: "internal/logger must not import internal/storage"
+            - pkg: "github.com/goroute-ai/ai-gateway-go/internal/server"
+              desc: "internal/logger must not import internal/server"
+            - pkg: "github.com/goroute-ai/ai-gateway-go/internal/config"
+              desc: "internal/logger must not import internal/config"
+        validation-boundaries:
+          files:
+            - "**/internal/validation/*.go"
+          deny:
+            - pkg: "github.com/goroute-ai/ai-gateway-go/internal/auth"
+              desc: "internal/validation must not import internal/auth (use internal/domain.IsSmartAlias)"
+        config-inversions:
+          files:
+            - "**/internal/security/network/*.go"
+            - "**/internal/adapter/**/*.go"
+            - "**/internal/adapter/*.go"
+            - "**/internal/modelcatalog/*.go"
+            - "**/internal/storage/*.go"
+          deny:
+            - pkg: "github.com/goroute-ai/ai-gateway-go/internal/config"
+              desc: "lower-layer package must not import internal/config"
+        observability-boundaries:
+          files:
+            - "**/internal/observability/*.go"
+          deny:
+            - pkg: "github.com/go-chi/chi"
+              desc: "internal/observability must not import go-chi/chi (use WithRoutePatternFunc)"
+        config-boundaries:
+          files:
+            - "**/internal/config/*.go"
+          deny:
+            - pkg: "github.com/jackc/pgx"
+              desc: "internal/config must not import jackc/pgx directly (use internal/storage.ValidatePostgresDSN)"
+        server-boundaries:
+          files:
+            - "**/internal/server/*.go"
+          deny:
+            - pkg: "github.com/jackc/pgx"
+              desc: "internal/server must not import jackc/pgx directly (use internal/storage)"
+    errcheck:
+      check-type-assertions: false
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+    revive:
+      rules:
+        - name: exported
+        - name: var-naming
+        - name: context-as-argument
+        - name: error-return
+        - name: error-strings
+        - name: error-naming
+        - name: if-return
+        - name: increment-decrement
+        - name: range
+        - name: receiver-naming
+        - name: superfluous-else
+        - name: time-naming
+        - name: unexported-return
+        - name: unreachable-code
+        - name: unused-parameter
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  exclusions:
+    generated: lax
+    paths:
+      - third_party$
+      - internal/openapi/.*\.gen\.go$
+      - internal/a2a/pb/.*\.pb\.go$

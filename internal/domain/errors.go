@@ -1,10 +1,10 @@
 package domain
 
 import (
+	"cmp"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"net/http"
+	"strings"
 )
 
 // ErrorType follows the standard OpenAI error taxonomy for drop-in SDK compatibility.
@@ -35,54 +35,12 @@ type RateLimitHeaderMetadata struct {
 	ResetAt              string `json:"-"`
 }
 
-// WriteRateLimitHeaders writes standard X-RateLimit-* headers onto w when meta is non-nil.
-func WriteRateLimitHeaders(w http.ResponseWriter, meta *RateLimitHeaderMetadata) {
-	if w == nil || meta == nil {
-		return
-	}
-	h := w.Header()
-	if meta.LimitRequests > 0 {
-		h.Set("X-RateLimit-Limit-Requests", fmt.Sprintf("%d", meta.LimitRequests))
-		rem := meta.RemainingRequests
-		if rem < 0 {
-			rem = 0
-		}
-		h.Set("X-RateLimit-Remaining-Requests", fmt.Sprintf("%d", rem))
-		resetSec := meta.ResetRequestsSeconds
-		if resetSec < 0 {
-			resetSec = 0
-		}
-		h.Set("X-RateLimit-Reset-Requests", fmt.Sprintf("%ds", resetSec))
-	}
-	if meta.LimitTokens > 0 {
-		h.Set("X-RateLimit-Limit-Tokens", fmt.Sprintf("%d", meta.LimitTokens))
-		rem := meta.RemainingTokens
-		if rem < 0 {
-			rem = 0
-		}
-		h.Set("X-RateLimit-Remaining-Tokens", fmt.Sprintf("%d", rem))
-		resetSec := meta.ResetTokensSeconds
-		if resetSec < 0 {
-			resetSec = 0
-		}
-		h.Set("X-RateLimit-Reset-Tokens", fmt.Sprintf("%ds", resetSec))
-	}
-	if meta.Scope != "" {
-		h.Set("X-RateLimit-Scope", meta.Scope)
-	}
-	if meta.LimitType != "" {
-		h.Set("X-RateLimit-Type", meta.LimitType)
-	}
-	if meta.ResetAt != "" {
-		h.Set("X-RateLimit-Reset-At", meta.ResetAt)
-	}
-}
-
 // GatewayError is the unified error type propagated across all gateway layers.
 type GatewayError struct {
 	StatusCode            int                      `json:"-"`
 	Type                  ErrorType                `json:"type"`
 	Code                  string                   `json:"code"`
+	UpstreamCode          string                   `json:"-"`
 	Message               string                   `json:"message"`
 	Param                 string                   `json:"param,omitempty"`
 	Provider              ProviderType             `json:"provider,omitempty"`
@@ -118,107 +76,144 @@ type AnthropicErrorEnvelope struct {
 	Error *AnthropicErrorBody `json:"error"`
 }
 
-func normalizeGatewayError(err error) *GatewayError {
-	var gwErr *GatewayError
-	if !errors.As(err, &gwErr) || gwErr == nil {
-		msg := "internal server error"
-		if err != nil {
-			msg = err.Error()
+type upstreamErrorEnvelope struct {
+	Error     json.RawMessage `json:"error"`
+	Message   json.RawMessage `json:"message"`
+	Detail    json.RawMessage `json:"detail"`
+	Code      json.RawMessage `json:"code"`
+	RequestID json.RawMessage `json:"request_id"`
+}
+
+func extractJSONString(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(s)
+}
+
+func extractEnvelope(env upstreamErrorEnvelope) (message, upstreamCode string) {
+	reqID := extractJSONString(env.RequestID)
+
+	if len(env.Error) > 0 {
+		var nested struct {
+			Message   json.RawMessage `json:"message"`
+			Code      json.RawMessage `json:"code"`
+			Status    json.RawMessage `json:"status"`
+			Type      json.RawMessage `json:"type"`
+			RequestID json.RawMessage `json:"request_id"`
 		}
-		gwErr = &GatewayError{
-			StatusCode: http.StatusInternalServerError,
-			Type:       ErrorTypeServer,
-			Code:       "internal_server_error",
-			Message:    msg,
+		if err := json.Unmarshal(env.Error, &nested); err == nil {
+			message = extractJSONString(nested.Message)
+			upstreamCode = cmp.Or(
+				extractJSONString(nested.Code),
+				extractJSONString(nested.Status),
+				extractJSONString(nested.Type),
+			)
+			if reqID == "" {
+				reqID = extractJSONString(nested.RequestID)
+			}
 		}
 	}
-	if gwErr.StatusCode == 0 {
-		gwErr.StatusCode = http.StatusInternalServerError
+	if upstreamCode == "" {
+		upstreamCode = extractJSONString(env.Code)
 	}
-	return gwErr
+	if message == "" {
+		message = cmp.Or(
+			extractJSONString(env.Message),
+			extractJSONString(env.Detail),
+		)
+	}
+	if message != "" && reqID != "" {
+		message = fmt.Sprintf("%s (upstream request_id=%s)", message, reqID)
+	}
+	return message, upstreamCode
 }
 
-func mapAnthropicErrorType(gwErr *GatewayError) string {
-	if gwErr.StatusCode == 529 || gwErr.Code == "overloaded_error" {
-		return "overloaded_error"
+// extractUpstreamError unwraps common upstream provider JSON error payloads
+// (Anthropic, OpenAI/Groq/OpenRouter, Gemini object/array, and generic
+// message/detail objects) into a clean human-readable message and an optional
+// machine-readable upstream error code. Plain text, malformed JSON, and
+// unrecognized JSON payloads fall back to the trimmed raw body; blank input
+// returns "", "".
+func extractUpstreamError(body string) (message, upstreamCode string) {
+	trimmed := strings.TrimSpace(body)
+	if trimmed == "" {
+		return "", ""
 	}
-	switch gwErr.Type {
-	case ErrorTypeInvalidRequest, ErrorTypeAuthentication, ErrorTypePermission, ErrorTypeNotFound, ErrorTypeRateLimit:
-		return string(gwErr.Type)
-	case ErrorTypeBudgetExceeded:
-		return string(ErrorTypeRateLimit)
-	default:
-		return "api_error"
-	}
-}
 
-// WriteHTTPError serializes a GatewayError into an HTTP response with proper headers.
-func WriteHTTPError(w http.ResponseWriter, err error) {
-	gwErr := normalizeGatewayError(err)
-	if gwErr.RetryAfterSec > 0 {
-		w.Header().Set("Retry-After", fmt.Sprintf("%d", gwErr.RetryAfterSec))
+	switch trimmed[0] {
+	case '{':
+		var env upstreamErrorEnvelope
+		if err := json.Unmarshal([]byte(trimmed), &env); err == nil {
+			msg, code := extractEnvelope(env)
+			if msg != "" {
+				return msg, code
+			}
+			return trimmed, code
+		}
+	case '[':
+		var envs []upstreamErrorEnvelope
+		if err := json.Unmarshal([]byte(trimmed), &envs); err == nil {
+			var fallbackCode string
+			for _, env := range envs {
+				msg, code := extractEnvelope(env)
+				if msg != "" {
+					return msg, code
+				}
+				if fallbackCode == "" && code != "" {
+					fallbackCode = code
+				}
+			}
+			return trimmed, fallbackCode
+		}
 	}
-	WriteRateLimitHeaders(w, gwErr.RateLimitMeta)
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(gwErr.StatusCode)
-	_ = json.NewEncoder(w).Encode(OpenAIErrorEnvelope{Error: gwErr})
-}
 
-// WriteAnthropicHTTPError serializes a GatewayError into an Anthropic-compatible HTTP error envelope.
-func WriteAnthropicHTTPError(w http.ResponseWriter, err error) {
-	gwErr := normalizeGatewayError(err)
-	if gwErr.RetryAfterSec > 0 {
-		w.Header().Set("Retry-After", fmt.Sprintf("%d", gwErr.RetryAfterSec))
-	}
-	WriteRateLimitHeaders(w, gwErr.RateLimitMeta)
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(gwErr.StatusCode)
-	_ = json.NewEncoder(w).Encode(AnthropicErrorEnvelope{
-		Type: "error",
-		Error: &AnthropicErrorBody{
-			Type:    mapAnthropicErrorType(gwErr),
-			Message: gwErr.Message,
-		},
-	})
+	return trimmed, ""
 }
 
 // ClassifyUpstreamStatus determines whether an upstream HTTP status code is retryable within the same group or requires fallback.
 func ClassifyUpstreamStatus(provider ProviderType, statusCode int, body string, retryAfterSec int) *GatewayError {
+	message, upstreamCode := extractUpstreamError(body)
 	gwErr := &GatewayError{
 		StatusCode:    statusCode,
 		Provider:      provider,
-		Message:       body,
+		UpstreamCode:  upstreamCode,
+		Message:       message,
 		RetryAfterSec: retryAfterSec,
 	}
 
 	switch statusCode {
-	case http.StatusBadRequest, http.StatusUnprocessableEntity:
+	case 400, 422:
 		gwErr.Type = ErrorTypeInvalidRequest
 		gwErr.Code = "upstream_bad_request"
 		gwErr.Retryable = false
 		gwErr.DefinitelyNotAccepted = true
-	case http.StatusUnauthorized, http.StatusForbidden:
+	case 401, 403:
 		gwErr.Type = ErrorTypeAuthentication
 		gwErr.Code = "upstream_auth_error"
-		gwErr.StatusCode = http.StatusBadGateway // Do not leak 401 to client as if their virtual key failed
+		gwErr.StatusCode = 502 // Do not leak 401 to client as if their virtual key failed
 		gwErr.Retryable = false
 		gwErr.AuthFailure = true
 		gwErr.DefinitelyNotAccepted = true
-	case http.StatusNotFound:
+	case 404:
 		gwErr.Type = ErrorTypeNotFound
 		gwErr.Code = "upstream_model_not_found"
 		gwErr.Retryable = false
 		gwErr.DefinitelyNotAccepted = true
-	case http.StatusRequestTimeout, http.StatusTooManyRequests:
+	case 408, 429:
 		gwErr.Type = ErrorTypeRateLimit
 		gwErr.Code = "upstream_rate_limit"
 		gwErr.Retryable = true
-	case http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout, 529: // 529 = Anthropic Overloaded
+	case 500, 502, 503, 504, 529: // 529 = Anthropic Overloaded
 		gwErr.Type = ErrorTypeUpstream
 		gwErr.Code = "upstream_unavailable"
 		gwErr.Retryable = true
 		if statusCode == 529 {
-			gwErr.StatusCode = http.StatusServiceUnavailable
+			gwErr.StatusCode = 503
 		}
 	default:
 		gwErr.Type = ErrorTypeUpstream

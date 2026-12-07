@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/goroute-ai/ai-gateway-go/internal/auth/rotation"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/redaction"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
@@ -39,7 +40,7 @@ type cachedIdentity struct {
 	TeamEpoch    int64                  `json:"team_epoch,omitempty"`
 }
 
-func recordAuthAudit(ctx context.Context, repo storage.Repository, log *domain.AuditLog) {
+func recordAuthAudit(ctx context.Context, repo AuditStore, log *domain.AuditLog) {
 	if repo == nil || log == nil {
 		return
 	}
@@ -53,7 +54,7 @@ func recordAuthAudit(ctx context.Context, repo storage.Repository, log *domain.A
 
 // Service manages Boundary 1 authentication (Virtual API Keys, L1/L2 caching, and Admin authentication).
 type Service struct {
-	repo                        storage.Repository
+	repo                        ServiceStore
 	redis                       *storage.RedisFabric
 	masterAdminKey              string
 	masterEncryptionKey         string
@@ -65,7 +66,7 @@ type Service struct {
 	jitRequireMembership        atomic.Bool
 	jwtVerifier                 *JWTVerifier
 	sessionManager              *SessionManager
-	dataPlaneResolver           *AuthResolver
+	dataPlaneResolver           *Resolver
 	l1TTL                       time.Duration
 	l2TTL                       time.Duration
 	l1Cache                     sync.Map // keyHash -> l1CacheEntry
@@ -89,32 +90,106 @@ type Service struct {
 	l2EpochBumpPending          atomic.Bool
 	invalidationDeleteFailures  atomic.Uint64
 	invalidationReplayFailures  atomic.Uint64
+	nowMu                       sync.RWMutex
 	nowFn                       func() time.Time
 	invalidationHandlers        []func(storage.InvalidationEvent)
 }
 
-// NewService creates a virtual-key and identity authentication Service with L1/L2 caching.
-func NewService(repo storage.Repository, redisFabric *storage.RedisFabric, masterAdminKey string, l1TTL, l2TTL time.Duration) *Service {
+// ServiceDeps configures all dependencies and startup policy knobs for Service.
+type ServiceDeps struct {
+	Store                       ServiceStore
+	Redis                       *storage.RedisFabric
+	MasterAdminKey              string
+	MasterEncryptionKey         string
+	Vault                       *Vault
+	L1TTL                       time.Duration
+	L2TTL                       time.Duration
+	AllowMasterKeyDataPlane     bool
+	CustomAPIKeyHeader          string
+	RequireClientAppHeader      bool
+	AllowViewerControlPlaneRead bool
+	JITRequireMembership        *bool // nil defaults to true
+	JWTVerifier                 *JWTVerifier
+	SessionManager              *SessionManager
+	DataPlaneResolver           *Resolver
+	ReplicaID                   string
+	InvalidationPollInterval    time.Duration
+	InvalidationHandlers        []func(storage.InvalidationEvent)
+	NowFunc                     func() time.Time
+}
+
+// NewServiceWithDeps creates a virtual-key and identity authentication Service
+// with all dependencies and policy flags configured at construction time.
+func NewServiceWithDeps(deps ServiceDeps) *Service {
+	l1TTL := deps.L1TTL
 	if l1TTL <= 0 {
 		l1TTL = 15 * time.Second
 	}
+	l2TTL := deps.L2TTL
 	if l2TTL <= 0 {
 		l2TTL = 5 * time.Minute
 	}
+	masterEncKey := strings.TrimSpace(deps.MasterEncryptionKey)
+	vault := deps.Vault
+	if vault == nil && len(masterEncKey) >= 32 {
+		if v, err := NewVault(masterEncKey); err == nil {
+			vault = v
+		}
+	}
+	replicaID := strings.TrimSpace(deps.ReplicaID)
+	if replicaID == "" {
+		replicaID = defaultReplicaID()
+	}
+	pollInterval := deps.InvalidationPollInterval
+	if pollInterval <= 0 {
+		pollInterval = defaultInvalidationPollInterval
+	}
+	handlers := make([]func(storage.InvalidationEvent), 0, len(deps.InvalidationHandlers))
+	for _, fn := range deps.InvalidationHandlers {
+		if fn != nil {
+			handlers = append(handlers, fn)
+		}
+	}
 	svc := &Service{
-		repo:                     repo,
-		redis:                    redisFabric,
-		masterAdminKey:           masterAdminKey,
+		repo:                     deps.Store,
+		redis:                    deps.Redis,
+		masterAdminKey:           deps.MasterAdminKey,
+		masterEncryptionKey:      masterEncKey,
+		vault:                    vault,
+		allowMasterKeyDataPlane:  deps.AllowMasterKeyDataPlane,
+		customAPIKeyHeader:       strings.TrimSpace(deps.CustomAPIKeyHeader),
+		jwtVerifier:              deps.JWTVerifier,
+		sessionManager:           deps.SessionManager,
+		dataPlaneResolver:        deps.DataPlaneResolver,
 		l1TTL:                    l1TTL,
 		l2TTL:                    l2TTL,
 		negCache:                 newNegativeKeyCache(defaultNegativeCacheMaxEntries, defaultNegativeCacheTTL),
 		unknownKeyNegCache:       newNegativeKeyCache(defaultNegativeCacheMaxEntries, defaultNegativeCacheTTL),
-		replicaID:                defaultReplicaID(),
-		invalidationPollInterval: defaultInvalidationPollInterval,
+		replicaID:                replicaID,
+		invalidationPollInterval: pollInterval,
 		invalidationWakeup:       make(chan struct{}, 1),
+		nowFn:                    deps.NowFunc,
+		invalidationHandlers:     handlers,
 	}
-	svc.jitRequireMembership.Store(true)
+	svc.requireClientAppHeader.Store(deps.RequireClientAppHeader)
+	svc.allowViewerControlPlaneRead.Store(deps.AllowViewerControlPlaneRead)
+	jitRequire := true
+	if deps.JITRequireMembership != nil {
+		jitRequire = *deps.JITRequireMembership
+	}
+	svc.jitRequireMembership.Store(jitRequire)
 	return svc
+}
+
+// NewService creates a virtual-key and identity authentication Service with L1/L2 caching.
+func NewService(repo ServiceStore, redisFabric *storage.RedisFabric, masterAdminKey string, l1TTL, l2TTL time.Duration) *Service {
+	return NewServiceWithDeps(ServiceDeps{
+		Store:          repo,
+		Redis:          redisFabric,
+		MasterAdminKey: masterAdminKey,
+		L1TTL:          l1TTL,
+		L2TTL:          l2TTL,
+	})
 }
 
 // SetJITRequireMembership controls whether control-plane JWT JIT provisioning requires
@@ -127,14 +202,23 @@ func (s *Service) SetJITRequireMembership(require bool) {
 
 // SetNowFunc overrides the clock used by Service (intended for deterministic tests).
 func (s *Service) SetNowFunc(fn func() time.Time) {
-	if s != nil {
-		s.nowFn = fn
+	if s == nil {
+		return
 	}
+	s.nowMu.Lock()
+	s.nowFn = fn
+	s.nowMu.Unlock()
 }
 
 func (s *Service) now() time.Time {
-	if s != nil && s.nowFn != nil {
-		return s.nowFn().UTC()
+	if s == nil {
+		return time.Now().UTC()
+	}
+	s.nowMu.RLock()
+	fn := s.nowFn
+	s.nowMu.RUnlock()
+	if fn != nil {
+		return fn().UTC()
 	}
 	return time.Now().UTC()
 }
@@ -154,6 +238,32 @@ func (s *Service) SetVault(v *Vault) {
 	if s != nil {
 		s.vault = v
 	}
+}
+
+// HasVault reports whether an envelope encryption Vault is configured on Service.
+func (s *Service) HasVault() bool {
+	return s != nil && s.vault != nil
+}
+
+// Now returns the current UTC timestamp from Service's configured clock.
+func (s *Service) Now() time.Time {
+	return s.now()
+}
+
+// RotateVirtualKeyWithGrace generates a new virtual key with an optional dual-active grace window.
+func (s *Service) RotateVirtualKeyWithGrace(ctx context.Context, id string, gracePeriod time.Duration) (*domain.VirtualKey, error) {
+	return s.RotateVirtualKeyWithGraceAt(ctx, id, gracePeriod, s.now(), nil)
+}
+
+// RotateVirtualKeyWithGraceAt rotates virtual key id at timestamp now with optional pre-commit staged delivery.
+func (s *Service) RotateVirtualKeyWithGraceAt(
+	ctx context.Context,
+	id string,
+	gracePeriod time.Duration,
+	now time.Time,
+	deliver rotation.StagedDeliveryFunc,
+) (*domain.VirtualKey, error) {
+	return rotation.RotateVirtualKeyWithGraceAt(ctx, s.repo, s.vault, s.InvalidateKeyHash, id, gracePeriod, now, deliver)
 }
 
 // SetAllowMasterKeyDataPlane controls whether MasterAdminKey can synthesize a fallback identity on data-plane endpoints.
@@ -192,23 +302,23 @@ func (s *Service) SessionManager() *SessionManager {
 	return s.sessionManager
 }
 
-// SetDataPlaneResolver attaches a unified AuthResolver for DataPlaneMiddleware.
-func (s *Service) SetDataPlaneResolver(r *AuthResolver) {
+// SetDataPlaneResolver attaches a unified Resolver for DataPlaneMiddleware.
+func (s *Service) SetDataPlaneResolver(r *Resolver) {
 	if s != nil {
 		s.dataPlaneResolver = r
 	}
 }
 
-// DataPlaneResolver returns the configured Data Plane AuthResolver, if any.
-func (s *Service) DataPlaneResolver() *AuthResolver {
+// DataPlaneResolver returns the configured Data Plane Resolver, if any.
+func (s *Service) DataPlaneResolver() *Resolver {
 	if s == nil {
 		return nil
 	}
 	return s.dataPlaneResolver
 }
 
-// Repo returns the underlying storage.Repository.
-func (s *Service) Repo() storage.Repository {
+// Repo returns the underlying ServiceStore.
+func (s *Service) Repo() ServiceStore {
 	if s == nil {
 		return nil
 	}
@@ -872,26 +982,13 @@ func (s *Service) AuthenticateVirtualKey(ctx context.Context, rawToken string) (
 	}
 
 	keyHash := HashKey(rawToken)
-	now := s.now()
-
-	// 1. Check disconnect-safe negative cache for unknown nonexistent keys first, then L1 & revoked negative cache.
-	if s.unknownKeyNegCache.Contains(keyHash, now) {
-		return nil, invalidAPIKeyError()
+	if idCtx, hit, err := s.checkVirtualKeyFastCaches(keyHash, s.now()); hit {
+		return idCtx, err
 	}
-	if s.canUseL1Cache() {
-		if idCtx, err, hit := s.loadL1Identity(keyHash, now); hit {
-			return idCtx, err
-		}
-		if s.negCache.Contains(keyHash, now) {
-			return nil, invalidAPIKeyError()
-		}
-	}
-
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, ctxErr
 	}
 
-	// 2. Collapse concurrent L2/DB misses per keyHash via singleflight.
 	lookupCtx := context.WithoutCancel(ctx)
 	if _, hasDeadline := lookupCtx.Deadline(); !hasDeadline {
 		var cancel context.CancelFunc
@@ -900,209 +997,276 @@ func (s *Service) AuthenticateVirtualKey(ctx context.Context, rawToken string) (
 	}
 
 	val, err, _ := s.authFlight.Do(keyHash, func() (any, error) {
-		now := s.now()
-		if s.unknownKeyNegCache.Contains(keyHash, now) {
-			return nil, invalidAPIKeyError()
-		}
-		if s.canUseL1Cache() {
-			if idCtx, l1Err, hit := s.loadL1Identity(keyHash, now); hit {
-				if l1Err != nil {
-					return nil, l1Err
-				}
-				return idCtx, nil
-			}
-			if s.negCache.Contains(keyHash, now) {
-				return nil, invalidAPIKeyError()
-			}
-		}
-
-		if s.l2EpochBumpPending.Load() {
-			s.tryFlushPendingCacheEpochBump(lookupCtx)
-		}
-
-		// Check L2 Redis Cache (epoch-pinned and fail-closed on Redis errors or replay lag).
-		if idCtx, hit, l2Err := s.loadL2Identity(lookupCtx, keyHash, now); hit {
-			if l2Err != nil {
-				return nil, l2Err
-			}
-			return idCtx, nil
-		}
-
-		// Capture pre-read invalidation lease before hitting durable storage.
-		preSeq := s.invalidationSeq.Load()
-
-		var (
-			vk                 *domain.VirtualKey
-			idCtx              *domain.IdentityContext
-			deprecatedRevokeAt *time.Time
-			lookupErr          error
-		)
-		if bundleRepo, ok := s.repo.(storage.VirtualKeyBundleLookup); ok && bundleRepo != nil {
-			var bundle *storage.VirtualKeyAuthBundle
-			bundle, lookupErr = bundleRepo.GetVirtualKeyAuthBundleByHash(lookupCtx, keyHash, now)
-			if lookupErr == nil && bundle != nil && bundle.Key != nil {
-				vk = bundle.Key
-				if bundle.Deprecated && !bundle.DeprecatedKeyRevokeAt.IsZero() {
-					revUTC := bundle.DeprecatedKeyRevokeAt.UTC()
-					deprecatedRevokeAt = &revUTC
-				}
-				if vk.IsActive {
-					if vk.ExpiresAt != nil && !now.Before(*vk.ExpiresAt) {
-						return nil, expiredVirtualKeyError()
-					}
-					idCtx, lookupErr = s.identityFromAuthBundle(vk, bundle)
-					if lookupErr == nil && deprecatedRevokeAt != nil {
-						idCtx.DeprecatedKeyRevokeAt = deprecatedRevokeAt
-					}
-				}
-			}
-		} else {
-			vk, lookupErr = s.repo.GetVirtualKeyByHash(lookupCtx, keyHash)
-			if lookupErr != nil {
-				if rotRepo, ok := s.repo.(storage.KeyRotationRepository); ok && rotRepo != nil {
-					if depVK, revokeAt, depErr := rotRepo.GetActiveDeprecatedVirtualKey(lookupCtx, keyHash, now); depErr == nil && depVK != nil && now.Before(revokeAt) {
-						vk = depVK
-						lookupErr = nil
-						revUTC := revokeAt.UTC()
-						deprecatedRevokeAt = &revUTC
-					}
-				}
-			}
-			if lookupErr == nil && vk != nil && vk.IsActive {
-				if vk.ExpiresAt != nil && !now.Before(*vk.ExpiresAt) {
-					return nil, expiredVirtualKeyError()
-				}
-				idCtx, lookupErr = s.resolveVirtualKeyIdentity(lookupCtx, vk)
-				if lookupErr == nil && deprecatedRevokeAt != nil {
-					idCtx.DeprecatedKeyRevokeAt = deprecatedRevokeAt
-				}
-			}
-		}
-
-		if lookupErr != nil && idCtx == nil {
-			// Preserve explicit permission/availability GatewayErrors from bundle resolution (e.g. org inactive).
-			var gwErr *domain.GatewayError
-			if errors.As(lookupErr, &gwErr) {
-				return nil, gwErr
-			}
-			// Admin convenience: allow MasterAdminKey on /v1/* Data Plane only when explicitly enabled
-			if s.allowMasterKeyDataPlane && s.ValidateAdminKey(rawToken) {
-				if org := s.resolveDefaultActiveOrg(lookupCtx); org != nil {
-					masterCtx := &domain.IdentityContext{
-						VirtualKeyID:                "vk_master_admin",
-						KeyPrefix:                   "master-admin",
-						OrgID:                       org.ID,
-						Role:                        domain.RoleOrgAdmin,
-						KeyType:                     domain.KeyTypeDefault,
-						SCIMActive:                  true,
-						CanImpersonate:              true,
-						AllowedEndpoints:            []string{"*"},
-						KeyAllowedMCPServers:        []string{"*"},
-						KeyAllowedA2AAgents:         []string{"*"},
-						OrgRPMLimit:                 org.RPMLimit,
-						OrgTPMLimit:                 org.TPMLimit,
-						OrgMaxConcurrent:            org.MaxConcurrentRequests,
-						OrgBatchEnqueuedTokenLimit:  org.BatchEnqueuedTokenLimit,
-						OrgMaxBudgetMicros:          org.MaxBudgetMicros,
-						OrgSoftBudgetMicros:         org.SoftBudgetMicros,
-						OrgThrottleOnBudgetExceeded: org.ThrottleOnBudgetExceeded,
-						OrgBudgetFallbacks:          domain.CloneBudgetFallbacks(org.BudgetFallbacks),
-						OrgSpentMicros:              org.SpentMicros,
-					}
-					if s.invalidationSeq.Load() == preSeq && s.canUseL1Cache() {
-						s.l1Cache.Store(keyHash, l1CacheEntry{
-							identity:  masterCtx,
-							expiresAt: now.Add(s.l1TTL),
-						})
-					}
-					return masterCtx, nil
-				}
-			}
-			if !s.ValidateAdminKey(rawToken) &&
-				(errors.Is(lookupErr, storage.ErrNotFound) || strings.Contains(strings.ToLower(lookupErr.Error()), "not found")) &&
-				s.invalidationSeq.Load() == preSeq {
-				s.unknownKeyNegCache.Put(keyHash, now)
-				if s.canUseL1Cache() {
-					s.negCache.Put(keyHash, now)
-				}
-			}
-			return nil, invalidAPIKeyError()
-		}
-
-		if vk == nil || !vk.IsActive || idCtx == nil {
-			if s.invalidationSeq.Load() == preSeq && s.canUseL1Cache() {
-				s.negCache.Put(keyHash, now)
-			}
-			return nil, invalidAPIKeyError()
-		}
-
-		var keyExpiresAt *time.Time
-		if vk.ExpiresAt != nil {
-			expiresAt := vk.ExpiresAt.UTC()
-			keyExpiresAt = &expiresAt
-		}
-		l1ExpiresAt := now.Add(s.l1TTL)
-		l2TTL := s.l2TTL
-		if deprecatedRevokeAt != nil {
-			remaining := deprecatedRevokeAt.Sub(now)
-			if remaining <= 0 {
-				return nil, &domain.GatewayError{
-					StatusCode: http.StatusUnauthorized,
-					Type:       domain.ErrorTypeAuthentication,
-					Code:       "invalid_api_key",
-					Message:    "Invalid or revoked virtual API key",
-				}
-			}
-			if deprecatedRevokeAt.Before(l1ExpiresAt) {
-				l1ExpiresAt = *deprecatedRevokeAt
-			}
-			if remaining < l2TTL {
-				l2TTL = remaining
-			}
-		}
-
-		// Anti-stampede lease guard: skip cache write if an invalidation landed during the DB read.
-		s.storeAuthCaches(lookupCtx, keyHash, idCtx, keyExpiresAt, l1ExpiresAt, l2TTL, preSeq)
-
-		return idCtx, nil
+		return s.authenticateVirtualKeySingleflight(lookupCtx, rawToken, keyHash)
 	})
 	if err != nil {
 		return nil, err
 	}
 	idCtx, ok := val.(*domain.IdentityContext)
 	if !ok || idCtx == nil {
-		return nil, &domain.GatewayError{
-			StatusCode: http.StatusUnauthorized,
-			Type:       domain.ErrorTypeAuthentication,
-			Code:       "invalid_api_key",
-			Message:    "Invalid or revoked virtual API key",
-		}
+		return nil, invalidAPIKeyError()
 	}
 	return idCtx, nil
 }
 
-func (s *Service) loadL1Identity(keyHash string, now time.Time) (*domain.IdentityContext, error, bool) {
+func (s *Service) checkVirtualKeyFastCaches(keyHash string, now time.Time) (*domain.IdentityContext, bool, error) {
+	if s.unknownKeyNegCache.Contains(keyHash, now) {
+		return nil, true, invalidAPIKeyError()
+	}
+	if !s.canUseL1Cache() {
+		return nil, false, nil
+	}
+	if idCtx, hit, err := s.loadL1Identity(keyHash, now); hit {
+		return idCtx, true, err
+	}
+	if s.negCache.Contains(keyHash, now) {
+		return nil, true, invalidAPIKeyError()
+	}
+	return nil, false, nil
+}
+
+func (s *Service) authenticateVirtualKeySingleflight(lookupCtx context.Context, rawToken, keyHash string) (*domain.IdentityContext, error) {
+	now := s.now()
+	if idCtx, hit, err := s.checkVirtualKeyFastCaches(keyHash, now); hit {
+		return idCtx, err
+	}
+	if s.l2EpochBumpPending.Load() {
+		s.tryFlushPendingCacheEpochBump(lookupCtx)
+	}
+	if idCtx, hit, l2Err := s.loadL2Identity(lookupCtx, keyHash, now); hit {
+		return idCtx, l2Err
+	}
+
+	preSeq := s.invalidationSeq.Load()
+	vk, idCtx, deprecatedRevokeAt, lookupErr := s.loadVirtualKeyFromStorage(lookupCtx, keyHash, now)
+	if lookupErr != nil && idCtx == nil {
+		return s.handleVirtualKeyLookupError(lookupCtx, rawToken, keyHash, lookupErr, now, preSeq)
+	}
+	if vk == nil || !vk.IsActive || idCtx == nil {
+		if s.invalidationSeq.Load() == preSeq && s.canUseL1Cache() {
+			s.negCache.Put(keyHash, now)
+		}
+		return nil, invalidAPIKeyError()
+	}
+
+	keyExpiresAt, l1ExpiresAt, l2TTL, err := s.computeVirtualKeyCacheExpiry(vk, deprecatedRevokeAt, now)
+	if err != nil {
+		return nil, err
+	}
+	s.storeAuthCaches(lookupCtx, keyHash, idCtx, keyExpiresAt, l1ExpiresAt, l2TTL, preSeq)
+	return idCtx, nil
+}
+
+func (s *Service) loadVirtualKeyFromStorage(
+	lookupCtx context.Context,
+	keyHash string,
+	now time.Time,
+) (*domain.VirtualKey, *domain.IdentityContext, *time.Time, error) {
+	if bundleRepo, ok := s.repo.(storage.VirtualKeyBundleLookup); ok && bundleRepo != nil {
+		return s.loadVirtualKeyFromBundleRepo(lookupCtx, bundleRepo, keyHash, now)
+	}
+	return s.loadVirtualKeyFromLegacyRepo(lookupCtx, keyHash, now)
+}
+
+func (s *Service) loadVirtualKeyFromBundleRepo(
+	lookupCtx context.Context,
+	bundleRepo storage.VirtualKeyBundleLookup,
+	keyHash string,
+	now time.Time,
+) (*domain.VirtualKey, *domain.IdentityContext, *time.Time, error) {
+	bundle, err := bundleRepo.GetVirtualKeyAuthBundleByHash(lookupCtx, keyHash, now)
+	if err != nil || bundle == nil || bundle.Key == nil {
+		return nil, nil, nil, err
+	}
+	vk := bundle.Key
+	var deprecatedRevokeAt *time.Time
+	if bundle.Deprecated && !bundle.DeprecatedKeyRevokeAt.IsZero() {
+		revUTC := bundle.DeprecatedKeyRevokeAt.UTC()
+		deprecatedRevokeAt = &revUTC
+	}
+	if !vk.IsActive {
+		return vk, nil, deprecatedRevokeAt, nil
+	}
+	if vk.ExpiresAt != nil && !now.Before(*vk.ExpiresAt) {
+		return nil, nil, nil, expiredVirtualKeyError()
+	}
+	idCtx, err := s.identityFromAuthBundle(lookupCtx, vk, bundle)
+	if err == nil && deprecatedRevokeAt != nil {
+		idCtx.DeprecatedKeyRevokeAt = deprecatedRevokeAt
+	}
+	return vk, idCtx, deprecatedRevokeAt, err
+}
+
+func (s *Service) loadVirtualKeyFromLegacyRepo(
+	lookupCtx context.Context,
+	keyHash string,
+	now time.Time,
+) (*domain.VirtualKey, *domain.IdentityContext, *time.Time, error) {
+	vk, lookupErr := s.repo.GetVirtualKeyByHash(lookupCtx, keyHash)
+	var deprecatedRevokeAt *time.Time
+	if lookupErr != nil {
+		if rotRepo, ok := s.repo.(storage.KeyRotationRepository); ok && rotRepo != nil {
+			if depVK, revokeAt, depErr := rotRepo.GetActiveDeprecatedVirtualKey(lookupCtx, keyHash, now); depErr == nil && depVK != nil && now.Before(revokeAt) {
+				vk = depVK
+				lookupErr = nil
+				revUTC := revokeAt.UTC()
+				deprecatedRevokeAt = &revUTC
+			}
+		}
+	}
+	if lookupErr != nil || vk == nil || !vk.IsActive {
+		return vk, nil, deprecatedRevokeAt, lookupErr
+	}
+	if vk.ExpiresAt != nil && !now.Before(*vk.ExpiresAt) {
+		return nil, nil, nil, expiredVirtualKeyError()
+	}
+	idCtx, err := s.resolveVirtualKeyIdentity(lookupCtx, vk)
+	if err == nil && deprecatedRevokeAt != nil {
+		idCtx.DeprecatedKeyRevokeAt = deprecatedRevokeAt
+	}
+	return vk, idCtx, deprecatedRevokeAt, err
+}
+
+func (s *Service) handleVirtualKeyLookupError(
+	lookupCtx context.Context,
+	rawToken, keyHash string,
+	lookupErr error,
+	now time.Time,
+	preSeq uint64,
+) (*domain.IdentityContext, error) {
+	if gwErr, ok := errors.AsType[*domain.GatewayError](lookupErr); ok {
+		return nil, gwErr
+	}
+	if s.allowMasterKeyDataPlane && s.ValidateAdminKey(rawToken) {
+		if masterCtx := s.buildMasterAdminDataPlaneIdentity(lookupCtx, keyHash, now, preSeq); masterCtx != nil {
+			return masterCtx, nil
+		}
+	}
+	if !s.ValidateAdminKey(rawToken) &&
+		(errors.Is(lookupErr, storage.ErrNotFound) || strings.Contains(strings.ToLower(lookupErr.Error()), "not found")) &&
+		s.invalidationSeq.Load() == preSeq {
+		s.unknownKeyNegCache.Put(keyHash, now)
+		if s.canUseL1Cache() {
+			s.negCache.Put(keyHash, now)
+		}
+	}
+	return nil, invalidAPIKeyError()
+}
+
+func (s *Service) buildMasterAdminDataPlaneIdentity(lookupCtx context.Context, keyHash string, now time.Time, preSeq uint64) *domain.IdentityContext {
+	org := s.resolveDefaultActiveOrg(lookupCtx)
+	if org == nil {
+		return nil
+	}
+	masterCtx := &domain.IdentityContext{
+		VirtualKeyID:                "vk_master_admin",
+		KeyPrefix:                   "master-admin",
+		OrgID:                       org.ID,
+		Role:                        domain.RoleOrgAdmin,
+		KeyType:                     domain.KeyTypeDefault,
+		SCIMActive:                  true,
+		CanImpersonate:              true,
+		AllowedEndpoints:            []string{"*"},
+		KeyAllowedMCPServers:        []string{"*"},
+		KeyAllowedA2AAgents:         []string{"*"},
+		OrgRPMLimit:                 org.RPMLimit,
+		OrgTPMLimit:                 org.TPMLimit,
+		OrgMaxConcurrent:            org.MaxConcurrentRequests,
+		OrgBatchEnqueuedTokenLimit:  org.BatchEnqueuedTokenLimit,
+		OrgMaxBudgetMicros:          org.MaxBudgetMicros,
+		OrgSoftBudgetMicros:         org.SoftBudgetMicros,
+		OrgThrottleOnBudgetExceeded: org.ThrottleOnBudgetExceeded,
+		OrgBudgetFallbacks:          domain.CloneBudgetFallbacks(org.BudgetFallbacks),
+		OrgSpentMicros:              org.SpentMicros,
+	}
+	if s.invalidationSeq.Load() == preSeq && s.canUseL1Cache() {
+		s.l1Cache.Store(keyHash, l1CacheEntry{
+			identity:  masterCtx,
+			expiresAt: now.Add(s.l1TTL),
+		})
+	}
+	return masterCtx
+}
+
+func (s *Service) computeVirtualKeyCacheExpiry(
+	vk *domain.VirtualKey,
+	deprecatedRevokeAt *time.Time,
+	now time.Time,
+) (*time.Time, time.Time, time.Duration, error) {
+	var keyExpiresAt *time.Time
+	if vk.ExpiresAt != nil {
+		expiresAt := vk.ExpiresAt.UTC()
+		keyExpiresAt = &expiresAt
+	}
+	l1ExpiresAt := now.Add(s.l1TTL)
+	l2TTL := s.l2TTL
+	if deprecatedRevokeAt != nil {
+		remaining := deprecatedRevokeAt.Sub(now)
+		if remaining <= 0 {
+			return nil, time.Time{}, 0, invalidAPIKeyError()
+		}
+		if deprecatedRevokeAt.Before(l1ExpiresAt) {
+			l1ExpiresAt = *deprecatedRevokeAt
+		}
+		l2TTL = min(l2TTL, remaining)
+	}
+	return keyExpiresAt, l1ExpiresAt, l2TTL, nil
+}
+
+func (s *Service) loadL1Identity(keyHash string, now time.Time) (*domain.IdentityContext, bool, error) {
 	val, ok := s.l1Cache.Load(keyHash)
 	if !ok {
-		return nil, nil, false
+		return nil, false, nil
 	}
 	entry := val.(l1CacheEntry)
 	if !now.Before(entry.expiresAt) {
 		s.l1Cache.Delete(keyHash)
-		return nil, nil, false
+		return nil, false, nil
 	}
 	if isKeyExpired(entry.keyExpiresAt, now) {
 		s.l1Cache.Delete(keyHash)
-		return nil, expiredVirtualKeyError(), true
+		return nil, true, expiredVirtualKeyError()
 	}
 	if entry.identity != nil && entry.identity.DeprecatedKeyRevokeAt != nil && !now.Before(*entry.identity.DeprecatedKeyRevokeAt) {
 		s.l1Cache.Delete(keyHash)
-		return nil, nil, false
+		return nil, false, nil
 	}
-	return entry.identity, nil, true
+	return entry.identity, true, nil
 }
 
-func (s *Service) identityFromAuthBundle(vk *domain.VirtualKey, bundle *storage.VirtualKeyAuthBundle) (*domain.IdentityContext, error) {
+func (s *Service) resolveBundleTeam(ctx context.Context, bundleTeam *domain.Team, vkTeamID, effectiveTeamID string) (*domain.Team, error) {
+	if bundleTeam != nil || effectiveTeamID == vkTeamID {
+		return bundleTeam, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, &domain.GatewayError{
+			StatusCode: http.StatusServiceUnavailable,
+			Type:       domain.ErrorTypeServer,
+			Code:       "auth_context_canceled",
+			Message:    "Authentication canceled while loading team context",
+			Retryable:  true,
+		}
+	}
+	t, err := s.repo.GetTeam(ctx, effectiveTeamID)
+	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return nil, &domain.GatewayError{
+				StatusCode: http.StatusServiceUnavailable,
+				Type:       domain.ErrorTypeServer,
+				Code:       "auth_context_canceled",
+				Message:    "Authentication canceled while loading team context",
+				Retryable:  true,
+			}
+		}
+		return nil, nil
+	}
+	return t, nil
+}
+
+func (s *Service) identityFromAuthBundle(ctx context.Context, vk *domain.VirtualKey, bundle *storage.VirtualKeyAuthBundle) (*domain.IdentityContext, error) {
 	if bundle == nil || bundle.Org == nil || !bundle.Org.IsActive {
 		return nil, &domain.GatewayError{
 			StatusCode: http.StatusForbidden,
@@ -1171,164 +1335,184 @@ func (s *Service) identityFromAuthBundle(vk *domain.VirtualKey, bundle *storage.
 		OrgSpentMicros:               org.SpentMicros,
 	}
 
-	if vk.ProjectID != "" {
-		proj := bundle.Project
-		if proj == nil {
-			return nil, &domain.GatewayError{
-				StatusCode: http.StatusForbidden,
-				Type:       domain.ErrorTypePermission,
-				Code:       "project_not_found",
-				Message:    "Project associated with this virtual key was not found",
-			}
-		}
-		if proj.OrgID != vk.OrgID {
-			return nil, &domain.GatewayError{
-				StatusCode: http.StatusForbidden,
-				Type:       domain.ErrorTypePermission,
-				Code:       "project_org_mismatch",
-				Message:    "Project associated with this virtual key does not belong to its organization",
-			}
-		}
-		if vk.TeamID != "" && proj.TeamID != vk.TeamID {
-			return nil, &domain.GatewayError{
-				StatusCode: http.StatusForbidden,
-				Type:       domain.ErrorTypePermission,
-				Code:       "project_team_mismatch",
-				Message:    "Project associated with this virtual key does not belong to its team",
-			}
-		}
-		if !proj.IsActive {
-			return nil, &domain.GatewayError{
-				StatusCode: http.StatusForbidden,
-				Type:       domain.ErrorTypePermission,
-				Code:       "project_inactive",
-				Message:    "Project associated with this virtual key is inactive",
-			}
-		}
-		if idCtx.TeamID == "" {
-			idCtx.TeamID = proj.TeamID
-		}
-		idCtx.ProjectAllowedModels = slices.Clone(proj.AllowedModels)
-		idCtx.ProjectAllowedDeployments = slices.Clone(proj.AllowedDeployments)
-		idCtx.ProjectAllowedRoutingTags = slices.Clone(proj.AllowedRoutingTags)
-		idCtx.ProjectAllowedMCPServers = slices.Clone(proj.AllowedMCPServers)
-		idCtx.ProjectAllowedMCPTools = slices.Clone(proj.AllowedMCPTools)
-		idCtx.ProjectAllowedMCPToolsets = slices.Clone(proj.AllowedMCPToolsets)
-		idCtx.ProjectAllowedA2AAgents = slices.Clone(proj.AllowedA2AAgents)
-		idCtx.ProjectMaxBudgetMicros = proj.MaxBudgetMicros
-		idCtx.ProjectSpentMicros = proj.SpentMicros
-		idCtx.ProjectRPMLimit = proj.RPMLimit
-		idCtx.ProjectTPMLimit = proj.TPMLimit
-		idCtx.ProjectEnforceModelQuota = proj.EnforceProjectModelQuota
+	if err := applyProjectAuthBundle(idCtx, vk, bundle.Project); err != nil {
+		return nil, err
 	}
-
-	if idCtx.TeamID != "" {
-		team := bundle.Team
-		if team == nil && idCtx.TeamID != vk.TeamID {
-			if t, err := s.repo.GetTeam(context.Background(), idCtx.TeamID); err == nil {
-				team = t
-			}
-		}
-		if team == nil {
-			return nil, &domain.GatewayError{
-				StatusCode: http.StatusForbidden,
-				Type:       domain.ErrorTypePermission,
-				Code:       "team_not_found",
-				Message:    "Team associated with this virtual key was not found",
-			}
-		}
-		if team.OrgID != vk.OrgID {
-			return nil, &domain.GatewayError{
-				StatusCode: http.StatusForbidden,
-				Type:       domain.ErrorTypePermission,
-				Code:       "team_org_mismatch",
-				Message:    "Team associated with this virtual key does not belong to its organization",
-			}
-		}
-		if !team.IsActive {
-			return nil, &domain.GatewayError{
-				StatusCode: http.StatusForbidden,
-				Type:       domain.ErrorTypePermission,
-				Code:       "team_inactive",
-				Message:    "Team associated with this virtual key is inactive",
-			}
-		}
-		idCtx.TeamAllowedModels = team.AllowedModels
-		idCtx.TeamAllowedDeployments = slices.Clone(team.AllowedDeployments)
-		idCtx.TeamAllowedMCPServers = slices.Clone(team.AllowedMCPServers)
-		idCtx.TeamAllowedMCPTools = slices.Clone(team.AllowedMCPTools)
-		idCtx.TeamAllowedMCPToolsets = slices.Clone(team.AllowedMCPToolsets)
-		idCtx.TeamAllowedA2AAgents = slices.Clone(team.AllowedA2AAgents)
-		idCtx.TeamAllowedClientApps = slices.Clone(team.AllowedClientApps)
-		idCtx.TeamMinPriorityRank = team.MinPriorityRank
-		idCtx.TeamAllowedRoutingTags = slices.Clone(team.AllowedRoutingTags)
-		idCtx.TeamRPMLimit = team.RPMLimit
-		idCtx.TeamTPMLimit = team.TPMLimit
-		idCtx.TeamMCPRPMLimit = team.MCPRPMLimit
-		idCtx.TeamMaxConcurrent = team.MaxConcurrentRequests
-		idCtx.TeamBatchEnqueuedTokenLimit = team.BatchEnqueuedTokenLimit
-		idCtx.TeamMaxIterations = team.MaxIterations
-		idCtx.TeamMaxBudgetPerSessionMicros = team.MaxBudgetPerSessionMicros
-		idCtx.TeamMaxBudgetMicros = team.MaxBudgetMicros
-		idCtx.TeamTempBudgetIncreaseMicros = team.TempBudgetIncreaseMicros
-		idCtx.TeamTempBudgetExpiresAt = team.TempBudgetExpiresAt
-		idCtx.TeamSoftBudgetMicros = team.SoftBudgetMicros
-		idCtx.TeamThrottleOnBudgetExceeded = team.ThrottleOnBudgetExceeded
-		idCtx.TeamBudgetFallbacks = domain.CloneBudgetFallbacks(team.BudgetFallbacks)
-		idCtx.TeamSpentMicros = team.SpentMicros
+	if err := s.applyTeamAuthBundle(ctx, idCtx, vk, bundle.Team); err != nil {
+		return nil, err
 	}
-
-	if vk.UserID != "" {
-		user := bundle.User
-		if user == nil || user.OrgID != vk.OrgID {
-			return nil, &domain.GatewayError{
-				StatusCode: http.StatusForbidden,
-				Type:       domain.ErrorTypePermission,
-				Code:       "user_not_found",
-				Message:    "User associated with this virtual key was not found in organization",
-			}
-		}
-		if !user.IsActive {
-			return nil, &domain.GatewayError{
-				StatusCode: http.StatusForbidden,
-				Type:       domain.ErrorTypePermission,
-				Code:       "user_inactive",
-				Message:    "User associated with this virtual key is inactive",
-			}
-		}
-		if !user.SCIMActive {
-			return nil, &domain.GatewayError{
-				StatusCode: http.StatusForbidden,
-				Type:       domain.ErrorTypePermission,
-				Code:       "scim_deprovisioned",
-				Message:    "User associated with this virtual key has been deprovisioned via SCIM",
-			}
-		}
-		idCtx.SCIMActive = user.SCIMActive
-		idCtx.UserRPMLimit = user.RPMLimit
-		idCtx.UserTPMLimit = user.TPMLimit
-		idCtx.UserMaxConcurrent = user.MaxConcurrentRequests
-		idCtx.UserBatchEnqueuedTokenLimit = user.BatchEnqueuedTokenLimit
-		idCtx.UserMaxBudgetMicros = user.MaxBudgetMicros
-		idCtx.UserTempBudgetIncreaseMicros = user.TempBudgetIncreaseMicros
-		idCtx.UserTempBudgetExpiresAt = user.TempBudgetExpiresAt
-		idCtx.UserSoftBudgetMicros = user.SoftBudgetMicros
-		idCtx.UserThrottleOnBudgetExceeded = user.ThrottleOnBudgetExceeded
-		idCtx.UserBudgetFallbacks = domain.CloneBudgetFallbacks(user.BudgetFallbacks)
-		idCtx.UserSpentMicros = user.SpentMicros
-
-		if idCtx.TeamID != "" && bundle.TeamMembership != nil {
-			m := bundle.TeamMembership
-			if m.OrgID == vk.OrgID && m.TeamID == idCtx.TeamID {
-				idCtx.TeamMemberAllowedModels = slices.Clone(m.AllowedModels)
-				idCtx.TeamMemberMaxBudgetMicros = m.MaxBudgetMicros
-				idCtx.TeamMemberSpentMicros = m.SpentMicros
-				idCtx.TeamMemberRPMLimit = m.RPMLimit
-				idCtx.TeamMemberTPMLimit = m.TPMLimit
-			}
-		}
+	if err := applyUserAuthBundle(idCtx, vk, bundle.User, bundle.TeamMembership); err != nil {
+		return nil, err
 	}
 	return idCtx, nil
+}
+
+func applyProjectAuthBundle(idCtx *domain.IdentityContext, vk *domain.VirtualKey, proj *domain.Project) error {
+	if vk.ProjectID == "" {
+		return nil
+	}
+	if proj == nil {
+		return &domain.GatewayError{
+			StatusCode: http.StatusForbidden,
+			Type:       domain.ErrorTypePermission,
+			Code:       "project_not_found",
+			Message:    "Project associated with this virtual key was not found",
+		}
+	}
+	if proj.OrgID != vk.OrgID {
+		return &domain.GatewayError{
+			StatusCode: http.StatusForbidden,
+			Type:       domain.ErrorTypePermission,
+			Code:       "project_org_mismatch",
+			Message:    "Project associated with this virtual key does not belong to its organization",
+		}
+	}
+	if vk.TeamID != "" && proj.TeamID != vk.TeamID {
+		return &domain.GatewayError{
+			StatusCode: http.StatusForbidden,
+			Type:       domain.ErrorTypePermission,
+			Code:       "project_team_mismatch",
+			Message:    "Project associated with this virtual key does not belong to its team",
+		}
+	}
+	if !proj.IsActive {
+		return &domain.GatewayError{
+			StatusCode: http.StatusForbidden,
+			Type:       domain.ErrorTypePermission,
+			Code:       "project_inactive",
+			Message:    "Project associated with this virtual key is inactive",
+		}
+	}
+	if idCtx.TeamID == "" {
+		idCtx.TeamID = proj.TeamID
+	}
+	idCtx.ProjectAllowedModels = slices.Clone(proj.AllowedModels)
+	idCtx.ProjectAllowedDeployments = slices.Clone(proj.AllowedDeployments)
+	idCtx.ProjectAllowedRoutingTags = slices.Clone(proj.AllowedRoutingTags)
+	idCtx.ProjectAllowedMCPServers = slices.Clone(proj.AllowedMCPServers)
+	idCtx.ProjectAllowedMCPTools = slices.Clone(proj.AllowedMCPTools)
+	idCtx.ProjectAllowedMCPToolsets = slices.Clone(proj.AllowedMCPToolsets)
+	idCtx.ProjectAllowedA2AAgents = slices.Clone(proj.AllowedA2AAgents)
+	idCtx.ProjectMaxBudgetMicros = proj.MaxBudgetMicros
+	idCtx.ProjectSpentMicros = proj.SpentMicros
+	idCtx.ProjectRPMLimit = proj.RPMLimit
+	idCtx.ProjectTPMLimit = proj.TPMLimit
+	idCtx.ProjectEnforceModelQuota = proj.EnforceProjectModelQuota
+	return nil
+}
+
+const (
+	errCodeTeamOrgMismatch = "team_org_mismatch"
+	errCodeUserNotFound    = "user_not_found"
+)
+
+func (s *Service) applyTeamAuthBundle(ctx context.Context, idCtx *domain.IdentityContext, vk *domain.VirtualKey, bundleTeam *domain.Team) error {
+	if idCtx.TeamID == "" {
+		return nil
+	}
+	team, teamErr := s.resolveBundleTeam(ctx, bundleTeam, vk.TeamID, idCtx.TeamID)
+	if teamErr != nil {
+		return teamErr
+	}
+	if team == nil {
+		return &domain.GatewayError{
+			StatusCode: http.StatusForbidden,
+			Type:       domain.ErrorTypePermission,
+			Code:       "team_not_found",
+			Message:    "Team associated with this virtual key was not found",
+		}
+	}
+	if team.OrgID != vk.OrgID {
+		return &domain.GatewayError{
+			StatusCode: http.StatusForbidden,
+			Type:       domain.ErrorTypePermission,
+			Code:       errCodeTeamOrgMismatch,
+			Message:    "Team associated with this virtual key does not belong to its organization",
+		}
+	}
+	if !team.IsActive {
+		return &domain.GatewayError{
+			StatusCode: http.StatusForbidden,
+			Type:       domain.ErrorTypePermission,
+			Code:       errCodeSSOTeamInactive,
+			Message:    "Team associated with this virtual key is inactive",
+		}
+	}
+	idCtx.TeamAllowedModels = team.AllowedModels
+	idCtx.TeamAllowedDeployments = slices.Clone(team.AllowedDeployments)
+	idCtx.TeamAllowedMCPServers = slices.Clone(team.AllowedMCPServers)
+	idCtx.TeamAllowedMCPTools = slices.Clone(team.AllowedMCPTools)
+	idCtx.TeamAllowedMCPToolsets = slices.Clone(team.AllowedMCPToolsets)
+	idCtx.TeamAllowedA2AAgents = slices.Clone(team.AllowedA2AAgents)
+	idCtx.TeamAllowedClientApps = slices.Clone(team.AllowedClientApps)
+	idCtx.TeamMinPriorityRank = team.MinPriorityRank
+	idCtx.TeamAllowedRoutingTags = slices.Clone(team.AllowedRoutingTags)
+	idCtx.TeamRPMLimit = team.RPMLimit
+	idCtx.TeamTPMLimit = team.TPMLimit
+	idCtx.TeamMCPRPMLimit = team.MCPRPMLimit
+	idCtx.TeamMaxConcurrent = team.MaxConcurrentRequests
+	idCtx.TeamBatchEnqueuedTokenLimit = team.BatchEnqueuedTokenLimit
+	idCtx.TeamMaxIterations = team.MaxIterations
+	idCtx.TeamMaxBudgetPerSessionMicros = team.MaxBudgetPerSessionMicros
+	idCtx.TeamMaxBudgetMicros = team.MaxBudgetMicros
+	idCtx.TeamTempBudgetIncreaseMicros = team.TempBudgetIncreaseMicros
+	idCtx.TeamTempBudgetExpiresAt = team.TempBudgetExpiresAt
+	idCtx.TeamSoftBudgetMicros = team.SoftBudgetMicros
+	idCtx.TeamThrottleOnBudgetExceeded = team.ThrottleOnBudgetExceeded
+	idCtx.TeamBudgetFallbacks = domain.CloneBudgetFallbacks(team.BudgetFallbacks)
+	idCtx.TeamSpentMicros = team.SpentMicros
+	return nil
+}
+
+func applyUserAuthBundle(idCtx *domain.IdentityContext, vk *domain.VirtualKey, user *domain.User, membership *domain.TeamMembership) error {
+	if vk.UserID == "" {
+		return nil
+	}
+	if user == nil || user.OrgID != vk.OrgID {
+		return &domain.GatewayError{
+			StatusCode: http.StatusForbidden,
+			Type:       domain.ErrorTypePermission,
+			Code:       errCodeUserNotFound,
+			Message:    "User associated with this virtual key was not found in organization",
+		}
+	}
+	if !user.IsActive {
+		return &domain.GatewayError{
+			StatusCode: http.StatusForbidden,
+			Type:       domain.ErrorTypePermission,
+			Code:       errCodeSSOUserInactive,
+			Message:    "User associated with this virtual key is inactive",
+		}
+	}
+	if !user.SCIMActive {
+		return &domain.GatewayError{
+			StatusCode: http.StatusForbidden,
+			Type:       domain.ErrorTypePermission,
+			Code:       errCodeSSOSCIMDeprovisioned,
+			Message:    "User associated with this virtual key has been deprovisioned via SCIM",
+		}
+	}
+	idCtx.SCIMActive = user.SCIMActive
+	idCtx.UserRPMLimit = user.RPMLimit
+	idCtx.UserTPMLimit = user.TPMLimit
+	idCtx.UserMaxConcurrent = user.MaxConcurrentRequests
+	idCtx.UserBatchEnqueuedTokenLimit = user.BatchEnqueuedTokenLimit
+	idCtx.UserMaxBudgetMicros = user.MaxBudgetMicros
+	idCtx.UserTempBudgetIncreaseMicros = user.TempBudgetIncreaseMicros
+	idCtx.UserTempBudgetExpiresAt = user.TempBudgetExpiresAt
+	idCtx.UserSoftBudgetMicros = user.SoftBudgetMicros
+	idCtx.UserThrottleOnBudgetExceeded = user.ThrottleOnBudgetExceeded
+	idCtx.UserBudgetFallbacks = domain.CloneBudgetFallbacks(user.BudgetFallbacks)
+	idCtx.UserSpentMicros = user.SpentMicros
+
+	if idCtx.TeamID != "" && membership != nil && membership.OrgID == vk.OrgID && membership.TeamID == idCtx.TeamID {
+		idCtx.TeamMemberAllowedModels = slices.Clone(membership.AllowedModels)
+		idCtx.TeamMemberMaxBudgetMicros = membership.MaxBudgetMicros
+		idCtx.TeamMemberSpentMicros = membership.SpentMicros
+		idCtx.TeamMemberRPMLimit = membership.RPMLimit
+		idCtx.TeamMemberTPMLimit = membership.TPMLimit
+	}
+	return nil
 }
 
 // AuthenticateVirtualKeyByID resolves a VirtualKey's full IdentityContext by ID (e.g. from a JWT-to-key mapping).
@@ -1621,7 +1805,7 @@ func (s *Service) resolveVirtualKeyIdentity(ctx context.Context, vk *domain.Virt
 					return nil, &domain.GatewayError{
 						StatusCode: http.StatusServiceUnavailable,
 						Type:       domain.ErrorTypeServer,
-						Code:       "team_membership_unavailable",
+						Code:       errCodeTeamMembershipUnavailable,
 						Message:    "Unable to resolve team membership policy for this virtual key",
 						Retryable:  true,
 					}
@@ -1991,10 +2175,6 @@ func (s *Service) authenticateSessionToken(ctx context.Context, rawToken string)
 // auth.allow_viewer_control_plane_read=true enables legacy mapping of RoleViewer to org_viewer.
 func (s *Service) MapDomainRoleToOperatorRole(role domain.Role) (domain.OperatorRole, bool) {
 	return mapDomainRoleToOperatorRoleWithOptions(role, s != nil && s.allowViewerControlPlaneRead.Load())
-}
-
-func mapDomainRoleToOperatorRole(role domain.Role) (domain.OperatorRole, bool) {
-	return mapDomainRoleToOperatorRoleWithOptions(role, false)
 }
 
 func mapDomainRoleToOperatorRoleWithOptions(role domain.Role, allowViewerControlPlaneRead bool) (domain.OperatorRole, bool) {

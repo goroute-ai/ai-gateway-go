@@ -13,7 +13,7 @@ func TestWaitForGatewayTerminationError(t *testing.T) {
 	wantErr := errors.New("listener failed")
 	errCh <- wantErr
 
-	gotErr, gotSig := waitForGatewayTermination(sigCh, errCh)
+	gotSig, gotErr := waitForGatewayTermination(sigCh, errCh)
 	if !errors.Is(gotErr, wantErr) {
 		t.Fatalf("expected runtime error %v, got %v", wantErr, gotErr)
 	}
@@ -27,7 +27,7 @@ func TestWaitForGatewayTerminationSignal(t *testing.T) {
 	sigCh := make(chan os.Signal, 1)
 	sigCh <- syscall.SIGTERM
 
-	gotErr, gotSig := waitForGatewayTermination(sigCh, errCh)
+	gotSig, gotErr := waitForGatewayTermination(sigCh, errCh)
 	if gotErr != nil {
 		t.Fatalf("expected nil error, got %v", gotErr)
 	}

@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/security/network"
 )
@@ -31,7 +30,7 @@ func makeOpenAIMediaDeployment(baseURL string) *domain.Deployment {
 
 func newLocalTestOpenAIAdapter(t *testing.T, timeout time.Duration) *Adapter {
 	t.Helper()
-	policy, err := network.NewPolicy(config.OutboundSSRFConfig{
+	policy, err := network.NewPolicy(network.OutboundSSRFConfig{
 		AllowPrivateNetworks: true,
 		AllowInsecureHTTP:    true,
 	})
@@ -140,7 +139,7 @@ func TestOpenAI_Speech_503AmbiguousAnd401PreDispatch(t *testing.T) {
 }
 
 func TestOpenAI_Image_SSRFBlockIsDefinitelyNotAccepted(t *testing.T) {
-	strictPolicy, err := network.NewPolicy(config.OutboundSSRFConfig{
+	strictPolicy, err := network.NewPolicy(network.OutboundSSRFConfig{
 		AllowPrivateNetworks: false,
 		AllowInsecureHTTP:    false,
 	})

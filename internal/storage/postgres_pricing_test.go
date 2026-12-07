@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,22 +12,25 @@ import (
 )
 
 func TestPostgresPricingStatus_MigrationSyntax(t *testing.T) {
-	upSQLPath := filepath.Join("..", "..", "migrations", "0004_add_pricing_status.up.sql")
+	upSQLPath := filepath.Join("..", "..", "migrations", "0001_initial_schema.up.sql")
 	upSQL, err := os.ReadFile(upSQLPath)
 	if err != nil {
-		t.Fatalf("failed to read 0004 up migration: %v", err)
+		t.Fatalf("failed to read consolidated up migration: %v", err)
 	}
 	if len(upSQL) == 0 {
-		t.Fatal("0004 up migration is empty")
+		t.Fatal("consolidated up migration is empty")
+	}
+	if !strings.Contains(string(upSQL), "pricing_status") || !strings.Contains(string(upSQL), "pricing_provenance_source") {
+		t.Fatal("consolidated up migration is missing pricing status columns")
 	}
 
-	downSQLPath := filepath.Join("..", "..", "migrations", "0004_add_pricing_status.down.sql")
+	downSQLPath := filepath.Join("..", "..", "migrations", "0001_initial_schema.down.sql")
 	downSQL, err := os.ReadFile(downSQLPath)
 	if err != nil {
-		t.Fatalf("failed to read 0004 down migration: %v", err)
+		t.Fatalf("failed to read consolidated down migration: %v", err)
 	}
 	if len(downSQL) == 0 {
-		t.Fatal("0004 down migration is empty")
+		t.Fatal("consolidated down migration is empty")
 	}
 }
 
@@ -134,23 +138,23 @@ func TestPricingStatus_SpendLogsStatusPreservation(t *testing.T) {
 	}
 }
 
-func TestMigration0005_Syntax(t *testing.T) {
-	upSQLPath := filepath.Join("..", "..", "migrations", "0005_add_model_capabilities.up.sql")
+func TestBaselineModelCapabilities_MigrationSyntax(t *testing.T) {
+	upSQLPath := filepath.Join("..", "..", "migrations", "0001_initial_schema.up.sql")
 	upSQL, err := os.ReadFile(upSQLPath)
 	if err != nil {
-		t.Fatalf("failed to read 0005 up migration: %v", err)
+		t.Fatalf("failed to read consolidated up migration: %v", err)
 	}
-	if len(upSQL) == 0 {
-		t.Fatal("0005 up migration is empty")
+	if !strings.Contains(string(upSQL), "capabilities") || !strings.Contains(string(upSQL), "supports_inference") {
+		t.Fatal("consolidated up migration is missing model capability columns")
 	}
 
-	downSQLPath := filepath.Join("..", "..", "migrations", "0005_add_model_capabilities.down.sql")
+	downSQLPath := filepath.Join("..", "..", "migrations", "0001_initial_schema.down.sql")
 	downSQL, err := os.ReadFile(downSQLPath)
 	if err != nil {
-		t.Fatalf("failed to read 0005 down migration: %v", err)
+		t.Fatalf("failed to read consolidated down migration: %v", err)
 	}
 	if len(downSQL) == 0 {
-		t.Fatal("0005 down migration is empty")
+		t.Fatal("consolidated down migration is empty")
 	}
 }
 

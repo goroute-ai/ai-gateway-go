@@ -11,5 +11,5 @@ type Strategy interface {
 	Type() string
 
 	// Apply injects authentication headers or credentials into the outgoing request.
-	Apply(ctx context.Context, req *http.Request, authCtx *UpstreamAuthContext) error
+	Apply(ctx context.Context, req *http.Request, authCtx *AuthContext) error
 }

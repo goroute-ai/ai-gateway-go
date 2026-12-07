@@ -43,6 +43,7 @@ func (a *Adapter) SetSSRFPolicy(policy *network.Policy) {
 	a.ssrfPolicy = policy
 }
 
+// Provider returns domain.ProviderAnthropic.
 func (a *Adapter) Provider() domain.ProviderType {
 	return domain.ProviderAnthropic
 }
@@ -464,6 +465,7 @@ func mapStopReason(reason string) string {
 	}
 }
 
+// ChatCompletion executes a non-streaming Anthropic Messages API call for req.
 func (a *Adapter) ChatCompletion(ctx context.Context, dep *domain.Deployment, req *domain.CanonicalChatRequest) (*domain.CanonicalChatResponse, error) {
 	model := req.ResolvedModel
 	if model == "" && dep != nil && dep.GlobalModel != nil {
@@ -503,7 +505,7 @@ func (a *Adapter) ChatCompletion(ctx context.Context, dep *domain.Deployment, re
 			Retryable:  true,
 		}
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	respBody, err := adapter.ReadBoundedBody(resp.Body, adapter.DefaultMaxResponseBytes, domain.ProviderAnthropic)
 	if err != nil {
@@ -578,6 +580,7 @@ func (a *Adapter) ChatCompletion(ctx context.Context, dep *domain.Deployment, re
 	}, nil
 }
 
+// StreamChatCompletion streams Anthropic Messages SSE events and invokes onChunk for each canonical delta.
 func (a *Adapter) StreamChatCompletion(ctx context.Context, dep *domain.Deployment, req *domain.CanonicalChatRequest, onChunk adapter.StreamChunkHandler) (*domain.TokenUsage, error) {
 	ctx = adapter.StreamingContext(ctx)
 	model := req.ResolvedModel
@@ -619,7 +622,7 @@ func (a *Adapter) StreamChatCompletion(ctx context.Context, dep *domain.Deployme
 			Retryable:  true,
 		}
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		errBody, err := adapter.ReadBoundedBody(resp.Body, adapter.DefaultMaxErrorBytes, domain.ProviderAnthropic)
@@ -640,6 +643,7 @@ func (a *Adapter) StreamChatCompletion(ctx context.Context, dep *domain.Deployme
 		}
 		var streamEv providers.AnthropicStreamEvent
 		if err := json.Unmarshal([]byte(ev.Data), &streamEv); err != nil {
+			//nolint:nilerr // skip malformed SSE data frame without aborting the stream
 			return nil
 		}
 
@@ -793,7 +797,8 @@ func (a *Adapter) StreamChatCompletion(ctx context.Context, dep *domain.Deployme
 	return usage, err
 }
 
-func (a *Adapter) Embeddings(ctx context.Context, dep *domain.Deployment, req *domain.CanonicalEmbeddingRequest) (*domain.CanonicalEmbeddingResponse, error) {
+// Embeddings returns an unsupported-operation error because Anthropic does not offer an embeddings endpoint.
+func (a *Adapter) Embeddings(_ context.Context, _ *domain.Deployment, _ *domain.CanonicalEmbeddingRequest) (*domain.CanonicalEmbeddingResponse, error) {
 	return nil, &domain.GatewayError{
 		StatusCode: http.StatusBadRequest,
 		Type:       domain.ErrorTypeInvalidRequest,
@@ -803,6 +808,7 @@ func (a *Adapter) Embeddings(ctx context.Context, dep *domain.Deployment, req *d
 	}
 }
 
+// ListModels discovers available Anthropic models using cred.
 func (a *Adapter) ListModels(ctx context.Context, cred *domain.ProviderCredential) ([]domain.DiscoveredModel, error) {
 	endpoint, err := a.resolveEndpoint(cred, "/v1/models")
 	if err != nil {
@@ -818,7 +824,7 @@ func (a *Adapter) ListModels(ctx context.Context, cred *domain.ProviderCredentia
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	respBody, err := adapter.ReadBoundedBody(resp.Body, adapter.DefaultMaxResponseBytes, domain.ProviderAnthropic)
 	if err != nil {

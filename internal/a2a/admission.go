@@ -65,7 +65,7 @@ func MetadataToHTTPHeaders(ctx context.Context) http.Header {
 	return headers
 }
 
-// MapErrorToGRPC translates domain.GatewayError and A2AError values into appropriate gRPC status errors.
+// MapErrorToGRPC translates domain.GatewayError and Error values into appropriate gRPC status errors.
 func MapErrorToGRPC(err error) error {
 	if err == nil {
 		return nil
@@ -76,7 +76,7 @@ func MapErrorToGRPC(err error) error {
 	if gwErr, ok := errors.AsType[*domain.GatewayError](err); ok {
 		return status.Error(httpStatusToGRPCCode(gwErr.StatusCode), gwErr.Message)
 	}
-	if a2aErr, ok := errors.AsType[*A2AError](err); ok {
+	if a2aErr, ok := errors.AsType[*Error](err); ok {
 		switch a2aErr.Code {
 		case CodeTaskNotFound:
 			return status.Error(codes.NotFound, a2aErr.Message)

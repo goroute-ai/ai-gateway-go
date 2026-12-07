@@ -78,7 +78,7 @@ func (s *SigV4Strategy) Type() string {
 }
 
 // Apply signs the outbound HTTP request using AWS SigV4.
-func (s *SigV4Strategy) Apply(ctx context.Context, req *http.Request, authCtx *UpstreamAuthContext) error {
+func (s *SigV4Strategy) Apply(ctx context.Context, req *http.Request, _ *AuthContext) error {
 	if req == nil {
 		return errors.New("sigv4: nil request")
 	}

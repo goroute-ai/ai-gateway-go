@@ -1,4 +1,4 @@
-.PHONY: all build fmt vet lint deadcode test test-unit test-guardrails test-e2e test-live-up test-live-down test-keycloak-up test-keycloak-down test-postgres test-e2e-strict test-ui-e2e test-prod-docker test-cache-prod-docker test-obs-prod-docker test-verify test-verify-live test-verify-functional test-verify-matrix test-verify-load test-verify-chaos test-verify-dr test-verify-slo test-verify-k8s test-verify-ollama test-verify-full test-security specgen catalog-sync run docker-build docker-up docker-down clean release-assets release-check release-gate-test ui-install ui-build ui-check-dist ui-dev
+.PHONY: all build fmt vet lint lint-tier-a deadcode test test-unit test-guardrails test-e2e test-live-up test-live-down test-keycloak-up test-keycloak-down test-postgres test-e2e-strict test-ui-e2e test-prod-docker test-cache-prod-docker test-obs-prod-docker test-verify test-verify-live test-verify-functional test-verify-matrix test-verify-load test-verify-chaos test-verify-dr test-verify-slo test-verify-k8s test-verify-ollama test-verify-full test-security specgen catalog-sync run docker-build docker-up docker-down clean release-assets release-check release-gate-test ui-install ui-build ui-check-dist ui-dev
 
 VERSION       ?= v0.4.0
 COMMIT        ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo dev)
@@ -49,6 +49,18 @@ lint: vet
 		exit 1; \
 	fi
 
+lint-tier-a: vet
+	@if command -v golangci-lint >/dev/null 2>&1; then \
+		echo "==> Running full-repo Tier-A golangci-lint..."; \
+		golangci-lint run -c .golangci.tier-a.yml ./...; \
+	elif [ -x "$$(go env GOPATH)/bin/golangci-lint" ]; then \
+		echo "==> Running full-repo Tier-A golangci-lint from GOPATH/bin..."; \
+		"$$(go env GOPATH)/bin/golangci-lint" run -c .golangci.tier-a.yml ./...; \
+	else \
+		echo "golangci-lint is required for make lint-tier-a; install the pinned version with: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0"; \
+		exit 1; \
+	fi
+
 deadcode:
 	@echo "==> Running deadcode reachability analysis..."
 	@if command -v deadcode >/dev/null 2>&1; then \
@@ -60,7 +72,7 @@ deadcode:
 	fi
 
 specgen:
-	@echo "==> Regenerating gateway OpenAPI + MCP spec types and validating contracts..."
+	@echo "==> Regenerating gateway OpenAPI + MCP spec types, validating contracts, and updating docs knowledge graph..."
 	@go generate ./internal/mcp/spec
 	@go generate ./internal/openapi
 

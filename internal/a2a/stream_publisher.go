@@ -16,7 +16,7 @@ import (
 // StreamPublisher is a resilient background daemon that drains unpublished A2A task stream
 // publications from PostgreSQL and broadcasts them to Redis Pub/Sub channels.
 type StreamPublisher struct {
-	repo     storage.Repository
+	repo     StreamPublisherStore
 	redis    *storage.RedisFabric
 	interval time.Duration
 	stopCh   chan struct{}
@@ -24,7 +24,7 @@ type StreamPublisher struct {
 }
 
 // NewStreamPublisher constructs a new StreamPublisher worker.
-func NewStreamPublisher(repo storage.Repository, redis *storage.RedisFabric, interval time.Duration) *StreamPublisher {
+func NewStreamPublisher(repo StreamPublisherStore, redis *storage.RedisFabric, interval time.Duration) *StreamPublisher {
 	if interval <= 0 {
 		interval = 50 * time.Millisecond
 	}

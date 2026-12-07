@@ -22,7 +22,7 @@ func (unavailableSpendOutbox) EnqueueSpendEvent(context.Context, domain.SpendEve
 
 func TestSpendPersistenceFailureReturnsUnavailableBeforeSuccess(t *testing.T) {
 	repo := unavailableSpendOutbox{Repository: storage.NewMemoryRepository()}
-	s := &GatewayServer{spendWorker: finops.NewSpendWorker(repo, nil, config.FinOpsConfig{})}
+	s := &GatewayServer{serverFinOpsObs: serverFinOpsObs{spendWorker: finops.NewSpendWorker(repo, nil, config.FinOpsConfig{})}}
 	r := httptest.NewRequest("POST", "/v1/chat/completions", nil)
 	w := httptest.NewRecorder()
 

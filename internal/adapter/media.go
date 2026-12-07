@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/security/network"
 )
 
@@ -18,7 +17,7 @@ import (
 // fetching untrusted end-user media URLs. Private/local networks and metadata IPs
 // are unconditionally blocked even if provider LLM routing allows private networks.
 func DefaultPublicMediaPolicy() *network.Policy {
-	p, _ := network.NewPolicy(config.OutboundSSRFConfig{
+	p, _ := network.NewPolicy(network.OutboundSSRFConfig{
 		AllowPrivateNetworks: false,
 		AllowInsecureHTTP:    false,
 		AllowedSchemes:       []string{"https"},
@@ -122,7 +121,7 @@ func FetchRemoteDataURIWithPolicy(ctx context.Context, client *http.Client, poli
 	if err != nil {
 		return "", fmt.Errorf("fetch remote media: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		return "", fmt.Errorf("remote media returned HTTP %d", resp.StatusCode)
 	}

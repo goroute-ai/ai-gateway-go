@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -43,8 +44,8 @@ func TestAcquireModalityBudget_DeterministicAndFailClosed(t *testing.T) {
 	})
 
 	s := &GatewayServer{
-		repo:    repo,
-		limiter: ratelimit.NewLimiter(nil, 60, 60),
+		serverInfra:          serverInfra{repo: repo},
+		serverRoutingRuntime: serverRoutingRuntime{limiter: ratelimit.NewLimiter(nil, 60, 60)},
 	}
 	id := &domain.IdentityContext{
 		OrgID:              "org-1",
@@ -67,7 +68,7 @@ func TestAcquireModalityBudget_DeterministicAndFailClosed(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected unverified model to fail closed for budgeted caller")
 	}
-	if gwErr, ok := err.(*domain.GatewayError); !ok || gwErr.Code != "pricing_unknown_budget_restricted" {
+	if gwErr, ok := errors.AsType[*domain.GatewayError](err); !ok || gwErr.Code != "pricing_unknown_budget_restricted" {
 		t.Fatalf("expected pricing_unknown_budget_restricted, got %v", err)
 	}
 }
@@ -92,7 +93,7 @@ func TestResolveMatchedVerifiedModel_UsesProviderSpecificImageVariantRates(t *te
 		}
 	}
 
-	s := &GatewayServer{repo: repo}
+	s := &GatewayServer{serverInfra: serverInfra{repo: repo}}
 	gm, sawUnverified, err := s.resolveMatchedVerifiedModel(ctx, "org-1", "openai/gpt-image-2")
 	if err != nil || gm == nil || sawUnverified {
 		t.Fatalf("resolve matched model: gm=%v sawUnverified=%v err=%v", gm, sawUnverified, err)
@@ -324,10 +325,9 @@ func executeResponsesStream(t *testing.T, streamAdapter adapter.ProviderAdapter)
 	rm := router.NewReliabilityManager(repo, reg, router.NewIntelligentRouter(repo, rCfg), router.NewLoadBalancer(), vault, rbac, nil, rCfg)
 
 	s := &GatewayServer{
-		repo:        repo,
-		reliability: rm,
-		limiter:     ratelimit.NewLimiter(nil, 60, 60),
-		guardrails:  guardrails.NewEngine(repo),
+		serverInfra:          serverInfra{repo: repo},
+		serverRoutingRuntime: serverRoutingRuntime{reliability: rm, limiter: ratelimit.NewLimiter(nil, 60, 60)},
+		serverFinOpsObs:      serverFinOpsObs{guardrails: guardrails.NewEngine(repo)},
 	}
 
 	body := []byte(`{"model":"gpt-4o-mini","input":"weather in Tokyo","stream":true}`)

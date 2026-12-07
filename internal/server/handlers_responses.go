@@ -1,7 +1,9 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -14,6 +16,7 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/finops"
 	"github.com/goroute-ai/ai-gateway-go/internal/guardrails"
+	"github.com/goroute-ai/ai-gateway-go/internal/httpx"
 	"github.com/goroute-ai/ai-gateway-go/internal/logger"
 	"github.com/goroute-ai/ai-gateway-go/internal/observability"
 	"github.com/goroute-ai/ai-gateway-go/internal/ratelimit"
@@ -30,12 +33,12 @@ func (s *GatewayServer) handleResponses(w http.ResponseWriter, r *http.Request) 
 
 	if gwErr := s.applyChatRoutingHints(r, idCtx, chatReq); gwErr != nil {
 		s.collector.Record(admissionFailureObservation(gwErr))
-		domain.WriteHTTPError(w, gwErr)
+		httpx.WriteHTTPError(w, gwErr)
 		return
 	}
 	prc, _, err := s.evaluateChatInputGuardrails(r.Context(), w, r, idCtx, chatReq, "responses")
 	if err != nil {
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 
@@ -46,7 +49,7 @@ func (s *GatewayServer) handleResponses(w http.ResponseWriter, r *http.Request) 
 	}
 	qCtx, _, qErr := withRequestQuotaState(r.Context(), r, idCtx, req.User, chatReq.Metadata, chatReq.GoRouteExtensions)
 	if qErr != nil {
-		domain.WriteHTTPError(w, qErr)
+		httpx.WriteHTTPError(w, qErr)
 		return
 	}
 	r = r.WithContext(qCtx)
@@ -54,7 +57,7 @@ func (s *GatewayServer) handleResponses(w http.ResponseWriter, r *http.Request) 
 	acq, quotaErr := s.acquireQuotaWithBudgetPolicy(r.Context(), idCtx, chatReq.Model, estInputTokens, estInputTokens, maxOut, respReqID)
 	if quotaErr != nil {
 		s.collector.Record(admissionFailureObservation(quotaErr))
-		domain.WriteHTTPError(w, quotaErr)
+		httpx.WriteHTTPError(w, quotaErr)
 		return
 	}
 	if acq.FallbackApplied && acq.EffectiveModel != "" {
@@ -63,18 +66,18 @@ func (s *GatewayServer) handleResponses(w http.ResponseWriter, r *http.Request) 
 	applyBudgetPolicyHeaders(w, origRequestedModel, acq)
 
 	quotaSettlement := &postDispatchSettlement{
-		idCtx:          idCtx,
-		reqID:          respReqID,
-		traceID:        observability.TraceFromContext(r.Context()).TraceID,
-		endpoint:       "/v1/responses",
-		modality:       domain.ModalityResponse,
-		requestedModel: origRequestedModel,
-		estTokens:      estInputTokens,
-		isStream:       req.Stream,
-		reqCtx:         r.Context(),
-		releaseQuota:   acq.ReleaseQuota,
-		releaseUsage:   acq.ReleaseUsage,
-		cancelQuota:    acq.CancelQuota,
+		IDCtx:          idCtx,
+		ReqID:          respReqID,
+		TraceID:        observability.TraceFromContext(r.Context()).TraceID,
+		Endpoint:       "/v1/responses",
+		Modality:       domain.ModalityResponse,
+		RequestedModel: origRequestedModel,
+		EstTokens:      estInputTokens,
+		IsStream:       req.Stream,
+		ReqCtx:         r.Context(),
+		ReleaseQuota:   acq.ReleaseQuota,
+		ReleaseUsage:   acq.ReleaseUsage,
+		CancelQuota:    acq.CancelQuota,
 	}
 	defer s.settleQuotaOnReturn(quotaSettlement)
 
@@ -88,7 +91,7 @@ func (s *GatewayServer) handleResponses(w http.ResponseWriter, r *http.Request) 
 func (s *GatewayServer) decodeAndBuildResponsesChatRequest(w http.ResponseWriter, r *http.Request) (*domain.IdentityContext, domain.CanonicalResponseRequest, *domain.CanonicalChatRequest, string, bool) {
 	idCtx := auth.IdentityFromContext(r.Context())
 	if idCtx == nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusUnauthorized,
 			Type:       domain.ErrorTypeAuthentication,
 			Code:       "unauthenticated",
@@ -104,7 +107,7 @@ func (s *GatewayServer) decodeAndBuildResponsesChatRequest(w http.ResponseWriter
 	}
 	if err := decodeSingleJSONValue(http.MaxBytesReader(w, r.Body, 10<<20), &wire, false); err != nil {
 		if isMaxBytesError(err) {
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusRequestEntityTooLarge,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "request_body_too_large",
@@ -112,7 +115,7 @@ func (s *GatewayServer) decodeAndBuildResponsesChatRequest(w http.ResponseWriter
 			})
 			return nil, domain.CanonicalResponseRequest{}, nil, "", false
 		}
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "invalid_json",
@@ -122,7 +125,7 @@ func (s *GatewayServer) decodeAndBuildResponsesChatRequest(w http.ResponseWriter
 	}
 	req := wire.CanonicalResponseRequest
 	if req.Model == "" {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_required_field",
@@ -131,17 +134,17 @@ func (s *GatewayServer) decodeAndBuildResponsesChatRequest(w http.ResponseWriter
 		return nil, domain.CanonicalResponseRequest{}, nil, "", false
 	}
 	if err := s.authorizeInferenceModel(r.Context(), idCtx, req.Model, r.Method, r.URL.Path); err != nil {
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return nil, domain.CanonicalResponseRequest{}, nil, "", false
 	}
 	if req.MaxOutputTokens != nil && *req.MaxOutputTokens < 1 {
-		domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusBadRequest, Type: domain.ErrorTypeInvalidRequest, Code: "invalid_max_output_tokens", Message: "max_output_tokens must be greater than zero"})
+		httpx.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusBadRequest, Type: domain.ErrorTypeInvalidRequest, Code: "invalid_max_output_tokens", Message: "max_output_tokens must be greater than zero"})
 		return nil, domain.CanonicalResponseRequest{}, nil, "", false
 	}
 
 	messages := parseResponsesInputMessages(req.Instructions, req.Input)
 	if len(messages) == 0 {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_input",
@@ -214,13 +217,13 @@ func (s *GatewayServer) handleResponsesSync(
 			cachedResp := cacheLookup.Response
 			_, sanitizeErr := s.evaluateChatOutputGuardrails(r.Context(), w, prc, cachedResp, "responses")
 			if sanitizeErr != nil {
-				quotaSettlement.actualTokensReconciled = true
-				quotaSettlement.releaseQuota(0, -2)
-				domain.WriteHTTPError(w, sanitizeErr)
+				quotaSettlement.ActualTokensReconciled = true
+				quotaSettlement.ReleaseQuota(0, -2)
+				httpx.WriteHTTPError(w, sanitizeErr)
 				return
 			}
-			quotaSettlement.actualTokensReconciled = true
-			quotaSettlement.releaseQuota(0, -2)
+			quotaSettlement.ActualTokensReconciled = true
+			quotaSettlement.ReleaseQuota(0, -2)
 			s.collector.Record(observability.RequestObservation{
 				Provider:   string(cachedResp.Provider),
 				Model:      cachedResp.Model,
@@ -240,7 +243,7 @@ func (s *GatewayServer) handleResponsesSync(
 			w.Header().Set("X-Gateway-Cost-Micros", "0")
 			setCacheHitHeaders(w, cacheLookup.CacheType, cacheLookup.Similarity)
 			w.Header().Set("Content-Type", "application/json")
-			if !s.recordCacheHitSpendAudit(w, r, idCtx, "/v1/responses", domain.ModalityResponse, quotaSettlement.requestedModel, quotaSettlement.reqID, quotaSettlement.traceID, cachedResp.Provider, cachedResp.Model, cachedResp.Usage) {
+			if !s.recordCacheHitSpendAudit(w, r, idCtx, "/v1/responses", domain.ModalityResponse, quotaSettlement.RequestedModel, quotaSettlement.ReqID, quotaSettlement.TraceID, cachedResp.Provider, cachedResp.Model, cachedResp.Usage) {
 				return
 			}
 			_ = json.NewEncoder(w).Encode(buildResponsesOutput(cachedResp))
@@ -249,7 +252,7 @@ func (s *GatewayServer) handleResponsesSync(
 		w.Header().Set("X-Gateway-Cache", "MISS")
 	}
 
-	upstreamCtx := quotaSettlement.trackDispatch(r.Context())
+	upstreamCtx := quotaSettlement.TrackDispatch(r.Context())
 	runUpstream := func() (*domain.CanonicalChatResponse, *router.ExecutionMeta, error) {
 		return s.reliability.ExecuteChat(upstreamCtx, idCtx, chatReq)
 	}
@@ -271,21 +274,21 @@ func (s *GatewayServer) handleResponsesSync(
 	} else {
 		resp, meta, err = runUpstream()
 	}
-	quotaSettlement.meta = meta
-	quotaSettlement.dispatchErr = err
+	quotaSettlement.Meta = meta
+	quotaSettlement.DispatchErr = err
 	if err != nil {
 		s.emitRoutingTelemetryAndDebugHeaders(w, r, meta)
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return
 	}
 
 	if coalesced && resp != nil {
 		// Followers settle as $0 cache hits after their own auth/RBAC/quota admission.
 		_, sanitizeErr := s.evaluateChatOutputGuardrails(r.Context(), w, prc, resp, "responses")
-		quotaSettlement.actualTokensReconciled = true
-		quotaSettlement.releaseQuota(0, -2)
+		quotaSettlement.ActualTokensReconciled = true
+		quotaSettlement.ReleaseQuota(0, -2)
 		if sanitizeErr != nil {
-			domain.WriteHTTPError(w, sanitizeErr)
+			httpx.WriteHTTPError(w, sanitizeErr)
 			return
 		}
 		s.collector.Record(observability.RequestObservation{
@@ -307,7 +310,7 @@ func (s *GatewayServer) handleResponsesSync(
 		w.Header().Set("X-Gateway-Cost-Micros", "0")
 		setCacheHitHeaders(w, cache.CacheHitTypeExact, 0)
 		w.Header().Set("Content-Type", "application/json")
-		if !s.recordCacheHitSpendAudit(w, r, idCtx, "/v1/responses", domain.ModalityResponse, quotaSettlement.requestedModel, quotaSettlement.reqID, quotaSettlement.traceID, resp.Provider, resp.Model, resp.Usage) {
+		if !s.recordCacheHitSpendAudit(w, r, idCtx, "/v1/responses", domain.ModalityResponse, quotaSettlement.RequestedModel, quotaSettlement.ReqID, quotaSettlement.TraceID, resp.Provider, resp.Model, resp.Usage) {
 			return
 		}
 		_ = json.NewEncoder(w).Encode(buildResponsesOutput(resp))
@@ -326,16 +329,16 @@ func (s *GatewayServer) handleResponsesSync(
 	}
 	costMicros := finops.CalculateCostMicros(gm, resp.Usage)
 	extraAttempts := aggregateAdditionalBillableAttempts(meta)
-	totalCostMicros := costMicros + extraAttempts.costMicros
+	totalCostMicros := costMicros + extraAttempts.CostMicros
 
-	quotaSettlement.actualTokensReconciled = true
-	if quotaSettlement.releaseUsage != nil {
-		quotaSettlement.releaseUsage(resp.Usage.PromptTokens+extraAttempts.promptTokens, resp.Usage.CompletionTokens+extraAttempts.completionTokens, totalCostMicros)
+	quotaSettlement.ActualTokensReconciled = true
+	if quotaSettlement.ReleaseUsage != nil {
+		quotaSettlement.ReleaseUsage(resp.Usage.PromptTokens+extraAttempts.PromptTokens, resp.Usage.CompletionTokens+extraAttempts.CompletionTokens, totalCostMicros)
 	} else {
-		quotaSettlement.releaseQuota(resp.Usage.TotalTokens+extraAttempts.totalTokens, -2)
+		quotaSettlement.ReleaseQuota(resp.Usage.TotalTokens+extraAttempts.TotalTokens, -2)
 	}
 	if _, sanitizeErr := s.evaluateChatOutputGuardrails(r.Context(), w, prc, resp, "responses"); sanitizeErr != nil {
-		domain.WriteHTTPError(w, sanitizeErr)
+		httpx.WriteHTTPError(w, sanitizeErr)
 		return
 	}
 
@@ -358,7 +361,7 @@ func (s *GatewayServer) handleResponsesSync(
 	}
 	pricingStatus := domain.ResolvePricingStatus(gm)
 	if !s.persistSpendEvent(w, r, domain.SpendEvent{
-		RequestID:               quotaSettlement.reqID,
+		RequestID:               quotaSettlement.ReqID,
 		SessionID:               respID,
 		OrgID:                   idCtx.OrgID,
 		TeamID:                  idCtx.TeamID,
@@ -380,8 +383,8 @@ func (s *GatewayServer) handleResponsesSync(
 	}) {
 		return
 	}
-	if err := s.persistAdditionalBillableAttempts(r.Context(), idCtx, quotaSettlement.reqID, "", "/v1/responses", domain.ModalityResponse, req.Model, false, extraAttempts); err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusServiceUnavailable, Type: domain.ErrorTypeServer, Code: errCodeSpendPersistenceUnavailable, Message: errMsgSpendPersistenceUnavailable})
+	if err := s.persistAdditionalBillableAttempts(r.Context(), idCtx, quotaSettlement.ReqID, "", "/v1/responses", domain.ModalityResponse, req.Model, false, extraAttempts); err != nil {
+		httpx.WriteHTTPError(w, &domain.GatewayError{StatusCode: http.StatusServiceUnavailable, Type: domain.ErrorTypeServer, Code: errCodeSpendPersistenceUnavailable, Message: errMsgSpendPersistenceUnavailable})
 		return
 	}
 	// Publish only after durable spend persistence so unbilled responses are never cached.
@@ -403,376 +406,432 @@ func (s *GatewayServer) handleResponsesSync(
 	_ = json.NewEncoder(w).Encode(out)
 }
 
-func (s *GatewayServer) handleResponsesStream(
-	w http.ResponseWriter,
-	r *http.Request,
-	idCtx *domain.IdentityContext,
-	prc guardrails.PipelineRequestContext,
-	req domain.CanonicalResponseRequest,
-	chatReq *domain.CanonicalChatRequest,
-	estInputTokens int,
-	quotaSettlement *postDispatchSettlement,
-) {
-	w = newProgressDeadlineWriter(w, s.streamWriteTimeout())
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		domain.WriteHTTPError(w, &domain.GatewayError{
-			StatusCode: http.StatusInternalServerError,
-			Type:       domain.ErrorTypeServer,
-			Code:       "streaming_unsupported",
-			Message:    "Streaming unsupported by HTTP connection",
-		})
-		return
-	}
-	streamSession, sessionErr := s.newStreamGuardrailSession(r.Context(), prc)
-	if sessionErr != nil {
-		domain.WriteHTTPError(w, sessionErr)
-		return
-	}
-	defer streamSession.Close()
+const (
+	respFieldResponse     = "response"
+	respStatusInProgress  = "in_progress"
+	respFieldOutputIndex  = "output_index"
+	respFieldItem         = "item"
+	respFieldMessage      = "message"
+	respRoleAssistant     = "assistant"
+	respFieldContent      = "content"
+	respFieldContentIndex = "content_index"
+	respFieldText         = "text"
+	respFieldType         = "type"
+	respFieldRole         = "role"
+	respFieldError        = "error"
+	respFieldCode         = "code"
+)
 
-	respID := "resp_" + uuid.NewString()
-	accounting, accErr := s.requireStreamAccounting(r.Context(), idCtx, quotaSettlement.reqID, "/v1/responses", req.Model, estInputTokens)
-	if accErr != nil {
-		domain.WriteHTTPError(w, accErr)
-		return
+type responsesStreamToolItem struct {
+	outputIndex  int
+	itemID       string
+	callID       string
+	name         string
+	addedEmitted bool
+	args         strings.Builder
+}
+
+type responsesStreamEmitter struct {
+	w                http.ResponseWriter
+	flusher          http.Flusher
+	streamSession    *streamGuardrailSession
+	respID           string
+	msgID            string
+	model            string
+	now              int64
+	maxStreamBytes   int
+	maxToolItems     int
+	accumulatedBytes int
+	fullText         strings.Builder
+	toolItems        map[int]*responsesStreamToolItem
+	toolOrder        []int
+	nextOutputIndex  int
+	msgStarted       bool
+	msgOutputIndex   int
+}
+
+func (e *responsesStreamEmitter) writeEvent(eventName string, payload any) error {
+	b, _ := json.Marshal(payload)
+	if _, err := fmt.Fprintf(e.w, "event: %s\ndata: %s\n\n", eventName, string(b)); err != nil {
+		return err
 	}
-	quotaSettlement.streamAccounting = accounting
-	msgID := "msg_" + uuid.NewString()
-	now := time.Now().Unix()
+	e.flusher.Flush()
+	return nil
+}
 
-	var b []byte
-	maxStreamBytes := s.maxResponseStreamBytes()
-	maxToolItems := s.maxResponseToolItems()
-	accumulatedBytes := 0
-	startSSE := func() error {
-		if streamSession.SSEStarted() {
-			return nil
-		}
-		streamSession.MarkSSEStarted()
-		w.Header().Set("Content-Type", "text/event-stream")
-		w.Header().Set("Cache-Control", "no-cache")
-		w.Header().Set("Connection", "keep-alive")
-		w.Header().Set("X-Accel-Buffering", "no")
-
-		initialResp := map[string]any{
-			"response": map[string]any{
-				"id":         respID,
-				"object":     "response",
-				"status":     "in_progress",
-				"model":      req.Model,
-				"created_at": now,
-			},
-		}
-		b, _ = json.Marshal(initialResp)
-		if _, writeErr := fmt.Fprintf(w, "event: response.created\ndata: %s\n\n", string(b)); writeErr != nil {
-			return writeErr
-		}
-		flusher.Flush()
+func (e *responsesStreamEmitter) startSSE() error {
+	if e.streamSession.SSEStarted() {
 		return nil
 	}
+	e.streamSession.MarkSSEStarted()
+	e.w.Header().Set("Content-Type", "text/event-stream")
+	e.w.Header().Set("Cache-Control", "no-cache")
+	e.w.Header().Set("Connection", "keep-alive")
+	e.w.Header().Set("X-Accel-Buffering", "no")
 
-	fullText := strings.Builder{}
-	type streamToolItem struct {
-		outputIndex  int
-		itemID       string
-		callID       string
-		name         string
-		addedEmitted bool
-		args         strings.Builder
-	}
-	toolItems := make(map[int]*streamToolItem)
-	var toolOrder []int
-	nextOutputIndex := 0
-	msgStarted := false
-	msgOutputIndex := 0
+	return e.writeEvent("response.created", map[string]any{
+		respFieldResponse: map[string]any{
+			"id":                   e.respID,
+			listFieldObject:        respFieldResponse,
+			adminFieldStatus:       respStatusInProgress,
+			authzResourceTypeModel: e.model,
+			"created_at":           e.now,
+		},
+	})
+}
 
-	ensureMessageStarted := func() error {
-		if msgStarted {
-			return nil
-		}
-		msgStarted = true
-		msgOutputIndex = nextOutputIndex
-		nextOutputIndex++
-
-		itemAdded := map[string]any{
-			"output_index": msgOutputIndex,
-			"item": map[string]any{
-				"id":      msgID,
-				"type":    "message",
-				"status":  "in_progress",
-				"role":    "assistant",
-				"content": []any{},
-			},
-		}
-		ib, _ := json.Marshal(itemAdded)
-		if _, writeErr := fmt.Fprintf(w, "event: response.output_item.added\ndata: %s\n\n", string(ib)); writeErr != nil {
-			return writeErr
-		}
-
-		partAdded := map[string]any{
-			"output_index":  msgOutputIndex,
-			"content_index": 0,
-			"part": map[string]any{
-				"type": "output_text",
-				"text": "",
-			},
-		}
-		pb, _ := json.Marshal(partAdded)
-		if _, writeErr := fmt.Fprintf(w, "event: response.content_part.added\ndata: %s\n\n", string(pb)); writeErr != nil {
-			return writeErr
-		}
-		flusher.Flush()
+func (e *responsesStreamEmitter) ensureMessageStarted() error {
+	if e.msgStarted {
 		return nil
 	}
+	e.msgStarted = true
+	e.msgOutputIndex = e.nextOutputIndex
+	e.nextOutputIndex++
 
-	emitDelta := func(txt string) error {
-		if txt == "" {
-			return nil
-		}
-		if err := startSSE(); err != nil {
+	ib, _ := json.Marshal(map[string]any{
+		respFieldOutputIndex: e.msgOutputIndex,
+		respFieldItem: map[string]any{
+			"id":             e.msgID,
+			respFieldType:    respFieldMessage,
+			adminFieldStatus: respStatusInProgress,
+			respFieldRole:    respRoleAssistant,
+			respFieldContent: []any{},
+		},
+	})
+	if _, err := fmt.Fprintf(e.w, "event: response.output_item.added\ndata: %s\n\n", string(ib)); err != nil {
+		return err
+	}
+	return e.writeEvent("response.content_part.added", map[string]any{
+		respFieldOutputIndex:  e.msgOutputIndex,
+		respFieldContentIndex: 0,
+		"part": map[string]any{
+			respFieldType: "output_text",
+			respFieldText: "",
+		},
+	})
+}
+
+func (e *responsesStreamEmitter) emitDelta(txt string) error {
+	if txt == "" {
+		return nil
+	}
+	if err := e.startSSE(); err != nil {
+		return err
+	}
+	if err := e.ensureMessageStarted(); err != nil {
+		return err
+	}
+	if e.accumulatedBytes+len(txt) > e.maxStreamBytes {
+		return responseStreamSizeLimitError(e.maxStreamBytes)
+	}
+	e.accumulatedBytes += len(txt)
+	e.fullText.WriteString(txt)
+	return e.writeEvent("response.output_text.delta", map[string]any{
+		respFieldOutputIndex:  e.msgOutputIndex,
+		respFieldContentIndex: 0,
+		"delta":               txt,
+	})
+}
+
+func (e *responsesStreamEmitter) emitToolItemAdded(item *responsesStreamToolItem) error {
+	if item == nil || item.addedEmitted {
+		return nil
+	}
+	item.addedEmitted = true
+	if err := e.startSSE(); err != nil {
+		return err
+	}
+	type fcAddedItem struct {
+		ID        string `json:"id"`
+		Type      string `json:"type"`
+		Status    string `json:"status"`
+		CallID    string `json:"call_id"`
+		Name      string `json:"name"`
+		Arguments string `json:"arguments"`
+	}
+	return e.writeEvent("response.output_item.added", struct {
+		OutputIndex int         `json:"output_index"`
+		Item        fcAddedItem `json:"item"`
+	}{
+		OutputIndex: item.outputIndex,
+		Item: fcAddedItem{
+			ID:        item.itemID,
+			Type:      "function_call",
+			Status:    respStatusInProgress,
+			CallID:    item.callID,
+			Name:      item.name,
+			Arguments: "",
+		},
+	})
+}
+
+func (e *responsesStreamEmitter) emitToolArgsDelta(item *responsesStreamToolItem, args string) error {
+	if item == nil || args == "" {
+		return nil
+	}
+	if err := e.emitToolItemAdded(item); err != nil {
+		return err
+	}
+	if e.accumulatedBytes+len(args) > e.maxStreamBytes {
+		return responseStreamSizeLimitError(e.maxStreamBytes)
+	}
+	e.accumulatedBytes += len(args)
+	item.args.WriteString(args)
+	return e.writeEvent("response.function_call_arguments.delta", map[string]any{
+		respFieldOutputIndex: item.outputIndex,
+		"item_id":            item.itemID,
+		"delta":              args,
+	})
+}
+
+func (e *responsesStreamEmitter) processChunk(ctx context.Context, quotaSettlement *postDispatchSettlement, chunk *domain.CanonicalStreamChunk) error {
+	if chunk == nil {
+		return nil
+	}
+	quotaSettlement.RecordOutputChunk(chunk)
+	if len(chunk.Choices) == 0 {
+		return nil
+	}
+	c := cloneSingleStreamChunk(*chunk)
+	for i := range c.Choices {
+		if err := e.processChoice(ctx, &c.Choices[i]); err != nil {
 			return err
 		}
-		if err := ensureMessageStarted(); err != nil {
+	}
+	return nil
+}
+
+func (e *responsesStreamEmitter) processChoice(ctx context.Context, ch *domain.CanonicalStreamChoice) error {
+	delta := &ch.Delta
+	if delta.Content != "" {
+		txt, err := e.streamSession.ProcessField(ctx, ch.Index, streamFieldContent, -1, delta.Content)
+		if err != nil {
 			return err
 		}
-		if accumulatedBytes+len(txt) > maxStreamBytes {
-			return responseStreamSizeLimitError(maxStreamBytes)
+		delta.Content = txt
+		if ch.Index == 0 {
+			if err := e.emitDelta(txt); err != nil {
+				return err
+			}
 		}
-		accumulatedBytes += len(txt)
-		fullText.WriteString(txt)
-		deltaEv := map[string]any{
-			"output_index":  msgOutputIndex,
-			"content_index": 0,
-			"delta":         txt,
-		}
-		db, _ := json.Marshal(deltaEv)
-		if _, writeErr := fmt.Fprintf(w, "event: response.output_text.delta\ndata: %s\n\n", string(db)); writeErr != nil {
-			return writeErr
-		}
-		flusher.Flush()
-		return nil
 	}
-
-	emitToolItemAdded := func(item *streamToolItem) error {
-		if item == nil || item.addedEmitted {
-			return nil
-		}
-		item.addedEmitted = true
-		if err := startSSE(); err != nil {
+	if delta.ReasoningContent != "" {
+		if _, err := e.streamSession.ProcessField(ctx, ch.Index, streamFieldReasoning, -1, delta.ReasoningContent); err != nil {
 			return err
 		}
-		type fcAddedItem struct {
-			ID        string `json:"id"`
-			Type      string `json:"type"`
-			Status    string `json:"status"`
-			CallID    string `json:"call_id"`
-			Name      string `json:"name"`
-			Arguments string `json:"arguments"`
-		}
-		fcAdded := struct {
-			OutputIndex int         `json:"output_index"`
-			Item        fcAddedItem `json:"item"`
-		}{
-			OutputIndex: item.outputIndex,
-			Item: fcAddedItem{
-				ID:        item.itemID,
-				Type:      "function_call",
-				Status:    "in_progress",
-				CallID:    item.callID,
-				Name:      item.name,
-				Arguments: "",
-			},
-		}
-		fb, _ := json.Marshal(fcAdded)
-		if _, writeErr := fmt.Fprintf(w, "event: response.output_item.added\ndata: %s\n\n", string(fb)); writeErr != nil {
-			return writeErr
-		}
-		flusher.Flush()
-		return nil
 	}
+	return e.processChoiceToolCalls(ctx, ch.Index, delta.ToolCalls)
+}
 
-	emitToolArgsDelta := func(item *streamToolItem, args string) error {
-		if item == nil || args == "" {
-			return nil
+func (e *responsesStreamEmitter) processChoiceToolCalls(ctx context.Context, choiceIdx int, toolCalls []domain.CanonicalToolCall) error {
+	for j, tc := range toolCalls {
+		idx := j
+		if tc.Index != nil {
+			idx = *tc.Index
 		}
-		if err := emitToolItemAdded(item); err != nil {
+		processedArgs := tc.Function.Arguments
+		if processedArgs != "" {
+			var err error
+			processedArgs, err = e.streamSession.ProcessField(ctx, choiceIdx, streamFieldToolArgs, idx, processedArgs)
+			if err != nil {
+				return err
+			}
+		}
+		if choiceIdx != 0 {
+			continue
+		}
+		item, err := e.getOrCreateToolItem(idx, tc)
+		if err != nil {
 			return err
 		}
-		if accumulatedBytes+len(args) > maxStreamBytes {
-			return responseStreamSizeLimitError(maxStreamBytes)
+		if processedArgs != "" {
+			if err := e.emitToolArgsDelta(item, processedArgs); err != nil {
+				return err
+			}
 		}
-		accumulatedBytes += len(args)
-		item.args.WriteString(args)
-		argDelta := map[string]any{
-			"output_index": item.outputIndex,
-			"item_id":      item.itemID,
-			"delta":        args,
-		}
-		ab, _ := json.Marshal(argDelta)
-		if _, writeErr := fmt.Fprintf(w, "event: response.function_call_arguments.delta\ndata: %s\n\n", string(ab)); writeErr != nil {
-			return writeErr
-		}
-		flusher.Flush()
-		return nil
 	}
+	return nil
+}
 
-	onChunk := func(chunk *domain.CanonicalStreamChunk) error {
-		if chunk == nil {
-			return nil
+func (e *responsesStreamEmitter) getOrCreateToolItem(idx int, tc domain.CanonicalToolCall) (*responsesStreamToolItem, error) {
+	item, exists := e.toolItems[idx]
+	if exists {
+		if tc.Function.Name != "" && item.name == "" {
+			item.name = tc.Function.Name
 		}
-		quotaSettlement.recordOutputChunk(chunk)
-		if len(chunk.Choices) == 0 {
-			return nil
-		}
-		c := cloneSingleStreamChunk(*chunk)
-		for i := range c.Choices {
-			ch := &c.Choices[i]
-			delta := &ch.Delta
-			if delta.Content != "" {
-				txt, procErr := streamSession.ProcessField(r.Context(), ch.Index, streamFieldContent, -1, delta.Content)
-				if procErr != nil {
-					return procErr
-				}
-				delta.Content = txt
-				if ch.Index == 0 {
-					if emitErr := emitDelta(txt); emitErr != nil {
-						return emitErr
-					}
-				}
-			}
-			if delta.ReasoningContent != "" {
-				if _, procErr := streamSession.ProcessField(r.Context(), ch.Index, streamFieldReasoning, -1, delta.ReasoningContent); procErr != nil {
-					return procErr
-				}
-			}
-			for j, tc := range delta.ToolCalls {
-				idx := j
-				if tc.Index != nil {
-					idx = *tc.Index
-				}
-				processedArgs := tc.Function.Arguments
-				if processedArgs != "" {
-					var procErr error
-					processedArgs, procErr = streamSession.ProcessField(r.Context(), ch.Index, streamFieldToolArgs, idx, processedArgs)
-					if procErr != nil {
-						return procErr
-					}
-				}
-				if ch.Index != 0 {
-					continue
-				}
-				item, exists := toolItems[idx]
-				if !exists {
-					if len(toolItems) >= maxToolItems {
-						return responseStreamToolItemLimitError(maxToolItems)
-					}
-					callID := tc.ID
-					if callID == "" {
-						callID = fmt.Sprintf("call_%s_%d", respID, idx)
-					}
-					fcID := fmt.Sprintf("fc_%s_%d", respID, idx)
-					item = &streamToolItem{
-						outputIndex: nextOutputIndex,
-						itemID:      fcID,
-						callID:      callID,
-						name:        tc.Function.Name,
-					}
-					nextOutputIndex++
-					toolItems[idx] = item
-					toolOrder = append(toolOrder, idx)
-				} else if tc.Function.Name != "" && item.name == "" {
-					item.name = tc.Function.Name
-				}
-				if processedArgs != "" {
-					if emitErr := emitToolArgsDelta(item, processedArgs); emitErr != nil {
-						return emitErr
-					}
-				}
-			}
-		}
-		return nil
+		return item, nil
 	}
+	if len(e.toolItems) >= e.maxToolItems {
+		return nil, responseStreamToolItemLimitError(e.maxToolItems)
+	}
+	callID := tc.ID
+	if callID == "" {
+		callID = fmt.Sprintf("call_%s_%d", e.respID, idx)
+	}
+	item = &responsesStreamToolItem{
+		outputIndex: e.nextOutputIndex,
+		itemID:      fmt.Sprintf("fc_%s_%d", e.respID, idx),
+		callID:      callID,
+		name:        tc.Function.Name,
+	}
+	e.nextOutputIndex++
+	e.toolItems[idx] = item
+	e.toolOrder = append(e.toolOrder, idx)
+	return item, nil
+}
 
-	onSelected := func(dep *domain.Deployment) {
-		quotaSettlement.selectedDep = dep
-		accounting.Select(dep)
-		setPreStreamSelectedHeaders(w, dep, streamSession.SSEStarted())
-	}
-
-	streamStarted := time.Now()
-	upstreamCtx := attachStreamDroppedParamsObserver(r.Context(), w, streamSession.SSEStarted)
-	upstreamCtx = quotaSettlement.trackDispatch(upstreamCtx)
-	usage, meta, err := s.reliability.ExecuteStream(upstreamCtx, idCtx, chatReq, onChunk, onSelected)
-	flushDeltas, flushErr := streamSession.FlushAll(r.Context(), err)
-	if err == nil && flushErr != nil {
-		err = flushErr
-	}
-	quotaSettlement.meta = meta
-	quotaSettlement.dispatchErr = err
-	var streamTTFT time.Duration
-	if meta != nil && meta.TTFTMs > 0 {
-		streamTTFT = time.Duration(meta.TTFTMs) * time.Millisecond
-	}
-	s.collector.RecordStream(time.Since(streamStarted), streamTTFT, err != nil)
-	s.emitRoutingTelemetryAndDebugHeaders(w, r, meta)
-	if err != nil {
-		isBlocked := streamSession.Blocked()
-		errCode := "stream_error"
-		statusCode := http.StatusBadGateway
-		if gwErr, ok := err.(*domain.GatewayError); ok {
-			if gwErr.Code != "" {
-				errCode = gwErr.Code
-			}
-			if gwErr.StatusCode > 0 {
-				statusCode = gwErr.StatusCode
-			}
-		}
-		if isBlocked {
-			errCode = "guardrail_blocked"
-		}
-		s.collector.Record(observability.RequestObservation{
-			Model:             req.Model,
-			StatusCode:        statusCode,
-			GuardrailBlocked:  isBlocked,
-			GuardrailRedacted: streamSession.Redacted(),
-		})
-		if !streamSession.SSEStarted() {
-			domain.WriteHTTPError(w, err)
-			return
-		}
-		errEv := map[string]any{
-			"error": map[string]any{
-				"message": err.Error(),
-				"code":    errCode,
-			},
-		}
-		eb, _ := json.Marshal(errEv)
-		fmt.Fprintf(w, "event: error\ndata: %s\n\n", string(eb))
-		flusher.Flush()
-		return
-	}
-	if err := startSSE(); err != nil {
-		return
-	}
+func (e *responsesStreamEmitter) emitFlushDeltas(flushDeltas []streamFlushDelta) error {
 	for _, fd := range flushDeltas {
 		if fd.ChoiceIdx != 0 || fd.Text == "" {
 			continue
 		}
 		switch fd.Field {
 		case streamFieldContent:
-			if emitErr := emitDelta(fd.Text); emitErr != nil {
-				return
+			if err := e.emitDelta(fd.Text); err != nil {
+				return err
 			}
 		case streamFieldToolArgs:
-			if item, ok := toolItems[fd.ToolCallIdx]; ok {
-				if emitErr := emitToolArgsDelta(item, fd.Text); emitErr != nil {
-					return
+			if item, ok := e.toolItems[fd.ToolCallIdx]; ok {
+				if err := e.emitToolArgsDelta(item, fd.Text); err != nil {
+					return err
 				}
 			}
 		}
 	}
+	return nil
+}
 
+func (e *responsesStreamEmitter) writeCompletionEvents() error {
+	if !e.msgStarted && len(e.toolOrder) == 0 {
+		if err := e.ensureMessageStarted(); err != nil {
+			return err
+		}
+	}
+	var completedOutput []map[string]any
+	setCompletedOutput := func(index int, item map[string]any) {
+		for len(completedOutput) <= index {
+			completedOutput = append(completedOutput, nil)
+		}
+		completedOutput[index] = item
+	}
+
+	if e.msgStarted {
+		fullTextStr := e.fullText.String()
+		_ = e.writeEvent("response.output_text.done", map[string]any{
+			respFieldOutputIndex:  e.msgOutputIndex,
+			respFieldContentIndex: 0,
+			respFieldText:         fullTextStr,
+		})
+		msgItem := map[string]any{
+			"id":             e.msgID,
+			respFieldType:    respFieldMessage,
+			adminFieldStatus: adminStatusCompleted,
+			respFieldRole:    respRoleAssistant,
+			respFieldContent: []map[string]any{
+				{respFieldType: "output_text", respFieldText: fullTextStr},
+			},
+		}
+		_ = e.writeEvent("response.output_item.done", map[string]any{
+			respFieldOutputIndex: e.msgOutputIndex,
+			respFieldItem:        msgItem,
+		})
+		setCompletedOutput(e.msgOutputIndex, msgItem)
+	}
+
+	for _, idx := range e.toolOrder {
+		item := e.toolItems[idx]
+		if err := e.emitToolItemAdded(item); err != nil {
+			return err
+		}
+		argsStr := item.args.String()
+		ab, _ := json.Marshal(map[string]any{
+			respFieldOutputIndex: item.outputIndex,
+			"item_id":            item.itemID,
+			"arguments":          argsStr,
+		})
+		_, _ = fmt.Fprintf(e.w, "event: response.function_call_arguments.done\ndata: %s\n\n", string(ab))
+
+		fcItem := map[string]any{
+			"id":             item.itemID,
+			respFieldType:    "function_call",
+			adminFieldStatus: adminStatusCompleted,
+			"call_id":        item.callID,
+			"name":           item.name,
+			"arguments":      argsStr,
+		}
+		_ = e.writeEvent("response.output_item.done", map[string]any{
+			respFieldOutputIndex: item.outputIndex,
+			respFieldItem:        fcItem,
+		})
+		setCompletedOutput(item.outputIndex, fcItem)
+	}
+
+	_ = e.writeEvent("response.completed", map[string]any{
+		respFieldResponse: map[string]any{
+			"id":                   e.respID,
+			listFieldObject:        respFieldResponse,
+			adminFieldStatus:       adminStatusCompleted,
+			authzResourceTypeModel: e.model,
+			"created_at":           e.now,
+			"output":               completedOutput,
+		},
+	})
+	_, _ = fmt.Fprintf(e.w, "event: response.done\ndata: {}\n\n")
+	e.flusher.Flush()
+	return nil
+}
+
+func (s *GatewayServer) writeResponsesStreamFailure(
+	w http.ResponseWriter,
+	flusher http.Flusher,
+	streamSession *streamGuardrailSession,
+	model string,
+	err error,
+) {
+	isBlocked := streamSession.Blocked()
+	errCode := "stream_error"
+	statusCode := http.StatusBadGateway
+	if gwErr, ok := errors.AsType[*domain.GatewayError](err); ok {
+		if gwErr.Code != "" {
+			errCode = gwErr.Code
+		}
+		if gwErr.StatusCode > 0 {
+			statusCode = gwErr.StatusCode
+		}
+	}
+	if isBlocked {
+		errCode = "guardrail_blocked"
+	}
+	s.collector.Record(observability.RequestObservation{
+		Model:             model,
+		StatusCode:        statusCode,
+		GuardrailBlocked:  isBlocked,
+		GuardrailRedacted: streamSession.Redacted(),
+	})
+	if !streamSession.SSEStarted() {
+		httpx.WriteHTTPError(w, err)
+		return
+	}
+	eb, _ := json.Marshal(map[string]any{
+		respFieldError: map[string]any{
+			respFieldMessage: err.Error(),
+			respFieldCode:    errCode,
+		},
+	})
+	_, _ = fmt.Fprintf(w, "event: error\ndata: %s\n\n", string(eb))
+	flusher.Flush()
+}
+
+func (s *GatewayServer) settleResponsesStreamAccounting(
+	r *http.Request,
+	emitter *responsesStreamEmitter,
+	idCtx *domain.IdentityContext,
+	req domain.CanonicalResponseRequest,
+	accounting *streamAccountingTracker,
+	quotaSettlement *postDispatchSettlement,
+	usage *domain.TokenUsage,
+	meta *router.ExecutionMeta,
+) bool {
 	var streamUsage domain.TokenUsage
 	if usage != nil {
 		streamUsage = *usage
@@ -793,25 +852,26 @@ func (s *GatewayServer) handleResponsesStream(
 			}
 		}
 	}
+
 	costMicros := finops.CalculateCostMicros(gm, streamUsage)
 	extraAttempts := aggregateAdditionalBillableAttempts(meta)
-	totalCostMicros := costMicros + extraAttempts.costMicros
+	totalCostMicros := costMicros + extraAttempts.CostMicros
 	settlement, settleErr := accounting.Finish(&streamUsage, meta, http.StatusOK, nil)
 	if settleErr != nil {
-		failure := map[string]any{"error": map[string]any{"code": errCodeSpendPersistenceUnavailable, "message": errMsgSpendPersistenceUnavailable}}
-		failedBytes, _ := json.Marshal(failure)
-		_, _ = fmt.Fprintf(w, "event: error\ndata: %s\n\n", string(failedBytes))
-		flusher.Flush()
-		return
+		_ = emitter.writeEvent(respFieldError, map[string]any{
+			respFieldError: map[string]any{respFieldCode: errCodeSpendPersistenceUnavailable, respFieldMessage: errMsgSpendPersistenceUnavailable},
+		})
+		return false
 	}
-	quotaSettlement.actualTokensReconciled = true
-	if quotaSettlement.releaseUsage != nil {
-		quotaSettlement.releaseUsage(streamUsage.PromptTokens+extraAttempts.promptTokens, streamUsage.CompletionTokens+extraAttempts.completionTokens, totalCostMicros)
+
+	quotaSettlement.ActualTokensReconciled = true
+	if quotaSettlement.ReleaseUsage != nil {
+		quotaSettlement.ReleaseUsage(streamUsage.PromptTokens+extraAttempts.PromptTokens, streamUsage.CompletionTokens+extraAttempts.CompletionTokens, totalCostMicros)
 	} else {
-		quotaSettlement.releaseQuota(streamUsage.TotalTokens+extraAttempts.totalTokens, -2)
+		quotaSettlement.ReleaseQuota(streamUsage.TotalTokens+extraAttempts.TotalTokens, -2)
 	}
-	if s.affinityStore != nil && respID != "" && depID != "" {
-		s.affinityStore.PinAsync(idCtx.OrgID, router.ResponseAffinityKey(idCtx.OrgID, respID), depID, s.affinityStore.DefaultTTL())
+	if s.affinityStore != nil && emitter.respID != "" && depID != "" {
+		s.affinityStore.PinAsync(idCtx.OrgID, router.ResponseAffinityKey(idCtx.OrgID, emitter.respID), depID, s.affinityStore.DefaultTTL())
 	}
 	logger.SetInferenceMeta(r.Context(), logger.InferenceMeta{
 		Model:            resolved,
@@ -821,137 +881,154 @@ func (s *GatewayServer) handleResponsesStream(
 		CostMicros:       costMicros,
 		CacheHit:         false,
 	})
+	if !s.persistResponsesStreamSpend(r, emitter, idCtx, req.Model, resolved, provider, depID, pricingVer, gm, streamUsage, costMicros, settlement, quotaSettlement.ReqID) {
+		return false
+	}
+	_ = s.persistAdditionalBillableAttempts(r.Context(), idCtx, quotaSettlement.ReqID, "", "/v1/responses", domain.ModalityResponse, req.Model, true, extraAttempts)
+	return true
+}
+
+func (s *GatewayServer) persistResponsesStreamSpend(
+	r *http.Request,
+	emitter *responsesStreamEmitter,
+	idCtx *domain.IdentityContext,
+	reqModel, resolved string,
+	provider domain.ProviderType,
+	depID string,
+	pricingVer int,
+	gm *domain.GlobalModel,
+	streamUsage domain.TokenUsage,
+	costMicros int64,
+	settlement domain.StreamSettlement,
+	reqID string,
+) bool {
+	if s.spendWorker == nil {
+		return true
+	}
 	var streamProvenance string
 	if gm != nil {
 		streamProvenance = gm.PricingProvenanceSource
 	}
-	if s.spendWorker != nil {
-		settleEvent := s.enrichSpendEvent(r.Context(), domain.SpendEvent{
-			RequestID:               quotaSettlement.reqID,
-			SessionID:               respID,
-			OrgID:                   idCtx.OrgID,
-			TeamID:                  idCtx.TeamID,
-			UserID:                  idCtx.UserID,
-			VirtualKeyID:            idCtx.VirtualKeyID,
-			Endpoint:                "/v1/responses",
-			Modality:                domain.ModalityResponse,
-			RequestedModel:          req.Model,
-			ResolvedModel:           resolved,
-			Provider:                provider,
-			DeploymentID:            depID,
-			PricingVersion:          pricingVer,
-			PricingStatus:           domain.ResolvePricingStatus(gm),
-			PricingProvenanceSource: streamProvenance,
-			Usage:                   streamUsage,
-			CostMicros:              costMicros,
-			StatusCode:              http.StatusOK,
-			CacheHit:                false,
-			IsStream:                true,
-			CreatedAt:               time.Now().UTC(),
+	settleEvent := s.enrichSpendEvent(r.Context(), domain.SpendEvent{
+		RequestID:               reqID,
+		SessionID:               emitter.respID,
+		OrgID:                   idCtx.OrgID,
+		TeamID:                  idCtx.TeamID,
+		UserID:                  idCtx.UserID,
+		VirtualKeyID:            idCtx.VirtualKeyID,
+		Endpoint:                "/v1/responses",
+		Modality:                domain.ModalityResponse,
+		RequestedModel:          reqModel,
+		ResolvedModel:           resolved,
+		Provider:                provider,
+		DeploymentID:            depID,
+		PricingVersion:          pricingVer,
+		PricingStatus:           domain.ResolvePricingStatus(gm),
+		PricingProvenanceSource: streamProvenance,
+		Usage:                   streamUsage,
+		CostMicros:              costMicros,
+		StatusCode:              http.StatusOK,
+		CacheHit:                false,
+		IsStream:                true,
+		CreatedAt:               time.Now().UTC(),
+	})
+	if err := s.recordStreamSettlement(r.Context(), settlement, settleEvent); err != nil {
+		_ = emitter.writeEvent(respFieldError, map[string]any{
+			respFieldError: map[string]any{respFieldCode: errCodeSpendPersistenceUnavailable, respFieldMessage: errMsgSpendPersistenceUnavailable},
 		})
-		if err := s.recordStreamSettlement(r.Context(), settlement, settleEvent); err != nil {
-			failure := map[string]any{"error": map[string]any{"code": errCodeSpendPersistenceUnavailable, "message": errMsgSpendPersistenceUnavailable}}
-			failedBytes, _ := json.Marshal(failure)
-			_, _ = fmt.Fprintf(w, "event: error\ndata: %s\n\n", string(failedBytes))
-			flusher.Flush()
-			return
-		}
+		return false
 	}
-	_ = s.persistAdditionalBillableAttempts(r.Context(), idCtx, quotaSettlement.reqID, "", "/v1/responses", domain.ModalityResponse, req.Model, true, extraAttempts)
+	return true
+}
 
-	if !msgStarted && len(toolOrder) == 0 {
-		if err := ensureMessageStarted(); err != nil {
-			return
-		}
+func (s *GatewayServer) handleResponsesStream(
+	w http.ResponseWriter,
+	r *http.Request,
+	idCtx *domain.IdentityContext,
+	prc guardrails.PipelineRequestContext,
+	req domain.CanonicalResponseRequest,
+	chatReq *domain.CanonicalChatRequest,
+	estInputTokens int,
+	quotaSettlement *postDispatchSettlement,
+) {
+	w = newProgressDeadlineWriter(w, s.streamWriteTimeout())
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		httpx.WriteHTTPError(w, &domain.GatewayError{
+			StatusCode: http.StatusInternalServerError,
+			Type:       domain.ErrorTypeServer,
+			Code:       "streaming_unsupported",
+			Message:    "Streaming unsupported by HTTP connection",
+		})
+		return
 	}
-
-	var completedOutput []map[string]any
-	setCompletedOutput := func(index int, item map[string]any) {
-		for len(completedOutput) <= index {
-			completedOutput = append(completedOutput, nil)
-		}
-		completedOutput[index] = item
+	streamSession, sessionErr := s.newStreamGuardrailSession(r.Context(), prc)
+	if sessionErr != nil {
+		httpx.WriteHTTPError(w, sessionErr)
+		return
 	}
-	fullTextStr := fullText.String()
-	if msgStarted {
-		textDone := map[string]any{
-			"output_index":  msgOutputIndex,
-			"content_index": 0,
-			"text":          fullTextStr,
-		}
-		b, _ = json.Marshal(textDone)
-		fmt.Fprintf(w, "event: response.output_text.done\ndata: %s\n\n", string(b))
-		flusher.Flush()
+	defer streamSession.Close()
 
-		msgItem := map[string]any{
-			"id":     msgID,
-			"type":   "message",
-			"status": "completed",
-			"role":   "assistant",
-			"content": []map[string]any{
-				{
-					"type": "output_text",
-					"text": fullTextStr,
-				},
-			},
-		}
-		itemDone := map[string]any{
-			"output_index": msgOutputIndex,
-			"item":         msgItem,
-		}
-		b, _ = json.Marshal(itemDone)
-		fmt.Fprintf(w, "event: response.output_item.done\ndata: %s\n\n", string(b))
-		flusher.Flush()
-		setCompletedOutput(msgOutputIndex, msgItem)
+	accounting, accErr := s.requireStreamAccounting(r.Context(), idCtx, quotaSettlement.ReqID, "/v1/responses", req.Model, estInputTokens)
+	if accErr != nil {
+		httpx.WriteHTTPError(w, accErr)
+		return
 	}
-	for _, idx := range toolOrder {
-		item := toolItems[idx]
-		if err := emitToolItemAdded(item); err != nil {
-			return
-		}
-		argsStr := item.args.String()
-		argDone := map[string]any{
-			"output_index": item.outputIndex,
-			"item_id":      item.itemID,
-			"arguments":    argsStr,
-		}
-		ab, _ := json.Marshal(argDone)
-		fmt.Fprintf(w, "event: response.function_call_arguments.done\ndata: %s\n\n", string(ab))
+	quotaSettlement.StreamAccounting = accounting
 
-		fcItem := map[string]any{
-			"id":        item.itemID,
-			"type":      "function_call",
-			"status":    "completed",
-			"call_id":   item.callID,
-			"name":      item.name,
-			"arguments": argsStr,
-		}
-		fcDone := map[string]any{
-			"output_index": item.outputIndex,
-			"item":         fcItem,
-		}
-		fb, _ := json.Marshal(fcDone)
-		fmt.Fprintf(w, "event: response.output_item.done\ndata: %s\n\n", string(fb))
-		flusher.Flush()
-		setCompletedOutput(item.outputIndex, fcItem)
+	emitter := &responsesStreamEmitter{
+		w:              w,
+		flusher:        flusher,
+		streamSession:  streamSession,
+		respID:         "resp_" + uuid.NewString(),
+		msgID:          "msg_" + uuid.NewString(),
+		model:          req.Model,
+		now:            time.Now().Unix(),
+		maxStreamBytes: s.maxResponseStreamBytes(),
+		maxToolItems:   s.maxResponseToolItems(),
+		toolItems:      make(map[int]*responsesStreamToolItem),
 	}
 
-	compEv := map[string]any{
-		"response": map[string]any{
-			"id":         respID,
-			"object":     "response",
-			"status":     "completed",
-			"model":      req.Model,
-			"created_at": now,
-			"output":     completedOutput,
-		},
+	onChunk := func(chunk *domain.CanonicalStreamChunk) error {
+		return emitter.processChunk(r.Context(), quotaSettlement, chunk)
 	}
-	b, _ = json.Marshal(compEv)
-	fmt.Fprintf(w, "event: response.completed\ndata: %s\n\n", string(b))
-	flusher.Flush()
+	onSelected := func(dep *domain.Deployment) {
+		quotaSettlement.SelectedDep = dep
+		accounting.Select(dep)
+		setPreStreamSelectedHeaders(w, dep, streamSession.SSEStarted())
+	}
 
-	fmt.Fprintf(w, "event: response.done\ndata: {}\n\n")
-	flusher.Flush()
+	streamStarted := time.Now()
+	upstreamCtx := attachStreamDroppedParamsObserver(r.Context(), w, streamSession.SSEStarted)
+	upstreamCtx = quotaSettlement.TrackDispatch(upstreamCtx)
+	usage, meta, err := s.reliability.ExecuteStream(upstreamCtx, idCtx, chatReq, onChunk, onSelected)
+	flushDeltas, flushErr := streamSession.FlushAll(r.Context(), err)
+	if err == nil && flushErr != nil {
+		err = flushErr
+	}
+	quotaSettlement.Meta = meta
+	quotaSettlement.DispatchErr = err
+
+	var streamTTFT time.Duration
+	if meta != nil && meta.TTFTMs > 0 {
+		streamTTFT = time.Duration(meta.TTFTMs) * time.Millisecond
+	}
+	s.collector.RecordStream(time.Since(streamStarted), streamTTFT, err != nil)
+	s.emitRoutingTelemetryAndDebugHeaders(w, r, meta)
+	if err != nil {
+		s.writeResponsesStreamFailure(w, flusher, streamSession, req.Model, err)
+		return
+	}
+	if err := emitter.startSSE(); err != nil {
+		return
+	}
+	if err := emitter.emitFlushDeltas(flushDeltas); err != nil {
+		return
+	}
+	if !s.settleResponsesStreamAccounting(r, emitter, idCtx, req, accounting, quotaSettlement, usage, meta) {
+		return
+	}
+	_ = emitter.writeCompletionEvents()
 }
 
 func mapResponsesTools(rawTools []any) []domain.CanonicalTool {

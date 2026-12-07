@@ -23,7 +23,7 @@ func TestAdminMCPManagementAndToolSync(t *testing.T) {
 	cfg.Security.Network.OutboundSSRF.AllowPrivateNetworks = true
 	cfg.Security.Network.OutboundSSRF.AllowInsecureHTTP = true
 
-	var poisonedUpstream bool = false
+	poisonedUpstream := false
 
 	// Mock upstream MCP server
 	mockUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -68,6 +68,7 @@ func TestAdminMCPManagementAndToolSync(t *testing.T) {
 
 	srv, err := server.New(cfg, repo, nil, nil)
 	require.NoError(t, err)
+	require.NoError(t, srv.Bootstrap(t.Context()))
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
@@ -268,6 +269,7 @@ func TestAdminMCPSpecSwitchingAndServerEdit(t *testing.T) {
 
 	srv, err := server.New(cfg, repo, nil, nil)
 	require.NoError(t, err)
+	require.NoError(t, srv.Bootstrap(t.Context()))
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 

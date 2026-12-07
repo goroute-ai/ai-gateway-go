@@ -3,6 +3,7 @@ package router
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -40,6 +41,7 @@ redis.call('EXPIRE', KEYS[1], ttl)
 return 1
 `)
 
+//nolint:dupword // Lua nested block terminators
 var endRoutingSignalScript = redis.NewScript(`
 local now = tonumber(ARGV[1])
 local delta_total = tonumber(ARGV[2]) or 0
@@ -143,7 +145,7 @@ func (lb *LoadBalancer) readSharedSignals(candidates []*domain.Deployment) (map[
 			commands[deployment.ID] = pipe.HGetAll(ctx, routingSignalKey(deployment.ID))
 		}
 		_, err := pipe.Exec(ctx)
-		if err != nil && err != redis.Nil {
+		if err != nil && !errors.Is(err, redis.Nil) {
 			return nil, err
 		}
 		out := make(map[string]deploymentTelemetry, len(commands))

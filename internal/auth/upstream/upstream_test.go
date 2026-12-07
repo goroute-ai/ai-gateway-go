@@ -16,22 +16,22 @@ import (
 )
 
 func TestStaticStrategy(t *testing.T) {
-	strat := upstream.NewStaticStrategy("Authorization", "my-secret-token", map[string]string{
+	strategy := upstream.NewStaticStrategy("Authorization", "my-secret-token", map[string]string{
 		"X-Custom-Env": "production",
 	})
 
-	if strat.Type() != "static" {
-		t.Fatalf("expected type static, got %q", strat.Type())
+	if strategy.Type() != "static" {
+		t.Fatalf("expected type static, got %q", strategy.Type())
 	}
 
 	req, _ := http.NewRequest(http.MethodGet, "https://example.com/api", nil)
-	authCtx := &upstream.UpstreamAuthContext{
+	authCtx := &upstream.AuthContext{
 		ExtraHeaders: map[string]string{
 			"X-Request-Trace": "trace_abc",
 		},
 	}
 
-	if err := strat.Apply(context.Background(), req, authCtx); err != nil {
+	if err := strategy.Apply(context.Background(), req, authCtx); err != nil {
 		t.Fatalf("apply failed: %v", err)
 	}
 
@@ -47,25 +47,25 @@ func TestStaticStrategy(t *testing.T) {
 }
 
 func TestDelegationStrategy(t *testing.T) {
-	strat := upstream.NewDelegationStrategy("Authorization", true)
+	strategy := upstream.NewDelegationStrategy("Authorization", true)
 
 	t.Run("Fails without delegated token", func(t *testing.T) {
 		req, _ := http.NewRequest(http.MethodGet, "https://example.com/api", nil)
-		if err := strat.Apply(context.Background(), req, nil); err == nil {
+		if err := strategy.Apply(context.Background(), req, nil); err == nil {
 			t.Fatalf("expected error without delegated token, got nil")
 		}
 	})
 
 	t.Run("Applies token and forwards caller metadata", func(t *testing.T) {
 		req, _ := http.NewRequest(http.MethodGet, "https://example.com/api", nil)
-		authCtx := &upstream.UpstreamAuthContext{
+		authCtx := &upstream.AuthContext{
 			CallingOrgID:   "org_123",
 			CallingUserID:  "user_456",
 			CallingAgentID: "agent_789",
 			DelegatedToken: "delegated-jwt-xyz",
 		}
 
-		if err := strat.Apply(context.Background(), req, authCtx); err != nil {
+		if err := strategy.Apply(context.Background(), req, authCtx); err != nil {
 			t.Fatalf("apply failed: %v", err)
 		}
 
@@ -79,7 +79,7 @@ func TestDelegationStrategy(t *testing.T) {
 }
 
 func TestJWTStrategy(t *testing.T) {
-	strat, err := upstream.NewJWTStrategy(
+	strategy, err := upstream.NewJWTStrategy(
 		"key_1",
 		"super-secret-hmac-key-for-vault-32b",
 		"goroute-gateway",
@@ -92,21 +92,21 @@ func TestJWTStrategy(t *testing.T) {
 
 	t.Run("Rejects untrusted audience", func(t *testing.T) {
 		req, _ := http.NewRequest(http.MethodGet, "https://malicious.internal/api", nil)
-		authCtx := &upstream.UpstreamAuthContext{
+		authCtx := &upstream.AuthContext{
 			TargetURL: "https://malicious.internal/api",
 		}
-		if err := strat.Apply(context.Background(), req, authCtx); err == nil {
+		if err := strategy.Apply(context.Background(), req, authCtx); err == nil {
 			t.Fatalf("expected untrusted audience to be rejected, got nil error")
 		}
 	})
 
 	t.Run("Signs and sets token for trusted audience", func(t *testing.T) {
 		req, _ := http.NewRequest(http.MethodGet, "https://upstream.internal/api", nil)
-		authCtx := &upstream.UpstreamAuthContext{
+		authCtx := &upstream.AuthContext{
 			TargetURL:    "https://upstream.internal/api",
 			CallingOrgID: "org_acme",
 		}
-		if err := strat.Apply(context.Background(), req, authCtx); err != nil {
+		if err := strategy.Apply(context.Background(), req, authCtx); err != nil {
 			t.Fatalf("apply failed: %v", err)
 		}
 
@@ -139,15 +139,15 @@ func TestOAuth2StrategyTokenCaching(t *testing.T) {
 		AllowPrivateNetworks: true,
 	})
 
-	strat := upstream.NewOAuth2Strategy(ts.URL+"/oauth/token", "client_1", "secret_1", []string{"tools:read"}, p)
+	strategy := upstream.NewOAuth2Strategy(ts.URL+"/oauth/token", "client_1", "secret_1", []string{"tools:read"}, p)
 
 	req1, _ := http.NewRequest(http.MethodGet, "https://upstream.internal/call", nil)
-	if err := strat.Apply(context.Background(), req1, nil); err != nil {
+	if err := strategy.Apply(context.Background(), req1, nil); err != nil {
 		t.Fatalf("apply 1 failed: %v", err)
 	}
 
 	req2, _ := http.NewRequest(http.MethodGet, "https://upstream.internal/call", nil)
-	if err := strat.Apply(context.Background(), req2, nil); err != nil {
+	if err := strategy.Apply(context.Background(), req2, nil); err != nil {
 		t.Fatalf("apply 2 failed: %v", err)
 	}
 
@@ -186,12 +186,12 @@ func TestRedactionAndPrincipalDigest(t *testing.T) {
 	})
 
 	t.Run("PrincipalDigest ensures cache isolation", func(t *testing.T) {
-		ctx1 := &upstream.UpstreamAuthContext{
+		ctx1 := &upstream.AuthContext{
 			ServerID:      "srv_1",
 			CallingOrgID:  "org_1",
 			CallingUserID: "user_a",
 		}
-		ctx2 := &upstream.UpstreamAuthContext{
+		ctx2 := &upstream.AuthContext{
 			ServerID:      "srv_1",
 			CallingOrgID:  "org_1",
 			CallingUserID: "user_b",

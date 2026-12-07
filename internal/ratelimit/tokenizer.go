@@ -12,6 +12,7 @@ import (
 // TokenizerProfile identifies the model-family BPE/SentencePiece tokenization profile.
 type TokenizerProfile string
 
+// Supported model-family tokenization profiles.
 const (
 	ProfileO200K     TokenizerProfile = "o200k_base"           // GPT-4o, GPT-4.1, o1, o3, o4
 	ProfileCL100K    TokenizerProfile = "cl100k_base"          // GPT-4, GPT-3.5, text-embedding-3

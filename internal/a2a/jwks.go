@@ -83,7 +83,7 @@ func fetchJWKS(ctx context.Context, client *http.Client, target string) (map[str
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("unexpected status %d", resp.StatusCode)
 	}
@@ -141,11 +141,19 @@ func parseJWK(key jwkKey) (any, error) {
 			return nil, fmt.Errorf("a2a: invalid EC JWK y coordinate for kid %q: %w", key.Kid, err)
 		}
 		curve := elliptic.P256()
-		x, y := new(big.Int).SetBytes(xBytes), new(big.Int).SetBytes(yBytes)
-		if !curve.IsOnCurve(x, y) {
-			return nil, fmt.Errorf("a2a: EC JWK point is not on P-256 for kid %q", key.Kid)
+		coordSize := (curve.Params().BitSize + 7) / 8
+		if len(xBytes) == 0 || len(yBytes) == 0 || len(xBytes) > coordSize || len(yBytes) > coordSize {
+			return nil, fmt.Errorf("a2a: invalid EC JWK coordinate length for kid %q", key.Kid)
 		}
-		return &ecdsa.PublicKey{Curve: curve, X: x, Y: y}, nil
+		uncompressed := make([]byte, 1+2*coordSize)
+		uncompressed[0] = 0x04
+		copy(uncompressed[1+coordSize-len(xBytes):1+coordSize], xBytes)
+		copy(uncompressed[1+2*coordSize-len(yBytes):], yBytes)
+		pub, err := ecdsa.ParseUncompressedPublicKey(curve, uncompressed)
+		if err != nil {
+			return nil, fmt.Errorf("a2a: EC JWK point is not on P-256 for kid %q: %w", key.Kid, err)
+		}
+		return pub, nil
 	case "OKP":
 		if !strings.EqualFold(strings.TrimSpace(key.Crv), "Ed25519") {
 			return nil, fmt.Errorf("a2a: unsupported OKP JWK curve %q for kid %q (only Ed25519 is supported)", key.Crv, key.Kid)

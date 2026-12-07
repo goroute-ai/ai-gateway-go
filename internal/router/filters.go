@@ -395,32 +395,95 @@ func (p *FilterPipeline) FilterEligibleDeploymentsForGroup(
 		estimatedTokens = 0
 	}
 
-	var (
-		healthMon       *health.Monitor
-		lb              *LoadBalancer
-		cfg             config.RouterConfig
-		budgetCheck     BudgetCheckFn
-		priorityLimiter *DynamicPriorityLimiter
-		slotLimiter     *DeploymentSlotLimiter
-		tagMatchAll     bool
-		plugins         []RoutingPlugin
-		nowFn           = time.Now
-	)
-	if p != nil {
-		healthMon = p.healthMon
-		lb = p.lb
-		cfg = p.cfg
-		budgetCheck = p.budgetCheck
-		priorityLimiter = p.priorityLimiter
-		slotLimiter = p.slotLimiter
-		tagMatchAll = p.tagMatchAll
-		plugins = p.plugins
-		if p.now != nil {
-			nowFn = p.now
-		}
+	opts := p.snapshotFilterOptions()
+	depPolicy := DeploymentAccessPolicyFromContext(ctx)
+
+	candidates = filterStage1Base(candidates, opts.nowFn)
+	if len(candidates) == 0 {
+		return nil, false, nil
+	}
+	candidates, err := filterStage1bDeploymentAllowlist(candidates, depPolicy)
+	if err != nil || len(candidates) == 0 {
+		return nil, false, err
+	}
+	candidates = filterStage2Health(candidates, opts.healthMon, opts.cfg.HealthStalenessThreshold)
+
+	candidates, err = filterStage3CapabilitiesAndContext(candidates, opts.cfg, groupDropParams, req, estimatedTokens)
+	if err != nil || len(candidates) == 0 {
+		return nil, false, err
+	}
+	candidates, err = filterStage4And5RegionAndTags(candidates, req, depPolicy, opts.tagMatchAll)
+	if err != nil || len(candidates) == 0 {
+		return nil, false, err
 	}
 
-	// Stage 1: Deployment status, hydrated GlobalModel, and Credential lifecycle.
+	candidates, sat := filterStage6CapacityAndPTU(ctx, opts, req, candidates, estimatedTokens, snap)
+	if len(candidates) == 0 {
+		return nil, sat, nil
+	}
+	if opts.budgetCheck != nil {
+		candidates = filterDeploymentsLazy(candidates, func(d *domain.Deployment) bool {
+			return opts.budgetCheck(ctx, orgID, d)
+		})
+		if len(candidates) == 0 {
+			return nil, false, nil
+		}
+	}
+	return filterStage8Plugins(ctx, opts.plugins, orgID, groupAlias, req, candidates, estimatedTokens)
+}
+
+type filterStageOptions struct {
+	healthMon       *health.Monitor
+	lb              *LoadBalancer
+	cfg             config.RouterConfig
+	budgetCheck     BudgetCheckFn
+	priorityLimiter *DynamicPriorityLimiter
+	slotLimiter     *DeploymentSlotLimiter
+	tagMatchAll     bool
+	plugins         []RoutingPlugin
+	nowFn           func() time.Time
+}
+
+func (p *FilterPipeline) snapshotFilterOptions() filterStageOptions {
+	opts := filterStageOptions{nowFn: time.Now}
+	if p == nil {
+		return opts
+	}
+	opts.healthMon = p.healthMon
+	opts.lb = p.lb
+	opts.cfg = p.cfg
+	opts.budgetCheck = p.budgetCheck
+	opts.priorityLimiter = p.priorityLimiter
+	opts.slotLimiter = p.slotLimiter
+	opts.tagMatchAll = p.tagMatchAll
+	opts.plugins = p.plugins
+	if p.now != nil {
+		opts.nowFn = p.now
+	}
+	return opts
+}
+
+func filterDeploymentsLazy(candidates []*domain.Deployment, keep func(*domain.Deployment) bool) []*domain.Deployment {
+	var filtered []*domain.Deployment
+	for i, d := range candidates {
+		if keep(d) {
+			if filtered != nil {
+				filtered = append(filtered, d)
+			}
+			continue
+		}
+		if filtered == nil {
+			filtered = make([]*domain.Deployment, i, len(candidates)-1)
+			copy(filtered, candidates[:i])
+		}
+	}
+	if filtered != nil {
+		return filtered
+	}
+	return candidates
+}
+
+func filterStage1Base(candidates []*domain.Deployment, nowFn func() time.Time) []*domain.Deployment {
 	var nowUTC time.Time
 	for _, d := range candidates {
 		if d != nil && d.Credential != nil && d.Credential.ExpiresAt != nil {
@@ -428,134 +491,127 @@ func (p *FilterPipeline) FilterEligibleDeploymentsForGroup(
 			break
 		}
 	}
-	var stage1 []*domain.Deployment
+	return filterDeploymentsLazy(candidates, func(d *domain.Deployment) bool {
+		return isBaseEligibleDeployment(d, nowUTC)
+	})
+}
+
+func filterStage1bDeploymentAllowlist(candidates []*domain.Deployment, depPolicy *DeploymentAccessPolicy) ([]*domain.Deployment, error) {
+	if depPolicy == nil || (len(depPolicy.KeyAllowedDeployments) == 0 && len(depPolicy.ProjectAllowedDeployments) == 0 && len(depPolicy.TeamAllowedDeployments) == 0) {
+		return candidates, nil
+	}
+	candidates = filterDeploymentsLazy(candidates, func(d *domain.Deployment) bool {
+		return deploymentMatchesAllowlists(d.ID, depPolicy.KeyAllowedDeployments, depPolicy.ProjectAllowedDeployments, depPolicy.TeamAllowedDeployments)
+	})
+	if len(candidates) == 0 {
+		return nil, newDeploymentRestrictedError("No active deployments match allowed_deployments policy")
+	}
+	return candidates, nil
+}
+
+func filterStage2Health(candidates []*domain.Deployment, healthMon *health.Monitor, staleness time.Duration) []*domain.Deployment {
+	if healthMon == nil {
+		return candidates
+	}
+	healthy := filterDeploymentsLazy(candidates, func(d *domain.Deployment) bool {
+		return healthMon.IsHealthyWithMaxAge(d.ID, staleness)
+	})
+	if len(healthy) > 0 {
+		return healthy
+	}
+	return candidates
+}
+
+type stage3EvalResult struct {
+	stage3        []*domain.Deployment
+	stage3Partial []*domain.Deployment
+	capEligible   int
+	ctxPruned     int
+	maxSeenWindow int
+}
+
+func filterStage3CapabilitiesAndContext(
+	candidates []*domain.Deployment,
+	cfg config.RouterConfig,
+	groupDropParams bool,
+	req *domain.CanonicalChatRequest,
+	estimatedTokens int,
+) ([]*domain.Deployment, error) {
+	needsStream, needsTools, needsVision, needsJSONSchema, needsReasoning := extractChatCapabilityNeeds(req)
+	checkCaps := needsStream || needsTools || needsVision || needsJSONSchema || needsReasoning
+	if !checkCaps && estimatedTokens <= 0 {
+		return candidates, nil
+	}
+
+	dropEnabled := resolveEffectiveDropUnsupported(cfg.DropUnsupportedParams, groupDropParams, req)
+	eval := evaluateStage3Candidates(candidates, checkCaps, needsStream, needsTools, needsVision, needsJSONSchema, needsReasoning, dropEnabled, estimatedTokens)
+	return finalizeStage3Candidates(candidates, eval, dropEnabled, estimatedTokens)
+}
+
+func resolveEffectiveDropUnsupported(cfgDrop, groupDrop bool, req *domain.CanonicalChatRequest) bool {
+	if req != nil && req.GoRouteExtensions != nil && req.GoRouteExtensions.DropUnsupportedParams != nil {
+		return *req.GoRouteExtensions.DropUnsupportedParams
+	}
+	return cfgDrop || groupDrop
+}
+
+func evaluateStage3Candidates(
+	candidates []*domain.Deployment,
+	checkCaps, needsStream, needsTools, needsVision, needsJSONSchema, needsReasoning, dropEnabled bool,
+	estimatedTokens int,
+) stage3EvalResult {
+	var eval stage3EvalResult
 	for i, d := range candidates {
-		if isBaseEligibleDeployment(d, nowUTC) {
-			if stage1 != nil {
-				stage1 = append(stage1, d)
+		gm := d.GlobalModel
+		nonDropCapOK := modelSupportsChatRequirements(gm, needsStream, false, needsVision, false, false)
+		fullCapOK := !checkCaps || (nonDropCapOK && modelSupportsChatRequirements(gm, false, needsTools, false, needsJSONSchema, needsReasoning))
+		if fullCapOK || (dropEnabled && nonDropCapOK) {
+			eval.capEligible++
+		}
+		ctxOK := estimatedTokens == 0 || gm.MaxInputTokens <= 0 || estimatedTokens <= gm.MaxInputTokens
+		if !ctxOK {
+			eval.ctxPruned++
+			eval.maxSeenWindow = max(eval.maxSeenWindow, gm.MaxInputTokens)
+		}
+		if fullCapOK && ctxOK {
+			if eval.stage3 != nil {
+				eval.stage3 = append(eval.stage3, d)
 			}
 			continue
 		}
-		if stage1 == nil {
-			stage1 = make([]*domain.Deployment, i, len(candidates)-1)
-			copy(stage1, candidates[:i])
+		if dropEnabled && nonDropCapOK && ctxOK {
+			eval.stage3Partial = append(eval.stage3Partial, d)
+		}
+		if eval.stage3 == nil {
+			eval.stage3 = make([]*domain.Deployment, i, len(candidates)-1)
+			copy(eval.stage3, candidates[:i])
 		}
 	}
-	if stage1 != nil {
-		candidates = stage1
+	return eval
+}
+
+func finalizeStage3Candidates(candidates []*domain.Deployment, eval stage3EvalResult, dropEnabled bool, estimatedTokens int) ([]*domain.Deployment, error) {
+	if eval.stage3 == nil {
+		return candidates, nil
 	}
-	if len(candidates) == 0 {
-		return nil, false, nil
+	if len(eval.stage3) > 0 {
+		return eval.stage3, nil
 	}
-
-	// Stage 1b: Mandatory tenant Deployment ID allowlist (intersection across Key, Project, Team).
-	depPolicy := DeploymentAccessPolicyFromContext(ctx)
-	if depPolicy != nil && (len(depPolicy.KeyAllowedDeployments) > 0 || len(depPolicy.ProjectAllowedDeployments) > 0 || len(depPolicy.TeamAllowedDeployments) > 0) {
-		var stage1b []*domain.Deployment
-		for i, d := range candidates {
-			if deploymentMatchesAllowlists(d.ID, depPolicy.KeyAllowedDeployments, depPolicy.ProjectAllowedDeployments, depPolicy.TeamAllowedDeployments) {
-				if stage1b != nil {
-					stage1b = append(stage1b, d)
-				}
-				continue
-			}
-			if stage1b == nil {
-				stage1b = make([]*domain.Deployment, i, len(candidates)-1)
-				copy(stage1b, candidates[:i])
-			}
-		}
-		if stage1b != nil {
-			candidates = stage1b
-		}
-		if len(candidates) == 0 {
-			return nil, false, newDeploymentRestrictedError("No active deployments match allowed_deployments policy")
-		}
+	if dropEnabled && len(eval.stage3Partial) > 0 {
+		return eval.stage3Partial, nil
 	}
-
-	// Stage 2: Active health + staleness gate with all-unhealthy safety net.
-	if healthMon != nil {
-		var stage2 []*domain.Deployment
-		for i, d := range candidates {
-			if healthMon.IsHealthyWithMaxAge(d.ID, cfg.HealthStalenessThreshold) {
-				if stage2 != nil {
-					stage2 = append(stage2, d)
-				}
-				continue
-			}
-			if stage2 == nil {
-				stage2 = make([]*domain.Deployment, i, len(candidates)-1)
-				copy(stage2, candidates[:i])
-			}
-		}
-		if len(stage2) > 0 {
-			candidates = stage2
-		}
-		// If len(stage2) == 0, retain candidates so transient probe glitches do not blackhole the group.
+	if eval.capEligible == len(candidates) && eval.ctxPruned == len(candidates) {
+		return nil, newContextWindowExhaustedError(estimatedTokens, eval.maxSeenWindow)
 	}
+	return nil, nil
+}
 
-	// Stage 3: Chat capability & context window filter.
-	// When DropUnsupportedParams is effective (request > group > router config),
-	// prefer natively fully-capable deployments first and only fall back to
-	// partial-capability deployments when no fully-capable deployment fits.
-	needsStream, needsTools, needsVision, needsJSONSchema, needsReasoning := extractChatCapabilityNeeds(req)
-	checkCaps := needsStream || needsTools || needsVision || needsJSONSchema || needsReasoning
-	if checkCaps || estimatedTokens > 0 {
-		dropEnabled := cfg.DropUnsupportedParams || groupDropParams
-		if req != nil && req.GoRouteExtensions != nil && req.GoRouteExtensions.DropUnsupportedParams != nil {
-			dropEnabled = *req.GoRouteExtensions.DropUnsupportedParams
-		}
-
-		var stage3 []*domain.Deployment
-		var stage3Partial []*domain.Deployment
-		capEligible := 0
-		ctxPruned := 0
-		maxSeenWindow := 0
-
-		for i, d := range candidates {
-			gm := d.GlobalModel
-			nonDropCapOK := modelSupportsChatRequirements(gm, needsStream, false, needsVision, false, false)
-			fullCapOK := !checkCaps || (nonDropCapOK && modelSupportsChatRequirements(gm, false, needsTools, false, needsJSONSchema, needsReasoning))
-			if fullCapOK || (dropEnabled && nonDropCapOK) {
-				capEligible++
-			}
-			ctxOK := estimatedTokens == 0 || gm.MaxInputTokens <= 0 || estimatedTokens <= gm.MaxInputTokens
-			if !ctxOK {
-				ctxPruned++
-				if gm.MaxInputTokens > maxSeenWindow {
-					maxSeenWindow = gm.MaxInputTokens
-				}
-			}
-			if fullCapOK && ctxOK {
-				if stage3 != nil {
-					stage3 = append(stage3, d)
-				}
-				continue
-			}
-			if dropEnabled && nonDropCapOK && ctxOK {
-				stage3Partial = append(stage3Partial, d)
-			}
-			if stage3 == nil {
-				stage3 = make([]*domain.Deployment, i, len(candidates)-1)
-				copy(stage3, candidates[:i])
-			}
-		}
-		if stage3 != nil {
-			if len(stage3) == 0 {
-				if dropEnabled && len(stage3Partial) > 0 {
-					candidates = stage3Partial
-				} else {
-					if capEligible == len(candidates) && ctxPruned == len(candidates) {
-						return nil, false, newContextWindowExhaustedError(estimatedTokens, maxSeenWindow)
-					}
-					return nil, false, nil
-				}
-			} else {
-				candidates = stage3
-			}
-		}
-	}
-
-	// Stage 4: Region filter.
+func filterStage4And5RegionAndTags(
+	candidates []*domain.Deployment,
+	req *domain.CanonicalChatRequest,
+	depPolicy *DeploymentAccessPolicy,
+	tagMatchAll bool,
+) ([]*domain.Deployment, error) {
 	var allowedRegion string
 	var reqTags []string
 	if req != nil && req.GoRouteExtensions != nil {
@@ -563,151 +619,96 @@ func (p *FilterPipeline) FilterEligibleDeploymentsForGroup(
 		reqTags = req.GoRouteExtensions.Tags
 	}
 	if allowedRegion != "" {
-		var stage4 []*domain.Deployment
-		for i, d := range candidates {
-			if strings.EqualFold(strings.TrimSpace(d.Region), allowedRegion) {
-				if stage4 != nil {
-					stage4 = append(stage4, d)
-				}
-				continue
-			}
-			if stage4 == nil {
-				stage4 = make([]*domain.Deployment, i, len(candidates)-1)
-				copy(stage4, candidates[:i])
-			}
-		}
-		if stage4 != nil {
-			candidates = stage4
-		}
+		candidates = filterDeploymentsLazy(candidates, func(d *domain.Deployment) bool {
+			return strings.EqualFold(strings.TrimSpace(d.Region), allowedRegion)
+		})
 		if len(candidates) == 0 {
-			return nil, false, nil
+			return nil, nil
 		}
 	}
-
-	// Stage 5: Tag filter.
-	// Plain request tags (e.g. guardrail mode rule tags like "shadow") can be attached to
-	// requests targeting model groups with no deployment tags configured. Skip plain-tag
-	// pruning when no candidate defines tags unless the request includes an explicit &tag
-	// requirement or * wildcard.
 	if len(reqTags) > 0 && shouldEnforceTagFilter(candidates, reqTags) {
-		var stage5 []*domain.Deployment
-		for i, d := range candidates {
-			if matchDeploymentTags(d.Tags, reqTags, tagMatchAll) {
-				if stage5 != nil {
-					stage5 = append(stage5, d)
-				}
-				continue
-			}
-			if stage5 == nil {
-				stage5 = make([]*domain.Deployment, i, len(candidates)-1)
-				copy(stage5, candidates[:i])
-			}
-		}
-		if stage5 != nil {
-			candidates = stage5
-		}
+		candidates = filterDeploymentsLazy(candidates, func(d *domain.Deployment) bool {
+			return matchDeploymentTags(d.Tags, reqTags, tagMatchAll)
+		})
 		if len(candidates) == 0 {
-			return nil, false, nil
+			return nil, nil
 		}
 	}
-
-	// Stage 5b: Mandatory tenant routing-tag allowlist enforcement.
-	// Even when the caller omits request routing tags, deployments must carry at least one tag
-	// permitted by every configured scope (Key, Project, Team) so data-residency / tier policies
-	// cannot be bypassed by omitting tag headers.
 	if depPolicy != nil && (len(depPolicy.KeyAllowedRoutingTags) > 0 || len(depPolicy.ProjectAllowedRoutingTags) > 0 || len(depPolicy.TeamAllowedRoutingTags) > 0) {
-		var stage5b []*domain.Deployment
-		for i, d := range candidates {
-			if deploymentSatisfiesRoutingTagPolicy(d.Tags, depPolicy) {
-				if stage5b != nil {
-					stage5b = append(stage5b, d)
-				}
-				continue
-			}
-			if stage5b == nil {
-				stage5b = make([]*domain.Deployment, i, len(candidates)-1)
-				copy(stage5b, candidates[:i])
-			}
-		}
-		if stage5b != nil {
-			candidates = stage5b
-		}
+		candidates = filterDeploymentsLazy(candidates, func(d *domain.Deployment) bool {
+			return deploymentSatisfiesRoutingTagPolicy(d.Tags, depPolicy)
+		})
 		if len(candidates) == 0 {
-			return nil, false, newDeploymentRestrictedError("No eligible deployments satisfy allowed_routing_tags policy")
+			return nil, newDeploymentRestrictedError("No eligible deployments satisfy allowed_routing_tags policy")
 		}
 	}
+	return candidates, nil
+}
 
-	// Stage 6: Live RPM/TPM/ITPM/OTPM/MaxParallelRequests & PTU saturation gate across all routing strategies.
-	if (lb != nil && hasCapacityLimits(candidates)) || (slotLimiter != nil && hasParallelLimits(candidates)) {
+func filterStage6CapacityAndPTU(
+	ctx context.Context,
+	opts filterStageOptions,
+	req *domain.CanonicalChatRequest,
+	candidates []*domain.Deployment,
+	estimatedTokens int,
+	snap *SignalSnapshot,
+) ([]*domain.Deployment, bool) {
+	if (opts.lb != nil && hasCapacityLimits(candidates)) || (opts.slotLimiter != nil && hasParallelLimits(candidates)) {
 		var estOut int
 		if req != nil && req.MaxTokens != nil && *req.MaxTokens > 0 {
 			estOut = *req.MaxTokens
 		}
 		var slotCounts map[string]int
-		if slotLimiter != nil {
-			slotCounts = slotLimiter.ActiveCounts(ctx, candidates)
+		if opts.slotLimiter != nil {
+			slotCounts = opts.slotLimiter.ActiveCounts(ctx, candidates)
 		}
 		var sat bool
-		candidates, sat = filterByCapacityWithSlots(lb, candidates, estimatedTokens, estOut, cfg.StrictCapacityFiltering, snap, slotCounts, nowFn())
+		candidates, sat = filterByCapacityWithSlots(opts.lb, candidates, estimatedTokens, estOut, opts.cfg.StrictCapacityFiltering, snap, slotCounts, opts.nowFn())
 		if len(candidates) == 0 {
-			return nil, sat, nil
+			return nil, sat
 		}
 	}
-	if priorityLimiter != nil && priorityLimiter.getPTURepo() != nil {
-		candidates = filterByPTUReservationsWithSignals(ctx, lb, priorityLimiter, candidates, estimatedTokens, snap, nowFn())
+	if opts.priorityLimiter != nil && opts.priorityLimiter.getPTURepo() != nil {
+		candidates = filterByPTUReservationsWithSignals(ctx, opts.lb, opts.priorityLimiter, candidates, estimatedTokens, snap, opts.nowFn())
 		if len(candidates) == 0 {
-			return nil, true, nil
+			return nil, true
 		}
 	}
+	return candidates, false
+}
 
-	// Stage 7: Optional budget gate.
-	if budgetCheck != nil {
-		var stage7 []*domain.Deployment
-		for i, d := range candidates {
-			if budgetCheck(ctx, orgID, d) {
-				if stage7 != nil {
-					stage7 = append(stage7, d)
-				}
-				continue
-			}
-			if stage7 == nil {
-				stage7 = make([]*domain.Deployment, i, len(candidates)-1)
-				copy(stage7, candidates[:i])
-			}
+func filterStage8Plugins(
+	ctx context.Context,
+	plugins []RoutingPlugin,
+	orgID, groupAlias string,
+	req *domain.CanonicalChatRequest,
+	candidates []*domain.Deployment,
+	estimatedTokens int,
+) ([]*domain.Deployment, bool, error) {
+	if len(plugins) == 0 {
+		return candidates, false, nil
+	}
+	rc := &RoutingContext{
+		OrgID:           orgID,
+		GroupAlias:      groupAlias,
+		Request:         req,
+		Candidates:      candidates,
+		EstimatedTokens: estimatedTokens,
+	}
+	for _, plugin := range plugins {
+		if plugin == nil {
+			continue
 		}
-		if stage7 != nil {
-			candidates = stage7
+		next, err := plugin.Filter(ctx, rc)
+		if err != nil {
+			return nil, false, err
 		}
+		rc.Candidates = next
+		candidates = next
 		if len(candidates) == 0 {
 			return nil, false, nil
 		}
 	}
-
-	// Stage 8: Registered RoutingPlugins in registration order.
-	if len(plugins) > 0 {
-		rc := &RoutingContext{
-			OrgID:           orgID,
-			GroupAlias:      groupAlias,
-			Request:         req,
-			Candidates:      candidates,
-			EstimatedTokens: estimatedTokens,
-		}
-		for _, plugin := range plugins {
-			if plugin == nil {
-				continue
-			}
-			next, err := plugin.Filter(ctx, rc)
-			if err != nil {
-				return nil, false, err
-			}
-			rc.Candidates = next
-			candidates = next
-			if len(candidates) == 0 {
-				return nil, false, nil
-			}
-		}
-	}
-
 	return candidates, false, nil
 }
 

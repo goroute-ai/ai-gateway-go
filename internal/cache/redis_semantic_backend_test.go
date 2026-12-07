@@ -550,7 +550,7 @@ func TestRedisSemanticBackend_AliasInvalidationAndSelfHealingAfterRestart(t *tes
 		Choices: []domain.CanonicalChoice{{Index: 0, Message: domain.CanonicalMessage{Role: "assistant", Content: "Tokyo"}}},
 	})
 
-	// Subsequent paraphrase hits seamlessly on the recreated RediSearch index.
+	// Subsequent paraphrase hits on the recreated RediSearch index.
 	hit := rc.LookupChat(ctx, "org-1", "", "", &domain.CanonicalChatRequest{
 		Model:    "fast-chat",
 		Messages: []domain.CanonicalMessage{{Role: "user", Content: "japan capital city"}},

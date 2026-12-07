@@ -1,18 +1,11 @@
 package server
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
-	"reflect"
-	"runtime"
-	"slices"
 	"strings"
-	"sync"
-	"unicode/utf8"
-	"weak"
 
 	"github.com/goroute-ai/ai-gateway-go/internal/adapter/sse"
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
@@ -22,11 +15,17 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/observability"
 )
 
-var serverPipelines sync.Map
+type streamFlushDelta = guardrails.StreamFlushDelta
+type streamGuardrailSession = guardrails.StreamSession
 
-type serverPipelineEntry struct {
-	server   weak.Pointer[GatewayServer]
-	pipeline *guardrails.Pipeline
+const (
+	streamFieldContent   = guardrails.StreamFieldContent
+	streamFieldReasoning = guardrails.StreamFieldReasoning
+	streamFieldToolArgs  = guardrails.StreamFieldToolArgs
+)
+
+func guardrailStreamBlockedError() *domain.GatewayError {
+	return guardrails.StreamBlockedError()
 }
 
 // GuardrailPipeline returns the unified guardrail pipeline for this GatewayServer,
@@ -36,57 +35,35 @@ func (s *GatewayServer) GuardrailPipeline() *guardrails.Pipeline {
 	if s == nil {
 		return nil
 	}
-	key := reflect.ValueOf(s).Pointer()
-	if existing, ok := serverPipelines.Load(key); ok {
-		if entry, ok := existing.(*serverPipelineEntry); ok && entry.server.Value() == s && entry.pipeline != nil {
-			return entry.pipeline
+	s.guardrailPipelineOnce.Do(func() {
+		opts := []guardrails.PipelineOption{
+			guardrails.WithAuditHook(func(ctx context.Context, hook domain.GuardrailHook, prc guardrails.PipelineRequestContext, res *domain.GuardrailEvalResult) {
+				s.recordGuardrailAuditHook(ctx, hook, prc, res)
+			}),
 		}
-	}
+		if s.vault != nil {
+			opts = append(opts, guardrails.WithSecretDecryptor(func(_ context.Context, def *domain.GuardrailDefinition) (map[string]any, error) {
+				if def == nil || strings.TrimSpace(def.EncryptedSecrets) == "" {
+					return nil, nil
+				}
+				plain, err := s.vault.DecryptStringWithAAD(def.EncryptedSecrets, def.EncryptedDEK, auth.BuildVaultAAD("guardrail_definitions", "encrypted_secrets", def.OrgID, def.ID))
+				if err != nil {
+					return nil, err
+				}
+				var decoded map[string]any
+				if err := json.Unmarshal([]byte(plain), &decoded); err == nil && decoded != nil {
+					return decoded, nil
+				}
+				return map[string]any{"secret": plain}, nil
+			}))
+		}
 
-	opts := []guardrails.PipelineOption{
-		guardrails.WithAuditHook(func(ctx context.Context, hook domain.GuardrailHook, prc guardrails.PipelineRequestContext, res *domain.GuardrailEvalResult) {
-			s.recordGuardrailAuditHook(ctx, hook, prc, res)
-		}),
-	}
-	if s.vault != nil {
-		opts = append(opts, guardrails.WithSecretDecryptor(func(_ context.Context, def *domain.GuardrailDefinition) (map[string]any, error) {
-			if def == nil || strings.TrimSpace(def.EncryptedSecrets) == "" {
-				return nil, nil
-			}
-			plain, err := s.vault.DecryptStringWithAAD(def.EncryptedSecrets, def.EncryptedDEK, auth.BuildVaultAAD("guardrail_definitions", "encrypted_secrets", def.OrgID, def.ID))
-			if err != nil {
-				return nil, err
-			}
-			var decoded map[string]any
-			if err := json.Unmarshal([]byte(plain), &decoded); err == nil && decoded != nil {
-				return decoded, nil
-			}
-			return map[string]any{"secret": plain}, nil
-		}))
-	}
-
-	driverRegistry := s.newGuardrailDriverRegistry()
-	created := guardrails.NewPipeline(s.guardrails, s.repo, opts...)
-	created.SetDriverLookup(s.wrapGuardrailDriverLookup(driverRegistry.Build))
-	entry := &serverPipelineEntry{
-		server:   weak.Make(s),
-		pipeline: created,
-	}
-	actual, loaded := serverPipelines.LoadOrStore(key, entry)
-	if loaded {
-		if existing, ok := actual.(*serverPipelineEntry); ok && existing.server.Value() == s && existing.pipeline != nil {
-			return existing.pipeline
-		}
-		serverPipelines.Store(key, entry)
-	}
-	runtime.AddCleanup(s, func(k uintptr) {
-		if cur, ok := serverPipelines.Load(k); ok {
-			if ce, ok := cur.(*serverPipelineEntry); ok && ce == entry {
-				serverPipelines.Delete(k)
-			}
-		}
-	}, key)
-	return created
+		driverRegistry := s.newGuardrailDriverRegistry()
+		created := guardrails.NewPipeline(s.guardrails, s.repo, opts...)
+		created.SetDriverLookup(s.wrapGuardrailDriverLookup(driverRegistry.Build))
+		s.guardrailPipeline = created
+	})
+	return s.guardrailPipeline
 }
 
 func (s *GatewayServer) newGuardrailDriverRegistry() *drivers.Registry {
@@ -97,13 +74,59 @@ func (s *GatewayServer) newGuardrailDriverRegistry() *drivers.Registry {
 	return drivers.NewRegistry(opts...)
 }
 
-func guardrailStreamBlockedError() *domain.GatewayError {
-	return &domain.GatewayError{
-		StatusCode: http.StatusBadGateway,
-		Type:       domain.ErrorTypeServer,
-		Code:       "guardrail_blocked",
-		Message:    "Stream output blocked by security guardrail policy",
+func (s *GatewayServer) recordGuardrailAuditHook(
+	ctx context.Context,
+	hook domain.GuardrailHook,
+	prc guardrails.PipelineRequestContext,
+	res *domain.GuardrailEvalResult,
+) {
+	if s == nil || res == nil || s.repo == nil || prc.OrgID == "" {
+		return
 	}
+	logAuditPersistenceError(ctx, s.repo.RecordAuditLog(ctx, &domain.AuditLog{
+		OrgID:      prc.OrgID,
+		ActorID:    prc.VirtualKeyID,
+		Action:     "guardrail.evaluated",
+		Resource:   string(hook),
+		ResourceID: prc.RequestID,
+		Details:    buildGuardrailEvalAuditDetails(hook, prc.TraceID, prc.Model, res),
+	}))
+}
+
+func (s *GatewayServer) recordGuardrailTriggeredAudit(
+	ctx context.Context,
+	hook domain.GuardrailHook,
+	prc guardrails.PipelineRequestContext,
+	resource string,
+	action domain.GuardrailAction,
+	redacted bool,
+	violations []string,
+) {
+	if s == nil || s.repo == nil || prc.OrgID == "" {
+		return
+	}
+	logAuditPersistenceError(ctx, s.repo.RecordAuditLog(ctx, &domain.AuditLog{
+		OrgID:      prc.OrgID,
+		ActorID:    prc.VirtualKeyID,
+		Action:     "guardrail.triggered",
+		Resource:   resource,
+		ResourceID: prc.RequestID,
+		Details:    buildGuardrailAuditDetails(hook, action, "", redacted, prc.TraceID, prc.Model, "", violations),
+	}))
+}
+
+func (s *GatewayServer) recordGuardrailBlockedMetric(defaultStatus int, err error) {
+	if s == nil || s.collector == nil {
+		return
+	}
+	status := defaultStatus
+	if ge, ok := errors.AsType[*domain.GatewayError](err); ok && ge.StatusCode != 0 {
+		status = ge.StatusCode
+	}
+	s.collector.Record(observability.RequestObservation{
+		StatusCode:       status,
+		GuardrailBlocked: true,
+	})
 }
 
 func buildGuardrailRequestContext(r *http.Request, idCtx *domain.IdentityContext, req *domain.CanonicalChatRequest) guardrails.PipelineRequestContext {
@@ -175,12 +198,8 @@ func (s *GatewayServer) evaluateChatInputGuardrails(
 	resource string,
 ) (guardrails.PipelineRequestContext, bool, error) {
 	prc := buildGuardrailRequestContext(r, idCtx, req)
-	pipeline := s.GuardrailPipeline()
-	out, err := pipeline.EvaluatePreCall(ctx, prc, req)
-	redacted := false
-	if out != nil {
-		redacted = out.Redacted
-	}
+	out, err := s.GuardrailPipeline().EvaluatePreCall(ctx, prc, req)
+	redacted := out != nil && out.Redacted
 	if out != nil && (len(out.Violations) > 0 || out.Redacted || err != nil) {
 		action := out.AppliedAction
 		if action == "" && err != nil {
@@ -189,38 +208,10 @@ func (s *GatewayServer) evaluateChatInputGuardrails(
 		if w != nil && action != "" {
 			setGuardrailActionHeader(w, action)
 		}
-		if s.repo != nil && prc.OrgID != "" {
-			logAuditPersistenceError(ctx, s.repo.RecordAuditLog(ctx, &domain.AuditLog{
-				OrgID:      prc.OrgID,
-				ActorID:    prc.VirtualKeyID,
-				Action:     "guardrail.triggered",
-				Resource:   resource,
-				ResourceID: prc.RequestID,
-				Details: buildGuardrailAuditDetails(
-					domain.GuardrailHookPreCall,
-					action,
-					"",
-					out.Redacted,
-					prc.TraceID,
-					prc.Model,
-					"",
-					out.Violations,
-				),
-			}))
-		}
+		s.recordGuardrailTriggeredAudit(ctx, domain.GuardrailHookPreCall, prc, resource, action, out.Redacted, out.Violations)
 	}
 	if err != nil {
-		status := http.StatusBadRequest
-		var ge *domain.GatewayError
-		if errors.As(err, &ge) && ge.StatusCode != 0 {
-			status = ge.StatusCode
-		}
-		if s.collector != nil {
-			s.collector.Record(observability.RequestObservation{
-				StatusCode:       status,
-				GuardrailBlocked: true,
-			})
-		}
+		s.recordGuardrailBlockedMetric(http.StatusBadRequest, err)
 		return prc, redacted, err
 	}
 	return prc, redacted, nil
@@ -244,45 +235,16 @@ func (s *GatewayServer) evaluateOrchestratorToolTurnGuardrails(
 	if prc.TraceID == "" {
 		prc.TraceID = observability.TraceFromContext(ctx).TraceID
 	}
-	pipeline := s.GuardrailPipeline()
-	out, err := pipeline.EvaluatePreCall(ctx, prc, &turnReq)
+	out, err := s.GuardrailPipeline().EvaluatePreCall(ctx, prc, &turnReq)
 	if out != nil && (len(out.Violations) > 0 || out.Redacted || err != nil) {
 		action := out.AppliedAction
 		if action == "" && err != nil {
 			action = domain.GuardrailActionBlock
 		}
-		if s.repo != nil && prc.OrgID != "" {
-			logAuditPersistenceError(ctx, s.repo.RecordAuditLog(ctx, &domain.AuditLog{
-				OrgID:      prc.OrgID,
-				ActorID:    prc.VirtualKeyID,
-				Action:     "guardrail.triggered",
-				Resource:   "orchestrator_tool_turn",
-				ResourceID: prc.RequestID,
-				Details: buildGuardrailAuditDetails(
-					domain.GuardrailHookPreCall,
-					action,
-					"",
-					out.Redacted,
-					prc.TraceID,
-					prc.Model,
-					"",
-					out.Violations,
-				),
-			}))
-		}
+		s.recordGuardrailTriggeredAudit(ctx, domain.GuardrailHookPreCall, prc, "orchestrator_tool_turn", action, out.Redacted, out.Violations)
 	}
 	if err != nil {
-		status := http.StatusBadRequest
-		var ge *domain.GatewayError
-		if errors.As(err, &ge) && ge.StatusCode != 0 {
-			status = ge.StatusCode
-		}
-		if s.collector != nil {
-			s.collector.Record(observability.RequestObservation{
-				StatusCode:       status,
-				GuardrailBlocked: true,
-			})
-		}
+		s.recordGuardrailBlockedMetric(http.StatusBadRequest, err)
 		return err
 	}
 	return nil
@@ -295,11 +257,9 @@ func (s *GatewayServer) evaluateChatOutputGuardrails(
 	resp *domain.CanonicalChatResponse,
 	resource string,
 ) (bool, error) {
-	pipeline := s.GuardrailPipeline()
-	out, err := pipeline.EvaluatePostCall(ctx, prc, resp)
-	redacted := false
+	out, err := s.GuardrailPipeline().EvaluatePostCall(ctx, prc, resp)
+	redacted := out != nil && out.Redacted
 	if out != nil {
-		redacted = out.Redacted
 		if w != nil && redacted {
 			w.Header().Set("X-Gateway-Output-Redacted", "true")
 		}
@@ -311,563 +271,31 @@ func (s *GatewayServer) evaluateChatOutputGuardrails(
 			if w != nil && action != "" {
 				setGuardrailActionHeader(w, action)
 			}
-			if s.repo != nil && prc.OrgID != "" && (err != nil || len(out.Violations) > 0) {
-				logAuditPersistenceError(ctx, s.repo.RecordAuditLog(ctx, &domain.AuditLog{
-					OrgID:      prc.OrgID,
-					ActorID:    prc.VirtualKeyID,
-					Action:     "guardrail.triggered",
-					Resource:   resource,
-					ResourceID: prc.RequestID,
-					Details: buildGuardrailAuditDetails(
-						domain.GuardrailHookPostCall,
-						action,
-						"",
-						redacted,
-						prc.TraceID,
-						prc.Model,
-						"",
-						out.Violations,
-					),
-				}))
+			if err != nil || len(out.Violations) > 0 {
+				s.recordGuardrailTriggeredAudit(ctx, domain.GuardrailHookPostCall, prc, resource, action, redacted, out.Violations)
 			}
 		}
 	}
 	if err != nil {
-		status := http.StatusBadGateway
-		if ge, ok := err.(*domain.GatewayError); ok && ge.StatusCode != 0 {
-			status = ge.StatusCode
-		}
-		if s.collector != nil {
-			s.collector.Record(observability.RequestObservation{
-				StatusCode:       status,
-				GuardrailBlocked: true,
-			})
-		}
+		s.recordGuardrailBlockedMetric(http.StatusBadGateway, err)
 		return redacted, err
 	}
 	return redacted, nil
-}
-
-const (
-	streamPipelineEvalWindowBytes = 256
-	streamPipelineOverlapBytes    = 128
-	streamPipelineMaxBufBytes     = 4096
-)
-
-type streamFieldKind string
-
-const (
-	streamFieldContent   streamFieldKind = "content"
-	streamFieldReasoning streamFieldKind = "reasoning_content"
-	streamFieldToolArgs  streamFieldKind = "tool_arguments"
-)
-
-type streamFieldKey struct {
-	choiceIdx   int
-	field       streamFieldKind
-	toolCallIdx int
-}
-
-type streamFlushDelta struct {
-	ChoiceIdx   int
-	Field       streamFieldKind
-	ToolCallIdx int
-	Text        string
-}
-
-type streamGuardrailLane struct {
-	redactor          *guardrails.StreamRedactor
-	pending           string
-	evaluatedAny      bool
-	redacted          bool
-	blocked           bool
-	seenLogViolations map[string]struct{}
-}
-
-type streamGuardrailSession struct {
-	server           *GatewayServer
-	policy           *domain.GuardrailPolicy
-	pipeline         *guardrails.Pipeline
-	prc              guardrails.PipelineRequestContext
-	postDrivers      []guardrails.ResolvedGuardrail
-	enforcingDrivers bool
-	lanes            map[streamFieldKey]*streamGuardrailLane
-	sseStarted       bool
-	redacted         bool
-	blocked          bool
-	legacyBlocked    bool
 }
 
 func (s *GatewayServer) newStreamGuardrailSession(
 	ctx context.Context,
 	prc guardrails.PipelineRequestContext,
 ) (*streamGuardrailSession, error) {
-	var policy *domain.GuardrailPolicy
-	if s.guardrails != nil && prc.OrgID != "" {
-		var err error
-		policy, err = s.guardrails.Policy(ctx, prc.OrgID)
-		if err != nil {
-			return nil, err
-		}
-	}
-	pipeline := s.GuardrailPipeline()
-	var postDrivers []guardrails.ResolvedGuardrail
-	if pipeline != nil {
-		var err error
-		postDrivers, err = pipeline.ResolveForHook(ctx, prc, domain.GuardrailHookPostCall)
-		if err != nil {
-			return nil, err
-		}
-	}
-	return &streamGuardrailSession{
-		server:           s,
-		policy:           policy,
-		pipeline:         pipeline,
-		prc:              prc,
-		postDrivers:      postDrivers,
-		enforcingDrivers: guardrails.HasEnforcingDriver(postDrivers, domain.GuardrailHookPostCall),
-		lanes:            make(map[streamFieldKey]*streamGuardrailLane),
-	}, nil
-}
-
-func (ss *streamGuardrailSession) getOrCreateLane(key streamFieldKey) *streamGuardrailLane {
-	if lane, ok := ss.lanes[key]; ok {
-		return lane
-	}
-	var redactor *guardrails.StreamRedactor
-	if ss.server != nil && ss.server.guardrails != nil && ss.policy != nil {
-		redactor = ss.server.guardrails.NewStreamRedactor(ss.policy)
-	}
-	lane := &streamGuardrailLane{
-		redactor: redactor,
-	}
-	ss.lanes[key] = lane
-	return lane
-}
-
-func (ss *streamGuardrailSession) MarkSSEStarted() {
-	if ss != nil {
-		ss.sseStarted = true
-	}
-}
-
-func (ss *streamGuardrailSession) SSEStarted() bool {
-	return ss != nil && ss.sseStarted
-}
-
-func (ss *streamGuardrailSession) ProcessText(ctx context.Context, text string) (string, error) {
-	return ss.ProcessField(ctx, 0, streamFieldContent, -1, text)
-}
-
-func (ss *streamGuardrailSession) ProcessField(
-	ctx context.Context,
-	choiceIdx int,
-	field streamFieldKind,
-	toolCallIdx int,
-	text string,
-) (string, error) {
-	if ss == nil || text == "" {
-		return text, nil
-	}
-	if ss.blocked {
-		return "", guardrailStreamBlockedError()
-	}
-	lane := ss.getOrCreateLane(streamFieldKey{choiceIdx: choiceIdx, field: field, toolCallIdx: toolCallIdx})
-	if lane.redactor != nil {
-		if lane.redactor.Blocked() {
-			lane.blocked = true
-			ss.blocked = true
-			ss.legacyBlocked = true
-			return "", guardrailStreamBlockedError()
-		}
-		var procErr error
-		text, procErr = lane.redactor.ProcessContext(ctx, text)
-		if lane.redactor.Redacted() {
-			lane.redacted = true
-			ss.redacted = true
-		}
-		if procErr != nil || lane.redactor.Blocked() {
-			lane.blocked = true
-			ss.blocked = true
-			ss.legacyBlocked = true
-			return "", guardrailStreamBlockedError()
-		}
-	}
-	if len(ss.postDrivers) == 0 || ss.pipeline == nil || text == "" {
-		return text, nil
-	}
-	return ss.processLanePipeline(ctx, lane, text)
-}
-
-func (ss *streamGuardrailSession) processLanePipeline(ctx context.Context, lane *streamGuardrailLane, text string) (string, error) {
-	lane.pending += text
-	if !ss.enforcingDrivers {
-		if len(lane.pending) >= streamPipelineEvalWindowBytes {
-			window := lane.pending
-			lane.pending = retainTrailingOverlap(window, streamPipelineOverlapBytes)
-			_, _ = ss.evaluateLanePipelineSegment(ctx, lane, window)
-		}
-		return text, nil
-	}
-	if len(lane.pending) < streamPipelineEvalWindowBytes {
-		return "", nil
-	}
-	evaluated, err := ss.evaluateLanePipelineSegment(ctx, lane, lane.pending)
-	if err != nil {
-		lane.pending = ""
-		return "", err
-	}
-	emitEnd := computeStreamPipelineEmitEnd(evaluated, streamPipelineOverlapBytes, streamPipelineMaxBufBytes)
-	if emitEnd <= 0 {
-		lane.pending = evaluated
-		return "", nil
-	}
-	emit := evaluated[:emitEnd]
-	lane.pending = evaluated[emitEnd:]
-	return emit, nil
-}
-
-func retainTrailingOverlap(buf string, overlapBytes int) string {
-	if overlapBytes <= 0 || len(buf) == 0 {
-		return ""
-	}
-	if len(buf) <= overlapBytes {
-		return buf
-	}
-	start := len(buf) - overlapBytes
-	for start < len(buf) && !utf8.RuneStart(buf[start]) {
-		start++
-	}
-	return buf[start:]
-}
-
-func (ss *streamGuardrailSession) ProcessChunk(ctx context.Context, c *domain.CanonicalStreamChunk) (bool, error) {
-	if ss == nil || c == nil {
-		return true, nil
-	}
-	if len(c.Choices) == 0 {
-		return c.Usage != nil, nil
-	}
-	hasSignal := c.Usage != nil
-	for i := range c.Choices {
-		ch := &c.Choices[i]
-		if ch.FinishReason != nil {
-			hasSignal = true
-		}
-		if err := ss.processChoiceDelta(ctx, ch); err != nil {
-			return false, err
-		}
-		if ch.Delta.Content != "" || ch.Delta.ReasoningContent != "" || len(ch.Delta.ToolCalls) > 0 || ch.Delta.Role != "" {
-			hasSignal = true
-		}
-	}
-	return hasSignal, nil
-}
-
-func (ss *streamGuardrailSession) processChoiceDelta(ctx context.Context, ch *domain.CanonicalStreamChoice) error {
-	delta := &ch.Delta
-	if delta.Content != "" {
-		processed, err := ss.ProcessField(ctx, ch.Index, streamFieldContent, -1, delta.Content)
-		if err != nil {
-			return err
-		}
-		delta.Content = processed
-	}
-	if delta.ReasoningContent != "" {
-		processed, err := ss.ProcessField(ctx, ch.Index, streamFieldReasoning, -1, delta.ReasoningContent)
-		if err != nil {
-			return err
-		}
-		delta.ReasoningContent = processed
-	}
-	if len(delta.ToolCalls) == 0 {
-		return nil
-	}
-	kept := delta.ToolCalls[:0]
-	for j := range delta.ToolCalls {
-		tc := delta.ToolCalls[j]
-		tcIdx := j
-		if tc.Index != nil {
-			tcIdx = *tc.Index
-		}
-		hadMeta := tc.ID != "" || tc.Type != "" || tc.Function.Name != ""
-		if tc.Function.Arguments != "" {
-			processed, err := ss.ProcessField(ctx, ch.Index, streamFieldToolArgs, tcIdx, tc.Function.Arguments)
-			if err != nil {
-				return err
-			}
-			tc.Function.Arguments = processed
-		}
-		if hadMeta || tc.Function.Arguments != "" {
-			kept = append(kept, tc)
-		}
-	}
-	delta.ToolCalls = kept
-	return nil
-}
-
-func (ss *streamGuardrailSession) sortedLaneKeys(filterChoice *int) []streamFieldKey {
-	keys := make([]streamFieldKey, 0, len(ss.lanes))
-	for k := range ss.lanes {
-		if filterChoice != nil && k.choiceIdx != *filterChoice {
-			continue
-		}
-		keys = append(keys, k)
-	}
-	slices.SortFunc(keys, func(a, b streamFieldKey) int {
-		if c := cmp.Compare(a.choiceIdx, b.choiceIdx); c != 0 {
-			return c
-		}
-		if c := cmp.Compare(fieldOrderRank(a.field), fieldOrderRank(b.field)); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.toolCallIdx, b.toolCallIdx)
+	return guardrails.NewStreamSession(ctx, s.guardrails, s.GuardrailPipeline(), prc, func(
+		auditCtx context.Context,
+		auditPRC guardrails.PipelineRequestContext,
+		action domain.GuardrailAction,
+		redacted bool,
+		violations []string,
+	) {
+		s.recordGuardrailTriggeredAudit(auditCtx, domain.GuardrailHookPostCall, auditPRC, "stream_completion", action, redacted, violations)
 	})
-	return keys
-}
-
-func fieldOrderRank(f streamFieldKind) int {
-	switch f {
-	case streamFieldReasoning:
-		return 0
-	case streamFieldContent:
-		return 1
-	case streamFieldToolArgs:
-		return 2
-	default:
-		return 3
-	}
-}
-
-func (ss *streamGuardrailSession) flushLaneLayer0(lane *streamGuardrailLane, streamErr error) (string, error) {
-	if lane == nil || lane.redactor == nil {
-		return "", streamErr
-	}
-	if streamErr != nil {
-		if lane.redactor.Blocked() {
-			_ = lane.redactor.Flush()
-			lane.blocked = true
-			ss.blocked = true
-			ss.legacyBlocked = true
-		}
-		if lane.redactor.Redacted() {
-			lane.redacted = true
-			ss.redacted = true
-		}
-		return "", streamErr
-	}
-	rem, flushErr := lane.redactor.FlushContext(context.Background())
-	if lane.redactor.Redacted() {
-		lane.redacted = true
-		ss.redacted = true
-	}
-	if flushErr != nil || lane.redactor.Blocked() {
-		lane.blocked = true
-		ss.blocked = true
-		ss.legacyBlocked = true
-		return "", guardrailStreamBlockedError()
-	}
-	return rem, nil
-}
-
-func (ss *streamGuardrailSession) flushLane(ctx context.Context, lane *streamGuardrailLane, streamErr error) (string, error) {
-	if lane == nil {
-		return "", streamErr
-	}
-	layer0Rem, l0Err := ss.flushLaneLayer0(lane, streamErr)
-	if l0Err != nil {
-		lane.pending = ""
-		return "", l0Err
-	}
-	if len(ss.postDrivers) == 0 || ss.pipeline == nil {
-		return layer0Rem, nil
-	}
-	if layer0Rem != "" {
-		lane.pending += layer0Rem
-	}
-	if lane.pending == "" && lane.evaluatedAny {
-		return layer0Rem, nil
-	}
-	remaining := lane.pending
-	lane.pending = ""
-	if remaining == "" {
-		return "", nil
-	}
-	evaluated, err := ss.evaluateLanePipelineSegment(ctx, lane, remaining)
-	if err != nil {
-		return "", err
-	}
-	if !ss.enforcingDrivers {
-		return layer0Rem, nil
-	}
-	return evaluated, nil
-}
-
-func (ss *streamGuardrailSession) FlushChoice(ctx context.Context, choiceIdx int, streamErr error) ([]streamFlushDelta, error) {
-	if ss == nil {
-		return nil, streamErr
-	}
-	return ss.flushKeys(ctx, ss.sortedLaneKeys(&choiceIdx), streamErr)
-}
-
-func (ss *streamGuardrailSession) FlushAll(ctx context.Context, streamErr error) ([]streamFlushDelta, error) {
-	if ss == nil {
-		return nil, streamErr
-	}
-	return ss.flushKeys(ctx, ss.sortedLaneKeys(nil), streamErr)
-}
-
-func (ss *streamGuardrailSession) flushKeys(ctx context.Context, keys []streamFieldKey, streamErr error) ([]streamFlushDelta, error) {
-	var out []streamFlushDelta
-	for _, k := range keys {
-		lane := ss.lanes[k]
-		txt, err := ss.flushLane(ctx, lane, streamErr)
-		if err != nil {
-			return nil, err
-		}
-		if txt != "" {
-			out = append(out, streamFlushDelta{
-				ChoiceIdx:   k.choiceIdx,
-				Field:       k.field,
-				ToolCallIdx: k.toolCallIdx,
-				Text:        txt,
-			})
-		}
-	}
-	return out, nil
-}
-
-func (ss *streamGuardrailSession) Flush(ctx context.Context, streamErr error) (string, error) {
-	deltas, err := ss.FlushAll(ctx, streamErr)
-	if err != nil {
-		return "", err
-	}
-	var sb strings.Builder
-	for _, d := range deltas {
-		if d.ChoiceIdx == 0 && d.Field == streamFieldContent {
-			sb.WriteString(d.Text)
-		}
-	}
-	return sb.String(), nil
-}
-
-func (ss *streamGuardrailSession) evaluateLanePipelineSegment(ctx context.Context, lane *streamGuardrailLane, segment string) (string, error) {
-	lane.evaluatedAny = true
-	texts, out, err := ss.pipeline.EvaluatePostCallDrivers(ctx, ss.prc, ss.postDrivers, []string{segment})
-	if out != nil && out.Redacted {
-		lane.redacted = true
-		ss.redacted = true
-	}
-	if err != nil {
-		lane.blocked = true
-		ss.blocked = true
-	}
-	ss.recordStreamPipelineAudit(ctx, lane, out, err)
-	if err != nil {
-		return "", err
-	}
-	if len(texts) > 0 {
-		return texts[0], nil
-	}
-	return segment, nil
-}
-
-func (ss *streamGuardrailSession) recordStreamPipelineAudit(
-	ctx context.Context,
-	lane *streamGuardrailLane,
-	out *guardrails.PipelineOutcome,
-	err error,
-) {
-	if ss.server == nil || ss.server.repo == nil || ss.prc.OrgID == "" {
-		return
-	}
-	if err == nil && (out == nil || len(out.Violations) == 0) {
-		return
-	}
-	action := domain.GuardrailAction("")
-	var violations []string
-	if out != nil {
-		action = out.AppliedAction
-		violations = out.Violations
-	}
-	if action == "" && err != nil {
-		action = domain.GuardrailActionBlock
-	}
-	if !ss.enforcingDrivers && err == nil && len(violations) > 0 {
-		if lane.seenLogViolations == nil {
-			lane.seenLogViolations = make(map[string]struct{}, len(violations))
-		}
-		var fresh []string
-		for _, v := range violations {
-			if _, seen := lane.seenLogViolations[v]; !seen {
-				lane.seenLogViolations[v] = struct{}{}
-				fresh = append(fresh, v)
-			}
-		}
-		if len(fresh) == 0 {
-			return
-		}
-		violations = fresh
-	}
-	logAuditPersistenceError(ctx, ss.server.repo.RecordAuditLog(ctx, &domain.AuditLog{
-		OrgID:      ss.prc.OrgID,
-		ActorID:    ss.prc.VirtualKeyID,
-		Action:     "guardrail.triggered",
-		Resource:   "stream_completion",
-		ResourceID: ss.prc.RequestID,
-		Details: buildGuardrailAuditDetails(
-			domain.GuardrailHookPostCall,
-			action,
-			"",
-			ss.redacted,
-			ss.prc.TraceID,
-			ss.prc.Model,
-			"",
-			violations,
-		),
-	}))
-}
-
-func computeStreamPipelineEmitEnd(buf string, overlapBytes, maxBufBytes int) int {
-	if len(buf) <= overlapBytes {
-		return 0
-	}
-	emitEnd := len(buf) - overlapBytes
-	for emitEnd > 0 && !utf8.RuneStart(buf[emitEnd]) {
-		emitEnd--
-	}
-	if len(buf) < maxBufBytes {
-		for emitEnd > 0 && isStreamTokenByte(buf[emitEnd-1]) && isStreamTokenByte(buf[emitEnd]) {
-			emitEnd--
-		}
-	}
-	return emitEnd
-}
-
-func isStreamTokenByte(b byte) bool {
-	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-'
-}
-
-func buildFlushChoiceFromDelta(d streamFlushDelta, role string) domain.CanonicalStreamChoice {
-	choice := domain.CanonicalStreamChoice{
-		Index: d.ChoiceIdx,
-		Delta: domain.CanonicalStreamDelta{Role: role},
-	}
-	switch d.Field {
-	case streamFieldContent:
-		choice.Delta.Content = d.Text
-	case streamFieldReasoning:
-		choice.Delta.ReasoningContent = d.Text
-	case streamFieldToolArgs:
-		idx := d.ToolCallIdx
-		choice.Delta.ToolCalls = []domain.CanonicalToolCall{{
-			Index: &idx,
-			Function: domain.CanonicalFunctionCall{
-				Arguments: d.Text,
-			},
-		}}
-	}
-	return choice
 }
 
 func writeStreamFlushDeltas(
@@ -887,7 +315,7 @@ func writeStreamFlushDeltas(
 			Object:  object,
 			Created: created,
 			Model:   model,
-			Choices: []domain.CanonicalStreamChoice{buildFlushChoiceFromDelta(d, defaultRole)},
+			Choices: []domain.CanonicalStreamChoice{guardrails.BuildFlushChoiceFromDelta(d, defaultRole)},
 		}
 		if err := sseWriter.WriteChunk(&chunk); err != nil {
 			return err
@@ -928,7 +356,7 @@ func flushStreamGuardrailBeforeFinish(
 			role = defaultRole
 		}
 		for _, d := range deltas {
-			preChoice := buildFlushChoiceFromDelta(d, role)
+			preChoice := guardrails.BuildFlushChoiceFromDelta(d, role)
 			if d.Field == streamFieldContent && ch.Delta.Content != "" {
 				preChoice.Delta.Content = ch.Delta.Content + d.Text
 				ch.Delta.Content = ""
@@ -953,53 +381,6 @@ func flushStreamGuardrailBeforeFinish(
 	return nil
 }
 
-func (ss *streamGuardrailSession) Redacted() bool {
-	if ss == nil {
-		return false
-	}
-	if ss.redacted {
-		return true
-	}
-	for _, lane := range ss.lanes {
-		if lane.redacted || (lane.redactor != nil && lane.redactor.Redacted()) {
-			return true
-		}
-	}
-	return false
-}
-
-func (ss *streamGuardrailSession) Blocked() bool {
-	if ss == nil {
-		return false
-	}
-	if ss.blocked {
-		return true
-	}
-	for _, lane := range ss.lanes {
-		if lane.blocked || (lane.redactor != nil && lane.redactor.Blocked()) {
-			return true
-		}
-	}
-	return false
-}
-
-func (ss *streamGuardrailSession) LegacyRedactorBlocked() bool {
-	if ss == nil {
-		return false
-	}
-	if ss.legacyBlocked {
-		return true
-	}
-	for _, lane := range ss.lanes {
-		if lane.redactor != nil && lane.redactor.Blocked() {
-			return true
-		}
-	}
-	return false
-}
-
-func (ss *streamGuardrailSession) Close() {}
-
 func (s *GatewayServer) evaluateGuardrailText(ctx context.Context, orgID string, texts ...string) error {
 	_, err := s.guardrailTextValues(ctx, orgID, texts...)
 	return err
@@ -1016,14 +397,7 @@ func (s *GatewayServer) guardrailTextValuesWithExtensions(
 	values ...string,
 ) ([]string, error) {
 	m := model
-	idCtx := auth.IdentityFromContext(ctx)
-	if idCtx == nil {
-		idCtx = &domain.IdentityContext{OrgID: orgID}
-	} else if idCtx.OrgID == "" && orgID != "" {
-		cp := *idCtx
-		cp.OrgID = orgID
-		idCtx = &cp
-	}
+	idCtx := resolveGuardrailIdentity(ctx, orgID)
 	return s.evaluateNonChatTextGuardrails(ctx, nil, nil, idCtx, &m, ext, "non_chat", values...)
 }
 
@@ -1078,96 +452,32 @@ func (s *GatewayServer) sanitizeGuardrailValue(ctx context.Context, orgID string
 	if s == nil {
 		return raw, false, nil
 	}
-	switch v := raw.(type) {
-	case nil:
-		return nil, false, nil
-	case string:
-		return s.sanitizeGuardrailTextOutcome(ctx, orgID, v)
-	case []string:
-		out := make([]string, len(v))
-		anyRedacted := false
-		for i, item := range v {
-			next, redacted, err := s.sanitizeGuardrailTextOutcome(ctx, orgID, item)
-			if err != nil {
-				return nil, anyRedacted, err
-			}
-			out[i] = next
-			if redacted {
-				anyRedacted = true
-			}
-		}
-		return out, anyRedacted, nil
-	case []any:
-		out := make([]any, len(v))
-		anyRedacted := false
-		for i, item := range v {
-			next, redacted, err := s.sanitizeGuardrailValue(ctx, orgID, item)
-			if err != nil {
-				return nil, anyRedacted, err
-			}
-			out[i] = next
-			if redacted {
-				anyRedacted = true
-			}
-		}
-		return out, anyRedacted, nil
-	case map[string]any:
-		out := make(map[string]any, len(v))
-		anyRedacted := false
-		for k, item := range v {
-			next, redacted, err := s.sanitizeGuardrailValue(ctx, orgID, item)
-			if err != nil {
-				return nil, anyRedacted, err
-			}
-			out[k] = next
-			if redacted {
-				anyRedacted = true
-			}
-		}
-		return out, anyRedacted, nil
-	default:
-		return raw, false, nil
-	}
+	prc := buildGuardrailRequestContext(nil, resolveGuardrailIdentity(ctx, orgID), nil)
+	return guardrails.SanitizeValue(ctx, s.GuardrailPipeline(), s.guardrails, orgID, prc, raw)
 }
 
 func (s *GatewayServer) sanitizeGuardrailTextOutcome(ctx context.Context, orgID, text string) (string, bool, error) {
 	if s == nil {
 		return text, false, nil
 	}
-	pipeline := s.GuardrailPipeline()
-	if pipeline == nil {
-		if s.guardrails == nil {
-			return text, false, nil
-		}
-		return s.guardrails.SanitizeTextOutput(ctx, orgID, text)
-	}
-	idCtx := auth.IdentityFromContext(ctx)
-	if idCtx == nil {
-		idCtx = &domain.IdentityContext{OrgID: orgID}
-	} else if idCtx.OrgID == "" && orgID != "" {
-		cp := *idCtx
-		cp.OrgID = orgID
-		idCtx = &cp
-	}
-	prc := buildGuardrailRequestContext(nil, idCtx, nil)
-	probe := &domain.CanonicalChatResponse{
-		Choices: []domain.CanonicalChoice{
-			{Message: domain.CanonicalMessage{Role: "assistant", Content: text}},
-		},
-	}
-	out, err := pipeline.EvaluatePostCall(ctx, prc, probe)
-	if err != nil {
-		redacted := out != nil && out.Redacted
-		return "", redacted, err
-	}
-	redacted := out != nil && out.Redacted
-	if len(probe.Choices) > 0 {
-		return probe.Choices[0].Message.Content, redacted, nil
-	}
-	return text, redacted, nil
+	prc := buildGuardrailRequestContext(nil, resolveGuardrailIdentity(ctx, orgID), nil)
+	return guardrails.SanitizeTextOutcome(ctx, s.GuardrailPipeline(), s.guardrails, orgID, prc, text)
 }
 
 func (s *GatewayServer) sanitizeGuardrailText(ctx context.Context, orgID, text string) (string, error) {
 	updated, _, err := s.sanitizeGuardrailTextOutcome(ctx, orgID, text)
 	return updated, err
+}
+
+func resolveGuardrailIdentity(ctx context.Context, orgID string) *domain.IdentityContext {
+	idCtx := auth.IdentityFromContext(ctx)
+	if idCtx == nil {
+		return &domain.IdentityContext{OrgID: orgID}
+	}
+	if idCtx.OrgID == "" && orgID != "" {
+		cp := *idCtx
+		cp.OrgID = orgID
+		return &cp
+	}
+	return idCtx
 }

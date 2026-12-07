@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
+	"github.com/goroute-ai/ai-gateway-go/internal/httpx"
+	"github.com/goroute-ai/ai-gateway-go/internal/logger"
 )
 
 const (
@@ -108,8 +110,18 @@ const (
 	selfServiceUserContextKey ctxKey = 3
 )
 
-// WithIdentity attaches IdentityContext to a context.Context.
+// WithIdentity attaches IdentityContext to a context.Context and propagates
+// tenant identity metadata to the structured logger context carrier.
 func WithIdentity(ctx context.Context, id *domain.IdentityContext) context.Context {
+	if id != nil {
+		ctx = logger.WithRequestIdentity(ctx, logger.RequestIdentity{
+			OrgID:        id.OrgID,
+			TeamID:       id.TeamID,
+			VirtualKeyID: id.VirtualKeyID,
+			KeyPrefix:    id.KeyPrefix,
+			UserID:       id.UserID,
+		})
+	}
 	return context.WithValue(ctx, identityContextKey, id)
 }
 
@@ -121,8 +133,16 @@ func IdentityFromContext(ctx context.Context) *domain.IdentityContext {
 	return nil
 }
 
-// WithOperator attaches OperatorContext to a context.Context.
+// WithOperator attaches OperatorContext to a context.Context and propagates
+// operator identity metadata to the structured logger context carrier.
 func WithOperator(ctx context.Context, op *domain.OperatorContext) context.Context {
+	if op != nil {
+		ctx = logger.WithRequestIdentity(ctx, logger.RequestIdentity{
+			OrgID:  op.OrgID,
+			TeamID: op.TeamID,
+			UserID: op.ActorID,
+		})
+	}
 	return context.WithValue(ctx, operatorContextKey, op)
 }
 
@@ -227,14 +247,14 @@ func AuthenticateDataPlaneRequest(ctx context.Context, svc *Service, rbac *RBACE
 }
 
 // DataPlaneMiddleware authenticates Data Plane requests (`/v1/*`, `/mcp/*`, `/a2a/*`) using
-// the Service's configured AuthResolver when present, or Virtual API Keys (`sk-gw-...`) otherwise,
+// the Service's configured Resolver when present, or Virtual API Keys (`sk-gw-...`) otherwise,
 // and enforces endpoint RBAC.
 func DataPlaneMiddleware(svc *Service, rbac *RBACEngine) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			idCtx, err := AuthenticateDataPlaneRequest(r.Context(), svc, rbac, r, true)
 			if err != nil {
-				domain.WriteHTTPError(w, err)
+				httpx.WriteHTTPError(w, err)
 				return
 			}
 			if idCtx != nil {
@@ -245,14 +265,14 @@ func DataPlaneMiddleware(svc *Service, rbac *RBACEngine) func(http.Handler) http
 	}
 }
 
-// DataPlaneMiddlewareWithResolver authenticates Data Plane requests via an explicit AuthResolver
+// DataPlaneMiddlewareWithResolver authenticates Data Plane requests via an explicit Resolver
 // and enforces endpoint RBAC.
-func DataPlaneMiddlewareWithResolver(resolver *AuthResolver, rbac *RBACEngine) func(http.Handler) http.Handler {
+func DataPlaneMiddlewareWithResolver(resolver *Resolver, rbac *RBACEngine) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			idCtx, err := resolver.ResolveRequest(r.Context(), r)
 			if err != nil {
-				domain.WriteHTTPError(w, err)
+				httpx.WriteHTTPError(w, err)
 				return
 			}
 			if idCtx != nil {
@@ -260,7 +280,7 @@ func DataPlaneMiddlewareWithResolver(resolver *AuthResolver, rbac *RBACEngine) f
 			}
 			if rbac != nil {
 				if err := rbac.AuthorizeEndpoint(idCtx, r.URL.Path); err != nil {
-					domain.WriteHTTPError(w, err)
+					httpx.WriteHTTPError(w, err)
 					return
 				}
 				if resolver == nil || resolver.rbac == nil {
@@ -268,19 +288,19 @@ func DataPlaneMiddlewareWithResolver(resolver *AuthResolver, rbac *RBACEngine) f
 				}
 			}
 			if err := enforceReadOnlyKeyMethod(idCtx, r.Method); err != nil {
-				domain.WriteHTTPError(w, err)
+				httpx.WriteHTTPError(w, err)
 				return
 			}
 			if resolver != nil {
 				idCtx, err = ApplyDelegatedCallerNarrowing(r.Context(), resolver.repo, idCtx, r)
 				if err != nil {
-					domain.WriteHTTPError(w, err)
+					httpx.WriteHTTPError(w, err)
 					return
 				}
 			}
 			requireClientApp := resolver != nil && resolver.authSvc != nil && resolver.authSvc.RequireClientAppHeader()
 			if err := enforceClientAppPolicy(r, idCtx, rbac, requireClientApp); err != nil {
-				domain.WriteHTTPError(w, err)
+				httpx.WriteHTTPError(w, err)
 				return
 			}
 			next.ServeHTTP(w, r.WithContext(WithIdentity(r.Context(), idCtx)))
@@ -300,22 +320,22 @@ func AdminControlPlaneMiddleware(svc *Service) func(http.Handler) http.Handler {
 			}
 			cred, err := ExtractAdminCredentials(r, opts)
 			if err != nil {
-				domain.WriteHTTPError(w, err)
+				httpx.WriteHTTPError(w, err)
 				return
 			}
 			op, err := svc.AuthenticateOperatorWithSource(r.Context(), cred)
 			if err != nil {
-				domain.WriteHTTPError(w, err)
+				httpx.WriteHTTPError(w, err)
 				return
 			}
 			if cred.Source == CredentialSourceCookie && IsMutatingHTTPMethod(r.Method) {
 				if err := ValidateCSRF(r, op); err != nil {
-					domain.WriteHTTPError(w, err)
+					httpx.WriteHTTPError(w, err)
 					return
 				}
 			}
 			if epErr := AuthorizeOperatorEndpoint(op, r.Method, r.URL.Path); epErr != nil {
-				domain.WriteHTTPError(w, epErr)
+				httpx.WriteHTTPError(w, epErr)
 				return
 			}
 			if op != nil {
@@ -324,7 +344,7 @@ func AdminControlPlaneMiddleware(svc *Service) func(http.Handler) http.Handler {
 			if svc != nil {
 				op, err = svc.ResolveImpersonatedOperator(r.Context(), op, r)
 				if err != nil {
-					domain.WriteHTTPError(w, err)
+					httpx.WriteHTTPError(w, err)
 					return
 				}
 			}
@@ -344,22 +364,22 @@ func SelfServiceMiddleware(svc *Service) func(http.Handler) http.Handler {
 			}
 			cred, err := ExtractAdminCredentials(r, opts)
 			if err != nil {
-				domain.WriteHTTPError(w, err)
+				httpx.WriteHTTPError(w, err)
 				return
 			}
 			user, op, err := svc.AuthenticateSelfServiceUser(r.Context(), cred)
 			if err != nil {
-				domain.WriteHTTPError(w, err)
+				httpx.WriteHTTPError(w, err)
 				return
 			}
 			if cred.Source == CredentialSourceCookie && IsMutatingHTTPMethod(r.Method) {
 				if err := ValidateCSRF(r, op); err != nil {
-					domain.WriteHTTPError(w, err)
+					httpx.WriteHTTPError(w, err)
 					return
 				}
 			}
 			if epErr := AuthorizeOperatorEndpoint(op, r.Method, r.URL.Path); epErr != nil {
-				domain.WriteHTTPError(w, epErr)
+				httpx.WriteHTTPError(w, epErr)
 				return
 			}
 			if op != nil {

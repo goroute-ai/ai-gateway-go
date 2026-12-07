@@ -43,8 +43,8 @@ func DeriveCacheKeySecret(explicitSecret, masterEncryptionKey string) ([]byte, e
 	return derived, nil
 }
 
-// MCPCache provides high-performance length-prefixed HMAC caching for MCP operations.
-type MCPCache struct {
+// Cache provides high-performance length-prefixed HMAC caching for MCP operations.
+type Cache struct {
 	secret   []byte
 	redis    *storage.RedisFabric
 	memMu    sync.Mutex
@@ -59,14 +59,14 @@ type cacheEntry struct {
 	expiresAt time.Time
 }
 
-// NewMCPCacheStrict creates a new MCP cache instance and fails if no HMAC secret is configured.
-func NewMCPCacheStrict(secret []byte, redis *storage.RedisFabric) (*MCPCache, error) {
+// NewCacheStrict creates a new MCP cache instance and fails if no HMAC secret is configured.
+func NewCacheStrict(secret []byte, redis *storage.RedisFabric) (*Cache, error) {
 	if len(secret) == 0 {
 		return nil, errors.New("mcp cache: HMAC secret must be configured")
 	}
 	cp := make([]byte, len(secret))
 	copy(cp, secret)
-	return &MCPCache{
+	return &Cache{
 		secret:   cp,
 		redis:    redis,
 		memStore: make(map[string]*list.Element),
@@ -75,9 +75,9 @@ func NewMCPCacheStrict(secret []byte, redis *storage.RedisFabric) (*MCPCache, er
 	}, nil
 }
 
-// NewMCPCache creates a new MCP cache instance. If secret is empty, a random per-process
+// NewCache creates a new MCP cache instance. If secret is empty, a random per-process
 // ephemeral secret is generated so no hardcoded fallback secret is ever used.
-func NewMCPCache(secret []byte, redis *storage.RedisFabric) *MCPCache {
+func NewCache(secret []byte, redis *storage.RedisFabric) *Cache {
 	if len(secret) == 0 {
 		ephemeral := make([]byte, 32)
 		if _, err := rand.Read(ephemeral); err != nil {
@@ -85,12 +85,12 @@ func NewMCPCache(secret []byte, redis *storage.RedisFabric) *MCPCache {
 		}
 		secret = ephemeral
 	}
-	c, _ := NewMCPCacheStrict(secret, redis)
+	c, _ := NewCacheStrict(secret, redis)
 	return c
 }
 
 // ComputeCacheKey generates a length-prefixed, collision-resistant HMAC-SHA256 cache key.
-func (c *MCPCache) ComputeCacheKey(
+func (c *Cache) ComputeCacheKey(
 	orgID string,
 	keyPrefix string,
 	serverSlug string,
@@ -170,7 +170,7 @@ func ShouldCache(method string, resp *JSONRPCResponse) bool {
 }
 
 // Get retrieves a cached JSONRPCResponse if present and unexpired.
-func (c *MCPCache) Get(ctx context.Context, key string) (*JSONRPCResponse, bool) {
+func (c *Cache) Get(ctx context.Context, key string) (*JSONRPCResponse, bool) {
 	if c.redis != nil {
 		res, err := c.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
 			return rdb.Get(ctx, key).Result()
@@ -207,7 +207,7 @@ func (c *MCPCache) Get(ctx context.Context, key string) (*JSONRPCResponse, bool)
 }
 
 // Set stores a JSONRPCResponse in the cache with the specified TTL.
-func (c *MCPCache) Set(ctx context.Context, key string, resp *JSONRPCResponse, ttl time.Duration) error {
+func (c *Cache) Set(ctx context.Context, key string, resp *JSONRPCResponse, ttl time.Duration) error {
 	if resp == nil || ttl <= 0 {
 		return nil
 	}
@@ -258,7 +258,7 @@ func (c *MCPCache) Set(ctx context.Context, key string, resp *JSONRPCResponse, t
 }
 
 // InvalidateKey deletes a cache entry by key.
-func (c *MCPCache) InvalidateKey(ctx context.Context, key string) error {
+func (c *Cache) InvalidateKey(ctx context.Context, key string) error {
 	if c.redis != nil {
 		_, _ = c.redis.Execute(func(rdb redis.UniversalClient) (any, error) {
 			return rdb.Del(ctx, key).Result()

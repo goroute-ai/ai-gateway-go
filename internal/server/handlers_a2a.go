@@ -17,6 +17,7 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/a2a/pb"
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
+	"github.com/goroute-ai/ai-gateway-go/internal/httpx"
 	"github.com/goroute-ai/ai-gateway-go/internal/logger"
 	"github.com/goroute-ai/ai-gateway-go/internal/mcp"
 )
@@ -25,7 +26,7 @@ import (
 func (s *GatewayServer) handleA2AWellKnownCard(w http.ResponseWriter, r *http.Request) {
 	baseURL, gwErr := s.resolveAgentCardBaseURL(r)
 	if gwErr != nil {
-		domain.WriteHTTPError(w, gwErr)
+		httpx.WriteHTTPError(w, gwErr)
 		return
 	}
 	a2a.ServeWellKnownAgentCard(w, r, s.repo, s.a2aSigner, baseURL, "")
@@ -51,7 +52,7 @@ func (s *GatewayServer) authorizeA2AEndpoint(
 		Headers:        r.Header,
 	})
 	if err != nil {
-		domain.WriteHTTPError(w, err)
+		httpx.WriteHTTPError(w, err)
 		return false
 	}
 	return true
@@ -73,11 +74,11 @@ func (s *GatewayServer) acquireA2AQuota(
 	model := "a2a/" + agentSlug
 	qCtx, _, qErr := withRequestQuotaState(r.Context(), r, idCtx, endUser, metadata, ext)
 	if qErr != nil {
-		domain.WriteHTTPError(w, qErr)
+		httpx.WriteHTTPError(w, qErr)
 		return r, nil, false
 	}
 	r = r.WithContext(qCtx)
-	releaseQuota, rlMeta, throttled, qErr := s.ProtocolAdmission().acquireQuotaInternal(
+	releaseQuota, rlMeta, throttled, qErr := s.ProtocolAdmission().AcquireQuotaForHTTP(
 		r.Context(),
 		idCtx,
 		a2a.AdmissionRequest{
@@ -94,7 +95,7 @@ func (s *GatewayServer) acquireA2AQuota(
 		ext,
 	)
 	if qErr != nil {
-		domain.WriteHTTPError(w, qErr)
+		httpx.WriteHTTPError(w, qErr)
 		return r, nil, false
 	}
 	applyBudgetPolicyHeaders(w, model, budgetPolicyAcquisition{
@@ -112,7 +113,7 @@ func (s *GatewayServer) handleA2AAgentMessage(w http.ResponseWriter, r *http.Req
 
 	agentSlug := chi.URLParam(r, "agentSlug")
 	if agentSlug == "" {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_agent_slug",
@@ -128,7 +129,7 @@ func (s *GatewayServer) handleA2AAgentMessage(w http.ResponseWriter, r *http.Req
 
 	bodyBytes, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 10*1024*1024))
 	if err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusRequestEntityTooLarge,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "payload_too_large",
@@ -190,7 +191,7 @@ func (s *GatewayServer) handleA2ASendMessageHTTP(w http.ResponseWriter, r *http.
 
 	agentSlug := chi.URLParam(r, "agentSlug")
 	if agentSlug == "" {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_agent_slug",
@@ -206,7 +207,7 @@ func (s *GatewayServer) handleA2ASendMessageHTTP(w http.ResponseWriter, r *http.
 
 	bodyBytes, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 10*1024*1024))
 	if err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusRequestEntityTooLarge,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "payload_too_large",
@@ -232,7 +233,7 @@ func (s *GatewayServer) handleA2ASendMessageHTTP(w http.ResponseWriter, r *http.
 func (s *GatewayServer) dispatchA2ASendMessageHTTP(w http.ResponseWriter, r *http.Request, idCtx *domain.IdentityContext, agentSlug string, bodyBytes []byte, settle func(int64)) {
 	var sendReq pb.SendMessageRequest
 	if err := a2a.StrictProtoJSONUnmarshaler.Unmarshal(bodyBytes, &sendReq); err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "invalid_protojson",
@@ -267,7 +268,7 @@ func (s *GatewayServer) handleA2AStreamMessageHTTP(w http.ResponseWriter, r *htt
 
 	agentSlug := chi.URLParam(r, "agentSlug")
 	if agentSlug == "" {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_agent_slug",
@@ -283,7 +284,7 @@ func (s *GatewayServer) handleA2AStreamMessageHTTP(w http.ResponseWriter, r *htt
 
 	bodyBytes, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 10*1024*1024))
 	if err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusRequestEntityTooLarge,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "payload_too_large",
@@ -305,7 +306,7 @@ func (s *GatewayServer) handleA2AStreamMessageHTTP(w http.ResponseWriter, r *htt
 
 	var sendReq pb.SendMessageRequest
 	if err := a2a.StrictProtoJSONUnmarshaler.Unmarshal(bodyBytes, &sendReq); err != nil {
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "invalid_protojson",
@@ -374,7 +375,7 @@ func (s *GatewayServer) handleA2AJSONRPCStream(
 		code := -32603
 		msg := err.Error()
 		var data map[string]any
-		if a2aErr, ok := errors.AsType[*a2a.A2AError](err); ok {
+		if a2aErr, ok := errors.AsType[*a2a.Error](err); ok {
 			code = a2aErr.Code
 			msg = a2aErr.Message
 			data = a2aErr.Data
@@ -583,18 +584,16 @@ func (s *GatewayServer) handleA2ASubscribeTask(w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	agent, err := s.repo.GetA2AAgentBySlug(r.Context(), idCtx.OrgID, agentSlug)
+	if s.a2aStreamSub == nil {
+		http.Error(w, "A2A Streaming unsupported", http.StatusServiceUnavailable)
+		return
+	}
+	agent, err := s.a2aStreamSub.GetAgentBySlug(r.Context(), idCtx.OrgID, agentSlug)
 	if err != nil || agent == nil {
 		http.Error(w, fmt.Sprintf("Agent %q not found", agentSlug), http.StatusNotFound)
 		return
 	}
-
-	if s.a2aStreamSub != nil {
-		s.a2aStreamSub.SubscribeTaskStreamForAgent(w, r, idCtx, agent.ID, agentSlug, taskID, agent.TaskVisibilityMode)
-		return
-	}
-
-	http.Error(w, "A2A Streaming unsupported", http.StatusServiceUnavailable)
+	s.a2aStreamSub.SubscribeTaskStreamForAgent(w, r, idCtx, agent.ID, agentSlug, taskID, agent.TaskVisibilityMode)
 }
 
 // a2aJSONRPCCost best-effort extracts a sanitized cost_micros value from a JSON-RPC
@@ -650,11 +649,11 @@ func findA2ACostValue(v any) (int64, bool) {
 func (s *GatewayServer) writeA2AError(w http.ResponseWriter, r *http.Request, err error) {
 	var gwErr *domain.GatewayError
 	if errors.As(err, &gwErr) {
-		domain.WriteHTTPError(w, gwErr)
+		httpx.WriteHTTPError(w, gwErr)
 		return
 	}
 
-	var a2aErr *a2a.A2AError
+	var a2aErr *a2a.Error
 	if errors.As(err, &a2aErr) {
 		var statusCode int
 		var errCode string
@@ -678,7 +677,7 @@ func (s *GatewayServer) writeA2AError(w http.ResponseWriter, r *http.Request, er
 			statusCode = http.StatusBadRequest
 			errCode = "a2a_error"
 		}
-		domain.WriteHTTPError(w, &domain.GatewayError{
+		httpx.WriteHTTPError(w, &domain.GatewayError{
 			StatusCode: statusCode,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       errCode,

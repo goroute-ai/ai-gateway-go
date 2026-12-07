@@ -5,7 +5,6 @@ import (
 	"net"
 	"testing"
 
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/security/network"
 )
 
@@ -23,7 +22,7 @@ func TestIPv6MetadataEncodingsBlockedByValidateIPAndValidateProxyIP(t *testing.T
 	}
 
 	for _, allowPrivate := range []bool{false, true} {
-		policy, err := network.NewPolicy(config.OutboundSSRFConfig{
+		policy, err := network.NewPolicy(network.OutboundSSRFConfig{
 			AllowPrivateNetworks: allowPrivate,
 			NAT64Prefixes:        []string{customNAT64},
 			AllowedSchemes:       []string{"https"},
@@ -47,14 +46,14 @@ func TestIPv6MetadataEncodingsBlockedByValidateIPAndValidateProxyIP(t *testing.T
 }
 
 func TestIPv4CompatibleLoopbackAndTransitionPrefixesRespectPrivatePolicy(t *testing.T) {
-	blocked, err := network.NewPolicy(config.OutboundSSRFConfig{
+	blocked, err := network.NewPolicy(network.OutboundSSRFConfig{
 		AllowPrivateNetworks: false,
 		AllowedSchemes:       []string{"https"},
 	})
 	if err != nil {
 		t.Fatalf("NewPolicy: %v", err)
 	}
-	allowed, err := network.NewPolicy(config.OutboundSSRFConfig{
+	allowed, err := network.NewPolicy(network.OutboundSSRFConfig{
 		AllowPrivateNetworks: true,
 		AllowedSchemes:       []string{"https"},
 	})
@@ -86,7 +85,7 @@ func TestIPv4CompatibleLoopbackAndTransitionPrefixesRespectPrivatePolicy(t *test
 }
 
 func TestIPv6MetadataEncodingsWithExpandedPrivateAllowlist(t *testing.T) {
-	policy, err := network.NewPolicy(config.OutboundSSRFConfig{
+	policy, err := network.NewPolicy(network.OutboundSSRFConfig{
 		AllowPrivateNetworks: false,
 		AllowedPrivateCIDRs:  []string{"0.0.0.0/0", "::/0"},
 		AllowedSchemes:       []string{"https"},

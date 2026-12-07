@@ -26,6 +26,7 @@ import (
 // TaskBucket categorizes an inference request for per-task bandit arm priors.
 type TaskBucket string
 
+// Supported task buckets for bandit arm prior selection.
 const (
 	TaskBucketSimpleQA    TaskBucket = "simple_qa"
 	TaskBucketCoding      TaskBucket = "coding"
@@ -247,7 +248,7 @@ func WithBanditRNG(rng *rand.Rand) BanditOption {
 }
 
 // WithBanditRepository attaches a repository used to resolve group/deployment costs during sync.
-func WithBanditRepository(repo storage.Repository) BanditOption {
+func WithBanditRepository(repo BanditStore) BanditOption {
 	return func(b *BanditPreRouter) {
 		b.repo = repo
 	}
@@ -270,7 +271,7 @@ type BanditPreRouter struct {
 	maxLatencyMs      int64
 
 	redis *storage.RedisFabric
-	repo  storage.Repository
+	repo  BanditStore
 
 	mu             sync.RWMutex
 	snapshot       map[banditArmKey]BanditPrior
@@ -751,7 +752,7 @@ func accumulateDelta(pending map[banditArmKey]BanditPrior, ev banditOutcomeEvent
 	pending[key] = cur
 }
 
-func (b *BanditPreRouter) applyAndPersistDeltas(ctx context.Context, deltas map[banditArmKey]BanditPrior) {
+func (b *BanditPreRouter) applyAndPersistDeltas(_ context.Context, deltas map[banditArmKey]BanditPrior) {
 	if len(deltas) == 0 {
 		return
 	}

@@ -12,6 +12,7 @@ import (
 // OperationType identifies which LLM endpoint is being invoked.
 type OperationType string
 
+// Supported upstream adapter operations.
 const (
 	OperationChatCompletion OperationType = "chat_completion"
 	OperationEmbeddings     OperationType = "embeddings"
@@ -34,6 +35,7 @@ type StandardOpenAIEndpointStrategy struct {
 	SSRFPolicy     *network.Policy
 }
 
+// BuildURL resolves and validates the OpenAI-compatible target URL for dep and op.
 func (s *StandardOpenAIEndpointStrategy) BuildURL(dep *domain.Deployment, op OperationType) (string, error) {
 	rawOverride := ""
 	if dep != nil && dep.Credential != nil {
@@ -66,6 +68,7 @@ func (s *StandardOpenAIEndpointStrategy) BuildURL(dep *domain.Deployment, op Ope
 // BearerAuthStrategy applies standard `Authorization: Bearer <token>` using `cred.DecryptedAPIKey`.
 type BearerAuthStrategy struct{}
 
+// ApplyAuth sets safe custom headers and the Authorization Bearer token from cred.
 func (s *BearerAuthStrategy) ApplyAuth(req *http.Request, cred *domain.ProviderCredential) error {
 	if cred == nil {
 		return fmt.Errorf("nil provider credential")
@@ -84,6 +87,7 @@ type HeaderAuthStrategy struct {
 	HeaderName string
 }
 
+// ApplyAuth sets safe custom headers and the configured custom auth header from cred.
 func (s *HeaderAuthStrategy) ApplyAuth(req *http.Request, cred *domain.ProviderCredential) error {
 	if cred == nil {
 		return fmt.Errorf("nil provider credential")

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"container/list"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -12,7 +13,6 @@ import (
 	"sync"
 	"time"
 
-	"encoding/json"
 	"github.com/google/uuid"
 	"github.com/goroute-ai/ai-gateway-go/internal/auth/upstream"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
@@ -33,8 +33,8 @@ type StatefulMCPSession struct {
 	ExpiresAt            time.Time `json:"expires_at"`
 }
 
-// MCP2025Session aliases StatefulMCPSession for existing package consumers.
-type MCP2025Session = StatefulMCPSession
+// StreamableSession aliases StatefulMCPSession for stateful Streamable HTTP consumers.
+type StreamableSession = StatefulMCPSession
 
 const maxStatefulMCPSessions = 4096
 
@@ -84,11 +84,12 @@ func (a *StatefulStreamableTransport) SetSessionTTL(ttl time.Duration) {
 	a.sessionTTL = ttl
 }
 
+// RoundTrip dispatches a stateful Streamable HTTP MCP request with session affinity mapping.
 func (a *StatefulStreamableTransport) RoundTrip(
 	ctx context.Context,
 	server *domain.MCPServer,
 	authStrategy upstream.Strategy,
-	authCtx *upstream.UpstreamAuthContext,
+	authCtx *upstream.AuthContext,
 	reqBytes []byte,
 	clientHeaders http.Header,
 ) (*JSONRPCResponse, http.Header, error) {
@@ -153,7 +154,7 @@ func (a *StatefulStreamableTransport) RoundTrip(
 	if err != nil {
 		return nil, nil, fmt.Errorf("upstream stateful mcp request failed: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
 		if gwSessionID != "" {

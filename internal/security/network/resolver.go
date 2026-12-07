@@ -7,6 +7,7 @@ import (
 	"net"
 )
 
+// ErrNoValidIPFound is returned when DNS resolution produces no IP addresses permitted by the network policy.
 var (
 	ErrNoValidIPFound = errors.New("network: no permitted IP addresses found for host")
 )
@@ -72,7 +73,7 @@ func (r *SafeResolver) LookupAndValidateAddress(ctx context.Context, host, port 
 
 	if len(validIPs) == 0 {
 		if lastErr != nil {
-			return nil, fmt.Errorf("%w for %s: %v", ErrNoValidIPFound, host, lastErr)
+			return nil, fmt.Errorf("%w for %s: %w", ErrNoValidIPFound, host, lastErr)
 		}
 		return nil, fmt.Errorf("%w for %s", ErrNoValidIPFound, host)
 	}

@@ -7,7 +7,6 @@ import (
 	"net/url"
 	"testing"
 
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/security/network"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -28,7 +27,7 @@ func TestPolicyAllowedLoopbackTargetsScopedToExactOriginAndPort(t *testing.T) {
 	}))
 	defer blockedSrv.Close()
 
-	pol, err := network.NewPolicy(config.OutboundSSRFConfig{
+	pol, err := network.NewPolicy(network.OutboundSSRFConfig{
 		AllowedLoopbackTargets: []string{allowedSrv.URL},
 	})
 	require.NoError(t, err)
@@ -68,7 +67,7 @@ func TestPolicyAllowedLoopbackTargetsScopedToExactOriginAndPort(t *testing.T) {
 func TestPolicyRejectsNonLoopbackAllowedLoopbackTargets(t *testing.T) {
 	t.Parallel()
 
-	_, err := network.NewPolicy(config.OutboundSSRFConfig{
+	_, err := network.NewPolicy(network.OutboundSSRFConfig{
 		AllowedLoopbackTargets: []string{"http://10.0.0.5:8080"},
 	})
 	require.Error(t, err)

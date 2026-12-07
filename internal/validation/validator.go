@@ -9,26 +9,32 @@ import (
 	"strings"
 	"sync/atomic"
 
-	"github.com/goroute-ai/ai-gateway-go/internal/auth"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
-	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 )
 
 const maxFallbackLookupDepth = 16
 
 var validRoles = []string{"system", "developer", "user", "assistant", "tool"}
 
+// Store is the narrow storage contract required by Validator.
+type Store interface {
+	GetModelGroupByID(ctx context.Context, id string) (*domain.ModelGroup, error)
+	GetModelGroupByAlias(ctx context.Context, orgID, alias string) (*domain.ModelGroup, error)
+	ListDeploymentsByGroup(ctx context.Context, groupID string) ([]*domain.Deployment, error)
+	GetGlobalModel(ctx context.Context, id string) (*domain.GlobalModel, error)
+}
+
 // Validator enforces schema, parameter bounds, model capabilities, and context-window limits
 // prior to routing and load balancing.
 type Validator struct {
-	repo                        storage.Repository
+	repo                        Store
 	allowDefaultFallbacks       atomic.Bool
 	dropUnsupportedParams       atomic.Bool
 	fallbackOnUnsupportedParams atomic.Bool
 }
 
 // NewValidator creates a pre-routing Validator backed by repo for model capability and limit lookups.
-func NewValidator(repo storage.Repository) *Validator {
+func NewValidator(repo Store) *Validator {
 	return &Validator{repo: repo}
 }
 
@@ -69,20 +75,39 @@ func (v *Validator) ValidateChatRequest(ctx context.Context, orgID string, req *
 			Message:    "ChatCompletion request cannot be nil",
 		}
 	}
-	if len(req.Messages) == 0 {
-		return &domain.GatewayError{
+	hasImageInput, err := validateChatMessages(req.Messages)
+	if err != nil {
+		return err
+	}
+	if err := validateSamplingAndResponseFormat(req); err != nil {
+		return err
+	}
+
+	// If the requested model is not a smart alias, resolve the target group deployments / GlobalModel to verify capabilities & context limits.
+	requested := strings.TrimSpace(req.Model)
+	if requested != "" && !domain.IsSmartAlias(requested) && v.repo != nil {
+		if err := v.validateTargetModelCapabilities(ctx, orgID, requested, req, hasImageInput, estimatedPromptTokens); err != nil {
+			return err
+		}
+	}
+
+	return validateDocumentParts(req.Messages)
+}
+
+func validateChatMessages(messages []domain.CanonicalMessage) (bool, error) {
+	if len(messages) == 0 {
+		return false, &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
 			Type:       domain.ErrorTypeInvalidRequest,
 			Code:       "missing_messages",
 			Message:    "messages array cannot be empty",
 		}
 	}
-
 	hasImageInput := false
-	for i, m := range req.Messages {
+	for i, m := range messages {
 		role := strings.ToLower(strings.TrimSpace(m.Role))
 		if !slices.Contains(validRoles, role) {
-			return &domain.GatewayError{
+			return false, &domain.GatewayError{
 				StatusCode: http.StatusBadRequest,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "invalid_message_role",
@@ -95,7 +120,10 @@ func (v *Validator) ValidateChatRequest(ctx context.Context, orgID string, req *
 			}
 		}
 	}
+	return hasImageInput, nil
+}
 
+func validateSamplingAndResponseFormat(req *domain.CanonicalChatRequest) error {
 	if req.Temperature != nil && (*req.Temperature < 0.0 || *req.Temperature > 2.0) {
 		return &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
@@ -104,7 +132,6 @@ func (v *Validator) ValidateChatRequest(ctx context.Context, orgID string, req *
 			Message:    fmt.Sprintf("temperature %.2f must be between 0.0 and 2.0", *req.Temperature),
 		}
 	}
-
 	if req.TopP != nil && (*req.TopP < 0.0 || *req.TopP > 1.0) {
 		return &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
@@ -113,7 +140,6 @@ func (v *Validator) ValidateChatRequest(ctx context.Context, orgID string, req *
 			Message:    fmt.Sprintf("top_p %.2f must be between 0.0 and 1.0", *req.TopP),
 		}
 	}
-
 	if req.MaxTokens != nil && *req.MaxTokens <= 0 {
 		return &domain.GatewayError{
 			StatusCode: http.StatusBadRequest,
@@ -122,168 +148,208 @@ func (v *Validator) ValidateChatRequest(ctx context.Context, orgID string, req *
 			Message:    "max_tokens must be greater than 0",
 		}
 	}
+	return validateResponseFormat(req.ResponseFormat)
+}
 
-	if req.ResponseFormat != nil {
-		rfType := strings.ToLower(strings.TrimSpace(req.ResponseFormat.Type))
-		switch rfType {
-		case "", "text", "json_object":
-		case "json_schema":
-			if len(req.ResponseFormat.JSONSchema) == 0 {
-				return &domain.GatewayError{
-					StatusCode: http.StatusBadRequest,
-					Type:       domain.ErrorTypeInvalidRequest,
-					Code:       "invalid_response_format",
-					Message:    `response_format.json_schema is required when response_format.type is "json_schema"`,
-				}
-			}
-		default:
+func validateResponseFormat(rf *domain.ResponseFormat) error {
+	if rf == nil {
+		return nil
+	}
+	switch strings.ToLower(strings.TrimSpace(rf.Type)) {
+	case "", "text", "json_object":
+		return nil
+	case "json_schema":
+		if len(rf.JSONSchema) == 0 {
 			return &domain.GatewayError{
 				StatusCode: http.StatusBadRequest,
 				Type:       domain.ErrorTypeInvalidRequest,
 				Code:       "invalid_response_format",
-				Message:    fmt.Sprintf("response_format.type %q is invalid (allowed: text, json_object, json_schema)", req.ResponseFormat.Type),
+				Message:    `response_format.json_schema is required when response_format.type is "json_schema"`,
 			}
+		}
+		return nil
+	default:
+		return &domain.GatewayError{
+			StatusCode: http.StatusBadRequest,
+			Type:       domain.ErrorTypeInvalidRequest,
+			Code:       "invalid_response_format",
+			Message:    fmt.Sprintf("response_format.type %q is invalid (allowed: text, json_object, json_schema)", rf.Type),
 		}
 	}
+}
 
-	// If the requested model is not a smart alias, resolve the target group deployments / GlobalModel to verify capabilities & context limits
-	requested := strings.TrimSpace(req.Model)
-	if requested != "" && !slices.Contains(auth.SmartAliases, requested) && v.repo != nil {
-		mg, deps, gm := v.resolveTargetContext(ctx, orgID, requested)
-		var models []*domain.GlobalModel
-		for _, d := range deps {
-			if d != nil && d.GlobalModel != nil && d.Status != domain.DeploymentStatusDisabled {
-				models = append(models, d.GlobalModel)
-			}
-		}
-		if len(models) == 0 && gm != nil {
-			models = []*domain.GlobalModel{gm}
-		}
-		if len(models) > 0 {
-			effectiveDrop := (mg != nil && mg.DropUnsupportedParams) || v.dropUnsupportedParams.Load()
-			if req.GoRouteExtensions != nil && req.GoRouteExtensions.DropUnsupportedParams != nil {
-				effectiveDrop = *req.GoRouteExtensions.DropUnsupportedParams
-			}
-			canFallbackCaps := v.fallbackOnUnsupportedParams.Load() && (v.allowDefaultFallbacks.Load() || hasGroupFallbackRefs(mg))
-
-			anySupports := func(pred func(*domain.GlobalModel) bool) bool {
-				for _, candidate := range models {
-					if pred(candidate) {
-						return true
-					}
-				}
-				return false
-			}
-
-			primaryName := models[0].ModelName
-			if req.Stream && !canFallbackCaps && !anySupports(func(m *domain.GlobalModel) bool {
-				return m.ResolveCapabilities().Streaming != domain.CapabilityUnsupported
-			}) {
-				return &domain.GatewayError{
-					StatusCode: http.StatusBadRequest,
-					Type:       domain.ErrorTypeInvalidRequest,
-					Code:       "capability_not_supported",
-					Message:    fmt.Sprintf("Model %q does not support SSE streaming (stream: true)", primaryName),
-				}
-			}
-			if len(req.Tools) > 0 && !effectiveDrop && !canFallbackCaps && !anySupports(func(m *domain.GlobalModel) bool {
-				return m.ResolveCapabilities().Tools != domain.CapabilityUnsupported
-			}) {
-				return &domain.GatewayError{
-					StatusCode: http.StatusBadRequest,
-					Type:       domain.ErrorTypeInvalidRequest,
-					Code:       "capability_not_supported",
-					Message:    fmt.Sprintf("Model %q does not support function/tool calling", primaryName),
-				}
-			}
-			if hasImageInput && !canFallbackCaps && !anySupports(func(m *domain.GlobalModel) bool {
-				return m.ResolveCapabilities().Vision != domain.CapabilityUnsupported
-			}) {
-				return &domain.GatewayError{
-					StatusCode: http.StatusBadRequest,
-					Type:       domain.ErrorTypeInvalidRequest,
-					Code:       "capability_not_supported",
-					Message:    fmt.Sprintf("Model %q does not support multimodal vision inputs", primaryName),
-				}
-			}
-			if req.ResponseFormat != nil && req.ResponseFormat.Type == "json_schema" && !effectiveDrop && !canFallbackCaps && !anySupports(func(m *domain.GlobalModel) bool {
-				return m.ResolveCapabilities().StructuredOutputs != domain.CapabilityUnsupported
-			}) {
-				return &domain.GatewayError{
-					StatusCode: http.StatusBadRequest,
-					Type:       domain.ErrorTypeInvalidRequest,
-					Code:       "capability_not_supported",
-					Message:    fmt.Sprintf("Model %q does not support structured outputs (json_schema)", primaryName),
-				}
-			}
-			if domain.HasActiveReasoningEffort(req.ReasoningEffort) && !effectiveDrop && !canFallbackCaps && !anySupports(func(m *domain.GlobalModel) bool {
-				return m.ResolveCapabilities().Reasoning != domain.CapabilityUnsupported
-			}) {
-				return &domain.GatewayError{
-					StatusCode: http.StatusBadRequest,
-					Type:       domain.ErrorTypeInvalidRequest,
-					Code:       "capability_not_supported",
-					Message:    fmt.Sprintf("Model %q does not support reasoning_effort", primaryName),
-				}
-			}
-			maxSeenInput := 0
-			fitsAnyInput := false
-			for _, m := range models {
-				if m.MaxInputTokens <= 0 || estimatedPromptTokens <= m.MaxInputTokens {
-					fitsAnyInput = true
-					break
-				}
-				if m.MaxInputTokens > maxSeenInput {
-					maxSeenInput = m.MaxInputTokens
-				}
-			}
-			if !fitsAnyInput && maxSeenInput > 0 && !v.canRouteLargerContext(ctx, mg, deps, estimatedPromptTokens) {
-				return &domain.GatewayError{
-					StatusCode: http.StatusBadRequest,
-					Type:       domain.ErrorTypeInvalidRequest,
-					Code:       "context_length_exceeded",
-					Message:    fmt.Sprintf("Estimated prompt tokens (%d) exceed model %q maximum context window (%d tokens)", estimatedPromptTokens, primaryName, maxSeenInput),
-				}
-			}
-			if req.MaxTokens != nil && !effectiveDrop && !anySupports(func(m *domain.GlobalModel) bool {
-				return m.MaxOutputTokens <= 0 || *req.MaxTokens <= m.MaxOutputTokens
-			}) {
-				maxOut := models[0].MaxOutputTokens
-				return &domain.GatewayError{
-					StatusCode: http.StatusBadRequest,
-					Type:       domain.ErrorTypeInvalidRequest,
-					Code:       "max_output_tokens_exceeded",
-					Message:    fmt.Sprintf("Requested max_tokens (%d) exceeds model %q maximum output tokens (%d)", *req.MaxTokens, primaryName, maxOut),
-				}
-			}
-		}
-	}
-
-	for _, m := range req.Messages {
+func validateDocumentParts(messages []domain.CanonicalMessage) error {
+	for _, m := range messages {
 		for _, p := range m.Parts {
-			if p.Type == "document" && p.Document != nil {
-				switch strings.ToLower(strings.TrimSpace(p.Document.MimeType)) {
-				case "application/pdf", "text/plain", "text/csv", "text/markdown", "text/html":
-				default:
-					return &domain.GatewayError{
-						StatusCode: http.StatusBadRequest,
-						Type:       domain.ErrorTypeInvalidRequest,
-						Code:       "unsupported_document_mime_type",
-						Message:    fmt.Sprintf("Document MIME type %q is not supported", p.Document.MimeType),
-					}
+			if p.Type != "document" || p.Document == nil {
+				continue
+			}
+			switch strings.ToLower(strings.TrimSpace(p.Document.MimeType)) {
+			case "application/pdf", "text/plain", "text/csv", "text/markdown", "text/html":
+			default:
+				return &domain.GatewayError{
+					StatusCode: http.StatusBadRequest,
+					Type:       domain.ErrorTypeInvalidRequest,
+					Code:       "unsupported_document_mime_type",
+					Message:    fmt.Sprintf("Document MIME type %q is not supported", p.Document.MimeType),
 				}
-				if p.Document.Data != "" && base64.StdEncoding.DecodedLen(len(p.Document.Data)) > 25*1024*1024 {
-					return &domain.GatewayError{
-						StatusCode: http.StatusRequestEntityTooLarge,
-						Type:       domain.ErrorTypeInvalidRequest,
-						Code:       "document_too_large",
-						Message:    "Document payload exceeds 25 MiB limit",
-					}
+			}
+			if p.Document.Data != "" && base64.StdEncoding.DecodedLen(len(p.Document.Data)) > 25*1024*1024 {
+				return &domain.GatewayError{
+					StatusCode: http.StatusRequestEntityTooLarge,
+					Type:       domain.ErrorTypeInvalidRequest,
+					Code:       "document_too_large",
+					Message:    "Document payload exceeds 25 MiB limit",
 				}
 			}
 		}
 	}
+	return nil
+}
 
+const errCodeCapabilityNotSupported = "capability_not_supported"
+
+func (v *Validator) validateTargetModelCapabilities(
+	ctx context.Context,
+	orgID string,
+	requested string,
+	req *domain.CanonicalChatRequest,
+	hasImageInput bool,
+	estimatedPromptTokens int,
+) error {
+	mg, deps, gm := v.resolveTargetContext(ctx, orgID, requested)
+	models := collectActiveGlobalModels(deps, gm)
+	if len(models) == 0 {
+		return nil
+	}
+	effectiveDrop := (mg != nil && mg.DropUnsupportedParams) || v.dropUnsupportedParams.Load()
+	if req.GoRouteExtensions != nil && req.GoRouteExtensions.DropUnsupportedParams != nil {
+		effectiveDrop = *req.GoRouteExtensions.DropUnsupportedParams
+	}
+	canFallbackCaps := v.fallbackOnUnsupportedParams.Load() && (v.allowDefaultFallbacks.Load() || hasGroupFallbackRefs(mg))
+
+	if err := checkRequiredModelCapabilities(models, req, hasImageInput, effectiveDrop, canFallbackCaps); err != nil {
+		return err
+	}
+	return v.checkModelTokenLimits(ctx, mg, deps, models, req, estimatedPromptTokens, effectiveDrop)
+}
+
+func collectActiveGlobalModels(deps []*domain.Deployment, gm *domain.GlobalModel) []*domain.GlobalModel {
+	var models []*domain.GlobalModel
+	for _, d := range deps {
+		if d != nil && d.GlobalModel != nil && d.Status != domain.DeploymentStatusDisabled {
+			models = append(models, d.GlobalModel)
+		}
+	}
+	if len(models) == 0 && gm != nil {
+		models = []*domain.GlobalModel{gm}
+	}
+	return models
+}
+
+func checkRequiredModelCapabilities(
+	models []*domain.GlobalModel,
+	req *domain.CanonicalChatRequest,
+	hasImageInput bool,
+	effectiveDrop bool,
+	canFallbackCaps bool,
+) error {
+	if canFallbackCaps {
+		return nil
+	}
+	primaryName := models[0].ModelName
+	checks := []struct {
+		needed  bool
+		support func(*domain.GlobalModel) bool
+		msg     string
+	}{
+		{
+			needed: req.Stream,
+			support: func(m *domain.GlobalModel) bool {
+				return m.ResolveCapabilities().Streaming != domain.CapabilityUnsupported
+			},
+			msg: fmt.Sprintf("Model %q does not support SSE streaming (stream: true)", primaryName),
+		},
+		{
+			needed:  len(req.Tools) > 0 && !effectiveDrop,
+			support: func(m *domain.GlobalModel) bool { return m.ResolveCapabilities().Tools != domain.CapabilityUnsupported },
+			msg:     fmt.Sprintf("Model %q does not support function/tool calling", primaryName),
+		},
+		{
+			needed: hasImageInput,
+			support: func(m *domain.GlobalModel) bool {
+				return m.ResolveCapabilities().Vision != domain.CapabilityUnsupported
+			},
+			msg: fmt.Sprintf("Model %q does not support multimodal vision inputs", primaryName),
+		},
+		{
+			needed: req.ResponseFormat != nil && req.ResponseFormat.Type == "json_schema" && !effectiveDrop,
+			support: func(m *domain.GlobalModel) bool {
+				return m.ResolveCapabilities().StructuredOutputs != domain.CapabilityUnsupported
+			},
+			msg: fmt.Sprintf("Model %q does not support structured outputs (json_schema)", primaryName),
+		},
+		{
+			needed: domain.HasActiveReasoningEffort(req.ReasoningEffort) && !effectiveDrop,
+			support: func(m *domain.GlobalModel) bool {
+				return m.ResolveCapabilities().Reasoning != domain.CapabilityUnsupported
+			},
+			msg: fmt.Sprintf("Model %q does not support reasoning_effort", primaryName),
+		},
+	}
+	for _, c := range checks {
+		if c.needed && !slices.ContainsFunc(models, c.support) {
+			return &domain.GatewayError{
+				StatusCode: http.StatusBadRequest,
+				Type:       domain.ErrorTypeInvalidRequest,
+				Code:       errCodeCapabilityNotSupported,
+				Message:    c.msg,
+			}
+		}
+	}
+	return nil
+}
+
+func (v *Validator) checkModelTokenLimits(
+	ctx context.Context,
+	mg *domain.ModelGroup,
+	deps []*domain.Deployment,
+	models []*domain.GlobalModel,
+	req *domain.CanonicalChatRequest,
+	estimatedPromptTokens int,
+	effectiveDrop bool,
+) error {
+	primaryName := models[0].ModelName
+	maxSeenInput := 0
+	fitsAnyInput := false
+	for _, m := range models {
+		if m.MaxInputTokens <= 0 || estimatedPromptTokens <= m.MaxInputTokens {
+			fitsAnyInput = true
+			break
+		}
+		if m.MaxInputTokens > maxSeenInput {
+			maxSeenInput = m.MaxInputTokens
+		}
+	}
+	if !fitsAnyInput && maxSeenInput > 0 && !v.canRouteLargerContext(ctx, mg, deps, estimatedPromptTokens) {
+		return &domain.GatewayError{
+			StatusCode: http.StatusBadRequest,
+			Type:       domain.ErrorTypeInvalidRequest,
+			Code:       "context_length_exceeded",
+			Message:    fmt.Sprintf("Estimated prompt tokens (%d) exceed model %q maximum context window (%d tokens)", estimatedPromptTokens, primaryName, maxSeenInput),
+		}
+	}
+	if req.MaxTokens != nil && !effectiveDrop && !slices.ContainsFunc(models, func(m *domain.GlobalModel) bool {
+		return m.MaxOutputTokens <= 0 || *req.MaxTokens <= m.MaxOutputTokens
+	}) {
+		maxOut := models[0].MaxOutputTokens
+		return &domain.GatewayError{
+			StatusCode: http.StatusBadRequest,
+			Type:       domain.ErrorTypeInvalidRequest,
+			Code:       "max_output_tokens_exceeded",
+			Message:    fmt.Sprintf("Requested max_tokens (%d) exceeds model %q maximum output tokens (%d)", *req.MaxTokens, primaryName, maxOut),
+		}
+	}
 	return nil
 }
 

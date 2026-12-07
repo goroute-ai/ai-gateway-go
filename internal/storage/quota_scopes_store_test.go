@@ -185,9 +185,43 @@ func TestQuotaScopesRepositories_MemoryAndPostgresNilParity(t *testing.T) {
 	memRepo := NewMemoryRepository()
 	runSuite(t, "MemoryRepository", memRepo, memRepo, memRepo, memRepo)
 
-	pgNilMem := NewMemoryRepository()
-	pgNil := &PostgresRepository{mem: pgNilMem}
-	runSuite(t, "PostgresRepository_NilPool", pgNilMem, pgNil, pgNil, pgNil)
+	t.Run("PostgresRepository_NilPoolFailsClosed", func(t *testing.T) {
+		pg := &PostgresRepository{}
+		checks := []struct {
+			name string
+			err  error
+		}{
+			{"UpsertEndUser", pg.UpsertEndUser(ctx, &domain.EndUser{OrgID: "o", EndUserID: "u"})},
+			{"GetOrCreateEndUser", func() error { _, err := pg.GetOrCreateEndUser(ctx, "o", "u"); return err }()},
+			{"GetEndUser", func() error { _, err := pg.GetEndUser(ctx, "id"); return err }()},
+			{"GetEndUserByExternalID", func() error { _, err := pg.GetEndUserByExternalID(ctx, "o", "u"); return err }()},
+			{"ListEndUsers", func() error { _, err := pg.ListEndUsers(ctx, EndUserFilter{OrgID: "o"}); return err }()},
+			{"DeleteEndUser", pg.DeleteEndUser(ctx, "id")},
+			{"IncrementEndUserSpend", pg.IncrementEndUserSpend(ctx, "o", "u", 10)},
+			{"UpsertTag", pg.UpsertTag(ctx, &domain.Tag{OrgID: "o", Tag: "t"})},
+			{"GetTag", func() error { _, err := pg.GetTag(ctx, "id"); return err }()},
+			{"GetTagByName", func() error { _, err := pg.GetTagByName(ctx, "o", "t"); return err }()},
+			{"ListTags", func() error { _, err := pg.ListTags(ctx, TagFilter{OrgID: "o"}); return err }()},
+			{"DeleteTag", pg.DeleteTag(ctx, "id")},
+			{"IncrementTagSpend", pg.IncrementTagSpend(ctx, "o", "t", 10)},
+			{"UpsertModelAccessGroup", pg.UpsertModelAccessGroup(ctx, &domain.ModelAccessGroup{OrgID: "o", Name: "g"})},
+			{"GetModelAccessGroup", func() error { _, err := pg.GetModelAccessGroup(ctx, "id"); return err }()},
+			{"GetModelAccessGroupByName", func() error { _, err := pg.GetModelAccessGroupByName(ctx, "o", "g"); return err }()},
+			{"ListModelAccessGroups", func() error { _, err := pg.ListModelAccessGroups(ctx, ModelAccessGroupFilter{OrgID: "o"}); return err }()},
+			{"DeleteModelAccessGroup", pg.DeleteModelAccessGroup(ctx, "id")},
+			{"IncrementModelAccessGroupSpend", pg.IncrementModelAccessGroupSpend(ctx, "g", 10)},
+			{"AddModelAccessGroupMember", pg.AddModelAccessGroupMember(ctx, &domain.ModelAccessGroupMember{OrgID: "o", GroupID: "g", MemberType: domain.ModelAccessGroupMemberModel, MemberID: "m"})},
+			{"ListModelAccessGroupMembers", func() error { _, err := pg.ListModelAccessGroupMembers(ctx, "g"); return err }()},
+			{"ListModelAccessGroupMembersByOrg", func() error { _, err := pg.ListModelAccessGroupMembersByOrg(ctx, "o"); return err }()},
+			{"RemoveModelAccessGroupMember", pg.RemoveModelAccessGroupMember(ctx, "g", "m")},
+			{"RemoveModelAccessGroupMemberByTuple", pg.RemoveModelAccessGroupMemberByTuple(ctx, "g", domain.ModelAccessGroupMemberModel, "m")},
+		}
+		for _, tc := range checks {
+			if !errors.Is(tc.err, errPostgresPoolUninitialized) {
+				t.Errorf("%s: got %v, want %v", tc.name, tc.err, errPostgresPoolUninitialized)
+			}
+		}
+	})
 }
 
 func TestScanQuotaScopeEntities_ColumnAlignment(t *testing.T) {

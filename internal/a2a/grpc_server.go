@@ -449,7 +449,7 @@ func (s *GRPCServer) SubscribeToTask(req *pb.SubscribeToTaskRequest, stream grpc
 		go func() {
 			_, _ = s.router.redisFabric.Execute(func(rdb redis.UniversalClient) (any, error) {
 				pubsub := rdb.Subscribe(subCtx, channel)
-				defer pubsub.Close()
+				defer func() { _ = pubsub.Close() }()
 				for {
 					msg, err := pubsub.ReceiveMessage(subCtx)
 					if err != nil {
@@ -533,6 +533,7 @@ func (s *GRPCServer) emitA2ALiveEnvelope(
 ) (bool, error) {
 	envelope, legacy, decodeErr := DecodeA2AStreamEnvelope(payload)
 	if decodeErr != nil {
+		//nolint:nilerr // skip malformed pubsub envelope without terminating the live gRPC stream
 		return false, nil
 	}
 	if legacy {

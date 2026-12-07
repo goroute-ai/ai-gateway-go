@@ -236,7 +236,7 @@ func (d *GenericHTTPDriver) Evaluate(ctx context.Context, input *domain.Guardrai
 	if err != nil {
 		return nil, fmt.Errorf("generic_http %q request failed: %w", d.guardrailName, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, maxGenericHTTPResponseBytes))
 	if err != nil {

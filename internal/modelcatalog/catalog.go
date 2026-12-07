@@ -9,7 +9,6 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 )
 
@@ -82,7 +81,7 @@ func initCatalog() {
 	if err != nil {
 		return
 	}
-	defer gr.Close()
+	defer func() { _ = gr.Close() }()
 
 	var rawMap map[string]*domain.GlobalModel
 	if err := json.NewDecoder(gr).Decode(&rawMap); err != nil {
@@ -207,7 +206,7 @@ func Count() int {
 // (either a dedicated adapter or a certified OpenAI-compatible profile)
 // for the given provider.
 func IsCallableProvider(prov domain.ProviderType) bool {
-	norm := config.NormalizeProvider(string(prov))
+	norm := domain.NormalizeProvider(string(prov))
 	for _, p := range domain.AllProviders() {
 		if norm == p {
 			return true
@@ -248,7 +247,7 @@ func Lookup(globalModelID string) (*domain.GlobalModel, bool) {
 		return &cp, true
 	}
 	if idx := strings.IndexByte(clean, '/'); idx > 0 {
-		normProv := config.NormalizeProvider(clean[:idx])
+		normProv := domain.NormalizeProvider(clean[:idx])
 		bareModel := clean[idx+1:]
 		pnKey := fmt.Sprintf("%s/%s", strings.ToLower(string(normProv)), strings.ToLower(bareModel))
 		if m, ok := modelsByPN[pnKey]; ok {
@@ -274,7 +273,7 @@ func Lookup(globalModelID string) (*domain.GlobalModel, bool) {
 // normalizing provider aliases before lookup.
 func LookupByProviderAndModel(prov domain.ProviderType, modelName string) (*domain.GlobalModel, bool) {
 	EnsureLoaded()
-	normProv := config.NormalizeProvider(string(prov))
+	normProv := domain.NormalizeProvider(string(prov))
 	cleanModel := strings.TrimSpace(modelName)
 	pnKey := fmt.Sprintf("%s/%s", strings.ToLower(string(normProv)), strings.ToLower(cleanModel))
 	if m, ok := modelsByPN[pnKey]; ok {
@@ -302,7 +301,7 @@ func LookupByProviderAndModel(prov domain.ProviderType, modelName string) (*doma
 // family when its exact model ID is absent from the embedded catalog. It never
 // infers pricing; unknown pricing remains fail-closed for budgeted requests.
 func ApplyGeneralizations(prov domain.ProviderType, modelName string) (*domain.GlobalModel, bool) {
-	normProv := config.NormalizeProvider(string(prov))
+	normProv := domain.NormalizeProvider(string(prov))
 	cleanName := strings.TrimSpace(modelName)
 	inf := InferFamilyCapabilities(cleanName)
 	if normProv == "" || cleanName == "" || !inf.Inferred || !IsCallableProvider(normProv) {
@@ -461,7 +460,7 @@ func Search(prov domain.ProviderType, query string) []*domain.GlobalModel {
 	q := strings.ToLower(strings.TrimSpace(query))
 	var p string
 	if prov != "" {
-		p = strings.ToLower(string(config.NormalizeProvider(string(prov))))
+		p = strings.ToLower(string(domain.NormalizeProvider(string(prov))))
 	}
 
 	for _, m := range catalogList {

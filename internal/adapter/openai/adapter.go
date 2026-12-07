@@ -43,6 +43,7 @@ func (a *Adapter) SetSSRFPolicy(policy *network.Policy) {
 	a.ssrfPolicy = policy
 }
 
+// Provider returns domain.ProviderOpenAI.
 func (a *Adapter) Provider() domain.ProviderType {
 	return domain.ProviderOpenAI
 }
@@ -71,19 +72,6 @@ func resolveModel(dep *domain.Deployment, resolved, requested string) string {
 	return requested
 }
 
-// isReasoningModel reports whether model belongs to an OpenAI reasoning model family.
-func isReasoningModel(model string) bool {
-	m := strings.ToLower(strings.TrimSpace(model))
-	if strings.Contains(m, "-chat") {
-		return false
-	}
-	return strings.HasPrefix(m, "o1") ||
-		strings.HasPrefix(m, "o3") ||
-		strings.HasPrefix(m, "o4") ||
-		strings.HasPrefix(m, "gpt-5") ||
-		strings.HasPrefix(m, "gpt-6")
-}
-
 // hasGPT5MinorAtLeast reports whether m is a gpt-5.<minor> model with minor >= minMinor.
 func hasGPT5MinorAtLeast(m string, minMinor int) bool {
 	if !strings.HasPrefix(m, "gpt-5.") {
@@ -109,7 +97,10 @@ func hasGPT5MinorAtLeast(m string, minMinor int) bool {
 //   - o1-mini, o1-preview, gpt-5*-pro, gpt-5*-chat*, non-reasoning models: "" (omitted)
 func openAIDisabledReasoningEffort(model string) string {
 	m := strings.ToLower(strings.TrimSpace(model))
-	if !isReasoningModel(m) {
+	if idx := strings.LastIndex(m, "/"); idx >= 0 {
+		m = strings.TrimSpace(m[idx+1:])
+	}
+	if !domain.IsOpenAIReasoningModel(m) {
 		return ""
 	}
 	if strings.HasPrefix(m, "o1-mini") || strings.HasPrefix(m, "o1-preview") || strings.Contains(m, "-pro") {
@@ -143,7 +134,7 @@ func mapOpenAIReasoningEffort(model, effort string) string {
 }
 
 func toOpenAIRequest(model string, req *domain.CanonicalChatRequest, stream bool) providers.OpenAIChatCompletionRequest {
-	reasoning := isReasoningModel(model)
+	reasoning := domain.IsOpenAIReasoningModel(model)
 
 	msgs := make([]providers.OpenAIMessage, 0, len(req.Messages))
 	for _, m := range req.Messages {
@@ -250,6 +241,7 @@ func marshalOpenAIRequestWithExtras(payload providers.OpenAIChatCompletionReques
 	return json.Marshal(merged)
 }
 
+// ChatCompletion executes a non-streaming OpenAI chat completion request.
 func (a *Adapter) ChatCompletion(ctx context.Context, dep *domain.Deployment, req *domain.CanonicalChatRequest) (*domain.CanonicalChatResponse, error) {
 	model := resolveModel(dep, req.ResolvedModel, req.Model)
 
@@ -280,7 +272,7 @@ func (a *Adapter) ChatCompletion(ctx context.Context, dep *domain.Deployment, re
 			Retryable:  true,
 		}
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	respBody, err := adapter.ReadBoundedBody(resp.Body, adapter.DefaultMaxResponseBytes, domain.ProviderOpenAI)
 	if err != nil {
@@ -347,6 +339,7 @@ func (a *Adapter) ChatCompletion(ctx context.Context, dep *domain.Deployment, re
 	}, nil
 }
 
+// StreamChatCompletion streams OpenAI chat completion SSE events and invokes onChunk for each delta.
 func (a *Adapter) StreamChatCompletion(ctx context.Context, dep *domain.Deployment, req *domain.CanonicalChatRequest, onChunk adapter.StreamChunkHandler) (*domain.TokenUsage, error) {
 	ctx = adapter.StreamingContext(ctx)
 	model := resolveModel(dep, req.ResolvedModel, req.Model)
@@ -379,7 +372,7 @@ func (a *Adapter) StreamChatCompletion(ctx context.Context, dep *domain.Deployme
 			Retryable:  true,
 		}
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		errBody, err := adapter.ReadBoundedBody(resp.Body, adapter.DefaultMaxErrorBytes, domain.ProviderOpenAI)
@@ -396,6 +389,7 @@ func (a *Adapter) StreamChatCompletion(ctx context.Context, dep *domain.Deployme
 		}
 		var chunk domain.CanonicalStreamChunk
 		if err := json.Unmarshal([]byte(ev.Data), &chunk); err != nil {
+			//nolint:nilerr // skip malformed SSE data frame without aborting the stream
 			return nil
 		}
 		if chunk.Usage != nil {
@@ -407,6 +401,7 @@ func (a *Adapter) StreamChatCompletion(ctx context.Context, dep *domain.Deployme
 	return finalUsage, err
 }
 
+// Embeddings executes an OpenAI embeddings request for req.
 func (a *Adapter) Embeddings(ctx context.Context, dep *domain.Deployment, req *domain.CanonicalEmbeddingRequest) (*domain.CanonicalEmbeddingResponse, error) {
 	model := resolveModel(dep, req.ResolvedModel, req.Model)
 
@@ -443,7 +438,7 @@ func (a *Adapter) Embeddings(ctx context.Context, dep *domain.Deployment, req *d
 			Retryable:  true,
 		}
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	respBody, err := adapter.ReadBoundedBody(resp.Body, adapter.DefaultMaxResponseBytes, domain.ProviderOpenAI)
 	if err != nil {
@@ -478,6 +473,7 @@ func (a *Adapter) Embeddings(ctx context.Context, dep *domain.Deployment, req *d
 	}, nil
 }
 
+// ListModels discovers available OpenAI models using cred.
 func (a *Adapter) ListModels(ctx context.Context, cred *domain.ProviderCredential) ([]domain.DiscoveredModel, error) {
 	endpoint, err := a.resolveEndpoint(cred, "/models")
 	if err != nil {
@@ -493,7 +489,7 @@ func (a *Adapter) ListModels(ctx context.Context, cred *domain.ProviderCredentia
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	respBody, err := adapter.ReadBoundedBody(resp.Body, adapter.DefaultMaxResponseBytes, domain.ProviderOpenAI)
 	if err != nil {
@@ -579,7 +575,7 @@ func (a *Adapter) Moderate(ctx context.Context, dep *domain.Deployment, req *dom
 			Retryable:  true,
 		}
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	respBytes, err := adapter.ReadBoundedBody(resp.Body, adapter.DefaultMaxResponseBytes, domain.ProviderOpenAI)
 	if err != nil {
@@ -683,7 +679,7 @@ func (a *Adapter) TextCompletion(ctx context.Context, dep *domain.Deployment, re
 			Retryable:  true,
 		}
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	respBytes, err := adapter.ReadBoundedBody(resp.Body, adapter.DefaultMaxResponseBytes, domain.ProviderOpenAI)
 	if err != nil {
@@ -791,6 +787,7 @@ func (a *Adapter) StreamTextCompletion(ctx context.Context, dep *domain.Deployme
 	setHeaders(httpReq, dep.Credential)
 	httpReq.Header.Set("Accept", "text/event-stream")
 
+	//nolint:bodyclose // closed on error path below or by streaming goroutine
 	resp, err := a.client.Do(httpReq)
 	if err != nil {
 		return nil, &domain.GatewayError{
@@ -814,7 +811,7 @@ func (a *Adapter) StreamTextCompletion(ctx context.Context, dep *domain.Deployme
 
 	ch := make(chan domain.CanonicalStreamChunk, 16)
 	go func() {
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		defer close(ch)
 		var sawDone, sawFinish bool
 		readErr := sse.ReadEvents(resp.Body, func(ev sse.Event) error {
@@ -840,6 +837,7 @@ func (a *Adapter) StreamTextCompletion(ctx context.Context, dep *domain.Deployme
 				Usage *domain.TokenUsage `json:"usage,omitempty"`
 			}
 			if err := json.Unmarshal([]byte(ev.Data), &raw); err != nil {
+				//nolint:nilerr // skip malformed SSE data frame without aborting the stream
 				return nil
 			}
 			choices := make([]domain.CanonicalStreamChoice, len(raw.Choices))
@@ -937,7 +935,7 @@ func (a *Adapter) TranscribeAudio(ctx context.Context, dep *domain.Deployment, r
 		if err != nil {
 			return nil, fmt.Errorf("open audio spool file: %w", err)
 		}
-		defer f.Close()
+		defer func() { _ = f.Close() }()
 		if _, err := io.Copy(part, f); err != nil {
 			return nil, fmt.Errorf("copy spool file to form: %w", err)
 		}
@@ -983,7 +981,7 @@ func (a *Adapter) TranscribeAudio(ctx context.Context, dep *domain.Deployment, r
 			Retryable:  true,
 		}
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	respBytes, err := adapter.ReadBoundedBody(resp.Body, adapter.DefaultMaxResponseBytes, domain.ProviderOpenAI)
 	if err != nil {
@@ -1082,7 +1080,7 @@ func (a *Adapter) GenerateSpeech(ctx context.Context, dep *domain.Deployment, re
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		respBytes, err := adapter.ReadBoundedBody(resp.Body, adapter.DefaultMaxErrorBytes, domain.ProviderOpenAI)
 		if err != nil {
 			return nil, "", err
@@ -1228,7 +1226,7 @@ func (a *Adapter) GenerateImage(ctx context.Context, dep *domain.Deployment, req
 			DefinitelyNotAccepted: network.IsPreDispatchPolicyError(err),
 		}
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	respBytes, err := adapter.ReadBoundedBody(resp.Body, adapter.DefaultMaxResponseBytes, domain.ProviderOpenAI)
 	if err != nil {

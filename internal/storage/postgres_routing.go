@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
@@ -15,11 +16,19 @@ import (
 
 func (p *PostgresRepository) CreateProviderCredential(ctx context.Context, cred *domain.ProviderCredential) error {
 	if p.pool == nil {
-		return p.mem.CreateProviderCredential(ctx, cred)
+		return errPostgresPoolUninitialized
 	}
 	if cred.ID == "" {
 		cred.ID = uuid.NewString()
 	}
+	if cred.KeyVersion <= 0 {
+		cred.KeyVersion = 1
+	}
+	now := time.Now().UTC()
+	if cred.CreatedAt.IsZero() {
+		cred.CreatedAt = now
+	}
+	cred.UpdatedAt = now
 	const q = `
 		INSERT INTO provider_credentials (
 			id, org_id, provider, name, base_url,
@@ -34,18 +43,11 @@ func (p *PostgresRepository) CreateProviderCredential(ctx context.Context, cred 
 			base_url = EXCLUDED.base_url,
 			updated_at = NOW()
 		RETURNING id`
-	kv := cred.KeyVersion
-	if kv <= 0 {
-		kv = 1
-	}
-	if err := p.pool.QueryRow(ctx, q,
+	return p.pool.QueryRow(ctx, q,
 		cred.ID, cred.OrgID, string(cred.Provider), cred.Name, cred.BaseURL,
 		cred.EncryptedAPIKey, cred.DataNonce, cred.EncryptedDEK, cred.DEKNonce,
-		kv, cred.ExpiresAt, cred.LastRotatedAt, cred.LastValidatedAt, cred.IsActive,
-	).Scan(&cred.ID); err != nil {
-		return err
-	}
-	return p.mem.CreateProviderCredential(ctx, cred)
+		cred.KeyVersion, cred.ExpiresAt, cred.LastRotatedAt, cred.LastValidatedAt, cred.IsActive,
+	).Scan(&cred.ID)
 }
 
 const providerCredentialSelectCols = `id, org_id, provider, name, base_url, encrypted_api_key, data_nonce, encrypted_dek, dek_nonce, key_version, expires_at, last_rotated_at, last_validated_at, is_active`
@@ -66,46 +68,30 @@ func scanProviderCredential(row rowScanner) (*domain.ProviderCredential, error) 
 
 func (p *PostgresRepository) GetProviderCredential(ctx context.Context, id string) (*domain.ProviderCredential, error) {
 	if p.pool == nil {
-		return p.mem.GetProviderCredential(ctx, id)
+		return nil, errPostgresPoolUninitialized
 	}
 	const q = `SELECT ` + providerCredentialSelectCols + ` FROM provider_credentials WHERE id = $1`
 	c, err := scanProviderCredential(p.pool.QueryRow(ctx, q, id))
 	if err != nil {
 		return nil, fmt.Errorf("credential not found: %w", err)
 	}
-	_ = p.mem.CreateProviderCredential(ctx, c)
 	return c, nil
 }
 
-func (p *PostgresRepository) hydrateProviderCredentials(ctx context.Context, ids []string) error {
-	if len(ids) == 0 {
-		return nil
-	}
+func (p *PostgresRepository) hydrateProviderCredentials(ctx context.Context, ids []string) (map[string]*domain.ProviderCredential, error) {
 	const q = `SELECT ` + providerCredentialSelectCols + ` FROM provider_credentials WHERE id = ANY($1)`
-	rows, err := p.pool.Query(ctx, q, ids)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		c, err := scanProviderCredential(rows)
-		if err != nil {
-			return err
-		}
-		_ = p.mem.CreateProviderCredential(ctx, c)
-	}
-	return rows.Err()
+	return hydrateByIDs(ctx, p.pool, q, ids, scanProviderCredential, func(c *domain.ProviderCredential) string { return c.ID })
 }
 
 func (p *PostgresRepository) UpdateProviderCredential(ctx context.Context, cred *domain.ProviderCredential) error {
 	if p.pool == nil {
-		return p.mem.UpdateProviderCredential(ctx, cred)
+		return errPostgresPoolUninitialized
 	}
-	kv := cred.KeyVersion
-	if kv <= 0 {
-		kv = 1
+	if cred.KeyVersion <= 0 {
+		cred.KeyVersion = 1
 	}
-	if _, err := p.pool.Exec(ctx, `
+	cred.UpdatedAt = time.Now().UTC()
+	_, err := p.pool.Exec(ctx, `
 		UPDATE provider_credentials SET
 			encrypted_api_key = $2,
 			data_nonce = $3,
@@ -120,19 +106,14 @@ func (p *PostgresRepository) UpdateProviderCredential(ctx context.Context, cred 
 		WHERE id = $1`,
 		cred.ID,
 		cred.EncryptedAPIKey, cred.DataNonce, cred.EncryptedDEK, cred.DEKNonce,
-		kv, cred.ExpiresAt, cred.LastRotatedAt, cred.LastValidatedAt, cred.IsActive,
-	); err != nil {
-		return err
-	}
-	if err := p.mem.UpdateProviderCredential(ctx, cred); err != nil {
-		_ = p.mem.CreateProviderCredential(ctx, cred)
-	}
-	return nil
+		cred.KeyVersion, cred.ExpiresAt, cred.LastRotatedAt, cred.LastValidatedAt, cred.IsActive,
+	)
+	return err
 }
 
 func (p *PostgresRepository) ListProviderCredentials(ctx context.Context, orgID string) ([]*domain.ProviderCredential, error) {
 	if p.pool == nil {
-		return p.mem.ListProviderCredentials(ctx, orgID)
+		return nil, errPostgresPoolUninitialized
 	}
 	const q = `SELECT ` + providerCredentialSelectCols + ` FROM provider_credentials WHERE ($1 = '' OR org_id = $1) ORDER BY name ASC LIMIT 1001`
 	rows, err := p.pool.Query(ctx, q, orgID)
@@ -146,7 +127,6 @@ func (p *PostgresRepository) ListProviderCredentials(ctx context.Context, orgID 
 		if err != nil {
 			return nil, err
 		}
-		_ = p.mem.CreateProviderCredential(ctx, c)
 		out = append(out, c)
 	}
 	if err := rows.Err(); err != nil {
@@ -174,17 +154,17 @@ const modelGroupSelectCols = `id, org_id, alias, description, routing_strategy, 
 
 func scanModelGroup(row rowScanner) (*domain.ModelGroup, error) {
 	var g domain.ModelGroup
-	var strat string
+	var strategy string
 	var fbs []string
 	var rawCtxFbs, rawContentFbs, rawTargets, rawSatFbs, rawRetry, rawCooldown []byte
 	if err := row.Scan(
-		&g.ID, &g.OrgID, &g.Alias, &g.Description, &strat, &fbs,
+		&g.ID, &g.OrgID, &g.Alias, &g.Description, &strategy, &fbs,
 		&rawCtxFbs, &rawContentFbs, &rawTargets, &rawSatFbs, &g.DropUnsupportedParams, &g.DisableCooldowns, &rawRetry, &rawCooldown,
 		&g.MaxRetries, &g.CooldownSeconds, &g.FailureThreshold, &g.IsActive,
 	); err != nil {
 		return nil, err
 	}
-	g.RoutingStrategy = domain.RoutingStrategy(strat)
+	g.RoutingStrategy = domain.RoutingStrategy(strategy)
 	g.FallbackGroupIDs = fbs
 	if g.FallbackGroupIDs == nil {
 		g.FallbackGroupIDs = []string{}
@@ -249,6 +229,11 @@ func upsertModelGroupWith(ctx context.Context, q modelGroupQueryRower, mg *domai
 	if mg.RoutingStrategy == "" {
 		mg.RoutingStrategy = domain.StrategyWeightedShuffle
 	}
+	now := time.Now().UTC()
+	if mg.CreatedAt.IsZero() {
+		mg.CreatedAt = now
+	}
+	mg.UpdatedAt = now
 	fbs := mg.FallbackGroupIDs
 	if fbs == nil {
 		fbs = []string{}
@@ -288,43 +273,38 @@ func upsertModelGroupWith(ctx context.Context, q modelGroupQueryRower, mg *domai
 
 func (p *PostgresRepository) CreateModelGroup(ctx context.Context, mg *domain.ModelGroup) error {
 	if p.pool == nil {
-		return p.mem.CreateModelGroup(ctx, mg)
+		return errPostgresPoolUninitialized
 	}
-	if err := upsertModelGroupWith(ctx, p.pool, mg); err != nil {
-		return err
-	}
-	return p.mem.CreateModelGroup(ctx, mg)
+	return upsertModelGroupWith(ctx, p.pool, mg)
 }
 
 func (p *PostgresRepository) GetModelGroupByAlias(ctx context.Context, orgID, alias string) (*domain.ModelGroup, error) {
 	if p.pool == nil {
-		return p.mem.GetModelGroupByAlias(ctx, orgID, alias)
+		return nil, errPostgresPoolUninitialized
 	}
 	const q = `SELECT ` + modelGroupSelectCols + ` FROM model_groups WHERE org_id = $1 AND alias = $2`
 	g, err := scanModelGroup(p.pool.QueryRow(ctx, q, orgID, alias))
 	if err != nil {
 		return nil, mapRoutingLookupError(err, fmt.Sprintf("model group %q for org %q", alias, orgID))
 	}
-	_ = p.mem.CreateModelGroup(ctx, g)
 	return g, nil
 }
 
 func (p *PostgresRepository) GetModelGroupByID(ctx context.Context, id string) (*domain.ModelGroup, error) {
 	if p.pool == nil {
-		return p.mem.GetModelGroupByID(ctx, id)
+		return nil, errPostgresPoolUninitialized
 	}
 	const q = `SELECT ` + modelGroupSelectCols + ` FROM model_groups WHERE id = $1`
 	g, err := scanModelGroup(p.pool.QueryRow(ctx, q, id))
 	if err != nil {
 		return nil, mapRoutingLookupError(err, fmt.Sprintf("model group %q", id))
 	}
-	_ = p.mem.CreateModelGroup(ctx, g)
 	return g, nil
 }
 
 func (p *PostgresRepository) ListModelGroups(ctx context.Context, orgID string) ([]*domain.ModelGroup, error) {
 	if p.pool == nil {
-		return p.mem.ListModelGroups(ctx, orgID)
+		return nil, errPostgresPoolUninitialized
 	}
 	const q = `SELECT ` + modelGroupSelectCols + ` FROM model_groups WHERE ($1 = '' OR org_id = $1) ORDER BY alias ASC LIMIT 1001`
 	rows, err := p.pool.Query(ctx, q, orgID)
@@ -338,7 +318,6 @@ func (p *PostgresRepository) ListModelGroups(ctx context.Context, orgID string) 
 		if err != nil {
 			return nil, err
 		}
-		_ = p.mem.CreateModelGroup(ctx, g)
 		out = append(out, g)
 	}
 	if err := rows.Err(); err != nil {
@@ -352,7 +331,7 @@ func (p *PostgresRepository) UpdateModelGroup(ctx context.Context, mg *domain.Mo
 		return fmt.Errorf("model group id is required")
 	}
 	if p.pool == nil {
-		return p.mem.UpdateModelGroup(ctx, mg)
+		return errPostgresPoolUninitialized
 	}
 	fbs := mg.FallbackGroupIDs
 	if fbs == nil {
@@ -420,15 +399,12 @@ func (p *PostgresRepository) UpdateModelGroup(ctx context.Context, mg *domain.Mo
 		}
 		return err
 	}
-	if err := p.mem.UpdateModelGroup(ctx, mg); err != nil && errors.Is(err, ErrNotFound) {
-		_ = p.mem.CreateModelGroup(ctx, mg)
-	}
 	return nil
 }
 
 func (p *PostgresRepository) DeleteModelGroup(ctx context.Context, id string) error {
 	if p.pool == nil {
-		return p.mem.DeleteModelGroup(ctx, id)
+		return errPostgresPoolUninitialized
 	}
 	tag, err := p.pool.Exec(ctx, `DELETE FROM model_groups WHERE id = $1`, id)
 	if err != nil {
@@ -437,13 +413,15 @@ func (p *PostgresRepository) DeleteModelGroup(ctx context.Context, id string) er
 	if tag.RowsAffected() == 0 {
 		return fmt.Errorf("model group %q %w", id, ErrNotFound)
 	}
-	_ = p.mem.DeleteModelGroup(ctx, id)
 	return nil
 }
 
 const deploymentSelectCols = `id, model_group_id, global_model_id, credential_id, deployment_name, region, weight, rpm_capacity, tpm_capacity, itpm_capacity, otpm_capacity, max_parallel_requests, timeout_ms, priority, status, COALESCE(tags, '{}'), max_budget_micros, COALESCE(budget_reset_period, 'monthly')`
 
 func (p *PostgresRepository) CreateDeployment(ctx context.Context, dep *domain.Deployment) error {
+	if p.pool == nil {
+		return errPostgresPoolUninitialized
+	}
 	if dep.ID == "" {
 		dep.ID = uuid.NewString()
 	}
@@ -453,9 +431,11 @@ func (p *PostgresRepository) CreateDeployment(ctx context.Context, dep *domain.D
 	if dep.Weight <= 0 {
 		dep.Weight = 100
 	}
-	if p.pool == nil {
-		return p.mem.CreateDeployment(ctx, dep)
+	now := time.Now().UTC()
+	if dep.CreatedAt.IsZero() {
+		dep.CreatedAt = now
 	}
+	dep.UpdatedAt = now
 	resetPeriod := dep.BudgetResetPeriod
 	if resetPeriod == "" {
 		resetPeriod = string(domain.BudgetResetMonthly)
@@ -476,12 +456,12 @@ func (p *PostgresRepository) CreateDeployment(ctx context.Context, dep *domain.D
 	if dep.Credential == nil && dep.CredentialID != "" {
 		dep.Credential, _ = p.GetProviderCredential(ctx, dep.CredentialID)
 	}
-	return p.mem.CreateDeployment(ctx, dep)
+	return nil
 }
 
 func (p *PostgresRepository) GetDeployment(ctx context.Context, id string) (*domain.Deployment, error) {
 	if p.pool == nil {
-		return p.mem.GetDeployment(ctx, id)
+		return nil, errPostgresPoolUninitialized
 	}
 	const q = `SELECT ` + deploymentSelectCols + ` FROM model_deployments WHERE id = $1`
 	deps, err := p.loadAndHydrateDeployments(ctx, q, id)
@@ -505,7 +485,7 @@ func (p *PostgresRepository) UpdateDeployment(ctx context.Context, dep *domain.D
 		dep.Weight = 100
 	}
 	if p.pool == nil {
-		return p.mem.UpdateDeployment(ctx, dep)
+		return errPostgresPoolUninitialized
 	}
 	resetPeriod := dep.BudgetResetPeriod
 	if resetPeriod == "" {
@@ -550,15 +530,12 @@ func (p *PostgresRepository) UpdateDeployment(ctx context.Context, dep *domain.D
 	if dep.Credential == nil && dep.CredentialID != "" {
 		dep.Credential, _ = p.GetProviderCredential(ctx, dep.CredentialID)
 	}
-	if err := p.mem.UpdateDeployment(ctx, dep); err != nil && errors.Is(err, ErrNotFound) {
-		_ = p.mem.CreateDeployment(ctx, dep)
-	}
 	return nil
 }
 
 func (p *PostgresRepository) DeleteDeployment(ctx context.Context, id string) error {
 	if p.pool == nil {
-		return p.mem.DeleteDeployment(ctx, id)
+		return errPostgresPoolUninitialized
 	}
 	tag, err := p.pool.Exec(ctx, `DELETE FROM model_deployments WHERE id = $1`, id)
 	if err != nil {
@@ -567,7 +544,6 @@ func (p *PostgresRepository) DeleteDeployment(ctx context.Context, id string) er
 	if tag.RowsAffected() == 0 {
 		return fmt.Errorf("deployment %q %w", id, ErrNotFound)
 	}
-	_ = p.mem.DeleteDeployment(ctx, id)
 	return nil
 }
 
@@ -616,37 +592,32 @@ func (p *PostgresRepository) loadAndHydrateDeployments(ctx context.Context, q st
 		return nil, rowsErr
 	}
 
+	var creds map[string]*domain.ProviderCredential
 	if len(credIDs) > 0 {
-		if err := p.hydrateProviderCredentials(ctx, credIDs); err != nil {
+		var err error
+		creds, err = p.hydrateProviderCredentials(ctx, credIDs)
+		if err != nil {
 			return nil, fmt.Errorf("hydrate deployment credentials: %w", err)
 		}
 	}
+	var models map[string]*domain.GlobalModel
 	if len(modelIDs) > 0 {
-		if err := p.hydrateGlobalModels(ctx, modelIDs); err != nil {
+		var err error
+		models, err = p.hydrateGlobalModels(ctx, modelIDs)
+		if err != nil {
 			return nil, fmt.Errorf("hydrate deployment global models: %w", err)
 		}
 	}
 	for _, d := range deps {
-		if d.CredentialID != "" {
-			if c, err := p.mem.GetProviderCredential(ctx, d.CredentialID); err == nil {
-				d.Credential = c
-			}
-		}
-		if d.GlobalModelID != "" {
-			if gm, err := p.mem.GetGlobalModel(ctx, d.GlobalModelID); err == nil {
-				d.GlobalModel = gm
-			}
-		}
-		if err := p.mem.CreateDeployment(ctx, d); err != nil {
-			return nil, fmt.Errorf("project deployment %q: %w", d.ID, err)
-		}
+		d.Credential = creds[d.CredentialID]
+		d.GlobalModel = models[d.GlobalModelID]
 	}
 	return deps, nil
 }
 
 func (p *PostgresRepository) ListDeploymentsByGroup(ctx context.Context, groupID string) ([]*domain.Deployment, error) {
 	if p.pool == nil {
-		return p.mem.ListDeploymentsByGroup(ctx, groupID)
+		return nil, errPostgresPoolUninitialized
 	}
 	const q = `SELECT ` + deploymentSelectCols + ` FROM model_deployments WHERE model_group_id = $1 LIMIT 1001`
 	return p.loadAndHydrateDeployments(ctx, q, groupID)
@@ -654,7 +625,7 @@ func (p *PostgresRepository) ListDeploymentsByGroup(ctx context.Context, groupID
 
 func (p *PostgresRepository) ListAllDeployments(ctx context.Context) ([]*domain.Deployment, error) {
 	if p.pool == nil {
-		return p.mem.ListAllDeployments(ctx)
+		return nil, errPostgresPoolUninitialized
 	}
 	const q = `SELECT ` + deploymentSelectCols + ` FROM model_deployments LIMIT 1001`
 	return p.loadAndHydrateDeployments(ctx, q)
@@ -662,11 +633,8 @@ func (p *PostgresRepository) ListAllDeployments(ctx context.Context) ([]*domain.
 
 func (p *PostgresRepository) UpdateDeploymentStatus(ctx context.Context, depID string, status domain.DeploymentStatus) error {
 	if p.pool == nil {
-		return p.mem.UpdateDeploymentStatus(ctx, depID, status)
+		return errPostgresPoolUninitialized
 	}
-	if _, err := p.pool.Exec(ctx, `UPDATE model_deployments SET status = $2, updated_at = NOW() WHERE id = $1`, depID, string(status)); err != nil {
-		return err
-	}
-	_ = p.mem.UpdateDeploymentStatus(ctx, depID, status)
-	return nil
+	_, err := p.pool.Exec(ctx, `UPDATE model_deployments SET status = $2, updated_at = NOW() WHERE id = $1`, depID, string(status))
+	return err
 }

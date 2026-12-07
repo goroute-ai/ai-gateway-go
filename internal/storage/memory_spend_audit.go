@@ -170,135 +170,155 @@ func (r *MemoryRepository) RetrySpendEvent(ctx context.Context, id string, cause
 	return nil
 }
 
-func (r *MemoryRepository) RecordSpendBatch(ctx context.Context, events []domain.SpendEvent) error {
+func (r *MemoryRepository) RecordSpendBatch(_ context.Context, events []domain.SpendEvent) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, ev := range events {
-		if ev.ID == "" {
-			ev.ID = uuid.NewString()
-		}
-		if ev.CreatedAt.IsZero() {
-			ev.CreatedAt = time.Now().UTC()
-		}
-		if ev.PricingStatus == "" {
-			ev.PricingStatus = domain.PricingStatusUnrecorded
-		}
-		if _, exists := r.spendLogIDs[ev.ID]; exists {
-			continue
-		}
-		projectID := strings.TrimSpace(ev.ProjectID)
-		if vk, ok := r.keysByID[ev.VirtualKeyID]; ok {
-			vk.SpentMicros += ev.CostMicros
-			if projectID == "" {
-				projectID = strings.TrimSpace(vk.ProjectID)
-			}
-		}
-		ev.ProjectID = projectID
-		r.spendLogIDs[ev.ID] = struct{}{}
-		r.spendLogs = append(r.spendLogs, ev)
+		r.recordSingleSpendEventLocked(ev)
+	}
+	return nil
+}
 
-		if ev.TeamID != "" {
-			if t, ok := r.teams[ev.TeamID]; ok {
-				t.SpentMicros += ev.CostMicros
-			}
+func (r *MemoryRepository) recordSingleSpendEventLocked(ev domain.SpendEvent) {
+	if ev.ID == "" {
+		ev.ID = uuid.NewString()
+	}
+	if ev.CreatedAt.IsZero() {
+		ev.CreatedAt = time.Now().UTC()
+	}
+	if ev.PricingStatus == "" {
+		ev.PricingStatus = domain.PricingStatusUnrecorded
+	}
+	if _, exists := r.spendLogIDs[ev.ID]; exists {
+		return
+	}
+	projectID := strings.TrimSpace(ev.ProjectID)
+	if vk, ok := r.keysByID[ev.VirtualKeyID]; ok {
+		vk.SpentMicros += ev.CostMicros
+		if projectID == "" {
+			projectID = strings.TrimSpace(vk.ProjectID)
 		}
-		if ev.UserID != "" {
-			if u, ok := r.users[ev.UserID]; ok {
-				u.SpentMicros += ev.CostMicros
-			}
+	}
+	ev.ProjectID = projectID
+	r.spendLogIDs[ev.ID] = struct{}{}
+	r.spendLogs = append(r.spendLogs, ev)
+
+	r.applyEntitySpendLocked(ev, projectID)
+	r.applyQuotaPolicySpendLocked(ev)
+	if ev.CostMicros > 0 && ev.OrgID != "" {
+		r.applyBudgetWindowSpendLocked(ev, projectID)
+		r.applyTagAndMAGSpendLocked(ev)
+	}
+}
+
+func (r *MemoryRepository) applyEntitySpendLocked(ev domain.SpendEvent, projectID string) {
+	if ev.TeamID != "" {
+		if t, ok := r.teams[ev.TeamID]; ok {
+			t.SpentMicros += ev.CostMicros
 		}
-		if ev.OrgID != "" {
-			if o, ok := r.orgs[ev.OrgID]; ok {
-				o.SpentMicros += ev.CostMicros
-			}
+	}
+	if ev.UserID != "" {
+		if u, ok := r.users[ev.UserID]; ok {
+			u.SpentMicros += ev.CostMicros
 		}
-		if projectID != "" {
-			if p, ok := r.projects[projectID]; ok {
-				p.SpentMicros += ev.CostMicros
-				p.UpdatedAt = ev.CreatedAt
-			}
+	}
+	if ev.OrgID != "" {
+		if o, ok := r.orgs[ev.OrgID]; ok {
+			o.SpentMicros += ev.CostMicros
 		}
-		if ev.TeamID != "" && ev.UserID != "" {
-			if mID, ok := r.teamMembershipsByTuple[teamMembershipTupleKey(ev.TeamID, ev.UserID)]; ok {
-				if m, exists := r.teamMemberships[mID]; exists {
-					m.SpentMicros += ev.CostMicros
-					m.UpdatedAt = ev.CreatedAt
-				}
-			}
+	}
+	if projectID != "" {
+		if p, ok := r.projects[projectID]; ok {
+			p.SpentMicros += ev.CostMicros
+			p.UpdatedAt = ev.CreatedAt
 		}
-		seenPolicies := make(map[string]struct{}, len(ev.MatchedQuotaPolicyIDs))
-		for _, qpID := range ev.MatchedQuotaPolicyIDs {
-			qpID = strings.TrimSpace(qpID)
-			if qpID == "" {
-				continue
-			}
-			if _, dup := seenPolicies[qpID]; dup {
-				continue
-			}
-			seenPolicies[qpID] = struct{}{}
-			if qp, ok := r.quotaPolicies[qpID]; ok {
-				qp.SpentMicros += ev.CostMicros
-				qp.UpdatedAt = ev.CreatedAt
-			}
-		}
-		if ev.CostMicros > 0 && ev.OrgID != "" {
-			r.incrementBudgetWindowSpendLocked(ev.OrgID, domain.QuotaScopeOrg, ev.OrgID, ev.CostMicros, ev.CreatedAt, false)
-			if ev.TeamID != "" {
-				r.incrementBudgetWindowSpendLocked(ev.OrgID, domain.QuotaScopeTeam, ev.TeamID, ev.CostMicros, ev.CreatedAt, false)
-			}
-			if ev.UserID != "" {
-				r.incrementBudgetWindowSpendLocked(ev.OrgID, domain.QuotaScopeUser, ev.UserID, ev.CostMicros, ev.CreatedAt, false)
-			}
-			if ev.VirtualKeyID != "" {
-				r.incrementBudgetWindowSpendLocked(ev.OrgID, domain.QuotaScopeKey, ev.VirtualKeyID, ev.CostMicros, ev.CreatedAt, false)
-			}
-			if projectID != "" {
-				r.incrementBudgetWindowSpendLocked(ev.OrgID, domain.QuotaScopeProject, projectID, ev.CostMicros, ev.CreatedAt, false)
-			}
-			if ev.TeamID != "" && ev.UserID != "" {
-				r.incrementBudgetWindowSpendLocked(ev.OrgID, domain.QuotaScopeTeamMember, ev.TeamID+":"+ev.UserID, ev.CostMicros, ev.CreatedAt, false)
-			}
-			if ev.EndUserID != "" {
-				if euID, ok := r.endUsersByTuple[endUserTupleKey(ev.OrgID, ev.EndUserID)]; ok {
-					if eu, exists := r.endUsers[euID]; exists {
-						eu.SpentMicros += ev.CostMicros
-						eu.UpdatedAt = ev.CreatedAt
-					}
-				}
-				r.incrementBudgetWindowSpendLocked(ev.OrgID, domain.QuotaScopeEndUser, ev.EndUserID, ev.CostMicros, ev.CreatedAt, false)
-			}
-			for _, tagName := range ev.Tags {
-				tagName = strings.TrimSpace(tagName)
-				if tagName == "" {
-					continue
-				}
-				if tID, ok := r.tagsByTuple[tagTupleKey(ev.OrgID, tagName)]; ok {
-					if t, exists := r.tags[tID]; exists {
-						t.SpentMicros += ev.CostMicros
-						t.UpdatedAt = ev.CreatedAt
-					}
-				}
-				r.incrementBudgetWindowSpendLocked(ev.OrgID, domain.QuotaScopeTag, tagName, ev.CostMicros, ev.CreatedAt, false)
-			}
-			seenMAGs := make(map[string]struct{}, len(ev.ModelAccessGroupIDs))
-			for _, magID := range ev.ModelAccessGroupIDs {
-				magID = strings.TrimSpace(magID)
-				if magID == "" {
-					continue
-				}
-				if _, dup := seenMAGs[magID]; dup {
-					continue
-				}
-				seenMAGs[magID] = struct{}{}
-				if g, exists := r.modelAccessGroups[magID]; exists && g.OrgID == ev.OrgID {
-					g.SpentMicros += ev.CostMicros
-					g.UpdatedAt = ev.CreatedAt
-				}
-				r.incrementBudgetWindowSpendLocked(ev.OrgID, domain.QuotaScopeModelAccessGroup, magID, ev.CostMicros, ev.CreatedAt, false)
+	}
+	if ev.TeamID != "" && ev.UserID != "" {
+		if mID, ok := r.teamMembershipsByTuple[teamMembershipTupleKey(ev.TeamID, ev.UserID)]; ok {
+			if m, exists := r.teamMemberships[mID]; exists {
+				m.SpentMicros += ev.CostMicros
+				m.UpdatedAt = ev.CreatedAt
 			}
 		}
 	}
-	return nil
+}
+
+func (r *MemoryRepository) applyQuotaPolicySpendLocked(ev domain.SpendEvent) {
+	seenPolicies := make(map[string]struct{}, len(ev.MatchedQuotaPolicyIDs))
+	for _, qpID := range ev.MatchedQuotaPolicyIDs {
+		qpID = strings.TrimSpace(qpID)
+		if qpID == "" {
+			continue
+		}
+		if _, dup := seenPolicies[qpID]; dup {
+			continue
+		}
+		seenPolicies[qpID] = struct{}{}
+		if qp, ok := r.quotaPolicies[qpID]; ok {
+			qp.SpentMicros += ev.CostMicros
+			qp.UpdatedAt = ev.CreatedAt
+		}
+	}
+}
+
+func (r *MemoryRepository) applyBudgetWindowSpendLocked(ev domain.SpendEvent, projectID string) {
+	r.incrementBudgetWindowSpendLocked(ev.OrgID, domain.QuotaScopeOrg, ev.OrgID, ev.CostMicros, ev.CreatedAt, false)
+	if ev.TeamID != "" {
+		r.incrementBudgetWindowSpendLocked(ev.OrgID, domain.QuotaScopeTeam, ev.TeamID, ev.CostMicros, ev.CreatedAt, false)
+	}
+	if ev.UserID != "" {
+		r.incrementBudgetWindowSpendLocked(ev.OrgID, domain.QuotaScopeUser, ev.UserID, ev.CostMicros, ev.CreatedAt, false)
+	}
+	if ev.VirtualKeyID != "" {
+		r.incrementBudgetWindowSpendLocked(ev.OrgID, domain.QuotaScopeKey, ev.VirtualKeyID, ev.CostMicros, ev.CreatedAt, false)
+	}
+	if projectID != "" {
+		r.incrementBudgetWindowSpendLocked(ev.OrgID, domain.QuotaScopeProject, projectID, ev.CostMicros, ev.CreatedAt, false)
+	}
+	if ev.TeamID != "" && ev.UserID != "" {
+		r.incrementBudgetWindowSpendLocked(ev.OrgID, domain.QuotaScopeTeamMember, ev.TeamID+":"+ev.UserID, ev.CostMicros, ev.CreatedAt, false)
+	}
+	if ev.EndUserID != "" {
+		if euID, ok := r.endUsersByTuple[endUserTupleKey(ev.OrgID, ev.EndUserID)]; ok {
+			if eu, exists := r.endUsers[euID]; exists {
+				eu.SpentMicros += ev.CostMicros
+				eu.UpdatedAt = ev.CreatedAt
+			}
+		}
+		r.incrementBudgetWindowSpendLocked(ev.OrgID, domain.QuotaScopeEndUser, ev.EndUserID, ev.CostMicros, ev.CreatedAt, false)
+	}
+}
+
+func (r *MemoryRepository) applyTagAndMAGSpendLocked(ev domain.SpendEvent) {
+	for _, tagName := range ev.Tags {
+		tagName = strings.TrimSpace(tagName)
+		if tagName == "" {
+			continue
+		}
+		if tID, ok := r.tagsByTuple[tagTupleKey(ev.OrgID, tagName)]; ok {
+			if t, exists := r.tags[tID]; exists {
+				t.SpentMicros += ev.CostMicros
+				t.UpdatedAt = ev.CreatedAt
+			}
+		}
+		r.incrementBudgetWindowSpendLocked(ev.OrgID, domain.QuotaScopeTag, tagName, ev.CostMicros, ev.CreatedAt, false)
+	}
+	seenMAGs := make(map[string]struct{}, len(ev.ModelAccessGroupIDs))
+	for _, magID := range ev.ModelAccessGroupIDs {
+		magID = strings.TrimSpace(magID)
+		if magID == "" {
+			continue
+		}
+		if _, dup := seenMAGs[magID]; dup {
+			continue
+		}
+		seenMAGs[magID] = struct{}{}
+		if g, exists := r.modelAccessGroups[magID]; exists && g.OrgID == ev.OrgID {
+			g.SpentMicros += ev.CostMicros
+			g.UpdatedAt = ev.CreatedAt
+		}
+		r.incrementBudgetWindowSpendLocked(ev.OrgID, domain.QuotaScopeModelAccessGroup, magID, ev.CostMicros, ev.CreatedAt, false)
+	}
 }
 
 func (r *MemoryRepository) GetSpendSummary(ctx context.Context, orgID string, windows ...SpendSummaryWindow) (*SpendSummary, error) {
@@ -353,7 +373,7 @@ func (r *MemoryRepository) GetSpendSummary(ctx context.Context, orgID string, wi
 	return sum, nil
 }
 
-func (r *MemoryRepository) ListSpendLogs(ctx context.Context, orgID string, limit int) ([]domain.SpendEvent, error) {
+func (r *MemoryRepository) ListSpendLogs(_ context.Context, orgID string, limit int) ([]domain.SpendEvent, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	if limit <= 0 {
@@ -424,7 +444,7 @@ func (r *MemoryRepository) GetTeamSpendSummary(ctx context.Context, orgID, teamI
 	return sum, nil
 }
 
-func (r *MemoryRepository) ListTeamSpendLogs(ctx context.Context, orgID, teamID string, limit int) ([]domain.SpendEvent, error) {
+func (r *MemoryRepository) ListTeamSpendLogs(_ context.Context, orgID, teamID string, limit int) ([]domain.SpendEvent, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	if limit <= 0 {
@@ -445,60 +465,56 @@ func (r *MemoryRepository) ResetExpiredBudgets(ctx context.Context, now time.Tim
 	return res.Total(), err
 }
 
-func (r *MemoryRepository) ResetExpiredBudgetsWithIDs(ctx context.Context, now time.Time) (BudgetResetResult, error) {
+func (r *MemoryRepository) ResetExpiredBudgetsWithIDs(_ context.Context, now time.Time) (BudgetResetResult, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	var res BudgetResetResult
 
 	for _, o := range r.orgs {
-		if o.BudgetResetAt != nil && !now.Before(*o.BudgetResetAt) &&
-			(o.BudgetResetPeriod == domain.BudgetResetDaily || o.BudgetResetPeriod == domain.BudgetResetMonthly) {
+		if isBudgetResetDue(o.BudgetResetPeriod, o.BudgetResetAt, now) {
 			o.SpentMicros = 0
 			o.BudgetResetAt = advanceBudgetResetAt(o.BudgetResetPeriod, o.BudgetResetAt)
 			res.OrgIDs = append(res.OrgIDs, o.ID)
-			event := BudgetResetEvent{ID: uuid.NewString(), Scope: "org", EntityID: o.ID, OrgID: o.ID, ResetAt: now.UTC()}
-			res.Events = append(res.Events, event)
-			r.budgetResetOutbox[event.ID] = event
-			r.budgetSpendEpochs[[3]string{event.OrgID, event.Scope, event.EntityID}] = event.ResetAt.Unix()
+			r.recordBudgetResetLocked(&res, "org", o.ID, o.ID, now)
 		}
 	}
 	for _, t := range r.teams {
-		if t.BudgetResetAt != nil && !now.Before(*t.BudgetResetAt) &&
-			(t.BudgetResetPeriod == domain.BudgetResetDaily || t.BudgetResetPeriod == domain.BudgetResetMonthly) {
+		if isBudgetResetDue(t.BudgetResetPeriod, t.BudgetResetAt, now) {
 			t.SpentMicros = 0
 			t.BudgetResetAt = advanceBudgetResetAt(t.BudgetResetPeriod, t.BudgetResetAt)
 			res.TeamIDs = append(res.TeamIDs, t.ID)
-			event := BudgetResetEvent{ID: uuid.NewString(), Scope: "team", EntityID: t.ID, OrgID: t.OrgID, ResetAt: now.UTC()}
-			res.Events = append(res.Events, event)
-			r.budgetResetOutbox[event.ID] = event
-			r.budgetSpendEpochs[[3]string{event.OrgID, event.Scope, event.EntityID}] = event.ResetAt.Unix()
+			r.recordBudgetResetLocked(&res, "team", t.ID, t.OrgID, now)
 		}
 	}
 	for _, u := range r.users {
-		if u.BudgetResetAt != nil && !now.Before(*u.BudgetResetAt) &&
-			(u.BudgetResetPeriod == domain.BudgetResetDaily || u.BudgetResetPeriod == domain.BudgetResetMonthly) {
+		if isBudgetResetDue(u.BudgetResetPeriod, u.BudgetResetAt, now) {
 			u.SpentMicros = 0
 			u.BudgetResetAt = advanceBudgetResetAt(u.BudgetResetPeriod, u.BudgetResetAt)
 			res.UserIDs = append(res.UserIDs, u.ID)
-			event := BudgetResetEvent{ID: uuid.NewString(), Scope: "user", EntityID: u.ID, OrgID: u.OrgID, ResetAt: now.UTC()}
-			res.Events = append(res.Events, event)
-			r.budgetResetOutbox[event.ID] = event
-			r.budgetSpendEpochs[[3]string{event.OrgID, event.Scope, event.EntityID}] = event.ResetAt.Unix()
+			r.recordBudgetResetLocked(&res, "user", u.ID, u.OrgID, now)
 		}
 	}
 	for _, vk := range r.keysByID {
-		if vk.BudgetResetAt != nil && !now.Before(*vk.BudgetResetAt) &&
-			(vk.BudgetResetPeriod == domain.BudgetResetDaily || vk.BudgetResetPeriod == domain.BudgetResetMonthly) {
+		if isBudgetResetDue(vk.BudgetResetPeriod, vk.BudgetResetAt, now) {
 			vk.SpentMicros = 0
 			vk.BudgetResetAt = advanceBudgetResetAt(vk.BudgetResetPeriod, vk.BudgetResetAt)
 			res.VirtualKeyIDs = append(res.VirtualKeyIDs, vk.ID)
-			event := BudgetResetEvent{ID: uuid.NewString(), Scope: "key", EntityID: vk.ID, OrgID: vk.OrgID, ResetAt: now.UTC()}
-			res.Events = append(res.Events, event)
-			r.budgetResetOutbox[event.ID] = event
-			r.budgetSpendEpochs[[3]string{event.OrgID, event.Scope, event.EntityID}] = event.ResetAt.Unix()
+			r.recordBudgetResetLocked(&res, "key", vk.ID, vk.OrgID, now)
 		}
 	}
 	return res, nil
+}
+
+func isBudgetResetDue(period domain.BudgetResetPeriod, resetAt *time.Time, now time.Time) bool {
+	return resetAt != nil && !now.Before(*resetAt) &&
+		(period == domain.BudgetResetDaily || period == domain.BudgetResetMonthly)
+}
+
+func (r *MemoryRepository) recordBudgetResetLocked(res *BudgetResetResult, scope, entityID, orgID string, now time.Time) {
+	event := BudgetResetEvent{ID: uuid.NewString(), Scope: scope, EntityID: entityID, OrgID: orgID, ResetAt: now.UTC()}
+	res.Events = append(res.Events, event)
+	r.budgetResetOutbox[event.ID] = event
+	r.budgetSpendEpochs[[3]string{event.OrgID, event.Scope, event.EntityID}] = event.ResetAt.Unix()
 }
 
 // GetBudgetSpendEpochs returns the last committed reset for each requested scope.
@@ -513,7 +529,7 @@ func (r *MemoryRepository) GetBudgetSpendEpochs(_ context.Context, orgID, keyID,
 	}, nil
 }
 
-func (r *MemoryRepository) ListPendingBudgetResets(ctx context.Context, limit int) ([]BudgetResetEvent, error) {
+func (r *MemoryRepository) ListPendingBudgetResets(_ context.Context, limit int) ([]BudgetResetEvent, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	if limit <= 0 {
@@ -529,7 +545,7 @@ func (r *MemoryRepository) ListPendingBudgetResets(ctx context.Context, limit in
 	return out, nil
 }
 
-func (r *MemoryRepository) MarkBudgetResetsDelivered(ctx context.Context, ids []string) error {
+func (r *MemoryRepository) MarkBudgetResetsDelivered(_ context.Context, ids []string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, id := range ids {
@@ -545,7 +561,7 @@ func (r *MemoryRepository) SetAuditLogObserver(fn func(*domain.AuditLog) error) 
 	r.mu.Unlock()
 }
 
-func (r *MemoryRepository) RecordAuditLog(ctx context.Context, log *domain.AuditLog) error {
+func (r *MemoryRepository) RecordAuditLog(_ context.Context, log *domain.AuditLog) error {
 	r.mu.Lock()
 	if log.ID == "" {
 		log.ID = uuid.NewString()

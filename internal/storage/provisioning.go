@@ -31,7 +31,7 @@ func (p *PostgresRepository) ProvisionDynamicModelDeployment(
 	dep *domain.Deployment,
 ) (*domain.Deployment, error) {
 	if p.pool == nil {
-		return p.mem.ProvisionDynamicModelDeployment(ctx, model, group, dep)
+		return nil, errPostgresPoolUninitialized
 	}
 	if group == nil || dep == nil {
 		return nil, errors.New("provisioning requires a model group and deployment")
@@ -105,8 +105,6 @@ func (p *PostgresRepository) ProvisionDynamicModelDeployment(
 		return nil, fmt.Errorf("commit dynamic provisioning tx: %w", err)
 	}
 
-	_ = p.mem.CreateModelGroup(ctx, group)
-	_ = p.mem.CreateDeployment(ctx, &stored)
 	return &stored, nil
 }
 

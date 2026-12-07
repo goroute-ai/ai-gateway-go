@@ -1,7 +1,11 @@
 package router
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
+	"io"
 	"strings"
 	"sync"
 	"testing"
@@ -10,6 +14,7 @@ import (
 	"github.com/alicebob/miniredis/v2"
 	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
+	"github.com/goroute-ai/ai-gateway-go/internal/logger"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 )
 
@@ -171,4 +176,103 @@ func TestCircuitKeysAlignToSameClusterSlot(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestCircuitBreakerOpenLogsStructuredCooldownFields(t *testing.T) {
+	prevLogger := logger.L()
+	t.Cleanup(func() {
+		logger.SetGlobal(prevLogger)
+	})
+
+	decodeOpenRecords := func(t *testing.T, raw []byte) []map[string]any {
+		t.Helper()
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.UseNumber()
+		var records []map[string]any
+		for {
+			var rec map[string]any
+			if err := dec.Decode(&rec); err != nil {
+				if errors.Is(err, io.EOF) {
+					break
+				}
+				t.Fatalf("decode JSON log record: %v (raw=%q)", err, string(raw))
+			}
+			if msg, _ := rec["msg"].(string); msg == "Circuit breaker tripped to OPEN" {
+				records = append(records, rec)
+			}
+		}
+		return records
+	}
+
+	assertCooldownRecord := func(t *testing.T, rec map[string]any, wantDepID string, wantDur time.Duration) {
+		t.Helper()
+		if got, _ := rec["component"].(string); got != "circuit_breaker" {
+			t.Errorf("component = %q, want %q", got, "circuit_breaker")
+		}
+		if got, _ := rec["deployment_id"].(string); got != wantDepID {
+			t.Errorf("deployment_id = %q, want %q", got, wantDepID)
+		}
+
+		// cooldown must be a human-readable Go duration string, never raw integer nanoseconds.
+		gotCooldown, ok := rec["cooldown"].(string)
+		if !ok {
+			t.Fatalf("cooldown field has type %T (%v), want string duration", rec["cooldown"], rec["cooldown"])
+		}
+		if gotCooldown != wantDur.String() {
+			t.Errorf("cooldown = %q, want %q", gotCooldown, wantDur.String())
+		}
+
+		// cooldown_ms must be exact integer milliseconds.
+		gotCooldownMsNum, ok := rec["cooldown_ms"].(json.Number)
+		if !ok {
+			t.Fatalf("cooldown_ms field has type %T (%v), want JSON integer", rec["cooldown_ms"], rec["cooldown_ms"])
+		}
+		gotCooldownMs, err := gotCooldownMsNum.Int64()
+		if err != nil {
+			t.Fatalf("cooldown_ms %q is not an int64: %v", gotCooldownMsNum, err)
+		}
+		if gotCooldownMs != wantDur.Milliseconds() {
+			t.Errorf("cooldown_ms = %d, want %d", gotCooldownMs, wantDur.Milliseconds())
+		}
+	}
+
+	t.Run("local_trip_cooldown", func(t *testing.T) {
+		var buf bytes.Buffer
+		logger.SetGlobal(logger.New(logger.Config{
+			Level:  "error",
+			Format: "json",
+			Output: &buf,
+		}))
+
+		rm := NewReliabilityManager(nil, nil, nil, nil, nil, nil, nil, config.RouterConfig{})
+		rm.tripCooldownDuration(t.Context(), "dep-local-open", 60*time.Second)
+
+		records := decodeOpenRecords(t, buf.Bytes())
+		if len(records) != 1 {
+			t.Fatalf("got %d open log records, want 1 (raw=%s)", len(records), buf.String())
+		}
+		assertCooldownRecord(t, records[0], "dep-local-open", 60*time.Second)
+	})
+
+	t.Run("redis_record_failure_trip", func(t *testing.T) {
+		var buf bytes.Buffer
+		logger.SetGlobal(logger.New(logger.Config{
+			Level:  "error",
+			Format: "json",
+			Output: &buf,
+		}))
+
+		redisServer := miniredis.RunT(t)
+		rm := NewReliabilityManager(nil, nil, nil, nil, nil, nil, storage.NewRedisFabric(redisServer.Addr(), "", 0), config.RouterConfig{})
+		tripped := rm.recordFailureWithDuration(t.Context(), &domain.Deployment{ID: "dep-redis-open"}, 1, 5*time.Second)
+		if !tripped {
+			t.Fatal("expected recordFailureWithDuration with threshold=1 to trip circuit breaker")
+		}
+
+		records := decodeOpenRecords(t, buf.Bytes())
+		if len(records) != 1 {
+			t.Fatalf("got %d open log records, want 1 (raw=%s)", len(records), buf.String())
+		}
+		assertCooldownRecord(t, records[0], "dep-redis-open", 5*time.Second)
+	})
 }

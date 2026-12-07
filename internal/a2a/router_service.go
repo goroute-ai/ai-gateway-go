@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -30,20 +31,30 @@ import (
 // RouterService orchestrates A2A protocol message routing, state machine validation,
 // durable event sequencing, and push notification outbox management.
 type RouterService struct {
-	repo            storage.Repository
-	vault           *auth.Vault
-	rbac            *auth.RBACEngine
-	netPolicy       *network.Policy
-	httpClient      *http.Client
-	streamClient    *http.Client
-	redisFabric     *storage.RedisFabric
-	signer          *GatewayCardSigner
-	verifier        *UpstreamCardVerifier
-	guardrails      *guardrails.Engine
-	pipeline        *guardrails.Pipeline
-	instruments     *observability.Instruments
-	streamDefaults  StreamOptions
-	maxTaskLifespan time.Duration
+	repo                   RouterStore
+	vault                  *auth.Vault
+	rbac                   *auth.RBACEngine
+	netPolicy              *network.Policy
+	httpClient             *http.Client
+	streamClient           *http.Client
+	redisFabric            *storage.RedisFabric
+	signer                 *GatewayCardSigner
+	verifier               *UpstreamCardVerifier
+	guardrails             *guardrails.Engine
+	pipeline               *guardrails.Pipeline
+	instruments            *observability.Instruments
+	streamDefaults         StreamOptions
+	maxTaskLifespan        time.Duration
+	taskStatePersistErrors atomic.Int64
+}
+
+// TaskStatePersistErrors returns the total number of failed task-state
+// persistence attempts recorded on streaming error paths.
+func (s *RouterService) TaskStatePersistErrors() int64 {
+	if s == nil {
+		return 0
+	}
+	return s.taskStatePersistErrors.Load()
 }
 
 // SetInstruments attaches OpenTelemetry metric instruments to the A2A RouterService.
@@ -55,7 +66,7 @@ func (s *RouterService) SetInstruments(inst *observability.Instruments) {
 
 // NewRouterService constructs a new A2A RouterService.
 func NewRouterService(
-	repo storage.Repository,
+	repo RouterStore,
 	vault *auth.Vault,
 	rbac *auth.RBACEngine,
 	netPolicy *network.Policy,
@@ -126,14 +137,14 @@ func (s *RouterService) dispatchPrepare(
 	operation string,
 ) (*a2aDispatchState, error) {
 	if idCtx == nil {
-		return nil, &A2AError{
+		return nil, &Error{
 			Code:    CodeTaskNotFound,
 			Message: "Forbidden",
 		}
 	}
 
 	if req == nil || req.Message == nil {
-		return nil, &A2AError{
+		return nil, &Error{
 			Code:    CodeInvalidTaskPayload,
 			Message: "SendMessageRequest must include a valid message",
 		}
@@ -146,7 +157,7 @@ func (s *RouterService) dispatchPrepare(
 				"operation": operation,
 				"reason":    err.Error(),
 			})
-			return nil, &A2AError{
+			return nil, &Error{
 				Code:    CodeTaskNotFound, // Hide agent existence on forbidden
 				Message: fmt.Sprintf("Forbidden: %v", err),
 			}
@@ -158,7 +169,7 @@ func (s *RouterService) dispatchPrepare(
 	// 2. Retrieve agent
 	agent, err := s.repo.GetA2AAgentBySlug(ctx, orgID, agentSlug)
 	if err != nil || agent == nil || !agent.IsActive {
-		return nil, &A2AError{
+		return nil, &Error{
 			Code:    CodeTaskNotFound,
 			Message: fmt.Sprintf("Agent %q not found or inactive", agentSlug),
 		}
@@ -166,7 +177,7 @@ func (s *RouterService) dispatchPrepare(
 
 	// 3. Emergency Kill-Switch Check
 	if agent.IsKilled {
-		return nil, &A2AError{
+		return nil, &Error{
 			Code:    CodeAgentKilled,
 			Message: fmt.Sprintf("Agent %q is disabled by administrator emergency kill-switch", agentSlug),
 		}
@@ -187,7 +198,7 @@ func (s *RouterService) dispatchPrepare(
 	if req.Message.TaskId != "" {
 		existingTask, err := s.repo.GetA2ATask(ctx, req.Message.TaskId)
 		if err != nil || existingTask == nil || existingTask.AgentID != agent.ID {
-			return nil, &A2AError{
+			return nil, &Error{
 				Code:    CodeTaskNotFound,
 				Message: fmt.Sprintf("Task %q not found", req.Message.TaskId),
 			}
@@ -195,7 +206,7 @@ func (s *RouterService) dispatchPrepare(
 
 		// Visibility check
 		if !CheckTaskVisibility(existingTask, idCtx, agent.TaskVisibilityMode) {
-			return nil, &A2AError{
+			return nil, &Error{
 				Code:    CodeTaskNotFound,
 				Message: fmt.Sprintf("Task %q not found", req.Message.TaskId),
 			}
@@ -203,7 +214,7 @@ func (s *RouterService) dispatchPrepare(
 
 		// Task lifespan enforcement
 		if s.maxTaskLifespan > 0 && !existingTask.CreatedAt.IsZero() && now.Sub(existingTask.CreatedAt) > s.maxTaskLifespan {
-			return nil, &A2AError{
+			return nil, &Error{
 				Code:    CodeTaskStateTransitionInvalid,
 				Message: fmt.Sprintf("Task %q has exceeded the maximum task lifespan of %s", req.Message.TaskId, s.maxTaskLifespan),
 			}
@@ -217,13 +228,13 @@ func (s *RouterService) dispatchPrepare(
 
 		// Budget and iteration limit checks
 		if agent.MaxTaskBudgetMicros > 0 && existingTask.TotalCostMicros >= agent.MaxTaskBudgetMicros {
-			return nil, &A2AError{
+			return nil, &Error{
 				Code:    CodeBudgetExceeded,
 				Message: fmt.Sprintf("Task %q has exceeded agent budget limit of %d micros (current: %d micros)", req.Message.TaskId, agent.MaxTaskBudgetMicros, existingTask.TotalCostMicros),
 			}
 		}
 		if agent.MaxTaskIterations > 0 && existingTask.LastEventSeq >= int64(agent.MaxTaskIterations) {
-			return nil, &A2AError{
+			return nil, &Error{
 				Code:    CodeBudgetExceeded,
 				Message: fmt.Sprintf("Task %q has reached maximum iteration cap (%d)", req.Message.TaskId, agent.MaxTaskIterations),
 			}
@@ -393,7 +404,7 @@ func (s *RouterService) GetTask(
 	taskID string,
 ) (*pb.Task, error) {
 	if idCtx == nil {
-		return nil, &A2AError{Code: CodeTaskNotFound, Message: "Forbidden"}
+		return nil, &Error{Code: CodeTaskNotFound, Message: "Forbidden"}
 	}
 	if s.rbac != nil {
 		if err := s.rbac.AuthorizeA2AAgent(idCtx, agentSlug); err != nil {
@@ -402,22 +413,22 @@ func (s *RouterService) GetTask(
 				"task_id":   taskID,
 				"reason":    err.Error(),
 			})
-			return nil, &A2AError{Code: CodeTaskNotFound, Message: "Forbidden"}
+			return nil, &Error{Code: CodeTaskNotFound, Message: "Forbidden"}
 		}
 	}
 
 	agent, err := s.repo.GetA2AAgentBySlug(ctx, idCtx.OrgID, agentSlug)
 	if err != nil || agent == nil {
-		return nil, &A2AError{Code: CodeTaskNotFound, Message: "Agent not found"}
+		return nil, &Error{Code: CodeTaskNotFound, Message: "Agent not found"}
 	}
 
 	task, err := s.repo.GetA2ATask(ctx, taskID)
 	if err != nil || task == nil || task.AgentID != agent.ID {
-		return nil, &A2AError{Code: CodeTaskNotFound, Message: fmt.Sprintf("Task %q not found", taskID)}
+		return nil, &Error{Code: CodeTaskNotFound, Message: fmt.Sprintf("Task %q not found", taskID)}
 	}
 
 	if !CheckTaskVisibility(task, idCtx, agent.TaskVisibilityMode) {
-		return nil, &A2AError{Code: CodeTaskNotFound, Message: fmt.Sprintf("Task %q not found", taskID)}
+		return nil, &Error{Code: CodeTaskNotFound, Message: fmt.Sprintf("Task %q not found", taskID)}
 	}
 
 	return s.domainTaskToProto(ctx, task), nil
@@ -428,10 +439,10 @@ func (s *RouterService) ListTasks(
 	ctx context.Context,
 	idCtx *domain.IdentityContext,
 	agentSlug string,
-	req *pb.ListTasksRequest,
+	_ *pb.ListTasksRequest,
 ) (*pb.ListTasksResponse, error) {
 	if idCtx == nil {
-		return nil, &A2AError{Code: CodeTaskNotFound, Message: "Forbidden"}
+		return nil, &Error{Code: CodeTaskNotFound, Message: "Forbidden"}
 	}
 	if s.rbac != nil {
 		if err := s.rbac.AuthorizeA2AAgent(idCtx, agentSlug); err != nil {
@@ -439,13 +450,13 @@ func (s *RouterService) ListTasks(
 				"operation": "tasks/list",
 				"reason":    err.Error(),
 			})
-			return nil, &A2AError{Code: CodeTaskNotFound, Message: "Forbidden"}
+			return nil, &Error{Code: CodeTaskNotFound, Message: "Forbidden"}
 		}
 	}
 
 	agent, err := s.repo.GetA2AAgentBySlug(ctx, idCtx.OrgID, agentSlug)
 	if err != nil || agent == nil {
-		return nil, &A2AError{Code: CodeTaskNotFound, Message: "Agent not found"}
+		return nil, &Error{Code: CodeTaskNotFound, Message: "Agent not found"}
 	}
 
 	tasks, err := s.repo.ListA2ATasks(ctx, agent.ID, idCtx.VirtualKeyID, 100)
@@ -473,7 +484,7 @@ func (s *RouterService) CancelTask(
 	taskID string,
 ) (*pb.Task, error) {
 	if idCtx == nil {
-		return nil, &A2AError{Code: CodeTaskNotFound, Message: "Forbidden"}
+		return nil, &Error{Code: CodeTaskNotFound, Message: "Forbidden"}
 	}
 	if s.rbac != nil {
 		if err := s.rbac.AuthorizeA2AAgent(idCtx, agentSlug); err != nil {
@@ -482,27 +493,27 @@ func (s *RouterService) CancelTask(
 				"task_id":   taskID,
 				"reason":    err.Error(),
 			})
-			return nil, &A2AError{Code: CodeTaskNotFound, Message: "Forbidden"}
+			return nil, &Error{Code: CodeTaskNotFound, Message: "Forbidden"}
 		}
 	}
 
 	agent, err := s.repo.GetA2AAgentBySlug(ctx, idCtx.OrgID, agentSlug)
 	if err != nil || agent == nil {
-		return nil, &A2AError{Code: CodeTaskNotFound, Message: "Agent not found"}
+		return nil, &Error{Code: CodeTaskNotFound, Message: "Agent not found"}
 	}
 
 	task, err := s.repo.GetA2ATask(ctx, taskID)
 	if err != nil || task == nil || task.AgentID != agent.ID {
-		return nil, &A2AError{Code: CodeTaskNotFound, Message: fmt.Sprintf("Task %q not found", taskID)}
+		return nil, &Error{Code: CodeTaskNotFound, Message: fmt.Sprintf("Task %q not found", taskID)}
 	}
 
 	if !CheckTaskVisibility(task, idCtx, agent.TaskVisibilityMode) {
-		return nil, &A2AError{Code: CodeTaskNotFound, Message: fmt.Sprintf("Task %q not found", taskID)}
+		return nil, &Error{Code: CodeTaskNotFound, Message: fmt.Sprintf("Task %q not found", taskID)}
 	}
 
 	currentState := StringToTaskState(task.State)
 	if currentState == pb.TaskState_TASK_STATE_COMPLETED {
-		return nil, &A2AError{
+		return nil, &Error{
 			Code:    CodeTaskAlreadyCompleted,
 			Message: fmt.Sprintf("Task %q has already completed and cannot be cancelled", taskID),
 		}
@@ -607,6 +618,7 @@ func (s *RouterService) DispatchJSONRPC(
 	case "tasks/cancel":
 		var cancelReq pb.CancelTaskRequest
 		if err := StrictProtoJSONUnmarshaler.Unmarshal(rpcReq.Params, &cancelReq); err != nil {
+			//nolint:nilerr // JSON-RPC 2.0 encodes parameter validation errors inside JSONRPCResponse.Error
 			return &JSONRPCResponse{
 				JSONRPC: "2.0",
 				ID:      rpcReq.ID,
@@ -635,7 +647,7 @@ func (s *RouterService) DispatchJSONRPC(
 }
 
 func (s *RouterService) formatError(id any, err error) *JSONRPCResponse {
-	var a2aErr *A2AError
+	var a2aErr *Error
 	if errors.As(err, &a2aErr) {
 		return &JSONRPCResponse{
 			JSONRPC: "2.0",
@@ -708,7 +720,7 @@ func (s *RouterService) invokeUpstreamAgent(
 		finishAgent(uErr, "a2a_upstream_error")
 		return nil, uErr
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
@@ -735,7 +747,7 @@ func (s *RouterService) invokeUpstreamAgent(
 	return &a2aResp, nil
 }
 
-func (s *RouterService) domainTaskToProto(ctx context.Context, t *domain.A2ATask) *pb.Task {
+func (s *RouterService) domainTaskToProto(_ context.Context, t *domain.A2ATask) *pb.Task {
 	protoTask := &pb.Task{
 		Id: t.ID,
 		Status: &pb.TaskStatus{
@@ -813,12 +825,12 @@ func (s *RouterService) evaluateInboundMessage(
 				if gwErr.StatusCode >= 500 {
 					return gwErr
 				}
-				return &A2AError{
+				return &Error{
 					Code:    CodeInvalidTaskPayload,
 					Message: gwErr.Message,
 				}
 			}
-			return &A2AError{
+			return &Error{
 				Code:    CodeInvalidTaskPayload,
 				Message: err.Error(),
 			}
@@ -830,12 +842,12 @@ func (s *RouterService) evaluateInboundMessage(
 				if gwErr.StatusCode >= 500 {
 					return gwErr
 				}
-				return &A2AError{
+				return &Error{
 					Code:    CodeInvalidTaskPayload,
 					Message: gwErr.Message,
 				}
 			}
-			return &A2AError{
+			return &Error{
 				Code:    CodeInvalidTaskPayload,
 				Message: err.Error(),
 			}

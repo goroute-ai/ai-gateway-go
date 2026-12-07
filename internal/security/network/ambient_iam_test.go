@@ -7,12 +7,11 @@ import (
 	"net/url"
 	"testing"
 
-	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/security/network"
 )
 
 func TestAmbientIAMPolicy_DefaultBlocked(t *testing.T) {
-	basePol, err := network.NewPolicy(config.OutboundSSRFConfig{
+	basePol, err := network.NewPolicy(network.OutboundSSRFConfig{
 		AllowPrivateNetworks: true,
 		AllowInsecureHTTP:    true,
 	})
@@ -43,7 +42,7 @@ func TestAmbientIAMPolicy_DefaultBlocked(t *testing.T) {
 }
 
 func TestAmbientIAMPolicy_OptInAllowsMetadataAndBlocksArbitraryPrivateAndRedirects(t *testing.T) {
-	strictBase, err := network.NewPolicy(config.OutboundSSRFConfig{})
+	strictBase, err := network.NewPolicy(network.OutboundSSRFConfig{})
 	if err != nil {
 		t.Fatalf("new strict base policy: %v", err)
 	}

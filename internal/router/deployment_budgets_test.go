@@ -90,11 +90,11 @@ func TestDeploymentBudgetTracker_MiniredisAndProviderCaps(t *testing.T) {
 	now := time.Date(2026, 11, 17, 15, 0, 0, 0, time.UTC)
 	col := observability.NewCollector()
 	tracker := NewDeploymentBudgetTracker(fabric, DeploymentBudgetConfig{
-		RedisTimeout: 2 * time.Second,
+		RedisTimeout: 100 * time.Millisecond,
 	})
 	tracker.SetCollector(col)
 	tracker.nowFn = func() time.Time { return now }
-	ctx := context.Background()
+	ctx := t.Context()
 
 	providerCaps := map[string]int64{
 		"openai": 2000,

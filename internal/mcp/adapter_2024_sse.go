@@ -46,7 +46,7 @@ func NewHTTPSSEServer2024Transport(netPolicy *network.Policy) *HTTPSSEServer2024
 	}
 }
 
-func sseSessionKey(serverID string, authCtx *upstream.UpstreamAuthContext) string {
+func sseSessionKey(serverID string, authCtx *upstream.AuthContext) string {
 	principal := ""
 	if authCtx != nil {
 		principal = authCtx.PrincipalDigest()
@@ -59,9 +59,9 @@ func (t *HTTPSSEServer2024Transport) RoundTrip(
 	ctx context.Context,
 	server *domain.MCPServer,
 	authStrategy upstream.Strategy,
-	authCtx *upstream.UpstreamAuthContext,
+	authCtx *upstream.AuthContext,
 	reqBytes []byte,
-	clientHeaders http.Header,
+	_ http.Header,
 ) (*JSONRPCResponse, http.Header, error) {
 	if server == nil {
 		return nil, nil, errors.New("mcp 2024 sse: nil server")
@@ -110,7 +110,7 @@ func (t *HTTPSSEServer2024Transport) RoundTrip(
 	if err != nil {
 		return nil, nil, fmt.Errorf("mcp 2024 sse: post message failed: %w", err)
 	}
-	defer postResp.Body.Close()
+	defer func() { _ = postResp.Body.Close() }()
 
 	// Some 2024 servers return the JSON-RPC response directly on the POST response
 	postBody, _ := io.ReadAll(io.LimitReader(postResp.Body, 5*1024*1024))
@@ -133,10 +133,10 @@ func (t *HTTPSSEServer2024Transport) RoundTrip(
 }
 
 func (t *HTTPSSEServer2024Transport) getOrCreateSession(
-	ctx context.Context,
+	_ context.Context,
 	server *domain.MCPServer,
 	authStrategy upstream.Strategy,
-	authCtx *upstream.UpstreamAuthContext,
+	authCtx *upstream.AuthContext,
 ) (*sseSession, error) {
 	sessKey := sseSessionKey(server.ID, authCtx)
 
@@ -173,6 +173,7 @@ func (t *HTTPSSEServer2024Transport) getOrCreateSession(
 		}
 	}
 
+	//nolint:bodyclose // closed on error path below or by background SSE reader goroutine
 	sseResp, err := t.httpClient.Do(sseReq)
 	if err != nil {
 		cancel()
@@ -198,7 +199,7 @@ func (t *HTTPSSEServer2024Transport) getOrCreateSession(
 
 	// Launch background SSE stream reader
 	go func() {
-		defer sseResp.Body.Close()
+		defer func() { _ = sseResp.Body.Close() }()
 		defer cancel()
 		defer func() {
 			t.mu.Lock()

@@ -24,14 +24,14 @@ const (
 	CodeAgentKilled                = -32010 // Agent disabled via admin emergency kill-switch
 )
 
-// A2AError represents an error conforming to the A2A JSON-RPC 2.0 specification.
-type A2AError struct {
+// Error represents an error conforming to the A2A JSON-RPC 2.0 specification.
+type Error struct {
 	Code    int            `json:"code"`
 	Message string         `json:"message"`
 	Data    map[string]any `json:"data,omitempty"`
 }
 
-func (e *A2AError) Error() string {
+func (e *Error) Error() string {
 	return fmt.Sprintf("A2A error %d: %s", e.Code, e.Message)
 }
 
@@ -44,7 +44,7 @@ func ValidateStateTransition(from, to pb.TaskState) error {
 
 	// Terminal states CANNOT transition to any other state
 	if isTerminal(from) {
-		return &A2AError{
+		return &Error{
 			Code:    CodeTaskStateTransitionInvalid,
 			Message: fmt.Sprintf("Illegal transition: task in terminal state %s cannot transition to %s", from.String(), to.String()),
 		}
@@ -78,7 +78,7 @@ func ValidateStateTransition(from, to pb.TaskState) error {
 		}
 	}
 
-	return &A2AError{
+	return &Error{
 		Code:    CodeTaskStateTransitionInvalid,
 		Message: fmt.Sprintf("Illegal task state transition from %s to %s", from.String(), to.String()),
 	}
@@ -156,7 +156,7 @@ func ValidateExtensions(requestedURIs []string, supportedExts []*pb.AgentExtensi
 	for _, uri := range requestedURIs {
 		_, ok := supportedMap[strings.ToLower(uri)]
 		if !ok {
-			return &A2AError{
+			return &Error{
 				Code:    CodeExtensionNotSupported,
 				Message: fmt.Sprintf("Extension URI %q is not supported by this agent", uri),
 			}

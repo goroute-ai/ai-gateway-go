@@ -165,3 +165,148 @@ func TestListVisibleModelsForIdentity_FailsClosedOnRepoErrors(t *testing.T) {
 		}
 	})
 }
+
+type stubModelMgmtStore struct {
+	globalModels []*domain.GlobalModel
+	subs         []*domain.OrgProviderSubscription
+	policies     []*domain.OrgModelPolicy
+	groups       []*domain.ModelGroup
+	deployments  map[string][]*domain.Deployment
+}
+
+func (s *stubModelMgmtStore) GetGlobalModel(_ context.Context, id string) (*domain.GlobalModel, error) {
+	for _, gm := range s.globalModels {
+		if gm != nil && gm.ID == id {
+			return gm, nil
+		}
+	}
+	return nil, storage.ErrNotFound
+}
+
+func (s *stubModelMgmtStore) ListGlobalModels(_ context.Context) ([]*domain.GlobalModel, error) {
+	return s.globalModels, nil
+}
+
+func (s *stubModelMgmtStore) GetOrgProviderSubscriptions(_ context.Context, _ string) ([]*domain.OrgProviderSubscription, error) {
+	return s.subs, nil
+}
+
+func (s *stubModelMgmtStore) GetOrgModelPolicies(_ context.Context, _ string) ([]*domain.OrgModelPolicy, error) {
+	return s.policies, nil
+}
+
+func (s *stubModelMgmtStore) ListModelGroups(_ context.Context, _ string) ([]*domain.ModelGroup, error) {
+	return s.groups, nil
+}
+
+func (s *stubModelMgmtStore) ListDeploymentsByGroup(_ context.Context, groupID string) ([]*domain.Deployment, error) {
+	return s.deployments[groupID], nil
+}
+
+func TestListVisibleModelsForIdentity_CreatedTimestamps(t *testing.T) {
+	t.Parallel()
+
+	knownDiscovered := time.Date(2026, 4, 1, 10, 0, 0, 0, time.UTC)
+	knownGroupCreated := time.Date(2026, 5, 12, 15, 30, 0, 0, time.UTC)
+
+	tests := []struct {
+		name              string
+		globalDiscovered  time.Time
+		groupCreated      time.Time
+		wantGlobalCreated int64
+		wantGroupCreated  int64
+	}{
+		{
+			name:              "non-zero timestamps produce positive unix epochs",
+			globalDiscovered:  knownDiscovered,
+			groupCreated:      knownGroupCreated,
+			wantGlobalCreated: knownDiscovered.Unix(),
+			wantGroupCreated:  knownGroupCreated.Unix(),
+		},
+		{
+			name:              "zero timestamps serialize as zero never negative",
+			globalDiscovered:  time.Time{},
+			groupCreated:      time.Time{},
+			wantGlobalCreated: 0,
+			wantGroupCreated:  0,
+		},
+		{
+			name:              "mixed non-zero global and zero group timestamp",
+			globalDiscovered:  knownDiscovered,
+			groupCreated:      time.Time{},
+			wantGlobalCreated: knownDiscovered.Unix(),
+			wantGroupCreated:  0,
+		},
+		{
+			name:              "mixed zero global and non-zero group timestamp",
+			globalDiscovered:  time.Time{},
+			groupCreated:      knownGroupCreated,
+			wantGlobalCreated: 0,
+			wantGroupCreated:  knownGroupCreated.Unix(),
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			gm := &domain.GlobalModel{
+				ID:              "openai/gpt-4.1",
+				Provider:        domain.ProviderOpenAI,
+				ModelName:       "gpt-4.1",
+				DisplayName:     "GPT-4.1",
+				LifecycleStatus: domain.ModelStatusActive,
+				DiscoveredAt:    tc.globalDiscovered,
+			}
+			mg := &domain.ModelGroup{
+				ID:        "mg-1",
+				OrgID:     "org-1",
+				Alias:     "chat-fast",
+				IsActive:  true,
+				CreatedAt: tc.groupCreated,
+			}
+			store := &stubModelMgmtStore{
+				globalModels: []*domain.GlobalModel{gm},
+				subs: []*domain.OrgProviderSubscription{
+					{OrgID: "org-1", Provider: domain.ProviderOpenAI, IsEnabled: true},
+				},
+				groups: []*domain.ModelGroup{mg},
+				deployments: map[string][]*domain.Deployment{
+					mg.ID: {
+						{
+							ID:            "dep-1",
+							ModelGroupID:  mg.ID,
+							GlobalModelID: gm.ID,
+							GlobalModel:   gm,
+							Status:        domain.DeploymentStatusActive,
+						},
+					},
+				},
+			}
+
+			svc := modelmgmt.NewService(store)
+			list, err := svc.ListVisibleModelsForIdentity(t.Context(), &domain.IdentityContext{OrgID: "org-1"})
+			if err != nil {
+				t.Fatalf("ListVisibleModelsForIdentity: %v", err)
+			}
+			if list == nil || len(list.Data) != 2 {
+				t.Fatalf("expected 2 model cards, got %+v", list)
+			}
+
+			gotByID := make(map[string]int64, len(list.Data))
+			for _, card := range list.Data {
+				if card.Created < 0 {
+					t.Errorf("card %q has negative Created timestamp %d", card.ID, card.Created)
+				}
+				gotByID[card.ID] = card.Created
+			}
+
+			if got := gotByID["gpt-4.1"]; got != tc.wantGlobalCreated {
+				t.Errorf("GlobalModel Created = %d, want %d", got, tc.wantGlobalCreated)
+			}
+			if got := gotByID["chat-fast"]; got != tc.wantGroupCreated {
+				t.Errorf("ModelGroup Created = %d, want %d", got, tc.wantGroupCreated)
+			}
+		})
+	}
+}

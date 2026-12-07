@@ -1,6 +1,7 @@
 package router
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -19,7 +20,7 @@ func TestValidateCommaSeparatedModels_BoundsAndDeduplicates(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected oversized alias list to be rejected")
 	}
-	gwErr, ok := err.(*domain.GatewayError)
+	gwErr, ok := errors.AsType[*domain.GatewayError](err)
 	if !ok || gwErr.Code != "too_many_model_aliases" {
 		t.Fatalf("expected too_many_model_aliases, got %v", err)
 	}
@@ -37,7 +38,7 @@ func TestValidateCommaSeparatedModels_BoundsAndDeduplicates(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected oversized model string to be rejected")
 	}
-	if gwErr, ok := err.(*domain.GatewayError); !ok || gwErr.Code != "model_too_long" {
+	if gwErr, ok := errors.AsType[*domain.GatewayError](err); !ok || gwErr.Code != "model_too_long" {
 		t.Fatalf("expected model_too_long, got %v", err)
 	}
 }

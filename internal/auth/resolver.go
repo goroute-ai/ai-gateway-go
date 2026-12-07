@@ -16,7 +16,7 @@ import (
 // ResolverConfig configures unified Data Plane credential and identity resolution.
 type ResolverConfig struct {
 	Service                                *Service
-	Repo                                   storage.Repository
+	Repo                                   ResolverStore
 	RBAC                                   *RBACEngine
 	JWTVerifier                            *JWTVerifier
 	Introspector                           *OAuthIntrospector
@@ -36,13 +36,13 @@ type ResolverConfig struct {
 // EmbeddedAuthenticator optionally supplies an authenticated data-plane identity.
 type EmbeddedAuthenticator func(context.Context, *http.Request) (*domain.IdentityContext, error)
 
-// AuthResolver resolves Data Plane HTTP requests into a frozen domain.IdentityContext
+// Resolver resolves Data Plane HTTP requests into a frozen domain.IdentityContext
 // with an attached domain.Principal across Virtual API Keys, OIDC/JWT (with claim-to-key
 // mapping and race-safe JIT user provisioning), and OAuth 2.0 token introspection / UserInfo.
-type AuthResolver struct {
+type Resolver struct {
 	embeddedAuth                           EmbeddedAuthenticator
 	authSvc                                *Service
-	repo                                   storage.Repository
+	repo                                   ResolverStore
 	rbac                                   *RBACEngine
 	jwtVerifier                            *JWTVerifier
 	introspector                           *OAuthIntrospector
@@ -59,8 +59,8 @@ type AuthResolver struct {
 	introspectionDefaultRole               string
 }
 
-// NewAuthResolver constructs a unified AuthResolver from cfg.
-func NewAuthResolver(cfg ResolverConfig) *AuthResolver {
+// NewResolver constructs a unified Resolver from cfg.
+func NewResolver(cfg ResolverConfig) *Resolver {
 	repo := cfg.Repo
 	if repo == nil && cfg.Service != nil {
 		repo = cfg.Service.Repo()
@@ -73,7 +73,7 @@ func NewAuthResolver(cfg ResolverConfig) *AuthResolver {
 	if cfg.JITRequireMembership != nil {
 		jitReq = *cfg.JITRequireMembership
 	}
-	return &AuthResolver{
+	return &Resolver{
 		authSvc:                                cfg.Service,
 		repo:                                   repo,
 		rbac:                                   cfg.RBAC,
@@ -94,14 +94,22 @@ func NewAuthResolver(cfg ResolverConfig) *AuthResolver {
 }
 
 // SetRBAC attaches an RBACEngine for dynamic access group rule projection during identity resolution.
-func (r *AuthResolver) SetRBAC(rbac *RBACEngine) {
+func (r *Resolver) SetRBAC(rbac *RBACEngine) {
 	if r != nil {
 		r.rbac = rbac
 	}
 }
 
+// JWTVerifier returns the JWTVerifier configured on this resolver, if any.
+func (r *Resolver) JWTVerifier() *JWTVerifier {
+	if r == nil {
+		return nil
+	}
+	return r.jwtVerifier
+}
+
 // SingleJWTIssuer reports whether Data Plane JWT verification is disabled or bound to a single unambiguous issuer.
-func (r *AuthResolver) SingleJWTIssuer() bool {
+func (r *Resolver) SingleJWTIssuer() bool {
 	if r == nil || r.jwtVerifier == nil || !r.jwtVerifier.Enabled() {
 		return true
 	}
@@ -109,7 +117,7 @@ func (r *AuthResolver) SingleJWTIssuer() bool {
 }
 
 // ExtractorOptions returns the inbound credential extraction options for this resolver.
-func (r *AuthResolver) ExtractorOptions() ExtractorOptions {
+func (r *Resolver) ExtractorOptions() ExtractorOptions {
 	if r == nil || r.authSvc == nil {
 		return ExtractorOptions{}
 	}
@@ -118,13 +126,13 @@ func (r *AuthResolver) ExtractorOptions() ExtractorOptions {
 
 // SetEmbeddedAuthenticator configures an SDK hook before the server starts
 // serving requests. A nil identity and nil error defer to built-in auth.
-func (r *AuthResolver) SetEmbeddedAuthenticator(authenticator EmbeddedAuthenticator) {
+func (r *Resolver) SetEmbeddedAuthenticator(authenticator EmbeddedAuthenticator) {
 	r.embeddedAuth = authenticator
 }
 
 // ResolveRequest authenticates an inbound Data Plane HTTP request and returns a frozen
 // IdentityContext carrying tenant budgets, rate limits, model allowlists, and Principal.
-func (r *AuthResolver) ResolveRequest(ctx context.Context, req *http.Request) (*domain.IdentityContext, error) {
+func (r *Resolver) ResolveRequest(ctx context.Context, req *http.Request) (*domain.IdentityContext, error) {
 	if r == nil {
 		return nil, &domain.GatewayError{
 			StatusCode: http.StatusUnauthorized,
@@ -134,49 +142,8 @@ func (r *AuthResolver) ResolveRequest(ctx context.Context, req *http.Request) (*
 		}
 	}
 
-	if r.embeddedAuth != nil {
-		identity, err := r.embeddedAuth(ctx, req)
-		if err != nil {
-			return nil, err
-		}
-		if identity != nil {
-			org, err := r.repo.GetOrganization(ctx, identity.OrgID)
-			if err != nil || org == nil || !org.IsActive {
-				return nil, &domain.GatewayError{
-					StatusCode: http.StatusForbidden,
-					Type:       domain.ErrorTypePermission,
-					Code:       "organization_inactive",
-					Message:    "Custom auth must resolve to an active organization",
-				}
-			}
-			clone := *identity
-			if len(clone.AllowedEndpoints) == 0 {
-				clone.AllowedEndpoints = []string{"*"}
-			}
-			if clone.OrgMaxBudgetMicros == 0 {
-				clone.OrgMaxBudgetMicros = org.MaxBudgetMicros
-				clone.OrgTempBudgetIncreaseMicros = org.TempBudgetIncreaseMicros
-				clone.OrgTempBudgetExpiresAt = org.TempBudgetExpiresAt
-				clone.OrgSoftBudgetMicros = org.SoftBudgetMicros
-				clone.OrgThrottleOnBudgetExceeded = org.ThrottleOnBudgetExceeded
-				clone.OrgBudgetFallbacks = domain.CloneBudgetFallbacks(org.BudgetFallbacks)
-				clone.OrgSpentMicros = org.SpentMicros
-			}
-			if clone.OrgRPMLimit == 0 {
-				clone.OrgRPMLimit = org.RPMLimit
-			}
-			if clone.OrgTPMLimit == 0 {
-				clone.OrgTPMLimit = org.TPMLimit
-			}
-			if clone.OrgMaxConcurrent == 0 {
-				clone.OrgMaxConcurrent = org.MaxConcurrentRequests
-			}
-			identity = &clone
-			if r.rbac != nil {
-				identity = r.rbac.EnrichIdentityWithAccessRules(ctx, identity)
-			}
-			return identity, nil
-		}
+	if identity, handled, err := r.resolveEmbeddedIdentity(ctx, req); handled {
+		return identity, err
 	}
 
 	cred, err := ExtractCredentials(req, r.ExtractorOptions())
@@ -184,38 +151,7 @@ func (r *AuthResolver) ResolveRequest(ctx context.Context, req *http.Request) (*
 		return nil, err
 	}
 
-	token := strings.TrimSpace(cred.Token)
-	var idCtx *domain.IdentityContext
-	if token == "" {
-		if r.authSvc != nil {
-			idCtx, err = r.authSvc.AuthenticateVirtualKey(ctx, "")
-		} else {
-			return nil, &domain.GatewayError{
-				StatusCode: http.StatusUnauthorized,
-				Type:       domain.ErrorTypeAuthentication,
-				Code:       "missing_api_key",
-				Message:    "Missing Authorization Bearer token",
-			}
-		}
-	} else {
-		isMasterFallback := r.authSvc != nil && r.authSvc.AllowMasterKeyDataPlane() && r.authSvc.ValidateAdminKey(token)
-		if cred.Source == CredentialSourceBearer && !strings.HasPrefix(token, "sk-gw-") && !isMasterFallback {
-			if strings.Count(token, ".") == 2 {
-				if r.enableDataPlaneJWT {
-					idCtx, err = r.resolveJWTBearer(ctx, token)
-				} else {
-					// Fail closed when EnableDataPlaneJWT is false.
-					return nil, invalidAPIKeyError()
-				}
-			} else if r.introspector != nil && r.introspector.Enabled() {
-				idCtx, err = r.resolveIntrospectedBearer(ctx, token)
-			} else {
-				idCtx, err = r.authenticateVirtualKeyWithPrincipal(ctx, token)
-			}
-		} else {
-			idCtx, err = r.authenticateVirtualKeyWithPrincipal(ctx, token)
-		}
-	}
+	idCtx, err := r.resolveExtractedCredential(ctx, cred)
 	if err != nil {
 		return nil, err
 	}
@@ -225,7 +161,87 @@ func (r *AuthResolver) ResolveRequest(ctx context.Context, req *http.Request) (*
 	return idCtx, nil
 }
 
-func (r *AuthResolver) authenticateVirtualKeyWithPrincipal(ctx context.Context, rawToken string) (*domain.IdentityContext, error) {
+func (r *Resolver) resolveEmbeddedIdentity(ctx context.Context, req *http.Request) (*domain.IdentityContext, bool, error) {
+	if r.embeddedAuth == nil {
+		return nil, false, nil
+	}
+	identity, err := r.embeddedAuth(ctx, req)
+	if err != nil {
+		return nil, true, err
+	}
+	if identity == nil {
+		return nil, false, nil
+	}
+	org, err := r.repo.GetOrganization(ctx, identity.OrgID)
+	if err != nil || org == nil || !org.IsActive {
+		return nil, true, &domain.GatewayError{
+			StatusCode: http.StatusForbidden,
+			Type:       domain.ErrorTypePermission,
+			Code:       errCodeSSOOrgInactive,
+			Message:    "Custom auth must resolve to an active organization",
+		}
+	}
+	clone := *identity
+	if len(clone.AllowedEndpoints) == 0 {
+		clone.AllowedEndpoints = []string{"*"}
+	}
+	if clone.OrgMaxBudgetMicros == 0 {
+		clone.OrgMaxBudgetMicros = org.MaxBudgetMicros
+		clone.OrgTempBudgetIncreaseMicros = org.TempBudgetIncreaseMicros
+		clone.OrgTempBudgetExpiresAt = org.TempBudgetExpiresAt
+		clone.OrgSoftBudgetMicros = org.SoftBudgetMicros
+		clone.OrgThrottleOnBudgetExceeded = org.ThrottleOnBudgetExceeded
+		clone.OrgBudgetFallbacks = domain.CloneBudgetFallbacks(org.BudgetFallbacks)
+		clone.OrgSpentMicros = org.SpentMicros
+	}
+	if clone.OrgRPMLimit == 0 {
+		clone.OrgRPMLimit = org.RPMLimit
+	}
+	if clone.OrgTPMLimit == 0 {
+		clone.OrgTPMLimit = org.TPMLimit
+	}
+	if clone.OrgMaxConcurrent == 0 {
+		clone.OrgMaxConcurrent = org.MaxConcurrentRequests
+	}
+	identity = &clone
+	if r.rbac != nil {
+		identity = r.rbac.EnrichIdentityWithAccessRules(ctx, identity)
+	}
+	return identity, true, nil
+}
+
+func (r *Resolver) resolveExtractedCredential(ctx context.Context, cred ExtractedCredentials) (*domain.IdentityContext, error) {
+	token := strings.TrimSpace(cred.Token)
+	if token == "" {
+		if r.authSvc != nil {
+			return r.authSvc.AuthenticateVirtualKey(ctx, "")
+		}
+		return nil, &domain.GatewayError{
+			StatusCode: http.StatusUnauthorized,
+			Type:       domain.ErrorTypeAuthentication,
+			Code:       "missing_api_key",
+			Message:    "Missing Authorization Bearer token",
+		}
+	}
+
+	isMasterFallback := r.authSvc != nil && r.authSvc.AllowMasterKeyDataPlane() && r.authSvc.ValidateAdminKey(token)
+	if cred.Source != CredentialSourceBearer || strings.HasPrefix(token, "sk-gw-") || isMasterFallback {
+		return r.authenticateVirtualKeyWithPrincipal(ctx, token)
+	}
+	if strings.Count(token, ".") == 2 {
+		if !r.enableDataPlaneJWT {
+			// Fail closed when EnableDataPlaneJWT is false.
+			return nil, invalidAPIKeyError()
+		}
+		return r.resolveJWTBearer(ctx, token)
+	}
+	if r.introspector != nil && r.introspector.Enabled() {
+		return r.resolveIntrospectedBearer(ctx, token)
+	}
+	return r.authenticateVirtualKeyWithPrincipal(ctx, token)
+}
+
+func (r *Resolver) authenticateVirtualKeyWithPrincipal(ctx context.Context, rawToken string) (*domain.IdentityContext, error) {
 	if r.authSvc == nil {
 		return nil, invalidAPIKeyError()
 	}
@@ -244,7 +260,7 @@ func (r *AuthResolver) authenticateVirtualKeyWithPrincipal(ctx context.Context, 
 	return &cp, nil
 }
 
-func (r *AuthResolver) resolveJWTBearer(ctx context.Context, rawToken string) (*domain.IdentityContext, error) {
+func (r *Resolver) resolveJWTBearer(ctx context.Context, rawToken string) (*domain.IdentityContext, error) {
 	if r.jwtVerifier == nil || !r.jwtVerifier.Enabled() {
 		return nil, &domain.GatewayError{
 			StatusCode:  http.StatusUnauthorized,
@@ -316,39 +332,10 @@ func (r *AuthResolver) resolveJWTBearer(ctx context.Context, rawToken string) (*
 		return nil, orgErr
 	}
 
-	if mappingRepo, ok := r.repo.(storage.JWTMappingRepository); ok && mappingRepo != nil {
-		mapping, found, err := r.findJWTKeyMapping(ctx, mappingRepo, orgID, effectiveIssuer, claims)
-		if err != nil {
-			return nil, &domain.GatewayError{
-				StatusCode: http.StatusServiceUnavailable,
-				Type:       domain.ErrorTypeServer,
-				Code:       "jwt_mapping_lookup_failed",
-				Message:    "Unable to resolve JWT key mapping",
-				Retryable:  true,
-			}
-		}
-		if found && mapping != nil {
-			if r.authSvc == nil {
-				return nil, invalidAPIKeyError()
-			}
-			vkCtx, err := r.authSvc.AuthenticateVirtualKeyByID(ctx, mapping.VirtualKeyID)
-			if err != nil {
-				return nil, err
-			}
-			if mapping.OrgID != orgID || vkCtx.OrgID != orgID {
-				return nil, &domain.GatewayError{
-					StatusCode: http.StatusForbidden,
-					Type:       domain.ErrorTypePermission,
-					Code:       "cross_org_access_denied",
-					Message:    "JWT key mapping organization does not match token or target virtual key organization",
-				}
-			}
-			out := *vkCtx
-			mappedPrincipal := *principal
-			mappedPrincipal.PrincipalType = "virtual_key"
-			out.Principal = &mappedPrincipal
-			return &out, nil
-		}
+	if mappedCtx, found, mapErr := r.resolveJWTMappedKey(ctx, orgID, effectiveIssuer, claims, principal); mapErr != nil {
+		return nil, mapErr
+	} else if found {
+		return mappedCtx, nil
 	}
 
 	var claimTeamID string
@@ -385,12 +372,57 @@ func (r *AuthResolver) resolveJWTBearer(ctx context.Context, rawToken string) (*
 	})
 }
 
+func (r *Resolver) resolveJWTMappedKey(
+	ctx context.Context,
+	orgID, effectiveIssuer string,
+	claims *JWTClaims,
+	principal *domain.Principal,
+) (*domain.IdentityContext, bool, error) {
+	mappingRepo, ok := r.repo.(storage.JWTMappingRepository)
+	if !ok || mappingRepo == nil {
+		return nil, false, nil
+	}
+	mapping, found, err := r.findJWTKeyMapping(ctx, mappingRepo, orgID, effectiveIssuer, claims)
+	if err != nil {
+		return nil, false, &domain.GatewayError{
+			StatusCode: http.StatusServiceUnavailable,
+			Type:       domain.ErrorTypeServer,
+			Code:       "jwt_mapping_lookup_failed",
+			Message:    "Unable to resolve JWT key mapping",
+			Retryable:  true,
+		}
+	}
+	if !found || mapping == nil {
+		return nil, false, nil
+	}
+	if r.authSvc == nil {
+		return nil, false, invalidAPIKeyError()
+	}
+	vkCtx, err := r.authSvc.AuthenticateVirtualKeyByID(ctx, mapping.VirtualKeyID)
+	if err != nil {
+		return nil, false, err
+	}
+	if mapping.OrgID != orgID || vkCtx.OrgID != orgID {
+		return nil, false, &domain.GatewayError{
+			StatusCode: http.StatusForbidden,
+			Type:       domain.ErrorTypePermission,
+			Code:       errCodeCrossOrgDenied,
+			Message:    "JWT key mapping organization does not match token or target virtual key organization",
+		}
+	}
+	out := *vkCtx
+	mappedPrincipal := *principal
+	mappedPrincipal.PrincipalType = "virtual_key"
+	out.Principal = &mappedPrincipal
+	return &out, true, nil
+}
+
 type claimPair struct {
 	name  string
 	value string
 }
 
-func (r *AuthResolver) findJWTKeyMapping(ctx context.Context, repo storage.JWTMappingRepository, orgID, issuer string, claims *JWTClaims) (*domain.JWTKeyMapping, bool, error) {
+func (r *Resolver) findJWTKeyMapping(ctx context.Context, repo storage.JWTMappingRepository, orgID, issuer string, claims *JWTClaims) (*domain.JWTKeyMapping, bool, error) {
 	orgID = strings.TrimSpace(orgID)
 	if orgID == "" || issuer == "" || claims == nil {
 		return nil, false, nil
@@ -467,7 +499,7 @@ func collectJWTClaimCandidates(claims *JWTClaims) []claimPair {
 	return out
 }
 
-func (r *AuthResolver) resolveIntrospectedBearer(ctx context.Context, rawToken string) (*domain.IdentityContext, error) {
+func (r *Resolver) resolveIntrospectedBearer(ctx context.Context, rawToken string) (*domain.IdentityContext, error) {
 	res, err := r.introspector.Introspect(ctx, rawToken)
 	if err != nil {
 		return nil, err
@@ -519,7 +551,7 @@ func (r *AuthResolver) resolveIntrospectedBearer(ctx context.Context, rawToken s
 	})
 }
 
-func (r *AuthResolver) resolveMemberTeamIDOverride(ctx context.Context, orgID string, user *domain.User, requestedTeamID string) (string, error) {
+func (r *Resolver) resolveMemberTeamIDOverride(ctx context.Context, orgID string, user *domain.User, requestedTeamID string) (string, error) {
 	requestedTeamID = strings.TrimSpace(requestedTeamID)
 	if user == nil {
 		return "", nil
@@ -547,7 +579,7 @@ func (r *AuthResolver) resolveMemberTeamIDOverride(ctx context.Context, orgID st
 			return "", &domain.GatewayError{
 				StatusCode: http.StatusServiceUnavailable,
 				Type:       domain.ErrorTypeServer,
-				Code:       "team_membership_unavailable",
+				Code:       errCodeTeamMembershipUnavailable,
 				Message:    "Unable to verify team membership",
 				Retryable:  true,
 			}
@@ -568,7 +600,7 @@ func (r *AuthResolver) resolveMemberTeamIDOverride(ctx context.Context, orgID st
 			return "", &domain.GatewayError{
 				StatusCode: http.StatusServiceUnavailable,
 				Type:       domain.ErrorTypeServer,
-				Code:       "team_membership_unavailable",
+				Code:       errCodeTeamMembershipUnavailable,
 				Message:    "Unable to resolve user team memberships",
 				Retryable:  true,
 			}
@@ -602,7 +634,7 @@ type userResolutionParams struct {
 	principal                 *domain.Principal
 }
 
-func (r *AuthResolver) resolveOrProvisionUser(ctx context.Context, p userResolutionParams) (*domain.IdentityContext, error) {
+func (r *Resolver) resolveOrProvisionUser(ctx context.Context, p userResolutionParams) (*domain.IdentityContext, error) {
 	if r.repo == nil {
 		return nil, &domain.GatewayError{
 			StatusCode: http.StatusServiceUnavailable,
@@ -630,147 +662,14 @@ func (r *AuthResolver) resolveOrProvisionUser(ctx context.Context, p userResolut
 		}
 	}
 
-	var user *domain.User
-	if p.subject != "" {
-		if p.jwt {
-			user, err = lookupJWTUser(ctx, r.repo, r.jwtVerifier, p.orgID, p.orgID, p.issuer, p.subject)
-		} else {
-			user, err = r.lookupUserByOrgAndSubject(ctx, p.orgID, p.subject)
-		}
-		if err != nil && !errors.Is(err, storage.ErrNotFound) {
-			if errors.Is(err, storage.ErrConflict) {
-				return nil, &domain.GatewayError{
-					StatusCode: http.StatusConflict,
-					Type:       domain.ErrorTypeInvalidRequest,
-					Code:       "ambiguous_oidc_identity",
-					Message:    "Multiple OIDC users share this subject without a bound issuer; contact an administrator to bind oidc_issuer",
-				}
-			}
-			return nil, &domain.GatewayError{
-				StatusCode: http.StatusServiceUnavailable,
-				Type:       domain.ErrorTypeServer,
-				Code:       "user_lookup_unavailable",
-				Message:    "Unable to resolve user identity",
-				Retryable:  true,
-			}
-		}
+	user, err := r.lookupExistingUser(ctx, p)
+	if err != nil {
+		return nil, err
 	}
-
-	if user == nil && p.email != "" && !p.jwt && (p.emailVerified || p.allowUnverifiedEmail) {
-		candidate, emailErr := r.lookupUserByOrgAndEmail(ctx, p.orgID, p.email)
-		if emailErr != nil && !errors.Is(emailErr, storage.ErrNotFound) {
-			var gwErr *domain.GatewayError
-			if errors.As(emailErr, &gwErr) {
-				return nil, gwErr
-			}
-			return nil, &domain.GatewayError{
-				StatusCode: http.StatusServiceUnavailable,
-				Type:       domain.ErrorTypeServer,
-				Code:       "user_lookup_unavailable",
-				Message:    "Unable to resolve user identity by email",
-				Retryable:  true,
-			}
-		}
-		if candidate != nil {
-			if candidate.OIDCIssuer != "" || (candidate.OIDCSubject != "" && p.subject != "" && candidate.OIDCSubject != p.subject) {
-				return nil, &domain.GatewayError{
-					StatusCode:  http.StatusUnauthorized,
-					Type:        domain.ErrorTypeAuthentication,
-					Code:        "subject_mismatch",
-					Message:     "Authenticated subject does not match registered user OIDC identity",
-					AuthFailure: true,
-				}
-			}
-			user = candidate
-		}
-	}
-
 	if user == nil {
-		if !p.autoRegister {
-			return nil, &domain.GatewayError{
-				StatusCode:  http.StatusUnauthorized,
-				Type:        domain.ErrorTypeAuthentication,
-				Code:        "unknown_user",
-				Message:     "No registered user matches the authenticated principal",
-				AuthFailure: true,
-			}
-		}
-		if !CanJITProvisionOrg(p.orgID, p.issuerDefaultOrgID, p.issuerAllowedOrgIDs, p.issuerAllowOrgClaim, r.jitRequireMembership) {
-			return nil, &domain.GatewayError{
-				StatusCode: http.StatusForbidden,
-				Type:       domain.ErrorTypePermission,
-				Code:       "jit_org_membership_required",
-				Message:    "JIT provisioning is not authorized for the target organization",
-			}
-		}
-
-		teamID := firstNonEmpty(p.claimTeamID, p.defaultTeamID)
-		if teamID != "" {
-			if _, teamErr := r.validateOrgTeam(ctx, p.orgID, teamID); teamErr != nil {
-				return nil, teamErr
-			}
-		}
-
-		email := strings.TrimSpace(p.email)
-		if email == "" {
-			subject := p.subject
-			if p.issuer != "" {
-				subject = p.issuer + "\x00" + subject
-			}
-			email = synthesizeOIDCEmail(p.orgID, subject)
-		}
-
-		jitRole := p.resolvedRole
-		if jitRole == "" {
-			jitRole = resolveJITRole(p.claimRole, p.defaultRole, p.allowPrivilegedRoleClaims)
-		}
-		jitUser := &domain.User{
-			OrgID:             p.orgID,
-			TeamID:            teamID,
-			Email:             email,
-			Name:              firstNonEmpty(p.displayName, email, p.subject),
-			Role:              jitRole,
-			OIDCIssuer:        p.issuer,
-			OIDCSubject:       p.subject,
-			BudgetResetPeriod: domain.BudgetResetMonthly,
-			IsActive:          true,
-			SCIMActive:        true,
-		}
-
-		if oidcRepo, ok := r.repo.(storage.OIDCUserRepository); ok && oidcRepo != nil {
-			createdUser, _, jitErr := oidcRepo.GetOrCreateUserByOIDCSubject(ctx, jitUser)
-			if jitErr != nil {
-				if errors.Is(jitErr, storage.ErrConflict) {
-					return nil, &domain.GatewayError{
-						StatusCode: http.StatusForbidden,
-						Type:       domain.ErrorTypePermission,
-						Code:       "user_provisioning_conflict",
-						Message:    "User identity conflict during provisioning",
-					}
-				}
-				return nil, &domain.GatewayError{
-					StatusCode: http.StatusServiceUnavailable,
-					Type:       domain.ErrorTypeServer,
-					Code:       "user_provisioning_unavailable",
-					Message:    "Unable to provision JIT user: " + jitErr.Error(),
-					Retryable:  true,
-				}
-			}
-			if p.jwt && (createdUser == nil || createdUser.OrgID != p.orgID || createdUser.OIDCIssuer != p.issuer || createdUser.OIDCSubject != p.subject) {
-				return nil, invalidAPIKeyError()
-			}
-			user = createdUser
-		} else {
-			if createErr := r.repo.CreateUser(ctx, jitUser); createErr != nil {
-				return nil, &domain.GatewayError{
-					StatusCode: http.StatusServiceUnavailable,
-					Type:       domain.ErrorTypeServer,
-					Code:       "user_provisioning_unavailable",
-					Message:    "Unable to provision JIT user: " + createErr.Error(),
-					Retryable:  true,
-				}
-			}
-			user = jitUser
+		user, err = r.provisionJITUser(ctx, p)
+		if err != nil {
+			return nil, err
 		}
 	}
 
@@ -798,9 +697,180 @@ func (r *AuthResolver) resolveOrProvisionUser(ctx context.Context, p userResolut
 	return r.projectUserIdentity(ctx, org, user, p.principal, teamIDOverride)
 }
 
+func (r *Resolver) lookupExistingUser(ctx context.Context, p userResolutionParams) (*domain.User, error) {
+	if p.subject != "" {
+		user, err := r.lookupExistingUserBySubject(ctx, p)
+		if err != nil || user != nil {
+			return user, err
+		}
+	}
+	if p.email != "" && !p.jwt && (p.emailVerified || p.allowUnverifiedEmail) {
+		return r.lookupExistingUserByEmail(ctx, p)
+	}
+	return nil, nil
+}
+
+func (r *Resolver) lookupExistingUserBySubject(ctx context.Context, p userResolutionParams) (*domain.User, error) {
+	var (
+		user *domain.User
+		err  error
+	)
+	if p.jwt {
+		user, err = lookupJWTUser(ctx, r.repo, r.jwtVerifier, p.orgID, p.orgID, p.issuer, p.subject)
+	} else {
+		user, err = r.lookupUserByOrgAndSubject(ctx, p.orgID, p.subject)
+	}
+	if err == nil || errors.Is(err, storage.ErrNotFound) {
+		return user, nil
+	}
+	if errors.Is(err, storage.ErrConflict) {
+		return nil, &domain.GatewayError{
+			StatusCode: http.StatusConflict,
+			Type:       domain.ErrorTypeInvalidRequest,
+			Code:       "ambiguous_oidc_identity",
+			Message:    "Multiple OIDC users share this subject without a bound issuer; contact an administrator to bind oidc_issuer",
+		}
+	}
+	return nil, &domain.GatewayError{
+		StatusCode: http.StatusServiceUnavailable,
+		Type:       domain.ErrorTypeServer,
+		Code:       errCodeSSOUserLookupUnavailable,
+		Message:    "Unable to resolve user identity",
+		Retryable:  true,
+	}
+}
+
+func (r *Resolver) lookupExistingUserByEmail(ctx context.Context, p userResolutionParams) (*domain.User, error) {
+	candidate, emailErr := r.lookupUserByOrgAndEmail(ctx, p.orgID, p.email)
+	if emailErr != nil && !errors.Is(emailErr, storage.ErrNotFound) {
+		if gwErr, ok := errors.AsType[*domain.GatewayError](emailErr); ok {
+			return nil, gwErr
+		}
+		return nil, &domain.GatewayError{
+			StatusCode: http.StatusServiceUnavailable,
+			Type:       domain.ErrorTypeServer,
+			Code:       errCodeSSOUserLookupUnavailable,
+			Message:    "Unable to resolve user identity by email",
+			Retryable:  true,
+		}
+	}
+	if candidate == nil {
+		return nil, nil
+	}
+	if candidate.OIDCIssuer != "" || (candidate.OIDCSubject != "" && p.subject != "" && candidate.OIDCSubject != p.subject) {
+		return nil, &domain.GatewayError{
+			StatusCode:  http.StatusUnauthorized,
+			Type:        domain.ErrorTypeAuthentication,
+			Code:        "subject_mismatch",
+			Message:     "Authenticated subject does not match registered user OIDC identity",
+			AuthFailure: true,
+		}
+	}
+	return candidate, nil
+}
+
+func (r *Resolver) provisionJITUser(ctx context.Context, p userResolutionParams) (*domain.User, error) {
+	if !p.autoRegister {
+		return nil, &domain.GatewayError{
+			StatusCode:  http.StatusUnauthorized,
+			Type:        domain.ErrorTypeAuthentication,
+			Code:        "unknown_user",
+			Message:     "No registered user matches the authenticated principal",
+			AuthFailure: true,
+		}
+	}
+	if !CanJITProvisionOrg(p.orgID, p.issuerDefaultOrgID, p.issuerAllowedOrgIDs, p.issuerAllowOrgClaim, r.jitRequireMembership) {
+		return nil, &domain.GatewayError{
+			StatusCode: http.StatusForbidden,
+			Type:       domain.ErrorTypePermission,
+			Code:       "jit_org_membership_required",
+			Message:    "JIT provisioning is not authorized for the target organization",
+		}
+	}
+
+	teamID := firstNonEmpty(p.claimTeamID, p.defaultTeamID)
+	if teamID != "" {
+		if _, teamErr := r.validateOrgTeam(ctx, p.orgID, teamID); teamErr != nil {
+			return nil, teamErr
+		}
+	}
+
+	jitUser := buildResolverJITUser(p, teamID)
+	if oidcRepo, ok := r.repo.(storage.OIDCUserRepository); ok && oidcRepo != nil {
+		return r.provisionJITUserViaOIDCRepo(ctx, oidcRepo, p, jitUser)
+	}
+	if createErr := r.repo.CreateUser(ctx, jitUser); createErr != nil {
+		return nil, &domain.GatewayError{
+			StatusCode: http.StatusServiceUnavailable,
+			Type:       domain.ErrorTypeServer,
+			Code:       "user_provisioning_unavailable",
+			Message:    "Unable to provision JIT user: " + createErr.Error(),
+			Retryable:  true,
+		}
+	}
+	return jitUser, nil
+}
+
+func buildResolverJITUser(p userResolutionParams, teamID string) *domain.User {
+	email := strings.TrimSpace(p.email)
+	if email == "" {
+		subject := p.subject
+		if p.issuer != "" {
+			subject = p.issuer + "\x00" + subject
+		}
+		email = synthesizeOIDCEmail(p.orgID, subject)
+	}
+	jitRole := p.resolvedRole
+	if jitRole == "" {
+		jitRole = resolveJITRole(p.claimRole, p.defaultRole, p.allowPrivilegedRoleClaims)
+	}
+	return &domain.User{
+		OrgID:             p.orgID,
+		TeamID:            teamID,
+		Email:             email,
+		Name:              firstNonEmpty(p.displayName, email, p.subject),
+		Role:              jitRole,
+		OIDCIssuer:        p.issuer,
+		OIDCSubject:       p.subject,
+		BudgetResetPeriod: domain.BudgetResetMonthly,
+		IsActive:          true,
+		SCIMActive:        true,
+	}
+}
+
+func (r *Resolver) provisionJITUserViaOIDCRepo(
+	ctx context.Context,
+	oidcRepo storage.OIDCUserRepository,
+	p userResolutionParams,
+	jitUser *domain.User,
+) (*domain.User, error) {
+	createdUser, _, jitErr := oidcRepo.GetOrCreateUserByOIDCSubject(ctx, jitUser)
+	if jitErr != nil {
+		if errors.Is(jitErr, storage.ErrConflict) {
+			return nil, &domain.GatewayError{
+				StatusCode: http.StatusForbidden,
+				Type:       domain.ErrorTypePermission,
+				Code:       "user_provisioning_conflict",
+				Message:    "User identity conflict during provisioning",
+			}
+		}
+		return nil, &domain.GatewayError{
+			StatusCode: http.StatusServiceUnavailable,
+			Type:       domain.ErrorTypeServer,
+			Code:       "user_provisioning_unavailable",
+			Message:    "Unable to provision JIT user: " + jitErr.Error(),
+			Retryable:  true,
+		}
+	}
+	if p.jwt && (createdUser == nil || createdUser.OrgID != p.orgID || createdUser.OIDCIssuer != p.issuer || createdUser.OIDCSubject != p.subject) {
+		return nil, invalidAPIKeyError()
+	}
+	return createdUser, nil
+}
+
 // lookupJWTUser resolves an issuer-bound user first. Subject-only accounts are
 // usable only with a single identity provider and an unambiguous repository match.
-func lookupJWTUser(ctx context.Context, repo storage.Repository, verifier *JWTVerifier, orgID, legacyOrgID, issuer, subject string) (*domain.User, error) {
+func lookupJWTUser(ctx context.Context, repo any, verifier *JWTVerifier, orgID, legacyOrgID, issuer, subject string) (*domain.User, error) {
 	users, ok := repo.(storage.OIDCUserRepository)
 	if !ok || users == nil {
 		return nil, storage.ErrNotFound
@@ -817,7 +887,7 @@ func lookupJWTUser(ctx context.Context, repo storage.Repository, verifier *JWTVe
 	return users.GetUserByOIDCIdentity(ctx, legacyOrgID, "", subject)
 }
 
-func (r *AuthResolver) lookupUserByOrgAndSubject(ctx context.Context, orgID, subject string) (*domain.User, error) {
+func (r *Resolver) lookupUserByOrgAndSubject(ctx context.Context, orgID, subject string) (*domain.User, error) {
 	if oidcRepo, ok := r.repo.(storage.OIDCUserRepository); ok && oidcRepo != nil {
 		return oidcRepo.GetUserByOrgAndOIDCSubject(ctx, orgID, subject)
 	}
@@ -831,7 +901,7 @@ func (r *AuthResolver) lookupUserByOrgAndSubject(ctx context.Context, orgID, sub
 	return u, nil
 }
 
-func (r *AuthResolver) lookupUserByOrgAndEmail(ctx context.Context, orgID, email string) (*domain.User, error) {
+func (r *Resolver) lookupUserByOrgAndEmail(ctx context.Context, orgID, email string) (*domain.User, error) {
 	if oidcRepo, ok := r.repo.(storage.OIDCUserRepository); ok && oidcRepo != nil {
 		u, err := oidcRepo.GetUserByOrgAndEmail(ctx, orgID, email)
 		if err != nil {
@@ -854,7 +924,7 @@ func (r *AuthResolver) lookupUserByOrgAndEmail(ctx context.Context, orgID, email
 	return nil, storage.ErrNotFound
 }
 
-func (r *AuthResolver) validateOrgTeam(ctx context.Context, orgID, teamID string) (*domain.Team, error) {
+func (r *Resolver) validateOrgTeam(ctx context.Context, orgID, teamID string) (*domain.Team, error) {
 	team, err := r.repo.GetTeam(ctx, teamID)
 	if err != nil {
 		if errors.Is(err, storage.ErrNotFound) || strings.Contains(strings.ToLower(err.Error()), "not found") {
@@ -892,7 +962,7 @@ func (r *AuthResolver) validateOrgTeam(ctx context.Context, orgID, teamID string
 	return team, nil
 }
 
-func (r *AuthResolver) projectUserIdentity(
+func (r *Resolver) projectUserIdentity(
 	ctx context.Context,
 	org *domain.Organization,
 	user *domain.User,
@@ -991,7 +1061,7 @@ func (r *AuthResolver) projectUserIdentity(
 				return nil, &domain.GatewayError{
 					StatusCode: http.StatusServiceUnavailable,
 					Type:       domain.ErrorTypeServer,
-					Code:       "team_membership_unavailable",
+					Code:       errCodeTeamMembershipUnavailable,
 					Message:    "Unable to resolve team membership policy",
 					Retryable:  true,
 				}

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
+	"github.com/goroute-ai/ai-gateway-go/internal/httpx"
 	"github.com/goroute-ai/ai-gateway-go/internal/logger"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 	"github.com/redis/go-redis/v9"
@@ -138,7 +139,7 @@ func (l *authStartRateLimiter) middleware(next http.Handler) http.Handler {
 			}
 			w.Header().Set("Retry-After", strconv.Itoa(secs))
 			if unavailable {
-				domain.WriteHTTPError(w, &domain.GatewayError{
+				httpx.WriteHTTPError(w, &domain.GatewayError{
 					StatusCode: http.StatusServiceUnavailable,
 					Type:       domain.ErrorTypeServer,
 					Code:       "auth_rate_limit_unavailable",
@@ -147,7 +148,7 @@ func (l *authStartRateLimiter) middleware(next http.Handler) http.Handler {
 				})
 				return
 			}
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusTooManyRequests,
 				Type:       domain.ErrorTypeRateLimit,
 				Code:       "auth_rate_limit_exceeded",
@@ -317,7 +318,7 @@ func (l *preAuthInvalidRateLimiter) middleware(next http.Handler) http.Handler {
 				writeSCIMError(w, http.StatusTooManyRequests, "", "Too many failed authentication attempts; please retry shortly")
 				return
 			}
-			domain.WriteHTTPError(w, &domain.GatewayError{
+			httpx.WriteHTTPError(w, &domain.GatewayError{
 				StatusCode: http.StatusTooManyRequests,
 				Type:       domain.ErrorTypeRateLimit,
 				Code:       "invalid_auth_rate_limit_exceeded",

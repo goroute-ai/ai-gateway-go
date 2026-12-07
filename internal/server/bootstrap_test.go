@@ -75,6 +75,9 @@ func TestDeclarativeModelListBootstrapAndDynamicRouting(t *testing.T) {
 	if err != nil {
 		t.Fatalf("server.New with declarative ModelList failed: %v", err)
 	}
+	if err := gw.Bootstrap(ctx); err != nil {
+		t.Fatalf("server.Bootstrap failed: %v", err)
+	}
 	gw.StartWorkers(ctx)
 	defer gw.Shutdown(ctx)
 
@@ -203,6 +206,9 @@ func TestBootstrapWiresRoutingFoundationFields(t *testing.T) {
 	gw, err := server.New(cfg, repo, nil, nil)
 	if err != nil {
 		t.Fatalf("server.New failed: %v", err)
+	}
+	if err := gw.Bootstrap(ctx); err != nil {
+		t.Fatalf("server.Bootstrap failed: %v", err)
 	}
 	gw.StartWorkers(ctx)
 	defer gw.Shutdown(ctx)

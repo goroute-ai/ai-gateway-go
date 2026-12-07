@@ -14,19 +14,18 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/mcp/spec"
 )
 
+// Standard JSON-RPC 2.0 and MCP protocol error codes.
 const (
-	// Standard JSON-RPC 2.0 Error Codes
 	CodeParseError     = -32700
 	CodeInvalidRequest = -32600
 	CodeMethodNotFound = -32601
 	CodeInvalidParams  = -32602
 	CodeInternalError  = -32603
 
-	// MCP Protocol Error Codes (2026-07-28 & 2025 Compat)
-	CodeHeaderMismatch             = -32020 // Mismatch between mirrored Mcp-* header and JSON-RPC body
-	CodeCapabilityNotSupported     = -32021 // Client capability negotiation failure
-	CodeUnsupportedProtocolVersion = -32022 // Requested protocol version not supported
-	CodeSessionExpired             = -32025 // 2025 stateful session expired or invalidated
+	CodeHeaderMismatch             = -32020 // Mismatch between mirrored Mcp-* header and JSON-RPC body.
+	CodeCapabilityNotSupported     = -32021 // Client capability negotiation failure.
+	CodeUnsupportedProtocolVersion = -32022 // Requested protocol version not supported.
+	CodeSessionExpired             = -32025 // Stateful session expired or invalidated.
 )
 
 // JSONRPCRequest represents a decoded MCP JSON-RPC 2.0 request.

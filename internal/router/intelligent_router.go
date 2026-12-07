@@ -5,13 +5,11 @@ import (
 	"errors"
 	"math"
 	"net/http"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/goroute-ai/ai-gateway-go/internal/auth"
 	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	catalog "github.com/goroute-ai/ai-gateway-go/internal/modelcatalog"
@@ -43,7 +41,7 @@ type cachedOrgModelGroups struct {
 // resolving smart aliases (`auto`, `router/*`, `fast`, `reasoning`, `coding`) and explicit model names
 // into concrete ModelGroups without calling an external LLM on the hot path.
 type IntelligentRouter struct {
-	repo             storage.Repository
+	repo             IntelligentRouterStore
 	cfg              config.RouterConfig
 	providerCallable func(domain.ProviderType) bool
 
@@ -57,7 +55,7 @@ type IntelligentRouter struct {
 }
 
 // NewIntelligentRouter initializes a Stage 1 IntelligentRouter with default alias fallbacks.
-func NewIntelligentRouter(repo storage.Repository, cfg config.RouterConfig) *IntelligentRouter {
+func NewIntelligentRouter(repo IntelligentRouterStore, cfg config.RouterConfig) *IntelligentRouter {
 	if cfg.DefaultFastAlias == "" {
 		cfg.DefaultFastAlias = "fast"
 	}
@@ -405,7 +403,7 @@ func (ir *IntelligentRouter) ResolveGroup(ctx context.Context, orgID string, req
 	// Dynamic `provider/model` & Catalogue Resolution (wildcard behavior):
 	// If the user requested "gemini/gemini-2.5-flash" or "gemini-2.5-flash" directly and the organization
 	// has an active credential for that provider, resolve or auto-provision the ModelGroup on the fly.
-	isSmartAlias := isVirtualAlias || slices.Contains(auth.SmartAliases, requested)
+	isSmartAlias := isVirtualAlias || domain.IsSmartAlias(requested)
 	if !isSmartAlias {
 		dynGroup, err := ir.resolveDynamicProviderModel(ctx, orgID, decision.TargetGroupAlias)
 		if err != nil {

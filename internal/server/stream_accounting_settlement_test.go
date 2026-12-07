@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/goroute-ai/ai-gateway-go/internal/admission"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 )
@@ -92,15 +93,16 @@ func TestStreamAccountingHeartbeatUsesBoundedCadence(t *testing.T) {
 	if err := repo.TouchStreamAccountingSession(ctx, session.RequestID, base); err != nil {
 		t.Fatal(err)
 	}
-	tracker := &streamAccountingTracker{
-		repo:           repo,
-		session:        session,
-		lastTouch:      base,
-		heartbeatEvery: 30 * time.Second,
-		now:            func() time.Time { return base.Add(31 * time.Second) },
-	}
+	tracker := admission.NewStreamAccountingTracker(
+		nil,
+		repo,
+		session,
+		base,
+		30*time.Second,
+		func() time.Time { return base.Add(31 * time.Second) },
+	)
 
-	tracker.heartbeat()
+	tracker.Heartbeat()
 	stored, err := repo.GetStreamAccounting(ctx, session.RequestID)
 	if err != nil {
 		t.Fatal(err)
@@ -110,15 +112,15 @@ func TestStreamAccountingHeartbeatUsesBoundedCadence(t *testing.T) {
 	}
 	first := stored.UpdatedAt
 
-	tracker.now = func() time.Time { return base.Add(41 * time.Second) }
-	tracker.heartbeat()
+	tracker.SetNow(func() time.Time { return base.Add(41 * time.Second) })
+	tracker.Heartbeat()
 	stored, _ = repo.GetStreamAccounting(ctx, session.RequestID)
 	if !stored.UpdatedAt.Equal(first) {
 		t.Fatalf("heartbeat was not throttled: got %v want %v", stored.UpdatedAt, first)
 	}
 
-	tracker.now = func() time.Time { return base.Add(62 * time.Second) }
-	tracker.heartbeat()
+	tracker.SetNow(func() time.Time { return base.Add(62 * time.Second) })
+	tracker.Heartbeat()
 	stored, _ = repo.GetStreamAccounting(ctx, session.RequestID)
 	if !stored.UpdatedAt.Equal(base.Add(62 * time.Second)) {
 		t.Fatalf("expected second heartbeat at +31s, got %v", stored.UpdatedAt)

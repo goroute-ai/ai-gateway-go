@@ -137,9 +137,10 @@ func ParseOpenAPISpec(specJSON []byte) ([]OpenAPIOperation, error) {
 					pIn, _ := pMap["in"].(string)
 					pReq, _ := pMap["required"].(bool)
 
-					if pIn == "path" {
+					switch pIn {
+					case "path":
 						pathParams = append(pathParams, pName)
-					} else if pIn == "query" {
+					case "query":
 						queryParams = append(queryParams, pName)
 					}
 
@@ -196,7 +197,7 @@ func (t *OpenAPITransport) getOperations(
 	ctx context.Context,
 	server *domain.MCPServer,
 	authStrategy upstream.Strategy,
-	authCtx *upstream.UpstreamAuthContext,
+	authCtx *upstream.AuthContext,
 ) ([]OpenAPIOperation, http.Header, error) {
 	key := openAPISpecKey{serverID: server.ID, configVersion: server.ConfigVersion}
 	now := time.Now()
@@ -240,7 +241,7 @@ func (t *OpenAPITransport) getOperations(
 	if err != nil {
 		return nil, nil, fmt.Errorf("openapi: fetch spec: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	specBody, err := io.ReadAll(io.LimitReader(resp.Body, 5*1024*1024))
 	if err != nil {
@@ -280,13 +281,14 @@ func (t *OpenAPITransport) getOperations(
 	return ops, nil, nil
 }
 
+// RoundTrip translates an MCP JSON-RPC request into an OpenAPI-backed HTTP call against server.
 func (t *OpenAPITransport) RoundTrip(
 	ctx context.Context,
 	server *domain.MCPServer,
 	authStrategy upstream.Strategy,
-	authCtx *upstream.UpstreamAuthContext,
+	authCtx *upstream.AuthContext,
 	reqBytes []byte,
-	clientHeaders http.Header,
+	_ http.Header,
 ) (*JSONRPCResponse, http.Header, error) {
 	if server == nil {
 		return nil, nil, errors.New("openapi: nil server")
@@ -416,7 +418,7 @@ func (t *OpenAPITransport) RoundTrip(
 		if err != nil {
 			return nil, nil, fmt.Errorf("openapi: dispatch to upstream: %w", err)
 		}
-		defer callResp.Body.Close()
+		defer func() { _ = callResp.Body.Close() }()
 
 		respBytes, err := io.ReadAll(io.LimitReader(callResp.Body, 10*1024*1024))
 		if err != nil {
