@@ -20,7 +20,7 @@ related:
   - platform-architecture-status
   - protocols-go-sdk-embedded
 rules:
-  - .agents/rules/00-core-invariants.md
+  - AGENTS.md
   - .agents/rules/10-go-architecture.md
 skills:
   - goroute-navigate

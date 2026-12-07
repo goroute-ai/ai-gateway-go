@@ -32,7 +32,7 @@ related:
   - finops-redis-keyspace
   - protocols-operator-web-ui
 rules:
-  - .agents/rules/00-core-invariants.md
+  - AGENTS.md
   - .agents/rules/20-security-and-auth.md
 skills:
   - goroute-navigate

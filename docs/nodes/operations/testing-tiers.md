@@ -23,7 +23,7 @@ related:
   - protocols-operator-web-ui
   - platform-architecture-status
 rules:
-  - .agents/rules/00-core-invariants.md
+  - AGENTS.md
   - .agents/rules/50-testing.md
 skills:
   - goroute-verification-gate
@@ -50,7 +50,7 @@ GoRoute enforces progressive verification across fast static/contract checks (Ti
 test -z "$(gofmt -l .)"
 make lint-tier-a
 CGO_ENABLED=0 go build -o /dev/null ./cmd/gateway ./cmd/goroute
-make specgen && git diff --exit-code -- internal/openapi/ internal/mcp/spec/
+make specgen && git diff --exit-code -- internal/openapi/ internal/mcp/spec/ docs/graph.json docs/graph.md .claude/
 go run ./cmd/catalog-sync -check
 (cd web && npm run gen:types && git diff --exit-code -- src/types/openapi.gen.ts && npx tsc --noEmit && npm test)
 make ui-check-dist

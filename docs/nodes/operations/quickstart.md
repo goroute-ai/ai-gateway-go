@@ -20,7 +20,7 @@ related:
   - protocols-operator-web-ui
   - operations-deployment-compose-k8s
 rules:
-  - .agents/rules/00-core-invariants.md
+  - AGENTS.md
 skills:
   - goroute-navigate
 source_of_truth:

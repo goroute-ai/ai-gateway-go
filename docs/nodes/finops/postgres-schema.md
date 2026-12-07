@@ -30,7 +30,7 @@ related:
   - security-vault-and-kek-rotation
   - security-allowlists-and-scim
 rules:
-  - .agents/rules/00-core-invariants.md
+  - AGENTS.md
   - .agents/rules/30-contracts-and-storage.md
 skills:
   - goroute-db-migration

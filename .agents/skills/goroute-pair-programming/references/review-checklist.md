@@ -5,7 +5,7 @@
 Every Reviewer audit must verify all 10 items against the full `git diff` and live command outputs:
 
 1. **Batch Scope & Hygiene**: Only assigned batch files modified; zero drive-by refactors, debug leftovers, or stray untracked files.
-2. **Core Invariants (`00-core-invariants.md`)**: `CGO_ENABLED=0` buildable, `int64` micro-dollar math only (zero `float64` accounting), outbound HTTP via `internal/security/network`, fail-closed tenancy/tri-state allowlists (`nil` vs `[]`), and zero hand-edited generated artifacts.
+2. **Core Invariants (`AGENTS.md`)**: `CGO_ENABLED=0` buildable, `int64` micro-dollar math only (zero `float64` accounting), outbound HTTP via `internal/security/network`, fail-closed tenancy/tri-state allowlists (`nil` vs `[]`), and zero hand-edited generated artifacts.
 3. **Security, Auth & Redaction (`20-security-and-auth.md`)**: OIDC-only federation preserved, no leaked backend errors or `storage_path`, Vault AAD/KEK & HKDF intact, CSP/CSRF/CORS headers preserved, `internal/redaction` used on error/log paths.
 4. **Contracts, Schemas & Storage Parity (`30-contracts-and-storage.md`)**: OpenAPI/MCP specs regenerated via `make specgen`, `0002+` paired migrations with no `BEGIN;`/`COMMIT;`, Memory + Postgres repository parity maintained, `{org:<id>}` Redis Cluster Lua hash tags intact.
 5. **Go Safety, Concurrency & Errors (`10-go-architecture.md`)**: Errors wrapped with `%w` and checked via `errors.Is`/`errors.As`, `ctx` first, HTTP bodies & SQL rows closed (`rows.Err()` checked), no goroutine/lock leaks, nil/slice aliasing safe.

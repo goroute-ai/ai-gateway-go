@@ -20,8 +20,8 @@ func TestVerifyAndGenerateDocsGraph_RepoParity(t *testing.T) {
 	if stats.Nodes != 42 {
 		t.Fatalf("expected 42 atomic leaf nodes, got %d", stats.Nodes)
 	}
-	if stats.Rules != 8 {
-		t.Fatalf("expected 8 agent rules, got %d", stats.Rules)
+	if stats.Rules != 6 {
+		t.Fatalf("expected 6 agent rules, got %d", stats.Rules)
 	}
 	if stats.Skills != 8 {
 		t.Fatalf("expected 8 agent skills, got %d", stats.Skills)
@@ -376,6 +376,15 @@ func TestVerifyAndGenerateDocsGraph_DeterministicOutputs(t *testing.T) {
 	if err := json.Unmarshal(jsonFirst, &parsed); err != nil {
 		t.Fatalf("generated graph.json is invalid JSON: %v", err)
 	}
+	if parsed.SchemaVersion != 1 || parsed.GeneratedBy != "cmd/specgen" {
+		t.Fatalf("unexpected graph metadata: version=%d generated_by=%q", parsed.SchemaVersion, parsed.GeneratedBy)
+	}
+	if len(parsed.Hubs) != 1 {
+		t.Fatalf("expected 1 hub in generated graph.json, got %d", len(parsed.Hubs))
+	}
+	if parsed.Stats.OrphanNodes != 0 || parsed.Stats.UncoveredPackages != 0 || parsed.Stats.BrokenLinks != 0 {
+		t.Fatalf("expected zero truth stats, got %+v", parsed.Stats)
+	}
 	if parsed.Stats.GoPackages != 2 || len(parsed.GoPackages) != 2 {
 		t.Fatalf("expected 2 Go packages in generated graph.json, got %+v", parsed.Stats)
 	}
@@ -385,4 +394,62 @@ func TestVerifyAndGenerateDocsGraph_DeterministicOutputs(t *testing.T) {
 	if !strings.Contains(string(mdFirst), "```mermaid") {
 		t.Fatal("generated graph.md is missing Mermaid diagram")
 	}
+}
+
+func TestVerifyAndGenerateDocsGraph_ClaudeMirrors(t *testing.T) {
+	root := buildValidGraphFixture(t)
+	writeFixtureFile(t, root, ".agents/rules/10-go.md", `---
+trigger: glob
+globs: "**/*.go, go.mod"
+description: Go rules for fixture.
+---
+
+# Go Rules
+`)
+	writeFixtureFile(t, root, ".agents/skills/fixture-skill/references/note.md", "# Note\n\nSee [skill](../SKILL.md).\n")
+	writeFixtureFile(t, root, ".agents/skills/fixture-skill/scripts/run.sh", "#!/bin/sh\necho ok\n")
+	writeFixtureFile(t, root, ".agents/skills/fixture-skill/scripts/__pycache__/cached.pyc", "bytecode")
+	writeFixtureFile(t, root, ".agents/skills/fixture-skill/scripts/orphan.pyc", "bytecode")
+	writeFixtureFile(t, root, ".agents/skills/fixture-skill/.DS_Store", "finder")
+
+	if _, err := verifyAndGenerateDocsGraph(root, true); err != nil {
+		t.Fatalf("verify/generate: %v", err)
+	}
+
+	rule := readFixtureFile(t, root, ".claude/rules/10-go.md")
+	if !strings.Contains(rule, "paths:") || !strings.Contains(rule, "**/*.go") || !strings.Contains(rule, "go.mod") {
+		t.Fatalf("claude rule frontmatter missing paths: %s", rule)
+	}
+	if !strings.Contains(rule, "Generated from .agents/rules/10-go.md") {
+		t.Fatalf("claude rule missing generated header: %s", rule)
+	}
+	core := readFixtureFile(t, root, ".claude/rules/00-core.md")
+	if strings.Contains(core, "paths:") {
+		t.Fatalf("always_on rule must not gain paths: %s", core)
+	}
+	skill := readFixtureFile(t, root, ".claude/skills/fixture-skill/SKILL.md")
+	if !strings.Contains(skill, "Generated from .agents/skills/fixture-skill/SKILL.md") {
+		t.Fatalf("skill mirror missing generated header: %s", skill)
+	}
+	readFixtureFile(t, root, ".claude/skills/fixture-skill/references/note.md")
+	readFixtureFile(t, root, ".claude/skills/fixture-skill/scripts/run.sh")
+	for _, skipped := range []string{
+		".claude/skills/fixture-skill/scripts/__pycache__",
+		".claude/skills/fixture-skill/scripts/__pycache__/cached.pyc",
+		".claude/skills/fixture-skill/scripts/orphan.pyc",
+		".claude/skills/fixture-skill/.DS_Store",
+	} {
+		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(skipped))); !os.IsNotExist(err) {
+			t.Fatalf("expected %s not to be copied into Claude mirror, stat err=%v", skipped, err)
+		}
+	}
+}
+
+func readFixtureFile(t *testing.T, rootDir, relPath string) string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(rootDir, filepath.FromSlash(relPath)))
+	if err != nil {
+		t.Fatalf("read %s: %v", relPath, err)
+	}
+	return string(raw)
 }

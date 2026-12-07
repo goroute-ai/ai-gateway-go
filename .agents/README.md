@@ -1,15 +1,13 @@
 # `.agents/` — GoRoute AI Gateway Coding-Agent Configuration
 
-Open **`.agents/` + `AGENTS.md` + Agent Skills (`agentskills.io`)** configuration shared by Antigravity, Claude Code (`CLAUDE.md` → `@AGENTS.md`), Codex, Cursor, and GitHub Copilot.
+Open **`.agents/` + `AGENTS.md` + Agent Skills (`agentskills.io`)** configuration. `AGENTS.md` is the canonical always-on entrypoint for Antigravity, Codex, Cursor, GitHub Copilot, Kilo, and Claude Code (`CLAUDE.md` → `@AGENTS.md`). Claude Code consumes generated `.claude/rules/` and `.claude/skills/` mirrors; it does not read `.agents/` directly.
 
 ## Directory Layout
 
 ```text
 .agents/
 ├── README.md                          # This index
-├── rules/                             # 8 orthogonal invariants (<= 3 KB each; loaded by trigger)
-│   ├── 00-core-invariants.md          # [always_on] 7 non-negotiable repo invariants
-│   ├── 01-pair-programming.md         # [always_on] Writer + Independent Read-Only Reviewer gate
+├── rules/                             # 6 domain rules (<= 3 KB each; loaded by glob)
 │   ├── 10-go-architecture.md          # [glob: **/*.go, go.mod]
 │   ├── 20-security-and-auth.md        # [glob: auth, security, server, guardrails, redaction, config]
 │   ├── 30-contracts-and-storage.md    # [glob: openapi, specs, migrations, storage, ratelimit]
@@ -29,22 +27,29 @@ Open **`.agents/` + `AGENTS.md` + Agent Skills (`agentskills.io`)** configuratio
 
 ## 3-Tier Progressive Disclosure
 
-1. **Tier 1 — Boot (~1,200 tokens):** [`AGENTS.md`](../AGENTS.md) + `00-core-invariants.md` + `01-pair-programming.md`. Thin folder guides live in [`web/AGENTS.md`](../web/AGENTS.md), [`migrations/AGENTS.md`](../migrations/AGENTS.md), and [`pkg/gateway/AGENTS.md`](../pkg/gateway/AGENTS.md).
+1. **Tier 1 — Boot (~1,000 tokens):** [`AGENTS.md`](../AGENTS.md) carries the seven invariants, the pair-programming contract, the knowledge-graph entry, and the command table. Thin folder guides live in [`web/AGENTS.md`](../web/AGENTS.md), [`migrations/AGENTS.md`](../migrations/AGENTS.md), and [`pkg/gateway/AGENTS.md`](../pkg/gateway/AGENTS.md).
 2. **Tier 2 — Scoped Rules (`.agents/rules/`):** *What must be true.* Domain rules `10`–`60` load only when matching file globs are touched.
-3. **Tier 3 — Procedural Skills (`.agents/skills/`) & Knowledge Graph (`docs/`):** *How to execute.* Skills load on demand and never copy-paste static rules; orient in `~2.5K–3.5K` tokens via [`docs/README.md`](../docs/README.md) or `query_graph.py`.
+3. **Tier 3 — Procedural Skills (`.agents/skills/`) & Knowledge Graph (`docs/`):** *How to execute.* Skills load on demand and never copy-paste static rules; orient in `~2.5K–3.5K` tokens via [`docs/README.md`](../docs/README.md) or `make nav`.
 
-## Rules (`8`)
+## Rules (`6`)
 
 | Rule | Trigger | Owns |
 | --- | --- | --- |
-| `00-core-invariants.md` | `always_on` | `CGO_ENABLED=0`, `int64` micro-dollars, SSRF egress, fail-closed tenancy, generated files, secret hygiene, honest reporting |
-| `01-pair-programming.md` | `always_on` | Atomic batches, Writer/Reviewer role separation, Handoff Packet, 10-Point Checklist, `VERDICT: APPROVED` gate |
 | `10-go-architecture.md` | `glob` | Inward `depguard` layers, `pkg/gateway/` isolation, router hot path, Go 1.26 idioms, errors, complexity caps |
 | `20-security-and-auth.md` | `glob` | OIDC-only federation, tri-state allowlists, SSRF/BaseURL/media, Vault AAD/KEK & HKDF, CSP/CSRF/redaction, guardrails |
 | `30-contracts-and-storage.md` | `glob` | OpenAPI (`124` paths) & MCP parity, `0001` baseline, Memory/Postgres parity, Redis Cluster Lua slots, 16-shard gauges, TLS |
 | `40-operator-web-ui.md` | `glob` | `go:embed` dist parity, strict CSP, bundle budgets (`700/185 KB`), in-memory keys + CSRF, `gen:types`, Playwright/WCAG AA |
 | `50-testing.md` | `glob` | Table-driven tests, `t.Parallel`/`t.Helper`/`t.Context`, `-race`, synthetic fixtures, Postgres conformance, `>= 70%` floor |
 | `60-documentation.md` | `glob` | Atomic Knowledge Graph node format & byte/line caps, generic present-tense comments, `revive:exported` + `godot`, `make specgen` |
+
+## Claude Code Mirrors
+
+Claude Code reads `CLAUDE.md`, `.claude/rules/*.md`, and `.claude/skills/`. `make specgen` generates those from the canonical `.agents/` tree:
+
+- `.agents/rules/<name>.md` → `.claude/rules/<name>.md` (`globs` becomes `paths`);
+- `.agents/skills/<name>/**` → `.claude/skills/<name>/**`.
+
+Both directories are committed and CI-checked with `git diff --exit-code -- .claude/`. Edit `.agents/` only.
 
 ## Skills (`8`)
 

@@ -21,7 +21,7 @@ related:
   - operations-testing-tiers
   - operations-development-standards
 rules:
-  - .agents/rules/00-core-invariants.md
+  - AGENTS.md
   - .agents/rules/10-go-architecture.md
   - .agents/rules/60-documentation.md
 skills:

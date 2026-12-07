@@ -30,7 +30,7 @@ related:
   - finops-siem-and-batch-outboxes
   - protocols-go-sdk-embedded
 rules:
-  - .agents/rules/00-core-invariants.md
+  - AGENTS.md
   - .agents/rules/20-security-and-auth.md
 skills:
   - goroute-navigate

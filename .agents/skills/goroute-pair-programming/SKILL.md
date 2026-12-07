@@ -8,7 +8,7 @@ description: >-
 
 # GoRoute Pair Programmer Workflow
 
-Follow [`.agents/rules/01-pair-programming.md`](../../rules/01-pair-programming.md) and load [references/review-checklist.md](./references/review-checklist.md) for the full 10-Point Audit Checklist and message templates.
+Follow the pair-programming contract in [`AGENTS.md`](../../../AGENTS.md) and load [references/review-checklist.md](./references/review-checklist.md) for the full 10-Point Audit Checklist and message templates.
 
 ## Step 1: Define an Atomic Batch (Coordinator)
 

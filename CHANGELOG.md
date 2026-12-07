@@ -42,8 +42,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.4.0] - 2026-12-05
 
 > **Upgrade & Migration Notes (from `v0.3.4`)**:
-> - **9 New Database Migrations (`0049`–`0057`)**: Total ordered forward migrations increase from `47` (`0001`–`0048`) to `56` (`0001`–`0057`, `0009` unused; `0002` up-only legacy). Back up PostgreSQL, run `ai-gateway migrate --dry-run -config <path>` to verify checksums, then run `ai-gateway migrate -config <path>` before rolling new replicas. See [the `v0.3.4` → `v0.4.0` upgrade guide](docs/UPGRADING.md#release-upgrade-notes-v034--v040) for full details.
-> - **Fail-Closed Production Security Defaults**: Hardcoded default `master_admin_key`, `master_encryption_key`, and `postgres_dsn` values are removed from `config.Default()`, retired legacy default keys are rejected across **all** environments, `security.vault.allow_legacy_aad_fallback` and `discovery.auto_approve` default to `false`, and non-development deployments require verified PostgreSQL TLS plus TLS for both `storage` and dedicated `cache` Redis (temporary opt-outs documented in `docs/UPGRADING.md`).
+> - **9 New Database Migrations (`0049`–`0057`)**: Total ordered forward migrations increase from `47` (`0001`–`0048`) to `56` (`0001`–`0057`, `0009` unused; `0002` up-only legacy). Back up PostgreSQL, run `ai-gateway migrate --dry-run -config <path>` to verify checksums, then run `ai-gateway migrate -config <path>` before rolling new replicas. See [the `v0.3.4` → `v0.4.0` upgrade guide](docs/nodes/operations/upgrading.md) for full details.
+> - **Fail-Closed Production Security Defaults**: Hardcoded default `master_admin_key`, `master_encryption_key`, and `postgres_dsn` values are removed from `config.Default()`, retired legacy default keys are rejected across **all** environments, `security.vault.allow_legacy_aad_fallback` and `discovery.auto_approve` default to `false`, and non-development deployments require verified PostgreSQL TLS plus TLS for both `storage` and dedicated `cache` Redis (temporary opt-outs documented in `docs/nodes/operations/upgrading.md`).
 > - **Pure OTLP/HTTP 3-Signal Telemetry (Default-On Logs)**: `otel.logs.enabled` now defaults to `true` when `otel.enabled: true` (gated by `otel.logs.min_level: info`); set `otel.logs.enabled: false` or `OTEL_LOGS_EXPORTER=none` if your collector does not ingest `/v1/logs`. Vault metrics are renamed to dot-separated `gateway.vault.*`.
 > - **Behavioral & Contract Hardening**: `prompt_injection_action: "redact"` is removed (legacy stored policies fail closed with `400 unsupported_prompt_injection_action`), `auth_type: "static"` MCP servers require a decrypted secret or auth header, `generic_http` guardrails fail closed on ambiguous `200` responses, `batch.durable_workers` defaults to `true` (requiring shared RWX `server.file_storage_dir` in multi-replica Postgres), `GET /admin/v1/spend/summary` defaults to the trailing 30 days (`finops.max_summary_window_days`), `storage_path` is omitted from `/v1/files`, and chat cache keys now bind `ProjectID`/`UserID`/`VirtualKeyID` (expect a one-time cold cache warmup).
 
@@ -143,7 +143,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Documentation
 - Added Gemini 2.5 small-`max_tokens` dynamic-thinking guidance (`WithThinkingBudget(0)` / `WithReasoningEffort("none")`) and MCP scalar leaf DLP / telemetry documentation across `docs/CONFIGURATION_GUIDE.md`, `docs/API_REFERENCE.md`, `docs/INTERNALS.md`, `docs/ARCHITECTURE.md`, `SECURITY.md`, and `CLAUDE.md`.
-- Clarified the `47`-file migration count (`0001`–`0048`, excluding unused `0009`) across `docs/UPGRADING.md`, `docs/TESTING.md`, `docs/CODEBASE_MAP.md`, and `docs/README.md`.
+- Clarified the `47`-file migration count (`0001`–`0048`, excluding unused `0009`) across `docs/nodes/operations/upgrading.md`, `docs/TESTING.md`, `docs/CODEBASE_MAP.md`, and `docs/README.md`.
 
 ---
 
@@ -152,7 +152,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > **Upgrade & SDK Migration Notes**:
 > - **No New Database Migrations**: Schema migrations remain at `0001`–`0048`. All `migrations/*.up.sql` files are now embedded via `migrations.UpFS` so embedded `gateway.WithPostgres(dsn)` and `ai-gateway` auto-migrate reliably from any working directory.
 > - **Multi-Tenant Cache Isolation**: Exact-match cache keys now unconditionally include `TeamID` and effective model allowlists (`allowedModelScope`), and custom non-`router/` Stage 1 Pre-Router aliases are recognized as virtual aliases in both exact and semantic cache scopes.
-> - **Breaking Pre-1.0 Go SDK (`pkg/gateway`) Consolidation**: Every `internal/` type leak has been removed from `pkg/gateway`'s exported surface and replaced with pure public SDK types (enforced by an AST guard). See [the `v0.3.2` → `v0.3.3` upgrade guide](docs/UPGRADING.md#upgrading-from-v032-to-v033) for the exact before/after migration table.
+> - **Breaking Pre-1.0 Go SDK (`pkg/gateway`) Consolidation**: Every `internal/` type leak has been removed from `pkg/gateway`'s exported surface and replaced with pure public SDK types (enforced by an AST guard). See [the `v0.3.2` → `v0.3.3` upgrade guide](docs/nodes/operations/upgrading.md) for the exact before/after migration table.
 
 ### Security
 - **Multi-Tenant Exact & Semantic Cache Isolation**:

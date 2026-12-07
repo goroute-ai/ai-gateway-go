@@ -24,7 +24,7 @@ related:
   - finops-rate-limits-and-quotas
   - routing-providers-matrix
 rules:
-  - .agents/rules/00-core-invariants.md
+  - AGENTS.md
   - .agents/rules/30-contracts-and-storage.md
 skills:
   - goroute-navigate

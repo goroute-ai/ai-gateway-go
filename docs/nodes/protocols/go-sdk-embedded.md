@@ -35,7 +35,7 @@ related:
   - routing-prerouter-and-aliases
   - protocols-a2a-protocol
 rules:
-  - .agents/rules/00-core-invariants.md
+  - AGENTS.md
   - .agents/rules/10-go-architecture.md
 skills:
   - goroute-go-review

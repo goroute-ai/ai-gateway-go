@@ -40,7 +40,7 @@ related:
   - security-upstream-auth
   - finops-redis-keyspace
 rules:
-  - .agents/rules/00-core-invariants.md
+  - AGENTS.md
   - .agents/rules/20-security-and-auth.md
   - .agents/rules/30-contracts-and-storage.md
 skills:

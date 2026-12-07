@@ -4,7 +4,8 @@
 
 ## Where Rules, Skills & Docs Live
 
-- **Invariants & Rules (SSOT):** [`.agents/rules/`](./.agents/rules/) (`00-core-invariants.md`, `01-pair-programming.md`, plus domain glob rules).
-- **Procedural Runbooks (Skills):** [`.agents/skills/`](./.agents/skills/).
-- **Codebase Knowledge Graph:** [`docs/README.md`](./docs/README.md) (`docs/graph.json` for instant low-token lookup).
-- Keep machine-local overrides in `.agents/local/` (gitignored). Do not duplicate rules in `.claude/rules/`.
+- **Invariants:** in `AGENTS.md` (imported above).
+- **Path-scoped rules:** `.claude/rules/` — generated from `.agents/rules/` by `make specgen`; do not edit.
+- **Procedural skills:** `.claude/skills/` — generated from `.agents/skills/` by `make specgen`; do not edit.
+- **Codebase Knowledge Graph:** [`docs/README.md`](./docs/README.md); `docs/graph.json` is machine-only.
+- Keep machine-local overrides in `.claude/settings.local.json` or `CLAUDE.local.md` (gitignored). Do not add local files under `.claude/rules/` or `.claude/skills/`; `make specgen` replaces them.
