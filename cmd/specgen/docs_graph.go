@@ -24,7 +24,11 @@ const (
 	architectureMatrixTitle = "Architecture Status Matrix"
 	graphJSONRelPath        = "docs/graph.json"
 	graphMDRelPath          = "docs/graph.md"
+	claudeRulesDir          = ".claude/rules"
+	claudeSkillsDir         = ".claude/skills"
 	defaultModulePath       = "github.com/goroute-ai/ai-gateway-go"
+
+	agentMirrorHeader = "<!-- Generated from %s by make specgen; DO NOT EDIT. -->"
 
 	maxHubBytes   = 3072
 	maxHubLines   = 70
@@ -245,6 +249,9 @@ func verifyAndGenerateDocsGraph(rootDir string, writeOutputs bool) (docsGraphSta
 		if err := writeGraphOutputs(root, graph); err != nil {
 			return docsGraphStats{}, err
 		}
+		if err := writeAgentMirrors(root, rules, skills); err != nil {
+			return docsGraphStats{}, err
+		}
 	}
 
 	return docsGraphStats{
@@ -259,9 +266,14 @@ func verifyAndGenerateDocsGraph(rootDir string, writeOutputs bool) (docsGraphSta
 }
 
 func extractFrontmatter(raw []byte, relPath string) ([]byte, error) {
+	fm, _, err := splitFrontmatter(raw, relPath)
+	return fm, err
+}
+
+func splitFrontmatter(raw []byte, relPath string) ([]byte, []byte, error) {
 	text := strings.ReplaceAll(string(raw), "\r\n", "\n")
 	if !strings.HasPrefix(text, "---\n") {
-		return nil, fmt.Errorf("%s: missing opening YAML frontmatter delimiter '---'", relPath)
+		return nil, nil, fmt.Errorf("%s: missing opening YAML frontmatter delimiter '---'", relPath)
 	}
 	rest := text[4:]
 	for lineIdx, offset := 0, 0; offset <= len(rest); lineIdx++ {
@@ -276,14 +288,16 @@ func extractFrontmatter(raw []byte, relPath string) ([]byte, error) {
 			next = offset + nl + 1
 		}
 		if strings.TrimSpace(line) == "---" {
-			return []byte(rest[:offset]), nil
+			fm := []byte(rest[:offset])
+			body := []byte(strings.TrimPrefix(rest[next:], "\n"))
+			return fm, body, nil
 		}
 		if lineIdx > 200 {
 			break
 		}
 		offset = next
 	}
-	return nil, fmt.Errorf("%s: missing closing YAML frontmatter delimiter '---'", relPath)
+	return nil, nil, fmt.Errorf("%s: missing closing YAML frontmatter delimiter '---'", relPath)
 }
 
 func decodeStrictYAML(fmBytes []byte, out any, relPath string) error {
@@ -1156,6 +1170,135 @@ func writeGraphOutputs(root *os.Root, g knowledgeGraph) error {
 		return fmt.Errorf("write %s: %w", graphMDRelPath, err)
 	}
 	return nil
+}
+
+func writeAgentMirrors(root *os.Root, rules []graphRule, skills []graphSkill) error {
+	if err := root.RemoveAll(claudeRulesDir); err != nil {
+		return fmt.Errorf("remove %s: %w", claudeRulesDir, err)
+	}
+	if err := root.RemoveAll(claudeSkillsDir); err != nil {
+		return fmt.Errorf("remove %s: %w", claudeSkillsDir, err)
+	}
+	if err := root.MkdirAll(claudeRulesDir, 0o755); err != nil {
+		return fmt.Errorf("create %s: %w", claudeRulesDir, err)
+	}
+	if err := root.MkdirAll(claudeSkillsDir, 0o755); err != nil {
+		return fmt.Errorf("create %s: %w", claudeSkillsDir, err)
+	}
+	for _, rule := range rules {
+		if err := writeClaudeRule(root, rule); err != nil {
+			return err
+		}
+	}
+	for _, skill := range skills {
+		if err := copyClaudeSkill(root, skill); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func writeClaudeRule(root *os.Root, rule graphRule) error {
+	raw, err := root.ReadFile(rule.Path)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", rule.Path, err)
+	}
+	_, body, err := splitFrontmatter(raw, rule.Path)
+	if err != nil {
+		return err
+	}
+	var b strings.Builder
+	if rule.Trigger == "glob" {
+		paths := splitGlobs(rule.Globs)
+		if len(paths) == 0 {
+			return fmt.Errorf("%s: glob-triggered rule has no paths", rule.Path)
+		}
+		fm, marshalErr := yaml.Marshal(struct {
+			Paths []string `yaml:"paths"`
+		}{Paths: paths})
+		if marshalErr != nil {
+			return fmt.Errorf("%s: marshal Claude rule frontmatter: %w", rule.Path, marshalErr)
+		}
+		b.WriteString("---\n")
+		b.Write(fm)
+		b.WriteString("---\n")
+	}
+	fmt.Fprintf(&b, agentMirrorHeader, rule.Path)
+	b.WriteString("\n")
+	b.Write(body)
+	dst := path.Join(claudeRulesDir, path.Base(rule.Path))
+	if err := root.WriteFile(dst, []byte(b.String()), 0o644); err != nil {
+		return fmt.Errorf("write %s: %w", dst, err)
+	}
+	return nil
+}
+
+func splitGlobs(globs string) []string {
+	parts := strings.Split(globs, ",")
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if trimmed := strings.TrimSpace(part); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}
+
+func copyClaudeSkill(root *os.Root, skill graphSkill) error {
+	srcDir := path.Dir(skill.Path)
+	dstDir := path.Join(claudeSkillsDir, skill.Name)
+	if err := root.MkdirAll(dstDir, 0o755); err != nil {
+		return fmt.Errorf("create %s: %w", dstDir, err)
+	}
+	return fs.WalkDir(root.FS(), srcDir, func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		rel := strings.TrimPrefix(strings.TrimPrefix(p, srcDir), "/")
+		dst := dstDir
+		if rel != "" {
+			dst = path.Join(dstDir, rel)
+		}
+		if d.IsDir() {
+			if rel == "" {
+				return nil
+			}
+			if err := root.MkdirAll(dst, 0o755); err != nil {
+				return fmt.Errorf("create %s: %w", dst, err)
+			}
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return fmt.Errorf("stat %s: %w", p, err)
+		}
+		raw, err := root.ReadFile(p)
+		if err != nil {
+			return fmt.Errorf("read %s: %w", p, err)
+		}
+		if path.Base(p) == "SKILL.md" {
+			fm, body, splitErr := splitFrontmatter(raw, p)
+			if splitErr != nil {
+				return splitErr
+			}
+			var b strings.Builder
+			b.WriteString("---\n")
+			b.Write(fm)
+			b.WriteString("---\n")
+			fmt.Fprintf(&b, agentMirrorHeader, p)
+			b.WriteString("\n")
+			b.Write(body)
+			raw = []byte(b.String())
+		}
+		mode := info.Mode().Perm()
+		if mode == 0 {
+			mode = 0o644
+		}
+		if err := root.WriteFile(dst, raw, mode); err != nil {
+			return fmt.Errorf("write %s: %w", dst, err)
+		}
+		return nil
+	})
 }
 
 func renderGraphJSON(g knowledgeGraph) ([]byte, error) {

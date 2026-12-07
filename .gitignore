@@ -36,7 +36,11 @@ web/dist/
 
 # Local coding-agent overrides & workspace memory (shared .agents/ rules & skills are tracked)
 CLAUDE.local.md
-.claude/
+.claude/*
+!.claude/rules/
+!.claude/rules/**
+!.claude/skills/
+!.claude/skills/**
 .kilo/
 __pycache__/
 *.pyc

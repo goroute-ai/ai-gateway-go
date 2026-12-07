@@ -150,7 +150,8 @@ jobs:
         run: |
           go generate ./internal/mcp/spec
           go generate ./internal/openapi
-          git diff --exit-code -- internal/openapi/ internal/mcp/spec/ docs/graph.json docs/graph.md
+          git diff --exit-code -- internal/openapi/ internal/mcp/spec/ docs/graph.json docs/graph.md .claude/
+          test -z "$(git status --porcelain -- .claude/)"
 
       - name: Verify Pure-Go Build (CGO_ENABLED=0)
         env:

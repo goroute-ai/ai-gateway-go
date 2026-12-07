@@ -386,3 +386,48 @@ func TestVerifyAndGenerateDocsGraph_DeterministicOutputs(t *testing.T) {
 		t.Fatal("generated graph.md is missing Mermaid diagram")
 	}
 }
+
+func TestVerifyAndGenerateDocsGraph_ClaudeMirrors(t *testing.T) {
+	root := buildValidGraphFixture(t)
+	writeFixtureFile(t, root, ".agents/rules/10-go.md", `---
+trigger: glob
+globs: "**/*.go, go.mod"
+description: Go rules for fixture.
+---
+
+# Go Rules
+`)
+	writeFixtureFile(t, root, ".agents/skills/fixture-skill/references/note.md", "# Note\n\nSee [skill](../SKILL.md).\n")
+	writeFixtureFile(t, root, ".agents/skills/fixture-skill/scripts/run.sh", "#!/bin/sh\necho ok\n")
+
+	if _, err := verifyAndGenerateDocsGraph(root, true); err != nil {
+		t.Fatalf("verify/generate: %v", err)
+	}
+
+	rule := readFixtureFile(t, root, ".claude/rules/10-go.md")
+	if !strings.Contains(rule, "paths:") || !strings.Contains(rule, "**/*.go") || !strings.Contains(rule, "go.mod") {
+		t.Fatalf("claude rule frontmatter missing paths: %s", rule)
+	}
+	if !strings.Contains(rule, "Generated from .agents/rules/10-go.md") {
+		t.Fatalf("claude rule missing generated header: %s", rule)
+	}
+	core := readFixtureFile(t, root, ".claude/rules/00-core.md")
+	if strings.Contains(core, "paths:") {
+		t.Fatalf("always_on rule must not gain paths: %s", core)
+	}
+	skill := readFixtureFile(t, root, ".claude/skills/fixture-skill/SKILL.md")
+	if !strings.Contains(skill, "Generated from .agents/skills/fixture-skill/SKILL.md") {
+		t.Fatalf("skill mirror missing generated header: %s", skill)
+	}
+	readFixtureFile(t, root, ".claude/skills/fixture-skill/references/note.md")
+	readFixtureFile(t, root, ".claude/skills/fixture-skill/scripts/run.sh")
+}
+
+func readFixtureFile(t *testing.T, rootDir, relPath string) string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(rootDir, filepath.FromSlash(relPath)))
+	if err != nil {
+		t.Fatalf("read %s: %v", relPath, err)
+	}
+	return string(raw)
+}

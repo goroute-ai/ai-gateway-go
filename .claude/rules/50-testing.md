@@ -1,0 +1,28 @@
+---
+paths:
+    - '**/*_test.go'
+    - tests/**
+    - web/src/**/*.test.*
+---
+<!-- Generated from .agents/rules/50-testing.md by make specgen; DO NOT EDIT. -->
+# Testing Standards
+
+- **Stdlib Table-Driven Structure**:
+  - Prefer stdlib `testing` with table-driven `t.Run(tc.name, ...)` subtests covering happy paths, error paths, edge cases, and security/fail-closed boundaries.
+  - Call `t.Parallel()` on independent tests and subtests whenever state is isolated.
+  - Mark every test helper taking `*testing.T`/`testing.TB` with `t.Helper()` as its first statement (`thelper`).
+- **Modern Go Test Primitives (`usetesting`)**:
+  - Use `t.Context()` (not `context.Background()`), `t.TempDir()`, `t.Setenv(...)`, and `t.Cleanup(...)`.
+  - Avoid `time.Sleep` for concurrency synchronization; use channels, `sync.WaitGroup`, or short bounded polling with `t.Context()`.
+- **Race Detector & Cache-Free Runs**:
+  - Always run Go tests with `-race -count=1` on modified packages before handoff.
+  - Ensure every spawned goroutine terminates before the test exits and close all `httptest.Server`, HTTP response bodies, and SQL rows.
+- **Synthetic Non-Secret Fixtures (`.gitleaks.toml`)**:
+  - Never commit realistic API keys, JWTs, PEM blocks, or bearer tokens in test files. Construct synthetic fixtures dynamically at runtime or use clearly non-secret placeholders that pass `make security-scan`.
+- **Memory & Postgres Conformance Parity**:
+  - Any `internal/storage/` `Repository` change must test both Memory and Postgres implementations (run `make test-postgres` when Docker/PostgreSQL is available).
+  - Run `./tests/guardrails/...` when touching inference, MCP, A2A, or guardrail logic; run `pkg/gateway` tests (`TestPublicAPISurfaceHasNoInternalTypeLeaks`) when touching SDK code.
+- **Coverage & Honest Reporting**:
+  - Maintain the handwritten coverage floor (`>= 70.0%` across non-generated packages) and never delete assertions to force green tests.
+  - For frontend tests (`web/src/**/*.test.*`), run `cd web && npm run typecheck && npm test` with Vitest.
+  - Report exact commands run and explicitly note any live suites skipped due to unavailable Docker, PostgreSQL, Redis, or Playwright services.
