@@ -105,7 +105,7 @@ func (rm *ReliabilityManager) PruneTelemetryMaps(ctx context.Context) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	now := time.Now()
+	now := rm.now()
 	var active map[string]struct{}
 	var groups map[string]struct{}
 	if rm.repo != nil {

@@ -117,6 +117,14 @@ func TestTwoStageRouterRetriesCooldownAndCrossProviderFallback(t *testing.T) {
 	ir := router.NewIntelligentRouter(repo, rCfg)
 	lb := router.NewLoadBalancer()
 	rm := router.NewReliabilityManager(repo, reg, ir, lb, vault, rbac, nil, rCfg)
+	t.Cleanup(rm.Close)
+
+	var fakeNow atomic.Pointer[time.Time]
+	initialNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	fakeNow.Store(&initialNow)
+	rm.SetNowFunc(func() time.Time {
+		return *fakeNow.Load()
+	})
 
 	// 1. Simple prompt with model: "auto" -> Stage 1 routes to "fast" (OpenAI) -> OpenAI fails twice (429) -> trips Circuit OPEN -> falls back to Anthropic!
 	req := &domain.CanonicalChatRequest{
@@ -134,8 +142,9 @@ func TestTwoStageRouterRetriesCooldownAndCrossProviderFallback(t *testing.T) {
 		t.Fatalf("expected OpenAI deployment circuit breaker to be OPEN after 2 failures, got %s", rm.GetCircuitState(ctx, oaiDep.ID))
 	}
 
-	// 2. Wait for 1s cooldown window to elapse, heal OpenAI upstream, and verify HALF_OPEN recovery probe closes the circuit!
-	time.Sleep(1100 * time.Millisecond)
+	// 2. Advance the clock past the 1s cooldown window, heal OpenAI upstream, and verify HALF_OPEN recovery probe closes the circuit!
+	afterCooldown := initialNow.Add(1100 * time.Millisecond)
+	fakeNow.Store(&afterCooldown)
 	if state := rm.GetCircuitState(ctx, oaiDep.ID); state != router.CircuitHalfOpen {
 		t.Fatalf("expected circuit state HALF_OPEN after cooldown window, got %s", state)
 	}

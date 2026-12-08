@@ -61,11 +61,12 @@ func (rm *ReliabilityManager) markFailureHint(depID string) {
 	if rm == nil || depID == "" {
 		return
 	}
+	now := rm.now()
 	rm.mu.Lock()
 	if rm.failureHints == nil {
 		rm.failureHints = make(map[string]time.Time)
 	}
-	rm.failureHints[depID] = time.Now()
+	rm.failureHints[depID] = now
 	rm.mu.Unlock()
 }
 
@@ -137,6 +138,7 @@ type ReliabilityManager struct {
 	evictionCancel          context.CancelFunc
 	evictionWG              sync.WaitGroup
 	evictionClosed          bool
+	nowFunc                 atomic.Pointer[func() time.Time]
 	streamFirstTokenTimeout time.Duration
 	streamTotalTimeout      time.Duration
 	requireStreamDone       bool
@@ -280,6 +282,29 @@ func (rm *ReliabilityManager) Close() {
 	if rm.loadBalancer != nil {
 		rm.loadBalancer.Close()
 	}
+}
+
+// SetNowFunc overrides the clock source used for circuit-breaker cooldowns,
+// failure windows, failure hints, and telemetry map pruning. Passing nil
+// restores time.Now. SetNowFunc is nil-safe and safe for concurrent use.
+func (rm *ReliabilityManager) SetNowFunc(fn func() time.Time) {
+	if rm == nil {
+		return
+	}
+	if fn == nil {
+		rm.nowFunc.Store(nil)
+		return
+	}
+	rm.nowFunc.Store(&fn)
+}
+
+func (rm *ReliabilityManager) now() time.Time {
+	if rm != nil {
+		if fnPtr := rm.nowFunc.Load(); fnPtr != nil && *fnPtr != nil {
+			return (*fnPtr)()
+		}
+	}
+	return time.Now()
 }
 
 // SetDeploymentSlotTTL configures the ZSET lease expiration TTL in seconds for per-deployment MaxParallelRequests slots.
@@ -1991,12 +2016,14 @@ func (rm *ReliabilityManager) GetCircuitState(ctx context.Context, depID string)
 	}
 
 	rm.mu.Lock()
-	defer rm.mu.Unlock()
 	st, ok := rm.cooldowns[depID]
 	if !ok || !st.tripped {
+		rm.mu.Unlock()
 		return CircuitClosed
 	}
-	if time.Now().Before(st.cooldownUntil) {
+	cooldownUntil := st.cooldownUntil
+	rm.mu.Unlock()
+	if rm.now().Before(cooldownUntil) {
 		return CircuitOpen
 	}
 	return CircuitHalfOpen
@@ -2024,13 +2051,14 @@ func (rm *ReliabilityManager) allowDeploymentRequest(ctx context.Context, depID 
 		}
 	}
 
+	now := rm.now()
 	rm.mu.Lock()
 	defer rm.mu.Unlock()
 	st, ok := rm.cooldowns[depID]
 	if !ok || !st.tripped {
 		return true, ""
 	}
-	if time.Now().Before(st.cooldownUntil) {
+	if now.Before(st.cooldownUntil) {
 		return false, ""
 	}
 	// Cooldown elapsed -> Circuit is HALF_OPEN; allow a single recovery probe
@@ -2300,7 +2328,7 @@ func (rm *ReliabilityManager) recordFailureWithDuration(ctx context.Context, dep
 		if err == nil {
 			if code, ok := res.(int64); ok {
 				if code == 1 || code == 2 {
-					now := time.Now()
+					now := rm.now()
 					rm.mu.Lock()
 					st, ok := rm.cooldowns[depID]
 					if !ok {
@@ -2325,7 +2353,7 @@ func (rm *ReliabilityManager) recordFailureWithDuration(ctx context.Context, dep
 		}
 	}
 
-	now := time.Now()
+	now := rm.now()
 	rm.mu.Lock()
 	st, ok := rm.cooldowns[depID]
 	// If failing during a HALF_OPEN probe, immediately re-trip to OPEN
@@ -2373,16 +2401,17 @@ func (rm *ReliabilityManager) tripCooldownDuration(ctx context.Context, depID st
 		dur = defaultCooldownDuration
 	}
 	rm.markFailureHint(depID)
+	now := rm.now()
 	rm.mu.Lock()
 	st, ok := rm.cooldowns[depID]
 	if !ok {
-		st = &cooldownState{windowStart: time.Now()}
+		st = &cooldownState{windowStart: now}
 		rm.cooldowns[depID] = st
 	}
 	st.tripped = true
 	st.halfOpenProbeInFlight = false
 	st.probeToken = ""
-	st.cooldownUntil = time.Now().Add(dur)
+	st.cooldownUntil = now.Add(dur)
 	rm.mu.Unlock()
 
 	if rm.redis != nil && rm.redis.Client() != nil {
@@ -2413,11 +2442,8 @@ func (rm *ReliabilityManager) recordSuccess(ctx context.Context, dep *domain.Dep
 		rm.mu.Unlock()
 		return
 	}
-	hasRecentFailure := false
-	if hintedAt, hinted := rm.failureHints[depID]; hinted {
-		if time.Since(hintedAt) <= failureHintTTL {
-			hasRecentFailure = true
-		}
+	hintedAt, hinted := rm.failureHints[depID]
+	if hinted {
 		delete(rm.failureHints, depID)
 	}
 	if ok {
@@ -2430,6 +2456,8 @@ func (rm *ReliabilityManager) recordSuccess(ctx context.Context, dep *domain.Dep
 		delete(rm.cooldowns, depID)
 	}
 	rm.mu.Unlock()
+
+	hasRecentFailure := hinted && rm.now().Sub(hintedAt) <= failureHintTTL
 
 	if rm.redis != nil && rm.redis.Client() != nil {
 		_, _ = rm.redis.ExecuteMutation(func(rdb redis.UniversalClient) (any, error) {
