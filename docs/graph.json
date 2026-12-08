@@ -2581,8 +2581,10 @@
         "internal/adapter",
         "internal/adapter/sse",
         "internal/domain",
+        "internal/logger",
         "internal/observability",
         "internal/openapi/providers",
+        "internal/redaction",
         "internal/security/network"
       ],
       "doc_nodes": [
@@ -2597,8 +2599,10 @@
         "internal/adapter",
         "internal/adapter/sse",
         "internal/domain",
+        "internal/logger",
         "internal/observability",
         "internal/openapi/providers",
+        "internal/redaction",
         "internal/security/network"
       ],
       "doc_nodes": [
@@ -2613,8 +2617,10 @@
         "internal/adapter",
         "internal/adapter/sse",
         "internal/domain",
+        "internal/logger",
         "internal/observability",
         "internal/openapi/providers",
+        "internal/redaction",
         "internal/security/network"
       ],
       "doc_nodes": [
@@ -3123,6 +3129,7 @@
         "internal/modelmgmt",
         "internal/observability",
         "internal/ratelimit",
+        "internal/redaction",
         "internal/security/network",
         "internal/storage"
       ],
