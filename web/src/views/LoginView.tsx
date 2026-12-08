@@ -91,12 +91,13 @@ export const LoginView: React.FC = () => {
         </div>
       ) : (
         <form onSubmit={(e) => { e.preventDefault(); if (masterKey.trim()) void runAuth(() => unlockWithKey(masterKey), () => setMasterKey(''), 'Invalid Master Admin Key.'); }} className="space-y-3">
+          <input id="break-glass-username" name="username" type="text" autoComplete="username" value="break-glass-admin" readOnly tabIndex={-1} aria-hidden="true" className="sr-only" />
           <p className="text-xs text-brand-muted">
             Emergency break-glass access using <code className="text-accent-primary font-mono">GATEWAY_MASTER_ADMIN_KEY</code>.
           </p>
           <div className="relative">
             <Key className="w-4 h-4 text-brand-muted absolute left-3 top-1/2 -translate-y-1/2" />
-            <input type="password" value={masterKey} onChange={(e) => setMasterKey(e.target.value)} placeholder="Enter Master Admin Key..." className={`${MONO_INPUT_CLS} pl-9`} autoFocus />
+            <input id="master-admin-key" name="masterAdminKey" type="password" autoComplete="current-password" aria-label="Master Admin Key" value={masterKey} onChange={(e) => setMasterKey(e.target.value)} placeholder="Enter Master Admin Key..." className={`${MONO_INPUT_CLS} pl-9`} autoFocus />
           </div>
           <button type="submit" disabled={!masterKey.trim() || busy} className={`${BTN_PRIMARY} w-full py-2 flex items-center justify-center gap-2`}>
             {busy && <RefreshCw className="w-3.5 h-3.5 animate-spin" />}

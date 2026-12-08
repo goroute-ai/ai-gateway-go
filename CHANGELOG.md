@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [0.5.0] - 2026-12-07
+## [0.5.0] - 2026-12-08
 
 > **Upgrade & Migration Notes (from `v0.4.0`)**:
 > - **Consolidated Reversible PostgreSQL Baseline (`migrations/0001_initial_schema.{up,down}.sql`)**: All `113` historical SQL files (`0001`–`0058`) were collapsed into one schema- and seed-equivalent baseline pair (`51` tables). Fresh installs migrate cleanly; existing `v0.4.0` databases fail fast with `storage.ErrLegacyPreConsolidationSchema` until cut over using the 5-step atomic `schema_migrations` procedure in [`docs/nodes/operations/upgrading.md`](docs/nodes/operations/upgrading.md).
@@ -19,11 +19,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > - **Clean Default Config & Kubernetes Manifests**: `configs/config.yaml` now ships with `model_list: []` (configure models via YAML, env discovery, Admin API, or Operator Web UI), and `deployments/k8s/` uses the `goroute` namespace, `ghcr.io/goroute-ai/ai-gateway-go:0.5.0`, and Secret-backed `POSTGRES_PASSWORD` (`secretKeyRef`).
 > - **100% Pure-Go & Shell Repository**: All Python scripts (`query_graph.py`, `materialize-trivyignore.py`, `tests/agents/`) were replaced by native Go (`cmd/specgen nav` / `make nav` / `make test-agent-tools`) and POSIX shell (`scripts/materialize-trivyignore.sh`).
 
+### Security
+- **Semgrep OSS PR SAST Gate & Unified Pre-PR Security Runner (`make security-pr`)**:
+  - Replaced GitHub CodeQL (`.github/workflows/codeql.yml`, `.github/codeql/`, and Dependabot `codeql-action` group) with an always-on digest-pinned Semgrep OSS PR SAST step (`p/golang`, `p/typescript`, and custom GoRoute `.semgrep.yml` SSRF/FinOps/UI rules) in `.github/workflows/ci.yml` (`security-scan`), blocking on `ERROR` and reporting custom `WARNING` rules.
+  - Added single-source version and OCI digest pinning in `scripts/security-tools.env` (refreshed quarterly by `scripts/refresh-ci-service-images.sh`), extracted the audited narrow `file:rule` `gosec` baseline into line-delimited `.gosec-baseline` (enforcing zero package-wide wildcards in `tests/release/release_gate_test.sh`), added `.semgrepignore`, and added `make security-pr` / `make security-pr-full` / `make security-secrets` / opt-in `make install-hooks` (`.githooks/pre-commit`) backed by `scripts/security-scan.sh`.
+  - Aligned `.github/workflows/dependency-security.yml` (`govulncheck` version and Go `^1.26.0` setup) and `tests/verification/run_verification.sh` (`baseline` Semgrep + digest-pinned Trivy Docker fallback) with `scripts/security-tools.env`, and extended CI path classification (`changes`) to cover all security configs and scripts.
+
 ### Fixed
-- **Anthropic Native `/v1/messages` Parity, Adaptive Thinking & Exact Cache Billing**:
+- **Anthropic Native `/v1/messages` Parity, Adaptive Thinking, Sampling Normalization & Exact Cache Billing**:
   - Preserved disjoint `CacheCreationTokens` in `domain.SanitizeTokenUsage` (`internal/domain/usage.go`) so Anthropic `cache_creation_input_tokens` are billed accurately alongside `cache_read_input_tokens` without misclassifying cache writes as regular prompt tokens.
-  - Restricted `isAdaptiveThinkingModel` in `internal/adapter/anthropic/adapter.go` to adaptive-thinking Claude 4.6–5.5 families (preserving explicit `budget_tokens` on `claude-haiku-4-5-20251001`), set `display: "summarized"` for adaptive thinking blocks, surfaced `output_tokens_details.thinking_tokens`, and sanitized cross-provider `tool_choice` via `maps.Clone` in `buildAnthropicToolChoice`.
+  - Restricted `isAdaptiveThinkingModel` in `internal/adapter/anthropic/adapter.go` to adaptive-thinking Claude 4.6–5.5 families (preserving explicit `budget_tokens` on `claude-haiku-4-5-20251001`), set `display: "summarized"` for adaptive thinking blocks, surfaced `output_tokens_details.thinking_tokens`, sanitized cross-provider `tool_choice` via `maps.Clone` in `buildAnthropicToolChoice`, and added `normalizeAnthropicSampling` to drop redundant `top_p` when both `temperature` and `top_p` are supplied (matching Claude 4.5+ sampling exclusivity while preserving `temperature`-only and `top_p`-only payloads).
   - Updated `docs/openapi/anthropic.openapi.yaml` and `internal/server/handlers_messages.go` to forward `thinking` / `output_config`, canonicalize raw Anthropic `tool_choice` across cross-provider bridges (e.g. OpenAI), emit `thinking` content blocks and `thinking_delta` SSE events, surface cache token usage fields, and settle exact streaming usage micro-dollars.
+- **FinOps `$0` Cache-Hit Summary Parity & Operator Web UI Accessibility**:
+  - Excluded `cache_hit = true` spend events from `unpriced_requests`, `unpriced_tokens`, and `unpriced_by_reason` in both `MemoryRepository` and `PostgresRepository` (`GetSpendSummary` and `GetTeamSpendSummary`), verified by shared conformance tests (`internal/storage/conformance_test.go`), eliminating false `unverified_pricing` banners on `$0` cache hits in `FinOpsView`.
+  - Omitted unmodified default `top_p >= 1.0` from `PlaygroundView` chat payloads and swept all `230` form controls across `26` TSX files in `web/src/` for explicit `id`, `name`, `<label htmlFor>` / `aria-label`, multi-control `<Field>` label hygiene (`Modal.tsx`), and accessible hidden `autoComplete="username"` companions on password forms, locked by permanent Vitest (`web/src/a11y/formControls.test.ts`) and Playwright DOM guards (`tests/ui-e2e/operator_ui.spec.mjs`).
+- **Disaster Recovery & Live Verification Harness Hardening**:
+  - Configured `--cluster-node-timeout 2000` in `deployments/docker-compose.redis-cluster.test.yml` and added a Phase 2 6-node convergence + 3/3 replica PSYNC (`master_link_status:up`) readiness barrier in `tests/verification/dr/redis_cluster.sh` for deterministic live master failover verification (`5s` recovery).
+  - Raised live verification deployment `timeout_ms` to `30000` (`45s` HTTP client timeout) and added single-retry `doLiveProviderReq` strictly on transient upstream `502`/`503`/`504` responses in `tests/prod-docker/verification_live_providers_test.go`.
 - **Runtime Safety, Lifecycle Cleanup & Persistence Leaks**:
   - Eliminated the `GatewayServer` memory leak in the package-global `serverPipelines` map by moving guardrail pipeline initialization to an instance-scoped `sync.Once` field verified by GC reclamation tests.
   - Added LIFO partial-initialization cleanup in `server.New`, explicit rejection of `nil` config/repository inputs, fail-closed dedicated cache Redis TLS validation (removing silent fallback to primary Redis), and fail-closed bootstrap credential validation (removing the silent `"none"` placeholder credential fallback for non-Ollama providers).

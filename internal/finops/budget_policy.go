@@ -407,11 +407,11 @@ func auditResourceForScope(scope string) string {
 	}
 }
 
-func scaleThrottleLimit(limit int, throttlePct float64) int {
+func scaleThrottleLimit(limit int, throttlePct float64) int { // nosemgrep: goroute-finops-float64 -- RPM/TPM rate-limit throttle ratio, not monetary accounting
 	if limit <= 0 {
 		return 0
 	}
-	scaled := int(float64(limit) * throttlePct)
+	scaled := int(float64(limit) * throttlePct) // nosemgrep: goroute-finops-float64 -- RPM/TPM rate-limit throttle ratio, not monetary accounting
 	if scaled < 1 {
 		return 1
 	}
@@ -423,7 +423,7 @@ func scaleThrottleLimit(limit int, throttlePct float64) int {
 // (with MaxBudgetMicros > 0). MaxBudgetMicros is cleared only when a positive throttled
 // RPM or TPM limit actually exists; a budget-only scope keeps its ceiling so exhaustion
 // stays denied instead of silently becoming unlimited.
-func ApplyBudgetThrottle(idCtx *domain.IdentityContext, throttlePct float64) (*domain.IdentityContext, bool) {
+func ApplyBudgetThrottle(idCtx *domain.IdentityContext, throttlePct float64) (*domain.IdentityContext, bool) { // nosemgrep: goroute-finops-float64 -- RPM/TPM rate-limit throttle ratio, not monetary accounting
 	if idCtx == nil {
 		return nil, false
 	}

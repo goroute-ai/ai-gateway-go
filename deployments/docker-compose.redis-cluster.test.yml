@@ -15,6 +15,7 @@ services:
             --port "$$port" \
             --cluster-enabled yes \
             --cluster-config-file "nodes-$$port.conf" \
+            --cluster-node-timeout 2000 \
             --appendonly no \
             --save '' \
             --cluster-bus-port-protected-mode no \

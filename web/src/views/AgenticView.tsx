@@ -304,7 +304,10 @@ export const AgenticView: React.FC = () => {
             <div className="relative">
               <Search className="w-3.5 h-3.5 text-brand-muted absolute left-2.5 top-1/2 -translate-y-1/2" />
               <input
+                id="agentic-search-filter"
+                name="agenticSearch"
                 type="text"
+                aria-label="Search agentic tools or agents"
                 value={searchFilter}
                 onChange={(e) => setSearchFilter(e.target.value)}
                 placeholder={activeTab === 'mcp' ? 'Search tools...' : 'Search agents...'}

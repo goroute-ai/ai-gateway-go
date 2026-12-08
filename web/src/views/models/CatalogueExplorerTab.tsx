@@ -54,6 +54,9 @@ export const CatalogueExplorerTab: React.FC<CatalogueExplorerTabProps> = ({
         <div className="relative flex-1">
           <Search className="w-3.5 h-3.5 text-brand-muted absolute left-3 top-2.5" />
           <input
+            id="catalogue-search-models"
+            name="catalogueSearch"
+            aria-label="Search models by name, alias or display label"
             type="text"
             value={searchQuery}
             onChange={(e) => onSearchChange(e.target.value)}
@@ -63,6 +66,9 @@ export const CatalogueExplorerTab: React.FC<CatalogueExplorerTabProps> = ({
         </div>
 
         <select
+          id="catalogue-provider-filter"
+          name="catalogueProviderFilter"
+          aria-label="Filter models by provider"
           value={providerFilter}
           onChange={(e) => onProviderFilterChange(e.target.value)}
           className="bg-surface-input border border-border-strong rounded-lg px-3 py-1.5 text-xs text-brand-body focus:outline-none focus:border-accent-primary"

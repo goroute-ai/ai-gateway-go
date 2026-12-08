@@ -470,8 +470,18 @@ func toAnthropicRequestWithMap(model string, req *domain.CanonicalChatRequest, s
 		antReq.Temperature = nil
 		antReq.TopP = nil
 	}
+	normalizeAnthropicSampling(&antReq)
 
 	return antReq, sanitizedToOrig
+}
+
+// normalizeAnthropicSampling enforces Anthropic Claude 4.5+ mutual exclusion between
+// temperature and top_p: when an OpenAI-compatible caller supplies both, retain
+// temperature and omit top_p to prevent upstream HTTP 400 rejections.
+func normalizeAnthropicSampling(antReq *providers.AnthropicMessageRequest) {
+	if antReq.Temperature != nil && antReq.TopP != nil {
+		antReq.TopP = nil
+	}
 }
 
 func mapStopReason(reason string) string {

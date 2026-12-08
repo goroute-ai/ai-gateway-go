@@ -58,9 +58,11 @@ Every monetary rate, pre-dispatch budget reservation, settled request charge, an
 | **Audio TTS (`/v1/audio/speech`)** | Input character length × `AudioTTSCostMicrosPer1KChars` | Character count × `AudioTTSCostMicrosPer1KChars` |
 | **A2A Agents** | `a2a_reserve.go` conservative reservation | Settled per downstream inference + agent execution |
 
-### Attested Zero-Cost Admission (`IsAttestedZeroCost`)
+### Attested Zero-Cost Admission (`IsAttestedZeroCost`) & Cache-Hit Parity
 
 Budgeted callers fail closed if a model has `unknown` or `unrecorded` pricing status or an unattested `0` rate. Self-hosted or free-tier models (such as local Ollama deployments) are admitted budget-neutrally (`(0, true)`) only when `PricingStatus` is `verified` or `custom`, every priced dimension is `0`, and `PricingProvenanceSource` is non-empty.
+
+Response cache hits (`cache_hit = true`, `cost_micros = 0`) are recorded in `spend_logs` for invocation telemetry but excluded from `UnpricedRequests`, `UnpricedTokens`, and `UnpricedByReason` in both `MemoryRepository` and `PostgresRepository` (`GetSpendSummary` and `GetTeamSpendSummary`, verified by `internal/storage/conformance_test.go`), preventing `$0` cache hits from triggering false unverified-pricing warnings.
 
 ## Append-Only Pricing Provenance (`model_pricing_history`)
 

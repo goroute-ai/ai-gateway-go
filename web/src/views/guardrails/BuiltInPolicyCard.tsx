@@ -12,6 +12,7 @@ const CONTENT_CATEGORIES = [
 ] as const;
 
 const GuardrailRuleCard: React.FC<{
+  fieldId: string;
   icon: React.ReactNode;
   title: string;
   desc: string;
@@ -22,7 +23,7 @@ const GuardrailRuleCard: React.FC<{
   actions: readonly GuardrailPolicyAction[];
   activeCls: string;
   extra?: React.ReactNode;
-}> = ({ icon, title, desc, enabled, onToggle, action, onAction, actions, activeCls, extra }) => (
+}> = ({ fieldId, icon, title, desc, enabled, onToggle, action, onAction, actions, activeCls, extra }) => (
   <div className="p-3.5 bg-surface-elevated/40 border border-border-subtle rounded-lg space-y-3">
     <div className="flex items-center justify-between gap-4">
       <div>
@@ -32,8 +33,11 @@ const GuardrailRuleCard: React.FC<{
         </div>
         <p className="text-[11px] text-brand-muted mt-0.5">{desc}</p>
       </div>
-      <label className="relative inline-flex items-center cursor-pointer shrink-0">
+      <label htmlFor={fieldId} className="relative inline-flex items-center cursor-pointer shrink-0">
         <input
+          id={fieldId}
+          name={fieldId}
+          aria-label={`Enable ${title}`}
           type="checkbox"
           checked={enabled}
           onChange={(e) => onToggle(e.target.checked)}
@@ -70,11 +74,13 @@ const GuardrailRuleCard: React.FC<{
 );
 
 const TagListField: React.FC<{
+  fieldId: string;
+  ariaLabel: string;
   items: string[];
   onChange: (next: string[]) => void;
   placeholder: string;
   emptyText: string;
-}> = ({ items, onChange, placeholder, emptyText }) => {
+}> = ({ fieldId, ariaLabel, items, onChange, placeholder, emptyText }) => {
   const [draft, setDraft] = useState('');
   const add = () => {
     const val = draft.trim();
@@ -87,6 +93,9 @@ const TagListField: React.FC<{
     <div className="space-y-2">
       <div className="flex gap-2">
         <input
+          id={fieldId}
+          name={fieldId}
+          aria-label={ariaLabel}
           type="text"
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
@@ -177,8 +186,13 @@ export const BuiltInPolicyCard: React.FC<BuiltInPolicyCardProps> = ({
               </button>
             ))}
           </div>
-          <label className="inline-flex items-center gap-2 cursor-pointer text-brand-body">
+          <label
+            htmlFor="guardrail-scan-all-roles"
+            className="inline-flex items-center gap-2 cursor-pointer text-brand-body"
+          >
             <input
+              id="guardrail-scan-all-roles"
+              name="scanAllRoles"
               type="checkbox"
               checked={policy.scan_all_roles ?? true}
               onChange={(e) => onChange({ ...policy, scan_all_roles: e.target.checked })}
@@ -191,6 +205,7 @@ export const BuiltInPolicyCard: React.FC<BuiltInPolicyCardProps> = ({
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
         <GuardrailRuleCard
+          fieldId="guardrail-enable-prompt-injection"
           icon={<AlertTriangle className="w-3.5 h-3.5 text-status-warning" />}
           title="Prompt Injection Protection"
           desc="Unicode NFKC & zero-width normalized signature scanning across user and tool messages."
@@ -203,6 +218,7 @@ export const BuiltInPolicyCard: React.FC<BuiltInPolicyCardProps> = ({
         />
 
         <GuardrailRuleCard
+          fieldId="guardrail-enable-pii-detection"
           icon={<Lock className="w-3.5 h-3.5 text-accent-primary" />}
           title="PII Detection & Masking"
           desc="Detects emails, US SSNs, Luhn-validated payment cards, phone numbers, and IPv4 addresses."
@@ -213,8 +229,13 @@ export const BuiltInPolicyCard: React.FC<BuiltInPolicyCardProps> = ({
           actions={['redact', 'block', 'audit']}
           activeCls="bg-accent-soft text-accent-primary border border-accent-primary/40"
           extra={
-            <label className="inline-flex items-center gap-2 cursor-pointer text-[11px] text-brand-body pt-1">
+            <label
+              htmlFor="guardrail-redact-output-pii"
+              className="inline-flex items-center gap-2 cursor-pointer text-[11px] text-brand-body pt-1"
+            >
               <input
+                id="guardrail-redact-output-pii"
+                name="redactOutputPii"
                 type="checkbox"
                 checked={policy.redact_output_pii}
                 onChange={(e) => onChange({ ...policy, redact_output_pii: e.target.checked })}
@@ -226,6 +247,7 @@ export const BuiltInPolicyCard: React.FC<BuiltInPolicyCardProps> = ({
         />
 
         <GuardrailRuleCard
+          fieldId="guardrail-enable-secret-detection"
           icon={<Key className="w-3.5 h-3.5 text-status-danger" />}
           title="Secret & Provider Key Leak Protection"
           desc="Prevents API keys (OpenAI, AWS, GitHub, Slack, Google) and PEM private keys from leaking."
@@ -238,6 +260,7 @@ export const BuiltInPolicyCard: React.FC<BuiltInPolicyCardProps> = ({
         />
 
         <GuardrailRuleCard
+          fieldId="guardrail-enable-toxicity-filter"
           icon={<Layers className="w-3.5 h-3.5 text-status-info" />}
           title="Built-In Content Moderation Packs"
           desc="Embedded safety categories (self-harm, violence, abuse, insults, bias) with threshold tuning."
@@ -292,8 +315,15 @@ export const BuiltInPolicyCard: React.FC<BuiltInPolicyCardProps> = ({
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 pt-2 border-t border-border-subtle">
         <div>
-          <div className="text-xs font-semibold text-brand-title mb-1.5">Blocked Keywords</div>
+          <label
+            htmlFor="guardrail-blocked-keyword-input"
+            className="block text-xs font-semibold text-brand-title mb-1.5"
+          >
+            Blocked Keywords
+          </label>
           <TagListField
+            fieldId="guardrail-blocked-keyword-input"
+            ariaLabel="Add restricted keyword or phrase"
             items={policy.blocked_keywords || []}
             onChange={(next) => onChange({ ...policy, blocked_keywords: next })}
             placeholder="Add restricted keyword or phrase..."
@@ -301,8 +331,15 @@ export const BuiltInPolicyCard: React.FC<BuiltInPolicyCardProps> = ({
           />
         </div>
         <div>
-          <div className="text-xs font-semibold text-brand-title mb-1.5">Blocked Regex Patterns</div>
+          <label
+            htmlFor="guardrail-blocked-regex-input"
+            className="block text-xs font-semibold text-brand-title mb-1.5"
+          >
+            Blocked Regex Patterns
+          </label>
           <TagListField
+            fieldId="guardrail-blocked-regex-input"
+            ariaLabel="Add Go RE2 regex pattern"
             items={policy.blocked_patterns || []}
             onChange={(next) => onChange({ ...policy, blocked_patterns: next })}
             placeholder="Add Go RE2 regex (e.g. (?i)project-omega)..."

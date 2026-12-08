@@ -61,6 +61,9 @@ export const PolicySimulatorCard: React.FC<PolicySimulatorCardProps> = ({
       </div>
 
       <textarea
+        id="guardrail-simulator-prompt"
+        name="guardrailSimulatorPrompt"
+        aria-label="Policy simulator prompt"
         rows={3}
         value={simPrompt}
         onChange={(e) => setSimPrompt(e.target.value)}

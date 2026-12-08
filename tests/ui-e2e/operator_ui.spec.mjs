@@ -64,6 +64,18 @@ async function assertNoSeriousA11y(page, label) {
     [],
     `serious/critical axe violations on ${label}`
   );
+  const formIssues = await page.evaluate(() => {
+    const controls = Array.from(document.querySelectorAll('input, select, textarea'));
+    const missingIdOrName = controls
+      .filter((el) => !el.getAttribute('id') || !el.getAttribute('name'))
+      .map((el) => el.outerHTML.slice(0, 120));
+    const pwOutsideForm = controls
+      .filter((el) => el.tagName === 'INPUT' && el.getAttribute('type') === 'password' && !el.closest('form'))
+      .map((el) => el.outerHTML.slice(0, 120));
+    return { missingIdOrName, pwOutsideForm };
+  });
+  assert.deepEqual(formIssues.missingIdOrName, [], `form controls missing id/name on ${label}`);
+  assert.deepEqual(formIssues.pwOutsideForm, [], `password inputs outside <form> on ${label}`);
 }
 
 function sseFrame(payload) {

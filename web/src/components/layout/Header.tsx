@@ -71,6 +71,8 @@ export const Header: React.FC<HeaderProps> = ({ currentView }) => {
               <Building2 className="w-3.5 h-3.5 text-brand-muted" />
               {canListOrgs ? (
                 <select
+                  id="active-organization-select"
+                  name="activeOrgId"
                   aria-label="Active organization"
                   value={activeOrgId}
                   onChange={(e) => setActiveOrgId(e.target.value)}

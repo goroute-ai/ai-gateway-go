@@ -234,7 +234,7 @@ export const PlaygroundView: React.FC = () => {
       messages: apiMessages,
       temperature,
       max_tokens: maxTokens,
-      top_p: topP,
+      ...(topP < 1.0 ? { top_p: topP } : {}),
       stream: streamMode,
       ...(seed !== undefined ? { seed } : {}),
       ...(ext ? { goroute_extensions: ext } : {}),

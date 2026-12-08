@@ -40,6 +40,7 @@ export const Allowlist3StateField: React.FC<{
         </label>
         <select
           id={modeId}
+          name={modeId}
           aria-label={`${label} mode`}
           value={state.mode}
           onChange={(e) => onChange({ ...state, mode: e.target.value as AllowMode })}
@@ -56,6 +57,7 @@ export const Allowlist3StateField: React.FC<{
             </label>
             <input
               id={textId}
+              name={textId}
               type="text"
               aria-label={`${label} allowlist entries`}
               value={state.text}

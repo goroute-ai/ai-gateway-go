@@ -139,6 +139,7 @@ export const CLILoginView: React.FC<{ onDone: () => void }> = ({ onDone }) => {
             <label htmlFor="cli-user-code" className={LBL}>Terminal Verification Code (Required)</label>
             <input
               id="cli-user-code"
+              name="userCode"
               type="text"
               value={userCode}
               onChange={(e) => setUserCode(e.target.value.toUpperCase())}
@@ -152,6 +153,7 @@ export const CLILoginView: React.FC<{ onDone: () => void }> = ({ onDone }) => {
             <label htmlFor="cli-org-id" className={LBL}>Organization</label>
             <input
               id="cli-org-id"
+              name="orgId"
               type="text"
               value={orgId}
               onChange={(e) => {
@@ -163,17 +165,17 @@ export const CLILoginView: React.FC<{ onDone: () => void }> = ({ onDone }) => {
             />
           </div>
           <div>
-            <label className={LBL}>Team (Optional)</label>
-            <input type="text" value={teamId} onChange={(e) => setTeamId(e.target.value)} readOnly={!canWriteOrg && Boolean(operator?.team_id)} placeholder="Optional team ID" className={MONO_INPUT_CLS} />
+            <label htmlFor="cli-team-id" className={LBL}>Team (Optional)</label>
+            <input id="cli-team-id" name="teamId" type="text" value={teamId} onChange={(e) => setTeamId(e.target.value)} readOnly={!canWriteOrg && Boolean(operator?.team_id)} placeholder="Optional team ID" className={MONO_INPUT_CLS} />
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className={LBL}>Key Name</label>
-              <input type="text" value={keyName} onChange={(e) => setKeyName(e.target.value)} className={MONO_INPUT_CLS} />
+              <label htmlFor="cli-key-name" className={LBL}>Key Name</label>
+              <input id="cli-key-name" name="keyName" type="text" value={keyName} onChange={(e) => setKeyName(e.target.value)} className={MONO_INPUT_CLS} />
             </div>
             <div>
-              <label className={LBL}>Key Lifetime</label>
-              <select value={ttlSeconds} onChange={(e) => setTtlSeconds(Number(e.target.value))} className={MONO_INPUT_CLS}>
+              <label htmlFor="cli-key-lifetime" className={LBL}>Key Lifetime</label>
+              <select id="cli-key-lifetime" name="ttlSeconds" value={ttlSeconds} onChange={(e) => setTtlSeconds(Number(e.target.value))} className={MONO_INPUT_CLS}>
                 {TTL_OPTS.map(([label, secs]) => <option key={secs} value={secs}>{label}</option>)}
               </select>
             </div>

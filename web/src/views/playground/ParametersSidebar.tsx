@@ -85,7 +85,7 @@ export const ParametersSidebar: React.FC<ParametersSidebarProps> = ({
       </h3>
 
       <div className="space-y-1.5">
-        <label className="text-[11px] text-brand-muted font-mono">Routing Target / Alias:</label>
+        <span className="block text-[11px] text-brand-muted font-mono">Routing Target / Alias:</span>
         <div className="grid grid-cols-2 gap-1.5 max-h-36 overflow-y-auto">
           {aliasOptions.map((alias) => (
             <button
@@ -108,6 +108,8 @@ export const ParametersSidebar: React.FC<ParametersSidebarProps> = ({
 
         <div className="pt-1.5">
           <input
+            id="playground-exact-model"
+            name="exactModelId"
             type="text"
             list="playground-models-list"
             aria-label="Exact model ID"
@@ -125,7 +127,7 @@ export const ParametersSidebar: React.FC<ParametersSidebarProps> = ({
       </div>
 
       <div className="space-y-1.5 pt-2 border-t border-border-subtle text-xs font-mono">
-        <label className="text-[11px] text-brand-muted">Response Mode:</label>
+        <span className="block text-[11px] text-brand-muted">Response Mode:</span>
         <div className="grid grid-cols-2 gap-1.5">
           <button
             type="button"
@@ -160,6 +162,7 @@ export const ParametersSidebar: React.FC<ParametersSidebarProps> = ({
       <div className="space-y-3 pt-2 border-t border-border-subtle text-xs font-mono">
         {[
           {
+            id: 'playground-temperature',
             label: 'Temperature',
             display: temperature.toFixed(2),
             min: 0,
@@ -169,6 +172,7 @@ export const ParametersSidebar: React.FC<ParametersSidebarProps> = ({
             set: (v: string) => onTemperatureChange(parseFloat(v)),
           },
           {
+            id: 'playground-max-tokens',
             label: 'Max Tokens',
             display: String(maxTokens),
             min: 128,
@@ -178,8 +182,9 @@ export const ParametersSidebar: React.FC<ParametersSidebarProps> = ({
             set: (v: string) => onMaxTokensChange(parseInt(v, 10)),
           },
           {
+            id: 'playground-top-p',
             label: 'Top P',
-            display: topP.toFixed(2),
+            display: topP >= 1.0 ? '1.00 (default)' : topP.toFixed(2),
             min: 0,
             max: 1,
             step: 0.05,
@@ -189,10 +194,12 @@ export const ParametersSidebar: React.FC<ParametersSidebarProps> = ({
         ].map((s) => (
           <div key={s.label} className="space-y-1">
             <div className="flex justify-between text-brand-muted">
-              <span>{s.label}</span>
+              <label htmlFor={s.id}>{s.label}</label>
               <span className="text-brand-title font-bold">{s.display}</span>
             </div>
             <input
+              id={s.id}
+              name={s.id}
               type="range"
               aria-label={s.label}
               min={s.min}
@@ -220,8 +227,10 @@ export const ParametersSidebar: React.FC<ParametersSidebarProps> = ({
         {isCacheOpen && (
           <div className="space-y-2 pt-2">
             <div>
-              <label className="block text-[10px] text-brand-muted mb-0.5">Cache Mode</label>
+              <label htmlFor="playground-cache-mode" className="block text-[10px] text-brand-muted mb-0.5">Cache Mode</label>
               <select
+                id="playground-cache-mode"
+                name="cacheMode"
                 aria-label="Cache Mode"
                 value={cacheMode}
                 onChange={(e) =>
@@ -235,8 +244,10 @@ export const ParametersSidebar: React.FC<ParametersSidebarProps> = ({
               </select>
             </div>
             <div>
-              <label className="block text-[10px] text-brand-muted mb-0.5">MCP Tool Execution</label>
+              <label htmlFor="playground-tool-exec" className="block text-[10px] text-brand-muted mb-0.5">MCP Tool Execution</label>
               <select
+                id="playground-tool-exec"
+                name="toolExecMode"
                 aria-label="MCP Tool Execution"
                 value={toolExecMode}
                 onChange={(e) =>
@@ -251,8 +262,10 @@ export const ParametersSidebar: React.FC<ParametersSidebarProps> = ({
             </div>
             <div className="grid grid-cols-2 gap-1.5">
               <div>
-                <label className="block text-[10px] text-brand-muted mb-0.5">Seed</label>
+                <label htmlFor="playground-seed" className="block text-[10px] text-brand-muted mb-0.5">Seed</label>
                 <input
+                  id="playground-seed"
+                  name="seed"
                   type="number"
                   aria-label="Seed"
                   value={seedInput}
@@ -262,8 +275,10 @@ export const ParametersSidebar: React.FC<ParametersSidebarProps> = ({
                 />
               </div>
               <div>
-                <label className="block text-[10px] text-brand-muted mb-0.5">Similarity (0-1)</label>
+                <label htmlFor="playground-similarity" className="block text-[10px] text-brand-muted mb-0.5">Similarity (0-1)</label>
                 <input
+                  id="playground-similarity"
+                  name="similarityOverride"
                   type="number"
                   aria-label="Semantic Similarity"
                   min={0.01}
@@ -294,6 +309,8 @@ export const ParametersSidebar: React.FC<ParametersSidebarProps> = ({
         {isHintsOpen && (
           <div className="space-y-2 pt-2">
             <input
+              id="playground-hint-region"
+              name="hintRegion"
               type="text"
               aria-label="Allowed region"
               value={hintRegion}
@@ -302,6 +319,8 @@ export const ParametersSidebar: React.FC<ParametersSidebarProps> = ({
               className={COMPACT_INPUT_CLS}
             />
             <input
+              id="playground-hint-tags"
+              name="hintTags"
               type="text"
               aria-label="Routing tags"
               value={hintTags}
@@ -310,6 +329,8 @@ export const ParametersSidebar: React.FC<ParametersSidebarProps> = ({
               className={COMPACT_INPUT_CLS}
             />
             <input
+              id="playground-hint-session"
+              name="hintSessionId"
               type="text"
               aria-label="Session ID"
               value={hintSessionId}
@@ -319,6 +340,8 @@ export const ParametersSidebar: React.FC<ParametersSidebarProps> = ({
             />
             <div className="grid grid-cols-2 gap-1.5">
               <input
+                id="playground-hint-priority"
+                name="hintPriority"
                 type="number"
                 aria-label="Priority"
                 value={hintPriority}
@@ -327,6 +350,8 @@ export const ParametersSidebar: React.FC<ParametersSidebarProps> = ({
                 className={COMPACT_INPUT_CLS}
               />
               <input
+                id="playground-hint-hedge"
+                name="hintHedgeMs"
                 type="number"
                 aria-label="Hedge delay milliseconds"
                 min={0}

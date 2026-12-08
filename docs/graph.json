@@ -149,9 +149,9 @@
       "kind": "architecture",
       "hub": "finops-and-storage",
       "summary": "64-bit integer micro-dollar pricing ($1 = 1,000,000 µ$) with pico-dollar intermediates, modality upper-bound estimators, and append-only pricing history.",
-      "bytes": 4827,
-      "lines": 72,
-      "tokens_est": 1207,
+      "bytes": 5269,
+      "lines": 74,
+      "tokens_est": 1318,
       "code_paths": [
         "internal/domain/usage.go",
         "internal/finops/a2a_reserve.go",
@@ -670,9 +670,9 @@
       "kind": "standard",
       "hub": "operations",
       "summary": "Go naming conventions, timeless comment rules, structured slog/ContextHandler logging, error wrapping, two-tier golangci-lint gates, and Conventional Commit PR standards.",
-      "bytes": 4743,
+      "bytes": 4791,
       "lines": 64,
-      "tokens_est": 1186,
+      "tokens_est": 1198,
       "code_paths": [
         ".gitleaks.toml",
         ".golangci.tier-a.yml",
@@ -849,9 +849,9 @@
       "kind": "guide",
       "hub": "operations",
       "summary": "Local and CI testing tiers covering formatting, Tier-A lint, specgen, UI budgets, gitleaks, -race unit/guardrail suites, strict PostgreSQL/Redis live E2E, and Playwright Chromium UI E2E.",
-      "bytes": 4553,
-      "lines": 83,
-      "tokens_est": 1139,
+      "bytes": 5050,
+      "lines": 85,
+      "tokens_est": 1263,
       "code_paths": [
         ".github/workflows/ci.yml",
         "Makefile",
@@ -940,9 +940,9 @@
       "kind": "operation",
       "hub": "operations",
       "summary": "Multi-replica TLS Docker verification stacks (OIDC, caching, OTLP/HTTP observability), 5-provider live matrix, k6 load testing, chaos fault injection, Redis/PG DR failover, and kind Helm rollouts.",
-      "bytes": 4999,
+      "bytes": 5184,
       "lines": 64,
-      "tokens_est": 1250,
+      "tokens_est": 1296,
       "code_paths": [
         "deployments/cache-prod-test/docker-compose.cache-prod.yml",
         "deployments/obs-prod-test/docker-compose.obs-prod.yml",
@@ -1000,9 +1000,9 @@
       "kind": "standard",
       "hub": "platform",
       "summary": "Enforced architectural invariants, automated CI verification gates, and authoritative links to ADR-0001 through ADR-0005.",
-      "bytes": 5512,
+      "bytes": 5546,
       "lines": 63,
-      "tokens_est": 1378,
+      "tokens_est": 1387,
       "code_paths": [
         ".golangci.tier-a.yml",
         "cmd/specgen/docs_graph.go",
@@ -1531,9 +1531,9 @@
       "kind": "architecture",
       "hub": "protocols-and-sdk",
       "summary": "Single-binary go:embed React 18 SPA served at /ui/* with OpenAPI typegen parity, strict CSP, check-budget.mjs size limits, OIDC/CSRF auth, and streaming chat playground.",
-      "bytes": 3629,
-      "lines": 64,
-      "tokens_est": 908,
+      "bytes": 4156,
+      "lines": 65,
+      "tokens_est": 1039,
       "code_paths": [
         "internal/ui/ui.go",
         "web/AGENTS.md",
@@ -1545,7 +1545,8 @@
       "tests": [
         "internal/ui/ui_bench_test.go",
         "internal/ui/ui_test.go",
-        "tests/ui-e2e/operator_ui.spec.mjs"
+        "tests/ui-e2e/operator_ui.spec.mjs",
+        "web/src/a11y/formControls.test.ts"
       ],
       "depends_on": [
         "protocols-http-api-overview",
@@ -1789,9 +1790,9 @@
       "kind": "reference",
       "hub": "routing-and-providers",
       "summary": "Canonical OpenAI reasoning model detection, capability-driven parameter stripping (X-Gateway-Dropped-Params), reasoning delta normalization, and mid-stream SSE continuation.",
-      "bytes": 5611,
+      "bytes": 5829,
       "lines": 76,
-      "tokens_est": 1403,
+      "tokens_est": 1458,
       "code_paths": [
         "internal/adapter/anthropic/adapter.go",
         "internal/adapter/custom_headers.go",
@@ -2364,7 +2365,7 @@
       "trigger": "glob",
       "globs": "**/*_test.go, tests/**, web/src/**/*.test.*",
       "description": "Go and frontend testing discipline: table-driven subtests, race safety, synthetic fixtures, repo conformance parity, and coverage floor.",
-      "bytes": 2272
+      "bytes": 2295
     },
     {
       "path": ".agents/rules/60-documentation.md",
@@ -2415,13 +2416,13 @@
       "name": "goroute-pair-programming",
       "path": ".agents/skills/goroute-pair-programming/SKILL.md",
       "description": "Execute GoRoute's strict Pair Programmer workflow (1 Implementation Writer + 1 Independent Read-Only Reviewer) with structured Handoff Packets, the 10-Point Audit Checklist, and bounded fix rounds. Use when coordinating or executing any multi-file code, migration, contract, UI, or documentation batch. Do not use for single-line read-only lookups or exploratory questions.",
-      "bytes": 2659
+      "bytes": 2680
     },
     {
       "name": "goroute-verification-gate",
       "path": ".agents/skills/goroute-verification-gate/SKILL.md",
       "description": "Run GoRoute's multi-tier verification gates (formatting, static analysis, Tier-A lint, OpenAPI/MCP/graph specgen, secret scan, Web UI bundle parity, race unit/guardrails tests, and optional live Postgres/Redis/Playwright/Docker E2E). Use before handing off a batch, opening a pull request, or claiming a fix is complete. Do not use to run make release-check blindly on a dirty worktree without checking prerequisites first (it requires live PostgreSQL/Redis and runs specgen).",
-      "bytes": 2795
+      "bytes": 3008
     }
   ],
   "go_packages": [

@@ -457,7 +457,7 @@ func runHealthcheck() int {
 		fmt.Fprintf(os.Stderr, "[ai-gateway] healthcheck failed: %v\n", err)
 		return 1
 	}
-	client := &http.Client{Timeout: 3 * time.Second}
+	client := &http.Client{Timeout: 3 * time.Second} // nosemgrep: goroute-ssrf-outbound-http -- loopback 127.0.0.1 /readyz container healthcheck
 	resp, err := client.Do(req)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[ai-gateway] healthcheck failed: %v\n", err)

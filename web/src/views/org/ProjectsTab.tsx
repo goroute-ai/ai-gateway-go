@@ -196,30 +196,30 @@ export const ProjectsTab: React.FC<{ teams: Team[] }> = ({ teams }) => {
       >
         {!!saveMut.error && <ErrorAlert error={saveMut.error} title="Save project failed" />}
         <div className="grid grid-cols-2 gap-3">
-          <input required value={f.name} onChange={(e) => set('name', e.target.value)} placeholder="Project Name *" className={INPUT_CLS} />
-          <select required value={f.teamId} onChange={(e) => set('teamId', e.target.value)} className={INPUT_CLS}>
+          <input id="project-name" name="name" aria-label="Project Name" required value={f.name} onChange={(e) => set('name', e.target.value)} placeholder="Project Name *" className={INPUT_CLS} />
+          <select id="project-team-id" name="teamId" aria-label="Team" required value={f.teamId} onChange={(e) => set('teamId', e.target.value)} className={INPUT_CLS}>
             <option value="">Select Team *</option>
             {teams.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
           </select>
         </div>
-        <input value={f.desc} onChange={(e) => set('desc', e.target.value)} placeholder="Description" className={INPUT_CLS} />
+        <input id="project-desc" name="description" aria-label="Description" value={f.desc} onChange={(e) => set('desc', e.target.value)} placeholder="Description" className={INPUT_CLS} />
         <div className="grid grid-cols-3 gap-2">
-          <input type="number" min="0" step="0.01" value={f.budget} onChange={(e) => set('budget', e.target.value)} placeholder="Max USD" className={INPUT_CLS} />
-          <input type="number" min="0" value={f.rpm} onChange={(e) => set('rpm', e.target.value)} placeholder="RPM" className={INPUT_CLS} />
-          <input type="number" min="0" value={f.tpm} onChange={(e) => set('tpm', e.target.value)} placeholder="TPM" className={INPUT_CLS} />
+          <input id="project-budget" name="budget" aria-label="Max Budget USD" type="number" min="0" step="0.01" value={f.budget} onChange={(e) => set('budget', e.target.value)} placeholder="Max USD" className={INPUT_CLS} />
+          <input id="project-rpm" name="rpm" aria-label="RPM Limit" type="number" min="0" value={f.rpm} onChange={(e) => set('rpm', e.target.value)} placeholder="RPM" className={INPUT_CLS} />
+          <input id="project-tpm" name="tpm" aria-label="TPM Limit" type="number" min="0" value={f.tpm} onChange={(e) => set('tpm', e.target.value)} placeholder="TPM" className={INPUT_CLS} />
         </div>
         <div className="grid grid-cols-2 gap-2">
-          <input value={f.models} onChange={(e) => set('models', e.target.value)} placeholder="Allowed Models (csv)" className={MONO_INPUT_CLS} />
-          <input value={f.deployments} onChange={(e) => set('deployments', e.target.value)} placeholder="Allowed Deployments (csv)" className={MONO_INPUT_CLS} />
+          <input id="project-models" name="allowedModels" aria-label="Allowed Models" value={f.models} onChange={(e) => set('models', e.target.value)} placeholder="Allowed Models (csv)" className={MONO_INPUT_CLS} />
+          <input id="project-deployments" name="allowedDeployments" aria-label="Allowed Deployments" value={f.deployments} onChange={(e) => set('deployments', e.target.value)} placeholder="Allowed Deployments (csv)" className={MONO_INPUT_CLS} />
         </div>
-        <input value={f.tags} onChange={(e) => set('tags', e.target.value)} placeholder="Allowed Routing Tags (e.g. eu-gdpr, tier:*)" className={MONO_INPUT_CLS} />
+        <input id="project-tags" name="allowedTags" aria-label="Allowed Routing Tags" value={f.tags} onChange={(e) => set('tags', e.target.value)} placeholder="Allowed Routing Tags (e.g. eu-gdpr, tier:*)" className={MONO_INPUT_CLS} />
         <Allowlist3StateField label="MCP Servers" state={f.mcp} onChange={(v) => set('mcp', v)} placeholder="github, jira" />
         <Allowlist3StateField label="MCP Tools" state={f.mcpTools} onChange={(v) => set('mcpTools', v)} placeholder="github:get_issue, jira:*" />
         <Allowlist3StateField label="MCP Toolsets" state={f.mcpToolsets} onChange={(v) => set('mcpToolsets', v)} placeholder="gh-ops" />
         <Allowlist3StateField label="A2A Agents" state={f.a2a} onChange={(v) => set('a2a', v)} placeholder="code-reviewer" />
         <div className="flex gap-4 text-xs">
-          <label className="flex items-center gap-1.5"><input type="checkbox" checked={!!f.enforceQuota} onChange={(e) => set('enforceQuota', e.target.checked)} />Enforce Model Quota</label>
-          {editId && <label className="flex items-center gap-1.5"><input type="checkbox" checked={!!f.active} onChange={(e) => set('active', e.target.checked)} />Active</label>}
+          <label htmlFor="project-enforce-quota" className="flex items-center gap-1.5"><input id="project-enforce-quota" name="enforceQuota" type="checkbox" checked={!!f.enforceQuota} onChange={(e) => set('enforceQuota', e.target.checked)} />Enforce Model Quota</label>
+          {editId && <label htmlFor="project-active" className="flex items-center gap-1.5"><input id="project-active" name="active" type="checkbox" checked={!!f.active} onChange={(e) => set('active', e.target.checked)} />Active</label>}
         </div>
       </FormModal>
     </div>

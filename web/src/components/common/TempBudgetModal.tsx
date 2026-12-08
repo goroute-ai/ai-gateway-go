@@ -66,19 +66,19 @@ export const TempBudgetModal: React.FC<{
     >
       {mut.isError && <ErrorAlert error={mut.error} title="Failed to apply temporary budget" />}
       <Field label="Boost Amount (USD, 0 = clear)">
-        <input required type="number" step="0.01" min="0" value={usd} onChange={(e) => setUsd(e.target.value)} className={MONO_INPUT_CLS} />
+        <input id="temp-budget-usd" name="boostAmountUsd" aria-label="Boost Amount (USD, 0 = clear)" required type="number" step="0.01" min="0" value={usd} onChange={(e) => setUsd(e.target.value)} className={MONO_INPUT_CLS} />
       </Field>
       <div className="grid grid-cols-2 gap-3">
         <Field label="Expiry Mode">
-          <select value={mode} onChange={(e) => setMode(e.target.value as 'ttl' | 'date')} className={INPUT_CLS}>
+          <select id="temp-budget-expiry-mode" name="expiryMode" aria-label="Expiry Mode" value={mode} onChange={(e) => setMode(e.target.value as 'ttl' | 'date')} className={INPUT_CLS}>
             <option value="ttl">TTL (seconds)</option>
             <option value="date">Exact timestamp</option>
           </select>
         </Field>
         {mode === 'ttl' ? (
-          <Field label="TTL (seconds)"><input type="number" min="1" value={ttl} onChange={(e) => setTtl(e.target.value)} className={MONO_INPUT_CLS} /></Field>
+          <Field label="TTL (seconds)"><input id="temp-budget-ttl" name="ttlSeconds" aria-label="TTL (seconds)" type="number" min="1" value={ttl} onChange={(e) => setTtl(e.target.value)} className={MONO_INPUT_CLS} /></Field>
         ) : (
-          <Field label="Expires At"><input type="datetime-local" value={expiresAt} onChange={(e) => setExpiresAt(e.target.value)} className={MONO_INPUT_CLS} /></Field>
+          <Field label="Expires At"><input id="temp-budget-expires-at" name="expiresAt" aria-label="Expires At" type="datetime-local" value={expiresAt} onChange={(e) => setExpiresAt(e.target.value)} className={MONO_INPUT_CLS} /></Field>
         )}
       </div>
     </FormModal>

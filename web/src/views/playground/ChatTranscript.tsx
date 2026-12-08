@@ -49,6 +49,8 @@ export const ChatTranscript: React.FC<ChatTranscriptProps> = ({
         {isSystemOpen && (
           <div className="px-4 pb-3">
             <textarea
+              id="playground-system-prompt"
+              name="systemPrompt"
               rows={2}
               aria-label="System instructions"
               value={systemPrompt}

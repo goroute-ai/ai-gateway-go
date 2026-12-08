@@ -96,10 +96,14 @@ export const GuardrailDefinitionModal: React.FC<GuardrailDefinitionModalProps> =
         className="space-y-4"
       >
         {formErr && <ErrorAlert error={formErr} />}
+        <input id="guardrail-def-username" name="username" type="text" autoComplete="username" value={form.name || 'guardrail-webhook'} readOnly tabIndex={-1} aria-hidden="true" className="sr-only" />
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <Field label="Name">
             <input
+              id="guardrail-def-name"
+              name="name"
+              aria-label="Guardrail Name"
               type="text"
               value={form.name}
               onChange={(e) => onChange({ ...form, name: e.target.value })}
@@ -111,6 +115,9 @@ export const GuardrailDefinitionModal: React.FC<GuardrailDefinitionModalProps> =
 
           <Field label="Provider">
             <select
+              id="guardrail-def-provider"
+              name="provider"
+              aria-label="Guardrail Provider"
               value={form.provider}
               onChange={(e) =>
                 onChange({
@@ -134,6 +141,9 @@ export const GuardrailDefinitionModal: React.FC<GuardrailDefinitionModalProps> =
           }
         >
           <input
+            id="guardrail-def-url"
+            name="url"
+            aria-label="Endpoint URL"
             type="url"
             value={form.url}
             onChange={(e) => onChange({ ...form, url: e.target.value })}
@@ -150,6 +160,9 @@ export const GuardrailDefinitionModal: React.FC<GuardrailDefinitionModalProps> =
         {form.provider === 'openai_moderation' && (
           <Field label="Moderation Model">
             <input
+              id="guardrail-def-model"
+              name="model"
+              aria-label="Moderation Model"
               type="text"
               value={form.model}
               onChange={(e) => onChange({ ...form, model: e.target.value })}
@@ -167,6 +180,9 @@ export const GuardrailDefinitionModal: React.FC<GuardrailDefinitionModalProps> =
           }
         >
           <input
+            id="guardrail-def-secret-token"
+            name="secretToken"
+            aria-label="Vault Secret Token or API Key"
             type="password"
             value={form.secretToken}
             onChange={(e) => onChange({ ...form, secretToken: e.target.value })}
@@ -201,6 +217,9 @@ export const GuardrailDefinitionModal: React.FC<GuardrailDefinitionModalProps> =
         <div className="grid grid-cols-2 gap-3">
           <Field label="Timeout (ms)">
             <input
+              id="guardrail-def-timeout-ms"
+              name="timeoutMs"
+              aria-label="Timeout in milliseconds"
               type="number"
               min={100}
               max={30000}
@@ -211,6 +230,9 @@ export const GuardrailDefinitionModal: React.FC<GuardrailDefinitionModalProps> =
           </Field>
           <Field label="Precedence (lower runs first)">
             <input
+              id="guardrail-def-precedence"
+              name="precedence"
+              aria-label="Precedence"
               type="number"
               value={form.precedence}
               onChange={(e) => onChange({ ...form, precedence: Number(e.target.value) })}
@@ -220,8 +242,10 @@ export const GuardrailDefinitionModal: React.FC<GuardrailDefinitionModalProps> =
         </div>
 
         <div className="flex items-center gap-6 text-xs text-brand-body">
-          <label className="inline-flex items-center gap-2 cursor-pointer">
+          <label htmlFor="guardrail-def-enabled" className="inline-flex items-center gap-2 cursor-pointer">
             <input
+              id="guardrail-def-enabled"
+              name="enabled"
               type="checkbox"
               checked={form.enabled}
               onChange={(e) => onChange({ ...form, enabled: e.target.checked })}
@@ -229,8 +253,10 @@ export const GuardrailDefinitionModal: React.FC<GuardrailDefinitionModalProps> =
             />
             <span>Enabled</span>
           </label>
-          <label className="inline-flex items-center gap-2 cursor-pointer">
+          <label htmlFor="guardrail-def-fail-open" className="inline-flex items-center gap-2 cursor-pointer">
             <input
+              id="guardrail-def-fail-open"
+              name="failOpen"
               type="checkbox"
               checked={form.fail_open}
               onChange={(e) => onChange({ ...form, fail_open: e.target.checked })}

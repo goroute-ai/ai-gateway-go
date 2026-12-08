@@ -98,11 +98,11 @@ export const QuotasTab: React.FC = () => {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-sm font-semibold text-brand-title flex items-center gap-2"><Layers className="w-4 h-4 text-accent-primary" />Per-Model &amp; Multi-Dimensional Quotas (ITPM / OTPM / TPD)</h3>
           <div className="flex flex-wrap items-center gap-2">
-            <select value={scopeFilter} onChange={(e) => setScopeFilter(e.target.value)} className="bg-surface-input border border-border-subtle text-brand-body text-xs rounded px-2 py-1 font-mono">
+            <select id="quotas-scope-filter" name="scopeFilter" aria-label="Filter quotas by scope" value={scopeFilter} onChange={(e) => setScopeFilter(e.target.value)} className="bg-surface-input border border-border-subtle text-brand-body text-xs rounded px-2 py-1 font-mono">
               <option value="">All scopes</option>
               {SCOPES.map((s) => <option key={s} value={s}>{s}</option>)}
             </select>
-            <input value={modelFilter} onChange={(e) => setModelFilter(e.target.value)} placeholder="Model..." className="bg-surface-input border border-border-subtle text-brand-body text-xs rounded px-2 py-1 font-mono w-28" />
+            <input id="quotas-model-filter" name="modelFilter" aria-label="Filter quotas by model" value={modelFilter} onChange={(e) => setModelFilter(e.target.value)} placeholder="Model..." className="bg-surface-input border border-border-subtle text-brand-body text-xs rounded px-2 py-1 font-mono w-28" />
             {canWriteOrg && <button onClick={() => openQuota()} className={`${BTN_PRIMARY} flex items-center gap-1`}><Plus className="w-3.5 h-3.5" />Upsert Quota</button>}
           </div>
         </div>
@@ -199,23 +199,23 @@ export const QuotasTab: React.FC = () => {
       >
         {upsertQuotaMut.isError && <ErrorAlert error={upsertQuotaMut.error} title="Save failed" />}
         <div className="grid grid-cols-3 gap-2">
-          <Field label="Scope Type"><select value={qf.scope_type} onChange={(e) => setQ('scope_type', e.target.value)} className={INPUT_CLS}>{SCOPES.map((s) => <option key={s} value={s}>{s}</option>)}</select></Field>
-          <Field label="Scope ID *"><input required value={qf.scope_id || ''} onChange={(e) => setQ('scope_id', e.target.value)} placeholder={activeOrgId} className={MONO_INPUT_CLS} /></Field>
-          <Field label="Model Pattern"><input value={qf.model_pattern || ''} onChange={(e) => setQ('model_pattern', e.target.value)} placeholder="*" className={MONO_INPUT_CLS} /></Field>
+          <Field label="Scope Type"><select id="quota-scope-type" name="scopeType" aria-label="Scope Type" value={qf.scope_type} onChange={(e) => setQ('scope_type', e.target.value)} className={INPUT_CLS}>{SCOPES.map((s) => <option key={s} value={s}>{s}</option>)}</select></Field>
+          <Field label="Scope ID *"><input id="quota-scope-id" name="scopeId" aria-label="Scope ID" required value={qf.scope_id || ''} onChange={(e) => setQ('scope_id', e.target.value)} placeholder={activeOrgId} className={MONO_INPUT_CLS} /></Field>
+          <Field label="Model Pattern"><input id="quota-model-pattern" name="modelPattern" aria-label="Model Pattern" value={qf.model_pattern || ''} onChange={(e) => setQ('model_pattern', e.target.value)} placeholder="*" className={MONO_INPUT_CLS} /></Field>
         </div>
         <div className="grid grid-cols-3 gap-2">
           {[['RPM', 'rpm'], ['TPM', 'tpm'], ['RPD', 'rpd'], ['ITPM', 'itpm'], ['OTPM', 'otpm'], ['TPD', 'tpd']].map(([l, k]) => (
-            <Field key={k} label={l}><input type="number" min="0" value={qf[k] || ''} onChange={(e) => setQ(k, e.target.value)} className={MONO_INPUT_CLS} /></Field>
+            <Field key={k} label={l}><input id={`quota-limit-${k}`} name={k} aria-label={l} type="number" min="0" value={qf[k] || ''} onChange={(e) => setQ(k, e.target.value)} className={MONO_INPUT_CLS} /></Field>
           ))}
         </div>
         <div className="grid grid-cols-5 gap-2">
-          <Field label="Conc"><input type="number" min="0" value={qf.conc || ''} onChange={(e) => setQ('conc', e.target.value)} className={MONO_INPUT_CLS} /></Field>
-          <Field label="Budget ($)"><input type="number" step="0.01" min="0" value={qf.budget || ''} onChange={(e) => setQ('budget', e.target.value)} className={MONO_INPUT_CLS} /></Field>
-          <Field label="Reset"><select value={qf.reset} onChange={(e) => setQ('reset', e.target.value)} className={INPUT_CLS}><option value="daily">daily</option><option value="monthly">monthly</option><option value="never">never</option></select></Field>
-          <Field label="Max Iter"><input type="number" min="0" value={qf.iter || ''} onChange={(e) => setQ('iter', e.target.value)} className={MONO_INPUT_CLS} /></Field>
-          <Field label="TTL (s)"><input type="number" min="0" value={qf.ttl || ''} onChange={(e) => setQ('ttl', e.target.value)} className={MONO_INPUT_CLS} /></Field>
+          <Field label="Conc"><input id="quota-max-conc" name="maxConcurrent" aria-label="Max Concurrent Requests" type="number" min="0" value={qf.conc || ''} onChange={(e) => setQ('conc', e.target.value)} className={MONO_INPUT_CLS} /></Field>
+          <Field label="Budget ($)"><input id="quota-budget-usd" name="budgetUsd" aria-label="Budget USD" type="number" step="0.01" min="0" value={qf.budget || ''} onChange={(e) => setQ('budget', e.target.value)} className={MONO_INPUT_CLS} /></Field>
+          <Field label="Reset"><select id="quota-budget-reset" name="budgetReset" aria-label="Budget Reset Period" value={qf.reset} onChange={(e) => setQ('reset', e.target.value)} className={INPUT_CLS}><option value="daily">daily</option><option value="monthly">monthly</option><option value="never">never</option></select></Field>
+          <Field label="Max Iter"><input id="quota-max-iter" name="maxIterations" aria-label="Max Iterations" type="number" min="0" value={qf.iter || ''} onChange={(e) => setQ('iter', e.target.value)} className={MONO_INPUT_CLS} /></Field>
+          <Field label="TTL (s)"><input id="quota-window-ttl" name="windowTtlSec" aria-label="Window TTL seconds" type="number" min="0" value={qf.ttl || ''} onChange={(e) => setQ('ttl', e.target.value)} className={MONO_INPUT_CLS} /></Field>
         </div>
-        <label className="flex items-center gap-2 text-xs text-brand-body"><input type="checkbox" checked={!!qf.active} onChange={(e) => setQ('active', e.target.checked)} />Active</label>
+        <label htmlFor="quota-is-active" className="flex items-center gap-2 text-xs text-brand-body"><input id="quota-is-active" name="isActive" type="checkbox" checked={!!qf.active} onChange={(e) => setQ('active', e.target.checked)} />Active</label>
       </FormModal>
 
       <FormModal
@@ -234,12 +234,12 @@ export const QuotasTab: React.FC = () => {
       >
         {upsertWindowMut.isError && <ErrorAlert error={upsertWindowMut.error} title="Save failed" />}
         <div className="grid grid-cols-2 gap-3">
-          <Field label="Scope Type"><select value={bf.scope_type} onChange={(e) => setB('scope_type', e.target.value)} className={INPUT_CLS}>{SCOPES.map((s) => <option key={s} value={s}>{s}</option>)}</select></Field>
-          <Field label="Scope ID *"><input required value={bf.scope_id || ''} onChange={(e) => setB('scope_id', e.target.value)} className={MONO_INPUT_CLS} /></Field>
-          <Field label="Window"><select value={bf.window_type} onChange={(e) => setB('window_type', e.target.value)} className={INPUT_CLS}>{WINDOWS.map((w) => <option key={w} value={w}>{w}</option>)}</select></Field>
-          <Field label="Max Budget ($) *"><input required type="number" step="0.01" min="0" value={bf.budget || ''} onChange={(e) => setB('budget', e.target.value)} className={MONO_INPUT_CLS} /></Field>
+          <Field label="Scope Type"><select id="budget-window-scope-type" name="bwScopeType" aria-label="Scope Type" value={bf.scope_type} onChange={(e) => setB('scope_type', e.target.value)} className={INPUT_CLS}>{SCOPES.map((s) => <option key={s} value={s}>{s}</option>)}</select></Field>
+          <Field label="Scope ID *"><input id="budget-window-scope-id" name="bwScopeId" aria-label="Scope ID" required value={bf.scope_id || ''} onChange={(e) => setB('scope_id', e.target.value)} className={MONO_INPUT_CLS} /></Field>
+          <Field label="Window"><select id="budget-window-type" name="bwWindowType" aria-label="Window Type" value={bf.window_type} onChange={(e) => setB('window_type', e.target.value)} className={INPUT_CLS}>{WINDOWS.map((w) => <option key={w} value={w}>{w}</option>)}</select></Field>
+          <Field label="Max Budget ($) *"><input id="budget-window-budget-usd" name="bwBudgetUsd" aria-label="Max Budget USD" required type="number" step="0.01" min="0" value={bf.budget || ''} onChange={(e) => setB('budget', e.target.value)} className={MONO_INPUT_CLS} /></Field>
         </div>
-        <Field label="Reset At"><input type="datetime-local" value={bf.reset_at || ''} onChange={(e) => setB('reset_at', e.target.value)} className={MONO_INPUT_CLS} /></Field>
+        <Field label="Reset At"><input id="budget-window-reset-at" name="bwResetAt" aria-label="Reset At" type="datetime-local" value={bf.reset_at || ''} onChange={(e) => setB('reset_at', e.target.value)} className={MONO_INPUT_CLS} /></Field>
       </FormModal>
 
       <TempBudgetModal target={boostKey} onClose={() => setBoostKey(null)} />

@@ -86,6 +86,9 @@ export const PricingModals: React.FC<PricingModalsProps> = ({
         <div className="grid grid-cols-2 gap-3">
           <Field label="Input USD / 1M">
             <input
+              id="pricing-input-usd"
+              name="inputCostUsd"
+              aria-label="Input USD per 1M tokens"
               type="number"
               step="0.0001"
               required
@@ -96,6 +99,9 @@ export const PricingModals: React.FC<PricingModalsProps> = ({
           </Field>
           <Field label="Output USD / 1M">
             <input
+              id="pricing-output-usd"
+              name="outputCostUsd"
+              aria-label="Output USD per 1M tokens"
               type="number"
               step="0.0001"
               required
@@ -108,6 +114,9 @@ export const PricingModals: React.FC<PricingModalsProps> = ({
         <div className="grid grid-cols-2 gap-3">
           <Field label="Cached Input USD / 1M">
             <input
+              id="pricing-cached-input-usd"
+              name="cachedInputUsd"
+              aria-label="Cached Input USD per 1M tokens"
               type="number"
               step="0.0001"
               value={cachedInputUSD}
@@ -117,6 +126,9 @@ export const PricingModals: React.FC<PricingModalsProps> = ({
           </Field>
           <Field label="Reasoning USD / 1M">
             <input
+              id="pricing-reasoning-usd"
+              name="reasoningCostUsd"
+              aria-label="Reasoning USD per 1M tokens"
               type="number"
               step="0.0001"
               value={reasoningCostUSD}
