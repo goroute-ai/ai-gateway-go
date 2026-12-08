@@ -20,6 +20,7 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/httpx"
 	"github.com/goroute-ai/ai-gateway-go/internal/logger"
 	"github.com/goroute-ai/ai-gateway-go/internal/ratelimit"
+	"github.com/goroute-ai/ai-gateway-go/internal/router"
 )
 
 type realtimeClientEvent struct {
@@ -801,56 +802,80 @@ func (s *GatewayServer) executeRealtimeTurn(
 		releaseTurnQuota(actualInput, actualOutput, turnCost)
 	}
 
-	if s.spendWorker != nil {
-		var provenance string
-		if gm != nil {
-			provenance = gm.PricingProvenanceSource
-		}
-		var latMs, ttftMs int64
-		var retries int
-		var fb bool
-		if meta != nil {
-			latMs = meta.LatencyMs
-			ttftMs = meta.TTFTMs
-			retries = meta.RetryCount
-			fb = meta.FallbackAttempted
-		}
-		if recErr := s.spendWorker.Record(context.WithoutCancel(ctx), s.enrichSpendEvent(ctx, domain.SpendEvent{
-			ID:                      "sp_" + uuid.NewString(),
-			RequestID:               turnReqID,
-			OrgID:                   idCtx.OrgID,
-			TeamID:                  idCtx.TeamID,
-			UserID:                  idCtx.UserID,
-			VirtualKeyID:            idCtx.VirtualKeyID,
-			Endpoint:                "/v1/realtime",
-			Modality:                domain.ModalityRealtime,
-			RequestedModel:          requestedModel,
-			ResolvedModel:           resolvedModel,
-			Provider:                provider,
-			DeploymentID:            depID,
-			PricingVersion:          pricingVer,
-			PricingStatus:           domain.ResolvePricingStatus(gm),
-			PricingProvenanceSource: provenance,
-			Usage:                   resp.Usage,
-			CostMicros:              turnCost,
-			LatencyMs:               latMs,
-			TTFTMs:                  ttftMs,
-			StatusCode:              http.StatusOK,
-			FallbackAttempted:       fb,
-			RetryCount:              retries,
-			CreatedAt:               time.Now().UTC(),
-		})); recErr != nil {
-			logger.Error("Realtime turn spend event persistence failed", "session_id", sessionID, "turn_request_id", turnReqID, "error", recErr.Error())
-			return nil, &domain.GatewayError{
-				StatusCode: http.StatusServiceUnavailable,
-				Type:       domain.ErrorTypeServer,
-				Code:       "spend_persistence_unavailable",
-				Message:    "Failed to persist realtime turn spend accounting",
-			}
-		}
+	if err := s.recordRealtimeTurnSpend(ctx, idCtx, sessionID, turnReqID, requestedModel, resolvedModel, provider, depID, pricingVer, gm, resp, meta, turnCost); err != nil {
+		return nil, err
 	}
 
 	return resp, nil
+}
+
+func (s *GatewayServer) recordRealtimeTurnSpend(
+	ctx context.Context,
+	idCtx *domain.IdentityContext,
+	sessionID string,
+	turnReqID string,
+	requestedModel string,
+	resolvedModel string,
+	provider domain.ProviderType,
+	depID string,
+	pricingVer int,
+	gm *domain.GlobalModel,
+	resp *domain.CanonicalChatResponse,
+	meta *router.ExecutionMeta,
+	turnCost int64,
+) error {
+	if s.spendWorker == nil {
+		return nil
+	}
+	var provenance string
+	if gm != nil {
+		provenance = gm.PricingProvenanceSource
+	}
+	var latMs, ttftMs int64
+	var retries int
+	var fb bool
+	if meta != nil {
+		latMs = meta.LatencyMs
+		ttftMs = meta.TTFTMs
+		retries = meta.RetryCount
+		fb = meta.FallbackAttempted
+	}
+	spendCtx, spendCancel := detachedSpendContext(ctx, s.detachedSpendRecordTimeout())
+	defer spendCancel()
+	if recErr := s.spendWorker.Record(spendCtx, s.enrichSpendEvent(ctx, domain.SpendEvent{
+		ID:                      "sp_" + uuid.NewString(),
+		RequestID:               turnReqID,
+		OrgID:                   idCtx.OrgID,
+		TeamID:                  idCtx.TeamID,
+		UserID:                  idCtx.UserID,
+		VirtualKeyID:            idCtx.VirtualKeyID,
+		Endpoint:                "/v1/realtime",
+		Modality:                domain.ModalityRealtime,
+		RequestedModel:          requestedModel,
+		ResolvedModel:           resolvedModel,
+		Provider:                provider,
+		DeploymentID:            depID,
+		PricingVersion:          pricingVer,
+		PricingStatus:           domain.ResolvePricingStatus(gm),
+		PricingProvenanceSource: provenance,
+		Usage:                   resp.Usage,
+		CostMicros:              turnCost,
+		LatencyMs:               latMs,
+		TTFTMs:                  ttftMs,
+		StatusCode:              http.StatusOK,
+		FallbackAttempted:       fb,
+		RetryCount:              retries,
+		CreatedAt:               time.Now().UTC(),
+	})); recErr != nil {
+		logger.Error("Realtime turn spend event persistence failed", "session_id", sessionID, "turn_request_id", turnReqID, "error", recErr.Error())
+		return &domain.GatewayError{
+			StatusCode: http.StatusServiceUnavailable,
+			Type:       domain.ErrorTypeServer,
+			Code:       "spend_persistence_unavailable",
+			Message:    "Failed to persist realtime turn spend accounting",
+		}
+	}
+	return nil
 }
 
 func clampUniqueRoutingTags(tags []string) []string {

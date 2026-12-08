@@ -107,6 +107,7 @@ type serverRoutingRuntime struct {
 
 type serverFinOpsObs struct {
 	spendWorker           *finops.SpendWorker
+	detachedSpendTimeout  time.Duration
 	softBudgetNotifier    *finops.SoftBudgetNotifier
 	collector             *observability.Collector
 	telemetry             *observability.TelemetryRuntime
@@ -1287,7 +1288,31 @@ func buildCacheRedisFabric(cfg config.CacheConfig, primary *storage.RedisFabric)
 	return dedicated, dedicated, nil
 }
 
+const defaultDetachedSpendRecordTimeout = 5 * time.Second
+
+func detachedSpendContext(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	if timeout <= 0 {
+		timeout = defaultDetachedSpendRecordTimeout
+	}
+	base := context.Background()
+	if ctx != nil {
+		base = context.WithoutCancel(ctx)
+	}
+	return context.WithTimeout(base, timeout)
+}
+
+func (s *GatewayServer) detachedSpendRecordTimeout() time.Duration {
+	if s != nil && s.detachedSpendTimeout > 0 {
+		return s.detachedSpendTimeout
+	}
+	return defaultDetachedSpendRecordTimeout
+}
+
 func buildSemanticCacheEmbedFunc(relMgr *router.ReliabilityManager, spendWorker *finops.SpendWorker) cache.EmbedFunc {
+	return buildSemanticCacheEmbedFuncWithSpendTimeout(relMgr, spendWorker, defaultDetachedSpendRecordTimeout)
+}
+
+func buildSemanticCacheEmbedFuncWithSpendTimeout(relMgr *router.ReliabilityManager, spendWorker *finops.SpendWorker, spendTimeout time.Duration) cache.EmbedFunc {
 	return func(ctx context.Context, orgID, model, input string) ([]float32, error) {
 		if strings.TrimSpace(model) == "" {
 			return nil, fmt.Errorf("semantic cache embedding_model is required")
@@ -1320,7 +1345,9 @@ func buildSemanticCacheEmbedFunc(relMgr *router.ReliabilityManager, spendWorker 
 				}
 			}
 			costMicros := finops.CalculateCostMicros(gm, resp.Usage)
-			if recErr := spendWorker.Record(context.Background(), domain.SpendEvent{
+			spendCtx, spendCancel := detachedSpendContext(ctx, spendTimeout)
+			defer spendCancel()
+			if recErr := spendWorker.Record(spendCtx, domain.SpendEvent{
 				RequestID:               "semcache_" + uuid.NewString(),
 				OrgID:                   orgID,
 				Endpoint:                "_internal/semantic_cache",
