@@ -63,7 +63,7 @@ func TestEndToEndEnterpriseAIGateway(t *testing.T) {
 	cfg.Security.Network.OutboundSSRF.AllowInsecureHTTP = true
 	repo := storage.NewMemoryRepository()
 	redisFabric := storage.NewRedisFabric(redisServer.Addr(), "", 0)
-	defer redisFabric.Client().Close()
+	defer redisFabric.Close()
 	gw, err := server.New(cfg, repo, redisFabric, nil)
 	if err != nil {
 		t.Fatalf("new server: %v", err)

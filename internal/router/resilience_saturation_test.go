@@ -173,7 +173,7 @@ func TestResilience_DeploymentSlotLimiterRedisAndLocal(t *testing.T) {
 	t.Run("redis", func(t *testing.T) {
 		mr := miniredis.RunT(t)
 		rf := storage.NewRedisFabric(mr.Addr(), "", 0)
-		t.Cleanup(func() { _ = rf.Client().Close() })
+		t.Cleanup(func() { _ = rf.Close() })
 		runSub(t, rf)
 	})
 }
@@ -182,7 +182,7 @@ func TestResilience_MaxParallelRequestsStreamHoldAcrossModalities(t *testing.T) 
 	ctx := context.Background()
 	mr := miniredis.RunT(t)
 	rf := storage.NewRedisFabric(mr.Addr(), "", 0)
-	t.Cleanup(func() { _ = rf.Client().Close() })
+	t.Cleanup(func() { _ = rf.Close() })
 
 	cfg := config.RouterConfig{BaseRetryDelay: time.Millisecond, MaxRetryDelay: 5 * time.Millisecond}
 	repo, reg, vault, _, _, rm, org := newRoutingTestEnv(t, rf, cfg)
@@ -444,7 +444,7 @@ func TestResilience_FallbackOnSaturation_Stage6AndPriorityCapacity(t *testing.T)
 	t.Run("saturation_fallbacks_on_priority_capacity_exceeded", func(t *testing.T) {
 		mr := miniredis.RunT(t)
 		rf := storage.NewRedisFabric(mr.Addr(), "", 0)
-		t.Cleanup(func() { _ = rf.Client().Close() })
+		t.Cleanup(func() { _ = rf.Close() })
 
 		cfg := config.RouterConfig{
 			FallbackOnSaturation: true,

@@ -374,6 +374,7 @@ func TestRetryPolicy_FailureRateTrackerRedisAndThreshold(t *testing.T) {
 	ctx := context.Background()
 	mr := miniredis.RunT(t)
 	fabric := storage.NewRedisFabric(mr.Addr(), "", 0)
+	t.Cleanup(func() { _ = fabric.Close() })
 	tracker := newFailureRateTracker(fabric)
 
 	const depID = "dep-rate-1"
@@ -470,7 +471,9 @@ func TestRetryPolicy_FailureRateTrackerLocalFallbackAndConcurrency(t *testing.T)
 
 	// Verify Redis failure transparently falls back to local counters.
 	mr := miniredis.RunT(t)
-	redisTracker := newFailureRateTracker(storage.NewRedisFabric(mr.Addr(), "", 0))
+	downFabric := storage.NewRedisFabric(mr.Addr(), "", 0)
+	t.Cleanup(func() { _ = downFabric.Close() })
+	redisTracker := newFailureRateTracker(downFabric)
 	mr.Close()
 	reqs, fails = redisTracker.record(ctx, "dep-down", true)
 	if reqs != 1 || fails != 1 {

@@ -163,9 +163,14 @@ type serverLifecycle struct {
 	draining        atomic.Bool
 	nowMu           sync.RWMutex
 	nowFunc         domain.Clock
+	shutdownMu      sync.Mutex
+	shutdownDone    bool
 	workersMu       sync.Mutex
 	workersCtx      context.Context
 	workersCancel   context.CancelFunc
+	workersWG       sync.WaitGroup
+	workersStarted  bool
+	workersClosed   bool
 	lifecycleCtx    context.Context
 	lifecycleCancel context.CancelFunc
 }
@@ -2325,13 +2330,30 @@ func (s *GatewayServer) RBAC() *auth.RBACEngine {
 func (s *GatewayServer) StartWorkers(ctx context.Context) {
 	workersCtx, cancelWorkers := context.WithCancel(ctx)
 	s.workersMu.Lock()
+	if s.workersClosed {
+		s.workersMu.Unlock()
+		cancelWorkers()
+		return
+	}
 	if s.workersCancel != nil {
 		s.workersCancel()
 	}
 	s.workersCancel = cancelWorkers
 	s.workersCtx = workersCtx
-	s.workersMu.Unlock()
+	s.workersStarted = true
 	ctx = workersCtx
+	s.workersWG.Go(func() {
+		s.runLedgerRetentionPruner(ctx)
+	})
+	s.workersWG.Go(func() {
+		s.streamAccountingRecoveryLoop(ctx)
+	})
+	if s.semanticPreRouter != nil {
+		s.workersWG.Go(func() {
+			s.warmupSemanticPreRouter(ctx)
+		})
+	}
+	s.workersMu.Unlock()
 	s.authSvc.StartInvalidationListener(ctx)
 	if s.keyRotation != nil {
 		s.keyRotation.Start(ctx)
@@ -2346,8 +2368,6 @@ func (s *GatewayServer) StartWorkers(ctx context.Context) {
 		s.limiter.StartQuotaRecovery(ctx)
 	}
 	s.spendWorker.Start(ctx)
-	s.startLedgerRetentionPruner(ctx)
-	go s.streamAccountingRecoveryLoop(ctx)
 	if s.cfg.Health.IsProbeEnabled() {
 		s.healthMon.Start(ctx)
 	}
@@ -2361,9 +2381,6 @@ func (s *GatewayServer) StartWorkers(ctx context.Context) {
 		if b := s.intelligentRouter.Bandit(); b != nil {
 			b.Start(ctx)
 		}
-	}
-	if s.semanticPreRouter != nil {
-		go s.warmupSemanticPreRouter(ctx)
 	}
 	if s.a2aPublisher != nil {
 		s.a2aPublisher.Start(ctx)
@@ -2422,18 +2439,7 @@ func (s *GatewayServer) warmupSemanticPreRouter(ctx context.Context) {
 	}
 }
 
-// Shutdown cancels background warmup/work, drains bounded workers, and returns
-// any caller-context or worker-shutdown failure.
-func (s *GatewayServer) Shutdown(ctx context.Context) error {
-	if s.lifecycleCancel != nil {
-		s.lifecycleCancel()
-	}
-	s.workersMu.Lock()
-	cancelWorkers := s.workersCancel
-	s.workersMu.Unlock()
-	if cancelWorkers != nil {
-		cancelWorkers()
-	}
+func (s *GatewayServer) stopAuxiliaryWorkers(ctx context.Context) {
 	if s.keyRotation != nil {
 		s.keyRotation.Stop()
 	}
@@ -2461,8 +2467,50 @@ func (s *GatewayServer) Shutdown(ctx context.Context) error {
 	if s.affinityStore != nil {
 		_ = s.affinityStore.Wait(ctx)
 	}
+}
+
+func (s *GatewayServer) waitWorkers(ctx context.Context) error {
+	done := make(chan struct{})
+	go func() {
+		s.workersWG.Wait()
+		close(done)
+	}()
+	if ctx == nil {
+		<-done
+		return nil
+	}
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// Shutdown cancels background warmup/work, drains bounded workers, and returns
+// any caller-context or worker-shutdown failure. Shutdown is idempotent.
+func (s *GatewayServer) Shutdown(ctx context.Context) error {
+	s.shutdownMu.Lock()
+	defer s.shutdownMu.Unlock()
+	if s.shutdownDone {
+		return nil
+	}
+	s.shutdownDone = true
+	if s.lifecycleCancel != nil {
+		s.lifecycleCancel()
+	}
+	s.workersMu.Lock()
+	s.workersClosed = true
+	cancelWorkers := s.workersCancel
+	workersStarted := s.workersStarted
+	s.workersMu.Unlock()
+	if cancelWorkers != nil {
+		cancelWorkers()
+	}
+	s.stopAuxiliaryWorkers(ctx)
 	if s.reliability != nil {
 		_ = s.reliability.WaitHedgeDrains(ctx)
+		s.reliability.Close()
 	}
 	s.healthMon.Stop()
 	s.discovery.Stop()
@@ -2471,7 +2519,13 @@ func (s *GatewayServer) Shutdown(ctx context.Context) error {
 			logger.WarnContext(ctx, "Quota recovery shutdown incomplete", slog.String("error", err.Error()))
 		}
 	}
+	if workersStarted {
+		_ = s.waitWorkers(ctx)
+	}
 	shutdownErr := s.spendWorker.Stop(ctx)
+	if s.softBudgetNotifier != nil {
+		_ = s.softBudgetNotifier.Wait(ctx)
+	}
 	if s.auditSIEMSink != nil {
 		logAuditPersistenceError(ctx, s.auditSIEMSink.Close(ctx))
 	}

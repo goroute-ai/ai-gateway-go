@@ -158,7 +158,7 @@ func TestStreamingOutputRedactionAcrossEndpoints(t *testing.T) {
 
 	repo := storage.NewMemoryRepository()
 	redisFabric := storage.NewRedisFabric(redisServer.Addr(), "", 0)
-	defer redisFabric.Client().Close()
+	defer redisFabric.Close()
 
 	gw, err := New(cfg, repo, redisFabric, nil)
 	if err != nil {

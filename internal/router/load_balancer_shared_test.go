@@ -13,10 +13,12 @@ func TestLoadBalancer_SharedAdaptiveSignalsAcrossInstancesAndExpire(t *testing.T
 	server := miniredis.RunT(t)
 	redisA := storage.NewRedisFabric(server.Addr(), "", 0)
 	redisB := storage.NewRedisFabric(server.Addr(), "", 0)
-	defer redisA.Client().Close()
-	defer redisB.Client().Close()
+	defer redisA.Close()
+	defer redisB.Close()
 	lbA := NewLoadBalancer(redisA)
 	lbB := NewLoadBalancer(redisB)
+	defer lbA.Close()
+	defer lbB.Close()
 	depA := &domain.Deployment{ID: "dep-a", TPMCapacity: 1000}
 	depB := &domain.Deployment{ID: "dep-b", TPMCapacity: 1000}
 	candidates := []*domain.Deployment{depA, depB}
@@ -47,8 +49,9 @@ func TestLoadBalancer_SharedAdaptiveSignalsAcrossInstancesAndExpire(t *testing.T
 func TestLoadBalancer_RedisFailureFallsBackToLocalAndReportsDegraded(t *testing.T) {
 	server := miniredis.RunT(t)
 	redis := storage.NewRedisFabric(server.Addr(), "", 0)
-	defer redis.Client().Close()
+	defer redis.Close()
 	lb := NewLoadBalancer(redis)
+	defer lb.Close()
 	depA := &domain.Deployment{ID: "dep-a"}
 	depB := &domain.Deployment{ID: "dep-b"}
 	candidates := []*domain.Deployment{depA, depB}
@@ -76,8 +79,9 @@ func TestLoadBalancer_RedisFailureFallsBackToLocalAndReportsDegraded(t *testing.
 func TestLoadBalancer_RedisLeastBusyReservation(t *testing.T) {
 	server := miniredis.RunT(t)
 	redis := storage.NewRedisFabric(server.Addr(), "", 0)
-	defer redis.Client().Close()
+	defer redis.Close()
 	lb := NewLoadBalancer(redis)
+	defer lb.Close()
 	depA := &domain.Deployment{ID: "dep-a"}
 	depB := &domain.Deployment{ID: "dep-b"}
 	candidates := []*domain.Deployment{depA, depB}

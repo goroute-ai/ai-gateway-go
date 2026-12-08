@@ -63,9 +63,10 @@ func TestHandlers_ImageEndpoints(t *testing.T) {
 	defer imgSrv.Close()
 
 	redis := storage.NewRedisFabric(miniredis.RunT(t).Addr(), "", 0)
-	t.Cleanup(func() { _ = redis.Client().Close() })
+	t.Cleanup(func() { _ = redis.Close() })
 	gw, err := server.New(cfg, repo, redis, imgSrv.Client())
 	require.NoError(t, err)
+	t.Cleanup(func() { _ = gw.Shutdown(context.Background()) })
 	handler := gw.Handler()
 
 	org := &domain.Organization{ID: "org-images", Name: "Images Org", Slug: "images-org", IsActive: true}

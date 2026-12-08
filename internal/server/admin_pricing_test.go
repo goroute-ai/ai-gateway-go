@@ -51,9 +51,10 @@ func TestAdminPricing_PromotionUnblocksBudgetRestrictedCallers(t *testing.T) {
 	defer upstreamSrv.Close()
 
 	redisFabric := storage.NewRedisFabric(redisServer.Addr(), "", 0)
-	defer redisFabric.Client().Close()
+	defer redisFabric.Close()
 	gw, err := server.New(cfg, repo, redisFabric, upstreamSrv.Client())
 	require.NoError(t, err)
+	defer gw.Shutdown(context.Background())
 
 	router := gw.Handler()
 

@@ -41,7 +41,7 @@ func setupRealtimeBatchQuotaEnv(t *testing.T, upstreamHandler http.HandlerFunc) 
 	ctx := context.Background()
 	mr := miniredis.RunT(t)
 	redisFabric := storage.NewRedisFabric(mr.Addr(), "", 0)
-	t.Cleanup(func() { _ = redisFabric.Client().Close() })
+	t.Cleanup(func() { _ = redisFabric.Close() })
 
 	upstream := httptest.NewServer(upstreamHandler)
 	t.Cleanup(upstream.Close)

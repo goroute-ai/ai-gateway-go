@@ -304,8 +304,8 @@ func TestBanditPreRouter_ZeroRedisHopHotPathAndAsyncPersistence(t *testing.T) {
 	mr := miniredis.RunT(t)
 	redisA := storage.NewRedisFabric(mr.Addr(), "", 0)
 	redisB := storage.NewRedisFabric(mr.Addr(), "", 0)
-	defer redisA.Client().Close()
-	defer redisB.Client().Close()
+	defer redisA.Close()
+	defer redisB.Close()
 
 	hookB := &countingRedisHook{}
 	redisB.Client().AddHook(hookB)
@@ -434,7 +434,7 @@ func TestBanditPreRouter_GracefulDegradationAndDecay(t *testing.T) {
 	// 2. Unreachable Redis degrades gracefully without failing Route or panicking.
 	mr := miniredis.RunT(t)
 	badFabric := storage.NewRedisFabric(mr.Addr(), "", 0)
-	defer badFabric.Client().Close()
+	defer badFabric.Close()
 	mr.Close() // closed before any writes
 
 	degraded := NewBanditPreRouter(cfg, badFabric, WithBanditFlushInterval(10*time.Millisecond))
@@ -473,7 +473,7 @@ func TestBanditPreRouter_GracefulDegradationAndDecay(t *testing.T) {
 func TestBanditPreRouter_ConcurrentRaceSafety(t *testing.T) {
 	mr := miniredis.RunT(t)
 	fabric := storage.NewRedisFabric(mr.Addr(), "", 0)
-	defer fabric.Client().Close()
+	defer fabric.Close()
 
 	cfg := config.Default().Router
 	cfg.Bandit = config.BanditConfig{

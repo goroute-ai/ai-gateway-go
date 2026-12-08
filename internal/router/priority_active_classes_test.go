@@ -16,7 +16,7 @@ import (
 func TestActiveTenantRegistry_PerClassAdmission(t *testing.T) {
 	mr := miniredis.RunT(t)
 	fabric := storage.NewRedisFabric(mr.Addr(), "", 0)
-	t.Cleanup(func() { _ = fabric.Client().Close() })
+	t.Cleanup(func() { _ = fabric.Close() })
 
 	reg := NewActiveTenantRegistry(fabric, 30*time.Second)
 	reg.redisTimeout = 2 * time.Second
@@ -78,7 +78,7 @@ func TestActiveTenantRegistry_PerClassAdmission(t *testing.T) {
 func TestActiveTenantRegistry_ClassCardinalityBound(t *testing.T) {
 	mr := miniredis.RunT(t)
 	fabric := storage.NewRedisFabric(mr.Addr(), "", 0)
-	t.Cleanup(func() { _ = fabric.Client().Close() })
+	t.Cleanup(func() { _ = fabric.Close() })
 
 	reg := NewActiveTenantRegistry(fabric, 30*time.Second)
 	reg.redisTimeout = 2 * time.Second

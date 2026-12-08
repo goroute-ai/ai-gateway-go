@@ -205,7 +205,7 @@ func TestRotateKEK_RewrapsAllEightTablesAndPersistsAuthoritativeState(t *testing
 	cfg.Security.Vault.AllowLegacyAADFallback = new(true)
 	mr := miniredis.RunT(t)
 	rf := storage.NewRedisFabric(mr.Addr(), "", 0)
-	defer rf.Client().Close()
+	defer rf.Close()
 
 	repo := storage.NewMemoryRepository()
 	gw, err := New(cfg, repo, rf, nil)
@@ -290,7 +290,7 @@ func TestRotateKEK_FailsBeforePromoteKEKWhenKEKStatePersistenceFails(t *testing.
 	cfg.Auth.MasterEncryptionKey = oldKey
 	mr := miniredis.RunT(t)
 	rf := storage.NewRedisFabric(mr.Addr(), "", 0)
-	defer rf.Client().Close()
+	defer rf.Close()
 
 	baseRepo := storage.NewMemoryRepository()
 	wrappedRepo := &failingKEKStateRepo{Repository: baseRepo}

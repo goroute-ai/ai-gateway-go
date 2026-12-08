@@ -110,7 +110,9 @@ func TestAdminA2AAgentManagementAndKillSwitch(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer "+adminKey)
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := http.DefaultClient.Do(req)
+	client := ts.Client()
+
+	resp, err := client.Do(req)
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusCreated, resp.StatusCode)
 
@@ -119,6 +121,7 @@ func TestAdminA2AAgentManagementAndKillSwitch(t *testing.T) {
 		Agent  domain.A2AAgent `json:"agent"`
 	}
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&createResp))
+	_ = resp.Body.Close()
 	agentID := createResp.Agent.ID
 	require.NotEmpty(t, agentID)
 	assert.Equal(t, "audit-agent", createResp.Agent.Slug)
@@ -127,7 +130,7 @@ func TestAdminA2AAgentManagementAndKillSwitch(t *testing.T) {
 	req, _ = http.NewRequest(http.MethodGet, ts.URL+"/admin/v1/a2a/agents?org_id=org_default", nil)
 	req.Header.Set("Authorization", "Bearer "+adminKey)
 
-	resp, err = http.DefaultClient.Do(req)
+	resp, err = client.Do(req)
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
 
@@ -135,15 +138,17 @@ func TestAdminA2AAgentManagementAndKillSwitch(t *testing.T) {
 		Agents []*domain.A2AAgent `json:"agents"`
 	}
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&listResp))
+	_ = resp.Body.Close()
 	assert.Len(t, listResp.Agents, 1)
 
 	// 3. Get A2A Agent by ID via GET /admin/v1/a2a/agents/{id}
 	req, _ = http.NewRequest(http.MethodGet, fmt.Sprintf("%s/admin/v1/a2a/agents/%s", ts.URL, agentID), nil)
 	req.Header.Set("Authorization", "Bearer "+adminKey)
 
-	resp, err = http.DefaultClient.Do(req)
+	resp, err = client.Do(req)
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	_ = resp.Body.Close()
 
 	// 4. Send Message to Agent via Data Plane (POST /a2a/v1/agents/{agentSlug})
 	sendReq := &pb.SendMessageRequest{
@@ -162,12 +167,13 @@ func TestAdminA2AAgentManagementAndKillSwitch(t *testing.T) {
 	req.Header.Set("Authorization", clientBearer)
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err = http.DefaultClient.Do(req)
+	resp, err = client.Do(req)
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusOK, resp.StatusCode, "Data plane A2A message must succeed when agent is active")
 
 	var sendResp pb.SendMessageResponse
 	require.NoError(t, a2a.StrictProtoJSONUnmarshaler.Unmarshal(bytesFromReader(t, resp.Body), &sendResp))
+	_ = resp.Body.Close()
 	assert.Contains(t, sendResp.GetMessage().GetParts()[0].GetText(), "Task completed successfully")
 
 	// 5. Activate Emergency Kill-Switch via POST /admin/v1/a2a/agents/{id}/kill-switch
@@ -176,21 +182,23 @@ func TestAdminA2AAgentManagementAndKillSwitch(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer "+adminKey)
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err = http.DefaultClient.Do(req)
+	resp, err = client.Do(req)
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	_ = resp.Body.Close()
 
 	// 6. Immediate enforcement: Data Plane invocation MUST return 503 Service Unavailable (agent_killed)
 	req, _ = http.NewRequest(http.MethodPost, ts.URL+"/a2a/v1/agents/audit-agent", bytes.NewReader(sendBytes))
 	req.Header.Set("Authorization", clientBearer)
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err = http.DefaultClient.Do(req)
+	resp, err = client.Do(req)
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusServiceUnavailable, resp.StatusCode, "Emergency kill-switch must immediately reject callers with 503")
 
 	var errResp map[string]any
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&errResp))
+	_ = resp.Body.Close()
 	errObj := errResp["error"].(map[string]any)
 	assert.Equal(t, "agent_killed", errObj["code"])
 
@@ -200,17 +208,19 @@ func TestAdminA2AAgentManagementAndKillSwitch(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer "+adminKey)
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err = http.DefaultClient.Do(req)
+	resp, err = client.Do(req)
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	_ = resp.Body.Close()
 
 	req, _ = http.NewRequest(http.MethodPost, ts.URL+"/a2a/v1/agents/audit-agent", bytes.NewReader(sendBytes))
 	req.Header.Set("Authorization", clientBearer)
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err = http.DefaultClient.Do(req)
+	resp, err = client.Do(req)
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusOK, resp.StatusCode, "Revived agent must accept data plane requests")
+	_ = resp.Body.Close()
 }
 
 func TestAdminA2APushConfigRegistration(t *testing.T) {
@@ -242,9 +252,10 @@ func TestAdminA2APushConfigRegistration(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer "+adminKey)
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := ts.Client().Do(req)
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusCreated, resp.StatusCode)
+	_ = resp.Body.Close()
 
 	cfgStored, err := repo.GetA2APushNotificationConfig(context.Background(), "task_audit_999")
 	require.NoError(t, err)

@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"net/http"
+	"time"
 
 	"github.com/goroute-ai/ai-gateway-go/internal/audit"
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
@@ -29,11 +30,29 @@ func logAuditPersistenceError(ctx context.Context, err error) {
 	audit.LogPersistenceError(ctx, err)
 }
 
-func (s *GatewayServer) startLedgerRetentionPruner(ctx context.Context) {
+const ledgerRetentionInterval = time.Hour
+
+func (s *GatewayServer) runLedgerRetentionPruner(ctx context.Context) {
 	if s == nil || s.repo == nil || s.cfg == nil {
 		return
 	}
-	audit.StartLedgerRetentionPruner(ctx, s.capabilities().LedgerRetention, s.cfg.FinOps.SpendLogRetentionDays, s.cfg.Audit.RetentionDays)
+	store := s.capabilities().LedgerRetention
+	spendDays := s.cfg.FinOps.SpendLogRetentionDays
+	auditDays := s.cfg.Audit.RetentionDays
+	if store == nil || (spendDays <= 0 && auditDays <= 0) {
+		return
+	}
+	audit.PruneLedgerOnce(ctx, store, spendDays, auditDays, time.Now().UTC())
+	ticker := time.NewTicker(ledgerRetentionInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			audit.PruneLedgerOnce(ctx, store, spendDays, auditDays, time.Now().UTC())
+		}
+	}
 }
 
 func newKeyRotationDelivery(cfg config.AuthConfig, policy *network.Policy) (auth.RotationDelivery, error) {

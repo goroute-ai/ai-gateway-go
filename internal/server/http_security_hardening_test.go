@@ -174,7 +174,7 @@ func TestAdminMCPServerStaticHeadersEncryptedAtRestAndRewrappedOnKEKRotation(t *
 	cfg.Auth.MasterEncryptionKey = oldKey
 	mr := miniredis.RunT(t)
 	rf := storage.NewRedisFabric(mr.Addr(), "", 0)
-	defer rf.Client().Close()
+	defer rf.Close()
 
 	repo := storage.NewMemoryRepository()
 	if err := repo.CreateOrganization(ctx, &domain.Organization{ID: "org_default", Name: "Default", Slug: "default", IsActive: true}); err != nil {
@@ -184,6 +184,7 @@ func TestAdminMCPServerStaticHeadersEncryptedAtRestAndRewrappedOnKEKRotation(t *
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
+	defer func() { _ = gw.Shutdown(context.Background()) }()
 	ts := httptest.NewServer(gw.Handler())
 	defer ts.Close()
 

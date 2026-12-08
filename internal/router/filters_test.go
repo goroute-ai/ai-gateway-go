@@ -683,11 +683,13 @@ func TestDeploymentFilter_CapacitySaturationGate(t *testing.T) {
 		server := miniredis.RunT(t)
 		redisA := storage.NewRedisFabric(server.Addr(), "", 0)
 		redisB := storage.NewRedisFabric(server.Addr(), "", 0)
-		defer redisA.Client().Close()
-		defer redisB.Client().Close()
+		defer redisA.Close()
+		defer redisB.Close()
 
 		lbA := NewLoadBalancer(redisA)
 		lbB := NewLoadBalancer(redisB)
+		defer lbA.Close()
+		defer lbB.Close()
 
 		d1 := makeFilterTestDeployment("dep-redis-1", "us-east", nil, nil)
 		d1.TPMCapacity = 1000

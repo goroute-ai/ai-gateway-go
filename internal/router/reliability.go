@@ -133,6 +133,10 @@ type ReliabilityManager struct {
 	lateHedgeRecorder       func(context.Context, LateHedgeUsageEvent)
 	hedgeDrainGate          hedgeDrainGroup
 	hedgePanics             atomic.Uint64
+	evictionMu              sync.Mutex
+	evictionCancel          context.CancelFunc
+	evictionWG              sync.WaitGroup
+	evictionClosed          bool
 	streamFirstTokenTimeout time.Duration
 	streamTotalTimeout      time.Duration
 	requireStreamDone       bool
@@ -263,6 +267,19 @@ func NewReliabilityManager(
 	return NewReliabilityManagerWithOptions(
 		repo, registry, intelligentRouter, loadBalancer, vault, rbac, redisFabric, cfg, ReliabilityOptions{},
 	)
+}
+
+// Close stops the background map eviction loop and closes the underlying
+// LoadBalancer shared-signal worker. Close is nil-safe, idempotent, and safe
+// for concurrent use.
+func (rm *ReliabilityManager) Close() {
+	if rm == nil {
+		return
+	}
+	rm.stopMapEviction()
+	if rm.loadBalancer != nil {
+		rm.loadBalancer.Close()
+	}
 }
 
 // SetDeploymentSlotTTL configures the ZSET lease expiration TTL in seconds for per-deployment MaxParallelRequests slots.

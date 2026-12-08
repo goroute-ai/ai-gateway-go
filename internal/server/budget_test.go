@@ -232,7 +232,7 @@ func TestUserOnlyBudgetAdmissionAndExhaustion(t *testing.T) {
 	ctx := context.Background()
 	mr := miniredis.RunT(t)
 	redisFabric := storage.NewRedisFabric(mr.Addr(), "", 0)
-	t.Cleanup(func() { _ = redisFabric.Client().Close() })
+	t.Cleanup(func() { _ = redisFabric.Close() })
 
 	repo := storage.NewMemoryRepository()
 	if err := repo.UpsertGlobalModel(ctx, &domain.GlobalModel{
@@ -314,7 +314,7 @@ func TestReservationLeaseRenewerInvokesAndStopsCleanly(t *testing.T) {
 	ctx := context.Background()
 	mr := miniredis.RunT(t)
 	redisFabric := storage.NewRedisFabric(mr.Addr(), "", 0)
-	t.Cleanup(func() { _ = redisFabric.Client().Close() })
+	t.Cleanup(func() { _ = redisFabric.Close() })
 
 	repo := storage.NewMemoryRepository()
 	if err := repo.UpsertGlobalModel(ctx, &domain.GlobalModel{
@@ -440,7 +440,7 @@ func setupBudgetSettlementServer(t *testing.T, adp adapter.ProviderAdapter) (*Ga
 	ctx := context.Background()
 	mr := miniredis.RunT(t)
 	redisFabric := storage.NewRedisFabric(mr.Addr(), "", 0)
-	t.Cleanup(func() { _ = redisFabric.Client().Close() })
+	t.Cleanup(func() { _ = redisFabric.Close() })
 
 	repo := storage.NewMemoryRepository()
 	vault, err := auth.NewVault("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
@@ -494,6 +494,7 @@ func setupBudgetSettlementServer(t *testing.T, adp adapter.ProviderAdapter) (*Ga
 	limiter.SetRedisTimeout(2 * time.Second)
 	collector := observability.NewCollector()
 	rm := router.NewReliabilityManager(repo, reg, router.NewIntelligentRouter(repo, rCfg), router.NewLoadBalancer(redisFabric), vault, rbac, redisFabric, rCfg)
+	t.Cleanup(rm.Close)
 	spendWorker := finops.NewSpendWorker(repo, limiter, config.FinOpsConfig{BatchSize: 50, FlushInterval: 50 * time.Millisecond})
 
 	s := &GatewayServer{
@@ -789,7 +790,7 @@ func TestHybridAdmissionRollbackAndDescriptorLeaseRenewerAndHardCap(t *testing.T
 	ctx := context.Background()
 	mr := miniredis.RunT(t)
 	redisFabric := storage.NewRedisFabric(mr.Addr(), "", 0)
-	defer func() { _ = redisFabric.Client().Close() }()
+	defer func() { _ = redisFabric.Close() }()
 
 	repo := storage.NewMemoryRepository()
 	if err := repo.UpsertGlobalModel(ctx, &domain.GlobalModel{

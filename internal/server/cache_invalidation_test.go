@@ -81,16 +81,17 @@ func TestRoutingCache_RedisPubSubInvalidatesL1AcrossReplicas(t *testing.T) {
 	rfA := storage.NewRedisFabric(mr.Addr(), "", 0)
 	rfB := storage.NewRedisFabric(mr.Addr(), "", 0)
 	t.Cleanup(func() {
-		if rfA.Client() != nil {
-			_ = rfA.Client().Close()
-		}
-		if rfB.Client() != nil {
-			_ = rfB.Client().Close()
-		}
+		_ = rfA.Close()
+		_ = rfB.Close()
 	})
 
 	gwA, err := server.New(newReplicaCfg(), baseRepo, rfA, nil)
 	require.NoError(t, err)
+	t.Cleanup(func() {
+		shutCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = gwA.Shutdown(shutCtx)
+	})
 	gwB, err := server.New(newReplicaCfg(), countingRepo, rfB, nil)
 	require.NoError(t, err)
 

@@ -171,8 +171,12 @@ func TestCircuitFailureAggregationAcrossManagers(t *testing.T) {
 		DefaultCooldown:  5 * time.Second,
 		FailureWindow:    time.Minute,
 	}
-	first := NewReliabilityManager(nil, nil, nil, nil, nil, nil, storage.NewRedisFabric(redisServer.Addr(), "", 0), cfg)
-	second := NewReliabilityManager(nil, nil, nil, nil, nil, nil, storage.NewRedisFabric(redisServer.Addr(), "", 0), cfg)
+	rf1 := storage.NewRedisFabric(redisServer.Addr(), "", 0)
+	rf2 := storage.NewRedisFabric(redisServer.Addr(), "", 0)
+	t.Cleanup(func() { _ = rf1.Close() })
+	t.Cleanup(func() { _ = rf2.Close() })
+	first := NewReliabilityManager(nil, nil, nil, nil, nil, nil, rf1, cfg)
+	second := NewReliabilityManager(nil, nil, nil, nil, nil, nil, rf2, cfg)
 	dep := &domain.Deployment{ID: "shared-agg-dep"}
 
 	first.recordFailure(ctx, dep, 3, 5)
@@ -324,7 +328,7 @@ func TestLatencyVsTTFTSeparation(t *testing.T) {
 	ctx := context.Background()
 	redisServer := miniredis.RunT(t)
 	redisFabric := storage.NewRedisFabric(redisServer.Addr(), "", 0)
-	defer redisFabric.Client().Close()
+	defer redisFabric.Close()
 
 	repo := storage.NewMemoryRepository()
 	vault, _ := auth.NewVault("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
@@ -375,6 +379,7 @@ func TestLatencyVsTTFTSeparation(t *testing.T) {
 
 	lb := NewLoadBalancer(redisFabric)
 	rm := NewReliabilityManager(repo, reg, NewIntelligentRouter(repo, config.RouterConfig{}), lb, vault, rbac, redisFabric, config.RouterConfig{})
+	defer rm.Close()
 	idCtx := &domain.IdentityContext{OrgID: org.ID}
 	req := &domain.CanonicalChatRequest{Model: "lat-group", Messages: []domain.CanonicalMessage{{Role: "user", Content: "hi"}}}
 
