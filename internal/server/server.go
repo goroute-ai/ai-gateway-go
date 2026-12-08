@@ -1295,6 +1295,9 @@ func buildCacheRedisFabric(cfg config.CacheConfig, primary *storage.RedisFabric)
 
 const defaultDetachedSpendRecordTimeout = 5 * time.Second
 
+// detachedSpendContext detaches request cancellation while preserving context
+// values (such as trace spans) and applies a finite timeout so post-response
+// spend persistence completes safely without leaking unbounded background work.
 func detachedSpendContext(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
 	if timeout <= 0 {
 		timeout = defaultDetachedSpendRecordTimeout
@@ -2489,6 +2492,11 @@ func (s *GatewayServer) waitWorkers(ctx context.Context) error {
 
 // Shutdown cancels background warmup/work, drains bounded workers, and returns
 // any caller-context or worker-shutdown failure. Shutdown is idempotent.
+//
+// Drain ordering guarantees upstream producers finish before downstream sinks
+// and clients close: WaitHedgeDrains -> reliability.Close -> waitWorkers ->
+// spendWorker.Stop -> softBudgetNotifier.Wait -> auditSIEMSink.Close ->
+// telemetry.Shutdown -> ownedCacheRedis.Close.
 func (s *GatewayServer) Shutdown(ctx context.Context) error {
 	s.shutdownMu.Lock()
 	defer s.shutdownMu.Unlock()

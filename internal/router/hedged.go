@@ -71,6 +71,8 @@ func recordHedgePanic(onPanic func(), phase string, dep *domain.Deployment, rec 
 	)
 }
 
+// invokeLateLoserSafely isolates panics per drained loser item so one failing
+// callback is scrubbed and counted without aborting the remaining drain loop.
 func invokeLateLoserSafely[T any](phase string, dep *domain.Deployment, fn func(T), attempt T, onPanic func()) {
 	defer func() {
 		if rec := recover(); rec != nil {
@@ -297,6 +299,9 @@ type chatRaceState struct {
 	completed      int
 }
 
+// launch starts a single hedged chat racer. The deferred send guarantees every
+// launched worker delivers exactly one result to s.results even when invoke
+// panics, preventing stepRace and background late-drain goroutines from deadlocking.
 func (s *chatRaceState) launch(idx int) {
 	dep := s.racers[idx]
 	s.launched++
@@ -752,6 +757,9 @@ type streamRaceState struct {
 	completed      int
 }
 
+// launch starts a single hedged stream racer. The deferred send guarantees every
+// launched worker delivers exactly one result to s.results even when invoke
+// panics, preventing stepRace and background late-drain goroutines from deadlocking.
 func (s *streamRaceState) launch(idx int) {
 	dep := s.racers[idx]
 	emit, setDropped := s.coord.makeRacerHooks(idx, dep)

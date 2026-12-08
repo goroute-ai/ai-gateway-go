@@ -748,6 +748,10 @@ func (lb *LoadBalancer) writeSharedSignalEnd(depID string, now time.Time, latMet
 	}
 }
 
+// enqueueSharedSignal queues an asynchronous Redis routing signal update.
+// signalQueue is intentionally never closed; Close terminates the worker by
+// closing signalStop under signalMu so concurrent senders that observed
+// signalClosed == false cannot panic with a send on a closed channel.
 func (lb *LoadBalancer) enqueueSharedSignal(update sharedSignalUpdate) {
 	if lb == nil || lb.redis == nil || lb.redis.Client() == nil || update.depID == "" {
 		return

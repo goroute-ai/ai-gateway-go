@@ -16,7 +16,9 @@ Load [references/safety-and-concurrency.md](./references/safety-and-concurrency.
 1. Flatten nested conditionals with early returns; remove redundant `else` after `return`/`break`/`continue`; keep functions inside `.golangci.yml` complexity bounds.
 2. Check for typed-nil interfaces, unsafe type assertions, slice `append` aliasing, and nil-map writes (preserving tri-state `nil` vs `[]` allowlists on auth/RBAC structs).
 3. Verify integer micro-dollar arithmetic (zero `float64`), checked narrowing casts, and zero `defer` inside loops.
-4. Confirm every goroutine has explicit cancellation/join (`ctx.Done()`, `sync.WaitGroup`, `errgroup`), locks never wrap I/O or callbacks, and HTTP bodies + SQL rows are closed (`rows.Err()` checked).
+4. Confirm every goroutine has explicit cancellation/join (`ctx.Done()`, `sync.WaitGroup`, `errgroup`), locks never wrap I/O or callbacks (including `ReliabilityManager.now()` under `rm.mu`), and HTTP bodies + SQL rows are closed (`rows.Err()` checked).
+5. Verify panic isolation (`recover()` + `redaction.ScrubString`) in detached/worker/streaming goroutines with non-blocking error-channel sends (`select { case ch <- ...: default: }`) or guaranteed single-send defers so cleanup never deadlocks, and bound every `context.WithoutCancel(ctx)` with `context.WithTimeout` + `defer cancel()`.
+6. Enforce zero-suppression `goleak.VerifyTestMain` discipline in `internal/router` and `internal/server`: clean up with `Close()` / `Shutdown()` and `rf.Close()` (never `rf.Client().Close()`).
 
 ## Step 2: Modernize Idioms & Harden Tests
 

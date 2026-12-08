@@ -2341,21 +2341,21 @@
       "trigger": "glob",
       "globs": "**/*.go, go.mod",
       "description": "Go 1.26 architecture, inward layer boundaries, SDK isolation, router hot-path limits, and code quality standards.",
-      "bytes": 2712
+      "bytes": 2939
     },
     {
       "path": ".agents/rules/20-security-and-auth.md",
       "trigger": "glob",
       "globs": "internal/auth/**, internal/security/**, internal/server/**, internal/guardrails/**, internal/redaction/**, internal/config/**",
       "description": "OIDC-only federation, tri-state allowlists, SSRF/media isolation, Vault AAD/KEK, HTTP headers, redaction, and guardrails.",
-      "bytes": 2900
+      "bytes": 2980
     },
     {
       "path": ".agents/rules/30-contracts-and-storage.md",
       "trigger": "glob",
       "globs": "docs/openapi/**, docs/specs/**, migrations/**, internal/storage/**, internal/ratelimit/**",
       "description": "OpenAPI 3.1 parity, 5-release MCP codegen, 0001_initial_schema baseline, Memory/Postgres parity, Redis Cluster Lua slots, and TLS.",
-      "bytes": 2778
+      "bytes": 2976
     },
     {
       "path": ".agents/rules/40-operator-web-ui.md",
@@ -2369,7 +2369,7 @@
       "trigger": "glob",
       "globs": "**/*_test.go, tests/**, web/src/**/*.test.*",
       "description": "Go and frontend testing discipline: table-driven subtests, race safety, synthetic fixtures, repo conformance parity, and coverage floor.",
-      "bytes": 2295
+      "bytes": 2651
     },
     {
       "path": ".agents/rules/60-documentation.md",
@@ -2390,13 +2390,13 @@
       "name": "goroute-db-migration",
       "path": ".agents/skills/goroute-db-migration/SKILL.md",
       "description": "Author paired PostgreSQL forward/down SQL migrations, maintain memory and Postgres repository parity, and update Redis Cluster Lua quota scripts safely. Use when adding tables or columns, altering internal/storage/ repositories, or changing internal/ratelimit/scripts/*.lua. Do not use for HTTP-only or frontend-only tasks.",
-      "bytes": 2355
+      "bytes": 3028
     },
     {
       "name": "goroute-go-review",
       "path": ".agents/skills/goroute-go-review/SKILL.md",
       "description": "Run deep Go 1.26 code review, refactoring, safety and concurrency auditing, godoc polishing, and runnable Example* verification across GoRoute AI Gateway. Use when refactoring Go packages, auditing concurrency/nil/slice safety, fixing golangci-lint findings, or documenting pkg/gateway and internal packages. Do not use for frontend-only or SQL-only edits.",
-      "bytes": 3265
+      "bytes": 3849
     },
     {
       "name": "goroute-navigate",
@@ -2426,7 +2426,7 @@
       "name": "goroute-verification-gate",
       "path": ".agents/skills/goroute-verification-gate/SKILL.md",
       "description": "Run GoRoute's multi-tier verification gates (formatting, static analysis, Tier-A lint, OpenAPI/MCP/graph specgen, secret scan, Web UI bundle parity, race unit/guardrails tests, and optional live Postgres/Redis/Playwright/Docker E2E). Use before handing off a batch, opening a pull request, or claiming a fix is complete. Do not use to run make release-check blindly on a dirty worktree without checking prerequisites first (it requires live PostgreSQL/Redis and runs specgen).",
-      "bytes": 3008
+      "bytes": 3364
     }
   ],
   "go_packages": [

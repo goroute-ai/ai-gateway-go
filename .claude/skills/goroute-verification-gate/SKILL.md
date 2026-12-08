@@ -25,7 +25,7 @@ What `verify_tier0.sh` enforces:
 4. `go run ./cmd/catalog-sync -check` (235-model embedded catalog)
 5. `make ui-check-dist` (plus `cd web && npm run typecheck && npm test` when `web/node_modules` is present)
 6. `CGO_ENABLED=0` builds of `./cmd/gateway` and `./cmd/goroute`
-7. `go test -race -count=1 ./internal/... ./pkg/... ./cmd/... ./tests/guardrails/...`
+7. `go test -race -count=1 ./internal/... ./pkg/... ./cmd/... ./tests/guardrails/...` *(enforces zero-suppression `goleak.VerifyTestMain(m)` in `internal/router` and `internal/server`)*
 8. `make release-gate-test` (CI workflow, Docker, Compose, and Helm security checks)
 9. `make lint-tier-a` (when `golangci-lint` is installed) and `make security-scan` (`gitleaks`, when installed)
 
@@ -41,7 +41,7 @@ make test-security    # govulncheck (if installed) + TestSecurity
 
 ## Tier 1 Live Stack (PostgreSQL 16 + Redis 8 via Docker)
 
-Run when modifying `migrations/`, `internal/storage/`, `internal/ratelimit/`, `internal/finops/`, `internal/auth/`, or `internal/router/` (auto-provisions Docker deps via `scripts/with-live-deps.sh`; see `docs/nodes/operations/testing-tiers.md`):
+Run when modifying `migrations/`, `internal/storage/`, `internal/ratelimit/`, `internal/finops/`, `internal/auth/`, or `internal/router/` (auto-provisions Docker deps via `scripts/with-live-deps.sh`; `make test-postgres` includes live `TestPostgres_AdoptBaseline_*` baseline cutover parity; see `docs/nodes/operations/testing-tiers.md`):
 
 ```bash
 make test-postgres
@@ -64,5 +64,6 @@ Run for OIDC federation, caching, OTLP observability, TLS/SSRF guards, or releas
 make test-prod-docker
 make test-cache-prod-docker
 make test-obs-prod-docker
-make test-verify
+make test-verify                                 # or make test-verify-{live,chaos,load,dr,slo,k8s,ollama}
+VERIFY_K6_SCENARIOS=soak make test-verify-load   # sustained soak scenario
 ```
