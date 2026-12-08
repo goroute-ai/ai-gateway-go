@@ -3,6 +3,8 @@ package router
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -12,6 +14,8 @@ import (
 
 	"github.com/goroute-ai/ai-gateway-go/internal/adapter"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
+	"github.com/goroute-ai/ai-gateway-go/internal/logger"
+	"github.com/goroute-ai/ai-gateway-go/internal/redaction"
 )
 
 const (
@@ -20,12 +24,61 @@ const (
 )
 
 var (
-	errHedgedNoCandidates   = errors.New("hedged race: no candidate deployments")
-	errHedgedNilInvoke      = errors.New("hedged race: invoke callback is nil")
-	errHedgedNilResponse    = errors.New("hedged race: empty response")
-	errHedgedNoStreamChunks = errors.New("hedged stream race: no valid stream chunks emitted")
-	errHedgedAllFailed      = errors.New("hedged race: all candidates failed")
+	errHedgedNoCandidates    = errors.New("hedged race: no candidate deployments")
+	errHedgedNilInvoke       = errors.New("hedged race: invoke callback is nil")
+	errHedgedNilResponse     = errors.New("hedged race: empty response")
+	errHedgedNoStreamChunks  = errors.New("hedged stream race: no valid stream chunks emitted")
+	errHedgedAllFailed       = errors.New("hedged race: all candidates failed")
+	errHedgedAttemptPanicked = errors.New("hedged race: routing attempt panicked")
 )
+
+type hedgedPanicError struct {
+	gw *domain.GatewayError
+}
+
+func (e hedgedPanicError) Error() string {
+	return e.gw.Error()
+}
+
+func (e hedgedPanicError) Unwrap() []error {
+	return []error{e.gw, errHedgedAttemptPanicked}
+}
+
+func newHedgedPanicError() error {
+	return hedgedPanicError{
+		gw: &domain.GatewayError{
+			StatusCode: http.StatusInternalServerError,
+			Type:       domain.ErrorTypeServer,
+			Code:       "internal_error",
+			Message:    "internal routing attempt error",
+		},
+	}
+}
+
+func recordHedgePanic(onPanic func(), phase string, dep *domain.Deployment, rec any) {
+	if onPanic != nil {
+		onPanic()
+	}
+	depID := ""
+	if dep != nil {
+		depID = dep.ID
+	}
+	logger.Error("Recovered panic in hedged routing worker",
+		slog.String("component", "router"),
+		slog.String("phase", phase),
+		slog.String("deployment_id", depID),
+		slog.String("panic", redaction.ScrubString(fmt.Sprint(rec))),
+	)
+}
+
+func invokeLateLoserSafely[T any](phase string, dep *domain.Deployment, fn func(T), attempt T, onPanic func()) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			recordHedgePanic(onPanic, phase, dep, rec)
+		}
+	}()
+	fn(attempt)
+}
 
 // hedgeDrainGroup serializes WaitGroup Add calls against shutdown Wait so an
 // in-flight hedged request can never panic with "WaitGroup is reused before
@@ -223,7 +276,7 @@ func RaceChatAttempts(
 			Err:        callErr,
 			Canceled:   errors.Is(callErr, context.Canceled) || raceCtx.Err() != nil,
 		}
-	}, nil, nil)
+	}, nil, nil, nil)
 	return summary.winner, summary.resp, summary.err
 }
 
@@ -235,6 +288,7 @@ type chatRaceState struct {
 	invoke         func(ctx context.Context, dep *domain.Deployment) ChatAttemptResult
 	onLateLoser    func(ChatAttemptResult)
 	drainWG        *hedgeDrainGroup
+	onPanic        func()
 	results        chan chatRaceResult
 	errs           []error
 	fallbackErrors []string
@@ -247,8 +301,22 @@ func (s *chatRaceState) launch(idx int) {
 	dep := s.racers[idx]
 	s.launched++
 	go func() {
+		var res chatRaceResult
+		defer func() {
+			if rec := recover(); rec != nil {
+				recordHedgePanic(s.onPanic, "chat", dep, rec)
+				res = chatRaceResult{
+					idx: idx,
+					attempt: ChatAttemptResult{
+						Deployment: dep,
+						Err:        newHedgedPanicError(),
+					},
+				}
+			}
+			s.results <- res
+		}()
 		att := normalizeChatAttempt(dep, s.invoke(s.raceCtx, dep))
-		s.results <- chatRaceResult{idx: idx, attempt: att}
+		res = chatRaceResult{idx: idx, attempt: att}
 	}()
 }
 
@@ -268,7 +336,7 @@ func (s *chatRaceState) finishWithWinner(win chatRaceResult) chatRaceSummary {
 			s.completed++
 			s.recordLoss(extra)
 		default:
-			spawnLateChatDrain(s.results, s.launched-s.completed, s.onLateLoser, s.drainWG)
+			spawnLateChatDrain(s.results, s.launched-s.completed, s.onLateLoser, s.drainWG, s.onPanic)
 			return chatRaceSummary{
 				winner:         win.attempt.Deployment,
 				resp:           win.attempt.Response,
@@ -285,7 +353,7 @@ func (s *chatRaceState) finishCanceled() chatRaceSummary {
 	if win, ok := drainWinningChatResult(s.results, &s.completed, s.recordLoss); ok {
 		return s.finishWithWinner(win)
 	}
-	spawnLateChatDrain(s.results, s.launched-s.completed, s.onLateLoser, s.drainWG)
+	spawnLateChatDrain(s.results, s.launched-s.completed, s.onLateLoser, s.drainWG, s.onPanic)
 	err := selectMostInformativeError(s.errs)
 	if err == nil {
 		err = s.ctx.Err()
@@ -379,6 +447,7 @@ func raceChatAttemptsDetailed(
 	invoke func(ctx context.Context, dep *domain.Deployment) ChatAttemptResult,
 	onLateLoser func(ChatAttemptResult),
 	drainWG *hedgeDrainGroup,
+	onPanic func(),
 ) chatRaceSummary {
 	if ctx == nil {
 		ctx = context.Background()
@@ -405,6 +474,7 @@ func raceChatAttemptsDetailed(
 		invoke:      invoke,
 		onLateLoser: onLateLoser,
 		drainWG:     drainWG,
+		onPanic:     onPanic,
 		results:     make(chan chatRaceResult, k),
 		errs:        make([]error, k),
 	}
@@ -448,7 +518,13 @@ func normalizeChatAttempt(dep *domain.Deployment, att ChatAttemptResult) ChatAtt
 	return att
 }
 
-func spawnLateChatDrain(results <-chan chatRaceResult, remaining int, onLateLoser func(ChatAttemptResult), drainWG *hedgeDrainGroup) {
+func spawnLateChatDrain(
+	results <-chan chatRaceResult,
+	remaining int,
+	onLateLoser func(ChatAttemptResult),
+	drainWG *hedgeDrainGroup,
+	onPanic func(),
+) {
 	if remaining <= 0 || onLateLoser == nil {
 		return
 	}
@@ -462,7 +538,7 @@ func spawnLateChatDrain(results <-chan chatRaceResult, remaining int, onLateLose
 		}
 		for range remaining {
 			res := <-results
-			onLateLoser(res.attempt)
+			invokeLateLoserSafely("chat_late_drain", res.attempt.Deployment, onLateLoser, res.attempt, onPanic)
 		}
 	}()
 }
@@ -509,6 +585,7 @@ func RaceStreamAttempts(
 		},
 		onChunk,
 		wrappedOnSelected,
+		nil,
 		nil,
 		nil,
 	)
@@ -666,6 +743,7 @@ type streamRaceState struct {
 	invoke         func(ctx context.Context, dep *domain.Deployment, emit adapter.StreamChunkHandler, setDropped func([]string)) StreamAttemptResult
 	onLateLoser    func(StreamAttemptResult)
 	drainWG        *hedgeDrainGroup
+	onPanic        func()
 	results        chan streamRaceResult
 	errs           []error
 	fallbackErrors []string
@@ -679,11 +757,25 @@ func (s *streamRaceState) launch(idx int) {
 	emit, setDropped := s.coord.makeRacerHooks(idx, dep)
 	s.launched++
 	go func() {
+		var res streamRaceResult
+		defer func() {
+			if rec := recover(); rec != nil {
+				recordHedgePanic(s.onPanic, "stream", dep, rec)
+				res = streamRaceResult{
+					idx: idx,
+					attempt: StreamAttemptResult{
+						Deployment: dep,
+						Err:        newHedgedPanicError(),
+					},
+				}
+			}
+			s.results <- res
+		}()
 		att := s.invoke(s.coord.racerCtxs[idx], dep, emit, setDropped)
 		if att.Deployment == nil {
 			att.Deployment = dep
 		}
-		s.results <- streamRaceResult{idx: idx, attempt: att}
+		res = streamRaceResult{idx: idx, attempt: att}
 	}()
 }
 
@@ -709,7 +801,7 @@ func (s *streamRaceState) finishWithWinner(win streamRaceResult) streamRaceSumma
 			s.completed++
 			s.recordLoss(extra)
 		default:
-			spawnLateStreamDrain(s.results, s.launched-s.completed, s.onLateLoser, s.drainWG)
+			spawnLateStreamDrain(s.results, s.launched-s.completed, s.onLateLoser, s.drainWG, s.onPanic)
 			return streamRaceSummary{
 				winner:         s.racers[win.idx],
 				usage:          win.attempt.Usage,
@@ -735,7 +827,7 @@ func (s *streamRaceState) finishOnCtxDone() streamRaceSummary {
 			}
 			s.recordLoss(res)
 		default:
-			spawnLateStreamDrain(s.results, s.launched-s.completed, s.onLateLoser, s.drainWG)
+			spawnLateStreamDrain(s.results, s.launched-s.completed, s.onLateLoser, s.drainWG, s.onPanic)
 			if w := int(s.coord.winnerIdx.Load()); w >= 0 {
 				return streamRaceSummary{
 					winner:         s.racers[w],
@@ -825,6 +917,7 @@ func raceStreamAttemptsDetailed(
 	onSelected func(*domain.Deployment, []string),
 	onLateLoser func(StreamAttemptResult),
 	drainWG *hedgeDrainGroup,
+	onPanic func(),
 ) streamRaceSummary {
 	if ctx == nil {
 		ctx = context.Background()
@@ -849,6 +942,7 @@ func raceStreamAttemptsDetailed(
 		invoke:      invoke,
 		onLateLoser: onLateLoser,
 		drainWG:     drainWG,
+		onPanic:     onPanic,
 		results:     make(chan streamRaceResult, k),
 		errs:        make([]error, k),
 	}
@@ -945,7 +1039,13 @@ func waitStreamStagger(
 	}
 }
 
-func spawnLateStreamDrain(results <-chan streamRaceResult, remaining int, onLateLoser func(StreamAttemptResult), drainWG *hedgeDrainGroup) {
+func spawnLateStreamDrain(
+	results <-chan streamRaceResult,
+	remaining int,
+	onLateLoser func(StreamAttemptResult),
+	drainWG *hedgeDrainGroup,
+	onPanic func(),
+) {
 	if remaining <= 0 || onLateLoser == nil {
 		return
 	}
@@ -959,7 +1059,7 @@ func spawnLateStreamDrain(results <-chan streamRaceResult, remaining int, onLate
 		}
 		for range remaining {
 			res := <-results
-			onLateLoser(res.attempt)
+			invokeLateLoserSafely("stream_late_drain", res.attempt.Deployment, onLateLoser, res.attempt, onPanic)
 		}
 	}()
 }

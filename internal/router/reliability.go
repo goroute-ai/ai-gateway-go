@@ -132,6 +132,7 @@ type ReliabilityManager struct {
 	filterPipeline          atomic.Pointer[FilterPipeline]
 	lateHedgeRecorder       func(context.Context, LateHedgeUsageEvent)
 	hedgeDrainGate          hedgeDrainGroup
+	hedgePanics             atomic.Uint64
 	streamFirstTokenTimeout time.Duration
 	streamTotalTimeout      time.Duration
 	requireStreamDone       bool
@@ -1234,6 +1235,21 @@ func (rm *ReliabilityManager) WaitHedgeDrains(ctx context.Context) error {
 		return nil
 	}
 	return rm.hedgeDrainGate.closeAndWait(ctx)
+}
+
+func (rm *ReliabilityManager) recordHedgePanic() {
+	if rm != nil {
+		rm.hedgePanics.Add(1)
+	}
+}
+
+// HedgePanicCount returns the number of panics recovered in hedged routing workers
+// and background late-loser drain callbacks.
+func (rm *ReliabilityManager) HedgePanicCount() uint64 {
+	if rm == nil {
+		return 0
+	}
+	return rm.hedgePanics.Load()
 }
 
 func (rm *ReliabilityManager) classifyErr(err error) FailureCategory {

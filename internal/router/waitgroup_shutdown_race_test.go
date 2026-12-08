@@ -25,10 +25,10 @@ func TestHedgeDrainGateConcurrentAddWait(t *testing.T) {
 			defer spawners.Done()
 			spawnLateChatDrain(chatResults, 1, func(ChatAttemptResult) {
 				late.Add(1)
-			}, gate)
+			}, gate, nil)
 			spawnLateStreamDrain(streamResults, 1, func(StreamAttemptResult) {
 				late.Add(1)
-			}, gate)
+			}, gate, nil)
 		}()
 	}
 

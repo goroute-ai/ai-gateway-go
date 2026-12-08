@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -12,8 +14,10 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/adapter"
 	"github.com/goroute-ai/ai-gateway-go/internal/adapter/sse"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
+	"github.com/goroute-ai/ai-gateway-go/internal/logger"
 	"github.com/goroute-ai/ai-gateway-go/internal/observability"
 	"github.com/goroute-ai/ai-gateway-go/internal/openapi/providers"
+	"github.com/goroute-ai/ai-gateway-go/internal/redaction"
 	"github.com/goroute-ai/ai-gateway-go/internal/security/network"
 )
 
@@ -809,7 +813,6 @@ func (a *Adapter) StreamTextCompletion(ctx context.Context, dep *domain.Deployme
 	if err := applyOptionalAuthAndHeaders(httpReq, cred); err != nil {
 		return nil, err
 	}
-	//nolint:bodyclose // closed on error path below or by streaming goroutine
 	resp, err := a.client.Do(httpReq)
 	if err != nil {
 		return nil, &domain.GatewayError{
@@ -831,67 +834,89 @@ func (a *Adapter) StreamTextCompletion(ctx context.Context, dep *domain.Deployme
 	}
 
 	ch := make(chan domain.CanonicalStreamChunk, 16)
-	go func() {
-		defer func() { _ = resp.Body.Close() }()
-		defer close(ch)
-		var sawDone, sawFinish bool
-		readErr := sse.ReadEvents(resp.Body, func(ev sse.Event) error {
-			if ev.Data == "" {
-				return nil
-			}
-			if ev.Data == "[DONE]" {
-				sawDone = true
-				return nil
-			}
-			var raw providers.OllamaCompletionStreamChunk
-			if err := json.Unmarshal([]byte(ev.Data), &raw); err != nil {
-				//nolint:nilerr // skip malformed SSE data frame without aborting the stream
-				return nil
-			}
-			choices := make([]domain.CanonicalStreamChoice, 0, len(raw.Choices))
-			for _, c := range raw.Choices {
-				if c.FinishReason != nil && *c.FinishReason != "" {
-					sawFinish = true
-				}
-				choices = append(choices, domain.CanonicalStreamChoice{
-					Index: c.Index,
-					Delta: domain.CanonicalStreamDelta{
-						Content: c.Text,
-					},
-					FinishReason: c.FinishReason,
-				})
-			}
-			obj := raw.Object
-			if obj == "" {
-				obj = "text_completion"
-			}
-			chunk := domain.CanonicalStreamChunk{
-				ID:                raw.Id,
-				Object:            obj,
-				Created:           raw.Created,
-				Model:             raw.Model,
-				SystemFingerprint: derefStr(raw.SystemFingerprint),
-				Choices:           choices,
-			}
-			if raw.Usage != nil {
-				u := extractTokenUsage(*raw.Usage)
-				chunk.Usage = &u
-			}
+	go pumpTextCompletionStream(ctx, resp.Body, ch)
+
+	return ch, nil
+}
+
+func pumpTextCompletionStream(ctx context.Context, body io.ReadCloser, ch chan<- domain.CanonicalStreamChunk) {
+	defer close(ch)
+	defer func() { _ = body.Close() }()
+	defer func() {
+		if rec := recover(); rec != nil {
+			logger.Error("Recovered panic in Ollama text completion stream",
+				slog.String("provider", string(domain.ProviderOllama)),
+				slog.String("panic", redaction.ScrubString(fmt.Sprint(rec))),
+			)
 			select {
-			case ch <- chunk:
-				return nil
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-		})
-		if readErr != nil || adapter.IsIncompleteStreamEOF(ctx, sawDone, sawFinish) {
-			if ctx.Err() == nil {
-				ch <- adapter.TerminalStreamChunk(domain.ProviderOllama, readErr)
+			case ch <- domain.CanonicalStreamChunk{
+				Err: &domain.GatewayError{
+					StatusCode: http.StatusInternalServerError,
+					Type:       domain.ErrorTypeServer,
+					Code:       "internal_error",
+					Message:    "internal text completion stream error",
+					Provider:   domain.ProviderOllama,
+				},
+			}:
+			default:
 			}
 		}
 	}()
-
-	return ch, nil
+	var sawDone, sawFinish bool
+	readErr := sse.ReadEvents(body, func(ev sse.Event) error {
+		if ev.Data == "" {
+			return nil
+		}
+		if ev.Data == "[DONE]" {
+			sawDone = true
+			return nil
+		}
+		var raw providers.OllamaCompletionStreamChunk
+		if err := json.Unmarshal([]byte(ev.Data), &raw); err != nil {
+			//nolint:nilerr // skip malformed SSE data frame without aborting the stream
+			return nil
+		}
+		choices := make([]domain.CanonicalStreamChoice, 0, len(raw.Choices))
+		for _, c := range raw.Choices {
+			if c.FinishReason != nil && *c.FinishReason != "" {
+				sawFinish = true
+			}
+			choices = append(choices, domain.CanonicalStreamChoice{
+				Index: c.Index,
+				Delta: domain.CanonicalStreamDelta{
+					Content: c.Text,
+				},
+				FinishReason: c.FinishReason,
+			})
+		}
+		obj := raw.Object
+		if obj == "" {
+			obj = "text_completion"
+		}
+		chunk := domain.CanonicalStreamChunk{
+			ID:                raw.Id,
+			Object:            obj,
+			Created:           raw.Created,
+			Model:             raw.Model,
+			SystemFingerprint: derefStr(raw.SystemFingerprint),
+			Choices:           choices,
+		}
+		if raw.Usage != nil {
+			u := extractTokenUsage(*raw.Usage)
+			chunk.Usage = &u
+		}
+		select {
+		case ch <- chunk:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+	if readErr != nil || adapter.IsIncompleteStreamEOF(ctx, sawDone, sawFinish) {
+		if ctx.Err() == nil {
+			ch <- adapter.TerminalStreamChunk(domain.ProviderOllama, readErr)
+		}
+	}
 }
 
 // --- Model Discovery ---

@@ -426,7 +426,7 @@ func (rm *ReliabilityManager) executeChatHedgeRace(
 			Err:           callErr,
 			Canceled:      canceled,
 		}
-	}, onLateLoser, &rm.hedgeDrainGate)
+	}, onLateLoser, &rm.hedgeDrainGate, rm.recordHedgePanic)
 
 	if meta != nil {
 		appendFormattedFallbackErrors(meta, summary.fallbackErrors)
@@ -1240,7 +1240,7 @@ func (rm *ReliabilityManager) executeStreamHedgeRace(
 		}
 		state.acc.ObserveChunk(chunk)
 		return nil
-	}, wrappedOnSelected, onLateLoser, &rm.hedgeDrainGate)
+	}, wrappedOnSelected, onLateLoser, &rm.hedgeDrainGate, rm.recordHedgePanic)
 
 	if meta != nil {
 		if summary.ttftMs > 0 && meta.TTFTMs == 0 {

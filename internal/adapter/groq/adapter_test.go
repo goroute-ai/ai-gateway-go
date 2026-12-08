@@ -3,12 +3,16 @@ package groq_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/goroute-ai/ai-gateway-go/internal/adapter"
 	"github.com/goroute-ai/ai-gateway-go/internal/adapter/groq"
@@ -184,5 +188,145 @@ func TestGroqAdapter_DistillModelRejectsToolsAndCustomTemperature(t *testing.T) 
 	}
 	if _, ok := any(adp).(adapter.OperationSupportChecker); !ok {
 		t.Fatal("expected OperationSupportChecker implementation")
+	}
+}
+
+type groqRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f groqRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+type groqPanicReadCloser struct {
+	prefix    []byte
+	panicVal  string
+	closed    *atomic.Bool
+	closeOnce sync.Once
+	closedCh  chan struct{}
+}
+
+func (r *groqPanicReadCloser) Read(p []byte) (int, error) {
+	if len(r.prefix) > 0 {
+		n := copy(p, r.prefix)
+		r.prefix = r.prefix[n:]
+		return n, nil
+	}
+	panic(r.panicVal)
+}
+
+func (r *groqPanicReadCloser) Close() error {
+	r.closed.Store(true)
+	if r.closedCh != nil {
+		r.closeOnce.Do(func() { close(r.closedCh) })
+	}
+	return nil
+}
+
+func TestGroqAdapter_StreamTextCompletion_PanicRecovery(t *testing.T) {
+	t.Parallel()
+
+	const rawPanic = "sensitive-groq-stream-panic-sentinel"
+	const singleChunkEvent = "data: {\"id\":\"cmpl-g1\",\"created\":1700000000,\"model\":\"llama-3.1-8b-instant\",\"choices\":[{\"index\":0,\"text\":\"hi\"}]}\n\n"
+
+	tests := []struct {
+		name               string
+		prefix             string
+		wantText           string
+		waitCloseBeforePop bool
+	}{
+		{
+			name: "panic on first read delivers safe error and closes body and channel",
+		},
+		{
+			name:     "panic after first chunk delivers partial chunk then safe error",
+			prefix:   singleChunkEvent,
+			wantText: "hi",
+		},
+		{
+			name:               "panic with full 16-slot channel still closes body and channel without deadlock",
+			prefix:             strings.Repeat(singleChunkEvent, 16),
+			wantText:           strings.Repeat("hi", 16),
+			waitCloseBeforePop: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var bodyClosed atomic.Bool
+			bodyClosedCh := make(chan struct{})
+			client := &http.Client{
+				Transport: groqRoundTripFunc(func(_ *http.Request) (*http.Response, error) {
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+						Body: &groqPanicReadCloser{
+							prefix:   []byte(tc.prefix),
+							panicVal: rawPanic,
+							closed:   &bodyClosed,
+							closedCh: bodyClosedCh,
+						},
+					}, nil
+				}),
+			}
+			adp := groq.NewAdapter(client)
+			adp.SetSSRFPolicy(testPolicy(t))
+
+			dep := &domain.Deployment{
+				ID: "dep-groq-panic",
+				Credential: &domain.ProviderCredential{
+					Provider:        domain.ProviderGroq,
+					BaseURL:         "http://127.0.0.1:8080/openai/v1",
+					DecryptedAPIKey: strings.Join([]string{"mock", "groq", "key"}, "-"),
+				},
+				GlobalModel: &domain.GlobalModel{ModelName: "llama-3.1-8b-instant"},
+			}
+
+			ch, err := adp.StreamTextCompletion(t.Context(), dep, &domain.CanonicalCompletionRequest{
+				Model:  "llama-3.1-8b-instant",
+				Prompt: domain.CompletionPrompt{Strings: []string{"hello"}},
+			})
+			if err != nil {
+				t.Fatalf("StreamTextCompletion: %v", err)
+			}
+
+			if tc.waitCloseBeforePop {
+				select {
+				case <-bodyClosedCh:
+				case <-time.After(2 * time.Second):
+					t.Fatal("timed out waiting for response body close on full channel panic recovery")
+				}
+			}
+
+			var gotText strings.Builder
+			var gotErr error
+			for chunk := range ch {
+				if chunk.Err != nil {
+					gotErr = chunk.Err
+					continue
+				}
+				for _, c := range chunk.Choices {
+					gotText.WriteString(c.Delta.Content)
+				}
+			}
+
+			if !bodyClosed.Load() {
+				t.Fatal("expected response body to be closed after panic recovery")
+			}
+			if gotText.String() != tc.wantText {
+				t.Fatalf("text = %q, want %q", gotText.String(), tc.wantText)
+			}
+			if tc.waitCloseBeforePop {
+				return
+			}
+			var gwErr *domain.GatewayError
+			if !errors.As(gotErr, &gwErr) || gwErr.StatusCode != http.StatusInternalServerError || gwErr.Code != "internal_error" || gwErr.Provider != domain.ProviderGroq {
+				t.Fatalf("expected 500 internal_error GatewayError for Groq, got %v", gotErr)
+			}
+			if strings.Contains(gotErr.Error(), rawPanic) || strings.Contains(gwErr.Message, rawPanic) {
+				t.Fatalf("error leaked raw panic text: %v", gotErr)
+			}
+		})
 	}
 }

@@ -3,6 +3,7 @@ package router
 import (
 	"context"
 	"errors"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -303,5 +304,207 @@ func TestHedgeStream_RaceFreeDroppedParamsAndCanceledLoserUsage(t *testing.T) {
 	loserTokens := sumHedgeLoserTokens(meta, &lateMu, lateEvents, "dep-slow")
 	if loserTokens != 90 {
 		t.Fatalf("expected canceled losing stream attempt usage (90 tokens) to be accounted, got %d", loserTokens)
+	}
+}
+
+func TestHedgeReliabilityManager_ChatPanicSurvives(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	const rawPanicSentinel = "internal-adapter-boom-sentinel"
+
+	panicked := make(chan struct{})
+	var once sync.Once
+	chatHandler := func(_ context.Context, dep *domain.Deployment, _ *domain.CanonicalChatRequest) (*domain.CanonicalChatResponse, error) {
+		if dep.ID == "dep-slow" {
+			once.Do(func() { close(panicked) })
+			panic(rawPanicSentinel)
+		}
+		<-panicked
+		return &domain.CanonicalChatResponse{
+			ID:       "resp-fast",
+			Provider: dep.GlobalModel.Provider,
+			Model:    dep.GlobalModel.ModelName,
+			Choices:  []domain.CanonicalChoice{{Index: 0, Message: domain.CanonicalMessage{Role: "assistant", Content: "ok"}, FinishReason: "stop"}},
+			Usage:    domain.TokenUsage{PromptTokens: 10, CompletionTokens: 5, TotalTokens: 15},
+		}, nil
+	}
+
+	adpOpenAI := &hedgedMockAdapter{provider: domain.ProviderOpenAI, chatFn: chatHandler}
+	adpAnthropic := &hedgedMockAdapter{provider: domain.ProviderAnthropic, chatFn: chatHandler}
+	rm, idCtx := setupHedgedRouterFixture(t, adpOpenAI, adpAnthropic)
+	rm.SetLateHedgeUsageRecorder(func(context.Context, LateHedgeUsageEvent) {})
+
+	resp, meta, err := rm.ExecuteChat(ctx, idCtx, &domain.CanonicalChatRequest{
+		RequestID: "req-panic-survive",
+		Model:     "hedged-alias",
+		Messages:  []domain.CanonicalMessage{{Role: "user", Content: "hi"}},
+	})
+	if err != nil {
+		t.Fatalf("ExecuteChat: %v", err)
+	}
+	if resp == nil || meta == nil || meta.WinningDeployment == nil || meta.WinningDeployment.ID != "dep-fast" {
+		t.Fatalf("expected dep-fast winner, got resp=%v meta=%+v", resp, meta)
+	}
+	if err := rm.WaitHedgeDrains(ctx); err != nil {
+		t.Fatalf("WaitHedgeDrains: %v", err)
+	}
+	if got := rm.HedgePanicCount(); got != 1 {
+		t.Fatalf("HedgePanicCount() = %d, want 1", got)
+	}
+}
+
+func TestHedgeReliabilityManager_ChatAllRacersPanic(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	const rawPanicSentinel = "internal-adapter-boom-sentinel"
+
+	panicChat := func(_ context.Context, _ *domain.Deployment, _ *domain.CanonicalChatRequest) (*domain.CanonicalChatResponse, error) {
+		panic(rawPanicSentinel)
+	}
+	adpOpenAI := &hedgedMockAdapter{provider: domain.ProviderOpenAI, chatFn: panicChat}
+	adpAnthropic := &hedgedMockAdapter{provider: domain.ProviderAnthropic, chatFn: panicChat}
+	rm, idCtx := setupHedgedRouterFixture(t, adpOpenAI, adpAnthropic)
+
+	_, _, err := rm.ExecuteChat(ctx, idCtx, &domain.CanonicalChatRequest{
+		RequestID: "req-panic-all",
+		Model:     "hedged-alias",
+		Messages:  []domain.CanonicalMessage{{Role: "user", Content: "hi"}},
+	})
+	if err == nil {
+		t.Fatal("expected error when all hedged chat racers panic")
+	}
+	var gwErr *domain.GatewayError
+	if !errors.As(err, &gwErr) || gwErr.StatusCode != http.StatusInternalServerError || gwErr.Code != "internal_error" {
+		t.Fatalf("expected safe 500 internal_error GatewayError, got %v", err)
+	}
+	if strings.Contains(err.Error(), rawPanicSentinel) || strings.Contains(gwErr.Message, rawPanicSentinel) {
+		t.Fatalf("error leaked raw panic text: %v", err)
+	}
+	if err := rm.WaitHedgeDrains(ctx); err != nil {
+		t.Fatalf("WaitHedgeDrains: %v", err)
+	}
+	if got := rm.HedgePanicCount(); got != 2 {
+		t.Fatalf("HedgePanicCount() = %d, want 2", got)
+	}
+}
+
+func TestHedgeReliabilityManager_StreamWinnerPanicAfterChunk1(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	const rawPanicSentinel = "internal-adapter-boom-sentinel"
+
+	slowStarted := make(chan struct{})
+	slowCanceled := make(chan struct{})
+	var startOnce sync.Once
+
+	streamHandler := func(callCtx context.Context, dep *domain.Deployment, _ *domain.CanonicalChatRequest, onChunk adapter.StreamChunkHandler) (*domain.TokenUsage, error) {
+		if dep.ID == "dep-slow" {
+			startOnce.Do(func() { close(slowStarted) })
+			<-callCtx.Done()
+			close(slowCanceled)
+			return &domain.TokenUsage{PromptTokens: 10, CompletionTokens: 5, TotalTokens: 15}, callCtx.Err()
+		}
+		<-slowStarted
+		if err := onChunk(makeHedgeStreamChunk("partial-before-panic")); err != nil {
+			return nil, err
+		}
+		panic(rawPanicSentinel)
+	}
+
+	adpOpenAI := &hedgedMockAdapter{provider: domain.ProviderOpenAI, streamFn: streamHandler}
+	adpAnthropic := &hedgedMockAdapter{provider: domain.ProviderAnthropic, streamFn: streamHandler}
+	rm, idCtx := setupHedgedRouterFixture(t, adpOpenAI, adpAnthropic)
+	rm.SetLateHedgeUsageRecorder(func(_ context.Context, _ LateHedgeUsageEvent) {})
+
+	var gotText strings.Builder
+	_, _, err := rm.ExecuteStream(ctx, idCtx, &domain.CanonicalChatRequest{
+		RequestID: "req-stream-winner-panic",
+		Model:     "hedged-alias",
+		Stream:    true,
+		Messages:  []domain.CanonicalMessage{{Role: "user", Content: "hi"}},
+	}, func(chunk *domain.CanonicalStreamChunk) error {
+		for _, ch := range chunk.Choices {
+			gotText.WriteString(ch.Delta.Content)
+		}
+		return nil
+	}, nil)
+	if err == nil {
+		t.Fatal("expected error when winning stream racer panics")
+	}
+	var gwErr *domain.GatewayError
+	if !errors.As(err, &gwErr) || gwErr.StatusCode != http.StatusInternalServerError || gwErr.Code != "internal_error" {
+		t.Fatalf("expected safe 500 internal_error GatewayError, got %v", err)
+	}
+	if strings.Contains(err.Error(), rawPanicSentinel) {
+		t.Fatalf("error leaked raw panic text: %v", err)
+	}
+	if gotText.String() != "partial-before-panic" {
+		t.Fatalf("expected chunk 1 to be emitted before panic, got %q", gotText.String())
+	}
+	select {
+	case <-slowCanceled:
+	case <-time.After(time.Second):
+		t.Fatal("expected losing stream racer to be canceled after winner panicked")
+	}
+	if err := rm.WaitHedgeDrains(ctx); err != nil {
+		t.Fatalf("WaitHedgeDrains: %v", err)
+	}
+	if got := rm.HedgePanicCount(); got != 1 {
+		t.Fatalf("HedgePanicCount() = %d, want 1", got)
+	}
+}
+
+func TestHedgeReliabilityManager_LateLoserCallbackPanic(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	slowStarted := make(chan struct{})
+	releaseSlow := make(chan struct{})
+	var startOnce sync.Once
+
+	chatHandler := func(callCtx context.Context, dep *domain.Deployment, _ *domain.CanonicalChatRequest) (*domain.CanonicalChatResponse, error) {
+		if dep.ID == "dep-fast" {
+			<-slowStarted
+			return &domain.CanonicalChatResponse{
+				ID:       "resp-fast",
+				Provider: dep.GlobalModel.Provider,
+				Model:    dep.GlobalModel.ModelName,
+				Choices:  []domain.CanonicalChoice{{Index: 0, Message: domain.CanonicalMessage{Role: "assistant", Content: "ok"}, FinishReason: "stop"}},
+				Usage:    domain.TokenUsage{PromptTokens: 10, CompletionTokens: 5, TotalTokens: 15},
+			}, nil
+		}
+		startOnce.Do(func() { close(slowStarted) })
+		<-releaseSlow
+		return &domain.CanonicalChatResponse{
+			ID:       "resp-slow",
+			Provider: dep.GlobalModel.Provider,
+			Model:    dep.GlobalModel.ModelName,
+			Choices:  []domain.CanonicalChoice{{Index: 0, Message: domain.CanonicalMessage{Role: "assistant", Content: "late"}, FinishReason: "stop"}},
+			Usage:    domain.TokenUsage{PromptTokens: 20, CompletionTokens: 10, TotalTokens: 30},
+		}, callCtx.Err()
+	}
+
+	adpOpenAI := &hedgedMockAdapter{provider: domain.ProviderOpenAI, chatFn: chatHandler}
+	adpAnthropic := &hedgedMockAdapter{provider: domain.ProviderAnthropic, chatFn: chatHandler}
+	rm, idCtx := setupHedgedRouterFixture(t, adpOpenAI, adpAnthropic)
+	rm.SetLateHedgeUsageRecorder(func(_ context.Context, _ LateHedgeUsageEvent) {
+		panic("late-recorder-panic-sentinel")
+	})
+
+	resp, _, err := rm.ExecuteChat(ctx, idCtx, &domain.CanonicalChatRequest{
+		RequestID: "req-late-panic",
+		Model:     "hedged-alias",
+		Messages:  []domain.CanonicalMessage{{Role: "user", Content: "hi"}},
+	})
+	if err != nil || resp == nil {
+		t.Fatalf("ExecuteChat: resp=%v err=%v", resp, err)
+	}
+	close(releaseSlow)
+
+	if err := rm.WaitHedgeDrains(ctx); err != nil {
+		t.Fatalf("WaitHedgeDrains: %v", err)
+	}
+	if got := rm.HedgePanicCount(); got != 1 {
+		t.Fatalf("HedgePanicCount() = %d, want 1", got)
 	}
 }

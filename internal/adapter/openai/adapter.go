@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"mime/multipart"
 	"net/http"
 	"os"
@@ -17,8 +18,10 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/adapter"
 	"github.com/goroute-ai/ai-gateway-go/internal/adapter/sse"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
+	"github.com/goroute-ai/ai-gateway-go/internal/logger"
 	"github.com/goroute-ai/ai-gateway-go/internal/observability"
 	"github.com/goroute-ai/ai-gateway-go/internal/openapi/providers"
+	"github.com/goroute-ai/ai-gateway-go/internal/redaction"
 	"github.com/goroute-ai/ai-gateway-go/internal/security/network"
 )
 
@@ -787,7 +790,6 @@ func (a *Adapter) StreamTextCompletion(ctx context.Context, dep *domain.Deployme
 	setHeaders(httpReq, dep.Credential)
 	httpReq.Header.Set("Accept", "text/event-stream")
 
-	//nolint:bodyclose // closed on error path below or by streaming goroutine
 	resp, err := a.client.Do(httpReq)
 	if err != nil {
 		return nil, &domain.GatewayError{
@@ -810,82 +812,114 @@ func (a *Adapter) StreamTextCompletion(ctx context.Context, dep *domain.Deployme
 	}
 
 	ch := make(chan domain.CanonicalStreamChunk, 16)
-	go func() {
-		defer func() { _ = resp.Body.Close() }()
-		defer close(ch)
-		var sawDone, sawFinish bool
-		readErr := sse.ReadEvents(resp.Body, func(ev sse.Event) error {
-			if ev.Data == "" {
-				return nil
+	go pumpTextCompletionStream(ctx, resp.Body, ch)
+
+	return ch, nil
+}
+
+func parseOpenAITextCompletionEvent(data string) (domain.CanonicalStreamChunk, bool, bool) {
+	var raw struct {
+		ID                string `json:"id"`
+		Object            string `json:"object"`
+		Created           int64  `json:"created"`
+		Model             string `json:"model"`
+		SystemFingerprint string `json:"system_fingerprint,omitempty"`
+		Choices           []struct {
+			Index        int                          `json:"index"`
+			Text         string                       `json:"text"`
+			Delta        *domain.CanonicalStreamDelta `json:"delta,omitempty"`
+			FinishReason *string                      `json:"finish_reason"`
+		} `json:"choices"`
+		Usage *domain.TokenUsage `json:"usage,omitempty"`
+	}
+	if err := json.Unmarshal([]byte(data), &raw); err != nil {
+		return domain.CanonicalStreamChunk{}, false, false
+	}
+	var sawFinish bool
+	choices := make([]domain.CanonicalStreamChoice, len(raw.Choices))
+	for i, c := range raw.Choices {
+		if c.FinishReason != nil && *c.FinishReason != "" {
+			sawFinish = true
+		}
+		delta := domain.CanonicalStreamDelta{Content: c.Text}
+		if c.Delta != nil {
+			delta = *c.Delta
+			if delta.Content == "" && c.Text != "" {
+				delta.Content = c.Text
 			}
-			if ev.Data == "[DONE]" {
-				sawDone = true
-				return nil
-			}
-			var raw struct {
-				ID                string `json:"id"`
-				Object            string `json:"object"`
-				Created           int64  `json:"created"`
-				Model             string `json:"model"`
-				SystemFingerprint string `json:"system_fingerprint,omitempty"`
-				Choices           []struct {
-					Index        int                          `json:"index"`
-					Text         string                       `json:"text"`
-					Delta        *domain.CanonicalStreamDelta `json:"delta,omitempty"`
-					FinishReason *string                      `json:"finish_reason"`
-				} `json:"choices"`
-				Usage *domain.TokenUsage `json:"usage,omitempty"`
-			}
-			if err := json.Unmarshal([]byte(ev.Data), &raw); err != nil {
-				//nolint:nilerr // skip malformed SSE data frame without aborting the stream
-				return nil
-			}
-			choices := make([]domain.CanonicalStreamChoice, len(raw.Choices))
-			for i, c := range raw.Choices {
-				if c.FinishReason != nil && *c.FinishReason != "" {
-					sawFinish = true
-				}
-				delta := domain.CanonicalStreamDelta{Content: c.Text}
-				if c.Delta != nil {
-					delta = *c.Delta
-					if delta.Content == "" && c.Text != "" {
-						delta.Content = c.Text
-					}
-				}
-				choices[i] = domain.CanonicalStreamChoice{
-					Index:        c.Index,
-					Delta:        delta,
-					FinishReason: c.FinishReason,
-				}
-			}
-			obj := raw.Object
-			if obj == "" {
-				obj = "text_completion"
-			}
-			chunk := domain.CanonicalStreamChunk{
-				ID:                raw.ID,
-				Object:            obj,
-				Created:           raw.Created,
-				Model:             raw.Model,
-				Choices:           choices,
-				Usage:             raw.Usage,
-				SystemFingerprint: raw.SystemFingerprint,
-			}
+		}
+		choices[i] = domain.CanonicalStreamChoice{
+			Index:        c.Index,
+			Delta:        delta,
+			FinishReason: c.FinishReason,
+		}
+	}
+	obj := raw.Object
+	if obj == "" {
+		obj = "text_completion"
+	}
+	return domain.CanonicalStreamChunk{
+		ID:                raw.ID,
+		Object:            obj,
+		Created:           raw.Created,
+		Model:             raw.Model,
+		Choices:           choices,
+		Usage:             raw.Usage,
+		SystemFingerprint: raw.SystemFingerprint,
+	}, sawFinish, true
+}
+
+func pumpTextCompletionStream(ctx context.Context, body io.ReadCloser, ch chan<- domain.CanonicalStreamChunk) {
+	defer close(ch)
+	defer func() { _ = body.Close() }()
+	defer func() {
+		if rec := recover(); rec != nil {
+			logger.Error("Recovered panic in OpenAI text completion stream",
+				slog.String("provider", string(domain.ProviderOpenAI)),
+				slog.String("panic", redaction.ScrubString(fmt.Sprint(rec))),
+			)
 			select {
-			case ch <- chunk:
-				return nil
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-		})
-		if readErr != nil || adapter.IsIncompleteStreamEOF(ctx, sawDone, sawFinish) {
-			if ctx.Err() == nil {
-				ch <- adapter.TerminalStreamChunk(domain.ProviderOpenAI, readErr)
+			case ch <- domain.CanonicalStreamChunk{
+				Err: &domain.GatewayError{
+					StatusCode: http.StatusInternalServerError,
+					Type:       domain.ErrorTypeServer,
+					Code:       "internal_error",
+					Message:    "internal text completion stream error",
+					Provider:   domain.ProviderOpenAI,
+				},
+			}:
+			default:
 			}
 		}
 	}()
-
-	return ch, nil
+	var sawDone, sawFinish bool
+	readErr := sse.ReadEvents(body, func(ev sse.Event) error {
+		if ev.Data == "" {
+			return nil
+		}
+		if ev.Data == "[DONE]" {
+			sawDone = true
+			return nil
+		}
+		chunk, finished, ok := parseOpenAITextCompletionEvent(ev.Data)
+		if !ok {
+			return nil
+		}
+		if finished {
+			sawFinish = true
+		}
+		select {
+		case ch <- chunk:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+	if readErr != nil || adapter.IsIncompleteStreamEOF(ctx, sawDone, sawFinish) {
+		if ctx.Err() == nil {
+			ch <- adapter.TerminalStreamChunk(domain.ProviderOpenAI, readErr)
+		}
+	}
 }
 
 // TranscribeAudio sends an audio file to OpenAI's transcriptions/translations endpoint.
