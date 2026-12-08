@@ -85,7 +85,7 @@ export const CatalogueExplorerTab: React.FC<CatalogueExplorerTabProps> = ({
 
       <div className="rounded-xl border border-border-subtle bg-surface-base/90 overflow-hidden">
         <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
+          <table className="w-full text-left text-meta tabular-nums">
             <thead className={THEAD_CLS}>
               <tr>
                 <th scope="col" className="px-6 py-3">Model</th>
@@ -112,7 +112,7 @@ export const CatalogueExplorerTab: React.FC<CatalogueExplorerTabProps> = ({
                     <tr key={m.id} className="hover:bg-surface-hover/30 transition-colors">
                       <td className="px-6 py-3 font-medium text-brand-title">
                         <div>{m.display_name || m.model_name}</div>
-                        <div className="text-[10px] font-mono text-brand-muted">
+                        <div className="text-xs font-mono text-brand-muted">
                           {m.id}
                           {m.max_input_tokens ? ` · ${(m.max_input_tokens / 1000).toFixed(0)}k ctx` : ''}
                         </div>
@@ -126,7 +126,7 @@ export const CatalogueExplorerTab: React.FC<CatalogueExplorerTabProps> = ({
                         <div className="text-brand-title font-semibold">
                           In: ${inputUSD} / Out: ${outputUSD}
                         </div>
-                        <div className="text-[10px] text-brand-muted">
+                        <div className="text-xs text-brand-muted">
                           Cache: ${(m.cached_input_cost_micros_per_1m / 1_000_000).toFixed(4)}
                           {(m.reasoning_cost_micros_per_1m ?? 0) > 0 && (
                             <> · Reason: ${((m.reasoning_cost_micros_per_1m ?? 0) / 1_000_000).toFixed(4)}</>
@@ -134,7 +134,7 @@ export const CatalogueExplorerTab: React.FC<CatalogueExplorerTabProps> = ({
                         </div>
                       </td>
                       <td className="px-6 py-3">
-                        <div className="flex flex-wrap gap-1 max-w-xs text-[10px]">
+                        <div className="flex flex-wrap gap-1 max-w-xs text-xs">
                           {(m.capabilities?.tools === 'supported' || m.supports_tools) && (
                             <span className="px-1.5 py-0.5 rounded border status-success">tools</span>
                           )}
@@ -149,9 +149,9 @@ export const CatalogueExplorerTab: React.FC<CatalogueExplorerTabProps> = ({
                           )}
                         </div>
                       </td>
-                      <td className="px-6 py-3 font-mono text-[11px] text-brand-muted">
+                      <td className="px-6 py-3 font-mono text-xs text-brand-muted">
                         <div>{m.pricing_status || 'unverified'}</div>
-                        <div className="text-[9px] text-brand-muted truncate max-w-[120px]">
+                        <div className="text-xs text-brand-muted truncate max-w-[120px]">
                           {m.pricing_provenance_source || 'default'}
                         </div>
                       </td>
@@ -193,7 +193,7 @@ export const CatalogueExplorerTab: React.FC<CatalogueExplorerTabProps> = ({
           </table>
         </div>
         {filteredModels.length > 100 && (
-          <div className="px-6 py-2 border-t border-border-subtle text-[11px] font-mono text-brand-muted">
+          <div className="px-6 py-2 border-t border-border-subtle text-xs font-mono text-brand-muted">
             Showing 100 of {filteredModels.length} matching models — refine search or provider filter to narrow results.
           </div>
         )}

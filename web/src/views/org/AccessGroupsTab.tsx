@@ -8,7 +8,9 @@ import { ConfirmDialog } from '../../components/common/ConfirmDialog';
 import { Badge } from '../../components/common/Badge';
 import { ErrorAlert } from '../../components/common/ErrorAlert';
 import { parseCSVList } from '../../components/common/Allowlist3State';
-import { formatUSD, usdToMicros } from '../../utils/budget';
+import { formatUSD } from '../../utils/budget';
+import { parseOptionalUsdToMicros } from '../../utils/money';
+import { CopyChip } from '../../ui/CopyChip';
 import type { AccessGroup, AccessGroupMember, AccessGroupRule } from '../../types';
 import { Plus, Trash2, Users } from 'lucide-react';
 
@@ -19,6 +21,7 @@ export const AccessGroupsTab: React.FC = () => {
   const { canWriteOrg } = usePermissions();
   const qc = useQueryClient();
   const [modal, setModal] = useState<'group' | 'member' | 'rule' | null>(null);
+  const [groupBudgetErr, setGroupBudgetErr] = useState<string | null>(null);
   const [targetGroup, setTargetGroup] = useState<AccessGroup | null>(null);
   const [confirmState, setConfirmState] = useState<{
     title: string;
@@ -56,12 +59,12 @@ export const AccessGroupsTab: React.FC = () => {
   const invR = () => qc.invalidateQueries({ queryKey: ['admin', 'access-rules', sessionVersion] });
 
   const saveGroupMut = useMutation({
-    mutationFn: () =>
+    mutationFn: (maxBudgetMicros: number) =>
       adminApi.upsertAccessGroup(adminKey, {
         org_id: activeOrgId,
         name: gf.name.trim(),
         description: gf.desc.trim(),
-        max_budget_micros: usdToMicros(gf.budget) ?? 0,
+        max_budget_micros: maxBudgetMicros,
         rpm_limit: gf.rpm ? parseInt(gf.rpm, 10) : 0,
         tpm_limit: gf.tpm ? parseInt(gf.tpm, 10) : 0,
         allowed_mcp_servers: parseCSVList(gf.mcp),
@@ -69,7 +72,7 @@ export const AccessGroupsTab: React.FC = () => {
         allowed_a2a_agents: parseCSVList(gf.a2a),
         is_active: true,
       }),
-    onSuccess: () => { invG(); setModal(null); },
+    onSuccess: () => { invG(); setModal(null); setGroupBudgetErr(null); },
   });
 
   const delGroupMut = useMutation({ mutationFn: (id: string) => adminApi.deleteAccessGroup(adminKey, id), onSuccess: invG });
@@ -123,7 +126,7 @@ export const AccessGroupsTab: React.FC = () => {
         {(groupsQ.error || delGroupMut.error) && <ErrorAlert error={groupsQ.error || delGroupMut.error} title="Access Groups error" />}
         <div className="bg-surface-base border border-border-subtle rounded-xl overflow-x-auto">
           <table className="w-full text-left text-xs">
-            <thead className="bg-surface-elevated border-b border-border-subtle text-brand-muted font-mono uppercase text-[10px]">
+            <thead className="bg-surface-elevated border-b border-border-subtle text-brand-muted font-mono uppercase text-xs">
               <tr>{(canWriteOrg ? ['Group', 'Budget', 'MCP / A2A Grants', 'Members', 'Actions'] : ['Group', 'Budget', 'MCP / A2A Grants', 'Members']).map((h) => <th key={h} scope="col" className={cell}>{h}</th>)}</tr>
             </thead>
             <tbody className="divide-y divide-border-subtle">
@@ -133,10 +136,10 @@ export const AccessGroupsTab: React.FC = () => {
                 <tr key={g.id}>
                   <td className={cell}>
                     <div className="font-medium text-brand-title">{g.name}</div>
-                    <div className="font-mono text-[10px] text-brand-muted">{g.id}</div>
+                    <CopyChip value={g.id} label={`Access Group ID ${g.name}`} className="mt-1" />
                   </td>
                   <td className={`${cell} font-mono`}>{g.max_budget_micros ? formatUSD(g.max_budget_micros) : 'Unlimited'}</td>
-                  <td className={`${cell} font-mono text-[11px]`}>
+                  <td className={`${cell} font-mono text-xs`}>
                     {g.allowed_mcp_servers?.length ? <div>mcp: {g.allowed_mcp_servers.join(', ')}</div> : null}
                     {g.allowed_mcp_tools?.length ? <div>tools: {g.allowed_mcp_tools.join(', ')}</div> : null}
                     {g.allowed_a2a_agents?.length ? <div>a2a: {g.allowed_a2a_agents.join(', ')}</div> : null}
@@ -145,7 +148,7 @@ export const AccessGroupsTab: React.FC = () => {
                   <td className={cell}><Badge variant="info">{g.members?.length || 0}</Badge></td>
                   {canWriteOrg && (
                     <td className={`${cell} flex items-center gap-1`}>
-                      <button onClick={() => { setTargetGroup(g); setModal('member'); }} className="px-1.5 py-0.5 text-[10px] font-mono text-accent-primary flex items-center gap-1"><Users className="w-3 h-3" />Members</button>
+                      <button onClick={() => { setTargetGroup(g); setModal('member'); }} className="px-1.5 py-0.5 text-xs font-mono text-accent-primary flex items-center gap-1"><Users className="w-3 h-3" />Members</button>
                       <button type="button" onClick={() => setConfirmState({ title: 'Delete Access Group', description: `Delete access group "${g.name}"?`, confirmLabel: 'Delete Group', run: () => delGroupMut.mutate(g.id) })} disabled={delGroupMut.isPending} aria-label={`Delete access group ${g.name}`} title="Delete access group" className="p-1 text-brand-muted"><Trash2 className="w-3.5 h-3.5" /></button>
                     </td>
                   )}
@@ -171,7 +174,7 @@ export const AccessGroupsTab: React.FC = () => {
         {(rulesQ.error || delRuleMut.error) && <ErrorAlert error={rulesQ.error || delRuleMut.error} title="Access Rules error" />}
         <div className="bg-surface-base border border-border-subtle rounded-xl overflow-x-auto">
           <table className="w-full text-left text-xs">
-            <thead className="bg-surface-elevated border-b border-border-subtle text-brand-muted font-mono uppercase text-[10px]">
+            <thead className="bg-surface-elevated border-b border-border-subtle text-brand-muted font-mono uppercase text-xs">
               <tr>{(canWriteOrg ? ['Rule', 'Condition', 'Grants', 'Priority', 'Actions'] : ['Rule', 'Condition', 'Grants', 'Priority']).map((h) => <th key={h} scope="col" className={cell}>{h}</th>)}</tr>
             </thead>
             <tbody className="divide-y divide-border-subtle">
@@ -180,8 +183,8 @@ export const AccessGroupsTab: React.FC = () => {
               ) : rules.map((r) => (
                 <tr key={r.id}>
                   <td className={`${cell} font-medium text-brand-title`}>{r.name}</td>
-                  <td className={`${cell} font-mono text-[11px]`}>{r.attribute} <Badge size="sm">{r.operator}</Badge> {r.value}</td>
-                  <td className={`${cell} font-mono text-[11px]`}>
+                  <td className={`${cell} font-mono text-xs`}>{r.attribute} <Badge size="sm">{r.operator}</Badge> {r.value}</td>
+                  <td className={`${cell} font-mono text-xs`}>
                     {r.allowed_models?.length ? <div>models: {r.allowed_models.join(', ')}</div> : null}
                     {r.allowed_mcp_servers?.length ? <div>mcp: {r.allowed_mcp_servers.join(', ')}</div> : null}
                     {r.allowed_mcp_tools?.length ? <div>tools: {r.allowed_mcp_tools.join(', ')}</div> : null}
@@ -199,7 +202,24 @@ export const AccessGroupsTab: React.FC = () => {
         </div>
       </div>
 
-      <FormModal open={modal === 'group'} onClose={() => setModal(null)} title="Create / Upsert Access Group" pending={saveGroupMut.isPending} onSubmit={() => saveGroupMut.mutate()}>
+      <FormModal
+        open={modal === 'group'}
+        onClose={() => { setModal(null); setGroupBudgetErr(null); }}
+        title="Create / Upsert Access Group"
+        pending={saveGroupMut.isPending}
+        onSubmit={() => {
+          let maxBudgetMicros = 0;
+          try {
+            maxBudgetMicros = parseOptionalUsdToMicros(gf.budget) ?? 0;
+          } catch (err: unknown) {
+            setGroupBudgetErr(err instanceof Error ? err.message : 'Invalid USD budget');
+            return;
+          }
+          setGroupBudgetErr(null);
+          saveGroupMut.mutate(maxBudgetMicros);
+        }}
+      >
+        {groupBudgetErr && <ErrorAlert error={groupBudgetErr} title="Invalid budget value" />}
         {!!saveGroupMut.error && <ErrorAlert error={saveGroupMut.error} title="Save failed" />}
         <input id="access-group-name" name="groupName" aria-label="Group Name" required value={gf.name} onChange={(e) => setGf({ ...gf, name: e.target.value })} placeholder="Group Name (e.g. tier-frontier) *" className={INPUT_CLS} />
         <input id="access-group-desc" name="groupDesc" aria-label="Description" value={gf.desc} onChange={(e) => setGf({ ...gf, desc: e.target.value })} placeholder="Description" className={INPUT_CLS} />

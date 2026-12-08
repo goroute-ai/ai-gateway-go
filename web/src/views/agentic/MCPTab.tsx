@@ -162,7 +162,7 @@ export const McpTab: React.FC<McpTabProps> = ({
                     <span className="text-xs font-bold">{specItem.version}</span>
                     {isLive && <Badge variant="success">Live</Badge>}
                   </div>
-                  <div className="text-[10px] mt-1 truncate" title={specItem.label}>
+                  <div className="text-xs mt-1 truncate" title={specItem.label}>
                     {specItem.transport_mode}
                   </div>
                 </button>
@@ -190,7 +190,7 @@ export const McpTab: React.FC<McpTabProps> = ({
                   <div className="flex items-start justify-between gap-2 mb-2">
                     <div>
                       <h3 className="text-sm font-semibold text-brand-title">{srv.name}</h3>
-                      <span className="text-[11px] font-mono text-brand-muted">{srv.slug}</span>
+                      <span className="text-xs font-mono text-brand-muted">{srv.slug}</span>
                     </div>
                     <Badge variant={srv.is_active ? 'success' : 'neutral'}>
                       {srv.is_active ? 'Active' : 'Inactive'}
@@ -269,8 +269,9 @@ export const McpTab: React.FC<McpTabProps> = ({
           Curated MCP Toolsets ({mcpToolsets.length})
         </h2>
         {mcpToolsets.length === 0 ? (
-          <div className="p-4 bg-surface-base border border-border-subtle rounded-lg text-center text-xs text-brand-muted font-mono">
-            No curated toolsets defined yet. Use &quot;Create Toolset&quot; to bundle discovered MCP tools under a dedicated `/mcp/toolsets/{'{slug}'}` endpoint.
+          <div className="p-4 bg-surface-base border border-border-subtle rounded-lg text-center text-xs text-brand-muted">
+            No curated toolsets defined yet. Use &quot;Create Toolset&quot; to bundle discovered MCP tools under a dedicated{' '}
+            <code className="font-mono text-accent-primary">/mcp/toolsets/{'{slug}'}</code> endpoint.
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -278,7 +279,7 @@ export const McpTab: React.FC<McpTabProps> = ({
               <div key={ts.id} className={`${CARD_CLS} p-4 flex items-center justify-between`}>
                 <div>
                   <h3 className="text-sm font-semibold text-brand-title">{ts.name}</h3>
-                  <span className="text-[11px] font-mono text-brand-muted">
+                  <span className="text-xs font-mono text-brand-muted">
                     /mcp/toolsets/{ts.slug} ({ts.tool_ids?.length ?? 0} tools)
                   </span>
                 </div>
@@ -326,7 +327,7 @@ export const McpTab: React.FC<McpTabProps> = ({
                 </div>
 
                 <div className="pt-2 border-t border-border-subtle flex justify-between items-center">
-                  <span className="text-[10px] text-brand-muted font-mono">
+                  <span className="text-xs text-brand-muted font-mono">
                     {tool.input_schema?.properties
                       ? `${Object.keys(tool.input_schema.properties).length} params`
                       : '0 params'}

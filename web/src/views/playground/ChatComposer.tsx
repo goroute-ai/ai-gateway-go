@@ -54,7 +54,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
           <button
             type="button"
             onClick={() => setShowKeyInput(!showKeyInput)}
-            className="text-[10px] text-brand-muted hover:text-brand-title transition"
+            className="text-xs text-brand-muted hover:text-brand-title transition"
           >
             {showKeyInput ? 'Hide' : 'Show'}
           </button>
@@ -64,7 +64,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
           <button
             type="button"
             onClick={() => onVirtualKeyChange(lastIssuedKey)}
-            className="text-[10px] text-accent-primary hover:underline font-mono"
+            className="text-xs text-accent-primary hover:underline font-mono"
           >
             Use session key
           </button>

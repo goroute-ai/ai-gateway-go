@@ -10,6 +10,8 @@ import { CodeBlock } from '../components/common/CodeBlock';
 import { TempBudgetModal } from '../components/common/TempBudgetModal';
 import { Badge } from '../components/common/Badge';
 import { ErrorAlert } from '../components/common/ErrorAlert';
+import { CopyChip } from '../ui/CopyChip';
+import { ProgressMeter } from '../ui/ProgressMeter';
 import {
   Allowlist3StateField,
   INHERIT_ALLOW,
@@ -352,7 +354,7 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
       </div>
 
       <div className="rounded-xl border border-border-subtle bg-surface-base/90 overflow-x-auto">
-        <table className="w-full text-left text-xs">
+        <table className="w-full text-left text-meta">
           <thead className={THEAD_CLS}>
             <tr>
               {canWriteTeam && (
@@ -398,45 +400,54 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
                   )}
                   <td className={`${td} font-medium text-brand-title`}>
                     <div className="flex items-center gap-2 flex-wrap">
-                      <Key className="w-3.5 h-3.5 text-accent-primary shrink-0" />
+                      <Key className="w-3.5 h-3.5 text-accent-primary shrink-0" aria-hidden="true" />
                       <span>{k.name}</span>
                       <Badge variant="info" size="sm">{k.key_type || 'default'}</Badge>
                     </div>
-                    {(k.team_id || k.user_id || k.expires_at) && (
-                      <div className="text-[10px] font-mono text-brand-muted mt-0.5 space-x-2">
-                        {k.team_id && <span>team:{k.team_id}</span>}
-                        {k.user_id && <span>user:{k.user_id}</span>}
-                        {k.expires_at && <span>exp:{new Date(k.expires_at).toLocaleDateString()}</span>}
-                      </div>
-                    )}
+                    <div className="flex items-center gap-2 flex-wrap mt-1 text-xs font-mono text-brand-muted">
+                      <CopyChip value={k.id} label={`Key ID ${k.name}`} truncateAt={14} />
+                      {k.team_id && <span>team:{(teamsData?.data || []).find((t) => t.id === k.team_id)?.name || k.team_id}</span>}
+                      {k.user_id && <span>user:{(usersData?.data || []).find((u) => u.id === k.user_id)?.email || k.user_id}</span>}
+                      {k.expires_at && <span>exp:{new Date(k.expires_at).toLocaleDateString()}</span>}
+                    </div>
                   </td>
                   <td className={`${td} font-mono text-brand-body`}>
                     <span className="bg-surface-code px-2 py-0.5 rounded border border-border-subtle">{k.key_prefix}••••</span>
                     {(k.rotation_interval_sec || k.key_rotation_at) && (
-                      <div className="text-[10px] text-brand-muted mt-1">
+                      <div className="text-xs text-brand-muted mt-1">
                         {k.rotation_interval_sec ? `Every ${fmtDuration(k.rotation_interval_sec)}` : 'Scheduled'}{k.key_rotation_at ? ` · ${new Date(k.key_rotation_at).toLocaleDateString()}` : ''}
                       </div>
                     )}
                   </td>
-                  <td className={`${td} font-mono`}>
+                  <td className={`${td} font-mono tabular-nums space-y-1`}>
                     <div className="text-brand-title font-semibold">{formatUSD(k.spent_micros, 4)}</div>
-                    <div className="text-[10px] text-brand-muted">{k.max_budget_micros ? `Cap: ${formatUSD(k.max_budget_micros)}` : 'Unlimited'}</div>
-                    {hasBoost && <div className="text-[10px] text-accent-primary">+{formatUSD(k.temp_budget_increase_micros)} until {new Date(k.temp_budget_expires_at!).toLocaleTimeString()}</div>}
+                    <div className="text-xs text-brand-muted">{k.max_budget_micros ? `Cap: ${formatUSD(k.max_budget_micros)}` : 'Unlimited'}</div>
+                    {k.max_budget_micros ? (
+                      <ProgressMeter
+                        spentMicros={k.spent_micros ?? 0}
+                        capMicros={k.max_budget_micros}
+                        softCapMicros={k.soft_budget_micros}
+                        tempBoostMicros={hasBoost ? k.temp_budget_increase_micros : 0}
+                        label={`Budget for ${k.name}`}
+                        className="max-w-[120px]"
+                      />
+                    ) : null}
+                    {hasBoost && <div className="text-xs text-accent-primary">+{formatUSD(k.temp_budget_increase_micros)} until {new Date(k.temp_budget_expires_at!).toLocaleTimeString()}</div>}
                     {softHit && <div className="mt-1"><Badge variant="warning" size="sm">Soft Cap</Badge></div>}
                     {(k.throttle_on_budget_exceeded || (k.budget_fallbacks && Object.keys(k.budget_fallbacks).length > 0)) && (
-                      <div className="text-[10px] text-brand-muted">{k.throttle_on_budget_exceeded ? 'Throttle ' : ''}{k.budget_fallbacks && Object.keys(k.budget_fallbacks).length > 0 ? `FB(${Object.keys(k.budget_fallbacks).length})` : ''}</div>
+                      <div className="text-xs text-brand-muted">{k.throttle_on_budget_exceeded ? 'Throttle ' : ''}{k.budget_fallbacks && Object.keys(k.budget_fallbacks).length > 0 ? `FB(${Object.keys(k.budget_fallbacks).length})` : ''}</div>
                     )}
                   </td>
-                  <td className={`${td} font-mono text-[11px] text-brand-muted`}>
+                  <td className={`${td} font-mono text-xs text-brand-muted`}>
                     <div>RPM:{k.rpm_limit ?? '∞'} TPM:{k.tpm_limit ? k.tpm_limit.toLocaleString() : '∞'}</div>
                   </td>
                   <td className={td}>
-                    {k.allowed_models?.length ? <div className="flex flex-wrap gap-1 max-w-xs">{k.allowed_models.map((m) => <Badge key={m} size="sm">{m}</Badge>)}</div> : <span className="text-brand-muted font-mono text-[11px]">All</span>}
+                    {k.allowed_models?.length ? <div className="flex flex-wrap gap-1 max-w-xs">{k.allowed_models.map((m) => <Badge key={m} size="sm">{m}</Badge>)}</div> : <span className="text-brand-muted font-mono text-xs">All</span>}
                   </td>
                   <td className={`${td} space-y-1`}>
                     <Badge variant={isRevoked ? 'danger' : 'success'} size="sm">{isRevoked ? 'Revoked' : 'Active'}</Badge>
                     {!isRevoked && graceIso && (
-                      <div className="text-[10px] font-mono">
+                      <div className="text-xs font-mono">
                         <Badge variant="warning" size="sm">Grace</Badge>
                         <div className="text-brand-muted mt-0.5">{new Date(graceIso).toLocaleTimeString()}</div>
                       </div>
@@ -463,7 +474,7 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
                                   run: () => adminApi.resetKeySpend(adminKey, k.id),
                                 })
                               }
-                              className="text-brand-muted px-1 font-mono text-[10px]"
+                              className="text-brand-muted px-1 font-mono text-xs"
                               title="Reset spend"
                             >
                               $0
@@ -484,14 +495,14 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
                                 })
                               }
                               disabled={actionMut.isPending}
-                              className="text-status-danger px-1 text-[10px]"
+                              className="text-status-danger px-1 text-xs"
                               title="Block"
                             >
                               Block
                             </button>
                           </>
                         ) : canWriteOrg ? (
-                          <button type="button" onClick={() => actionMut.mutate(() => adminApi.unblockKey(adminKey, k.id))} disabled={actionMut.isPending} className="text-status-success px-1 text-[10px]">Unblock</button>
+                          <button type="button" onClick={() => actionMut.mutate(() => adminApi.unblockKey(adminKey, k.id))} disabled={actionMut.isPending} className="text-status-success px-1 text-xs">Unblock</button>
                         ) : null}
                       </div>
                     </td>
@@ -571,43 +582,55 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
             {inp('Next Rotation', 'keyRotationAt', 'datetime-local')}
           </div>
         </div>
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-          {inp('Cap ($)', 'maxBudgetUSD', 'number', '50.00')}
-          {inp('Soft ($)', 'softBudgetUSD', 'number', '40.00')}
-          <Field label="Reset"><select id="key-form-budgetResetPeriod" name="budgetResetPeriod" aria-label="Budget Reset Period" value={kf.budgetResetPeriod} onChange={(e) => setK('budgetResetPeriod', e.target.value as BudgetResetPeriod)} className={INPUT_CLS}>{RESET_PERIODS.map((p) => <option key={p} value={p}>{p}</option>)}</select></Field>
-          <label htmlFor="key-form-throttleOnBudget" className="flex items-end pb-2 gap-1.5 text-xs"><input id="key-form-throttleOnBudget" name="throttleOnBudget" type="checkbox" checked={kf.throttleOnBudget} onChange={(e) => setK('throttleOnBudget', e.target.checked)} />Throttle</label>
+        <div className="space-y-3 pt-1">
+          <div className="text-xs font-semibold uppercase tracking-wider text-brand-muted border-b border-border-subtle pb-1">
+            Budgets &amp; Rate Limits
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            {inp('Cap ($)', 'maxBudgetUSD', 'number', '50.00')}
+            {inp('Soft ($)', 'softBudgetUSD', 'number', '40.00')}
+            <Field label="Reset"><select id="key-form-budgetResetPeriod" name="budgetResetPeriod" aria-label="Budget Reset Period" value={kf.budgetResetPeriod} onChange={(e) => setK('budgetResetPeriod', e.target.value as BudgetResetPeriod)} className={INPUT_CLS}>{RESET_PERIODS.map((p) => <option key={p} value={p}>{p}</option>)}</select></Field>
+            <label htmlFor="key-form-throttleOnBudget" className="flex items-end pb-2 gap-1.5 text-xs"><input id="key-form-throttleOnBudget" name="throttleOnBudget" type="checkbox" checked={kf.throttleOnBudget} onChange={(e) => setK('throttleOnBudget', e.target.checked)} />Throttle</label>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            {inp('RPM', 'rpmLimit', 'number')}{inp('TPM', 'tpmLimit', 'number')}{inp('MCP RPM', 'mcpRpmLimit', 'number')}{inp('Conc', 'maxConcurrent', 'number')}
+          </div>
         </div>
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-          {inp('RPM', 'rpmLimit', 'number')}{inp('TPM', 'tpmLimit', 'number')}{inp('MCP RPM', 'mcpRpmLimit', 'number')}{inp('Conc', 'maxConcurrent', 'number')}
-        </div>
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-          {inp('Session Cap ($)', 'sessionBudgetUSD', 'number', '5.00')}
-          {inp('Max Iters', 'maxIterations', 'number')}
-          {inp('Batch Tok Limit', 'batchTokenLimit', 'number')}
-          {isPlatformAdmin && (
-            <label htmlFor="key-form-canImpersonate" className="flex items-end pb-2 gap-1.5 text-xs"><input id="key-form-canImpersonate" name="canImpersonate" type="checkbox" checked={kf.canImpersonate} onChange={(e) => setK('canImpersonate', e.target.checked)} />Can Impersonate</label>
-          )}
-        </div>
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-          {inp('Models', 'allowedModels', 'text', 'fast, openai/gpt-4o')}
-          {inp('Deployments', 'allowedDeployments', 'text', 'dep-eu-1')}
-          {inp('Endpoints', 'allowedEndpoints', 'text', '/v1/*')}
-        </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-          {inp('Min Priority Rank', 'minPriorityRank', 'number', '0')}{inp('Allowed Routing Tags', 'allowedRoutingTags', 'text', 'tier:*, eu')}
-        </div>
-        {([
-          ['MCP Servers', 'mcpAllow', 'github, jira'],
-          ['MCP Tools', 'mcpToolsAllow', 'github:get_issue, jira:*'],
-          ['MCP Toolsets', 'mcpToolsetsAllow', 'gh-ops'],
-          ['A2A Agents', 'a2aAllow', 'agent_1'],
-          ['Client Apps', 'clientAppAllow', 'cursor'],
-        ] as const).map(([l, k, ph]) => (
-          <Allowlist3StateField key={l} label={l} state={kf[k]} onChange={(v) => setK(k, v)} placeholder={ph} />
-        ))}
-        <Field label="Fallbacks">
-          <textarea id="key-form-budgetFallbacks" name="budgetFallbacks" aria-label="Budget Fallbacks" rows={2} value={kf.budgetFallbacksText} onChange={(e) => setK('budgetFallbacksText', e.target.value)} placeholder="gpt-4o: gpt-4o-mini" className={MONO_INPUT_CLS} />
-        </Field>
+        <details className="rounded-lg border border-border-subtle bg-surface-elevated/30 p-3 space-y-3">
+          <summary className="text-xs font-semibold text-brand-title cursor-pointer select-none">
+            Advanced Routing, Agentic Allowlists &amp; Fallbacks
+          </summary>
+          <div className="space-y-3 pt-2">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              {inp('Session Cap ($)', 'sessionBudgetUSD', 'number', '5.00')}
+              {inp('Max Iters', 'maxIterations', 'number')}
+              {inp('Batch Tok Limit', 'batchTokenLimit', 'number')}
+              {isPlatformAdmin && (
+                <label htmlFor="key-form-canImpersonate" className="flex items-end pb-2 gap-1.5 text-xs"><input id="key-form-canImpersonate" name="canImpersonate" type="checkbox" checked={kf.canImpersonate} onChange={(e) => setK('canImpersonate', e.target.checked)} />Can Impersonate</label>
+              )}
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              {inp('Models', 'allowedModels', 'text', 'fast, openai/gpt-4o')}
+              {inp('Deployments', 'allowedDeployments', 'text', 'dep-eu-1')}
+              {inp('Endpoints', 'allowedEndpoints', 'text', '/v1/*')}
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {inp('Min Priority Rank', 'minPriorityRank', 'number', '0')}{inp('Allowed Routing Tags', 'allowedRoutingTags', 'text', 'tier:*, eu')}
+            </div>
+            {([
+              ['MCP Servers', 'mcpAllow', 'github, jira'],
+              ['MCP Tools', 'mcpToolsAllow', 'github:get_issue, jira:*'],
+              ['MCP Toolsets', 'mcpToolsetsAllow', 'gh-ops'],
+              ['A2A Agents', 'a2aAllow', 'agent_1'],
+              ['Client Apps', 'clientAppAllow', 'cursor'],
+            ] as const).map(([l, k, ph]) => (
+              <Allowlist3StateField key={l} label={l} state={kf[k]} onChange={(v) => setK(k, v)} placeholder={ph} />
+            ))}
+            <Field label="Fallbacks">
+              <textarea id="key-form-budgetFallbacks" name="budgetFallbacks" aria-label="Budget Fallbacks" rows={2} value={kf.budgetFallbacksText} onChange={(e) => setK('budgetFallbacksText', e.target.value)} placeholder="gpt-4o: gpt-4o-mini" className={MONO_INPUT_CLS} />
+            </Field>
+          </div>
+        </details>
       </FormModal>
 
       <FormModal open={!!rotateTarget} onClose={() => setRotateTarget(null)} title={`Rotate: ${rotateTarget?.name || ''}`} onSubmit={() => { if (rotateTarget) runRotate(rotateTarget.id, Math.max(0, parseInt(gracePeriodSec, 10) || 0)); }} pending={actionMut.isPending} submitLabel="Rotate">
@@ -615,7 +638,7 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
         <Field label="Grace (s)"><input id="key-rotate-grace-period" name="gracePeriodSec" aria-label="Grace period in seconds" type="number" min="0" value={gracePeriodSec} onChange={(e) => setGracePeriodSec(e.target.value)} className={MONO_INPUT_CLS} /></Field>
         <div className="flex gap-1.5">
           {[['0', '0s'], ['300', '5m'], ['3600', '1h'], ['86400', '24h']].map(([v, l]) => (
-            <button key={v} type="button" onClick={() => setGracePeriodSec(v)} className={`px-2 py-1 rounded text-[11px] font-mono border ${gracePeriodSec === v ? 'bg-accent-soft text-accent-primary border-accent-primary/30' : 'bg-surface-elevated text-brand-muted border-border'}`}>{l}</button>
+            <button key={v} type="button" onClick={() => setGracePeriodSec(v)} className={`px-2 py-1 rounded text-xs font-mono border ${gracePeriodSec === v ? 'bg-accent-soft text-accent-primary border-accent-primary/30' : 'bg-surface-elevated text-brand-muted border-border'}`}>{l}</button>
           ))}
         </div>
       </FormModal>
@@ -647,7 +670,7 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
         <div className="space-y-3">
           <div className="p-2.5 rounded-lg border status-warning flex items-start gap-2 text-xs">
             <AlertTriangle className="w-4 h-4 shrink-0 text-status-warning mt-0.5" />
-            <div className="text-[11px]">Only the SHA-256 hash is stored.{newKeyGraceUntil && ` Grace until ${new Date(newKeyGraceUntil).toLocaleString()}.`}</div>
+            <div className="text-xs">Only the SHA-256 hash is stored.{newKeyGraceUntil && ` Grace until ${new Date(newKeyGraceUntil).toLocaleString()}.`}</div>
           </div>
           {newKeySecret && <CodeBlock code={newKeySecret} language="api-key" />}
           <div className="flex items-center justify-between">

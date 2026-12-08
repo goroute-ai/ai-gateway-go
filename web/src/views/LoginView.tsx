@@ -86,12 +86,12 @@ export const LoginView: React.FC = () => {
               {providers.map((p) => (
                 <button key={p.id} type="button" onClick={() => handleSSOLogin(p.id)} className="w-full py-2.5 px-3 bg-surface-elevated hover:bg-surface-hover border border-border-strong text-brand-title rounded-lg text-xs font-medium flex items-center justify-between">
                   <span className="flex items-center gap-2"><ShieldCheck className="w-3.5 h-3.5 text-accent-primary" />Continue with {p.display_name || p.id}</span>
-                  <span className="text-[10px] font-mono uppercase text-brand-muted">{p.type || 'oidc'}</span>
+                  <span className="text-xs font-mono uppercase text-brand-muted">{p.type || 'oidc'}</span>
                 </button>
               ))}
             </div>
           ) : !ssoLoading && (
-            <div className="text-[11px] text-brand-muted font-mono bg-surface-elevated/60 border border-border rounded-lg px-3 py-3 space-y-1.5">
+            <div className="text-xs text-brand-muted font-mono bg-surface-elevated/60 border border-border rounded-lg px-3 py-3 space-y-1.5">
               <p className="text-brand-title font-semibold">No OIDC SSO providers configured.</p>
               <p>Configure an OIDC provider (such as Keycloak) under <code className="text-accent-primary">auth.sso_providers</code> in <code className="text-accent-primary">config.yaml</code>, or switch to Break-Glass Key access.</p>
             </div>

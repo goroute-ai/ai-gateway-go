@@ -90,7 +90,6 @@ export const CatalogueTab: React.FC<{ models: GlobalModel[] }> = ({ models }) =>
               <Plus className="w-3.5 h-3.5 text-accent-primary" aria-hidden="true" />
               Register Custom Private Model
             </h2>
-            <span className="text-[11px] text-brand-muted font-mono">POST /admin/v1/catalogue/models</span>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
             <select id="catalogue-custom-provider" name="customModelProvider" value={provider} onChange={(e) => setProvider(e.target.value)} aria-label="Custom Model Provider" className={INPUT_CLS}>

@@ -36,7 +36,7 @@ export const A2aTab: React.FC<A2aTabProps> = ({
       <div className={`${CARD_CLS} overflow-hidden`}>
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs font-mono">
-            <thead className="bg-surface-elevated text-brand-muted uppercase text-[10px] tracking-wider border-b border-border-subtle">
+            <thead className="bg-surface-elevated text-brand-muted uppercase text-xs tracking-wider border-b border-border-subtle">
               <tr>
                 <th scope="col" className="px-4 py-3">Agent Identity</th>
                 <th scope="col" className="px-4 py-3">Mesh Slug</th>

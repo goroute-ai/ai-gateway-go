@@ -30,6 +30,7 @@ describe('source hygiene guards', () => {
       { name: 'text-status-error', re: /\btext-status-error\b/ },
       { name: 'window.confirm/confirm(', re: /\b(?:window\.)?confirm\(/ },
       { name: 'undefined accent shades', re: /\b(?:bg|text|border)-accent-(?:darker|darkest|lighter|lightest)\b/ },
+      { name: 'sub-12px font size', re: /\btext-\[(?:[0-9]|1[01])px\]/ },
     ];
     const violations: string[] = [];
 

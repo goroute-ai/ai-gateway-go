@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { adminApi } from '../../api/admin';
 import { ErrorAlert } from '../../components/common/ErrorAlert';
@@ -31,15 +31,13 @@ export const PricingModals: React.FC<PricingModalsProps> = ({
   onCloseHistory,
   onSavePricing,
 }) => {
-  const [syncedModel, setSyncedModel] = useState<GlobalModel | null>(null);
   const [inputCostUSD, setInputCostUSD] = useState('');
   const [outputCostUSD, setOutputCostUSD] = useState('');
   const [cachedInputUSD, setCachedInputUSD] = useState('');
   const [reasoningCostUSD, setReasoningCostUSD] = useState('');
   const [validationErr, setValidationErr] = useState<string | null>(null);
 
-  if (selectedModel !== syncedModel) {
-    setSyncedModel(selectedModel);
+  useEffect(() => {
     setValidationErr(null);
     if (selectedModel) {
       setInputCostUSD(microsToUsdString(selectedModel.input_cost_micros_per_1m));
@@ -47,7 +45,7 @@ export const PricingModals: React.FC<PricingModalsProps> = ({
       setCachedInputUSD(microsToUsdString(selectedModel.cached_input_cost_micros_per_1m));
       setReasoningCostUSD(microsToUsdString(selectedModel.reasoning_cost_micros_per_1m ?? 0));
     }
-  }
+  }, [selectedModel]);
 
   const {
     data: historyData,
@@ -172,8 +170,8 @@ export const PricingModals: React.FC<PricingModalsProps> = ({
             </div>
           ) : (historyData?.data || []).length > 0 ? (
             <div className="overflow-x-auto border border-border-subtle rounded-lg">
-              <table className="w-full text-left text-[11px] font-mono">
-                <thead className="bg-surface-elevated/60 text-brand-muted uppercase text-[10px] border-b border-border-subtle">
+              <table className="w-full text-left text-xs font-mono">
+                <thead className="bg-surface-elevated/60 text-brand-muted uppercase text-xs border-b border-border-subtle">
                   <tr>
                     <th scope="col" className="px-3 py-2">Ver</th>
                     <th scope="col" className="px-3 py-2">In / Out / Cached / Reason (1M)</th>

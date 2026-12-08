@@ -190,7 +190,7 @@ export const DeploymentFormModal: React.FC<DeploymentFormModalProps> = ({
               ))}
             </datalist>
             {suggestionModels.length > 100 && (
-              <p className="text-[10px] font-mono text-brand-muted mt-1">
+              <p className="text-xs font-mono text-brand-muted mt-1">
                 Showing 100 of {suggestionModels.length} matching models — type to narrow suggestions.
               </p>
             )}
@@ -211,7 +211,7 @@ export const DeploymentFormModal: React.FC<DeploymentFormModalProps> = ({
                 </option>
               ))}
             </select>
-            <p className="text-[10px] font-mono text-brand-muted mt-1">
+            <p className="text-xs font-mono text-brand-muted mt-1">
               Leave as Auto-resolve only when the organization has exactly one active credential for this model&apos;s provider.
             </p>
           </Field>

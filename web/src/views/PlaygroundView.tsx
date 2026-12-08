@@ -378,7 +378,7 @@ export const PlaygroundView: React.FC = () => {
             <h1 className="text-xs font-semibold text-brand-title">Chat Playground</h1>
             <Badge variant="primary">{activeModel}</Badge>
             {isStreaming && (
-              <span className="flex items-center gap-1.5 text-[11px] text-accent-primary font-mono motion-safe:animate-pulse">
+              <span className="flex items-center gap-1.5 text-xs text-accent-primary font-mono motion-safe:animate-pulse">
                 <span className="w-1.5 h-1.5 rounded-full bg-accent-primary" />
                 Streaming...
               </span>

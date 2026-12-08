@@ -6,6 +6,7 @@ import { usePermissions } from '../../hooks/usePermissions';
 import { FormModal, INPUT_CLS, MONO_INPUT_CLS, BTN_PRIMARY } from '../../components/common/Modal';
 import { ConfirmDialog } from '../../components/common/ConfirmDialog';
 import { ErrorAlert } from '../../components/common/ErrorAlert';
+import { CopyChip } from '../../ui/CopyChip';
 import { Plus, Trash2 } from 'lucide-react';
 
 const cell = 'px-4 py-2.5';
@@ -58,7 +59,7 @@ export const JWTMappingsTab: React.FC = () => {
       {(q.error || delMut.error) && <ErrorAlert error={q.error || delMut.error} title="JWT Mappings error" />}
       <div className="bg-surface-base border border-border-subtle rounded-xl overflow-x-auto">
         <table className="w-full text-left text-xs">
-          <thead className="bg-surface-elevated border-b border-border-subtle text-brand-muted font-mono uppercase text-[10px]">
+          <thead className="bg-surface-elevated border-b border-border-subtle text-brand-muted font-mono uppercase text-xs">
             <tr>{(canWriteOrg ? ['Issuer', 'Claim', 'Value', 'Virtual Key ID', 'Actions'] : ['Issuer', 'Claim', 'Value', 'Virtual Key ID']).map((h) => <th key={h} scope="col" className={cell}>{h}</th>)}</tr>
           </thead>
           <tbody className="divide-y divide-border-subtle">
@@ -69,7 +70,7 @@ export const JWTMappingsTab: React.FC = () => {
                 <td className={`${cell} font-mono text-brand-title`}>{m.issuer}</td>
                 <td className={`${cell} font-mono text-accent-primary`}>{m.claim_name}</td>
                 <td className={`${cell} font-mono`}>{m.claim_value}</td>
-                <td className={`${cell} font-mono text-brand-muted`}>{m.virtual_key_id}</td>
+                <td className={`${cell} font-mono text-brand-muted`}><CopyChip value={m.virtual_key_id} label="Virtual Key ID" /></td>
                 {canWriteOrg && (
                   <td className={cell}>
                     <button type="button" onClick={() => setDeletingId(m.id)} disabled={delMut.isPending} aria-label="Delete JWT mapping" className="p-1 text-brand-muted" title="Delete"><Trash2 className="w-3.5 h-3.5" /></button>

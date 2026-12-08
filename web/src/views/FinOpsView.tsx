@@ -9,6 +9,7 @@ import { TabList, tabPanelProps } from '../components/common/TabList';
 import { CodeBlock } from '../components/common/CodeBlock';
 import { JsonDiffViewer } from '../components/common/JsonDiffViewer';
 import { ErrorAlert } from '../components/common/ErrorAlert';
+import { CopyChip } from '../ui/CopyChip';
 import { SpendEvent, AuditLog } from '../types';
 import {
   DollarSign,
@@ -21,7 +22,7 @@ import {
 } from 'lucide-react';
 
 const QuotasTab = lazy(() => import('./finops/QuotasTab').then((m) => ({ default: m.QuotasTab })));
-const INSPECT_BTN = 'px-2 py-1 bg-surface-elevated hover:bg-surface-hover border border-border-subtle text-brand-body hover:text-brand-title rounded text-[11px] transition inline-flex items-center gap-1';
+const INSPECT_BTN = 'px-2 py-1 bg-surface-elevated hover:bg-surface-hover border border-border-subtle text-brand-body hover:text-brand-title rounded text-xs transition inline-flex items-center gap-1';
 
 const SpendBreakdownCard: React.FC<{
   title: string;
@@ -207,7 +208,7 @@ export const FinOpsView: React.FC = () => {
               {kpi.icon}
             </div>
             <div className="text-2xl font-bold font-mono text-brand-title">{isSummaryLoading ? '...' : kpi.val}</div>
-            <div className="text-[11px] text-brand-muted font-mono mt-1">{kpi.sub}</div>
+            <div className="text-xs text-brand-muted font-mono mt-1">{kpi.sub}</div>
           </div>
         ))}
       </div>
@@ -221,7 +222,7 @@ export const FinOpsView: React.FC = () => {
               {summary.unpriced_requests.toLocaleString()} requests covering {summary.unpriced_tokens.toLocaleString()} tokens are excluded from the cost total. Review model pricing before using this total for billing.
             </p>
             {summary.unpriced_by_reason && Object.keys(summary.unpriced_by_reason).length > 0 && (
-              <div className="mt-2 flex flex-wrap gap-1.5 font-mono text-[11px]">
+              <div className="mt-2 flex flex-wrap gap-1.5 font-mono text-xs">
                 {Object.entries(summary.unpriced_by_reason).map(([reason, count]) => (
                   <span key={reason} className="px-2 py-0.5 rounded bg-surface-elevated border border-border-subtle">
                     {reason}: {count.toLocaleString()}
@@ -276,7 +277,7 @@ export const FinOpsView: React.FC = () => {
           {activeTab !== 'quotas' && (
             <div className="flex flex-wrap items-center gap-2 pb-2">
               {activeTab === 'spend' && (
-                <div className="inline-flex rounded border border-border-subtle bg-surface-input p-0.5 text-[11px] font-mono">
+                <div className="inline-flex rounded border border-border-subtle bg-surface-input p-0.5 text-xs font-mono">
                   {([
                     ['all', 'All'],
                     ['cache_hits', 'Cache Hits'],
@@ -347,7 +348,7 @@ export const FinOpsView: React.FC = () => {
       {activeTab === 'spend' && (
         <div {...tabPanelProps('finops', 'spend')} className={`${CARD_CLS} overflow-hidden`}>
           <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs font-mono">
+            <table className="w-full text-left text-meta font-mono tabular-nums">
               <thead className={THEAD_CLS}>
                 <tr>
                   {['Timestamp', 'Request ID', 'Resolved Model', 'Provider', 'Tokens (P/C/Total)', 'Cost (USD)', 'Latency', 'Actions'].map((h, i) => (
@@ -377,13 +378,13 @@ export const FinOpsView: React.FC = () => {
                           {evt.created_at ? new Date(evt.created_at).toLocaleTimeString() : 'N/A'}
                         </span>
                       </td>
-                      <td className="px-4 py-3 text-brand-body font-semibold truncate max-w-[140px]" title={evt.request_id}>
-                        {evt.request_id ? evt.request_id.slice(0, 12) + '...' : 'N/A'}
+                      <td className="px-4 py-3 text-brand-body">
+                        {evt.request_id ? <CopyChip value={evt.request_id} label="Request ID" truncateAt={12} /> : 'N/A'}
                       </td>
                       <td className="px-4 py-3 text-brand-body">
                         <span className="font-medium text-accent-primary">{evt.resolved_model || evt.requested_model}</span>
                         {evt.requested_model && evt.requested_model !== evt.resolved_model && (
-                          <span className="block text-[10px] text-brand-muted">via {evt.requested_model}</span>
+                          <span className="block text-xs text-brand-muted">via {evt.requested_model}</span>
                         )}
                         <div className="mt-0.5 flex flex-wrap gap-1">
                           {evt.endpoint === '_internal/semantic_cache' && (
@@ -401,7 +402,7 @@ export const FinOpsView: React.FC = () => {
                       </td>
                       <td className="px-4 py-3 text-brand-body whitespace-nowrap">
                         {evt.usage?.prompt_tokens ?? 0} / {evt.usage?.completion_tokens ?? 0}
-                        <span className="block text-[10px] text-brand-muted font-bold">
+                        <span className="block text-xs text-brand-muted font-bold">
                           {(evt.usage?.total_tokens ?? 0).toLocaleString()} tot
                         </span>
                       </td>
@@ -414,7 +415,7 @@ export const FinOpsView: React.FC = () => {
                       <td className="px-4 py-3 text-brand-muted whitespace-nowrap">
                         {evt.latency_ms ? `${evt.latency_ms.toFixed(0)} ms` : '-'}
                         {evt.ttft_ms ? (
-                          <span className="block text-[10px] text-brand-muted">TTFT {evt.ttft_ms} ms</span>
+                          <span className="block text-xs text-brand-muted">TTFT {evt.ttft_ms} ms</span>
                         ) : null}
                       </td>
                       <td className="px-4 py-3 text-right">
@@ -448,7 +449,7 @@ export const FinOpsView: React.FC = () => {
           </div>
           <div className={`${CARD_CLS} overflow-hidden`}>
           <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs font-mono">
+            <table className="w-full text-left text-meta font-mono tabular-nums">
               <thead className={THEAD_CLS}>
                 <tr>
                   {['Timestamp', 'Action', 'Resource', 'Resource ID', 'Actor', 'Payload'].map((h, i) => (

@@ -47,7 +47,7 @@ const ConfigValue: React.FC<{ value: unknown }> = ({ value }) => {
   if (typeof value === 'string') {
     if (isRedactedValue(value)) {
       return (
-        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border status-warning font-mono text-[10px]">
+        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border status-warning font-mono text-xs">
           <Lock className="w-2.5 h-2.5" />
           {value}
         </span>
@@ -64,7 +64,7 @@ const ConfigValue: React.FC<{ value: unknown }> = ({ value }) => {
         {value.map((item, idx) => (
           <span
             key={idx}
-            className="px-1.5 py-0.5 rounded bg-surface-elevated border border-border text-[10px] font-mono text-brand-body break-all"
+            className="px-1.5 py-0.5 rounded bg-surface-elevated border border-border text-xs font-mono text-brand-body break-all"
           >
             {typeof item === 'object' ? JSON.stringify(item) : String(item)}
           </span>
@@ -80,7 +80,7 @@ const ConfigValue: React.FC<{ value: unknown }> = ({ value }) => {
     return (
       <div className="w-full mt-1.5 pl-3 border-l border-border/70 space-y-1">
         {entries.map(([k, v]) => (
-          <div key={k} className="flex items-start justify-between gap-3 text-[11px]">
+          <div key={k} className="flex items-start justify-between gap-3 text-xs">
             <span className="text-brand-muted font-mono shrink-0">{formatKey(k)}</span>
             <div className="text-right">
               <ConfigValue value={v} />
@@ -118,7 +118,7 @@ const ConfigSectionCard: React.FC<{ id: string; title: string; data: any }> = ({
             const nested = val !== null && typeof val === 'object' && !Array.isArray(val) && Object.keys(val).length > 0;
             return (
               <div key={key} className={`py-2 text-xs ${nested ? 'flex flex-col gap-1' : 'flex items-start justify-between gap-4'}`}>
-                <span className="text-brand-muted font-mono text-[11px] shrink-0">{formatKey(key)}</span>
+                <span className="text-brand-muted font-mono text-xs shrink-0">{formatKey(key)}</span>
                 <div className={nested ? 'w-full' : 'text-right'}><ConfigValue value={val} /></div>
               </div>
             );
@@ -259,7 +259,7 @@ export const ConfigView: React.FC = () => {
             </button>
           </div>
           {stagingReport && (
-            <div className="p-2.5 rounded bg-surface-elevated border border-border-subtle font-mono text-[11px] space-y-1">
+            <div className="p-2.5 rounded bg-surface-elevated border border-border-subtle font-mono text-xs space-y-1">
               <div className="flex flex-wrap items-center gap-2">
                 <span className={stagingReport.verified ? 'text-status-success font-bold' : 'text-status-danger font-bold'}>
                   {stagingReport.verified ? 'VERIFIED' : 'UNVERIFIED'}
@@ -279,7 +279,7 @@ export const ConfigView: React.FC = () => {
               )}
             </div>
           )}
-          <label htmlFor="config-force-unstaged" className="flex items-center gap-2 text-[11px] text-brand-muted cursor-pointer select-none">
+          <label htmlFor="config-force-unstaged" className="flex items-center gap-2 text-xs text-brand-muted cursor-pointer select-none">
             <input
               id="config-force-unstaged"
               name="forceUnstaged"

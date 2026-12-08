@@ -42,7 +42,7 @@ export const ChatTranscript: React.FC<ChatTranscriptProps> = ({
             />
             System Instructions
           </span>
-          <span className="text-[10px] text-brand-muted truncate max-w-[300px]">
+          <span className="text-xs text-brand-muted truncate max-w-[300px]">
             {isSystemOpen ? 'Click to collapse' : systemPrompt.slice(0, 45) + '...'}
           </span>
         </button>
@@ -134,7 +134,7 @@ export const ChatTranscript: React.FC<ChatTranscriptProps> = ({
                 }`}
               >
                 {msg.reasoning_content && (
-                  <details className="bg-surface-code border border-border-subtle rounded p-2 text-brand-muted text-[11px] mb-2">
+                  <details className="bg-surface-code border border-border-subtle rounded p-2 text-brand-muted text-xs mb-2">
                     <summary className="cursor-pointer text-brand-muted font-semibold hover:text-brand-title">
                       Thinking Process
                     </summary>
@@ -155,16 +155,16 @@ export const ChatTranscript: React.FC<ChatTranscriptProps> = ({
 
                 {msg.tool_calls && msg.tool_calls.length > 0 && (
                   <div className="pt-2 border-t border-border-subtle space-y-1">
-                    <span className="text-[10px] text-accent-primary uppercase font-bold">
+                    <span className="text-xs text-accent-primary uppercase font-bold">
                       Tool Invocation Delta:
                     </span>
-                    <pre className="text-[10px] bg-surface-code p-1.5 rounded overflow-x-auto text-brand-body">
+                    <pre className="text-xs bg-surface-code p-1.5 rounded overflow-x-auto text-brand-body">
                       {JSON.stringify(msg.tool_calls, null, 2)}
                     </pre>
                   </div>
                 )}
 
-                <div className="flex items-center justify-between text-[10px] text-brand-muted pt-1">
+                <div className="flex items-center justify-between text-xs text-brand-muted pt-1">
                   <span>{new Date(msg.timestamp).toLocaleTimeString()}</span>
                   {msg.latencyMs && (
                     <span className="flex items-center gap-1">

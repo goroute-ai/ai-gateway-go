@@ -78,7 +78,7 @@ export const Header: React.FC<HeaderProps> = ({
 
         {isUnlocked && (
           <>
-            <div className="h-5 w-[1px] bg-border hidden sm:block shrink-0" />
+            <div className="h-5 w-px bg-border hidden sm:block shrink-0" />
             <div className="hidden sm:flex items-center gap-2 text-xs text-brand-muted min-w-0">
               <span className="text-brand-title font-medium truncate">{breadcrumbLabel}</span>
               {isClusterScoped && (

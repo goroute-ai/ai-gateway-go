@@ -48,7 +48,7 @@ export const PolicySimulatorCard: React.FC<PolicySimulatorCardProps> = ({
               key={dir}
               type="button"
               onClick={() => setSimDirection(dir)}
-              className={`px-2.5 py-1 rounded text-[11px] uppercase ${
+              className={`px-2.5 py-1 rounded text-xs uppercase ${
                 simDirection === dir
                   ? 'bg-accent-soft text-accent-primary border border-accent-primary/40'
                   : 'bg-surface-elevated text-brand-muted border border-border-subtle'

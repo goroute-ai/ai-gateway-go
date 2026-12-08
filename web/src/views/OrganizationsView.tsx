@@ -4,11 +4,13 @@ import { adminApi } from '../api/admin';
 import { useAuth } from '../context/AuthContext';
 import { usePermissions } from '../hooks/usePermissions';
 import { useUrlParam } from '../hooks/useUrlState';
-import { FormModal as BaseFormModal, INPUT_CLS, MONO_INPUT_CLS, BTN_PRIMARY } from '../components/common/Modal';
+import { FormModal as BaseFormModal, Field, INPUT_CLS, MONO_INPUT_CLS, BTN_PRIMARY } from '../components/common/Modal';
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
 import { TabList, tabPanelProps } from '../components/common/TabList';
 import { Badge } from '../components/common/Badge';
 import { ErrorAlert } from '../components/common/ErrorAlert';
+import { CopyChip } from '../ui/CopyChip';
+import { ProgressMeter } from '../ui/ProgressMeter';
 import {
   Allowlist3StateField,
   INHERIT_ALLOW,
@@ -64,34 +66,38 @@ const SoftPolicyFields: React.FC<{
   set: (k: string, v: any) => void;
 }> = ({ idPrefix, f, set }) => (
   <>
-    <div className="grid grid-cols-2 gap-3 items-center">
-      <input
-        id={`${idPrefix}-soft-budget`}
-        name={`${idPrefix}SoftBudget`}
-        type="number"
-        step="0.01"
-        min="0"
-        aria-label="Soft alert USD"
-        value={f.softBudget || ''}
-        onChange={(e) => set('softBudget', e.target.value)}
-        placeholder="Soft Alert USD"
-        className={INPUT_CLS}
-      />
-      <label htmlFor={`${idPrefix}-throttle`} className="flex items-center gap-2 text-xs text-brand-body cursor-pointer">
+    <div className="grid grid-cols-2 gap-3 items-end">
+      <Field label="Soft Alert USD">
+        <input
+          id={`${idPrefix}-soft-budget`}
+          name={`${idPrefix}SoftBudget`}
+          type="number"
+          step="0.01"
+          min="0"
+          aria-label="Soft alert USD"
+          value={f.softBudget || ''}
+          onChange={(e) => set('softBudget', e.target.value)}
+          placeholder="Soft Alert USD"
+          className={INPUT_CLS}
+        />
+      </Field>
+      <label htmlFor={`${idPrefix}-throttle`} className="flex items-center gap-2 pb-2 text-xs text-brand-body cursor-pointer">
         <input id={`${idPrefix}-throttle`} name={`${idPrefix}Throttle`} type="checkbox" checked={!!f.throttle} onChange={(e) => set('throttle', e.target.checked)} />
         <span>Throttle</span>
       </label>
     </div>
-    <textarea
-      id={`${idPrefix}-fallbacks`}
-      name={`${idPrefix}Fallbacks`}
-      rows={2}
-      aria-label="Budget fallbacks"
-      value={f.fallbacks || ''}
-      onChange={(e) => set('fallbacks', e.target.value)}
-      placeholder="Fallbacks (model: fb1, fb2)"
-      className={MONO_INPUT_CLS}
-    />
+    <Field label="Budget Fallbacks">
+      <textarea
+        id={`${idPrefix}-fallbacks`}
+        name={`${idPrefix}Fallbacks`}
+        rows={2}
+        aria-label="Budget fallbacks"
+        value={f.fallbacks || ''}
+        onChange={(e) => set('fallbacks', e.target.value)}
+        placeholder="Fallbacks (model: fb1, fb2)"
+        className={MONO_INPUT_CLS}
+      />
+    </Field>
   </>
 );
 
@@ -129,7 +135,9 @@ export const OrganizationsView: React.FC = () => {
   const set = (k: string, v: any) => setF((p) => ({ ...p, [k]: v }));
   const openM = (kind: typeof modal, patch: Record<string, any>) => { setFormErr(null); saveMut.reset(); setF((p) => ({ ...p, ...patch })); setModal(kind); };
   const txt = (k: string, ph: string, type = 'text') => (
-    <input id={`org-view-${k}`} name={k} aria-label={ph.replace(/\s*\*$/, '')} type={type} min={type === 'number' ? '0' : undefined} step={ph.includes('USD') ? '0.01' : undefined} value={f[k] || ''} onChange={(e) => set(k, e.target.value)} placeholder={ph} className={INPUT_CLS} />
+    <Field label={ph}>
+      <input id={`org-view-${k}`} name={k} aria-label={ph.replace(/\s*\*$/, '')} type={type} min={type === 'number' ? '0' : undefined} step={ph.includes('USD') ? '0.01' : undefined} value={f[k] || ''} onChange={(e) => set(k, e.target.value)} placeholder={ph} className={INPUT_CLS} />
+    </Field>
   );
   const chk = (k: string, label: string) => (
     <label htmlFor={`org-view-${k}`} className="flex items-center gap-2 text-xs text-brand-body"><input id={`org-view-${k}`} name={k} type="checkbox" checked={!!f[k]} onChange={(e) => set(k, e.target.checked)} />{label}</label>
@@ -179,14 +187,23 @@ export const OrganizationsView: React.FC = () => {
   const pols = polsQ.data?.data || [];
   const topErr = orgsQ.error || teamsQ.error || delMut.error || usersQ.error || subsQ.error || polsQ.error || (!modal && saveMut.error);
 
-  const renderBudgetCell = (entity: { max_budget_micros?: number; soft_budget_micros?: number; spent_micros?: number; throttle_on_budget_exceeded?: boolean; budget_fallbacks?: Record<string, string[]> }) => {
+  const renderBudgetCell = (entity: { name?: string; email?: string; max_budget_micros?: number; soft_budget_micros?: number; spent_micros?: number; throttle_on_budget_exceeded?: boolean; budget_fallbacks?: Record<string, string[]> }) => {
     const softHit = !!entity.soft_budget_micros && entity.soft_budget_micros > 0 && (entity.spent_micros ?? 0) >= entity.soft_budget_micros;
     const fbCount = entity.budget_fallbacks ? Object.keys(entity.budget_fallbacks).length : 0;
     return (
-      <div className="font-mono">
+      <div className="font-mono tabular-nums space-y-1">
         <div className="text-brand-body">{entity.max_budget_micros ? formatUSD(entity.max_budget_micros) : 'Unlimited'}</div>
+        {entity.max_budget_micros ? (
+          <ProgressMeter
+            spentMicros={entity.spent_micros || 0}
+            capMicros={entity.max_budget_micros}
+            softCapMicros={entity.soft_budget_micros}
+            label={`Budget for ${entity.name || entity.email || 'entity'}`}
+            className="max-w-[120px]"
+          />
+        ) : null}
         {(entity.soft_budget_micros || entity.throttle_on_budget_exceeded || fbCount > 0) && (
-          <div className="text-[10px] text-brand-muted space-x-1">
+          <div className="text-xs text-brand-muted space-x-1">
             {entity.soft_budget_micros ? <span>soft:{formatUSD(entity.soft_budget_micros)}</span> : null}
             {entity.throttle_on_budget_exceeded ? <span>throttle</span> : null}
             {fbCount > 0 ? <span>fb:{fbCount}</span> : null}
@@ -260,8 +277,8 @@ export const OrganizationsView: React.FC = () => {
 
       {(tab === 'orgs' || tab === 'teams' || tab === 'users') && (
         <div {...tabPanelProps('orgs', tab)} className={`${panel} overflow-x-auto`}>
-          <table className="w-full text-left text-xs">
-            <thead className="bg-surface-elevated border-b border-border-subtle text-brand-muted font-mono uppercase text-[10px]">
+          <table className="w-full text-left text-meta">
+            <thead className="bg-surface-elevated border-b border-border-subtle text-brand-muted font-mono uppercase text-xs">
               <tr>
                 {tab === 'orgs' && ['Name', 'ID', 'Budget', 'Spend', 'Reset', 'Status', 'Scope'].map((h) => <th key={h} scope="col" className={cell}>{h}</th>)}
                 {tab === 'teams' && (canWriteTeam ? ['Team', 'ID', 'Budget', 'Spend', 'Status', 'Actions'] : ['Team', 'ID', 'Budget', 'Spend', 'Status']).map((h) => <th key={h} scope="col" className={cell}>{h}</th>)}
@@ -272,9 +289,9 @@ export const OrganizationsView: React.FC = () => {
               {tab === 'orgs' && orgs.map((o) => (
                 <tr key={o.id}>
                   <td className={`${cell} font-medium text-brand-title`}>{o.name}</td>
-                  <td className={`${cell} font-mono text-brand-muted`}>{o.id}</td>
+                  <td className={cell}><CopyChip value={o.id} label={`Org ID ${o.name}`} /></td>
                   <td className={cell}>{renderBudgetCell(o)}</td>
-                  <td className={`${cell} font-mono text-status-success`}>{formatUSD(o.spent_micros)}</td>
+                  <td className={`${cell} font-mono tabular-nums text-status-success`}>{formatUSD(o.spent_micros)}</td>
                   <td className={`${cell} font-mono capitalize text-brand-muted`}>{o.budget_reset_period || 'monthly'}</td>
                   <td className={cell}><Badge variant={o.is_active ? 'success' : 'danger'}>{o.is_active ? 'Active' : 'Inactive'}</Badge></td>
                   <td className={cell}>
@@ -288,13 +305,13 @@ export const OrganizationsView: React.FC = () => {
               {tab === 'teams' && teams.map((t) => (
                 <tr key={t.id}>
                   <td className={`${cell} font-medium text-brand-title`}>{t.name}</td>
-                  <td className={`${cell} font-mono text-brand-muted`}>{t.id}</td>
+                  <td className={cell}><CopyChip value={t.id} label={`Team ID ${t.name}`} /></td>
                   <td className={cell}>{renderBudgetCell(t)}</td>
-                  <td className={`${cell} font-mono text-status-success`}>{formatUSD(t.spent_micros)}</td>
+                  <td className={`${cell} font-mono tabular-nums text-status-success`}>{formatUSD(t.spent_micros)}</td>
                   <td className={cell}><Badge variant={t.is_active ? 'success' : 'danger'}>{t.is_active ? 'Active' : 'Inactive'}</Badge></td>
                   {canWriteTeam && (
                     <td className={`${cell} flex items-center gap-1`}>
-                      <button onClick={() => openM('members', { membersTeamId: t.id, membersTeamName: t.name, addUserIds: '', rmUserIds: '', memRole: 'developer', memBudget: '', memRpm: '', memTpm: '', memModels: '' })} className="px-1.5 py-0.5 text-[10px] font-mono text-accent-primary hover:underline" title="Sync members">Members</button>
+                      <button onClick={() => openM('members', { membersTeamId: t.id, membersTeamName: t.name, addUserIds: '', rmUserIds: '', memRole: 'developer', memBudget: '', memRpm: '', memTpm: '', memModels: '' })} className="px-1.5 py-0.5 text-xs font-mono text-accent-primary hover:underline" title="Sync members">Members</button>
                       {canWriteOrg && (
                         <>
                           <button type="button" onClick={() => openM('team', { editTeamId: t.id, teamName: t.name, teamBudget: microsToUsdInput(t.max_budget_micros), ...softInit(t), teamRpm: t.rpm_limit ? String(t.rpm_limit) : '', teamTpm: t.tpm_limit ? String(t.tpm_limit) : '', teamConc: t.max_concurrent_requests ? String(t.max_concurrent_requests) : '', teamGuarantee: !!t.enforce_guaranteed_throughput, defMemBudget: microsToUsdInput(t.default_member_max_budget_micros), defMemRpm: t.default_member_rpm_limit ? String(t.default_member_rpm_limit) : '', defMemTpm: t.default_member_tpm_limit ? String(t.default_member_tpm_limit) : '', defMemModels: (t.default_member_allowed_models || []).join(', '), teamModels: (t.allowed_models || []).join(', '), teamDeployments: (t.allowed_deployments || []).join(', '), teamMcp: initAllowState(t.allowed_mcp_servers), teamMcpTools: initAllowState(t.allowed_mcp_tools), teamA2a: initAllowState(t.allowed_a2a_agents), teamApps: initAllowState(t.allowed_client_apps), teamPerms: (t.team_member_permissions || []).join(', '), teamMinPrio: t.min_priority_rank ? String(t.min_priority_rank) : '', teamAllowedTags: (t.allowed_routing_tags || []).join(', '), active: t.is_active })} className={icoBtn} aria-label={`Edit team ${t.name}`} title="Edit"><Pencil className="w-3.5 h-3.5" aria-hidden="true" /></button>
@@ -365,7 +382,7 @@ export const OrganizationsView: React.FC = () => {
       {tab === 'policies' && (
         <div {...tabPanelProps('orgs', 'policies')} className="grid grid-cols-1 lg:grid-cols-2 gap-5">
           <div className={`${panel} p-4 space-y-2`}>
-            <h2 className="text-sm font-semibold text-brand-title">Layer 2: Provider Subscriptions</h2>
+            <h2 className="text-sm font-semibold text-brand-title">Provider Subscriptions</h2>
             {subs.map((s) => (
               <div key={s.provider} className={rowCard}>
                 <span className="font-mono font-semibold text-brand-title uppercase">{s.provider}</span>
@@ -380,7 +397,7 @@ export const OrganizationsView: React.FC = () => {
             ))}
           </div>
           <div className={`${panel} p-4 space-y-2`}>
-            <h2 className="text-sm font-semibold text-brand-title">Layer 3: Org Model Policies</h2>
+            <h2 className="text-sm font-semibold text-brand-title">Org Model Policies</h2>
             {pols.map((p) => (
               <div key={p.global_model_id} className={rowCard}>
                 <span className="font-mono text-brand-body truncate mr-2">{p.global_model_id}</span>
@@ -417,16 +434,22 @@ export const OrganizationsView: React.FC = () => {
           saveMut.mutate({ k: 'orgs', pick: true, fn: () => f.editOrgId ? adminApi.updateOrg(adminKey, f.editOrgId, body) : adminApi.createOrg(adminKey, body) });
         } catch (err: any) { setFormErr(err?.message || 'Invalid fallbacks'); }
       }}>
-        <input id="org-view-orgName" name="orgName" required aria-label="Org Name" value={f.orgName || ''} onChange={(e) => set('orgName', e.target.value)} placeholder="Org Name *" className={INPUT_CLS} />
+        <Field label="Org Name *">
+          <input id="org-view-orgName" name="orgName" required aria-label="Org Name" value={f.orgName || ''} onChange={(e) => set('orgName', e.target.value)} placeholder="Org Name *" className={INPUT_CLS} />
+        </Field>
         {!f.editOrgId && txt('orgId', 'Org ID (optional)')}
-        <div className="grid grid-cols-3 gap-2">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
           {txt('orgBudget', 'Max USD', 'number')}
-          <select id="org-view-reset" name="reset" aria-label="Budget reset period" value={f.reset} onChange={(e) => set('reset', e.target.value)} className={INPUT_CLS}><option value="daily">Daily</option><option value="monthly">Monthly</option><option value="never">Never</option></select>
-          <select id="org-view-selfServe" name="selfServe" aria-label="Self-serve budget policy" value={f.selfServe} onChange={(e) => set('selfServe', e.target.value)} className={INPUT_CLS} title="Self-serve">
-            <option value="disabled">Disabled</option>
-            <option value="lower_only">Lower Only</option>
-            <option value="ceiling">Ceiling</option>
-          </select>
+          <Field label="Reset Period">
+            <select id="org-view-reset" name="reset" aria-label="Budget reset period" value={f.reset} onChange={(e) => set('reset', e.target.value)} className={INPUT_CLS}><option value="daily">Daily</option><option value="monthly">Monthly</option><option value="never">Never</option></select>
+          </Field>
+          <Field label="Self-Serve Policy">
+            <select id="org-view-selfServe" name="selfServe" aria-label="Self-serve budget policy" value={f.selfServe} onChange={(e) => set('selfServe', e.target.value)} className={INPUT_CLS} title="Self-serve">
+              <option value="disabled">Disabled</option>
+              <option value="lower_only">Lower Only</option>
+              <option value="ceiling">Ceiling</option>
+            </select>
+          </Field>
         </div>
         <div className={g2}>
           {txt('orgRpm', 'RPM', 'number')}
@@ -471,7 +494,9 @@ export const OrganizationsView: React.FC = () => {
           saveMut.mutate({ k: 'teams', fn: () => isEdit ? adminApi.updateTeam(adminKey, f.editTeamId, body) : adminApi.createTeam(adminKey, body) });
         } catch (err: any) { setFormErr(err?.message || 'Invalid'); }
       }}>
-        <input id="org-view-teamName" name="teamName" required aria-label="Team Name" value={f.teamName || ''} onChange={(e) => set('teamName', e.target.value)} placeholder="Team Name *" className={INPUT_CLS} />
+        <Field label="Team Name *">
+          <input id="org-view-teamName" name="teamName" required aria-label="Team Name" value={f.teamName || ''} onChange={(e) => set('teamName', e.target.value)} placeholder="Team Name *" className={INPUT_CLS} />
+        </Field>
         <div className="grid grid-cols-3 gap-2">
           {!f.editTeamId && txt('teamId', 'Team ID')}
           {txt('teamBudget', 'Max USD', 'number')}
@@ -530,10 +555,12 @@ export const OrganizationsView: React.FC = () => {
         });
       }}>
         {txt('addUserIds', 'Upsert User IDs (csv)')}
-        <div className="grid grid-cols-4 gap-2">
-          <select id="org-view-memRole" name="memRole" aria-label="Member role" value={f.memRole || 'developer'} onChange={(e) => set('memRole', e.target.value)} className={INPUT_CLS}>
-            {memberRoleOptions.map((r) => <option key={r} value={r}>{r}</option>)}
-          </select>
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          <Field label="Role">
+            <select id="org-view-memRole" name="memRole" aria-label="Member role" value={f.memRole || 'developer'} onChange={(e) => set('memRole', e.target.value)} className={INPUT_CLS}>
+              {memberRoleOptions.map((r) => <option key={r} value={r}>{r}</option>)}
+            </select>
+          </Field>
           {txt('memBudget', 'Cap USD', 'number')}
           {txt('memRpm', 'RPM', 'number')}
           {txt('memTpm', 'TPM', 'number')}
@@ -608,14 +635,20 @@ export const OrganizationsView: React.FC = () => {
           saveMut.mutate({ k: 'users', fn: () => f.editUserId ? adminApi.updateUser(adminKey, f.editUserId, body) : adminApi.createUser(adminKey, body) });
         } catch (err: any) { setFormErr(err?.message || 'Invalid'); }
       }}>
-        <input id="org-view-email" name="email" type="email" required aria-label="Email" value={f.email || ''} onChange={(e) => set('email', e.target.value)} placeholder="Email *" className={INPUT_CLS} />
+        <Field label="Email *">
+          <input id="org-view-email" name="email" type="email" required aria-label="Email" value={f.email || ''} onChange={(e) => set('email', e.target.value)} placeholder="Email *" className={INPUT_CLS} />
+        </Field>
         <div className={g2}>
           {txt('userName', 'Name')}
           {!f.editUserId && txt('userId', 'User ID')}
         </div>
-        <div className="grid grid-cols-3 gap-2">
-          <select id="org-view-userTeamId" name="userTeamId" aria-label="User team" value={f.userTeamId || ''} onChange={(e) => set('userTeamId', e.target.value)} className={INPUT_CLS}><option value="">No Team</option>{teams.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</select>
-          <select id="org-view-role" name="role" aria-label="User role" value={f.role} onChange={(e) => set('role', e.target.value)} className={INPUT_CLS}>{roleOptions.map((r) => <option key={r} value={r}>{r}</option>)}</select>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <Field label="Team">
+            <select id="org-view-userTeamId" name="userTeamId" aria-label="User team" value={f.userTeamId || ''} onChange={(e) => set('userTeamId', e.target.value)} className={INPUT_CLS}><option value="">No Team</option>{teams.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</select>
+          </Field>
+          <Field label="Role">
+            <select id="org-view-role" name="role" aria-label="User role" value={f.role} onChange={(e) => set('role', e.target.value)} className={INPUT_CLS}>{roleOptions.map((r) => <option key={r} value={r}>{r}</option>)}</select>
+          </Field>
           {txt('userBudget', 'Max USD', 'number')}
         </div>
         <div className={g2}>
@@ -627,7 +660,9 @@ export const OrganizationsView: React.FC = () => {
       </FormModal>
 
       <FormModal open={modal === 'sub'} onClose={() => setModal(null)} title="Provider Sub" pending={saveMut.isPending} error={saveMut.error} onSubmit={() => saveMut.mutate({ k: 'org-subscriptions', fn: () => adminApi.setOrgSubscription(adminKey, activeOrgId, { provider: f.subProv, is_enabled: f.subOn, auto_enable_new: f.subAuto }) })}>
-        <input id="org-view-subProv" name="subProv" required aria-label="Provider" value={f.subProv} onChange={(e) => set('subProv', e.target.value)} placeholder="Provider" className={INPUT_CLS} />
+        <Field label="Provider *">
+          <input id="org-view-subProv" name="subProv" required aria-label="Provider" value={f.subProv} onChange={(e) => set('subProv', e.target.value)} placeholder="Provider" className={INPUT_CLS} />
+        </Field>
         {chk('subOn', 'Enabled')}
         {chk('subAuto', 'Auto-enable')}
       </FormModal>

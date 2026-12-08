@@ -31,7 +31,7 @@ const GuardrailRuleCard: React.FC<{
           {icon}
           {title}
         </div>
-        <p className="text-[11px] text-brand-muted mt-0.5">{desc}</p>
+        <p className="text-xs text-brand-muted mt-0.5">{desc}</p>
       </div>
       <label htmlFor={fieldId} className="relative inline-flex items-center cursor-pointer shrink-0">
         <input
@@ -49,14 +49,14 @@ const GuardrailRuleCard: React.FC<{
     {enabled && (
       <div className="space-y-2 pt-2 border-t border-border-subtle text-xs font-mono">
         <div className="flex items-center gap-3">
-          <span className="text-brand-muted text-[11px]">Action:</span>
+          <span className="text-brand-muted text-xs">Action:</span>
           <div className="flex gap-2">
             {actions.map((act) => (
               <button
                 key={act}
                 type="button"
                 onClick={() => onAction(act)}
-                className={`px-2 py-0.5 rounded text-[11px] uppercase transition ${
+                className={`px-2 py-0.5 rounded text-xs uppercase transition ${
                   action === act
                     ? activeCls
                     : 'bg-surface-elevated text-brand-muted border border-border-subtle hover:text-brand-title'
@@ -117,13 +117,13 @@ const TagListField: React.FC<{
         </button>
       </div>
       {items.length === 0 ? (
-        <p className="text-[11px] text-brand-muted font-mono">{emptyText}</p>
+        <p className="text-xs text-brand-muted font-mono">{emptyText}</p>
       ) : (
         <div className="flex flex-wrap gap-1.5">
           {items.map((item) => (
             <span
               key={item}
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-surface-elevated border border-border-subtle text-[11px] font-mono text-brand-body"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-surface-elevated border border-border-subtle text-xs font-mono text-brand-body"
             >
               {item}
               <button
@@ -165,7 +165,7 @@ export const BuiltInPolicyCard: React.FC<BuiltInPolicyCardProps> = ({
         <div>
           <h2 className="text-sm font-semibold text-brand-title">Built-In Organization Policy</h2>
           <p className="text-xs text-brand-muted">
-            Zero-latency local evaluation on every request, response, and SSE stream.
+            Local policy evaluation on every request, response, and SSE stream.
           </p>
         </div>
         <div className="flex items-center gap-4 text-xs font-mono">
@@ -176,7 +176,7 @@ export const BuiltInPolicyCard: React.FC<BuiltInPolicyCardProps> = ({
                 key={m}
                 type="button"
                 onClick={() => onChange({ ...policy, mode: m })}
-                className={`px-2.5 py-1 rounded text-[11px] uppercase transition ${
+                className={`px-2.5 py-1 rounded text-xs uppercase transition ${
                   (policy.mode || 'enforce') === m
                     ? 'bg-accent-soft text-accent-primary border border-accent-primary/40'
                     : 'bg-surface-elevated text-brand-muted border border-border-subtle hover:text-brand-title'
@@ -231,7 +231,7 @@ export const BuiltInPolicyCard: React.FC<BuiltInPolicyCardProps> = ({
           extra={
             <label
               htmlFor="guardrail-redact-output-pii"
-              className="inline-flex items-center gap-2 cursor-pointer text-[11px] text-brand-body pt-1"
+              className="inline-flex items-center gap-2 cursor-pointer text-xs text-brand-body pt-1"
             >
               <input
                 id="guardrail-redact-output-pii"
@@ -273,13 +273,13 @@ export const BuiltInPolicyCard: React.FC<BuiltInPolicyCardProps> = ({
           extra={
             <div className="space-y-2 pt-1">
               <div className="flex items-center gap-2">
-                <span className="text-brand-muted text-[11px]">Threshold:</span>
+                <span className="text-brand-muted text-xs">Threshold:</span>
                 {(['low', 'medium', 'high'] as const).map((t) => (
                   <button
                     key={t}
                     type="button"
                     onClick={() => onChange({ ...policy, toxicity_threshold: t })}
-                    className={`px-2 py-0.5 rounded text-[10px] uppercase ${
+                    className={`px-2 py-0.5 rounded text-xs uppercase ${
                       (policy.toxicity_threshold || 'medium') === t
                         ? 'bg-status-info/20 text-status-info border border-status-info/40'
                         : 'bg-surface-elevated text-brand-muted border border-border-subtle'
@@ -297,7 +297,7 @@ export const BuiltInPolicyCard: React.FC<BuiltInPolicyCardProps> = ({
                       key={cat}
                       type="button"
                       onClick={() => toggleCategory(cat)}
-                      className={`px-2 py-0.5 rounded text-[10px] ${
+                      className={`px-2 py-0.5 rounded text-xs ${
                         active
                           ? 'bg-accent-soft text-accent-primary border border-accent-primary/40'
                           : 'bg-surface-elevated text-brand-muted border border-border-subtle'

@@ -73,7 +73,7 @@ export const GroupsDeploymentsTab: React.FC<GroupsDeploymentsTabProps> = ({
                       </button>
                     </>
                   )}
-                  <span className="text-[10px] font-mono text-brand-muted">ID: {g.id}</span>
+                  <span className="text-xs font-mono text-brand-muted">ID: {g.id}</span>
                 </div>
               </div>
 
@@ -83,7 +83,7 @@ export const GroupsDeploymentsTab: React.FC<GroupsDeploymentsTabProps> = ({
               g.saturation_fallbacks?.length ||
               g.drop_unsupported_params ||
               g.disable_cooldowns ? (
-                <div className="flex flex-wrap gap-1.5 text-[10px] font-mono">
+                <div className="flex flex-wrap gap-1.5 text-xs font-mono">
                   {g.fallback_group_ids?.length ? (
                     <span className="px-1.5 py-0.5 rounded bg-surface-elevated border border-border-subtle text-brand-muted">
                       fb: {g.fallback_group_ids.join(' → ')}
@@ -117,14 +117,14 @@ export const GroupsDeploymentsTab: React.FC<GroupsDeploymentsTabProps> = ({
 
               <div className="space-y-1.5 pt-2 border-t border-border-subtle/50">
                 <div className="flex items-center justify-between">
-                  <div className="text-[10px] uppercase font-semibold text-brand-muted tracking-wider">
+                  <div className="text-xs uppercase font-semibold text-brand-muted tracking-wider">
                     Configured Deployments ({deps.length})
                   </div>
                   {canWriteOrg && (
                     <button
                       type="button"
                       onClick={() => onAddDeployment(g.id)}
-                      className="flex items-center gap-1 text-[11px] font-mono text-accent-primary hover:underline"
+                      className="flex items-center gap-1 text-xs font-mono text-accent-primary hover:underline"
                     >
                       <Plus className="w-3 h-3" aria-hidden="true" />
                       Add Deployment
@@ -143,7 +143,7 @@ export const GroupsDeploymentsTab: React.FC<GroupsDeploymentsTabProps> = ({
                             ? `${d.deployment_name} (${d.global_model_id})`
                             : d.global_model_id}
                         </span>
-                        <div className="flex items-center gap-1.5 text-[10px] text-brand-muted shrink-0">
+                        <div className="flex items-center gap-1.5 text-xs text-brand-muted shrink-0">
                           {d.region && <span>{d.region}</span>}
                           <span className="px-1 rounded bg-surface-base border border-border-subtle text-brand-title">
                             P:{d.priority}
@@ -202,7 +202,7 @@ export const GroupsDeploymentsTab: React.FC<GroupsDeploymentsTabProps> = ({
                       (d.max_budget_micros && d.max_budget_micros > 0) ||
                       d.itpm_capacity ||
                       d.otpm_capacity ? (
-                        <div className="flex flex-wrap items-center gap-1 text-[10px]">
+                        <div className="flex flex-wrap items-center gap-1 text-xs">
                           {(d.tags || []).map((tag) => (
                             <span
                               key={tag}

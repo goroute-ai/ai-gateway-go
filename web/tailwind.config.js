@@ -5,6 +5,10 @@ export default {
   content: [
     "./index.html",
     "./src/**/*.{js,ts,jsx,tsx}",
+    "!./src/**/*.test.{ts,tsx}",
+    "!./src/api/**",
+    "!./src/types/**",
+    "!./src/utils/**",
   ],
   darkMode: 'class',
   theme: {
@@ -56,6 +60,13 @@ export default {
       fontFamily: {
         sans: ['system-ui', '-apple-system', 'BlinkMacSystemFont', 'Segoe UI', 'Roboto', 'sans-serif'],
         mono: ['ui-monospace', 'SFMono-Regular', 'Menlo', 'Monaco', 'Consolas', 'monospace'],
+      },
+      fontSize: {
+        caption: ['0.75rem', { lineHeight: '1.125rem' }],
+        meta: ['0.8125rem', { lineHeight: '1.25rem' }],
+        body: ['0.875rem', { lineHeight: '1.375rem' }],
+        section: ['1rem', { lineHeight: '1.5rem' }],
+        page: ['1.25rem', { lineHeight: '1.75rem' }],
       },
       borderRadius: {
         sm: '0.35rem',

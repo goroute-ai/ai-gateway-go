@@ -136,7 +136,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     type="button"
                     aria-current={isActive ? 'page' : undefined}
                     onClick={() => handleSelect(item.id)}
-                    className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-[0.55rem] text-xs font-medium transition-colors duration-150 whitespace-nowrap ${
+                    className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-xs font-medium transition-colors duration-150 whitespace-nowrap ${
                       isActive
                         ? 'bg-accent-soft text-accent-primary border border-accent-primary/30 font-semibold'
                         : 'text-brand-muted hover:text-brand-title hover:bg-surface-elevated/80 border border-transparent hover:border-border'

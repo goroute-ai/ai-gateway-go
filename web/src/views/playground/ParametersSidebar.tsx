@@ -38,7 +38,7 @@ interface ParametersSidebarProps {
 }
 
 const COMPACT_INPUT_CLS =
-  'w-full px-2 py-1 text-[11px] bg-surface-input border border-border-subtle rounded text-brand-body placeholder-brand-muted focus:border-accent-primary';
+  'w-full px-2 py-1 text-xs bg-surface-input border border-border-subtle rounded text-brand-body placeholder-brand-muted focus:border-accent-primary';
 
 export const ParametersSidebar: React.FC<ParametersSidebarProps> = ({
   aliasOptions,
@@ -85,7 +85,7 @@ export const ParametersSidebar: React.FC<ParametersSidebarProps> = ({
       </h2>
 
       <div className="space-y-1.5">
-        <span className="block text-[11px] text-brand-muted font-mono">Routing Target / Alias:</span>
+        <span className="block text-xs text-brand-muted font-mono">Routing Target / Alias:</span>
         <div className="grid grid-cols-2 gap-1.5 max-h-36 overflow-y-auto">
           {aliasOptions.map((alias) => (
             <button
@@ -127,12 +127,12 @@ export const ParametersSidebar: React.FC<ParametersSidebarProps> = ({
       </div>
 
       <div className="space-y-1.5 pt-2 border-t border-border-subtle text-xs font-mono">
-        <span className="block text-[11px] text-brand-muted">Response Mode:</span>
+        <span className="block text-xs text-brand-muted">Response Mode:</span>
         <div className="grid grid-cols-2 gap-1.5">
           <button
             type="button"
             onClick={() => onStreamModeChange(true)}
-            className={`px-2 py-1.5 rounded text-[11px] font-mono transition ${
+            className={`px-2 py-1.5 rounded text-xs font-mono transition ${
               streamMode
                 ? 'bg-accent-soft text-accent-primary border border-accent-primary/40 font-bold'
                 : 'bg-surface-elevated text-brand-muted border border-border-subtle hover:text-brand-title'
@@ -143,7 +143,7 @@ export const ParametersSidebar: React.FC<ParametersSidebarProps> = ({
           <button
             type="button"
             onClick={() => onStreamModeChange(false)}
-            className={`px-2 py-1.5 rounded text-[11px] font-mono transition ${
+            className={`px-2 py-1.5 rounded text-xs font-mono transition ${
               !streamMode
                 ? 'bg-accent-soft text-accent-primary border border-accent-primary/40 font-bold'
                 : 'bg-surface-elevated text-brand-muted border border-border-subtle hover:text-brand-title'
@@ -153,8 +153,8 @@ export const ParametersSidebar: React.FC<ParametersSidebarProps> = ({
           </button>
         </div>
         {streamMode && cacheMode !== 'default' && (
-          <p className="text-[10px] text-status-warning">
-            Switch to JSON (Cacheable) to exercise v0.1 response cache hits.
+          <p className="text-xs text-status-warning">
+            Switch to JSON (Cacheable) to test response cache hits.
           </p>
         )}
       </div>
@@ -227,7 +227,7 @@ export const ParametersSidebar: React.FC<ParametersSidebarProps> = ({
         {isCacheOpen && (
           <div className="space-y-2 pt-2">
             <div>
-              <label htmlFor="playground-cache-mode" className="block text-[10px] text-brand-muted mb-0.5">Cache Mode</label>
+              <label htmlFor="playground-cache-mode" className="block text-xs text-brand-muted mb-0.5">Cache Mode</label>
               <select
                 id="playground-cache-mode"
                 name="cacheMode"
@@ -244,7 +244,7 @@ export const ParametersSidebar: React.FC<ParametersSidebarProps> = ({
               </select>
             </div>
             <div>
-              <label htmlFor="playground-tool-exec" className="block text-[10px] text-brand-muted mb-0.5">MCP Tool Execution</label>
+              <label htmlFor="playground-tool-exec" className="block text-xs text-brand-muted mb-0.5">MCP Tool Execution</label>
               <select
                 id="playground-tool-exec"
                 name="toolExecMode"
@@ -262,7 +262,7 @@ export const ParametersSidebar: React.FC<ParametersSidebarProps> = ({
             </div>
             <div className="grid grid-cols-2 gap-1.5">
               <div>
-                <label htmlFor="playground-seed" className="block text-[10px] text-brand-muted mb-0.5">Seed</label>
+                <label htmlFor="playground-seed" className="block text-xs text-brand-muted mb-0.5">Seed</label>
                 <input
                   id="playground-seed"
                   name="seed"
@@ -275,7 +275,7 @@ export const ParametersSidebar: React.FC<ParametersSidebarProps> = ({
                 />
               </div>
               <div>
-                <label htmlFor="playground-similarity" className="block text-[10px] text-brand-muted mb-0.5">Similarity (0-1)</label>
+                <label htmlFor="playground-similarity" className="block text-xs text-brand-muted mb-0.5">Similarity (0-1)</label>
                 <input
                   id="playground-similarity"
                   name="similarityOverride"

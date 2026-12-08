@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { adminApi } from '../../api/admin';
 import { ErrorAlert } from '../../components/common/ErrorAlert';
 import { Field, FormModal, INPUT_CLS, MONO_INPUT_CLS } from '../../components/common/Modal';
@@ -103,8 +103,6 @@ export const McpServerModals: React.FC<McpServerModalsProps> = ({
   const [srvPinnedHash, setSrvPinnedHash] = useState('');
   const [srvFormError, setSrvFormError] = useState<string | null>(null);
 
-  const [prevShowServerModal, setPrevShowServerModal] = useState(showServerModal);
-  const [prevEditingServer, setPrevEditingServer] = useState<MCPServer | null>(null);
   const [editSrvName, setEditSrvName] = useState('');
   const [editSrvEndpoint, setEditSrvEndpoint] = useState('');
   const [editSrvAuthSecret, setEditSrvAuthSecret] = useState('');
@@ -113,8 +111,7 @@ export const McpServerModals: React.FC<McpServerModalsProps> = ({
   const [editSrvTransport, setEditSrvTransport] = useState('streamable_http');
   const [editSrvActive, setEditSrvActive] = useState(true);
 
-  if (showServerModal !== prevShowServerModal) {
-    setPrevShowServerModal(showServerModal);
+  useEffect(() => {
     if (showServerModal) {
       setSrvName('');
       setSrvSlug('');
@@ -130,10 +127,9 @@ export const McpServerModals: React.FC<McpServerModalsProps> = ({
       setSrvPinnedHash('');
       setSrvFormError(null);
     }
-  }
+  }, [showServerModal]);
 
-  if (editingServer !== prevEditingServer) {
-    setPrevEditingServer(editingServer);
+  useEffect(() => {
     if (editingServer) {
       setEditSrvName(editingServer.name || '');
       setEditSrvEndpoint(editingServer.endpoint_url || '');
@@ -143,7 +139,7 @@ export const McpServerModals: React.FC<McpServerModalsProps> = ({
       setEditSrvTransport(editingServer.transport_type || 'streamable_http');
       setEditSrvActive(editingServer.is_active);
     }
-  }
+  }, [editingServer]);
 
   return (
     <>

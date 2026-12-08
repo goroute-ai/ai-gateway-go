@@ -12,7 +12,7 @@ const TTL_OPTS = [
   ['7 days', 604800],
   ['30 days (max)', 2592000],
 ] as const;
-const LBL = 'block text-[11px] font-mono text-brand-muted mb-1';
+const LBL = 'block text-xs font-mono text-brand-muted mb-1';
 const CARD = 'max-w-lg mx-auto my-12 p-8 bg-surface-base border border-border rounded-xl';
 
 export const CLILoginView: React.FC<{ onDone: () => void }> = ({ onDone }) => {

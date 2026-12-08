@@ -14,7 +14,10 @@ import {
   initAllowState,
   parseCSVList,
 } from '../../components/common/Allowlist3State';
-import { formatUSD, microsToUsdInput, usdToMicros } from '../../utils/budget';
+import { formatUSD, microsToUsdInput } from '../../utils/budget';
+import { parseOptionalUsdToMicros } from '../../utils/money';
+import { CopyChip } from '../../ui/CopyChip';
+import { ProgressMeter } from '../../ui/ProgressMeter';
 import type { Project, Team } from '../../types';
 import { Plus, Pencil, Trash2 } from 'lucide-react';
 
@@ -27,6 +30,7 @@ export const ProjectsTab: React.FC<{ teams: Team[] }> = ({ teams }) => {
   const [open, setOpen] = useState(false);
   const [editId, setEditId] = useState('');
   const [deletingProject, setDeletingProject] = useState<Project | null>(null);
+  const [budgetErr, setBudgetErr] = useState<string | null>(null);
   const [f, setF] = useState<Record<string, any>>({
     name: '',
     teamId: '',
@@ -128,7 +132,7 @@ export const ProjectsTab: React.FC<{ teams: Team[] }> = ({ teams }) => {
       {(q.error || delMut.error) && <ErrorAlert error={q.error || delMut.error} title="Projects error" />}
       <div className="bg-surface-base border border-border-subtle rounded-xl overflow-x-auto">
         <table className="w-full text-left text-xs">
-          <thead className="bg-surface-elevated border-b border-border-subtle text-brand-muted font-mono uppercase text-[10px]">
+          <thead className="bg-surface-elevated border-b border-border-subtle text-brand-muted font-mono uppercase text-xs">
             <tr>
               {(canWriteTeam ? ['Project', 'Team', 'Budget', 'RPM / TPM', 'Models / Tags', 'Status', 'Actions'] : ['Project', 'Team', 'Budget', 'RPM / TPM', 'Models / Tags', 'Status']).map((h) => (
                 <th key={h} scope="col" className={cell}>{h}</th>
@@ -143,15 +147,18 @@ export const ProjectsTab: React.FC<{ teams: Team[] }> = ({ teams }) => {
                 <tr key={p.id}>
                   <td className={cell}>
                     <div className="font-medium text-brand-title">{p.name}</div>
-                    <div className="font-mono text-[10px] text-brand-muted">{p.id}</div>
+                    <CopyChip value={p.id} label={`Project ID ${p.name}`} className="mt-1" />
                   </td>
                   <td className={`${cell} font-mono text-brand-muted`}>{p.team_id}</td>
-                  <td className={`${cell} font-mono`}>
-                    {p.max_budget_micros ? formatUSD(p.max_budget_micros) : 'Unlimited'}
-                    <div className="text-[10px] text-status-success">Spent: {formatUSD(p.spent_micros || 0)}</div>
+                  <td className={`${cell} font-mono tabular-nums space-y-1`}>
+                    <div>{p.max_budget_micros ? formatUSD(p.max_budget_micros) : 'Unlimited'}</div>
+                    <div className="text-xs text-status-success">Spent: {formatUSD(p.spent_micros || 0)}</div>
+                    {p.max_budget_micros ? (
+                      <ProgressMeter spentMicros={p.spent_micros || 0} capMicros={p.max_budget_micros} label={`Budget for ${p.name}`} className="max-w-[120px]" />
+                    ) : null}
                   </td>
                   <td className={`${cell} font-mono text-brand-muted`}>{p.rpm_limit || '∞'} / {p.tpm_limit || '∞'}</td>
-                  <td className={`${cell} font-mono text-[11px]`}>
+                  <td className={`${cell} font-mono text-xs`}>
                     <div>{p.allowed_models?.length ? p.allowed_models.join(', ') : 'All models'}</div>
                     {p.allowed_routing_tags?.length ? <div className="text-accent-primary">tags: {p.allowed_routing_tags.join(', ')}</div> : null}
                   </td>
@@ -171,19 +178,27 @@ export const ProjectsTab: React.FC<{ teams: Team[] }> = ({ teams }) => {
 
       <FormModal
         open={open}
-        onClose={() => setOpen(false)}
+        onClose={() => { setOpen(false); setBudgetErr(null); }}
         title={editId ? 'Edit Project' : 'Create Project'}
         maxWidth="lg"
         pending={saveMut.isPending}
         submitLabel={editId ? 'Save' : 'Create'}
         onSubmit={() => {
+          let maxBudgetMicros = 0;
+          try {
+            maxBudgetMicros = parseOptionalUsdToMicros(f.budget || '') ?? 0;
+          } catch (err: unknown) {
+            setBudgetErr(err instanceof Error ? err.message : 'Invalid USD budget');
+            return;
+          }
+          setBudgetErr(null);
           const isEdit = !!editId;
           const body: Partial<Project> = {
             org_id: activeOrgId,
             team_id: f.teamId,
             name: (f.name || '').trim(),
             description: (f.desc || '').trim(),
-            max_budget_micros: usdToMicros(f.budget || '') ?? 0,
+            max_budget_micros: maxBudgetMicros,
             rpm_limit: f.rpm ? parseInt(f.rpm, 10) : 0,
             tpm_limit: f.tpm ? parseInt(f.tpm, 10) : 0,
             allowed_models: parseCSVList(f.models),
@@ -199,6 +214,7 @@ export const ProjectsTab: React.FC<{ teams: Team[] }> = ({ teams }) => {
           saveMut.mutate(body);
         }}
       >
+        {budgetErr && <ErrorAlert error={budgetErr} title="Invalid budget value" />}
         {!!saveMut.error && <ErrorAlert error={saveMut.error} title="Save project failed" />}
         <div className="grid grid-cols-2 gap-3">
           <input id="project-name" name="name" aria-label="Project Name" required value={f.name} onChange={(e) => set('name', e.target.value)} placeholder="Project Name *" className={INPUT_CLS} />

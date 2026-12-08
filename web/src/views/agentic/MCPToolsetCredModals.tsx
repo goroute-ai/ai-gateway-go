@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { adminApi } from '../../api/admin';
 import { ErrorAlert } from '../../components/common/ErrorAlert';
 import { Field, FormModal, INPUT_CLS, MONO_INPUT_CLS } from '../../components/common/Modal';
@@ -42,31 +42,26 @@ export const McpToolsetCredModals: React.FC<McpToolsetCredModalsProps> = ({
   const [tsSelectedToolIds, setTsSelectedToolIds] = useState<string[]>([]);
   const [tsManualToolIds, setTsManualToolIds] = useState('');
 
-  const [prevShowToolsetModal, setPrevShowToolsetModal] = useState(showToolsetModal);
-  const [prevCredKey, setPrevCredKey] = useState(`${showCredModal}:${initialCredServerId}`);
   const [credServerId, setCredServerId] = useState(initialCredServerId);
   const [credUserId, setCredUserId] = useState('');
   const [credToken, setCredToken] = useState('');
 
-  if (showToolsetModal !== prevShowToolsetModal) {
-    setPrevShowToolsetModal(showToolsetModal);
+  useEffect(() => {
     if (showToolsetModal) {
       setTsName('');
       setTsSlug('');
       setTsSelectedToolIds([]);
       setTsManualToolIds('');
     }
-  }
+  }, [showToolsetModal]);
 
-  const credKey = `${showCredModal}:${initialCredServerId}`;
-  if (credKey !== prevCredKey) {
-    setPrevCredKey(credKey);
+  useEffect(() => {
     if (showCredModal) {
       setCredServerId(initialCredServerId);
       setCredUserId('');
       setCredToken('');
     }
-  }
+  }, [showCredModal, initialCredServerId]);
 
   const toggleToolSelection = (toolId: string) => {
     setTsSelectedToolIds((prev) =>
@@ -80,7 +75,7 @@ export const McpToolsetCredModals: React.FC<McpToolsetCredModalsProps> = ({
         open={showToolsetModal}
         onClose={onCloseToolsetModal}
         title="Create Curated MCP Toolset"
-        description="Bundle specific MCP tools into a curated `/mcp/toolsets/{slug}` endpoint."
+        description="Bundle specific MCP tools under a curated /mcp/toolsets/{slug} endpoint."
         maxWidth="lg"
         onSubmit={() => {
           if (!tsName.trim() || !tsSlug.trim()) return;
@@ -151,7 +146,7 @@ export const McpToolsetCredModals: React.FC<McpToolsetCredModalsProps> = ({
                       onChange={() => toggleToolSelection(tid)}
                     />
                     <span className="truncate">{tool.name}</span>
-                    {tool.id && <span className="text-[10px] text-brand-muted">({tool.id})</span>}
+                    {tool.id && <span className="text-xs text-brand-muted">({tool.id})</span>}
                   </label>
                 );
               })}

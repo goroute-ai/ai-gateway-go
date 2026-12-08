@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { adminApi } from '../../api/admin';
 import { ErrorAlert } from '../../components/common/ErrorAlert';
 import { Field, FormModal, INPUT_CLS, MONO_INPUT_CLS } from '../../components/common/Modal';
@@ -43,14 +43,11 @@ export const A2aModals: React.FC<A2aModalsProps> = ({
   const [agentBudgetErr, setAgentBudgetErr] = useState<string | null>(null);
   const [agentIsPublic, setAgentIsPublic] = useState(false);
 
-  const [prevShowAgentModal, setPrevShowAgentModal] = useState(showAgentModal);
-  const [prevShowPushModal, setPrevShowPushModal] = useState(showPushModal);
   const [pushTaskId, setPushTaskId] = useState('');
   const [pushTargetUrl, setPushTargetUrl] = useState('');
   const [pushAuthToken, setPushAuthToken] = useState('');
 
-  if (showAgentModal !== prevShowAgentModal) {
-    setPrevShowAgentModal(showAgentModal);
+  useEffect(() => {
     if (showAgentModal) {
       setAgentName('');
       setAgentSlug('');
@@ -64,16 +61,15 @@ export const A2aModals: React.FC<A2aModalsProps> = ({
       setAgentBudgetErr(null);
       setAgentIsPublic(false);
     }
-  }
+  }, [showAgentModal]);
 
-  if (showPushModal !== prevShowPushModal) {
-    setPrevShowPushModal(showPushModal);
+  useEffect(() => {
     if (showPushModal) {
       setPushTaskId('');
       setPushTargetUrl('');
       setPushAuthToken('');
     }
-  }
+  }, [showPushModal]);
 
   return (
     <>
@@ -259,7 +255,7 @@ export const A2aModals: React.FC<A2aModalsProps> = ({
             onChange={(e) => setAgentIsPublic(e.target.checked)}
           />
           Expose publicly on unauthenticated{' '}
-          <code className="font-mono text-[11px]">/.well-known/agent-card.json</code>
+          <code className="font-mono text-xs">/.well-known/agent-card.json</code>
         </label>
       </FormModal>
 

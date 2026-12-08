@@ -21,7 +21,7 @@ export const TelemetryBar: React.FC<TelemetryBarProps> = ({ metrics, onCopy }) =
           <div className="flex justify-between items-center text-brand-muted">
             <span>Request ID:</span>
             <span
-              className="text-brand-body text-[11px] truncate max-w-[150px] cursor-pointer hover:text-accent-primary"
+              className="text-brand-body text-xs truncate max-w-[150px] cursor-pointer hover:text-accent-primary"
               title={metrics.headers.requestId}
               onClick={() => onCopy(metrics.headers!.requestId!)}
             >
@@ -33,7 +33,7 @@ export const TelemetryBar: React.FC<TelemetryBarProps> = ({ metrics, onCopy }) =
           <div className="flex justify-between items-center text-brand-muted">
             <span>Trace ID:</span>
             <span
-              className="text-accent-primary text-[11px] truncate max-w-[150px] cursor-pointer hover:underline"
+              className="text-accent-primary text-xs truncate max-w-[150px] cursor-pointer hover:underline"
               title={metrics.headers.traceparent || metrics.headers.traceId}
               onClick={() => onCopy(metrics.headers!.traceId!)}
             >
@@ -139,7 +139,7 @@ export const TelemetryBar: React.FC<TelemetryBarProps> = ({ metrics, onCopy }) =
               <span className={cls}>{val}</span>
             </div>
           ))}
-        <div className="pt-1.5 border-t border-border-subtle text-[11px] text-brand-muted">
+        <div className="pt-1.5 border-t border-border-subtle text-xs text-brand-muted">
           Ledger: Recorded under active virtual key.
         </div>
       </div>

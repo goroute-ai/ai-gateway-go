@@ -8,6 +8,7 @@ import { FormModal, Field, INPUT_CLS, MONO_INPUT_CLS, BTN_PRIMARY } from '../../
 import { ConfirmDialog } from '../../components/common/ConfirmDialog';
 import { TempBudgetModal } from '../../components/common/TempBudgetModal';
 import { ErrorAlert } from '../../components/common/ErrorAlert';
+import { ProgressMeter } from '../../ui/ProgressMeter';
 import { formatUSD, microsToUsdInput } from '../../utils/budget';
 import { parseOptionalUsdToMicros, usdStringToMicros } from '../../utils/money';
 import { fromLocalDatetimeInput, toLocalDatetimeInput } from '../../utils/datetime';
@@ -21,7 +22,7 @@ const SCOPES: QuotaScopeType[] = [
 const WINDOWS: BudgetWindowType[] = ['daily', 'weekly', 'monthly', 'rolling_24h'];
 const card = 'bg-surface-base border border-border-subtle rounded-lg p-4 space-y-3';
 const tbl = 'w-full text-left text-xs font-mono';
-const thead = 'bg-surface-elevated/60 text-brand-muted uppercase text-[10px] border-b border-border-subtle';
+const thead = 'bg-surface-elevated/60 text-brand-muted uppercase text-xs border-b border-border-subtle';
 const th = 'px-3 py-2';
 
 export const QuotasTab: React.FC = () => {
@@ -131,7 +132,12 @@ export const QuotasTab: React.FC = () => {
                     <td className={`${th} text-accent-primary`}>{q.model_pattern || '*'}</td>
                     <td className={th}>RPM:{q.rpm_limit || '∞'} TPM:{q.tpm_limit || '∞'} RPD:{q.rpd_limit || '∞'}</td>
                     <td className={th}>I:{q.itpm_limit || '∞'} O:{q.otpm_limit || '∞'} D:{q.tpd_limit || '∞'}</td>
-                    <td className={th}>{q.max_budget_micros > 0 ? `${formatUSD(q.spent_micros)}/${formatUSD(q.max_budget_micros)}` : '∞'}</td>
+                    <td className={`${th} tabular-nums space-y-1`}>
+                      <div>{q.max_budget_micros > 0 ? `${formatUSD(q.spent_micros)} / ${formatUSD(q.max_budget_micros)}` : '∞'}</div>
+                      {q.max_budget_micros > 0 && (
+                        <ProgressMeter spentMicros={q.spent_micros} capMicros={q.max_budget_micros} label={`Quota budget for ${q.scope_id}`} className="max-w-[120px]" />
+                      )}
+                    </td>
                     <td className={th}><Badge variant={q.is_active ? 'success' : 'danger'} size="sm">{q.is_active ? 'Active' : 'Off'}</Badge></td>
                     {canWriteOrg && (
                       <td className={`${th} space-x-1`}>
@@ -161,7 +167,12 @@ export const QuotasTab: React.FC = () => {
                   <tr key={w.id}>
                     <td className={th}><Badge variant="info" size="sm">{w.scope_type}</Badge> {w.scope_id}</td>
                     <td className={th}><Badge variant="primary" size="sm">{w.window_type}</Badge></td>
-                    <td className={th}>{formatUSD(w.spent_micros)} / {formatUSD(w.max_budget_micros)}</td>
+                    <td className={`${th} tabular-nums space-y-1`}>
+                      <div>{formatUSD(w.spent_micros)} / {formatUSD(w.max_budget_micros)}</div>
+                      {w.max_budget_micros > 0 && (
+                        <ProgressMeter spentMicros={w.spent_micros} capMicros={w.max_budget_micros} label={`${w.window_type} budget for ${w.scope_id}`} className="max-w-[120px]" />
+                      )}
+                    </td>
                     <td className={`${th} text-brand-muted`}>{w.window_reset_at ? new Date(w.window_reset_at).toLocaleString() : 'Rolling'}</td>
                     {canWriteOrg && <td className={th}><button type="button" onClick={() => openWindow(w)} aria-label={`Edit ${w.window_type} budget window for ${w.scope_id}`} title="Edit budget window" className="p-1 text-brand-muted hover:text-brand-title"><Pencil className="w-3.5 h-3.5" aria-hidden="true" /></button></td>}
                   </tr>
@@ -185,7 +196,7 @@ export const QuotasTab: React.FC = () => {
                       <td className={th}>{k.name} ({k.key_prefix})</td>
                       <td className={th}>{k.max_budget_micros ? formatUSD(k.max_budget_micros) : 'Unlimited'}</td>
                       <td className={th}>{active ? <Badge variant="success" size="sm">+{formatUSD(k.temp_budget_increase_micros)} until {new Date(k.temp_budget_expires_at!).toLocaleString()}</Badge> : 'None'}</td>
-                      {canWriteOrg && <td className={th}><button type="button" onClick={() => setBoostKey(k)} className="px-2 py-1 rounded bg-surface-elevated border border-border-subtle text-accent-primary text-[11px]">Set Boost</button></td>}
+                      {canWriteOrg && <td className={th}><button type="button" onClick={() => setBoostKey(k)} className="px-2 py-1 rounded bg-surface-elevated border border-border-subtle text-accent-primary text-xs">Set Boost</button></td>}
                     </tr>
                   );
                 })}

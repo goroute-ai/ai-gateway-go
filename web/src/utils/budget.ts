@@ -1,10 +1,4 @@
-import { formatMicrosAsUSD, microsToUsdString, usdStringToMicros } from './money';
-
-export const usdToMicros = (raw: string): number | undefined => {
-  if (!raw.trim()) return undefined;
-  const parsed = usdStringToMicros(raw);
-  return parsed.ok ? parsed.micros : undefined;
-};
+import { formatMicrosAsUSD, microsToUsdString } from './money';
 
 export const microsToUsdInput = (micros?: number): string =>
   micros ? microsToUsdString(micros) : '';

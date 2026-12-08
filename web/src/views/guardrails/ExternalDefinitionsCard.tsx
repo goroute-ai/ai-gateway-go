@@ -73,7 +73,7 @@ export const ExternalDefinitionsCard: React.FC<ExternalDefinitionsCardProps> = (
               <tr key={def.id} className="hover:bg-surface-elevated/40">
                 <td className="py-2.5 px-4 font-medium text-brand-title">
                   <div>{def.name}</div>
-                  <div className="text-[10px] font-mono text-brand-muted truncate max-w-xs">
+                  <div className="text-xs font-mono text-brand-muted truncate max-w-xs">
                     {String(def.config?.url || def.config?.base_url || def.config?.model || def.id)}
                   </div>
                 </td>
@@ -87,7 +87,7 @@ export const ExternalDefinitionsCard: React.FC<ExternalDefinitionsCardProps> = (
                     ))}
                   </div>
                 </td>
-                <td className="py-2.5 px-4 font-mono text-[11px]">
+                <td className="py-2.5 px-4 font-mono text-xs">
                   {def.fail_open ? (
                     <Badge variant="warning">fail-open</Badge>
                   ) : (
@@ -98,7 +98,7 @@ export const ExternalDefinitionsCard: React.FC<ExternalDefinitionsCardProps> = (
                   {def.has_secrets ? (
                     <Badge variant="success">Vault Encrypted</Badge>
                   ) : (
-                    <span className="text-brand-muted font-mono text-[11px]">none</span>
+                    <span className="text-brand-muted font-mono text-xs">none</span>
                   )}
                 </td>
                 <td className="py-2.5 px-4">
