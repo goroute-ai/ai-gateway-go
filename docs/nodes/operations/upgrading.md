@@ -75,8 +75,9 @@ Pre-consolidation migrations were collapsed into one schema- and seed-equivalent
 2. Call `POST /admin/v1/security/rotate-kek`: `RotateKEKsTransactionally` atomically re-wraps provider credentials, MCP static headers, A2A agents, guardrail secrets, and `virtual_keys.staged_key_dek`, updating `kek_state`.
 3. Roll pods onto the new primary `auth.master_encryption_key`, verify `gateway.vault.decrypt_failures == 0` and `gateway.vault.legacy_aad_fallback == 0`, then remove the retired key from `previous_master_encryption_keys`.
 
-## 4. Production Verification Checklist & `v0.5.0` SDK Note
+## 4. Production Verification Checklist & Release Notes
 
+- **Upgrading from `v0.5.0` to `v0.6.0`:** Drop-in upgrade with zero new SQL migrations (`migrations/0001_initial_schema.{up,down}.sql` is unchanged). Operators upgrading directly from `v0.4.0` can use `ai-gateway migrate --adopt-baseline [--dry-run]` (Section 1 above).
 - **Embedded Go SDK (`pkg/gateway`):** `WithDemoMocksIfEnvMissing()` and `ModelEntry.SimulateStatus` were removed in `v0.5.0` so production binaries never import `net/http/httptest`; point test `ModelEntry.APIBase` fields at test-only `httptest.NewServer` instances.
 - Confirm `ai-gateway -validate-config` passes (verified PG/Redis TLS, no `prompt_injection_action: "redact"`, explicit `auth_type: "none"` for unauthenticated MCP servers, scoped Helm `NetworkPolicy`).
 - Verify `GET /healthz`, `GET /readyz`, `GET /admin/v1/observability/metrics` (OTLP export health + outbox depths `0`), and `gateway.audit.siem.outbox.dead_letter == 0`.

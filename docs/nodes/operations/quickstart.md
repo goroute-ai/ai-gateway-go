@@ -43,7 +43,7 @@ curl -sf http://localhost:8080/healthz
 curl -sf http://localhost:8080/readyz
 ```
 
-Open the embedded Operator Web UI at **`http://localhost:8080/ui/`** (sign in via configured OIDC SSO or the emergency break-glass key from `GATEWAY_MASTER_ADMIN_KEY`).
+Open the embedded Operator Web UI at **`http://localhost:8080/ui/`** (sign in via configured OIDC SSO or the emergency break-glass key from `GATEWAY_MASTER_ADMIN_KEY`; when no SSO providers are configured, the Break-Glass tab opens automatically and Overview displays a guided 4-step Quickstart checklist with a ready-to-copy `curl` command).
 
 ## Option 2: Standalone Pure-Go Binary (Development Memory Mode)
 

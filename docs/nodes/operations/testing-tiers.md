@@ -56,7 +56,7 @@ CGO_ENABLED=0 go build -o /dev/null ./cmd/gateway ./cmd/goroute
 make specgen && git diff --exit-code -- internal/openapi/ internal/mcp/spec/ docs/graph.json docs/graph.md .claude/
 make test-agent-tools && make nav ARGS="--file internal/router/reliability.go" >/dev/null
 go run ./cmd/catalog-sync -check
-(cd web && npm run gen:types && git diff --exit-code -- src/types/openapi.gen.ts && npx tsc --noEmit && npm test)
+(cd web && npm run gen:types && git diff --exit-code -- src/types/openapi.gen.ts && npx tsc --noEmit && npm run lint -- --quiet && npm test)
 make ui-check-dist
 make security-scan
 make security-pr
@@ -73,10 +73,10 @@ make security-pr
 ## Tier 2 — Headless Chromium Operator Web UI E2E
 
 `make test-ui-e2e` runs `tests/ui-e2e/run_ui_e2e.sh`, which compiles the real gateway binary, starts a mock OIDC IdP (`mock_idp.mjs`), executes migrations, and drives Playwright Chromium across `operator_ui.spec.mjs`:
-- **Tier 0 (`web`):** `(cd web && npm test)` includes static form-accessibility hygiene (`web/src/a11y/formControls.test.ts`), enforcing `id`, `name`, and password-in-form invariants across all TSX views and modals.
-- Strict `/ui/` CSP (zero `'unsafe-inline'`, zero `securitypolicyviolation` or console errors), `axe-core` WCAG AA checks, and Playwright DOM assertions confirming zero form controls missing `id`/`name` and zero password inputs outside `<form>`.
+- **Tier 0 (`web`):** `(cd web && npm run typecheck && npm run lint -- --quiet && npm test)` enforces ESLint 9 (`typescript-eslint`, `react-hooks`, `jsx-a11y`), TypeScript AST form-control accessibility (`web/src/a11y/formControls.test.ts`), and dead-class/sub-12px/no-`window.confirm` guards (`web/src/a11y/deadClasses.test.ts`).
+- Strict `/ui/` CSP (zero `'unsafe-inline'`, zero `securitypolicyviolation` or console errors), full 10-view dark + light theme `axe-core` WCAG 2.1 AA audits (`0` `moderate`/`serious`/`critical` violations), single `<h1>`, `>=12px` visible text floor, `<=1px` horizontal overflow at desktop/`768px`/`390px` (with Escape-dismissible mobile drawer), `:focus-visible` ring, and `prefers-reduced-motion` checks.
 - OIDC-only PKCE login, emergency break-glass key tab, `/ui/cli` device approval, `goroute_session` reload persistence, and `/auth/logout` revocation.
-- Virtual key creation/grace rotation, multi-window `rolling_24h` & `TempBudgetModal`, MCP protocol switching (`2024-11-05`–`2026-07-28`), and cache/playground/FinOps UI flows.
+- Virtual key creation with quickstart snippets and grace rotation, multi-window `rolling_24h` & `TempBudgetModal`, MCP protocol switching (`2024-11-05`–`2026-07-28`), A2A Agents tab, searchable Config explorer, and cache/playground/FinOps range & user-breakdown flows.
 
 ## CI Service & Security Tool Image Pinning
 
