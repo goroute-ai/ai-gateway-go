@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- Retired automated Dependabot PRs (removed `.github/dependabot.yml`, cleaned `.github/workflows/ci.yml` path classifier, disabled GitHub automated security-update PRs while keeping passive Dependabot vulnerability alerts enabled, and added regression assertions in `tests/release/release_gate_test.sh`); dependency security remains enforced by PR `govulncheck`/`npm audit` and weekly `.github/workflows/dependency-security.yml` (including Trivy container scans).
+
 ---
 
 ## [0.5.0] - 2026-12-08

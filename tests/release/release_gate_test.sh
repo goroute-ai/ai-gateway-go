@@ -132,6 +132,7 @@ require_line "$CI" "Semgrep" "runs Semgrep OSS SAST in CI"
 require_line "$CI" "scripts/security-tools.env" "sources pinned security scanner versions"
 require_line "$CI" ".gosec-baseline" "loads narrow gosec baseline from .gosec-baseline"
 forbid_line "$CI" ".github/codeql" "stale .github/codeql path classifier"
+forbid_line "$CI" ".github/dependabot.yml" "stale .github/dependabot.yml path classifier"
 awk '
   /^  ci-required:$/ { in_job=1; next }
   in_job && /^  [A-Za-z0-9_-]+:$/ { in_job=0 }
@@ -222,6 +223,10 @@ pass ".gosec-baseline: narrow file:rule entries verified (zero wildcards)"
 [ ! -e .github/workflows/codeql.yml ] || fail ".github/workflows/codeql.yml must not exist (replaced by Semgrep OSS)"
 [ ! -e .github/codeql ] || fail ".github/codeql must not exist (replaced by .semgrep.yml)"
 pass "legacy CodeQL workflow and extensions are absent"
+
+# Automated Dependabot version-update config must stay removed.
+[ ! -e .github/dependabot.yml ] || fail ".github/dependabot.yml must not exist (automated Dependabot PRs retired)"
+pass "automated Dependabot version-update config is absent"
 
 # --- Action pinning, checkout hygiene & job timeouts -----------------------
 for file in "$CI" "$RELEASE" "$DOCKER" .github/workflows/dependency-security.yml; do

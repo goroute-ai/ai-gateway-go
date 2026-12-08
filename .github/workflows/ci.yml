@@ -84,7 +84,7 @@ jobs:
                 deployments/*|tests/deployment/*|tests/release/*|configs/*|Makefile) DEPLOY=true ;;
               esac
               case "${file}" in
-                .github/workflows/*|.github/dependabot.yml|.github/security-exceptions.yml|.githooks/*|.gitleaks.toml|.gosec-baseline|.semgrep.yml|.semgrepignore|scripts/with-live-deps.sh|scripts/materialize-trivyignore.sh|scripts/security-tools.env|scripts/security-scan.sh|scripts/refresh-ci-service-images.sh|tests/release/*|tests/docker/*) CI=true ;;
+                .github/workflows/*|.github/security-exceptions.yml|.githooks/*|.gitleaks.toml|.gosec-baseline|.semgrep.yml|.semgrepignore|scripts/with-live-deps.sh|scripts/materialize-trivyignore.sh|scripts/security-tools.env|scripts/security-scan.sh|scripts/refresh-ci-service-images.sh|tests/release/*|tests/docker/*) CI=true ;;
               esac
               case "${file}" in
                 docs/*|.agents/*|README.md|AGENTS.md|CLAUDE.md|CONTRIBUTING.md|SECURITY.md|web/AGENTS.md|migrations/AGENTS.md|migrations/README.md|pkg/gateway/AGENTS.md|tests/verification/README.md|tests/guardrails/README.md) DOCS=true ;;
