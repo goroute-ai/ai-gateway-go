@@ -281,8 +281,9 @@ async function run() {
     await keyRow.getByText('Grace', { exact: true }).waitFor({ state: 'visible' });
 
     // Check 4b: KeysView single Block/Unblock, status filter ("Blocked"), toolbar bulk Block/Unblock, and $0 spend reset
-    page.once('dialog', (dialog) => dialog.accept());
     await keyRow.locator('button[title="Block"]').click();
+    const blockKeyDialog = modalByTitle(page, 'Block Virtual Key');
+    await blockKeyDialog.getByRole('button', { name: 'Block Key', exact: true }).click();
     await keyRow.getByText('Revoked', { exact: true }).waitFor({ state: 'visible' });
 
     const statusSelect = page.locator('input[placeholder="Search..."] + select');
@@ -298,6 +299,8 @@ async function run() {
 
     await keyRow.locator('input[type="checkbox"]').check();
     await bulkToolbar.getByRole('button', { name: 'Block', exact: true }).click();
+    const bulkBlockDialog = modalByTitle(page, 'Block Selected Keys');
+    await bulkBlockDialog.getByRole('button', { name: /^Block \d+ Key/i }).click();
     await keyRow.getByText('Revoked', { exact: true }).waitFor({ state: 'visible' });
 
     await keyRow.locator('input[type="checkbox"]').check();
@@ -308,8 +311,9 @@ async function run() {
     const resetSpendPromise = page.waitForResponse(
       (res) => res.url().includes(`/admin/v1/keys/${createdKeyId}/reset-spend`) && res.request().method() === 'POST'
     );
-    page.once('dialog', (dialog) => dialog.accept());
     await keyRow.locator('button[title="Reset spend"]').click();
+    const resetSpendDialog = modalByTitle(page, 'Reset Key Spend');
+    await resetSpendDialog.getByRole('button', { name: 'Reset Spend', exact: true }).click();
     const resetSpendResp = await resetSpendPromise;
     assert.equal(resetSpendResp.status(), 200, 'expected 200 from POST /admin/v1/keys/{id}/reset-spend');
 
@@ -457,6 +461,8 @@ async function run() {
 
     await groupCard.getByText('Par:4', { exact: true }).waitFor({ state: 'visible' });
     await groupCard.locator('button[title="Drain Deployment"]').click();
+    const drainDialog = modalByTitle(page, 'Drain Deployment');
+    await drainDialog.getByRole('button', { name: 'Drain Deployment', exact: true }).click();
     await groupCard.getByText('disabled', { exact: true }).waitFor({ state: 'visible' });
 
     await groupCard.locator('button[title="Edit Deployment"]').click();
@@ -467,12 +473,14 @@ async function run() {
     await editDepModal.getByRole('button', { name: 'Save Deployment' }).click();
     await groupCard.getByText('P:2', { exact: true }).waitFor({ state: 'visible' });
 
-    page.once('dialog', (d) => d.accept());
     await groupCard.locator('button[title="Delete Deployment"]').click();
+    const delDepDialog = modalByTitle(page, 'Delete Deployment');
+    await delDepDialog.getByRole('button', { name: 'Delete Deployment', exact: true }).click();
     await groupCard.getByText(/No child deployments attached/i).waitFor({ state: 'visible' });
 
-    page.once('dialog', (d) => d.accept());
     await groupCard.locator('button[title="Delete Model Group"]').click();
+    const delGroupDialog = modalByTitle(page, 'Delete Model Group');
+    await delGroupDialog.getByRole('button', { name: 'Delete Group', exact: true }).click();
     await groupCard.waitFor({ state: 'hidden' });
 
     // Check 5a-ollama: Verify Ollama appears in ModelsView filter and supports keyless CredentialsView modal

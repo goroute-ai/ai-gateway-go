@@ -67,7 +67,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ activeView, onSelectView }) =>
               </div>
               {item.badge && (
                 <span
-                  className={`text-[9px] font-mono uppercase px-1.5 py-0.2 rounded border ${
+                  className={`text-[9px] font-mono uppercase px-1.5 py-0.5 rounded border ${
                     isActive
                       ? 'bg-accent-primary/20 text-accent-primary border-accent-primary/30 font-bold'
                       : 'bg-surface-elevated text-brand-muted border-border'

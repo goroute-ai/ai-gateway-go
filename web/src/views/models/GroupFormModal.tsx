@@ -100,10 +100,10 @@ export const GroupFormModal: React.FC<GroupFormModalProps> = ({
       onClose={onClose}
       title={editingGroup ? 'Edit Model Group Alias' : 'Create Model Group Alias'}
       onSubmit={handleSubmit}
-      pending={isPending || !groupAlias.trim()}
-      submitLabel={
-        isPending ? 'Saving...' : editingGroup ? 'Save Changes' : 'Create Model Group'
-      }
+      pending={isPending}
+      disabled={!groupAlias.trim()}
+      submitLabel={editingGroup ? 'Save Changes' : 'Create Model Group'}
+      busyLabel="Saving..."
     >
       {Boolean(error) && <ErrorAlert error={error} title="Failed to save model group" />}
       <Field label="Alias Name *">

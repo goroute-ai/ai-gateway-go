@@ -33,7 +33,7 @@ interface McpTabProps {
   onEditServer: (srv: MCPServer) => void;
   onSetByok: (serverId: string) => void;
   onSyncServer: (serverId: string) => void;
-  isSyncingServer: boolean;
+  syncingServerId: string | null;
 }
 
 export const McpTab: React.FC<McpTabProps> = ({
@@ -57,7 +57,7 @@ export const McpTab: React.FC<McpTabProps> = ({
   onEditServer,
   onSetByok,
   onSyncServer,
-  isSyncingServer,
+  syncingServerId,
 }) => {
   const [selectedTool, setSelectedTool] = useState<MCPTool | null>(null);
 
@@ -245,11 +245,12 @@ export const McpTab: React.FC<McpTabProps> = ({
                       Set BYOK
                     </button>
                     <button
+                      type="button"
                       onClick={() => onSyncServer(srv.id)}
-                      disabled={isSyncingServer}
+                      disabled={syncingServerId === srv.id}
                       className="flex items-center gap-1.5 px-2.5 py-1 bg-surface-elevated hover:bg-surface-hover border border-border-subtle text-brand-body hover:text-brand-title rounded text-xs font-mono transition"
                     >
-                      <RefreshCw className="w-3 h-3" />
+                      <RefreshCw className={`w-3 h-3 ${syncingServerId === srv.id ? 'animate-spin' : ''}`} />
                       Sync Schema
                     </button>
                   </div>
@@ -304,7 +305,7 @@ export const McpTab: React.FC<McpTabProps> = ({
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {filteredTools.map((tool, idx) => (
               <div
-                key={tool.name || idx}
+                key={tool.id || `${tool.server_id || 'srv'}:${tool.name || idx}`}
                 className={`${CARD_CLS} p-4 flex flex-col justify-between hover:border-border-strong transition`}
               >
                 <div>

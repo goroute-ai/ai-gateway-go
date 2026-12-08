@@ -3,17 +3,21 @@ import { useQuery } from '@tanstack/react-query';
 import { Settings, ShieldCheck, RefreshCw, Lock } from 'lucide-react';
 import { adminApi } from '../api/admin';
 import { useAuth } from '../context/AuthContext';
+import { usePermissions } from '../hooks/usePermissions';
+import { ConfirmDialog } from '../components/common/ConfirmDialog';
 import { ErrorAlert, isPlatformAdminForbidden, ScopedRoleNotice } from '../components/common/ErrorAlert';
 import { Badge } from '../components/common/Badge';
 import type { GatewayConfig } from '../types';
 
 const SECTIONS: [string, string][] = [
   ['server', 'Server & Transport'], ['logging', 'Logging'], ['otel', 'OpenTelemetry (OTLP)'],
-  ['health', 'Health Probing'], ['audit', 'Audit & SIEM'], ['security', 'Network Security'],
-  ['storage', 'Storage & Redis'], ['auth', 'Authentication'], ['router', 'Router & Reliability'],
-  ['rate_limit', 'Rate Limits'], ['finops', 'FinOps Accounting'], ['discovery', 'Model Discovery'],
-  ['cache', 'Response Cache'], ['guardrails', 'Guardrails'], ['mcp', 'MCP Protocol'],
-  ['a2a', 'A2A Agents'], ['providers', 'Providers'], ['model_list', 'Static Models'],
+  ['tracing', 'Tracing'], ['health', 'Health Probing'], ['audit', 'Audit & SIEM'],
+  ['security', 'Network Security'], ['storage', 'Storage & Redis'], ['auth', 'Authentication'],
+  ['router', 'Router & Reliability'], ['rate_limit', 'Rate Limits'], ['finops', 'FinOps Accounting'],
+  ['discovery', 'Model Discovery'], ['cache', 'Response Cache'], ['guardrails', 'Guardrails'],
+  ['mcp', 'MCP Protocol'], ['a2a', 'A2A Agents'], ['batch', 'Batch API'],
+  ['realtime', 'Realtime API'], ['orchestrator', 'Orchestrator'], ['providers', 'Providers'],
+  ['model_list', 'Static Models'],
 ];
 
 function formatKey(key: string): string {
@@ -89,7 +93,7 @@ const ConfigValue: React.FC<{ value: unknown }> = ({ value }) => {
   return <span className="text-brand-body font-mono">{String(value)}</span>;
 };
 
-const ConfigSectionCard: React.FC<{ title: string; data: any }> = ({ title, data }) => {
+const ConfigSectionCard: React.FC<{ id: string; title: string; data: any }> = ({ id, title, data }) => {
   const isArr = Array.isArray(data);
   const entries: [string, unknown][] = isArr
     ? data.map((m, i) => [m?.model_name ? String(m.model_name) : `#${i + 1}`, m])
@@ -98,7 +102,7 @@ const ConfigSectionCard: React.FC<{ title: string; data: any }> = ({ title, data
       : [];
 
   return (
-    <div className="bg-surface-base border border-border rounded-xl p-4 space-y-3">
+    <div id={`config-section-${id}`} className="bg-surface-base border border-border rounded-xl p-4 space-y-3">
       <div className="flex items-center justify-between border-b border-border pb-2">
         <div className="flex items-center gap-2">
           <ShieldCheck className="w-4 h-4 text-accent-primary" />
@@ -128,18 +132,20 @@ const ConfigSectionCard: React.FC<{ title: string; data: any }> = ({ title, data
 const btn = 'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface-elevated border border-border text-xs font-mono text-brand-title';
 
 export const ConfigView: React.FC = () => {
-  const { adminKey, isUnlocked, sessionVersion, operator } = useAuth();
-  const canRotateKEK = operator?.role === 'platform_admin';
+  const { adminKey, isUnlocked, sessionVersion } = useAuth();
+  const { isPlatformAdmin } = usePermissions();
+  const canRotateKEK = isPlatformAdmin;
   const { data: config, isLoading, isFetching, isError, error, refetch } = useQuery<GatewayConfig>({
     queryKey: ['admin', 'config', sessionVersion],
     queryFn: () => adminApi.getConfig(adminKey),
-    enabled: isUnlocked,
+    enabled: isUnlocked && isPlatformAdmin,
     staleTime: 30000,
   });
 
   const [kekOpen, setKekOpen] = useState(false);
   const [newKek, setNewKek] = useState('');
   const [forceUnstaged, setForceUnstaged] = useState(false);
+  const [confirmForceOpen, setConfirmForceOpen] = useState(false);
   const [stagingReport, setStagingReport] = useState<{
     candidate_fingerprint: string;
     live_replicas: string[];
@@ -172,15 +178,27 @@ export const ConfigView: React.FC = () => {
       (forceUnstaged || (stagingReport && stagingReport.verified && stagingReport.all_staged))
   );
 
-  const submitKek = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!canConfirmRotate) return;
+  const executeRotateKek = async () => {
     setKekBusy(true); setKekErr(null);
     try {
       const r = await adminApi.rotateMasterKEK(adminKey, newKek.trim(), { forceUnstaged });
       setNewKek(''); setForceUnstaged(false); setStagingReport(null); setKekOpen(false);
-      setKekMsg(r.multi_pod_notice || 'Master KEK rotated successfully.');
-    } catch (err) { setKekErr(err); } finally { setKekBusy(false); }
+      setConfirmForceOpen(false);
+      const rewrappedSummary = r.rewrapped && Object.keys(r.rewrapped).length > 0
+        ? ` Rewrapped: ${Object.entries(r.rewrapped).map(([k, v]) => `${k}=${String(v)}`).join(', ')}.`
+        : '';
+      setKekMsg(`${r.multi_pod_notice || 'Master KEK rotated successfully.'}${rewrappedSummary}`);
+    } catch (err) { setKekErr(err); setConfirmForceOpen(false); } finally { setKekBusy(false); }
+  };
+
+  const submitKek = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canConfirmRotate) return;
+    if (forceUnstaged && !(stagingReport && stagingReport.verified && stagingReport.all_staged)) {
+      setConfirmForceOpen(true);
+      return;
+    }
+    await executeRotateKek();
   };
 
   const sections = SECTIONS.map(([id, title]) => ({
@@ -199,9 +217,11 @@ export const ConfigView: React.FC = () => {
         </div>
         <div className="flex items-center gap-2">
           {canRotateKEK && (
-            <button onClick={() => setKekOpen((v) => !v)} className={btn}><Lock className="w-3.5 h-3.5" />Rotate KEK</button>
+            <button type="button" onClick={() => setKekOpen((v) => !v)} className={btn}><Lock className="w-3.5 h-3.5" />Rotate KEK</button>
           )}
-          <button onClick={() => refetch()} disabled={isFetching} className={btn}><RefreshCw className={`w-3.5 h-3.5 ${isFetching ? 'animate-spin' : ''}`} />Refresh</button>
+          {isPlatformAdmin && (
+            <button type="button" onClick={() => refetch()} disabled={isFetching} className={btn}><RefreshCw className={`w-3.5 h-3.5 ${isFetching ? 'animate-spin' : ''}`} />Refresh</button>
+          )}
         </div>
       </div>
 
@@ -233,7 +253,7 @@ export const ConfigView: React.FC = () => {
             <button
               type="submit"
               disabled={kekBusy || !canConfirmRotate}
-              className="px-3 py-1.5 rounded bg-accent-primary text-white font-semibold disabled:opacity-50"
+              className="px-3 py-1.5 rounded bg-accent-primary text-accent-contrast font-semibold disabled:opacity-50"
             >
               {kekBusy ? 'Rotating...' : 'Confirm Rotate'}
             </button>
@@ -241,7 +261,7 @@ export const ConfigView: React.FC = () => {
           {stagingReport && (
             <div className="p-2.5 rounded bg-surface-elevated border border-border-subtle font-mono text-[11px] space-y-1">
               <div className="flex flex-wrap items-center gap-2">
-                <span className={stagingReport.verified ? 'text-status-success font-bold' : 'text-status-error font-bold'}>
+                <span className={stagingReport.verified ? 'text-status-success font-bold' : 'text-status-danger font-bold'}>
                   {stagingReport.verified ? 'VERIFIED' : 'UNVERIFIED'}
                 </span>
                 <span className={stagingReport.all_staged ? 'text-status-success font-bold' : 'text-status-warning font-bold'}>
@@ -250,9 +270,12 @@ export const ConfigView: React.FC = () => {
                 <span className="text-brand-muted">
                   Live: {(stagingReport.live_replicas || []).length} · Staged: {(stagingReport.staged_replicas || []).length}
                 </span>
+                {stagingReport.candidate_fingerprint && (
+                  <span className="text-brand-muted">FP: {stagingReport.candidate_fingerprint.slice(0, 16)}</span>
+                )}
               </div>
               {stagingReport.check_error && (
-                <div className="text-status-error">Check error: {stagingReport.check_error}</div>
+                <div className="text-status-danger">Check error: {stagingReport.check_error}</div>
               )}
             </div>
           )}
@@ -274,7 +297,9 @@ export const ConfigView: React.FC = () => {
         <Lock className="w-4 h-4 text-status-warning shrink-0" />Read-only view. Secrets are redacted server-side.
       </div>
 
-      {isError ? (
+      {!isPlatformAdmin ? (
+        <ScopedRoleNotice subject="gateway runtime configuration" />
+      ) : isError ? (
         isPlatformAdminForbidden(error) || (error as { status?: number } | null)?.status === 403 ? (
           <ScopedRoleNotice subject="gateway runtime configuration" />
         ) : (
@@ -287,9 +312,21 @@ export const ConfigView: React.FC = () => {
         </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-          {sections.map((s) => <ConfigSectionCard key={s.id} title={s.title} data={s.data} />)}
+          {sections.map((s) => <ConfigSectionCard key={s.id} id={s.id} title={s.title} data={s.data} />)}
         </div>
       )}
+
+      <ConfirmDialog
+        open={confirmForceOpen}
+        title="Force Unstaged KEK Rotation"
+        description="Not all gateway replicas have verified staging for this key. Forcing rotation can cause decryption failures on unstaged pods until they restart with the new KEK. Proceed?"
+        confirmLabel="Force Rotate KEK"
+        busyLabel="Rotating..."
+        variant="danger"
+        pending={kekBusy}
+        onCancel={() => setConfirmForceOpen(false)}
+        onConfirm={() => void executeRotateKek()}
+      />
     </div>
   );
 };

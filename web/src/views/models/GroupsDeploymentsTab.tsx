@@ -1,5 +1,6 @@
 import React from 'react';
 import { Badge } from '../../components/common/Badge';
+import { formatMicrosAsUSD } from '../../utils/money';
 import type { Deployment, ModelGroup } from '../../types';
 import { Pencil, Plus, Power, Trash2 } from 'lucide-react';
 
@@ -60,9 +61,8 @@ export const GroupsDeploymentsTab: React.FC<GroupsDeploymentsTabProps> = ({
                         <Pencil className="w-3.5 h-3.5" />
                       </button>
                       <button
-                        onClick={() => {
-                          if (confirm(`Delete model group "${g.alias}"?`)) onDeleteGroup(g.id);
-                        }}
+                        type="button"
+                        onClick={() => onDeleteGroup(g.id)}
                         className="p-1 text-brand-muted hover:text-status-danger"
                         title="Delete Model Group"
                       >
@@ -174,15 +174,8 @@ export const GroupsDeploymentsTab: React.FC<GroupsDeploymentsTabProps> = ({
                                 <Pencil className="w-3 h-3" />
                               </button>
                               <button
-                                onClick={() => {
-                                  if (
-                                    confirm(
-                                      `Delete deployment "${d.deployment_name || d.global_model_id}"?`
-                                    )
-                                  ) {
-                                    onDeleteDeployment(d.id);
-                                  }
-                                }}
+                                type="button"
+                                onClick={() => onDeleteDeployment(d.id)}
                                 className="p-0.5 text-brand-muted hover:text-status-danger"
                                 title="Delete Deployment"
                               >
@@ -200,14 +193,14 @@ export const GroupsDeploymentsTab: React.FC<GroupsDeploymentsTabProps> = ({
                           {(d.tags || []).map((tag) => (
                             <span
                               key={tag}
-                              className="px-1.5 py-0.2 rounded bg-accent-soft text-accent-primary border border-accent-primary/30"
+                              className="px-1.5 py-0.5 rounded bg-accent-soft text-accent-primary border border-accent-primary/30"
                             >
                               #{tag}
                             </span>
                           ))}
                           {d.max_budget_micros && d.max_budget_micros > 0 ? (
-                            <span className="px-1.5 py-0.2 rounded status-success border">
-                              ${(d.max_budget_micros / 1_000_000).toFixed(2)}/
+                            <span className="px-1.5 py-0.5 rounded status-success border">
+                              {formatMicrosAsUSD(d.max_budget_micros, 2, 2)}/
                               {d.budget_reset_period || 'never'}
                             </span>
                           ) : null}

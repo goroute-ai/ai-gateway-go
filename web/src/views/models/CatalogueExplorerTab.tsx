@@ -136,16 +136,16 @@ export const CatalogueExplorerTab: React.FC<CatalogueExplorerTabProps> = ({
                       <td className="px-6 py-3">
                         <div className="flex flex-wrap gap-1 max-w-xs text-[10px]">
                           {(m.capabilities?.tools === 'supported' || m.supports_tools) && (
-                            <span className="px-1.5 py-0.2 rounded border status-success">tools</span>
+                            <span className="px-1.5 py-0.5 rounded border status-success">tools</span>
                           )}
                           {(m.capabilities?.streaming === 'supported' || m.supports_streaming) && (
-                            <span className="px-1.5 py-0.2 rounded border status-info">stream</span>
+                            <span className="px-1.5 py-0.5 rounded border status-info">stream</span>
                           )}
                           {(m.capabilities?.vision === 'supported' || m.supports_vision) && (
-                            <span className="px-1.5 py-0.2 rounded border status-indigo">vision</span>
+                            <span className="px-1.5 py-0.5 rounded border status-indigo">vision</span>
                           )}
                           {(m.capabilities?.reasoning === 'supported' || m.supports_reasoning) && (
-                            <span className="px-1.5 py-0.2 rounded border status-warning">reasoning</span>
+                            <span className="px-1.5 py-0.5 rounded border status-warning">reasoning</span>
                           )}
                         </div>
                       </td>

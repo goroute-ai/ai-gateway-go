@@ -4,6 +4,7 @@ import { adminApi } from '../api/admin';
 import { useAuth } from '../context/AuthContext';
 import { usePermissions } from '../hooks/usePermissions';
 import { Badge } from '../components/common/Badge';
+import { ConfirmDialog } from '../components/common/ConfirmDialog';
 import { ErrorAlert } from '../components/common/ErrorAlert';
 import { BTN_PRIMARY } from '../components/common/Modal';
 import {
@@ -93,6 +94,7 @@ export const GuardrailsView: React.FC = () => {
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editingDef, setEditingDef] = useState<GuardrailDefinition | null>(null);
+  const [deletingDef, setDeletingDef] = useState<GuardrailDefinition | null>(null);
   const [form, setForm] = useState<WebhookFormState>(emptyWebhookForm);
   const [formErr, setFormErr] = useState('');
 
@@ -108,7 +110,7 @@ export const GuardrailsView: React.FC = () => {
     setForm({
       id: def.id,
       name: def.name,
-      provider: def.provider === 'openai_moderation' ? 'openai_moderation' : 'generic_http',
+      provider: def.provider,
       event_hooks: def.event_hooks && def.event_hooks.length > 0 ? def.event_hooks : ['pre_call'],
       enabled: def.enabled,
       timeout_ms: def.timeout_ms ?? 2000,
@@ -124,12 +126,16 @@ export const GuardrailsView: React.FC = () => {
 
   const upsertDefMut = useMutation({
     mutationFn: async (state: WebhookFormState) => {
-      const config: Record<string, any> = {};
+      const baseConfig: Record<string, unknown> =
+        editingDef && editingDef.config && editingDef.provider === state.provider
+          ? { ...editingDef.config }
+          : {};
       if (state.provider === 'generic_http') {
-        config.url = state.url.trim();
-      } else {
-        if (state.model.trim()) config.model = state.model.trim();
-        if (state.url.trim()) config.base_url = state.url.trim();
+        if (state.url.trim()) baseConfig.url = state.url.trim();
+      } else if (state.provider === 'openai_moderation') {
+        if (state.model.trim()) baseConfig.model = state.model.trim();
+        if (state.url.trim()) baseConfig.base_url = state.url.trim();
+        else delete baseConfig.base_url;
       }
       const payload: GuardrailDefinitionWriteRequest = {
         name: state.name.trim(),
@@ -138,14 +144,14 @@ export const GuardrailsView: React.FC = () => {
         enabled: state.enabled,
         timeout_ms: Number(state.timeout_ms) || 2000,
         fail_open: state.fail_open,
-        precedence: Number(state.precedence) || 0,
-        config,
+        precedence: Number.isFinite(Number(state.precedence)) ? Number(state.precedence) : 0,
+        config: baseConfig,
       };
       if (state.secretToken.trim()) {
         payload.secrets =
-          state.provider === 'generic_http'
-            ? { bearer_token: state.secretToken.trim() }
-            : { api_key: state.secretToken.trim() };
+          state.provider === 'openai_moderation'
+            ? { api_key: state.secretToken.trim() }
+            : { bearer_token: state.secretToken.trim() };
       }
       if (editingDef) {
         return adminApi.updateGuardrailDefinition(adminKey, editingDef.id, payload);
@@ -181,6 +187,7 @@ export const GuardrailsView: React.FC = () => {
   const deleteDefMut = useMutation({
     mutationFn: (id: string) => adminApi.deleteGuardrailDefinition(adminKey, id),
     onSuccess: () => {
+      setDeletingDef(null);
       queryClient.invalidateQueries({ queryKey: ['guardrail-definitions', sessionVersion, orgId] });
     },
   });
@@ -223,6 +230,8 @@ export const GuardrailsView: React.FC = () => {
 
       {policyQuery.error && <ErrorAlert error={policyQuery.error} />}
       {savePolicyMut.error && <ErrorAlert error={savePolicyMut.error} />}
+      {toggleDefMut.error && <ErrorAlert error={toggleDefMut.error} title="Failed to toggle guardrail" />}
+      {deleteDefMut.error && <ErrorAlert error={deleteDefMut.error} title="Failed to delete guardrail" />}
 
       <BuiltInPolicyCard policy={policy} canWriteOrg={canWriteOrg} onChange={setPolicy} />
 
@@ -233,7 +242,23 @@ export const GuardrailsView: React.FC = () => {
         onCreate={openCreateModal}
         onEdit={openEditModal}
         onToggle={(def) => toggleDefMut.mutate(def)}
-        onDelete={(id) => deleteDefMut.mutate(id)}
+        onDelete={(id) => {
+          const target = defs.find((d) => d.id === id) || null;
+          setDeletingDef(target);
+        }}
+      />
+
+      <ConfirmDialog
+        open={!!deletingDef}
+        title="Delete External Guardrail"
+        description={`Delete guardrail "${deletingDef?.name || ''}"? Live traffic will immediately stop invoking this webhook.`}
+        confirmLabel="Delete Guardrail"
+        busyLabel="Deleting..."
+        pending={deleteDefMut.isPending}
+        onCancel={() => setDeletingDef(null)}
+        onConfirm={() => {
+          if (deletingDef) deleteDefMut.mutate(deletingDef.id);
+        }}
       />
 
       <PolicySimulatorCard adminKey={adminKey} orgId={orgId} policy={policy} />

@@ -4,6 +4,7 @@ import { adminApi } from '../../api/admin';
 import { useAuth } from '../../context/AuthContext';
 import { usePermissions } from '../../hooks/usePermissions';
 import { FormModal, INPUT_CLS, MONO_INPUT_CLS, BTN_PRIMARY } from '../../components/common/Modal';
+import { ConfirmDialog } from '../../components/common/ConfirmDialog';
 import { Badge } from '../../components/common/Badge';
 import { ErrorAlert } from '../../components/common/ErrorAlert';
 import { parseCSVList } from '../../components/common/Allowlist3State';
@@ -19,6 +20,12 @@ export const AccessGroupsTab: React.FC = () => {
   const qc = useQueryClient();
   const [modal, setModal] = useState<'group' | 'member' | 'rule' | null>(null);
   const [targetGroup, setTargetGroup] = useState<AccessGroup | null>(null);
+  const [confirmState, setConfirmState] = useState<{
+    title: string;
+    description: string;
+    confirmLabel: string;
+    run: () => void;
+  } | null>(null);
   const [gf, setGf] = useState({ name: '', desc: '', budget: '', rpm: '', tpm: '', mcp: '', mcpTools: '', a2a: '' });
   const [mf, setMf] = useState<{ member_type: AccessGroupMember['member_type']; member_id: string }>({ member_type: 'model', member_id: '' });
   const [rf, setRf] = useState({
@@ -139,7 +146,7 @@ export const AccessGroupsTab: React.FC = () => {
                   {canWriteOrg && (
                     <td className={`${cell} flex items-center gap-1`}>
                       <button onClick={() => { setTargetGroup(g); setModal('member'); }} className="px-1.5 py-0.5 text-[10px] font-mono text-accent-primary flex items-center gap-1"><Users className="w-3 h-3" />Members</button>
-                      <button onClick={() => { if (confirm(`Delete group "${g.name}"?`)) delGroupMut.mutate(g.id); }} className="p-1 text-brand-muted"><Trash2 className="w-3.5 h-3.5" /></button>
+                      <button type="button" onClick={() => setConfirmState({ title: 'Delete Access Group', description: `Delete access group "${g.name}"?`, confirmLabel: 'Delete Group', run: () => delGroupMut.mutate(g.id) })} disabled={delGroupMut.isPending} aria-label={`Delete access group ${g.name}`} title="Delete access group" className="p-1 text-brand-muted"><Trash2 className="w-3.5 h-3.5" /></button>
                     </td>
                   )}
                 </tr>
@@ -183,7 +190,7 @@ export const AccessGroupsTab: React.FC = () => {
                   </td>
                   <td className={`${cell} font-mono`}>{r.priority}</td>
                   {canWriteOrg && (
-                    <td className={cell}><button onClick={() => { if (confirm(`Delete rule "${r.name}"?`)) delRuleMut.mutate(r.id); }} className="p-1 text-brand-muted"><Trash2 className="w-3.5 h-3.5" /></button></td>
+                    <td className={cell}><button type="button" onClick={() => setConfirmState({ title: 'Delete Access Rule', description: `Delete dynamic access rule "${r.name}"?`, confirmLabel: 'Delete Rule', run: () => delRuleMut.mutate(r.id) })} disabled={delRuleMut.isPending} aria-label={`Delete access rule ${r.name}`} title="Delete access rule" className="p-1 text-brand-muted"><Trash2 className="w-3.5 h-3.5" /></button></td>
                   )}
                 </tr>
               ))}
@@ -218,7 +225,7 @@ export const AccessGroupsTab: React.FC = () => {
           {(activeGroup?.members || []).map((m) => (
             <div key={m.id} className="flex justify-between items-center">
               <span><Badge size="sm">{m.member_type}</Badge> {m.member_id}</span>
-              <button type="button" onClick={() => rmMemMut.mutate({ gid: activeGroup!.id, mid: m.id })} className="text-status-danger"><Trash2 className="w-3 h-3" /></button>
+              <button type="button" onClick={() => setConfirmState({ title: 'Remove Group Member', description: `Remove ${m.member_type} "${m.member_id}" from "${activeGroup!.name}"?`, confirmLabel: 'Remove Member', run: () => rmMemMut.mutate({ gid: activeGroup!.id, mid: m.id }) })} disabled={rmMemMut.isPending} aria-label={`Remove ${m.member_id}`} title="Remove member" className="text-status-danger"><Trash2 className="w-3 h-3" /></button>
             </div>
           ))}
         </div>
@@ -246,6 +253,18 @@ export const AccessGroupsTab: React.FC = () => {
           {groups.map((g) => <option key={g.id} value={g.id}>{g.name} ({g.id})</option>)}
         </select>
       </FormModal>
+      <ConfirmDialog
+        open={!!confirmState}
+        title={confirmState?.title || ''}
+        description={confirmState?.description || ''}
+        confirmLabel={confirmState?.confirmLabel || 'Delete'}
+        pending={delGroupMut.isPending || delRuleMut.isPending || rmMemMut.isPending}
+        onCancel={() => setConfirmState(null)}
+        onConfirm={() => {
+          if (confirmState) confirmState.run();
+          setConfirmState(null);
+        }}
+      />
     </div>
   );
 };

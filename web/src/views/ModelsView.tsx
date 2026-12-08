@@ -4,6 +4,7 @@ import { adminApi } from '../api/admin';
 import { useAuth } from '../context/AuthContext';
 import { usePermissions } from '../hooks/usePermissions';
 import { BTN_ACC } from '../components/common/Modal';
+import { ConfirmDialog } from '../components/common/ConfirmDialog';
 import { ErrorAlert, isPlatformAdminForbidden } from '../components/common/ErrorAlert';
 import type { GlobalModel, ModelGroup, Deployment } from '../types';
 import { Clock, Layers, Plus, RefreshCw } from 'lucide-react';
@@ -32,6 +33,13 @@ export const ModelsView: React.FC = () => {
 
   const [deployGroupId, setDeployGroupId] = useState<string | null>(null);
   const [editingDeploy, setEditingDeploy] = useState<Deployment | null>(null);
+  const [confirmAction, setConfirmAction] = useState<{
+    title: string;
+    description: string;
+    confirmLabel: string;
+    variant: 'danger' | 'warning';
+    run: () => void;
+  } | null>(null);
 
   const {
     data: catalogueData,
@@ -194,10 +202,11 @@ export const ModelsView: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-2">
-          {activeTab === 'catalogue' ? (
+          {activeTab === 'catalogue' &&
             canManageCatalogue && (
               <>
                 <button
+                  type="button"
                   onClick={() => importMutation.mutate(undefined)}
                   disabled={importMutation.isPending}
                   className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border-subtle hover:border-border-strong bg-surface-elevated text-xs font-medium text-brand-body hover:text-brand-title transition-colors disabled:opacity-50"
@@ -206,6 +215,7 @@ export const ModelsView: React.FC = () => {
                   <span>Import All Models</span>
                 </button>
                 <button
+                  type="button"
                   onClick={() => syncMutation.mutate()}
                   disabled={syncMutation.isPending}
                   className={BTN_ACC}
@@ -214,10 +224,11 @@ export const ModelsView: React.FC = () => {
                   <span>Sync Discovery</span>
                 </button>
               </>
-            )
-          ) : (
+            )}
+          {activeTab === 'groups' &&
             canWriteOrg && (
               <button
+                type="button"
                 onClick={() => {
                   setEditingGroup(null);
                   setShowCreateGroupModal(true);
@@ -227,8 +238,7 @@ export const ModelsView: React.FC = () => {
                 <Plus className="w-3.5 h-3.5" />
                 <span>New Model Group</span>
               </button>
-            )
-          )}
+            )}
         </div>
       </div>
 
@@ -335,22 +345,47 @@ export const ModelsView: React.FC = () => {
             setEditingGroup(g);
             setShowCreateGroupModal(true);
           }}
-          onDeleteGroup={(id) => deleteGroupMutation.mutate(id)}
+          onDeleteGroup={(id) => {
+            const grp = (groupsData?.data || []).find((x) => x.id === id);
+            setConfirmAction({
+              title: 'Delete Model Group',
+              description: `Delete model group "${grp?.alias || id}" and its routing alias?`,
+              confirmLabel: 'Delete Group',
+              variant: 'danger',
+              run: () => deleteGroupMutation.mutate(id),
+            });
+          }}
           onAddDeployment={(gid) => {
             setEditingDeploy(null);
             setDeployGroupId(gid);
           }}
-          onToggleDeploymentStatus={(d) =>
-            patchDeploymentMutation.mutate({
-              id: d.id,
-              data: { status: d.status === 'disabled' ? 'active' : 'disabled' },
-            })
-          }
+          onToggleDeploymentStatus={(d) => {
+            if (d.status !== 'disabled') {
+              setConfirmAction({
+                title: 'Drain Deployment',
+                description: `Drain deployment "${d.deployment_name || d.global_model_id || d.id}"? New traffic will stop routing to this deployment.`,
+                confirmLabel: 'Drain Deployment',
+                variant: 'warning',
+                run: () => patchDeploymentMutation.mutate({ id: d.id, data: { status: 'disabled' } }),
+              });
+            } else {
+              patchDeploymentMutation.mutate({ id: d.id, data: { status: 'active' } });
+            }
+          }}
           onEditDeployment={(d) => {
             setEditingDeploy(d);
             setDeployGroupId(d.model_group_id);
           }}
-          onDeleteDeployment={(id) => deleteDeploymentMutation.mutate(id)}
+          onDeleteDeployment={(id) => {
+            const dep = (deploymentsData?.data || []).find((x) => x.id === id);
+            setConfirmAction({
+              title: 'Delete Deployment',
+              description: `Delete deployment "${dep?.deployment_name || dep?.global_model_id || id}"?`,
+              confirmLabel: 'Delete Deployment',
+              variant: 'danger',
+              run: () => deleteDeploymentMutation.mutate(id),
+            });
+          }}
         />
       )}
 
@@ -402,6 +437,20 @@ export const ModelsView: React.FC = () => {
           onPatch={(payload) => patchDeploymentMutation.mutate(payload)}
         />
       )}
+
+      <ConfirmDialog
+        open={!!confirmAction}
+        title={confirmAction?.title || ''}
+        description={confirmAction?.description || ''}
+        confirmLabel={confirmAction?.confirmLabel || 'Confirm'}
+        variant={confirmAction?.variant || 'danger'}
+        pending={deleteGroupMutation.isPending || deleteDeploymentMutation.isPending || patchDeploymentMutation.isPending}
+        onCancel={() => setConfirmAction(null)}
+        onConfirm={() => {
+          if (confirmAction) confirmAction.run();
+          setConfirmAction(null);
+        }}
+      />
     </div>
   );
 };

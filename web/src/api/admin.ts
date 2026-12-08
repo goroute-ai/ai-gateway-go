@@ -484,8 +484,12 @@ export const adminApi = {
       { method: 'POST', body: JSON.stringify(data) },
       key
     ),
-  setA2AKillSwitch: (key: string, agentId: string, killed: boolean) =>
-    apiFetch<any>(`/admin/v1/a2a/agents/${enc(agentId)}/kill-switch`, { method: 'POST', body: JSON.stringify({ killed }) }, key),
+  setA2AKillSwitch: (key: string, agentId: string, killed: boolean, reason?: string) =>
+    apiFetch<any>(
+      `/admin/v1/a2a/agents/${enc(agentId)}/kill-switch`,
+      { method: 'POST', body: JSON.stringify(reason ? { killed, reason } : { killed }) },
+      key
+    ),
   setA2APushConfig: (
     key: string,
     data: { task_id: string; target_url: string; auth_token?: string }

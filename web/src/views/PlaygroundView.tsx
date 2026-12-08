@@ -482,6 +482,7 @@ export const PlaygroundView: React.FC = () => {
         messages={messages}
         temperature={temperature}
         maxTokens={maxTokens}
+        topP={topP}
         streamMode={streamMode}
         seed={parsedSeed()}
         extensions={buildExtensions()}

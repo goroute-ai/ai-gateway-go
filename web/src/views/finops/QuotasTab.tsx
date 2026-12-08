@@ -5,9 +5,12 @@ import { useAuth } from '../../context/AuthContext';
 import { usePermissions } from '../../hooks/usePermissions';
 import { Badge } from '../../components/common/Badge';
 import { FormModal, Field, INPUT_CLS, MONO_INPUT_CLS, BTN_PRIMARY } from '../../components/common/Modal';
+import { ConfirmDialog } from '../../components/common/ConfirmDialog';
 import { TempBudgetModal } from '../../components/common/TempBudgetModal';
 import { ErrorAlert } from '../../components/common/ErrorAlert';
-import { formatUSD, microsToUsdInput, usdToMicros } from '../../utils/budget';
+import { formatUSD, microsToUsdInput } from '../../utils/budget';
+import { parseOptionalUsdToMicros, usdStringToMicros } from '../../utils/money';
+import { fromLocalDatetimeInput, toLocalDatetimeInput } from '../../utils/datetime';
 import type { QuotaPolicy, QuotaScopeType, BudgetWindowLimit, BudgetWindowType, BudgetResetPeriod, VirtualKey } from '../../types';
 import { Plus, Trash2, Pencil, Zap, Clock, Layers } from 'lucide-react';
 
@@ -34,6 +37,9 @@ export const QuotasTab: React.FC = () => {
   const [bf, setBf] = useState<Record<string, any>>({ scope_type: 'key', window_type: 'daily' });
   const setB = (k: string, v: any) => setBf((p) => ({ ...p, [k]: v }));
   const [boostKey, setBoostKey] = useState<VirtualKey | null>(null);
+  const [deletingQuota, setDeletingQuota] = useState<QuotaPolicy | null>(null);
+  const [quotaFormErr, setQuotaFormErr] = useState<string | null>(null);
+  const [bwFormErr, setBwFormErr] = useState<string | null>(null);
 
   const quotasQ = useQuery({
     queryKey: ['admin', 'quotas', sessionVersion, activeOrgId, scopeFilter, modelFilter],
@@ -57,7 +63,10 @@ export const QuotasTab: React.FC = () => {
   });
   const deleteQuotaMut = useMutation({
     mutationFn: (id: string) => adminApi.deleteQuota(adminKey, id, activeOrgId || undefined),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['admin', 'quotas', sessionVersion] }),
+    onSuccess: () => {
+      setDeletingQuota(null);
+      qc.invalidateQueries({ queryKey: ['admin', 'quotas', sessionVersion] });
+    },
   });
   const upsertWindowMut = useMutation({
     mutationFn: (p: Partial<BudgetWindowLimit>) => adminApi.upsertBudgetWindow(adminKey, p),
@@ -66,6 +75,7 @@ export const QuotasTab: React.FC = () => {
 
   const openQuota = (p?: QuotaPolicy) => {
     upsertQuotaMut.reset();
+    setQuotaFormErr(null);
     setQf({
       id: p?.id || '', scope_type: p?.scope_type || 'model_per_key', scope_id: p?.scope_id || '', model_pattern: p?.model_pattern || '*',
       rpm: p?.rpm_limit ? String(p.rpm_limit) : '', tpm: p?.tpm_limit ? String(p.tpm_limit) : '',
@@ -79,10 +89,11 @@ export const QuotasTab: React.FC = () => {
 
   const openWindow = (w?: BudgetWindowLimit) => {
     upsertWindowMut.reset();
+    setBwFormErr(null);
     setBf({
       id: w?.id || '', scope_type: w?.scope_type || 'key', scope_id: w?.scope_id || '',
       window_type: w?.window_type || 'daily', budget: microsToUsdInput(w?.max_budget_micros),
-      reset_at: w?.window_reset_at ? w.window_reset_at.slice(0, 16) : '',
+      reset_at: toLocalDatetimeInput(w?.window_reset_at),
     });
     setBwModal(true);
   };
@@ -124,8 +135,8 @@ export const QuotasTab: React.FC = () => {
                     <td className={th}><Badge variant={q.is_active ? 'success' : 'danger'} size="sm">{q.is_active ? 'Active' : 'Off'}</Badge></td>
                     {canWriteOrg && (
                       <td className={`${th} space-x-1`}>
-                        <button onClick={() => openQuota(q)} className="p-1 text-brand-muted hover:text-brand-title"><Pencil className="w-3.5 h-3.5" /></button>
-                        <button onClick={() => { if (confirm('Delete quota policy?')) deleteQuotaMut.mutate(q.id); }} className="p-1 text-brand-muted hover:text-status-danger"><Trash2 className="w-3.5 h-3.5" /></button>
+                        <button type="button" onClick={() => openQuota(q)} aria-label="Edit quota policy" title="Edit quota policy" className="p-1 text-brand-muted hover:text-brand-title"><Pencil className="w-3.5 h-3.5" /></button>
+                        <button type="button" onClick={() => setDeletingQuota(q)} aria-label="Delete quota policy" title="Delete quota policy" className="p-1 text-brand-muted hover:text-status-danger"><Trash2 className="w-3.5 h-3.5" /></button>
                       </td>
                     )}
                   </tr>
@@ -188,15 +199,26 @@ export const QuotasTab: React.FC = () => {
         onClose={() => setQuotaModal(false)}
         title={qf.id ? 'Edit Quota Policy' : 'Upsert Quota Policy'}
         maxWidth="lg"
-        onSubmit={() => upsertQuotaMut.mutate({
-          ...(qf.id ? { id: qf.id } : {}), org_id: activeOrgId, scope_type: qf.scope_type, scope_id: (qf.scope_id || '').trim(),
-          model_pattern: (qf.model_pattern || '').trim() || '*', rpm_limit: num(qf.rpm), tpm_limit: num(qf.tpm),
-          itpm_limit: num(qf.itpm), otpm_limit: num(qf.otpm), tpd_limit: num(qf.tpd), rpd_limit: num(qf.rpd), max_concurrent: num(qf.conc),
-          max_budget_micros: usdToMicros(qf.budget || '') ?? 0, budget_reset_period: qf.reset as BudgetResetPeriod,
-          max_iterations: num(qf.iter), window_ttl_sec: num(qf.ttl), is_active: !!qf.active,
-        })}
+        onSubmit={() => {
+          let maxBudgetMicros = 0;
+          try {
+            maxBudgetMicros = parseOptionalUsdToMicros(qf.budget || '') ?? 0;
+          } catch (err: unknown) {
+            setQuotaFormErr(err instanceof Error ? err.message : 'Invalid USD budget');
+            return;
+          }
+          setQuotaFormErr(null);
+          upsertQuotaMut.mutate({
+            ...(qf.id ? { id: qf.id } : {}), org_id: activeOrgId, scope_type: qf.scope_type, scope_id: (qf.scope_id || '').trim(),
+            model_pattern: (qf.model_pattern || '').trim() || '*', rpm_limit: num(qf.rpm), tpm_limit: num(qf.tpm),
+            itpm_limit: num(qf.itpm), otpm_limit: num(qf.otpm), tpd_limit: num(qf.tpd), rpd_limit: num(qf.rpd), max_concurrent: num(qf.conc),
+            max_budget_micros: maxBudgetMicros, budget_reset_period: qf.reset as BudgetResetPeriod,
+            max_iterations: num(qf.iter), window_ttl_sec: num(qf.ttl), is_active: !!qf.active,
+          });
+        }}
         pending={upsertQuotaMut.isPending}
       >
+        {quotaFormErr && <ErrorAlert error={quotaFormErr} title="Invalid budget" />}
         {upsertQuotaMut.isError && <ErrorAlert error={upsertQuotaMut.error} title="Save failed" />}
         <div className="grid grid-cols-3 gap-2">
           <Field label="Scope Type"><select id="quota-scope-type" name="scopeType" aria-label="Scope Type" value={qf.scope_type} onChange={(e) => setQ('scope_type', e.target.value)} className={INPUT_CLS}>{SCOPES.map((s) => <option key={s} value={s}>{s}</option>)}</select></Field>
@@ -223,15 +245,22 @@ export const QuotasTab: React.FC = () => {
         onClose={() => setBwModal(false)}
         title={bf.id ? 'Edit Budget Window' : 'Upsert Budget Window'}
         onSubmit={() => {
-          const d = bf.reset_at ? new Date(bf.reset_at) : null;
+          const parsed = usdStringToMicros(bf.budget || '');
+          if (!parsed.ok) {
+            setBwFormErr(`Max Budget ($): ${parsed.error}`);
+            return;
+          }
+          setBwFormErr(null);
+          const resetIso = fromLocalDatetimeInput(bf.reset_at);
           upsertWindowMut.mutate({
             ...(bf.id ? { id: bf.id } : {}), org_id: activeOrgId, scope_type: bf.scope_type, scope_id: (bf.scope_id || '').trim(),
-            window_type: bf.window_type, max_budget_micros: usdToMicros(bf.budget || '') ?? 0,
-            ...(d && !isNaN(d.getTime()) ? { window_reset_at: d.toISOString() } : {}),
+            window_type: bf.window_type, max_budget_micros: parsed.micros,
+            ...(resetIso ? { window_reset_at: resetIso } : {}),
           });
         }}
         pending={upsertWindowMut.isPending}
       >
+        {bwFormErr && <ErrorAlert error={bwFormErr} title="Invalid budget" />}
         {upsertWindowMut.isError && <ErrorAlert error={upsertWindowMut.error} title="Save failed" />}
         <div className="grid grid-cols-2 gap-3">
           <Field label="Scope Type"><select id="budget-window-scope-type" name="bwScopeType" aria-label="Scope Type" value={bf.scope_type} onChange={(e) => setB('scope_type', e.target.value)} className={INPUT_CLS}>{SCOPES.map((s) => <option key={s} value={s}>{s}</option>)}</select></Field>
@@ -243,6 +272,19 @@ export const QuotasTab: React.FC = () => {
       </FormModal>
 
       <TempBudgetModal target={boostKey} onClose={() => setBoostKey(null)} />
+
+      <ConfirmDialog
+        open={!!deletingQuota}
+        title="Delete Quota Policy"
+        description={`Delete quota policy for ${deletingQuota?.scope_type || ''} (${deletingQuota?.scope_id || ''})?`}
+        confirmLabel="Delete Quota"
+        busyLabel="Deleting..."
+        pending={deleteQuotaMut.isPending}
+        onCancel={() => setDeletingQuota(null)}
+        onConfirm={() => {
+          if (deletingQuota) deleteQuotaMut.mutate(deletingQuota.id);
+        }}
+      />
     </div>
   );
 };

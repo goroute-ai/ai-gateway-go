@@ -23,9 +23,12 @@ export default defineConfig({
           common: [
             './src/components/common/Badge.tsx',
             './src/components/common/CodeBlock.tsx',
+            './src/components/common/ConfirmDialog.tsx',
             './src/components/common/ErrorAlert.tsx',
             './src/components/common/Modal.tsx',
             './src/utils/budget.ts',
+            './src/utils/money.ts',
+            './src/utils/datetime.ts',
           ],
           auth: [
             './src/views/LoginView.tsx',

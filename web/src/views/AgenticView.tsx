@@ -4,8 +4,9 @@ import { adminApi } from '../api/admin';
 import { useAuth } from '../context/AuthContext';
 import { usePermissions } from '../hooks/usePermissions';
 import { BTN_PRIMARY, BTN_ELEV } from '../components/common/Modal';
+import { ConfirmDialog } from '../components/common/ConfirmDialog';
 import { ErrorAlert } from '../components/common/ErrorAlert';
-import type { MCPServer, MCPSpecInfo, MCPRuntimeSpecState } from '../types';
+import type { A2AAgent, MCPServer, MCPSpecInfo, MCPRuntimeSpecState } from '../types';
 import { Activity, Bot, Layers, Plus, RefreshCw, Search } from 'lucide-react';
 import { McpTab } from './agentic/MCPTab';
 import { McpServerModals } from './agentic/MCPServerModals';
@@ -27,6 +28,9 @@ export const AgenticView: React.FC = () => {
   const [credServerId, setCredServerId] = useState('');
   const [showAgentModal, setShowAgentModal] = useState(false);
   const [showPushModal, setShowPushModal] = useState(false);
+  const [syncingServerId, setSyncingServerId] = useState<string | null>(null);
+  const [togglingAgentId, setTogglingAgentId] = useState<string | null>(null);
+  const [killSwitchTarget, setKillSwitchTarget] = useState<{ agent: A2AAgent; killed: boolean } | null>(null);
 
   const [gatewaySpecVersion, setGatewaySpecVersion] = useState('2026-07-28');
   const [gatewayStrictSchema, setGatewayStrictSchema] = useState(false);
@@ -142,19 +146,27 @@ export const AgenticView: React.FC = () => {
   });
 
   const syncServerMutation = useMutation({
-    mutationFn: (serverId: string) => adminApi.syncMCPServer(adminKey, serverId),
+    mutationFn: (serverId: string) => {
+      setSyncingServerId(serverId);
+      return adminApi.syncMCPServer(adminKey, serverId);
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['admin', 'mcp-servers'] });
       queryClient.invalidateQueries({ queryKey: ['admin', 'mcp-tools'] });
     },
+    onSettled: () => setSyncingServerId(null),
   });
 
   const killSwitchMutation = useMutation({
-    mutationFn: ({ agentId, killed }: { agentId: string; killed: boolean }) =>
-      adminApi.setA2AKillSwitch(adminKey, agentId, killed),
+    mutationFn: ({ agentId, killed, reason }: { agentId: string; killed: boolean; reason?: string }) => {
+      setTogglingAgentId(agentId);
+      return adminApi.setA2AKillSwitch(adminKey, agentId, killed, reason);
+    },
     onSuccess: () => {
+      setKillSwitchTarget(null);
       queryClient.invalidateQueries({ queryKey: ['admin', 'a2a-agents'] });
     },
+    onSettled: () => setTogglingAgentId(null),
   });
 
   const setUserCredMutation = useMutation({
@@ -348,7 +360,7 @@ export const AgenticView: React.FC = () => {
             setShowCredModal(true);
           }}
           onSyncServer={(serverId) => syncServerMutation.mutate(serverId)}
-          isSyncingServer={syncServerMutation.isPending}
+          syncingServerId={syncingServerId}
         />
       )}
 
@@ -358,10 +370,8 @@ export const AgenticView: React.FC = () => {
           isLoading={isA2ALoading}
           searchFilter={searchFilter}
           canWriteOrg={canWriteOrg}
-          isTogglingKillSwitch={killSwitchMutation.isPending}
-          onToggleKillSwitch={(agentId, killed) =>
-            killSwitchMutation.mutate({ agentId, killed })
-          }
+          togglingAgentId={togglingAgentId}
+          onToggleKillSwitch={(agent, killed) => setKillSwitchTarget({ agent, killed })}
         />
       )}
 
@@ -409,6 +419,31 @@ export const AgenticView: React.FC = () => {
         onSavePushConfig={(payload) => setPushConfigMutation.mutate(payload)}
         isSavingPushConfig={setPushConfigMutation.isPending}
         savePushConfigError={setPushConfigMutation.isError ? setPushConfigMutation.error : null}
+      />
+
+      <ConfirmDialog
+        open={!!killSwitchTarget}
+        title={killSwitchTarget?.killed ? 'Activate A2A Emergency Kill-Switch' : 'Revive A2A Agent'}
+        description={
+          killSwitchTarget?.killed
+            ? `Immediately block all A2A task routing to "${killSwitchTarget.agent.name}" (${killSwitchTarget.agent.slug})?`
+            : `Re-enable A2A task routing to "${killSwitchTarget?.agent.name || ''}" (${killSwitchTarget?.agent.slug || ''})?`
+        }
+        confirmLabel={killSwitchTarget?.killed ? 'Kill Agent' : 'Revive Agent'}
+        busyLabel="Updating..."
+        variant={killSwitchTarget?.killed ? 'danger' : 'warning'}
+        pending={killSwitchMutation.isPending}
+        reasonLabel="Audit Reason (optional)"
+        reasonPlaceholder="e.g. runaway loop detected during incident #412"
+        onCancel={() => setKillSwitchTarget(null)}
+        onConfirm={(reason) => {
+          if (!killSwitchTarget) return;
+          killSwitchMutation.mutate({
+            agentId: killSwitchTarget.agent.id,
+            killed: killSwitchTarget.killed,
+            reason,
+          });
+        }}
       />
     </div>
   );

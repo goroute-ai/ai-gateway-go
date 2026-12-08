@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { adminApi } from '../../api/admin';
 import { ErrorAlert } from '../../components/common/ErrorAlert';
 import { Field, FormModal, MONO_INPUT_CLS, Modal } from '../../components/common/Modal';
+import { microsToUsdString, usdStringToMicros } from '../../utils/money';
 import type { GlobalModel } from '../../types';
 
 interface PricingModalsProps {
@@ -35,14 +36,16 @@ export const PricingModals: React.FC<PricingModalsProps> = ({
   const [outputCostUSD, setOutputCostUSD] = useState('');
   const [cachedInputUSD, setCachedInputUSD] = useState('');
   const [reasoningCostUSD, setReasoningCostUSD] = useState('');
+  const [validationErr, setValidationErr] = useState<string | null>(null);
 
   if (selectedModel !== syncedModel) {
     setSyncedModel(selectedModel);
+    setValidationErr(null);
     if (selectedModel) {
-      setInputCostUSD((selectedModel.input_cost_micros_per_1m / 1_000_000).toString());
-      setOutputCostUSD((selectedModel.output_cost_micros_per_1m / 1_000_000).toString());
-      setCachedInputUSD((selectedModel.cached_input_cost_micros_per_1m / 1_000_000).toString());
-      setReasoningCostUSD(((selectedModel.reasoning_cost_micros_per_1m ?? 0) / 1_000_000).toString());
+      setInputCostUSD(microsToUsdString(selectedModel.input_cost_micros_per_1m));
+      setOutputCostUSD(microsToUsdString(selectedModel.output_cost_micros_per_1m));
+      setCachedInputUSD(microsToUsdString(selectedModel.cached_input_cost_micros_per_1m));
+      setReasoningCostUSD(microsToUsdString(selectedModel.reasoning_cost_micros_per_1m ?? 0));
     }
   }
 
@@ -59,12 +62,22 @@ export const PricingModals: React.FC<PricingModalsProps> = ({
 
   const handleSavePricing = () => {
     if (!selectedModel) return;
+    const inRes = usdStringToMicros(inputCostUSD || '0');
+    const outRes = usdStringToMicros(outputCostUSD || '0');
+    const cacheRes = usdStringToMicros(cachedInputUSD || '0');
+    const reasonRes = usdStringToMicros(reasoningCostUSD || '0');
+    const bad = [inRes, outRes, cacheRes, reasonRes].find((r) => !r.ok);
+    if (bad && !bad.ok) {
+      setValidationErr(bad.error);
+      return;
+    }
+    setValidationErr(null);
     onSavePricing({
       global_model_id: selectedModel.id,
-      input_cost_micros_per_1m: Math.round(parseFloat(inputCostUSD || '0') * 1_000_000),
-      output_cost_micros_per_1m: Math.round(parseFloat(outputCostUSD || '0') * 1_000_000),
-      cached_input_cost_micros_per_1m: Math.round(parseFloat(cachedInputUSD || '0') * 1_000_000),
-      reasoning_cost_micros_per_1m: Math.round(parseFloat(reasoningCostUSD || '0') * 1_000_000),
+      input_cost_micros_per_1m: inRes.ok ? inRes.micros : 0,
+      output_cost_micros_per_1m: outRes.ok ? outRes.micros : 0,
+      cached_input_cost_micros_per_1m: cacheRes.ok ? cacheRes.micros : 0,
+      reasoning_cost_micros_per_1m: reasonRes.ok ? reasonRes.micros : 0,
       pricing_status: 'verified',
       pricing_provenance_source: 'ui-admin-audit',
       pricing_effective_date: new Date().toISOString(),
@@ -80,8 +93,10 @@ export const PricingModals: React.FC<PricingModalsProps> = ({
         description="Updates integer micro-dollar pricing rates ($1.00 = 1,000,000 µ$) and appends an immutable provenance audit record."
         onSubmit={handleSavePricing}
         pending={isSavingPricing}
-        submitLabel={isSavingPricing ? 'Updating...' : 'Save Pricing'}
+        submitLabel="Save Pricing"
+        busyLabel="Updating..."
       >
+        {validationErr && <ErrorAlert error={validationErr} title="Invalid pricing rate" />}
         {Boolean(pricingError) && <ErrorAlert error={pricingError} title="Failed to update pricing" />}
         <div className="grid grid-cols-2 gap-3">
           <Field label="Input USD / 1M">
@@ -90,6 +105,7 @@ export const PricingModals: React.FC<PricingModalsProps> = ({
               name="inputCostUsd"
               aria-label="Input USD per 1M tokens"
               type="number"
+              min="0"
               step="0.0001"
               required
               value={inputCostUSD}
@@ -103,6 +119,7 @@ export const PricingModals: React.FC<PricingModalsProps> = ({
               name="outputCostUsd"
               aria-label="Output USD per 1M tokens"
               type="number"
+              min="0"
               step="0.0001"
               required
               value={outputCostUSD}
@@ -118,6 +135,7 @@ export const PricingModals: React.FC<PricingModalsProps> = ({
               name="cachedInputUsd"
               aria-label="Cached Input USD per 1M tokens"
               type="number"
+              min="0"
               step="0.0001"
               value={cachedInputUSD}
               onChange={(e) => setCachedInputUSD(e.target.value)}
@@ -130,6 +148,7 @@ export const PricingModals: React.FC<PricingModalsProps> = ({
               name="reasoningCostUsd"
               aria-label="Reasoning USD per 1M tokens"
               type="number"
+              min="0"
               step="0.0001"
               value={reasoningCostUSD}
               onChange={(e) => setReasoningCostUSD(e.target.value)}

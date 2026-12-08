@@ -4,6 +4,7 @@ import { adminApi } from '../../api/admin';
 import { useAuth } from '../../context/AuthContext';
 import { usePermissions } from '../../hooks/usePermissions';
 import { FormModal, INPUT_CLS, MONO_INPUT_CLS, BTN_PRIMARY } from '../../components/common/Modal';
+import { ConfirmDialog } from '../../components/common/ConfirmDialog';
 import { ErrorAlert } from '../../components/common/ErrorAlert';
 import { Plus, Trash2 } from 'lucide-react';
 
@@ -14,6 +15,7 @@ export const JWTMappingsTab: React.FC = () => {
   const { canWriteOrg } = usePermissions();
   const qc = useQueryClient();
   const [open, setOpen] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const [f, setF] = useState({ issuer: '', claim_name: 'groups', claim_value: '', virtual_key_id: '' });
 
   const q = useQuery({
@@ -34,7 +36,10 @@ export const JWTMappingsTab: React.FC = () => {
   });
   const delMut = useMutation({
     mutationFn: (id: string) => adminApi.deleteJWTMapping(adminKey, id),
-    onSuccess: inv,
+    onSuccess: () => {
+      setDeletingId(null);
+      inv();
+    },
   });
 
   const mappings = q.data?.data || [];
@@ -67,7 +72,7 @@ export const JWTMappingsTab: React.FC = () => {
                 <td className={`${cell} font-mono text-brand-muted`}>{m.virtual_key_id}</td>
                 {canWriteOrg && (
                   <td className={cell}>
-                    <button onClick={() => { if (confirm('Delete JWT mapping?')) delMut.mutate(m.id); }} className="p-1 text-brand-muted" title="Delete"><Trash2 className="w-3.5 h-3.5" /></button>
+                    <button type="button" onClick={() => setDeletingId(m.id)} disabled={delMut.isPending} aria-label="Delete JWT mapping" className="p-1 text-brand-muted" title="Delete"><Trash2 className="w-3.5 h-3.5" /></button>
                   </td>
                 )}
               </tr>
@@ -88,6 +93,18 @@ export const JWTMappingsTab: React.FC = () => {
           {keys.map((k) => <option key={k.id} value={k.id}>{k.name} ({k.key_prefix})</option>)}
         </select>
       </FormModal>
+      <ConfirmDialog
+        open={!!deletingId}
+        title="Delete JWT Key Mapping"
+        description="Delete this JWT claim-to-key mapping? Tokens relying on it will stop resolving to the bound virtual key."
+        confirmLabel="Delete Mapping"
+        busyLabel="Deleting..."
+        pending={delMut.isPending}
+        onCancel={() => setDeletingId(null)}
+        onConfirm={() => {
+          if (deletingId) delMut.mutate(deletingId);
+        }}
+      />
     </div>
   );
 };

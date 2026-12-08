@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { ErrorAlert } from '../../components/common/ErrorAlert';
 import { Field, FormModal, INPUT_CLS, MONO_INPUT_CLS } from '../../components/common/Modal';
+import { microsToUsdString, usdStringToMicros } from '../../utils/money';
 import type { Deployment, GlobalModel, ProviderCredential } from '../../types';
 
 const optInt = (v: string) => {
@@ -51,8 +52,9 @@ export const DeploymentFormModal: React.FC<DeploymentFormModalProps> = ({
   );
   const [deployTags, setDeployTags] = useState((editingDeploy?.tags || []).join(', '));
   const [deployBudgetUSD, setDeployBudgetUSD] = useState(
-    editingDeploy?.max_budget_micros ? (editingDeploy.max_budget_micros / 1_000_000).toFixed(2) : ''
+    editingDeploy?.max_budget_micros ? microsToUsdString(editingDeploy.max_budget_micros) : ''
   );
+  const [budgetErr, setBudgetErr] = useState<string | null>(null);
   const [deployBudgetPeriod, setDeployBudgetPeriod] = useState(
     editingDeploy?.budget_reset_period || ''
   );
@@ -88,14 +90,28 @@ export const DeploymentFormModal: React.FC<DeploymentFormModalProps> = ({
   const handleSubmit = () => {
     if (!deployGroupId) return;
     const parsedTags = parseCsv(deployTags);
-    const parsedBudget = parseFloat(deployBudgetUSD);
+    const weightNum = deployWeight.trim() === '' ? 100 : Number(deployWeight);
+    const safeWeight = Number.isFinite(weightNum) ? Math.max(0, Math.trunc(weightNum)) : 100;
+    const prioNum = deployPriority.trim() === '' ? 0 : Number(deployPriority);
+    const safePriority = Number.isFinite(prioNum) ? Math.max(0, Math.trunc(prioNum)) : 0;
+
+    let budgetMicros: number | undefined;
+    if (deployBudgetUSD.trim()) {
+      const parsed = usdStringToMicros(deployBudgetUSD);
+      if (!parsed.ok) {
+        setBudgetErr(`Max Budget (USD): ${parsed.error}`);
+        return;
+      }
+      budgetMicros = parsed.micros;
+    }
+    setBudgetErr(null);
 
     if (editingDeploy) {
       const patch: Partial<Deployment> = {
         deployment_name: deployName.trim(),
         region: deployRegion.trim(),
-        priority: Math.max(0, parseInt(deployPriority, 10) || 0),
-        weight: Math.max(0, parseInt(deployWeight, 10) || 100),
+        priority: safePriority,
+        weight: safeWeight,
         rpm_capacity: optInt(deployRpm) ?? 0,
         tpm_capacity: optInt(deployTpm) ?? 0,
         itpm_capacity: optInt(deployItpm) ?? 0,
@@ -103,8 +119,7 @@ export const DeploymentFormModal: React.FC<DeploymentFormModalProps> = ({
         max_parallel_requests: optInt(deployMaxParallel) ?? 0,
         timeout_ms: optInt(deployTimeoutMs) ?? 0,
         tags: parsedTags,
-        max_budget_micros:
-          !isNaN(parsedBudget) && parsedBudget > 0 ? Math.round(parsedBudget * 1_000_000) : 0,
+        max_budget_micros: budgetMicros ?? 0,
         status: deployStatus || 'active',
       };
       if (deployBudgetPeriod) patch.budget_reset_period = deployBudgetPeriod;
@@ -116,8 +131,8 @@ export const DeploymentFormModal: React.FC<DeploymentFormModalProps> = ({
     const payload: Partial<Deployment> = {
       model_group_id: deployGroupId,
       global_model_id: deployGlobalModelId.trim(),
-      priority: Math.max(0, parseInt(deployPriority, 10) || 0),
-      weight: Math.max(0, parseInt(deployWeight, 10) || 100),
+      priority: safePriority,
+      weight: safeWeight,
       rpm_capacity: optInt(deployRpm),
       tpm_capacity: optInt(deployTpm),
       itpm_capacity: optInt(deployItpm),
@@ -129,8 +144,8 @@ export const DeploymentFormModal: React.FC<DeploymentFormModalProps> = ({
     if (deployName.trim()) payload.deployment_name = deployName.trim();
     if (deployRegion.trim()) payload.region = deployRegion.trim();
     if (parsedTags.length > 0) payload.tags = parsedTags;
-    if (deployBudgetUSD.trim() && !isNaN(parsedBudget) && parsedBudget > 0) {
-      payload.max_budget_micros = Math.round(parsedBudget * 1_000_000);
+    if (budgetMicros !== undefined && budgetMicros > 0) {
+      payload.max_budget_micros = budgetMicros;
     }
     if (deployBudgetPeriod) payload.budget_reset_period = deployBudgetPeriod;
     onCreate(payload);
@@ -147,11 +162,12 @@ export const DeploymentFormModal: React.FC<DeploymentFormModalProps> = ({
           : 'Attach an upstream global model and provider credential to this routing group.'
       }
       onSubmit={handleSubmit}
-      pending={isPending || (!editingDeploy && !deployGlobalModelId.trim())}
-      submitLabel={
-        isPending ? 'Saving...' : editingDeploy ? 'Save Deployment' : 'Add Deployment'
-      }
+      pending={isPending}
+      disabled={!editingDeploy && !deployGlobalModelId.trim()}
+      submitLabel={editingDeploy ? 'Save Deployment' : 'Add Deployment'}
+      busyLabel="Saving..."
     >
+      {budgetErr && <ErrorAlert error={budgetErr} title="Invalid budget" />}
       {Boolean(error) && <ErrorAlert error={error} title="Failed to save deployment" />}
       {!editingDeploy && (
         <>

@@ -352,7 +352,7 @@ export const FinOpsView: React.FC = () => {
             <table className="w-full text-left text-xs font-mono">
               <thead className={THEAD_CLS}>
                 <tr>
-                  {['Timestamp', 'Request ID', 'Resolved Model', 'Provider', 'Tokens (P/C/Total)', 'Cost (USD / µ$)', 'Latency', 'Actions'].map((h, i) => (
+                  {['Timestamp', 'Request ID', 'Resolved Model', 'Provider', 'Tokens (P/C/Total)', 'Cost (USD)', 'Latency', 'Actions'].map((h, i) => (
                     <th key={h} className={`px-4 py-3${i === 7 ? ' text-right' : ''}`}>{h}</th>
                   ))}
                 </tr>
@@ -407,14 +407,11 @@ export const FinOpsView: React.FC = () => {
                           {(evt.usage?.total_tokens ?? 0).toLocaleString()} tot
                         </span>
                       </td>
-                      <td className="px-4 py-3 text-status-success whitespace-nowrap">
+                      <td className="px-4 py-3 text-status-success whitespace-nowrap" title={`${evt.cost_micros?.toLocaleString() || 0} µ$`}>
                         <div className="flex items-center gap-1.5">
                           <span className="font-bold">{formatMicroDollars(evt.cost_micros)}</span>
                           {evt.cache_hit && <Badge variant="success" size="sm">CACHE HIT</Badge>}
                         </div>
-                        <span className="block text-[10px] text-brand-muted">
-                          {evt.cost_micros?.toLocaleString() || 0} µ$
-                        </span>
                       </td>
                       <td className="px-4 py-3 text-brand-muted whitespace-nowrap">
                         {evt.latency_ms ? `${evt.latency_ms.toFixed(0)} ms` : '-'}

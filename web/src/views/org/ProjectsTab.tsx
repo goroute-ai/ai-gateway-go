@@ -4,6 +4,7 @@ import { adminApi } from '../../api/admin';
 import { useAuth } from '../../context/AuthContext';
 import { usePermissions } from '../../hooks/usePermissions';
 import { FormModal, INPUT_CLS, MONO_INPUT_CLS, BTN_PRIMARY } from '../../components/common/Modal';
+import { ConfirmDialog } from '../../components/common/ConfirmDialog';
 import { Badge } from '../../components/common/Badge';
 import { ErrorAlert } from '../../components/common/ErrorAlert';
 import {
@@ -25,6 +26,7 @@ export const ProjectsTab: React.FC<{ teams: Team[] }> = ({ teams }) => {
   const qc = useQueryClient();
   const [open, setOpen] = useState(false);
   const [editId, setEditId] = useState('');
+  const [deletingProject, setDeletingProject] = useState<Project | null>(null);
   const [f, setF] = useState<Record<string, any>>({
     name: '',
     teamId: '',
@@ -61,7 +63,10 @@ export const ProjectsTab: React.FC<{ teams: Team[] }> = ({ teams }) => {
   });
   const delMut = useMutation({
     mutationFn: (id: string) => adminApi.deleteProject(adminKey, id),
-    onSuccess: inv,
+    onSuccess: () => {
+      setDeletingProject(null);
+      inv();
+    },
   });
 
   const openNew = () => {
@@ -154,7 +159,7 @@ export const ProjectsTab: React.FC<{ teams: Team[] }> = ({ teams }) => {
                   {canWriteTeam && (
                     <td className={`${cell} flex items-center gap-1`}>
                       <button onClick={() => openEdit(p)} className="p-1 text-brand-muted" title="Edit"><Pencil className="w-3.5 h-3.5" /></button>
-                      <button onClick={() => { if (confirm(`Delete project "${p.name}"?`)) delMut.mutate(p.id); }} className="p-1 text-brand-muted" title="Delete"><Trash2 className="w-3.5 h-3.5" /></button>
+                      <button type="button" onClick={() => setDeletingProject(p)} disabled={delMut.isPending} className="p-1 text-brand-muted" title="Delete"><Trash2 className="w-3.5 h-3.5" /></button>
                     </td>
                   )}
                 </tr>
@@ -222,6 +227,18 @@ export const ProjectsTab: React.FC<{ teams: Team[] }> = ({ teams }) => {
           {editId && <label htmlFor="project-active" className="flex items-center gap-1.5"><input id="project-active" name="active" type="checkbox" checked={!!f.active} onChange={(e) => set('active', e.target.checked)} />Active</label>}
         </div>
       </FormModal>
+      <ConfirmDialog
+        open={!!deletingProject}
+        title="Delete Project"
+        description={`Delete project "${deletingProject?.name || ''}"?`}
+        confirmLabel="Delete Project"
+        busyLabel="Deleting..."
+        pending={delMut.isPending}
+        onCancel={() => setDeletingProject(null)}
+        onConfirm={() => {
+          if (deletingProject) delMut.mutate(deletingProject.id);
+        }}
+      />
     </div>
   );
 };

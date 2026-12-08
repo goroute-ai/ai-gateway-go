@@ -95,8 +95,10 @@ export const McpToolsetCredModals: React.FC<McpToolsetCredModalsProps> = ({
             tool_ids: Array.from(new Set([...tsSelectedToolIds, ...manual])),
           });
         }}
-        pending={isCreatingToolset || !tsName.trim() || !tsSlug.trim()}
-        submitLabel={isCreatingToolset ? 'Creating...' : 'Create Toolset'}
+        pending={isCreatingToolset}
+        disabled={!tsName.trim() || !tsSlug.trim()}
+        submitLabel="Create Toolset"
+        busyLabel="Creating..."
       >
         {Boolean(createToolsetError) && (
           <ErrorAlert error={createToolsetError} title="Failed to create MCP toolset" />
@@ -184,8 +186,10 @@ export const McpToolsetCredModals: React.FC<McpToolsetCredModalsProps> = ({
             token: credToken.trim(),
           });
         }}
-        pending={isSavingUserCred || !credServerId.trim() || !credUserId.trim() || !credToken.trim()}
+        pending={isSavingUserCred}
+        disabled={!credServerId.trim() || !credUserId.trim() || !credToken.trim()}
         submitLabel="Save Credential"
+        busyLabel="Saving..."
       >
         {Boolean(saveUserCredError) && (
           <ErrorAlert error={saveUserCredError} title="Failed to save MCP user credential" />

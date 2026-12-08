@@ -1,13 +1,16 @@
+import { formatMicrosAsUSD, microsToUsdString, usdStringToMicros } from './money';
+
 export const usdToMicros = (raw: string): number | undefined => {
-  const v = parseFloat(raw);
-  return !isNaN(v) && v >= 0 ? Math.round(v * 1_000_000) : undefined;
+  if (!raw.trim()) return undefined;
+  const parsed = usdStringToMicros(raw);
+  return parsed.ok ? parsed.micros : undefined;
 };
 
 export const microsToUsdInput = (micros?: number): string =>
-  micros ? String(micros / 1_000_000) : '';
+  micros ? microsToUsdString(micros) : '';
 
 export const formatUSD = (micros?: number, digits = 2): string =>
-  `$${((micros ?? 0) / 1_000_000).toFixed(digits)}`;
+  formatMicrosAsUSD(micros, digits, digits);
 
 export function parseBudgetFallbacks(raw: string): Record<string, string[]> {
   const trimmed = raw.trim();

@@ -9,8 +9,8 @@ interface A2aTabProps {
   isLoading: boolean;
   searchFilter: string;
   canWriteOrg: boolean;
-  isTogglingKillSwitch: boolean;
-  onToggleKillSwitch: (agentId: string, killed: boolean) => void;
+  togglingAgentId: string | null;
+  onToggleKillSwitch: (agent: A2AAgent, killed: boolean) => void;
 }
 
 export const A2aTab: React.FC<A2aTabProps> = ({
@@ -18,7 +18,7 @@ export const A2aTab: React.FC<A2aTabProps> = ({
   isLoading,
   searchFilter,
   canWriteOrg,
-  isTogglingKillSwitch,
+  togglingAgentId,
   onToggleKillSwitch,
 }) => {
   const filteredAgents = agents.filter((a) => {
@@ -106,8 +106,9 @@ export const A2aTab: React.FC<A2aTabProps> = ({
                     {canWriteOrg && (
                       <td className="px-4 py-3 text-right">
                         <button
-                          onClick={() => onToggleKillSwitch(agent.id, !agent.is_killed)}
-                          disabled={isTogglingKillSwitch}
+                          type="button"
+                          onClick={() => onToggleKillSwitch(agent, !agent.is_killed)}
+                          disabled={togglingAgentId === agent.id}
                           className={`px-3 py-1 rounded text-xs font-mono font-medium border transition inline-flex items-center gap-1.5 hover:opacity-90 ${
                             agent.is_killed ? 'status-success' : 'status-danger'
                           }`}

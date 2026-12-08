@@ -39,7 +39,7 @@ export const PolicySimulatorCard: React.FC<PolicySimulatorCardProps> = ({
             Dry-Run Policy Simulator
           </h2>
           <p className="text-xs text-brand-muted mt-0.5">
-            Test the current organization policy against sample prompts or model outputs without dispatching upstream requests.
+            Evaluates the built-in organization policy against a sample user prompt or assistant output locally (external guardrail webhooks are not invoked during dry-run simulation).
           </p>
         </div>
         <div className="flex items-center gap-2 text-xs font-mono">

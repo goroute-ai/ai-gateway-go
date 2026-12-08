@@ -1,9 +1,10 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { adminApi } from '../api/admin';
 import { useAuth } from '../context/AuthContext';
 import { usePermissions } from '../hooks/usePermissions';
 import { Modal, FormModal, Field, INPUT_CLS, MONO_INPUT_CLS, BTN_PRIMARY, THEAD_CLS } from '../components/common/Modal';
+import { ConfirmDialog } from '../components/common/ConfirmDialog';
 import { CodeBlock } from '../components/common/CodeBlock';
 import { TempBudgetModal } from '../components/common/TempBudgetModal';
 import { Badge } from '../components/common/Badge';
@@ -20,8 +21,9 @@ import {
   formatUSD,
   microsToUsdInput,
   parseBudgetFallbacks,
-  usdToMicros,
 } from '../utils/budget';
+import { parseOptionalUsdToMicros } from '../utils/money';
+import { fromLocalDatetimeInput, toLocalDatetimeInput } from '../utils/datetime';
 import type { VirtualKey, Role, BudgetResetPeriod, KeyType } from '../types';
 import { Key, Plus, Pencil, RotateCw, AlertTriangle, Zap } from 'lucide-react';
 
@@ -66,6 +68,17 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [pendingConfirm, setPendingConfirm] = useState<{
+    title: string;
+    description: string;
+    confirmLabel: string;
+    variant: 'danger' | 'warning';
+    run: () => Promise<unknown>;
+  } | null>(null);
+
+  useEffect(() => {
+    setSelectedIds([]);
+  }, [activeOrgId, statusFilter, searchQuery]);
 
   const INIT_KF = {
     name: '', teamId: '', projectId: '', userId: '', role: 'developer' as Role, keyType: 'default' as KeyType,
@@ -191,8 +204,8 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
       name: k.name, teamId: k.team_id || '', projectId: k.project_id || '', userId: k.user_id || '',
       role: k.role || 'developer', keyType: k.key_type || 'default',
       rotationIntervalSec: k.rotation_interval_sec ? String(k.rotation_interval_sec) : '0',
-      keyRotationAt: k.key_rotation_at ? k.key_rotation_at.slice(0, 16) : '',
-      expiresAt: k.expires_at ? k.expires_at.slice(0, 16) : '',
+      keyRotationAt: toLocalDatetimeInput(k.key_rotation_at),
+      expiresAt: toLocalDatetimeInput(k.expires_at),
       maxBudgetUSD: microsToUsdInput(k.max_budget_micros),
       softBudgetUSD: microsToUsdInput(k.soft_budget_micros),
       throttleOnBudget: !!k.throttle_on_budget_exceeded,
@@ -228,7 +241,17 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
     catch (err: any) { setFormError(err?.message || 'Invalid fallbacks'); return; }
 
     const isEdit = !!editingKeyId;
-    const sessM = usdToMicros(kf.sessionBudgetUSD);
+    let sessM: number | undefined;
+    let maxM: number | undefined;
+    let softM: number | undefined;
+    try {
+      sessM = parseOptionalUsdToMicros(kf.sessionBudgetUSD);
+      maxM = parseOptionalUsdToMicros(kf.maxBudgetUSD);
+      softM = parseOptionalUsdToMicros(kf.softBudgetUSD);
+    } catch (err: unknown) {
+      setFormError(err instanceof Error ? err.message : 'Invalid USD budget value');
+      return;
+    }
     const payload: Partial<VirtualKey> = {
       org_id: activeOrgId, name: kf.name.trim(), team_id: kf.teamId.trim(), project_id: kf.projectId.trim(), user_id: kf.userId.trim(),
       role: kf.role, key_type: kf.keyType, rotation_interval_sec: Math.max(0, parseInt(kf.rotationIntervalSec, 10) || 0),
@@ -246,11 +269,11 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
       allowed_models: kf.allowedModels.trim() ? parseCSVList(kf.allowedModels) : [],
       allowed_deployments: kf.allowedDeployments.trim() ? parseCSVList(kf.allowedDeployments) : [],
     };
-    if (kf.keyRotationAt) { const d = new Date(kf.keyRotationAt); if (!isNaN(d.getTime())) payload.key_rotation_at = d.toISOString(); }
-    if (kf.expiresAt) { const d = new Date(kf.expiresAt); if (!isNaN(d.getTime())) payload.expires_at = d.toISOString(); }
-    const maxM = usdToMicros(kf.maxBudgetUSD);
+    const keyRotationIso = fromLocalDatetimeInput(kf.keyRotationAt);
+    if (keyRotationIso) payload.key_rotation_at = keyRotationIso;
+    const expiresIso = fromLocalDatetimeInput(kf.expiresAt);
+    if (expiresIso) payload.expires_at = expiresIso;
     if (maxM !== undefined) payload.max_budget_micros = maxM; else if (isEdit) payload.max_budget_micros = 0;
-    const softM = usdToMicros(kf.softBudgetUSD);
     if (softM !== undefined) payload.soft_budget_micros = softM; else if (isEdit) payload.soft_budget_micros = 0;
     if (Object.keys(fb).length > 0 || isEdit) payload.budget_fallbacks = fb;
     if (kf.allowedEndpoints.trim() || isEdit) payload.allowed_endpoints = kf.allowedEndpoints.trim() ? parseCSVList(kf.allowedEndpoints) : [];
@@ -296,7 +319,29 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
               ['Block', false, 'text-status-danger'],
               ...(canWriteOrg ? ([['Unblock', true, 'text-status-success']] as const) : []),
             ] as const).map(([lbl, act, cls]) => (
-              <button key={lbl} onClick={() => actionMut.mutate(() => adminApi.bulkUpdateKeys(adminKey, { org_id: activeOrgId, key_ids: selectedIds, is_active: act }))} disabled={actionMut.isPending} className={`px-2 py-1 rounded border border-border-subtle ${cls}`}>{lbl}</button>
+              <button
+                key={lbl}
+                type="button"
+                onClick={() => {
+                  if (!act) {
+                    const count = selectedIds.length;
+                    const idsToBlock = [...selectedIds];
+                    setPendingConfirm({
+                      title: 'Block Selected Keys',
+                      description: `Block ${count} selected virtual ${count === 1 ? 'key' : 'keys'}? Active requests using these keys will be rejected immediately.`,
+                      confirmLabel: `Block ${count} ${count === 1 ? 'Key' : 'Keys'}`,
+                      variant: 'danger',
+                      run: () => adminApi.bulkUpdateKeys(adminKey, { org_id: activeOrgId, key_ids: idsToBlock, is_active: false }),
+                    });
+                  } else {
+                    actionMut.mutate(() => adminApi.bulkUpdateKeys(adminKey, { org_id: activeOrgId, key_ids: selectedIds, is_active: true }));
+                  }
+                }}
+                disabled={actionMut.isPending}
+                className={`px-2 py-1 rounded border border-border-subtle ${cls}`}
+              >
+                {lbl}
+              </button>
             ))}
             <button onClick={() => setSelectedIds([])} className="text-brand-muted">Clear</button>
           </div>
@@ -404,8 +449,43 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
                               <button onClick={() => setBoostTarget(k)} className="text-brand-muted p-1" title="Temp budget"><Zap className="w-3.5 h-3.5" /></button>
                             )}
                             <button onClick={() => { actionMut.reset(); setRotateTarget(k); setGracePeriodSec('3600'); }} className="text-brand-muted p-1" title="Rotate"><RotateCw className="w-3.5 h-3.5" /></button>
-                            <button onClick={() => { if (confirm(`Reset spend for "${k.name}"?`)) actionMut.mutate(() => adminApi.resetKeySpend(adminKey, k.id)); }} className="text-brand-muted px-1 font-mono text-[10px]" title="Reset spend">$0</button>
-                            <button onClick={() => { if (confirm(`Block "${k.name}"?`)) actionMut.mutate(async () => { const r = await adminApi.blockKey(adminKey, k.id, 'revoked'); setLocalGraceByKeyId((p) => { const n = { ...p }; delete n[k.id]; return n; }); return r; }); }} disabled={actionMut.isPending} className="text-status-danger px-1 text-[10px]" title="Block">Block</button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPendingConfirm({
+                                  title: 'Reset Key Spend',
+                                  description: `Reset tracked spend to $0.00 for "${k.name}"?`,
+                                  confirmLabel: 'Reset Spend',
+                                  variant: 'warning',
+                                  run: () => adminApi.resetKeySpend(adminKey, k.id),
+                                })
+                              }
+                              className="text-brand-muted px-1 font-mono text-[10px]"
+                              title="Reset spend"
+                            >
+                              $0
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPendingConfirm({
+                                  title: 'Block Virtual Key',
+                                  description: `Block "${k.name}"? Requests authenticated with this key will fail immediately.`,
+                                  confirmLabel: 'Block Key',
+                                  variant: 'danger',
+                                  run: async () => {
+                                    const r = await adminApi.blockKey(adminKey, k.id, 'revoked');
+                                    setLocalGraceByKeyId((p) => { const n = { ...p }; delete n[k.id]; return n; });
+                                    return r;
+                                  },
+                                })
+                              }
+                              disabled={actionMut.isPending}
+                              className="text-status-danger px-1 text-[10px]"
+                              title="Block"
+                            >
+                              Block
+                            </button>
                           </>
                         ) : canWriteOrg ? (
                           <button onClick={() => actionMut.mutate(() => adminApi.unblockKey(adminKey, k.id))} disabled={actionMut.isPending} className="text-status-success px-1 text-[10px]">Unblock</button>
@@ -428,8 +508,10 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
         title={editingKeyId ? 'Edit Key' : 'Issue Key'}
         maxWidth="lg"
         onSubmit={handleIssueSubmit}
-        pending={issueMutation.isPending || !kf.name.trim()}
+        pending={issueMutation.isPending}
+        disabled={!kf.name.trim()}
         submitLabel={editingKeyId ? 'Save' : 'Issue'}
+        busyLabel={editingKeyId ? 'Saving...' : 'Issuing...'}
       >
         {formError && <ErrorAlert error={formError} title="Validation Error" />}
         {issueMutation.isError && <ErrorAlert error={issueMutation.error} title={editingKeyId ? 'Update failed' : 'Issue failed'} />}
@@ -439,7 +521,27 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
           <Field label="Team">
-            <select id="key-form-teamId" name="teamId" aria-label="Team" value={kf.teamId} onChange={(e) => setK('teamId', e.target.value)} className={INPUT_CLS}>
+            <select
+              id="key-form-teamId"
+              name="teamId"
+              aria-label="Team"
+              value={kf.teamId}
+              onChange={(e) => {
+                const nextTeamId = e.target.value;
+                setKf((p) => ({
+                  ...p,
+                  teamId: nextTeamId,
+                  projectId:
+                    p.projectId &&
+                    (projectsData?.data || []).some(
+                      (proj) => proj.id === p.projectId && (!nextTeamId || proj.team_id === nextTeamId)
+                    )
+                      ? p.projectId
+                      : '',
+                }));
+              }}
+              className={INPUT_CLS}
+            >
               {canWriteOrg && <option value="">Org-wide</option>}
               {(teamsData?.data || []).map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
             </select>
@@ -448,17 +550,23 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
           <Field label="User"><select id="key-form-userId" name="userId" aria-label="User" value={kf.userId} onChange={(e) => setK('userId', e.target.value)} className={INPUT_CLS}><option value="">Unassigned</option>{(usersData?.data || []).map((u) => <option key={u.id} value={u.id}>{u.email}</option>)}</select></Field>
           {inp('Expires At', 'expiresAt', 'datetime-local')}
         </div>
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <Field label="Role"><select id="key-form-role" name="role" aria-label="Role" value={kf.role} onChange={(e) => setK('role', e.target.value as Role)} className={INPUT_CLS}>{roleOptions.map((r) => <option key={r} value={r}>{r}</option>)}</select></Field>
-          <Field label="Rotation (sec)">
-            <div className="flex gap-1.5">
-              <input id="key-form-rotationIntervalSec" name="rotationIntervalSec" aria-label="Rotation interval in seconds" type="number" min="0" value={kf.rotationIntervalSec} onChange={(e) => setK('rotationIntervalSec', e.target.value)} className={MONO_INPUT_CLS} />
-              <select id="key-form-rotationPreset" name="rotationPreset" aria-label="Rotation interval preset" value="" onChange={(e) => { if (e.target.value) setK('rotationIntervalSec', e.target.value); }} className={`${INPUT_CLS} w-20 shrink-0`}>
-                <option value="">Set</option><option value="0">Off</option><option value="86400">1d</option><option value="604800">7d</option><option value="2592000">30d</option>
-              </select>
-            </div>
-          </Field>
-          {inp('Next Rotation', 'keyRotationAt', 'datetime-local')}
+        <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+          <div className="sm:col-span-3">
+            <Field label="Role"><select id="key-form-role" name="role" aria-label="Role" value={kf.role} onChange={(e) => setK('role', e.target.value as Role)} className={INPUT_CLS}>{roleOptions.map((r) => <option key={r} value={r}>{r}</option>)}</select></Field>
+          </div>
+          <div className="sm:col-span-5">
+            <Field label="Rotation (sec)">
+              <div className="flex gap-1.5">
+                <input id="key-form-rotationIntervalSec" name="rotationIntervalSec" aria-label="Rotation interval in seconds" type="number" min="0" value={kf.rotationIntervalSec} onChange={(e) => setK('rotationIntervalSec', e.target.value)} className={`${MONO_INPUT_CLS} flex-1 min-w-0`} />
+                <select id="key-form-rotationPreset" name="rotationPreset" aria-label="Rotation interval preset" value="" onChange={(e) => { if (e.target.value) setK('rotationIntervalSec', e.target.value); }} className="bg-surface-input border border-border-strong rounded-lg px-2 py-2 text-xs text-brand-body focus:outline-none focus:border-accent-primary w-20 shrink-0">
+                  <option value="">Set</option><option value="0">Off</option><option value="86400">1d</option><option value="604800">7d</option><option value="2592000">30d</option>
+                </select>
+              </div>
+            </Field>
+          </div>
+          <div className="sm:col-span-4">
+            {inp('Next Rotation', 'keyRotationAt', 'datetime-local')}
+          </div>
         </div>
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
           {inp('Cap ($)', 'maxBudgetUSD', 'number', '50.00')}
@@ -510,6 +618,27 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
       </FormModal>
 
       <TempBudgetModal target={boostTarget} onClose={() => setBoostTarget(null)} />
+
+      <ConfirmDialog
+        open={!!pendingConfirm}
+        title={pendingConfirm?.title || ''}
+        description={pendingConfirm?.description || ''}
+        confirmLabel={pendingConfirm?.confirmLabel || 'Confirm'}
+        variant={pendingConfirm?.variant || 'danger'}
+        pending={actionMut.isPending}
+        onCancel={() => setPendingConfirm(null)}
+        onConfirm={() => {
+          if (!pendingConfirm) return;
+          const run = pendingConfirm.run;
+          actionMut.mutate(async () => {
+            try {
+              return await run();
+            } finally {
+              setPendingConfirm(null);
+            }
+          });
+        }}
+      />
 
       <Modal isOpen={!!newKeySecret} onClose={() => setNewKeySecret(null)} title="API Key Secret" description="Shown once." maxWidth="md">
         <div className="space-y-3">

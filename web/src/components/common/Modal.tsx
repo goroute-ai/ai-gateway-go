@@ -18,6 +18,7 @@ export const BTN_ELEV =
   'flex items-center gap-1.5 px-3 py-1.5 bg-surface-elevated hover:bg-surface-hover border border-border-subtle text-brand-body hover:text-brand-title rounded text-xs font-medium transition';
 
 const FORM_CONTROL_TAGS = new Set(['input', 'select', 'textarea']);
+const openModalStack: symbol[] = [];
 
 export const Field: React.FC<{ label: string; children: React.ReactNode }> = ({ label, children }) => {
   const generatedId = useId();
@@ -62,6 +63,7 @@ interface ModalProps {
   children: React.ReactNode;
   maxWidth?: 'sm' | 'md' | 'lg' | 'xl' | '2xl';
   size?: 'sm' | 'md' | 'lg' | 'xl' | '2xl';
+  closeOnBackdrop?: boolean;
 }
 
 export const Modal: React.FC<ModalProps> = ({
@@ -72,12 +74,17 @@ export const Modal: React.FC<ModalProps> = ({
   children,
   maxWidth,
   size,
+  closeOnBackdrop = true,
 }) => {
   const effectiveSize = size || maxWidth || 'md';
   const titleId = useId();
   const descriptionId = useId();
   const dialogRef = useRef<HTMLDivElement>(null);
   const previouslyFocusedRef = useRef<HTMLElement | null>(null);
+  const modalTokenRef = useRef<symbol | null>(null);
+  if (modalTokenRef.current === null) {
+    modalTokenRef.current = Symbol('modal');
+  }
 
   const getFocusableElements = useCallback((): HTMLElement[] => {
     const root = dialogRef.current;
@@ -122,6 +129,7 @@ export const Modal: React.FC<ModalProps> = ({
     if (!isOpen) return undefined;
 
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (openModalStack[openModalStack.length - 1] !== modalTokenRef.current) return;
       if (event.key === 'Escape') {
         event.preventDefault();
         onClose();
@@ -158,6 +166,20 @@ export const Modal: React.FC<ModalProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, onClose, getFocusableElements]);
 
+  useEffect(() => {
+    if (!isOpen) return undefined;
+    const token = modalTokenRef.current!;
+    openModalStack.push(token);
+    document.body.classList.add('overflow-hidden');
+    return () => {
+      const idx = openModalStack.lastIndexOf(token);
+      if (idx !== -1) openModalStack.splice(idx, 1);
+      if (openModalStack.length === 0) {
+        document.body.classList.remove('overflow-hidden');
+      }
+    };
+  }, [isOpen]);
+
   if (!isOpen) return null;
 
   const widthClasses = {
@@ -169,7 +191,10 @@ export const Modal: React.FC<ModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-md animate-in fade-in duration-150">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-md"
+      onClick={closeOnBackdrop ? onClose : undefined}
+    >
       <div
         ref={dialogRef}
         role="dialog"
@@ -177,7 +202,7 @@ export const Modal: React.FC<ModalProps> = ({
         aria-labelledby={titleId}
         aria-describedby={description ? descriptionId : undefined}
         tabIndex={-1}
-        className={`w-full ${widthClasses[effectiveSize]} bg-surface-base border border-border rounded-xl shadow-2xl overflow-hidden animate-in zoom-in-95 duration-150 focus:outline-none`}
+        className={`w-full ${widthClasses[effectiveSize]} bg-surface-base border border-border rounded-xl shadow-2xl overflow-hidden focus:outline-none`}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between px-6 py-4 border-b border-border bg-surface-elevated/60">
@@ -208,15 +233,47 @@ export const FormModal: React.FC<{
   maxWidth?: 'sm' | 'md' | 'lg' | 'xl' | '2xl';
   onSubmit: () => void;
   pending?: boolean;
+  disabled?: boolean;
   submitLabel?: string;
+  busyLabel?: string;
+  closeOnBackdrop?: boolean;
   children: React.ReactNode;
-}> = ({ open, onClose, title, description, maxWidth, onSubmit, pending, submitLabel = 'Save', children }) => (
-  <Modal isOpen={open} onClose={onClose} title={title} description={description} maxWidth={maxWidth}>
-    <form onSubmit={(e) => { e.preventDefault(); onSubmit(); }} className="space-y-3">
+}> = ({
+  open,
+  onClose,
+  title,
+  description,
+  maxWidth,
+  onSubmit,
+  pending = false,
+  disabled = false,
+  submitLabel = 'Save',
+  busyLabel = 'Saving...',
+  closeOnBackdrop = false,
+  children,
+}) => (
+  <Modal
+    isOpen={open}
+    onClose={onClose}
+    title={title}
+    description={description}
+    maxWidth={maxWidth}
+    closeOnBackdrop={closeOnBackdrop}
+  >
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (!pending && !disabled) onSubmit();
+      }}
+      aria-busy={pending || undefined}
+      className="space-y-3"
+    >
       {children}
       <div className="flex justify-end gap-2 pt-1">
         <button type="button" onClick={onClose} className={BTN_CANCEL}>Cancel</button>
-        <button type="submit" disabled={pending} className={BTN_PRIMARY}>{pending ? 'Saving...' : submitLabel}</button>
+        <button type="submit" disabled={pending || disabled} className={BTN_PRIMARY}>
+          {pending ? busyLabel : submitLabel}
+        </button>
       </div>
     </form>
   </Modal>

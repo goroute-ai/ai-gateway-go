@@ -4,6 +4,7 @@ import { adminApi } from '../api/admin';
 import { useAuth } from '../context/AuthContext';
 import { usePermissions } from '../hooks/usePermissions';
 import { FormModal as BaseFormModal, INPUT_CLS, MONO_INPUT_CLS, BTN_PRIMARY } from '../components/common/Modal';
+import { ConfirmDialog } from '../components/common/ConfirmDialog';
 import { Badge } from '../components/common/Badge';
 import { ErrorAlert } from '../components/common/ErrorAlert';
 import {
@@ -17,8 +18,8 @@ import {
   formatUSD,
   microsToUsdInput,
   parseBudgetFallbacks,
-  usdToMicros,
 } from '../utils/budget';
+import { parseOptionalUsdToMicros } from '../utils/money';
 import type {
   Organization,
   Team,
@@ -41,13 +42,15 @@ const FormModal: React.FC<{
   open: boolean;
   onClose: () => void;
   title: string;
+  maxWidth?: 'sm' | 'md' | 'lg' | 'xl' | '2xl';
   onSubmit: () => void;
   pending: boolean;
+  disabled?: boolean;
   error: unknown;
   submitLabel?: string;
   children: React.ReactNode;
-}> = ({ open, onClose, title, onSubmit, pending, error, submitLabel = 'Save', children }) => (
-  <BaseFormModal open={open} onClose={onClose} title={title} onSubmit={onSubmit} pending={pending} submitLabel={submitLabel}>
+}> = ({ open, onClose, title, maxWidth, onSubmit, pending, disabled, error, submitLabel = 'Save', children }) => (
+  <BaseFormModal open={open} onClose={onClose} title={title} maxWidth={maxWidth} onSubmit={onSubmit} pending={pending} disabled={disabled} submitLabel={submitLabel}>
     {!!error && <ErrorAlert error={error} title={`${title} failed`} />}
     {children}
   </BaseFormModal>
@@ -98,8 +101,17 @@ export const OrganizationsView: React.FC = () => {
   const roleOptions = isPlatformAdmin ? [...BASE_ROLES, 'platform_admin'] : BASE_ROLES;
   const memberRoleOptions = canWriteOrg ? roleOptions : ['developer', 'service_account', 'team_admin'];
   const qc = useQueryClient();
-  const [tab, setTab] = useState<'orgs' | 'teams' | 'projects' | 'users' | 'access' | 'jwt' | 'policies'>('orgs');
+  const [tab, setTab] = useState<'orgs' | 'teams' | 'projects' | 'users' | 'access' | 'jwt' | 'policies'>(() =>
+    canListOrgs ? 'orgs' : 'teams'
+  );
   const [modal, setModal] = useState<'org' | 'team' | 'user' | 'sub' | 'policy' | 'members' | null>(null);
+  const [confirmState, setConfirmState] = useState<{
+    title: string;
+    description: string;
+    confirmLabel: string;
+    variant: 'danger' | 'warning';
+    run: () => void;
+  } | null>(null);
   const [f, setF] = useState<Record<string, any>>({
     reset: 'monthly',
     role: 'developer',
@@ -112,7 +124,7 @@ export const OrganizationsView: React.FC = () => {
   });
   const [formErr, setFormErr] = useState<string | null>(null);
   const set = (k: string, v: any) => setF((p) => ({ ...p, [k]: v }));
-  const openM = (kind: typeof modal, patch: Record<string, any>) => { setFormErr(null); setF((p) => ({ ...p, ...patch })); setModal(kind); };
+  const openM = (kind: typeof modal, patch: Record<string, any>) => { setFormErr(null); saveMut.reset(); setF((p) => ({ ...p, ...patch })); setModal(kind); };
   const txt = (k: string, ph: string, type = 'text') => (
     <input id={`org-view-${k}`} name={k} aria-label={ph.replace(/\s*\*$/, '')} type={type} min={type === 'number' ? '0' : undefined} step={ph.includes('USD') ? '0.01' : undefined} value={f[k] || ''} onChange={(e) => set(k, e.target.value)} placeholder={ph} className={INPUT_CLS} />
   );
@@ -140,8 +152,8 @@ export const OrganizationsView: React.FC = () => {
 
   const budgetPatch = (budgetKey: string, zeroDefault = false) => {
     setFormErr(null);
-    const maxB = usdToMicros(f[budgetKey] || '');
-    const softB = usdToMicros(f.softBudget || '');
+    const maxB = parseOptionalUsdToMicros(f[budgetKey] || '');
+    const softB = parseOptionalUsdToMicros(f.softBudget || '');
     const fb = parseBudgetFallbacks(f.fallbacks || '');
     return {
       ...(maxB !== undefined ? { max_budget_micros: maxB } : zeroDefault ? { max_budget_micros: 0 } : {}),
@@ -274,7 +286,23 @@ export const OrganizationsView: React.FC = () => {
                       {canWriteOrg && (
                         <>
                           <button onClick={() => openM('team', { editTeamId: t.id, teamName: t.name, teamBudget: microsToUsdInput(t.max_budget_micros), ...softInit(t), teamRpm: t.rpm_limit ? String(t.rpm_limit) : '', teamTpm: t.tpm_limit ? String(t.tpm_limit) : '', teamConc: t.max_concurrent_requests ? String(t.max_concurrent_requests) : '', teamGuarantee: !!t.enforce_guaranteed_throughput, defMemBudget: microsToUsdInput(t.default_member_max_budget_micros), defMemRpm: t.default_member_rpm_limit ? String(t.default_member_rpm_limit) : '', defMemTpm: t.default_member_tpm_limit ? String(t.default_member_tpm_limit) : '', defMemModels: (t.default_member_allowed_models || []).join(', '), teamModels: (t.allowed_models || []).join(', '), teamDeployments: (t.allowed_deployments || []).join(', '), teamMcp: initAllowState(t.allowed_mcp_servers), teamMcpTools: initAllowState(t.allowed_mcp_tools), teamA2a: initAllowState(t.allowed_a2a_agents), teamApps: initAllowState(t.allowed_client_apps), teamPerms: (t.team_member_permissions || []).join(', '), teamMinPrio: t.min_priority_rank ? String(t.min_priority_rank) : '', teamAllowedTags: (t.allowed_routing_tags || []).join(', '), active: t.is_active })} className={icoBtn} title="Edit"><Pencil className="w-3.5 h-3.5" /></button>
-                          <button onClick={() => { if (confirm(`Delete team "${t.name}"?`)) delMut.mutate({ kind: 'teams', id: t.id }); }} disabled={delMut.isPending} className={icoBtn} title="Delete"><Trash2 className="w-3.5 h-3.5" /></button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setConfirmState({
+                                title: 'Delete Team',
+                                description: `Delete team "${t.name}"?`,
+                                confirmLabel: 'Delete Team',
+                                variant: 'danger',
+                                run: () => delMut.mutate({ kind: 'teams', id: t.id }),
+                              })
+                            }
+                            disabled={delMut.isPending}
+                            className={icoBtn}
+                            title="Delete"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
                         </>
                       )}
                     </td>
@@ -294,7 +322,23 @@ export const OrganizationsView: React.FC = () => {
                   {canWriteOrg && (
                     <td className={`${cell} flex items-center gap-1`}>
                       <button onClick={() => openM('user', { editUserId: u.id, email: u.email, userName: u.name || '', userTeamId: u.team_id || '', oidcIssuer: u.oidc_issuer || '', oidcSubject: u.oidc_subject || '', scimActive: u.scim_active !== false, userBudget: microsToUsdInput(u.max_budget_micros), ...softInit(u), role: u.role, active: u.is_active })} disabled={locked} className={icoBtn} title="Edit"><Pencil className="w-3.5 h-3.5" /></button>
-                      <button onClick={() => { if (confirm(`Delete user "${u.email}"?`)) delMut.mutate({ kind: 'users', id: u.id }); }} disabled={delMut.isPending || locked} className={icoBtn} title="Delete"><Trash2 className="w-3.5 h-3.5" /></button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setConfirmState({
+                            title: 'Delete User',
+                            description: `Delete user "${u.email}"?`,
+                            confirmLabel: 'Delete User',
+                            variant: 'danger',
+                            run: () => delMut.mutate({ kind: 'users', id: u.id }),
+                          })
+                        }
+                        disabled={delMut.isPending || locked}
+                        className={icoBtn}
+                        title="Delete"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
                     </td>
                   )}
                 </tr>
@@ -385,7 +429,7 @@ export const OrganizationsView: React.FC = () => {
       <FormModal open={modal === 'team'} onClose={() => setModal(null)} title={f.editTeamId ? `Edit Team (${f.editTeamId})` : 'Create Team'} submitLabel={f.editTeamId ? 'Save' : 'Create'} pending={saveMut.isPending} error={formErr || saveMut.error} onSubmit={() => {
         try {
           const isEdit = !!f.editTeamId;
-          const defMemM = usdToMicros(f.defMemBudget || '');
+          const defMemM = parseOptionalUsdToMicros(f.defMemBudget || '');
           const body: Partial<Team> = {
             org_id: activeOrgId,
             ...(!isEdit && f.teamId?.trim() && { id: f.teamId.trim() }),
@@ -446,7 +490,14 @@ export const OrganizationsView: React.FC = () => {
       </FormModal>
 
       <FormModal open={modal === 'members'} onClose={() => setModal(null)} title={`Members: ${f.membersTeamName || f.membersTeamId}`} submitLabel="Sync" pending={saveMut.isPending} error={formErr || saveMut.error} onSubmit={() => {
-        const mb = usdToMicros(f.memBudget || '');
+        let mb: number | undefined;
+        try {
+          mb = parseOptionalUsdToMicros(f.memBudget || '');
+        } catch (err: unknown) {
+          setFormErr(err instanceof Error ? err.message : 'Invalid USD budget');
+          return;
+        }
+        setFormErr(null);
         const models = splitCSV(f.memModels);
         saveMut.mutate({
           k: 'team-members',
@@ -500,10 +551,18 @@ export const OrganizationsView: React.FC = () => {
                   <button
                     type="button"
                     onClick={() =>
-                      adminApi
-                        .resetTeamMemberSpend(adminKey, f.membersTeamId, m.user_id)
-                        .then(() => inv('team-members'))
-                        .catch((err: any) => setFormErr(err?.message || 'Failed to reset member spend'))
+                      setConfirmState({
+                        title: 'Reset Member Spend',
+                        description: `Reset tracked spend to $0.00 for member "${m.user_id}" in team "${f.membersTeamName}"?`,
+                        confirmLabel: 'Reset Spend',
+                        variant: 'warning',
+                        run: () => {
+                          adminApi
+                            .resetTeamMemberSpend(adminKey, f.membersTeamId, m.user_id)
+                            .then(() => inv('team-members'))
+                            .catch((err: any) => setFormErr(err?.message || 'Failed to reset member spend'));
+                        },
+                      })
                     }
                     className="text-accent-primary"
                     title="Reset spend"
@@ -563,6 +622,19 @@ export const OrganizationsView: React.FC = () => {
         {txt('polModel', 'Global Model ID')}
         {chk('polOn', 'Allow Model')}
       </FormModal>
+      <ConfirmDialog
+        open={!!confirmState}
+        title={confirmState?.title || ''}
+        description={confirmState?.description || ''}
+        confirmLabel={confirmState?.confirmLabel || 'Confirm'}
+        variant={confirmState?.variant || 'danger'}
+        pending={delMut.isPending}
+        onCancel={() => setConfirmState(null)}
+        onConfirm={() => {
+          if (confirmState) confirmState.run();
+          setConfirmState(null);
+        }}
+      />
     </div>
   );
 };
