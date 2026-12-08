@@ -13,6 +13,7 @@ tests:
   - internal/finops/spend_outbox_bounds_test.go
   - internal/finops/spend_worker_backpressure_test.go
   - internal/finops/spend_worker_shutdown_test.go
+  - internal/server/semantic_cache_spend_test.go
   - internal/storage/outbox_shard_test.go
   - internal/storage/postgres_spend_outbox_live_test.go
   - tests/prod-docker/verification_crash_outbox_test.go
@@ -75,7 +76,8 @@ Sorting `agg` by `ORDER BY gauge_shard` enforces a strict ascending lock order a
 
 - **Drift Reconciliation (`ReconcileSpendOutboxCapacity`):** Recomputes all 16 shard rows atomically from `spend_event_outbox WHERE status IN ('pending', 'processing')` so unbounded writes or restarts never leave admission permanently skewed.
 - **Poison Row DLQ:** Undecodable `payload_json` rows discovered during `ClaimSpendEvents` are quarantined individually to `status = 'dead_letter'` (decrementing their `gauge_shard` and invoking `SetSpendOutboxPoisonObserver`) so healthy co-claimed rows still drain.
-- **Ordered Shutdown & Retention:** `SpendWorker.Stop` flips `stopping` (`ErrSpendWorkerStopping`), drains pending work, and periodic pruning removes delivered rows past retention (`defaultOutboxRetention = 24h`, batch `1000`).
+- **Bounded Detached Enqueues:** Synchronous post-response spend enqueues (semantic cache embeddings `5s`, audio TTS `2s`, realtime turns `5s`, and late hedged losers) wrap `context.WithoutCancel(ctx)` with `context.WithTimeout` + `defer cancel()` so client disconnects do not drop billing or hang indefinitely.
+- **Ordered Shutdown & Retention:** `GatewayServer.Shutdown` drains hedge losers (`WaitHedgeDrains`) and joins background workers (`waitWorkers`) before calling `SpendWorker.Stop` (which flips `stopping` → `ErrSpendWorkerStopping` and flushes queued rows) and `SoftBudgetNotifier.Wait`. Periodic pruning removes delivered rows past retention (`defaultOutboxRetention = 24h`, batch `1000`).
 
 ## Neighbors
 

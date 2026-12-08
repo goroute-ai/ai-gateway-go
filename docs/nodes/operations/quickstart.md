@@ -79,7 +79,7 @@ Inspect response headers (`X-Gateway-Provider`, `X-Gateway-Model`, `X-Gateway-Co
 
 ## Useful CLI & Subcommands
 
-- `ai-gateway migrate -config <path>` — run PostgreSQL `0001_initial_schema` (+ `0002+`) migrations under an advisory lock (`--dry-run` checks checksums without mutating).
+- `ai-gateway migrate -config <path>` — run PostgreSQL `0001_initial_schema` (+ `0002+`) migrations under an advisory lock, enforcing non-dev PostgreSQL TLS verification (`--dry-run` checks checksums without mutating; `--adopt-baseline [--dry-run]` verifies and cuts over pre-consolidation `v0.4.0` databases to the consolidated baseline).
 - `ai-gateway -validate-config -config <path>` — validate YAML + environment overrides and fail-closed production invariants before starting traffic.
 - `goroute` (`cmd/goroute`) — operator CLI supporting OIDC device login (`/auth/cli/*`) and virtual key workflows.
 

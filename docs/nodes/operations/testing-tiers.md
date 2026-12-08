@@ -14,6 +14,9 @@ tests:
   - tests/guardrails/arch_boundaries_test.go
   - tests/guardrails/complexity_budget_test.go
   - internal/storage/conformance_test.go
+  - internal/storage/postgres_adopt_baseline_live_test.go
+  - internal/router/goleak_test.go
+  - internal/server/goleak_test.go
   - tests/ui-e2e/operator_ui.spec.mjs
 depends_on:
   - platform-system-topology
@@ -61,11 +64,11 @@ make security-pr
 
 ## Tier 1 — Unit Race Suites & Strict Live PostgreSQL/Redis E2E
 
-- **In-Memory & Guardrail Suites (`-race`):** Runs all unit, OpenAPI/route parity, storage conformance, admission conservation, architectural boundary (`tests/guardrails/arch_boundaries_test.go`), and cyclomatic complexity ratchet (`complexity_budget_test.go`) tests. CI enforces a `>= 70.0%` handwritten statement coverage floor (excluding `*.gen.go`, `*.pb.go`, and `internal/mcp/spec/v*`):
+- **In-Memory & Guardrail Suites (`-race`):** Runs all unit, OpenAPI/route parity, storage conformance, admission conservation, architectural boundary (`tests/guardrails/arch_boundaries_test.go`), and cyclomatic complexity ratchet (`complexity_budget_test.go`) tests. `internal/router` and `internal/server` enforce zero-suppression `goleak.VerifyTestMain(m)` goroutine-leak checks on every `-race` run. CI enforces a `>= 70.0%` handwritten statement coverage floor (excluding `*.gen.go`, `*.pb.go`, and `internal/mcp/spec/v*`):
   ```bash
   go test -race -count=1 ./internal/... ./pkg/... ./cmd/... ./tests/guardrails/...
   ```
-- **Live PostgreSQL 16 + Redis 8 Strict Suites (`scripts/with-live-deps.sh`):** `make test-postgres` and `make test-e2e-strict` enforce `GATEWAY_REQUIRE_LIVE_DEPS=1` (zero skips allowed). If local Postgres/Redis are not running and no explicit DSN is supplied, `with-live-deps.sh` automatically boots `deployments/docker-compose.test.yml` and tears down only what it started (or reuse an active stack via `make test-live-up` / `make test-live-down`).
+- **Live PostgreSQL 16 + Redis 8 Strict Suites (`scripts/with-live-deps.sh`):** `make test-postgres` (including live `TestPostgres_AdoptBaseline_*` `v0.4.0` cutover, savepoint diff, and `static_manifest` parity tests) and `make test-e2e-strict` enforce `GATEWAY_REQUIRE_LIVE_DEPS=1` (zero skips allowed). If local Postgres/Redis are not running and no explicit DSN is supplied, `with-live-deps.sh` automatically boots `deployments/docker-compose.test.yml` and tears down only what it started (or reuse an active stack via `make test-live-up` / `make test-live-down`).
 
 ## Tier 2 — Headless Chromium Operator Web UI E2E
 

@@ -3,7 +3,7 @@ id: routing-filters-and-load-balancing
 title: Stages 2-5 Candidate Filters, Priority Tiers, Load Balancing & Scheduling
 kind: architecture
 hub: routing-and-providers
-summary: DeploymentFilterChain gates, priority tiers, 7 load-balancing strategies, Redis shared routing signals, PTU capacity borrowing, hedged racing, and PriorityScheduler.
+summary: FilterPipeline gates, priority tiers, 7 load-balancing strategies, Redis shared routing signals, PTU capacity borrowing, panic-isolated hedged racing, and PriorityScheduler.
 code_paths:
   - internal/router/filters.go
   - internal/router/priority_tiers.go
@@ -19,9 +19,11 @@ tests:
   - internal/router/priority_tiers_test.go
   - internal/router/priority_capacity_test.go
   - internal/router/load_balancer_test.go
+  - internal/router/load_balancer_close_test.go
   - internal/router/hedged_test.go
   - internal/router/scheduler_test.go
   - internal/router/affinity_test.go
+  - internal/router/goleak_test.go
 depends_on:
   - platform-request-lifecycle
   - routing-prerouter-and-aliases
@@ -44,39 +46,41 @@ source_of_truth:
 
 # Stages 2–5: Candidate Filters, Priority Tiers, Load Balancing & Scheduling
 
-After Stage 1 resolves a `ModelGroup`, Stages 2–5 narrow healthy deployments, partition by priority tier, select a winning target, and optionally queue under overload. Hot-path routing targets zero unnecessary allocations (`< 500 µs` P99 budget).
+After Stage 1 resolves a `ModelGroup`, Stages 2–5 filter healthy deployments, partition by priority tier, select a target, and optionally queue under overload (`< 500 µs` P99 hot-path budget).
 
-## Stage 2: `DeploymentFilterChain` (`filters.go`)
+## Stage 2: `FilterPipeline` (`filters.go`)
 
-1. **Health & Staleness Gate:** Drops disabled deployments, open circuit breakers, and probes older than `router.health_staleness_threshold`.
-2. **RBAC & Access Policy Gate:** Runs fail-closed `RBACEngine.AuthorizeDeployment` (returns `500 auth_repository_error` on DB failure), intersects `allowed_deployments` (`Key ∩ Project ∩ Team` → `403 deployment_restricted`), and enforces `allowed_routing_tags` unconditionally even when `X-Gateway-Tags` is omitted (`403 routing_tag_not_allowed`).
-3. **Context Window Gate:** Excludes deployments whose `max_input_tokens` cannot fit estimated prompt + requested completion tokens, wrapping `ContextWindowExceededError` to trigger `context_window_fallbacks`.
-4. **Region & Boolean Tags:** Enforces `allowed_region` and evaluates comma-separated `&` (AND) / `!` (NOT) expressions against `Deployment.Tags`.
-5. **Capacity, Budgets & Affinity (`deployment_budgets.go`, `affinity.go`):** Enforces `rpm_capacity`, `tpm_capacity` (`strict_capacity_filtering`), per-deployment `max_budget_micros`, and `router.provider_budgets`; boosts sticky deployments matched by `session_id`, `previous_response_id`, or `prompt_cache_affinity` prefix hashes.
-6. **Custom `RoutingPlugin` Hooks:** Invokes ordered Go plugins registered via `gateway.WithRoutingPlugin`.
+1. **Health & Staleness:** Drops disabled deployments, open circuits, and probes older than `router.health_staleness_threshold`.
+2. **RBAC & Policy:** Runs fail-closed `RBACEngine.AuthorizeDeployment` (`500 auth_repository_error` on DB failure), intersects `allowed_deployments` (`Key ∩ Project ∩ Team` → `403 deployment_restricted`), and enforces `allowed_routing_tags` even when `X-Gateway-Tags` is omitted (`403 routing_tag_not_allowed`).
+3. **Context Window:** Drops deployments whose `max_input_tokens` cannot fit prompt + completion tokens, wrapping `ContextWindowExhaustedError` to trigger `context_window_fallbacks`.
+4. **Region & Boolean Tags:** Enforces `allowed_region` and `&` (AND) / `!` (NOT) expressions on `Deployment.Tags`.
+5. **Capacity, Budgets & Affinity (`deployment_budgets.go`, `affinity.go`):** Enforces `rpm_capacity`, `tpm_capacity` (`strict_capacity_filtering`), `max_budget_micros`, and `router.provider_budgets`; boosts sticky deployments by `session_id`, `previous_response_id`, or `prompt_cache_affinity`.
+6. **Custom `RoutingPlugin` Hooks:** Runs ordered plugins from `gateway.WithRoutingPlugin`.
 
 ## Stage 3: Priority Tiers & PTU Borrowing
 
-- `partitionByPriority` (`priority_tiers.go`) groups surviving deployments by ascending `Deployment.Priority` (`0` = highest), using a zero-allocation fast path when all deployments share one tier.
-- **PTU Capacity Sharing (`priority_capacity.go`):** Below `router.priority_capacity.saturation_threshold`, idle Provisioned Throughput Unit capacity is borrowed across teams up to each priority class's `max_borrow_multiple` weighted by `weight` / `priority_rank`; under saturation, each team retains its reserved `reserved_rpm` / `reserved_tpm` (`deployment_ptu_shares`).
+- `partitionByPriority` (`priority_tiers.go`) groups deployments by ascending `Deployment.Priority` (`0` = highest) with a zero-alloc single-tier fast path.
+- **PTU Sharing (`priority_capacity.go`):** Below `router.priority_capacity.saturation_threshold`, idle PTU capacity borrows across teams up to `max_borrow_multiple` weighted by `weight` / `priority_rank`; under saturation, each team keeps `reserved_rpm` / `reserved_tpm` (`deployment_ptu_shares`).
 
 ## Stage 4: 7 Load-Balancing Strategies (`load_balancer.go`)
 
 | Strategy | Selection Rule | Primary Use Case |
 | --- | --- | --- |
-| `weighted-shuffle` | Probability `w_i / sum(w_j)` | Traffic splits across providers/accounts |
-| `round-robin` | Atomic modular counter per tier | Even spread across homogeneous targets |
-| `least-busy` | Minimum shared in-flight requests | Long streaming / reasoning workloads |
-| `latency-based` | Lowest shared TTFT EWMA (`alpha = 0.3`, `250 ms` cold default) | Interactive low-latency chat |
-| `fastest-response` | `HedgedExecutor` (`hedged.go`) staggered parallel race (`hedge_delay_ms`, `max_hedge_concurrency`) | P99 tail-latency shielding |
-| `usage-based-headroom` | Highest `1 - (TPM_1m / TPM_cap)` remaining capacity | Avoiding provider TPM ceilings |
-| `lowest-cost` | Lowest combined `int64` micro-dollar input + output rate | Batch and background workloads |
+| `weighted-shuffle` | Probability `w_i / sum(w_j)` | Traffic splits across providers |
+| `round-robin` | Atomic modular counter per tier | Even spread on homogeneous targets |
+| `least-busy` | Minimum shared in-flight requests | Long streaming / reasoning |
+| `latency-based` | Lowest shared TTFT EWMA (`alpha = 0.3`, `250 ms` default) | Low-latency interactive chat |
+| `fastest-response` | `HedgedExecutor` (`hedged.go`) staggered race (`hedge_delay_ms`, `max_hedge_concurrency`) | P99 tail-latency shielding |
+| `usage-based-headroom` | Highest `1 - (TPM_1m / TPM_cap)` headroom | Avoiding provider TPM caps |
+| `lowest-cost` | Lowest `int64` micro-dollar input + output rate | Batch and background workloads |
 
-Adaptive strategies (`least-busy`, `latency-based`, `usage-based-headroom`) share atomic Lua counters in Redis hashes (`gw:routing:signals:<sha256(dep_id)>`, 10-minute TTL). On Redis failure, the load balancer degrades to process-local signals, increments `gateway.routing.signal_degraded`, and logs `routing_signal_store_unavailable` (`LoadBalancer.SharedSignalsAvailable()` reports health).
+Adaptive strategies (`least-busy`, `latency-based`, `usage-based-headroom`) share atomic Lua counters in Redis (`gw:routing:signals:<sha256(dep_id)>`, 10m TTL); on Redis error, the balancer degrades locally (`gateway.routing.signal_degraded`, `routing_signal_store_unavailable`, `SharedSignalsAvailable()`). `LoadBalancer.Close()` idempotently stops and joins the async shared-signal worker via a stop channel without closing the send queue.
+
+In `fastest-response` racing (`hedged.go`), worker goroutines recover panics via a single-send `defer` (scrubbing values and incrementing `HedgePanicCount()` so race loops never deadlock), and late-loser drains recover panics per item.
 
 ## Stage 5: `PriorityScheduler` (`scheduler.go`)
 
-When `router.scheduler.enabled` is `true`, requests enter a bounded priority queue ordered by `X-Gateway-Priority` / `goroute_extensions.priority`, shedding overload cleanly via `max_queue_depth` and `max_wait_time`.
+When `router.scheduler.enabled` is `true`, requests enter a bounded queue ordered by `X-Gateway-Priority` / `goroute_extensions.priority`, shedding overload via `max_queue_depth` and `max_wait_time`.
 
 ## Neighbors
 
