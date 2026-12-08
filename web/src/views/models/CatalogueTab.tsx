@@ -3,9 +3,11 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { adminApi } from '../../api/admin';
 import { useAuth } from '../../context/AuthContext';
 import { usePermissions } from '../../hooks/usePermissions';
-import { ErrorAlert } from '../../components/common/ErrorAlert';
+import { ErrorAlert, isPlatformAdminForbidden, ScopedRoleNotice } from '../../components/common/ErrorAlert';
 import { Badge } from '../../components/common/Badge';
+import { ConfirmDialog } from '../../components/common/ConfirmDialog';
 import { INPUT_CLS, MONO_INPUT_CLS, THEAD_CLS } from '../../components/common/Modal';
+import { formatMicrosAsUSD, usdStringToMicros } from '../../utils/money';
 import type { GlobalModel } from '../../types';
 import { Plus, Trash2, Clock, RefreshCw } from 'lucide-react';
 
@@ -17,45 +19,51 @@ export const CatalogueTab: React.FC<{ models: GlobalModel[] }> = ({ models }) =>
   const [provider, setProvider] = useState('openai');
   const [modelName, setModelName] = useState('');
   const [displayName, setDisplayName] = useState('');
-  const [inputMicros, setInputMicros] = useState('0');
-  const [outputMicros, setOutputMicros] = useState('0');
+  const [inputUsd, setInputUsd] = useState('0');
+  const [outputUsd, setOutputUsd] = useState('0');
+  const [priceErr, setPriceErr] = useState<string | null>(null);
   const [provenance, setProvenance] = useState('internal-finops-contract');
   const [staleDays, setStaleDays] = useState(30);
+  const [deprecatingModel, setDeprecatingModel] = useState<GlobalModel | null>(null);
 
   const {
     data: staleData,
     isLoading: isStaleLoading,
+    isError: isStaleError,
+    error: staleError,
     refetch: refetchStale,
   } = useQuery({
     queryKey: ['admin', 'catalogue-stale', sessionVersion, staleDays],
     queryFn: () => adminApi.listStaleCatalogue(adminKey, staleDays),
-    enabled: isUnlocked,
+    enabled: isUnlocked && canManageCatalogue,
   });
 
   const createMutation = useMutation({
-    mutationFn: () =>
+    mutationFn: (costs: { inputMicros: number; outputMicros: number }) =>
       adminApi.createCatalogueModel(adminKey, {
         provider: provider.trim(),
         model_name: modelName.trim(),
         display_name: displayName.trim() || modelName.trim(),
-        input_cost_micros_per_1m: Math.max(0, Number(inputMicros) || 0),
-        output_cost_micros_per_1m: Math.max(0, Number(outputMicros) || 0),
+        input_cost_micros_per_1m: costs.inputMicros,
+        output_cost_micros_per_1m: costs.outputMicros,
         pricing_status: 'custom',
         pricing_provenance_source: provenance.trim(),
       }),
     onSuccess: () => {
       setModelName('');
       setDisplayName('');
-      queryClient.invalidateQueries({ queryKey: ['admin', 'catalogue'] });
-      queryClient.invalidateQueries({ queryKey: ['admin', 'catalogue-stale'] });
+      setPriceErr(null);
+      queryClient.invalidateQueries({ queryKey: ['admin', 'catalogue', sessionVersion] });
+      queryClient.invalidateQueries({ queryKey: ['admin', 'catalogue-stale', sessionVersion] });
     },
   });
 
   const deprecateMutation = useMutation({
     mutationFn: (id: string) => adminApi.deprecateCatalogueModel(adminKey, id),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['admin', 'catalogue'] });
-      queryClient.invalidateQueries({ queryKey: ['admin', 'catalogue-stale'] });
+      setDeprecatingModel(null);
+      queryClient.invalidateQueries({ queryKey: ['admin', 'catalogue', sessionVersion] });
+      queryClient.invalidateQueries({ queryKey: ['admin', 'catalogue-stale', sessionVersion] });
     },
   });
 
@@ -67,16 +75,21 @@ export const CatalogueTab: React.FC<{ models: GlobalModel[] }> = ({ models }) =>
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            if (modelName.trim() && provenance.trim()) createMutation.mutate();
+            if (!modelName.trim() || !provenance.trim()) return;
+            const inRes = usdStringToMicros(inputUsd || '0');
+            const outRes = usdStringToMicros(outputUsd || '0');
+            if (!inRes.ok) { setPriceErr(`Input USD / 1M: ${inRes.error}`); return; }
+            if (!outRes.ok) { setPriceErr(`Output USD / 1M: ${outRes.error}`); return; }
+            setPriceErr(null);
+            createMutation.mutate({ inputMicros: inRes.micros, outputMicros: outRes.micros });
           }}
           className="p-4 rounded-xl bg-surface-base border border-border-subtle space-y-3"
         >
           <div className="flex items-center justify-between">
-            <h3 className="text-xs font-mono uppercase tracking-wider text-brand-title flex items-center gap-1.5">
-              <Plus className="w-3.5 h-3.5 text-accent-primary" />
+            <h2 className="text-xs font-mono uppercase tracking-wider text-brand-title flex items-center gap-1.5">
+              <Plus className="w-3.5 h-3.5 text-accent-primary" aria-hidden="true" />
               Register Custom Private Model
-            </h3>
-            <span className="text-[11px] text-brand-muted font-mono">POST /admin/v1/catalogue/models</span>
+            </h2>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
             <select id="catalogue-custom-provider" name="customModelProvider" value={provider} onChange={(e) => setProvider(e.target.value)} aria-label="Custom Model Provider" className={INPUT_CLS}>
@@ -110,24 +123,26 @@ export const CatalogueTab: React.FC<{ models: GlobalModel[] }> = ({ models }) =>
             />
             <input
               id="catalogue-custom-input-micros"
-              name="customModelInputMicros"
+              name="customModelInputUsd"
               type="number"
               min={0}
-              value={inputMicros}
-              onChange={(e) => setInputMicros(e.target.value)}
-              placeholder="Input µ$/1M"
-              aria-label="Input Cost Micros per 1M"
+              step="0.0001"
+              value={inputUsd}
+              onChange={(e) => setInputUsd(e.target.value)}
+              placeholder="Input USD / 1M (e.g. 2.50)"
+              aria-label="Input USD per 1M tokens"
               className={MONO_INPUT_CLS}
             />
             <input
               id="catalogue-custom-output-micros"
-              name="customModelOutputMicros"
+              name="customModelOutputUsd"
               type="number"
               min={0}
-              value={outputMicros}
-              onChange={(e) => setOutputMicros(e.target.value)}
-              placeholder="Output µ$/1M"
-              aria-label="Output Cost Micros per 1M"
+              step="0.0001"
+              value={outputUsd}
+              onChange={(e) => setOutputUsd(e.target.value)}
+              placeholder="Output USD / 1M (e.g. 10.00)"
+              aria-label="Output USD per 1M tokens"
               className={MONO_INPUT_CLS}
             />
             <input
@@ -142,6 +157,7 @@ export const CatalogueTab: React.FC<{ models: GlobalModel[] }> = ({ models }) =>
               className={MONO_INPUT_CLS}
             />
           </div>
+          {priceErr && <ErrorAlert error={priceErr} title="Invalid pricing input" />}
           {createMutation.isError && <ErrorAlert error={createMutation.error} title="Failed to create custom catalogue model" />}
           <button
             type="submit"
@@ -169,18 +185,18 @@ export const CatalogueTab: React.FC<{ models: GlobalModel[] }> = ({ models }) =>
           <table className="w-full text-left text-xs">
             <thead className={THEAD_CLS}>
               <tr>
-                <th className="px-3 py-2">Model ID</th>
-                <th className="px-3 py-2">Pricing (µ$/1M)</th>
-                <th className="px-3 py-2">Status</th>
-                {canManageCatalogue && <th className="px-3 py-2 text-right">Action</th>}
+                <th scope="col" className="px-3 py-2">Model ID</th>
+                <th scope="col" className="px-3 py-2">Pricing (USD / 1M)</th>
+                <th scope="col" className="px-3 py-2">Status</th>
+                {canManageCatalogue && <th scope="col" className="px-3 py-2 text-right">Action</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-border-subtle font-mono">
               {customModels.map((m) => (
                 <tr key={m.id}>
                   <td className="px-3 py-2 text-brand-title">{m.id}</td>
-                  <td className="px-3 py-2 text-brand-muted">
-                    in={m.input_cost_micros_per_1m} / out={m.output_cost_micros_per_1m} (v{m.pricing_version})
+                  <td className="px-3 py-2 text-brand-muted" title={`in=${m.input_cost_micros_per_1m} µ$ / out=${m.output_cost_micros_per_1m} µ$`}>
+                    In: {formatMicrosAsUSD(m.input_cost_micros_per_1m, 4, 6)} / Out: {formatMicrosAsUSD(m.output_cost_micros_per_1m, 4, 6)} (v{m.pricing_version})
                   </td>
                   <td className="px-3 py-2">
                     <Badge variant={m.lifecycle_status === 'deprecated' ? 'warning' : 'success'}>
@@ -192,7 +208,7 @@ export const CatalogueTab: React.FC<{ models: GlobalModel[] }> = ({ models }) =>
                       {m.lifecycle_status !== 'deprecated' && (
                         <button
                           type="button"
-                          onClick={() => deprecateMutation.mutate(m.id)}
+                          onClick={() => setDeprecatingModel(m)}
                           className="inline-flex items-center gap-1 px-2 py-1 rounded bg-surface-elevated border border-border text-status-warning hover:bg-surface-hover"
                         >
                           <Trash2 className="w-3 h-3" />Deprecate
@@ -225,34 +241,64 @@ export const CatalogueTab: React.FC<{ models: GlobalModel[] }> = ({ models }) =>
               onChange={(e) => setStaleDays(Math.max(1, Number(e.target.value) || 30))}
               className="w-16 px-2 py-1 rounded bg-surface-input border border-border text-brand-title"
             />
-            <button type="button" onClick={() => refetchStale()} className="px-2 py-1 rounded bg-surface-elevated border border-border text-brand-title">
-              <RefreshCw className={`w-3.5 h-3.5 ${isStaleLoading ? 'animate-spin' : ''}`} />
+            <button type="button" onClick={() => refetchStale()} aria-label="Refresh stale pricing audit" title="Refresh stale pricing audit" className="px-2 py-1 rounded bg-surface-elevated border border-border text-brand-title">
+              <RefreshCw className={`w-3.5 h-3.5 ${isStaleLoading ? 'animate-spin' : ''}`} aria-hidden="true" />
             </button>
           </div>
         </div>
-        {(staleData?.data?.length ?? 0) === 0 ? (
+        {!canManageCatalogue ? (
+          <div className="p-4">
+            <ScopedRoleNotice subject="stale catalogue pricing audits" />
+          </div>
+        ) : isStaleError ? (
+          <div className="p-4">
+            {isPlatformAdminForbidden(staleError) ? (
+              <ScopedRoleNotice subject="stale catalogue pricing audits" />
+            ) : (
+              <ErrorAlert error={staleError} title="Failed to load stale pricing audit" onRetry={() => refetchStale()} />
+            )}
+          </div>
+        ) : isStaleLoading ? (
+          <div className="p-4 text-xs text-brand-muted">Loading stale models...</div>
+        ) : (staleData?.data?.length ?? 0) === 0 ? (
           <div className="p-4 text-xs text-brand-muted font-mono">No stale models older than {staleDays} days.</div>
         ) : (
-          <table className="w-full text-left text-xs">
-            <thead className={THEAD_CLS}>
-              <tr>
-                <th className="px-3 py-2">Model ID</th>
-                <th className="px-3 py-2">Status</th>
-                <th className="px-3 py-2">Effective Date</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-border-subtle font-mono">
-              {(staleData?.data || []).slice(0, 25).map((m) => (
-                <tr key={m.id}>
-                  <td className="px-3 py-2 text-brand-title">{m.id}</td>
-                  <td className="px-3 py-2 text-brand-muted">{m.pricing_status}</td>
-                  <td className="px-3 py-2 text-status-warning">{m.pricing_effective_date || 'unset'}</td>
+          <>
+            <table className="w-full text-left text-xs">
+              <thead className={THEAD_CLS}>
+                <tr>
+                  <th scope="col" className="px-3 py-2">Model ID</th>
+                  <th scope="col" className="px-3 py-2">Status</th>
+                  <th scope="col" className="px-3 py-2">Effective Date</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="divide-y divide-border-subtle font-mono">
+                {(staleData?.data || []).map((m) => (
+                  <tr key={m.id}>
+                    <td className="px-3 py-2 text-brand-title">{m.id}</td>
+                    <td className="px-3 py-2 text-brand-muted">{m.pricing_status}</td>
+                    <td className="px-3 py-2 text-status-warning">{m.pricing_effective_date || 'unset'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </>
         )}
       </div>
+
+      <ConfirmDialog
+        open={!!deprecatingModel}
+        title="Deprecate Custom Model"
+        description={`Mark custom model "${deprecatingModel?.id || ''}" as deprecated?`}
+        confirmLabel="Deprecate Model"
+        busyLabel="Deprecating..."
+        variant="warning"
+        pending={deprecateMutation.isPending}
+        onCancel={() => setDeprecatingModel(null)}
+        onConfirm={() => {
+          if (deprecatingModel) deprecateMutation.mutate(deprecatingModel.id);
+        }}
+      />
     </div>
   );
 };

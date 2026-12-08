@@ -23,7 +23,7 @@ What `verify_tier0.sh` enforces:
 2. `go vet ./...` and `go mod tidy -diff`
 3. `make specgen` + parity check on `internal/openapi`, `internal/mcp/spec` (and `docs/graph.{json,md}` when present)
 4. `go run ./cmd/catalog-sync -check` (235-model embedded catalog)
-5. `make ui-check-dist` (plus `cd web && npm run typecheck && npm test` when `web/node_modules` is present)
+5. `make ui-check-dist` (plus `cd web && npm run typecheck && npm run lint -- --quiet && npm test` when `web/node_modules` is present)
 6. `CGO_ENABLED=0` builds of `./cmd/gateway` and `./cmd/goroute`
 7. `go test -race -count=1 ./internal/... ./pkg/... ./cmd/... ./tests/guardrails/...` *(enforces zero-suppression `goleak.VerifyTestMain(m)` in `internal/router` and `internal/server`)*
 8. `make release-gate-test` (CI workflow, Docker, Compose, and Helm security checks)

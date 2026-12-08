@@ -6,11 +6,13 @@ import { usePermissions } from '../hooks/usePermissions';
 import { Modal, FormModal, Field, INPUT_CLS, MONO_INPUT_CLS, BTN_PRIMARY, BTN_CANCEL, BTN_ACC } from '../components/common/Modal';
 import { Badge } from '../components/common/Badge';
 import { ErrorAlert } from '../components/common/ErrorAlert';
+import { fromLocalDatetimeInput, toLocalDatetimeInput } from '../utils/datetime';
 import type { ProviderCredential, ProviderType, CredentialValidationResult } from '../types';
 import {
   Plus,
   RefreshCw,
   Key,
+  Lock,
   CheckCircle2,
   XCircle,
   Zap,
@@ -39,6 +41,7 @@ export const CredentialsView: React.FC = () => {
 
   // Per-credential validation & preflight test state
   const [validationResults, setValidationResults] = useState<Record<string, CredentialValidationResult>>({});
+  const [validatingCredId, setValidatingCredId] = useState<string | null>(null);
   const [preflightTesting, setPreflightTesting] = useState(false);
   const [preflightResult, setPreflightResult] = useState<CredentialValidationResult | null>(null);
 
@@ -67,10 +70,16 @@ export const CredentialsView: React.FC = () => {
 
   // 3. Existing credential validate mutation
   const validateMutation = useMutation({
-    mutationFn: (credId: string) => adminApi.validateCredential(adminKey, credId),
+    mutationFn: (credId: string) => {
+      setValidatingCredId(credId);
+      return adminApi.validateCredential(adminKey, credId);
+    },
     onSuccess: (res, credId) => {
       setValidationResults((prev) => ({ ...prev, [credId]: res }));
       queryClient.invalidateQueries({ queryKey: ['admin', 'credentials', sessionVersion] });
+    },
+    onSettled: () => {
+      setValidatingCredId(null);
     },
   });
 
@@ -159,10 +168,8 @@ export const CredentialsView: React.FC = () => {
       base_url: baseURL.trim() || undefined,
       headers,
     };
-    if (expiresAt) {
-      const d = new Date(expiresAt);
-      if (!isNaN(d.getTime())) payload.expires_at = d.toISOString();
-    }
+    const expiresIso = fromLocalDatetimeInput(expiresAt);
+    if (expiresIso) payload.expires_at = expiresIso;
     addMutation.mutate(payload);
   };
 
@@ -184,27 +191,29 @@ export const CredentialsView: React.FC = () => {
             Provider Credentials Vault
           </h1>
           <p className="text-xs text-brand-muted mt-1">
-            Boundary 2 provider credentials protected via AES-256-GCM envelope encryption with per-credential DEKs
+            Upstream provider credentials encrypted at rest with per-credential envelope keys
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
+            type="button"
             onClick={() => refetch()}
-            className="px-3 py-1.5 rounded-lg border border-border-subtle hover:border-border-strong bg-surface-elevated text-xs font-medium text-brand-body hover:text-brand-title transition-colors"
+            className="px-3 py-1.5 rounded-lg border border-border-subtle hover:border-border-strong bg-surface-elevated text-xs font-medium text-brand-body hover:text-brand-title transition-colors whitespace-nowrap shrink-0"
           >
             Refresh
           </button>
           {canWriteOrg && (
             <button
+              type="button"
               onClick={() => {
                 addMutation.reset();
                 resetForm();
                 setShowAddModal(true);
               }}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent-primary hover:bg-accent-dark text-xs font-semibold text-accent-contrast transition-colors"
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent-primary hover:bg-accent-dark text-xs font-semibold text-accent-contrast transition-colors whitespace-nowrap shrink-0"
             >
-              <Plus className="w-3.5 h-3.5" />
+              <Plus className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Add Provider Credential</span>
             </button>
           )}
@@ -236,50 +245,69 @@ export const CredentialsView: React.FC = () => {
                     <Badge variant="provider" provider={c.provider}>
                       {c.provider}
                     </Badge>
-                    <span className="text-[10px] font-mono text-brand-muted">v{c.key_version}</span>
+                    <span className="text-xs font-mono text-brand-muted">v{c.key_version}</span>
                   </div>
-                  <h3 className="text-sm font-semibold text-brand-title mt-1.5">{c.name}</h3>
+                  <h2 className="text-sm font-semibold text-brand-title mt-1.5">{c.name}</h2>
                 </div>
 
                 {canWriteOrg && (
                   <div className="flex items-center gap-1">
                     <button
+                      type="button"
                       onClick={() => {
+                        rotateMutation.reset();
                         setRotateCred(c);
                         setRotateApiKey('');
                         setRotateBaseURL(c.base_url || '');
-                        setRotateExpiresAt('');
+                        setRotateExpiresAt(toLocalDatetimeInput(c.expires_at));
                       }}
-                      className="flex items-center gap-1 text-[11px] text-brand-muted hover:text-status-warning p-1 rounded hover:bg-surface-elevated transition-colors"
+                      className="flex items-center gap-1 text-xs text-brand-muted hover:text-status-warning p-1 rounded hover:bg-surface-elevated transition-colors"
                       title="Rotate API key"
                     >
                       <Key className="w-3.5 h-3.5" />
                       <span>Rotate</span>
                     </button>
                     <button
+                      type="button"
                       onClick={() => validateMutation.mutate(c.id)}
-                      disabled={validateMutation.isPending}
-                      className="flex items-center gap-1 text-[11px] text-brand-muted hover:text-accent-primary p-1 rounded hover:bg-surface-elevated transition-colors"
+                      disabled={validatingCredId === c.id}
+                      className="flex items-center gap-1 text-xs text-brand-muted hover:text-accent-primary p-1 rounded hover:bg-surface-elevated transition-colors"
                       title="Validate connection against upstream provider API"
                     >
-                      <RefreshCw className={`w-3.5 h-3.5 ${validateMutation.isPending ? 'animate-spin' : ''}`} />
+                      <RefreshCw className={`w-3.5 h-3.5 ${validatingCredId === c.id ? 'animate-spin' : ''}`} />
                       <span>Test</span>
                     </button>
                   </div>
                 )}
               </div>
 
-              {/* Generic Masked State */}
-              <div className="flex items-center gap-2 p-2 rounded bg-surface-code border border-border-subtle font-mono text-xs text-brand-muted">
-                <Key className="w-3.5 h-3.5 text-brand-muted shrink-0" />
-                <span className="tracking-widest text-brand-muted">••••••••••••••••</span>
-                <span className="text-[10px] ml-auto status-success px-1.5 py-0.2 rounded border">
-                  AES-256-GCM
-                </span>
+              <div className="grid grid-cols-2 gap-2 p-2.5 rounded-lg bg-surface-elevated/60 border border-border-subtle text-xs">
+                <div>
+                  <span className="text-brand-muted block">Last rotated</span>
+                  <span className="font-mono text-brand-title tabular-nums">
+                    {c.last_rotated_at ? new Date(c.last_rotated_at).toLocaleDateString() : 'Never'}
+                  </span>
+                </div>
+                <div className="flex items-start justify-between gap-1">
+                  <div>
+                    <span className="text-brand-muted block">Expires</span>
+                    <span className="font-mono text-brand-title tabular-nums">
+                      {c.expires_at ? new Date(c.expires_at).toLocaleDateString() : 'No expiry'}
+                    </span>
+                  </div>
+                  <span
+                    role="img"
+                    className="text-status-success p-1"
+                    title="Encrypted at rest with envelope encryption"
+                    aria-label="Encrypted at rest"
+                  >
+                    <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+                  </span>
+                </div>
               </div>
 
               {c.base_url && (
-                <div className="text-[11px] text-brand-muted flex items-center gap-1.5 truncate">
+                <div className="text-xs text-brand-muted flex items-center gap-1.5 truncate">
                   <Layers className="w-3 h-3 text-brand-muted shrink-0" />
                   <span className="font-mono truncate">{c.base_url}</span>
                 </div>
@@ -289,7 +317,7 @@ export const CredentialsView: React.FC = () => {
                 const vr = validationResults[c.id];
                 return (
                   <div
-                    className={`p-2 rounded border text-[11px] font-mono flex items-start gap-1.5 ${
+                    className={`p-2 rounded border text-xs font-mono flex items-start gap-1.5 ${
                       vr.valid ? 'status-success' : 'status-danger'
                     }`}
                   >
@@ -307,7 +335,7 @@ export const CredentialsView: React.FC = () => {
                 );
               })()}
 
-              <div className="flex items-center justify-between pt-2 border-t border-border-subtle/50 text-[10px] text-brand-muted font-mono">
+              <div className="flex items-center justify-between pt-2 border-t border-border-subtle/50 text-xs text-brand-muted font-mono">
                 <span>ID: {c.id.slice(0, 12)}...</span>
                 <span>
                   {c.last_validated_at
@@ -329,7 +357,7 @@ export const CredentialsView: React.FC = () => {
         isOpen={showAddModal}
         onClose={() => setShowAddModal(false)}
         title="Add Upstream Provider Credential"
-        description="Stores an API key in the AES-256-GCM vault with automatic envelope encryption and live upstream preflight validation."
+        description="Stores an upstream provider key in the encrypted vault with live preflight validation."
         maxWidth="lg"
       >
         <form onSubmit={handleSubmit} className="space-y-4">
@@ -379,7 +407,7 @@ export const CredentialsView: React.FC = () => {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <Field label="Custom Headers JSON (Optional)">
               <input id="cred-add-headers" name="headersJson" aria-label="Custom Headers JSON" type="text" value={headersJSON} onChange={(e) => { setHeadersJSON(e.target.value); setHeadersError(null); }} placeholder='{"X-Custom-Header":"value"}' className={MONO_INPUT_CLS} />
-              {headersError && <p className="text-[11px] text-status-danger mt-1">{headersError}</p>}
+              {headersError && <p className="text-xs text-status-danger mt-1">{headersError}</p>}
             </Field>
             <Field label="Expires At (Optional)">
               <input id="cred-add-expires-at" name="expiresAt" aria-label="Expires At" type="datetime-local" value={expiresAt} onChange={(e) => setExpiresAt(e.target.value)} className={MONO_INPUT_CLS} />
@@ -405,7 +433,7 @@ export const CredentialsView: React.FC = () => {
                     : 'Preflight Failed: Unable to verify upstream authentication'}
                 </p>
                 {preflightResult.error && (
-                  <p className="text-[11px] opacity-90 mt-0.5 break-all">
+                  <p className="text-xs opacity-90 mt-0.5 break-all">
                     {preflightResult.error}
                   </p>
                 )}
@@ -439,23 +467,29 @@ export const CredentialsView: React.FC = () => {
         open={!!rotateCred}
         onClose={() => setRotateCred(null)}
         title={`Rotate Key: ${rotateCred?.name || ''}`}
-        description="Re-encrypts the upstream secret with a new key version in the AES-256-GCM vault."
+        description="Re-encrypts the upstream secret under a new key version in the vault."
         onSubmit={() => {
-          if (!rotateCred || !rotateApiKey.trim()) return;
-          const payload: any = { api_key: rotateApiKey.trim() };
+          if (!rotateCred) return;
+          const isOllama = rotateCred.provider === 'ollama';
+          if (!isOllama && !rotateApiKey.trim()) return;
+          const payload: { api_key: string; base_url?: string; expires_at?: string } = {
+            api_key: rotateApiKey.trim(),
+          };
           if (rotateBaseURL.trim()) payload.base_url = rotateBaseURL.trim();
-          if (rotateExpiresAt) {
-            const d = new Date(rotateExpiresAt);
-            if (!isNaN(d.getTime())) payload.expires_at = d.toISOString();
-          }
+          const rotateExpiresIso = fromLocalDatetimeInput(rotateExpiresAt);
+          if (rotateExpiresIso) payload.expires_at = rotateExpiresIso;
           rotateMutation.mutate({ credId: rotateCred.id, data: payload });
         }}
-        pending={rotateMutation.isPending || !rotateApiKey.trim()}
-        submitLabel={rotateMutation.isPending ? 'Rotating...' : 'Rotate Key'}
+        pending={rotateMutation.isPending}
+        disabled={rotateCred?.provider !== 'ollama' && !rotateApiKey.trim()}
+        submitLabel="Rotate Key"
+        busyLabel="Rotating..."
       >
         {rotateMutation.isError && <ErrorAlert error={rotateMutation.error} title="Failed to rotate credential" />}
         <input id="cred-rotate-username" name="username" type="text" autoComplete="username" value={rotateCred?.name || 'credential'} readOnly tabIndex={-1} aria-hidden="true" className="sr-only" />
-        <Field label="New API Key *"><input id="cred-rotate-api-key" name="rotateApiKey" aria-label="New API Key" autoComplete="new-password" type="password" required value={rotateApiKey} onChange={(e) => setRotateApiKey(e.target.value)} placeholder="Enter replacement API key..." className={MONO_INPUT_CLS} /></Field>
+        <Field label={rotateCred?.provider === 'ollama' ? 'New API Key (optional for Ollama)' : 'New API Key *'}>
+          <input id="cred-rotate-api-key" name="rotateApiKey" aria-label="New API Key" autoComplete="new-password" type="password" required={rotateCred?.provider !== 'ollama'} value={rotateApiKey} onChange={(e) => setRotateApiKey(e.target.value)} placeholder={rotateCred?.provider === 'ollama' ? 'Optional for local Ollama...' : 'Enter replacement API key...'} className={MONO_INPUT_CLS} />
+        </Field>
         <Field label="Base URL (optional)"><input id="cred-rotate-base-url" name="rotateBaseUrl" aria-label="Base URL" type="text" value={rotateBaseURL} onChange={(e) => setRotateBaseURL(e.target.value)} placeholder="Leave blank to keep existing" className={MONO_INPUT_CLS} /></Field>
         <Field label="Expires At (optional)"><input id="cred-rotate-expires-at" name="rotateExpiresAt" aria-label="Expires At" type="datetime-local" value={rotateExpiresAt} onChange={(e) => setRotateExpiresAt(e.target.value)} className={MONO_INPUT_CLS} /></Field>
       </FormModal>

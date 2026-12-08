@@ -49,7 +49,7 @@ go run ./cmd/catalog-sync -check
 echo "==> [6/10] Checking embedded Operator Web UI dist parity, bundle budget & tests..."
 make ui-check-dist
 if [ -d web/node_modules ] && command -v npm >/dev/null 2>&1; then
-  (cd web && npm run typecheck && npm test)
+  (cd web && npm run typecheck && npm run lint -- --quiet && npm test)
 fi
 
 echo "==> [7/10] Compiling gateway and goroute CLI binaries (CGO_ENABLED=0)..."

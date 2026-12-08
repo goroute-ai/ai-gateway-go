@@ -24,5 +24,5 @@ paths:
   - Run `./tests/guardrails/...` when touching inference, MCP, A2A, or guardrail logic; run `pkg/gateway` tests (`TestPublicAPISurfaceHasNoInternalTypeLeaks`) when touching SDK code.
 - **Coverage & Honest Reporting**:
   - Maintain the handwritten coverage floor (`>= 70.0%` across non-generated packages) and never delete assertions to force green tests.
-  - For frontend tests (`web/src/**/*.test.*`), run `cd web && npm run typecheck && npm test` with Vitest.
+  - For frontend tests (`web/src/**/*.test.*`), run `cd web && npm run typecheck && npm run lint -- --quiet && npm test` with Vitest and ESLint.
   - Report exact commands run and explicitly note any live suites skipped due to unavailable Docker, PostgreSQL, Redis, or Playwright services.

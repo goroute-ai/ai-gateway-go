@@ -2,7 +2,7 @@
 
 Thank you for your interest in contributing to **GoRoute AI Gateway**!
 
-GoRoute AI Gateway is a Go service and embeddable SDK (`v0.5.0`) that routes inference requests across OpenAPI-first model providers (`openai`, `anthropic`, `groq`, `openrouter`, `ollama`, `gemini`), exposes UI-selectable multi-release Model Context Protocol (MCP) virtual hubs, and connects Agent-to-Agent (A2A) networks.
+GoRoute AI Gateway is a Go service and embeddable SDK (`v0.6.0`) that routes inference requests across OpenAPI-first model providers (`openai`, `anthropic`, `groq`, `openrouter`, `ollama`, `gemini`), exposes UI-selectable multi-release Model Context Protocol (MCP) virtual hubs, and connects Agent-to-Agent (A2A) networks.
 
 ---
 
@@ -78,8 +78,8 @@ make ui-install
 # Start Vite dev server on http://localhost:5173 (proxies /admin/v1, /v1, /mcp-rest to http://localhost:8080)
 make ui-dev
 
-# Typecheck TypeScript sources
-(cd web && npm run typecheck)
+# Typecheck, lint (ESLint + jsx-a11y), and run Vitest unit/AST guards
+(cd web && npm run typecheck && npm run lint -- --quiet && npm test)
 
 # Compile assets, check bundle budget, and synchronize to internal/ui/dist/
 make ui-build

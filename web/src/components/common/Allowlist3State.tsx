@@ -31,7 +31,7 @@ export const Allowlist3StateField: React.FC<{
   return (
     <fieldset className="space-y-1">
       <legend className="text-xs font-medium text-brand-body">{label}</legend>
-      <p className="text-[10px] text-brand-muted">
+      <p className="text-xs text-brand-muted">
         Inherit the parent scope, deny every entry, or allow only the listed entries.
       </p>
       <div className="flex gap-2">

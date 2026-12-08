@@ -17,10 +17,11 @@ export const CodeBlock: React.FC<CodeBlockProps> = ({ code, language = 'bash', c
   };
 
   return (
-    <div className={`relative group rounded-[0.65rem] bg-surface-code border border-border overflow-hidden font-mono text-xs ${className}`}>
+    <div className={`relative group rounded-lg bg-surface-code border border-border overflow-hidden font-mono text-xs ${className}`}>
       <div className="flex items-center justify-between px-3.5 py-2 bg-surface-elevated/70 border-b border-border text-brand-muted">
-        <span className="uppercase text-[10px] tracking-wider font-semibold text-accent-primary">{language}</span>
+        <span className="uppercase text-xs tracking-wider font-semibold text-accent-primary">{language}</span>
         <button
+          type="button"
           onClick={handleCopy}
           className="flex items-center gap-1.5 hover:text-brand-title transition-colors py-1 px-2 rounded-md hover:bg-surface-hover"
           title="Copy code"
@@ -28,17 +29,22 @@ export const CodeBlock: React.FC<CodeBlockProps> = ({ code, language = 'bash', c
           {copied ? (
             <>
               <Check className="w-3.5 h-3.5 text-accent-primary" />
-              <span className="text-[10px] text-accent-primary font-semibold">Copied</span>
+              <span className="text-xs text-accent-primary font-semibold">Copied</span>
             </>
           ) : (
             <>
               <Copy className="w-3.5 h-3.5" />
-              <span className="text-[10px]">Copy</span>
+              <span className="text-xs">Copy</span>
             </>
           )}
         </button>
       </div>
-      <pre className="p-3.5 overflow-x-auto text-brand-body leading-relaxed whitespace-pre-wrap break-all font-mono">
+      <pre
+        role="region"
+        aria-label={`${language} code snippet`}
+        tabIndex={0}
+        className="p-3.5 overflow-x-auto text-brand-body leading-relaxed whitespace-pre font-mono"
+      >
         <code>{code}</code>
       </pre>
     </div>

@@ -759,9 +759,9 @@
       "kind": "guide",
       "hub": "operations",
       "summary": "Boot GoRoute locally with Docker Compose or a pure-Go binary, run your first /v1/chat/completions request, and open the embedded Operator Web UI.",
-      "bytes": 3652,
+      "bytes": 3826,
       "lines": 89,
-      "tokens_est": 913,
+      "tokens_est": 957,
       "code_paths": [
         "cmd/gateway/main.go",
         "cmd/goroute/main.go",
@@ -852,9 +852,9 @@
       "kind": "guide",
       "hub": "operations",
       "summary": "Local and CI testing tiers covering formatting, Tier-A lint, specgen, UI budgets, gitleaks, -race unit/guardrail suites, strict PostgreSQL/Redis live E2E, and Playwright Chromium UI E2E.",
-      "bytes": 5431,
+      "bytes": 5828,
       "lines": 88,
-      "tokens_est": 1358,
+      "tokens_est": 1457,
       "code_paths": [
         ".github/workflows/ci.yml",
         "Makefile",
@@ -901,9 +901,9 @@
       "kind": "operation",
       "hub": "operations",
       "summary": "Zero-downtime upgrade procedures for the consolidated 0001_initial_schema baseline cutover, rolling_24h bucket cold recovery, multi-replica KEK rotation, and production security invariants.",
-      "bytes": 5600,
-      "lines": 87,
-      "tokens_est": 1400,
+      "bytes": 5867,
+      "lines": 88,
+      "tokens_est": 1467,
       "code_paths": [
         "internal/auth/vault/vault.go",
         "internal/ratelimit/limiter.go",
@@ -1008,9 +1008,9 @@
       "kind": "standard",
       "hub": "platform",
       "summary": "Enforced architectural invariants, automated CI verification gates, and authoritative links to ADR-0001 through ADR-0005.",
-      "bytes": 5754,
+      "bytes": 5924,
       "lines": 63,
-      "tokens_est": 1439,
+      "tokens_est": 1481,
       "code_paths": [
         ".golangci.tier-a.yml",
         "cmd/specgen/docs_graph.go",
@@ -1055,9 +1055,9 @@
       "kind": "reference",
       "hub": "platform",
       "summary": "Authoritative directory and package ownership map covering all 55 Go packages, OpenAPI/protocol contracts, SQL migrations, Operator Web UI, and test suites.",
-      "bytes": 6049,
+      "bytes": 6022,
       "lines": 96,
-      "tokens_est": 1513,
+      "tokens_est": 1506,
       "code_paths": [
         "cmd/catalog-sync",
         "cmd/gateway",
@@ -1303,9 +1303,9 @@
       "title": "HTTP APIs, Agentic Protocols, Go SDK & Operator UI",
       "kind": "hub",
       "summary": "Unified OpenAPI HTTP surfaces, multi-release MCP Hub, A2A v1.0 durable agent protocol, autonomous tool orchestrator, embedded and remote Go SDKs, and embedded Operator Web UI.",
-      "bytes": 2141,
+      "bytes": 2194,
       "lines": 35,
-      "tokens_est": 536,
+      "tokens_est": 549,
       "children": [
         "protocols-a2a-protocol",
         "protocols-go-sdk-client",
@@ -1540,15 +1540,18 @@
       "title": "Embedded Operator Web UI (React 18 + Vite + Tailwind)",
       "kind": "architecture",
       "hub": "protocols-and-sdk",
-      "summary": "Single-binary go:embed React 18 SPA served at /ui/* with OpenAPI typegen parity, strict CSP, check-budget.mjs size limits, OIDC/CSRF auth, and streaming chat playground.",
-      "bytes": 4156,
-      "lines": 65,
-      "tokens_est": 1039,
+      "summary": "Single-binary go:embed React 18 SPA served at /ui/* with OpenAPI typegen parity, strict CSP, WCAG 2.1 AA dark/light themes, CSP-safe SVG charts, check-budget.mjs limits, and Playwright E2E.",
+      "bytes": 5590,
+      "lines": 68,
+      "tokens_est": 1398,
       "code_paths": [
         "internal/ui/ui.go",
         "web/AGENTS.md",
+        "web/eslint.config.js",
         "web/scripts/check-budget.mjs",
         "web/src/App.tsx",
+        "web/src/ui/charts/BarList.tsx",
+        "web/src/utils/money.ts",
         "web/src/views/agentic/A2ATab.tsx",
         "web/src/views/agentic/MCPTab.tsx"
       ],
@@ -1556,6 +1559,7 @@
         "internal/ui/ui_bench_test.go",
         "internal/ui/ui_test.go",
         "tests/ui-e2e/operator_ui.spec.mjs",
+        "web/src/a11y/deadClasses.test.ts",
         "web/src/a11y/formControls.test.ts"
       ],
       "depends_on": [
@@ -2372,15 +2376,15 @@
       "path": ".agents/rules/40-operator-web-ui.md",
       "trigger": "glob",
       "globs": "web/**, internal/ui/**, tests/ui-e2e/**",
-      "description": "Embedded React 18 Operator Web UI rules: go:embed dist parity, strict CSP, bundle budgets, in-memory auth, and Playwright isolation.",
-      "bytes": 2013
+      "description": "Embedded React 18 Operator Web UI rules: go:embed dist parity, strict CSP, WCAG 2.1 AA, bundle budgets, in-memory auth, and Playwright isolation.",
+      "bytes": 2676
     },
     {
       "path": ".agents/rules/50-testing.md",
       "trigger": "glob",
       "globs": "**/*_test.go, tests/**, web/src/**/*.test.*",
       "description": "Go and frontend testing discipline: table-driven subtests, race safety, synthetic fixtures, repo conformance parity, and coverage floor.",
-      "bytes": 2651
+      "bytes": 2689
     },
     {
       "path": ".agents/rules/60-documentation.md",
@@ -2425,7 +2429,7 @@
       "name": "goroute-operator-ui",
       "path": ".agents/skills/goroute-operator-ui/SKILL.md",
       "description": "Develop, typecheck, build, budget-check, embed, and E2E-test GoRoute's React Operator Web UI (web/ -> internal/ui/dist/). Use when modifying frontend views, components, Tailwind styles, API clients in web/src/, or Playwright tests in tests/ui-e2e/. Do not use for pure Go backend tasks.",
-      "bytes": 1913
+      "bytes": 2187
     },
     {
       "name": "goroute-pair-programming",
@@ -2437,7 +2441,7 @@
       "name": "goroute-verification-gate",
       "path": ".agents/skills/goroute-verification-gate/SKILL.md",
       "description": "Run GoRoute's multi-tier verification gates (formatting, static analysis, Tier-A lint, OpenAPI/MCP/graph specgen, secret scan, Web UI bundle parity, race unit/guardrails tests, and optional live Postgres/Redis/Playwright/Docker E2E). Use before handing off a batch, opening a pull request, or claiming a fix is complete. Do not use to run make release-check blindly on a dirty worktree without checking prerequisites first (it requires live PostgreSQL/Redis and runs specgen).",
-      "bytes": 3364
+      "bytes": 3391
     }
   ],
   "go_packages": [

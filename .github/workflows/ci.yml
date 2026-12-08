@@ -439,6 +439,10 @@ jobs:
         working-directory: web
         run: npx tsc --noEmit
 
+      - name: Lint UI (ESLint)
+        working-directory: web
+        run: npm run lint -- --quiet
+
       - name: Run UI Unit Tests (Vitest)
         working-directory: web
         run: npm test

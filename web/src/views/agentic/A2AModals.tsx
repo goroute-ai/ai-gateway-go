@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { adminApi } from '../../api/admin';
 import { ErrorAlert } from '../../components/common/ErrorAlert';
 import { Field, FormModal, INPUT_CLS, MONO_INPUT_CLS } from '../../components/common/Modal';
+import { usdStringToMicros } from '../../utils/money';
 
 interface A2aModalsProps {
   activeOrgId: string;
@@ -38,17 +39,15 @@ export const A2aModals: React.FC<A2aModalsProps> = ({
   const [agentAuthType, setAgentAuthType] = useState('none');
   const [agentAuthSecret, setAgentAuthSecret] = useState('');
   const [agentMaxIter, setAgentMaxIter] = useState('50');
-  const [agentMaxBudgetMicros, setAgentMaxBudgetMicros] = useState('');
+  const [agentMaxBudgetUsd, setAgentMaxBudgetUsd] = useState('');
+  const [agentBudgetErr, setAgentBudgetErr] = useState<string | null>(null);
   const [agentIsPublic, setAgentIsPublic] = useState(false);
 
-  const [prevShowAgentModal, setPrevShowAgentModal] = useState(showAgentModal);
-  const [prevShowPushModal, setPrevShowPushModal] = useState(showPushModal);
   const [pushTaskId, setPushTaskId] = useState('');
   const [pushTargetUrl, setPushTargetUrl] = useState('');
   const [pushAuthToken, setPushAuthToken] = useState('');
 
-  if (showAgentModal !== prevShowAgentModal) {
-    setPrevShowAgentModal(showAgentModal);
+  useEffect(() => {
     if (showAgentModal) {
       setAgentName('');
       setAgentSlug('');
@@ -58,19 +57,19 @@ export const A2aModals: React.FC<A2aModalsProps> = ({
       setAgentAuthType('none');
       setAgentAuthSecret('');
       setAgentMaxIter('50');
-      setAgentMaxBudgetMicros('');
+      setAgentMaxBudgetUsd('');
+      setAgentBudgetErr(null);
       setAgentIsPublic(false);
     }
-  }
+  }, [showAgentModal]);
 
-  if (showPushModal !== prevShowPushModal) {
-    setPrevShowPushModal(showPushModal);
+  useEffect(() => {
     if (showPushModal) {
       setPushTaskId('');
       setPushTargetUrl('');
       setPushAuthToken('');
     }
-  }
+  }, [showPushModal]);
 
   return (
     <>
@@ -83,7 +82,16 @@ export const A2aModals: React.FC<A2aModalsProps> = ({
         onSubmit={() => {
           if (!agentName.trim() || !agentSlug.trim() || !agentEndpoint.trim()) return;
           const maxIter = parseInt(agentMaxIter, 10);
-          const maxBudget = parseInt(agentMaxBudgetMicros, 10);
+          let maxBudgetMicros: number | undefined;
+          if (agentMaxBudgetUsd.trim()) {
+            const parsed = usdStringToMicros(agentMaxBudgetUsd);
+            if (!parsed.ok) {
+              setAgentBudgetErr(`Max Task Budget (USD): ${parsed.error}`);
+              return;
+            }
+            if (parsed.micros > 0) maxBudgetMicros = parsed.micros;
+          }
+          setAgentBudgetErr(null);
           onCreateAgent({
             org_id: activeOrgId || undefined,
             name: agentName.trim(),
@@ -94,13 +102,16 @@ export const A2aModals: React.FC<A2aModalsProps> = ({
             auth_type: agentAuthType,
             auth_secret: agentAuthType !== 'none' ? agentAuthSecret.trim() || undefined : undefined,
             max_task_iterations: !isNaN(maxIter) && maxIter > 0 ? maxIter : 50,
-            max_task_budget_micros: !isNaN(maxBudget) && maxBudget > 0 ? maxBudget : undefined,
+            max_task_budget_micros: maxBudgetMicros,
             is_public: agentIsPublic,
           });
         }}
-        pending={isCreatingAgent || !agentName.trim() || !agentSlug.trim() || !agentEndpoint.trim()}
-        submitLabel={isCreatingAgent ? 'Registering...' : 'Register Agent'}
+        pending={isCreatingAgent}
+        disabled={!agentName.trim() || !agentSlug.trim() || !agentEndpoint.trim()}
+        submitLabel="Register Agent"
+        busyLabel="Registering..."
       >
+        {agentBudgetErr && <ErrorAlert error={agentBudgetErr} title="Invalid budget" />}
         {Boolean(createAgentError) && (
           <ErrorAlert error={createAgentError} title="Failed to register A2A agent" />
         )}
@@ -220,16 +231,17 @@ export const A2aModals: React.FC<A2aModalsProps> = ({
               className={MONO_INPUT_CLS}
             />
           </Field>
-          <Field label="Max Task Budget (micros, optional)">
+          <Field label="Max Task Budget (USD, optional)">
             <input
               id="a2a-agent-max-budget-micros"
-              name="agentMaxBudgetMicros"
-              aria-label="Max Task Budget Micros"
+              name="agentMaxBudgetUsd"
+              aria-label="Max Task Budget USD"
               type="number"
               min={0}
-              value={agentMaxBudgetMicros}
-              onChange={(e) => setAgentMaxBudgetMicros(e.target.value)}
-              placeholder="1000000"
+              step="0.01"
+              value={agentMaxBudgetUsd}
+              onChange={(e) => setAgentMaxBudgetUsd(e.target.value)}
+              placeholder="1.00"
               className={MONO_INPUT_CLS}
             />
           </Field>
@@ -243,7 +255,7 @@ export const A2aModals: React.FC<A2aModalsProps> = ({
             onChange={(e) => setAgentIsPublic(e.target.checked)}
           />
           Expose publicly on unauthenticated{' '}
-          <code className="font-mono text-[11px]">/.well-known/agent-card.json</code>
+          <code className="font-mono text-xs">/.well-known/agent-card.json</code>
         </label>
       </FormModal>
 
@@ -260,8 +272,10 @@ export const A2aModals: React.FC<A2aModalsProps> = ({
             auth_token: pushAuthToken.trim() || undefined,
           });
         }}
-        pending={isSavingPushConfig || !pushTaskId.trim() || !pushTargetUrl.trim()}
+        pending={isSavingPushConfig}
+        disabled={!pushTaskId.trim() || !pushTargetUrl.trim()}
         submitLabel="Save Webhook"
+        busyLabel="Saving..."
       >
         {Boolean(savePushConfigError) && (
           <ErrorAlert error={savePushConfigError} title="Failed to configure push webhook" />

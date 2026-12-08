@@ -25,7 +25,7 @@ export const ScopedRoleNotice: React.FC<{ subject?: string }> = ({ subject = 'th
     <AlertTriangle className="w-4 h-4 text-status-warning shrink-0 mt-0.5" />
     <div>
       <p className="font-semibold text-status-warning">Restricted — Scoped Operator View</p>
-      <p className="opacity-85 text-[11px] mt-0.5">
+      <p className="opacity-85 text-xs mt-0.5">
         Your active operator role is scoped and does not include access to global {subject}. Sign in with a higher-privileged operator role to inspect cross-tenant resources.
       </p>
     </div>
@@ -53,14 +53,14 @@ export const ErrorAlert: React.FC<ErrorAlertProps> = ({
         <AlertTriangle className="w-4 h-4 text-status-danger shrink-0 mt-0.5" />
         <div className="min-w-0">
           <p className="font-semibold text-status-danger">{title}</p>
-          <p className="opacity-85 font-mono text-[11px] mt-0.5 break-words">{message}</p>
+          <p className="opacity-85 font-mono text-xs mt-0.5 break-words">{message}</p>
         </div>
       </div>
       {onRetry && (
         <button
           type="button"
           onClick={onRetry}
-          className="shrink-0 flex items-center gap-1 px-2.5 py-1 rounded border status-danger hover:opacity-85 font-mono text-[11px] transition-opacity"
+          className="shrink-0 flex items-center gap-1 px-2.5 py-1 rounded border status-danger hover:opacity-85 font-mono text-xs transition-opacity"
         >
           <RefreshCw className="w-3 h-3" />
           Retry

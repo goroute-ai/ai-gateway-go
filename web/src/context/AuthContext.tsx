@@ -29,6 +29,24 @@ interface AuthContextType {
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
+const ACTIVE_ORG_STORAGE_KEY = 'goroute_active_org_id';
+
+function readStoredOrgId(): string {
+  try {
+    return window.sessionStorage.getItem(ACTIVE_ORG_STORAGE_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+function writeStoredOrgId(orgId: string): void {
+  try {
+    if (orgId) window.sessionStorage.setItem(ACTIVE_ORG_STORAGE_KEY, orgId);
+    else window.sessionStorage.removeItem(ACTIVE_ORG_STORAGE_KEY);
+  } catch {
+    // Ignore storage quota or private-mode restrictions.
+  }
+}
 
 export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
   const queryClient = useQueryClient();
@@ -39,42 +57,53 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const [csrfTokenState, setCsrfTokenState] = useState<string | null>(null);
   const [deprecatedKeyRevokeAt, setDeprecatedKeyRevokeAt] = useState<string | null>(null);
   const [isBootstrapping, setIsBootstrapping] = useState<boolean>(true);
-  const [activeOrgId, setActiveOrgId] = useState<string>('');
+  const [activeOrgId, setActiveOrgIdState] = useState<string>('');
   const [capturedVirtualKey, setCapturedVirtualKey] = useState<string | null>(null);
   const [sessionVersion, setSessionVersion] = useState<number>(0);
 
   const isUnlocked = authMode === 'session' || adminKey.trim().length > 0;
+
+  const setActiveOrgId = useCallback((next: string) => {
+    setActiveOrgIdState(next);
+    writeStoredOrgId(next);
+  }, []);
 
   const syncCsrf = useCallback((token: string | null) => {
     setCsrfTokenState(token);
     setCsrfToken(token);
   }, []);
 
-  const applyOrgs = useCallback((list?: Array<{ id: string }>, preferred?: string) => {
-    if (list && list.length > 0) {
-      setActiveOrgId((prev) => {
-        if (preferred && list.some((o) => o.id === preferred)) return preferred;
-        if (list.some((o) => o.id === prev)) return prev;
-        return list[0].id;
-      });
-    } else if (preferred) {
-      setActiveOrgId(preferred);
-    }
-  }, []);
+  const applyOrgs = useCallback(
+    (list?: Array<{ id: string }>, preferred?: string, preferSaved = false) => {
+      if (list && list.length > 0) {
+        const saved = preferSaved ? readStoredOrgId() : '';
+        let resolved = list[0].id;
+        if (saved && list.some((o) => o.id === saved)) resolved = saved;
+        else if (preferred && list.some((o) => o.id === preferred)) resolved = preferred;
+        setActiveOrgId(resolved);
+      } else if (preferred) {
+        setActiveOrgId(preferred);
+      }
+    },
+    [setActiveOrgId]
+  );
 
-  const syncOrgSelection = useCallback(async (key: string, preferredOrgId?: string, role?: string) => {
-    const canList = role === 'platform_admin' || role === 'org_admin' || role === 'org_viewer';
-    if (!canList) {
-      if (preferredOrgId) setActiveOrgId(preferredOrgId);
-      return;
-    }
-    try {
-      const orgs = await adminApi.listOrgs(key);
-      applyOrgs(orgs?.data, preferredOrgId);
-    } catch {
-      if (preferredOrgId) setActiveOrgId(preferredOrgId);
-    }
-  }, [applyOrgs]);
+  const syncOrgSelection = useCallback(
+    async (key: string, preferredOrgId?: string, role?: string, preferSaved = false) => {
+      const canList = role === 'platform_admin' || role === 'org_admin' || role === 'org_viewer';
+      if (!canList) {
+        if (preferredOrgId) setActiveOrgId(preferredOrgId);
+        return;
+      }
+      try {
+        const orgs = await adminApi.listOrgs(key);
+        applyOrgs(orgs?.data, preferredOrgId, preferSaved);
+      } catch {
+        if (preferredOrgId) setActiveOrgId(preferredOrgId);
+      }
+    },
+    [applyOrgs, setActiveOrgId]
+  );
 
   useEffect(() => {
     setDeprecatedKeyHandler((revokeAt) => {
@@ -97,11 +126,12 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         setDeprecatedKeyRevokeAt(me.operator?.deprecated_key_revoke_at || null);
         setAuthMode(me.operator?.auth_method === 'session' ? 'session' : 'master_key');
         setSessionVersion((v) => v + 1);
-        await syncOrgSelection('', me.operator?.org_id, me.operator?.role);
+        await syncOrgSelection('', me.operator?.org_id, me.operator?.role, true);
       } catch {
         if (!active) return;
         syncCsrf(null);
         setAuthMode('none');
+        setActiveOrgId('');
       } finally {
         if (active) setIsBootstrapping(false);
       }
@@ -109,7 +139,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     return () => {
       active = false;
     };
-  }, [syncCsrf, syncOrgSelection]);
+  }, [syncCsrf, syncOrgSelection, setActiveOrgId]);
 
   const unlockWithKey = async (rawKey: string): Promise<void> => {
     const trimmed = rawKey.trim();
@@ -138,12 +168,14 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       setAuthMode('master_key');
       setSessionVersion((v) => v + 1);
       queryClient.clear();
-      await syncOrgSelection(trimmed, meOp.org_id, meOp.role);
+      writeStoredOrgId('');
+      await syncOrgSelection(trimmed, meOp.org_id, meOp.role, false);
     } catch (err) {
       setAdminKey('');
       setAuthMode('none');
       setOperator(null);
       setCurrentUser(null);
+      setActiveOrgId('');
       queryClient.clear();
       throw err;
     }

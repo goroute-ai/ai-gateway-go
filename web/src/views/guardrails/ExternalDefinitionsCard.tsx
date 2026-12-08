@@ -52,13 +52,13 @@ export const ExternalDefinitionsCard: React.FC<ExternalDefinitionsCardProps> = (
       <table className="w-full text-left border-collapse text-xs">
         <thead>
           <tr className={THEAD_CLS}>
-            <th className="py-2.5 px-4">Name</th>
-            <th className="py-2.5 px-4">Provider</th>
-            <th className="py-2.5 px-4">Hooks</th>
-            <th className="py-2.5 px-4">Fail Mode</th>
-            <th className="py-2.5 px-4">Secrets</th>
-            <th className="py-2.5 px-4">Status</th>
-            {canWriteOrg && <th className="py-2.5 px-4 text-right">Actions</th>}
+            <th scope="col" className="py-2.5 px-4">Name</th>
+            <th scope="col" className="py-2.5 px-4">Provider</th>
+            <th scope="col" className="py-2.5 px-4">Hooks</th>
+            <th scope="col" className="py-2.5 px-4">Fail Mode</th>
+            <th scope="col" className="py-2.5 px-4">Secrets</th>
+            <th scope="col" className="py-2.5 px-4">Status</th>
+            {canWriteOrg && <th scope="col" className="py-2.5 px-4 text-right">Actions</th>}
           </tr>
         </thead>
         <tbody className="divide-y divide-border-subtle">
@@ -73,7 +73,7 @@ export const ExternalDefinitionsCard: React.FC<ExternalDefinitionsCardProps> = (
               <tr key={def.id} className="hover:bg-surface-elevated/40">
                 <td className="py-2.5 px-4 font-medium text-brand-title">
                   <div>{def.name}</div>
-                  <div className="text-[10px] font-mono text-brand-muted truncate max-w-xs">
+                  <div className="text-xs font-mono text-brand-muted truncate max-w-xs">
                     {String(def.config?.url || def.config?.base_url || def.config?.model || def.id)}
                   </div>
                 </td>
@@ -87,7 +87,7 @@ export const ExternalDefinitionsCard: React.FC<ExternalDefinitionsCardProps> = (
                     ))}
                   </div>
                 </td>
-                <td className="py-2.5 px-4 font-mono text-[11px]">
+                <td className="py-2.5 px-4 font-mono text-xs">
                   {def.fail_open ? (
                     <Badge variant="warning">fail-open</Badge>
                   ) : (
@@ -98,7 +98,7 @@ export const ExternalDefinitionsCard: React.FC<ExternalDefinitionsCardProps> = (
                   {def.has_secrets ? (
                     <Badge variant="success">Vault Encrypted</Badge>
                   ) : (
-                    <span className="text-brand-muted font-mono text-[11px]">none</span>
+                    <span className="text-brand-muted font-mono text-xs">none</span>
                   )}
                 </td>
                 <td className="py-2.5 px-4">
@@ -106,8 +106,10 @@ export const ExternalDefinitionsCard: React.FC<ExternalDefinitionsCardProps> = (
                     <button
                       type="button"
                       onClick={() => onToggle(def)}
-                      className="focus:outline-none"
-                      title="Toggle enabled"
+                      className="rounded"
+                      aria-pressed={def.enabled}
+                      aria-label={`${def.name}: ${def.enabled ? 'enabled' : 'disabled'}`}
+                      title={def.enabled ? 'Click to disable' : 'Click to enable'}
                     >
                       <Badge variant={def.enabled ? 'success' : 'neutral'}>
                         {def.enabled ? 'enabled' : 'disabled'}
@@ -126,17 +128,19 @@ export const ExternalDefinitionsCard: React.FC<ExternalDefinitionsCardProps> = (
                         type="button"
                         onClick={() => onEdit(def)}
                         className="p-1.5 rounded hover:bg-surface-elevated text-brand-muted hover:text-brand-title"
+                        aria-label={`Edit guardrail ${def.name}`}
                         title="Edit Guardrail"
                       >
-                        <Pencil className="w-3.5 h-3.5" />
+                        <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
                       </button>
                       <button
                         type="button"
                         onClick={() => onDelete(def.id)}
                         className="p-1.5 rounded hover:bg-status-danger/10 text-brand-muted hover:text-status-danger"
+                        aria-label={`Delete guardrail ${def.name}`}
                         title="Delete Guardrail"
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                       </button>
                     </div>
                   </td>

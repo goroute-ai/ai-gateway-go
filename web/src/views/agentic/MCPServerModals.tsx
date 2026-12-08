@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { adminApi } from '../../api/admin';
 import { ErrorAlert } from '../../components/common/ErrorAlert';
 import { Field, FormModal, INPUT_CLS, MONO_INPUT_CLS } from '../../components/common/Modal';
@@ -103,18 +103,21 @@ export const McpServerModals: React.FC<McpServerModalsProps> = ({
   const [srvPinnedHash, setSrvPinnedHash] = useState('');
   const [srvFormError, setSrvFormError] = useState<string | null>(null);
 
-  const [prevShowServerModal, setPrevShowServerModal] = useState(showServerModal);
-  const [prevEditingServer, setPrevEditingServer] = useState<MCPServer | null>(null);
+  const [editSrvName, setEditSrvName] = useState('');
+  const [editSrvEndpoint, setEditSrvEndpoint] = useState('');
+  const [editSrvAuthSecret, setEditSrvAuthSecret] = useState('');
+  const [editSrvPinnedHash, setEditSrvPinnedHash] = useState('');
   const [editSrvProtocol, setEditSrvProtocol] = useState('2026-07-28');
   const [editSrvTransport, setEditSrvTransport] = useState('streamable_http');
   const [editSrvActive, setEditSrvActive] = useState(true);
 
-  if (showServerModal !== prevShowServerModal) {
-    setPrevShowServerModal(showServerModal);
+  useEffect(() => {
     if (showServerModal) {
       setSrvName('');
       setSrvSlug('');
       setSrvEndpoint('');
+      setSrvProtocol('2026-07-28');
+      setSrvTransport('streamable_http');
       setSrvAuthType('none');
       setSrvAuthSecret('');
       setSrvStaticHeaders('');
@@ -124,16 +127,19 @@ export const McpServerModals: React.FC<McpServerModalsProps> = ({
       setSrvPinnedHash('');
       setSrvFormError(null);
     }
-  }
+  }, [showServerModal]);
 
-  if (editingServer !== prevEditingServer) {
-    setPrevEditingServer(editingServer);
+  useEffect(() => {
     if (editingServer) {
+      setEditSrvName(editingServer.name || '');
+      setEditSrvEndpoint(editingServer.endpoint_url || '');
+      setEditSrvAuthSecret('');
+      setEditSrvPinnedHash(editingServer.pinned_tool_hash || '');
       setEditSrvProtocol(editingServer.protocol_version || '2026-07-28');
       setEditSrvTransport(editingServer.transport_type || 'streamable_http');
       setEditSrvActive(editingServer.is_active);
     }
-  }
+  }, [editingServer]);
 
   return (
     <>
@@ -184,8 +190,10 @@ export const McpServerModals: React.FC<McpServerModalsProps> = ({
             pinned_tool_hash: srvPinnedHash.trim() || undefined,
           });
         }}
-        pending={isCreatingServer || !srvName.trim() || !srvSlug.trim() || !srvEndpoint.trim()}
-        submitLabel={isCreatingServer ? 'Registering...' : 'Register Server'}
+        pending={isCreatingServer}
+        disabled={!srvName.trim() || !srvSlug.trim() || !srvEndpoint.trim()}
+        submitLabel="Register Server"
+        busyLabel="Registering..."
       >
         {srvFormError && <ErrorAlert error={srvFormError} title="Invalid MCP server input" />}
         {Boolean(createServerError) && (
@@ -346,12 +354,16 @@ export const McpServerModals: React.FC<McpServerModalsProps> = ({
         open={!!editingServer}
         onClose={onCloseEditServer}
         title={editingServer ? `Edit MCP Spec: ${editingServer.name}` : 'Edit MCP Server'}
-        description="Switch this upstream MCP server's protocol specification release and transport driver."
+        description="Update upstream MCP server settings, protocol specification release, and transport driver."
         onSubmit={() => {
           if (!editingServer) return;
           onUpdateServer({
             serverId: editingServer.id,
             payload: {
+              ...(editSrvName.trim() ? { name: editSrvName.trim() } : {}),
+              ...(editSrvEndpoint.trim() ? { endpoint_url: editSrvEndpoint.trim() } : {}),
+              ...(editSrvAuthSecret.trim() ? { auth_secret: editSrvAuthSecret.trim() } : {}),
+              ...(editSrvPinnedHash.trim() ? { pinned_tool_hash: editSrvPinnedHash.trim() } : {}),
               protocol_version: editSrvProtocol,
               transport_type: editSrvTransport,
               is_active: editSrvActive,
@@ -359,11 +371,20 @@ export const McpServerModals: React.FC<McpServerModalsProps> = ({
           });
         }}
         pending={isUpdatingServer}
-        submitLabel={isUpdatingServer ? 'Saving...' : 'Save Server Spec'}
+        disabled={!editSrvName.trim() || !editSrvEndpoint.trim()}
+        submitLabel="Save Server Spec"
+        busyLabel="Saving..."
       >
         {Boolean(updateServerError) && (
           <ErrorAlert error={updateServerError} title="Failed to update MCP server spec" />
         )}
+        <input id="mcp-edit-server-username" name="username" type="text" autoComplete="username" value={editingServer?.slug || 'mcp-server'} readOnly tabIndex={-1} aria-hidden="true" className="sr-only" />
+        <Field label="Server Name *">
+          <input id="mcp-edit-server-name" name="editServerName" aria-label="Server Name" type="text" required value={editSrvName} onChange={(e) => setEditSrvName(e.target.value)} className={INPUT_CLS} />
+        </Field>
+        <Field label="Endpoint URL *">
+          <input id="mcp-edit-server-endpoint" name="editServerEndpoint" aria-label="Endpoint URL" type="text" required value={editSrvEndpoint} onChange={(e) => setEditSrvEndpoint(e.target.value)} className={MONO_INPUT_CLS} />
+        </Field>
         <SpecTransportFields
           idPrefix="mcp-edit"
           specs={availableSpecs}
@@ -372,6 +393,12 @@ export const McpServerModals: React.FC<McpServerModalsProps> = ({
           transport={editSrvTransport}
           onTransportChange={setEditSrvTransport}
         />
+        <Field label="Auth Secret (optional, leave blank to keep existing)">
+          <input id="mcp-edit-server-secret" name="editServerSecret" aria-label="Auth Secret" autoComplete="new-password" type="password" value={editSrvAuthSecret} onChange={(e) => setEditSrvAuthSecret(e.target.value)} placeholder="Leave blank to preserve existing secret" className={MONO_INPUT_CLS} />
+        </Field>
+        <Field label="Pinned Tool Hash (optional)">
+          <input id="mcp-edit-server-hash" name="editServerHash" aria-label="Pinned Tool Hash" type="text" value={editSrvPinnedHash} onChange={(e) => setEditSrvPinnedHash(e.target.value)} placeholder="sha256:..." className={MONO_INPUT_CLS} />
+        </Field>
         <label htmlFor="mcp-edit-server-active" className="flex items-center gap-2 text-xs font-mono text-brand-body cursor-pointer">
           <input
             id="mcp-edit-server-active"

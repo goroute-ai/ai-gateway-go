@@ -6,6 +6,12 @@ import { usePermissions } from '../hooks/usePermissions';
 import { Badge } from '../components/common/Badge';
 import { Modal, INPUT_CLS, BTN_CANCEL, BTN_ACC, THEAD_CLS } from '../components/common/Modal';
 import { ErrorAlert, isPlatformAdminForbidden, ScopedRoleNotice } from '../components/common/ErrorAlert';
+import { RangeBar } from '../ui/charts/RangeBar';
+import { SegmentedBar } from '../ui/charts/SegmentedBar';
+import { BarList } from '../ui/charts/BarList';
+import { QuickstartCard } from '../components/onboarding/QuickstartCard';
+import type { NavView } from '../components/layout/navMeta';
+import { formatMicrosAsUSD } from '../utils/money';
 import {
   Activity,
   RefreshCw,
@@ -20,7 +26,8 @@ import {
 export const OverviewView: React.FC<{
   onNavigateToPlayground: () => void;
   onNavigateToConfig?: () => void;
-}> = ({ onNavigateToPlayground, onNavigateToConfig }) => {
+  onNavigate?: (view: NavView) => void;
+}> = ({ onNavigateToPlayground, onNavigateToConfig, onNavigate }) => {
   const { adminKey, isUnlocked, sessionVersion, activeOrgId } = useAuth();
   const { isPlatformAdmin, canWriteOrg } = usePermissions();
   const queryClient = useQueryClient();
@@ -94,56 +101,60 @@ export const OverviewView: React.FC<{
             Telemetry & Upstream Health
           </h1>
           <p className="text-xs text-brand-muted mt-1 flex items-center gap-1.5">
-            <Activity className="w-3.5 h-3.5 text-accent-primary animate-pulse" />
+            <Activity className="w-3.5 h-3.5 text-accent-primary shrink-0" aria-hidden="true" />
             Live sliding-window pod snapshot (latest 1,024 samples) · Cluster telemetry via OTLP
             {telemetry?.generated_at && (
-              <span className="font-mono text-[10px]">
+              <span className="font-mono text-xs">
                 · Updated {new Date(telemetry.generated_at).toLocaleTimeString()}
               </span>
             )}
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
+            type="button"
             onClick={() => {
               refetchTelemetry();
               refetchHealth();
             }}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border-subtle hover:border-border-strong bg-surface-elevated text-xs font-medium text-brand-body hover:text-brand-title transition-colors"
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border-subtle hover:border-border-strong bg-surface-elevated text-xs font-medium text-brand-body hover:text-brand-title transition-colors whitespace-nowrap shrink-0"
           >
-            <RefreshCw className="w-3.5 h-3.5 text-brand-muted" />
+            <RefreshCw className="w-3.5 h-3.5 text-brand-muted" aria-hidden="true" />
             <span>Refresh</span>
           </button>
 
           {isPlatformAdmin && (
             <button
+              type="button"
               onClick={() => probeMutation.mutate()}
               disabled={probeMutation.isPending}
               className={BTN_ACC}
             >
-              <Zap className={`w-3.5 h-3.5 ${probeMutation.isPending ? 'animate-spin' : ''}`} />
+              <Zap className={`w-3.5 h-3.5 ${probeMutation.isPending ? 'animate-spin' : ''}`} aria-hidden="true" />
               <span>{probeMutation.isPending ? 'Probing...' : 'Probe Upstreams'}</span>
             </button>
           )}
 
           {canWriteOrg && (
             <button
+              type="button"
               onClick={() => {
                 setPurgeResult(null);
                 setPurgeScope('org');
                 setShowPurgeModal(true);
               }}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border-subtle hover:border-status-danger/40 bg-surface-elevated hover:bg-status-danger/10 text-xs font-medium text-brand-body hover:text-status-danger transition-colors"
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border-subtle hover:border-status-danger/40 bg-surface-elevated hover:bg-status-danger/10 text-xs font-medium text-brand-body hover:text-status-danger transition-colors whitespace-nowrap shrink-0"
             >
-              <Trash2 className="w-3.5 h-3.5" />
+              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Purge Cache</span>
             </button>
           )}
 
           <button
+            type="button"
             onClick={onNavigateToPlayground}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent-primary hover:bg-accent-dark text-xs font-semibold text-accent-contrast transition-colors"
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent-primary hover:bg-accent-dark text-xs font-semibold text-accent-contrast transition-colors whitespace-nowrap shrink-0"
           >
             <span>Open Playground ↗</span>
           </button>
@@ -164,6 +175,11 @@ export const OverviewView: React.FC<{
         <ErrorAlert error={probeMutation.error} title="Failed to probe upstream deployments" />
       )}
 
+      <QuickstartCard
+        totalRequests={telemetry?.total_requests ?? 0}
+        onNavigate={onNavigate}
+      />
+
       {/* KPI Stat Cards Grid */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
         <div className="p-4 rounded-xl border border-border-subtle bg-surface-base/80">
@@ -174,7 +190,7 @@ export const OverviewView: React.FC<{
           <div className="text-2xl font-bold font-mono text-brand-title tracking-tight">
             {isTelemetryLoading ? '...' : telemetry?.total_requests?.toLocaleString() ?? 0}
           </div>
-          <div className="text-[11px] text-brand-muted mt-1 flex items-center justify-between">
+          <div className="text-xs text-brand-muted mt-1 flex items-center justify-between">
             <span>Errors: {telemetry?.total_errors ?? 0}</span>
             <span className={(telemetry?.global_error_rate ?? 0) > 0.05 ? 'text-status-danger font-mono' : 'text-status-success font-mono'}>
               {((telemetry?.global_error_rate ?? 0) * 100).toFixed(2)}% err
@@ -190,7 +206,7 @@ export const OverviewView: React.FC<{
           <div className="text-2xl font-bold font-mono text-brand-title tracking-tight">
             {isTelemetryLoading ? '...' : `${telemetry?.p95_latency_ms ?? 0} ms`}
           </div>
-          <div className="text-[11px] text-brand-muted mt-1 flex items-center justify-between font-mono">
+          <div className="text-xs text-brand-muted mt-1 flex items-center justify-between font-mono">
             <span>Avg: {(telemetry?.avg_latency_ms ?? 0).toFixed(1)} ms</span>
             <span>P50: {telemetry?.p50_latency_ms ?? 0} · P99: {telemetry?.p99_latency_ms ?? 0} ms</span>
           </div>
@@ -204,7 +220,7 @@ export const OverviewView: React.FC<{
           <div className="text-2xl font-bold font-mono text-brand-title tracking-tight">
             {isTelemetryLoading ? '...' : `${telemetry?.p95_routing_overhead_micros ?? 0} µs`}
           </div>
-          <div className="text-[11px] text-brand-muted font-mono mt-1 flex items-center justify-between">
+          <div className="text-xs text-brand-muted font-mono mt-1 flex items-center justify-between">
             <span>Avg: {(telemetry?.avg_routing_overhead_micros ?? 0).toFixed(1)} µs</span>
             {(telemetry?.routing_signal_degraded_total ?? 0) > 0 ? (
               <span className="text-status-warning font-semibold">
@@ -248,7 +264,7 @@ export const OverviewView: React.FC<{
                 ? 'Off'
                 : `${((telemetry?.cache_hit_rate ?? 0) * 100).toFixed(1)}%`}
           </div>
-          <div className="text-[11px] text-brand-muted mt-1 flex items-center justify-between font-mono">
+          <div className="text-xs text-brand-muted mt-1 flex items-center justify-between font-mono">
             <span>
               Hits: {telemetry?.cache_hits ?? 0}
               {(telemetry?.cache_semantic_hits ?? 0) > 0 && ` (sem: ${telemetry?.cache_semantic_hits})`}
@@ -258,7 +274,7 @@ export const OverviewView: React.FC<{
           {(telemetry?.cache_status === 'degraded' ||
             (telemetry?.cache_errors ?? 0) > 0 ||
             (telemetry?.cache_type === 'local' && telemetry?.cache_entries !== undefined)) && (
-            <div className="text-[10px] font-mono mt-1 flex items-center justify-between text-brand-muted">
+            <div className="text-xs font-mono mt-1 flex items-center justify-between text-brand-muted">
               {telemetry?.cache_status === 'degraded' ? (
                 <span className="text-status-warning font-semibold">Cache Redis degraded (fail-open)</span>
               ) : telemetry?.cache_type === 'local' ? (
@@ -276,6 +292,56 @@ export const OverviewView: React.FC<{
           )}
         </div>
       </div>
+
+      {/* Latency Distribution & Response Cache Visuals */}
+      {telemetry && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <div className="p-4 rounded-xl border border-border-subtle bg-surface-base/90">
+            <RangeBar
+              title="Latency Distribution"
+              unit="ms"
+              p50={telemetry.p50_latency_ms ?? 0}
+              p95={telemetry.p95_latency_ms ?? 0}
+              p99={telemetry.p99_latency_ms ?? 0}
+              avg={telemetry.avg_latency_ms ?? 0}
+            />
+          </div>
+          <div className="p-4 rounded-xl border border-border-subtle bg-surface-base/90 space-y-2">
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="font-medium text-brand-title">Cache Hit Composition</span>
+              <span className="font-mono tabular-nums text-brand-muted">
+                {telemetry.cache_enabled === false
+                  ? 'Cache disabled'
+                  : `${((telemetry.cache_hit_rate ?? 0) * 100).toFixed(1)}% hit rate`}
+              </span>
+            </div>
+            <SegmentedBar
+              title="Cache Hit Composition"
+              emptyText="No cache lookups recorded in current window"
+              segments={[
+                {
+                  key: 'exact',
+                  label: 'Exact Hits',
+                  value: Math.max(0, (telemetry.cache_hits ?? 0) - (telemetry.cache_semantic_hits ?? 0)),
+                  colorClass: 'text-status-success',
+                },
+                {
+                  key: 'semantic',
+                  label: 'Semantic Hits',
+                  value: telemetry.cache_semantic_hits ?? 0,
+                  colorClass: 'text-chart-2',
+                },
+                {
+                  key: 'miss',
+                  label: 'Misses',
+                  value: telemetry.cache_misses ?? 0,
+                  colorClass: 'text-chart-4',
+                },
+              ]}
+            />
+          </div>
+        </div>
+      )}
 
       {/* OTLP & Platform Resilience Status Strip */}
       <div className="p-4 rounded-xl border border-border-subtle bg-surface-base/80 flex flex-wrap items-center justify-between gap-3 text-xs">
@@ -334,8 +400,18 @@ export const OverviewView: React.FC<{
               Top Errors: {telemetry.highest_failure_deployment}
             </Badge>
           )}
+          {telemetry?.otel_export_by_signal &&
+            Object.entries(telemetry.otel_export_by_signal).map(([sig, health]) => (
+              <Badge
+                key={sig}
+                variant={health.error_count > 0 ? 'warning' : 'neutral'}
+                size="sm"
+              >
+                {sig}: {health.success_count} ok{health.error_count > 0 ? ` / ${health.error_count} err` : ''}
+              </Badge>
+            ))}
         </div>
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-[11px] text-brand-muted">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-xs text-brand-muted">
           <span>
             TTFT: <strong className="text-brand-title">{(telemetry?.avg_ttft_ms ?? 0).toFixed(0)} / {telemetry?.p95_ttft_ms ?? 0} ms</strong>
           </span>
@@ -408,17 +484,29 @@ export const OverviewView: React.FC<{
               Active providers: {Object.keys(telemetry.providers).length}
             </div>
           </div>
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
+          <div className="px-6 py-4 border-b border-border-subtle">
+            <BarList
+              title="Provider Request Share"
+              barClass="text-chart-1"
+              items={Object.values(telemetry.providers).map((p) => ({
+                key: p.provider,
+                label: `${p.provider} · ${formatMicrosAsUSD(p.total_cost_micros, 4, 4)}`,
+                value: p.total_requests,
+                formattedValue: `${p.total_requests.toLocaleString()} req`,
+              }))}
+            />
+          </div>
+          <div className="overflow-x-auto" role="region" aria-label="Provider telemetry table" tabIndex={0}>
+            <table className="w-full text-left text-meta tabular-nums">
               <thead className={THEAD_CLS}>
                 <tr>
-                  <th className="px-6 py-3">Provider</th>
-                  <th className="px-6 py-3">Requests</th>
-                  <th className="px-6 py-3">Error Rate</th>
-                  <th className="px-6 py-3">Avg / P95 / P99</th>
-                  <th className="px-6 py-3">Avg TTFT</th>
-                  <th className="px-6 py-3">Tokens</th>
-                  <th className="px-6 py-3">Spend (USD)</th>
+                  <th scope="col" className="px-6 py-3">Provider</th>
+                  <th scope="col" className="px-6 py-3">Requests</th>
+                  <th scope="col" className="px-6 py-3">Error Rate</th>
+                  <th scope="col" className="px-6 py-3">Avg / P95 / P99</th>
+                  <th scope="col" className="px-6 py-3">Avg TTFT</th>
+                  <th scope="col" className="px-6 py-3">Tokens</th>
+                  <th scope="col" className="px-6 py-3">Spend (USD)</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border-subtle/40">
@@ -455,37 +543,57 @@ export const OverviewView: React.FC<{
 
       {/* Deployment Health & Live Traffic Grid */}
       {(() => {
-        const probed = healthData?.data ?? [];
+        const statusRank = (s: string) => (s === 'unhealthy' ? 0 : s === 'degraded' ? 1 : 2);
+        const probed = [...(healthData?.data ?? [])].sort(
+          (a, b) => statusRank(a.status) - statusRank(b.status) || b.consecutive_failures - a.consecutive_failures
+        );
         const liveMap = telemetry?.deployments ?? {};
         const seenIds = new Set(probed.map((h) => h.deployment_id));
         const liveOnly = Object.values(liveMap).filter((d) => !seenIds.has(d.deployment_id));
         const totalRows = probed.length + liveOnly.length;
+        const healthyCnt = probed.filter((h) => h.status === 'healthy').length;
+        const degradedCnt = probed.filter((h) => h.status === 'degraded').length;
+        const unhealthyCnt = probed.filter((h) => h.status !== 'healthy' && h.status !== 'degraded').length;
 
         return (
           <div className="rounded-xl border border-border-subtle bg-surface-base/90 overflow-hidden">
-            <div className="px-6 py-4 border-b border-border-subtle flex items-center justify-between bg-surface-elevated/30">
-              <div>
-                <h2 className="text-sm font-semibold text-brand-title">Upstream Deployment Health & Live Traffic</h2>
-                <p className="text-xs text-brand-muted mt-0.5">
-                  Synthetic liveness probes merged with sliding-window pod traffic per deployment
-                </p>
+            <div className="px-6 py-4 border-b border-border-subtle space-y-3 bg-surface-elevated/30">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-semibold text-brand-title">Upstream Deployment Health & Live Traffic</h2>
+                  <p className="text-xs text-brand-muted mt-0.5">
+                    Synthetic liveness probes merged with sliding-window pod traffic (sorted Unhealthy → Degraded → Healthy)
+                  </p>
+                </div>
+                <div className="text-xs text-brand-muted font-mono tabular-nums">
+                  Deployments monitored: {totalRows}
+                </div>
               </div>
-              <div className="text-xs text-brand-muted font-mono">
-                Deployments monitored: {totalRows}
-              </div>
+              {totalRows > 0 && (
+                <SegmentedBar
+                  title="Deployment Health Distribution"
+                  compact
+                  segments={[
+                    { key: 'unhealthy', label: 'Unhealthy', value: unhealthyCnt, colorClass: 'text-status-danger' },
+                    { key: 'degraded', label: 'Degraded', value: degradedCnt, colorClass: 'text-status-warning' },
+                    { key: 'healthy', label: 'Healthy', value: healthyCnt, colorClass: 'text-status-success' },
+                    { key: 'live', label: 'Traffic Only', value: liveOnly.length, colorClass: 'text-chart-3' },
+                  ]}
+                />
+              )}
             </div>
 
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
+            <div className="overflow-x-auto" role="region" aria-label="Deployment health table" tabIndex={0}>
+              <table className="w-full text-left text-meta tabular-nums">
                 <thead className={THEAD_CLS}>
                   <tr>
-                    <th className="px-6 py-3">Deployment</th>
-                    <th className="px-6 py-3">Provider & Model</th>
-                    <th className="px-6 py-3">Probe Status</th>
-                    <th className="px-6 py-3">Probe / Fails</th>
-                    <th className="px-6 py-3">Live Reqs / Err%</th>
-                    <th className="px-6 py-3">Live P95 / Avg</th>
-                    <th className="px-6 py-3">Last Checked</th>
+                    <th scope="col" className="px-6 py-3">Deployment</th>
+                    <th scope="col" className="px-6 py-3">Provider & Model</th>
+                    <th scope="col" className="px-6 py-3">Probe Status</th>
+                    <th scope="col" className="px-6 py-3">Probe / Fails</th>
+                    <th scope="col" className="px-6 py-3">Live Reqs / Err%</th>
+                    <th scope="col" className="px-6 py-3">Live P95 / Avg</th>
+                    <th scope="col" className="px-6 py-3">Last Checked</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border-subtle/40">
@@ -503,7 +611,7 @@ export const OverviewView: React.FC<{
                           <tr key={h.deployment_id} className="hover:bg-surface-hover/30 transition-colors">
                             <td className="px-6 py-3 font-medium text-brand-title">
                               <div>{h.deployment_name || h.deployment_id}</div>
-                              <div className="text-[10px] font-mono text-brand-muted">{h.deployment_id}</div>
+                              <div className="text-xs font-mono text-brand-muted">{h.deployment_id}</div>
                             </td>
                             <td className="px-6 py-3">
                               <div className="flex items-center gap-1.5">
@@ -531,7 +639,7 @@ export const OverviewView: React.FC<{
                                 </span>
                               )}
                               {h.last_error && (
-                                <div className="text-[10px] text-status-danger font-mono mt-0.5 max-w-xs truncate" title={h.last_error}>
+                                <div className="text-xs text-status-danger font-mono mt-0.5 max-w-xs truncate" title={h.last_error}>
                                   {h.last_error}
                                 </div>
                               )}
@@ -558,7 +666,7 @@ export const OverviewView: React.FC<{
                             <td className="px-6 py-3 font-mono text-brand-body">
                               {live ? `${live.p95_latency_ms} / ${live.avg_latency_ms.toFixed(0)} ms` : <span className="text-brand-muted">—</span>}
                             </td>
-                            <td className="px-6 py-3 font-mono text-brand-muted text-[11px]">
+                            <td className="px-6 py-3 font-mono text-brand-muted text-xs">
                               {new Date(h.last_checked_at).toLocaleTimeString()}
                             </td>
                           </tr>
@@ -568,7 +676,7 @@ export const OverviewView: React.FC<{
                         <tr key={live.deployment_id} className="hover:bg-surface-hover/30 transition-colors">
                           <td className="px-6 py-3 font-medium text-brand-title">
                             <div>{live.deployment_name || live.deployment_id}</div>
-                            <div className="text-[10px] font-mono text-brand-muted">{live.deployment_id}</div>
+                            <div className="text-xs font-mono text-brand-muted">{live.deployment_id}</div>
                           </td>
                           <td className="px-6 py-3">
                             <div className="flex items-center gap-1.5">
@@ -592,7 +700,7 @@ export const OverviewView: React.FC<{
                           <td className="px-6 py-3 font-mono text-brand-body">
                             {live.p95_latency_ms} / {live.avg_latency_ms.toFixed(0)} ms
                           </td>
-                          <td className="px-6 py-3 font-mono text-brand-muted text-[11px]">—</td>
+                          <td className="px-6 py-3 font-mono text-brand-muted text-xs">—</td>
                         </tr>
                       ))}
                     </>
@@ -638,7 +746,7 @@ export const OverviewView: React.FC<{
               {isPlatformAdmin && <option value="global">All Organizations (Global)</option>}
             </select>
             {purgeScope === 'global' && isPlatformAdmin && (
-              <p className="text-[11px] text-status-warning mt-1">
+              <p className="text-xs text-status-warning mt-1">
                 Purges cached responses across every organization on this gateway cluster.
               </p>
             )}
@@ -660,8 +768,9 @@ export const OverviewView: React.FC<{
           </div>
 
           {purgeResult && (
-            <div className="p-3 rounded-lg status-success border text-xs font-mono">
-              ✓ Cache purged successfully! Entries purged: {purgeResult.purged_entries}, Invalidation revision: {purgeResult.namespace_version}
+            <div className="p-3 rounded-lg status-success border text-xs font-mono flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>Cache purged. Entries purged: {purgeResult.purged_entries}, Invalidation revision: {purgeResult.namespace_version}</span>
             </div>
           )}
 
@@ -676,7 +785,7 @@ export const OverviewView: React.FC<{
             <button
               type="submit"
               disabled={invalidateMutation.isPending}
-              className="px-4 py-1.5 rounded-md text-xs font-medium bg-rose-600 hover:bg-rose-500 text-white transition-colors disabled:opacity-50"
+              className="px-4 py-1.5 rounded-md text-xs font-medium bg-rose-700 hover:bg-rose-600 text-white transition-colors disabled:opacity-50"
             >
               {invalidateMutation.isPending ? 'Purging...' : 'Confirm Purge'}
             </button>

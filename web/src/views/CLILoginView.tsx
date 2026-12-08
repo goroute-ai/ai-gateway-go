@@ -12,7 +12,7 @@ const TTL_OPTS = [
   ['7 days', 604800],
   ['30 days (max)', 2592000],
 ] as const;
-const LBL = 'block text-[11px] font-mono text-brand-muted mb-1';
+const LBL = 'block text-xs font-mono text-brand-muted mb-1';
 const CARD = 'max-w-lg mx-auto my-12 p-8 bg-surface-base border border-border rounded-xl';
 
 export const CLILoginView: React.FC<{ onDone: () => void }> = ({ onDone }) => {
@@ -72,7 +72,7 @@ export const CLILoginView: React.FC<{ onDone: () => void }> = ({ onDone }) => {
   if (!loginId) {
     return (
       <div className={`${CARD} space-y-4`}>
-        <h2 className="text-base font-bold text-brand-title font-mono">Approve CLI Login</h2>
+        <h1 className="text-base font-bold text-brand-title font-mono">Approve CLI Login</h1>
         <ErrorAlert error="Missing login_id parameter. Re-run CLI login for a fresh verification URL." title="Invalid CLI Login Link" />
         <button type="button" onClick={onDone} className={`${BTN_PRIMARY} px-4 py-2 text-xs`}>Return to Control Plane</button>
       </div>
@@ -80,13 +80,13 @@ export const CLILoginView: React.FC<{ onDone: () => void }> = ({ onDone }) => {
   }
 
   return (
-    <div className={`${CARD} shadow-2xl space-y-5`}>
+    <div className={`${CARD} shadow-lg space-y-5`}>
       <div className="flex items-center gap-3">
         <div className="w-10 h-10 rounded-xl bg-accent-soft border border-accent-primary/25 flex items-center justify-center">
           <Key className="w-5 h-5 text-accent-primary" />
         </div>
         <div>
-          <h2 className="text-base font-bold text-brand-title font-mono">Approve CLI Login</h2>
+          <h1 className="text-base font-bold text-brand-title font-mono">Approve CLI Login</h1>
           <p className="text-xs text-brand-muted">Mint a short-lived virtual API key for your local CLI or SDK session.</p>
         </div>
       </div>

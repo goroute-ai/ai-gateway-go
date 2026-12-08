@@ -1,6 +1,9 @@
-import React, { useState, useEffect, Suspense, lazy } from 'react';
+import React, { useState, useEffect, useRef, useCallback, Suspense, lazy } from 'react';
 import { Header } from './components/layout/Header';
 import { Sidebar, NavView } from './components/layout/Sidebar';
+import { NAV_META, VALID_VIEWS } from './components/layout/navMeta';
+import { ErrorBoundary } from './components/common/ErrorBoundary';
+import { notifyUrlParamChange } from './hooks/useUrlState';
 import { useAuth } from './context/AuthContext';
 import { AlertTriangle, RefreshCw } from 'lucide-react';
 
@@ -17,19 +20,6 @@ const GuardrailsView = lazy(() => import('./views/GuardrailsView').then((m) => (
 const AgenticView = lazy(() => import('./views/AgenticView').then((m) => ({ default: m.AgenticView })));
 const ConfigView = lazy(() => import('./views/ConfigView').then((m) => ({ default: m.ConfigView })));
 
-const VALID_VIEWS: ReadonlySet<NavView> = new Set([
-  'overview',
-  'playground',
-  'organizations',
-  'keys',
-  'credentials',
-  'models',
-  'finops',
-  'guardrails',
-  'agentic',
-  'config',
-]);
-
 function parseViewFromPath(pathname: string): NavView {
   const stripped = pathname.replace(/^\/ui\/?/, '').split('/')[0] as NavView;
   return VALID_VIEWS.has(stripped) ? stripped : 'overview';
@@ -42,7 +32,7 @@ function isCLILoginPath(pathname: string): boolean {
 
 const ViewLoadingFallback = () => (
   <div className="flex items-center justify-center h-64 text-brand-muted font-mono text-xs gap-2">
-    <RefreshCw className="w-4 h-4 animate-spin text-accent-primary" />
+    <RefreshCw className="w-4 h-4 animate-spin text-accent-primary" aria-hidden="true" />
     <span>Loading view components...</span>
   </div>
 );
@@ -50,25 +40,45 @@ const ViewLoadingFallback = () => (
 export const App: React.FC = () => {
   const [activeView, setActiveView] = useState<NavView>(() => parseViewFromPath(window.location.pathname));
   const [isCLIRoute, setIsCLIRoute] = useState<boolean>(() => isCLILoginPath(window.location.pathname));
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const navToggleRef = useRef<HTMLButtonElement>(null);
   const { isUnlocked, isBootstrapping, deprecatedKeyRevokeAt } = useAuth();
 
-  const navigateTo = (view: NavView) => {
+  const closeMobileNav = useCallback(() => setMobileNavOpen(false), []);
+
+  const navigateTo = (view: NavView, search = '') => {
     setIsCLIRoute(false);
     setActiveView(view);
-    const targetPath = view === 'overview' ? '/ui/' : `/ui/${view}`;
-    if (window.location.pathname !== targetPath || window.location.search !== '') {
-      window.history.pushState({ view }, '', targetPath);
+    setMobileNavOpen(false);
+    const normalizedSearch = search && !search.startsWith('?') ? `?${search}` : search;
+    const basePath = view === 'overview' ? '/ui/' : `/ui/${view}`;
+    const targetUrl = `${basePath}${normalizedSearch}`;
+    if (window.location.pathname !== basePath || window.location.search !== normalizedSearch) {
+      window.history.pushState({ view }, '', targetUrl);
+      notifyUrlParamChange();
     }
+    window.scrollTo(0, 0);
   };
 
   useEffect(() => {
     const onPopState = () => {
       setIsCLIRoute(isCLILoginPath(window.location.pathname));
       setActiveView(parseViewFromPath(window.location.pathname));
+      setMobileNavOpen(false);
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
+
+  useEffect(() => {
+    if (!isUnlocked) {
+      setMobileNavOpen(false);
+      document.title = 'Sign In · GoRoute Control Plane';
+      return;
+    }
+    const label = isCLIRoute ? 'Approve CLI Login' : NAV_META[activeView].label;
+    document.title = `${label} · GoRoute Control Plane`;
+  }, [activeView, isCLIRoute, isUnlocked]);
 
   const renderActiveView = () => {
     if (isCLIRoute) {
@@ -80,10 +90,15 @@ export const App: React.FC = () => {
           <OverviewView
             onNavigateToPlayground={() => navigateTo('playground')}
             onNavigateToConfig={() => navigateTo('config')}
+            onNavigate={navigateTo}
           />
         );
       case 'playground':
-        return <PlaygroundView />;
+        return (
+          <PlaygroundView
+            onInspectInFinOps={(id) => navigateTo('finops', `tab=spend&q=${encodeURIComponent(id)}`)}
+          />
+        );
       case 'organizations':
         return <OrganizationsView />;
       case 'keys':
@@ -105,6 +120,7 @@ export const App: React.FC = () => {
           <OverviewView
             onNavigateToPlayground={() => navigateTo('playground')}
             onNavigateToConfig={() => navigateTo('config')}
+            onNavigate={navigateTo}
           />
         );
     }
@@ -112,23 +128,45 @@ export const App: React.FC = () => {
 
   return (
     <div className="min-h-screen bg-canvas text-brand-body flex flex-col font-sans selection:bg-accent-primary/20 selection:text-accent-glow">
-      <Header currentView={activeView} />
+      <a
+        href="#main"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:px-3 focus:py-1.5 focus:rounded-md focus:bg-accent-primary focus:text-accent-contrast focus:text-xs focus:font-semibold"
+      >
+        Skip to main content
+      </a>
+      <Header
+        currentView={activeView}
+        isCLIRoute={isCLIRoute}
+        mobileNavOpen={mobileNavOpen}
+        onToggleMobileNav={() => setMobileNavOpen((open) => !open)}
+        navToggleRef={navToggleRef}
+      />
 
-      <div className="flex flex-1">
-        <Sidebar activeView={activeView} onSelectView={navigateTo} />
+      <div className="flex flex-1 min-w-0">
+        {isUnlocked && (
+          <Sidebar
+            activeView={activeView}
+            onSelectView={navigateTo}
+            mobileOpen={mobileNavOpen}
+            onCloseMobile={closeMobileNav}
+            triggerRef={navToggleRef}
+          />
+        )}
 
-        <main className="flex-1 p-6 overflow-y-auto">
+        <main id="main" tabIndex={-1} className="flex-1 min-w-0 p-4 sm:p-6 overflow-x-clip">
           {isBootstrapping ? (
             <ViewLoadingFallback />
           ) : !isUnlocked ? (
-            <Suspense fallback={<ViewLoadingFallback />}>
-              <LoginView />
-            </Suspense>
+            <ErrorBoundary>
+              <Suspense fallback={<ViewLoadingFallback />}>
+                <LoginView />
+              </Suspense>
+            </ErrorBoundary>
           ) : (
             <>
               {deprecatedKeyRevokeAt && (
                 <div className="mb-4 p-3 rounded-lg border status-warning flex items-center gap-2 text-xs font-mono">
-                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
                   <span>
                     Authenticated with a deprecated virtual key in grace period.
                     {deprecatedKeyRevokeAt !== 'scheduled'
@@ -137,9 +175,14 @@ export const App: React.FC = () => {
                   </span>
                 </div>
               )}
-              <Suspense fallback={<ViewLoadingFallback />}>
-                {renderActiveView()}
-              </Suspense>
+              <ErrorBoundary
+                key={`${activeView}:${isCLIRoute ? 'cli' : 'app'}`}
+                onReturnHome={() => navigateTo('overview')}
+              >
+                <Suspense fallback={<ViewLoadingFallback />}>
+                  {renderActiveView()}
+                </Suspense>
+              </ErrorBoundary>
             </>
           )}
         </main>

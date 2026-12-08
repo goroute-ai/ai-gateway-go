@@ -4,6 +4,7 @@ import { ChevronDown, Settings, Zap } from 'lucide-react';
 
 interface ParametersSidebarProps {
   aliasOptions: string[];
+  configuredAliases?: ReadonlySet<string>;
   modelSuggestions: string[];
   selectedModel: string;
   customModelInput: string;
@@ -38,10 +39,11 @@ interface ParametersSidebarProps {
 }
 
 const COMPACT_INPUT_CLS =
-  'w-full px-2 py-1 text-[11px] bg-surface-input border border-border-subtle rounded text-brand-body placeholder-brand-muted focus:outline-none focus:border-accent-primary';
+  'w-full px-2 py-1 text-xs bg-surface-input border border-border-subtle rounded text-brand-body placeholder-brand-muted focus:border-accent-primary';
 
 export const ParametersSidebar: React.FC<ParametersSidebarProps> = ({
   aliasOptions,
+  configuredAliases,
   modelSuggestions,
   selectedModel,
   customModelInput,
@@ -79,31 +81,43 @@ export const ParametersSidebar: React.FC<ParametersSidebarProps> = ({
 
   return (
     <div className={`${CARD_CLS} p-4 space-y-4`}>
-      <h3 className="text-xs font-mono uppercase tracking-wider text-brand-title flex items-center gap-1.5">
-        <Settings className="w-3.5 h-3.5 text-accent-primary" />
+      <h2 className="text-xs font-mono uppercase tracking-wider text-brand-title flex items-center gap-1.5">
+        <Settings className="w-3.5 h-3.5 text-accent-primary" aria-hidden="true" />
         Model &amp; Parameters
-      </h3>
+      </h2>
 
       <div className="space-y-1.5">
-        <span className="block text-[11px] text-brand-muted font-mono">Routing Target / Alias:</span>
+        <span className="block text-xs text-brand-muted font-mono">Routing Target / Alias:</span>
         <div className="grid grid-cols-2 gap-1.5 max-h-36 overflow-y-auto">
-          {aliasOptions.map((alias) => (
-            <button
-              key={alias}
-              type="button"
-              onClick={() => onSelectAlias(alias)}
-              className={`px-2.5 py-1.5 rounded text-xs font-mono transition text-left flex items-center justify-between ${
-                selectedModel === alias && !customModelInput
-                  ? 'bg-accent-soft text-accent-primary border border-accent-primary/40 font-bold'
-                  : 'bg-surface-elevated text-brand-muted border border-border-subtle hover:text-brand-title'
-              }`}
-            >
-              <span className="truncate">{alias}</span>
-              {selectedModel === alias && !customModelInput && (
-                <Zap className="w-3 h-3 text-accent-primary shrink-0" />
-              )}
-            </button>
-          ))}
+          {aliasOptions.map((alias) => {
+            const isReady = configuredAliases?.has(alias) ?? false;
+            return (
+              <button
+                key={alias}
+                type="button"
+                title={isReady ? `${alias} — configured model group` : `${alias} — built-in preset`}
+                onClick={() => onSelectAlias(alias)}
+                className={`px-2.5 py-1.5 rounded text-xs font-mono transition text-left flex items-center justify-between gap-1 ${
+                  selectedModel === alias && !customModelInput
+                    ? 'bg-accent-soft text-accent-primary border border-accent-primary/40 font-bold'
+                    : 'bg-surface-elevated text-brand-muted border border-border-subtle hover:text-brand-title'
+                }`}
+              >
+                <span className="flex items-center gap-1.5 min-w-0">
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                      isReady ? 'bg-status-success' : 'bg-brand-muted/50'
+                    }`}
+                    aria-hidden="true"
+                  />
+                  <span className="truncate">{alias}</span>
+                </span>
+                {selectedModel === alias && !customModelInput && (
+                  <Zap className="w-3 h-3 text-accent-primary shrink-0" aria-hidden="true" />
+                )}
+              </button>
+            );
+          })}
         </div>
 
         <div className="pt-1.5">
@@ -116,7 +130,7 @@ export const ParametersSidebar: React.FC<ParametersSidebarProps> = ({
             value={customModelInput}
             onChange={(e) => onCustomModelChange(e.target.value)}
             placeholder="Or specify exact model ID..."
-            className="w-full px-2.5 py-1 text-xs bg-surface-input border border-border-subtle rounded text-brand-body placeholder-brand-muted font-mono focus:outline-none focus:border-accent-primary"
+            className="w-full px-2.5 py-1 text-xs bg-surface-input border border-border-subtle rounded text-brand-body placeholder-brand-muted font-mono focus:border-accent-primary"
           />
           <datalist id="playground-models-list">
             {modelSuggestions.map((m) => (
@@ -127,12 +141,12 @@ export const ParametersSidebar: React.FC<ParametersSidebarProps> = ({
       </div>
 
       <div className="space-y-1.5 pt-2 border-t border-border-subtle text-xs font-mono">
-        <span className="block text-[11px] text-brand-muted">Response Mode:</span>
+        <span className="block text-xs text-brand-muted">Response Mode:</span>
         <div className="grid grid-cols-2 gap-1.5">
           <button
             type="button"
             onClick={() => onStreamModeChange(true)}
-            className={`px-2 py-1.5 rounded text-[11px] font-mono transition ${
+            className={`px-2 py-1.5 rounded text-xs font-mono transition ${
               streamMode
                 ? 'bg-accent-soft text-accent-primary border border-accent-primary/40 font-bold'
                 : 'bg-surface-elevated text-brand-muted border border-border-subtle hover:text-brand-title'
@@ -143,7 +157,7 @@ export const ParametersSidebar: React.FC<ParametersSidebarProps> = ({
           <button
             type="button"
             onClick={() => onStreamModeChange(false)}
-            className={`px-2 py-1.5 rounded text-[11px] font-mono transition ${
+            className={`px-2 py-1.5 rounded text-xs font-mono transition ${
               !streamMode
                 ? 'bg-accent-soft text-accent-primary border border-accent-primary/40 font-bold'
                 : 'bg-surface-elevated text-brand-muted border border-border-subtle hover:text-brand-title'
@@ -153,8 +167,8 @@ export const ParametersSidebar: React.FC<ParametersSidebarProps> = ({
           </button>
         </div>
         {streamMode && cacheMode !== 'default' && (
-          <p className="text-[10px] text-status-warning">
-            Switch to JSON (Cacheable) to exercise v0.1 response cache hits.
+          <p className="text-xs text-status-warning">
+            Switch to JSON (Cacheable) to test response cache hits.
           </p>
         )}
       </div>
@@ -227,7 +241,7 @@ export const ParametersSidebar: React.FC<ParametersSidebarProps> = ({
         {isCacheOpen && (
           <div className="space-y-2 pt-2">
             <div>
-              <label htmlFor="playground-cache-mode" className="block text-[10px] text-brand-muted mb-0.5">Cache Mode</label>
+              <label htmlFor="playground-cache-mode" className="block text-xs text-brand-muted mb-0.5">Cache Mode</label>
               <select
                 id="playground-cache-mode"
                 name="cacheMode"
@@ -244,7 +258,7 @@ export const ParametersSidebar: React.FC<ParametersSidebarProps> = ({
               </select>
             </div>
             <div>
-              <label htmlFor="playground-tool-exec" className="block text-[10px] text-brand-muted mb-0.5">MCP Tool Execution</label>
+              <label htmlFor="playground-tool-exec" className="block text-xs text-brand-muted mb-0.5">MCP Tool Execution</label>
               <select
                 id="playground-tool-exec"
                 name="toolExecMode"
@@ -262,7 +276,7 @@ export const ParametersSidebar: React.FC<ParametersSidebarProps> = ({
             </div>
             <div className="grid grid-cols-2 gap-1.5">
               <div>
-                <label htmlFor="playground-seed" className="block text-[10px] text-brand-muted mb-0.5">Seed</label>
+                <label htmlFor="playground-seed" className="block text-xs text-brand-muted mb-0.5">Seed</label>
                 <input
                   id="playground-seed"
                   name="seed"
@@ -275,7 +289,7 @@ export const ParametersSidebar: React.FC<ParametersSidebarProps> = ({
                 />
               </div>
               <div>
-                <label htmlFor="playground-similarity" className="block text-[10px] text-brand-muted mb-0.5">Similarity (0-1)</label>
+                <label htmlFor="playground-similarity" className="block text-xs text-brand-muted mb-0.5">Similarity (0-1)</label>
                 <input
                   id="playground-similarity"
                   name="similarityOverride"

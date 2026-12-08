@@ -16,7 +16,7 @@ export const JsonDiffViewer: React.FC<{
   }
   return (
     <div className="border border-border-subtle rounded-lg overflow-hidden text-xs font-mono">
-      <div className="grid grid-cols-3 bg-surface-elevated border-b border-border-subtle px-3 py-1.5 text-[10px] uppercase text-brand-muted">
+      <div className="grid grid-cols-3 bg-surface-elevated border-b border-border-subtle px-3 py-1.5 text-xs uppercase text-brand-muted">
         <span>Field</span>
         <span>Before</span>
         <span>After</span>

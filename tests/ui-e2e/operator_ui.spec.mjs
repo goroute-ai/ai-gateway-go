@@ -44,27 +44,39 @@ function fieldControl(modal, exactLabel) {
 function modalByTitle(page, titleText) {
   return page
     .locator('div.fixed.inset-0')
-    .filter({ has: page.locator('h3', { hasText: titleText }) })
+    .filter({ has: page.locator('h2, h3', { hasText: titleText }) })
     .first();
 }
 
-async function assertNoSeriousA11y(page, label) {
+async function assertNoSeriousA11y(page, label, { checkLayout = false } = {}) {
+  await page.evaluate(() =>
+    Promise.all(
+      document
+        .getAnimations()
+        .filter((a) => a.effect?.getComputedTiming().iterations !== Infinity)
+        .map((a) => a.finished.catch(() => {}))
+    )
+  );
   const results = await new AxeBuilder({ page })
     .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
     .analyze();
   const severe = results.violations.filter(
-    (violation) => violation.impact === 'serious' || violation.impact === 'critical'
+    (violation) =>
+      violation.impact === 'moderate' ||
+      violation.impact === 'serious' ||
+      violation.impact === 'critical'
   );
   assert.deepEqual(
     severe.map((violation) => ({
       id: violation.id,
       impact: violation.impact,
+      help: violation.help,
       nodes: violation.nodes.map((node) => node.target.join(' ')),
     })),
     [],
-    `serious/critical axe violations on ${label}`
+    `moderate/serious/critical axe violations on ${label}`
   );
-  const formIssues = await page.evaluate(() => {
+  const domIssues = await page.evaluate((verifyLayout) => {
     const controls = Array.from(document.querySelectorAll('input, select, textarea'));
     const missingIdOrName = controls
       .filter((el) => !el.getAttribute('id') || !el.getAttribute('name'))
@@ -72,10 +84,40 @@ async function assertNoSeriousA11y(page, label) {
     const pwOutsideForm = controls
       .filter((el) => el.tagName === 'INPUT' && el.getAttribute('type') === 'password' && !el.closest('form'))
       .map((el) => el.outerHTML.slice(0, 120));
-    return { missingIdOrName, pwOutsideForm };
-  });
-  assert.deepEqual(formIssues.missingIdOrName, [], `form controls missing id/name on ${label}`);
-  assert.deepEqual(formIssues.pwOutsideForm, [], `password inputs outside <form> on ${label}`);
+    if (!verifyLayout) {
+      return { missingIdOrName, pwOutsideForm, h1Count: 1, tinyText: [], overflowPx: 0 };
+    }
+    const h1Count = document.querySelectorAll('h1').length;
+    const tinyText = [];
+    for (const el of document.querySelectorAll('*')) {
+      if (!(el instanceof HTMLElement)) continue;
+      if (el.classList.contains('sr-only')) continue;
+      const hasDirectText = Array.from(el.childNodes).some(
+        (n) => n.nodeType === Node.TEXT_NODE && (n.textContent || '').trim().length > 0
+      );
+      if (!hasDirectText) continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) continue;
+      const style = window.getComputedStyle(el);
+      if (style.visibility === 'hidden' || style.display === 'none') continue;
+      const px = parseFloat(style.fontSize);
+      if (Number.isFinite(px) && px < 11.9) {
+        tinyText.push(`${px}px: ${(el.textContent || '').trim().slice(0, 40)}`);
+      }
+    }
+    const overflowPx = Math.max(0, document.documentElement.scrollWidth - window.innerWidth);
+    return { missingIdOrName, pwOutsideForm, h1Count, tinyText: tinyText.slice(0, 5), overflowPx };
+  }, checkLayout);
+  assert.deepEqual(domIssues.missingIdOrName, [], `form controls missing id/name on ${label}`);
+  assert.deepEqual(domIssues.pwOutsideForm, [], `password inputs outside <form> on ${label}`);
+  if (checkLayout) {
+    assert.equal(domIssues.h1Count, 1, `expected exactly 1 <h1> on ${label}, got ${domIssues.h1Count}`);
+    assert.deepEqual(domIssues.tinyText, [], `visible text <12px on ${label}`);
+    assert(
+      domIssues.overflowPx <= 1,
+      `horizontal overflow of ${domIssues.overflowPx}px on ${label}`
+    );
+  }
 }
 
 function sseFrame(payload) {
@@ -260,8 +302,11 @@ async function run() {
 
     const secretModal = modalByTitle(page, 'API Key Secret');
     await secretModal.waitFor({ state: 'visible' });
-    const rawSecretText = await secretModal.locator('pre').innerText();
+    const rawSecretText = await secretModal.locator('pre').first().innerText();
     assert(rawSecretText.startsWith('sk-gw-'), `expected raw sk-gw key secret, got: ${rawSecretText}`);
+    await secretModal.getByRole('button', { name: 'Python', exact: true }).click();
+    const pythonSnippet = await secretModal.locator('pre').nth(1).innerText();
+    assert(pythonSnippet.includes('from openai import OpenAI'), `expected Python quickstart snippet, got: ${pythonSnippet}`);
     await secretModal.getByRole('button', { name: 'Done' }).click();
 
     const keyRow = page.locator('tbody tr', { hasText: 'ui-e2e-llm-key' }).first();
@@ -281,8 +326,9 @@ async function run() {
     await keyRow.getByText('Grace', { exact: true }).waitFor({ state: 'visible' });
 
     // Check 4b: KeysView single Block/Unblock, status filter ("Blocked"), toolbar bulk Block/Unblock, and $0 spend reset
-    page.once('dialog', (dialog) => dialog.accept());
     await keyRow.locator('button[title="Block"]').click();
+    const blockKeyDialog = modalByTitle(page, 'Block Virtual Key');
+    await blockKeyDialog.getByRole('button', { name: 'Block Key', exact: true }).click();
     await keyRow.getByText('Revoked', { exact: true }).waitFor({ state: 'visible' });
 
     const statusSelect = page.locator('input[placeholder="Search..."] + select');
@@ -298,6 +344,8 @@ async function run() {
 
     await keyRow.locator('input[type="checkbox"]').check();
     await bulkToolbar.getByRole('button', { name: 'Block', exact: true }).click();
+    const bulkBlockDialog = modalByTitle(page, 'Block Selected Keys');
+    await bulkBlockDialog.getByRole('button', { name: /^Block \d+ Key/i }).click();
     await keyRow.getByText('Revoked', { exact: true }).waitFor({ state: 'visible' });
 
     await keyRow.locator('input[type="checkbox"]').check();
@@ -308,8 +356,9 @@ async function run() {
     const resetSpendPromise = page.waitForResponse(
       (res) => res.url().includes(`/admin/v1/keys/${createdKeyId}/reset-spend`) && res.request().method() === 'POST'
     );
-    page.once('dialog', (dialog) => dialog.accept());
     await keyRow.locator('button[title="Reset spend"]').click();
+    const resetSpendDialog = modalByTitle(page, 'Reset Key Spend');
+    await resetSpendDialog.getByRole('button', { name: 'Reset Spend', exact: true }).click();
     const resetSpendResp = await resetSpendPromise;
     assert.equal(resetSpendResp.status(), 200, 'expected 200 from POST /admin/v1/keys/{id}/reset-spend');
 
@@ -359,7 +408,7 @@ async function run() {
 
     // Check 5: QuotasTab per-model policy, rolling_24h budget window, and TempBudgetModal persistence across reload
     await page.locator('aside button', { hasText: 'FinOps & Spend' }).click();
-    await page.getByRole('button', { name: /Quotas & Multi-Window Budgets/i }).click();
+    await page.getByRole('tab', { name: /Quotas & Multi-Window Budgets/i }).click();
     await page.getByText(/Per-Model & Multi-Dimensional Quotas/i).waitFor({ state: 'visible' });
 
     await page.getByRole('button', { name: 'Upsert Quota' }).click();
@@ -407,7 +456,7 @@ async function run() {
     await orgSelect.locator(`option[value="${orgId}"]`).waitFor({ state: 'attached' });
     await orgSelect.selectOption(orgId);
     await page.locator('aside button', { hasText: 'FinOps & Spend' }).click();
-    await page.getByRole('button', { name: /Quotas & Multi-Window Budgets/i }).click();
+    await page.getByRole('tab', { name: /Quotas & Multi-Window Budgets/i }).click();
 
     await page.locator('tbody tr', { hasText: createdKeyId }).filter({ hasText: 'gpt-4o*' }).first().waitFor({ state: 'visible' });
     await page.locator('tbody tr', { hasText: createdKeyId }).filter({ hasText: 'rolling_24h' }).first().waitFor({ state: 'visible' });
@@ -457,6 +506,8 @@ async function run() {
 
     await groupCard.getByText('Par:4', { exact: true }).waitFor({ state: 'visible' });
     await groupCard.locator('button[title="Drain Deployment"]').click();
+    const drainDialog = modalByTitle(page, 'Drain Deployment');
+    await drainDialog.getByRole('button', { name: 'Drain Deployment', exact: true }).click();
     await groupCard.getByText('disabled', { exact: true }).waitFor({ state: 'visible' });
 
     await groupCard.locator('button[title="Edit Deployment"]').click();
@@ -467,12 +518,14 @@ async function run() {
     await editDepModal.getByRole('button', { name: 'Save Deployment' }).click();
     await groupCard.getByText('P:2', { exact: true }).waitFor({ state: 'visible' });
 
-    page.once('dialog', (d) => d.accept());
     await groupCard.locator('button[title="Delete Deployment"]').click();
+    const delDepDialog = modalByTitle(page, 'Delete Deployment');
+    await delDepDialog.getByRole('button', { name: 'Delete Deployment', exact: true }).click();
     await groupCard.getByText(/No child deployments attached/i).waitFor({ state: 'visible' });
 
-    page.once('dialog', (d) => d.accept());
     await groupCard.locator('button[title="Delete Model Group"]').click();
+    const delGroupDialog = modalByTitle(page, 'Delete Model Group');
+    await delGroupDialog.getByRole('button', { name: 'Delete Group', exact: true }).click();
     await groupCard.waitFor({ state: 'hidden' });
 
     // Check 5a-ollama: Verify Ollama appears in ModelsView filter and supports keyless CredentialsView modal
@@ -488,7 +541,7 @@ async function run() {
     await page.getByText('gemini-embedding-001', { exact: false }).first().waitFor({ state: 'visible' });
 
     // Check 5a-custom: Custom & Stale Catalogue tab (create custom model + duplicate 409 error inline)
-    await page.getByRole('button', { name: 'Custom & Stale', exact: true }).click();
+    await page.getByRole('tab', { name: 'Custom & Stale', exact: true }).click();
     await page.getByText('Register Custom Private Model').waitFor({ state: 'visible' });
     const customModelName = `ui-e2e-custom-${suffix}`;
     await page.getByLabel('Custom Model Name').fill(customModelName);
@@ -704,6 +757,86 @@ async function run() {
     assert.equal(cfgCheck.hasTimeout, true, '/admin/v1/config must include otel.timeout');
     assert.equal(cfgCheck.hasLogsMinLevel, true, '/admin/v1/config must include otel.logs.min_level');
     assert.equal(cfgCheck.hasLogsSampleRatio, true, '/admin/v1/config must include otel.logs.sample_ratio');
+
+    // Check 5f: Comprehensive A11y (WCAG AA incl. moderate), typography >=12px, light+dark themes,
+    // Config explorer, FinOps range/user breakdown, A2A tab, keyboard focus, reduced motion, and responsive drawer
+    await page.locator('#config-search').fill('OpenTelemetry');
+    await page.getByRole('heading', { name: 'OpenTelemetry (OTLP)' }).waitFor({ state: 'visible' });
+    await page.locator('#config-search').fill('');
+    await page.getByRole('button', { name: 'Collapse All' }).click();
+    await page.getByRole('button', { name: 'Expand All' }).click();
+
+    const viewsToAudit = [
+      { nav: 'Overview', heading: 'Telemetry & Upstream Health' },
+      { nav: 'Playground', heading: 'Chat Playground' },
+      { nav: 'Orgs & Teams', heading: 'Organizations & Teams' },
+      { nav: 'Virtual Keys', heading: 'Virtual API Keys' },
+      { nav: 'Credentials Vault', heading: 'Provider Credentials Vault' },
+      { nav: 'Models & Routing', heading: 'Model Catalogue & Routing Topologies' },
+      { nav: 'FinOps & Spend', heading: 'FinOps & Spend Governance' },
+      { nav: 'Guardrails', heading: 'Guardrails & Security Policy' },
+      { nav: 'Agentic Hub', heading: 'Agentic Ecosystem (MCP & A2A)' },
+      { nav: 'Gateway Config', heading: 'Gateway Configuration' },
+    ];
+
+    for (const themeLabel of ['dark', 'light']) {
+      if (themeLabel === 'light') {
+        await page.getByRole('button', { name: 'Switch to light theme' }).click();
+        await page.waitForFunction(() => document.documentElement.getAttribute('data-theme') === 'light');
+        await page.evaluate(() =>
+          Promise.all(document.getAnimations().map((a) => a.finished.catch(() => {})))
+        );
+      }
+      for (const v of viewsToAudit) {
+        await page.locator('aside button', { hasText: v.nav }).click();
+        await page.getByRole('heading', { name: v.heading }).waitFor({ state: 'visible' });
+        await assertNoSeriousA11y(page, `${v.nav} (${themeLabel})`, { checkLayout: true });
+        if (v.nav === 'FinOps & Spend' && themeLabel === 'dark') {
+          await page.getByRole('button', { name: '24h', exact: true }).click();
+          await page.getByRole('button', { name: 'All time', exact: true }).click();
+          await page.getByText('Spend by User').waitFor({ state: 'visible' });
+        }
+        if (v.nav === 'Agentic Hub' && themeLabel === 'dark') {
+          await page.getByRole('tab', { name: /A2A Mesh Protocol/i }).click();
+          await assertNoSeriousA11y(page, 'Agentic Hub — A2A Agents (dark)', { checkLayout: true });
+        }
+      }
+    }
+    // Restore dark theme
+    await page.getByRole('button', { name: 'Switch to dark theme' }).click();
+    await page.waitForFunction(() => document.documentElement.getAttribute('data-theme') === 'dark');
+    await page.evaluate(() =>
+      Promise.all(document.getAnimations().map((a) => a.finished.catch(() => {})))
+    );
+
+    // Keyboard focus-visible & prefers-reduced-motion check
+    await page.locator('aside button', { hasText: 'Overview' }).click();
+    await page.getByRole('heading', { name: 'Telemetry & Upstream Health' }).waitFor({ state: 'visible' });
+    await page.evaluate(() => {
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    });
+    await page.keyboard.press('Tab');
+    const focusedHasRing = await page.evaluate(() => {
+      const el = document.activeElement;
+      if (!(el instanceof HTMLElement)) return false;
+      const st = window.getComputedStyle(el);
+      return st.outlineStyle !== 'none' || st.boxShadow !== 'none';
+    });
+    assert.equal(focusedHasRing, true, 'keyboard Tab must produce a visible focus indicator');
+
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await assertNoSeriousA11y(page, 'Overview (reduced-motion)', { checkLayout: true });
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+
+    // Responsive floor: 768px tablet & 390px mobile drawer
+    await page.setViewportSize({ width: 768, height: 1024 });
+    await assertNoSeriousA11y(page, 'Overview (768px)', { checkLayout: true });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await assertNoSeriousA11y(page, 'Overview (390px)', { checkLayout: true });
+    await page.getByRole('button', { name: 'Open navigation' }).click();
+    await page.locator('#primary-nav-sidebar').waitFor({ state: 'visible' });
+    await page.keyboard.press('Escape');
+    await page.setViewportSize({ width: 1280, height: 800 });
 
     // Check 6: Sign Out & Session Revocation
     await page.locator('button[title*="Click to sign out"]').click();

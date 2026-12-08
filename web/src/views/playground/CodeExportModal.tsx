@@ -7,6 +7,19 @@ import type { ChatMessage, CodeExportLanguage } from './types';
 
 const escapeShellSingle = (val: string): string => `'${val.replace(/'/g, `'\\''`)}'`;
 
+const toPythonLiteral = (val: unknown): string => {
+  if (val === null || val === undefined) return 'None';
+  if (typeof val === 'boolean') return val ? 'True' : 'False';
+  if (typeof val === 'number' || typeof val === 'string') return JSON.stringify(val);
+  if (Array.isArray(val)) return `[${val.map(toPythonLiteral).join(', ')}]`;
+  if (typeof val === 'object') {
+    return `{${Object.entries(val as Record<string, unknown>)
+      .map(([k, v]) => `${JSON.stringify(k)}: ${toPythonLiteral(v)}`)
+      .join(', ')}}`;
+  }
+  return JSON.stringify(val);
+};
+
 interface CodeExportModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -16,6 +29,7 @@ interface CodeExportModalProps {
   messages: ChatMessage[];
   temperature: number;
   maxTokens: number;
+  topP?: number;
   streamMode: boolean;
   seed?: number;
   extensions?: GoRouteExtensions;
@@ -33,6 +47,7 @@ export const CodeExportModal: React.FC<CodeExportModalProps> = ({
   messages,
   temperature,
   maxTokens,
+  topP = 1.0,
   streamMode,
   seed,
   extensions,
@@ -62,6 +77,7 @@ export const CodeExportModal: React.FC<CodeExportModalProps> = ({
       messages: msgs,
       temperature,
       max_tokens: maxTokens,
+      ...(topP < 1.0 ? { top_p: topP } : {}),
       stream: streamMode,
       ...(seed !== undefined ? { seed } : {}),
       ...(extensions ? { goroute_extensions: extensions } : {}),
@@ -83,50 +99,90 @@ ${extraHdrLines}  -d ${escapeShellSingle(JSON.stringify(reqBody, null, 2))}`;
           Object.keys(cacheHeaders).length > 0
             ? `, extra_headers=${JSON.stringify(cacheHeaders)}`
             : '';
+        const topPArg = topP < 1.0 ? `, top_p=${topP}` : '';
         const seedArg = seed !== undefined ? `, seed=${seed}` : '';
+        const extArg = extensions ? `, extra_body={"goroute_extensions": ${toPythonLiteral(extensions)}}` : '';
         if (!streamMode) {
           return `from openai import OpenAI
 client = OpenAI(api_key=${JSON.stringify(key)}, base_url=${JSON.stringify(baseUrl)})
-resp = client.chat.completions.create(model=${JSON.stringify(activeModel)}, messages=${JSON.stringify(msgs)}, temperature=${temperature}, max_tokens=${maxTokens}, stream=False${seedArg}${hdrArg})
+resp = client.chat.completions.create(model=${JSON.stringify(activeModel)}, messages=${JSON.stringify(msgs)}, temperature=${temperature}, max_tokens=${maxTokens}${topPArg}, stream=False${seedArg}${hdrArg}${extArg})
 print(resp.choices[0].message.content)`;
         }
         return `from openai import OpenAI
 client = OpenAI(api_key=${JSON.stringify(key)}, base_url=${JSON.stringify(baseUrl)})
-for c in client.chat.completions.create(model=${JSON.stringify(activeModel)}, messages=${JSON.stringify(msgs)}, temperature=${temperature}, max_tokens=${maxTokens}, stream=True${seedArg}${hdrArg}):
+for c in client.chat.completions.create(model=${JSON.stringify(activeModel)}, messages=${JSON.stringify(msgs)}, temperature=${temperature}, max_tokens=${maxTokens}${topPArg}, stream=True${seedArg}${hdrArg}${extArg}):
     print(c.choices[0].delta.content or "", end="", flush=True)`;
       }
 
       case 'ts': {
-        const seedProp = seed !== undefined ? `, seed: ${seed}` : '';
-        const optsArg =
-          Object.keys(cacheHeaders).length > 0
-            ? `, { headers: ${JSON.stringify(cacheHeaders)} }`
-            : '';
+        const allHeaders: Record<string, string> = {
+          Authorization: `Bearer ${key}`,
+          'Content-Type': 'application/json',
+          ...cacheHeaders,
+        };
+        const headersJson = JSON.stringify(allHeaders, null, 2);
+        const bodyJson = JSON.stringify(reqBody, null, 2);
         if (!streamMode) {
-          return `import OpenAI from 'openai';
-const client = new OpenAI({ apiKey: ${JSON.stringify(key)}, baseURL: ${JSON.stringify(baseUrl)} });
-const resp = await client.chat.completions.create({ model: ${JSON.stringify(activeModel)}, messages: ${JSON.stringify(msgs)}, temperature: ${temperature}, max_tokens: ${maxTokens}, stream: false${seedProp} }${optsArg});
-console.log(resp.choices[0]?.message?.content || '');`;
+          return `const res = await fetch(${JSON.stringify(endpoint)}, {
+  method: 'POST',
+  headers: ${headersJson},
+  body: JSON.stringify(${bodyJson}),
+});
+if (!res.ok) throw new Error(\`HTTP \${res.status}: \${await res.text()}\`);
+const data = await res.json();
+console.log(data.choices[0]?.message?.content ?? '');`;
         }
-        return `import OpenAI from 'openai';
-const client = new OpenAI({ apiKey: ${JSON.stringify(key)}, baseURL: ${JSON.stringify(baseUrl)} });
-const stream = await client.chat.completions.create({ model: ${JSON.stringify(activeModel)}, messages: ${JSON.stringify(msgs)}, temperature: ${temperature}, max_tokens: ${maxTokens}, stream: true${seedProp} }${optsArg});
-for await (const c of stream) process.stdout.write(c.choices[0]?.delta?.content || '');`;
+        return `const res = await fetch(${JSON.stringify(endpoint)}, {
+  method: 'POST',
+  headers: ${headersJson},
+  body: JSON.stringify(${bodyJson}),
+});
+if (!res.ok || !res.body) throw new Error(\`HTTP \${res.status}: \${await res.text()}\`);
+const reader = res.body.getReader();
+const decoder = new TextDecoder();
+while (true) {
+  const { done, value } = await reader.read();
+  if (done) break;
+  process.stdout.write(decoder.decode(value, { stream: true }));
+}`;
       }
 
       case 'go': {
         const goHdrs = Object.entries(cacheHeaders)
-          .map(([k, v]) => `  req.Header.Set(${JSON.stringify(k)}, ${JSON.stringify(v)})\n`)
+          .map(([k, v]) => `\treq.Header.Set(${JSON.stringify(k)}, ${JSON.stringify(v)})\n`)
           .join('');
+        const bodyLiteral = JSON.stringify(JSON.stringify(reqBody));
         return `package main
-import ("bytes"; "encoding/json"; "io"; "net/http"; "os")
+
+import (
+\t"bytes"
+\t"fmt"
+\t"io"
+\t"net/http"
+\t"os"
+\t"time"
+)
+
 func main() {
-  body, _ := json.Marshal(map[string]any{"model": ${JSON.stringify(activeModel)}, "messages": ${JSON.stringify(msgs)}, "temperature": ${temperature}, "stream": ${streamMode}${seed !== undefined ? `, "seed": ${seed}` : ''}})
-  req, _ := http.NewRequest("POST", ${JSON.stringify(endpoint)}, bytes.NewBuffer(body))
-  req.Header.Set("Authorization", "Bearer "+${JSON.stringify(key)})
-  req.Header.Set("Content-Type", "application/json")
-${goHdrs}  resp, err := http.DefaultClient.Do(req); if err != nil { panic(err) }
-  defer resp.Body.Close(); io.Copy(os.Stdout, resp.Body)
+\tpayload := []byte(${bodyLiteral})
+\treq, err := http.NewRequest("POST", ${JSON.stringify(endpoint)}, bytes.NewReader(payload))
+\tif err != nil {
+\t\tpanic(err)
+\t}
+\treq.Header.Set("Authorization", "Bearer "+${JSON.stringify(key)})
+\treq.Header.Set("Content-Type", "application/json")
+${goHdrs}\tclient := &http.Client{Timeout: 60 * time.Second}
+\tresp, err := client.Do(req)
+\tif err != nil {
+\t\tpanic(err)
+\t}
+\tdefer resp.Body.Close()
+\tif resp.StatusCode >= 400 {
+\t\tbody, _ := io.ReadAll(resp.Body)
+\t\tfmt.Fprintf(os.Stderr, "HTTP %d: %s\\n", resp.StatusCode, string(body))
+\t\tos.Exit(1)
+\t}
+\t_, _ = io.Copy(os.Stdout, resp.Body)
 }`;
       }
     }

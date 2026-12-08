@@ -15,7 +15,7 @@ const HOOK_OPTIONS: GuardrailHook[] = ['pre_call', 'post_call', 'logging_only'];
 export interface WebhookFormState {
   id?: string;
   name: string;
-  provider: 'generic_http' | 'openai_moderation';
+  provider: string;
   event_hooks: GuardrailHook[];
   enabled: boolean;
   timeout_ms: number;
@@ -79,6 +79,7 @@ export const GuardrailDefinitionModal: React.FC<GuardrailDefinitionModalProps> =
       title={editingDef ? `Edit Guardrail: ${editingDef.name}` : 'Create External Guardrail'}
       description="All outbound webhook calls enforce GoRoute's SSRF network security policy and encrypt auth secrets via Vault."
       size="lg"
+      closeOnBackdrop={false}
     >
       <form
         onSubmit={(e) => {
@@ -114,48 +115,62 @@ export const GuardrailDefinitionModal: React.FC<GuardrailDefinitionModalProps> =
           </Field>
 
           <Field label="Provider">
-            <select
-              id="guardrail-def-provider"
-              name="provider"
-              aria-label="Guardrail Provider"
-              value={form.provider}
-              onChange={(e) =>
-                onChange({
-                  ...form,
-                  provider: e.target.value as 'generic_http' | 'openai_moderation',
-                })
-              }
-              className={INPUT_CLS}
-            >
-              <option value="generic_http">generic_http (Standard Webhook)</option>
-              <option value="openai_moderation">openai_moderation (Text &amp; Image)</option>
-            </select>
+            {form.provider !== 'generic_http' && form.provider !== 'openai_moderation' ? (
+              <input
+                id="guardrail-def-provider"
+                name="provider"
+                aria-label="Guardrail Provider"
+                type="text"
+                value={form.provider}
+                readOnly
+                className={MONO_INPUT_CLS}
+              />
+            ) : (
+              <select
+                id="guardrail-def-provider"
+                name="provider"
+                aria-label="Guardrail Provider"
+                value={form.provider}
+                onChange={(e) =>
+                  onChange({
+                    ...form,
+                    provider: e.target.value,
+                  })
+                }
+                className={INPUT_CLS}
+              >
+                <option value="generic_http">generic_http (Standard Webhook)</option>
+                <option value="openai_moderation">openai_moderation (Text &amp; Image)</option>
+              </select>
+            )}
           </Field>
         </div>
 
-        <Field
-          label={
-            form.provider === 'generic_http'
-              ? 'Webhook Endpoint URL (HTTPS)'
-              : 'Moderation Base URL (optional, defaults to OpenAI)'
-          }
-        >
-          <input
-            id="guardrail-def-url"
-            name="url"
-            aria-label="Endpoint URL"
-            type="url"
-            value={form.url}
-            onChange={(e) => onChange({ ...form, url: e.target.value })}
-            placeholder={
+        {(form.provider === 'generic_http' || form.provider === 'openai_moderation') && (
+          <Field
+            label={
               form.provider === 'generic_http'
-                ? 'https://guardrails.internal.corp/v1/evaluate'
-                : 'https://api.openai.com/v1'
+                ? 'Webhook Endpoint URL (HTTPS)'
+                : 'Moderation Base URL (optional, defaults to OpenAI)'
             }
-            className={MONO_INPUT_CLS}
-            required={form.provider === 'generic_http'}
-          />
-        </Field>
+          >
+            <input
+              id="guardrail-def-url"
+              name="url"
+              aria-label="Endpoint URL"
+              type="url"
+              value={form.url}
+              onChange={(e) => onChange({ ...form, url: e.target.value })}
+              placeholder={
+                form.provider === 'generic_http'
+                  ? 'https://guardrails.internal.corp/v1/evaluate'
+                  : 'https://api.openai.com/v1'
+              }
+              className={MONO_INPUT_CLS}
+              required={form.provider === 'generic_http'}
+            />
+          </Field>
+        )}
 
         {form.provider === 'openai_moderation' && (
           <Field label="Moderation Model">

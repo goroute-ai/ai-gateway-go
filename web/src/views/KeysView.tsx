@@ -1,13 +1,17 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { adminApi } from '../api/admin';
 import { useAuth } from '../context/AuthContext';
 import { usePermissions } from '../hooks/usePermissions';
+import { useUrlParam } from '../hooks/useUrlState';
 import { Modal, FormModal, Field, INPUT_CLS, MONO_INPUT_CLS, BTN_PRIMARY, THEAD_CLS } from '../components/common/Modal';
+import { ConfirmDialog } from '../components/common/ConfirmDialog';
 import { CodeBlock } from '../components/common/CodeBlock';
 import { TempBudgetModal } from '../components/common/TempBudgetModal';
 import { Badge } from '../components/common/Badge';
 import { ErrorAlert } from '../components/common/ErrorAlert';
+import { CopyChip } from '../ui/CopyChip';
+import { ProgressMeter } from '../ui/ProgressMeter';
 import {
   Allowlist3StateField,
   INHERIT_ALLOW,
@@ -20,8 +24,9 @@ import {
   formatUSD,
   microsToUsdInput,
   parseBudgetFallbacks,
-  usdToMicros,
 } from '../utils/budget';
+import { parseOptionalUsdToMicros } from '../utils/money';
+import { fromLocalDatetimeInput, toLocalDatetimeInput } from '../utils/datetime';
 import type { VirtualKey, Role, BudgetResetPeriod, KeyType } from '../types';
 import { Key, Plus, Pencil, RotateCw, AlertTriangle, Zap } from 'lucide-react';
 
@@ -44,6 +49,35 @@ const fmtDuration = (sec?: number) => {
   return `${sec}s`;
 };
 
+const KEY_STATUS_FILTERS = ['', 'active', 'revoked', 'expired'] as const;
+
+type QuickstartLang = 'curl' | 'python' | 'ts' | 'anthropic' | 'env';
+
+const QUICKSTART_TABS: ReadonlyArray<readonly [QuickstartLang, string]> = [
+  ['curl', 'curl'],
+  ['python', 'Python'],
+  ['ts', 'TypeScript'],
+  ['anthropic', 'Anthropic'],
+  ['env', '.env'],
+];
+
+function buildKeyQuickstart(lang: QuickstartLang, origin: string, key: string): string {
+  const base = origin.replace(/\/$/, '');
+  if (lang === 'curl') {
+    return `curl ${base}/v1/chat/completions \\\n  -H "Authorization: Bearer ${key}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"Hello"}]}'`;
+  }
+  if (lang === 'python') {
+    return `from openai import OpenAI\nclient = OpenAI(base_url="${base}/v1", api_key="${key}")\nresp = client.chat.completions.create(\n    model="gpt-4o-mini",\n    messages=[{"role": "user", "content": "Hello"}],\n)`;
+  }
+  if (lang === 'ts') {
+    return `const res = await fetch("${base}/v1/chat/completions", {\n  method: "POST",\n  headers: { Authorization: "Bearer ${key}", "Content-Type": "application/json" },\n  body: JSON.stringify({ model: "gpt-4o-mini", messages: [{ role: "user", content: "Hello" }] }),\n});`;
+  }
+  if (lang === 'anthropic') {
+    return `curl ${base}/v1/messages \\\n  -H "x-api-key: ${key}" \\\n  -H "anthropic-version: 2023-06-01" \\\n  -H "Content-Type: application/json" \\\n  -d '{"model":"claude-sonnet-4-5","max_tokens":256,"messages":[{"role":"user","content":"Hello"}]}'`;
+  }
+  return `OPENAI_BASE_URL=${base}/v1\nOPENAI_API_KEY=${key}\nANTHROPIC_BASE_URL=${base}\nANTHROPIC_API_KEY=${key}`;
+}
+
 export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onNavigateToPlayground }) => {
   const { adminKey, isUnlocked, sessionVersion, activeOrgId, operator, setCapturedVirtualKey } = useAuth();
   const { isPlatformAdmin, canWriteOrg, canWriteTeam } = usePermissions();
@@ -63,9 +97,27 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
   const [gracePeriodSec, setGracePeriodSec] = useState('3600');
   const [localGraceByKeyId, setLocalGraceByKeyId] = useState<Record<string, string>>({});
   const [boostTarget, setBoostTarget] = useState<VirtualKey | null>(null);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState('');
+  const [searchQuery, setSearchQuery] = useUrlParam('q', '');
+  const [debouncedSearch, setDebouncedSearch] = useState(searchQuery);
+  const [statusFilter, setStatusFilter] = useUrlParam('status', '', KEY_STATUS_FILTERS);
+  const [snippetLang, setSnippetLang] = useState<QuickstartLang>('curl');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+
+  useEffect(() => {
+    const id = window.setTimeout(() => setDebouncedSearch(searchQuery), 250);
+    return () => window.clearTimeout(id);
+  }, [searchQuery]);
+  const [pendingConfirm, setPendingConfirm] = useState<{
+    title: string;
+    description: string;
+    confirmLabel: string;
+    variant: 'danger' | 'warning';
+    run: () => Promise<unknown>;
+  } | null>(null);
+
+  useEffect(() => {
+    setSelectedIds([]);
+  }, [activeOrgId, statusFilter, searchQuery]);
 
   const INIT_KF = {
     name: '', teamId: '', projectId: '', userId: '', role: 'developer' as Role, keyType: 'default' as KeyType,
@@ -84,11 +136,11 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
   );
 
   const { data: keysData, isLoading, isError, error, refetch } = useQuery({
-    queryKey: ['admin', 'keys', sessionVersion, activeOrgId, statusFilter, searchQuery],
+    queryKey: ['admin', 'keys', sessionVersion, activeOrgId, statusFilter, debouncedSearch],
     queryFn: () => adminApi.listKeys(adminKey, {
       org_id: activeOrgId,
       ...(statusFilter ? { status: statusFilter } : {}),
-      ...(searchQuery.trim() ? { search: searchQuery.trim() } : {}),
+      ...(debouncedSearch.trim() ? { search: debouncedSearch.trim() } : {}),
     }),
     enabled: isUnlocked,
   });
@@ -191,8 +243,8 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
       name: k.name, teamId: k.team_id || '', projectId: k.project_id || '', userId: k.user_id || '',
       role: k.role || 'developer', keyType: k.key_type || 'default',
       rotationIntervalSec: k.rotation_interval_sec ? String(k.rotation_interval_sec) : '0',
-      keyRotationAt: k.key_rotation_at ? k.key_rotation_at.slice(0, 16) : '',
-      expiresAt: k.expires_at ? k.expires_at.slice(0, 16) : '',
+      keyRotationAt: toLocalDatetimeInput(k.key_rotation_at),
+      expiresAt: toLocalDatetimeInput(k.expires_at),
       maxBudgetUSD: microsToUsdInput(k.max_budget_micros),
       softBudgetUSD: microsToUsdInput(k.soft_budget_micros),
       throttleOnBudget: !!k.throttle_on_budget_exceeded,
@@ -228,7 +280,17 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
     catch (err: any) { setFormError(err?.message || 'Invalid fallbacks'); return; }
 
     const isEdit = !!editingKeyId;
-    const sessM = usdToMicros(kf.sessionBudgetUSD);
+    let sessM: number | undefined;
+    let maxM: number | undefined;
+    let softM: number | undefined;
+    try {
+      sessM = parseOptionalUsdToMicros(kf.sessionBudgetUSD);
+      maxM = parseOptionalUsdToMicros(kf.maxBudgetUSD);
+      softM = parseOptionalUsdToMicros(kf.softBudgetUSD);
+    } catch (err: unknown) {
+      setFormError(err instanceof Error ? err.message : 'Invalid USD budget value');
+      return;
+    }
     const payload: Partial<VirtualKey> = {
       org_id: activeOrgId, name: kf.name.trim(), team_id: kf.teamId.trim(), project_id: kf.projectId.trim(), user_id: kf.userId.trim(),
       role: kf.role, key_type: kf.keyType, rotation_interval_sec: Math.max(0, parseInt(kf.rotationIntervalSec, 10) || 0),
@@ -246,11 +308,11 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
       allowed_models: kf.allowedModels.trim() ? parseCSVList(kf.allowedModels) : [],
       allowed_deployments: kf.allowedDeployments.trim() ? parseCSVList(kf.allowedDeployments) : [],
     };
-    if (kf.keyRotationAt) { const d = new Date(kf.keyRotationAt); if (!isNaN(d.getTime())) payload.key_rotation_at = d.toISOString(); }
-    if (kf.expiresAt) { const d = new Date(kf.expiresAt); if (!isNaN(d.getTime())) payload.expires_at = d.toISOString(); }
-    const maxM = usdToMicros(kf.maxBudgetUSD);
+    const keyRotationIso = fromLocalDatetimeInput(kf.keyRotationAt);
+    if (keyRotationIso) payload.key_rotation_at = keyRotationIso;
+    const expiresIso = fromLocalDatetimeInput(kf.expiresAt);
+    if (expiresIso) payload.expires_at = expiresIso;
     if (maxM !== undefined) payload.max_budget_micros = maxM; else if (isEdit) payload.max_budget_micros = 0;
-    const softM = usdToMicros(kf.softBudgetUSD);
     if (softM !== undefined) payload.soft_budget_micros = softM; else if (isEdit) payload.soft_budget_micros = 0;
     if (Object.keys(fb).length > 0 || isEdit) payload.budget_fallbacks = fb;
     if (kf.allowedEndpoints.trim() || isEdit) payload.allowed_endpoints = kf.allowedEndpoints.trim() ? parseCSVList(kf.allowedEndpoints) : [];
@@ -269,11 +331,11 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
           <h1 className="text-xl font-bold text-brand-title tracking-tight">Virtual API Keys</h1>
           <p className="text-xs text-brand-muted mt-1">Keys, budgets &amp; limits</p>
         </div>
-        <div className="flex items-center gap-2">
-          <button onClick={() => refetch()} className="px-3 py-1.5 rounded-lg border border-border-subtle bg-surface-elevated text-xs text-brand-body">Refresh</button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button type="button" onClick={() => refetch()} className="px-3 py-1.5 rounded-lg border border-border-subtle bg-surface-elevated text-xs text-brand-body whitespace-nowrap shrink-0">Refresh</button>
           {canWriteTeam && (
-            <button onClick={() => { issueMutation.reset(); setEditingKeyId(null); resetForm(); setShowIssueModal(true); }} className={`${BTN_PRIMARY} flex items-center gap-1.5`}>
-              <Plus className="w-3.5 h-3.5" /><span>Issue Key</span>
+            <button type="button" onClick={() => { issueMutation.reset(); setEditingKeyId(null); resetForm(); setShowIssueModal(true); }} className={`${BTN_PRIMARY} flex items-center gap-1.5`}>
+              <Plus className="w-3.5 h-3.5" aria-hidden="true" /><span>Issue Key</span>
             </button>
           )}
         </div>
@@ -285,7 +347,7 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
         <div className="flex items-center gap-2">
           <input id="keys-search" name="keysSearch" aria-label="Search virtual keys" value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} placeholder="Search..." className={`${INPUT_CLS} w-40`} />
-          <select id="keys-status-filter" name="keysStatusFilter" aria-label="Filter virtual keys by status" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} className={`${INPUT_CLS} w-40`}>
+          <select id="keys-status-filter" name="keysStatusFilter" aria-label="Filter virtual keys by status" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value as (typeof KEY_STATUS_FILTERS)[number])} className={`${INPUT_CLS} w-40`}>
             {[['', 'All'], ['active', 'Active'], ['revoked', 'Blocked'], ['expired', 'Expired']].map(([v, l]) => <option key={v} value={v}>{l}</option>)}
           </select>
         </div>
@@ -296,7 +358,29 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
               ['Block', false, 'text-status-danger'],
               ...(canWriteOrg ? ([['Unblock', true, 'text-status-success']] as const) : []),
             ] as const).map(([lbl, act, cls]) => (
-              <button key={lbl} onClick={() => actionMut.mutate(() => adminApi.bulkUpdateKeys(adminKey, { org_id: activeOrgId, key_ids: selectedIds, is_active: act }))} disabled={actionMut.isPending} className={`px-2 py-1 rounded border border-border-subtle ${cls}`}>{lbl}</button>
+              <button
+                key={lbl}
+                type="button"
+                onClick={() => {
+                  if (!act) {
+                    const count = selectedIds.length;
+                    const idsToBlock = [...selectedIds];
+                    setPendingConfirm({
+                      title: 'Block Selected Keys',
+                      description: `Block ${count} selected virtual ${count === 1 ? 'key' : 'keys'}? Active requests using these keys will be rejected immediately.`,
+                      confirmLabel: `Block ${count} ${count === 1 ? 'Key' : 'Keys'}`,
+                      variant: 'danger',
+                      run: () => adminApi.bulkUpdateKeys(adminKey, { org_id: activeOrgId, key_ids: idsToBlock, is_active: false }),
+                    });
+                  } else {
+                    actionMut.mutate(() => adminApi.bulkUpdateKeys(adminKey, { org_id: activeOrgId, key_ids: selectedIds, is_active: true }));
+                  }
+                }}
+                disabled={actionMut.isPending}
+                className={`px-2 py-1 rounded border border-border-subtle ${cls}`}
+              >
+                {lbl}
+              </button>
             ))}
             <button onClick={() => setSelectedIds([])} className="text-brand-muted">Clear</button>
           </div>
@@ -304,11 +388,11 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
       </div>
 
       <div className="rounded-xl border border-border-subtle bg-surface-base/90 overflow-x-auto">
-        <table className="w-full text-left text-xs">
+        <table className="w-full text-left text-meta">
           <thead className={THEAD_CLS}>
             <tr>
               {canWriteTeam && (
-                <th className="px-3 py-3 w-8">
+                <th scope="col" className="px-3 py-3 w-8">
                   <input
                     id="keys-select-all"
                     name="selectAllKeys"
@@ -320,9 +404,9 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
                 </th>
               )}
               {['Key', 'Prefix', 'Budget', 'Limits', 'Models', 'Status'].map((h) => (
-                <th key={h} className={td}>{h}</th>
+                <th key={h} scope="col" className={td}>{h}</th>
               ))}
-              {canWriteTeam && <th className={`${td} text-right`}>Actions</th>}
+              {canWriteTeam && <th scope="col" className={`${td} text-right`}>Actions</th>}
             </tr>
           </thead>
           <tbody className="divide-y divide-border-subtle/40">
@@ -350,45 +434,54 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
                   )}
                   <td className={`${td} font-medium text-brand-title`}>
                     <div className="flex items-center gap-2 flex-wrap">
-                      <Key className="w-3.5 h-3.5 text-accent-primary shrink-0" />
+                      <Key className="w-3.5 h-3.5 text-accent-primary shrink-0" aria-hidden="true" />
                       <span>{k.name}</span>
                       <Badge variant="info" size="sm">{k.key_type || 'default'}</Badge>
                     </div>
-                    {(k.team_id || k.user_id || k.expires_at) && (
-                      <div className="text-[10px] font-mono text-brand-muted mt-0.5 space-x-2">
-                        {k.team_id && <span>team:{k.team_id}</span>}
-                        {k.user_id && <span>user:{k.user_id}</span>}
-                        {k.expires_at && <span>exp:{new Date(k.expires_at).toLocaleDateString()}</span>}
-                      </div>
-                    )}
+                    <div className="flex items-center gap-2 flex-wrap mt-1 text-xs font-mono text-brand-muted">
+                      <CopyChip value={k.id} label={`Key ID ${k.name}`} truncateAt={14} />
+                      {k.team_id && <span>team:{(teamsData?.data || []).find((t) => t.id === k.team_id)?.name || k.team_id}</span>}
+                      {k.user_id && <span>user:{(usersData?.data || []).find((u) => u.id === k.user_id)?.email || k.user_id}</span>}
+                      {k.expires_at && <span>exp:{new Date(k.expires_at).toLocaleDateString()}</span>}
+                    </div>
                   </td>
                   <td className={`${td} font-mono text-brand-body`}>
                     <span className="bg-surface-code px-2 py-0.5 rounded border border-border-subtle">{k.key_prefix}••••</span>
                     {(k.rotation_interval_sec || k.key_rotation_at) && (
-                      <div className="text-[10px] text-brand-muted mt-1">
+                      <div className="text-xs text-brand-muted mt-1">
                         {k.rotation_interval_sec ? `Every ${fmtDuration(k.rotation_interval_sec)}` : 'Scheduled'}{k.key_rotation_at ? ` · ${new Date(k.key_rotation_at).toLocaleDateString()}` : ''}
                       </div>
                     )}
                   </td>
-                  <td className={`${td} font-mono`}>
+                  <td className={`${td} font-mono tabular-nums space-y-1`}>
                     <div className="text-brand-title font-semibold">{formatUSD(k.spent_micros, 4)}</div>
-                    <div className="text-[10px] text-brand-muted">{k.max_budget_micros ? `Cap: ${formatUSD(k.max_budget_micros)}` : 'Unlimited'}</div>
-                    {hasBoost && <div className="text-[10px] text-accent-primary">+{formatUSD(k.temp_budget_increase_micros)} until {new Date(k.temp_budget_expires_at!).toLocaleTimeString()}</div>}
+                    <div className="text-xs text-brand-muted">{k.max_budget_micros ? `Cap: ${formatUSD(k.max_budget_micros)}` : 'Unlimited'}</div>
+                    {k.max_budget_micros ? (
+                      <ProgressMeter
+                        spentMicros={k.spent_micros ?? 0}
+                        capMicros={k.max_budget_micros}
+                        softCapMicros={k.soft_budget_micros}
+                        tempBoostMicros={hasBoost ? k.temp_budget_increase_micros : 0}
+                        label={`Budget for ${k.name}`}
+                        className="max-w-[120px]"
+                      />
+                    ) : null}
+                    {hasBoost && <div className="text-xs text-accent-primary">+{formatUSD(k.temp_budget_increase_micros)} until {new Date(k.temp_budget_expires_at!).toLocaleTimeString()}</div>}
                     {softHit && <div className="mt-1"><Badge variant="warning" size="sm">Soft Cap</Badge></div>}
                     {(k.throttle_on_budget_exceeded || (k.budget_fallbacks && Object.keys(k.budget_fallbacks).length > 0)) && (
-                      <div className="text-[10px] text-brand-muted">{k.throttle_on_budget_exceeded ? 'Throttle ' : ''}{k.budget_fallbacks && Object.keys(k.budget_fallbacks).length > 0 ? `FB(${Object.keys(k.budget_fallbacks).length})` : ''}</div>
+                      <div className="text-xs text-brand-muted">{k.throttle_on_budget_exceeded ? 'Throttle ' : ''}{k.budget_fallbacks && Object.keys(k.budget_fallbacks).length > 0 ? `FB(${Object.keys(k.budget_fallbacks).length})` : ''}</div>
                     )}
                   </td>
-                  <td className={`${td} font-mono text-[11px] text-brand-muted`}>
+                  <td className={`${td} font-mono text-xs text-brand-muted`}>
                     <div>RPM:{k.rpm_limit ?? '∞'} TPM:{k.tpm_limit ? k.tpm_limit.toLocaleString() : '∞'}</div>
                   </td>
                   <td className={td}>
-                    {k.allowed_models?.length ? <div className="flex flex-wrap gap-1 max-w-xs">{k.allowed_models.map((m) => <Badge key={m} size="sm">{m}</Badge>)}</div> : <span className="text-brand-muted font-mono text-[11px]">All</span>}
+                    {k.allowed_models?.length ? <div className="flex flex-wrap gap-1 max-w-xs">{k.allowed_models.map((m) => <Badge key={m} size="sm">{m}</Badge>)}</div> : <span className="text-brand-muted font-mono text-xs">All</span>}
                   </td>
                   <td className={`${td} space-y-1`}>
                     <Badge variant={isRevoked ? 'danger' : 'success'} size="sm">{isRevoked ? 'Revoked' : 'Active'}</Badge>
                     {!isRevoked && graceIso && (
-                      <div className="text-[10px] font-mono">
+                      <div className="text-xs font-mono">
                         <Badge variant="warning" size="sm">Grace</Badge>
                         <div className="text-brand-muted mt-0.5">{new Date(graceIso).toLocaleTimeString()}</div>
                       </div>
@@ -399,16 +492,51 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
                       <div className="inline-flex items-center gap-1">
                         {!isRevoked ? (
                           <>
-                            <button onClick={() => openEditModal(k)} className="text-brand-muted p-1" title="Edit"><Pencil className="w-3.5 h-3.5" /></button>
+                            <button type="button" onClick={() => openEditModal(k)} className="text-brand-muted p-1" aria-label={`Edit key ${k.name}`} title="Edit"><Pencil className="w-3.5 h-3.5" aria-hidden="true" /></button>
                             {canWriteOrg && (
-                              <button onClick={() => setBoostTarget(k)} className="text-brand-muted p-1" title="Temp budget"><Zap className="w-3.5 h-3.5" /></button>
+                              <button type="button" onClick={() => setBoostTarget(k)} className="text-brand-muted p-1" aria-label={`Temporary budget boost for ${k.name}`} title="Temp budget"><Zap className="w-3.5 h-3.5" aria-hidden="true" /></button>
                             )}
-                            <button onClick={() => { actionMut.reset(); setRotateTarget(k); setGracePeriodSec('3600'); }} className="text-brand-muted p-1" title="Rotate"><RotateCw className="w-3.5 h-3.5" /></button>
-                            <button onClick={() => { if (confirm(`Reset spend for "${k.name}"?`)) actionMut.mutate(() => adminApi.resetKeySpend(adminKey, k.id)); }} className="text-brand-muted px-1 font-mono text-[10px]" title="Reset spend">$0</button>
-                            <button onClick={() => { if (confirm(`Block "${k.name}"?`)) actionMut.mutate(async () => { const r = await adminApi.blockKey(adminKey, k.id, 'revoked'); setLocalGraceByKeyId((p) => { const n = { ...p }; delete n[k.id]; return n; }); return r; }); }} disabled={actionMut.isPending} className="text-status-danger px-1 text-[10px]" title="Block">Block</button>
+                            <button type="button" onClick={() => { actionMut.reset(); setRotateTarget(k); setGracePeriodSec('3600'); }} className="text-brand-muted p-1" aria-label={`Rotate key ${k.name}`} title="Rotate"><RotateCw className="w-3.5 h-3.5" aria-hidden="true" /></button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPendingConfirm({
+                                  title: 'Reset Key Spend',
+                                  description: `Reset tracked spend to $0.00 for "${k.name}"?`,
+                                  confirmLabel: 'Reset Spend',
+                                  variant: 'warning',
+                                  run: () => adminApi.resetKeySpend(adminKey, k.id),
+                                })
+                              }
+                              className="text-brand-muted px-1 font-mono text-xs"
+                              title="Reset spend"
+                            >
+                              $0
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPendingConfirm({
+                                  title: 'Block Virtual Key',
+                                  description: `Block "${k.name}"? Requests authenticated with this key will fail immediately.`,
+                                  confirmLabel: 'Block Key',
+                                  variant: 'danger',
+                                  run: async () => {
+                                    const r = await adminApi.blockKey(adminKey, k.id, 'revoked');
+                                    setLocalGraceByKeyId((p) => { const n = { ...p }; delete n[k.id]; return n; });
+                                    return r;
+                                  },
+                                })
+                              }
+                              disabled={actionMut.isPending}
+                              className="text-status-danger px-1 text-xs"
+                              title="Block"
+                            >
+                              Block
+                            </button>
                           </>
                         ) : canWriteOrg ? (
-                          <button onClick={() => actionMut.mutate(() => adminApi.unblockKey(adminKey, k.id))} disabled={actionMut.isPending} className="text-status-success px-1 text-[10px]">Unblock</button>
+                          <button type="button" onClick={() => actionMut.mutate(() => adminApi.unblockKey(adminKey, k.id))} disabled={actionMut.isPending} className="text-status-success px-1 text-xs">Unblock</button>
                         ) : null}
                       </div>
                     </td>
@@ -428,8 +556,10 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
         title={editingKeyId ? 'Edit Key' : 'Issue Key'}
         maxWidth="lg"
         onSubmit={handleIssueSubmit}
-        pending={issueMutation.isPending || !kf.name.trim()}
+        pending={issueMutation.isPending}
+        disabled={!kf.name.trim()}
         submitLabel={editingKeyId ? 'Save' : 'Issue'}
+        busyLabel={editingKeyId ? 'Saving...' : 'Issuing...'}
       >
         {formError && <ErrorAlert error={formError} title="Validation Error" />}
         {issueMutation.isError && <ErrorAlert error={issueMutation.error} title={editingKeyId ? 'Update failed' : 'Issue failed'} />}
@@ -439,7 +569,27 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
           <Field label="Team">
-            <select id="key-form-teamId" name="teamId" aria-label="Team" value={kf.teamId} onChange={(e) => setK('teamId', e.target.value)} className={INPUT_CLS}>
+            <select
+              id="key-form-teamId"
+              name="teamId"
+              aria-label="Team"
+              value={kf.teamId}
+              onChange={(e) => {
+                const nextTeamId = e.target.value;
+                setKf((p) => ({
+                  ...p,
+                  teamId: nextTeamId,
+                  projectId:
+                    p.projectId &&
+                    (projectsData?.data || []).some(
+                      (proj) => proj.id === p.projectId && (!nextTeamId || proj.team_id === nextTeamId)
+                    )
+                      ? p.projectId
+                      : '',
+                }));
+              }}
+              className={INPUT_CLS}
+            >
               {canWriteOrg && <option value="">Org-wide</option>}
               {(teamsData?.data || []).map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
             </select>
@@ -448,55 +598,73 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
           <Field label="User"><select id="key-form-userId" name="userId" aria-label="User" value={kf.userId} onChange={(e) => setK('userId', e.target.value)} className={INPUT_CLS}><option value="">Unassigned</option>{(usersData?.data || []).map((u) => <option key={u.id} value={u.id}>{u.email}</option>)}</select></Field>
           {inp('Expires At', 'expiresAt', 'datetime-local')}
         </div>
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <Field label="Role"><select id="key-form-role" name="role" aria-label="Role" value={kf.role} onChange={(e) => setK('role', e.target.value as Role)} className={INPUT_CLS}>{roleOptions.map((r) => <option key={r} value={r}>{r}</option>)}</select></Field>
-          <Field label="Rotation (sec)">
-            <div className="flex gap-1.5">
-              <input id="key-form-rotationIntervalSec" name="rotationIntervalSec" aria-label="Rotation interval in seconds" type="number" min="0" value={kf.rotationIntervalSec} onChange={(e) => setK('rotationIntervalSec', e.target.value)} className={MONO_INPUT_CLS} />
-              <select id="key-form-rotationPreset" name="rotationPreset" aria-label="Rotation interval preset" value="" onChange={(e) => { if (e.target.value) setK('rotationIntervalSec', e.target.value); }} className={`${INPUT_CLS} w-20 shrink-0`}>
-                <option value="">Set</option><option value="0">Off</option><option value="86400">1d</option><option value="604800">7d</option><option value="2592000">30d</option>
-              </select>
+        <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+          <div className="sm:col-span-3">
+            <Field label="Role"><select id="key-form-role" name="role" aria-label="Role" value={kf.role} onChange={(e) => setK('role', e.target.value as Role)} className={INPUT_CLS}>{roleOptions.map((r) => <option key={r} value={r}>{r}</option>)}</select></Field>
+          </div>
+          <div className="sm:col-span-5">
+            <Field label="Rotation (sec)">
+              <div className="flex gap-1.5">
+                <input id="key-form-rotationIntervalSec" name="rotationIntervalSec" aria-label="Rotation interval in seconds" type="number" min="0" value={kf.rotationIntervalSec} onChange={(e) => setK('rotationIntervalSec', e.target.value)} className={`${MONO_INPUT_CLS} flex-1 min-w-0`} />
+                <select id="key-form-rotationPreset" name="rotationPreset" aria-label="Rotation interval preset" value="" onChange={(e) => { if (e.target.value) setK('rotationIntervalSec', e.target.value); }} className="bg-surface-input border border-border-strong rounded-lg px-2 py-2 text-xs text-brand-body focus:border-accent-primary w-20 shrink-0">
+                  <option value="">Set</option><option value="0">Off</option><option value="86400">1d</option><option value="604800">7d</option><option value="2592000">30d</option>
+                </select>
+              </div>
+            </Field>
+          </div>
+          <div className="sm:col-span-4">
+            {inp('Next Rotation', 'keyRotationAt', 'datetime-local')}
+          </div>
+        </div>
+        <div className="space-y-3 pt-1">
+          <div className="text-xs font-semibold uppercase tracking-wider text-brand-muted border-b border-border-subtle pb-1">
+            Budgets &amp; Rate Limits
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            {inp('Cap ($)', 'maxBudgetUSD', 'number', '50.00')}
+            {inp('Soft ($)', 'softBudgetUSD', 'number', '40.00')}
+            <Field label="Reset"><select id="key-form-budgetResetPeriod" name="budgetResetPeriod" aria-label="Budget Reset Period" value={kf.budgetResetPeriod} onChange={(e) => setK('budgetResetPeriod', e.target.value as BudgetResetPeriod)} className={INPUT_CLS}>{RESET_PERIODS.map((p) => <option key={p} value={p}>{p}</option>)}</select></Field>
+            <label htmlFor="key-form-throttleOnBudget" className="flex items-end pb-2 gap-1.5 text-xs"><input id="key-form-throttleOnBudget" name="throttleOnBudget" type="checkbox" checked={kf.throttleOnBudget} onChange={(e) => setK('throttleOnBudget', e.target.checked)} />Throttle</label>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            {inp('RPM', 'rpmLimit', 'number')}{inp('TPM', 'tpmLimit', 'number')}{inp('MCP RPM', 'mcpRpmLimit', 'number')}{inp('Conc', 'maxConcurrent', 'number')}
+          </div>
+        </div>
+        <details className="rounded-lg border border-border-subtle bg-surface-elevated/30 p-3 space-y-3">
+          <summary className="text-xs font-semibold text-brand-title cursor-pointer select-none">
+            Advanced Routing, Agentic Allowlists &amp; Fallbacks
+          </summary>
+          <div className="space-y-3 pt-2">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              {inp('Session Cap ($)', 'sessionBudgetUSD', 'number', '5.00')}
+              {inp('Max Iters', 'maxIterations', 'number')}
+              {inp('Batch Tok Limit', 'batchTokenLimit', 'number')}
+              {isPlatformAdmin && (
+                <label htmlFor="key-form-canImpersonate" className="flex items-end pb-2 gap-1.5 text-xs"><input id="key-form-canImpersonate" name="canImpersonate" type="checkbox" checked={kf.canImpersonate} onChange={(e) => setK('canImpersonate', e.target.checked)} />Can Impersonate</label>
+              )}
             </div>
-          </Field>
-          {inp('Next Rotation', 'keyRotationAt', 'datetime-local')}
-        </div>
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-          {inp('Cap ($)', 'maxBudgetUSD', 'number', '50.00')}
-          {inp('Soft ($)', 'softBudgetUSD', 'number', '40.00')}
-          <Field label="Reset"><select id="key-form-budgetResetPeriod" name="budgetResetPeriod" aria-label="Budget Reset Period" value={kf.budgetResetPeriod} onChange={(e) => setK('budgetResetPeriod', e.target.value as BudgetResetPeriod)} className={INPUT_CLS}>{RESET_PERIODS.map((p) => <option key={p} value={p}>{p}</option>)}</select></Field>
-          <label htmlFor="key-form-throttleOnBudget" className="flex items-end pb-2 gap-1.5 text-xs"><input id="key-form-throttleOnBudget" name="throttleOnBudget" type="checkbox" checked={kf.throttleOnBudget} onChange={(e) => setK('throttleOnBudget', e.target.checked)} />Throttle</label>
-        </div>
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-          {inp('RPM', 'rpmLimit', 'number')}{inp('TPM', 'tpmLimit', 'number')}{inp('MCP RPM', 'mcpRpmLimit', 'number')}{inp('Conc', 'maxConcurrent', 'number')}
-        </div>
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-          {inp('Session Cap ($)', 'sessionBudgetUSD', 'number', '5.00')}
-          {inp('Max Iters', 'maxIterations', 'number')}
-          {inp('Batch Tok Limit', 'batchTokenLimit', 'number')}
-          {isPlatformAdmin && (
-            <label htmlFor="key-form-canImpersonate" className="flex items-end pb-2 gap-1.5 text-xs"><input id="key-form-canImpersonate" name="canImpersonate" type="checkbox" checked={kf.canImpersonate} onChange={(e) => setK('canImpersonate', e.target.checked)} />Can Impersonate</label>
-          )}
-        </div>
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-          {inp('Models', 'allowedModels', 'text', 'fast, openai/gpt-4o')}
-          {inp('Deployments', 'allowedDeployments', 'text', 'dep-eu-1')}
-          {inp('Endpoints', 'allowedEndpoints', 'text', '/v1/*')}
-        </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-          {inp('Min Priority Rank', 'minPriorityRank', 'number', '0')}{inp('Allowed Routing Tags', 'allowedRoutingTags', 'text', 'tier:*, eu')}
-        </div>
-        {([
-          ['MCP Servers', 'mcpAllow', 'github, jira'],
-          ['MCP Tools', 'mcpToolsAllow', 'github:get_issue, jira:*'],
-          ['MCP Toolsets', 'mcpToolsetsAllow', 'gh-ops'],
-          ['A2A Agents', 'a2aAllow', 'agent_1'],
-          ['Client Apps', 'clientAppAllow', 'cursor'],
-        ] as const).map(([l, k, ph]) => (
-          <Allowlist3StateField key={l} label={l} state={kf[k]} onChange={(v) => setK(k, v)} placeholder={ph} />
-        ))}
-        <Field label="Fallbacks">
-          <textarea id="key-form-budgetFallbacks" name="budgetFallbacks" aria-label="Budget Fallbacks" rows={2} value={kf.budgetFallbacksText} onChange={(e) => setK('budgetFallbacksText', e.target.value)} placeholder="gpt-4o: gpt-4o-mini" className={MONO_INPUT_CLS} />
-        </Field>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              {inp('Models', 'allowedModels', 'text', 'fast, openai/gpt-4o')}
+              {inp('Deployments', 'allowedDeployments', 'text', 'dep-eu-1')}
+              {inp('Endpoints', 'allowedEndpoints', 'text', '/v1/*')}
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {inp('Min Priority Rank', 'minPriorityRank', 'number', '0')}{inp('Allowed Routing Tags', 'allowedRoutingTags', 'text', 'tier:*, eu')}
+            </div>
+            {([
+              ['MCP Servers', 'mcpAllow', 'github, jira'],
+              ['MCP Tools', 'mcpToolsAllow', 'github:get_issue, jira:*'],
+              ['MCP Toolsets', 'mcpToolsetsAllow', 'gh-ops'],
+              ['A2A Agents', 'a2aAllow', 'agent_1'],
+              ['Client Apps', 'clientAppAllow', 'cursor'],
+            ] as const).map(([l, k, ph]) => (
+              <Allowlist3StateField key={l} label={l} state={kf[k]} onChange={(v) => setK(k, v)} placeholder={ph} />
+            ))}
+            <Field label="Fallbacks">
+              <textarea id="key-form-budgetFallbacks" name="budgetFallbacks" aria-label="Budget Fallbacks" rows={2} value={kf.budgetFallbacksText} onChange={(e) => setK('budgetFallbacksText', e.target.value)} placeholder="gpt-4o: gpt-4o-mini" className={MONO_INPUT_CLS} />
+            </Field>
+          </div>
+        </details>
       </FormModal>
 
       <FormModal open={!!rotateTarget} onClose={() => setRotateTarget(null)} title={`Rotate: ${rotateTarget?.name || ''}`} onSubmit={() => { if (rotateTarget) runRotate(rotateTarget.id, Math.max(0, parseInt(gracePeriodSec, 10) || 0)); }} pending={actionMut.isPending} submitLabel="Rotate">
@@ -504,23 +672,77 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
         <Field label="Grace (s)"><input id="key-rotate-grace-period" name="gracePeriodSec" aria-label="Grace period in seconds" type="number" min="0" value={gracePeriodSec} onChange={(e) => setGracePeriodSec(e.target.value)} className={MONO_INPUT_CLS} /></Field>
         <div className="flex gap-1.5">
           {[['0', '0s'], ['300', '5m'], ['3600', '1h'], ['86400', '24h']].map(([v, l]) => (
-            <button key={v} type="button" onClick={() => setGracePeriodSec(v)} className={`px-2 py-1 rounded text-[11px] font-mono border ${gracePeriodSec === v ? 'bg-accent-soft text-accent-primary border-accent-primary/30' : 'bg-surface-elevated text-brand-muted border-border'}`}>{l}</button>
+            <button key={v} type="button" onClick={() => setGracePeriodSec(v)} className={`px-2 py-1 rounded text-xs font-mono border ${gracePeriodSec === v ? 'bg-accent-soft text-accent-primary border-accent-primary/30' : 'bg-surface-elevated text-brand-muted border-border'}`}>{l}</button>
           ))}
         </div>
       </FormModal>
 
       <TempBudgetModal target={boostTarget} onClose={() => setBoostTarget(null)} />
 
-      <Modal isOpen={!!newKeySecret} onClose={() => setNewKeySecret(null)} title="API Key Secret" description="Shown once." maxWidth="md">
+      <ConfirmDialog
+        open={!!pendingConfirm}
+        title={pendingConfirm?.title || ''}
+        description={pendingConfirm?.description || ''}
+        confirmLabel={pendingConfirm?.confirmLabel || 'Confirm'}
+        variant={pendingConfirm?.variant || 'danger'}
+        pending={actionMut.isPending}
+        onCancel={() => setPendingConfirm(null)}
+        onConfirm={() => {
+          if (!pendingConfirm) return;
+          const run = pendingConfirm.run;
+          actionMut.mutate(async () => {
+            try {
+              return await run();
+            } finally {
+              setPendingConfirm(null);
+            }
+          });
+        }}
+      />
+
+      <Modal isOpen={!!newKeySecret} onClose={() => setNewKeySecret(null)} title="API Key Secret" description="Shown once." maxWidth="lg">
         <div className="space-y-3">
           <div className="p-2.5 rounded-lg border status-warning flex items-start gap-2 text-xs">
-            <AlertTriangle className="w-4 h-4 shrink-0 text-status-warning mt-0.5" />
-            <div className="text-[11px]">Only the SHA-256 hash is stored.{newKeyGraceUntil && ` Grace until ${new Date(newKeyGraceUntil).toLocaleString()}.`}</div>
+            <AlertTriangle className="w-4 h-4 shrink-0 text-status-warning mt-0.5" aria-hidden="true" />
+            <div className="text-xs">Only the SHA-256 hash is stored.{newKeyGraceUntil && ` Grace until ${new Date(newKeyGraceUntil).toLocaleString()}.`}</div>
           </div>
-          {newKeySecret && <CodeBlock code={newKeySecret} language="api-key" />}
+          {newKeySecret && (
+            <>
+              <CodeBlock code={newKeySecret} language="api-key" />
+              <div className="space-y-2 pt-1 border-t border-border-subtle">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-brand-muted">Quickstart snippet</span>
+                  <div className="inline-flex rounded-lg border border-border-subtle bg-surface-elevated p-0.5 text-xs">
+                    {QUICKSTART_TABS.map(([id, label]) => (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => setSnippetLang(id)}
+                        className={`px-2 py-0.5 rounded font-medium ${
+                          snippetLang === id
+                            ? 'bg-accent-primary text-accent-contrast'
+                            : 'text-brand-muted hover:text-brand-title'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <CodeBlock
+                  code={buildKeyQuickstart(
+                    snippetLang,
+                    typeof window !== 'undefined' ? window.location.origin : 'http://localhost:8080',
+                    newKeySecret
+                  )}
+                  language={snippetLang === 'ts' ? 'typescript' : snippetLang === 'env' ? 'dotenv' : snippetLang}
+                />
+              </div>
+            </>
+          )}
           <div className="flex items-center justify-between">
-            <button onClick={() => { setNewKeySecret(null); onNavigateToPlayground(); }} className="flex items-center gap-1 text-xs text-accent-primary"><Zap className="w-3.5 h-3.5" />Playground ↗</button>
-            <button onClick={() => setNewKeySecret(null)} className={BTN_PRIMARY}>Done</button>
+            <button type="button" onClick={() => { setNewKeySecret(null); onNavigateToPlayground(); }} className="flex items-center gap-1 text-xs text-accent-primary"><Zap className="w-3.5 h-3.5" aria-hidden="true" />Playground ↗</button>
+            <button type="button" onClick={() => setNewKeySecret(null)} className={BTN_PRIMARY}>Done</button>
           </div>
         </div>
       </Modal>

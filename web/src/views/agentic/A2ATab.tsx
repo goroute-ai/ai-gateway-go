@@ -9,8 +9,8 @@ interface A2aTabProps {
   isLoading: boolean;
   searchFilter: string;
   canWriteOrg: boolean;
-  isTogglingKillSwitch: boolean;
-  onToggleKillSwitch: (agentId: string, killed: boolean) => void;
+  togglingAgentId: string | null;
+  onToggleKillSwitch: (agent: A2AAgent, killed: boolean) => void;
 }
 
 export const A2aTab: React.FC<A2aTabProps> = ({
@@ -18,7 +18,7 @@ export const A2aTab: React.FC<A2aTabProps> = ({
   isLoading,
   searchFilter,
   canWriteOrg,
-  isTogglingKillSwitch,
+  togglingAgentId,
   onToggleKillSwitch,
 }) => {
   const filteredAgents = agents.filter((a) => {
@@ -36,14 +36,14 @@ export const A2aTab: React.FC<A2aTabProps> = ({
       <div className={`${CARD_CLS} overflow-hidden`}>
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs font-mono">
-            <thead className="bg-surface-elevated text-brand-muted uppercase text-[10px] tracking-wider border-b border-border-subtle">
+            <thead className="bg-surface-elevated text-brand-muted uppercase text-xs tracking-wider border-b border-border-subtle">
               <tr>
-                <th className="px-4 py-3">Agent Identity</th>
-                <th className="px-4 py-3">Mesh Slug</th>
-                <th className="px-4 py-3">Destination Endpoint</th>
-                <th className="px-4 py-3">Discovery</th>
-                <th className="px-4 py-3">State</th>
-                {canWriteOrg && <th className="px-4 py-3 text-right">Emergency Kill-Switch</th>}
+                <th scope="col" className="px-4 py-3">Agent Identity</th>
+                <th scope="col" className="px-4 py-3">Mesh Slug</th>
+                <th scope="col" className="px-4 py-3">Destination Endpoint</th>
+                <th scope="col" className="px-4 py-3">Discovery</th>
+                <th scope="col" className="px-4 py-3">State</th>
+                {canWriteOrg && <th scope="col" className="px-4 py-3 text-right">Emergency Kill-Switch</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-border-subtle">
@@ -106,8 +106,9 @@ export const A2aTab: React.FC<A2aTabProps> = ({
                     {canWriteOrg && (
                       <td className="px-4 py-3 text-right">
                         <button
-                          onClick={() => onToggleKillSwitch(agent.id, !agent.is_killed)}
-                          disabled={isTogglingKillSwitch}
+                          type="button"
+                          onClick={() => onToggleKillSwitch(agent, !agent.is_killed)}
+                          disabled={togglingAgentId === agent.id}
                           className={`px-3 py-1 rounded text-xs font-mono font-medium border transition inline-flex items-center gap-1.5 hover:opacity-90 ${
                             agent.is_killed ? 'status-success' : 'status-danger'
                           }`}

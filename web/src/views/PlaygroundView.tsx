@@ -27,7 +27,9 @@ const generateId = (): string => {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 };
 
-export const PlaygroundView: React.FC = () => {
+export const PlaygroundView: React.FC<{ onInspectInFinOps?: (id: string) => void }> = ({
+  onInspectInFinOps,
+}) => {
   const { adminKey, isUnlocked, sessionVersion, activeOrgId, lastIssuedKey } = useAuth();
 
   const [virtualKey, setVirtualKey] = useState<string>('');
@@ -86,6 +88,11 @@ export const PlaygroundView: React.FC = () => {
     enabled: isUnlocked,
     retry: (count, err) => !isPlatformAdminForbidden(err) && count < 2,
   });
+
+  const configuredAliases = useMemo(
+    () => new Set((modelGroupsData?.data || []).map((g) => g.alias).filter(Boolean)),
+    [modelGroupsData]
+  );
 
   const aliasOptions = useMemo(() => {
     const base = [
@@ -374,12 +381,12 @@ export const PlaygroundView: React.FC = () => {
       <div className="flex-1 flex flex-col bg-surface-base border border-border-subtle rounded-lg overflow-hidden">
         <div className="px-4 py-2.5 bg-surface-elevated/40 border-b border-border-subtle flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <Zap className="w-4 h-4 text-accent-primary" />
-            <span className="text-xs font-semibold text-brand-title font-mono">Chat Playground</span>
+            <Zap className="w-4 h-4 text-accent-primary" aria-hidden="true" />
+            <h1 className="text-xs font-semibold text-brand-title">Chat Playground</h1>
             <Badge variant="primary">{activeModel}</Badge>
             {isStreaming && (
-              <span className="flex items-center gap-1.5 text-[11px] text-accent-glow font-mono animate-pulse">
-                <span className="w-1.5 h-1.5 rounded-full bg-accent-glow" />
+              <span className="flex items-center gap-1.5 text-xs text-accent-primary font-mono motion-safe:animate-pulse">
+                <span className="w-1.5 h-1.5 rounded-full bg-accent-primary" />
                 Streaming...
               </span>
             )}
@@ -434,6 +441,7 @@ export const PlaygroundView: React.FC = () => {
       <div className="w-full lg:w-80 flex flex-col gap-4">
         <ParametersSidebar
           aliasOptions={aliasOptions}
+          configuredAliases={configuredAliases}
           modelSuggestions={modelSuggestions}
           selectedModel={selectedModel}
           customModelInput={customModelInput}
@@ -470,7 +478,11 @@ export const PlaygroundView: React.FC = () => {
           onHintHedgeMsChange={setHintHedgeMs}
         />
 
-        <TelemetryBar metrics={lastRequestMetrics} onCopy={copyToClipboard} />
+        <TelemetryBar
+          metrics={lastRequestMetrics}
+          onCopy={copyToClipboard}
+          onInspectInFinOps={onInspectInFinOps}
+        />
       </div>
 
       <CodeExportModal
@@ -482,6 +494,7 @@ export const PlaygroundView: React.FC = () => {
         messages={messages}
         temperature={temperature}
         maxTokens={maxTokens}
+        topP={topP}
         streamMode={streamMode}
         seed={parsedSeed()}
         extensions={buildExtensions()}

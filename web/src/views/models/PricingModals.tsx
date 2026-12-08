@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { adminApi } from '../../api/admin';
 import { ErrorAlert } from '../../components/common/ErrorAlert';
 import { Field, FormModal, MONO_INPUT_CLS, Modal } from '../../components/common/Modal';
+import { formatMicrosAsUSD, microsToUsdString, usdStringToMicros } from '../../utils/money';
 import type { GlobalModel } from '../../types';
 
 interface PricingModalsProps {
@@ -30,21 +31,21 @@ export const PricingModals: React.FC<PricingModalsProps> = ({
   onCloseHistory,
   onSavePricing,
 }) => {
-  const [syncedModel, setSyncedModel] = useState<GlobalModel | null>(null);
   const [inputCostUSD, setInputCostUSD] = useState('');
   const [outputCostUSD, setOutputCostUSD] = useState('');
   const [cachedInputUSD, setCachedInputUSD] = useState('');
   const [reasoningCostUSD, setReasoningCostUSD] = useState('');
+  const [validationErr, setValidationErr] = useState<string | null>(null);
 
-  if (selectedModel !== syncedModel) {
-    setSyncedModel(selectedModel);
+  useEffect(() => {
+    setValidationErr(null);
     if (selectedModel) {
-      setInputCostUSD((selectedModel.input_cost_micros_per_1m / 1_000_000).toString());
-      setOutputCostUSD((selectedModel.output_cost_micros_per_1m / 1_000_000).toString());
-      setCachedInputUSD((selectedModel.cached_input_cost_micros_per_1m / 1_000_000).toString());
-      setReasoningCostUSD(((selectedModel.reasoning_cost_micros_per_1m ?? 0) / 1_000_000).toString());
+      setInputCostUSD(microsToUsdString(selectedModel.input_cost_micros_per_1m));
+      setOutputCostUSD(microsToUsdString(selectedModel.output_cost_micros_per_1m));
+      setCachedInputUSD(microsToUsdString(selectedModel.cached_input_cost_micros_per_1m));
+      setReasoningCostUSD(microsToUsdString(selectedModel.reasoning_cost_micros_per_1m ?? 0));
     }
-  }
+  }, [selectedModel]);
 
   const {
     data: historyData,
@@ -59,12 +60,22 @@ export const PricingModals: React.FC<PricingModalsProps> = ({
 
   const handleSavePricing = () => {
     if (!selectedModel) return;
+    const inRes = usdStringToMicros(inputCostUSD || '0');
+    const outRes = usdStringToMicros(outputCostUSD || '0');
+    const cacheRes = usdStringToMicros(cachedInputUSD || '0');
+    const reasonRes = usdStringToMicros(reasoningCostUSD || '0');
+    const bad = [inRes, outRes, cacheRes, reasonRes].find((r) => !r.ok);
+    if (bad && !bad.ok) {
+      setValidationErr(bad.error);
+      return;
+    }
+    setValidationErr(null);
     onSavePricing({
       global_model_id: selectedModel.id,
-      input_cost_micros_per_1m: Math.round(parseFloat(inputCostUSD || '0') * 1_000_000),
-      output_cost_micros_per_1m: Math.round(parseFloat(outputCostUSD || '0') * 1_000_000),
-      cached_input_cost_micros_per_1m: Math.round(parseFloat(cachedInputUSD || '0') * 1_000_000),
-      reasoning_cost_micros_per_1m: Math.round(parseFloat(reasoningCostUSD || '0') * 1_000_000),
+      input_cost_micros_per_1m: inRes.ok ? inRes.micros : 0,
+      output_cost_micros_per_1m: outRes.ok ? outRes.micros : 0,
+      cached_input_cost_micros_per_1m: cacheRes.ok ? cacheRes.micros : 0,
+      reasoning_cost_micros_per_1m: reasonRes.ok ? reasonRes.micros : 0,
       pricing_status: 'verified',
       pricing_provenance_source: 'ui-admin-audit',
       pricing_effective_date: new Date().toISOString(),
@@ -80,8 +91,10 @@ export const PricingModals: React.FC<PricingModalsProps> = ({
         description="Updates integer micro-dollar pricing rates ($1.00 = 1,000,000 µ$) and appends an immutable provenance audit record."
         onSubmit={handleSavePricing}
         pending={isSavingPricing}
-        submitLabel={isSavingPricing ? 'Updating...' : 'Save Pricing'}
+        submitLabel="Save Pricing"
+        busyLabel="Updating..."
       >
+        {validationErr && <ErrorAlert error={validationErr} title="Invalid pricing rate" />}
         {Boolean(pricingError) && <ErrorAlert error={pricingError} title="Failed to update pricing" />}
         <div className="grid grid-cols-2 gap-3">
           <Field label="Input USD / 1M">
@@ -90,6 +103,7 @@ export const PricingModals: React.FC<PricingModalsProps> = ({
               name="inputCostUsd"
               aria-label="Input USD per 1M tokens"
               type="number"
+              min="0"
               step="0.0001"
               required
               value={inputCostUSD}
@@ -103,6 +117,7 @@ export const PricingModals: React.FC<PricingModalsProps> = ({
               name="outputCostUsd"
               aria-label="Output USD per 1M tokens"
               type="number"
+              min="0"
               step="0.0001"
               required
               value={outputCostUSD}
@@ -118,6 +133,7 @@ export const PricingModals: React.FC<PricingModalsProps> = ({
               name="cachedInputUsd"
               aria-label="Cached Input USD per 1M tokens"
               type="number"
+              min="0"
               step="0.0001"
               value={cachedInputUSD}
               onChange={(e) => setCachedInputUSD(e.target.value)}
@@ -130,6 +146,7 @@ export const PricingModals: React.FC<PricingModalsProps> = ({
               name="reasoningCostUsd"
               aria-label="Reasoning USD per 1M tokens"
               type="number"
+              min="0"
               step="0.0001"
               value={reasoningCostUSD}
               onChange={(e) => setReasoningCostUSD(e.target.value)}
@@ -153,33 +170,57 @@ export const PricingModals: React.FC<PricingModalsProps> = ({
             </div>
           ) : (historyData?.data || []).length > 0 ? (
             <div className="overflow-x-auto border border-border-subtle rounded-lg">
-              <table className="w-full text-left text-[11px] font-mono">
-                <thead className="bg-surface-elevated/60 text-brand-muted uppercase text-[10px] border-b border-border-subtle">
+              <table className="w-full text-left text-xs font-mono">
+                <thead className="bg-surface-elevated/60 text-brand-muted uppercase text-xs border-b border-border-subtle">
                   <tr>
-                    <th className="px-3 py-2">Ver</th>
-                    <th className="px-3 py-2">In / Out / Cached / Reason (1M)</th>
-                    <th className="px-3 py-2">Status</th>
-                    <th className="px-3 py-2">Changed By</th>
-                    <th className="px-3 py-2">Effective</th>
+                    <th scope="col" className="px-3 py-2">Ver</th>
+                    <th scope="col" className="px-3 py-2">In / Out / Cached / Reason (1M)</th>
+                    <th scope="col" className="px-3 py-2">Status</th>
+                    <th scope="col" className="px-3 py-2">Changed By</th>
+                    <th scope="col" className="px-3 py-2">Effective</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-border-subtle/40">
-                  {(historyData?.data || []).map((h) => (
-                    <tr key={h.id}>
-                      <td className="px-3 py-2 text-accent-primary">v{h.pricing_version}</td>
-                      <td className="px-3 py-2 text-brand-body">
-                        ${(h.input_cost_micros_per_1m / 1e6).toFixed(4)} / $
-                        {(h.output_cost_micros_per_1m / 1e6).toFixed(4)} / $
-                        {(h.cached_input_cost_micros_per_1m / 1e6).toFixed(4)} / $
-                        {((h.reasoning_cost_micros_per_1m ?? 0) / 1e6).toFixed(4)}
-                      </td>
-                      <td className="px-3 py-2 text-brand-body">{h.pricing_status || '-'}</td>
-                      <td className="px-3 py-2 text-brand-muted">{h.changed_by}</td>
-                      <td className="px-3 py-2 text-brand-muted">
-                        {new Date(h.effective_from).toLocaleString()}
-                      </td>
-                    </tr>
-                  ))}
+                <tbody className="divide-y divide-border-subtle/40 tabular-nums">
+                  {[...(historyData?.data || [])]
+                    .sort((a, b) => b.pricing_version - a.pricing_version)
+                    .map((h, idx, arr) => {
+                      const prev = arr[idx + 1];
+                      const inDelta =
+                        prev && prev.input_cost_micros_per_1m > 0
+                          ? Math.round(
+                              ((h.input_cost_micros_per_1m - prev.input_cost_micros_per_1m) /
+                                prev.input_cost_micros_per_1m) *
+                                100
+                            )
+                          : null;
+                      return (
+                        <tr key={h.id}>
+                          <td className="px-3 py-2 text-accent-primary">v{h.pricing_version}</td>
+                          <td className="px-3 py-2 text-brand-body">
+                            <span>
+                              {formatMicrosAsUSD(h.input_cost_micros_per_1m, 4, 4)} /{' '}
+                              {formatMicrosAsUSD(h.output_cost_micros_per_1m, 4, 4)} /{' '}
+                              {formatMicrosAsUSD(h.cached_input_cost_micros_per_1m, 4, 4)} /{' '}
+                              {formatMicrosAsUSD(h.reasoning_cost_micros_per_1m ?? 0, 4, 4)}
+                            </span>
+                            {inDelta !== null && inDelta !== 0 && (
+                              <span
+                                className={`ml-2 px-1.5 py-0.5 rounded border text-xs ${
+                                  inDelta > 0 ? 'status-warning' : 'status-success'
+                                }`}
+                              >
+                                {inDelta > 0 ? `+${inDelta}%` : `${inDelta}%`}
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-3 py-2 text-brand-body">{h.pricing_status || '-'}</td>
+                          <td className="px-3 py-2 text-brand-muted">{h.changed_by}</td>
+                          <td className="px-3 py-2 text-brand-muted">
+                            {new Date(h.effective_from).toLocaleString()}
+                          </td>
+                        </tr>
+                      );
+                    })}
                 </tbody>
               </table>
             </div>

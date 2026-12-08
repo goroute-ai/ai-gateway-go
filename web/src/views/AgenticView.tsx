@@ -3,9 +3,12 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { adminApi } from '../api/admin';
 import { useAuth } from '../context/AuthContext';
 import { usePermissions } from '../hooks/usePermissions';
+import { useUrlParam } from '../hooks/useUrlState';
 import { BTN_PRIMARY, BTN_ELEV } from '../components/common/Modal';
+import { ConfirmDialog } from '../components/common/ConfirmDialog';
+import { TabList, tabPanelProps } from '../components/common/TabList';
 import { ErrorAlert } from '../components/common/ErrorAlert';
-import type { MCPServer, MCPSpecInfo, MCPRuntimeSpecState } from '../types';
+import type { A2AAgent, MCPServer, MCPSpecInfo, MCPRuntimeSpecState } from '../types';
 import { Activity, Bot, Layers, Plus, RefreshCw, Search } from 'lucide-react';
 import { McpTab } from './agentic/MCPTab';
 import { McpServerModals } from './agentic/MCPServerModals';
@@ -13,12 +16,14 @@ import { McpToolsetCredModals } from './agentic/MCPToolsetCredModals';
 import { A2aTab } from './agentic/A2ATab';
 import { A2aModals } from './agentic/A2AModals';
 
+const AGENTIC_TABS = ['mcp', 'a2a'] as const;
+
 export const AgenticView: React.FC = () => {
   const { adminKey, isUnlocked, sessionVersion, activeOrgId } = useAuth();
   const { isPlatformAdmin, canWriteOrg } = usePermissions();
   const queryClient = useQueryClient();
-  const [activeTab, setActiveTab] = useState<'mcp' | 'a2a'>('mcp');
-  const [searchFilter, setSearchFilter] = useState('');
+  const [activeTab, setActiveTab] = useUrlParam<'mcp' | 'a2a'>('tab', 'mcp', AGENTIC_TABS);
+  const [searchFilter, setSearchFilter] = useUrlParam('q', '');
 
   const [showServerModal, setShowServerModal] = useState(false);
   const [editingServer, setEditingServer] = useState<MCPServer | null>(null);
@@ -27,6 +32,9 @@ export const AgenticView: React.FC = () => {
   const [credServerId, setCredServerId] = useState('');
   const [showAgentModal, setShowAgentModal] = useState(false);
   const [showPushModal, setShowPushModal] = useState(false);
+  const [syncingServerId, setSyncingServerId] = useState<string | null>(null);
+  const [togglingAgentId, setTogglingAgentId] = useState<string | null>(null);
+  const [killSwitchTarget, setKillSwitchTarget] = useState<{ agent: A2AAgent; killed: boolean } | null>(null);
 
   const [gatewaySpecVersion, setGatewaySpecVersion] = useState('2026-07-28');
   const [gatewayStrictSchema, setGatewayStrictSchema] = useState(false);
@@ -142,19 +150,27 @@ export const AgenticView: React.FC = () => {
   });
 
   const syncServerMutation = useMutation({
-    mutationFn: (serverId: string) => adminApi.syncMCPServer(adminKey, serverId),
+    mutationFn: (serverId: string) => {
+      setSyncingServerId(serverId);
+      return adminApi.syncMCPServer(adminKey, serverId);
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['admin', 'mcp-servers'] });
       queryClient.invalidateQueries({ queryKey: ['admin', 'mcp-tools'] });
     },
+    onSettled: () => setSyncingServerId(null),
   });
 
   const killSwitchMutation = useMutation({
-    mutationFn: ({ agentId, killed }: { agentId: string; killed: boolean }) =>
-      adminApi.setA2AKillSwitch(adminKey, agentId, killed),
+    mutationFn: ({ agentId, killed, reason }: { agentId: string; killed: boolean; reason?: string }) => {
+      setTogglingAgentId(agentId);
+      return adminApi.setA2AKillSwitch(adminKey, agentId, killed, reason);
+    },
     onSuccess: () => {
+      setKillSwitchTarget(null);
       queryClient.invalidateQueries({ queryKey: ['admin', 'a2a-agents'] });
     },
+    onSettled: () => setTogglingAgentId(null),
   });
 
   const setUserCredMutation = useMutation({
@@ -184,55 +200,57 @@ export const AgenticView: React.FC = () => {
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
-          <h2 className="text-xl font-semibold text-brand-title flex items-center gap-2">
-            <Bot className="w-5 h-5 text-accent-primary" />
+          <h1 className="text-xl font-semibold text-brand-title flex items-center gap-2">
+            <Bot className="w-5 h-5 text-accent-primary" aria-hidden="true" />
             Agentic Ecosystem (MCP &amp; A2A)
-          </h2>
+          </h1>
           <p className="text-xs text-brand-muted mt-1">
             Standard Model Context Protocol tool runtime orchestration and Agent-to-Agent mesh with instant emergency kill-switches.
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           {canWriteOrg &&
             (activeTab === 'mcp' ? (
-              <>
+              <React.Fragment key="mcp-actions">
                 <button
+                  type="button"
                   onClick={() => {
                     setCredServerId('');
                     setShowCredModal(true);
                   }}
                   className={BTN_ELEV}
                 >
-                  <Plus className="w-3.5 h-3.5" />
+                  <Plus className="w-3.5 h-3.5" aria-hidden="true" />
                   Set User BYOK
                 </button>
-                <button onClick={() => setShowToolsetModal(true)} className={BTN_ELEV}>
-                  <Plus className="w-3.5 h-3.5" />
+                <button type="button" onClick={() => setShowToolsetModal(true)} className={BTN_ELEV}>
+                  <Plus className="w-3.5 h-3.5" aria-hidden="true" />
                   Create Toolset
                 </button>
-                <button onClick={() => setShowServerModal(true)} className={BTN_PRIMARY}>
+                <button type="button" onClick={() => setShowServerModal(true)} className={BTN_PRIMARY}>
                   <span className="flex items-center gap-1.5">
-                    <Plus className="w-3.5 h-3.5" />
+                    <Plus className="w-3.5 h-3.5" aria-hidden="true" />
                     Register MCP Server
                   </span>
                 </button>
-              </>
+              </React.Fragment>
             ) : (
-              <>
-                <button onClick={() => setShowPushModal(true)} className={BTN_ELEV}>
-                  <Plus className="w-3.5 h-3.5" />
+              <React.Fragment key="a2a-actions">
+                <button type="button" onClick={() => setShowPushModal(true)} className={BTN_ELEV}>
+                  <Plus className="w-3.5 h-3.5" aria-hidden="true" />
                   Push Webhook
                 </button>
-                <button onClick={() => setShowAgentModal(true)} className={BTN_PRIMARY}>
+                <button type="button" onClick={() => setShowAgentModal(true)} className={BTN_PRIMARY}>
                   <span className="flex items-center gap-1.5">
-                    <Plus className="w-3.5 h-3.5" />
+                    <Plus className="w-3.5 h-3.5" aria-hidden="true" />
                     Register A2A Agent
                   </span>
                 </button>
-              </>
+              </React.Fragment>
             ))}
           <button
+            type="button"
             onClick={() => {
               if (activeTab === 'mcp') {
                 refetchMCP();
@@ -244,7 +262,7 @@ export const AgenticView: React.FC = () => {
             }}
             className="flex items-center gap-1.5 px-3 py-1.5 bg-surface-base border border-border-subtle hover:border-border-strong text-brand-body hover:text-brand-title rounded text-xs transition"
           >
-            <RefreshCw className="w-3.5 h-3.5" />
+            <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
             Refresh
           </button>
         </div>
@@ -274,35 +292,29 @@ export const AgenticView: React.FC = () => {
       )}
 
       <div className="border-b border-border-subtle">
-        <div className="flex items-center justify-between">
-          <div className="flex gap-4">
-            <button
-              onClick={() => setActiveTab('mcp')}
-              className={`pb-3 text-xs font-medium border-b-2 flex items-center gap-2 transition ${
-                activeTab === 'mcp'
-                  ? 'border-accent-primary text-accent-primary font-semibold'
-                  : 'border-transparent text-brand-muted hover:text-brand-title'
-              }`}
-            >
-              <Layers className="w-4 h-4" />
-              Model Context Protocol ({mcpServers.length} Servers, {mcpTools.length} Tools)
-            </button>
-            <button
-              onClick={() => setActiveTab('a2a')}
-              className={`pb-3 text-xs font-medium border-b-2 flex items-center gap-2 transition ${
-                activeTab === 'a2a'
-                  ? 'border-accent-primary text-accent-primary font-semibold'
-                  : 'border-transparent text-brand-muted hover:text-brand-title'
-              }`}
-            >
-              <Activity className="w-4 h-4" />
-              A2A Mesh Protocol ({a2aAgents.length} Agents)
-            </button>
-          </div>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <TabList
+            idPrefix="agentic"
+            ariaLabel="Agentic protocol sections"
+            activeTab={activeTab}
+            onChange={setActiveTab}
+            tabs={[
+              {
+                id: 'mcp',
+                icon: <Layers className="w-4 h-4" aria-hidden="true" />,
+                label: `Model Context Protocol (${mcpServers.length} Servers, ${mcpTools.length} Tools)`,
+              },
+              {
+                id: 'a2a',
+                icon: <Activity className="w-4 h-4" aria-hidden="true" />,
+                label: `A2A Mesh Protocol (${a2aAgents.length} Agents)`,
+              },
+            ]}
+          />
 
           <div className="flex items-center gap-2 pb-2">
             <div className="relative">
-              <Search className="w-3.5 h-3.5 text-brand-muted absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <Search className="w-3.5 h-3.5 text-brand-muted absolute left-2.5 top-1/2 -translate-y-1/2" aria-hidden="true" />
               <input
                 id="agentic-search-filter"
                 name="agenticSearch"
@@ -311,7 +323,7 @@ export const AgenticView: React.FC = () => {
                 value={searchFilter}
                 onChange={(e) => setSearchFilter(e.target.value)}
                 placeholder={activeTab === 'mcp' ? 'Search tools...' : 'Search agents...'}
-                className="pl-8 pr-3 py-1 text-xs bg-surface-input border border-border-subtle rounded text-brand-body placeholder-brand-muted focus:outline-none focus:border-accent-primary font-mono w-56"
+                className="pl-8 pr-3 py-1 text-xs bg-surface-input border border-border-subtle rounded text-brand-body placeholder-brand-muted focus:border-accent-primary font-mono w-56"
               />
             </div>
           </div>
@@ -319,6 +331,7 @@ export const AgenticView: React.FC = () => {
       </div>
 
       {activeTab === 'mcp' && (
+        <div {...tabPanelProps('agentic', 'mcp')}>
         <McpTab
           isPlatformAdmin={isPlatformAdmin}
           canWriteOrg={canWriteOrg}
@@ -348,21 +361,22 @@ export const AgenticView: React.FC = () => {
             setShowCredModal(true);
           }}
           onSyncServer={(serverId) => syncServerMutation.mutate(serverId)}
-          isSyncingServer={syncServerMutation.isPending}
+          syncingServerId={syncingServerId}
         />
+        </div>
       )}
 
       {activeTab === 'a2a' && (
+        <div {...tabPanelProps('agentic', 'a2a')}>
         <A2aTab
           agents={a2aAgents}
           isLoading={isA2ALoading}
           searchFilter={searchFilter}
           canWriteOrg={canWriteOrg}
-          isTogglingKillSwitch={killSwitchMutation.isPending}
-          onToggleKillSwitch={(agentId, killed) =>
-            killSwitchMutation.mutate({ agentId, killed })
-          }
+          togglingAgentId={togglingAgentId}
+          onToggleKillSwitch={(agent, killed) => setKillSwitchTarget({ agent, killed })}
         />
+        </div>
       )}
 
       <McpServerModals
@@ -409,6 +423,31 @@ export const AgenticView: React.FC = () => {
         onSavePushConfig={(payload) => setPushConfigMutation.mutate(payload)}
         isSavingPushConfig={setPushConfigMutation.isPending}
         savePushConfigError={setPushConfigMutation.isError ? setPushConfigMutation.error : null}
+      />
+
+      <ConfirmDialog
+        open={!!killSwitchTarget}
+        title={killSwitchTarget?.killed ? 'Activate A2A Emergency Kill-Switch' : 'Revive A2A Agent'}
+        description={
+          killSwitchTarget?.killed
+            ? `Immediately block all A2A task routing to "${killSwitchTarget.agent.name}" (${killSwitchTarget.agent.slug})?`
+            : `Re-enable A2A task routing to "${killSwitchTarget?.agent.name || ''}" (${killSwitchTarget?.agent.slug || ''})?`
+        }
+        confirmLabel={killSwitchTarget?.killed ? 'Kill Agent' : 'Revive Agent'}
+        busyLabel="Updating..."
+        variant={killSwitchTarget?.killed ? 'danger' : 'warning'}
+        pending={killSwitchMutation.isPending}
+        reasonLabel="Audit Reason (optional)"
+        reasonPlaceholder="e.g. runaway loop detected during incident #412"
+        onCancel={() => setKillSwitchTarget(null)}
+        onConfirm={(reason) => {
+          if (!killSwitchTarget) return;
+          killSwitchMutation.mutate({
+            agentId: killSwitchTarget.agent.id,
+            killed: killSwitchTarget.killed,
+            reason,
+          });
+        }}
       />
     </div>
   );

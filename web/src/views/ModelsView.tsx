@@ -3,7 +3,10 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { adminApi } from '../api/admin';
 import { useAuth } from '../context/AuthContext';
 import { usePermissions } from '../hooks/usePermissions';
+import { useUrlParam } from '../hooks/useUrlState';
 import { BTN_ACC } from '../components/common/Modal';
+import { ConfirmDialog } from '../components/common/ConfirmDialog';
+import { TabList, tabPanelProps } from '../components/common/TabList';
 import { ErrorAlert, isPlatformAdminForbidden } from '../components/common/ErrorAlert';
 import type { GlobalModel, ModelGroup, Deployment } from '../types';
 import { Clock, Layers, Plus, RefreshCw } from 'lucide-react';
@@ -15,14 +18,16 @@ import { DeploymentFormModal } from './models/DeploymentFormModal';
 
 const CatalogueTab = lazy(() => import('./models/CatalogueTab'));
 
+const MODELS_TABS = ['catalogue', 'groups', 'custom'] as const;
+
 export const ModelsView: React.FC = () => {
   const { adminKey, isUnlocked, sessionVersion, activeOrgId } = useAuth();
   const { isPlatformAdmin, canManageCatalogue, canWriteOrg } = usePermissions();
   const queryClient = useQueryClient();
 
-  const [activeTab, setActiveTab] = useState<'catalogue' | 'groups' | 'custom'>('catalogue');
-  const [searchQuery, setSearchQuery] = useState('');
-  const [providerFilter, setProviderFilter] = useState('');
+  const [activeTab, setActiveTab] = useUrlParam<'catalogue' | 'groups' | 'custom'>('tab', 'catalogue', MODELS_TABS);
+  const [searchQuery, setSearchQuery] = useUrlParam('q', '');
+  const [providerFilter, setProviderFilter] = useUrlParam('provider', '');
 
   const [selectedModel, setSelectedModel] = useState<GlobalModel | null>(null);
   const [historyModel, setHistoryModel] = useState<GlobalModel | null>(null);
@@ -32,6 +37,13 @@ export const ModelsView: React.FC = () => {
 
   const [deployGroupId, setDeployGroupId] = useState<string | null>(null);
   const [editingDeploy, setEditingDeploy] = useState<Deployment | null>(null);
+  const [confirmAction, setConfirmAction] = useState<{
+    title: string;
+    description: string;
+    confirmLabel: string;
+    variant: 'danger' | 'warning';
+    run: () => void;
+  } | null>(null);
 
   const {
     data: catalogueData,
@@ -170,6 +182,21 @@ export const ModelsView: React.FC = () => {
     },
   });
 
+  const { data: healthData } = useQuery({
+    queryKey: ['admin', 'deployment-health', sessionVersion],
+    queryFn: () => adminApi.listDeploymentHealth(adminKey),
+    enabled: isUnlocked && isPlatformAdmin && activeTab === 'groups',
+    staleTime: 15000,
+  });
+
+  const healthByDeploymentId = useMemo(() => {
+    const map: Record<string, { status: string; latencyMs: number }> = {};
+    for (const h of healthData?.data || []) {
+      map[h.deployment_id] = { status: h.status, latencyMs: h.probe_latency_ms };
+    }
+    return map;
+  }, [healthData]);
+
   const deploymentsByGroup = useMemo(() => {
     const map = new Map<string, Deployment[]>();
     if (!deploymentsData?.data) return map;
@@ -189,97 +216,91 @@ export const ModelsView: React.FC = () => {
             Model Catalogue &amp; Routing Topologies
           </h1>
           <p className="text-xs text-brand-muted mt-1">
-            Curated 4-layer model catalogue, tri-state capabilities, integer micro-dollar pricing, and routing topologies
+            {activeTab === 'groups'
+              ? `Org-scoped routing aliases and deployments for ${activeOrgId}.`
+              : 'Cluster-wide curated model catalogue, capabilities, and micro-dollar pricing.'}
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
-          {activeTab === 'catalogue' ? (
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {activeTab === 'catalogue' &&
             canManageCatalogue && (
               <>
                 <button
+                  type="button"
                   onClick={() => importMutation.mutate(undefined)}
                   disabled={importMutation.isPending}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border-subtle hover:border-border-strong bg-surface-elevated text-xs font-medium text-brand-body hover:text-brand-title transition-colors disabled:opacity-50"
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border-subtle hover:border-border-strong bg-surface-elevated text-xs font-medium text-brand-body hover:text-brand-title transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
                 >
-                  <RefreshCw className={`w-3.5 h-3.5 ${importMutation.isPending ? 'animate-spin' : ''}`} />
+                  <RefreshCw className={`w-3.5 h-3.5 ${importMutation.isPending ? 'animate-spin' : ''}`} aria-hidden="true" />
                   <span>Import All Models</span>
                 </button>
                 <button
+                  type="button"
                   onClick={() => syncMutation.mutate()}
                   disabled={syncMutation.isPending}
                   className={BTN_ACC}
                 >
-                  <RefreshCw className={`w-3.5 h-3.5 ${syncMutation.isPending ? 'animate-spin' : ''}`} />
+                  <RefreshCw className={`w-3.5 h-3.5 ${syncMutation.isPending ? 'animate-spin' : ''}`} aria-hidden="true" />
                   <span>Sync Discovery</span>
                 </button>
               </>
-            )
-          ) : (
+            )}
+          {activeTab === 'groups' &&
             canWriteOrg && (
               <button
+                type="button"
                 onClick={() => {
                   setEditingGroup(null);
                   setShowCreateGroupModal(true);
                 }}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent-primary hover:bg-accent-dark text-xs font-semibold text-accent-contrast transition-colors"
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent-primary hover:bg-accent-dark text-xs font-semibold text-accent-contrast transition-colors whitespace-nowrap shrink-0"
               >
-                <Plus className="w-3.5 h-3.5" />
+                <Plus className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>New Model Group</span>
               </button>
-            )
-          )}
+            )}
         </div>
       </div>
 
-      <div className="flex items-center gap-1 border-b border-border-subtle">
-        <button
-          onClick={() => setActiveTab('catalogue')}
-          className={`flex items-center gap-2 px-4 py-2 text-xs font-medium border-b-2 transition-all ${
-            activeTab === 'catalogue'
-              ? 'border-accent-primary text-accent-primary bg-accent-soft'
-              : 'border-transparent text-brand-muted hover:text-brand-title'
-          }`}
-        >
-          <Layers className="w-3.5 h-3.5" />
-          <span>Curated Catalogue ({catalogueData?.data?.length ?? 0})</span>
-        </button>
-
-        <button
-          onClick={() => setActiveTab('groups')}
-          className={`flex items-center gap-2 px-4 py-2 text-xs font-medium border-b-2 transition-all ${
-            activeTab === 'groups'
-              ? 'border-accent-primary text-accent-primary bg-accent-soft'
-              : 'border-transparent text-brand-muted hover:text-brand-title'
-          }`}
-        >
-          <Layers className="w-3.5 h-3.5" />
-          <span>Routing Topologies &amp; Groups ({groupsData?.data?.length ?? 0})</span>
-        </button>
-
-        <button
-          onClick={() => setActiveTab('custom')}
-          className={`flex items-center gap-2 px-4 py-2 text-xs font-medium border-b-2 transition-all ${
-            activeTab === 'custom'
-              ? 'border-accent-primary text-accent-primary bg-accent-soft'
-              : 'border-transparent text-brand-muted hover:text-brand-title'
-          }`}
-        >
-          <Clock className="w-3.5 h-3.5" />
-          <span>Custom &amp; Stale</span>
-        </button>
+      <div className="border-b border-border-subtle">
+        <TabList
+          idPrefix="models"
+          ariaLabel="Model catalogue sections"
+          activeTab={activeTab}
+          onChange={setActiveTab}
+          tabs={[
+            {
+              id: 'catalogue',
+              icon: <Layers className="w-3.5 h-3.5" aria-hidden="true" />,
+              label: `Curated Catalogue (${catalogueData?.data?.length ?? 0})`,
+            },
+            {
+              id: 'groups',
+              icon: <Layers className="w-3.5 h-3.5" aria-hidden="true" />,
+              label: `Routing Topologies & Groups (${groupsData?.data?.length ?? 0})`,
+            },
+            {
+              id: 'custom',
+              icon: <Clock className="w-3.5 h-3.5" aria-hidden="true" />,
+              label: 'Custom & Stale',
+            },
+          ]}
+        />
       </div>
 
       {activeTab === 'custom' && (
-        <Suspense
-          fallback={
-            <div className="p-4 text-xs text-brand-muted font-mono">
-              Loading custom catalogue manager...
-            </div>
-          }
-        >
-          <CatalogueTab models={catalogueData?.data || []} />
-        </Suspense>
+        <div {...tabPanelProps('models', 'custom')}>
+          <Suspense
+            fallback={
+              <div className="p-4 text-xs text-brand-muted font-mono">
+                Loading custom catalogue manager...
+              </div>
+            }
+          >
+            <CatalogueTab models={catalogueData?.data || []} />
+          </Suspense>
+        </div>
       )}
 
       {isCatError && !isPlatformAdminForbidden(catError) && (
@@ -310,48 +331,78 @@ export const ModelsView: React.FC = () => {
       )}
 
       {activeTab === 'catalogue' && (
-        <CatalogueExplorerTab
-          models={catalogueData?.data || []}
-          isLoading={isCatLoading}
-          isError={isCatError}
-          error={catError}
-          searchQuery={searchQuery}
-          providerFilter={providerFilter}
-          canManageCatalogue={canManageCatalogue}
-          onSearchChange={setSearchQuery}
-          onProviderFilterChange={setProviderFilter}
-          onViewHistory={setHistoryModel}
-          onEditPricing={setSelectedModel}
-        />
+        <div {...tabPanelProps('models', 'catalogue')}>
+          <CatalogueExplorerTab
+            models={catalogueData?.data || []}
+            isLoading={isCatLoading}
+            isError={isCatError}
+            error={catError}
+            searchQuery={searchQuery}
+            providerFilter={providerFilter}
+            canManageCatalogue={canManageCatalogue}
+            onSearchChange={setSearchQuery}
+            onProviderFilterChange={setProviderFilter}
+            onViewHistory={setHistoryModel}
+            onEditPricing={setSelectedModel}
+          />
+        </div>
       )}
 
       {activeTab === 'groups' && (
-        <GroupsDeploymentsTab
+        <div {...tabPanelProps('models', 'groups')}>
+          <GroupsDeploymentsTab
           groups={groupsData?.data || []}
           isLoading={isGroupsLoading}
           deploymentsByGroup={deploymentsByGroup}
+          healthByDeploymentId={healthByDeploymentId}
           canWriteOrg={canWriteOrg}
           onEditGroup={(g) => {
             setEditingGroup(g);
             setShowCreateGroupModal(true);
           }}
-          onDeleteGroup={(id) => deleteGroupMutation.mutate(id)}
+          onDeleteGroup={(id) => {
+            const grp = (groupsData?.data || []).find((x) => x.id === id);
+            setConfirmAction({
+              title: 'Delete Model Group',
+              description: `Delete model group "${grp?.alias || id}" and its routing alias?`,
+              confirmLabel: 'Delete Group',
+              variant: 'danger',
+              run: () => deleteGroupMutation.mutate(id),
+            });
+          }}
           onAddDeployment={(gid) => {
             setEditingDeploy(null);
             setDeployGroupId(gid);
           }}
-          onToggleDeploymentStatus={(d) =>
-            patchDeploymentMutation.mutate({
-              id: d.id,
-              data: { status: d.status === 'disabled' ? 'active' : 'disabled' },
-            })
-          }
+          onToggleDeploymentStatus={(d) => {
+            if (d.status !== 'disabled') {
+              setConfirmAction({
+                title: 'Drain Deployment',
+                description: `Drain deployment "${d.deployment_name || d.global_model_id || d.id}"? New traffic will stop routing to this deployment.`,
+                confirmLabel: 'Drain Deployment',
+                variant: 'warning',
+                run: () => patchDeploymentMutation.mutate({ id: d.id, data: { status: 'disabled' } }),
+              });
+            } else {
+              patchDeploymentMutation.mutate({ id: d.id, data: { status: 'active' } });
+            }
+          }}
           onEditDeployment={(d) => {
             setEditingDeploy(d);
             setDeployGroupId(d.model_group_id);
           }}
-          onDeleteDeployment={(id) => deleteDeploymentMutation.mutate(id)}
-        />
+          onDeleteDeployment={(id) => {
+            const dep = (deploymentsData?.data || []).find((x) => x.id === id);
+            setConfirmAction({
+              title: 'Delete Deployment',
+              description: `Delete deployment "${dep?.deployment_name || dep?.global_model_id || id}"?`,
+              confirmLabel: 'Delete Deployment',
+              variant: 'danger',
+              run: () => deleteDeploymentMutation.mutate(id),
+            });
+          }}
+          />
+        </div>
       )}
 
       <PricingModals
@@ -402,6 +453,20 @@ export const ModelsView: React.FC = () => {
           onPatch={(payload) => patchDeploymentMutation.mutate(payload)}
         />
       )}
+
+      <ConfirmDialog
+        open={!!confirmAction}
+        title={confirmAction?.title || ''}
+        description={confirmAction?.description || ''}
+        confirmLabel={confirmAction?.confirmLabel || 'Confirm'}
+        variant={confirmAction?.variant || 'danger'}
+        pending={deleteGroupMutation.isPending || deleteDeploymentMutation.isPending || patchDeploymentMutation.isPending}
+        onCancel={() => setConfirmAction(null)}
+        onConfirm={() => {
+          if (confirmAction) confirmAction.run();
+          setConfirmAction(null);
+        }}
+      />
     </div>
   );
 };

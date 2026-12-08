@@ -42,7 +42,7 @@ export const ChatTranscript: React.FC<ChatTranscriptProps> = ({
             />
             System Instructions
           </span>
-          <span className="text-[10px] text-brand-muted truncate max-w-[300px]">
+          <span className="text-xs text-brand-muted truncate max-w-[300px]">
             {isSystemOpen ? 'Click to collapse' : systemPrompt.slice(0, 45) + '...'}
           </span>
         </button>
@@ -56,7 +56,7 @@ export const ChatTranscript: React.FC<ChatTranscriptProps> = ({
               value={systemPrompt}
               onChange={(e) => onSystemPromptChange(e.target.value)}
               placeholder="Define role or behavior constraints..."
-              className="w-full p-2 text-xs bg-surface-input border border-border-subtle rounded text-brand-body font-mono focus:outline-none focus:border-accent-primary resize-y"
+              className="w-full p-2 text-xs bg-surface-input border border-border-subtle rounded text-brand-body font-mono focus:border-accent-primary resize-y"
             />
           </div>
         )}
@@ -94,15 +94,16 @@ export const ChatTranscript: React.FC<ChatTranscriptProps> = ({
               <Bot className="w-6 h-6" />
             </div>
             <div className="max-w-sm">
-              <h3 className="text-sm font-semibold text-brand-title font-mono">
+              <h2 className="text-sm font-semibold text-brand-title font-mono">
                 Interactive Streaming Playground
-              </h3>
+              </h2>
               <p className="text-xs text-brand-muted mt-1">
                 Authenticate using a virtual key, select a model or smart alias, and stream responses in real time.
               </p>
             </div>
             {lastIssuedKey && !virtualKey && (
               <button
+                type="button"
                 onClick={() => onUseSessionKey(lastIssuedKey)}
                 className="flex items-center gap-1.5 px-3 py-1.5 bg-accent-primary/20 hover:bg-accent-primary/30 border border-accent-primary/50 text-accent-primary rounded text-xs font-mono transition"
               >
@@ -133,7 +134,7 @@ export const ChatTranscript: React.FC<ChatTranscriptProps> = ({
                 }`}
               >
                 {msg.reasoning_content && (
-                  <details className="bg-surface-code border border-border-subtle rounded p-2 text-brand-muted text-[11px] mb-2">
+                  <details className="bg-surface-code border border-border-subtle rounded p-2 text-brand-muted text-xs mb-2">
                     <summary className="cursor-pointer text-brand-muted font-semibold hover:text-brand-title">
                       Thinking Process
                     </summary>
@@ -154,16 +155,16 @@ export const ChatTranscript: React.FC<ChatTranscriptProps> = ({
 
                 {msg.tool_calls && msg.tool_calls.length > 0 && (
                   <div className="pt-2 border-t border-border-subtle space-y-1">
-                    <span className="text-[10px] text-accent-primary uppercase font-bold">
+                    <span className="text-xs text-accent-primary uppercase font-bold">
                       Tool Invocation Delta:
                     </span>
-                    <pre className="text-[10px] bg-surface-code p-1.5 rounded overflow-x-auto text-brand-body">
+                    <pre className="text-xs bg-surface-code p-1.5 rounded overflow-x-auto text-brand-body">
                       {JSON.stringify(msg.tool_calls, null, 2)}
                     </pre>
                   </div>
                 )}
 
-                <div className="flex items-center justify-between text-[10px] text-brand-muted pt-1">
+                <div className="flex items-center justify-between text-xs text-brand-muted pt-1">
                   <span>{new Date(msg.timestamp).toLocaleTimeString()}</span>
                   {msg.latencyMs && (
                     <span className="flex items-center gap-1">
