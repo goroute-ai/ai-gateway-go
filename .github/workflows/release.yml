@@ -143,6 +143,7 @@ jobs:
       - name: Create or Update GitHub Release with Assets
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.build-assets.outputs.tag }}
         run: |
           if gh release view "$TAG" >/dev/null 2>&1; then
