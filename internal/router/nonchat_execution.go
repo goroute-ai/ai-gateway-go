@@ -3,6 +3,7 @@ package router
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/logger"
 	"github.com/goroute-ai/ai-gateway-go/internal/ratelimit"
+	"github.com/goroute-ai/ai-gateway-go/internal/redaction"
 	"github.com/goroute-ai/ai-gateway-go/internal/security/network"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
 )
@@ -944,62 +946,120 @@ func (rm *ReliabilityManager) ExecuteCompletionStreamWithCallback(ctx context.Co
 					return nil, 0, 0, 0, false, callErr
 				}
 				outCh := make(chan domain.CanonicalStreamChunk, 16)
-				go func() {
-					var (
-						lastIn         int
-						lastOut        int
-						ttftMs         int64
-						gotChunk       bool
-						chunkStreamErr error
-					)
-					defer close(outCh)
-					defer func() {
-						streamErr := chunkStreamErr
-						if streamErr == nil {
-							if err := depCtx.Err(); err != nil && !errors.Is(err, context.Canceled) {
-								streamErr = err
-							}
-						}
-						depCancel()
-						finalizeStream(lastIn, lastOut, ttftMs, streamErr)
-					}()
-					for {
-						select {
-						case chunk, open := <-ch:
-							if !open {
-								return
-							}
-							if chunk.Err != nil {
-								chunkStreamErr = chunk.Err
-							} else if !gotChunk {
-								gotChunk = true
-								ttftMs = time.Since(streamStart).Milliseconds()
-							}
-							if chunk.Usage != nil {
-								if chunk.Usage.PromptTokens > 0 {
-									lastIn = chunk.Usage.PromptTokens
-								}
-								if chunk.Usage.CompletionTokens > 0 {
-									lastOut = chunk.Usage.CompletionTokens
-								}
-							}
-							select {
-							case outCh <- chunk:
-							case <-depCtx.Done():
-								return
-							}
-							if chunk.Err != nil {
-								return
-							}
-						case <-depCtx.Done():
-							return
-						}
-					}
-				}()
+				go relayCompletionStream(depCtx, depCancel, d, streamStart, ch, outCh, finalizeStream)
 				return outCh, 0, 0, 0, true, nil
 			}, nil
 		},
 	})
+}
+
+func recoverCompletionStreamRelayPanic(dep *domain.Deployment, outCh chan<- domain.CanonicalStreamChunk, rec any) error {
+	depID := ""
+	if dep != nil {
+		depID = dep.ID
+	}
+	logger.Error("Recovered panic in text completion stream relay",
+		slog.String("component", "router"),
+		slog.String("deployment_id", depID),
+		slog.String("panic", redaction.ScrubString(fmt.Sprint(rec))),
+	)
+	streamErr := &domain.GatewayError{
+		StatusCode: http.StatusInternalServerError,
+		Type:       domain.ErrorTypeServer,
+		Code:       "internal_error",
+		Message:    "internal text completion stream error",
+	}
+	select {
+	case outCh <- domain.CanonicalStreamChunk{Err: streamErr}:
+	default:
+	}
+	return streamErr
+}
+
+func updateCompletionStreamUsage(usage *domain.TokenUsage, lastIn, lastOut *int) {
+	if usage == nil {
+		return
+	}
+	if usage.PromptTokens > 0 {
+		*lastIn = usage.PromptTokens
+	}
+	if usage.CompletionTokens > 0 {
+		*lastOut = usage.CompletionTokens
+	}
+}
+
+func finalizeCompletionStreamRelay(
+	depCtx context.Context,
+	depCancel context.CancelFunc,
+	finalizeStream nonChatStreamFinalizeFn,
+	lastIn, lastOut int,
+	ttftMs int64,
+	chunkStreamErr error,
+) {
+	streamErr := chunkStreamErr
+	if streamErr == nil {
+		if err := depCtx.Err(); err != nil && !errors.Is(err, context.Canceled) {
+			streamErr = err
+		}
+	}
+	if depCancel != nil {
+		depCancel()
+	}
+	if finalizeStream != nil {
+		finalizeStream(lastIn, lastOut, ttftMs, streamErr)
+	}
+}
+
+func relayCompletionStream(
+	depCtx context.Context,
+	depCancel context.CancelFunc,
+	dep *domain.Deployment,
+	streamStart time.Time,
+	inCh <-chan domain.CanonicalStreamChunk,
+	outCh chan<- domain.CanonicalStreamChunk,
+	finalizeStream nonChatStreamFinalizeFn,
+) {
+	var (
+		lastIn         int
+		lastOut        int
+		ttftMs         int64
+		gotChunk       bool
+		chunkStreamErr error
+	)
+	defer close(outCh)
+	defer func() {
+		finalizeCompletionStreamRelay(depCtx, depCancel, finalizeStream, lastIn, lastOut, ttftMs, chunkStreamErr)
+	}()
+	defer func() {
+		if rec := recover(); rec != nil {
+			chunkStreamErr = recoverCompletionStreamRelayPanic(dep, outCh, rec)
+		}
+	}()
+	for {
+		select {
+		case chunk, open := <-inCh:
+			if !open {
+				return
+			}
+			if chunk.Err != nil {
+				chunkStreamErr = chunk.Err
+			} else if !gotChunk {
+				gotChunk = true
+				ttftMs = time.Since(streamStart).Milliseconds()
+			}
+			updateCompletionStreamUsage(chunk.Usage, &lastIn, &lastOut)
+			select {
+			case outCh <- chunk:
+			case <-depCtx.Done():
+				return
+			}
+			if chunk.Err != nil {
+				return
+			}
+		case <-depCtx.Done():
+			return
+		}
+	}
 }
 
 // ExecuteAudioTranscription routes and executes audio transcription or translation requests.

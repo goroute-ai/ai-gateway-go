@@ -32,10 +32,11 @@ func TestAudioSTTSettlesActualCostToRedisBudget(t *testing.T) {
 
 	mr := miniredis.RunT(t)
 	fabric := storage.NewRedisFabric(mr.Addr(), "", 0)
-	t.Cleanup(func() { _ = fabric.Client().Close() })
+	t.Cleanup(func() { _ = fabric.Close() })
 
 	gw, err := server.New(cfg, repo, fabric, audioSrv.Client())
 	require.NoError(t, err)
+	t.Cleanup(func() { _ = gw.Shutdown(context.Background()) })
 	handler := gw.Handler()
 
 	org := &domain.Organization{ID: "org-audio-billing", Name: "Audio Billing", Slug: "audio-billing", IsActive: true}

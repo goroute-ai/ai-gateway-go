@@ -102,7 +102,7 @@ func TestActiveTenantRegistry_SlidingTTLExpiry_RedisAndMemory(t *testing.T) {
 	t.Run("redis_miniredis", func(t *testing.T) {
 		mr := miniredis.RunT(t)
 		fabric := storage.NewRedisFabric(mr.Addr(), "", 0)
-		t.Cleanup(func() { _ = fabric.Client().Close() })
+		t.Cleanup(func() { _ = fabric.Close() })
 		reg := NewActiveTenantRegistry(fabric, 30*time.Second)
 		run(t, reg, mr)
 	})
@@ -141,7 +141,7 @@ func TestDynamicPriorityLimiter_GenerousAndStrictModes(t *testing.T) {
 
 	mr := miniredis.RunT(t)
 	fabric := storage.NewRedisFabric(mr.Addr(), "", 0)
-	t.Cleanup(func() { _ = fabric.Client().Close() })
+	t.Cleanup(func() { _ = fabric.Close() })
 
 	now := time.Date(2026, 11, 18, 13, 0, 0, 0, time.UTC)
 	limiter := NewDynamicPriorityLimiter(fabric, mem, DynamicPriorityConfig{
@@ -312,7 +312,7 @@ func TestPTUShareEnforcement_RedisAndFilterPipeline(t *testing.T) {
 
 	mr := miniredis.RunT(t)
 	fabric := storage.NewRedisFabric(mr.Addr(), "", 0)
-	t.Cleanup(func() { _ = fabric.Client().Close() })
+	t.Cleanup(func() { _ = fabric.Close() })
 
 	now := time.Date(2026, 11, 18, 14, 0, 0, 0, time.UTC)
 	limiter := NewDynamicPriorityLimiter(fabric, mem)

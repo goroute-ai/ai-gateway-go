@@ -22,7 +22,9 @@ func TestCircuitProbeLeaseIsSharedAcrossManagersAndRecoveryClearsState(t *testin
 	ctx := context.Background()
 	redisServer := miniredis.RunT(t)
 	newManager := func() *ReliabilityManager {
-		return NewReliabilityManager(nil, nil, nil, nil, nil, nil, storage.NewRedisFabric(redisServer.Addr(), "", 0), config.RouterConfig{})
+		rf := storage.NewRedisFabric(redisServer.Addr(), "", 0)
+		t.Cleanup(func() { _ = rf.Close() })
+		return NewReliabilityManager(nil, nil, nil, nil, nil, nil, rf, config.RouterConfig{})
 	}
 	first := newManager()
 	second := newManager()
@@ -110,8 +112,12 @@ func TestCircuitProbeLeaseIsSharedAcrossManagersAndRecoveryClearsState(t *testin
 func TestCircuitProbeLeaseExpiresAfterProbeProcessStops(t *testing.T) {
 	ctx := context.Background()
 	redisServer := miniredis.RunT(t)
-	first := NewReliabilityManager(nil, nil, nil, nil, nil, nil, storage.NewRedisFabric(redisServer.Addr(), "", 0), config.RouterConfig{})
-	second := NewReliabilityManager(nil, nil, nil, nil, nil, nil, storage.NewRedisFabric(redisServer.Addr(), "", 0), config.RouterConfig{})
+	rf1 := storage.NewRedisFabric(redisServer.Addr(), "", 0)
+	rf2 := storage.NewRedisFabric(redisServer.Addr(), "", 0)
+	t.Cleanup(func() { _ = rf1.Close() })
+	t.Cleanup(func() { _ = rf2.Close() })
+	first := NewReliabilityManager(nil, nil, nil, nil, nil, nil, rf1, config.RouterConfig{})
+	second := NewReliabilityManager(nil, nil, nil, nil, nil, nil, rf2, config.RouterConfig{})
 
 	first.tripCooldown(ctx, "lease-expiry", 1)
 	redisServer.FastForward(time.Second)
@@ -263,7 +269,9 @@ func TestCircuitBreakerOpenLogsStructuredCooldownFields(t *testing.T) {
 		}))
 
 		redisServer := miniredis.RunT(t)
-		rm := NewReliabilityManager(nil, nil, nil, nil, nil, nil, storage.NewRedisFabric(redisServer.Addr(), "", 0), config.RouterConfig{})
+		rf := storage.NewRedisFabric(redisServer.Addr(), "", 0)
+		t.Cleanup(func() { _ = rf.Close() })
+		rm := NewReliabilityManager(nil, nil, nil, nil, nil, nil, rf, config.RouterConfig{})
 		tripped := rm.recordFailureWithDuration(t.Context(), &domain.Deployment{ID: "dep-redis-open"}, 1, 5*time.Second)
 		if !tripped {
 			t.Fatal("expected recordFailureWithDuration with threshold=1 to trip circuit breaker")

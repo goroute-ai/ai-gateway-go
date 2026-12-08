@@ -188,6 +188,7 @@ func TestPreRouterHeuristicDelegationAndStandalone(t *testing.T) {
 func TestPreRouterSemanticWarmupRoutingRedisAndFailOpen(t *testing.T) {
 	mr := miniredis.RunT(t)
 	redisFabric := storage.NewRedisFabric(mr.Addr(), "", 0)
+	t.Cleanup(func() { _ = redisFabric.Close() })
 
 	semCfg := config.SemanticRouterConfig{
 		Enabled:             true,

@@ -22,7 +22,7 @@ func TestBatches_AttestedZeroCostAdmissionUnderExhaustedBudget(t *testing.T) {
 	ctx := context.Background()
 	mr := miniredis.RunT(t)
 	rf := storage.NewRedisFabric(mr.Addr(), "", 0)
-	defer func() { _ = rf.Client().Close() }()
+	defer func() { _ = rf.Close() }()
 
 	mockUp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

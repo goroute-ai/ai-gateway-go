@@ -205,7 +205,7 @@ func TestAffinityStore_PromptCachePrefixStabilityAndDisabled(t *testing.T) {
 func TestAffinityStore_MiniredisCrossPodAndDegradation(t *testing.T) {
 	mr := miniredis.RunT(t)
 	fabric := storage.NewRedisFabric(mr.Addr(), "", 0)
-	t.Cleanup(func() { _ = fabric.Client().Close() })
+	t.Cleanup(func() { _ = fabric.Close() })
 
 	col := observability.NewCollector()
 	podA := NewAffinityStoreFromRouterConfig(fabric, config.RouterConfig{
@@ -277,7 +277,7 @@ func TestAffinityStore_MiniredisCrossPodAndDegradation(t *testing.T) {
 func TestAffinityStore_ConcurrentRace(t *testing.T) {
 	mr := miniredis.RunT(t)
 	fabric := storage.NewRedisFabric(mr.Addr(), "", 0)
-	t.Cleanup(func() { _ = fabric.Client().Close() })
+	t.Cleanup(func() { _ = fabric.Close() })
 
 	store := NewAffinityStore(fabric, AffinityConfig{
 		MaxLocalEntries:     64,

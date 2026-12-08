@@ -138,6 +138,7 @@ func newRoutingTestEnv(t *testing.T, redisFabric *storage.RedisFabric, cfg confi
 	lb := NewLoadBalancer(redisFabric)
 	ir := NewIntelligentRouter(repo, cfg)
 	rm := NewReliabilityManager(repo, reg, ir, lb, vault, rbac, redisFabric, cfg)
+	t.Cleanup(rm.Close)
 	return repo, reg, vault, rbac, lb, rm, org
 }
 
@@ -568,7 +569,7 @@ func TestReliability_PerExceptionRetryPolicyAndLoneDeploymentSafetyNet(t *testin
 	t.Run("lone_deployment_429_safety_net_and_capped_retry_after_and_failure_rate", func(t *testing.T) {
 		mr := miniredis.RunT(t)
 		rf := storage.NewRedisFabric(mr.Addr(), "", 0)
-		defer rf.Client().Close()
+		defer rf.Close()
 
 		cfg := config.RouterConfig{
 			BaseRetryDelay:    time.Millisecond,
@@ -702,7 +703,7 @@ func TestReliability_FilterChainRegionTagsPluginCapacityBudgetsAndScheduler(t *t
 	ctx := context.Background()
 	mr := miniredis.RunT(t)
 	rf := storage.NewRedisFabric(mr.Addr(), "", 0)
-	defer rf.Client().Close()
+	defer rf.Close()
 
 	cfg := config.RouterConfig{
 		BaseRetryDelay:          time.Millisecond,
@@ -901,7 +902,7 @@ func TestReliability_AffinityPinAndFailoverRepin(t *testing.T) {
 	ctx := context.Background()
 	mr := miniredis.RunT(t)
 	rf := storage.NewRedisFabric(mr.Addr(), "", 0)
-	defer rf.Client().Close()
+	defer rf.Close()
 
 	cfg := config.RouterConfig{
 		BaseRetryDelay:                 time.Millisecond,

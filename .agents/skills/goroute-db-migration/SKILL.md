@@ -32,13 +32,24 @@ Create both `migrations/<NNNN>_<descriptive_name>.up.sql` and `migrations/<NNNN>
 2. Implement identical behavior across both `internal/storage/memory*.go` and `internal/storage/postgres*.go` (parameterized SQL only; check every `pgx.Batch` result).
 3. If editing `internal/ratelimit/scripts/*.lua`, keep all multi-key operations within `{org:<orgID>}` hash slots.
 
-## Step 4: Verify & Update Knowledge Graph
+## Step 4: Legacy `v0.4.0` Baseline Cutover
+
+For pre-consolidation `v0.4.0` (`0057`) databases, run verified cutover before standard migrations:
+
+```bash
+ai-gateway migrate --adopt-baseline --dry-run
+ai-gateway migrate --adopt-baseline
+```
+
+`AdoptBaselineDirOrFS` applies the atomic `0057` → `0058` 16-shard gauge bridge, verifies equivalence via savepoint `reference_schema_diff` (with SQLSTATE `42501` `static_manifest` fallback), and rewrites `schema_migrations` to `0001_initial_schema.up.sql`. Keep `static_manifest` aligned with `0001_initial_schema.up.sql`; `TestPostgres_AdoptBaseline_*` in `make test-postgres` enforces parity.
+
+## Step 5: Verify & Update Knowledge Graph
 
 ```bash
 go test -race -count=1 ./internal/storage/... ./internal/ratelimit/... ./internal/finops/...
 ```
 
-When Docker is available, verify forward + rollback + legacy-schema guard against live PostgreSQL 16 and Redis 8 (auto-provisioned via `scripts/with-live-deps.sh`):
+When Docker is available, verify forward + rollback + legacy-schema guard + `TestPostgres_AdoptBaseline_*` against live PostgreSQL 16 and Redis 8 (auto-provisioned via `scripts/with-live-deps.sh`):
 
 ```bash
 make test-postgres

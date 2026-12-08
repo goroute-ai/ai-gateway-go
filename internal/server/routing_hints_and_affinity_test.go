@@ -52,9 +52,7 @@ func newRoutingHarness(t *testing.T, modifyCfg func(*config.Config)) *routingTes
 	mr := miniredis.RunT(t)
 	rf := storage.NewRedisFabric(mr.Addr(), "", 0)
 	t.Cleanup(func() {
-		if rf.Client() != nil {
-			_ = rf.Client().Close()
-		}
+		_ = rf.Close()
 	})
 
 	repo := storage.NewMemoryRepository()

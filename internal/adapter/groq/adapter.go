@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"mime/multipart"
 	"net/http"
 	"os"
@@ -16,8 +17,10 @@ import (
 	"github.com/goroute-ai/ai-gateway-go/internal/adapter"
 	"github.com/goroute-ai/ai-gateway-go/internal/adapter/sse"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
+	"github.com/goroute-ai/ai-gateway-go/internal/logger"
 	"github.com/goroute-ai/ai-gateway-go/internal/observability"
 	"github.com/goroute-ai/ai-gateway-go/internal/openapi/providers"
+	"github.com/goroute-ai/ai-gateway-go/internal/redaction"
 	"github.com/goroute-ai/ai-gateway-go/internal/security/network"
 )
 
@@ -756,7 +759,6 @@ func (a *Adapter) StreamTextCompletion(ctx context.Context, dep *domain.Deployme
 	if _, err := applyBearerAuth(httpReq, dep); err != nil {
 		return nil, err
 	}
-	//nolint:bodyclose // closed on error path below or by streaming goroutine
 	resp, err := a.client.Do(httpReq)
 	if err != nil {
 		return nil, &domain.GatewayError{
@@ -778,65 +780,87 @@ func (a *Adapter) StreamTextCompletion(ctx context.Context, dep *domain.Deployme
 	}
 
 	ch := make(chan domain.CanonicalStreamChunk, 16)
-	go func() {
-		defer func() { _ = resp.Body.Close() }()
-		defer close(ch)
-		var sawDone, sawFinish bool
-		readErr := sse.ReadEvents(resp.Body, func(ev sse.Event) error {
-			if ev.Data == "" {
-				return nil
-			}
-			if ev.Data == "[DONE]" {
-				sawDone = true
-				return nil
-			}
-			var raw struct {
-				ID      string `json:"id"`
-				Created int64  `json:"created"`
-				Model   string `json:"model"`
-				Choices []struct {
-					Index        int     `json:"index"`
-					Text         string  `json:"text"`
-					FinishReason *string `json:"finish_reason,omitempty"`
-				} `json:"choices"`
-				Usage *domain.TokenUsage `json:"usage,omitempty"`
-			}
-			if err := json.Unmarshal([]byte(ev.Data), &raw); err != nil {
-				//nolint:nilerr // skip malformed SSE data frame without aborting the stream
-				return nil
-			}
-			chunk := domain.CanonicalStreamChunk{
-				ID:      raw.ID,
-				Object:  "text_completion",
-				Created: raw.Created,
-				Model:   raw.Model,
-				Choices: make([]domain.CanonicalStreamChoice, 0, len(raw.Choices)),
-				Usage:   raw.Usage,
-			}
-			for _, c := range raw.Choices {
-				if c.FinishReason != nil && *c.FinishReason != "" {
-					sawFinish = true
-				}
-				chunk.Choices = append(chunk.Choices, domain.CanonicalStreamChoice{
-					Index:        c.Index,
-					Delta:        domain.CanonicalStreamDelta{Content: c.Text},
-					FinishReason: c.FinishReason,
-				})
-			}
+	go pumpTextCompletionStream(ctx, resp.Body, ch)
+	return ch, nil
+}
+
+func pumpTextCompletionStream(ctx context.Context, body io.ReadCloser, ch chan<- domain.CanonicalStreamChunk) {
+	defer close(ch)
+	defer func() { _ = body.Close() }()
+	defer func() {
+		if rec := recover(); rec != nil {
+			logger.Error("Recovered panic in Groq text completion stream",
+				slog.String("provider", string(domain.ProviderGroq)),
+				slog.String("panic", redaction.ScrubString(fmt.Sprint(rec))),
+			)
 			select {
-			case ch <- chunk:
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-			return nil
-		})
-		if readErr != nil || adapter.IsIncompleteStreamEOF(ctx, sawDone, sawFinish) {
-			if ctx.Err() == nil {
-				ch <- adapter.TerminalStreamChunk(domain.ProviderGroq, readErr)
+			case ch <- domain.CanonicalStreamChunk{
+				Err: &domain.GatewayError{
+					StatusCode: http.StatusInternalServerError,
+					Type:       domain.ErrorTypeServer,
+					Code:       "internal_error",
+					Message:    "internal text completion stream error",
+					Provider:   domain.ProviderGroq,
+				},
+			}:
+			default:
 			}
 		}
 	}()
-	return ch, nil
+	var sawDone, sawFinish bool
+	readErr := sse.ReadEvents(body, func(ev sse.Event) error {
+		if ev.Data == "" {
+			return nil
+		}
+		if ev.Data == "[DONE]" {
+			sawDone = true
+			return nil
+		}
+		var raw struct {
+			ID      string `json:"id"`
+			Created int64  `json:"created"`
+			Model   string `json:"model"`
+			Choices []struct {
+				Index        int     `json:"index"`
+				Text         string  `json:"text"`
+				FinishReason *string `json:"finish_reason,omitempty"`
+			} `json:"choices"`
+			Usage *domain.TokenUsage `json:"usage,omitempty"`
+		}
+		if err := json.Unmarshal([]byte(ev.Data), &raw); err != nil {
+			//nolint:nilerr // skip malformed SSE data frame without aborting the stream
+			return nil
+		}
+		chunk := domain.CanonicalStreamChunk{
+			ID:      raw.ID,
+			Object:  "text_completion",
+			Created: raw.Created,
+			Model:   raw.Model,
+			Choices: make([]domain.CanonicalStreamChoice, 0, len(raw.Choices)),
+			Usage:   raw.Usage,
+		}
+		for _, c := range raw.Choices {
+			if c.FinishReason != nil && *c.FinishReason != "" {
+				sawFinish = true
+			}
+			chunk.Choices = append(chunk.Choices, domain.CanonicalStreamChoice{
+				Index:        c.Index,
+				Delta:        domain.CanonicalStreamDelta{Content: c.Text},
+				FinishReason: c.FinishReason,
+			})
+		}
+		select {
+		case ch <- chunk:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		return nil
+	})
+	if readErr != nil || adapter.IsIncompleteStreamEOF(ctx, sawDone, sawFinish) {
+		if ctx.Err() == nil {
+			ch <- adapter.TerminalStreamChunk(domain.ProviderGroq, readErr)
+		}
+	}
 }
 
 // TranscribeAudio implements adapter.AudioAdapter for Groq /audio/transcriptions and /audio/translations.

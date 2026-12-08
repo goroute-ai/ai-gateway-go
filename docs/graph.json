@@ -197,13 +197,14 @@
       "kind": "reference",
       "hub": "finops-and-storage",
       "summary": "Reversible 0001_initial_schema.{up,down}.sql baseline across 51 application tables, advisory-locked SHA-256 checksum verification, and ErrLegacyPreConsolidationSchema guard.",
-      "bytes": 4861,
-      "lines": 71,
-      "tokens_est": 1216,
+      "bytes": 5822,
+      "lines": 73,
+      "tokens_est": 1456,
       "code_paths": [
         "internal/storage/dsn.go",
         "internal/storage/pg_errors.go",
         "internal/storage/postgres.go",
+        "internal/storage/postgres_adopt_baseline.go",
         "internal/storage/rds_iam.go",
         "internal/storage/repository.go",
         "migrations/0001_initial_schema.down.sql",
@@ -213,6 +214,7 @@
       "tests": [
         "internal/storage/conformance_test.go",
         "internal/storage/migrations_parity_test.go",
+        "internal/storage/postgres_adopt_baseline_live_test.go",
         "internal/storage/postgres_migration_checksum_live_test.go",
         "internal/storage/postgres_migrations_live_test.go",
         "internal/storage/postgres_migrations_test.go",
@@ -408,9 +410,9 @@
       "kind": "architecture",
       "hub": "finops-and-storage",
       "summary": "Transactional spend_event_outbox persistence, 16-shard outbox_capacity_gauges, EvalPlanQual reservation, atomic CTE shard releases, reconciliation, and poison DLQ quarantine.",
-      "bytes": 5249,
-      "lines": 83,
-      "tokens_est": 1313,
+      "bytes": 5774,
+      "lines": 85,
+      "tokens_est": 1444,
       "code_paths": [
         "internal/finops/spend_worker.go",
         "internal/storage/memory_spend_audit.go",
@@ -421,6 +423,7 @@
         "internal/finops/spend_outbox_bounds_test.go",
         "internal/finops/spend_worker_backpressure_test.go",
         "internal/finops/spend_worker_shutdown_test.go",
+        "internal/server/semantic_cache_spend_test.go",
         "internal/storage/outbox_shard_test.go",
         "internal/storage/postgres_spend_outbox_live_test.go",
         "tests/prod-docker/verification_crash_outbox_test.go"
@@ -756,9 +759,9 @@
       "kind": "guide",
       "hub": "operations",
       "summary": "Boot GoRoute locally with Docker Compose or a pure-Go binary, run your first /v1/chat/completions request, and open the embedded Operator Web UI.",
-      "bytes": 3484,
+      "bytes": 3652,
       "lines": 89,
-      "tokens_est": 871,
+      "tokens_est": 913,
       "code_paths": [
         "cmd/gateway/main.go",
         "cmd/goroute/main.go",
@@ -849,9 +852,9 @@
       "kind": "guide",
       "hub": "operations",
       "summary": "Local and CI testing tiers covering formatting, Tier-A lint, specgen, UI budgets, gitleaks, -race unit/guardrail suites, strict PostgreSQL/Redis live E2E, and Playwright Chromium UI E2E.",
-      "bytes": 5050,
-      "lines": 85,
-      "tokens_est": 1263,
+      "bytes": 5431,
+      "lines": 88,
+      "tokens_est": 1358,
       "code_paths": [
         ".github/workflows/ci.yml",
         "Makefile",
@@ -860,7 +863,10 @@
         "tests/ui-e2e/run_ui_e2e.sh"
       ],
       "tests": [
+        "internal/router/goleak_test.go",
+        "internal/server/goleak_test.go",
         "internal/storage/conformance_test.go",
+        "internal/storage/postgres_adopt_baseline_live_test.go",
         "tests/guardrails/arch_boundaries_test.go",
         "tests/guardrails/complexity_budget_test.go",
         "tests/ui-e2e/operator_ui.spec.mjs"
@@ -895,17 +901,19 @@
       "kind": "operation",
       "hub": "operations",
       "summary": "Zero-downtime upgrade procedures for the consolidated 0001_initial_schema baseline cutover, rolling_24h bucket cold recovery, multi-replica KEK rotation, and production security invariants.",
-      "bytes": 5348,
-      "lines": 85,
-      "tokens_est": 1337,
+      "bytes": 5600,
+      "lines": 87,
+      "tokens_est": 1400,
       "code_paths": [
         "internal/auth/vault/vault.go",
         "internal/ratelimit/limiter.go",
         "internal/storage/postgres.go",
+        "internal/storage/postgres_adopt_baseline.go",
         "migrations/0001_initial_schema.down.sql",
         "migrations/0001_initial_schema.up.sql"
       ],
       "tests": [
+        "internal/storage/postgres_adopt_baseline_live_test.go",
         "internal/storage/postgres_migration_checksum_live_test.go",
         "internal/storage/postgres_migrations_live_test.go",
         "tests/e2e/rolling_budget_recovery_test.go"
@@ -1000,9 +1008,9 @@
       "kind": "standard",
       "hub": "platform",
       "summary": "Enforced architectural invariants, automated CI verification gates, and authoritative links to ADR-0001 through ADR-0005.",
-      "bytes": 5546,
+      "bytes": 5754,
       "lines": 63,
-      "tokens_est": 1387,
+      "tokens_est": 1439,
       "code_paths": [
         ".golangci.tier-a.yml",
         "cmd/specgen/docs_graph.go",
@@ -1146,9 +1154,9 @@
       "kind": "architecture",
       "hub": "platform",
       "summary": "Step-by-step execution pipeline for synchronous /v1/* inference, real-time SSE streaming with 2 MB scanner buffers, and /admin/v1/* control-plane mutations.",
-      "bytes": 5912,
-      "lines": 96,
-      "tokens_est": 1478,
+      "bytes": 5872,
+      "lines": 101,
+      "tokens_est": 1468,
       "code_paths": [
         "internal/adapter/sse",
         "internal/health/monitor.go",
@@ -1160,7 +1168,9 @@
       ],
       "tests": [
         "internal/health/health_test.go",
+        "internal/server/semantic_cache_spend_test.go",
         "internal/server/server_integration_test.go",
+        "internal/server/shutdown_joins_test.go",
         "internal/validation/validation_test.go"
       ],
       "depends_on": [
@@ -1635,10 +1645,10 @@
       "title": "Stages 2-5 Candidate Filters, Priority Tiers, Load Balancing & Scheduling",
       "kind": "architecture",
       "hub": "routing-and-providers",
-      "summary": "DeploymentFilterChain gates, priority tiers, 7 load-balancing strategies, Redis shared routing signals, PTU capacity borrowing, hedged racing, and PriorityScheduler.",
-      "bytes": 5763,
-      "lines": 84,
-      "tokens_est": 1441,
+      "summary": "FilterPipeline gates, priority tiers, 7 load-balancing strategies, Redis shared routing signals, PTU capacity borrowing, panic-isolated hedged racing, and PriorityScheduler.",
+      "bytes": 5727,
+      "lines": 88,
+      "tokens_est": 1432,
       "code_paths": [
         "internal/router/affinity.go",
         "internal/router/deployment_budgets.go",
@@ -1653,7 +1663,9 @@
       "tests": [
         "internal/router/affinity_test.go",
         "internal/router/filters_test.go",
+        "internal/router/goleak_test.go",
         "internal/router/hedged_test.go",
+        "internal/router/load_balancer_close_test.go",
         "internal/router/load_balancer_test.go",
         "internal/router/priority_capacity_test.go",
         "internal/router/priority_tiers_test.go",
@@ -1838,12 +1850,13 @@
       "kind": "architecture",
       "hub": "routing-and-providers",
       "summary": "Per-exception RetryPolicy, distributed 3-state adaptive circuit breakers, lone-deployment safety net, priority tier step-downs, and specialized fallback chains.",
-      "bytes": 5485,
-      "lines": 84,
-      "tokens_est": 1372,
+      "bytes": 5779,
+      "lines": 91,
+      "tokens_est": 1445,
       "code_paths": [
         "internal/router/chat_execution.go",
         "internal/router/circuit_breaker_scripts.go",
+        "internal/router/eviction.go",
         "internal/router/fallback_chains.go",
         "internal/router/nonchat_execution.go",
         "internal/router/provider_dispatch.go",
@@ -1853,6 +1866,7 @@
       "tests": [
         "internal/router/fallback_auth_test.go",
         "internal/router/fallback_chains_test.go",
+        "internal/router/nonchat_execution_test.go",
         "internal/router/nonidempotent_dispatch_test.go",
         "internal/router/reliability_circuit_breaker_test.go",
         "internal/router/reliability_fallback_test.go",
@@ -2125,9 +2139,9 @@
       "kind": "reference",
       "hub": "security-and-identity",
       "summary": "7-role RBAC hierarchy, team_admin bounds, fail-closed pipeline, Webhook/OPA external authorizers, SDK hooks, and all 19 access-control capabilities.",
-      "bytes": 5970,
-      "lines": 92,
-      "tokens_est": 1493,
+      "bytes": 6029,
+      "lines": 93,
+      "tokens_est": 1508,
       "code_paths": [
         "internal/auth/authorizer.go",
         "internal/auth/exports.go",
@@ -2141,6 +2155,7 @@
       "tests": [
         "internal/auth/authorizer_test.go",
         "internal/auth/control_plane_endpoint_policy_test.go",
+        "internal/auth/resolve_vk_identity_test.go",
         "internal/server/admin_rbac_test.go",
         "internal/server/handlers_authorization_test.go",
         "internal/server/team_admin_rbac_test.go",
@@ -2337,21 +2352,21 @@
       "trigger": "glob",
       "globs": "**/*.go, go.mod",
       "description": "Go 1.26 architecture, inward layer boundaries, SDK isolation, router hot-path limits, and code quality standards.",
-      "bytes": 2712
+      "bytes": 2939
     },
     {
       "path": ".agents/rules/20-security-and-auth.md",
       "trigger": "glob",
       "globs": "internal/auth/**, internal/security/**, internal/server/**, internal/guardrails/**, internal/redaction/**, internal/config/**",
       "description": "OIDC-only federation, tri-state allowlists, SSRF/media isolation, Vault AAD/KEK, HTTP headers, redaction, and guardrails.",
-      "bytes": 2900
+      "bytes": 2980
     },
     {
       "path": ".agents/rules/30-contracts-and-storage.md",
       "trigger": "glob",
       "globs": "docs/openapi/**, docs/specs/**, migrations/**, internal/storage/**, internal/ratelimit/**",
       "description": "OpenAPI 3.1 parity, 5-release MCP codegen, 0001_initial_schema baseline, Memory/Postgres parity, Redis Cluster Lua slots, and TLS.",
-      "bytes": 2778
+      "bytes": 2976
     },
     {
       "path": ".agents/rules/40-operator-web-ui.md",
@@ -2365,7 +2380,7 @@
       "trigger": "glob",
       "globs": "**/*_test.go, tests/**, web/src/**/*.test.*",
       "description": "Go and frontend testing discipline: table-driven subtests, race safety, synthetic fixtures, repo conformance parity, and coverage floor.",
-      "bytes": 2295
+      "bytes": 2651
     },
     {
       "path": ".agents/rules/60-documentation.md",
@@ -2386,13 +2401,13 @@
       "name": "goroute-db-migration",
       "path": ".agents/skills/goroute-db-migration/SKILL.md",
       "description": "Author paired PostgreSQL forward/down SQL migrations, maintain memory and Postgres repository parity, and update Redis Cluster Lua quota scripts safely. Use when adding tables or columns, altering internal/storage/ repositories, or changing internal/ratelimit/scripts/*.lua. Do not use for HTTP-only or frontend-only tasks.",
-      "bytes": 2355
+      "bytes": 3028
     },
     {
       "name": "goroute-go-review",
       "path": ".agents/skills/goroute-go-review/SKILL.md",
       "description": "Run deep Go 1.26 code review, refactoring, safety and concurrency auditing, godoc polishing, and runnable Example* verification across GoRoute AI Gateway. Use when refactoring Go packages, auditing concurrency/nil/slice safety, fixing golangci-lint findings, or documenting pkg/gateway and internal packages. Do not use for frontend-only or SQL-only edits.",
-      "bytes": 3265
+      "bytes": 3849
     },
     {
       "name": "goroute-navigate",
@@ -2422,7 +2437,7 @@
       "name": "goroute-verification-gate",
       "path": ".agents/skills/goroute-verification-gate/SKILL.md",
       "description": "Run GoRoute's multi-tier verification gates (formatting, static analysis, Tier-A lint, OpenAPI/MCP/graph specgen, secret scan, Web UI bundle parity, race unit/guardrails tests, and optional live Postgres/Redis/Playwright/Docker E2E). Use before handing off a batch, opening a pull request, or claiming a fix is complete. Do not use to run make release-check blindly on a dirty worktree without checking prerequisites first (it requires live PostgreSQL/Redis and runs specgen).",
-      "bytes": 3008
+      "bytes": 3364
     }
   ],
   "go_packages": [
@@ -2577,8 +2592,10 @@
         "internal/adapter",
         "internal/adapter/sse",
         "internal/domain",
+        "internal/logger",
         "internal/observability",
         "internal/openapi/providers",
+        "internal/redaction",
         "internal/security/network"
       ],
       "doc_nodes": [
@@ -2593,8 +2610,10 @@
         "internal/adapter",
         "internal/adapter/sse",
         "internal/domain",
+        "internal/logger",
         "internal/observability",
         "internal/openapi/providers",
+        "internal/redaction",
         "internal/security/network"
       ],
       "doc_nodes": [
@@ -2609,8 +2628,10 @@
         "internal/adapter",
         "internal/adapter/sse",
         "internal/domain",
+        "internal/logger",
         "internal/observability",
         "internal/openapi/providers",
+        "internal/redaction",
         "internal/security/network"
       ],
       "doc_nodes": [
@@ -3119,6 +3140,7 @@
         "internal/modelmgmt",
         "internal/observability",
         "internal/ratelimit",
+        "internal/redaction",
         "internal/security/network",
         "internal/storage"
       ],
@@ -3217,7 +3239,7 @@
     {
       "pkg": "internal/storage",
       "layer": 1,
-      "files": 47,
+      "files": 48,
       "imports": [
         "internal/domain",
         "internal/redaction",

@@ -27,6 +27,7 @@ func TestAdminMCPHeadersGuardrailsAndRedaction(t *testing.T) {
 
 	srv, err := server.New(cfg, repo, nil, nil)
 	require.NoError(t, err)
+	t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
 
 	require.NoError(t, repo.CreateOrganization(ctx, &domain.Organization{ID: "org_a", Name: "Org A", IsActive: true}))
 	require.NoError(t, repo.CreateOrganization(ctx, &domain.Organization{ID: "org_b", Name: "Org B", IsActive: true}))

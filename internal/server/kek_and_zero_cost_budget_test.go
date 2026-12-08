@@ -22,7 +22,7 @@ func TestRotateKEK_FailsClosedWhenRedisUnavailable(t *testing.T) {
 
 	mr := miniredis.RunT(t)
 	rf := storage.NewRedisFabric(mr.Addr(), "", 0)
-	defer func() { _ = rf.Client().Close() }()
+	defer func() { _ = rf.Close() }()
 
 	cfg := defaultTestConfig()
 	cfg.Auth.MasterAdminKey = "sk-gw-master-kek-test"
@@ -103,7 +103,7 @@ func TestBudgetAdmission_ExhaustedKeyAllowsAttestedZeroCostAndFallback(t *testin
 		cfg.FinOps.AttestedZeroCostAdmission = admissionMode
 		mr := miniredis.RunT(t)
 		rf := storage.NewRedisFabric(mr.Addr(), "", 0)
-		defer func() { _ = rf.Client().Close() }()
+		defer func() { _ = rf.Close() }()
 
 		repo := storage.NewMemoryRepository()
 		srv, err := New(cfg, repo, rf, nil)

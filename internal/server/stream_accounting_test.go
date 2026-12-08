@@ -74,13 +74,14 @@ func setupStreamAccountingFixture(t *testing.T, repo storage.Repository, mem *st
 	cfg.Providers.StreamIdleTimeout = 500 * time.Millisecond
 
 	rf := storage.NewRedisFabric(mr.Addr(), "", 0)
-	t.Cleanup(func() { _ = rf.Client().Close() })
+	t.Cleanup(func() { _ = rf.Close() })
 
 	gw, err := New(cfg, repo, rf, nil)
 	if err != nil {
 		t.Fatalf("New server: %v", err)
 	}
 	gw.StartWorkers(ctx)
+	t.Cleanup(func() { _ = gw.Shutdown(context.Background()) })
 
 	org := &domain.Organization{ID: "org-stream-srv", Name: "Stream Acct Org", Slug: "stream-acct", IsActive: true}
 	if err := mem.CreateOrganization(ctx, org); err != nil {

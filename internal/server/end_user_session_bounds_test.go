@@ -37,7 +37,7 @@ func TestWithRequestQuotaStateRejectsOversizedAndControlAttributes(t *testing.T)
 func TestRegisterSessionCapsActiveSessionsPerKey(t *testing.T) {
 	mr := miniredis.RunT(t)
 	fabric := storage.NewRedisFabric(mr.Addr(), "", 0)
-	t.Cleanup(func() { _ = fabric.Client().Close() })
+	t.Cleanup(func() { _ = fabric.Close() })
 	limiter := ratelimit.NewLimiter(fabric, 60, 300)
 
 	ctx := context.Background()

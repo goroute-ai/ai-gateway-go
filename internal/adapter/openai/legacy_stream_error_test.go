@@ -1,10 +1,14 @@
 package openai
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/goroute-ai/ai-gateway-go/internal/adapter"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
@@ -108,5 +112,154 @@ func TestOpenAI_LegacyStreamCompletion_RequireStreamDoneToggle(t *testing.T) {
 	}
 	if strictErr == nil {
 		t.Fatal("expected terminal error chunk when require_stream_done=true and [DONE] is absent")
+	}
+}
+
+type panicStreamRoundTripper struct {
+	fn func(*http.Request) (*http.Response, error)
+}
+
+func (f panicStreamRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f.fn(r)
+}
+
+type panicStreamReadCloser struct {
+	prefix    []byte
+	panicVal  string
+	closed    *atomic.Bool
+	closeOnce sync.Once
+	closedCh  chan struct{}
+}
+
+func (r *panicStreamReadCloser) Read(p []byte) (int, error) {
+	if len(r.prefix) > 0 {
+		n := copy(p, r.prefix)
+		r.prefix = r.prefix[n:]
+		return n, nil
+	}
+	panic(r.panicVal)
+}
+
+func (r *panicStreamReadCloser) Close() error {
+	r.closed.Store(true)
+	if r.closedCh != nil {
+		r.closeOnce.Do(func() { close(r.closedCh) })
+	}
+	return nil
+}
+
+func assertOpenAIStreamPanicErr(t *testing.T, gotErr error, rawPanic string) {
+	t.Helper()
+	var gwErr *domain.GatewayError
+	if !errors.As(gotErr, &gwErr) || gwErr.StatusCode != http.StatusInternalServerError || gwErr.Code != "internal_error" || gwErr.Provider != domain.ProviderOpenAI {
+		t.Fatalf("expected 500 internal_error GatewayError for OpenAI, got %v", gotErr)
+	}
+	if strings.Contains(gotErr.Error(), rawPanic) || strings.Contains(gwErr.Message, rawPanic) {
+		t.Fatalf("error leaked raw panic text: %v", gotErr)
+	}
+}
+
+func TestOpenAI_StreamTextCompletion_PanicRecovery(t *testing.T) {
+	t.Parallel()
+
+	const rawPanic = "sensitive-openai-stream-panic-sentinel"
+	const singleChunkEvent = "data: {\"id\":\"cmpl-1\",\"object\":\"text_completion\",\"model\":\"gpt-3.5-turbo-instruct\",\"choices\":[{\"index\":0,\"text\":\"hello\",\"finish_reason\":null}]}\n\n"
+
+	tests := []struct {
+		name               string
+		prefix             string
+		wantText           string
+		waitCloseBeforePop bool
+	}{
+		{
+			name: "panic on first read delivers safe error and closes body and channel",
+		},
+		{
+			name:     "panic after first chunk delivers partial chunk then safe error",
+			prefix:   singleChunkEvent,
+			wantText: "hello",
+		},
+		{
+			name:               "panic with full 16-slot channel still closes body and channel without deadlock",
+			prefix:             strings.Repeat(singleChunkEvent, 16),
+			wantText:           strings.Repeat("hello", 16),
+			waitCloseBeforePop: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var bodyClosed atomic.Bool
+			bodyClosedCh := make(chan struct{})
+			client := &http.Client{
+				Transport: panicStreamRoundTripper{
+					fn: func(_ *http.Request) (*http.Response, error) {
+						return &http.Response{
+							StatusCode: http.StatusOK,
+							Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+							Body: &panicStreamReadCloser{
+								prefix:   []byte(tc.prefix),
+								panicVal: rawPanic,
+								closed:   &bodyClosed,
+								closedCh: bodyClosedCh,
+							},
+						}, nil
+					},
+				},
+			}
+			policy, err := network.NewPolicy(network.OutboundSSRFConfig{AllowPrivateNetworks: true, AllowInsecureHTTP: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			adp := NewAdapter(client)
+			adp.SetSSRFPolicy(policy)
+
+			dep := &domain.Deployment{
+				ID:          "dep-openai-panic",
+				GlobalModel: &domain.GlobalModel{Provider: domain.ProviderOpenAI, ModelName: "gpt-3.5-turbo-instruct"},
+				Credential:  &domain.ProviderCredential{BaseURL: "http://127.0.0.1:8080/v1", DecryptedAPIKey: strings.Join([]string{"mock", "legacy", "key"}, "-")},
+			}
+
+			ch, err := adp.StreamTextCompletion(t.Context(), dep, &domain.CanonicalCompletionRequest{
+				Model:  "gpt-3.5-turbo-instruct",
+				Prompt: domain.CompletionPrompt{Strings: []string{"hi"}},
+			})
+			if err != nil {
+				t.Fatalf("StreamTextCompletion: %v", err)
+			}
+
+			if tc.waitCloseBeforePop {
+				select {
+				case <-bodyClosedCh:
+				case <-time.After(2 * time.Second):
+					t.Fatal("timed out waiting for response body close on full channel panic recovery")
+				}
+			}
+
+			var gotText strings.Builder
+			var gotErr error
+			for chunk := range ch {
+				if chunk.Err != nil {
+					gotErr = chunk.Err
+					continue
+				}
+				for _, c := range chunk.Choices {
+					gotText.WriteString(c.Delta.Content)
+				}
+			}
+
+			if !bodyClosed.Load() {
+				t.Fatal("expected response body to be closed after panic recovery")
+			}
+			if gotText.String() != tc.wantText {
+				t.Fatalf("text = %q, want %q", gotText.String(), tc.wantText)
+			}
+			if tc.waitCloseBeforePop {
+				return
+			}
+			assertOpenAIStreamPanicErr(t, gotErr, rawPanic)
+		})
 	}
 }

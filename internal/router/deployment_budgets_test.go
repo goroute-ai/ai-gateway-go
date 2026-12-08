@@ -85,7 +85,7 @@ func TestDeploymentBudgetTracker_LocalFallbackAndPeriods(t *testing.T) {
 func TestDeploymentBudgetTracker_MiniredisAndProviderCaps(t *testing.T) {
 	mr := miniredis.RunT(t)
 	fabric := storage.NewRedisFabric(mr.Addr(), "", 0)
-	t.Cleanup(func() { _ = fabric.Client().Close() })
+	t.Cleanup(func() { _ = fabric.Close() })
 
 	now := time.Date(2026, 11, 17, 15, 0, 0, 0, time.UTC)
 	col := observability.NewCollector()
@@ -160,7 +160,7 @@ func TestDeploymentBudgetTracker_MiniredisAndProviderCaps(t *testing.T) {
 func TestDeploymentBudgetTracker_DailyPeriodHintFromIsWithinBudget(t *testing.T) {
 	mr := miniredis.RunT(t)
 	fabric := storage.NewRedisFabric(mr.Addr(), "", 0)
-	t.Cleanup(func() { _ = fabric.Client().Close() })
+	t.Cleanup(func() { _ = fabric.Close() })
 
 	now := time.Date(2026, 11, 17, 15, 0, 0, 0, time.UTC)
 	tracker := NewDeploymentBudgetTracker(fabric, DeploymentBudgetConfig{
@@ -191,7 +191,7 @@ func TestDeploymentBudgetTracker_DailyPeriodHintFromIsWithinBudget(t *testing.T)
 func TestDeploymentBudgetTracker_ConcurrentRace(t *testing.T) {
 	mr := miniredis.RunT(t)
 	fabric := storage.NewRedisFabric(mr.Addr(), "", 0)
-	t.Cleanup(func() { _ = fabric.Client().Close() })
+	t.Cleanup(func() { _ = fabric.Close() })
 
 	tracker := NewDeploymentBudgetTracker(fabric, DeploymentBudgetConfig{
 		RedisTimeout: 2 * time.Second,

@@ -45,7 +45,7 @@ func TestAuthStartRateLimiter_HardBoundedLRUAndDegradedFallbackMetric(t *testing
 	// Degraded Redis fallback must increment RedisFallbackCount and enforce the reduced per-pod degraded cap (max(1, limit/4)).
 	mr := miniredis.RunT(t)
 	rf := storage.NewRedisFabric(mr.Addr(), "", 0)
-	defer rf.Client().Close()
+	defer rf.Close()
 	mr.Close() // Force Redis errors.
 
 	redisLimiter := newAuthStartRateLimiterWithCap(rf, 8, 16)

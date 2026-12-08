@@ -171,8 +171,12 @@ func TestCircuitFailureAggregationAcrossManagers(t *testing.T) {
 		DefaultCooldown:  5 * time.Second,
 		FailureWindow:    time.Minute,
 	}
-	first := NewReliabilityManager(nil, nil, nil, nil, nil, nil, storage.NewRedisFabric(redisServer.Addr(), "", 0), cfg)
-	second := NewReliabilityManager(nil, nil, nil, nil, nil, nil, storage.NewRedisFabric(redisServer.Addr(), "", 0), cfg)
+	rf1 := storage.NewRedisFabric(redisServer.Addr(), "", 0)
+	rf2 := storage.NewRedisFabric(redisServer.Addr(), "", 0)
+	t.Cleanup(func() { _ = rf1.Close() })
+	t.Cleanup(func() { _ = rf2.Close() })
+	first := NewReliabilityManager(nil, nil, nil, nil, nil, nil, rf1, cfg)
+	second := NewReliabilityManager(nil, nil, nil, nil, nil, nil, rf2, cfg)
 	dep := &domain.Deployment{ID: "shared-agg-dep"}
 
 	first.recordFailure(ctx, dep, 3, 5)
@@ -324,7 +328,7 @@ func TestLatencyVsTTFTSeparation(t *testing.T) {
 	ctx := context.Background()
 	redisServer := miniredis.RunT(t)
 	redisFabric := storage.NewRedisFabric(redisServer.Addr(), "", 0)
-	defer redisFabric.Client().Close()
+	defer redisFabric.Close()
 
 	repo := storage.NewMemoryRepository()
 	vault, _ := auth.NewVault("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
@@ -375,6 +379,7 @@ func TestLatencyVsTTFTSeparation(t *testing.T) {
 
 	lb := NewLoadBalancer(redisFabric)
 	rm := NewReliabilityManager(repo, reg, NewIntelligentRouter(repo, config.RouterConfig{}), lb, vault, rbac, redisFabric, config.RouterConfig{})
+	defer rm.Close()
 	idCtx := &domain.IdentityContext{OrgID: org.ID}
 	req := &domain.CanonicalChatRequest{Model: "lat-group", Messages: []domain.CanonicalMessage{{Role: "user", Content: "hi"}}}
 
@@ -552,4 +557,180 @@ func TestGetHealthyDeployments_PreservesClosedWhenHalfOpenExists(t *testing.T) {
 	if len(onlyProbe) != 1 || onlyProbe[0].ID != depProbeOnly.ID || onlyProbe[0].CircuitProbeToken == "" {
 		t.Fatalf("expected isolated HALF_OPEN probe with token, got %+v", onlyProbe)
 	}
+}
+
+func assertCircuitState(t *testing.T, ctx context.Context, rm *ReliabilityManager, depID string, want CircuitState) {
+	t.Helper()
+	if got := rm.GetCircuitState(ctx, depID); got != want {
+		t.Fatalf("GetCircuitState(%q) = %s, want %s", depID, got, want)
+	}
+}
+
+func TestReliabilityManager_SetNowFunc_RestoreWallClockAndNilSafety(t *testing.T) {
+	t.Parallel()
+
+	t.Run("nil_receiver_safe", func(t *testing.T) {
+		t.Parallel()
+		var nilRM *ReliabilityManager
+		fixed := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+		nilRM.SetNowFunc(func() time.Time { return fixed })
+		nilRM.SetNowFunc(nil)
+
+		before := time.Now()
+		got := nilRM.now()
+		after := time.Now()
+		if got.Before(before) || got.After(after) {
+			t.Fatalf("expected nil receiver now() within [%v, %v], got %v", before, after, got)
+		}
+	})
+
+	t.Run("restores_wall_clock_on_nil", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		repo := storage.NewMemoryRepository()
+		rm := NewReliabilityManager(repo, adapter.NewRegistry(), NewIntelligentRouter(repo, config.RouterConfig{}), NewLoadBalancer(), nil, nil, nil, config.RouterConfig{})
+		t.Cleanup(rm.Close)
+
+		past := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+		rm.SetNowFunc(func() time.Time { return past })
+		if got := rm.now(); !got.Equal(past) {
+			t.Fatalf("expected injected clock %v, got %v", past, got)
+		}
+
+		rm.SetNowFunc(nil)
+		before := time.Now()
+		got := rm.now()
+		after := time.Now()
+		if got.Before(before) || got.After(after) {
+			t.Fatalf("expected restored wall clock within [%v, %v], got %v", before, after, got)
+		}
+
+		rm.tripCooldownDuration(ctx, "dep-wall", time.Hour)
+		assertCircuitState(t, ctx, rm, "dep-wall", CircuitOpen)
+	})
+}
+
+func TestReliabilityManager_SetNowFunc_DeterministicCooldownAndPrune(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	repo := storage.NewMemoryRepository()
+	cfg := config.RouterConfig{
+		FailureWindow:    10 * time.Second,
+		DefaultCooldown:  30 * time.Second,
+		FailureThreshold: 2,
+	}
+	rm := NewReliabilityManager(repo, adapter.NewRegistry(), NewIntelligentRouter(repo, cfg), NewLoadBalancer(), nil, nil, nil, cfg)
+	t.Cleanup(rm.Close)
+
+	var cur atomic.Pointer[time.Time]
+	t0 := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	cur.Store(&t0)
+	rm.SetNowFunc(func() time.Time {
+		if !rm.mu.TryLock() {
+			t.Errorf("nowFunc called while rm.mu is held")
+		} else {
+			rm.mu.Unlock()
+		}
+		return *cur.Load()
+	})
+
+	advance := func(d time.Duration) {
+		next := cur.Load().Add(d)
+		cur.Store(&next)
+	}
+
+	dep := &domain.Deployment{ID: "dep-clock"}
+
+	// Failure 1 at t0 stays CLOSED.
+	if tripped := rm.recordFailureWithDuration(ctx, dep, 2, 30*time.Second); tripped {
+		t.Fatal("expected first failure not to trip circuit")
+	}
+	assertCircuitState(t, ctx, rm, dep.ID, CircuitClosed)
+
+	// Advancing past FailureWindow resets the window so the next failure still does not trip.
+	advance(11 * time.Second)
+	if tripped := rm.recordFailureWithDuration(ctx, dep, 2, 30*time.Second); tripped {
+		t.Fatal("expected failure after expired FailureWindow to reset counter")
+	}
+	assertCircuitState(t, ctx, rm, dep.ID, CircuitClosed)
+
+	// Failure within window trips circuit to OPEN for 30s.
+	advance(time.Second)
+	if tripped := rm.recordFailureWithDuration(ctx, dep, 2, 30*time.Second); !tripped {
+		t.Fatal("expected second failure within window to trip circuit")
+	}
+	assertCircuitState(t, ctx, rm, dep.ID, CircuitOpen)
+
+	// Just before cooldown expiry: still OPEN and blocked.
+	advance(29 * time.Second)
+	assertCircuitState(t, ctx, rm, dep.ID, CircuitOpen)
+	if allowed, _ := rm.allowDeploymentRequest(ctx, dep.ID); allowed {
+		t.Fatal("expected request to be blocked while circuit is OPEN")
+	}
+
+	// Past cooldown expiry: HALF_OPEN admits exactly one probe, then closes on success.
+	advance(2 * time.Second)
+	assertCircuitState(t, ctx, rm, dep.ID, CircuitHalfOpen)
+	allowed, token := rm.allowDeploymentRequest(ctx, dep.ID)
+	if !allowed || token == "" {
+		t.Fatalf("expected single HALF_OPEN probe to be admitted with token, got allowed=%v token=%q", allowed, token)
+	}
+	if secondAllowed, _ := rm.allowDeploymentRequest(ctx, dep.ID); secondAllowed {
+		t.Fatal("expected concurrent caller to be blocked while HALF_OPEN probe is in flight")
+	}
+
+	dep.CircuitProbeToken = token
+	rm.recordSuccess(ctx, dep)
+	assertCircuitState(t, ctx, rm, dep.ID, CircuitClosed)
+
+	// Trip another deployment and advance past cooldown + telemetry TTL to verify PruneTelemetryMaps uses rm.now().
+	rm.tripCooldownDuration(ctx, "dep-prune", 30*time.Second)
+	advance(defaultCooldownStateTTL + time.Minute)
+	rm.PruneTelemetryMaps(ctx)
+
+	rm.mu.Lock()
+	_, hasCooldown := rm.cooldowns["dep-prune"]
+	_, hasHint := rm.failureHints["dep-prune"]
+	rm.mu.Unlock()
+	if hasCooldown || hasHint {
+		t.Fatalf("expected PruneTelemetryMaps to evict expired cooldown and hint, got cooldown=%v hint=%v", hasCooldown, hasHint)
+	}
+}
+
+func TestReliabilityManager_SetNowFunc_ConcurrentAccess(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	repo := storage.NewMemoryRepository()
+	rm := NewReliabilityManager(repo, adapter.NewRegistry(), NewIntelligentRouter(repo, config.RouterConfig{}), NewLoadBalancer(), nil, nil, nil, config.RouterConfig{})
+	t.Cleanup(rm.Close)
+
+	rm.tripCooldownDuration(ctx, "dep-race", time.Hour)
+
+	past := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	future := time.Now().Add(2 * time.Hour)
+	pastFn := func() time.Time { return past }
+	futureFn := func() time.Time { return future }
+
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			for range 200 {
+				rm.SetNowFunc(pastFn)
+				rm.SetNowFunc(futureFn)
+				rm.SetNowFunc(nil)
+			}
+		})
+	}
+	for range 4 {
+		wg.Go(func() {
+			for range 200 {
+				state := rm.GetCircuitState(ctx, "dep-race")
+				if state != CircuitOpen && state != CircuitHalfOpen {
+					t.Errorf("unexpected circuit state %s", state)
+				}
+				_ = rm.IsInCooldown(ctx, "dep-race")
+			}
+		})
+	}
+	wg.Wait()
 }

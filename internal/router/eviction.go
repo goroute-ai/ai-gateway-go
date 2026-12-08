@@ -18,23 +18,50 @@ const (
 )
 
 // StartMapEviction starts the periodic bounded cleanup sweep for long-lived
-// router maps. The loop exits when ctx is canceled.
+// router maps. The loop exits when ctx is canceled or Close is called.
 func (rm *ReliabilityManager) StartMapEviction(ctx context.Context) {
 	if rm == nil || ctx == nil {
 		return
 	}
+	rm.evictionMu.Lock()
+	if rm.evictionClosed {
+		rm.evictionMu.Unlock()
+		return
+	}
+	if rm.evictionCancel != nil {
+		rm.evictionCancel()
+	}
+	evictCtx, cancel := context.WithCancel(ctx)
+	rm.evictionCancel = cancel
+	rm.evictionWG.Add(1)
+	rm.evictionMu.Unlock()
+
 	go func() {
+		defer rm.evictionWG.Done()
+		defer cancel()
 		ticker := time.NewTicker(defaultMapEvictionInterval)
 		defer ticker.Stop()
 		for {
 			select {
-			case <-ctx.Done():
+			case <-evictCtx.Done():
 				return
 			case <-ticker.C:
-				rm.PruneTelemetryMaps(ctx)
+				rm.PruneTelemetryMaps(evictCtx)
 			}
 		}
 	}()
+}
+
+func (rm *ReliabilityManager) stopMapEviction() {
+	rm.evictionMu.Lock()
+	rm.evictionClosed = true
+	cancel := rm.evictionCancel
+	rm.evictionCancel = nil
+	rm.evictionMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	rm.evictionWG.Wait()
 }
 
 // EvictDeployment removes every process-local cache keyed by depID across the
@@ -78,7 +105,7 @@ func (rm *ReliabilityManager) PruneTelemetryMaps(ctx context.Context) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	now := time.Now()
+	now := rm.now()
 	var active map[string]struct{}
 	var groups map[string]struct{}
 	if rm.repo != nil {

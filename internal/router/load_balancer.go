@@ -102,7 +102,11 @@ type LoadBalancer struct {
 	sharedChecked       atomic.Bool
 	latencyTolerancePct atomic.Uint64
 	signalQueue         chan sharedSignalUpdate
-	signalOnce          sync.Once
+	signalMu            sync.Mutex
+	signalStop          chan struct{}
+	signalDone          chan struct{}
+	signalStarted       bool
+	signalClosed        bool
 	asyncSignalWrites   atomic.Uint64
 	droppedSignalWrites atomic.Uint64
 }
@@ -134,12 +138,35 @@ func NewLoadBalancer(redisFabric ...*storage.RedisFabric) *LoadBalancer {
 	lb := &LoadBalancer{
 		metrics:     make(map[string]*deploymentTelemetry),
 		signalQueue: make(chan sharedSignalUpdate, sharedSignalQueueSize),
+		signalStop:  make(chan struct{}),
+		signalDone:  make(chan struct{}),
 	}
 	lb.SetLatencyTolerancePct(0.10)
 	if len(redisFabric) > 0 {
 		lb.redis = redisFabric[0]
 	}
 	return lb
+}
+
+// Close stops the asynchronous shared routing signal worker and waits for it
+// to exit. Close is nil-safe, idempotent, and safe for concurrent use.
+func (lb *LoadBalancer) Close() {
+	if lb == nil {
+		return
+	}
+	lb.signalMu.Lock()
+	if !lb.signalClosed {
+		lb.signalClosed = true
+		if lb.signalStop != nil {
+			close(lb.signalStop)
+		}
+	}
+	started := lb.signalStarted
+	done := lb.signalDone
+	lb.signalMu.Unlock()
+	if started && done != nil {
+		<-done
+	}
 }
 
 // SetLatencyTolerancePct sets the fractional band above minimum latency within which
@@ -721,29 +748,62 @@ func (lb *LoadBalancer) writeSharedSignalEnd(depID string, now time.Time, latMet
 	}
 }
 
+// enqueueSharedSignal queues an asynchronous Redis routing signal update.
+// signalQueue is intentionally never closed; Close terminates the worker by
+// closing signalStop under signalMu so concurrent senders that observed
+// signalClosed == false cannot panic with a send on a closed channel.
 func (lb *LoadBalancer) enqueueSharedSignal(update sharedSignalUpdate) {
 	if lb == nil || lb.redis == nil || lb.redis.Client() == nil || update.depID == "" {
 		return
 	}
-	lb.signalOnce.Do(func() {
+	lb.signalMu.Lock()
+	if lb.signalClosed {
+		lb.signalMu.Unlock()
+		return
+	}
+	if lb.signalQueue == nil {
+		lb.signalQueue = make(chan sharedSignalUpdate, sharedSignalQueueSize)
+	}
+	if lb.signalStop == nil {
+		lb.signalStop = make(chan struct{})
+	}
+	if lb.signalDone == nil {
+		lb.signalDone = make(chan struct{})
+	}
+	if !lb.signalStarted {
+		lb.signalStarted = true
 		go lb.runSharedSignalWorker()
-	})
+	}
+	queue := lb.signalQueue
+	lb.signalMu.Unlock()
+
 	select {
-	case lb.signalQueue <- update:
+	case queue <- update:
 	default:
 		lb.droppedSignalWrites.Add(1)
 	}
 }
 
 func (lb *LoadBalancer) runSharedSignalWorker() {
-	for update := range lb.signalQueue {
-		now := time.Unix(update.nowUnix, 0)
-		if update.start {
-			lb.writeSharedSignalStart(update.depID, update.deltaInput, update.deltaOutput, now)
-		} else {
-			lb.writeSharedSignalEnd(update.depID, now, update.latency, update.ttftMs, update.deltaTotal, update.deltaInput, update.deltaOutput)
+	defer close(lb.signalDone)
+	for {
+		select {
+		case <-lb.signalStop:
+			return
+		case update := <-lb.signalQueue:
+			select {
+			case <-lb.signalStop:
+				return
+			default:
+			}
+			now := time.Unix(update.nowUnix, 0)
+			if update.start {
+				lb.writeSharedSignalStart(update.depID, update.deltaInput, update.deltaOutput, now)
+			} else {
+				lb.writeSharedSignalEnd(update.depID, now, update.latency, update.ttftMs, update.deltaTotal, update.deltaInput, update.deltaOutput)
+			}
+			lb.asyncSignalWrites.Add(1)
 		}
-		lb.asyncSignalWrites.Add(1)
 	}
 }
 

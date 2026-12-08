@@ -100,7 +100,7 @@ func TestRouter_SingleRedisHGetAllPipelinePerHop(t *testing.T) {
 	ctx := context.Background()
 	mr := miniredis.RunT(t)
 	rf := storage.NewRedisFabric(mr.Addr(), "", 0)
-	t.Cleanup(func() { _ = rf.Client().Close() })
+	t.Cleanup(func() { _ = rf.Close() })
 
 	hook := &hgetallCountHook{}
 	rf.Client().AddHook(hook)
@@ -149,6 +149,7 @@ func TestRouter_PreReservedTokensBlockBurstAndFailureRefunds(t *testing.T) {
 	runSub := func(t *testing.T, rf *storage.RedisFabric) {
 		t.Helper()
 		lb := NewLoadBalancer(rf)
+		t.Cleanup(lb.Close)
 		dep := &domain.Deployment{
 			ID:          "dep-burst",
 			Status:      domain.DeploymentStatusActive,
@@ -199,7 +200,7 @@ func TestRouter_PreReservedTokensBlockBurstAndFailureRefunds(t *testing.T) {
 	t.Run("redis", func(t *testing.T) {
 		mr := miniredis.RunT(t)
 		rf := storage.NewRedisFabric(mr.Addr(), "", 0)
-		t.Cleanup(func() { _ = rf.Client().Close() })
+		t.Cleanup(func() { _ = rf.Close() })
 		runSub(t, rf)
 	})
 }

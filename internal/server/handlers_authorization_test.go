@@ -59,6 +59,7 @@ func TestRestrictedKey_ModelAuthorization(t *testing.T) {
 
 	gw, err := server.New(cfg, repo, nil, mockOAI.Client())
 	require.NoError(t, err)
+	defer gw.Shutdown(context.Background())
 	handler := gw.Handler()
 
 	org := &domain.Organization{ID: "org-authz", Name: "Authz Org", Slug: "authz-org", IsActive: true}

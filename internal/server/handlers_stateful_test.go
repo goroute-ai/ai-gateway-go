@@ -44,6 +44,7 @@ func TestHandlers_FilesAndBatches(t *testing.T) {
 
 	gw, err := server.New(cfg, repo, nil, chatSrv.Client())
 	require.NoError(t, err)
+	defer gw.Shutdown(context.Background())
 	handler := gw.Handler()
 
 	org := &domain.Organization{ID: "org-stateful", Name: "Stateful Org", Slug: "stateful-org", IsActive: true}

@@ -12,10 +12,10 @@ description: "Go and frontend testing discipline: table-driven subtests, race sa
   - Mark every test helper taking `*testing.T`/`testing.TB` with `t.Helper()` as its first statement (`thelper`).
 - **Modern Go Test Primitives (`usetesting`)**:
   - Use `t.Context()` (not `context.Background()`), `t.TempDir()`, `t.Setenv(...)`, and `t.Cleanup(...)`.
-  - Avoid `time.Sleep` for concurrency synchronization; use channels, `sync.WaitGroup`, or short bounded polling with `t.Context()`.
+  - Avoid `time.Sleep` for synchronization or cooldowns; use channels, `sync.WaitGroup`, short bounded polling with `t.Context()`, and injectable clocks (`ReliabilityManager.SetNowFunc`, `GatewayServer.SetNowFunc`, `Limiter.SetNowFunc`).
 - **Race Detector & Cache-Free Runs**:
   - Always run Go tests with `-race -count=1` on modified packages before handoff.
-  - Ensure every spawned goroutine terminates before the test exits and close all `httptest.Server`, HTTP response bodies, and SQL rows.
+  - `internal/router` and `internal/server` enforce strict zero-suppression `goleak.VerifyTestMain(m)`: register `t.Cleanup` for `gw.Shutdown`, `rm.Close`, `lb.Close`, and `rf.Close()` (never `rf.Client().Close()`, which leaks `RedisFabric.mutationClient`), close all `httptest.Server`, HTTP response bodies, and SQL rows, and never add `goleak.IgnoreTopFunction` for GoRoute goroutines.
 - **Synthetic Non-Secret Fixtures (`.gitleaks.toml`)**:
   - Never commit realistic API keys, JWTs, PEM blocks, or bearer tokens in test files. Construct synthetic fixtures dynamically at runtime or use clearly non-secret placeholders that pass `make security-pr` (`gitleaks` / `Semgrep`).
 - **Memory & Postgres Conformance Parity**:

@@ -28,7 +28,7 @@ func TestFallbackHop_EnforcesRBACQuotaAndUpstream429Throttle(t *testing.T) {
 	repo := storage.NewMemoryRepository()
 	mr := miniredis.RunT(t)
 	redisFabric := storage.NewRedisFabric(mr.Addr(), "", 0)
-	defer func() { _ = redisFabric.Client().Close() }()
+	defer func() { _ = redisFabric.Close() }()
 
 	vault, err := auth.NewVault("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
 	require.NoError(t, err)

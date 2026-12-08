@@ -16,7 +16,7 @@ func newA2ABudgetTestServer(t *testing.T, admissionMode string) (*GatewayServer,
 	t.Helper()
 	mr := miniredis.RunT(t)
 	fabric := storage.NewRedisFabric(mr.Addr(), "", 0)
-	t.Cleanup(func() { _ = fabric.Client().Close() })
+	t.Cleanup(func() { _ = fabric.Close() })
 	limiter := ratelimit.NewLimiter(fabric, 60, 300)
 	cfg := defaultTestConfig()
 	cfg.FinOps.AttestedZeroCostAdmission = admissionMode

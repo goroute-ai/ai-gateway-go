@@ -49,16 +49,18 @@ Adapted from [`samber/cc-skills-golang`](https://github.com/samber/cc-skills-gol
 ## 5. Concurrency & Goroutine Lifecycle
 
 - **Every goroutine must have a clear owner and exit path**: Never spawn a fire-and-forget goroutine without a cancellation signal (`ctx.Done()`) or wait mechanism (`sync.WaitGroup` / `errgroup.Group`).
+- **Panic isolation in worker & streaming goroutines**: Wrap detached, hedged, late-loser drain, and streaming goroutines with `recover()` + `redaction.ScrubString`, and deliver errors via non-blocking sends (`select { case errCh <- err: default: }`) or a guaranteed single-send `defer` so upstream readers and cleanup defers never deadlock.
 - **Context propagation** (`noctx`, `revive: context-as-argument`):
   - Pass `ctx context.Context` as the first parameter; never store a `context.Context` inside a long-lived struct.
   - Always `defer cancel()` immediately after `context.WithCancel` / `WithTimeout` / `WithDeadline`.
+  - Always bound `context.WithoutCancel(ctx)` operations (such as post-response spend persistence) with `context.WithTimeout` + `defer cancel()`.
   - Use `http.NewRequestWithContext(ctx, ...)` for every outbound HTTP call (through `internal/security/network`).
 - **Lock discipline**:
-  - Keep critical sections minimal; never perform network I/O, disk I/O, or call unknown callbacks/plugins while holding a `sync.Mutex` or `sync.RWMutex`.
+  - Keep critical sections minimal; never perform network I/O, disk I/O, or call unknown callbacks/plugins (or injectable test clocks such as `ReliabilityManager.now()`) while holding a `sync.Mutex` or `sync.RWMutex`.
   - Never copy a struct containing a `sync.Mutex`, `sync.RWMutex`, `sync.Once`, or `sync.WaitGroup` (pass by pointer).
   - Never upgrade an `RLock` to `Lock` without releasing `RUnlock` first and re-checking state.
-- **Channel ownership**: The sender closes channels; never close a channel from the receiver side or from multiple concurrent senders without synchronization.
-- **Verify with `-race`**: Run `go test -race -count=1 ./...` on any concurrent code change.
+- **Channel ownership**: The sender closes channels; never close a channel from the receiver side or from multiple concurrent senders without synchronization. When multiple senders enqueue concurrently, prefer a separate `stop` channel closed under a mutex instead of closing the data queue.
+- **Verify with `-race` and zero-suppression `goleak`**: Run `go test -race -count=1 ./...` on any concurrent code change, register `t.Cleanup` for `Close()` / `Shutdown()` and `rf.Close()` (never `rf.Client().Close()`), and keep `goleak.VerifyTestMain(m)` free of GoRoute ignores.
 
 ---
 

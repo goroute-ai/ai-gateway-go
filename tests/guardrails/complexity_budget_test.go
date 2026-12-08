@@ -40,6 +40,7 @@ var refactoredComplexityHotspots = []string{
 	"internal/ratelimit/limiter.go:(*Limiter).acquireLocal",
 	"internal/auth/rbac.go:evaluateModelAccessGroupsFromData",
 	"internal/auth/service.go:(*Service).AuthenticateVirtualKey",
+	"internal/auth/service.go:(*Service).resolveVirtualKeyIdentity",
 }
 
 // legacyComplexityBaseline pins the exact upper bound for pre-existing production
@@ -60,7 +61,6 @@ var legacyComplexityBaseline = map[string]int{
 	"internal/auth/service.go:(*Service).AuthenticateOperatorWithSource":                     44,
 	"internal/auth/service.go:(*Service).AuthenticateSelfServiceUser":                        39,
 	"internal/auth/service.go:(*Service).UpdateVirtualKey":                                   36,
-	"internal/auth/service.go:(*Service).resolveVirtualKeyIdentity":                          36,
 	"internal/mcp/adapter_2024_sse.go:(*HTTPSSEServer2024Transport).getOrCreateSession":      38,
 	"internal/mcp/auth_resolver.go:(*AuthResolver).ResolveStrategy":                          47,
 	"internal/mcp/hub.go:(*Hub).acquireMCPToolQuota":                                         44,

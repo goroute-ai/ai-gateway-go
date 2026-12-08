@@ -107,6 +107,7 @@ type serverRoutingRuntime struct {
 
 type serverFinOpsObs struct {
 	spendWorker           *finops.SpendWorker
+	detachedSpendTimeout  time.Duration
 	softBudgetNotifier    *finops.SoftBudgetNotifier
 	collector             *observability.Collector
 	telemetry             *observability.TelemetryRuntime
@@ -162,9 +163,14 @@ type serverLifecycle struct {
 	draining        atomic.Bool
 	nowMu           sync.RWMutex
 	nowFunc         domain.Clock
+	shutdownMu      sync.Mutex
+	shutdownDone    bool
 	workersMu       sync.Mutex
 	workersCtx      context.Context
 	workersCancel   context.CancelFunc
+	workersWG       sync.WaitGroup
+	workersStarted  bool
+	workersClosed   bool
 	lifecycleCtx    context.Context
 	lifecycleCancel context.CancelFunc
 }
@@ -1287,7 +1293,34 @@ func buildCacheRedisFabric(cfg config.CacheConfig, primary *storage.RedisFabric)
 	return dedicated, dedicated, nil
 }
 
+const defaultDetachedSpendRecordTimeout = 5 * time.Second
+
+// detachedSpendContext detaches request cancellation while preserving context
+// values (such as trace spans) and applies a finite timeout so post-response
+// spend persistence completes safely without leaking unbounded background work.
+func detachedSpendContext(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	if timeout <= 0 {
+		timeout = defaultDetachedSpendRecordTimeout
+	}
+	base := context.Background()
+	if ctx != nil {
+		base = context.WithoutCancel(ctx)
+	}
+	return context.WithTimeout(base, timeout)
+}
+
+func (s *GatewayServer) detachedSpendRecordTimeout() time.Duration {
+	if s != nil && s.detachedSpendTimeout > 0 {
+		return s.detachedSpendTimeout
+	}
+	return defaultDetachedSpendRecordTimeout
+}
+
 func buildSemanticCacheEmbedFunc(relMgr *router.ReliabilityManager, spendWorker *finops.SpendWorker) cache.EmbedFunc {
+	return buildSemanticCacheEmbedFuncWithSpendTimeout(relMgr, spendWorker, defaultDetachedSpendRecordTimeout)
+}
+
+func buildSemanticCacheEmbedFuncWithSpendTimeout(relMgr *router.ReliabilityManager, spendWorker *finops.SpendWorker, spendTimeout time.Duration) cache.EmbedFunc {
 	return func(ctx context.Context, orgID, model, input string) ([]float32, error) {
 		if strings.TrimSpace(model) == "" {
 			return nil, fmt.Errorf("semantic cache embedding_model is required")
@@ -1320,7 +1353,9 @@ func buildSemanticCacheEmbedFunc(relMgr *router.ReliabilityManager, spendWorker 
 				}
 			}
 			costMicros := finops.CalculateCostMicros(gm, resp.Usage)
-			if recErr := spendWorker.Record(context.Background(), domain.SpendEvent{
+			spendCtx, spendCancel := detachedSpendContext(ctx, spendTimeout)
+			defer spendCancel()
+			if recErr := spendWorker.Record(spendCtx, domain.SpendEvent{
 				RequestID:               "semcache_" + uuid.NewString(),
 				OrgID:                   orgID,
 				Endpoint:                "_internal/semantic_cache",
@@ -2298,13 +2333,30 @@ func (s *GatewayServer) RBAC() *auth.RBACEngine {
 func (s *GatewayServer) StartWorkers(ctx context.Context) {
 	workersCtx, cancelWorkers := context.WithCancel(ctx)
 	s.workersMu.Lock()
+	if s.workersClosed {
+		s.workersMu.Unlock()
+		cancelWorkers()
+		return
+	}
 	if s.workersCancel != nil {
 		s.workersCancel()
 	}
 	s.workersCancel = cancelWorkers
 	s.workersCtx = workersCtx
-	s.workersMu.Unlock()
+	s.workersStarted = true
 	ctx = workersCtx
+	s.workersWG.Go(func() {
+		s.runLedgerRetentionPruner(ctx)
+	})
+	s.workersWG.Go(func() {
+		s.streamAccountingRecoveryLoop(ctx)
+	})
+	if s.semanticPreRouter != nil {
+		s.workersWG.Go(func() {
+			s.warmupSemanticPreRouter(ctx)
+		})
+	}
+	s.workersMu.Unlock()
 	s.authSvc.StartInvalidationListener(ctx)
 	if s.keyRotation != nil {
 		s.keyRotation.Start(ctx)
@@ -2319,8 +2371,6 @@ func (s *GatewayServer) StartWorkers(ctx context.Context) {
 		s.limiter.StartQuotaRecovery(ctx)
 	}
 	s.spendWorker.Start(ctx)
-	s.startLedgerRetentionPruner(ctx)
-	go s.streamAccountingRecoveryLoop(ctx)
 	if s.cfg.Health.IsProbeEnabled() {
 		s.healthMon.Start(ctx)
 	}
@@ -2334,9 +2384,6 @@ func (s *GatewayServer) StartWorkers(ctx context.Context) {
 		if b := s.intelligentRouter.Bandit(); b != nil {
 			b.Start(ctx)
 		}
-	}
-	if s.semanticPreRouter != nil {
-		go s.warmupSemanticPreRouter(ctx)
 	}
 	if s.a2aPublisher != nil {
 		s.a2aPublisher.Start(ctx)
@@ -2395,18 +2442,7 @@ func (s *GatewayServer) warmupSemanticPreRouter(ctx context.Context) {
 	}
 }
 
-// Shutdown cancels background warmup/work, drains bounded workers, and returns
-// any caller-context or worker-shutdown failure.
-func (s *GatewayServer) Shutdown(ctx context.Context) error {
-	if s.lifecycleCancel != nil {
-		s.lifecycleCancel()
-	}
-	s.workersMu.Lock()
-	cancelWorkers := s.workersCancel
-	s.workersMu.Unlock()
-	if cancelWorkers != nil {
-		cancelWorkers()
-	}
+func (s *GatewayServer) stopAuxiliaryWorkers(ctx context.Context) {
 	if s.keyRotation != nil {
 		s.keyRotation.Stop()
 	}
@@ -2434,8 +2470,55 @@ func (s *GatewayServer) Shutdown(ctx context.Context) error {
 	if s.affinityStore != nil {
 		_ = s.affinityStore.Wait(ctx)
 	}
+}
+
+func (s *GatewayServer) waitWorkers(ctx context.Context) error {
+	done := make(chan struct{})
+	go func() {
+		s.workersWG.Wait()
+		close(done)
+	}()
+	if ctx == nil {
+		<-done
+		return nil
+	}
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// Shutdown cancels background warmup/work, drains bounded workers, and returns
+// any caller-context or worker-shutdown failure. Shutdown is idempotent.
+//
+// Drain ordering guarantees upstream producers finish before downstream sinks
+// and clients close: WaitHedgeDrains -> reliability.Close -> waitWorkers ->
+// spendWorker.Stop -> softBudgetNotifier.Wait -> auditSIEMSink.Close ->
+// telemetry.Shutdown -> ownedCacheRedis.Close.
+func (s *GatewayServer) Shutdown(ctx context.Context) error {
+	s.shutdownMu.Lock()
+	defer s.shutdownMu.Unlock()
+	if s.shutdownDone {
+		return nil
+	}
+	s.shutdownDone = true
+	if s.lifecycleCancel != nil {
+		s.lifecycleCancel()
+	}
+	s.workersMu.Lock()
+	s.workersClosed = true
+	cancelWorkers := s.workersCancel
+	workersStarted := s.workersStarted
+	s.workersMu.Unlock()
+	if cancelWorkers != nil {
+		cancelWorkers()
+	}
+	s.stopAuxiliaryWorkers(ctx)
 	if s.reliability != nil {
 		_ = s.reliability.WaitHedgeDrains(ctx)
+		s.reliability.Close()
 	}
 	s.healthMon.Stop()
 	s.discovery.Stop()
@@ -2444,7 +2527,13 @@ func (s *GatewayServer) Shutdown(ctx context.Context) error {
 			logger.WarnContext(ctx, "Quota recovery shutdown incomplete", slog.String("error", err.Error()))
 		}
 	}
+	if workersStarted {
+		_ = s.waitWorkers(ctx)
+	}
 	shutdownErr := s.spendWorker.Stop(ctx)
+	if s.softBudgetNotifier != nil {
+		_ = s.softBudgetNotifier.Wait(ctx)
+	}
 	if s.auditSIEMSink != nil {
 		logAuditPersistenceError(ctx, s.auditSIEMSink.Close(ctx))
 	}

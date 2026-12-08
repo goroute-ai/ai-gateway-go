@@ -1,21 +1,34 @@
-// Package router implements the GoRoute 2-stage intelligent routing pipeline and reliability engine.
+// Package router implements the GoRoute Stage 0–5 routing pipeline and reliability engine.
 //
-// Stage 1 (Intelligent Router):
-//   - Zero-LLM Prompt Complexity Classifier: Determines task complexity in < 0.1ms using
-//     token length heuristics, code fence detection, reasoning keywords, and constraint counting.
-//   - Logical Model Aliases: Resolves high-level aliases such as "fast", "reasoning", "coding",
-//     or "auto" into physical model groups.
-//   - Provider Wildcards: Resolves explicit names (e.g. "gpt-4o-mini") or wildcard identifiers
-//     (e.g. "anthropic/*") across registered provider credentials.
+// Stage 0–1 (Pre-Routing & Target Resolution):
+//   - PreRouterRegistry: Supports heuristic prompt-complexity classification, semantic
+//     centroid routing, quality-tier selection, and Thompson-sampling bandit strategies.
+//   - Logical Smart Aliases & Wildcards: Resolves aliases such as "auto", "fast",
+//     "reasoning", and "coding", explicit model names, and provider wildcards
+//     (e.g., "anthropic/*") into authorized physical model groups.
 //
-// Stage 2 (Load Balancer & Reliability Manager):
-//   - 5 Production Routing Strategies:
+// Stage 2–5 (Filtering, Priority Tiers, Load Balancing & Scheduling):
+//   - FilterPipeline: Applies health/staleness, fail-closed RBAC and tag/deployment
+//     allowlists, context-window, region, capacity/budget, affinity, and plugin gates.
+//   - Priority Tiers & PTU Capacity Sharing: Partitions surviving deployments by priority
+//     with a zero-allocation single-tier fast path and cross-priority PTU borrowing.
+//   - 7 Production Load-Balancing Strategies:
 //     1. weighted-shuffle: Probabilistic distribution based on deployment weights.
 //     2. least-busy: Selects healthy deployments with lowest active concurrent requests.
-//     3. latency-based: Directs traffic to the lowest exponential moving average (EMA) latency deployment.
-//     4. usage-based-headroom: Optimizes for remaining organization/deployment rate limit capacity.
-//     5. lowest-cost: Prioritizes active deployments with lowest token pricing per 1M tokens.
-//   - 3-State Circuit Breakers: Protects deployments using CLOSED -> OPEN -> HALF-OPEN state machines
-//     with configurable failure thresholds and cooldown windows.
-//   - Cross-Provider Failover: Cascades failed requests across configured fallback chains transparently.
+//     3. latency-based: Directs traffic to the lowest EWMA latency/TTFT within a tolerance band.
+//     4. fastest-response: Runs hedged concurrent or staggered races with first-valid-response cancellation.
+//     5. usage-based-headroom: Optimizes for remaining organization/deployment rate limit capacity.
+//     6. lowest-cost: Prioritizes active deployments with lowest token pricing per 1M tokens.
+//     7. round-robin: Cycles deterministically across healthy deployments per model group.
+//   - PriorityScheduler: Bounds overload queuing with priority-aware admission control.
+//
+// Reliability, Panic Isolation & Lifecycle:
+//   - ReliabilityManager: Manages adaptive 3-state circuit breakers (CLOSED -> OPEN -> HALF-OPEN),
+//     specialized fallback chains (context window, content policy, and general fallbacks),
+//     and cross-provider failover.
+//   - Panic Isolation: Recovers panics in hedged workers, per-item late-loser drains, and
+//     streaming relay goroutines, scrubs panic values, and tracks them via HedgePanicCount.
+//   - Deterministic Clock & Shutdown: Exposes a lock-free atomic SetNowFunc test clock
+//     (never invoked while holding rm.mu) and an idempotent Close method that stops map
+//     eviction and drains LoadBalancer.Close().
 package router

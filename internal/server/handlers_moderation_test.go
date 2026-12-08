@@ -52,10 +52,11 @@ func TestModerationEndpoints(t *testing.T) {
 
 	mr := miniredis.RunT(t)
 	rf := storage.NewRedisFabric(mr.Addr(), "", 0)
-	t.Cleanup(func() { _ = rf.Client().Close() })
+	t.Cleanup(func() { _ = rf.Close() })
 
 	gw, err := server.New(cfg, repo, rf, oaiSrv.Client())
 	require.NoError(t, err)
+	t.Cleanup(func() { _ = gw.Shutdown(context.Background()) })
 	handler := gw.Handler()
 
 	org := &domain.Organization{ID: "org-modr", Name: "Modr Org", Slug: "modr-org", IsActive: true}

@@ -15,9 +15,7 @@ import (
 func TestBudgetImmediateIdempotentSettlementAndConcurrentBurst(t *testing.T) {
 	mr := miniredis.RunT(t)
 	rf := storage.NewRedisFabric(mr.Addr(), "", 0)
-	if c := rf.Client(); c != nil {
-		defer c.Close()
-	}
+	defer func() { _ = rf.Close() }()
 
 	limiter := ratelimit.NewLimiter(rf, 60, 300)
 	ctx := context.Background()

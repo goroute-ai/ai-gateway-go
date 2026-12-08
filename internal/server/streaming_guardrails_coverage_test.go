@@ -38,14 +38,14 @@ func setupStreamingGuardrailHarness(t *testing.T, pol map[string]any, upstreamHa
 
 	repo := storage.NewMemoryRepository()
 	redisFabric := storage.NewRedisFabric(redisServer.Addr(), "", 0)
-	t.Cleanup(func() { _ = redisFabric.Client().Close() })
+	t.Cleanup(func() { _ = redisFabric.Close() })
 
 	gw, err := New(cfg, repo, redisFabric, nil)
 	if err != nil {
 		t.Fatalf("new server: %v", err)
 	}
 	gw.StartWorkers(ctx)
-	t.Cleanup(func() { gw.Shutdown(ctx) })
+	t.Cleanup(func() { _ = gw.Shutdown(context.Background()) })
 
 	ts := httptest.NewServer(gw.Handler())
 	t.Cleanup(ts.Close)

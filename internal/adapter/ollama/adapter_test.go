@@ -9,7 +9,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/goroute-ai/ai-gateway-go/internal/adapter"
 	"github.com/goroute-ai/ai-gateway-go/internal/adapter/ollama"
@@ -269,5 +272,141 @@ func TestOllamaAdapter_SSRFFailsClosedWithoutLoopbackPolicy(t *testing.T) {
 	var gwErr *domain.GatewayError
 	if !errors.As(err, &gwErr) || gwErr.Code != "invalid_base_url" {
 		t.Fatalf("expected invalid_base_url GatewayError under strict SSRF policy, got %v", err)
+	}
+}
+
+type ollamaRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f ollamaRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+type ollamaPanicReadCloser struct {
+	prefix    []byte
+	panicVal  string
+	closed    *atomic.Bool
+	closeOnce sync.Once
+	closedCh  chan struct{}
+}
+
+func (r *ollamaPanicReadCloser) Read(p []byte) (int, error) {
+	if len(r.prefix) > 0 {
+		n := copy(p, r.prefix)
+		r.prefix = r.prefix[n:]
+		return n, nil
+	}
+	panic(r.panicVal)
+}
+
+func (r *ollamaPanicReadCloser) Close() error {
+	r.closed.Store(true)
+	if r.closedCh != nil {
+		r.closeOnce.Do(func() { close(r.closedCh) })
+	}
+	return nil
+}
+
+func TestOllamaAdapter_StreamTextCompletion_PanicRecovery(t *testing.T) {
+	t.Parallel()
+
+	const rawPanic = "sensitive-ollama-stream-panic-sentinel"
+	const singleChunkEvent = "data: {\"id\":\"cmpl-o1\",\"object\":\"text_completion\",\"created\":1700000000,\"model\":\"qwen2.5:0.5b\",\"choices\":[{\"index\":0,\"text\":\"ok\"}]}\n\n"
+
+	tests := []struct {
+		name               string
+		prefix             string
+		wantText           string
+		waitCloseBeforePop bool
+	}{
+		{
+			name: "panic on first read delivers safe error and closes body and channel",
+		},
+		{
+			name:     "panic after first chunk delivers partial chunk then safe error",
+			prefix:   singleChunkEvent,
+			wantText: "ok",
+		},
+		{
+			name:               "panic with full 16-slot channel still closes body and channel without deadlock",
+			prefix:             strings.Repeat(singleChunkEvent, 16),
+			wantText:           strings.Repeat("ok", 16),
+			waitCloseBeforePop: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var bodyClosed atomic.Bool
+			bodyClosedCh := make(chan struct{})
+			client := &http.Client{
+				Transport: ollamaRoundTripFunc(func(_ *http.Request) (*http.Response, error) {
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+						Body: &ollamaPanicReadCloser{
+							prefix:   []byte(tc.prefix),
+							panicVal: rawPanic,
+							closed:   &bodyClosed,
+							closedCh: bodyClosedCh,
+						},
+					}, nil
+				}),
+			}
+			adp := ollama.NewAdapter(client)
+			adp.SetSSRFPolicy(testLoopbackPolicy(t))
+
+			dep := &domain.Deployment{
+				ID:          "dep-ollama-panic",
+				Credential:  &domain.ProviderCredential{Provider: domain.ProviderOllama, BaseURL: "http://127.0.0.1:11434"},
+				GlobalModel: &domain.GlobalModel{ModelName: "qwen2.5:0.5b"},
+			}
+
+			ch, err := adp.StreamTextCompletion(t.Context(), dep, &domain.CanonicalCompletionRequest{
+				Model:  "qwen2.5:0.5b",
+				Prompt: domain.CompletionPrompt{Strings: []string{"hello"}},
+			})
+			if err != nil {
+				t.Fatalf("StreamTextCompletion: %v", err)
+			}
+
+			if tc.waitCloseBeforePop {
+				select {
+				case <-bodyClosedCh:
+				case <-time.After(2 * time.Second):
+					t.Fatal("timed out waiting for response body close on full channel panic recovery")
+				}
+			}
+
+			var gotText strings.Builder
+			var gotErr error
+			for chunk := range ch {
+				if chunk.Err != nil {
+					gotErr = chunk.Err
+					continue
+				}
+				for _, c := range chunk.Choices {
+					gotText.WriteString(c.Delta.Content)
+				}
+			}
+
+			if !bodyClosed.Load() {
+				t.Fatal("expected response body to be closed after panic recovery")
+			}
+			if gotText.String() != tc.wantText {
+				t.Fatalf("text = %q, want %q", gotText.String(), tc.wantText)
+			}
+			if tc.waitCloseBeforePop {
+				return
+			}
+			var gwErr *domain.GatewayError
+			if !errors.As(gotErr, &gwErr) || gwErr.StatusCode != http.StatusInternalServerError || gwErr.Code != "internal_error" || gwErr.Provider != domain.ProviderOllama {
+				t.Fatalf("expected 500 internal_error GatewayError for Ollama, got %v", gotErr)
+			}
+			if strings.Contains(gotErr.Error(), rawPanic) || strings.Contains(gwErr.Message, rawPanic) {
+				t.Fatalf("error leaked raw panic text: %v", gotErr)
+			}
+		})
 	}
 }

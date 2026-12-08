@@ -1542,23 +1542,56 @@ func (s *Service) AuthenticateVirtualKeyByID(ctx context.Context, id string) (*d
 }
 
 func (s *Service) resolveVirtualKeyIdentity(ctx context.Context, vk *domain.VirtualKey) (*domain.IdentityContext, error) {
-	org, err := s.repo.GetOrganization(ctx, vk.OrgID)
-	if err != nil || !org.IsActive {
+	org, err := s.resolveActiveOrganization(ctx, vk.OrgID)
+	if err != nil {
+		return nil, err
+	}
+
+	idCtx := newBaseVirtualKeyIdentity(vk, org)
+
+	if err := s.applyProjectIdentityPolicy(ctx, vk, idCtx); err != nil {
+		return nil, err
+	}
+	if err := s.applyTeamIdentityPolicy(ctx, vk, idCtx); err != nil {
+		return nil, err
+	}
+	if err := s.applyUserAndMembershipPolicy(ctx, vk, idCtx); err != nil {
+		return nil, err
+	}
+
+	return idCtx, nil
+}
+
+func (s *Service) resolveActiveOrganization(ctx context.Context, orgID string) (*domain.Organization, error) {
+	org, err := s.repo.GetOrganization(ctx, orgID)
+	if err != nil && !errors.Is(err, storage.ErrNotFound) {
+		return nil, &domain.GatewayError{
+			StatusCode: http.StatusServiceUnavailable,
+			Type:       domain.ErrorTypeServer,
+			Code:       "organization_policy_unavailable",
+			Message:    "Unable to resolve organization policy for this virtual key",
+			Retryable:  true,
+		}
+	}
+	if err != nil || org == nil || !org.IsActive {
 		return nil, &domain.GatewayError{
 			StatusCode: http.StatusForbidden,
 			Type:       domain.ErrorTypePermission,
-			Code:       "organization_inactive",
+			Code:       errCodeSSOOrgInactive,
 			Message:    "Organization associated with this virtual key is inactive",
 		}
 	}
+	return org, nil
+}
 
+func newBaseVirtualKeyIdentity(vk *domain.VirtualKey, org *domain.Organization) *domain.IdentityContext {
 	var keyRotationAt *time.Time
 	if vk.KeyRotationAt != nil {
 		t := vk.KeyRotationAt.UTC()
 		keyRotationAt = &t
 	}
 
-	idCtx := &domain.IdentityContext{
+	return &domain.IdentityContext{
 		VirtualKeyID:                 vk.ID,
 		KeyPrefix:                    vk.KeyPrefix,
 		OrgID:                        vk.OrgID,
@@ -1571,9 +1604,9 @@ func (s *Service) resolveVirtualKeyIdentity(ctx context.Context, vk *domain.Virt
 		CanImpersonate:               vk.CanImpersonate,
 		RotationIntervalSec:          vk.RotationIntervalSec,
 		KeyRotationAt:                keyRotationAt,
-		KeyAllowedModels:             vk.AllowedModels,
+		KeyAllowedModels:             slices.Clone(vk.AllowedModels),
 		KeyAllowedDeployments:        slices.Clone(vk.AllowedDeployments),
-		AllowedEndpoints:             vk.AllowedEndpoints,
+		AllowedEndpoints:             slices.Clone(vk.AllowedEndpoints),
 		KeyAllowedMCPServers:         slices.Clone(vk.AllowedMCPServers),
 		KeyAllowedMCPTools:           slices.Clone(vk.AllowedMCPTools),
 		KeyAllowedMCPToolsets:        slices.Clone(vk.AllowedMCPToolsets),
@@ -1611,210 +1644,154 @@ func (s *Service) resolveVirtualKeyIdentity(ctx context.Context, vk *domain.Virt
 		OrgBudgetFallbacks:           domain.CloneBudgetFallbacks(org.BudgetFallbacks),
 		OrgSpentMicros:               org.SpentMicros,
 	}
+}
 
-	if vk.ProjectID != "" {
-		if pmRepo, ok := s.repo.(storage.ProjectAndMembershipRepository); ok && pmRepo != nil {
-			proj, err := pmRepo.GetProject(ctx, vk.ProjectID)
-			if err != nil {
-				if errors.Is(err, storage.ErrNotFound) {
-					return nil, &domain.GatewayError{
-						StatusCode: http.StatusForbidden,
-						Type:       domain.ErrorTypePermission,
-						Code:       "project_not_found",
-						Message:    "Project associated with this virtual key was not found",
-					}
-				}
-				return nil, &domain.GatewayError{
-					StatusCode: http.StatusServiceUnavailable,
-					Type:       domain.ErrorTypeServer,
-					Code:       "project_policy_unavailable",
-					Message:    "Unable to resolve project policy for this virtual key",
-					Retryable:  true,
-				}
+func (s *Service) applyProjectIdentityPolicy(ctx context.Context, vk *domain.VirtualKey, idCtx *domain.IdentityContext) error {
+	if vk.ProjectID == "" {
+		return nil
+	}
+	pmRepo, ok := s.repo.(storage.ProjectAndMembershipRepository)
+	if !ok || pmRepo == nil {
+		return nil
+	}
+	proj, err := pmRepo.GetProject(ctx, vk.ProjectID)
+	if err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			return &domain.GatewayError{
+				StatusCode: http.StatusForbidden,
+				Type:       domain.ErrorTypePermission,
+				Code:       "project_not_found",
+				Message:    "Project associated with this virtual key was not found",
 			}
-			if proj.OrgID != vk.OrgID {
-				return nil, &domain.GatewayError{
-					StatusCode: http.StatusForbidden,
-					Type:       domain.ErrorTypePermission,
-					Code:       "project_org_mismatch",
-					Message:    "Project associated with this virtual key does not belong to its organization",
-				}
-			}
-			if vk.TeamID != "" && proj.TeamID != vk.TeamID {
-				return nil, &domain.GatewayError{
-					StatusCode: http.StatusForbidden,
-					Type:       domain.ErrorTypePermission,
-					Code:       "project_team_mismatch",
-					Message:    "Project associated with this virtual key does not belong to its team",
-				}
-			}
-			if !proj.IsActive {
-				return nil, &domain.GatewayError{
-					StatusCode: http.StatusForbidden,
-					Type:       domain.ErrorTypePermission,
-					Code:       "project_inactive",
-					Message:    "Project associated with this virtual key is inactive",
-				}
-			}
-			if idCtx.TeamID == "" {
-				idCtx.TeamID = proj.TeamID
-			}
-			idCtx.ProjectAllowedModels = slices.Clone(proj.AllowedModels)
-			idCtx.ProjectAllowedDeployments = slices.Clone(proj.AllowedDeployments)
-			idCtx.ProjectAllowedRoutingTags = slices.Clone(proj.AllowedRoutingTags)
-			idCtx.ProjectAllowedMCPServers = slices.Clone(proj.AllowedMCPServers)
-			idCtx.ProjectAllowedMCPTools = slices.Clone(proj.AllowedMCPTools)
-			idCtx.ProjectAllowedMCPToolsets = slices.Clone(proj.AllowedMCPToolsets)
-			idCtx.ProjectAllowedA2AAgents = slices.Clone(proj.AllowedA2AAgents)
-			idCtx.ProjectMaxBudgetMicros = proj.MaxBudgetMicros
-			idCtx.ProjectSpentMicros = proj.SpentMicros
-			idCtx.ProjectRPMLimit = proj.RPMLimit
-			idCtx.ProjectTPMLimit = proj.TPMLimit
-			idCtx.ProjectEnforceModelQuota = proj.EnforceProjectModelQuota
+		}
+		return &domain.GatewayError{
+			StatusCode: http.StatusServiceUnavailable,
+			Type:       domain.ErrorTypeServer,
+			Code:       "project_policy_unavailable",
+			Message:    "Unable to resolve project policy for this virtual key",
+			Retryable:  true,
 		}
 	}
+	return applyProjectAuthBundle(idCtx, vk, proj)
+}
 
-	if idCtx.TeamID != "" {
-		team, err := s.repo.GetTeam(ctx, idCtx.TeamID)
-		if err != nil {
-			if errors.Is(err, storage.ErrNotFound) {
-				return nil, &domain.GatewayError{
-					StatusCode: http.StatusForbidden,
-					Type:       domain.ErrorTypePermission,
-					Code:       "team_not_found",
-					Message:    "Team associated with this virtual key was not found",
-				}
-			}
-			return nil, &domain.GatewayError{
-				StatusCode: http.StatusServiceUnavailable,
-				Type:       domain.ErrorTypeServer,
-				Code:       "team_policy_unavailable",
-				Message:    "Unable to resolve team policy for this virtual key",
-				Retryable:  true,
-			}
-		}
-		if team.OrgID != vk.OrgID {
-			return nil, &domain.GatewayError{
-				StatusCode: http.StatusForbidden,
-				Type:       domain.ErrorTypePermission,
-				Code:       "team_org_mismatch",
-				Message:    "Team associated with this virtual key does not belong to its organization",
-			}
-		}
-		if !team.IsActive {
-			return nil, &domain.GatewayError{
-				StatusCode: http.StatusForbidden,
-				Type:       domain.ErrorTypePermission,
-				Code:       "team_inactive",
-				Message:    "Team associated with this virtual key is inactive",
-			}
-		}
-		idCtx.TeamAllowedModels = team.AllowedModels
-		idCtx.TeamAllowedDeployments = slices.Clone(team.AllowedDeployments)
-		idCtx.TeamAllowedMCPServers = slices.Clone(team.AllowedMCPServers)
-		idCtx.TeamAllowedMCPTools = slices.Clone(team.AllowedMCPTools)
-		idCtx.TeamAllowedMCPToolsets = slices.Clone(team.AllowedMCPToolsets)
-		idCtx.TeamAllowedA2AAgents = slices.Clone(team.AllowedA2AAgents)
-		idCtx.TeamAllowedClientApps = slices.Clone(team.AllowedClientApps)
-		idCtx.TeamMinPriorityRank = team.MinPriorityRank
-		idCtx.TeamAllowedRoutingTags = slices.Clone(team.AllowedRoutingTags)
-		idCtx.TeamRPMLimit = team.RPMLimit
-		idCtx.TeamTPMLimit = team.TPMLimit
-		idCtx.TeamMCPRPMLimit = team.MCPRPMLimit
-		idCtx.TeamMaxConcurrent = team.MaxConcurrentRequests
-		idCtx.TeamBatchEnqueuedTokenLimit = team.BatchEnqueuedTokenLimit
-		idCtx.TeamMaxIterations = team.MaxIterations
-		idCtx.TeamMaxBudgetPerSessionMicros = team.MaxBudgetPerSessionMicros
-		idCtx.TeamMaxBudgetMicros = team.MaxBudgetMicros
-		idCtx.TeamTempBudgetIncreaseMicros = team.TempBudgetIncreaseMicros
-		idCtx.TeamTempBudgetExpiresAt = team.TempBudgetExpiresAt
-		idCtx.TeamSoftBudgetMicros = team.SoftBudgetMicros
-		idCtx.TeamThrottleOnBudgetExceeded = team.ThrottleOnBudgetExceeded
-		idCtx.TeamBudgetFallbacks = domain.CloneBudgetFallbacks(team.BudgetFallbacks)
-		idCtx.TeamSpentMicros = team.SpentMicros
+func (s *Service) applyTeamIdentityPolicy(ctx context.Context, vk *domain.VirtualKey, idCtx *domain.IdentityContext) error {
+	if idCtx.TeamID == "" {
+		return nil
 	}
-
-	if vk.UserID != "" {
-		user, err := s.lookupUser(ctx, vk.OrgID, vk.UserID)
-		if err != nil {
-			if errors.Is(err, storage.ErrNotFound) || strings.Contains(strings.ToLower(err.Error()), "not found") {
-				return nil, &domain.GatewayError{
-					StatusCode: http.StatusForbidden,
-					Type:       domain.ErrorTypePermission,
-					Code:       "user_not_found",
-					Message:    "User associated with this virtual key was not found in organization",
-				}
-			}
-			return nil, &domain.GatewayError{
-				StatusCode: http.StatusServiceUnavailable,
-				Type:       domain.ErrorTypeServer,
-				Code:       "user_policy_unavailable",
-				Message:    "Unable to resolve user status for this virtual key",
-				Retryable:  true,
-			}
+	team, err := s.repo.GetTeam(ctx, idCtx.TeamID)
+	if err != nil && !errors.Is(err, storage.ErrNotFound) {
+		return &domain.GatewayError{
+			StatusCode: http.StatusServiceUnavailable,
+			Type:       domain.ErrorTypeServer,
+			Code:       "team_policy_unavailable",
+			Message:    "Unable to resolve team policy for this virtual key",
+			Retryable:  true,
 		}
-		if user == nil || user.OrgID != vk.OrgID {
-			return nil, &domain.GatewayError{
+	}
+	if err != nil || team == nil {
+		return &domain.GatewayError{
+			StatusCode: http.StatusForbidden,
+			Type:       domain.ErrorTypePermission,
+			Code:       "team_not_found",
+			Message:    "Team associated with this virtual key was not found",
+		}
+	}
+	if team.OrgID != vk.OrgID {
+		return &domain.GatewayError{
+			StatusCode: http.StatusForbidden,
+			Type:       domain.ErrorTypePermission,
+			Code:       errCodeTeamOrgMismatch,
+			Message:    "Team associated with this virtual key does not belong to its organization",
+		}
+	}
+	if !team.IsActive {
+		return &domain.GatewayError{
+			StatusCode: http.StatusForbidden,
+			Type:       domain.ErrorTypePermission,
+			Code:       errCodeSSOTeamInactive,
+			Message:    "Team associated with this virtual key is inactive",
+		}
+	}
+	idCtx.TeamAllowedModels = slices.Clone(team.AllowedModels)
+	idCtx.TeamAllowedDeployments = slices.Clone(team.AllowedDeployments)
+	idCtx.TeamAllowedMCPServers = slices.Clone(team.AllowedMCPServers)
+	idCtx.TeamAllowedMCPTools = slices.Clone(team.AllowedMCPTools)
+	idCtx.TeamAllowedMCPToolsets = slices.Clone(team.AllowedMCPToolsets)
+	idCtx.TeamAllowedA2AAgents = slices.Clone(team.AllowedA2AAgents)
+	idCtx.TeamAllowedClientApps = slices.Clone(team.AllowedClientApps)
+	idCtx.TeamMinPriorityRank = team.MinPriorityRank
+	idCtx.TeamAllowedRoutingTags = slices.Clone(team.AllowedRoutingTags)
+	idCtx.TeamRPMLimit = team.RPMLimit
+	idCtx.TeamTPMLimit = team.TPMLimit
+	idCtx.TeamMCPRPMLimit = team.MCPRPMLimit
+	idCtx.TeamMaxConcurrent = team.MaxConcurrentRequests
+	idCtx.TeamBatchEnqueuedTokenLimit = team.BatchEnqueuedTokenLimit
+	idCtx.TeamMaxIterations = team.MaxIterations
+	idCtx.TeamMaxBudgetPerSessionMicros = team.MaxBudgetPerSessionMicros
+	idCtx.TeamMaxBudgetMicros = team.MaxBudgetMicros
+	idCtx.TeamTempBudgetIncreaseMicros = team.TempBudgetIncreaseMicros
+	idCtx.TeamTempBudgetExpiresAt = team.TempBudgetExpiresAt
+	idCtx.TeamSoftBudgetMicros = team.SoftBudgetMicros
+	idCtx.TeamThrottleOnBudgetExceeded = team.ThrottleOnBudgetExceeded
+	idCtx.TeamBudgetFallbacks = domain.CloneBudgetFallbacks(team.BudgetFallbacks)
+	idCtx.TeamSpentMicros = team.SpentMicros
+	return nil
+}
+
+func (s *Service) applyUserAndMembershipPolicy(ctx context.Context, vk *domain.VirtualKey, idCtx *domain.IdentityContext) error {
+	if vk.UserID == "" {
+		return nil
+	}
+	user, err := s.lookupUser(ctx, vk.OrgID, vk.UserID)
+	if err != nil {
+		if errors.Is(err, storage.ErrNotFound) || strings.Contains(strings.ToLower(err.Error()), "not found") {
+			return &domain.GatewayError{
 				StatusCode: http.StatusForbidden,
 				Type:       domain.ErrorTypePermission,
-				Code:       "user_not_found",
+				Code:       errCodeUserNotFound,
 				Message:    "User associated with this virtual key was not found in organization",
 			}
 		}
-		if !user.IsActive {
-			return nil, &domain.GatewayError{
-				StatusCode: http.StatusForbidden,
-				Type:       domain.ErrorTypePermission,
-				Code:       "user_inactive",
-				Message:    "User associated with this virtual key is inactive",
-			}
-		}
-		if !user.SCIMActive {
-			return nil, &domain.GatewayError{
-				StatusCode: http.StatusForbidden,
-				Type:       domain.ErrorTypePermission,
-				Code:       "scim_deprovisioned",
-				Message:    "User associated with this virtual key has been deprovisioned via SCIM",
-			}
-		}
-		idCtx.SCIMActive = user.SCIMActive
-		idCtx.UserRPMLimit = user.RPMLimit
-		idCtx.UserTPMLimit = user.TPMLimit
-		idCtx.UserMaxConcurrent = user.MaxConcurrentRequests
-		idCtx.UserBatchEnqueuedTokenLimit = user.BatchEnqueuedTokenLimit
-		idCtx.UserMaxBudgetMicros = user.MaxBudgetMicros
-		idCtx.UserTempBudgetIncreaseMicros = user.TempBudgetIncreaseMicros
-		idCtx.UserTempBudgetExpiresAt = user.TempBudgetExpiresAt
-		idCtx.UserSoftBudgetMicros = user.SoftBudgetMicros
-		idCtx.UserThrottleOnBudgetExceeded = user.ThrottleOnBudgetExceeded
-		idCtx.UserBudgetFallbacks = domain.CloneBudgetFallbacks(user.BudgetFallbacks)
-		idCtx.UserSpentMicros = user.SpentMicros
-
-		if idCtx.TeamID != "" {
-			if pmRepo, ok := s.repo.(storage.ProjectAndMembershipRepository); ok && pmRepo != nil {
-				membership, memErr := pmRepo.GetTeamMembership(ctx, idCtx.TeamID, vk.UserID)
-				if memErr == nil && membership != nil {
-					if membership.OrgID == vk.OrgID && membership.TeamID == idCtx.TeamID {
-						idCtx.TeamMemberAllowedModels = slices.Clone(membership.AllowedModels)
-						idCtx.TeamMemberMaxBudgetMicros = membership.MaxBudgetMicros
-						idCtx.TeamMemberSpentMicros = membership.SpentMicros
-						idCtx.TeamMemberRPMLimit = membership.RPMLimit
-						idCtx.TeamMemberTPMLimit = membership.TPMLimit
-					}
-				} else if memErr != nil && !errors.Is(memErr, storage.ErrNotFound) {
-					return nil, &domain.GatewayError{
-						StatusCode: http.StatusServiceUnavailable,
-						Type:       domain.ErrorTypeServer,
-						Code:       errCodeTeamMembershipUnavailable,
-						Message:    "Unable to resolve team membership policy for this virtual key",
-						Retryable:  true,
-					}
-				}
-			}
+		return &domain.GatewayError{
+			StatusCode: http.StatusServiceUnavailable,
+			Type:       domain.ErrorTypeServer,
+			Code:       "user_policy_unavailable",
+			Message:    "Unable to resolve user status for this virtual key",
+			Retryable:  true,
 		}
 	}
-
-	return idCtx, nil
+	if err := applyUserAuthBundle(idCtx, vk, user, nil); err != nil {
+		return err
+	}
+	if idCtx.TeamID == "" {
+		return nil
+	}
+	pmRepo, ok := s.repo.(storage.ProjectAndMembershipRepository)
+	if !ok || pmRepo == nil {
+		return nil
+	}
+	membership, memErr := pmRepo.GetTeamMembership(ctx, idCtx.TeamID, vk.UserID)
+	if errors.Is(memErr, storage.ErrNotFound) {
+		return nil
+	}
+	if memErr != nil {
+		return &domain.GatewayError{
+			StatusCode: http.StatusServiceUnavailable,
+			Type:       domain.ErrorTypeServer,
+			Code:       errCodeTeamMembershipUnavailable,
+			Message:    "Unable to resolve team membership policy for this virtual key",
+			Retryable:  true,
+		}
+	}
+	if membership != nil && membership.OrgID == vk.OrgID && membership.TeamID == idCtx.TeamID {
+		idCtx.TeamMemberAllowedModels = slices.Clone(membership.AllowedModels)
+		idCtx.TeamMemberMaxBudgetMicros = membership.MaxBudgetMicros
+		idCtx.TeamMemberSpentMicros = membership.SpentMicros
+		idCtx.TeamMemberRPMLimit = membership.RPMLimit
+		idCtx.TeamMemberTPMLimit = membership.TPMLimit
+	}
+	return nil
 }
 
 func (s *Service) lookupUser(ctx context.Context, orgID, userID string) (*domain.User, error) {

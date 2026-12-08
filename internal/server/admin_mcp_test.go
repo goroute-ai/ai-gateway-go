@@ -89,7 +89,9 @@ func TestAdminMCPManagementAndToolSync(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer "+adminKey)
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := http.DefaultClient.Do(req)
+	client := ts.Client()
+
+	resp, err := client.Do(req)
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusCreated, resp.StatusCode)
 
@@ -98,6 +100,7 @@ func TestAdminMCPManagementAndToolSync(t *testing.T) {
 		Server domain.MCPServer `json:"server"`
 	}
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&createResp))
+	_ = resp.Body.Close()
 	serverID := createResp.Server.ID
 	require.NotEmpty(t, serverID)
 	assert.Equal(t, "docs-engine", createResp.Server.Slug)
@@ -106,7 +109,7 @@ func TestAdminMCPManagementAndToolSync(t *testing.T) {
 	req, _ = http.NewRequest(http.MethodGet, ts.URL+"/admin/v1/mcp/servers?org_id=org_default", nil)
 	req.Header.Set("Authorization", "Bearer "+adminKey)
 
-	resp, err = http.DefaultClient.Do(req)
+	resp, err = client.Do(req)
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
 
@@ -114,13 +117,14 @@ func TestAdminMCPManagementAndToolSync(t *testing.T) {
 		Servers []*domain.MCPServer `json:"servers"`
 	}
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&listResp))
+	_ = resp.Body.Close()
 	assert.Len(t, listResp.Servers, 1)
 
 	// 3. Trigger Discovery Sync via POST /admin/v1/mcp/servers/{serverID}/sync
 	req, _ = http.NewRequest(http.MethodPost, fmt.Sprintf("%s/admin/v1/mcp/servers/%s/sync", ts.URL, serverID), nil)
 	req.Header.Set("Authorization", "Bearer "+adminKey)
 
-	resp, err = http.DefaultClient.Do(req)
+	resp, err = client.Do(req)
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
 
@@ -131,6 +135,7 @@ func TestAdminMCPManagementAndToolSync(t *testing.T) {
 		Tools         []*domain.MCPTool `json:"tools"`
 	}
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&syncResp))
+	_ = resp.Body.Close()
 	assert.Equal(t, "synced", syncResp.Status)
 	assert.Equal(t, 2, syncResp.ToolsCount)
 	assert.Equal(t, int64(2), syncResp.ConfigVersion)
@@ -142,9 +147,10 @@ func TestAdminMCPManagementAndToolSync(t *testing.T) {
 	req, _ = http.NewRequest(http.MethodPost, fmt.Sprintf("%s/admin/v1/mcp/servers/%s/sync", ts.URL, serverID), nil)
 	req.Header.Set("Authorization", "Bearer "+adminKey)
 
-	resp, err = http.DefaultClient.Do(req)
+	resp, err = client.Do(req)
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusForbidden, resp.StatusCode, "Malicious tool definition must be blocked with 403 Forbidden")
+	_ = resp.Body.Close()
 
 	// 5. Create MCPToolset via POST /admin/v1/mcp/toolsets
 	toolsetPayload := fmt.Appendf(nil, `{
@@ -158,15 +164,16 @@ func TestAdminMCPManagementAndToolSync(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer "+adminKey)
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err = http.DefaultClient.Do(req)
+	resp, err = client.Do(req)
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusCreated, resp.StatusCode)
+	_ = resp.Body.Close()
 
 	// 6. List MCPToolsets via GET /admin/v1/mcp/toolsets
 	req, _ = http.NewRequest(http.MethodGet, ts.URL+"/admin/v1/mcp/toolsets?org_id=org_default", nil)
 	req.Header.Set("Authorization", "Bearer "+adminKey)
 
-	resp, err = http.DefaultClient.Do(req)
+	resp, err = client.Do(req)
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
 
@@ -174,6 +181,7 @@ func TestAdminMCPManagementAndToolSync(t *testing.T) {
 		Toolsets []*domain.MCPToolset `json:"toolsets"`
 	}
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&tsListResp))
+	_ = resp.Body.Close()
 	assert.Len(t, tsListResp.Toolsets, 1)
 
 	// 7. Store BYOK Credential via POST /admin/v1/mcp/credentials
@@ -195,7 +203,7 @@ func TestAdminMCPManagementAndToolSync(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer "+adminKey)
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err = http.DefaultClient.Do(req)
+	resp, err = client.Do(req)
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
 
@@ -204,6 +212,7 @@ func TestAdminMCPManagementAndToolSync(t *testing.T) {
 		CredentialID string `json:"credential_id"`
 	}
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&credResp))
+	_ = resp.Body.Close()
 	assert.Equal(t, "saved", credResp.Status)
 	assert.NotEmpty(t, credResp.CredentialID)
 
@@ -217,14 +226,15 @@ func TestAdminMCPManagementAndToolSync(t *testing.T) {
 	}`)))
 	keyReq.Header.Set("Authorization", "Bearer "+adminKey)
 	keyReq.Header.Set("Content-Type", "application/json")
-	kResp, kErr := http.DefaultClient.Do(keyReq)
+	kResp, kErr := client.Do(keyReq)
 	require.NoError(t, kErr)
 	require.Equal(t, http.StatusCreated, kResp.StatusCode)
 	require.NoError(t, json.NewDecoder(kResp.Body).Decode(&vk))
+	_ = kResp.Body.Close()
 
 	feedReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/v1/goroute/mcp/registry", nil)
 	feedReq.Header.Set("Authorization", "Bearer "+vk.RawKey)
-	fResp, fErr := http.DefaultClient.Do(feedReq)
+	fResp, fErr := client.Do(feedReq)
 	require.NoError(t, fErr)
 	assert.Equal(t, http.StatusOK, fResp.StatusCode)
 
@@ -239,6 +249,7 @@ func TestAdminMCPManagementAndToolSync(t *testing.T) {
 		} `json:"servers"`
 	}
 	require.NoError(t, json.NewDecoder(fResp.Body).Decode(&feedData))
+	_ = fResp.Body.Close()
 	assert.NotEmpty(t, feedData.Servers)
 	assert.Equal(t, "docs-engine", feedData.Servers[0].ServerSlug)
 	assert.Equal(t, 2, feedData.Servers[0].ToolCount)

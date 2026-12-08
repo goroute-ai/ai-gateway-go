@@ -44,7 +44,7 @@ func TestAdminGuardrailsRejectsPromptInjectionRedactAction(t *testing.T) {
 	cfg.Auth.MasterAdminKey = "sk-gw-master-admin-gr-redact-test"
 	repo := storage.NewMemoryRepository()
 	rf := storage.NewRedisFabric(redisSrv.Addr(), "", 0)
-	defer rf.Client().Close()
+	defer rf.Close()
 
 	gw, err := New(cfg, repo, rf, nil)
 	if err != nil {
@@ -88,7 +88,7 @@ func TestAdminMCPServer_StaticAuthValidationOnCreateAndUpdate(t *testing.T) {
 	cfg.Security.Network.OutboundSSRF.AllowInsecureHTTP = true
 	repo := storage.NewMemoryRepository()
 	rf := storage.NewRedisFabric(redisSrv.Addr(), "", 0)
-	defer rf.Client().Close()
+	defer rf.Close()
 
 	gw, err := New(cfg, repo, rf, nil)
 	if err != nil {

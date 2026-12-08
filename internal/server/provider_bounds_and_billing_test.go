@@ -31,9 +31,7 @@ func TestGeminiEmbeddings_ZeroUsageFallbackBillingAndBodyLimits(t *testing.T) {
 	repo := storage.NewMemoryRepository()
 	mr := miniredis.RunT(t)
 	rf := storage.NewRedisFabric(mr.Addr(), "", 0)
-	if c := rf.Client(); c != nil {
-		defer c.Close()
-	}
+	defer func() { _ = rf.Close() }()
 
 	// Mock Gemini :embedContent returning a valid vector with NO usageMetadata (matching live Google behavior).
 	gemUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

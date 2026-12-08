@@ -281,6 +281,7 @@ func TestDataPlane_OpenAPIContract(t *testing.T) {
 
 	gw, err := server.New(cfg, repo, nil, nil)
 	require.NoError(t, err)
+	t.Cleanup(func() { _ = gw.Shutdown(context.Background()) })
 	h := gw.Handler()
 
 	org := &domain.Organization{ID: "org-contract", Name: "ContractOrg", Slug: "contract-org", IsActive: true, DeveloperSelfServeKeys: true}
@@ -559,6 +560,7 @@ func TestMCPRegistryFeedOpenAPIContract(t *testing.T) {
 
 	gw, err := server.New(cfg, repo, nil, nil)
 	require.NoError(t, err)
+	t.Cleanup(func() { _ = gw.Shutdown(context.Background()) })
 	require.NoError(t, repo.CreateOrganization(ctx, &domain.Organization{ID: "org-registry", Name: "RegistryOrg", Slug: "registry-org", IsActive: true}))
 	vk, err := gw.AuthService().IssueVirtualKey(ctx, &domain.VirtualKey{
 		OrgID: "org-registry", Name: "registry-caller", Role: domain.RoleDeveloper,
@@ -583,6 +585,7 @@ func TestAdminListUsersPaginationOpenAPIContract(t *testing.T) {
 
 	gw, err := server.New(cfg, repo, nil, nil)
 	require.NoError(t, err)
+	t.Cleanup(func() { _ = gw.Shutdown(context.Background()) })
 	require.NoError(t, repo.CreateOrganization(ctx, &domain.Organization{ID: "org-page-contract", Name: "PageContract", IsActive: true}))
 	require.NoError(t, repo.CreateUser(ctx, &domain.User{ID: "usr-page-contract", OrgID: "org-page-contract", Email: "page@contract.example", Role: domain.RoleDeveloper, IsActive: true}))
 

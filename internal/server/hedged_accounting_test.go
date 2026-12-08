@@ -38,13 +38,14 @@ func setupHedgedServerFixture(t *testing.T, fastURL, slowURL string) *hedgedServ
 
 	repo := storage.NewMemoryRepository()
 	rf := storage.NewRedisFabric(mr.Addr(), "", 0)
-	t.Cleanup(func() { _ = rf.Client().Close() })
+	t.Cleanup(func() { _ = rf.Close() })
 
 	gw, err := New(cfg, repo, rf, nil)
 	if err != nil {
 		t.Fatalf("New server: %v", err)
 	}
 	gw.StartWorkers(ctx)
+	t.Cleanup(func() { _ = gw.Shutdown(context.Background()) })
 
 	org := &domain.Organization{ID: "org-hedge-srv", Name: "Hedge Accounting Org", Slug: "hedge-acc", IsActive: true}
 	if err := repo.CreateOrganization(ctx, org); err != nil {

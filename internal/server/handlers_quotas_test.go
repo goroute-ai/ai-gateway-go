@@ -36,7 +36,7 @@ func setupQuotaHandlerTestEnv(t *testing.T, upstream http.Handler) *quotaHandler
 	repo := storage.NewMemoryRepository()
 	mr := miniredis.RunT(t)
 	redisFabric := storage.NewRedisFabric(mr.Addr(), "", 0)
-	t.Cleanup(func() { _ = redisFabric.Client().Close() })
+	t.Cleanup(func() { _ = redisFabric.Close() })
 
 	require.NoError(t, repo.CreateOrganization(ctx, &domain.Organization{
 		ID:                    "org_a",
@@ -893,7 +893,7 @@ func TestProjectQuotaSharesUsageAcrossGatewayReplicas(t *testing.T) {
 	}))
 	ctx := context.Background()
 	redisTwo := storage.NewRedisFabric(env.mr.Addr(), "", 0)
-	t.Cleanup(func() { _ = redisTwo.Client().Close() })
+	t.Cleanup(func() { _ = redisTwo.Close() })
 	cfg := defaultTestConfig()
 	cfg.Auth.MasterAdminKey = env.masterKey
 	cfg.RateLimit.Enabled = true

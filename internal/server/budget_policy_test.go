@@ -74,7 +74,7 @@ func setupBudgetPolicyTestServer(t *testing.T, adp *recordingBudgetAdapter, thro
 	ctx := context.Background()
 	mr := miniredis.RunT(t)
 	redisFabric := storage.NewRedisFabric(mr.Addr(), "", 0)
-	t.Cleanup(func() { _ = redisFabric.Client().Close() })
+	t.Cleanup(func() { _ = redisFabric.Close() })
 
 	repo := storage.NewMemoryRepository()
 	vault, err := auth.NewVault("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
@@ -157,6 +157,7 @@ func setupBudgetPolicyTestServer(t *testing.T, adp *recordingBudgetAdapter, thro
 	collector := observability.NewCollector()
 	depBudgets := router.NewDeploymentBudgetTracker(redisFabric)
 	rm := router.NewReliabilityManager(repo, reg, router.NewIntelligentRouter(repo, cfg.Router), router.NewLoadBalancer(redisFabric), vault, rbac, redisFabric, cfg.Router)
+	t.Cleanup(rm.Close)
 	rm.SetDeploymentBudgetTracker(depBudgets)
 	spendWorker := finops.NewSpendWorker(repo, limiter, cfg.FinOps)
 

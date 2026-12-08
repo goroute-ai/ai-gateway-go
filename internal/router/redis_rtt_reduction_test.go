@@ -93,7 +93,7 @@ func newRTTTestManager(t *testing.T) (*ReliabilityManager, *redisRoundTripHook) 
 	t.Helper()
 	server := miniredis.RunT(t)
 	redisFabric := storage.NewRedisFabric(server.Addr(), "", 0)
-	t.Cleanup(func() { _ = redisFabric.Client().Close() })
+	t.Cleanup(func() { _ = redisFabric.Close() })
 	hook := &redisRoundTripHook{}
 	redisFabric.AddHook(hook)
 	// Warm both underlying connections so go-redis handshake commands are not
@@ -113,6 +113,7 @@ func newRTTTestManager(t *testing.T) (*ReliabilityManager, *redisRoundTripHook) 
 		redisFabric,
 		config.RouterConfig{},
 	)
+	t.Cleanup(manager.Close)
 	return manager, hook
 }
 
@@ -174,6 +175,7 @@ func TestStaticStrategySignalWritesAreAsynchronous(t *testing.T) {
 	hook := &redisRoundTripHook{gate: gate}
 	redisFabric.AddHook(hook)
 	lb := NewLoadBalancer(redisFabric)
+	t.Cleanup(lb.Close)
 
 	hook.reset()
 	// Both calls must return immediately even while all Redis I/O is blocked
