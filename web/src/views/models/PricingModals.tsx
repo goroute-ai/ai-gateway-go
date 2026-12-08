@@ -175,11 +175,11 @@ export const PricingModals: React.FC<PricingModalsProps> = ({
               <table className="w-full text-left text-[11px] font-mono">
                 <thead className="bg-surface-elevated/60 text-brand-muted uppercase text-[10px] border-b border-border-subtle">
                   <tr>
-                    <th className="px-3 py-2">Ver</th>
-                    <th className="px-3 py-2">In / Out / Cached / Reason (1M)</th>
-                    <th className="px-3 py-2">Status</th>
-                    <th className="px-3 py-2">Changed By</th>
-                    <th className="px-3 py-2">Effective</th>
+                    <th scope="col" className="px-3 py-2">Ver</th>
+                    <th scope="col" className="px-3 py-2">In / Out / Cached / Reason (1M)</th>
+                    <th scope="col" className="px-3 py-2">Status</th>
+                    <th scope="col" className="px-3 py-2">Changed By</th>
+                    <th scope="col" className="px-3 py-2">Effective</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border-subtle/40">

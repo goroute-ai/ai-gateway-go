@@ -4,6 +4,7 @@ import { adminApi } from '../api/admin';
 import { useAuth } from '../context/AuthContext';
 import { Badge } from '../components/common/Badge';
 import { Modal, CARD_CLS, THEAD_CLS } from '../components/common/Modal';
+import { TabList, tabPanelProps } from '../components/common/TabList';
 import { CodeBlock } from '../components/common/CodeBlock';
 import { JsonDiffViewer } from '../components/common/JsonDiffViewer';
 import { ErrorAlert } from '../components/common/ErrorAlert';
@@ -35,10 +36,10 @@ const SpendBreakdownCard: React.FC<{
   const visible = limit ? items.slice(0, limit) : items;
   return (
     <div className={`${CARD_CLS} p-4`}>
-      <h3 className="text-xs font-mono uppercase tracking-wider text-brand-muted mb-3 flex items-center gap-2">
+      <h2 className="text-xs font-mono uppercase tracking-wider text-brand-muted mb-3 flex items-center gap-2">
         {icon}
         {title}
-      </h3>
+      </h2>
       {visible.length > 0 ? (
         <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
           {visible.map(([label, micros]) => {
@@ -164,10 +165,10 @@ export const FinOpsView: React.FC = () => {
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
-          <h2 className="text-xl font-semibold text-brand-title flex items-center gap-2">
-            <DollarSign className="w-5 h-5 text-accent-primary" />
+          <h1 className="text-xl font-semibold text-brand-title flex items-center gap-2">
+            <DollarSign className="w-5 h-5 text-accent-primary" aria-hidden="true" />
             FinOps & Spend Governance
-          </h2>
+          </h1>
           <p className="text-xs text-brand-muted mt-1">
             Real-time micro-dollar ($1 = 1,000,000 µ$) ledger accounting and administrative audit trail.
           </p>
@@ -175,6 +176,7 @@ export const FinOpsView: React.FC = () => {
 
         <div className="flex items-center gap-3">
           <button
+            type="button"
             onClick={() => {
               refetchSummary();
               if (activeTab === 'spend') refetchLogs();
@@ -182,7 +184,7 @@ export const FinOpsView: React.FC = () => {
             }}
             className="flex items-center gap-1.5 px-3 py-1.5 bg-surface-base border border-border-subtle hover:border-border-strong text-brand-body hover:text-brand-title rounded text-xs transition"
           >
-            <RefreshCw className="w-3.5 h-3.5" />
+            <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
             Refresh
           </button>
         </div>
@@ -256,26 +258,17 @@ export const FinOpsView: React.FC = () => {
       {/* Navigation Tabs (Spend Logs, Quotas & Budgets, Audit Trail) */}
       <div className="border-b border-border-subtle">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex gap-4">
-            {([
-              ['spend', <Layers className="w-4 h-4" />, `Recent Spend Events (${spendLogs.length})`],
-              ['quotas', <Clock className="w-4 h-4" />, 'Quotas & Multi-Window Budgets'],
-              ['audit', <AlertTriangle className="w-4 h-4" />, `Administrative Audit Log (${auditLogs.length})`],
-            ] as const).map(([id, icon, label]) => (
-              <button
-                key={id}
-                onClick={() => setActiveTab(id)}
-                className={`pb-3 text-xs font-medium border-b-2 flex items-center gap-2 transition ${
-                  activeTab === id
-                    ? 'border-accent-primary text-accent-primary font-semibold'
-                    : 'border-transparent text-brand-muted hover:text-brand-title'
-                }`}
-              >
-                {icon}
-                {label}
-              </button>
-            ))}
-          </div>
+          <TabList
+            idPrefix="finops"
+            ariaLabel="FinOps sections"
+            activeTab={activeTab}
+            onChange={setActiveTab}
+            tabs={[
+              { id: 'spend', icon: <Layers className="w-4 h-4" aria-hidden="true" />, label: `Recent Spend Events (${spendLogs.length})` },
+              { id: 'quotas', icon: <Clock className="w-4 h-4" aria-hidden="true" />, label: 'Quotas & Multi-Window Budgets' },
+              { id: 'audit', icon: <AlertTriangle className="w-4 h-4" aria-hidden="true" />, label: `Administrative Audit Log (${auditLogs.length})` },
+            ]}
+          />
 
           {activeTab !== 'quotas' && (
             <div className="flex flex-wrap items-center gap-2 pb-2">
@@ -302,7 +295,7 @@ export const FinOpsView: React.FC = () => {
                 </div>
               )}
               <div className="relative">
-                <Search className="w-3.5 h-3.5 text-brand-muted absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <Search className="w-3.5 h-3.5 text-brand-muted absolute left-2.5 top-1/2 -translate-y-1/2" aria-hidden="true" />
                 <input
                   id="finops-search-filter"
                   name="finopsSearch"
@@ -311,7 +304,7 @@ export const FinOpsView: React.FC = () => {
                   value={searchFilter}
                   onChange={(e) => setSearchFilter(e.target.value)}
                   placeholder={activeTab === 'spend' ? 'Filter by request, trace, model, endpoint...' : 'Filter by action, resource...'}
-                  className="pl-8 pr-3 py-1 text-xs bg-surface-input border border-border-subtle rounded text-brand-body placeholder-brand-muted focus:outline-none focus:border-accent-primary font-mono w-56"
+                  className="pl-8 pr-3 py-1 text-xs bg-surface-input border border-border-subtle rounded text-brand-body placeholder-brand-muted focus:border-accent-primary font-mono w-56"
                 />
               </div>
               <select
@@ -320,7 +313,7 @@ export const FinOpsView: React.FC = () => {
                 value={logLimit}
                 onChange={(e) => setLogLimit(Number(e.target.value))}
                 aria-label="Records per page"
-                className="bg-surface-input border border-border-subtle text-brand-body text-xs rounded px-2 py-1 font-mono focus:outline-none"
+                className="bg-surface-input border border-border-subtle text-brand-body text-xs rounded px-2 py-1 font-mono"
               >
                 <option value={25}>25 rows</option>
                 <option value={50}>50 rows</option>
@@ -333,27 +326,29 @@ export const FinOpsView: React.FC = () => {
 
       {/* Tab 2: Quotas & Multi-Window Budgets (Lazy-Loaded) */}
       {activeTab === 'quotas' && (
-        <Suspense
-          fallback={
-            <div className="flex items-center justify-center py-12 text-brand-muted font-mono text-xs gap-2">
-              <RefreshCw className="w-4 h-4 animate-spin text-accent-primary" />
-              <span>Loading quotas &amp; multi-window budgets...</span>
-            </div>
-          }
-        >
-          <QuotasTab />
-        </Suspense>
+        <div {...tabPanelProps('finops', 'quotas')}>
+          <Suspense
+            fallback={
+              <div className="flex items-center justify-center py-12 text-brand-muted font-mono text-xs gap-2">
+                <RefreshCw className="w-4 h-4 animate-spin text-accent-primary" aria-hidden="true" />
+                <span>Loading quotas &amp; multi-window budgets...</span>
+              </div>
+            }
+          >
+            <QuotasTab />
+          </Suspense>
+        </div>
       )}
 
       {/* Tab 1: Spend Event Logs Table */}
       {activeTab === 'spend' && (
-        <div className={`${CARD_CLS} overflow-hidden`}>
+        <div {...tabPanelProps('finops', 'spend')} className={`${CARD_CLS} overflow-hidden`}>
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs font-mono">
               <thead className={THEAD_CLS}>
                 <tr>
                   {['Timestamp', 'Request ID', 'Resolved Model', 'Provider', 'Tokens (P/C/Total)', 'Cost (USD)', 'Latency', 'Actions'].map((h, i) => (
-                    <th key={h} className={`px-4 py-3${i === 7 ? ' text-right' : ''}`}>{h}</th>
+                    <th key={h} scope="col" className={`px-4 py-3${i === 7 ? ' text-right' : ''}`}>{h}</th>
                   ))}
                 </tr>
               </thead>
@@ -436,16 +431,16 @@ export const FinOpsView: React.FC = () => {
 
       {/* Tab 2: Administrative Audit Trail Table */}
       {activeTab === 'audit' && (
-        <div className="space-y-3">
+        <div {...tabPanelProps('finops', 'audit')} className="space-y-3">
           <div className="flex flex-wrap items-center gap-2 text-xs font-mono">
             <input id="finops-audit-actor" name="auditActor" aria-label="Filter audit logs by Actor ID" value={auditActor} onChange={(e) => { setAuditActor(e.target.value); setAuditCursor(''); }} placeholder="Actor ID..." className="px-2.5 py-1.5 rounded bg-surface-base border border-border-subtle text-brand-body w-40" />
             <input id="finops-audit-action" name="auditAction" aria-label="Filter audit logs by Action" value={auditAction} onChange={(e) => { setAuditAction(e.target.value); setAuditCursor(''); }} placeholder="Action (e.g. sso.role_synced)..." className="px-2.5 py-1.5 rounded bg-surface-base border border-border-subtle text-brand-body w-52" />
             <input id="finops-audit-resource" name="auditResource" aria-label="Filter audit logs by Resource" value={auditResource} onChange={(e) => { setAuditResource(e.target.value); setAuditCursor(''); }} placeholder="Resource (e.g. virtual_key)..." className="px-2.5 py-1.5 rounded bg-surface-base border border-border-subtle text-brand-body w-44" />
             {(auditActor || auditAction || auditResource || auditCursor) && (
-              <button onClick={() => { setAuditActor(''); setAuditAction(''); setAuditResource(''); setAuditCursor(''); }} className="px-2.5 py-1.5 rounded border border-border-subtle text-brand-muted hover:text-brand-title">Reset</button>
+              <button type="button" onClick={() => { setAuditActor(''); setAuditAction(''); setAuditResource(''); setAuditCursor(''); }} className="px-2.5 py-1.5 rounded border border-border-subtle text-brand-muted hover:text-brand-title">Reset</button>
             )}
             {auditLogsData?.next_cursor && (
-              <button onClick={() => setAuditCursor(auditLogsData.next_cursor!)} className="ml-auto px-2.5 py-1.5 rounded border border-accent-primary/40 text-accent-primary hover:bg-accent-soft">Next Page →</button>
+              <button type="button" onClick={() => setAuditCursor(auditLogsData.next_cursor!)} className="ml-auto px-2.5 py-1.5 rounded border border-accent-primary/40 text-accent-primary hover:bg-accent-soft">Next Page →</button>
             )}
           </div>
           <div className={`${CARD_CLS} overflow-hidden`}>
@@ -454,7 +449,7 @@ export const FinOpsView: React.FC = () => {
               <thead className={THEAD_CLS}>
                 <tr>
                   {['Timestamp', 'Action', 'Resource', 'Resource ID', 'Actor', 'Payload'].map((h, i) => (
-                    <th key={h} className={`px-4 py-3${i === 5 ? ' text-right' : ''}`}>{h}</th>
+                    <th key={h} scope="col" className={`px-4 py-3${i === 5 ? ' text-right' : ''}`}>{h}</th>
                   ))}
                 </tr>
               </thead>

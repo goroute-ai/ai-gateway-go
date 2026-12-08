@@ -5,6 +5,7 @@ import { useAuth } from '../context/AuthContext';
 import { usePermissions } from '../hooks/usePermissions';
 import { FormModal as BaseFormModal, INPUT_CLS, MONO_INPUT_CLS, BTN_PRIMARY } from '../components/common/Modal';
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
+import { TabList, tabPanelProps } from '../components/common/TabList';
 import { Badge } from '../components/common/Badge';
 import { ErrorAlert } from '../components/common/ErrorAlert';
 import {
@@ -212,48 +213,57 @@ export const OrganizationsView: React.FC = () => {
         </div>
       </div>
 
-      <div className="flex gap-2 border-b border-border-subtle pb-2 overflow-x-auto">
-        {([
-          ['orgs', `Orgs (${orgs.length})`, Building2],
-          ['teams', `Teams (${teams.length})`, Layers],
-          ['projects', 'Projects', FolderKanban],
-          ['users', `Users (${users.length})`, Users],
-          ['access', 'Access Groups & Rules', Shield],
-          ['jwt', 'JWT Mappings', KeyRound],
-          ['policies', 'Subscriptions & Policies', ShieldCheck],
-        ] as const).map(([id, label, Icon]) => (
-          <button key={id} onClick={() => setTab(id)} className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap ${tab === id ? 'bg-accent-soft text-accent-primary border border-accent-primary/30' : 'text-brand-muted hover:text-brand-title'}`}>
-            <Icon className="w-3.5 h-3.5" />{label}
-          </button>
-        ))}
+      <div className="border-b border-border-subtle pb-2">
+        <TabList
+          idPrefix="orgs"
+          ariaLabel="Organization management sections"
+          variant="pill"
+          activeTab={tab}
+          onChange={setTab}
+          tabs={[
+            { id: 'orgs', label: `Orgs (${orgs.length})`, icon: <Building2 className="w-3.5 h-3.5" aria-hidden="true" /> },
+            { id: 'teams', label: `Teams (${teams.length})`, icon: <Layers className="w-3.5 h-3.5" aria-hidden="true" /> },
+            { id: 'projects', label: 'Projects', icon: <FolderKanban className="w-3.5 h-3.5" aria-hidden="true" /> },
+            { id: 'users', label: `Users (${users.length})`, icon: <Users className="w-3.5 h-3.5" aria-hidden="true" /> },
+            { id: 'access', label: 'Access Groups & Rules', icon: <Shield className="w-3.5 h-3.5" aria-hidden="true" /> },
+            { id: 'jwt', label: 'JWT Mappings', icon: <KeyRound className="w-3.5 h-3.5" aria-hidden="true" /> },
+            { id: 'policies', label: 'Subscriptions & Policies', icon: <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" /> },
+          ]}
+        />
       </div>
 
       {!!topErr && <ErrorAlert error={topErr} title="Operation failed" />}
 
       {tab === 'projects' && (
-        <Suspense fallback={<div className="text-xs text-brand-muted p-4">Loading Projects...</div>}>
-          <ProjectsTab teams={teams} />
-        </Suspense>
+        <div {...tabPanelProps('orgs', 'projects')}>
+          <Suspense fallback={<div className="text-xs text-brand-muted p-4">Loading Projects...</div>}>
+            <ProjectsTab teams={teams} />
+          </Suspense>
+        </div>
       )}
       {tab === 'access' && (
-        <Suspense fallback={<div className="text-xs text-brand-muted p-4">Loading Access Groups...</div>}>
-          <AccessGroupsTab />
-        </Suspense>
+        <div {...tabPanelProps('orgs', 'access')}>
+          <Suspense fallback={<div className="text-xs text-brand-muted p-4">Loading Access Groups...</div>}>
+            <AccessGroupsTab />
+          </Suspense>
+        </div>
       )}
       {tab === 'jwt' && (
-        <Suspense fallback={<div className="text-xs text-brand-muted p-4">Loading JWT Mappings...</div>}>
-          <JWTMappingsTab />
-        </Suspense>
+        <div {...tabPanelProps('orgs', 'jwt')}>
+          <Suspense fallback={<div className="text-xs text-brand-muted p-4">Loading JWT Mappings...</div>}>
+            <JWTMappingsTab />
+          </Suspense>
+        </div>
       )}
 
       {(tab === 'orgs' || tab === 'teams' || tab === 'users') && (
-        <div className={`${panel} overflow-x-auto`}>
+        <div {...tabPanelProps('orgs', tab)} className={`${panel} overflow-x-auto`}>
           <table className="w-full text-left text-xs">
             <thead className="bg-surface-elevated border-b border-border-subtle text-brand-muted font-mono uppercase text-[10px]">
               <tr>
-                {tab === 'orgs' && ['Name', 'ID', 'Budget', 'Spend', 'Reset', 'Status', 'Scope'].map((h) => <th key={h} className={cell}>{h}</th>)}
-                {tab === 'teams' && (canWriteTeam ? ['Team', 'ID', 'Budget', 'Spend', 'Status', 'Actions'] : ['Team', 'ID', 'Budget', 'Spend', 'Status']).map((h) => <th key={h} className={cell}>{h}</th>)}
-                {tab === 'users' && (canWriteOrg ? ['Email', 'Name', 'Team', 'Budget', 'Role', 'Status', 'Actions'] : ['Email', 'Name', 'Team', 'Budget', 'Role', 'Status']).map((h) => <th key={h} className={cell}>{h}</th>)}
+                {tab === 'orgs' && ['Name', 'ID', 'Budget', 'Spend', 'Reset', 'Status', 'Scope'].map((h) => <th key={h} scope="col" className={cell}>{h}</th>)}
+                {tab === 'teams' && (canWriteTeam ? ['Team', 'ID', 'Budget', 'Spend', 'Status', 'Actions'] : ['Team', 'ID', 'Budget', 'Spend', 'Status']).map((h) => <th key={h} scope="col" className={cell}>{h}</th>)}
+                {tab === 'users' && (canWriteOrg ? ['Email', 'Name', 'Team', 'Budget', 'Role', 'Status', 'Actions'] : ['Email', 'Name', 'Team', 'Budget', 'Role', 'Status']).map((h) => <th key={h} scope="col" className={cell}>{h}</th>)}
               </tr>
             </thead>
             <tbody className="divide-y divide-border-subtle">
@@ -268,7 +278,7 @@ export const OrganizationsView: React.FC = () => {
                   <td className={cell}>
                     <div className="flex items-center gap-2">
                       {activeOrgId === o.id ? <Badge variant="info">Selected</Badge> : <button onClick={() => setActiveOrgId(o.id)} className="text-accent-primary hover:underline font-mono">Switch</button>}
-                      {!isReadOnly && canWriteOrg && <button onClick={() => openM('org', { editOrgId: o.id, orgName: o.name, orgBudget: microsToUsdInput(o.max_budget_micros), ...softInit(o), reset: o.budget_reset_period || 'monthly', selfServe: o.self_serve_budget_policy || 'disabled', orgRpm: o.rpm_limit ? String(o.rpm_limit) : '', orgTpm: o.tpm_limit ? String(o.tpm_limit) : '', orgGuarantee: !!o.enforce_guaranteed_throughput, devSelfKeys: !!o.developer_self_serve_keys, webhookUrl: o.lifecycle_webhook_url || '', expiryDays: (o.key_expiry_alert_days || [7, 1]).join(', '), active: o.is_active })} className={icoBtn} title="Edit"><Pencil className="w-3.5 h-3.5" /></button>}
+                      {!isReadOnly && canWriteOrg && <button type="button" onClick={() => openM('org', { editOrgId: o.id, orgName: o.name, orgBudget: microsToUsdInput(o.max_budget_micros), ...softInit(o), reset: o.budget_reset_period || 'monthly', selfServe: o.self_serve_budget_policy || 'disabled', orgRpm: o.rpm_limit ? String(o.rpm_limit) : '', orgTpm: o.tpm_limit ? String(o.tpm_limit) : '', orgGuarantee: !!o.enforce_guaranteed_throughput, devSelfKeys: !!o.developer_self_serve_keys, webhookUrl: o.lifecycle_webhook_url || '', expiryDays: (o.key_expiry_alert_days || [7, 1]).join(', '), active: o.is_active })} className={icoBtn} aria-label={`Edit organization ${o.name}`} title="Edit"><Pencil className="w-3.5 h-3.5" aria-hidden="true" /></button>}
                     </div>
                   </td>
                 </tr>
@@ -285,7 +295,7 @@ export const OrganizationsView: React.FC = () => {
                       <button onClick={() => openM('members', { membersTeamId: t.id, membersTeamName: t.name, addUserIds: '', rmUserIds: '', memRole: 'developer', memBudget: '', memRpm: '', memTpm: '', memModels: '' })} className="px-1.5 py-0.5 text-[10px] font-mono text-accent-primary hover:underline" title="Sync members">Members</button>
                       {canWriteOrg && (
                         <>
-                          <button onClick={() => openM('team', { editTeamId: t.id, teamName: t.name, teamBudget: microsToUsdInput(t.max_budget_micros), ...softInit(t), teamRpm: t.rpm_limit ? String(t.rpm_limit) : '', teamTpm: t.tpm_limit ? String(t.tpm_limit) : '', teamConc: t.max_concurrent_requests ? String(t.max_concurrent_requests) : '', teamGuarantee: !!t.enforce_guaranteed_throughput, defMemBudget: microsToUsdInput(t.default_member_max_budget_micros), defMemRpm: t.default_member_rpm_limit ? String(t.default_member_rpm_limit) : '', defMemTpm: t.default_member_tpm_limit ? String(t.default_member_tpm_limit) : '', defMemModels: (t.default_member_allowed_models || []).join(', '), teamModels: (t.allowed_models || []).join(', '), teamDeployments: (t.allowed_deployments || []).join(', '), teamMcp: initAllowState(t.allowed_mcp_servers), teamMcpTools: initAllowState(t.allowed_mcp_tools), teamA2a: initAllowState(t.allowed_a2a_agents), teamApps: initAllowState(t.allowed_client_apps), teamPerms: (t.team_member_permissions || []).join(', '), teamMinPrio: t.min_priority_rank ? String(t.min_priority_rank) : '', teamAllowedTags: (t.allowed_routing_tags || []).join(', '), active: t.is_active })} className={icoBtn} title="Edit"><Pencil className="w-3.5 h-3.5" /></button>
+                          <button type="button" onClick={() => openM('team', { editTeamId: t.id, teamName: t.name, teamBudget: microsToUsdInput(t.max_budget_micros), ...softInit(t), teamRpm: t.rpm_limit ? String(t.rpm_limit) : '', teamTpm: t.tpm_limit ? String(t.tpm_limit) : '', teamConc: t.max_concurrent_requests ? String(t.max_concurrent_requests) : '', teamGuarantee: !!t.enforce_guaranteed_throughput, defMemBudget: microsToUsdInput(t.default_member_max_budget_micros), defMemRpm: t.default_member_rpm_limit ? String(t.default_member_rpm_limit) : '', defMemTpm: t.default_member_tpm_limit ? String(t.default_member_tpm_limit) : '', defMemModels: (t.default_member_allowed_models || []).join(', '), teamModels: (t.allowed_models || []).join(', '), teamDeployments: (t.allowed_deployments || []).join(', '), teamMcp: initAllowState(t.allowed_mcp_servers), teamMcpTools: initAllowState(t.allowed_mcp_tools), teamA2a: initAllowState(t.allowed_a2a_agents), teamApps: initAllowState(t.allowed_client_apps), teamPerms: (t.team_member_permissions || []).join(', '), teamMinPrio: t.min_priority_rank ? String(t.min_priority_rank) : '', teamAllowedTags: (t.allowed_routing_tags || []).join(', '), active: t.is_active })} className={icoBtn} aria-label={`Edit team ${t.name}`} title="Edit"><Pencil className="w-3.5 h-3.5" aria-hidden="true" /></button>
                           <button
                             type="button"
                             onClick={() =>
@@ -299,9 +309,10 @@ export const OrganizationsView: React.FC = () => {
                             }
                             disabled={delMut.isPending}
                             className={icoBtn}
+                            aria-label={`Delete team ${t.name}`}
                             title="Delete"
                           >
-                            <Trash2 className="w-3.5 h-3.5" />
+                            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                           </button>
                         </>
                       )}
@@ -321,7 +332,7 @@ export const OrganizationsView: React.FC = () => {
                   <td className={cell}><Badge variant={u.is_active && u.scim_active !== false ? 'success' : 'danger'}>{!u.is_active ? 'Inactive' : u.scim_active === false ? 'SCIM Off' : 'Active'}</Badge></td>
                   {canWriteOrg && (
                     <td className={`${cell} flex items-center gap-1`}>
-                      <button onClick={() => openM('user', { editUserId: u.id, email: u.email, userName: u.name || '', userTeamId: u.team_id || '', oidcIssuer: u.oidc_issuer || '', oidcSubject: u.oidc_subject || '', scimActive: u.scim_active !== false, userBudget: microsToUsdInput(u.max_budget_micros), ...softInit(u), role: u.role, active: u.is_active })} disabled={locked} className={icoBtn} title="Edit"><Pencil className="w-3.5 h-3.5" /></button>
+                      <button type="button" onClick={() => openM('user', { editUserId: u.id, email: u.email, userName: u.name || '', userTeamId: u.team_id || '', oidcIssuer: u.oidc_issuer || '', oidcSubject: u.oidc_subject || '', scimActive: u.scim_active !== false, userBudget: microsToUsdInput(u.max_budget_micros), ...softInit(u), role: u.role, active: u.is_active })} disabled={locked} className={icoBtn} aria-label={`Edit user ${u.email}`} title="Edit"><Pencil className="w-3.5 h-3.5" aria-hidden="true" /></button>
                       <button
                         type="button"
                         onClick={() =>
@@ -335,9 +346,10 @@ export const OrganizationsView: React.FC = () => {
                         }
                         disabled={delMut.isPending || locked}
                         className={icoBtn}
+                        aria-label={`Delete user ${u.email}`}
                         title="Delete"
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                       </button>
                     </td>
                   )}
@@ -349,14 +361,14 @@ export const OrganizationsView: React.FC = () => {
         </div>
       )}
       {tab === 'policies' && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+        <div {...tabPanelProps('orgs', 'policies')} className="grid grid-cols-1 lg:grid-cols-2 gap-5">
           <div className={`${panel} p-4 space-y-2`}>
-            <h3 className="text-sm font-semibold text-brand-title">Layer 2: Provider Subscriptions</h3>
+            <h2 className="text-sm font-semibold text-brand-title">Layer 2: Provider Subscriptions</h2>
             {subs.map((s) => (
               <div key={s.provider} className={rowCard}>
                 <span className="font-mono font-semibold text-brand-title uppercase">{s.provider}</span>
                 {canWriteOrg ? (
-                  <button onClick={() => saveMut.mutate({ k: 'org-subscriptions', fn: () => adminApi.setOrgSubscription(adminKey, activeOrgId, { provider: s.provider, is_enabled: !s.is_enabled, auto_enable_new: s.auto_enable_new }) })}>
+                  <button type="button" onClick={() => saveMut.mutate({ k: 'org-subscriptions', fn: () => adminApi.setOrgSubscription(adminKey, activeOrgId, { provider: s.provider, is_enabled: !s.is_enabled, auto_enable_new: s.auto_enable_new }) })}>
                     <Badge variant={s.is_enabled ? 'success' : 'danger'}>{s.is_enabled ? 'Enabled' : 'Disabled'}</Badge>
                   </button>
                 ) : (
@@ -366,12 +378,12 @@ export const OrganizationsView: React.FC = () => {
             ))}
           </div>
           <div className={`${panel} p-4 space-y-2`}>
-            <h3 className="text-sm font-semibold text-brand-title">Layer 3: Org Model Policies</h3>
+            <h2 className="text-sm font-semibold text-brand-title">Layer 3: Org Model Policies</h2>
             {pols.map((p) => (
               <div key={p.global_model_id} className={rowCard}>
                 <span className="font-mono text-brand-body truncate mr-2">{p.global_model_id}</span>
                 {canWriteOrg ? (
-                  <button onClick={() => saveMut.mutate({ k: 'org-model-policies', fn: () => adminApi.setOrgModelPolicy(adminKey, activeOrgId, { global_model_id: p.global_model_id, is_enabled: !p.is_enabled }) })}>
+                  <button type="button" onClick={() => saveMut.mutate({ k: 'org-model-policies', fn: () => adminApi.setOrgModelPolicy(adminKey, activeOrgId, { global_model_id: p.global_model_id, is_enabled: !p.is_enabled }) })}>
                     <Badge variant={p.is_enabled ? 'success' : 'danger'}>{p.is_enabled ? 'Allowed' : 'Blocked'}</Badge>
                   </button>
                 ) : (

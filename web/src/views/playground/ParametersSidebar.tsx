@@ -38,7 +38,7 @@ interface ParametersSidebarProps {
 }
 
 const COMPACT_INPUT_CLS =
-  'w-full px-2 py-1 text-[11px] bg-surface-input border border-border-subtle rounded text-brand-body placeholder-brand-muted focus:outline-none focus:border-accent-primary';
+  'w-full px-2 py-1 text-[11px] bg-surface-input border border-border-subtle rounded text-brand-body placeholder-brand-muted focus:border-accent-primary';
 
 export const ParametersSidebar: React.FC<ParametersSidebarProps> = ({
   aliasOptions,
@@ -79,10 +79,10 @@ export const ParametersSidebar: React.FC<ParametersSidebarProps> = ({
 
   return (
     <div className={`${CARD_CLS} p-4 space-y-4`}>
-      <h3 className="text-xs font-mono uppercase tracking-wider text-brand-title flex items-center gap-1.5">
-        <Settings className="w-3.5 h-3.5 text-accent-primary" />
+      <h2 className="text-xs font-mono uppercase tracking-wider text-brand-title flex items-center gap-1.5">
+        <Settings className="w-3.5 h-3.5 text-accent-primary" aria-hidden="true" />
         Model &amp; Parameters
-      </h3>
+      </h2>
 
       <div className="space-y-1.5">
         <span className="block text-[11px] text-brand-muted font-mono">Routing Target / Alias:</span>
@@ -116,7 +116,7 @@ export const ParametersSidebar: React.FC<ParametersSidebarProps> = ({
             value={customModelInput}
             onChange={(e) => onCustomModelChange(e.target.value)}
             placeholder="Or specify exact model ID..."
-            className="w-full px-2.5 py-1 text-xs bg-surface-input border border-border-subtle rounded text-brand-body placeholder-brand-muted font-mono focus:outline-none focus:border-accent-primary"
+            className="w-full px-2.5 py-1 text-xs bg-surface-input border border-border-subtle rounded text-brand-body placeholder-brand-muted font-mono focus:border-accent-primary"
           />
           <datalist id="playground-models-list">
             {modelSuggestions.map((m) => (

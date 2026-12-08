@@ -44,7 +44,7 @@ function fieldControl(modal, exactLabel) {
 function modalByTitle(page, titleText) {
   return page
     .locator('div.fixed.inset-0')
-    .filter({ has: page.locator('h3', { hasText: titleText }) })
+    .filter({ has: page.locator('h2, h3', { hasText: titleText }) })
     .first();
 }
 
@@ -363,7 +363,7 @@ async function run() {
 
     // Check 5: QuotasTab per-model policy, rolling_24h budget window, and TempBudgetModal persistence across reload
     await page.locator('aside button', { hasText: 'FinOps & Spend' }).click();
-    await page.getByRole('button', { name: /Quotas & Multi-Window Budgets/i }).click();
+    await page.getByRole('tab', { name: /Quotas & Multi-Window Budgets/i }).click();
     await page.getByText(/Per-Model & Multi-Dimensional Quotas/i).waitFor({ state: 'visible' });
 
     await page.getByRole('button', { name: 'Upsert Quota' }).click();
@@ -411,7 +411,7 @@ async function run() {
     await orgSelect.locator(`option[value="${orgId}"]`).waitFor({ state: 'attached' });
     await orgSelect.selectOption(orgId);
     await page.locator('aside button', { hasText: 'FinOps & Spend' }).click();
-    await page.getByRole('button', { name: /Quotas & Multi-Window Budgets/i }).click();
+    await page.getByRole('tab', { name: /Quotas & Multi-Window Budgets/i }).click();
 
     await page.locator('tbody tr', { hasText: createdKeyId }).filter({ hasText: 'gpt-4o*' }).first().waitFor({ state: 'visible' });
     await page.locator('tbody tr', { hasText: createdKeyId }).filter({ hasText: 'rolling_24h' }).first().waitFor({ state: 'visible' });
@@ -496,7 +496,7 @@ async function run() {
     await page.getByText('gemini-embedding-001', { exact: false }).first().waitFor({ state: 'visible' });
 
     // Check 5a-custom: Custom & Stale Catalogue tab (create custom model + duplicate 409 error inline)
-    await page.getByRole('button', { name: 'Custom & Stale', exact: true }).click();
+    await page.getByRole('tab', { name: 'Custom & Stale', exact: true }).click();
     await page.getByText('Register Custom Private Model').waitFor({ state: 'visible' });
     const customModelName = `ui-e2e-custom-${suffix}`;
     await page.getByLabel('Custom Model Name').fill(customModelName);

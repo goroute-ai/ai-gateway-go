@@ -94,7 +94,7 @@ export const OverviewView: React.FC<{
             Telemetry & Upstream Health
           </h1>
           <p className="text-xs text-brand-muted mt-1 flex items-center gap-1.5">
-            <Activity className="w-3.5 h-3.5 text-accent-primary animate-pulse" />
+            <Activity className="w-3.5 h-3.5 text-accent-primary shrink-0" aria-hidden="true" />
             Live sliding-window pod snapshot (latest 1,024 samples) · Cluster telemetry via OTLP
             {telemetry?.generated_at && (
               <span className="font-mono text-[10px]">
@@ -412,13 +412,13 @@ export const OverviewView: React.FC<{
             <table className="w-full text-left text-xs">
               <thead className={THEAD_CLS}>
                 <tr>
-                  <th className="px-6 py-3">Provider</th>
-                  <th className="px-6 py-3">Requests</th>
-                  <th className="px-6 py-3">Error Rate</th>
-                  <th className="px-6 py-3">Avg / P95 / P99</th>
-                  <th className="px-6 py-3">Avg TTFT</th>
-                  <th className="px-6 py-3">Tokens</th>
-                  <th className="px-6 py-3">Spend (USD)</th>
+                  <th scope="col" className="px-6 py-3">Provider</th>
+                  <th scope="col" className="px-6 py-3">Requests</th>
+                  <th scope="col" className="px-6 py-3">Error Rate</th>
+                  <th scope="col" className="px-6 py-3">Avg / P95 / P99</th>
+                  <th scope="col" className="px-6 py-3">Avg TTFT</th>
+                  <th scope="col" className="px-6 py-3">Tokens</th>
+                  <th scope="col" className="px-6 py-3">Spend (USD)</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border-subtle/40">
@@ -479,13 +479,13 @@ export const OverviewView: React.FC<{
               <table className="w-full text-left text-xs">
                 <thead className={THEAD_CLS}>
                   <tr>
-                    <th className="px-6 py-3">Deployment</th>
-                    <th className="px-6 py-3">Provider & Model</th>
-                    <th className="px-6 py-3">Probe Status</th>
-                    <th className="px-6 py-3">Probe / Fails</th>
-                    <th className="px-6 py-3">Live Reqs / Err%</th>
-                    <th className="px-6 py-3">Live P95 / Avg</th>
-                    <th className="px-6 py-3">Last Checked</th>
+                    <th scope="col" className="px-6 py-3">Deployment</th>
+                    <th scope="col" className="px-6 py-3">Provider & Model</th>
+                    <th scope="col" className="px-6 py-3">Probe Status</th>
+                    <th scope="col" className="px-6 py-3">Probe / Fails</th>
+                    <th scope="col" className="px-6 py-3">Live Reqs / Err%</th>
+                    <th scope="col" className="px-6 py-3">Live P95 / Avg</th>
+                    <th scope="col" className="px-6 py-3">Last Checked</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border-subtle/40">
@@ -676,7 +676,7 @@ export const OverviewView: React.FC<{
             <button
               type="submit"
               disabled={invalidateMutation.isPending}
-              className="px-4 py-1.5 rounded-md text-xs font-medium bg-rose-600 hover:bg-rose-500 text-white transition-colors disabled:opacity-50"
+              className="px-4 py-1.5 rounded-md text-xs font-medium bg-rose-700 hover:bg-rose-600 text-white transition-colors disabled:opacity-50"
             >
               {invalidateMutation.isPending ? 'Purging...' : 'Confirm Purge'}
             </button>

@@ -61,7 +61,7 @@ export const CatalogueExplorerTab: React.FC<CatalogueExplorerTabProps> = ({
             value={searchQuery}
             onChange={(e) => onSearchChange(e.target.value)}
             placeholder="Search models by name, alias or display label..."
-            className="w-full bg-surface-input border border-border-strong rounded-lg pl-9 pr-3 py-1.5 text-xs text-brand-body placeholder-brand-muted focus:outline-none focus:border-accent-primary"
+            className="w-full bg-surface-input border border-border-strong rounded-lg pl-9 pr-3 py-1.5 text-xs text-brand-body placeholder-brand-muted focus:border-accent-primary"
           />
         </div>
 
@@ -71,7 +71,7 @@ export const CatalogueExplorerTab: React.FC<CatalogueExplorerTabProps> = ({
           aria-label="Filter models by provider"
           value={providerFilter}
           onChange={(e) => onProviderFilterChange(e.target.value)}
-          className="bg-surface-input border border-border-strong rounded-lg px-3 py-1.5 text-xs text-brand-body focus:outline-none focus:border-accent-primary"
+          className="bg-surface-input border border-border-strong rounded-lg px-3 py-1.5 text-xs text-brand-body focus:border-accent-primary"
         >
           <option value="">All Providers</option>
           <option value="openai">OpenAI</option>
@@ -88,12 +88,12 @@ export const CatalogueExplorerTab: React.FC<CatalogueExplorerTabProps> = ({
           <table className="w-full text-left text-xs">
             <thead className={THEAD_CLS}>
               <tr>
-                <th className="px-6 py-3">Model</th>
-                <th className="px-6 py-3">Provider</th>
-                <th className="px-6 py-3">Pricing (Per 1M Tokens)</th>
-                <th className="px-6 py-3">Capabilities</th>
-                <th className="px-6 py-3">Pricing Provenance</th>
-                <th className="px-6 py-3 text-right">Actions</th>
+                <th scope="col" className="px-6 py-3">Model</th>
+                <th scope="col" className="px-6 py-3">Provider</th>
+                <th scope="col" className="px-6 py-3">Pricing (Per 1M Tokens)</th>
+                <th scope="col" className="px-6 py-3">Capabilities</th>
+                <th scope="col" className="px-6 py-3">Pricing Provenance</th>
+                <th scope="col" className="px-6 py-3 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border-subtle/40">
@@ -158,19 +158,23 @@ export const CatalogueExplorerTab: React.FC<CatalogueExplorerTabProps> = ({
                       <td className="px-6 py-3 text-right">
                         <div className="inline-flex items-center gap-1">
                           <button
+                            type="button"
                             onClick={() => onViewHistory(m)}
                             className="text-brand-muted hover:text-accent-primary p-1.5 rounded hover:bg-surface-elevated transition-colors"
+                            aria-label={`View pricing history for ${m.display_name || m.model_name}`}
                             title="View pricing history"
                           >
-                            <Clock className="w-3.5 h-3.5" />
+                            <Clock className="w-3.5 h-3.5" aria-hidden="true" />
                           </button>
                           {canManageCatalogue && (
                             <button
+                              type="button"
                               onClick={() => onEditPricing(m)}
                               className="text-brand-muted hover:text-accent-primary p-1.5 rounded hover:bg-surface-elevated transition-colors"
+                              aria-label={`Update pricing for ${m.display_name || m.model_name}`}
                               title="Update model pricing rates"
                             >
-                              <DollarSign className="w-3.5 h-3.5" />
+                              <DollarSign className="w-3.5 h-3.5" aria-hidden="true" />
                             </button>
                           )}
                         </div>

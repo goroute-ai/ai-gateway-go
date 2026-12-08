@@ -54,19 +54,22 @@ export const GroupsDeploymentsTab: React.FC<GroupsDeploymentsTabProps> = ({
                   {canWriteOrg && (
                     <>
                       <button
+                        type="button"
                         onClick={() => onEditGroup(g)}
                         className="p-1 text-brand-muted hover:text-brand-title"
+                        aria-label={`Edit model group ${g.alias}`}
                         title="Edit Model Group"
                       >
-                        <Pencil className="w-3.5 h-3.5" />
+                        <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
                       </button>
                       <button
                         type="button"
                         onClick={() => onDeleteGroup(g.id)}
                         className="p-1 text-brand-muted hover:text-status-danger"
+                        aria-label={`Delete model group ${g.alias}`}
                         title="Delete Model Group"
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                       </button>
                     </>
                   )}
@@ -119,10 +122,11 @@ export const GroupsDeploymentsTab: React.FC<GroupsDeploymentsTabProps> = ({
                   </div>
                   {canWriteOrg && (
                     <button
+                      type="button"
                       onClick={() => onAddDeployment(g.id)}
                       className="flex items-center gap-1 text-[11px] font-mono text-accent-primary hover:underline"
                     >
-                      <Plus className="w-3 h-3" />
+                      <Plus className="w-3 h-3" aria-hidden="true" />
                       Add Deployment
                     </button>
                   )}
@@ -156,30 +160,39 @@ export const GroupsDeploymentsTab: React.FC<GroupsDeploymentsTabProps> = ({
                           {canWriteOrg && (
                             <>
                               <button
+                                type="button"
                                 onClick={() => onToggleDeploymentStatus(d)}
                                 className="p-0.5 text-brand-muted hover:text-brand-title"
+                                aria-label={
+                                  d.status === 'disabled'
+                                    ? `Activate deployment ${d.deployment_name || d.global_model_id}`
+                                    : `Drain deployment ${d.deployment_name || d.global_model_id}`
+                                }
                                 title={
                                   d.status === 'disabled'
                                     ? 'Activate Deployment'
                                     : 'Drain Deployment'
                                 }
                               >
-                                <Power className="w-3 h-3" />
+                                <Power className="w-3 h-3" aria-hidden="true" />
                               </button>
                               <button
+                                type="button"
                                 onClick={() => onEditDeployment(d)}
                                 className="p-0.5 text-brand-muted hover:text-brand-title"
+                                aria-label={`Edit deployment ${d.deployment_name || d.global_model_id}`}
                                 title="Edit Deployment"
                               >
-                                <Pencil className="w-3 h-3" />
+                                <Pencil className="w-3 h-3" aria-hidden="true" />
                               </button>
                               <button
                                 type="button"
                                 onClick={() => onDeleteDeployment(d.id)}
                                 className="p-0.5 text-brand-muted hover:text-status-danger"
+                                aria-label={`Delete deployment ${d.deployment_name || d.global_model_id}`}
                                 title="Delete Deployment"
                               >
-                                <Trash2 className="w-3 h-3" />
+                                <Trash2 className="w-3 h-3" aria-hidden="true" />
                               </button>
                             </>
                           )}

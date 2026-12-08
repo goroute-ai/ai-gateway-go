@@ -5,6 +5,7 @@ import { useAuth } from '../context/AuthContext';
 import { usePermissions } from '../hooks/usePermissions';
 import { BTN_ACC } from '../components/common/Modal';
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
+import { TabList, tabPanelProps } from '../components/common/TabList';
 import { ErrorAlert, isPlatformAdminForbidden } from '../components/common/ErrorAlert';
 import type { GlobalModel, ModelGroup, Deployment } from '../types';
 import { Clock, Layers, Plus, RefreshCw } from 'lucide-react';
@@ -242,54 +243,44 @@ export const ModelsView: React.FC = () => {
         </div>
       </div>
 
-      <div className="flex items-center gap-1 border-b border-border-subtle">
-        <button
-          onClick={() => setActiveTab('catalogue')}
-          className={`flex items-center gap-2 px-4 py-2 text-xs font-medium border-b-2 transition-all ${
-            activeTab === 'catalogue'
-              ? 'border-accent-primary text-accent-primary bg-accent-soft'
-              : 'border-transparent text-brand-muted hover:text-brand-title'
-          }`}
-        >
-          <Layers className="w-3.5 h-3.5" />
-          <span>Curated Catalogue ({catalogueData?.data?.length ?? 0})</span>
-        </button>
-
-        <button
-          onClick={() => setActiveTab('groups')}
-          className={`flex items-center gap-2 px-4 py-2 text-xs font-medium border-b-2 transition-all ${
-            activeTab === 'groups'
-              ? 'border-accent-primary text-accent-primary bg-accent-soft'
-              : 'border-transparent text-brand-muted hover:text-brand-title'
-          }`}
-        >
-          <Layers className="w-3.5 h-3.5" />
-          <span>Routing Topologies &amp; Groups ({groupsData?.data?.length ?? 0})</span>
-        </button>
-
-        <button
-          onClick={() => setActiveTab('custom')}
-          className={`flex items-center gap-2 px-4 py-2 text-xs font-medium border-b-2 transition-all ${
-            activeTab === 'custom'
-              ? 'border-accent-primary text-accent-primary bg-accent-soft'
-              : 'border-transparent text-brand-muted hover:text-brand-title'
-          }`}
-        >
-          <Clock className="w-3.5 h-3.5" />
-          <span>Custom &amp; Stale</span>
-        </button>
+      <div className="border-b border-border-subtle">
+        <TabList
+          idPrefix="models"
+          ariaLabel="Model catalogue sections"
+          activeTab={activeTab}
+          onChange={setActiveTab}
+          tabs={[
+            {
+              id: 'catalogue',
+              icon: <Layers className="w-3.5 h-3.5" aria-hidden="true" />,
+              label: `Curated Catalogue (${catalogueData?.data?.length ?? 0})`,
+            },
+            {
+              id: 'groups',
+              icon: <Layers className="w-3.5 h-3.5" aria-hidden="true" />,
+              label: `Routing Topologies & Groups (${groupsData?.data?.length ?? 0})`,
+            },
+            {
+              id: 'custom',
+              icon: <Clock className="w-3.5 h-3.5" aria-hidden="true" />,
+              label: 'Custom & Stale',
+            },
+          ]}
+        />
       </div>
 
       {activeTab === 'custom' && (
-        <Suspense
-          fallback={
-            <div className="p-4 text-xs text-brand-muted font-mono">
-              Loading custom catalogue manager...
-            </div>
-          }
-        >
-          <CatalogueTab models={catalogueData?.data || []} />
-        </Suspense>
+        <div {...tabPanelProps('models', 'custom')}>
+          <Suspense
+            fallback={
+              <div className="p-4 text-xs text-brand-muted font-mono">
+                Loading custom catalogue manager...
+              </div>
+            }
+          >
+            <CatalogueTab models={catalogueData?.data || []} />
+          </Suspense>
+        </div>
       )}
 
       {isCatError && !isPlatformAdminForbidden(catError) && (
@@ -320,23 +311,26 @@ export const ModelsView: React.FC = () => {
       )}
 
       {activeTab === 'catalogue' && (
-        <CatalogueExplorerTab
-          models={catalogueData?.data || []}
-          isLoading={isCatLoading}
-          isError={isCatError}
-          error={catError}
-          searchQuery={searchQuery}
-          providerFilter={providerFilter}
-          canManageCatalogue={canManageCatalogue}
-          onSearchChange={setSearchQuery}
-          onProviderFilterChange={setProviderFilter}
-          onViewHistory={setHistoryModel}
-          onEditPricing={setSelectedModel}
-        />
+        <div {...tabPanelProps('models', 'catalogue')}>
+          <CatalogueExplorerTab
+            models={catalogueData?.data || []}
+            isLoading={isCatLoading}
+            isError={isCatError}
+            error={catError}
+            searchQuery={searchQuery}
+            providerFilter={providerFilter}
+            canManageCatalogue={canManageCatalogue}
+            onSearchChange={setSearchQuery}
+            onProviderFilterChange={setProviderFilter}
+            onViewHistory={setHistoryModel}
+            onEditPricing={setSelectedModel}
+          />
+        </div>
       )}
 
       {activeTab === 'groups' && (
-        <GroupsDeploymentsTab
+        <div {...tabPanelProps('models', 'groups')}>
+          <GroupsDeploymentsTab
           groups={groupsData?.data || []}
           isLoading={isGroupsLoading}
           deploymentsByGroup={deploymentsByGroup}
@@ -386,7 +380,8 @@ export const ModelsView: React.FC = () => {
               run: () => deleteDeploymentMutation.mutate(id),
             });
           }}
-        />
+          />
+        </div>
       )}
 
       <PricingModals

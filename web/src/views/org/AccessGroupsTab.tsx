@@ -124,7 +124,7 @@ export const AccessGroupsTab: React.FC = () => {
         <div className="bg-surface-base border border-border-subtle rounded-xl overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead className="bg-surface-elevated border-b border-border-subtle text-brand-muted font-mono uppercase text-[10px]">
-              <tr>{(canWriteOrg ? ['Group', 'Budget', 'MCP / A2A Grants', 'Members', 'Actions'] : ['Group', 'Budget', 'MCP / A2A Grants', 'Members']).map((h) => <th key={h} className={cell}>{h}</th>)}</tr>
+              <tr>{(canWriteOrg ? ['Group', 'Budget', 'MCP / A2A Grants', 'Members', 'Actions'] : ['Group', 'Budget', 'MCP / A2A Grants', 'Members']).map((h) => <th key={h} scope="col" className={cell}>{h}</th>)}</tr>
             </thead>
             <tbody className="divide-y divide-border-subtle">
               {groups.length === 0 ? (
@@ -172,7 +172,7 @@ export const AccessGroupsTab: React.FC = () => {
         <div className="bg-surface-base border border-border-subtle rounded-xl overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead className="bg-surface-elevated border-b border-border-subtle text-brand-muted font-mono uppercase text-[10px]">
-              <tr>{(canWriteOrg ? ['Rule', 'Condition', 'Grants', 'Priority', 'Actions'] : ['Rule', 'Condition', 'Grants', 'Priority']).map((h) => <th key={h} className={cell}>{h}</th>)}</tr>
+              <tr>{(canWriteOrg ? ['Rule', 'Condition', 'Grants', 'Priority', 'Actions'] : ['Rule', 'Condition', 'Grants', 'Priority']).map((h) => <th key={h} scope="col" className={cell}>{h}</th>)}</tr>
             </thead>
             <tbody className="divide-y divide-border-subtle">
               {rules.length === 0 ? (

@@ -131,7 +131,7 @@ export const ProjectsTab: React.FC<{ teams: Team[] }> = ({ teams }) => {
           <thead className="bg-surface-elevated border-b border-border-subtle text-brand-muted font-mono uppercase text-[10px]">
             <tr>
               {(canWriteTeam ? ['Project', 'Team', 'Budget', 'RPM / TPM', 'Models / Tags', 'Status', 'Actions'] : ['Project', 'Team', 'Budget', 'RPM / TPM', 'Models / Tags', 'Status']).map((h) => (
-                <th key={h} className={cell}>{h}</th>
+                <th key={h} scope="col" className={cell}>{h}</th>
               ))}
             </tr>
           </thead>
@@ -158,8 +158,8 @@ export const ProjectsTab: React.FC<{ teams: Team[] }> = ({ teams }) => {
                   <td className={cell}><Badge variant={p.is_active ? 'success' : 'danger'}>{p.is_active ? 'Active' : 'Inactive'}</Badge></td>
                   {canWriteTeam && (
                     <td className={`${cell} flex items-center gap-1`}>
-                      <button onClick={() => openEdit(p)} className="p-1 text-brand-muted" title="Edit"><Pencil className="w-3.5 h-3.5" /></button>
-                      <button type="button" onClick={() => setDeletingProject(p)} disabled={delMut.isPending} className="p-1 text-brand-muted" title="Delete"><Trash2 className="w-3.5 h-3.5" /></button>
+                      <button type="button" onClick={() => openEdit(p)} className="p-1 text-brand-muted" aria-label={`Edit project ${p.name}`} title="Edit"><Pencil className="w-3.5 h-3.5" aria-hidden="true" /></button>
+                      <button type="button" onClick={() => setDeletingProject(p)} disabled={delMut.isPending} className="p-1 text-brand-muted" aria-label={`Delete project ${p.name}`} title="Delete"><Trash2 className="w-3.5 h-3.5" aria-hidden="true" /></button>
                     </td>
                   )}
                 </tr>

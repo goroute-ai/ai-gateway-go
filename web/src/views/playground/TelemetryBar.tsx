@@ -10,10 +10,10 @@ interface TelemetryBarProps {
 
 export const TelemetryBar: React.FC<TelemetryBarProps> = ({ metrics, onCopy }) => (
   <div className={`${CARD_CLS} p-4 space-y-3`}>
-    <h3 className="text-xs font-mono uppercase tracking-wider text-brand-title flex items-center gap-1.5">
-      <Zap className="w-3.5 h-3.5 text-status-success" />
+    <h2 className="text-xs font-mono uppercase tracking-wider text-brand-title flex items-center gap-1.5">
+      <Zap className="w-3.5 h-3.5 text-status-success" aria-hidden="true" />
       Invocation Telemetry
-    </h3>
+    </h2>
 
     {metrics ? (
       <div className="space-y-2 text-xs font-mono">

@@ -87,10 +87,10 @@ export const McpTab: React.FC<McpTabProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <div className="flex items-center gap-2">
-                <Zap className="w-4 h-4 text-accent-primary" />
-                <h3 className="text-xs font-mono uppercase tracking-wider text-brand-title font-semibold">
+                <Zap className="w-4 h-4 text-accent-primary" aria-hidden="true" />
+                <h2 className="text-xs font-mono uppercase tracking-wider text-brand-title font-semibold">
                   Gateway MCP Specification
-                </h3>
+                </h2>
                 <Badge variant="info">
                   Active: {mcpSpecData?.active_protocol_version || gatewaySpecVersion}
                 </Badge>
@@ -173,10 +173,10 @@ export const McpTab: React.FC<McpTabProps> = ({
       )}
 
       <div>
-        <h3 className="text-xs font-mono uppercase tracking-wider text-brand-muted mb-3 flex items-center gap-2">
-          <Layers className="w-4 h-4 text-accent-primary" />
+        <h2 className="text-xs font-mono uppercase tracking-wider text-brand-muted mb-3 flex items-center gap-2">
+          <Layers className="w-4 h-4 text-accent-primary" aria-hidden="true" />
           Registered MCP Servers ({mcpServers.length})
-        </h3>
+        </h2>
 
         {isMCPLoading ? (
           <div className={EMPTY_CLS}>Loading MCP servers...</div>
@@ -189,7 +189,7 @@ export const McpTab: React.FC<McpTabProps> = ({
                 <div>
                   <div className="flex items-start justify-between gap-2 mb-2">
                     <div>
-                      <h4 className="text-sm font-semibold text-brand-title">{srv.name}</h4>
+                      <h3 className="text-sm font-semibold text-brand-title">{srv.name}</h3>
                       <span className="text-[11px] font-mono text-brand-muted">{srv.slug}</span>
                     </div>
                     <Badge variant={srv.is_active ? 'success' : 'neutral'}>
@@ -231,17 +231,19 @@ export const McpTab: React.FC<McpTabProps> = ({
                 {canWriteOrg && (
                   <div className="pt-3 border-t border-border-subtle flex flex-wrap justify-end gap-2">
                     <button
+                      type="button"
                       onClick={() => onEditServer(srv)}
                       className="flex items-center gap-1.5 px-2.5 py-1 bg-surface-elevated hover:bg-surface-hover border border-border-subtle text-brand-body hover:text-brand-title rounded text-xs font-mono transition"
                     >
-                      <Settings className="w-3 h-3" />
+                      <Settings className="w-3 h-3" aria-hidden="true" />
                       Edit Spec
                     </button>
                     <button
+                      type="button"
                       onClick={() => onSetByok(srv.id)}
                       className="flex items-center gap-1.5 px-2.5 py-1 bg-surface-elevated hover:bg-surface-hover border border-border-subtle text-brand-body hover:text-brand-title rounded text-xs font-mono transition"
                     >
-                      <Plus className="w-3 h-3" />
+                      <Plus className="w-3 h-3" aria-hidden="true" />
                       Set BYOK
                     </button>
                     <button
@@ -262,10 +264,10 @@ export const McpTab: React.FC<McpTabProps> = ({
       </div>
 
       <div>
-        <h3 className="text-xs font-mono uppercase tracking-wider text-brand-muted mb-3 flex items-center gap-2">
-          <Layers className="w-4 h-4 text-accent-primary" />
+        <h2 className="text-xs font-mono uppercase tracking-wider text-brand-muted mb-3 flex items-center gap-2">
+          <Layers className="w-4 h-4 text-accent-primary" aria-hidden="true" />
           Curated MCP Toolsets ({mcpToolsets.length})
-        </h3>
+        </h2>
         {mcpToolsets.length === 0 ? (
           <div className="p-4 bg-surface-base border border-border-subtle rounded-lg text-center text-xs text-brand-muted font-mono">
             No curated toolsets defined yet. Use &quot;Create Toolset&quot; to bundle discovered MCP tools under a dedicated `/mcp/toolsets/{'{slug}'}` endpoint.
@@ -275,7 +277,7 @@ export const McpTab: React.FC<McpTabProps> = ({
             {mcpToolsets.map((ts) => (
               <div key={ts.id} className={`${CARD_CLS} p-4 flex items-center justify-between`}>
                 <div>
-                  <h4 className="text-sm font-semibold text-brand-title">{ts.name}</h4>
+                  <h3 className="text-sm font-semibold text-brand-title">{ts.name}</h3>
                   <span className="text-[11px] font-mono text-brand-muted">
                     /mcp/toolsets/{ts.slug} ({ts.tool_ids?.length ?? 0} tools)
                   </span>
@@ -290,10 +292,10 @@ export const McpTab: React.FC<McpTabProps> = ({
       </div>
 
       <div>
-        <h3 className="text-xs font-mono uppercase tracking-wider text-brand-muted mb-3 flex items-center gap-2">
-          <Settings className="w-4 h-4 text-status-success" />
+        <h2 className="text-xs font-mono uppercase tracking-wider text-brand-muted mb-3 flex items-center gap-2">
+          <Settings className="w-4 h-4 text-status-success" aria-hidden="true" />
           Discovered Tool Schemas ({filteredTools.length})
-        </h3>
+        </h2>
 
         {isToolsLoading ? (
           <div className={EMPTY_CLS}>Discovering tools from active MCP runtimes...</div>
@@ -311,12 +313,12 @@ export const McpTab: React.FC<McpTabProps> = ({
                 <div>
                   <div className="flex items-center gap-2 mb-2">
                     <Settings className="w-4 h-4 text-accent-primary shrink-0" />
-                    <h4
+                    <h3
                       className="text-xs font-bold font-mono text-brand-title truncate"
                       title={tool.name}
                     >
                       {tool.name}
-                    </h4>
+                    </h3>
                   </div>
                   <p className="text-xs text-brand-muted line-clamp-2 mb-3">
                     {tool.description || 'No tool description provided.'}
@@ -330,6 +332,7 @@ export const McpTab: React.FC<McpTabProps> = ({
                       : '0 params'}
                   </span>
                   <button
+                    type="button"
                     onClick={() => setSelectedTool(tool)}
                     className="px-2 py-0.5 bg-surface-elevated hover:bg-surface-hover border border-border-subtle text-brand-body hover:text-brand-title rounded text-xs font-mono transition"
                   >

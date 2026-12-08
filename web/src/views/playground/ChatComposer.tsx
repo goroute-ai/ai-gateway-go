@@ -49,7 +49,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
             value={virtualKey}
             onChange={(e) => onVirtualKeyChange(e.target.value)}
             placeholder="Virtual Key: paste sk-gw-..."
-            className="w-full max-w-sm px-2 py-0.5 text-xs bg-surface-input border border-border-subtle rounded text-brand-body placeholder-brand-muted font-mono focus:outline-none focus:border-accent-primary"
+            className="w-full max-w-sm px-2 py-0.5 text-xs bg-surface-input border border-border-subtle rounded text-brand-body placeholder-brand-muted font-mono focus:border-accent-primary"
           />
           <button
             type="button"
@@ -86,7 +86,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
             }
           }}
           placeholder="Ask anything or test prompt routing... (Enter to send, Shift+Enter for newline)"
-          className="flex-1 p-2.5 text-xs bg-surface-input border border-border-subtle rounded text-brand-title placeholder-brand-muted font-mono focus:outline-none focus:border-accent-primary resize-none"
+          className="flex-1 p-2.5 text-xs bg-surface-input border border-border-subtle rounded text-brand-title placeholder-brand-muted font-mono focus:border-accent-primary resize-none"
         />
 
         <div className="flex flex-col gap-1.5 justify-end">

@@ -40,7 +40,7 @@ export const Badge: React.FC<BadgeProps> = ({
     success: 'status-success',
     warning: 'status-warning',
     danger: 'status-danger',
-    info: 'bg-accent-soft text-accent-glow border-accent-primary/30',
+    info: 'status-info',
     provider: 'bg-surface-elevated text-brand-body border-border',
   };
 

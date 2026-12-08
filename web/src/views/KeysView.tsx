@@ -353,7 +353,7 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
           <thead className={THEAD_CLS}>
             <tr>
               {canWriteTeam && (
-                <th className="px-3 py-3 w-8">
+                <th scope="col" className="px-3 py-3 w-8">
                   <input
                     id="keys-select-all"
                     name="selectAllKeys"
@@ -365,9 +365,9 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
                 </th>
               )}
               {['Key', 'Prefix', 'Budget', 'Limits', 'Models', 'Status'].map((h) => (
-                <th key={h} className={td}>{h}</th>
+                <th key={h} scope="col" className={td}>{h}</th>
               ))}
-              {canWriteTeam && <th className={`${td} text-right`}>Actions</th>}
+              {canWriteTeam && <th scope="col" className={`${td} text-right`}>Actions</th>}
             </tr>
           </thead>
           <tbody className="divide-y divide-border-subtle/40">
@@ -444,11 +444,11 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
                       <div className="inline-flex items-center gap-1">
                         {!isRevoked ? (
                           <>
-                            <button onClick={() => openEditModal(k)} className="text-brand-muted p-1" title="Edit"><Pencil className="w-3.5 h-3.5" /></button>
+                            <button type="button" onClick={() => openEditModal(k)} className="text-brand-muted p-1" aria-label={`Edit key ${k.name}`} title="Edit"><Pencil className="w-3.5 h-3.5" aria-hidden="true" /></button>
                             {canWriteOrg && (
-                              <button onClick={() => setBoostTarget(k)} className="text-brand-muted p-1" title="Temp budget"><Zap className="w-3.5 h-3.5" /></button>
+                              <button type="button" onClick={() => setBoostTarget(k)} className="text-brand-muted p-1" aria-label={`Temporary budget boost for ${k.name}`} title="Temp budget"><Zap className="w-3.5 h-3.5" aria-hidden="true" /></button>
                             )}
-                            <button onClick={() => { actionMut.reset(); setRotateTarget(k); setGracePeriodSec('3600'); }} className="text-brand-muted p-1" title="Rotate"><RotateCw className="w-3.5 h-3.5" /></button>
+                            <button type="button" onClick={() => { actionMut.reset(); setRotateTarget(k); setGracePeriodSec('3600'); }} className="text-brand-muted p-1" aria-label={`Rotate key ${k.name}`} title="Rotate"><RotateCw className="w-3.5 h-3.5" aria-hidden="true" /></button>
                             <button
                               type="button"
                               onClick={() =>
@@ -488,7 +488,7 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
                             </button>
                           </>
                         ) : canWriteOrg ? (
-                          <button onClick={() => actionMut.mutate(() => adminApi.unblockKey(adminKey, k.id))} disabled={actionMut.isPending} className="text-status-success px-1 text-[10px]">Unblock</button>
+                          <button type="button" onClick={() => actionMut.mutate(() => adminApi.unblockKey(adminKey, k.id))} disabled={actionMut.isPending} className="text-status-success px-1 text-[10px]">Unblock</button>
                         ) : null}
                       </div>
                     </td>
@@ -558,7 +558,7 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
             <Field label="Rotation (sec)">
               <div className="flex gap-1.5">
                 <input id="key-form-rotationIntervalSec" name="rotationIntervalSec" aria-label="Rotation interval in seconds" type="number" min="0" value={kf.rotationIntervalSec} onChange={(e) => setK('rotationIntervalSec', e.target.value)} className={`${MONO_INPUT_CLS} flex-1 min-w-0`} />
-                <select id="key-form-rotationPreset" name="rotationPreset" aria-label="Rotation interval preset" value="" onChange={(e) => { if (e.target.value) setK('rotationIntervalSec', e.target.value); }} className="bg-surface-input border border-border-strong rounded-lg px-2 py-2 text-xs text-brand-body focus:outline-none focus:border-accent-primary w-20 shrink-0">
+                <select id="key-form-rotationPreset" name="rotationPreset" aria-label="Rotation interval preset" value="" onChange={(e) => { if (e.target.value) setK('rotationIntervalSec', e.target.value); }} className="bg-surface-input border border-border-strong rounded-lg px-2 py-2 text-xs text-brand-body focus:border-accent-primary w-20 shrink-0">
                   <option value="">Set</option><option value="0">Off</option><option value="86400">1d</option><option value="604800">7d</option><option value="2592000">30d</option>
                 </select>
               </div>

@@ -112,12 +112,18 @@ export const App: React.FC = () => {
 
   return (
     <div className="min-h-screen bg-canvas text-brand-body flex flex-col font-sans selection:bg-accent-primary/20 selection:text-accent-glow">
+      <a
+        href="#main"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:px-3 focus:py-1.5 focus:rounded-md focus:bg-accent-primary focus:text-accent-contrast focus:text-xs focus:font-semibold"
+      >
+        Skip to main content
+      </a>
       <Header currentView={activeView} />
 
       <div className="flex flex-1">
         <Sidebar activeView={activeView} onSelectView={navigateTo} />
 
-        <main className="flex-1 p-6 overflow-y-auto">
+        <main id="main" tabIndex={-1} className="flex-1 p-6 overflow-y-auto">
           {isBootstrapping ? (
             <ViewLoadingFallback />
           ) : !isUnlocked ? (

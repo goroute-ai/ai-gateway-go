@@ -38,12 +38,12 @@ export const A2aTab: React.FC<A2aTabProps> = ({
           <table className="w-full text-left text-xs font-mono">
             <thead className="bg-surface-elevated text-brand-muted uppercase text-[10px] tracking-wider border-b border-border-subtle">
               <tr>
-                <th className="px-4 py-3">Agent Identity</th>
-                <th className="px-4 py-3">Mesh Slug</th>
-                <th className="px-4 py-3">Destination Endpoint</th>
-                <th className="px-4 py-3">Discovery</th>
-                <th className="px-4 py-3">State</th>
-                {canWriteOrg && <th className="px-4 py-3 text-right">Emergency Kill-Switch</th>}
+                <th scope="col" className="px-4 py-3">Agent Identity</th>
+                <th scope="col" className="px-4 py-3">Mesh Slug</th>
+                <th scope="col" className="px-4 py-3">Destination Endpoint</th>
+                <th scope="col" className="px-4 py-3">Discovery</th>
+                <th scope="col" className="px-4 py-3">State</th>
+                {canWriteOrg && <th scope="col" className="px-4 py-3 text-right">Emergency Kill-Switch</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-border-subtle">

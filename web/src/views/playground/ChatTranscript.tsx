@@ -56,7 +56,7 @@ export const ChatTranscript: React.FC<ChatTranscriptProps> = ({
               value={systemPrompt}
               onChange={(e) => onSystemPromptChange(e.target.value)}
               placeholder="Define role or behavior constraints..."
-              className="w-full p-2 text-xs bg-surface-input border border-border-subtle rounded text-brand-body font-mono focus:outline-none focus:border-accent-primary resize-y"
+              className="w-full p-2 text-xs bg-surface-input border border-border-subtle rounded text-brand-body font-mono focus:border-accent-primary resize-y"
             />
           </div>
         )}
@@ -94,15 +94,16 @@ export const ChatTranscript: React.FC<ChatTranscriptProps> = ({
               <Bot className="w-6 h-6" />
             </div>
             <div className="max-w-sm">
-              <h3 className="text-sm font-semibold text-brand-title font-mono">
+              <h2 className="text-sm font-semibold text-brand-title font-mono">
                 Interactive Streaming Playground
-              </h3>
+              </h2>
               <p className="text-xs text-brand-muted mt-1">
                 Authenticate using a virtual key, select a model or smart alias, and stream responses in real time.
               </p>
             </div>
             {lastIssuedKey && !virtualKey && (
               <button
+                type="button"
                 onClick={() => onUseSessionKey(lastIssuedKey)}
                 className="flex items-center gap-1.5 px-3 py-1.5 bg-accent-primary/20 hover:bg-accent-primary/30 border border-accent-primary/50 text-accent-primary rounded text-xs font-mono transition"
               >

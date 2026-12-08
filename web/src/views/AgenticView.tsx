@@ -5,6 +5,7 @@ import { useAuth } from '../context/AuthContext';
 import { usePermissions } from '../hooks/usePermissions';
 import { BTN_PRIMARY, BTN_ELEV } from '../components/common/Modal';
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
+import { TabList, tabPanelProps } from '../components/common/TabList';
 import { ErrorAlert } from '../components/common/ErrorAlert';
 import type { A2AAgent, MCPServer, MCPSpecInfo, MCPRuntimeSpecState } from '../types';
 import { Activity, Bot, Layers, Plus, RefreshCw, Search } from 'lucide-react';
@@ -196,10 +197,10 @@ export const AgenticView: React.FC = () => {
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
-          <h2 className="text-xl font-semibold text-brand-title flex items-center gap-2">
-            <Bot className="w-5 h-5 text-accent-primary" />
+          <h1 className="text-xl font-semibold text-brand-title flex items-center gap-2">
+            <Bot className="w-5 h-5 text-accent-primary" aria-hidden="true" />
             Agentic Ecosystem (MCP &amp; A2A)
-          </h2>
+          </h1>
           <p className="text-xs text-brand-muted mt-1">
             Standard Model Context Protocol tool runtime orchestration and Agent-to-Agent mesh with instant emergency kill-switches.
           </p>
@@ -210,41 +211,43 @@ export const AgenticView: React.FC = () => {
             (activeTab === 'mcp' ? (
               <>
                 <button
+                  type="button"
                   onClick={() => {
                     setCredServerId('');
                     setShowCredModal(true);
                   }}
                   className={BTN_ELEV}
                 >
-                  <Plus className="w-3.5 h-3.5" />
+                  <Plus className="w-3.5 h-3.5" aria-hidden="true" />
                   Set User BYOK
                 </button>
-                <button onClick={() => setShowToolsetModal(true)} className={BTN_ELEV}>
-                  <Plus className="w-3.5 h-3.5" />
+                <button type="button" onClick={() => setShowToolsetModal(true)} className={BTN_ELEV}>
+                  <Plus className="w-3.5 h-3.5" aria-hidden="true" />
                   Create Toolset
                 </button>
-                <button onClick={() => setShowServerModal(true)} className={BTN_PRIMARY}>
+                <button type="button" onClick={() => setShowServerModal(true)} className={BTN_PRIMARY}>
                   <span className="flex items-center gap-1.5">
-                    <Plus className="w-3.5 h-3.5" />
+                    <Plus className="w-3.5 h-3.5" aria-hidden="true" />
                     Register MCP Server
                   </span>
                 </button>
               </>
             ) : (
               <>
-                <button onClick={() => setShowPushModal(true)} className={BTN_ELEV}>
-                  <Plus className="w-3.5 h-3.5" />
+                <button type="button" onClick={() => setShowPushModal(true)} className={BTN_ELEV}>
+                  <Plus className="w-3.5 h-3.5" aria-hidden="true" />
                   Push Webhook
                 </button>
-                <button onClick={() => setShowAgentModal(true)} className={BTN_PRIMARY}>
+                <button type="button" onClick={() => setShowAgentModal(true)} className={BTN_PRIMARY}>
                   <span className="flex items-center gap-1.5">
-                    <Plus className="w-3.5 h-3.5" />
+                    <Plus className="w-3.5 h-3.5" aria-hidden="true" />
                     Register A2A Agent
                   </span>
                 </button>
               </>
             ))}
           <button
+            type="button"
             onClick={() => {
               if (activeTab === 'mcp') {
                 refetchMCP();
@@ -256,7 +259,7 @@ export const AgenticView: React.FC = () => {
             }}
             className="flex items-center gap-1.5 px-3 py-1.5 bg-surface-base border border-border-subtle hover:border-border-strong text-brand-body hover:text-brand-title rounded text-xs transition"
           >
-            <RefreshCw className="w-3.5 h-3.5" />
+            <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
             Refresh
           </button>
         </div>
@@ -286,35 +289,29 @@ export const AgenticView: React.FC = () => {
       )}
 
       <div className="border-b border-border-subtle">
-        <div className="flex items-center justify-between">
-          <div className="flex gap-4">
-            <button
-              onClick={() => setActiveTab('mcp')}
-              className={`pb-3 text-xs font-medium border-b-2 flex items-center gap-2 transition ${
-                activeTab === 'mcp'
-                  ? 'border-accent-primary text-accent-primary font-semibold'
-                  : 'border-transparent text-brand-muted hover:text-brand-title'
-              }`}
-            >
-              <Layers className="w-4 h-4" />
-              Model Context Protocol ({mcpServers.length} Servers, {mcpTools.length} Tools)
-            </button>
-            <button
-              onClick={() => setActiveTab('a2a')}
-              className={`pb-3 text-xs font-medium border-b-2 flex items-center gap-2 transition ${
-                activeTab === 'a2a'
-                  ? 'border-accent-primary text-accent-primary font-semibold'
-                  : 'border-transparent text-brand-muted hover:text-brand-title'
-              }`}
-            >
-              <Activity className="w-4 h-4" />
-              A2A Mesh Protocol ({a2aAgents.length} Agents)
-            </button>
-          </div>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <TabList
+            idPrefix="agentic"
+            ariaLabel="Agentic protocol sections"
+            activeTab={activeTab}
+            onChange={setActiveTab}
+            tabs={[
+              {
+                id: 'mcp',
+                icon: <Layers className="w-4 h-4" aria-hidden="true" />,
+                label: `Model Context Protocol (${mcpServers.length} Servers, ${mcpTools.length} Tools)`,
+              },
+              {
+                id: 'a2a',
+                icon: <Activity className="w-4 h-4" aria-hidden="true" />,
+                label: `A2A Mesh Protocol (${a2aAgents.length} Agents)`,
+              },
+            ]}
+          />
 
           <div className="flex items-center gap-2 pb-2">
             <div className="relative">
-              <Search className="w-3.5 h-3.5 text-brand-muted absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <Search className="w-3.5 h-3.5 text-brand-muted absolute left-2.5 top-1/2 -translate-y-1/2" aria-hidden="true" />
               <input
                 id="agentic-search-filter"
                 name="agenticSearch"
@@ -323,7 +320,7 @@ export const AgenticView: React.FC = () => {
                 value={searchFilter}
                 onChange={(e) => setSearchFilter(e.target.value)}
                 placeholder={activeTab === 'mcp' ? 'Search tools...' : 'Search agents...'}
-                className="pl-8 pr-3 py-1 text-xs bg-surface-input border border-border-subtle rounded text-brand-body placeholder-brand-muted focus:outline-none focus:border-accent-primary font-mono w-56"
+                className="pl-8 pr-3 py-1 text-xs bg-surface-input border border-border-subtle rounded text-brand-body placeholder-brand-muted focus:border-accent-primary font-mono w-56"
               />
             </div>
           </div>
@@ -331,6 +328,7 @@ export const AgenticView: React.FC = () => {
       </div>
 
       {activeTab === 'mcp' && (
+        <div {...tabPanelProps('agentic', 'mcp')}>
         <McpTab
           isPlatformAdmin={isPlatformAdmin}
           canWriteOrg={canWriteOrg}
@@ -362,9 +360,11 @@ export const AgenticView: React.FC = () => {
           onSyncServer={(serverId) => syncServerMutation.mutate(serverId)}
           syncingServerId={syncingServerId}
         />
+        </div>
       )}
 
       {activeTab === 'a2a' && (
+        <div {...tabPanelProps('agentic', 'a2a')}>
         <A2aTab
           agents={a2aAgents}
           isLoading={isA2ALoading}
@@ -373,6 +373,7 @@ export const AgenticView: React.FC = () => {
           togglingAgentId={togglingAgentId}
           onToggleKillSwitch={(agent, killed) => setKillSwitchTarget({ agent, killed })}
         />
+        </div>
       )}
 
       <McpServerModals

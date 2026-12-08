@@ -72,7 +72,7 @@ export const CLILoginView: React.FC<{ onDone: () => void }> = ({ onDone }) => {
   if (!loginId) {
     return (
       <div className={`${CARD} space-y-4`}>
-        <h2 className="text-base font-bold text-brand-title font-mono">Approve CLI Login</h2>
+        <h1 className="text-base font-bold text-brand-title font-mono">Approve CLI Login</h1>
         <ErrorAlert error="Missing login_id parameter. Re-run CLI login for a fresh verification URL." title="Invalid CLI Login Link" />
         <button type="button" onClick={onDone} className={`${BTN_PRIMARY} px-4 py-2 text-xs`}>Return to Control Plane</button>
       </div>
@@ -86,7 +86,7 @@ export const CLILoginView: React.FC<{ onDone: () => void }> = ({ onDone }) => {
           <Key className="w-5 h-5 text-accent-primary" />
         </div>
         <div>
-          <h2 className="text-base font-bold text-brand-title font-mono">Approve CLI Login</h2>
+          <h1 className="text-base font-bold text-brand-title font-mono">Approve CLI Login</h1>
           <p className="text-xs text-brand-muted">Mint a short-lived virtual API key for your local CLI or SDK session.</p>
         </div>
       </div>

@@ -105,8 +105,8 @@ const ConfigSectionCard: React.FC<{ id: string; title: string; data: any }> = ({
     <div id={`config-section-${id}`} className="bg-surface-base border border-border rounded-xl p-4 space-y-3">
       <div className="flex items-center justify-between border-b border-border pb-2">
         <div className="flex items-center gap-2">
-          <ShieldCheck className="w-4 h-4 text-accent-primary" />
-          <h3 className="text-xs font-bold text-brand-title">{title}</h3>
+          <ShieldCheck className="w-4 h-4 text-accent-primary" aria-hidden="true" />
+          <h2 className="text-xs font-bold text-brand-title">{title}</h2>
         </div>
         <Badge variant="neutral">{entries.length} {isArr ? 'items' : 'keys'}</Badge>
       </div>
@@ -210,9 +210,9 @@ export const ConfigView: React.FC = () => {
     <div className="max-w-7xl mx-auto space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-lg font-bold text-brand-title flex items-center gap-2">
-            <Settings className="w-5 h-5 text-accent-primary" />Gateway Configuration
-          </h2>
+          <h1 className="text-lg font-bold text-brand-title flex items-center gap-2">
+            <Settings className="w-5 h-5 text-accent-primary" aria-hidden="true" />Gateway Configuration
+          </h1>
           <p className="text-xs text-brand-muted">Snapshot from <code className="font-mono text-accent-primary">/admin/v1/config</code></p>
         </div>
         <div className="flex items-center gap-2">

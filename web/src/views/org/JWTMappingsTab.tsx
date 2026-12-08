@@ -59,7 +59,7 @@ export const JWTMappingsTab: React.FC = () => {
       <div className="bg-surface-base border border-border-subtle rounded-xl overflow-x-auto">
         <table className="w-full text-left text-xs">
           <thead className="bg-surface-elevated border-b border-border-subtle text-brand-muted font-mono uppercase text-[10px]">
-            <tr>{(canWriteOrg ? ['Issuer', 'Claim', 'Value', 'Virtual Key ID', 'Actions'] : ['Issuer', 'Claim', 'Value', 'Virtual Key ID']).map((h) => <th key={h} className={cell}>{h}</th>)}</tr>
+            <tr>{(canWriteOrg ? ['Issuer', 'Claim', 'Value', 'Virtual Key ID', 'Actions'] : ['Issuer', 'Claim', 'Value', 'Virtual Key ID']).map((h) => <th key={h} scope="col" className={cell}>{h}</th>)}</tr>
           </thead>
           <tbody className="divide-y divide-border-subtle">
             {mappings.length === 0 ? (

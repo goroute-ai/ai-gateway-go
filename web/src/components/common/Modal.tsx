@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useId, useRef } from 'react';
 import { X } from 'lucide-react';
 
 export const INPUT_CLS =
-  'w-full bg-surface-input border border-border-strong rounded-lg px-3 py-2 text-xs text-brand-body placeholder-brand-muted focus:outline-none focus:border-accent-primary';
+  'w-full bg-surface-input border border-border-strong rounded-lg px-3 py-2 text-xs text-brand-body placeholder-brand-muted focus:border-accent-primary';
 export const MONO_INPUT_CLS = `${INPUT_CLS} font-mono`;
 export const BTN_PRIMARY =
   'px-4 py-1.5 rounded-md text-xs font-semibold bg-accent-primary hover:bg-accent-dark text-accent-contrast transition-colors disabled:opacity-50';
@@ -207,7 +207,7 @@ export const Modal: React.FC<ModalProps> = ({
       >
         <div className="flex items-center justify-between px-6 py-4 border-b border-border bg-surface-elevated/60">
           <div>
-            <h3 id={titleId} className="text-base font-semibold text-brand-title tracking-tight">{title}</h3>
+            <h2 id={titleId} className="text-base font-semibold text-brand-title tracking-tight">{title}</h2>
             {description && <p id={descriptionId} className="text-xs text-brand-muted mt-0.5 leading-relaxed">{description}</p>}
           </div>
           <button

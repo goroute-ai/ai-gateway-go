@@ -26,12 +26,8 @@ export default {
         accent: {
           primary: withOpacity('--rgb-accent-primary'),
           dark: withOpacity('--rgb-accent-dark'),
-          darker: withOpacity('--rgb-accent-darker'),
-          darkest: withOpacity('--rgb-accent-darker'),
           glow: withOpacity('--rgb-accent-glow'),
           light: withOpacity('--rgb-accent-glow'),
-          lighter: withOpacity('--rgb-accent-lighter'),
-          lightest: withOpacity('--rgb-accent-lighter'),
           contrast: withOpacity('--rgb-accent-contrast'),
           soft: 'var(--accent-soft)',
           secondary: withOpacity('--rgb-accent-dark'),
@@ -47,6 +43,14 @@ export default {
           warning: withOpacity('--rgb-status-warning'),
           danger: withOpacity('--rgb-status-danger'),
           info: withOpacity('--rgb-status-info'),
+        },
+        chart: {
+          1: withOpacity('--rgb-chart-1'),
+          2: withOpacity('--rgb-chart-2'),
+          3: withOpacity('--rgb-chart-3'),
+          4: withOpacity('--rgb-chart-4'),
+          5: withOpacity('--rgb-chart-5'),
+          6: withOpacity('--rgb-chart-6'),
         },
       },
       fontFamily: {

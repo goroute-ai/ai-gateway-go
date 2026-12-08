@@ -107,21 +107,21 @@ export const QuotasTab: React.FC = () => {
     <div className="space-y-6">
       <div className={card}>
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-sm font-semibold text-brand-title flex items-center gap-2"><Layers className="w-4 h-4 text-accent-primary" />Per-Model &amp; Multi-Dimensional Quotas (ITPM / OTPM / TPD)</h3>
+          <h2 className="text-sm font-semibold text-brand-title flex items-center gap-2"><Layers className="w-4 h-4 text-accent-primary" aria-hidden="true" />Per-Model &amp; Multi-Dimensional Quotas (ITPM / OTPM / TPD)</h2>
           <div className="flex flex-wrap items-center gap-2">
             <select id="quotas-scope-filter" name="scopeFilter" aria-label="Filter quotas by scope" value={scopeFilter} onChange={(e) => setScopeFilter(e.target.value)} className="bg-surface-input border border-border-subtle text-brand-body text-xs rounded px-2 py-1 font-mono">
               <option value="">All scopes</option>
               {SCOPES.map((s) => <option key={s} value={s}>{s}</option>)}
             </select>
             <input id="quotas-model-filter" name="modelFilter" aria-label="Filter quotas by model" value={modelFilter} onChange={(e) => setModelFilter(e.target.value)} placeholder="Model..." className="bg-surface-input border border-border-subtle text-brand-body text-xs rounded px-2 py-1 font-mono w-28" />
-            {canWriteOrg && <button onClick={() => openQuota()} className={`${BTN_PRIMARY} flex items-center gap-1`}><Plus className="w-3.5 h-3.5" />Upsert Quota</button>}
+            {canWriteOrg && <button type="button" onClick={() => openQuota()} className={`${BTN_PRIMARY} flex items-center gap-1`}><Plus className="w-3.5 h-3.5" aria-hidden="true" />Upsert Quota</button>}
           </div>
         </div>
         {quotasQ.isError && <ErrorAlert error={quotasQ.error} title="Failed to load quotas" />}
         {deleteQuotaMut.isError && <ErrorAlert error={deleteQuotaMut.error} title="Failed to delete quota" />}
         <div className="overflow-x-auto">
           <table className={tbl}>
-            <thead className={thead}><tr>{(canWriteOrg ? ['Scope', 'Model', 'RPM / TPM / RPD', 'ITPM / OTPM / TPD', 'Budget', 'Status', 'Actions'] : ['Scope', 'Model', 'RPM / TPM / RPD', 'ITPM / OTPM / TPD', 'Budget', 'Status']).map((h) => <th key={h} className={th}>{h}</th>)}</tr></thead>
+            <thead className={thead}><tr>{(canWriteOrg ? ['Scope', 'Model', 'RPM / TPM / RPD', 'ITPM / OTPM / TPD', 'Budget', 'Status', 'Actions'] : ['Scope', 'Model', 'RPM / TPM / RPD', 'ITPM / OTPM / TPD', 'Budget', 'Status']).map((h) => <th key={h} scope="col" className={th}>{h}</th>)}</tr></thead>
             <tbody className="divide-y divide-border-subtle">
               {quotasQ.isLoading ? <tr><td colSpan={canWriteOrg ? 7 : 6} className="px-3 py-5 text-center text-brand-muted">Loading...</td></tr>
                 : quotas.length === 0 ? <tr><td colSpan={canWriteOrg ? 7 : 6} className="px-3 py-5 text-center text-brand-muted">No quota policies.</td></tr>
@@ -148,13 +148,13 @@ export const QuotasTab: React.FC = () => {
 
       <div className={card}>
         <div className="flex items-center justify-between">
-          <h3 className="text-sm font-semibold text-brand-title flex items-center gap-2"><Clock className="w-4 h-4 text-accent-primary" />Multi-Window Budgets (Daily, Weekly, Monthly, Rolling 24h)</h3>
-          {canWriteOrg && <button onClick={() => openWindow()} className={`${BTN_PRIMARY} flex items-center gap-1`}><Plus className="w-3.5 h-3.5" />Upsert Window</button>}
+          <h2 className="text-sm font-semibold text-brand-title flex items-center gap-2"><Clock className="w-4 h-4 text-accent-primary" aria-hidden="true" />Multi-Window Budgets (Daily, Weekly, Monthly, Rolling 24h)</h2>
+          {canWriteOrg && <button type="button" onClick={() => openWindow()} className={`${BTN_PRIMARY} flex items-center gap-1`}><Plus className="w-3.5 h-3.5" aria-hidden="true" />Upsert Window</button>}
         </div>
         {windowsQ.isError && <ErrorAlert error={windowsQ.error} title="Failed to load windows" />}
         <div className="overflow-x-auto">
           <table className={tbl}>
-            <thead className={thead}><tr>{(canWriteOrg ? ['Scope', 'Window', 'Spent / Cap', 'Reset At', 'Actions'] : ['Scope', 'Window', 'Spent / Cap', 'Reset At']).map((h) => <th key={h} className={th}>{h}</th>)}</tr></thead>
+            <thead className={thead}><tr>{(canWriteOrg ? ['Scope', 'Window', 'Spent / Cap', 'Reset At', 'Actions'] : ['Scope', 'Window', 'Spent / Cap', 'Reset At']).map((h) => <th key={h} scope="col" className={th}>{h}</th>)}</tr></thead>
             <tbody className="divide-y divide-border-subtle">
               {windows.length === 0 ? <tr><td colSpan={canWriteOrg ? 5 : 4} className="px-3 py-4 text-center text-brand-muted">No budget windows configured.</td></tr>
                 : windows.map((w) => (
@@ -163,7 +163,7 @@ export const QuotasTab: React.FC = () => {
                     <td className={th}><Badge variant="primary" size="sm">{w.window_type}</Badge></td>
                     <td className={th}>{formatUSD(w.spent_micros)} / {formatUSD(w.max_budget_micros)}</td>
                     <td className={`${th} text-brand-muted`}>{w.window_reset_at ? new Date(w.window_reset_at).toLocaleString() : 'Rolling'}</td>
-                    {canWriteOrg && <td className={th}><button onClick={() => openWindow(w)} className="p-1 text-brand-muted hover:text-brand-title"><Pencil className="w-3.5 h-3.5" /></button></td>}
+                    {canWriteOrg && <td className={th}><button type="button" onClick={() => openWindow(w)} aria-label={`Edit ${w.window_type} budget window for ${w.scope_id}`} title="Edit budget window" className="p-1 text-brand-muted hover:text-brand-title"><Pencil className="w-3.5 h-3.5" aria-hidden="true" /></button></td>}
                   </tr>
                 ))}
             </tbody>
@@ -172,10 +172,10 @@ export const QuotasTab: React.FC = () => {
       </div>
 
       <div className={card}>
-        <h3 className="text-sm font-semibold text-brand-title flex items-center gap-2"><Zap className="w-4 h-4 text-accent-primary" />Temporary Key Budget Boosts</h3>
+        <h2 className="text-sm font-semibold text-brand-title flex items-center gap-2"><Zap className="w-4 h-4 text-accent-primary" aria-hidden="true" />Temporary Key Budget Boosts</h2>
         <div className="overflow-x-auto">
           <table className={tbl}>
-            <thead className={thead}><tr>{(canWriteOrg ? ['Key', 'Base Cap', 'Active Boost', 'Action'] : ['Key', 'Base Cap', 'Active Boost']).map((h) => <th key={h} className={th}>{h}</th>)}</tr></thead>
+            <thead className={thead}><tr>{(canWriteOrg ? ['Key', 'Base Cap', 'Active Boost', 'Action'] : ['Key', 'Base Cap', 'Active Boost']).map((h) => <th key={h} scope="col" className={th}>{h}</th>)}</tr></thead>
             <tbody className="divide-y divide-border-subtle">
               {keys.length === 0 ? <tr><td colSpan={canWriteOrg ? 4 : 3} className="px-3 py-4 text-center text-brand-muted">No active keys in {activeOrgId}.</td></tr>
                 : keys.map((k) => {
@@ -185,7 +185,7 @@ export const QuotasTab: React.FC = () => {
                       <td className={th}>{k.name} ({k.key_prefix})</td>
                       <td className={th}>{k.max_budget_micros ? formatUSD(k.max_budget_micros) : 'Unlimited'}</td>
                       <td className={th}>{active ? <Badge variant="success" size="sm">+{formatUSD(k.temp_budget_increase_micros)} until {new Date(k.temp_budget_expires_at!).toLocaleString()}</Badge> : 'None'}</td>
-                      {canWriteOrg && <td className={th}><button onClick={() => setBoostKey(k)} className="px-2 py-1 rounded bg-surface-elevated border border-border-subtle text-accent-primary text-[11px]">Set Boost</button></td>}
+                      {canWriteOrg && <td className={th}><button type="button" onClick={() => setBoostKey(k)} className="px-2 py-1 rounded bg-surface-elevated border border-border-subtle text-accent-primary text-[11px]">Set Boost</button></td>}
                     </tr>
                   );
                 })}

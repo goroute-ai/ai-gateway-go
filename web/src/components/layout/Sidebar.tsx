@@ -44,9 +44,9 @@ export const Sidebar: React.FC<SidebarProps> = ({ activeView, onSelectView }) =>
 
   return (
     <aside className="w-60 border-r border-border bg-surface-base flex flex-col shrink-0 min-h-[calc(100vh-4rem)] select-none">
-      <div className="p-3 space-y-1.5 flex-1">
+      <nav aria-label="Primary" className="p-3 space-y-1.5 flex-1">
         <div className="px-3 py-2 text-[10px] font-mono font-semibold uppercase tracking-wider text-brand-muted">
-          Control Plane
+          Navigation
         </div>
         {navItems.map((item) => {
           const Icon = item.icon;
@@ -54,22 +54,24 @@ export const Sidebar: React.FC<SidebarProps> = ({ activeView, onSelectView }) =>
           return (
             <button
               key={item.id}
+              type="button"
+              aria-current={isActive ? 'page' : undefined}
               onClick={() => onSelectView(item.id)}
-              className={`w-full flex items-center justify-between px-3 py-2 rounded-[0.55rem] text-xs font-medium transition-all duration-150 ${
+              className={`w-full flex items-center justify-between px-3 py-2 rounded-[0.55rem] text-xs font-medium transition-colors duration-150 ${
                 isActive
-                  ? 'bg-accent-soft text-accent-primary border border-accent-primary/30 font-semibold shadow-sm shadow-accent-primary/10'
+                  ? 'bg-accent-soft text-accent-primary border border-accent-primary/30 font-semibold'
                   : 'text-brand-muted hover:text-brand-title hover:bg-surface-elevated/80 border border-transparent hover:border-border'
               }`}
             >
               <div className="flex items-center gap-2.5">
-                <Icon className={`w-4 h-4 ${isActive ? 'text-accent-primary' : 'text-brand-muted'}`} />
+                <Icon className={`w-4 h-4 ${isActive ? 'text-accent-primary' : 'text-brand-muted'}`} aria-hidden="true" />
                 <span>{item.label}</span>
               </div>
               {item.badge && (
                 <span
                   className={`text-[9px] font-mono uppercase px-1.5 py-0.5 rounded border ${
                     isActive
-                      ? 'bg-accent-primary/20 text-accent-primary border-accent-primary/30 font-bold'
+                      ? 'bg-surface-base text-accent-primary border-accent-primary/30 font-bold'
                       : 'bg-surface-elevated text-brand-muted border-border'
                   }`}
                 >
@@ -79,15 +81,11 @@ export const Sidebar: React.FC<SidebarProps> = ({ activeView, onSelectView }) =>
             </button>
           );
         })}
-      </div>
+      </nav>
 
       {/* Footer Info */}
       <div className="p-3 border-t border-border text-[11px] text-brand-muted flex items-center justify-between font-mono">
-        <span className="text-[10px]">GoRoute v{__APP_VERSION__}</span>
-        <span className="flex items-center gap-1.5 text-[10px] text-accent-primary">
-          <span className="w-1.5 h-1.5 rounded-full bg-accent-primary animate-pulse" />
-          Pure Go
-        </span>
+        <span>GoRoute v{__APP_VERSION__}</span>
       </div>
     </aside>
   );

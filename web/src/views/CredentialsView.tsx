@@ -244,7 +244,7 @@ export const CredentialsView: React.FC = () => {
                     </Badge>
                     <span className="text-[10px] font-mono text-brand-muted">v{c.key_version}</span>
                   </div>
-                  <h3 className="text-sm font-semibold text-brand-title mt-1.5">{c.name}</h3>
+                  <h2 className="text-sm font-semibold text-brand-title mt-1.5">{c.name}</h2>
                 </div>
 
                 {canWriteOrg && (

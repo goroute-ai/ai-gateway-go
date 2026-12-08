@@ -374,12 +374,12 @@ export const PlaygroundView: React.FC = () => {
       <div className="flex-1 flex flex-col bg-surface-base border border-border-subtle rounded-lg overflow-hidden">
         <div className="px-4 py-2.5 bg-surface-elevated/40 border-b border-border-subtle flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <Zap className="w-4 h-4 text-accent-primary" />
-            <span className="text-xs font-semibold text-brand-title font-mono">Chat Playground</span>
+            <Zap className="w-4 h-4 text-accent-primary" aria-hidden="true" />
+            <h1 className="text-xs font-semibold text-brand-title">Chat Playground</h1>
             <Badge variant="primary">{activeModel}</Badge>
             {isStreaming && (
-              <span className="flex items-center gap-1.5 text-[11px] text-accent-glow font-mono animate-pulse">
-                <span className="w-1.5 h-1.5 rounded-full bg-accent-glow" />
+              <span className="flex items-center gap-1.5 text-[11px] text-accent-primary font-mono motion-safe:animate-pulse">
+                <span className="w-1.5 h-1.5 rounded-full bg-accent-primary" />
                 Streaming...
               </span>
             )}
