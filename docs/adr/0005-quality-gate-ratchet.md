@@ -22,7 +22,7 @@ Previously, `.golangci.yml` ran only outside CI or with a large legacy issue cou
 3. **Handwritten-Only Coverage Denominator:**
    - CI (`unit-tests` in `.github/workflows/ci.yml`) filters generated files (`\.gen\.go:`, `\.pb\.go:`, and `/internal/mcp/spec/v[0-9]`) out of `coverage.out` before enforcing the statement coverage floor.
 4. **Security & Contract Gates:**
-   - CI runs `gosec` (pinned `v2.30.0` with explicit baseline), `gitleaks`, `actionlint`, `tests/release/release_gate_test.sh`, `cmd/specgen`, `cmd/catalog-sync -check`, `web` OpenAPI typegen freshness, Vitest, and `web/scripts/check-budget.mjs`.
+   - CI runs digest-pinned `Semgrep OSS` (`p/golang`, `p/typescript`, `.semgrep.yml`), `gosec` (pinned `v2.30.0` with line-delimited `.gosec-baseline` zero-wildcard contract), `govulncheck`, `gitleaks`, `npm audit`, `actionlint`, `tests/release/release_gate_test.sh`, `cmd/specgen`, `cmd/catalog-sync -check`, `web` OpenAPI typegen freshness, Vitest, and `web/scripts/check-budget.mjs`, all mirrored locally via `make security-pr` and `scripts/security-tools.env`.
 
 ## Consequences
 

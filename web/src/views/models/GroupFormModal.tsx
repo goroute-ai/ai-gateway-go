@@ -108,6 +108,9 @@ export const GroupFormModal: React.FC<GroupFormModalProps> = ({
       {Boolean(error) && <ErrorAlert error={error} title="Failed to save model group" />}
       <Field label="Alias Name *">
         <input
+          id="model-group-alias"
+          name="alias"
+          aria-label="Alias Name"
           type="text"
           required
           value={groupAlias}
@@ -118,6 +121,9 @@ export const GroupFormModal: React.FC<GroupFormModalProps> = ({
       </Field>
       <Field label="Description (optional)">
         <input
+          id="model-group-desc"
+          name="description"
+          aria-label="Description"
           type="text"
           value={groupDesc}
           onChange={(e) => setGroupDesc(e.target.value)}
@@ -127,6 +133,9 @@ export const GroupFormModal: React.FC<GroupFormModalProps> = ({
       </Field>
       <Field label="Routing Strategy">
         <select
+          id="model-group-strategy"
+          name="routingStrategy"
+          aria-label="Routing Strategy"
           value={routingStrategy}
           onChange={(e) => setRoutingStrategy(e.target.value)}
           className={INPUT_CLS}
@@ -143,6 +152,9 @@ export const GroupFormModal: React.FC<GroupFormModalProps> = ({
       <div className="grid grid-cols-3 gap-2">
         <Field label="Max Retries">
           <input
+            id="model-group-max-retries"
+            name="maxRetries"
+            aria-label="Max Retries"
             type="number"
             min={0}
             value={groupMaxRetries}
@@ -153,6 +165,9 @@ export const GroupFormModal: React.FC<GroupFormModalProps> = ({
         </Field>
         <Field label="Cooldown (s)">
           <input
+            id="model-group-cooldown"
+            name="cooldownSeconds"
+            aria-label="Cooldown in seconds"
             type="number"
             min={0}
             value={groupCooldown}
@@ -163,6 +178,9 @@ export const GroupFormModal: React.FC<GroupFormModalProps> = ({
         </Field>
         <Field label="Failure Threshold">
           <input
+            id="model-group-failure-threshold"
+            name="failureThreshold"
+            aria-label="Failure Threshold"
             type="number"
             min={0}
             value={groupFailureThreshold}
@@ -174,6 +192,9 @@ export const GroupFormModal: React.FC<GroupFormModalProps> = ({
       </div>
       <Field label="Fallback Group IDs (comma-separated)">
         <input
+          id="model-group-fallbacks"
+          name="fallbacks"
+          aria-label="Fallback Group IDs"
           type="text"
           value={groupFallbacks}
           onChange={(e) => setGroupFallbacks(e.target.value)}
@@ -184,6 +205,9 @@ export const GroupFormModal: React.FC<GroupFormModalProps> = ({
       <div className="grid grid-cols-3 gap-2">
         <Field label="Context Window Fallbacks">
           <input
+            id="model-group-ctx-fallbacks"
+            name="contextWindowFallbacks"
+            aria-label="Context Window Fallbacks"
             type="text"
             value={groupCtxFallbacks}
             onChange={(e) => setGroupCtxFallbacks(e.target.value)}
@@ -193,6 +217,9 @@ export const GroupFormModal: React.FC<GroupFormModalProps> = ({
         </Field>
         <Field label="Content Policy Fallbacks">
           <input
+            id="model-group-policy-fallbacks"
+            name="contentPolicyFallbacks"
+            aria-label="Content Policy Fallbacks"
             type="text"
             value={groupPolicyFallbacks}
             onChange={(e) => setGroupPolicyFallbacks(e.target.value)}
@@ -202,6 +229,9 @@ export const GroupFormModal: React.FC<GroupFormModalProps> = ({
         </Field>
         <Field label="Saturation Fallbacks">
           <input
+            id="model-group-sat-fallbacks"
+            name="saturationFallbacks"
+            aria-label="Saturation Fallbacks"
             type="text"
             value={groupSatFallbacks}
             onChange={(e) => setGroupSatFallbacks(e.target.value)}
@@ -211,16 +241,20 @@ export const GroupFormModal: React.FC<GroupFormModalProps> = ({
         </Field>
       </div>
       <div className="flex flex-wrap gap-4 pt-1 text-xs text-brand-body">
-        <label className="flex items-center gap-1.5">
+        <label htmlFor="model-group-drop-unsupported" className="flex items-center gap-1.5">
           <input
+            id="model-group-drop-unsupported"
+            name="dropUnsupportedParams"
             type="checkbox"
             checked={groupDropUnsupported}
             onChange={(e) => setGroupDropUnsupported(e.target.checked)}
           />
           Drop Unsupported Params
         </label>
-        <label className="flex items-center gap-1.5">
+        <label htmlFor="model-group-disable-cooldowns" className="flex items-center gap-1.5">
           <input
+            id="model-group-disable-cooldowns"
+            name="disableCooldowns"
             type="checkbox"
             checked={groupDisableCooldowns}
             onChange={(e) => setGroupDisableCooldowns(e.target.checked)}

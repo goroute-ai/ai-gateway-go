@@ -104,9 +104,13 @@ export const A2aModals: React.FC<A2aModalsProps> = ({
         {Boolean(createAgentError) && (
           <ErrorAlert error={createAgentError} title="Failed to register A2A agent" />
         )}
+        <input id="a2a-agent-username" name="username" type="text" autoComplete="username" value={agentSlug || 'a2a-agent'} readOnly tabIndex={-1} aria-hidden="true" className="sr-only" />
         <div className="grid grid-cols-2 gap-3">
           <Field label="Agent Name *">
             <input
+              id="a2a-agent-name"
+              name="agentName"
+              aria-label="Agent Name"
               type="text"
               required
               value={agentName}
@@ -117,6 +121,9 @@ export const A2aModals: React.FC<A2aModalsProps> = ({
           </Field>
           <Field label="Mesh Slug *">
             <input
+              id="a2a-agent-slug"
+              name="agentSlug"
+              aria-label="Mesh Slug"
               type="text"
               required
               value={agentSlug}
@@ -128,6 +135,9 @@ export const A2aModals: React.FC<A2aModalsProps> = ({
         </div>
         <Field label="Endpoint URL *">
           <input
+            id="a2a-agent-endpoint"
+            name="agentEndpoint"
+            aria-label="Endpoint URL"
             type="text"
             required
             value={agentEndpoint}
@@ -138,6 +148,9 @@ export const A2aModals: React.FC<A2aModalsProps> = ({
         </Field>
         <Field label="Agent Card URL (Optional)">
           <input
+            id="a2a-agent-card-url"
+            name="agentCardUrl"
+            aria-label="Agent Card URL"
             type="text"
             value={agentCardUrl}
             onChange={(e) => setAgentCardUrl(e.target.value)}
@@ -148,6 +161,9 @@ export const A2aModals: React.FC<A2aModalsProps> = ({
         <div className="grid grid-cols-2 gap-3">
           <Field label="Task Visibility">
             <select
+              id="a2a-agent-visibility"
+              name="agentVisibility"
+              aria-label="Task Visibility"
               value={agentVisibility}
               onChange={(e) => setAgentVisibility(e.target.value)}
               className={INPUT_CLS}
@@ -161,6 +177,9 @@ export const A2aModals: React.FC<A2aModalsProps> = ({
           </Field>
           <Field label="Upstream Auth">
             <select
+              id="a2a-agent-auth-type"
+              name="agentAuthType"
+              aria-label="Upstream Auth"
               value={agentAuthType}
               onChange={(e) => setAgentAuthType(e.target.value)}
               className={INPUT_CLS}
@@ -176,6 +195,10 @@ export const A2aModals: React.FC<A2aModalsProps> = ({
         {agentAuthType !== 'none' && (
           <Field label="Auth Secret (Vault Encrypted)">
             <input
+              id="a2a-agent-auth-secret"
+              name="agentAuthSecret"
+              aria-label="Auth Secret"
+              autoComplete="new-password"
               type="password"
               value={agentAuthSecret}
               onChange={(e) => setAgentAuthSecret(e.target.value)}
@@ -187,6 +210,9 @@ export const A2aModals: React.FC<A2aModalsProps> = ({
         <div className="grid grid-cols-2 gap-3">
           <Field label="Max Task Iterations">
             <input
+              id="a2a-agent-max-iter"
+              name="agentMaxIter"
+              aria-label="Max Task Iterations"
               type="number"
               min={1}
               value={agentMaxIter}
@@ -196,6 +222,9 @@ export const A2aModals: React.FC<A2aModalsProps> = ({
           </Field>
           <Field label="Max Task Budget (micros, optional)">
             <input
+              id="a2a-agent-max-budget-micros"
+              name="agentMaxBudgetMicros"
+              aria-label="Max Task Budget Micros"
               type="number"
               min={0}
               value={agentMaxBudgetMicros}
@@ -205,8 +234,10 @@ export const A2aModals: React.FC<A2aModalsProps> = ({
             />
           </Field>
         </div>
-        <label className="flex items-center gap-2 text-xs text-brand-body cursor-pointer">
+        <label htmlFor="a2a-agent-is-public" className="flex items-center gap-2 text-xs text-brand-body cursor-pointer">
           <input
+            id="a2a-agent-is-public"
+            name="agentIsPublic"
             type="checkbox"
             checked={agentIsPublic}
             onChange={(e) => setAgentIsPublic(e.target.checked)}
@@ -235,8 +266,12 @@ export const A2aModals: React.FC<A2aModalsProps> = ({
         {Boolean(savePushConfigError) && (
           <ErrorAlert error={savePushConfigError} title="Failed to configure push webhook" />
         )}
+        <input id="a2a-push-username" name="username" type="text" autoComplete="username" value={pushTaskId || 'a2a-webhook'} readOnly tabIndex={-1} aria-hidden="true" className="sr-only" />
         <Field label="A2A Task ID *">
           <input
+            id="a2a-push-task-id"
+            name="pushTaskId"
+            aria-label="A2A Task ID"
             type="text"
             required
             value={pushTaskId}
@@ -247,6 +282,9 @@ export const A2aModals: React.FC<A2aModalsProps> = ({
         </Field>
         <Field label="Webhook Target URL *">
           <input
+            id="a2a-push-target-url"
+            name="pushTargetUrl"
+            aria-label="Webhook Target URL"
             type="text"
             required
             value={pushTargetUrl}
@@ -257,6 +295,10 @@ export const A2aModals: React.FC<A2aModalsProps> = ({
         </Field>
         <Field label="Webhook Auth Token (Vault Encrypted, optional)">
           <input
+            id="a2a-push-auth-token"
+            name="pushAuthToken"
+            aria-label="Webhook Auth Token"
+            autoComplete="new-password"
             type="password"
             value={pushAuthToken}
             onChange={(e) => setPushAuthToken(e.target.value)}

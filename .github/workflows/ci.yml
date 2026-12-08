@@ -78,13 +78,13 @@ jobs:
                 web/*|internal/ui/*|internal/server/*|tests/ui-e2e/*|.nvmrc) UI=true ;;
               esac
               case "${file}" in
-                deployments/*|.dockerignore|go.mod|go.sum|internal/ui/dist/*|scripts/materialize-trivyignore.py|.github/security-exceptions.yml) DOCKER=true ;;
+                deployments/*|.dockerignore|go.mod|go.sum|internal/ui/dist/*|scripts/materialize-trivyignore.sh|.github/security-exceptions.yml) DOCKER=true ;;
               esac
               case "${file}" in
                 deployments/*|tests/deployment/*|tests/release/*|configs/*|Makefile) DEPLOY=true ;;
               esac
               case "${file}" in
-                .github/workflows/*|.github/dependabot.yml|.github/codeql/*|.github/security-exceptions.yml|scripts/with-live-deps.sh|scripts/materialize-trivyignore.py|tests/release/*|tests/docker/*) CI=true ;;
+                .github/workflows/*|.github/dependabot.yml|.github/security-exceptions.yml|.githooks/*|.gitleaks.toml|.gosec-baseline|.semgrep.yml|.semgrepignore|scripts/with-live-deps.sh|scripts/materialize-trivyignore.sh|scripts/security-tools.env|scripts/security-scan.sh|scripts/refresh-ci-service-images.sh|tests/release/*|tests/docker/*) CI=true ;;
               esac
               case "${file}" in
                 docs/*|.agents/*|README.md|AGENTS.md|CLAUDE.md|CONTRIBUTING.md|SECURITY.md|web/AGENTS.md|migrations/AGENTS.md|migrations/README.md|pkg/gateway/AGENTS.md|tests/verification/README.md|tests/guardrails/README.md) DOCS=true ;;
@@ -198,10 +198,10 @@ jobs:
           args: --new-from-rev=${{ github.event.pull_request.base.sha || 'HEAD~1' }}
 
   security-scan:
-    name: Security Scan (Gitleaks & Govulncheck)
+    name: Security Scan (Semgrep, Gitleaks, Govulncheck & Gosec)
     needs: [changes]
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -220,33 +220,70 @@ jobs:
 
       - name: Secret Scan (Gitleaks)
         run: |
-          GITLEAKS_VER="8.30.1"
-          GITLEAKS_SHA256="551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
-          curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VER}/gitleaks_${GITLEAKS_VER}_linux_x64.tar.gz" -o /tmp/gitleaks.tar.gz
-          echo "${GITLEAKS_SHA256}  /tmp/gitleaks.tar.gz" | sha256sum -c -
+          source scripts/security-tools.env
+          curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" -o /tmp/gitleaks.tar.gz
+          echo "${GITLEAKS_LINUX_AMD64_SHA256}  /tmp/gitleaks.tar.gz" | sha256sum -c -
           tar -xzf /tmp/gitleaks.tar.gz -C /tmp gitleaks
           /tmp/gitleaks detect --source=. --config=.gitleaks.toml --no-git --redact
           /tmp/gitleaks git --config=.gitleaks.toml --redact
 
+      - name: SAST Scan (Semgrep OSS)
+        run: |
+          source scripts/security-tools.env
+          for attempt in 1 2 3; do
+            if docker pull "${SEMGREP_IMAGE}"; then
+              break
+            fi
+            if [ "${attempt}" -eq 3 ]; then
+              echo "::error::Failed to pull ${SEMGREP_IMAGE} after 3 attempts"
+              exit 1
+            fi
+            sleep 5
+          done
+          docker run --rm \
+            -v "${GITHUB_WORKSPACE}:/src:ro" \
+            -w /src \
+            -e HOME=/tmp \
+            "${SEMGREP_IMAGE}" \
+            semgrep scan \
+            --config p/golang \
+            --config p/typescript \
+            --config .semgrep.yml \
+            --severity ERROR \
+            --error \
+            --metrics off \
+            --disable-version-check
+          echo "=== Semgrep custom advisory rules (WARNING, non-blocking) ==="
+          docker run --rm \
+            -v "${GITHUB_WORKSPACE}:/src:ro" \
+            -w /src \
+            -e HOME=/tmp \
+            "${SEMGREP_IMAGE}" \
+            semgrep scan \
+            --config .semgrep.yml \
+            --severity WARNING \
+            --metrics off \
+            --disable-version-check
+
       - name: Go Vulnerability Scan (govulncheck)
         if: ${{ needs.changes.outputs.go == 'true' || needs.changes.outputs.ci == 'true' }}
-        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+        run: |
+          source scripts/security-tools.env
+          go run "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}" ./...
 
-      # Narrow file:rule gosec baseline. Zero package-wide wildcards are permitted:
-      # every entry records an explicitly audited rule on a specific file (such as
-      # non-secret retry jitter G404, Go 1.24 NewGCMWithRandomNonce G407 false positive,
-      # SSRF-validated outbound requests G704, bounded multipart uploads G120, or
-      # directory chmod 0700 G302). Any new finding in any package fails CI.
+      # Narrow file:rule gosec baseline stored in .gosec-baseline (zero package-wide
+      # wildcards; validated by tests/release/release_gate_test.sh). Any new finding
+      # in any package fails CI.
       - name: Go Security Scan (gosec)
         if: ${{ needs.changes.outputs.go == 'true' || needs.changes.outputs.ci == 'true' }}
-        env:
-          GOSEC_BASELINE: >-
-            cmd/catalog-sync/main.go:G301,G306;cmd/gateway/main.go:G704;cmd/goroute/client.go:G304,G703,G704;cmd/goroute/credentials.go:G117,G304,G703;cmd/mcpgen/main.go:G301,G304,G306,G703;cmd/specgen/main.go:G304;internal/a2a/router_service.go:G704;internal/audit/siem_sink.go:G404;internal/auth/extractor.go:G101;internal/auth/upstream/token_cache.go:G101,G117,G407;internal/auth/upstream/token_exchange.go:G101;internal/config/config.go:G304;internal/files/service.go:G302,G703;internal/finops/budget_policy.go:G118;internal/health/monitor.go:G404;internal/mcp/transport_stdio.go:G204;internal/router/deployment_slots.go:G404;internal/router/load_balancer.go:G404;internal/router/prerouter_bandit.go:G118,G404;internal/router/reliability.go:G404;internal/security/network/client.go:G115;internal/server/handlers_a2a.go:G705;internal/server/handlers_audio.go:G120;internal/server/handlers_files.go:G120;internal/server/handlers_images.go:G120;internal/server/handlers_messages.go:G705;internal/server/handlers_sso.go:G710;internal/server/server.go:G115;internal/storage/postgres.go:G115;internal/storage/postgres_keys_access.go:G115;internal/storage/postgres_routing.go:G101;internal/storage/redis_tls.go:G304;pkg/gateway/sdk.go:G101;tests/obs-prod-docker/fixtures/main.go:G706;tests/prod-docker/fixtures/main.go:G706
         run: |
-          go run github.com/securego/gosec/v2/cmd/gosec@v2.30.0 \
+          source scripts/security-tools.env
+          GOSEC_BASELINE="$(grep -vE '^[[:space:]]*(#|$)' .gosec-baseline | paste -sd ';' -)"
+          go run "github.com/securego/gosec/v2/cmd/gosec@${GOSEC_VERSION}" \
             -exclude-generated \
-            -exclude-dir=internal/openapi,internal/a2a/pb \
-            -exclude-rules="$GOSEC_BASELINE" \
+            -exclude-dir=internal/openapi \
+            -exclude-dir=internal/a2a/pb \
+            -exclude-rules="${GOSEC_BASELINE}" \
             -fmt=text \
             ./...
 
@@ -553,7 +590,7 @@ jobs:
           exit 1
 
       - name: Materialize non-expired Trivy exceptions
-        run: python3 scripts/materialize-trivyignore.py
+        run: bash scripts/materialize-trivyignore.sh
 
       - name: Scan image for high and critical vulnerabilities (Trivy)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0

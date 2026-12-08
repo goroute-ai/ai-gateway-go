@@ -194,25 +194,25 @@ export const AccessGroupsTab: React.FC = () => {
 
       <FormModal open={modal === 'group'} onClose={() => setModal(null)} title="Create / Upsert Access Group" pending={saveGroupMut.isPending} onSubmit={() => saveGroupMut.mutate()}>
         {!!saveGroupMut.error && <ErrorAlert error={saveGroupMut.error} title="Save failed" />}
-        <input required value={gf.name} onChange={(e) => setGf({ ...gf, name: e.target.value })} placeholder="Group Name (e.g. tier-frontier) *" className={INPUT_CLS} />
-        <input value={gf.desc} onChange={(e) => setGf({ ...gf, desc: e.target.value })} placeholder="Description" className={INPUT_CLS} />
+        <input id="access-group-name" name="groupName" aria-label="Group Name" required value={gf.name} onChange={(e) => setGf({ ...gf, name: e.target.value })} placeholder="Group Name (e.g. tier-frontier) *" className={INPUT_CLS} />
+        <input id="access-group-desc" name="groupDesc" aria-label="Description" value={gf.desc} onChange={(e) => setGf({ ...gf, desc: e.target.value })} placeholder="Description" className={INPUT_CLS} />
         <div className="grid grid-cols-3 gap-2">
-          <input type="number" min="0" step="0.01" value={gf.budget} onChange={(e) => setGf({ ...gf, budget: e.target.value })} placeholder="Max USD" className={INPUT_CLS} />
-          <input type="number" min="0" value={gf.rpm} onChange={(e) => setGf({ ...gf, rpm: e.target.value })} placeholder="RPM" className={INPUT_CLS} />
-          <input type="number" min="0" value={gf.tpm} onChange={(e) => setGf({ ...gf, tpm: e.target.value })} placeholder="TPM" className={INPUT_CLS} />
+          <input id="access-group-budget" name="groupBudget" aria-label="Max Budget USD" type="number" min="0" step="0.01" value={gf.budget} onChange={(e) => setGf({ ...gf, budget: e.target.value })} placeholder="Max USD" className={INPUT_CLS} />
+          <input id="access-group-rpm" name="groupRpm" aria-label="RPM Limit" type="number" min="0" value={gf.rpm} onChange={(e) => setGf({ ...gf, rpm: e.target.value })} placeholder="RPM" className={INPUT_CLS} />
+          <input id="access-group-tpm" name="groupTpm" aria-label="TPM Limit" type="number" min="0" value={gf.tpm} onChange={(e) => setGf({ ...gf, tpm: e.target.value })} placeholder="TPM" className={INPUT_CLS} />
         </div>
-        <input value={gf.mcp} onChange={(e) => setGf({ ...gf, mcp: e.target.value })} placeholder="Allowed MCP Servers (csv)" className={MONO_INPUT_CLS} />
-        <input value={gf.mcpTools} onChange={(e) => setGf({ ...gf, mcpTools: e.target.value })} placeholder="Allowed MCP Tools (e.g. github:get_issue)" className={MONO_INPUT_CLS} />
-        <input value={gf.a2a} onChange={(e) => setGf({ ...gf, a2a: e.target.value })} placeholder="Allowed A2A Agents (csv)" className={MONO_INPUT_CLS} />
+        <input id="access-group-mcp" name="groupMcpServers" aria-label="Allowed MCP Servers" value={gf.mcp} onChange={(e) => setGf({ ...gf, mcp: e.target.value })} placeholder="Allowed MCP Servers (csv)" className={MONO_INPUT_CLS} />
+        <input id="access-group-mcp-tools" name="groupMcpTools" aria-label="Allowed MCP Tools" value={gf.mcpTools} onChange={(e) => setGf({ ...gf, mcpTools: e.target.value })} placeholder="Allowed MCP Tools (e.g. github:get_issue)" className={MONO_INPUT_CLS} />
+        <input id="access-group-a2a" name="groupA2aAgents" aria-label="Allowed A2A Agents" value={gf.a2a} onChange={(e) => setGf({ ...gf, a2a: e.target.value })} placeholder="Allowed A2A Agents (csv)" className={MONO_INPUT_CLS} />
       </FormModal>
 
       <FormModal open={modal === 'member' && !!activeGroup} onClose={() => setModal(null)} title={`Members: ${activeGroup?.name || ''}`} submitLabel="Add Member" pending={addMemMut.isPending} onSubmit={() => addMemMut.mutate()}>
         {(addMemMut.error || rmMemMut.error) && <ErrorAlert error={addMemMut.error || rmMemMut.error} title="Member error" />}
         <div className="grid grid-cols-3 gap-2">
-          <select value={mf.member_type} onChange={(e) => setMf({ ...mf, member_type: e.target.value as AccessGroupMember['member_type'] })} className={INPUT_CLS}>
+          <select id="access-group-member-type" name="memberType" aria-label="Member Type" value={mf.member_type} onChange={(e) => setMf({ ...mf, member_type: e.target.value as AccessGroupMember['member_type'] })} className={INPUT_CLS}>
             {(['model', 'key', 'team', 'user', 'project', 'org'] as const).map((t) => <option key={t} value={t}>{t}</option>)}
           </select>
-          <input required value={mf.member_id} onChange={(e) => setMf({ ...mf, member_id: e.target.value })} placeholder="Member ID / Model Name *" className={`${MONO_INPUT_CLS} col-span-2`} />
+          <input id="access-group-member-id" name="memberId" aria-label="Member ID or Model Name" required value={mf.member_id} onChange={(e) => setMf({ ...mf, member_id: e.target.value })} placeholder="Member ID / Model Name *" className={`${MONO_INPUT_CLS} col-span-2`} />
         </div>
         <div className="max-h-48 overflow-y-auto border border-border-subtle rounded p-2 space-y-1 text-xs font-mono">
           {(activeGroup?.members || []).map((m) => (
@@ -227,21 +227,21 @@ export const AccessGroupsTab: React.FC = () => {
       <FormModal open={modal === 'rule'} onClose={() => setModal(null)} title="Create Dynamic Access Rule" pending={saveRuleMut.isPending} onSubmit={() => saveRuleMut.mutate()}>
         {!!saveRuleMut.error && <ErrorAlert error={saveRuleMut.error} title="Create rule failed" />}
         <div className="grid grid-cols-3 gap-2">
-          <input required value={rf.name} onChange={(e) => setRf({ ...rf, name: e.target.value })} placeholder="Rule Name *" className={`${INPUT_CLS} col-span-2`} />
-          <input type="number" value={rf.priority} onChange={(e) => setRf({ ...rf, priority: e.target.value })} placeholder="Priority" className={INPUT_CLS} />
+          <input id="access-rule-name" name="ruleName" aria-label="Rule Name" required value={rf.name} onChange={(e) => setRf({ ...rf, name: e.target.value })} placeholder="Rule Name *" className={`${INPUT_CLS} col-span-2`} />
+          <input id="access-rule-priority" name="rulePriority" aria-label="Priority" type="number" value={rf.priority} onChange={(e) => setRf({ ...rf, priority: e.target.value })} placeholder="Priority" className={INPUT_CLS} />
         </div>
         <div className="grid grid-cols-3 gap-2">
-          <input required value={rf.attribute} onChange={(e) => setRf({ ...rf, attribute: e.target.value })} placeholder="jwt_claims.groups" className={MONO_INPUT_CLS} />
-          <select value={rf.operator} onChange={(e) => setRf({ ...rf, operator: e.target.value as AccessGroupRule['operator'] })} className={INPUT_CLS}>
+          <input id="access-rule-attribute" name="ruleAttribute" aria-label="Match Attribute" required value={rf.attribute} onChange={(e) => setRf({ ...rf, attribute: e.target.value })} placeholder="jwt_claims.groups" className={MONO_INPUT_CLS} />
+          <select id="access-rule-operator" name="ruleOperator" aria-label="Match Operator" value={rf.operator} onChange={(e) => setRf({ ...rf, operator: e.target.value as AccessGroupRule['operator'] })} className={INPUT_CLS}>
             {(['equals', 'contains', 'prefix', 'in_list'] as const).map((o) => <option key={o} value={o}>{o}</option>)}
           </select>
-          <input required value={rf.value} onChange={(e) => setRf({ ...rf, value: e.target.value })} placeholder="Match Value *" className={MONO_INPUT_CLS} />
+          <input id="access-rule-value" name="ruleValue" aria-label="Match Value" required value={rf.value} onChange={(e) => setRf({ ...rf, value: e.target.value })} placeholder="Match Value *" className={MONO_INPUT_CLS} />
         </div>
-        <input value={rf.models} onChange={(e) => setRf({ ...rf, models: e.target.value })} placeholder="Allowed Models (csv)" className={MONO_INPUT_CLS} />
-        <input value={rf.mcp} onChange={(e) => setRf({ ...rf, mcp: e.target.value })} placeholder="Allowed MCP Servers (csv)" className={MONO_INPUT_CLS} />
-        <input value={rf.mcpTools} onChange={(e) => setRf({ ...rf, mcpTools: e.target.value })} placeholder="Allowed MCP Tools (csv)" className={MONO_INPUT_CLS} />
-        <input value={rf.a2a} onChange={(e) => setRf({ ...rf, a2a: e.target.value })} placeholder="Allowed A2A Agents (csv)" className={MONO_INPUT_CLS} />
-        <select value={rf.groupId} onChange={(e) => setRf({ ...rf, groupId: e.target.value })} className={INPUT_CLS}>
+        <input id="access-rule-models" name="ruleModels" aria-label="Allowed Models" value={rf.models} onChange={(e) => setRf({ ...rf, models: e.target.value })} placeholder="Allowed Models (csv)" className={MONO_INPUT_CLS} />
+        <input id="access-rule-mcp" name="ruleMcpServers" aria-label="Allowed MCP Servers" value={rf.mcp} onChange={(e) => setRf({ ...rf, mcp: e.target.value })} placeholder="Allowed MCP Servers (csv)" className={MONO_INPUT_CLS} />
+        <input id="access-rule-mcp-tools" name="ruleMcpTools" aria-label="Allowed MCP Tools" value={rf.mcpTools} onChange={(e) => setRf({ ...rf, mcpTools: e.target.value })} placeholder="Allowed MCP Tools (csv)" className={MONO_INPUT_CLS} />
+        <input id="access-rule-a2a" name="ruleA2aAgents" aria-label="Allowed A2A Agents" value={rf.a2a} onChange={(e) => setRf({ ...rf, a2a: e.target.value })} placeholder="Allowed A2A Agents (csv)" className={MONO_INPUT_CLS} />
+        <select id="access-rule-group-id" name="ruleGroupId" aria-label="Linked Access Group" value={rf.groupId} onChange={(e) => setRf({ ...rf, groupId: e.target.value })} className={INPUT_CLS}>
           <option value="">No linked Access Group</option>
           {groups.map((g) => <option key={g.id} value={g.id}>{g.name} ({g.id})</option>)}
         </select>

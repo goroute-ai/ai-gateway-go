@@ -304,7 +304,10 @@ export const FinOpsView: React.FC = () => {
               <div className="relative">
                 <Search className="w-3.5 h-3.5 text-brand-muted absolute left-2.5 top-1/2 -translate-y-1/2" />
                 <input
+                  id="finops-search-filter"
+                  name="finopsSearch"
                   type="text"
+                  aria-label="Filter FinOps logs"
                   value={searchFilter}
                   onChange={(e) => setSearchFilter(e.target.value)}
                   placeholder={activeTab === 'spend' ? 'Filter by request, trace, model, endpoint...' : 'Filter by action, resource...'}
@@ -312,6 +315,8 @@ export const FinOpsView: React.FC = () => {
                 />
               </div>
               <select
+                id="finops-log-limit"
+                name="finopsLogLimit"
                 value={logLimit}
                 onChange={(e) => setLogLimit(Number(e.target.value))}
                 aria-label="Records per page"
@@ -436,9 +441,9 @@ export const FinOpsView: React.FC = () => {
       {activeTab === 'audit' && (
         <div className="space-y-3">
           <div className="flex flex-wrap items-center gap-2 text-xs font-mono">
-            <input value={auditActor} onChange={(e) => { setAuditActor(e.target.value); setAuditCursor(''); }} placeholder="Actor ID..." className="px-2.5 py-1.5 rounded bg-surface-base border border-border-subtle text-brand-body w-40" />
-            <input value={auditAction} onChange={(e) => { setAuditAction(e.target.value); setAuditCursor(''); }} placeholder="Action (e.g. sso.role_synced)..." className="px-2.5 py-1.5 rounded bg-surface-base border border-border-subtle text-brand-body w-52" />
-            <input value={auditResource} onChange={(e) => { setAuditResource(e.target.value); setAuditCursor(''); }} placeholder="Resource (e.g. virtual_key)..." className="px-2.5 py-1.5 rounded bg-surface-base border border-border-subtle text-brand-body w-44" />
+            <input id="finops-audit-actor" name="auditActor" aria-label="Filter audit logs by Actor ID" value={auditActor} onChange={(e) => { setAuditActor(e.target.value); setAuditCursor(''); }} placeholder="Actor ID..." className="px-2.5 py-1.5 rounded bg-surface-base border border-border-subtle text-brand-body w-40" />
+            <input id="finops-audit-action" name="auditAction" aria-label="Filter audit logs by Action" value={auditAction} onChange={(e) => { setAuditAction(e.target.value); setAuditCursor(''); }} placeholder="Action (e.g. sso.role_synced)..." className="px-2.5 py-1.5 rounded bg-surface-base border border-border-subtle text-brand-body w-52" />
+            <input id="finops-audit-resource" name="auditResource" aria-label="Filter audit logs by Resource" value={auditResource} onChange={(e) => { setAuditResource(e.target.value); setAuditCursor(''); }} placeholder="Resource (e.g. virtual_key)..." className="px-2.5 py-1.5 rounded bg-surface-base border border-border-subtle text-brand-body w-44" />
             {(auditActor || auditAction || auditResource || auditCursor) && (
               <button onClick={() => { setAuditActor(''); setAuditAction(''); setAuditResource(''); setAuditCursor(''); }} className="px-2.5 py-1.5 rounded border border-border-subtle text-brand-muted hover:text-brand-title">Reset</button>
             )}

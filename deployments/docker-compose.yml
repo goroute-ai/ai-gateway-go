@@ -35,8 +35,8 @@ services:
 
   gateway-migrate:
     # Prebuilt alternative (replace 'build:' with 'image:'):
-    # image: qaadir/ai-gateway:0.4.0
-    # image: ghcr.io/goroute-ai/ai-gateway-go:0.4.0
+    # image: qaadir/ai-gateway:0.5.0
+    # image: ghcr.io/goroute-ai/ai-gateway-go:0.5.0
     build:
       context: ..
       dockerfile: deployments/Dockerfile
@@ -55,8 +55,8 @@ services:
 
   ai-gateway:
     # Prebuilt alternative (replace 'build:' with 'image:'):
-    # image: qaadir/ai-gateway:0.4.0
-    # image: ghcr.io/goroute-ai/ai-gateway-go:0.4.0
+    # image: qaadir/ai-gateway:0.5.0
+    # image: ghcr.io/goroute-ai/ai-gateway-go:0.5.0
     build:
       context: ..
       dockerfile: deployments/Dockerfile

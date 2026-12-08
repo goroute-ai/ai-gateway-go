@@ -623,10 +623,12 @@ export const OverviewView: React.FC<{
             <ErrorAlert error={invalidateMutation.error} title="Failed to purge response cache" />
           )}
           <div>
-            <label className="block text-xs font-medium text-brand-body mb-1">
+            <label htmlFor="overview-purge-scope" className="block text-xs font-medium text-brand-body mb-1">
               Invalidation Scope
             </label>
             <select
+              id="overview-purge-scope"
+              name="purgeScope"
               aria-label="Invalidation Scope"
               value={purgeScope}
               onChange={(e) => setPurgeScope(e.target.value as 'org' | 'global')}
@@ -643,10 +645,12 @@ export const OverviewView: React.FC<{
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-brand-body mb-1">
+            <label htmlFor="overview-purge-model" className="block text-xs font-medium text-brand-body mb-1">
               Target Model (Optional)
             </label>
             <input
+              id="overview-purge-model"
+              name="purgeModel"
               type="text"
               value={purgeModel}
               onChange={(e) => setPurgeModel(e.target.value)}

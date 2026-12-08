@@ -69,6 +69,63 @@ func TestToAnthropicRequest_ThinkingTemperatureOmission(t *testing.T) {
 	}
 }
 
+func TestToAnthropicRequest_TemperatureAndTopPMutualExclusion(t *testing.T) {
+	t.Parallel()
+
+	t.Run("drops top_p when both temperature and top_p are specified", func(t *testing.T) {
+		t.Parallel()
+		temp := 0.7
+		topP := 1.0
+		req := &domain.CanonicalChatRequest{
+			Model:       "claude-haiku-4-5-20251001",
+			Temperature: &temp,
+			TopP:        &topP,
+			Messages:    []domain.CanonicalMessage{{Role: "user", Content: "Hi"}},
+		}
+		antReq := toAnthropicRequest(req.Model, req, false)
+		if antReq.Temperature == nil || *antReq.Temperature != 0.7 {
+			t.Fatalf("expected temperature=0.7 preserved, got %v", antReq.Temperature)
+		}
+		if antReq.TopP != nil {
+			t.Fatalf("expected top_p to be nil when temperature is also set, got %v", *antReq.TopP)
+		}
+	})
+
+	t.Run("preserves top_p when temperature is omitted", func(t *testing.T) {
+		t.Parallel()
+		topP := 0.9
+		req := &domain.CanonicalChatRequest{
+			Model:    "claude-haiku-4-5-20251001",
+			TopP:     &topP,
+			Messages: []domain.CanonicalMessage{{Role: "user", Content: "Hi"}},
+		}
+		antReq := toAnthropicRequest(req.Model, req, false)
+		if antReq.Temperature != nil {
+			t.Fatalf("expected temperature to remain nil, got %v", *antReq.Temperature)
+		}
+		if antReq.TopP == nil || *antReq.TopP != 0.9 {
+			t.Fatalf("expected top_p=0.9 preserved when temperature is omitted, got %v", antReq.TopP)
+		}
+	})
+
+	t.Run("preserves temperature when top_p is omitted", func(t *testing.T) {
+		t.Parallel()
+		temp := 0.4
+		req := &domain.CanonicalChatRequest{
+			Model:       "claude-haiku-4-5-20251001",
+			Temperature: &temp,
+			Messages:    []domain.CanonicalMessage{{Role: "user", Content: "Hi"}},
+		}
+		antReq := toAnthropicRequest(req.Model, req, false)
+		if antReq.Temperature == nil || *antReq.Temperature != 0.4 {
+			t.Fatalf("expected temperature=0.4 preserved when top_p is omitted, got %v", antReq.Temperature)
+		}
+		if antReq.TopP != nil {
+			t.Fatalf("expected top_p to remain nil, got %v", *antReq.TopP)
+		}
+	})
+}
+
 func TestToAnthropicRequest_AssistantPrefill(t *testing.T) {
 	t.Run("preserves clean trailing assistant message", func(t *testing.T) {
 		req := &domain.CanonicalChatRequest{

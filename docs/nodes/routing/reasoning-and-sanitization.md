@@ -8,6 +8,7 @@ code_paths:
   - internal/domain/reasoning.go
   - internal/router/sanitization.go
   - internal/router/stream_continuation.go
+  - internal/adapter/anthropic/adapter.go
   - internal/adapter/sse
   - internal/adapter/custom_headers.go
 tests:
@@ -15,6 +16,7 @@ tests:
   - internal/domain/reasoning_effort_test.go
   - internal/router/sanitization_test.go
   - internal/router/stream_continuation_test.go
+  - internal/adapter/anthropic/adapter_extensions_test.go
   - internal/adapter/prefill_test.go
 depends_on:
   - routing-providers-matrix
@@ -57,7 +59,7 @@ Before upstream dispatch, `sanitizeRequestForDeployment` clones `CanonicalChatRe
 ## Provider Reasoning Translation
 
 - **OpenAI:** Translates `reasoning_effort` (`low`, `medium`, `high`) and reports reasoning token usage in `TokenUsage.ReasoningTokens`.
-- **Anthropic:** Maps thinking blocks and extended thinking budgets cleanly across non-streaming and typed SSE events.
+- **Anthropic:** Distinguishes Claude 3.7–4.5 fixed-budget thinking (`thinking: {"type":"enabled","budget_tokens":N}` with `max_tokens > 1024` validation) from Claude 4.6–5.5 adaptive thinking (`thinking: {"type":"adaptive","display":"summarized"}` + `output_config.effort`, parsing `output_tokens_details.thinking_tokens` into `TokenUsage.ReasoningTokens`). Native `/v1/messages` translates `thinking`/`output_config`/`tool_choice` canonically and emits `thinking` / `thinking_delta` blocks across sync and SSE streams. `normalizeAnthropicSampling` drops redundant `top_p` when both `temperature` and `top_p` are supplied (satisfying Claude 4.5+ strict sampling exclusivity while preserving `temperature`-only and `top_p`-only requests).
 - **Gemini:** Translates `reasoning_effort` into model-aware `thinkingConfig` (`thinkingBudget` / `thinkingLevel`).
 - **Groq & OpenRouter:** Preserves `reasoning_content` / `reasoning` fields across sync and streaming responses.
 

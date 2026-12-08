@@ -128,6 +128,19 @@ require_line "$CI" "tests/release/release_gate_test.sh" "runs release gate contr
 require_line "$CI" "tests/docker/docker_hygiene_test.sh" "runs Docker hygiene contract tests in CI"
 require_line "$CI" "tests/release/helm_security_test.sh" "runs Helm security assertions"
 require_line "$CI" "ci-required:" "declares the aggregate ci-required gate job"
+require_line "$CI" "Semgrep" "runs Semgrep OSS SAST in CI"
+require_line "$CI" "scripts/security-tools.env" "sources pinned security scanner versions"
+require_line "$CI" ".gosec-baseline" "loads narrow gosec baseline from .gosec-baseline"
+forbid_line "$CI" ".github/codeql" "stale .github/codeql path classifier"
+awk '
+  /^  ci-required:$/ { in_job=1; next }
+  in_job && /^  [A-Za-z0-9_-]+:$/ { in_job=0 }
+  in_job && /^    needs:$/ { in_needs=1; next }
+  in_needs && /^    [A-Za-z0-9_-]+:/ { in_needs=0 }
+  in_needs && /^[[:space:]]*-[[:space:]]+security-scan[[:space:]]*$/ { found=1 }
+  END { exit(found ? 0 : 1) }
+' "$CI" || fail "$CI: ci-required.needs must include security-scan"
+pass "$CI: ci-required.needs includes security-scan"
 require_line "$CI" "internal/openapi/" "checks all generated OpenAPI artifacts"
 require_line "$CI" "internal/mcp/spec/" "checks generated MCP artifacts"
 require_line "$CI" "internal/ui/dist" "checks embedded UI dist parity"
@@ -172,14 +185,98 @@ check_publish_dry_run_default "$DOCKER"
 # --- Makefile --------------------------------------------------------------
 require_regex "$MAKEFILE" '^release-check:.*test-e2e-strict' "release-check requires strict non-skippable E2E"
 require_line "$MAKEFILE" "release-gate-test:" "exposes the read-only release gate target"
+require_line "$MAKEFILE" "security-pr:" "exposes the unified pre-PR security scan target"
 require_line "$MAKEFILE" "tests/docker/docker_hygiene_test.sh" "release-gate-test runs Docker hygiene checks"
 
+# --- Security tooling & Semgrep gate ---------------------------------------
+for file in \
+  scripts/security-tools.env \
+  scripts/security-scan.sh \
+  scripts/refresh-ci-service-images.sh \
+  .githooks/pre-commit \
+  .gosec-baseline \
+  .semgrep.yml \
+  .semgrepignore; do
+  require_file "$file"
+done
+[ -x .githooks/pre-commit ] || fail ".githooks/pre-commit must be executable"
+bash -n scripts/security-tools.env || fail "scripts/security-tools.env syntax error"
+bash -n scripts/security-scan.sh || fail "scripts/security-scan.sh syntax error"
+bash -n scripts/refresh-ci-service-images.sh || fail "scripts/refresh-ci-service-images.sh syntax error"
+bash -n .githooks/pre-commit || fail ".githooks/pre-commit syntax error"
+require_regex "scripts/security-tools.env" '^SEMGREP_IMAGE="semgrep/semgrep:[^@]+@sha256:[0-9a-f]{64}"$' "digest-pinned SEMGREP_IMAGE"
+require_regex "scripts/security-tools.env" '^TRIVY_IMAGE="aquasec/trivy:[^@]+@sha256:[0-9a-f]{64}"$' "digest-pinned TRIVY_IMAGE"
+require_line ".github/workflows/dependency-security.yml" "scripts/security-tools.env" "sources pinned govulncheck version"
+
+# Enforce zero package-wide wildcards in .gosec-baseline.
+GOSEC_ENTRIES="$(grep -vE '^[[:space:]]*(#|$)' .gosec-baseline || true)"
+[ -n "$GOSEC_ENTRIES" ] || fail ".gosec-baseline must not be empty"
+BAD_GOSEC="$(printf '%s\n' "$GOSEC_ENTRIES" | grep -vE '^[^:*?[:space:]]+\.go:G[0-9]+(,G[0-9]+)*$' || true)"
+if [ -n "$BAD_GOSEC" ]; then
+  fail ".gosec-baseline contains invalid or wildcard entries: $BAD_GOSEC"
+fi
+pass ".gosec-baseline: narrow file:rule entries verified (zero wildcards)"
+
+# CodeQL workflow and custom extension must stay removed (replaced by Semgrep OSS).
+[ ! -e .github/workflows/codeql.yml ] || fail ".github/workflows/codeql.yml must not exist (replaced by Semgrep OSS)"
+[ ! -e .github/codeql ] || fail ".github/codeql must not exist (replaced by .semgrep.yml)"
+pass "legacy CodeQL workflow and extensions are absent"
+
 # --- Action pinning, checkout hygiene & job timeouts -----------------------
-for file in "$CI" "$RELEASE" "$DOCKER" .github/workflows/codeql.yml .github/workflows/dependency-security.yml; do
+for file in "$CI" "$RELEASE" "$DOCKER" .github/workflows/dependency-security.yml; do
   require_file "$file"
   check_pinned_actions "$file"
   check_persist_credentials_false "$file"
   check_job_timeouts "$file"
 done
+
+# --- Trivy security-exception materializer ---------------------------------
+require_file "scripts/materialize-trivyignore.sh"
+bash -n scripts/materialize-trivyignore.sh || fail "scripts/materialize-trivyignore.sh syntax error"
+TRIVY_TMP="$(mktemp -d)"
+trap 'rm -rf "$TRIVY_TMP"' EXIT
+
+printf 'exceptions: []\n' > "$TRIVY_TMP/empty.yml"
+bash scripts/materialize-trivyignore.sh "$TRIVY_TMP/empty.yml" "$TRIVY_TMP/empty.out"
+[ ! -s "$TRIVY_TMP/empty.out" ] || fail "materialize-trivyignore.sh: expected empty output for empty exceptions"
+
+cat > "$TRIVY_TMP/valid.yml" <<'EOF'
+exceptions:
+  - id: CVE-2099-0001
+    reason: temporary test waiver
+    expires: 2099-12-31
+EOF
+bash scripts/materialize-trivyignore.sh "$TRIVY_TMP/valid.yml" "$TRIVY_TMP/valid.out"
+[ "$(cat "$TRIVY_TMP/valid.out")" = "CVE-2099-0001" ] || fail "materialize-trivyignore.sh: expected CVE-2099-0001"
+
+cat > "$TRIVY_TMP/expired.yml" <<'EOF'
+exceptions:
+  - id: CVE-2020-0001
+    reason: expired waiver
+    expires: 2020-01-01
+EOF
+if bash scripts/materialize-trivyignore.sh "$TRIVY_TMP/expired.yml" "$TRIVY_TMP/expired.out" 2>/dev/null; then
+  fail "materialize-trivyignore.sh: expected non-zero exit on expired exception"
+fi
+
+cat > "$TRIVY_TMP/missing.yml" <<'EOF'
+exceptions:
+  - id: CVE-2099-0002
+    reason: missing expiry date
+EOF
+if bash scripts/materialize-trivyignore.sh "$TRIVY_TMP/missing.yml" "$TRIVY_TMP/missing.out" 2>/dev/null; then
+  fail "materialize-trivyignore.sh: expected non-zero exit on missing expires field"
+fi
+
+cat > "$TRIVY_TMP/empty-id.yml" <<'EOF'
+exceptions:
+  - id: ""
+    reason: blank id
+    expires: 2099-12-31
+EOF
+if bash scripts/materialize-trivyignore.sh "$TRIVY_TMP/empty-id.yml" "$TRIVY_TMP/empty-id.out" 2>/dev/null; then
+  fail "materialize-trivyignore.sh: expected non-zero exit on empty id"
+fi
+pass "scripts/materialize-trivyignore.sh: empty, active, expired, missing-expires, and empty-id cases verified"
 
 echo "All release gate contract tests passed."

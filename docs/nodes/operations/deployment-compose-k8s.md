@@ -50,7 +50,7 @@ GoRoute ships digest-pinned distroless container builds (`deployments/Dockerfile
 - **Pre-Install / Pre-Upgrade Migration Job:** Runs `gateway migrate -config /etc/goroute/config.yaml` while keeping `storage.auto_migrate: false` on serving pods. Because the hook references `goroute.secretName`, fresh installs with `migration.enabled: true` require a pre-provisioned Secret (`secrets.existingSecret` + `secrets.create: false`).
 - **HA & Shared Files:** Ships `PodDisruptionBudget`, graceful `server.drain_delay`, and `filesStorage.enabled: true` (`ReadWriteMany` PVC) when multi-replica `/v1/files` or `/v1/batches` are enabled.
 - **Destination-Scoped `NetworkPolicy` (`networkPolicy.enabled: true`):** Allows DNS, PostgreSQL (`5432`), Redis (`6379`), and public HTTPS (`443`, excluding `169.254.169.254/32`, RFC 1918, loopback, and IPv6 ULA/link-local). Optional `egressPorts.oidc` and `egressPorts.otel` default to `0` (closed); open them explicitly with scoped `podSelector` / `namespaceSelector` / `ipBlock` rules for in-cluster IdPs or OTel Collectors.
-- **Raw Manifests (`deployments/k8s/gateway-deployment.yaml`):** Mirrors restricted pod security and requires `postgres-tls` and `redis-tls` secrets.
+- **Raw Manifests (`deployments/k8s/`):** Targets the `goroute` namespace with restricted pod security, Secret-backed `POSTGRES_PASSWORD`/`GATEWAY_REDIS_PASS`, and required `postgres-tls` and `redis-tls` secrets.
 
 ## Release Workflow & Fail-Closed Installer Safety
 

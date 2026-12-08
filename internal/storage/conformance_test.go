@@ -638,10 +638,18 @@ func runSpendOutboxConformance(t *testing.T, repo Repository, orgID, vkID string
 	t.Helper()
 	ctx := t.Context()
 
+	team := &domain.Team{
+		ID:    "conf-finops-team-1",
+		OrgID: orgID,
+		Name:  "Conformance FinOps Team",
+	}
+	mustNoErr(t, repo.CreateTeam(ctx, team), "CreateTeam for spend conformance")
+
 	ev := domain.SpendEvent{
 		ID:             "conf-spend-evt-1",
 		RequestID:      "req-conf-1",
 		OrgID:          orgID,
+		TeamID:         team.ID,
 		VirtualKeyID:   vkID,
 		Endpoint:       "/v1/chat/completions",
 		RequestedModel: "fast-chat",
@@ -687,6 +695,61 @@ func runSpendOutboxConformance(t *testing.T, repo Repository, orgID, vkID string
 	mustNoErr(t, err, "GetSpendSummary")
 	if summary.TotalCostMicros != 42_500 || summary.TotalRequests != 1 {
 		t.Fatalf("GetSpendSummary = %+v", summary)
+	}
+
+	teamSpendRepo, ok := repo.(TeamSpendRepository)
+	if !ok {
+		t.Fatalf("expected repository %T to implement TeamSpendRepository", repo)
+	}
+	teamSummaryBefore, err := teamSpendRepo.GetTeamSpendSummary(ctx, orgID, team.ID)
+	mustNoErr(t, err, "GetTeamSpendSummary before cache hit")
+
+	// Verify $0 cache hits with unknown pricing status never inflate UnpricedRequests / UnpricedByReason.
+	cacheEv := domain.SpendEvent{
+		ID:            "spend-conf-cache-hit",
+		RequestID:     "req-conf-cache-hit",
+		OrgID:         orgID,
+		TeamID:        team.ID,
+		VirtualKeyID:  vkID,
+		Endpoint:      "/v1/chat/completions",
+		Modality:      domain.ModalityChat,
+		ResolvedModel: "gpt-4o-mini",
+		Provider:      domain.ProviderOpenAI,
+		PricingStatus: domain.PricingStatusUnknown,
+		Usage: domain.TokenUsage{
+			PromptTokens:     10,
+			CompletionTokens: 5,
+			TotalTokens:      15,
+		},
+		CostMicros: 0,
+		CacheHit:   true,
+		StatusCode: 200,
+		CreatedAt:  time.Now().UTC().Truncate(time.Second),
+	}
+	mustNoErr(t, repo.RecordSpendBatch(ctx, []domain.SpendEvent{cacheEv}), "RecordSpendBatch cache hit")
+	summaryAfterCache, err := repo.GetSpendSummary(ctx, orgID)
+	mustNoErr(t, err, "GetSpendSummary after cache hit")
+	if summaryAfterCache.TotalRequests != 2 || summaryAfterCache.TotalCostMicros != 42_500 {
+		t.Fatalf("GetSpendSummary after cache hit = %+v", summaryAfterCache)
+	}
+	if summaryAfterCache.UnpricedRequests != summary.UnpricedRequests ||
+		summaryAfterCache.UnpricedTokens != summary.UnpricedTokens ||
+		summaryAfterCache.UnpricedByReason["unverified_pricing"] != 0 {
+		t.Fatalf("cache hit must not count as unpriced: before=(%d,%d,%v) after=(%d,%d,%v)",
+			summary.UnpricedRequests, summary.UnpricedTokens, summary.UnpricedByReason,
+			summaryAfterCache.UnpricedRequests, summaryAfterCache.UnpricedTokens, summaryAfterCache.UnpricedByReason)
+	}
+	teamSummaryAfter, err := teamSpendRepo.GetTeamSpendSummary(ctx, orgID, team.ID)
+	mustNoErr(t, err, "GetTeamSpendSummary after cache hit")
+	if teamSummaryAfter.TotalRequests != 2 || teamSummaryAfter.TotalCostMicros != 42_500 {
+		t.Fatalf("GetTeamSpendSummary after cache hit = %+v", teamSummaryAfter)
+	}
+	if teamSummaryAfter.UnpricedRequests != teamSummaryBefore.UnpricedRequests ||
+		teamSummaryAfter.UnpricedTokens != teamSummaryBefore.UnpricedTokens ||
+		teamSummaryAfter.UnpricedByReason["unverified_pricing"] != 0 {
+		t.Fatalf("team cache hit must not count as unpriced: before=(%d,%d,%v) after=(%d,%d,%v)",
+			teamSummaryBefore.UnpricedRequests, teamSummaryBefore.UnpricedTokens, teamSummaryBefore.UnpricedByReason,
+			teamSummaryAfter.UnpricedRequests, teamSummaryAfter.UnpricedTokens, teamSummaryAfter.UnpricedByReason)
 	}
 }
 

@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { chromium } from 'playwright';
 import AxeBuilder from '@axe-core/playwright';
+
+const WEB_PKG = JSON.parse(fs.readFileSync(new URL('../../web/package.json', import.meta.url), 'utf8'));
+const EXPECTED_UI_VERSION_LABEL = `GoRoute v${WEB_PKG.version}`;
 
 const BASE_URL = process.env.UI_E2E_BASE_URL;
 const ADMIN_KEY = process.env.UI_E2E_ADMIN_KEY;
@@ -60,6 +64,18 @@ async function assertNoSeriousA11y(page, label) {
     [],
     `serious/critical axe violations on ${label}`
   );
+  const formIssues = await page.evaluate(() => {
+    const controls = Array.from(document.querySelectorAll('input, select, textarea'));
+    const missingIdOrName = controls
+      .filter((el) => !el.getAttribute('id') || !el.getAttribute('name'))
+      .map((el) => el.outerHTML.slice(0, 120));
+    const pwOutsideForm = controls
+      .filter((el) => el.tagName === 'INPUT' && el.getAttribute('type') === 'password' && !el.closest('form'))
+      .map((el) => el.outerHTML.slice(0, 120));
+    return { missingIdOrName, pwOutsideForm };
+  });
+  assert.deepEqual(formIssues.missingIdOrName, [], `form controls missing id/name on ${label}`);
+  assert.deepEqual(formIssues.pwOutsideForm, [], `password inputs outside <form> on ${label}`);
 }
 
 function sseFrame(payload) {
@@ -198,7 +214,7 @@ async function run() {
     }
 
     await page.locator('button[title*="Click to sign out"]').waitFor({ state: 'visible' });
-    await page.locator('aside').getByText('GoRoute v0.4.0', { exact: true }).waitFor({ state: 'visible' });
+    await page.locator('aside').getByText(EXPECTED_UI_VERSION_LABEL, { exact: true }).waitFor({ state: 'visible' });
 
     // Check 3: Cookie persistence across reload & HttpOnly isolation
     const exposedCookies = await page.evaluate(() => document.cookie);
@@ -210,7 +226,7 @@ async function run() {
 
     await page.reload({ waitUntil: 'networkidle' });
     await page.locator('button[title*="Click to sign out"]').waitFor({ state: 'visible' });
-    await page.locator('aside').getByText('GoRoute v0.4.0', { exact: true }).waitFor({ state: 'visible' });
+    await page.locator('aside').getByText(EXPECTED_UI_VERSION_LABEL, { exact: true }).waitFor({ state: 'visible' });
     const loginHeadingCountAfterReload = await page.getByRole('heading', { name: 'Control Plane Sign In' }).count();
     assert.equal(loginHeadingCountAfterReload, 0, 'reload with HttpOnly cookie must keep session authenticated');
     await assertNoSeriousA11y(page, 'authenticated overview shell');
@@ -703,7 +719,7 @@ async function run() {
     allowExpected403 = true;
     await page.getByRole('button', { name: /Continue with Org Admin OIDC/i }).click();
     await page.locator('button[title*="Click to sign out"]').waitFor({ state: 'visible' });
-    await page.locator('aside').getByText('GoRoute v0.4.0', { exact: true }).waitFor({ state: 'visible' });
+    await page.locator('aside').getByText(EXPECTED_UI_VERSION_LABEL, { exact: true }).waitFor({ state: 'visible' });
 
     await page.locator('aside button', { hasText: 'Gateway Config' }).click();
     await page.getByRole('heading', { name: 'Gateway Configuration' }).waitFor({ state: 'visible' });
@@ -728,7 +744,7 @@ async function run() {
     await keyInput.fill(ADMIN_KEY);
     await page.getByRole('button', { name: /Unlock Break-Glass Session/i }).click();
     await page.locator('button[title*="Click to sign out"]').waitFor({ state: 'visible' });
-    await page.locator('aside').getByText('GoRoute v0.4.0', { exact: true }).waitFor({ state: 'visible' });
+    await page.locator('aside').getByText(EXPECTED_UI_VERSION_LABEL, { exact: true }).waitFor({ state: 'visible' });
     await page.locator('aside button', { hasText: 'Gateway Config' }).click();
     await page.getByRole('button', { name: 'Rotate KEK' }).waitFor({ state: 'visible' });
 

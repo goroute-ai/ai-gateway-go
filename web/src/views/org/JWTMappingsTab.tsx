@@ -78,12 +78,12 @@ export const JWTMappingsTab: React.FC = () => {
 
       <FormModal open={open} onClose={() => setOpen(false)} title="Create JWT Key Mapping" pending={createMut.isPending} submitLabel="Create" onSubmit={() => createMut.mutate()}>
         {!!createMut.error && <ErrorAlert error={createMut.error} title="Create mapping failed" />}
-        <input required value={f.issuer} onChange={(e) => setF({ ...f, issuer: e.target.value })} placeholder="OIDC Issuer URL (e.g. https://idp.example.com/realms/prod) *" className={MONO_INPUT_CLS} />
+        <input id="jwt-mapping-issuer" name="issuer" aria-label="OIDC Issuer URL" required value={f.issuer} onChange={(e) => setF({ ...f, issuer: e.target.value })} placeholder="OIDC Issuer URL (e.g. https://idp.example.com/realms/prod) *" className={MONO_INPUT_CLS} />
         <div className="grid grid-cols-2 gap-2">
-          <input required value={f.claim_name} onChange={(e) => setF({ ...f, claim_name: e.target.value })} placeholder="Claim Name (e.g. groups, sub) *" className={MONO_INPUT_CLS} />
-          <input required value={f.claim_value} onChange={(e) => setF({ ...f, claim_value: e.target.value })} placeholder="Claim Value *" className={MONO_INPUT_CLS} />
+          <input id="jwt-mapping-claim-name" name="claimName" aria-label="Claim Name" required value={f.claim_name} onChange={(e) => setF({ ...f, claim_name: e.target.value })} placeholder="Claim Name (e.g. groups, sub) *" className={MONO_INPUT_CLS} />
+          <input id="jwt-mapping-claim-value" name="claimValue" aria-label="Claim Value" required value={f.claim_value} onChange={(e) => setF({ ...f, claim_value: e.target.value })} placeholder="Claim Value *" className={MONO_INPUT_CLS} />
         </div>
-        <select required value={f.virtual_key_id} onChange={(e) => setF({ ...f, virtual_key_id: e.target.value })} className={INPUT_CLS}>
+        <select id="jwt-mapping-virtual-key" name="virtualKeyId" aria-label="Target Virtual Key" required value={f.virtual_key_id} onChange={(e) => setF({ ...f, virtual_key_id: e.target.value })} className={INPUT_CLS}>
           <option value="">Target Virtual Key *</option>
           {keys.map((k) => <option key={k.id} value={k.id}>{k.name} ({k.key_prefix})</option>)}
         </select>

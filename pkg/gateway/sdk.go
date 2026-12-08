@@ -16,7 +16,6 @@ import (
 	"mime/multipart"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -62,7 +61,6 @@ type ModelEntry struct {
 	ITPM                   int
 	OTPM                   int
 	MaxParallelRequests    int
-	SimulateStatus         int // Optional fault-injection HTTP status (e.g. 503) for local failover/circuit-breaker testing
 }
 
 // Client provides a unified developer SDK for interacting with the Enterprise AI Gateway
@@ -78,10 +76,9 @@ type Client struct {
 	masterKey        string
 	httpClient       *http.Client
 	embeddedGW       *server.GatewayServer
-	embeddedTS       *httptest.Server
+	embeddedHTTP     *http.Server
 	repo             storage.Repository
 	redisFabric      *storage.RedisFabric
-	mockServers      []*httptest.Server
 	closeFns         []func()
 	borrowed         bool
 	maxResponseBytes int64
@@ -116,7 +113,6 @@ type clientConfig struct {
 	modelList             []ModelEntry
 	httpClient            *http.Client
 	maxResponseBytes      int64
-	demoMocksFallback     bool
 	allowPrivateNetworks  bool
 	customLogger          *slog.Logger
 	silentLogs            bool
@@ -253,15 +249,7 @@ func WithMaxResponseBytes(limit int64) Option {
 	}
 }
 
-// WithDemoMocksIfEnvMissing enables built-in local mock providers for any `ModelEntry` whose
-// environment variable API key is not set, allowing demos and local quickstarts to run with zero setup.
-func WithDemoMocksIfEnvMissing() Option {
-	return func(c *clientConfig) {
-		c.demoMocksFallback = true
-	}
-}
-
-// WithAllowPrivateNetworks permits connections to local or private network addresses (e.g. for mock testing).
+// WithAllowPrivateNetworks permits connections to local or private network addresses (e.g. for local upstreams or testing).
 func WithAllowPrivateNetworks() Option {
 	return func(c *clientConfig) {
 		c.allowPrivateNetworks = true
@@ -310,13 +298,12 @@ func New(opts ...Option) (*Client, error) {
 		return nil, err
 	}
 
-	mockServers, cleanupMocks := setupEmbeddedModelMocksAndList(cfg, cc)
+	setupEmbeddedModelList(cfg, cc)
 	var closeFns []func()
 	cleanupOnErr := func() {
 		for _, fn := range closeFns {
 			fn()
 		}
-		cleanupMocks()
 	}
 
 	explicitRedisFromFile := applyRawConfigStorageOverrides(cfg, cc.configPath)
@@ -349,13 +336,18 @@ func New(opts ...Option) (*Client, error) {
 		return nil, err
 	}
 
-	ts := httptest.NewServer(gw.Handler())
+	baseURL, httpSrv, err := startEmbeddedLoopbackServer(gw.Handler())
+	if err != nil {
+		_ = gw.Shutdown(context.Background())
+		cleanupOnErr()
+		return nil, err
+	}
 	apiKey := cfg.Auth.DefaultVirtualKey
 	if apiKey == "" {
 		apiKey = cfg.Auth.MasterAdminKey
 	}
 	rc := client.New(
-		ts.URL,
+		baseURL,
 		apiKey,
 		client.WithHTTPClient(cc.httpClient),
 		client.WithMasterKey(cfg.Auth.MasterAdminKey),
@@ -368,10 +360,9 @@ func New(opts ...Option) (*Client, error) {
 		masterKey:        rc.AdminKey(),
 		httpClient:       rc.HTTPClient(),
 		embeddedGW:       gw,
-		embeddedTS:       ts,
+		embeddedHTTP:     httpSrv,
 		repo:             repo,
 		redisFabric:      redisFabric,
-		mockServers:      mockServers,
 		closeFns:         closeFns,
 		maxResponseBytes: rc.MaxResponseBytes(),
 	}, nil
@@ -503,184 +494,40 @@ func applyEmbeddedAuthKeys(cfg *config.Config, cc *clientConfig) error {
 	return nil
 }
 
-type demoMockURLs struct {
-	groq       string
-	claude     string
-	openAI     string
-	openRouter string
-	ollama     string
-	gemini     string
-}
-
-func (u demoMockURLs) urlForProvider(prov domain.ProviderType) string {
-	switch prov {
-	case domain.ProviderGroq:
-		return u.groq
-	case domain.ProviderAnthropic:
-		return u.claude
-	case domain.ProviderOpenRouter:
-		return u.openRouter
-	case domain.ProviderOllama:
-		return u.ollama
-	case domain.ProviderGemini:
-		return u.gemini
-	default:
-		return u.openAI
+func startEmbeddedLoopbackServer(handler http.Handler) (string, *http.Server, error) {
+	var lc net.ListenConfig
+	ln, err := lc.Listen(context.Background(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		return "", nil, fmt.Errorf("sdk: listen embedded loopback server: %w", err)
 	}
+	srv := &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	go func() {
+		_ = srv.Serve(ln)
+	}()
+	return "http://" + ln.Addr().String(), srv, nil
 }
 
-func setupEmbeddedModelMocksAndList(cfg *config.Config, cc *clientConfig) ([]*httptest.Server, func()) {
+func setupEmbeddedModelList(cfg *config.Config, cc *clientConfig) {
 	allowLoopbackOrigin := func(rawURL string) {
 		if origin, ok := extractLoopbackOrigin(rawURL); ok && !slices.Contains(cfg.Security.Network.OutboundSSRF.AllowedLoopbackTargets, origin) {
 			cfg.Security.Network.OutboundSSRF.AllowedLoopbackTargets = append(cfg.Security.Network.OutboundSSRF.AllowedLoopbackTargets, origin)
 		}
 	}
 
-	var mockServers []*httptest.Server
-	var demoURLs demoMockURLs
-	if cc.demoMocksFallback {
-		demoURLs, mockServers = startDemoMockServers(allowLoopbackOrigin)
-	}
-
 	for _, e := range cc.modelList {
-		apiKey, apiBase, faultSrv := resolveSDKModelEndpoint(e, cc.demoMocksFallback, demoURLs, allowLoopbackOrigin)
-		if faultSrv != nil {
-			mockServers = append(mockServers, faultSrv)
+		apiKey := config.ResolveEnvValue(e.APIKey)
+		apiBase := config.ResolveEnvValue(e.APIBase)
+		prov, _, _ := config.ParseProviderModel(e.Model)
+		if apiBase != "" {
+			allowLoopbackOrigin(apiBase)
+		} else if prov == domain.ProviderOllama {
+			allowLoopbackOrigin("http://127.0.0.1:11434")
 		}
 		cfg.ModelList = append(cfg.ModelList, buildSDKModelListEntry(e, apiKey, apiBase))
 	}
-
-	return mockServers, func() {
-		for _, ms := range mockServers {
-			ms.Close()
-		}
-	}
-}
-
-func startDemoMockServers(allowLoopbackOrigin func(string)) (demoMockURLs, []*httptest.Server) {
-	mockClaude := newDemoAnthropicServer()
-	mockGemini := newDemoGeminiServer()
-	mockOpenAI := newDemoOpenAICompatServer("openai", "gpt-4.1-mini", "OpenAI GPT-4.1-mini handled this request through the unified canonical gateway contract.")
-	mockGroq := newDemoOpenAICompatServer("groq", "llama-3.1-8b-instant", "Groq Llama 3.1 handled this request through the unified canonical gateway contract.")
-	mockOpenRouter := newDemoOpenAICompatServer("openrouter", "openai/gpt-4o-mini", "OpenRouter handled this request through the unified canonical gateway contract.")
-	mockOllama := newDemoOpenAICompatServer("ollama", "qwen2.5:0.5b", "Ollama handled this request through the unified canonical gateway contract.")
-
-	servers := []*httptest.Server{mockGroq, mockClaude, mockOpenAI, mockOpenRouter, mockOllama, mockGemini}
-	for _, ms := range servers {
-		allowLoopbackOrigin(ms.URL)
-	}
-	return demoMockURLs{
-		groq:       mockGroq.URL,
-		claude:     mockClaude.URL,
-		openAI:     mockOpenAI.URL,
-		openRouter: mockOpenRouter.URL,
-		ollama:     mockOllama.URL,
-		gemini:     mockGemini.URL,
-	}, servers
-}
-
-func newDemoOpenAICompatServer(provLabel, modelID, reply string) *httptest.Server {
-	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "/embeddings") {
-			serveOpenAIDemoEmbeddings(w, r, modelID)
-			return
-		}
-		var reqBody struct {
-			Stream bool `json:"stream"`
-		}
-		_ = json.NewDecoder(r.Body).Decode(&reqBody)
-		if reqBody.Stream {
-			w.Header().Set("Content-Type", "text/event-stream")
-			_, _ = fmt.Fprintf(w, "data: {\"id\":\"chatcmpl_%s\",\"object\":\"chat.completion.chunk\",\"model\":%q,\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"GoRoute AI Gateway \"}}]}\n\n", provLabel, modelID)
-			_, _ = fmt.Fprintf(w, "data: {\"id\":\"chatcmpl_%s\",\"object\":\"chat.completion.chunk\",\"model\":%q,\"choices\":[{\"index\":0,\"delta\":{\"content\":\"streams SSE tokens.\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":14,\"completion_tokens\":16,\"total_tokens\":30}}\n\n", provLabel, modelID)
-			_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprintf(w, `{"id":"chatcmpl_%s","object":"chat.completion","created":1730000000,"model":%q,"choices":[{"index":0,"message":{"role":"assistant","content":%q},"finish_reason":"stop"}],"usage":{"prompt_tokens":15,"completion_tokens":19,"total_tokens":34}}`, provLabel, modelID, reply)
-	}))
-}
-
-func newDemoAnthropicServer() *httptest.Server {
-	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var reqBody struct {
-			Stream bool `json:"stream"`
-		}
-		_ = json.NewDecoder(r.Body).Decode(&reqBody)
-		if reqBody.Stream {
-			w.Header().Set("Content-Type", "text/event-stream")
-			_, _ = fmt.Fprint(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_demo\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-4-20250514\",\"content\":[],\"usage\":{\"input_tokens\":28,\"output_tokens\":0}}}\n\n")
-			_, _ = fmt.Fprint(w, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n")
-			_, _ = fmt.Fprint(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"GoRoute AI Gateway \"}}\n\n")
-			_, _ = fmt.Fprint(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"streams Anthropic SSE tokens.\"}}\n\n")
-			_, _ = fmt.Fprint(w, "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n")
-			_, _ = fmt.Fprint(w, "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":16}}\n\n")
-			_, _ = fmt.Fprint(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprint(w, `{"id":"msg_demo","type":"message","role":"assistant","model":"claude-sonnet-4-20250514","content":[{"type":"text","text":"Raft guarantees election safety via monotonic term numbers and majority quorum intersection."}],"stop_reason":"end_turn","usage":{"input_tokens":28,"output_tokens":36}}`)
-	}))
-}
-
-func newDemoGeminiServer() *httptest.Server {
-	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, ":embedContent") {
-			serveGeminiDemoEmbedContent(w, r)
-			return
-		}
-		if strings.HasSuffix(r.URL.Path, ":batchEmbedContents") {
-			serveGeminiDemoBatchEmbedContents(w, r)
-			return
-		}
-		if strings.HasSuffix(r.URL.Path, ":streamGenerateContent") {
-			w.Header().Set("Content-Type", "text/event-stream")
-			_, _ = fmt.Fprint(w, "data: {\"responseId\":\"resp_gem_demo\",\"modelVersion\":\"gemini-2.5-flash\",\"candidates\":[{\"index\":0,\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"GoRoute AI Gateway streams Gemini SSE tokens.\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":14,\"candidatesTokenCount\":16,\"totalTokenCount\":30}}\n\n")
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprint(w, `{"responseId":"resp_gem_demo","modelVersion":"gemini-2.5-flash","candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"Google Gemini 2.5 Flash handled this request through the unified canonical gateway contract."}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":15,"candidatesTokenCount":19,"totalTokenCount":34}}`)
-	}))
-}
-
-func resolveSDKModelEndpoint(
-	e ModelEntry,
-	demoMocksFallback bool,
-	demoURLs demoMockURLs,
-	allowLoopbackOrigin func(string),
-) (apiKey, apiBase string, faultSrv *httptest.Server) {
-	apiKey = config.ResolveEnvValue(e.APIKey)
-	apiBase = config.ResolveEnvValue(e.APIBase)
-	prov, _, _ := config.ParseProviderModel(e.Model)
-
-	if e.SimulateStatus >= 400 {
-		status := e.SimulateStatus
-		faultSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(status)
-			_, _ = fmt.Fprintf(w, `{"error":{"message":"simulated upstream status %d","type":"upstream_error"}}`, status)
-		}))
-		apiBase = faultSrv.URL
-		allowLoopbackOrigin(apiBase)
-		if apiKey == "" {
-			apiKey = "simulated-fault-key"
-		}
-		return apiKey, apiBase, faultSrv
-	}
-	if apiKey == "" && demoMocksFallback {
-		apiKey = "demo-mock-key" //nolint:gosec // synthetic demo-only credential for local mock upstream servers
-		if apiBase == "" {
-			return apiKey, demoURLs.urlForProvider(prov), nil
-		}
-		allowLoopbackOrigin(apiBase)
-		return apiKey, apiBase, nil
-	}
-	if apiBase != "" {
-		allowLoopbackOrigin(apiBase)
-	} else if prov == domain.ProviderOllama {
-		allowLoopbackOrigin("http://127.0.0.1:11434")
-	}
-	return apiKey, apiBase, nil
 }
 
 func buildSDKModelListEntry(e ModelEntry, apiKey, apiBase string) config.ModelListEntry {
@@ -971,10 +818,9 @@ func (c *Client) WithKey(virtualKey string) *Client {
 		masterKey:        "",
 		httpClient:       rc.HTTPClient(),
 		embeddedGW:       c.embeddedGW,
-		embeddedTS:       c.embeddedTS,
+		embeddedHTTP:     c.embeddedHTTP,
 		repo:             c.repo,
 		redisFabric:      c.redisFabric,
-		mockServers:      c.mockServers,
 		closeFns:         c.closeFns,
 		borrowed:         true,
 		maxResponseBytes: rc.MaxResponseBytes(),
@@ -992,10 +838,9 @@ func (c *Client) WithAdminKey(adminKey string) *Client {
 		masterKey:        rc.AdminKey(),
 		httpClient:       rc.HTTPClient(),
 		embeddedGW:       c.embeddedGW,
-		embeddedTS:       c.embeddedTS,
+		embeddedHTTP:     c.embeddedHTTP,
 		repo:             c.repo,
 		redisFabric:      c.redisFabric,
-		mockServers:      c.mockServers,
 		closeFns:         c.closeFns,
 		borrowed:         true,
 		maxResponseBytes: rc.MaxResponseBytes(),
@@ -1030,18 +875,15 @@ func (c *Client) CloseContext(ctx context.Context) error {
 		defer cancel()
 	}
 	var shutdownErr error
-	if c.embeddedTS != nil {
-		c.embeddedTS.CloseClientConnections()
-		c.embeddedTS.Close()
+	if c.embeddedHTTP != nil {
+		_ = c.embeddedHTTP.Shutdown(ctx)
+		_ = c.embeddedHTTP.Close()
 	}
 	if c.embeddedGW != nil {
 		shutdownErr = c.embeddedGW.Shutdown(ctx)
 	}
 	for _, fn := range c.closeFns {
 		fn()
-	}
-	for _, ms := range c.mockServers {
-		ms.Close()
 	}
 	if shutdownErr != nil {
 		return shutdownErr

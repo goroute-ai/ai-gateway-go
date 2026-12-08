@@ -97,7 +97,19 @@ func requireAllLiveProviders(t *testing.T) {
 }
 
 func newDirectHTTPClient() *http.Client {
-	return &http.Client{Timeout: 25 * time.Second}
+	return &http.Client{Timeout: 45 * time.Second}
+}
+
+func doLiveProviderReq(t *testing.T, client *http.Client, method, rawURL string, body any, headers map[string]string) (*http.Response, []byte) {
+	t.Helper()
+	r, b := doReq(t, client, method, rawURL, body, headers)
+	if r.StatusCode == http.StatusBadGateway || r.StatusCode == http.StatusServiceUnavailable || r.StatusCode == http.StatusGatewayTimeout {
+		t.Logf("[live-retry] transient upstream HTTP %d on %s %s; retrying once after 1s backoff (body=%s)",
+			r.StatusCode, method, rawURL, truncateForLog(string(b), 200))
+		time.Sleep(1 * time.Second)
+		r, b = doReq(t, client, method, rawURL, body, headers)
+	}
+	return r, b
 }
 
 func directJSON(client *http.Client, method, url string, headers map[string]string, body any) (int, []byte, error) {
@@ -109,7 +121,7 @@ func directJSON(client *http.Client, method, url string, headers map[string]stri
 		}
 		rdr = bytes.NewReader(raw)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, method, url, rdr)
 	if err != nil {
@@ -335,7 +347,7 @@ func createVerificationDeployment(t *testing.T, client *http.Client, orgID, alia
 	mustAdminJSON(t, client, http.MethodPost, prodPod1Base+"/admin/v1/deployments", map[string]any{
 		"model_group_id": mg.ID, "global_model_id": globalID, "credential_id": cred.ID,
 		"deployment_name": "verify-dep-" + alias + "-" + fmt.Sprintf("%d", time.Now().UnixNano()),
-		"tags":            []string{"verify:" + alias}, "weight": 100, "priority": 1, "timeout_ms": 15000,
+		"tags":            []string{"verify:" + alias}, "weight": 100, "priority": 1, "timeout_ms": 30000,
 	}, &dep, http.StatusCreated)
 	return mg.ID, dep.ID
 }
@@ -458,7 +470,7 @@ func TestVerification_LiveProviderContract(t *testing.T) {
 
 			// 1. Non-streaming chat.
 			tChat := time.Now()
-			r, b := doReq(t, client, http.MethodPost, prodLBBase+"/v1/chat/completions", map[string]any{
+			r, b := doLiveProviderReq(t, client, http.MethodPost, prodLBBase+"/v1/chat/completions", map[string]any{
 				"model": alias, "max_tokens": 16,
 				"messages": []map[string]any{{"role": "user", "content": "Reply with exactly OK"}},
 			}, map[string]string{"Authorization": "Bearer " + rawKey})
@@ -483,7 +495,7 @@ func TestVerification_LiveProviderContract(t *testing.T) {
 
 			// 2. Streaming chat.
 			tStream := time.Now()
-			sr, sb := doReq(t, client, http.MethodPost, prodLBBase+"/v1/chat/completions", map[string]any{
+			sr, sb := doLiveProviderReq(t, client, http.MethodPost, prodLBBase+"/v1/chat/completions", map[string]any{
 				"model": alias, "max_tokens": 16, "stream": true,
 				"messages": []map[string]any{{"role": "user", "content": "Reply with exactly OK"}},
 			}, map[string]string{"Authorization": "Bearer " + rawKey})
@@ -502,7 +514,7 @@ func TestVerification_LiveProviderContract(t *testing.T) {
 			// 3. Tool calling (soft failure is logged when a model declines to invoke the tool).
 			if p.SupportsTools {
 				tTool := time.Now()
-				tr, tb := doReq(t, client, http.MethodPost, prodLBBase+"/v1/chat/completions", map[string]any{
+				tr, tb := doLiveProviderReq(t, client, http.MethodPost, prodLBBase+"/v1/chat/completions", map[string]any{
 					"model": alias, "max_tokens": 64,
 					"messages": []map[string]any{{"role": "user", "content": "What is the weather in Paris? Use the get_weather tool."}},
 					"tools": []map[string]any{{
@@ -605,7 +617,7 @@ func TestVerification_LiveProviderModalityMatrix(t *testing.T) {
 					maxTok = 256
 				}
 				t0 := time.Now()
-				r, b := doReq(t, client, http.MethodPost, prodLBBase+"/v1/chat/completions", map[string]any{
+				r, b := doLiveProviderReq(t, client, http.MethodPost, prodLBBase+"/v1/chat/completions", map[string]any{
 					"model":           alias,
 					"max_tokens":      maxTok,
 					"response_format": respFmt,
@@ -663,7 +675,7 @@ func TestVerification_LiveProviderModalityMatrix(t *testing.T) {
 				apiKey := ensureProviderPreflightReadyByName(t, "gemini")
 				orgID, alias, rawKey := setupLiveMatrixProvider(t, client, "rsn-gemini", "gemini", "gemini/gemini-2.5-flash", "gemini-2.5-flash", 300000, 2500000, apiKey)
 				t0 := time.Now()
-				r, b := doReq(t, client, http.MethodPost, prodLBBase+"/v1/chat/completions", map[string]any{
+				r, b := doLiveProviderReq(t, client, http.MethodPost, prodLBBase+"/v1/chat/completions", map[string]any{
 					"model":            alias,
 					"max_tokens":       128,
 					"reasoning_effort": "low",
@@ -685,7 +697,7 @@ func TestVerification_LiveProviderModalityMatrix(t *testing.T) {
 				apiKey := ensureProviderPreflightReadyByName(t, "groq")
 				orgID, alias, rawKey := setupLiveMatrixProvider(t, client, "rsn-groq", "groq", "groq/"+groqModel, groqModel, 100000, 300000, apiKey)
 				t0 := time.Now()
-				r, b := doReq(t, client, http.MethodPost, prodLBBase+"/v1/chat/completions", map[string]any{
+				r, b := doLiveProviderReq(t, client, http.MethodPost, prodLBBase+"/v1/chat/completions", map[string]any{
 					"model":            alias,
 					"max_tokens":       128,
 					"reasoning_effort": "low",
@@ -707,7 +719,7 @@ func TestVerification_LiveProviderModalityMatrix(t *testing.T) {
 				apiKey := ensureProviderPreflightReadyByName(t, "openai")
 				orgID, alias, rawKey := setupLiveMatrixProvider(t, client, "rsn-oai", "openai", "openai/gpt-5-nano", "gpt-5-nano", 50000, 400000, apiKey)
 				t0 := time.Now()
-				r, b := doReq(t, client, http.MethodPost, prodLBBase+"/v1/chat/completions", map[string]any{
+				r, b := doLiveProviderReq(t, client, http.MethodPost, prodLBBase+"/v1/chat/completions", map[string]any{
 					"model":            alias,
 					"max_tokens":       256,
 					"temperature":      0.7, // Conflicting param; reasoning adapter must suppress or drop cleanly.
@@ -731,7 +743,7 @@ func TestVerification_LiveProviderModalityMatrix(t *testing.T) {
 				apiKey := ensureProviderPreflightReadyByName(t, "anthropic")
 				orgID, alias, rawKey := setupLiveMatrixProvider(t, client, "rsn-ant", "anthropic", "anthropic/claude-haiku-4-5-20251001", "claude-haiku-4-5-20251001", 800000, 4000000, apiKey)
 				t0 := time.Now()
-				r, b := doReq(t, client, http.MethodPost, prodLBBase+"/v1/messages", map[string]any{
+				r, b := doLiveProviderReq(t, client, http.MethodPost, prodLBBase+"/v1/messages", map[string]any{
 					"model":      alias,
 					"max_tokens": 1200,
 					"thinking":   map[string]any{"type": "enabled", "budget_tokens": 1024},
@@ -740,8 +752,12 @@ func TestVerification_LiveProviderModalityMatrix(t *testing.T) {
 				if r.StatusCode != http.StatusOK {
 					t.Fatalf("[anthropic] thinking /v1/messages failed: status=%d body=%s", r.StatusCode, truncateForLog(string(b), 400))
 				}
+				hasThinking := strings.Contains(string(b), `"type":"thinking"`) || strings.Contains(string(b), `"type": "thinking"`)
 				t.Logf("[anthropic] thinking OK (latency=%s, has_thinking=%v, cost=%s)",
-					time.Since(t0).Round(time.Millisecond), strings.Contains(string(b), `"thinking"`), r.Header.Get("X-Gateway-Cost-Micros"))
+					time.Since(t0).Round(time.Millisecond), hasThinking, r.Header.Get("X-Gateway-Cost-Micros"))
+				if !hasThinking {
+					t.Errorf("[anthropic] expected thinking content block in /v1/messages response, got: %s", truncateForLog(string(b), 400))
+				}
 				if got := waitForSpendSum(t, orgID, 1, 10*time.Second); got < 1 {
 					t.Errorf("[anthropic] expected spend_logs > 0")
 				}
@@ -768,7 +784,7 @@ func TestVerification_LiveProviderModalityMatrix(t *testing.T) {
 				apiKey := ensureProviderPreflightReadyByName(t, tc.provider)
 				orgID, alias, rawKey := setupLiveMatrixProvider(t, client, "vis-"+tc.name, tc.provider, tc.globalID, tc.model, tc.inMicros, tc.outMicros, apiKey)
 				t0 := time.Now()
-				r, b := doReq(t, client, http.MethodPost, prodLBBase+"/v1/chat/completions", map[string]any{
+				r, b := doLiveProviderReq(t, client, http.MethodPost, prodLBBase+"/v1/chat/completions", map[string]any{
 					"model":      alias,
 					"max_tokens": 32,
 					"messages": []map[string]any{{
@@ -824,7 +840,7 @@ func TestVerification_LiveProviderModalityMatrix(t *testing.T) {
 					{"batch", []string{"first embedding text", "second embedding text"}, 2},
 				} {
 					t0 := time.Now()
-					r, b := doReq(t, client, http.MethodPost, prodLBBase+"/v1/embeddings", map[string]any{
+					r, b := doLiveProviderReq(t, client, http.MethodPost, prodLBBase+"/v1/embeddings", map[string]any{
 						"model": alias,
 						"input": tcIn.input,
 					}, map[string]string{"Authorization": "Bearer " + rawKey})
@@ -873,7 +889,7 @@ func TestVerification_LiveProviderModalityMatrix(t *testing.T) {
 				orgID, alias, rawKey := setupLiveMatrixProvider(t, client, "nat-oai", "openai", "openai/gpt-4o-mini", "gpt-4o-mini", 150000, 600000, apiKey)
 				for _, path := range []string{"/v1/responses", "/openai/v1/responses"} {
 					t0 := time.Now()
-					r, b := doReq(t, client, http.MethodPost, prodLBBase+path, map[string]any{
+					r, b := doLiveProviderReq(t, client, http.MethodPost, prodLBBase+path, map[string]any{
 						"model":             alias,
 						"input":             "Reply with exactly OK",
 						"max_output_tokens": 16,
@@ -888,7 +904,7 @@ func TestVerification_LiveProviderModalityMatrix(t *testing.T) {
 				}
 				// Streaming /v1/responses.
 				tStream := time.Now()
-				sr, sb := doReq(t, client, http.MethodPost, prodLBBase+"/v1/responses", map[string]any{
+				sr, sb := doLiveProviderReq(t, client, http.MethodPost, prodLBBase+"/v1/responses", map[string]any{
 					"model":             alias,
 					"input":             "Reply with exactly OK",
 					"max_output_tokens": 16,
@@ -911,7 +927,7 @@ func TestVerification_LiveProviderModalityMatrix(t *testing.T) {
 			hdrs := map[string]string{"Authorization": "Bearer " + rawKey, "anthropic-version": "2023-06-01"}
 			for _, path := range []string{"/v1/messages", "/anthropic/v1/messages"} {
 				t0 := time.Now()
-				r, b := doReq(t, client, http.MethodPost, prodLBBase+path, map[string]any{
+				r, b := doLiveProviderReq(t, client, http.MethodPost, prodLBBase+path, map[string]any{
 					"model":      alias,
 					"max_tokens": 16,
 					"messages":   []map[string]any{{"role": "user", "content": "Reply with exactly OK"}},
@@ -925,7 +941,7 @@ func TestVerification_LiveProviderModalityMatrix(t *testing.T) {
 				t.Logf("[anthropic %s] OK (latency=%s, cost=%s)", path, time.Since(t0).Round(time.Millisecond), r.Header.Get("X-Gateway-Cost-Micros"))
 			}
 			for _, path := range []string{"/v1/messages/count_tokens", "/anthropic/v1/messages/count_tokens"} {
-				r, b := doReq(t, client, http.MethodPost, prodLBBase+path, map[string]any{
+				r, b := doLiveProviderReq(t, client, http.MethodPost, prodLBBase+path, map[string]any{
 					"model":    alias,
 					"messages": []map[string]any{{"role": "user", "content": "Count the tokens in this sentence."}},
 				}, hdrs)
@@ -952,7 +968,7 @@ func TestVerification_LiveProviderModalityMatrix(t *testing.T) {
 				apiKey := ensureProviderPreflightReadyByName(t, "gemini")
 				orgID, alias, rawKey := setupLiveMatrixProvider(t, client, "nat-gem", "gemini", "gemini/gemini-2.5-flash", "gemini-2.5-flash", 300000, 2500000, apiKey)
 				t0 := time.Now()
-				r, b := doReq(t, client, http.MethodPost, prodLBBase+"/v1/responses", map[string]any{
+				r, b := doLiveProviderReq(t, client, http.MethodPost, prodLBBase+"/v1/responses", map[string]any{
 					"model":             alias,
 					"input":             "Reply with exactly OK",
 					"max_output_tokens": 16,

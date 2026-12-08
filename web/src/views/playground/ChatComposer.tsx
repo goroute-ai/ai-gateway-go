@@ -27,10 +27,24 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   return (
     <div className="p-3 bg-surface-elevated/40 border-t border-border-subtle space-y-2">
       <div className="flex items-center justify-between gap-2 text-xs font-mono">
-        <div className="flex items-center gap-2 flex-1">
+        <form onSubmit={(e) => e.preventDefault()} className="flex items-center gap-2 flex-1">
+          <input
+            id="playground-virtual-key-username"
+            name="username"
+            type="text"
+            autoComplete="username"
+            value="virtual-key"
+            readOnly
+            tabIndex={-1}
+            aria-hidden="true"
+            className="sr-only"
+          />
           <Key className="w-3.5 h-3.5 text-brand-muted shrink-0" />
           <input
+            id="playground-virtual-key"
+            name="virtualKey"
             type={showKeyInput ? 'text' : 'password'}
+            autoComplete="new-password"
             aria-label="Virtual key"
             value={virtualKey}
             onChange={(e) => onVirtualKeyChange(e.target.value)}
@@ -44,7 +58,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
           >
             {showKeyInput ? 'Hide' : 'Show'}
           </button>
-        </div>
+        </form>
 
         {lastIssuedKey && virtualKey !== lastIssuedKey && (
           <button
@@ -59,6 +73,8 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
 
       <div className="flex gap-2">
         <textarea
+          id="playground-chat-message"
+          name="chatMessage"
           rows={2}
           aria-label="Chat message"
           value={userInput}

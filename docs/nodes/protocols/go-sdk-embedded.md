@@ -14,7 +14,6 @@ code_paths:
   - pkg/gateway/guardrails.go
   - pkg/gateway/admin.go
   - pkg/gateway/a2a.go
-  - pkg/gateway/mock_embeddings.go
 tests:
   - pkg/gateway/public_api_surface_test.go
   - pkg/gateway/sdk_test.go
@@ -72,7 +71,7 @@ defer gw.Close()
 ```
 
 - **Storage Backends:** Defaults to in-memory storage with ephemeral `MasterAdminKey` generation; configure `WithPostgres` (with pool options and embedded SQL migrations), `WithRedis`, and `WithLocalQuotaFallback` for production durability.
-- **Data-Plane Calls:** `Chat`, `StreamChat` (SSE streaming with pre-stream telemetry and mid-stream error propagation), `WithReasoningEffort`, `WithThinkingBudget`, `WithExtraParams`, `WithDemoMocksIfEnvMissing` (deterministic local testing via `mock_embeddings.go`), plus MCP and A2A dispatch (`a2a.go`).
+- **Data-Plane Calls:** `Chat`, `StreamChat` (SSE streaming with pre-stream telemetry and mid-stream error propagation), `CreateEmbedding`, `WithReasoningEffort`, `WithThinkingBudget`, `WithExtraParams`, plus MCP and A2A dispatch (`a2a.go`). Production `pkg/gateway` has zero `testing`/`net/http/httptest` imports (enforced by `TestProductionFilesDoNotImportTestingPackages`).
 
 ## Pluggable Enterprise Hooks & Control-Plane CRUD
 

@@ -11,8 +11,9 @@ failover drills, Prometheus alert rule and SLO burn-rate verification, Kubernete
 
 - Docker Engine with Compose v2 (`docker compose`).
 - Go `1.26+` and `jq` for report extraction.
-- Optional tools for specialized phases: `gitleaks`, `govulncheck`, `trivy` (or
-  `VERIFY_TRIVY_DOCKER=1`), `helm`, `kubectl`, `kind`, and `kubeconform`.
+- Optional tools for specialized phases: `gitleaks`, `semgrep` (or Docker via
+  `scripts/security-tools.env`), `govulncheck`, `trivy` (or `VERIFY_TRIVY_DOCKER=1`),
+  `helm`, `kubectl`, `kind`, and `kubeconform`.
 - Live provider credentials belong only in `tests/verification/.env.local` (mode
   `600`). It is ignored by `.gitignore` (`.env.*`); `run_verification.sh` refuses
   to load it if it is not gitignored.
@@ -60,7 +61,7 @@ make test-verify-full        # baseline + preflight + functional + load + chaos
 
 | Phase | Coverage | Key Artifacts |
 | --- | --- | --- |
-| `baseline` | Tier 0 verification script, catalogue integrity, `gitleaks`, `govulncheck`, distroless image build, Trivy scan (`VERIFY_TRIVY_DOCKER=1` for Docker fallback), and `helm lint` | `run.log`, `tier0.log`, `trivy.log`, `helm-lint.log` |
+| `baseline` | Tier 0 verification script, catalogue integrity, `gitleaks`, `semgrep` (native or Docker), `govulncheck`, distroless image build, Trivy scan (`VERIFY_TRIVY_DOCKER=1` for Docker fallback), and `helm lint` | `run.log`, `tier0.log`, `semgrep.log`, `trivy.log`, `helm-lint.log` |
 | `preflight` | Direct upstream credential checks across configured providers (fails fast unless `VERIFY_CONTINUE_ON_PREFLIGHT_FAIL=1`) | `live-preflight.log` |
 | `functional` | Starts the 2-replica TLS production Docker stack and runs live provider contracts, the extended modality matrix, streaming fault handling, FinOps reconciliation, cache isolation/invalidation, SQL orphan audit, and container log secret scan | `functional.log`, `sql-assert-no-orphans.log`, `secret-log-scan.log`, `container-logs/` |
 | `matrix` | Standalone execution of the extended 5-provider live modality matrix (`response_format`, reasoning/thinking tokens, inline vision images, embeddings `modality='embedding'`, and native `/v1/responses`, `/v1/messages`, `count_tokens`, `/v1/tokenize` routes) | `live-matrix.log`, `sql-assert-no-orphans.log`, `secret-log-scan.log` |

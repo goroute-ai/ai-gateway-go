@@ -16,6 +16,7 @@ code_paths:
   - internal/server/handlers_messages.go
   - internal/server/handlers_admin.go
 tests:
+  - internal/server/handlers_messages_test.go
   - internal/server/openapi_contract_test.go
   - internal/server/openapi_control_plane_contract_test.go
   - tests/e2e/core_gateway_test.go
@@ -49,7 +50,7 @@ All HTTP request and response contracts are governed by OpenAPI 3.1/3.0 specific
 | Route Group | Purpose | Auth Boundary |
 | --- | --- | --- |
 | `/v1/*` | OpenAI-compatible chat (`<= 10 MiB` body), legacy completions, responses, embeddings, moderations, images, audio STT/TTS, files, batches, tokenize, realtime WebSocket | Virtual Key, OIDC/JWT bearer, or RFC 7662 introspection |
-| `/v1/messages`, `/v1/messages/count_tokens` | Native Anthropic Messages API wire contract | Virtual Key / Data-plane JWT |
+| `/v1/messages`, `/v1/messages/count_tokens` | Native Anthropic Messages API wire contract (`thinking`/`output_config`, canonicalized `tool_choice`, `thinking_delta` SSE, `cache_creation_input_tokens`/`cache_read_input_tokens`) | Virtual Key / Data-plane JWT |
 | `/openai/v1/*`, `/anthropic/v1/*` | Provider-prefixed compatibility aliases | Virtual Key / Data-plane JWT |
 | `/v1/goroute/mcp/*`, `/mcp-rest/*` | Virtual Hub MCP aggregator, scoped servers, toolsets, progressive registry, plain REST bridge | Virtual Key + 3-state MCP RBAC |
 | `/a2a/v1/*`, `/.well-known/agent-card.json` | A2A v1.0 discovery, task dispatch, Subscribe-First SSE streaming | Virtual Key (`is_public` opt-in for card discovery) |

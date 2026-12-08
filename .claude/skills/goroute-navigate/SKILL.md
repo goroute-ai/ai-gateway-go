@@ -1,7 +1,7 @@
 ---
 name: goroute-navigate
 description: >-
-  Navigate GoRoute AI Gateway's Atomic Knowledge Graph (docs/README.md, docs/hubs/, docs/graph.json) and Go package dependency DAG using query_graph.py for minimal-token codebase orientation.
+  Navigate GoRoute AI Gateway's Atomic Knowledge Graph (docs/README.md, docs/hubs/, docs/graph.json) and Go package dependency DAG using `make nav` (`cmd/specgen nav`) for minimal-token codebase orientation.
   Use when starting an unfamiliar task, tracing a request path, checking package blast radius, or locating exact docs, tests, rules, and skills for a file.
   Do not use for executing migrations, contract regeneration, or UI builds directly (use the dedicated domain skills instead).
 ---
@@ -12,7 +12,7 @@ Orient in `~1,000–2,500` tokens instead of scanning broad directories or readi
 
 ## Step 1: Query `docs/graph.json` First
 
-Run the bundled stdlib-only CLI against `docs/graph.json` (or the `make nav` wrapper):
+Run the pure-Go Knowledge Graph CLI via `make nav` (backed by `go run ./cmd/specgen nav` against `docs/graph.json`):
 
 ```bash
 # One exact doc node for a file (default --hops 0; ~1-1.5K tokens):

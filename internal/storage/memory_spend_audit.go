@@ -349,13 +349,15 @@ func (r *MemoryRepository) GetSpendSummary(ctx context.Context, orgID string, wi
 		sum.TotalRequests++
 		sum.TotalTokens += int64(ev.Usage.TotalTokens)
 		sum.TotalCostMicros += ev.CostMicros
-		if reason := ClassifyUnpricedReason(ev.PricingStatus); reason != "" {
-			sum.UnpricedRequests++
-			sum.UnpricedTokens += int64(ev.Usage.TotalTokens)
-			if sum.UnpricedByReason == nil {
-				sum.UnpricedByReason = make(map[string]int64)
+		if !ev.CacheHit {
+			if reason := ClassifyUnpricedReason(ev.PricingStatus); reason != "" {
+				sum.UnpricedRequests++
+				sum.UnpricedTokens += int64(ev.Usage.TotalTokens)
+				if sum.UnpricedByReason == nil {
+					sum.UnpricedByReason = make(map[string]int64)
+				}
+				sum.UnpricedByReason[reason]++
 			}
-			sum.UnpricedByReason[reason]++
 		}
 		sum.SpendByProvider[string(ev.Provider)] += ev.CostMicros
 		sum.SpendByModel[ev.ResolvedModel] += ev.CostMicros
@@ -420,13 +422,15 @@ func (r *MemoryRepository) GetTeamSpendSummary(ctx context.Context, orgID, teamI
 		sum.TotalRequests++
 		sum.TotalTokens += int64(ev.Usage.TotalTokens)
 		sum.TotalCostMicros += ev.CostMicros
-		if reason := ClassifyUnpricedReason(ev.PricingStatus); reason != "" {
-			sum.UnpricedRequests++
-			sum.UnpricedTokens += int64(ev.Usage.TotalTokens)
-			if sum.UnpricedByReason == nil {
-				sum.UnpricedByReason = make(map[string]int64)
+		if !ev.CacheHit {
+			if reason := ClassifyUnpricedReason(ev.PricingStatus); reason != "" {
+				sum.UnpricedRequests++
+				sum.UnpricedTokens += int64(ev.Usage.TotalTokens)
+				if sum.UnpricedByReason == nil {
+					sum.UnpricedByReason = make(map[string]int64)
+				}
+				sum.UnpricedByReason[reason]++
 			}
-			sum.UnpricedByReason[reason]++
 		}
 		sum.SpendByProvider[string(ev.Provider)] += ev.CostMicros
 		sum.SpendByModel[ev.ResolvedModel] += ev.CostMicros

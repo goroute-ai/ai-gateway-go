@@ -11,6 +11,12 @@ import (
 	"strings"
 )
 
+var (
+	version = "v0.5.0"
+	commit  = "dev"
+	date    = "2026-12-07T00:00:00Z"
+)
+
 func main() {
 	if err := run(context.Background(), os.Args[1:], os.Stdout, os.Stderr); err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "error: %v\n", err)
@@ -36,6 +42,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return cmdKeys(ctx, args[1:], stdout)
 	case "projects":
 		return cmdProjects(ctx, args[1:], stdout)
+	case "version", "-version", "--version":
+		_, _ = fmt.Fprintf(stdout, "goroute %s (commit: %s, built: %s)\n", version, commit, date)
+		return nil
 	case "-h", "--help", "help":
 		printUsage(stdout)
 		return nil
@@ -54,7 +63,8 @@ Usage:
   goroute whoami
   goroute models list
   goroute keys list|create|rotate|revoke [flags]
-  goroute projects list [--team <team_id>]`)
+  goroute projects list [--team <team_id>]
+  goroute version`)
 }
 
 func cmdLogin(ctx context.Context, args []string, stdout io.Writer) error {

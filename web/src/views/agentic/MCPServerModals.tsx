@@ -7,15 +7,19 @@ import type { MCPServer, MCPSpecInfo } from '../../types';
 const MCP_TRANSPORTS = ['streamable_http', 'http_sse_2024', 'stdio', 'openapi'] as const;
 
 const SpecTransportFields: React.FC<{
+  idPrefix: string;
   specs: MCPSpecInfo[];
   protocol: string;
   onProtocolChange: (v: string) => void;
   transport: string;
   onTransportChange: (v: string) => void;
-}> = ({ specs, protocol, onProtocolChange, transport, onTransportChange }) => (
+}> = ({ idPrefix, specs, protocol, onProtocolChange, transport, onTransportChange }) => (
   <>
     <Field label="Protocol Version">
       <select
+        id={`${idPrefix}-protocol`}
+        name={`${idPrefix}Protocol`}
+        aria-label="Protocol Version"
         value={protocol}
         onChange={(e) => {
           const ver = e.target.value;
@@ -36,6 +40,9 @@ const SpecTransportFields: React.FC<{
     </Field>
     <Field label="Transport">
       <select
+        id={`${idPrefix}-transport`}
+        name={`${idPrefix}Transport`}
+        aria-label="Transport"
         value={transport}
         onChange={(e) => onTransportChange(e.target.value)}
         className={INPUT_CLS}
@@ -184,9 +191,13 @@ export const McpServerModals: React.FC<McpServerModalsProps> = ({
         {Boolean(createServerError) && (
           <ErrorAlert error={createServerError} title="Failed to register MCP server" />
         )}
+        <input id="mcp-server-username" name="username" type="text" autoComplete="username" value={srvSlug || 'mcp-server'} readOnly tabIndex={-1} aria-hidden="true" className="sr-only" />
         <div className="grid grid-cols-2 gap-3">
           <Field label="Server Name *">
             <input
+              id="mcp-server-name"
+              name="serverName"
+              aria-label="Server Name"
               type="text"
               required
               value={srvName}
@@ -197,6 +208,9 @@ export const McpServerModals: React.FC<McpServerModalsProps> = ({
           </Field>
           <Field label="Slug *">
             <input
+              id="mcp-server-slug"
+              name="serverSlug"
+              aria-label="Server Slug"
               type="text"
               required
               value={srvSlug}
@@ -208,6 +222,9 @@ export const McpServerModals: React.FC<McpServerModalsProps> = ({
         </div>
         <Field label="Endpoint URL *">
           <input
+            id="mcp-server-endpoint"
+            name="serverEndpoint"
+            aria-label="Endpoint URL"
             type="text"
             required
             value={srvEndpoint}
@@ -218,6 +235,7 @@ export const McpServerModals: React.FC<McpServerModalsProps> = ({
         </Field>
         <div className="grid grid-cols-3 gap-3">
           <SpecTransportFields
+            idPrefix="mcp-create"
             specs={availableSpecs}
             protocol={srvProtocol}
             onProtocolChange={setSrvProtocol}
@@ -226,6 +244,9 @@ export const McpServerModals: React.FC<McpServerModalsProps> = ({
           />
           <Field label="Auth Mode">
             <select
+              id="mcp-server-auth-type"
+              name="serverAuthType"
+              aria-label="Auth Mode"
               value={srvAuthType}
               onChange={(e) => setSrvAuthType(e.target.value)}
               className={INPUT_CLS}
@@ -241,6 +262,10 @@ export const McpServerModals: React.FC<McpServerModalsProps> = ({
         {srvAuthType !== 'none' && (
           <Field label="Auth Secret / Token (Vault Encrypted)">
             <input
+              id="mcp-server-auth-secret"
+              name="serverAuthSecret"
+              aria-label="Auth Secret or Token"
+              autoComplete="new-password"
               type="password"
               value={srvAuthSecret}
               onChange={(e) => setSrvAuthSecret(e.target.value)}
@@ -254,6 +279,9 @@ export const McpServerModals: React.FC<McpServerModalsProps> = ({
             <div className="grid grid-cols-2 gap-3">
               <Field label="OAuth2 Token Endpoint">
                 <input
+                  id="mcp-server-oauth-endpoint"
+                  name="serverOAuthEndpoint"
+                  aria-label="OAuth2 Token Endpoint"
                   type="text"
                   value={srvOAuthEndpoint}
                   onChange={(e) => setSrvOAuthEndpoint(e.target.value)}
@@ -263,6 +291,9 @@ export const McpServerModals: React.FC<McpServerModalsProps> = ({
               </Field>
               <Field label="OAuth2 Client ID">
                 <input
+                  id="mcp-server-oauth-client-id"
+                  name="serverOAuthClientId"
+                  aria-label="OAuth2 Client ID"
                   type="text"
                   value={srvOAuthClientId}
                   onChange={(e) => setSrvOAuthClientId(e.target.value)}
@@ -273,6 +304,9 @@ export const McpServerModals: React.FC<McpServerModalsProps> = ({
             </div>
             <Field label="OAuth2 Scopes (comma-separated)">
               <input
+                id="mcp-server-oauth-scopes"
+                name="serverOAuthScopes"
+                aria-label="OAuth2 Scopes"
                 type="text"
                 value={srvOAuthScopes}
                 onChange={(e) => setSrvOAuthScopes(e.target.value)}
@@ -284,6 +318,9 @@ export const McpServerModals: React.FC<McpServerModalsProps> = ({
         )}
         <Field label="Static Headers JSON (Optional)">
           <textarea
+            id="mcp-server-static-headers"
+            name="serverStaticHeaders"
+            aria-label="Static Headers JSON"
             rows={2}
             value={srvStaticHeaders}
             onChange={(e) => setSrvStaticHeaders(e.target.value)}
@@ -293,6 +330,9 @@ export const McpServerModals: React.FC<McpServerModalsProps> = ({
         </Field>
         <Field label="Pinned Tool Hash (Optional SHA-256)">
           <input
+            id="mcp-server-pinned-hash"
+            name="serverPinnedHash"
+            aria-label="Pinned Tool Hash"
             type="text"
             value={srvPinnedHash}
             onChange={(e) => setSrvPinnedHash(e.target.value)}
@@ -325,14 +365,17 @@ export const McpServerModals: React.FC<McpServerModalsProps> = ({
           <ErrorAlert error={updateServerError} title="Failed to update MCP server spec" />
         )}
         <SpecTransportFields
+          idPrefix="mcp-edit"
           specs={availableSpecs}
           protocol={editSrvProtocol}
           onProtocolChange={setEditSrvProtocol}
           transport={editSrvTransport}
           onTransportChange={setEditSrvTransport}
         />
-        <label className="flex items-center gap-2 text-xs font-mono text-brand-body cursor-pointer">
+        <label htmlFor="mcp-edit-server-active" className="flex items-center gap-2 text-xs font-mono text-brand-body cursor-pointer">
           <input
+            id="mcp-edit-server-active"
+            name="editServerActive"
             type="checkbox"
             checked={editSrvActive}
             onChange={(e) => setEditSrvActive(e.target.checked)}

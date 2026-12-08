@@ -207,8 +207,13 @@ export const ConfigView: React.FC = () => {
 
       {canRotateKEK && kekOpen && (
         <form onSubmit={submitKek} className="space-y-3 p-3.5 rounded-lg bg-surface-base border border-border text-xs">
+          <input id="config-kek-username" name="username" type="text" autoComplete="username" value="vault-kek" readOnly tabIndex={-1} aria-hidden="true" className="sr-only" />
           <div className="flex flex-col sm:flex-row gap-2">
             <input
+              id="config-new-kek"
+              name="newKek"
+              aria-label="New master KEK"
+              autoComplete="new-password"
               type="password"
               minLength={32}
               required
@@ -251,8 +256,10 @@ export const ConfigView: React.FC = () => {
               )}
             </div>
           )}
-          <label className="flex items-center gap-2 text-[11px] text-brand-muted cursor-pointer select-none">
+          <label htmlFor="config-force-unstaged" className="flex items-center gap-2 text-[11px] text-brand-muted cursor-pointer select-none">
             <input
+              id="config-force-unstaged"
+              name="forceUnstaged"
               type="checkbox"
               checked={forceUnstaged}
               onChange={(e) => setForceUnstaged(e.target.checked)}

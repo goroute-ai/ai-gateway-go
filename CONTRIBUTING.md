@@ -2,7 +2,7 @@
 
 Thank you for your interest in contributing to **GoRoute AI Gateway**!
 
-GoRoute AI Gateway is a Go service and embeddable SDK (`v0.4.0`) that routes inference requests across OpenAPI-first model providers (`openai`, `anthropic`, `groq`, `openrouter`, `ollama`, `gemini`), exposes UI-selectable multi-release Model Context Protocol (MCP) virtual hubs, and connects Agent-to-Agent (A2A) networks.
+GoRoute AI Gateway is a Go service and embeddable SDK (`v0.5.0`) that routes inference requests across OpenAPI-first model providers (`openai`, `anthropic`, `groq`, `openrouter`, `ollama`, `gemini`), exposes UI-selectable multi-release Model Context Protocol (MCP) virtual hubs, and connects Agent-to-Agent (A2A) networks.
 
 ---
 
@@ -33,7 +33,7 @@ Before writing code, review [`CLAUDE.md`](./CLAUDE.md) for Claude Code workflow 
 - **Go**: Version `1.26.0+` (matching [`go.mod`](./go.mod))
 - **Git**
 - **Node.js `22+` & npm** (pinned in `.nvmrc`; required only if contributing to the Operator Web UI in `web/`)
-- **Optional Tooling**: **Docker** (live PostgreSQL 16 + Redis 8 integration tests), **`gitleaks`**, and **`govulncheck`**
+- **Optional Tooling**: **Docker** (live PostgreSQL 16 + Redis 8 integration tests and container-backed `Semgrep`/`Trivy` in `make security-pr`), **`gitleaks`**, and **`semgrep`** (optional native binary; `make security-pr` falls back to pinned Docker automatically)
 
 ### Local Build and Test
 Clone the repository and verify your local toolchain:
@@ -152,8 +152,8 @@ go test -race -count=1 ./internal/... ./pkg/... ./cmd/... ./tests/guardrails/...
 make ui-build
 make ui-check-dist
 
-# 6. Secret scan and binary build verification
-gitleaks detect --source=. --config=.gitleaks.toml --no-git
+# 6. Unified pre-PR security scan (Gitleaks, Semgrep OSS, Govulncheck, Gosec, npm audit) and binary build verification
+make security-pr
 go build -o /dev/null ./cmd/gateway
 ```
 
@@ -169,7 +169,7 @@ When changing storage, auth, caching, FinOps, or HTTP/UI routes, also verify liv
    - Reference any related issues (e.g., `Closes #123`).
    - Describe what changed and why.
    - List the commands run and tests executed (noting any live-service checks skipped if PostgreSQL/Redis/Playwright were unavailable).
-4. Maintainers will review your PR and verify CI (`CI` and `CodeQL`) passes before merging.
+4. Maintainers will review your PR and verify CI (`ci-required`, including Semgrep OSS, Gitleaks, Govulncheck, Gosec, and npm audit) passes before merging.
 
 ---
 

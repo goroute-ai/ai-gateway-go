@@ -42,9 +42,13 @@ export const Field: React.FC<{ label: string; children: React.ReactNode }> = ({ 
 
   return (
     <div>
-      <label htmlFor={controlId} className="block text-xs font-medium text-brand-body mb-1">
-        {label}
-      </label>
+      {controlId ? (
+        <label htmlFor={controlId} className="block text-xs font-medium text-brand-body mb-1">
+          {label}
+        </label>
+      ) : (
+        <span className="block text-xs font-medium text-brand-body mb-1">{label}</span>
+      )}
       {labelledChildren}
     </div>
   );

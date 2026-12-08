@@ -22,7 +22,7 @@ Fixes #(issue)
 Before submitting your pull request, please verify that you have completed the following checks locally:
 
 - [ ] Code is formatted with `gofmt -s -w .` (or verified via `gofmt -l .`)
-- [ ] Static analysis passes with `go vet ./...` (and `make lint` / `make security-scan` if installed)
+- [ ] Static analysis & security checks pass with `go vet ./...` and `make security-pr` (or `make lint` / `make security-scan`)
 - [ ] Unit tests pass with race detector: `go test -race -count=1 ./internal/... ./pkg/... ./cmd/... ./tests/guardrails/...`
 - [ ] If modifying API endpoints or schemas, generated contracts and validation pass via `make specgen`
 - [ ] If modifying the frontend (`web/`), assets are tested, built, and verified via `(cd web && npm run typecheck && npm test)`, `make ui-build`, and `make ui-check-dist`

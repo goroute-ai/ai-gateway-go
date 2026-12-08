@@ -157,6 +157,9 @@ export const DeploymentFormModal: React.FC<DeploymentFormModalProps> = ({
         <>
           <Field label="Global Model ID *">
             <input
+              id="deploy-global-model-id"
+              name="globalModelId"
+              aria-label="Global Model ID"
               type="text"
               required
               list="catalogue-models-list"
@@ -178,6 +181,9 @@ export const DeploymentFormModal: React.FC<DeploymentFormModalProps> = ({
           </Field>
           <Field label="Provider Credential (optional)">
             <select
+              id="deploy-credential-id"
+              name="credentialId"
+              aria-label="Provider Credential"
               value={deployCredentialId}
               onChange={(e) => setDeployCredentialId(e.target.value)}
               className={INPUT_CLS}
@@ -198,6 +204,9 @@ export const DeploymentFormModal: React.FC<DeploymentFormModalProps> = ({
       <div className="grid grid-cols-2 gap-3">
         <Field label="Deployment Name">
           <input
+            id="deploy-name"
+            name="deploymentName"
+            aria-label="Deployment Name"
             type="text"
             value={deployName}
             onChange={(e) => setDeployName(e.target.value)}
@@ -207,6 +216,9 @@ export const DeploymentFormModal: React.FC<DeploymentFormModalProps> = ({
         </Field>
         <Field label="Region">
           <input
+            id="deploy-region"
+            name="region"
+            aria-label="Region"
             type="text"
             value={deployRegion}
             onChange={(e) => setDeployRegion(e.target.value)}
@@ -218,6 +230,9 @@ export const DeploymentFormModal: React.FC<DeploymentFormModalProps> = ({
       <div className={`grid ${editingDeploy ? 'grid-cols-3' : 'grid-cols-2'} gap-3`}>
         <Field label="Priority Tier">
           <input
+            id="deploy-priority"
+            name="priority"
+            aria-label="Priority Tier"
             type="number"
             min={0}
             value={deployPriority}
@@ -227,6 +242,9 @@ export const DeploymentFormModal: React.FC<DeploymentFormModalProps> = ({
         </Field>
         <Field label="Weight">
           <input
+            id="deploy-weight"
+            name="weight"
+            aria-label="Weight"
             type="number"
             min={0}
             value={deployWeight}
@@ -237,6 +255,9 @@ export const DeploymentFormModal: React.FC<DeploymentFormModalProps> = ({
         {editingDeploy && (
           <Field label="Status">
             <select
+              id="deploy-status"
+              name="status"
+              aria-label="Deployment Status"
               value={deployStatus}
               onChange={(e) => setDeployStatus(e.target.value)}
               className={INPUT_CLS}
@@ -251,6 +272,9 @@ export const DeploymentFormModal: React.FC<DeploymentFormModalProps> = ({
       <div className="grid grid-cols-3 gap-2">
         <Field label="Tags (comma-sep)">
           <input
+            id="deploy-tags"
+            name="tags"
+            aria-label="Tags"
             type="text"
             value={deployTags}
             onChange={(e) => setDeployTags(e.target.value)}
@@ -260,6 +284,9 @@ export const DeploymentFormModal: React.FC<DeploymentFormModalProps> = ({
         </Field>
         <Field label="Max Budget (USD)">
           <input
+            id="deploy-max-budget-usd"
+            name="maxBudgetUsd"
+            aria-label="Max Budget USD"
             type="number"
             min={0}
             step="0.01"
@@ -271,6 +298,9 @@ export const DeploymentFormModal: React.FC<DeploymentFormModalProps> = ({
         </Field>
         <Field label="Reset Period">
           <select
+            id="deploy-budget-period"
+            name="budgetPeriod"
+            aria-label="Budget Reset Period"
             value={deployBudgetPeriod}
             onChange={(e) => setDeployBudgetPeriod(e.target.value)}
             className={INPUT_CLS}
@@ -285,6 +315,9 @@ export const DeploymentFormModal: React.FC<DeploymentFormModalProps> = ({
       <div className="grid grid-cols-3 gap-2">
         <Field label="RPM Cap">
           <input
+            id="deploy-rpm-cap"
+            name="rpmCap"
+            aria-label="RPM Cap"
             type="number"
             min={0}
             value={deployRpm}
@@ -295,6 +328,9 @@ export const DeploymentFormModal: React.FC<DeploymentFormModalProps> = ({
         </Field>
         <Field label="TPM Cap">
           <input
+            id="deploy-tpm-cap"
+            name="tpmCap"
+            aria-label="TPM Cap"
             type="number"
             min={0}
             value={deployTpm}
@@ -305,6 +341,9 @@ export const DeploymentFormModal: React.FC<DeploymentFormModalProps> = ({
         </Field>
         <Field label="Max Parallel">
           <input
+            id="deploy-max-parallel"
+            name="maxParallel"
+            aria-label="Max Parallel Requests"
             type="number"
             min={0}
             value={deployMaxParallel}
@@ -317,6 +356,9 @@ export const DeploymentFormModal: React.FC<DeploymentFormModalProps> = ({
       <div className="grid grid-cols-3 gap-2">
         <Field label="ITPM Cap">
           <input
+            id="deploy-itpm-cap"
+            name="itpmCap"
+            aria-label="Input TPM Cap"
             type="number"
             min={0}
             value={deployItpm}
@@ -327,6 +369,9 @@ export const DeploymentFormModal: React.FC<DeploymentFormModalProps> = ({
         </Field>
         <Field label="OTPM Cap">
           <input
+            id="deploy-otpm-cap"
+            name="otpmCap"
+            aria-label="Output TPM Cap"
             type="number"
             min={0}
             value={deployOtpm}
@@ -337,6 +382,9 @@ export const DeploymentFormModal: React.FC<DeploymentFormModalProps> = ({
         </Field>
         <Field label="Timeout (ms)">
           <input
+            id="deploy-timeout-ms"
+            name="timeoutMs"
+            aria-label="Timeout in milliseconds"
             type="number"
             min={0}
             value={deployTimeoutMs}

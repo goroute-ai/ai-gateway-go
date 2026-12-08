@@ -917,10 +917,10 @@ func (p *PostgresRepository) GetSpendSummary(ctx context.Context, orgID string, 
 	whereClause, args := spendSummaryWhereClause(orgID, "", window)
 
 	qTotals := `SELECT COUNT(*), COALESCE(SUM(total_tokens), 0), COALESCE(SUM(cost_micros), 0),
-		COUNT(*) FILTER (WHERE pricing_status IN ('unknown', 'unrecorded')),
-		COALESCE(SUM(total_tokens) FILTER (WHERE pricing_status IN ('unknown', 'unrecorded')), 0),
-		COUNT(*) FILTER (WHERE pricing_status = 'unknown'),
-		COUNT(*) FILTER (WHERE pricing_status = 'unrecorded')
+		COUNT(*) FILTER (WHERE NOT cache_hit AND pricing_status IN ('unknown', 'unrecorded')),
+		COALESCE(SUM(total_tokens) FILTER (WHERE NOT cache_hit AND pricing_status IN ('unknown', 'unrecorded')), 0),
+		COUNT(*) FILTER (WHERE NOT cache_hit AND pricing_status = 'unknown'),
+		COUNT(*) FILTER (WHERE NOT cache_hit AND pricing_status = 'unrecorded')
 		FROM spend_logs ` + whereClause
 	var unpricedUnknown, unpricedUnrecorded int64
 	if err := p.pool.QueryRow(ctx, qTotals, args...).Scan(
@@ -1045,10 +1045,10 @@ func (p *PostgresRepository) GetTeamSpendSummary(ctx context.Context, orgID, tea
 	whereClause, args := spendSummaryWhereClause(orgID, teamID, window)
 
 	qTotals := `SELECT COUNT(*), COALESCE(SUM(total_tokens), 0), COALESCE(SUM(cost_micros), 0),
-		COUNT(*) FILTER (WHERE pricing_status IN ('unknown', 'unrecorded')),
-		COALESCE(SUM(total_tokens) FILTER (WHERE pricing_status IN ('unknown', 'unrecorded')), 0),
-		COUNT(*) FILTER (WHERE pricing_status = 'unknown'),
-		COUNT(*) FILTER (WHERE pricing_status = 'unrecorded')
+		COUNT(*) FILTER (WHERE NOT cache_hit AND pricing_status IN ('unknown', 'unrecorded')),
+		COALESCE(SUM(total_tokens) FILTER (WHERE NOT cache_hit AND pricing_status IN ('unknown', 'unrecorded')), 0),
+		COUNT(*) FILTER (WHERE NOT cache_hit AND pricing_status = 'unknown'),
+		COUNT(*) FILTER (WHERE NOT cache_hit AND pricing_status = 'unrecorded')
 		FROM spend_logs ` + whereClause
 	var unpricedUnknown, unpricedUnrecorded int64
 	if err := p.pool.QueryRow(ctx, qTotals, args...).Scan(

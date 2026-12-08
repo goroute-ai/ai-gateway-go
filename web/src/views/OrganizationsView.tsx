@@ -54,12 +54,15 @@ const FormModal: React.FC<{
 );
 
 const SoftPolicyFields: React.FC<{
+  idPrefix: string;
   f: Record<string, any>;
   set: (k: string, v: any) => void;
-}> = ({ f, set }) => (
+}> = ({ idPrefix, f, set }) => (
   <>
     <div className="grid grid-cols-2 gap-3 items-center">
       <input
+        id={`${idPrefix}-soft-budget`}
+        name={`${idPrefix}SoftBudget`}
         type="number"
         step="0.01"
         min="0"
@@ -69,12 +72,14 @@ const SoftPolicyFields: React.FC<{
         placeholder="Soft Alert USD"
         className={INPUT_CLS}
       />
-      <label className="flex items-center gap-2 text-xs text-brand-body cursor-pointer">
-        <input type="checkbox" checked={!!f.throttle} onChange={(e) => set('throttle', e.target.checked)} />
+      <label htmlFor={`${idPrefix}-throttle`} className="flex items-center gap-2 text-xs text-brand-body cursor-pointer">
+        <input id={`${idPrefix}-throttle`} name={`${idPrefix}Throttle`} type="checkbox" checked={!!f.throttle} onChange={(e) => set('throttle', e.target.checked)} />
         <span>Throttle</span>
       </label>
     </div>
     <textarea
+      id={`${idPrefix}-fallbacks`}
+      name={`${idPrefix}Fallbacks`}
       rows={2}
       aria-label="Budget fallbacks"
       value={f.fallbacks || ''}
@@ -109,10 +114,10 @@ export const OrganizationsView: React.FC = () => {
   const set = (k: string, v: any) => setF((p) => ({ ...p, [k]: v }));
   const openM = (kind: typeof modal, patch: Record<string, any>) => { setFormErr(null); setF((p) => ({ ...p, ...patch })); setModal(kind); };
   const txt = (k: string, ph: string, type = 'text') => (
-    <input aria-label={ph.replace(/\s*\*$/, '')} type={type} min={type === 'number' ? '0' : undefined} step={ph.includes('USD') ? '0.01' : undefined} value={f[k] || ''} onChange={(e) => set(k, e.target.value)} placeholder={ph} className={INPUT_CLS} />
+    <input id={`org-view-${k}`} name={k} aria-label={ph.replace(/\s*\*$/, '')} type={type} min={type === 'number' ? '0' : undefined} step={ph.includes('USD') ? '0.01' : undefined} value={f[k] || ''} onChange={(e) => set(k, e.target.value)} placeholder={ph} className={INPUT_CLS} />
   );
   const chk = (k: string, label: string) => (
-    <label className="flex items-center gap-2 text-xs text-brand-body"><input type="checkbox" checked={!!f[k]} onChange={(e) => set(k, e.target.checked)} />{label}</label>
+    <label htmlFor={`org-view-${k}`} className="flex items-center gap-2 text-xs text-brand-body"><input id={`org-view-${k}`} name={k} type="checkbox" checked={!!f[k]} onChange={(e) => set(k, e.target.checked)} />{label}</label>
   );
 
   const orgsQ = useQuery({ queryKey: ['admin', 'orgs', sessionVersion], queryFn: () => adminApi.listOrgs(adminKey), enabled: isUnlocked && canListOrgs });
@@ -354,12 +359,12 @@ export const OrganizationsView: React.FC = () => {
           saveMut.mutate({ k: 'orgs', pick: true, fn: () => f.editOrgId ? adminApi.updateOrg(adminKey, f.editOrgId, body) : adminApi.createOrg(adminKey, body) });
         } catch (err: any) { setFormErr(err?.message || 'Invalid fallbacks'); }
       }}>
-        <input required aria-label="Org Name" value={f.orgName || ''} onChange={(e) => set('orgName', e.target.value)} placeholder="Org Name *" className={INPUT_CLS} />
+        <input id="org-view-orgName" name="orgName" required aria-label="Org Name" value={f.orgName || ''} onChange={(e) => set('orgName', e.target.value)} placeholder="Org Name *" className={INPUT_CLS} />
         {!f.editOrgId && txt('orgId', 'Org ID (optional)')}
         <div className="grid grid-cols-3 gap-2">
           {txt('orgBudget', 'Max USD', 'number')}
-          <select aria-label="Budget reset period" value={f.reset} onChange={(e) => set('reset', e.target.value)} className={INPUT_CLS}><option value="daily">Daily</option><option value="monthly">Monthly</option><option value="never">Never</option></select>
-          <select aria-label="Self-serve budget policy" value={f.selfServe} onChange={(e) => set('selfServe', e.target.value)} className={INPUT_CLS} title="Self-serve">
+          <select id="org-view-reset" name="reset" aria-label="Budget reset period" value={f.reset} onChange={(e) => set('reset', e.target.value)} className={INPUT_CLS}><option value="daily">Daily</option><option value="monthly">Monthly</option><option value="never">Never</option></select>
+          <select id="org-view-selfServe" name="selfServe" aria-label="Self-serve budget policy" value={f.selfServe} onChange={(e) => set('selfServe', e.target.value)} className={INPUT_CLS} title="Self-serve">
             <option value="disabled">Disabled</option>
             <option value="lower_only">Lower Only</option>
             <option value="ceiling">Ceiling</option>
@@ -374,7 +379,7 @@ export const OrganizationsView: React.FC = () => {
           {txt('webhookUrl', 'Webhook URL')}
           {txt('expiryDays', 'Expiry Days')}
         </div>
-        <SoftPolicyFields f={f} set={set} />
+        <SoftPolicyFields idPrefix="org-policy" f={f} set={set} />
       </FormModal>
 
       <FormModal open={modal === 'team'} onClose={() => setModal(null)} title={f.editTeamId ? `Edit Team (${f.editTeamId})` : 'Create Team'} submitLabel={f.editTeamId ? 'Save' : 'Create'} pending={saveMut.isPending} error={formErr || saveMut.error} onSubmit={() => {
@@ -408,7 +413,7 @@ export const OrganizationsView: React.FC = () => {
           saveMut.mutate({ k: 'teams', fn: () => isEdit ? adminApi.updateTeam(adminKey, f.editTeamId, body) : adminApi.createTeam(adminKey, body) });
         } catch (err: any) { setFormErr(err?.message || 'Invalid'); }
       }}>
-        <input required aria-label="Team Name" value={f.teamName || ''} onChange={(e) => set('teamName', e.target.value)} placeholder="Team Name *" className={INPUT_CLS} />
+        <input id="org-view-teamName" name="teamName" required aria-label="Team Name" value={f.teamName || ''} onChange={(e) => set('teamName', e.target.value)} placeholder="Team Name *" className={INPUT_CLS} />
         <div className="grid grid-cols-3 gap-2">
           {!f.editTeamId && txt('teamId', 'Team ID')}
           {txt('teamBudget', 'Max USD', 'number')}
@@ -436,7 +441,7 @@ export const OrganizationsView: React.FC = () => {
         <Allowlist3StateField label="A2A Agents" state={f.teamA2a || INHERIT_ALLOW} onChange={(v) => set('teamA2a', v)} placeholder="code-reviewer" />
         <Allowlist3StateField label="Client Apps" state={f.teamApps || INHERIT_ALLOW} onChange={(v) => set('teamApps', v)} placeholder="cursor" />
         {chk('teamGuarantee', 'Guaranteed Throughput')}
-        <SoftPolicyFields f={f} set={set} />
+        <SoftPolicyFields idPrefix="team-policy" f={f} set={set} />
         {f.editTeamId && chk('active', 'Active')}
       </FormModal>
 
@@ -461,7 +466,7 @@ export const OrganizationsView: React.FC = () => {
       }}>
         {txt('addUserIds', 'Upsert User IDs (csv)')}
         <div className="grid grid-cols-4 gap-2">
-          <select aria-label="Member role" value={f.memRole || 'developer'} onChange={(e) => set('memRole', e.target.value)} className={INPUT_CLS}>
+          <select id="org-view-memRole" name="memRole" aria-label="Member role" value={f.memRole || 'developer'} onChange={(e) => set('memRole', e.target.value)} className={INPUT_CLS}>
             {memberRoleOptions.map((r) => <option key={r} value={r}>{r}</option>)}
           </select>
           {txt('memBudget', 'Cap USD', 'number')}
@@ -530,26 +535,26 @@ export const OrganizationsView: React.FC = () => {
           saveMut.mutate({ k: 'users', fn: () => f.editUserId ? adminApi.updateUser(adminKey, f.editUserId, body) : adminApi.createUser(adminKey, body) });
         } catch (err: any) { setFormErr(err?.message || 'Invalid'); }
       }}>
-        <input type="email" required aria-label="Email" value={f.email || ''} onChange={(e) => set('email', e.target.value)} placeholder="Email *" className={INPUT_CLS} />
+        <input id="org-view-email" name="email" type="email" required aria-label="Email" value={f.email || ''} onChange={(e) => set('email', e.target.value)} placeholder="Email *" className={INPUT_CLS} />
         <div className={g2}>
           {txt('userName', 'Name')}
           {!f.editUserId && txt('userId', 'User ID')}
         </div>
         <div className="grid grid-cols-3 gap-2">
-          <select aria-label="User team" value={f.userTeamId || ''} onChange={(e) => set('userTeamId', e.target.value)} className={INPUT_CLS}><option value="">No Team</option>{teams.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</select>
-          <select aria-label="User role" value={f.role} onChange={(e) => set('role', e.target.value)} className={INPUT_CLS}>{roleOptions.map((r) => <option key={r} value={r}>{r}</option>)}</select>
+          <select id="org-view-userTeamId" name="userTeamId" aria-label="User team" value={f.userTeamId || ''} onChange={(e) => set('userTeamId', e.target.value)} className={INPUT_CLS}><option value="">No Team</option>{teams.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</select>
+          <select id="org-view-role" name="role" aria-label="User role" value={f.role} onChange={(e) => set('role', e.target.value)} className={INPUT_CLS}>{roleOptions.map((r) => <option key={r} value={r}>{r}</option>)}</select>
           {txt('userBudget', 'Max USD', 'number')}
         </div>
         <div className={g2}>
           {txt('oidcIssuer', 'OIDC Issuer')}
           {txt('oidcSubject', 'OIDC Subject')}
         </div>
-        <SoftPolicyFields f={f} set={set} />
+        <SoftPolicyFields idPrefix="user-policy" f={f} set={set} />
         {f.editUserId && <div className={g2}>{chk('active', 'Active')}{chk('scimActive', 'SCIM Active')}</div>}
       </FormModal>
 
       <FormModal open={modal === 'sub'} onClose={() => setModal(null)} title="Provider Sub" pending={saveMut.isPending} error={saveMut.error} onSubmit={() => saveMut.mutate({ k: 'org-subscriptions', fn: () => adminApi.setOrgSubscription(adminKey, activeOrgId, { provider: f.subProv, is_enabled: f.subOn, auto_enable_new: f.subAuto }) })}>
-        <input required aria-label="Provider" value={f.subProv} onChange={(e) => set('subProv', e.target.value)} placeholder="Provider" className={INPUT_CLS} />
+        <input id="org-view-subProv" name="subProv" required aria-label="Provider" value={f.subProv} onChange={(e) => set('subProv', e.target.value)} placeholder="Provider" className={INPUT_CLS} />
         {chk('subOn', 'Enabled')}
         {chk('subAuto', 'Auto-enable')}
       </FormModal>

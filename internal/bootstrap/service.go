@@ -286,10 +286,7 @@ func (s *Service) encryptCredentialForProvider(cred *domain.ProviderCredential, 
 	if prov == domain.ProviderOllama {
 		return s.vault.EncryptCredential(cred, "")
 	}
-	if err := s.vault.EncryptCredential(cred, "none"); err != nil {
-		return fmt.Errorf("bootstrap: encrypt placeholder credential %q: %w", credName, err)
-	}
-	return nil
+	return fmt.Errorf("bootstrap: missing API key for provider %s credential %q", prov, credName)
 }
 
 func (s *Service) resolveProviderCredentialIDForUpsert(ctx context.Context, orgID, name string) string {

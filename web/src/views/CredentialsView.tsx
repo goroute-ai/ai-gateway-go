@@ -333,22 +333,27 @@ export const CredentialsView: React.FC = () => {
         maxWidth="lg"
       >
         <form onSubmit={handleSubmit} className="space-y-4">
+          <input id="cred-add-username" name="username" type="text" autoComplete="username" value={name || provider} readOnly tabIndex={-1} aria-hidden="true" className="sr-only" />
           {addMutation.isError && (
             <ErrorAlert error={addMutation.error} title="Failed to save provider credential" />
           )}
           <div className="grid grid-cols-2 gap-3">
             <Field label="Provider *">
-              <select value={provider} onChange={(e) => { setProvider(e.target.value as ProviderType); setPreflightResult(null); }} className={INPUT_CLS}>
+              <select id="cred-add-provider" name="provider" aria-label="Provider" value={provider} onChange={(e) => { setProvider(e.target.value as ProviderType); setPreflightResult(null); }} className={INPUT_CLS}>
                 {providersList.map((p) => <option key={p.id} value={p.id}>{p.label} ({p.id})</option>)}
               </select>
             </Field>
             <Field label="Credential Label *">
-              <input type="text" required value={name} onChange={(e) => setName(e.target.value)} placeholder="prod-openai-primary" className={INPUT_CLS} />
+              <input id="cred-add-label" name="name" aria-label="Credential Label" type="text" required value={name} onChange={(e) => setName(e.target.value)} placeholder="prod-openai-primary" className={INPUT_CLS} />
             </Field>
           </div>
 
           <Field label={provider === 'ollama' ? 'API Key (Optional for local Ollama)' : 'API Key *'}>
             <input
+              id="cred-add-api-key"
+              name="apiKey"
+              aria-label="API Key"
+              autoComplete="new-password"
               type="password"
               required={provider !== 'ollama'}
               value={apiKey}
@@ -360,6 +365,9 @@ export const CredentialsView: React.FC = () => {
 
           <Field label="Custom Base URL (Optional)">
             <input
+              id="cred-add-base-url"
+              name="baseUrl"
+              aria-label="Custom Base URL"
               type="text"
               value={baseURL}
               onChange={(e) => setBaseURL(e.target.value)}
@@ -370,11 +378,11 @@ export const CredentialsView: React.FC = () => {
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <Field label="Custom Headers JSON (Optional)">
-              <input type="text" value={headersJSON} onChange={(e) => { setHeadersJSON(e.target.value); setHeadersError(null); }} placeholder='{"X-Custom-Header":"value"}' className={MONO_INPUT_CLS} />
+              <input id="cred-add-headers" name="headersJson" aria-label="Custom Headers JSON" type="text" value={headersJSON} onChange={(e) => { setHeadersJSON(e.target.value); setHeadersError(null); }} placeholder='{"X-Custom-Header":"value"}' className={MONO_INPUT_CLS} />
               {headersError && <p className="text-[11px] text-status-danger mt-1">{headersError}</p>}
             </Field>
             <Field label="Expires At (Optional)">
-              <input type="datetime-local" value={expiresAt} onChange={(e) => setExpiresAt(e.target.value)} className={MONO_INPUT_CLS} />
+              <input id="cred-add-expires-at" name="expiresAt" aria-label="Expires At" type="datetime-local" value={expiresAt} onChange={(e) => setExpiresAt(e.target.value)} className={MONO_INPUT_CLS} />
             </Field>
           </div>
 
@@ -446,9 +454,10 @@ export const CredentialsView: React.FC = () => {
         submitLabel={rotateMutation.isPending ? 'Rotating...' : 'Rotate Key'}
       >
         {rotateMutation.isError && <ErrorAlert error={rotateMutation.error} title="Failed to rotate credential" />}
-        <Field label="New API Key *"><input type="password" required value={rotateApiKey} onChange={(e) => setRotateApiKey(e.target.value)} placeholder="Enter replacement API key..." className={MONO_INPUT_CLS} /></Field>
-        <Field label="Base URL (optional)"><input type="text" value={rotateBaseURL} onChange={(e) => setRotateBaseURL(e.target.value)} placeholder="Leave blank to keep existing" className={MONO_INPUT_CLS} /></Field>
-        <Field label="Expires At (optional)"><input type="datetime-local" value={rotateExpiresAt} onChange={(e) => setRotateExpiresAt(e.target.value)} className={MONO_INPUT_CLS} /></Field>
+        <input id="cred-rotate-username" name="username" type="text" autoComplete="username" value={rotateCred?.name || 'credential'} readOnly tabIndex={-1} aria-hidden="true" className="sr-only" />
+        <Field label="New API Key *"><input id="cred-rotate-api-key" name="rotateApiKey" aria-label="New API Key" autoComplete="new-password" type="password" required value={rotateApiKey} onChange={(e) => setRotateApiKey(e.target.value)} placeholder="Enter replacement API key..." className={MONO_INPUT_CLS} /></Field>
+        <Field label="Base URL (optional)"><input id="cred-rotate-base-url" name="rotateBaseUrl" aria-label="Base URL" type="text" value={rotateBaseURL} onChange={(e) => setRotateBaseURL(e.target.value)} placeholder="Leave blank to keep existing" className={MONO_INPUT_CLS} /></Field>
+        <Field label="Expires At (optional)"><input id="cred-rotate-expires-at" name="rotateExpiresAt" aria-label="Expires At" type="datetime-local" value={rotateExpiresAt} onChange={(e) => setRotateExpiresAt(e.target.value)} className={MONO_INPUT_CLS} /></Field>
       </FormModal>
     </div>
   );

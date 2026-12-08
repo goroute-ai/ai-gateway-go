@@ -115,8 +115,13 @@ export const McpTab: React.FC<McpTabProps> = ({
             </div>
 
             <div className="flex items-center gap-3">
-              <label className="flex items-center gap-1.5 text-xs font-mono text-brand-body cursor-pointer">
+              <label
+                htmlFor="mcp-gateway-strict-schema"
+                className="flex items-center gap-1.5 text-xs font-mono text-brand-body cursor-pointer"
+              >
                 <input
+                  id="mcp-gateway-strict-schema"
+                  name="mcpGatewayStrictSchema"
                   type="checkbox"
                   checked={gatewayStrictSchema}
                   onChange={(e) => onGatewayStrictSchemaChange(e.target.checked)}

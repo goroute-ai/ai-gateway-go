@@ -1,6 +1,6 @@
-.PHONY: all build fmt vet lint lint-tier-a deadcode test test-unit test-guardrails test-agent-tools test-e2e test-live-up test-live-down test-keycloak-up test-keycloak-down test-postgres test-e2e-strict test-ui-e2e test-prod-docker test-cache-prod-docker test-obs-prod-docker test-verify test-verify-live test-verify-functional test-verify-matrix test-verify-load test-verify-chaos test-verify-dr test-verify-slo test-verify-k8s test-verify-ollama test-verify-full test-security specgen nav catalog-sync run docker-build docker-up docker-down clean release-assets release-check release-gate-test ui-install ui-build ui-check-dist ui-dev
+.PHONY: all build fmt vet lint lint-tier-a deadcode test test-unit test-guardrails test-agent-tools test-e2e test-live-up test-live-down test-keycloak-up test-keycloak-down test-postgres test-e2e-strict test-ui-e2e test-prod-docker test-cache-prod-docker test-obs-prod-docker test-verify test-verify-live test-verify-functional test-verify-matrix test-verify-load test-verify-chaos test-verify-dr test-verify-slo test-verify-k8s test-verify-ollama test-verify-full test-security security-scan security-pr security-pr-full security-secrets install-hooks specgen nav catalog-sync run docker-build docker-up docker-down clean release-assets release-check release-gate-test ui-install ui-build ui-check-dist ui-dev
 
-VERSION       ?= v0.4.0
+VERSION       ?= v0.5.0
 COMMIT        ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo dev)
 DATE          ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 GO_TEST_FLAGS ?= -race -v -count=1
@@ -20,7 +20,7 @@ build: generate
 
 build-cli:
 	@mkdir -p bin
-	CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/goroute ./cmd/goroute
+	CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.date=$(DATE)" -o bin/goroute ./cmd/goroute
 
 run:
 	go run ./cmd/gateway -config configs/config.yaml
@@ -77,7 +77,7 @@ specgen:
 	@go generate ./internal/openapi
 
 nav:
-	@PYTHONDONTWRITEBYTECODE=1 python3 .agents/skills/goroute-navigate/scripts/query_graph.py $(ARGS)
+	@go run ./cmd/specgen nav $(ARGS)
 
 catalog-sync:
 	@echo "==> Regenerating embedded model catalog from upstream source..."
@@ -89,7 +89,7 @@ catalog-sync:
 
 test-agent-tools:
 	@echo "==> Running agent tooling tests..."
-	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests/agents -p 'test_*.py'
+	go test -race -count=1 ./cmd/specgen/...
 
 test:
 	@echo "==> Running full test suite with race detector..."
@@ -246,6 +246,23 @@ security-scan:
 	@echo "==> Running full working-tree secret scan (gitleaks --no-git)..."
 	gitleaks detect --source=. --config=.gitleaks.toml --no-git --redact
 
+security-pr:
+	@echo "==> Running unified pre-PR security scan (Gitleaks, Semgrep, Govulncheck, Gosec, npm audit)..."
+	bash scripts/security-scan.sh
+
+security-pr-full:
+	@echo "==> Running full pre-PR security scan (+ git history & Trivy container image)..."
+	bash scripts/security-scan.sh --history --image
+
+security-secrets:
+	@echo "==> Running staged secret scan (gitleaks protect --staged)..."
+	gitleaks protect --staged --config=.gitleaks.toml --redact
+
+install-hooks:
+	@echo "==> Configuring opt-in git hooks path (.githooks)..."
+	git config core.hooksPath .githooks
+	@echo "Installed .githooks (pre-commit runs 'make security-secrets'). To remove: git config --unset core.hooksPath"
+
 ui-dev:
 	@echo "==> Starting Vite local dev server with API proxy..."
 	cd web && npm run dev
@@ -264,17 +281,20 @@ release-assets:
 	@CLEAN_VER="$(patsubst v%,%,$(VERSION))"; \
 	for target in "darwin amd64" "darwin arm64" "linux amd64" "linux arm64" "windows amd64"; do \
 	  set -- $$target; os="$$1"; arch="$$2"; \
-	  stage="dist/stage-$${os}-$${arch}"; mkdir -p "$$stage"; \
-	  bin_name="ai-gateway"; [ "$$os" = "windows" ] && bin_name="ai-gateway.exe"; \
-	  CGO_ENABLED=0 GOOS="$$os" GOARCH="$$arch" go build -trimpath \
-	    -ldflags="-s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.date=$(DATE)" \
-	    -o "$${stage}/$${bin_name}" ./cmd/gateway; \
-	  if [ "$$os" = "windows" ]; then \
-	    (cd "$$stage" && zip -q "../ai-gateway_$${CLEAN_VER}_$${os}_$${arch}.zip" "$${bin_name}"); \
-	  else \
-	    tar -C "$$stage" -czf "dist/ai-gateway_$${CLEAN_VER}_$${os}_$${arch}.tar.gz" "$${bin_name}"; \
-	  fi; \
-	  rm -rf "$$stage"; \
+	  for spec in "ai-gateway ./cmd/gateway" "goroute ./cmd/goroute"; do \
+	    set -- $$spec; base="$$1"; pkg="$$2"; \
+	    stage="dist/stage-$${base}-$${os}-$${arch}"; mkdir -p "$$stage"; \
+	    bin_name="$${base}"; [ "$$os" = "windows" ] && bin_name="$${base}.exe"; \
+	    CGO_ENABLED=0 GOOS="$$os" GOARCH="$$arch" go build -trimpath \
+	      -ldflags="-s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.date=$(DATE)" \
+	      -o "$${stage}/$${bin_name}" "$$pkg"; \
+	    if [ "$$os" = "windows" ]; then \
+	      (cd "$$stage" && zip -q "../$${base}_$${CLEAN_VER}_$${os}_$${arch}.zip" "$${bin_name}"); \
+	    else \
+	      tar -C "$$stage" -czf "dist/$${base}_$${CLEAN_VER}_$${os}_$${arch}.tar.gz" "$${bin_name}"; \
+	    fi; \
+	    rm -rf "$$stage"; \
+	  done; \
 	done; \
 	tar -czf "dist/goroute-k8s-manifests-$${CLEAN_VER}.tar.gz" -C deployments k8s; \
 	if command -v helm >/dev/null 2>&1; then \

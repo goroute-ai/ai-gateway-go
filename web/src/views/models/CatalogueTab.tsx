@@ -79,7 +79,7 @@ export const CatalogueTab: React.FC<{ models: GlobalModel[] }> = ({ models }) =>
             <span className="text-[11px] text-brand-muted font-mono">POST /admin/v1/catalogue/models</span>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-            <select value={provider} onChange={(e) => setProvider(e.target.value)} aria-label="Custom Model Provider" className={INPUT_CLS}>
+            <select id="catalogue-custom-provider" name="customModelProvider" value={provider} onChange={(e) => setProvider(e.target.value)} aria-label="Custom Model Provider" className={INPUT_CLS}>
               <option value="openai">openai</option>
               <option value="anthropic">anthropic</option>
               <option value="gemini">gemini</option>
@@ -88,6 +88,8 @@ export const CatalogueTab: React.FC<{ models: GlobalModel[] }> = ({ models }) =>
               <option value="ollama">ollama</option>
             </select>
             <input
+              id="catalogue-custom-model-name"
+              name="customModelName"
               type="text"
               required
               value={modelName}
@@ -97,6 +99,9 @@ export const CatalogueTab: React.FC<{ models: GlobalModel[] }> = ({ models }) =>
               className={MONO_INPUT_CLS}
             />
             <input
+              id="catalogue-custom-display-name"
+              name="customModelDisplayName"
+              aria-label="Custom Model Display Name"
               type="text"
               value={displayName}
               onChange={(e) => setDisplayName(e.target.value)}
@@ -104,6 +109,8 @@ export const CatalogueTab: React.FC<{ models: GlobalModel[] }> = ({ models }) =>
               className={INPUT_CLS}
             />
             <input
+              id="catalogue-custom-input-micros"
+              name="customModelInputMicros"
               type="number"
               min={0}
               value={inputMicros}
@@ -113,6 +120,8 @@ export const CatalogueTab: React.FC<{ models: GlobalModel[] }> = ({ models }) =>
               className={MONO_INPUT_CLS}
             />
             <input
+              id="catalogue-custom-output-micros"
+              name="customModelOutputMicros"
               type="number"
               min={0}
               value={outputMicros}
@@ -122,6 +131,8 @@ export const CatalogueTab: React.FC<{ models: GlobalModel[] }> = ({ models }) =>
               className={MONO_INPUT_CLS}
             />
             <input
+              id="catalogue-custom-provenance"
+              name="customModelProvenance"
               type="text"
               required
               value={provenance}
@@ -204,8 +215,10 @@ export const CatalogueTab: React.FC<{ models: GlobalModel[] }> = ({ models }) =>
             Stale Pricing Audit ({staleData?.count ?? 0})
           </span>
           <div className="flex items-center gap-2 text-xs font-mono">
-            <label className="text-brand-muted">Older than (days):</label>
+            <label htmlFor="catalogue-stale-days" className="text-brand-muted">Older than (days):</label>
             <input
+              id="catalogue-stale-days"
+              name="staleDays"
               type="number"
               min={1}
               value={staleDays}

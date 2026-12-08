@@ -407,15 +407,19 @@ func auditResourceForScope(scope string) string {
 	}
 }
 
-func scaleThrottleLimit(limit int, throttlePct float64) int {
+func scaleThrottleLimit(limit int, throttlePct float64) int { // nosemgrep: goroute-finops-float64 -- RPM/TPM rate-limit throttle ratio, not monetary accounting
 	if limit <= 0 {
 		return 0
 	}
-	scaled := int(float64(limit) * throttlePct)
+	scaled := int(float64(limit) * throttlePct) // nosemgrep: goroute-finops-float64 -- RPM/TPM rate-limit throttle ratio, not monetary accounting
 	if scaled < 1 {
 		return 1
 	}
 	return scaled
+}
+
+func shouldThrottleScope(enabled bool, maxBudget, spent int64) bool {
+	return enabled && maxBudget > 0 && spent >= maxBudget
 }
 
 // ApplyBudgetThrottle scales RPM and TPM limits down to max(1, int(float64(limit)*throttlePct))
@@ -423,7 +427,7 @@ func scaleThrottleLimit(limit int, throttlePct float64) int {
 // (with MaxBudgetMicros > 0). MaxBudgetMicros is cleared only when a positive throttled
 // RPM or TPM limit actually exists; a budget-only scope keeps its ceiling so exhaustion
 // stays denied instead of silently becoming unlimited.
-func ApplyBudgetThrottle(idCtx *domain.IdentityContext, throttlePct float64) (*domain.IdentityContext, bool) {
+func ApplyBudgetThrottle(idCtx *domain.IdentityContext, throttlePct float64) (*domain.IdentityContext, bool) { // nosemgrep: goroute-finops-float64 -- RPM/TPM rate-limit throttle ratio, not monetary accounting
 	if idCtx == nil {
 		return nil, false
 	}
@@ -433,10 +437,10 @@ func ApplyBudgetThrottle(idCtx *domain.IdentityContext, throttlePct float64) (*d
 		throttlePct = 1
 	}
 
-	keyThrottle := idCtx.KeyThrottleOnBudgetExceeded && idCtx.KeyMaxBudgetMicros > 0 && idCtx.KeySpentMicros >= idCtx.KeyMaxBudgetMicros
-	teamThrottle := idCtx.TeamThrottleOnBudgetExceeded && idCtx.TeamMaxBudgetMicros > 0 && idCtx.TeamSpentMicros >= idCtx.TeamMaxBudgetMicros
-	userThrottle := idCtx.UserThrottleOnBudgetExceeded && idCtx.UserMaxBudgetMicros > 0 && idCtx.UserSpentMicros >= idCtx.UserMaxBudgetMicros
-	orgThrottle := idCtx.OrgThrottleOnBudgetExceeded && idCtx.OrgMaxBudgetMicros > 0 && idCtx.OrgSpentMicros >= idCtx.OrgMaxBudgetMicros
+	keyThrottle := shouldThrottleScope(idCtx.KeyThrottleOnBudgetExceeded, idCtx.KeyMaxBudgetMicros, idCtx.KeySpentMicros)
+	teamThrottle := shouldThrottleScope(idCtx.TeamThrottleOnBudgetExceeded, idCtx.TeamMaxBudgetMicros, idCtx.TeamSpentMicros)
+	userThrottle := shouldThrottleScope(idCtx.UserThrottleOnBudgetExceeded, idCtx.UserMaxBudgetMicros, idCtx.UserSpentMicros)
+	orgThrottle := shouldThrottleScope(idCtx.OrgThrottleOnBudgetExceeded, idCtx.OrgMaxBudgetMicros, idCtx.OrgSpentMicros)
 
 	if !keyThrottle && !teamThrottle && !userThrottle && !orgThrottle {
 		return idCtx, false

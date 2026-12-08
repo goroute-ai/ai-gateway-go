@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { PlaygroundView } from './PlaygroundView';
@@ -115,5 +115,28 @@ describe('PlaygroundView streaming', () => {
     await act(async () => {
       resolveStream?.();
     });
+  });
+
+  it('omits top_p at default 1.0 and includes it when explicitly lowered', async () => {
+    streamMock.mockResolvedValue(undefined);
+
+    const user = userEvent.setup();
+    renderView();
+    await user.type(screen.getByLabelText('Virtual key'), 'sk-gw-test');
+    await user.type(screen.getByLabelText('Chat message'), 'hello default');
+    await user.click(screen.getByRole('button', { name: /^Send$/ }));
+
+    await waitFor(() => expect(streamMock).toHaveBeenCalledTimes(1));
+    const defaultPayload = streamMock.mock.calls[0][2] as Record<string, unknown>;
+    expect(defaultPayload.temperature).toBe(0.7);
+    expect(defaultPayload).not.toHaveProperty('top_p');
+
+    fireEvent.change(screen.getByLabelText('Top P'), { target: { value: '0.85' } });
+    await user.type(screen.getByLabelText('Chat message'), 'hello custom top_p');
+    await user.click(screen.getByRole('button', { name: /^Send$/ }));
+
+    await waitFor(() => expect(streamMock).toHaveBeenCalledTimes(2));
+    const customPayload = streamMock.mock.calls[1][2] as Record<string, unknown>;
+    expect(customPayload.top_p).toBe(0.85);
   });
 });

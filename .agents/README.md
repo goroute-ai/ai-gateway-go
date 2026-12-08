@@ -16,7 +16,7 @@ Open **`.agents/` + `AGENTS.md` + Agent Skills (`agentskills.io`)** configuratio
 │   └── 60-documentation.md            # [glob: docs/**, **/*.md, .agents/**, **/doc.go]
 └── skills/                            # 8 procedural runbooks (<= 6 KB SKILL.md; on-demand)
     ├── goroute-pair-programming/      # Writer/Reviewer loop + references/review-checklist.md
-    ├── goroute-navigate/              # Knowledge Graph lookup + scripts/query_graph.py
+    ├── goroute-navigate/              # Knowledge Graph lookup (`make nav` / `cmd/specgen nav`)
     ├── goroute-add-provider/          # OpenAPI-first provider onboarding + touchpoints checklist
     ├── goroute-openapi-contract/      # OpenAPI 3.1 + 5-release MCP specgen workflow
     ├── goroute-db-migration/          # 0002+ paired SQL migrations, repo parity & Lua slots
@@ -56,7 +56,7 @@ Both directories are committed and CI-checked with `git diff --exit-code -- .cla
 | Skill | Purpose | Bundled Assets |
 | --- | --- | --- |
 | `goroute-pair-programming` | Run Writer + Independent Read-Only Reviewer loop | `references/review-checklist.md` |
-| `goroute-navigate` | Minimal-token Knowledge Graph & Go DAG traversal | `scripts/query_graph.py` |
+| `goroute-navigate` | Minimal-token Knowledge Graph & Go DAG traversal | `make nav` (`cmd/specgen nav`) |
 | `goroute-add-provider` | Integrate a new first-class upstream LLM provider | `references/provider-touchpoints.md` |
 | `goroute-openapi-contract` | Update OpenAPI/MCP contracts & verify `make specgen` | — |
 | `goroute-db-migration` | Author `0002+` paired migrations, repos & Lua scripts | — |

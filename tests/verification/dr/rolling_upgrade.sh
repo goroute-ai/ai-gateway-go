@@ -48,8 +48,8 @@ trap cleanup EXIT INT TERM
 
 dlog "building dr-v1 and dr-v2 production images"
 COMMIT="$(git -C "$ROOT_DIR" rev-parse --short HEAD)"
-docker build --build-arg VERSION=v0.4.0-dr1 --build-arg COMMIT="$COMMIT" -t goroute/ai-gateway:dr-v1 -f "$ROOT_DIR/deployments/Dockerfile" "$ROOT_DIR" >/dev/null
-docker build --build-arg VERSION=v0.4.0-dr2 --build-arg COMMIT="$COMMIT" -t goroute/ai-gateway:dr-v2 -f "$ROOT_DIR/deployments/Dockerfile" "$ROOT_DIR" >/dev/null
+docker build --build-arg VERSION=v0.5.0-dr1 --build-arg COMMIT="$COMMIT" -t goroute/ai-gateway:dr-v1 -f "$ROOT_DIR/deployments/Dockerfile" "$ROOT_DIR" >/dev/null
+docker build --build-arg VERSION=v0.5.0-dr2 --build-arg COMMIT="$COMMIT" -t goroute/ai-gateway:dr-v2 -f "$ROOT_DIR/deployments/Dockerfile" "$ROOT_DIR" >/dev/null
 
 bash "$ROOT_DIR/deployments/prod-test/gen-certs.sh" "$CERT_DIR" >/dev/null
 compose build gateway-migrate prod-test-fixtures >/dev/null

@@ -47,12 +47,12 @@ High-assurance verification suites exercise 2-replica read-only non-root distrol
 
 | Make Target | Phase | Verifies |
 | --- | --- | --- |
-| `make test-verify` | `baseline` | Tier 0 gate, catalog check, `gitleaks`, `govulncheck`, distroless image build, Trivy scan, `helm lint`. |
-| `make test-verify-live` | `preflight` + `functional` | Upstream credential preflight, 5-provider live contract & FinOps reconciliation, cache invalidation, streaming faults, SQL orphan audit. |
+| `make test-verify` | `baseline` | Tier 0 gate, catalog check, `gitleaks`, `semgrep`, `govulncheck`, distroless image build, Trivy scan, `helm lint`. |
+| `make test-verify-live` | `preflight` + `functional` | Upstream credential preflight, 5-provider live contract & FinOps reconciliation (`30s` deployment timeout + single retry strictly on transient external `502`/`503`/`504`), cache invalidation, streaming faults, SQL orphan audit. |
 | `make test-verify-matrix` | `matrix` | 5-provider modality matrix (`response_format`, reasoning tokens, vision, embeddings, `/v1/responses`, `/v1/messages`, `count_tokens`, `/v1/tokenize`). |
 | `make test-verify-load` | `load` | `k6` `smoke`, `load`, `streaming`, `spike`, `payload` (+ `VERIFY_INCLUDE_SOAK=1` for soak) with p95/p99 summaries. |
 | `make test-verify-chaos` | `chaos` | Redis restart, PG pause, replica `SIGKILL`, mid-stream crash recovery, spend outbox `503` backpressure, poison DLQ quarantine, SQL orphan audit. |
-| `make test-verify-dr` | `dr` | 6-node Redis 8 Cluster & Sentinel failover, PG 16 `pg_dump`/`pg_restore` & standby promotion, zero-downtime rolling upgrade/rollback. |
+| `make test-verify-dr` | `dr` | 6-node Redis 8 Cluster (`--cluster-node-timeout 2000` + replica PSYNC readiness check before master kill) & Sentinel failover, PG 16 `pg_dump`/`pg_restore` & standby promotion, zero-downtime rolling upgrade/rollback. |
 | `make test-verify-slo` | `slo` | `promtool check rules` & `promtool test rules` on `prometheus-alerts.yaml` + live 99.9% SLO burn-rate drill. |
 | `make test-verify-k8s` | `k8s` | `helm_security_test.sh`, `kubeconform -strict`, live `kind` Helm install, migration Job, PDB, `rollout restart`, `helm upgrade` & `rollback`. |
 | `make test-verify-ollama` | `ollama` | Dockerized Ollama (`qwen2.5:0.5b` + `all-minilm:latest`) + Gemini driving `make test-obs-prod-docker`. |

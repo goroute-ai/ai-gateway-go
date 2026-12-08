@@ -19,6 +19,7 @@ paths = [
   '''^tests/verification/\.env\.local$''',
   '''^tests/verification/reports/''',
   '''^\.tmp/''',
+  '''^\.kilo/''',
 ]
 regexes = [
   '''fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210''',

@@ -19,11 +19,12 @@ Start with [AGENTS.md](../AGENTS.md) for agent boot rules, then pick **one** dom
 ## Instant Lookup (`docs/graph.json`)
 
 ```bash
-# Find exact doc nodes, 1-hop neighbors, tests, rules, and skills for a file:
-python3 .agents/skills/goroute-navigate/scripts/query_graph.py --file internal/router/reliability.go --hops 1
-# Search by topic or inspect Go package blast radius:
-python3 .agents/skills/goroute-navigate/scripts/query_graph.py --topic "circuit breaker"
-python3 .agents/skills/goroute-navigate/scripts/query_graph.py --pkg internal/domain --rdeps
+# Find exact doc nodes, tests, rules, and skills for a file (default --hops 0):
+make nav ARGS="--file internal/router/reliability.go"
+# Optional 1-hop neighbors, topic search, or Go package blast radius:
+make nav ARGS="--file internal/router/reliability.go --hops 1"
+make nav ARGS='--topic "circuit breaker"'
+make nav ARGS="--pkg internal/domain --rdeps"
 ```
 
 Run `make specgen` to regenerate `docs/graph.json` and `docs/graph.md` after doc or package updates.

@@ -14,6 +14,7 @@ code_paths:
 tests:
   - internal/ui/ui_test.go
   - internal/ui/ui_bench_test.go
+  - web/src/a11y/formControls.test.ts
   - tests/ui-e2e/operator_ui.spec.mjs
 depends_on:
   - protocols-http-api-overview
@@ -47,8 +48,8 @@ GoRoute embeds its production React 18 + TypeScript + Vite + Tailwind CSS Operat
 ## Views, Authentication & Security Controls
 
 - **Auth Modes:** OIDC SSO (`/auth/sso/{provider}/login`), CLI device approval (`/ui/cli`, `CLILoginView`), and emergency break-glass key (`GATEWAY_MASTER_ADMIN_KEY`, held strictly in JavaScript memory—never `localStorage` or `sessionStorage`). Cookie-authenticated mutations attach `X-CSRF-Token`.
-- **Route-Split Views (`React.lazy` + `Suspense`):** `LoginView`, `CLILoginView`, `OverviewView` (backed by `GET /admin/v1/observability/metrics`), `PlaygroundView` (streaming SSE chat + guardrail/routing headers), `OrganizationsView`, `ModelsView`, `KeysView` (`TempBudgetModal`), `FinOpsView` (`QuotasTab`), `GuardrailsView` (interactive dry-run simulator), `CredentialsView` (preflight validation), `AgenticView` (`MCPTab`, `A2ATab`), and `ConfigView`.
-- **Strict CSP & Accessibility:** Enforces zero `'unsafe-inline'` scripts/styles and WCAG AA color contrast verified in headless Chromium via `axe-core` (`make test-ui-e2e`).
+- **Route-Split Views (`React.lazy` + `Suspense`):** `LoginView`, `CLILoginView`, `OverviewView` (backed by `GET /admin/v1/observability/metrics`), `PlaygroundView` (streaming SSE chat + guardrail/routing headers; omits unmodified default `top_p >= 1.0` so strict providers like Anthropic Claude 4.5+ accept default payloads cleanly), `OrganizationsView`, `ModelsView`, `KeysView` (`TempBudgetModal`), `FinOpsView` (`QuotasTab`), `GuardrailsView` (interactive dry-run simulator), `CredentialsView` (preflight validation), `AgenticView` (`MCPTab`, `A2ATab`), and `ConfigView`.
+- **Strict CSP & Accessibility:** Enforces zero `'unsafe-inline'` scripts/styles, WCAG AA color contrast verified in headless Chromium via `axe-core` (`make test-ui-e2e`), and full-app form-control hygiene (every `<input>`, `<select>`, and `<textarea>` declares `id`, `name`, and `<label htmlFor>`/`aria-label`, and every password input lives in a `<form>` with an accessible hidden `autoComplete="username"` companion), guarded continuously by `web/src/a11y/formControls.test.ts` (Vitest) and `tests/ui-e2e/operator_ui.spec.mjs` (Playwright).
 
 ## Contract Parity & Bundle Budgets (`web/scripts/check-budget.mjs`)
 

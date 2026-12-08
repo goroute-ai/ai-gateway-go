@@ -251,7 +251,7 @@ func imageCostPerUnit(gm *domain.GlobalModel, quality, size string) int64 {
 		if v, ok := gm.ModalityPricingJSON[key]; ok {
 			switch val := v.(type) {
 			case float64:
-				if val > 0 && val < float64(int64(^uint64(0)>>1)) {
+				if val > 0 && val < float64(int64(^uint64(0)>>1)) { // nosemgrep: goroute-finops-float64 -- overflow guard converting JSON float64 number to int64
 					return int64(val)
 				}
 			case int64:

@@ -80,7 +80,7 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
   const [kf, setKf] = useState(INIT_KF);
   const setK = <K extends keyof typeof INIT_KF>(k: K, v: (typeof INIT_KF)[K]) => setKf((p) => ({ ...p, [k]: v }));
   const inp = (l: string, k: 'name' | 'expiresAt' | 'keyRotationAt' | 'allowedModels' | 'allowedDeployments' | 'allowedEndpoints' | 'maxBudgetUSD' | 'softBudgetUSD' | 'sessionBudgetUSD' | 'rpmLimit' | 'tpmLimit' | 'mcpRpmLimit' | 'maxConcurrent' | 'maxIterations' | 'batchTokenLimit' | 'minPriorityRank' | 'allowedRoutingTags', t = 'text', ph?: string, mono = true) => (
-    <Field key={k} label={l}><input type={t} min={t === 'number' ? '0' : undefined} step={ph?.includes('.') ? '0.01' : undefined} value={kf[k]} onChange={(e) => setK(k, e.target.value)} placeholder={ph} className={mono ? MONO_INPUT_CLS : INPUT_CLS} /></Field>
+    <Field key={k} label={l}><input id={`key-form-${k}`} name={k} autoComplete="off" aria-label={l} type={t} min={t === 'number' ? '0' : undefined} step={ph?.includes('.') ? '0.01' : undefined} value={kf[k]} onChange={(e) => setK(k, e.target.value)} placeholder={ph} className={mono ? MONO_INPUT_CLS : INPUT_CLS} /></Field>
   );
 
   const { data: keysData, isLoading, isError, error, refetch } = useQuery({
@@ -284,8 +284,8 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
 
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
         <div className="flex items-center gap-2">
-          <input value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} placeholder="Search..." className={`${INPUT_CLS} w-40`} />
-          <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} className={`${INPUT_CLS} w-40`}>
+          <input id="keys-search" name="keysSearch" aria-label="Search virtual keys" value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} placeholder="Search..." className={`${INPUT_CLS} w-40`} />
+          <select id="keys-status-filter" name="keysStatusFilter" aria-label="Filter virtual keys by status" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} className={`${INPUT_CLS} w-40`}>
             {[['', 'All'], ['active', 'Active'], ['revoked', 'Blocked'], ['expired', 'Expired']].map(([v, l]) => <option key={v} value={v}>{l}</option>)}
           </select>
         </div>
@@ -310,7 +310,10 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
               {canWriteTeam && (
                 <th className="px-3 py-3 w-8">
                   <input
+                    id="keys-select-all"
+                    name="selectAllKeys"
                     type="checkbox"
+                    aria-label="Select all virtual keys"
                     checked={!!keysData?.data?.length && selectedIds.length === keysData.data.length}
                     onChange={(e) => setSelectedIds(e.target.checked ? (keysData?.data || []).map((k) => k.id) : [])}
                   />
@@ -336,7 +339,10 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
                   {canWriteTeam && (
                     <td className="px-3 py-3">
                       <input
+                        id={`keys-select-${k.id}`}
+                        name={`selectKey_${k.id}`}
                         type="checkbox"
+                        aria-label={`Select key ${k.name}`}
                         checked={isChecked}
                         onChange={(e) => setSelectedIds((p) => e.target.checked ? [...p, k.id] : p.filter((x) => x !== k.id))}
                       />
@@ -429,25 +435,25 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
         {issueMutation.isError && <ErrorAlert error={issueMutation.error} title={editingKeyId ? 'Update failed' : 'Issue failed'} />}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           {inp('Key Name *', 'name', 'text', 'production-backend', false)}
-          <Field label="Key Type"><select value={kf.keyType} onChange={(e) => setK('keyType', e.target.value as KeyType)} className={INPUT_CLS}>{KEY_TYPES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></Field>
+          <Field label="Key Type"><select id="key-form-keyType" name="keyType" aria-label="Key Type" value={kf.keyType} onChange={(e) => setK('keyType', e.target.value as KeyType)} className={INPUT_CLS}>{KEY_TYPES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></Field>
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
           <Field label="Team">
-            <select value={kf.teamId} onChange={(e) => setK('teamId', e.target.value)} className={INPUT_CLS}>
+            <select id="key-form-teamId" name="teamId" aria-label="Team" value={kf.teamId} onChange={(e) => setK('teamId', e.target.value)} className={INPUT_CLS}>
               {canWriteOrg && <option value="">Org-wide</option>}
               {(teamsData?.data || []).map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
             </select>
           </Field>
-          <Field label="Project"><select value={kf.projectId} onChange={(e) => setK('projectId', e.target.value)} className={INPUT_CLS}><option value="">None</option>{(projectsData?.data || []).filter((p) => !kf.teamId || p.team_id === kf.teamId).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></Field>
-          <Field label="User"><select value={kf.userId} onChange={(e) => setK('userId', e.target.value)} className={INPUT_CLS}><option value="">Unassigned</option>{(usersData?.data || []).map((u) => <option key={u.id} value={u.id}>{u.email}</option>)}</select></Field>
+          <Field label="Project"><select id="key-form-projectId" name="projectId" aria-label="Project" value={kf.projectId} onChange={(e) => setK('projectId', e.target.value)} className={INPUT_CLS}><option value="">None</option>{(projectsData?.data || []).filter((p) => !kf.teamId || p.team_id === kf.teamId).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></Field>
+          <Field label="User"><select id="key-form-userId" name="userId" aria-label="User" value={kf.userId} onChange={(e) => setK('userId', e.target.value)} className={INPUT_CLS}><option value="">Unassigned</option>{(usersData?.data || []).map((u) => <option key={u.id} value={u.id}>{u.email}</option>)}</select></Field>
           {inp('Expires At', 'expiresAt', 'datetime-local')}
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <Field label="Role"><select value={kf.role} onChange={(e) => setK('role', e.target.value as Role)} className={INPUT_CLS}>{roleOptions.map((r) => <option key={r} value={r}>{r}</option>)}</select></Field>
+          <Field label="Role"><select id="key-form-role" name="role" aria-label="Role" value={kf.role} onChange={(e) => setK('role', e.target.value as Role)} className={INPUT_CLS}>{roleOptions.map((r) => <option key={r} value={r}>{r}</option>)}</select></Field>
           <Field label="Rotation (sec)">
             <div className="flex gap-1.5">
-              <input type="number" min="0" value={kf.rotationIntervalSec} onChange={(e) => setK('rotationIntervalSec', e.target.value)} className={MONO_INPUT_CLS} />
-              <select value="" onChange={(e) => { if (e.target.value) setK('rotationIntervalSec', e.target.value); }} className={`${INPUT_CLS} w-20 shrink-0`}>
+              <input id="key-form-rotationIntervalSec" name="rotationIntervalSec" aria-label="Rotation interval in seconds" type="number" min="0" value={kf.rotationIntervalSec} onChange={(e) => setK('rotationIntervalSec', e.target.value)} className={MONO_INPUT_CLS} />
+              <select id="key-form-rotationPreset" name="rotationPreset" aria-label="Rotation interval preset" value="" onChange={(e) => { if (e.target.value) setK('rotationIntervalSec', e.target.value); }} className={`${INPUT_CLS} w-20 shrink-0`}>
                 <option value="">Set</option><option value="0">Off</option><option value="86400">1d</option><option value="604800">7d</option><option value="2592000">30d</option>
               </select>
             </div>
@@ -457,8 +463,8 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
           {inp('Cap ($)', 'maxBudgetUSD', 'number', '50.00')}
           {inp('Soft ($)', 'softBudgetUSD', 'number', '40.00')}
-          <Field label="Reset"><select value={kf.budgetResetPeriod} onChange={(e) => setK('budgetResetPeriod', e.target.value as BudgetResetPeriod)} className={INPUT_CLS}>{RESET_PERIODS.map((p) => <option key={p} value={p}>{p}</option>)}</select></Field>
-          <label className="flex items-end pb-2 gap-1.5 text-xs"><input type="checkbox" checked={kf.throttleOnBudget} onChange={(e) => setK('throttleOnBudget', e.target.checked)} />Throttle</label>
+          <Field label="Reset"><select id="key-form-budgetResetPeriod" name="budgetResetPeriod" aria-label="Budget Reset Period" value={kf.budgetResetPeriod} onChange={(e) => setK('budgetResetPeriod', e.target.value as BudgetResetPeriod)} className={INPUT_CLS}>{RESET_PERIODS.map((p) => <option key={p} value={p}>{p}</option>)}</select></Field>
+          <label htmlFor="key-form-throttleOnBudget" className="flex items-end pb-2 gap-1.5 text-xs"><input id="key-form-throttleOnBudget" name="throttleOnBudget" type="checkbox" checked={kf.throttleOnBudget} onChange={(e) => setK('throttleOnBudget', e.target.checked)} />Throttle</label>
         </div>
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
           {inp('RPM', 'rpmLimit', 'number')}{inp('TPM', 'tpmLimit', 'number')}{inp('MCP RPM', 'mcpRpmLimit', 'number')}{inp('Conc', 'maxConcurrent', 'number')}
@@ -468,7 +474,7 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
           {inp('Max Iters', 'maxIterations', 'number')}
           {inp('Batch Tok Limit', 'batchTokenLimit', 'number')}
           {isPlatformAdmin && (
-            <label className="flex items-end pb-2 gap-1.5 text-xs"><input type="checkbox" checked={kf.canImpersonate} onChange={(e) => setK('canImpersonate', e.target.checked)} />Can Impersonate</label>
+            <label htmlFor="key-form-canImpersonate" className="flex items-end pb-2 gap-1.5 text-xs"><input id="key-form-canImpersonate" name="canImpersonate" type="checkbox" checked={kf.canImpersonate} onChange={(e) => setK('canImpersonate', e.target.checked)} />Can Impersonate</label>
           )}
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
@@ -489,13 +495,13 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
           <Allowlist3StateField key={l} label={l} state={kf[k]} onChange={(v) => setK(k, v)} placeholder={ph} />
         ))}
         <Field label="Fallbacks">
-          <textarea rows={2} value={kf.budgetFallbacksText} onChange={(e) => setK('budgetFallbacksText', e.target.value)} placeholder="gpt-4o: gpt-4o-mini" className={MONO_INPUT_CLS} />
+          <textarea id="key-form-budgetFallbacks" name="budgetFallbacks" aria-label="Budget Fallbacks" rows={2} value={kf.budgetFallbacksText} onChange={(e) => setK('budgetFallbacksText', e.target.value)} placeholder="gpt-4o: gpt-4o-mini" className={MONO_INPUT_CLS} />
         </Field>
       </FormModal>
 
       <FormModal open={!!rotateTarget} onClose={() => setRotateTarget(null)} title={`Rotate: ${rotateTarget?.name || ''}`} onSubmit={() => { if (rotateTarget) runRotate(rotateTarget.id, Math.max(0, parseInt(gracePeriodSec, 10) || 0)); }} pending={actionMut.isPending} submitLabel="Rotate">
         {actionMut.isError && <ErrorAlert error={actionMut.error} title="Rotation failed" />}
-        <Field label="Grace (s)"><input type="number" min="0" value={gracePeriodSec} onChange={(e) => setGracePeriodSec(e.target.value)} className={MONO_INPUT_CLS} /></Field>
+        <Field label="Grace (s)"><input id="key-rotate-grace-period" name="gracePeriodSec" aria-label="Grace period in seconds" type="number" min="0" value={gracePeriodSec} onChange={(e) => setGracePeriodSec(e.target.value)} className={MONO_INPUT_CLS} /></Field>
         <div className="flex gap-1.5">
           {[['0', '0s'], ['300', '5m'], ['3600', '1h'], ['86400', '24h']].map(([v, l]) => (
             <button key={v} type="button" onClick={() => setGracePeriodSec(v)} className={`px-2 py-1 rounded text-[11px] font-mono border ${gracePeriodSec === v ? 'bg-accent-soft text-accent-primary border-accent-primary/30' : 'bg-surface-elevated text-brand-muted border-border'}`}>{l}</button>

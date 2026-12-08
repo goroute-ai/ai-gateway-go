@@ -6,14 +6,15 @@ The GoRoute team takes the security of GoRoute AI Gateway seriously. We apprecia
 
 ## Supported Versions
 
-Only the latest minor release branch (`0.4.x`) receives active security updates and vulnerability patches.
+Only the latest minor release branch (`0.5.x`) receives active security updates and vulnerability patches.
 
 | Version | Supported          | Status         |
 | :------ | :----------------- | :------------- |
-| `0.4.x` | :white_check_mark: | Active Support |
-| `0.3.x` | :x:                | End of Life (upgrade to `0.4.x`) |
-| `0.2.x` | :x:                | End of Life (upgrade to `0.4.x`) |
-| `0.1.x` | :x:                | End of Life (upgrade to `0.4.x`) |
+| `0.5.x` | :white_check_mark: | Active Support |
+| `0.4.x` | :x:                | End of Life (upgrade to `0.5.x`) |
+| `0.3.x` | :x:                | End of Life (upgrade to `0.5.x`) |
+| `0.2.x` | :x:                | End of Life (upgrade to `0.5.x`) |
+| `0.1.x` | :x:                | End of Life (upgrade to `0.5.x`) |
 
 ---
 
@@ -41,7 +42,7 @@ To help us triage and resolve the issue quickly, please include:
 1. **Acknowledgment**: We will acknowledge receipt of your vulnerability report within **48 business hours**.
 2. **Investigation & Assessment**: Our engineering team will assess severity, verify exploitability, and determine affected versions.
 3. **Patch Development**: We will prepare and test an emergency patch cleanly against the supported release branch.
-4. **Coordinated Release**: We adhere to standard 90-day coordinated vulnerability disclosure guidelines. A patched release (e.g., `v0.4.1`) will be published alongside an official GitHub Security Advisory crediting the finder.
+4. **Coordinated Release**: We adhere to standard 90-day coordinated vulnerability disclosure guidelines. A patched release (e.g., `v0.5.1`) will be published alongside an official GitHub Security Advisory crediting the finder.
 
 ---
 
@@ -61,5 +62,5 @@ When contributing security fixes or reviewing code, please observe GoRoute's cor
 - **HTTP Security Headers & Role-Aware Web UI Isolation**: `SecurityHeadersMiddleware` in `internal/server/security_headers.go` enforces `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Permissions-Policy`, `Cache-Control: no-store` on `/admin/v1/*`, `/auth/*`, `/v1/self/*`, and `/v1/key/info`, optional HSTS, strict Content Security Policy (`default-src 'self'; script-src 'self'; frame-ancestors 'none'` on `/ui/*` and `/admin/v1/*`; `default-src 'none'` on non-UI endpoints), and safe-by-default CORS. The embedded React Operator UI keeps admin and virtual keys exclusively in React state (`AuthContext`), keys React Query caches by monotonic `sessionVersion` (never raw keys), validates RP-Initiated Logout redirect URLs as `http:`/`https:`, gates all 15 views fail-closed via `usePermissions()`, and clears cached queries on lock.
 - **MCP, A2A, Cache & Guardrail Isolation**: Multi-tenant tri-state allowlists (`AllowedMCPServers`, `AllowedA2AAgents` preserving `null` *inherit* vs `[]` *deny all*) isolate tool and agent access. MCP enforces fail-closed `AuthResolver.ResolveStrategy` on vault/config errors, AAD-bound Vault AES-256-GCM at-rest encryption for `mcp_servers.static_headers` (with atomic KEK rotation), HKDF-SHA256 derivation for MCP cache HMAC keys (`goroute/mcp-cache-hmac/v1`), same-origin 2024 SSE endpoint checks, canonical absolute-path `stdio` execution with scrubbed environments, `..`/userinfo-safe JWT audience checks, precision-preserving `json.Number` scalar-leaf DLP across strings and unquoted JSON numbers with `guardrail.triggered` audit logging and HTTP guardrail headers, and AEAD MRTR anti-replay (Redis + in-memory fallback). A2A enforces `is_public: true` opt-in for unauthenticated `/.well-known/agent-card.json` discovery (`0045`), `RFC 8785` JCS + `RFC 7515` JWS card signing bound to canonical `server.public_base_url`, and strict `task.AgentID == agent.ID` cross-agent task ownership isolation across Router, SSE Streams, gRPC (TLS-enforced in non-dev), and OpenAI Bridge. Guardrails enforce canonical action severity precedence (`block > redact > audit`), disable runtime `os.environ/` expansion in DB-persisted configs, recursively reject/redact cleartext secrets in `config`, assign server-generated `gr_*` IDs, bound `blocked_keywords` and stream holdback (`2048 B`), fail closed on ambiguous `generic_http`/`openai_moderation` responses and removed `prompt_injection_action: "redact"`, and bound regex complexity/caching with uncached dry-run simulation. Semantic response caching skips tool-bearing requests, clamps `X-Gateway-Cache-Similarity` to the configured floor, and binds `OrgID`, `TeamID`, `ProjectID`, `UserID`, `VirtualKeyID`, and `allowedModelScope`, while `/v1/realtime` bounds session history (`256` items / `4 MiB`) and routing tags (`64`).
 - **Readiness Probe Sanitization**: Unauthenticated `GET /readyz` responses return static `503` bodies (`{"status":"unready","code":"storage_unavailable","error":"storage_unavailable"}` or `redis_unavailable`) and never include storage/Redis driver text, hostnames, ports, usernames, DSNs, or credentials. Scrubbed diagnostics are emitted to the server log via `redaction.ScrubString`.
-- **FinOps Integer Accounting & Secret Hygiene**: Token and cost ledgers use exact 64-bit integer micro-dollars (`$1 = 1,000,000 µ$`) with idempotent atomic reservations to prevent floating-point drift or oversubscription. Canonical `internal/redaction` scrubs secrets, Redis/DB URL credentials, and PII across logs, GenAI spans, pre-logger startup errors, HTTP 500 responses, and `/admin/v1/config`, while repository hygiene is continuously checked with weekly and PR `CodeQL` scans (`go`, `javascript-typescript`), `.gitleaks.toml` (`gitleaks detect --no-git` + full-history `gitleaks git`), narrow `file:rule` `gosec`, GitHub Push Protection, and SHA-pinned GitHub Actions.
+- **FinOps Integer Accounting & Secret Hygiene**: Token and cost ledgers use exact 64-bit integer micro-dollars (`$1 = 1,000,000 µ$`) with idempotent atomic reservations to prevent floating-point drift or oversubscription. Canonical `internal/redaction` scrubs secrets, Redis/DB URL credentials, and PII across logs, GenAI spans, pre-logger startup errors, HTTP 500 responses, and `/admin/v1/config`, while repository hygiene is continuously checked with PR `Semgrep OSS` SAST (`go`, `typescript`, and custom `.semgrep.yml` SSRF/FinOps/UI rules), `.gitleaks.toml` (`gitleaks detect --no-git` + full-history `gitleaks git`), `govulncheck`, narrow `file:rule` `gosec` (`.gosec-baseline`), `npm audit`, Trivy container scanning, GitHub Push Protection, and SHA-pinned GitHub Actions.
 - **Historical Secret-Scan Fixture (`2d596687`)**: Commit `2d596687` contains synthetic, non-functional credential fixtures used by secret-scanning regression tests; it is not a live credential. The finding is documented here rather than rewritten out of published git history. New test fixtures must be generated dynamically so they do not trip gitleaks.

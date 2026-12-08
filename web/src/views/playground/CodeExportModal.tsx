@@ -173,8 +173,10 @@ ${goHdrs}  resp, err := http.DefaultClient.Do(req); if err != nil { panic(err) }
           </button>
         </div>
 
-        <label className="flex items-center gap-2 text-xs font-mono text-brand-muted select-none cursor-pointer">
+        <label htmlFor="playground-export-include-key" className="flex items-center gap-2 text-xs font-mono text-brand-muted select-none cursor-pointer">
           <input
+            id="playground-export-include-key"
+            name="includeKeyInExport"
             type="checkbox"
             checked={includeKeyInExport}
             disabled={!virtualKey.trim()}

@@ -104,6 +104,9 @@ export const McpToolsetCredModals: React.FC<McpToolsetCredModalsProps> = ({
         <div className="grid grid-cols-2 gap-3">
           <Field label="Toolset Name *">
             <input
+              id="mcp-toolset-name"
+              name="toolsetName"
+              aria-label="Toolset Name"
               type="text"
               required
               value={tsName}
@@ -114,6 +117,9 @@ export const McpToolsetCredModals: React.FC<McpToolsetCredModalsProps> = ({
           </Field>
           <Field label="Slug *">
             <input
+              id="mcp-toolset-slug"
+              name="toolsetSlug"
+              aria-label="Toolset Slug"
               type="text"
               required
               value={tsSlug}
@@ -128,12 +134,16 @@ export const McpToolsetCredModals: React.FC<McpToolsetCredModalsProps> = ({
             <div className="p-2 bg-surface-elevated/40 border border-border-subtle rounded-lg space-y-1.5">
               {mcpTools.map((tool: any, i: number) => {
                 const tid = tool.id || tool.name || String(i);
+                const cbId = `mcp-toolset-tool-${i}`;
                 return (
                   <label
                     key={tid}
+                    htmlFor={cbId}
                     className="flex items-center gap-2 text-xs font-mono text-brand-body"
                   >
                     <input
+                      id={cbId}
+                      name={`toolSelection_${i}`}
                       type="checkbox"
                       checked={tsSelectedToolIds.includes(tid)}
                       onChange={() => toggleToolSelection(tid)}
@@ -148,6 +158,9 @@ export const McpToolsetCredModals: React.FC<McpToolsetCredModalsProps> = ({
         )}
         <Field label="Tool IDs (comma-separated, optional)">
           <input
+            id="mcp-toolset-manual-ids"
+            name="manualToolIds"
+            aria-label="Tool IDs"
             type="text"
             value={tsManualToolIds}
             onChange={(e) => setTsManualToolIds(e.target.value)}
@@ -177,9 +190,13 @@ export const McpToolsetCredModals: React.FC<McpToolsetCredModalsProps> = ({
         {Boolean(saveUserCredError) && (
           <ErrorAlert error={saveUserCredError} title="Failed to save MCP user credential" />
         )}
+        <input id="mcp-user-cred-username" name="username" type="text" autoComplete="username" value={credUserId || 'mcp-user'} readOnly tabIndex={-1} aria-hidden="true" className="sr-only" />
         <Field label="MCP Server ID *">
           {mcpServers.length > 0 ? (
             <select
+              id="mcp-user-cred-server-select"
+              name="credServerId"
+              aria-label="MCP Server ID"
               required
               value={credServerId}
               onChange={(e) => setCredServerId(e.target.value)}
@@ -194,6 +211,9 @@ export const McpToolsetCredModals: React.FC<McpToolsetCredModalsProps> = ({
             </select>
           ) : (
             <input
+              id="mcp-user-cred-server-input"
+              name="credServerId"
+              aria-label="MCP Server ID"
               type="text"
               required
               value={credServerId}
@@ -205,6 +225,9 @@ export const McpToolsetCredModals: React.FC<McpToolsetCredModalsProps> = ({
         </Field>
         <Field label="User ID *">
           <input
+            id="mcp-user-cred-user-id"
+            name="credUserId"
+            aria-label="User ID"
             type="text"
             required
             value={credUserId}
@@ -215,6 +238,10 @@ export const McpToolsetCredModals: React.FC<McpToolsetCredModalsProps> = ({
         </Field>
         <Field label="User Token (Vault Encrypted) *">
           <input
+            id="mcp-user-cred-token"
+            name="credToken"
+            aria-label="User Token"
+            autoComplete="new-password"
             type="password"
             required
             value={credToken}

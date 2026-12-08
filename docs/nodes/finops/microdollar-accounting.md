@@ -5,12 +5,14 @@ kind: architecture
 hub: finops-and-storage
 summary: 64-bit integer micro-dollar pricing ($1 = 1,000,000 µ$) with pico-dollar intermediates, modality upper-bound estimators, and append-only pricing history.
 code_paths:
+  - internal/domain/usage.go
   - internal/finops/calculator.go
   - internal/finops/modality.go
   - internal/finops/budget_policy.go
   - internal/finops/a2a_reserve.go
   - internal/storage/postgres_routing.go
 tests:
+  - internal/domain/usage_test.go
   - internal/finops/finops_test.go
   - internal/finops/calculator_extensions_test.go
   - internal/finops/calculator_zero_test.go
@@ -40,7 +42,7 @@ Every monetary rate, pre-dispatch budget reservation, settled request charge, an
 
 ## Pico-Dollar Intermediate Math (`internal/finops/calculator.go`)
 
-`CalculateCostMicros` sanitizes provider token usage (`domain.SanitizeTokenUsage`), clamps cached prompt tokens to `<= prompt_tokens` and reasoning tokens to `<= completion_tokens`, and accumulates saturated integer **pico-dollars** (`1e-12 USD = tokens * micros_per_1m`):
+`CalculateCostMicros` sanitizes provider token usage (`domain.SanitizeTokenUsage`), clamps cached prompt tokens to `<= prompt_tokens` and reasoning tokens to `<= completion_tokens`, preserves disjoint `CacheCreationTokens` (Anthropic `cache_creation_input_tokens`, bounded by `MaxSafeTokenCount` and included in `TotalTokens`), and accumulates saturated integer **pico-dollars** (`1e-12 USD = tokens * micros_per_1m`):
 
 - **Input breakdown:** `nonCachedPrompt * InputCostMicrosPer1M` + `cachedPromptTokens * CachedInputCostMicrosPer1M` + `cacheCreationTokens * cacheWriteRate` (falling back to `InputCostMicrosPer1M` when `CacheWriteCostMicrosPer1M == 0`).
 - **Output breakdown:** `regularCompletion * OutputCostMicrosPer1M` + `reasoningTokens * reasoningRate` (falling back to `OutputCostMicrosPer1M` when `ReasoningCostMicrosPer1M == 0`).
@@ -56,9 +58,11 @@ Every monetary rate, pre-dispatch budget reservation, settled request charge, an
 | **Audio TTS (`/v1/audio/speech`)** | Input character length × `AudioTTSCostMicrosPer1KChars` | Character count × `AudioTTSCostMicrosPer1KChars` |
 | **A2A Agents** | `a2a_reserve.go` conservative reservation | Settled per downstream inference + agent execution |
 
-### Attested Zero-Cost Admission (`IsAttestedZeroCost`)
+### Attested Zero-Cost Admission (`IsAttestedZeroCost`) & Cache-Hit Parity
 
 Budgeted callers fail closed if a model has `unknown` or `unrecorded` pricing status or an unattested `0` rate. Self-hosted or free-tier models (such as local Ollama deployments) are admitted budget-neutrally (`(0, true)`) only when `PricingStatus` is `verified` or `custom`, every priced dimension is `0`, and `PricingProvenanceSource` is non-empty.
+
+Response cache hits (`cache_hit = true`, `cost_micros = 0`) are recorded in `spend_logs` for invocation telemetry but excluded from `UnpricedRequests`, `UnpricedTokens`, and `UnpricedByReason` in both `MemoryRepository` and `PostgresRepository` (`GetSpendSummary` and `GetTeamSpendSummary`, verified by `internal/storage/conformance_test.go`), preventing `$0` cache hits from triggering false unverified-pricing warnings.
 
 ## Append-Only Pricing Provenance (`model_pricing_history`)
 

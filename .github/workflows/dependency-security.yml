@@ -23,14 +23,17 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set up Go
+      - name: Set up Go (Latest Patched >= 1.26.0)
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
-          go-version-file: 'go.mod'
+          go-version: '^1.26.0'
+          check-latest: true
           cache: true
 
       - name: Run govulncheck
-        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+        run: |
+          source scripts/security-tools.env
+          go run "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}" ./...
 
   npm-audit:
     name: npm audit (${{ matrix.package }})
@@ -76,7 +79,7 @@ jobs:
         run: docker build -f deployments/Dockerfile -t goroute/ai-gateway:dependency-scan .
 
       - name: Materialize non-expired Trivy exceptions
-        run: python3 scripts/materialize-trivyignore.py
+        run: bash scripts/materialize-trivyignore.sh
 
       - name: Scan image for high and critical vulnerabilities
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
