@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { adminApi } from '../api/admin';
 import { useAuth } from '../context/AuthContext';
 import { usePermissions } from '../hooks/usePermissions';
+import { useUrlParam } from '../hooks/useUrlState';
 import { FormModal as BaseFormModal, INPUT_CLS, MONO_INPUT_CLS, BTN_PRIMARY } from '../components/common/Modal';
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
 import { TabList, tabPanelProps } from '../components/common/TabList';
@@ -96,15 +97,16 @@ const SoftPolicyFields: React.FC<{
 
 const BASE_ROLES = ['developer', 'team_admin', 'org_admin', 'org_viewer', 'viewer', 'service_account'];
 
+const ORG_TABS = ['orgs', 'teams', 'projects', 'users', 'access', 'jwt', 'policies'] as const;
+type OrgTab = (typeof ORG_TABS)[number];
+
 export const OrganizationsView: React.FC = () => {
   const { adminKey, isUnlocked, sessionVersion, activeOrgId, setActiveOrgId } = useAuth();
   const { isPlatformAdmin, canListOrgs, canManageOrgs, canWriteOrg, canWriteTeam, isReadOnly } = usePermissions();
   const roleOptions = isPlatformAdmin ? [...BASE_ROLES, 'platform_admin'] : BASE_ROLES;
   const memberRoleOptions = canWriteOrg ? roleOptions : ['developer', 'service_account', 'team_admin'];
   const qc = useQueryClient();
-  const [tab, setTab] = useState<'orgs' | 'teams' | 'projects' | 'users' | 'access' | 'jwt' | 'policies'>(() =>
-    canListOrgs ? 'orgs' : 'teams'
-  );
+  const [tab, setTab] = useUrlParam<OrgTab>('tab', canListOrgs ? 'orgs' : 'teams', ORG_TABS);
   const [modal, setModal] = useState<'org' | 'team' | 'user' | 'sub' | 'policy' | 'members' | null>(null);
   const [confirmState, setConfirmState] = useState<{
     title: string;
@@ -202,13 +204,13 @@ export const OrganizationsView: React.FC = () => {
           <h1 className="text-xl font-bold text-brand-title flex items-center gap-2"><Building2 className="w-5 h-5 text-accent-primary" />Organizations &amp; Teams</h1>
           <p className="text-xs text-brand-muted mt-0.5">Org: <code className="text-accent-primary font-mono">{activeOrgId}</code></p>
         </div>
-        <div className="flex gap-2">
-          {tab === 'orgs' && canManageOrgs && <button onClick={() => openM('org', { editOrgId: '', orgName: '', orgId: '', orgBudget: '', ...softInit(), selfServe: 'disabled', orgRpm: '', orgTpm: '', orgGuarantee: false, devSelfKeys: false, webhookUrl: '', expiryDays: '7, 1' })} className={`${BTN_PRIMARY} flex items-center gap-1`}><Plus className="w-3.5 h-3.5" />New Org</button>}
-          {tab === 'teams' && canWriteOrg && <button onClick={() => openM('team', { editTeamId: '', teamName: '', teamId: '', teamBudget: '', ...softInit(), teamRpm: '', teamTpm: '', teamConc: '', teamGuarantee: false, defMemBudget: '', defMemRpm: '', defMemTpm: '', defMemModels: '', teamModels: '', teamDeployments: '', teamMcp: INHERIT_ALLOW, teamMcpTools: INHERIT_ALLOW, teamA2a: INHERIT_ALLOW, teamApps: INHERIT_ALLOW, teamPerms: '', teamMinPrio: '', teamAllowedTags: '', active: true })} className={`${BTN_PRIMARY} flex items-center gap-1`}><Plus className="w-3.5 h-3.5" />New Team</button>}
-          {tab === 'users' && canWriteOrg && <button onClick={() => openM('user', { editUserId: '', email: '', userName: '', userId: '', userTeamId: '', oidcIssuer: '', oidcSubject: '', scimActive: true, userBudget: '', ...softInit(), role: 'developer', active: true })} className={`${BTN_PRIMARY} flex items-center gap-1`}><Plus className="w-3.5 h-3.5" />New User</button>}
+        <div className="flex flex-wrap gap-2 shrink-0">
+          {tab === 'orgs' && canManageOrgs && <button type="button" onClick={() => openM('org', { editOrgId: '', orgName: '', orgId: '', orgBudget: '', ...softInit(), selfServe: 'disabled', orgRpm: '', orgTpm: '', orgGuarantee: false, devSelfKeys: false, webhookUrl: '', expiryDays: '7, 1' })} className={`${BTN_PRIMARY} flex items-center gap-1`}><Plus className="w-3.5 h-3.5" aria-hidden="true" />New Org</button>}
+          {tab === 'teams' && canWriteOrg && <button type="button" onClick={() => openM('team', { editTeamId: '', teamName: '', teamId: '', teamBudget: '', ...softInit(), teamRpm: '', teamTpm: '', teamConc: '', teamGuarantee: false, defMemBudget: '', defMemRpm: '', defMemTpm: '', defMemModels: '', teamModels: '', teamDeployments: '', teamMcp: INHERIT_ALLOW, teamMcpTools: INHERIT_ALLOW, teamA2a: INHERIT_ALLOW, teamApps: INHERIT_ALLOW, teamPerms: '', teamMinPrio: '', teamAllowedTags: '', active: true })} className={`${BTN_PRIMARY} flex items-center gap-1`}><Plus className="w-3.5 h-3.5" aria-hidden="true" />New Team</button>}
+          {tab === 'users' && canWriteOrg && <button type="button" onClick={() => openM('user', { editUserId: '', email: '', userName: '', userId: '', userTeamId: '', oidcIssuer: '', oidcSubject: '', scimActive: true, userBudget: '', ...softInit(), role: 'developer', active: true })} className={`${BTN_PRIMARY} flex items-center gap-1`}><Plus className="w-3.5 h-3.5" aria-hidden="true" />New User</button>}
           {tab === 'policies' && canWriteOrg && <>
-            <button onClick={() => setModal('sub')} className="px-3 py-1.5 rounded-md border border-accent-primary/30 text-accent-primary text-xs font-semibold">+ Provider Sub</button>
-            <button onClick={() => setModal('policy')} className={BTN_PRIMARY}>+ Model Policy</button>
+            <button type="button" onClick={() => setModal('sub')} className="px-3 py-1.5 rounded-md border border-accent-primary/30 text-accent-primary text-xs font-semibold whitespace-nowrap shrink-0">+ Provider Sub</button>
+            <button type="button" onClick={() => setModal('policy')} className={BTN_PRIMARY}>+ Model Policy</button>
           </>}
         </div>
       </div>

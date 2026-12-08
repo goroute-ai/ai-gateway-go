@@ -2,6 +2,7 @@ import React, { useState, Suspense, lazy } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { adminApi } from '../api/admin';
 import { useAuth } from '../context/AuthContext';
+import { useUrlParam } from '../hooks/useUrlState';
 import { Badge } from '../components/common/Badge';
 import { Modal, CARD_CLS, THEAD_CLS } from '../components/common/Modal';
 import { TabList, tabPanelProps } from '../components/common/TabList';
@@ -70,12 +71,14 @@ const SpendBreakdownCard: React.FC<{
   );
 };
 
+const FINOPS_TABS = ['spend', 'quotas', 'audit'] as const;
+
 export const FinOpsView: React.FC = () => {
   const { adminKey, isUnlocked, sessionVersion, activeOrgId } = useAuth();
-  const [activeTab, setActiveTab] = useState<'spend' | 'quotas' | 'audit'>('spend');
+  const [activeTab, setActiveTab] = useUrlParam<'spend' | 'quotas' | 'audit'>('tab', 'spend', FINOPS_TABS);
   const [selectedSpendEvent, setSelectedSpendEvent] = useState<SpendEvent | null>(null);
   const [selectedAuditLog, setSelectedAuditLog] = useState<AuditLog | null>(null);
-  const [searchFilter, setSearchFilter] = useState('');
+  const [searchFilter, setSearchFilter] = useUrlParam('q', '');
   const [spendFilterMode, setSpendFilterMode] = useState<'all' | 'cache_hits' | 'semantic_embed'>('all');
   const [auditActor, setAuditActor] = useState('');
   const [auditAction, setAuditAction] = useState('');

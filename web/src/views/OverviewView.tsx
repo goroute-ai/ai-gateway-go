@@ -104,46 +104,50 @@ export const OverviewView: React.FC<{
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
+            type="button"
             onClick={() => {
               refetchTelemetry();
               refetchHealth();
             }}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border-subtle hover:border-border-strong bg-surface-elevated text-xs font-medium text-brand-body hover:text-brand-title transition-colors"
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border-subtle hover:border-border-strong bg-surface-elevated text-xs font-medium text-brand-body hover:text-brand-title transition-colors whitespace-nowrap shrink-0"
           >
-            <RefreshCw className="w-3.5 h-3.5 text-brand-muted" />
+            <RefreshCw className="w-3.5 h-3.5 text-brand-muted" aria-hidden="true" />
             <span>Refresh</span>
           </button>
 
           {isPlatformAdmin && (
             <button
+              type="button"
               onClick={() => probeMutation.mutate()}
               disabled={probeMutation.isPending}
               className={BTN_ACC}
             >
-              <Zap className={`w-3.5 h-3.5 ${probeMutation.isPending ? 'animate-spin' : ''}`} />
+              <Zap className={`w-3.5 h-3.5 ${probeMutation.isPending ? 'animate-spin' : ''}`} aria-hidden="true" />
               <span>{probeMutation.isPending ? 'Probing...' : 'Probe Upstreams'}</span>
             </button>
           )}
 
           {canWriteOrg && (
             <button
+              type="button"
               onClick={() => {
                 setPurgeResult(null);
                 setPurgeScope('org');
                 setShowPurgeModal(true);
               }}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border-subtle hover:border-status-danger/40 bg-surface-elevated hover:bg-status-danger/10 text-xs font-medium text-brand-body hover:text-status-danger transition-colors"
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border-subtle hover:border-status-danger/40 bg-surface-elevated hover:bg-status-danger/10 text-xs font-medium text-brand-body hover:text-status-danger transition-colors whitespace-nowrap shrink-0"
             >
-              <Trash2 className="w-3.5 h-3.5" />
+              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Purge Cache</span>
             </button>
           )}
 
           <button
+            type="button"
             onClick={onNavigateToPlayground}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent-primary hover:bg-accent-dark text-xs font-semibold text-accent-contrast transition-colors"
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent-primary hover:bg-accent-dark text-xs font-semibold text-accent-contrast transition-colors whitespace-nowrap shrink-0"
           >
             <span>Open Playground ↗</span>
           </button>

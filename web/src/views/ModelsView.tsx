@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { adminApi } from '../api/admin';
 import { useAuth } from '../context/AuthContext';
 import { usePermissions } from '../hooks/usePermissions';
+import { useUrlParam } from '../hooks/useUrlState';
 import { BTN_ACC } from '../components/common/Modal';
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
 import { TabList, tabPanelProps } from '../components/common/TabList';
@@ -17,14 +18,16 @@ import { DeploymentFormModal } from './models/DeploymentFormModal';
 
 const CatalogueTab = lazy(() => import('./models/CatalogueTab'));
 
+const MODELS_TABS = ['catalogue', 'groups', 'custom'] as const;
+
 export const ModelsView: React.FC = () => {
   const { adminKey, isUnlocked, sessionVersion, activeOrgId } = useAuth();
   const { isPlatformAdmin, canManageCatalogue, canWriteOrg } = usePermissions();
   const queryClient = useQueryClient();
 
-  const [activeTab, setActiveTab] = useState<'catalogue' | 'groups' | 'custom'>('catalogue');
-  const [searchQuery, setSearchQuery] = useState('');
-  const [providerFilter, setProviderFilter] = useState('');
+  const [activeTab, setActiveTab] = useUrlParam<'catalogue' | 'groups' | 'custom'>('tab', 'catalogue', MODELS_TABS);
+  const [searchQuery, setSearchQuery] = useUrlParam('q', '');
+  const [providerFilter, setProviderFilter] = useUrlParam('provider', '');
 
   const [selectedModel, setSelectedModel] = useState<GlobalModel | null>(null);
   const [historyModel, setHistoryModel] = useState<GlobalModel | null>(null);
@@ -198,11 +201,13 @@ export const ModelsView: React.FC = () => {
             Model Catalogue &amp; Routing Topologies
           </h1>
           <p className="text-xs text-brand-muted mt-1">
-            Curated 4-layer model catalogue, tri-state capabilities, integer micro-dollar pricing, and routing topologies
+            {activeTab === 'groups'
+              ? `Org-scoped routing aliases and deployments for ${activeOrgId}.`
+              : 'Cluster-wide curated model catalogue, capabilities, and micro-dollar pricing.'}
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           {activeTab === 'catalogue' &&
             canManageCatalogue && (
               <>
@@ -210,9 +215,9 @@ export const ModelsView: React.FC = () => {
                   type="button"
                   onClick={() => importMutation.mutate(undefined)}
                   disabled={importMutation.isPending}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border-subtle hover:border-border-strong bg-surface-elevated text-xs font-medium text-brand-body hover:text-brand-title transition-colors disabled:opacity-50"
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border-subtle hover:border-border-strong bg-surface-elevated text-xs font-medium text-brand-body hover:text-brand-title transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
                 >
-                  <RefreshCw className={`w-3.5 h-3.5 ${importMutation.isPending ? 'animate-spin' : ''}`} />
+                  <RefreshCw className={`w-3.5 h-3.5 ${importMutation.isPending ? 'animate-spin' : ''}`} aria-hidden="true" />
                   <span>Import All Models</span>
                 </button>
                 <button
@@ -221,7 +226,7 @@ export const ModelsView: React.FC = () => {
                   disabled={syncMutation.isPending}
                   className={BTN_ACC}
                 >
-                  <RefreshCw className={`w-3.5 h-3.5 ${syncMutation.isPending ? 'animate-spin' : ''}`} />
+                  <RefreshCw className={`w-3.5 h-3.5 ${syncMutation.isPending ? 'animate-spin' : ''}`} aria-hidden="true" />
                   <span>Sync Discovery</span>
                 </button>
               </>
@@ -234,9 +239,9 @@ export const ModelsView: React.FC = () => {
                   setEditingGroup(null);
                   setShowCreateGroupModal(true);
                 }}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent-primary hover:bg-accent-dark text-xs font-semibold text-accent-contrast transition-colors"
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent-primary hover:bg-accent-dark text-xs font-semibold text-accent-contrast transition-colors whitespace-nowrap shrink-0"
               >
-                <Plus className="w-3.5 h-3.5" />
+                <Plus className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>New Model Group</span>
               </button>
             )}

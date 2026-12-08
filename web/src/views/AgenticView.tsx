@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { adminApi } from '../api/admin';
 import { useAuth } from '../context/AuthContext';
 import { usePermissions } from '../hooks/usePermissions';
+import { useUrlParam } from '../hooks/useUrlState';
 import { BTN_PRIMARY, BTN_ELEV } from '../components/common/Modal';
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
 import { TabList, tabPanelProps } from '../components/common/TabList';
@@ -15,12 +16,14 @@ import { McpToolsetCredModals } from './agentic/MCPToolsetCredModals';
 import { A2aTab } from './agentic/A2ATab';
 import { A2aModals } from './agentic/A2AModals';
 
+const AGENTIC_TABS = ['mcp', 'a2a'] as const;
+
 export const AgenticView: React.FC = () => {
   const { adminKey, isUnlocked, sessionVersion, activeOrgId } = useAuth();
   const { isPlatformAdmin, canWriteOrg } = usePermissions();
   const queryClient = useQueryClient();
-  const [activeTab, setActiveTab] = useState<'mcp' | 'a2a'>('mcp');
-  const [searchFilter, setSearchFilter] = useState('');
+  const [activeTab, setActiveTab] = useUrlParam<'mcp' | 'a2a'>('tab', 'mcp', AGENTIC_TABS);
+  const [searchFilter, setSearchFilter] = useUrlParam('q', '');
 
   const [showServerModal, setShowServerModal] = useState(false);
   const [editingServer, setEditingServer] = useState<MCPServer | null>(null);
@@ -206,7 +209,7 @@ export const AgenticView: React.FC = () => {
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           {canWriteOrg &&
             (activeTab === 'mcp' ? (
               <>

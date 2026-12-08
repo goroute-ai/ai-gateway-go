@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { authApi } from '../api/admin';
 import { useAuth } from '../context/AuthContext';
@@ -10,6 +10,7 @@ import { Key, RefreshCw, ShieldCheck } from 'lucide-react';
 export const LoginView: React.FC = () => {
   const { unlockWithKey } = useAuth();
   const [tab, setTab] = useState<'operator' | 'break_glass'>('operator');
+  const userPickedTabRef = useRef(false);
   const [masterKey, setMasterKey] = useState('');
   const [authError, setAuthError] = useState<string | null>(() => {
     const c = new URLSearchParams(window.location.search).get('auth_error');
@@ -28,6 +29,12 @@ export const LoginView: React.FC = () => {
     retry: false,
   });
   const providers = ssoData?.providers || [];
+
+  useEffect(() => {
+    if (!ssoLoading && providers.length === 0 && !userPickedTabRef.current) {
+      setTab('break_glass');
+    }
+  }, [ssoLoading, providers.length]);
 
   const handleSSOLogin = (id: string) => {
     const p = window.location.pathname;
@@ -62,11 +69,11 @@ export const LoginView: React.FC = () => {
       </div>
 
       <div className="grid grid-cols-2 gap-1.5 p-1 bg-surface-elevated border border-border rounded-lg text-xs font-mono">
-        <button type="button" onClick={() => { setTab('operator'); setAuthError(null); }} className={tabCls(tab === 'operator')}>
-          <ShieldCheck className="w-3.5 h-3.5" /><span>OIDC SSO</span>
+        <button type="button" aria-pressed={tab === 'operator'} onClick={() => { userPickedTabRef.current = true; setTab('operator'); setAuthError(null); }} className={tabCls(tab === 'operator')}>
+          <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" /><span>OIDC SSO</span>
         </button>
-        <button type="button" onClick={() => { setTab('break_glass'); setAuthError(null); }} className={tabCls(tab === 'break_glass')}>
-          <Key className="w-3.5 h-3.5" /><span>Break-Glass Key</span>
+        <button type="button" aria-pressed={tab === 'break_glass'} onClick={() => { userPickedTabRef.current = true; setTab('break_glass'); setAuthError(null); }} className={tabCls(tab === 'break_glass')}>
+          <Key className="w-3.5 h-3.5" aria-hidden="true" /><span>Break-Glass Key</span>
         </button>
       </div>
 

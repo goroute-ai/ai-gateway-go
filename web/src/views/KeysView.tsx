@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { adminApi } from '../api/admin';
 import { useAuth } from '../context/AuthContext';
 import { usePermissions } from '../hooks/usePermissions';
+import { useUrlParam } from '../hooks/useUrlState';
 import { Modal, FormModal, Field, INPUT_CLS, MONO_INPUT_CLS, BTN_PRIMARY, THEAD_CLS } from '../components/common/Modal';
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
 import { CodeBlock } from '../components/common/CodeBlock';
@@ -46,6 +47,8 @@ const fmtDuration = (sec?: number) => {
   return `${sec}s`;
 };
 
+const KEY_STATUS_FILTERS = ['', 'active', 'revoked', 'expired'] as const;
+
 export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onNavigateToPlayground }) => {
   const { adminKey, isUnlocked, sessionVersion, activeOrgId, operator, setCapturedVirtualKey } = useAuth();
   const { isPlatformAdmin, canWriteOrg, canWriteTeam } = usePermissions();
@@ -65,8 +68,8 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
   const [gracePeriodSec, setGracePeriodSec] = useState('3600');
   const [localGraceByKeyId, setLocalGraceByKeyId] = useState<Record<string, string>>({});
   const [boostTarget, setBoostTarget] = useState<VirtualKey | null>(null);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState('');
+  const [searchQuery, setSearchQuery] = useUrlParam('q', '');
+  const [statusFilter, setStatusFilter] = useUrlParam('status', '', KEY_STATUS_FILTERS);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [pendingConfirm, setPendingConfirm] = useState<{
     title: string;
@@ -292,11 +295,11 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
           <h1 className="text-xl font-bold text-brand-title tracking-tight">Virtual API Keys</h1>
           <p className="text-xs text-brand-muted mt-1">Keys, budgets &amp; limits</p>
         </div>
-        <div className="flex items-center gap-2">
-          <button onClick={() => refetch()} className="px-3 py-1.5 rounded-lg border border-border-subtle bg-surface-elevated text-xs text-brand-body">Refresh</button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button type="button" onClick={() => refetch()} className="px-3 py-1.5 rounded-lg border border-border-subtle bg-surface-elevated text-xs text-brand-body whitespace-nowrap shrink-0">Refresh</button>
           {canWriteTeam && (
-            <button onClick={() => { issueMutation.reset(); setEditingKeyId(null); resetForm(); setShowIssueModal(true); }} className={`${BTN_PRIMARY} flex items-center gap-1.5`}>
-              <Plus className="w-3.5 h-3.5" /><span>Issue Key</span>
+            <button type="button" onClick={() => { issueMutation.reset(); setEditingKeyId(null); resetForm(); setShowIssueModal(true); }} className={`${BTN_PRIMARY} flex items-center gap-1.5`}>
+              <Plus className="w-3.5 h-3.5" aria-hidden="true" /><span>Issue Key</span>
             </button>
           )}
         </div>
@@ -308,7 +311,7 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
         <div className="flex items-center gap-2">
           <input id="keys-search" name="keysSearch" aria-label="Search virtual keys" value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} placeholder="Search..." className={`${INPUT_CLS} w-40`} />
-          <select id="keys-status-filter" name="keysStatusFilter" aria-label="Filter virtual keys by status" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} className={`${INPUT_CLS} w-40`}>
+          <select id="keys-status-filter" name="keysStatusFilter" aria-label="Filter virtual keys by status" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value as (typeof KEY_STATUS_FILTERS)[number])} className={`${INPUT_CLS} w-40`}>
             {[['', 'All'], ['active', 'Active'], ['revoked', 'Blocked'], ['expired', 'Expired']].map(([v, l]) => <option key={v} value={v}>{l}</option>)}
           </select>
         </div>

@@ -129,7 +129,7 @@ const ConfigSectionCard: React.FC<{ id: string; title: string; data: any }> = ({
   );
 };
 
-const btn = 'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface-elevated border border-border text-xs font-mono text-brand-title';
+const btn = 'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface-elevated border border-border text-xs font-mono text-brand-title whitespace-nowrap shrink-0';
 
 export const ConfigView: React.FC = () => {
   const { adminKey, isUnlocked, sessionVersion } = useAuth();
