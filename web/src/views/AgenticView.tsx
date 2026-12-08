@@ -212,7 +212,7 @@ export const AgenticView: React.FC = () => {
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           {canWriteOrg &&
             (activeTab === 'mcp' ? (
-              <>
+              <React.Fragment key="mcp-actions">
                 <button
                   type="button"
                   onClick={() => {
@@ -234,9 +234,9 @@ export const AgenticView: React.FC = () => {
                     Register MCP Server
                   </span>
                 </button>
-              </>
+              </React.Fragment>
             ) : (
-              <>
+              <React.Fragment key="a2a-actions">
                 <button type="button" onClick={() => setShowPushModal(true)} className={BTN_ELEV}>
                   <Plus className="w-3.5 h-3.5" aria-hidden="true" />
                   Push Webhook
@@ -247,7 +247,7 @@ export const AgenticView: React.FC = () => {
                     Register A2A Agent
                   </span>
                 </button>
-              </>
+              </React.Fragment>
             ))}
           <button
             type="button"
