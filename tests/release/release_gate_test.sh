@@ -168,6 +168,7 @@ require_line "$RELEASE" 'git rev-list -n 1 "${TAG}"' "resolves the tag commit"
 require_line "$RELEASE" "github.event_name == 'push' || inputs.publish == true" "gates external release side effects"
 forbid_regex "$RELEASE" 'https://[^[:space:]]+@github\.com' "embedded credential in GitHub clone URL"
 require_line "$RELEASE" 'http.extraheader="AUTHORIZATION: basic ${AUTH}"' "uses HTTP extraheader auth for Homebrew tap git operations"
+require_line "$RELEASE" 'GH_REPO: ${{ github.repository }}' "sets GH_REPO for checkout-free gh release commands"
 check_publish_dry_run_default "$RELEASE"
 
 # --- docker-publish.yml ----------------------------------------------------
