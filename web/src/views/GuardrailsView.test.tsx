@@ -68,7 +68,7 @@ describe('GuardrailsView edit preservation', () => {
       </QueryClientProvider>
     );
 
-    await screen.findByText('corp-sdk-driver');
+    await screen.findAllByText('corp-sdk-driver');
     await user.click(screen.getByTitle('Edit Guardrail'));
     await screen.findByRole('dialog', { name: 'Edit Guardrail: corp-sdk-driver' });
 

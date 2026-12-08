@@ -20,6 +20,8 @@ import type {
   DeploymentHealthReport,
   TelemetrySnapshot,
   SpendSummary,
+  SpendSummaryFilter,
+  SpendLogFilter,
   SpendEvent,
   AuditLog,
   AuditLogFilter,
@@ -274,14 +276,24 @@ export const adminApi = {
     apiFetch<any>('/admin/v1/cache/invalidate', { method: 'POST', body: JSON.stringify(data) }, key),
 
   // FinOps & Audit
-  getSpendSummary: (key: string, orgId?: string) =>
-    apiFetch<SpendSummary>(`/admin/v1/spend/summary${qs({ org_id: orgId })}`, {}, key),
-  listSpendLogs: (key: string, orgId?: string, limit: number = 50) =>
-    apiFetch<{ data: SpendEvent[] }>(
-      `/admin/v1/spend/logs${qs({ limit, org_id: orgId })}`,
+  getSpendSummary: (key: string, orgOrFilter?: string | SpendSummaryFilter) => {
+    const params: Record<string, string | number | undefined> =
+      typeof orgOrFilter === 'object' && orgOrFilter !== null
+        ? { ...orgOrFilter }
+        : { org_id: orgOrFilter };
+    return apiFetch<SpendSummary>(`/admin/v1/spend/summary${qs(params)}`, {}, key);
+  },
+  listSpendLogs: (key: string, orgOrFilter?: string | SpendLogFilter, limit: number = 50) => {
+    const params: Record<string, string | number | undefined> =
+      typeof orgOrFilter === 'object' && orgOrFilter !== null
+        ? { ...orgOrFilter, limit: orgOrFilter.limit ?? limit }
+        : { org_id: orgOrFilter, limit };
+    return apiFetch<{ data: SpendEvent[] }>(
+      `/admin/v1/spend/logs${qs(params)}`,
       {},
       key
-    ),
+    );
+  },
   listAuditLogs: (key: string, orgOrFilter?: string | AuditLogFilter, limit: number = 50) => {
     const params: Record<string, string | number | undefined> =
       typeof orgOrFilter === 'object' && orgOrFilter !== null

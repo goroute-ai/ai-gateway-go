@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { adminApi } from '../../api/admin';
 import { ErrorAlert } from '../../components/common/ErrorAlert';
 import { Field, FormModal, MONO_INPUT_CLS, Modal } from '../../components/common/Modal';
-import { microsToUsdString, usdStringToMicros } from '../../utils/money';
+import { formatMicrosAsUSD, microsToUsdString, usdStringToMicros } from '../../utils/money';
 import type { GlobalModel } from '../../types';
 
 interface PricingModalsProps {
@@ -180,23 +180,47 @@ export const PricingModals: React.FC<PricingModalsProps> = ({
                     <th scope="col" className="px-3 py-2">Effective</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-border-subtle/40">
-                  {(historyData?.data || []).map((h) => (
-                    <tr key={h.id}>
-                      <td className="px-3 py-2 text-accent-primary">v{h.pricing_version}</td>
-                      <td className="px-3 py-2 text-brand-body">
-                        ${(h.input_cost_micros_per_1m / 1e6).toFixed(4)} / $
-                        {(h.output_cost_micros_per_1m / 1e6).toFixed(4)} / $
-                        {(h.cached_input_cost_micros_per_1m / 1e6).toFixed(4)} / $
-                        {((h.reasoning_cost_micros_per_1m ?? 0) / 1e6).toFixed(4)}
-                      </td>
-                      <td className="px-3 py-2 text-brand-body">{h.pricing_status || '-'}</td>
-                      <td className="px-3 py-2 text-brand-muted">{h.changed_by}</td>
-                      <td className="px-3 py-2 text-brand-muted">
-                        {new Date(h.effective_from).toLocaleString()}
-                      </td>
-                    </tr>
-                  ))}
+                <tbody className="divide-y divide-border-subtle/40 tabular-nums">
+                  {[...(historyData?.data || [])]
+                    .sort((a, b) => b.pricing_version - a.pricing_version)
+                    .map((h, idx, arr) => {
+                      const prev = arr[idx + 1];
+                      const inDelta =
+                        prev && prev.input_cost_micros_per_1m > 0
+                          ? Math.round(
+                              ((h.input_cost_micros_per_1m - prev.input_cost_micros_per_1m) /
+                                prev.input_cost_micros_per_1m) *
+                                100
+                            )
+                          : null;
+                      return (
+                        <tr key={h.id}>
+                          <td className="px-3 py-2 text-accent-primary">v{h.pricing_version}</td>
+                          <td className="px-3 py-2 text-brand-body">
+                            <span>
+                              {formatMicrosAsUSD(h.input_cost_micros_per_1m, 4, 4)} /{' '}
+                              {formatMicrosAsUSD(h.output_cost_micros_per_1m, 4, 4)} /{' '}
+                              {formatMicrosAsUSD(h.cached_input_cost_micros_per_1m, 4, 4)} /{' '}
+                              {formatMicrosAsUSD(h.reasoning_cost_micros_per_1m ?? 0, 4, 4)}
+                            </span>
+                            {inDelta !== null && inDelta !== 0 && (
+                              <span
+                                className={`ml-2 px-1.5 py-0.5 rounded border text-xs ${
+                                  inDelta > 0 ? 'status-warning' : 'status-success'
+                                }`}
+                              >
+                                {inDelta > 0 ? `+${inDelta}%` : `${inDelta}%`}
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-3 py-2 text-brand-body">{h.pricing_status || '-'}</td>
+                          <td className="px-3 py-2 text-brand-muted">{h.changed_by}</td>
+                          <td className="px-3 py-2 text-brand-muted">
+                            {new Date(h.effective_from).toLocaleString()}
+                          </td>
+                        </tr>
+                      );
+                    })}
                 </tbody>
               </table>
             </div>

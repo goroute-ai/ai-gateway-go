@@ -1,7 +1,8 @@
-import React, { useState, Suspense, lazy } from 'react';
+import React, { useState, useEffect, useMemo, Suspense, lazy } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { adminApi } from '../api/admin';
 import { useAuth } from '../context/AuthContext';
+import { usePermissions } from '../hooks/usePermissions';
 import { useUrlParam } from '../hooks/useUrlState';
 import { Badge } from '../components/common/Badge';
 import { Modal, CARD_CLS, THEAD_CLS } from '../components/common/Modal';
@@ -10,6 +11,9 @@ import { CodeBlock } from '../components/common/CodeBlock';
 import { JsonDiffViewer } from '../components/common/JsonDiffViewer';
 import { ErrorAlert } from '../components/common/ErrorAlert';
 import { CopyChip } from '../ui/CopyChip';
+import { BarList } from '../ui/charts/BarList';
+import { SegmentedBar } from '../ui/charts/SegmentedBar';
+import { formatMicrosAsUSD } from '../utils/money';
 import { SpendEvent, AuditLog } from '../types';
 import {
   DollarSign,
@@ -32,60 +36,124 @@ const SpendBreakdownCard: React.FC<{
   barClass: string;
   emptyText: string;
   limit?: number;
+  nameMap?: Record<string, string>;
+  selectedKey?: string;
+  onSelect?: (key: string) => void;
   formatMicroDollars: (m?: number) => string;
-}> = ({ title, icon, entries, totalCostMicros, barClass, emptyText, limit, formatMicroDollars }) => {
-  const items = entries ? Object.entries(entries).sort(([, a], [, b]) => b - a) : [];
-  const visible = limit ? items.slice(0, limit) : items;
+}> = ({
+  title,
+  icon,
+  entries,
+  totalCostMicros,
+  barClass,
+  emptyText,
+  limit,
+  nameMap,
+  selectedKey,
+  onSelect,
+  formatMicroDollars,
+}) => {
+  const items = entries
+    ? Object.entries(entries).map(([key, micros]) => ({
+        key,
+        label: (key && nameMap?.[key]) || key || 'unassigned',
+        value: micros,
+        formattedValue: formatMicroDollars(micros),
+      }))
+    : [];
   return (
     <div className={`${CARD_CLS} p-4`}>
       <h2 className="text-xs font-mono uppercase tracking-wider text-brand-muted mb-3 flex items-center gap-2">
         {icon}
         {title}
       </h2>
-      {visible.length > 0 ? (
-        <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
-          {visible.map(([label, micros]) => {
-            const pct = totalCostMicros > 0 ? (micros / totalCostMicros) * 100 : 0;
-            return (
-              <div key={label} className="text-xs font-mono">
-                <div className="flex justify-between text-brand-body mb-1">
-                  <span className="truncate max-w-[200px]" title={label}>
-                    {label || 'unassigned'}
-                  </span>
-                  <span>
-                    {formatMicroDollars(micros)} ({pct.toFixed(1)}%)
-                  </span>
-                </div>
-                <div className="w-full bg-surface-elevated rounded-full h-1.5 overflow-hidden">
-                  <svg viewBox="0 0 100 6" preserveAspectRatio="none" className={`w-full h-1.5 block ${barClass}`}>
-                    <rect width={Math.min(100, Math.max(2, pct))} height="6" fill="currentColor" />
-                  </svg>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      ) : (
-        <div className="text-xs text-brand-muted font-mono py-4 text-center">{emptyText}</div>
-      )}
+      <BarList
+        title={title}
+        items={items}
+        totalValue={totalCostMicros}
+        maxItems={limit}
+        barClass={barClass}
+        emptyText={emptyText}
+        selectedKey={selectedKey}
+        onSelect={onSelect}
+        formatOtherValue={(sum) => formatMicroDollars(sum)}
+      />
     </div>
   );
 };
 
 const FINOPS_TABS = ['spend', 'quotas', 'audit'] as const;
+const FINOPS_RANGES = ['all', '24h', '7d', '30d'] as const;
+type FinOpsRange = (typeof FINOPS_RANGES)[number];
+
+function computeRangeBounds(range: FinOpsRange): { start?: string; end?: string } {
+  if (range === 'all') return {};
+  const now = Date.now();
+  const hours = range === '24h' ? 24 : range === '7d' ? 24 * 7 : 24 * 30;
+  return {
+    start: new Date(now - hours * 3600 * 1000).toISOString(),
+    end: new Date(now).toISOString(),
+  };
+}
 
 export const FinOpsView: React.FC = () => {
   const { adminKey, isUnlocked, sessionVersion, activeOrgId } = useAuth();
+  const { canListOrgs, canWriteTeam } = usePermissions();
+  const canLookupNames = canListOrgs || canWriteTeam;
   const [activeTab, setActiveTab] = useUrlParam<'spend' | 'quotas' | 'audit'>('tab', 'spend', FINOPS_TABS);
+  const [range, setRange] = useUrlParam<FinOpsRange>('range', 'all', FINOPS_RANGES);
   const [selectedSpendEvent, setSelectedSpendEvent] = useState<SpendEvent | null>(null);
   const [selectedAuditLog, setSelectedAuditLog] = useState<AuditLog | null>(null);
   const [searchFilter, setSearchFilter] = useUrlParam('q', '');
   const [spendFilterMode, setSpendFilterMode] = useState<'all' | 'cache_hits' | 'semantic_embed'>('all');
+  const [spendOffset, setSpendOffset] = useState(0);
   const [auditActor, setAuditActor] = useState('');
   const [auditAction, setAuditAction] = useState('');
   const [auditResource, setAuditResource] = useState('');
-  const [auditCursor, setAuditCursor] = useState('');
+  const [auditResourceId, setAuditResourceId] = useState('');
+  const [auditCursorStack, setAuditCursorStack] = useState<string[]>([]);
+  const auditCursor = auditCursorStack[auditCursorStack.length - 1] || '';
   const [logLimit, setLogLimit] = useState(50);
+
+  useEffect(() => {
+    setSpendOffset(0);
+    setAuditCursorStack([]);
+  }, [activeOrgId]);
+
+  const { data: teamsData } = useQuery({
+    queryKey: ['admin', 'teams', sessionVersion, activeOrgId],
+    queryFn: () => adminApi.listTeams(adminKey, activeOrgId),
+    enabled: isUnlocked && !!activeOrgId && canLookupNames,
+    staleTime: 60000,
+    retry: false,
+  });
+  const { data: keysData } = useQuery({
+    queryKey: ['admin', 'keys', sessionVersion, activeOrgId, 'names'],
+    queryFn: () => adminApi.listKeys(adminKey, activeOrgId),
+    enabled: isUnlocked && !!activeOrgId && canLookupNames,
+    staleTime: 60000,
+    retry: false,
+  });
+  const { data: usersData } = useQuery({
+    queryKey: ['admin', 'users', sessionVersion, activeOrgId],
+    queryFn: () => adminApi.listUsers(adminKey, activeOrgId),
+    enabled: isUnlocked && !!activeOrgId && canListOrgs,
+    staleTime: 60000,
+    retry: false,
+  });
+
+  const teamNames = useMemo(
+    () => Object.fromEntries((teamsData?.data || []).map((t) => [t.id, t.name])),
+    [teamsData]
+  );
+  const keyNames = useMemo(
+    () => Object.fromEntries((keysData?.data || []).map((k) => [k.id, k.name])),
+    [keysData]
+  );
+  const userNames = useMemo(
+    () => Object.fromEntries((usersData?.data || []).map((u) => [u.id, u.email || u.name || u.id])),
+    [usersData]
+  );
 
   // Spend summary query
   const {
@@ -95,8 +163,15 @@ export const FinOpsView: React.FC = () => {
     error: summaryError,
     refetch: refetchSummary,
   } = useQuery({
-    queryKey: ['admin', 'spend-summary', sessionVersion, activeOrgId],
-    queryFn: () => adminApi.getSpendSummary(adminKey, activeOrgId || undefined),
+    queryKey: ['admin', 'spend-summary', sessionVersion, activeOrgId, range],
+    queryFn: () => {
+      const bounds = computeRangeBounds(range);
+      return adminApi.getSpendSummary(adminKey, {
+        org_id: activeOrgId || undefined,
+        start: bounds.start,
+        end: bounds.end,
+      });
+    },
     enabled: isUnlocked,
     refetchInterval: 15000,
   });
@@ -109,10 +184,15 @@ export const FinOpsView: React.FC = () => {
     error: logsError,
     refetch: refetchLogs,
   } = useQuery({
-    queryKey: ['admin', 'spend-logs', sessionVersion, activeOrgId, logLimit],
-    queryFn: () => adminApi.listSpendLogs(adminKey, activeOrgId || undefined, logLimit),
+    queryKey: ['admin', 'spend-logs', sessionVersion, activeOrgId, logLimit, spendOffset],
+    queryFn: () =>
+      adminApi.listSpendLogs(adminKey, {
+        org_id: activeOrgId || undefined,
+        limit: logLimit,
+        offset: spendOffset > 0 ? spendOffset : undefined,
+      }),
     enabled: isUnlocked && activeTab === 'spend',
-    refetchInterval: 10000,
+    refetchInterval: spendOffset === 0 ? 10000 : false,
   });
 
   // Audit logs query (server-side filtered + keyset cursor pagination)
@@ -123,16 +203,33 @@ export const FinOpsView: React.FC = () => {
     error: auditError,
     refetch: refetchAudit,
   } = useQuery({
-    queryKey: ['admin', 'audit-logs', sessionVersion, activeOrgId, logLimit, auditActor, auditAction, auditResource, auditCursor],
-    queryFn: () =>
-      adminApi.listAuditLogs(adminKey, {
+    queryKey: [
+      'admin',
+      'audit-logs',
+      sessionVersion,
+      activeOrgId,
+      logLimit,
+      range,
+      auditActor,
+      auditAction,
+      auditResource,
+      auditResourceId,
+      auditCursor,
+    ],
+    queryFn: () => {
+      const bounds = computeRangeBounds(range);
+      return adminApi.listAuditLogs(adminKey, {
         org_id: activeOrgId || undefined,
         actor_id: auditActor.trim() || undefined,
         action: auditAction.trim() || undefined,
         resource: auditResource.trim() || undefined,
+        resource_id: auditResourceId.trim() || undefined,
+        since: bounds.start,
+        until: bounds.end,
         cursor: auditCursor || undefined,
         limit: logLimit,
-      }),
+      });
+    },
     enabled: isUnlocked && activeTab === 'audit',
     refetchInterval: auditCursor ? false : 10000,
   });
@@ -146,18 +243,48 @@ export const FinOpsView: React.FC = () => {
   const filteredSpendLogs = spendLogs.filter((e) => {
     if (spendFilterMode === 'cache_hits' && !e.cache_hit) return false;
     if (spendFilterMode === 'semantic_embed' && e.endpoint !== '_internal/semantic_cache') return false;
-    return matchTerm(e.request_id, e.trace_id, e.provider, e.resolved_model, e.virtual_key_id, e.endpoint, e.protocol, e.deployment_id);
+    return matchTerm(
+      e.request_id,
+      e.trace_id,
+      e.provider,
+      e.resolved_model,
+      e.team_id,
+      e.user_id,
+      e.virtual_key_id,
+      e.endpoint,
+      e.protocol,
+      e.deployment_id
+    );
   });
   const filteredAuditLogs = auditLogs.filter((l) =>
     matchTerm(l.action, l.resource, l.resource_id, l.actor_id)
   );
 
-  // Format integer micro-dollars ($1 = 1,000,000 micros)
-  const formatMicroDollars = (micros?: number) => {
-    if (micros === undefined || micros === null) return '$0.00';
-    const usd = micros / 1000000;
-    return `$${usd.toLocaleString('en-US', { minimumFractionDigits: 4, maximumFractionDigits: 6 })}`;
+  const tokenBreakdown = useMemo(() => {
+    let prompt = 0;
+    let cached = 0;
+    let reasoning = 0;
+    let completion = 0;
+    for (const evt of spendLogs) {
+      const c = evt.usage?.cached_prompt_tokens ?? 0;
+      const r = evt.usage?.reasoning_tokens ?? 0;
+      const p = Math.max(0, (evt.usage?.prompt_tokens ?? 0) - c);
+      const comp = Math.max(0, (evt.usage?.completion_tokens ?? 0) - r);
+      prompt += p;
+      cached += c;
+      reasoning += r;
+      completion += comp;
+    }
+    return { prompt, cached, reasoning, completion, total: prompt + cached + reasoning + completion };
+  }, [spendLogs]);
+
+  const handleCrossFilter = (key: string) => {
+    if (!key) return;
+    setActiveTab('spend');
+    setSearchFilter(searchFilter === key ? '' : key);
   };
+
+  const formatMicroDollars = (micros?: number) => formatMicrosAsUSD(micros, 4, 6);
 
   const totalCostMicros = summary?.total_cost_micros ?? 0;
   const totalRequests = summary?.total_requests ?? 0;
@@ -178,7 +305,32 @@ export const FinOpsView: React.FC = () => {
           </p>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="inline-flex rounded border border-border-subtle bg-surface-input p-0.5 text-xs font-mono" role="group" aria-label="Time range">
+            {([
+              ['24h', '24h'],
+              ['7d', '7d'],
+              ['30d', '30d'],
+              ['all', 'All time'],
+            ] as const).map(([val, label]) => (
+              <button
+                key={val}
+                type="button"
+                aria-pressed={range === val}
+                onClick={() => {
+                  setRange(val);
+                  setAuditCursorStack([]);
+                }}
+                className={`px-2 py-1 rounded transition whitespace-nowrap ${
+                  range === val
+                    ? 'bg-accent-soft text-accent-primary font-semibold'
+                    : 'text-brand-muted hover:text-brand-title'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
           <button
             type="button"
             onClick={() => {
@@ -186,7 +338,7 @@ export const FinOpsView: React.FC = () => {
               if (activeTab === 'spend') refetchLogs();
               else refetchAudit();
             }}
-            className="flex items-center gap-1.5 px-3 py-1.5 bg-surface-base border border-border-subtle hover:border-border-strong text-brand-body hover:text-brand-title rounded text-xs transition"
+            className="flex items-center gap-1.5 px-3 py-1.5 bg-surface-base border border-border-subtle hover:border-border-strong text-brand-body hover:text-brand-title rounded text-xs transition whitespace-nowrap shrink-0"
           >
             <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
             Refresh
@@ -245,17 +397,49 @@ export const FinOpsView: React.FC = () => {
         <ErrorAlert error={auditError} title="Failed to load audit logs" onRetry={() => refetchAudit()} />
       )}
 
-      {/* Spend Breakdowns (Provider, Model, Team & Virtual Key) */}
+      {/* Spend Breakdowns (Provider, Model, Team, User & Virtual Key) */}
       {summary && (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {[
-            { title: 'Spend by Provider', icon: <DollarSign className="w-4 h-4 text-accent-primary" />, entries: summary.spend_by_provider, barClass: 'text-accent-primary', emptyText: 'No provider spend yet' },
-            { title: 'Top Models by Spend', icon: <Layers className="w-4 h-4 text-accent-glow" />, entries: summary.spend_by_model, barClass: 'text-accent-glow', emptyText: 'No model spend yet', limit: 5 },
-            { title: 'Spend by Team', icon: <Layers className="w-4 h-4 text-status-success" />, entries: summary.spend_by_team, barClass: 'text-status-success', emptyText: 'No team spend yet' },
-            { title: 'Top Virtual Keys by Spend', icon: <DollarSign className="w-4 h-4 text-status-info" />, entries: summary.spend_by_virtual_key, barClass: 'text-status-info', emptyText: 'No virtual key spend yet', limit: 5 },
-          ].map((b) => (
-            <SpendBreakdownCard key={b.title} {...b} totalCostMicros={totalCostMicros} formatMicroDollars={formatMicroDollars} />
-          ))}
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {[
+              { title: 'Spend by Provider', icon: <DollarSign className="w-4 h-4 text-accent-primary" aria-hidden="true" />, entries: summary.spend_by_provider, barClass: 'text-chart-1', emptyText: 'No provider spend yet', limit: 6 },
+              { title: 'Top Models by Spend', icon: <Layers className="w-4 h-4 text-accent-glow" aria-hidden="true" />, entries: summary.spend_by_model, barClass: 'text-chart-2', emptyText: 'No model spend yet', limit: 5 },
+              { title: 'Spend by Team', icon: <Layers className="w-4 h-4 text-status-success" aria-hidden="true" />, entries: summary.spend_by_team, barClass: 'text-chart-3', emptyText: 'No team spend yet', limit: 5, nameMap: teamNames },
+              { title: 'Spend by User', icon: <Activity className="w-4 h-4 text-status-warning" aria-hidden="true" />, entries: summary.spend_by_user, barClass: 'text-chart-5', emptyText: 'No user spend yet', limit: 5, nameMap: userNames },
+              { title: 'Top Virtual Keys by Spend', icon: <DollarSign className="w-4 h-4 text-status-info" aria-hidden="true" />, entries: summary.spend_by_virtual_key, barClass: 'text-chart-6', emptyText: 'No virtual key spend yet', limit: 5, nameMap: keyNames },
+            ].map((b) => (
+              <SpendBreakdownCard
+                key={b.title}
+                {...b}
+                totalCostMicros={totalCostMicros}
+                selectedKey={searchFilter}
+                onSelect={handleCrossFilter}
+                formatMicroDollars={formatMicroDollars}
+              />
+            ))}
+          </div>
+
+          {tokenBreakdown.total > 0 && (
+            <div className={`${CARD_CLS} p-4 space-y-2`}>
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <h2 className="font-mono uppercase tracking-wider text-brand-muted">
+                  Token Composition (Current Page · {spendLogs.length} events)
+                </h2>
+                <span className="font-mono tabular-nums text-brand-title">
+                  {tokenBreakdown.total.toLocaleString()} tokens
+                </span>
+              </div>
+              <SegmentedBar
+                title="Token Composition"
+                segments={[
+                  { key: 'prompt', label: 'Prompt', value: tokenBreakdown.prompt, colorClass: 'text-chart-1' },
+                  { key: 'cached', label: 'Cached Prompt', value: tokenBreakdown.cached, colorClass: 'text-status-success' },
+                  { key: 'reasoning', label: 'Reasoning', value: tokenBreakdown.reasoning, colorClass: 'text-chart-5' },
+                  { key: 'completion', label: 'Completion', value: tokenBreakdown.completion, colorClass: 'text-chart-2' },
+                ]}
+              />
+            </div>
+          )}
         </div>
       )}
 
@@ -315,7 +499,11 @@ export const FinOpsView: React.FC = () => {
                 id="finops-log-limit"
                 name="finopsLogLimit"
                 value={logLimit}
-                onChange={(e) => setLogLimit(Number(e.target.value))}
+                onChange={(e) => {
+                  setLogLimit(Number(e.target.value));
+                  setSpendOffset(0);
+                  setAuditCursorStack([]);
+                }}
                 aria-label="Records per page"
                 className="bg-surface-input border border-border-subtle text-brand-body text-xs rounded px-2 py-1 font-mono"
               >
@@ -407,9 +595,10 @@ export const FinOpsView: React.FC = () => {
                         </span>
                       </td>
                       <td className="px-4 py-3 text-status-success whitespace-nowrap" title={`${evt.cost_micros?.toLocaleString() || 0} µ$`}>
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex items-center gap-1.5 flex-wrap">
                           <span className="font-bold">{formatMicroDollars(evt.cost_micros)}</span>
                           {evt.cache_hit && <Badge variant="success" size="sm">CACHE HIT</Badge>}
+                          {evt.pricing_status === 'unpriced' && <Badge variant="warning" size="sm">Unpriced</Badge>}
                         </div>
                       </td>
                       <td className="px-4 py-3 text-brand-muted whitespace-nowrap">
@@ -430,6 +619,33 @@ export const FinOpsView: React.FC = () => {
               </tbody>
             </table>
           </div>
+          {(spendOffset > 0 || spendLogs.length === logLimit) && (
+            <div className="px-4 py-2.5 border-t border-border-subtle flex items-center justify-between text-xs font-mono text-brand-muted">
+              <span>
+                {spendLogs.length > 0
+                  ? `Showing ${spendOffset + 1}–${spendOffset + spendLogs.length}`
+                  : `No more events (offset ${spendOffset})`}
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={spendOffset === 0}
+                  onClick={() => setSpendOffset((o) => Math.max(0, o - logLimit))}
+                  className="px-2.5 py-1 rounded border border-border-subtle text-brand-body hover:text-brand-title disabled:opacity-40"
+                >
+                  ← Previous
+                </button>
+                <button
+                  type="button"
+                  disabled={spendLogs.length < logLimit}
+                  onClick={() => setSpendOffset((o) => o + logLimit)}
+                  className="px-2.5 py-1 rounded border border-border-subtle text-brand-body hover:text-brand-title disabled:opacity-40"
+                >
+                  Next →
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -437,15 +653,33 @@ export const FinOpsView: React.FC = () => {
       {activeTab === 'audit' && (
         <div {...tabPanelProps('finops', 'audit')} className="space-y-3">
           <div className="flex flex-wrap items-center gap-2 text-xs font-mono">
-            <input id="finops-audit-actor" name="auditActor" aria-label="Filter audit logs by Actor ID" value={auditActor} onChange={(e) => { setAuditActor(e.target.value); setAuditCursor(''); }} placeholder="Actor ID..." className="px-2.5 py-1.5 rounded bg-surface-base border border-border-subtle text-brand-body w-40" />
-            <input id="finops-audit-action" name="auditAction" aria-label="Filter audit logs by Action" value={auditAction} onChange={(e) => { setAuditAction(e.target.value); setAuditCursor(''); }} placeholder="Action (e.g. sso.role_synced)..." className="px-2.5 py-1.5 rounded bg-surface-base border border-border-subtle text-brand-body w-52" />
-            <input id="finops-audit-resource" name="auditResource" aria-label="Filter audit logs by Resource" value={auditResource} onChange={(e) => { setAuditResource(e.target.value); setAuditCursor(''); }} placeholder="Resource (e.g. virtual_key)..." className="px-2.5 py-1.5 rounded bg-surface-base border border-border-subtle text-brand-body w-44" />
-            {(auditActor || auditAction || auditResource || auditCursor) && (
-              <button type="button" onClick={() => { setAuditActor(''); setAuditAction(''); setAuditResource(''); setAuditCursor(''); }} className="px-2.5 py-1.5 rounded border border-border-subtle text-brand-muted hover:text-brand-title">Reset</button>
+            <input id="finops-audit-actor" name="auditActor" aria-label="Filter audit logs by Actor ID" value={auditActor} onChange={(e) => { setAuditActor(e.target.value); setAuditCursorStack([]); }} placeholder="Actor ID..." className="px-2.5 py-1.5 rounded bg-surface-base border border-border-subtle text-brand-body w-40" />
+            <input id="finops-audit-action" name="auditAction" aria-label="Filter audit logs by Action" value={auditAction} onChange={(e) => { setAuditAction(e.target.value); setAuditCursorStack([]); }} placeholder="Action (e.g. sso.role_synced)..." className="px-2.5 py-1.5 rounded bg-surface-base border border-border-subtle text-brand-body w-52" />
+            <input id="finops-audit-resource" name="auditResource" aria-label="Filter audit logs by Resource" value={auditResource} onChange={(e) => { setAuditResource(e.target.value); setAuditCursorStack([]); }} placeholder="Resource (e.g. virtual_key)..." className="px-2.5 py-1.5 rounded bg-surface-base border border-border-subtle text-brand-body w-44" />
+            <input id="finops-audit-resource-id" name="auditResourceId" aria-label="Filter audit logs by Resource ID" value={auditResourceId} onChange={(e) => { setAuditResourceId(e.target.value); setAuditCursorStack([]); }} placeholder="Resource ID..." className="px-2.5 py-1.5 rounded bg-surface-base border border-border-subtle text-brand-body w-40" />
+            {(auditActor || auditAction || auditResource || auditResourceId || auditCursorStack.length > 0) && (
+              <button type="button" onClick={() => { setAuditActor(''); setAuditAction(''); setAuditResource(''); setAuditResourceId(''); setAuditCursorStack([]); }} className="px-2.5 py-1.5 rounded border border-border-subtle text-brand-muted hover:text-brand-title">Reset</button>
             )}
-            {auditLogsData?.next_cursor && (
-              <button type="button" onClick={() => setAuditCursor(auditLogsData.next_cursor!)} className="ml-auto px-2.5 py-1.5 rounded border border-accent-primary/40 text-accent-primary hover:bg-accent-soft">Next Page →</button>
-            )}
+            <div className="ml-auto flex items-center gap-2">
+              {auditCursorStack.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setAuditCursorStack((stack) => stack.slice(0, -1))}
+                  className="px-2.5 py-1.5 rounded border border-border-subtle text-brand-body hover:text-brand-title"
+                >
+                  ← Previous
+                </button>
+              )}
+              {auditLogsData?.next_cursor && (
+                <button
+                  type="button"
+                  onClick={() => setAuditCursorStack((stack) => [...stack, auditLogsData.next_cursor!])}
+                  className="px-2.5 py-1.5 rounded border border-accent-primary/40 text-accent-primary hover:bg-accent-soft"
+                >
+                  Next Page →
+                </button>
+              )}
+            </div>
           </div>
           <div className={`${CARD_CLS} overflow-hidden`}>
           <div className="overflow-x-auto">

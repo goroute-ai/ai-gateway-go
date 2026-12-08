@@ -90,23 +90,37 @@ export const CatalogueExplorerTab: React.FC<CatalogueExplorerTabProps> = ({
               <tr>
                 <th scope="col" className="px-6 py-3">Model</th>
                 <th scope="col" className="px-6 py-3">Provider</th>
-                <th scope="col" className="px-6 py-3">Pricing (Per 1M Tokens)</th>
+                <th scope="col" className="px-6 py-3">Pricing (USD / 1M Tokens)</th>
                 <th scope="col" className="px-6 py-3">Capabilities</th>
-                <th scope="col" className="px-6 py-3">Pricing Provenance</th>
                 <th scope="col" className="px-6 py-3 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border-subtle/40">
               {isLoading ? (
                 <tr>
-                  <td colSpan={6} className="px-6 py-8 text-center text-brand-muted">
+                  <td colSpan={5} className="px-6 py-8 text-center text-brand-muted">
                     Loading model catalogue...
                   </td>
                 </tr>
               ) : filteredModels.length > 0 ? (
-                filteredModels.slice(0, 100).map((m) => {
+                (() => {
+                  const visibleModels = filteredModels.slice(0, 100);
+                  const maxCtxLog = Math.max(
+                    1,
+                    ...visibleModels.map((item) => Math.log10(Math.max(1000, item.max_input_tokens || 1000)))
+                  );
+                  const maxCost = Math.max(
+                    1,
+                    ...visibleModels.map((item) => Math.max(item.input_cost_micros_per_1m, item.output_cost_micros_per_1m))
+                  );
+                  return visibleModels.map((m) => {
                   const inputUSD = (m.input_cost_micros_per_1m / 1_000_000).toFixed(4);
                   const outputUSD = (m.output_cost_micros_per_1m / 1_000_000).toFixed(4);
+                  const ctxPct = m.max_input_tokens
+                    ? Math.min(100, Math.round((Math.log10(Math.max(1000, m.max_input_tokens)) / maxCtxLog) * 100))
+                    : 0;
+                  const inPct = Math.min(100, Math.round((m.input_cost_micros_per_1m / maxCost) * 100));
+                  const outPct = Math.min(100, Math.round((m.output_cost_micros_per_1m / maxCost) * 100));
 
                   return (
                     <tr key={m.id} className="hover:bg-surface-hover/30 transition-colors">
@@ -116,21 +130,36 @@ export const CatalogueExplorerTab: React.FC<CatalogueExplorerTabProps> = ({
                           {m.id}
                           {m.max_input_tokens ? ` · ${(m.max_input_tokens / 1000).toFixed(0)}k ctx` : ''}
                         </div>
+                        {ctxPct > 0 && (
+                          <svg viewBox="0 0 100 4" preserveAspectRatio="none" className="w-20 h-1.5 block mt-1 rounded-full bg-surface-elevated overflow-hidden" aria-hidden="true">
+                            <rect width={ctxPct} height={4} className="text-chart-3" fill="currentColor" />
+                          </svg>
+                        )}
                       </td>
                       <td className="px-6 py-3">
                         <Badge variant="provider" provider={m.provider} size="sm">
                           {m.provider}
                         </Badge>
                       </td>
-                      <td className="px-6 py-3 font-mono text-xs">
+                      <td
+                        className="px-6 py-3 font-mono text-xs"
+                        title={`Pricing status: ${m.pricing_status || 'unverified'} · Source: ${m.pricing_provenance_source || 'default'}`}
+                      >
                         <div className="text-brand-title font-semibold">
                           In: ${inputUSD} / Out: ${outputUSD}
                         </div>
+                        <svg viewBox="0 0 100 6" preserveAspectRatio="none" className="w-28 h-1.5 block mt-1 mb-1" aria-hidden="true">
+                          <rect x={0} y={0} width={100} height={2.5} rx={1} className="text-surface-elevated" fill="currentColor" />
+                          <rect x={0} y={0} width={inPct} height={2.5} rx={1} className="text-chart-1" fill="currentColor" />
+                          <rect x={0} y={3.5} width={100} height={2.5} rx={1} className="text-surface-elevated" fill="currentColor" />
+                          <rect x={0} y={3.5} width={outPct} height={2.5} rx={1} className="text-chart-2" fill="currentColor" />
+                        </svg>
                         <div className="text-xs text-brand-muted">
                           Cache: ${(m.cached_input_cost_micros_per_1m / 1_000_000).toFixed(4)}
                           {(m.reasoning_cost_micros_per_1m ?? 0) > 0 && (
                             <> · Reason: ${((m.reasoning_cost_micros_per_1m ?? 0) / 1_000_000).toFixed(4)}</>
                           )}
+                          {' · '}{m.pricing_status || 'unverified'}
                         </div>
                       </td>
                       <td className="px-6 py-3">
@@ -147,12 +176,6 @@ export const CatalogueExplorerTab: React.FC<CatalogueExplorerTabProps> = ({
                           {(m.capabilities?.reasoning === 'supported' || m.supports_reasoning) && (
                             <span className="px-1.5 py-0.5 rounded border status-warning">reasoning</span>
                           )}
-                        </div>
-                      </td>
-                      <td className="px-6 py-3 font-mono text-xs text-brand-muted">
-                        <div>{m.pricing_status || 'unverified'}</div>
-                        <div className="text-xs text-brand-muted truncate max-w-[120px]">
-                          {m.pricing_provenance_source || 'default'}
                         </div>
                       </td>
                       <td className="px-6 py-3 text-right">
@@ -181,10 +204,11 @@ export const CatalogueExplorerTab: React.FC<CatalogueExplorerTabProps> = ({
                       </td>
                     </tr>
                   );
-                })
+                  });
+                })()
               ) : (
                 <tr>
-                  <td colSpan={6} className="px-6 py-8 text-center text-brand-muted">
+                  <td colSpan={5} className="px-6 py-8 text-center text-brand-muted">
                     No models found matching search query. Click &quot;Import All Models&quot; to load catalogue.
                   </td>
                 </tr>

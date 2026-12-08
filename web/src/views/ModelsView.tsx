@@ -182,6 +182,21 @@ export const ModelsView: React.FC = () => {
     },
   });
 
+  const { data: healthData } = useQuery({
+    queryKey: ['admin', 'deployment-health', sessionVersion],
+    queryFn: () => adminApi.listDeploymentHealth(adminKey),
+    enabled: isUnlocked && isPlatformAdmin && activeTab === 'groups',
+    staleTime: 15000,
+  });
+
+  const healthByDeploymentId = useMemo(() => {
+    const map: Record<string, { status: string; latencyMs: number }> = {};
+    for (const h of healthData?.data || []) {
+      map[h.deployment_id] = { status: h.status, latencyMs: h.probe_latency_ms };
+    }
+    return map;
+  }, [healthData]);
+
   const deploymentsByGroup = useMemo(() => {
     const map = new Map<string, Deployment[]>();
     if (!deploymentsData?.data) return map;
@@ -339,6 +354,7 @@ export const ModelsView: React.FC = () => {
           groups={groupsData?.data || []}
           isLoading={isGroupsLoading}
           deploymentsByGroup={deploymentsByGroup}
+          healthByDeploymentId={healthByDeploymentId}
           canWriteOrg={canWriteOrg}
           onEditGroup={(g) => {
             setEditingGroup(g);

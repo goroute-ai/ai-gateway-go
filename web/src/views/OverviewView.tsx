@@ -6,6 +6,10 @@ import { usePermissions } from '../hooks/usePermissions';
 import { Badge } from '../components/common/Badge';
 import { Modal, INPUT_CLS, BTN_CANCEL, BTN_ACC, THEAD_CLS } from '../components/common/Modal';
 import { ErrorAlert, isPlatformAdminForbidden, ScopedRoleNotice } from '../components/common/ErrorAlert';
+import { RangeBar } from '../ui/charts/RangeBar';
+import { SegmentedBar } from '../ui/charts/SegmentedBar';
+import { BarList } from '../ui/charts/BarList';
+import { formatMicrosAsUSD } from '../utils/money';
 import {
   Activity,
   RefreshCw,
@@ -281,6 +285,56 @@ export const OverviewView: React.FC<{
         </div>
       </div>
 
+      {/* Latency Distribution & Response Cache Visuals */}
+      {telemetry && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <div className="p-4 rounded-xl border border-border-subtle bg-surface-base/90">
+            <RangeBar
+              title="Latency Distribution"
+              unit="ms"
+              p50={telemetry.p50_latency_ms ?? 0}
+              p95={telemetry.p95_latency_ms ?? 0}
+              p99={telemetry.p99_latency_ms ?? 0}
+              avg={telemetry.avg_latency_ms ?? 0}
+            />
+          </div>
+          <div className="p-4 rounded-xl border border-border-subtle bg-surface-base/90 space-y-2">
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="font-medium text-brand-title">Cache Hit Composition</span>
+              <span className="font-mono tabular-nums text-brand-muted">
+                {telemetry.cache_enabled === false
+                  ? 'Cache disabled'
+                  : `${((telemetry.cache_hit_rate ?? 0) * 100).toFixed(1)}% hit rate`}
+              </span>
+            </div>
+            <SegmentedBar
+              title="Cache Hit Composition"
+              emptyText="No cache lookups recorded in current window"
+              segments={[
+                {
+                  key: 'exact',
+                  label: 'Exact Hits',
+                  value: Math.max(0, (telemetry.cache_hits ?? 0) - (telemetry.cache_semantic_hits ?? 0)),
+                  colorClass: 'text-status-success',
+                },
+                {
+                  key: 'semantic',
+                  label: 'Semantic Hits',
+                  value: telemetry.cache_semantic_hits ?? 0,
+                  colorClass: 'text-chart-2',
+                },
+                {
+                  key: 'miss',
+                  label: 'Misses',
+                  value: telemetry.cache_misses ?? 0,
+                  colorClass: 'text-chart-4',
+                },
+              ]}
+            />
+          </div>
+        </div>
+      )}
+
       {/* OTLP & Platform Resilience Status Strip */}
       <div className="p-4 rounded-xl border border-border-subtle bg-surface-base/80 flex flex-wrap items-center justify-between gap-3 text-xs">
         <div className="flex flex-wrap items-center gap-2">
@@ -338,6 +392,16 @@ export const OverviewView: React.FC<{
               Top Errors: {telemetry.highest_failure_deployment}
             </Badge>
           )}
+          {telemetry?.otel_export_by_signal &&
+            Object.entries(telemetry.otel_export_by_signal).map(([sig, health]) => (
+              <Badge
+                key={sig}
+                variant={health.error_count > 0 ? 'warning' : 'neutral'}
+                size="sm"
+              >
+                {sig}: {health.success_count} ok{health.error_count > 0 ? ` / ${health.error_count} err` : ''}
+              </Badge>
+            ))}
         </div>
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-xs text-brand-muted">
           <span>
@@ -412,6 +476,18 @@ export const OverviewView: React.FC<{
               Active providers: {Object.keys(telemetry.providers).length}
             </div>
           </div>
+          <div className="px-6 py-4 border-b border-border-subtle">
+            <BarList
+              title="Provider Request Share"
+              barClass="text-chart-1"
+              items={Object.values(telemetry.providers).map((p) => ({
+                key: p.provider,
+                label: `${p.provider} · ${formatMicrosAsUSD(p.total_cost_micros, 4, 4)}`,
+                value: p.total_requests,
+                formattedValue: `${p.total_requests.toLocaleString()} req`,
+              }))}
+            />
+          </div>
           <div className="overflow-x-auto">
             <table className="w-full text-left text-meta tabular-nums">
               <thead className={THEAD_CLS}>
@@ -459,24 +535,44 @@ export const OverviewView: React.FC<{
 
       {/* Deployment Health & Live Traffic Grid */}
       {(() => {
-        const probed = healthData?.data ?? [];
+        const statusRank = (s: string) => (s === 'unhealthy' ? 0 : s === 'degraded' ? 1 : 2);
+        const probed = [...(healthData?.data ?? [])].sort(
+          (a, b) => statusRank(a.status) - statusRank(b.status) || b.consecutive_failures - a.consecutive_failures
+        );
         const liveMap = telemetry?.deployments ?? {};
         const seenIds = new Set(probed.map((h) => h.deployment_id));
         const liveOnly = Object.values(liveMap).filter((d) => !seenIds.has(d.deployment_id));
         const totalRows = probed.length + liveOnly.length;
+        const healthyCnt = probed.filter((h) => h.status === 'healthy').length;
+        const degradedCnt = probed.filter((h) => h.status === 'degraded').length;
+        const unhealthyCnt = probed.filter((h) => h.status !== 'healthy' && h.status !== 'degraded').length;
 
         return (
           <div className="rounded-xl border border-border-subtle bg-surface-base/90 overflow-hidden">
-            <div className="px-6 py-4 border-b border-border-subtle flex items-center justify-between bg-surface-elevated/30">
-              <div>
-                <h2 className="text-sm font-semibold text-brand-title">Upstream Deployment Health & Live Traffic</h2>
-                <p className="text-xs text-brand-muted mt-0.5">
-                  Synthetic liveness probes merged with sliding-window pod traffic per deployment
-                </p>
+            <div className="px-6 py-4 border-b border-border-subtle space-y-3 bg-surface-elevated/30">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-semibold text-brand-title">Upstream Deployment Health & Live Traffic</h2>
+                  <p className="text-xs text-brand-muted mt-0.5">
+                    Synthetic liveness probes merged with sliding-window pod traffic (sorted Unhealthy → Degraded → Healthy)
+                  </p>
+                </div>
+                <div className="text-xs text-brand-muted font-mono tabular-nums">
+                  Deployments monitored: {totalRows}
+                </div>
               </div>
-              <div className="text-xs text-brand-muted font-mono">
-                Deployments monitored: {totalRows}
-              </div>
+              {totalRows > 0 && (
+                <SegmentedBar
+                  title="Deployment Health Distribution"
+                  compact
+                  segments={[
+                    { key: 'unhealthy', label: 'Unhealthy', value: unhealthyCnt, colorClass: 'text-status-danger' },
+                    { key: 'degraded', label: 'Degraded', value: degradedCnt, colorClass: 'text-status-warning' },
+                    { key: 'healthy', label: 'Healthy', value: healthyCnt, colorClass: 'text-status-success' },
+                    { key: 'live', label: 'Traffic Only', value: liveOnly.length, colorClass: 'text-chart-3' },
+                  ]}
+                />
+              )}
             </div>
 
             <div className="overflow-x-auto">

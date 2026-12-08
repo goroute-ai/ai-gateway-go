@@ -201,7 +201,7 @@ export const Modal: React.FC<ModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-md"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60"
       onClick={closeOnBackdrop ? onClose : undefined}
     >
       <div
@@ -211,7 +211,7 @@ export const Modal: React.FC<ModalProps> = ({
         aria-labelledby={titleId}
         aria-describedby={description ? descriptionId : undefined}
         tabIndex={-1}
-        className={`w-full ${widthClasses[effectiveSize]} bg-surface-base border border-border rounded-xl shadow-2xl overflow-hidden focus:outline-none`}
+        className={`w-full ${widthClasses[effectiveSize]} bg-surface-base border border-border rounded-xl shadow-lg overflow-hidden focus:outline-none`}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between px-6 py-4 border-b border-border bg-surface-elevated/60">

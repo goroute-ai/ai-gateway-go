@@ -37,6 +37,13 @@ export default defineConfig({
             './src/utils/money.ts',
             './src/utils/datetime.ts',
           ],
+          charts: [
+            './src/ui/charts/RangeBar.tsx',
+            './src/ui/charts/SegmentedBar.tsx',
+            './src/ui/charts/BarList.tsx',
+            './src/ui/charts/Histogram.tsx',
+            './src/ui/charts/PipelineDiagram.tsx',
+          ],
           auth: [
             './src/views/LoginView.tsx',
             './src/views/CLILoginView.tsx',

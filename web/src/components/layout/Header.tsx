@@ -50,7 +50,7 @@ export const Header: React.FC<HeaderProps> = ({
   const isClusterScoped = !isCLIRoute && viewMeta.scope === 'cluster';
 
   return (
-    <header className="h-16 border-b border-border bg-canvas/85 backdrop-blur-md px-3 sm:px-6 flex items-center justify-between gap-2 sticky top-0 z-30">
+    <header className="h-16 border-b border-border bg-canvas px-3 sm:px-6 flex items-center justify-between gap-2 sticky top-0 z-30">
       <div className="flex items-center gap-2.5 sm:gap-4 min-w-0">
         {isUnlocked && onToggleMobileNav && (
           <button

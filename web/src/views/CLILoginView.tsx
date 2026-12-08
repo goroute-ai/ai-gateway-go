@@ -80,7 +80,7 @@ export const CLILoginView: React.FC<{ onDone: () => void }> = ({ onDone }) => {
   }
 
   return (
-    <div className={`${CARD} shadow-2xl space-y-5`}>
+    <div className={`${CARD} shadow-lg space-y-5`}>
       <div className="flex items-center gap-3">
         <div className="w-10 h-10 rounded-xl bg-accent-soft border border-accent-primary/25 flex items-center justify-center">
           <Key className="w-5 h-5 text-accent-primary" />

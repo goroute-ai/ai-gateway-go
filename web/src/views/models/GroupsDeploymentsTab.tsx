@@ -1,13 +1,17 @@
 import React from 'react';
 import { Badge } from '../../components/common/Badge';
+import { SegmentedBar } from '../../ui/charts/SegmentedBar';
 import { formatMicrosAsUSD } from '../../utils/money';
 import type { Deployment, ModelGroup } from '../../types';
 import { Pencil, Plus, Power, Trash2 } from 'lucide-react';
+
+const TIER_COLORS = ['text-chart-1', 'text-chart-2', 'text-chart-3', 'text-chart-4', 'text-chart-5', 'text-chart-6'];
 
 interface GroupsDeploymentsTabProps {
   groups: ModelGroup[];
   isLoading: boolean;
   deploymentsByGroup: Map<string, Deployment[]>;
+  healthByDeploymentId?: Record<string, { status: string; latencyMs: number }>;
   canWriteOrg: boolean;
   onEditGroup: (g: ModelGroup) => void;
   onDeleteGroup: (id: string) => void;
@@ -21,6 +25,7 @@ export const GroupsDeploymentsTab: React.FC<GroupsDeploymentsTabProps> = ({
   groups,
   isLoading,
   deploymentsByGroup,
+  healthByDeploymentId = {},
   canWriteOrg,
   onEditGroup,
   onDeleteGroup,
@@ -37,7 +42,12 @@ export const GroupsDeploymentsTab: React.FC<GroupsDeploymentsTabProps> = ({
         </div>
       ) : groups.length > 0 ? (
         groups.map((g) => {
-          const deps = deploymentsByGroup.get(g.id) || [];
+          const deps = [...(deploymentsByGroup.get(g.id) || [])].sort(
+            (a, b) => (a.priority ?? 1) - (b.priority ?? 1) || (b.weight ?? 0) - (a.weight ?? 0)
+          );
+          const activeDeps = deps.filter((d) => d.status === 'active' && (d.weight ?? 0) > 0);
+          const primaryPriority = activeDeps[0]?.priority ?? 1;
+          const activeWeighted = activeDeps.filter((d) => (d.priority ?? 1) === primaryPriority);
           return (
             <div
               key={g.id}
@@ -131,8 +141,25 @@ export const GroupsDeploymentsTab: React.FC<GroupsDeploymentsTabProps> = ({
                     </button>
                   )}
                 </div>
+                {activeWeighted.length > 1 && (
+                  <div className="py-1">
+                    <SegmentedBar
+                      title={`${g.alias} P:${primaryPriority} weight split`}
+                      compact
+                      segments={activeWeighted.map((d, i) => ({
+                        key: d.id,
+                        label: d.deployment_name || d.global_model_id,
+                        value: d.weight ?? 0,
+                        formattedValue: `W:${d.weight ?? 0}`,
+                        colorClass: TIER_COLORS[i % TIER_COLORS.length],
+                      }))}
+                    />
+                  </div>
+                )}
                 {deps.length > 0 ? (
-                  deps.map((d) => (
+                  deps.map((d) => {
+                    const health = healthByDeploymentId[d.id];
+                    return (
                     <div
                       key={d.id}
                       className="p-2 rounded bg-surface-elevated/40 border border-border-subtle/60 text-xs font-mono space-y-1"
@@ -144,6 +171,20 @@ export const GroupsDeploymentsTab: React.FC<GroupsDeploymentsTabProps> = ({
                             : d.global_model_id}
                         </span>
                         <div className="flex items-center gap-1.5 text-xs text-brand-muted shrink-0">
+                          {health && (
+                            <Badge
+                              size="sm"
+                              variant={
+                                health.status === 'healthy'
+                                  ? 'success'
+                                  : health.status === 'degraded'
+                                    ? 'warning'
+                                    : 'danger'
+                              }
+                            >
+                              {health.status} · {health.latencyMs}ms
+                            </Badge>
+                          )}
                           {d.region && <span>{d.region}</span>}
                           <span className="px-1 rounded bg-surface-base border border-border-subtle text-brand-title">
                             P:{d.priority}
@@ -230,7 +271,8 @@ export const GroupsDeploymentsTab: React.FC<GroupsDeploymentsTabProps> = ({
                         </div>
                       ) : null}
                     </div>
-                  ))
+                    );
+                  })
                 ) : (
                   <div className="text-xs text-brand-muted italic p-2">
                     No child deployments attached. Requests to this alias will resolve dynamically.

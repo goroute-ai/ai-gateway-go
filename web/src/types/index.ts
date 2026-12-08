@@ -584,7 +584,22 @@ export interface SpendSummary {
   spend_by_provider?: Record<string, number>;
   spend_by_model?: Record<string, number>;
   spend_by_team?: Record<string, number>;
+  spend_by_user?: Record<string, number>;
   spend_by_virtual_key?: Record<string, number>;
+}
+
+export interface SpendSummaryFilter {
+  org_id?: string;
+  team_id?: string;
+  start?: string;
+  end?: string;
+}
+
+export interface SpendLogFilter {
+  org_id?: string;
+  team_id?: string;
+  limit?: number;
+  offset?: number;
 }
 
 export interface TokenUsage {

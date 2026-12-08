@@ -15,6 +15,7 @@ import {
 import { ShieldCheck, Check } from 'lucide-react';
 import { BuiltInPolicyCard } from './guardrails/BuiltInPolicyCard';
 import { ExternalDefinitionsCard } from './guardrails/ExternalDefinitionsCard';
+import { GuardrailMetricsCard } from './guardrails/GuardrailMetricsCard';
 import { PolicySimulatorCard } from './guardrails/PolicySimulatorCard';
 import {
   GuardrailDefinitionModal,
@@ -44,9 +45,16 @@ const normalizePolicy = (p: GuardrailPolicy): GuardrailPolicy => ({
 
 export const GuardrailsView: React.FC = () => {
   const { adminKey, isUnlocked, sessionVersion, activeOrgId } = useAuth();
-  const { canWriteOrg } = usePermissions();
+  const { isPlatformAdmin, canWriteOrg } = usePermissions();
   const orgId = activeOrgId;
   const queryClient = useQueryClient();
+
+  const telemetryQuery = useQuery({
+    queryKey: ['admin', 'telemetry', sessionVersion],
+    queryFn: () => adminApi.getTelemetryMetrics(adminKey),
+    enabled: isUnlocked && isPlatformAdmin,
+    staleTime: 15000,
+  });
 
   const [policy, setPolicy] = useState<GuardrailPolicy>(() =>
     normalizePolicy({
@@ -232,6 +240,12 @@ export const GuardrailsView: React.FC = () => {
       {savePolicyMut.error && <ErrorAlert error={savePolicyMut.error} />}
       {toggleDefMut.error && <ErrorAlert error={toggleDefMut.error} title="Failed to toggle guardrail" />}
       {deleteDefMut.error && <ErrorAlert error={deleteDefMut.error} title="Failed to delete guardrail" />}
+
+      <GuardrailMetricsCard
+        policy={policy}
+        defs={defs}
+        metrics={telemetryQuery.data?.guardrail_metrics || []}
+      />
 
       <BuiltInPolicyCard policy={policy} canWriteOrg={canWriteOrg} onChange={setPolicy} />
 
