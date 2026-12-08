@@ -9,6 +9,7 @@ code_paths:
   - migrations/0001_initial_schema.down.sql
   - migrations/embed.go
   - internal/storage/postgres.go
+  - internal/storage/postgres_adopt_baseline.go
   - internal/storage/repository.go
   - internal/storage/dsn.go
   - internal/storage/rds_iam.go
@@ -17,6 +18,7 @@ tests:
   - internal/storage/migrations_parity_test.go
   - internal/storage/postgres_migrations_test.go
   - internal/storage/postgres_migrations_live_test.go
+  - internal/storage/postgres_adopt_baseline_live_test.go
   - internal/storage/postgres_migration_checksum_live_test.go
   - internal/storage/conformance_test.go
   - internal/storage/rds_iam_test.go
@@ -47,9 +49,9 @@ GoRoute persists all durable control-plane entities, ledgers, and transactional 
 ## Consolidated `0001_initial_schema` Baseline & Checksums
 
 - **Immutable Baseline:** `migrations/0001_initial_schema.up.sql` and its paired reversible `0001_initial_schema.down.sql` establish all **51** application tables in one deterministic transaction (embedded via `migrations/embed.go`). All future schema changes begin at `0002_<slug>.{up,down}.sql`.
-- **Advisory Lock & SHA-256 Drift Detection (`postgres.go`):** `RunMigrationsDir` acquires a PostgreSQL advisory lock (`schemaMigrationsAdvisoryLockID`), ensures `schema_migrations (filename TEXT PRIMARY KEY, applied_at TIMESTAMPTZ, checksum TEXT)`, and validates the SHA-256 digest of every applied migration against the embedded SQL bytes. Any checksum mismatch halts startup with a migration drift error.
-- **Legacy Pre-Consolidation Fail-Fast Guard (`ErrLegacyPreConsolidationSchema`):** Before applying `0001_initial_schema.up.sql`, `checkLegacyPreConsolidationSchema` scans `schema_migrations`. If unrecognized historical pre-consolidation filenames exist without `0001_initial_schema.up.sql`, startup fails closed with `storage.ErrLegacyPreConsolidationSchema` directing operators to the baseline cutover procedure in [Upgrading](../operations/upgrading.md).
-- **Cloud Auth & TLS (`dsn.go`, `rds_iam.go`):** Supports verified `sslmode=verify-full` / `verify-ca` DSNs and short-lived AWS RDS IAM authentication tokens.
+- **Advisory Lock, Dry-Run & SHA-256 Drift Detection (`postgres.go`):** `RunMigrationsDir` acquires a PostgreSQL advisory lock (`schemaMigrationsAdvisoryLockID`), ensures `schema_migrations (filename TEXT PRIMARY KEY, applied_at TIMESTAMPTZ, checksum TEXT)`, and validates the SHA-256 digest of every applied migration against the embedded SQL bytes. Any checksum mismatch halts startup with a migration drift error. Under `MigrationOptions{DryRun: true}`, the runner inspects `to_regclass('schema_migrations')` without executing `CREATE TABLE` or `ALTER TABLE` DDL.
+- **Legacy Pre-Consolidation Guard & Verified Adoption (`postgres.go`, `postgres_adopt_baseline.go`):** Before applying `0001_initial_schema.up.sql`, `checkLegacyPreConsolidationSchema` scans `schema_migrations` and fails closed with `storage.ErrLegacyPreConsolidationSchema` if unrecognized pre-consolidation rows exist without `0001_initial_schema.up.sql`. Operators run `ai-gateway migrate --adopt-baseline [--dry-run]` (`AdoptBaselineDirOrFS`), which requires `0057_pricing_uniqueness_and_ledger_indexes.up.sql` (`ErrBaselineAdoptUnsupportedLegacyVersion` / `ErrBaselineAdoptRequiresLegacySchema`), atomically applies the 16-shard `outbox_capacity_gauges` / `gauge_shard` bridge if absent while preserving `shard_id = 0` counts, verifies 51-table structural and seed equivalence against `0001_initial_schema.up.sql` via an isolated savepoint schema (or static-manifest fallback on SQLSTATE `42501`, failing closed with `ErrBaselineSchemaMismatch`), and rewrites `schema_migrations` in one transaction. See [Upgrading](../operations/upgrading.md).
+- **Cloud Auth & TLS (`dsn.go`, `rds_iam.go`):** Both runtime startup and `ai-gateway migrate` enforce verified `sslmode=verify-full` / `verify-ca` DSNs via `ValidatePostgresDSN` in non-dev environments and support short-lived AWS RDS IAM authentication tokens.
 
 ## 51 Application Tables by Domain
 

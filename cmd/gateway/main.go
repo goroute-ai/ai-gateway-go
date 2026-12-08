@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -382,11 +383,25 @@ func storageRedisOptions(cfg *config.Config) (*redis.UniversalOptions, error) {
 	)
 }
 
-// runMigrateCommand implements `gateway migrate [-config path] [-dry-run]`.
+// validateMigratePostgresConfig enforces PostgreSQL storage mode and TLS DSN
+// requirements for the migrate CLI subcommand before opening a connection pool.
+func validateMigratePostgresConfig(cfg *config.Config) error {
+	if cfg == nil {
+		return errors.New("configuration is required")
+	}
+	if cfg.Storage.Mode != "postgres" {
+		return errors.New("migration mode requires storage.mode=postgres")
+	}
+	requireVerifiedTLS := cfg.IsNonDevEnvironment() && !cfg.Storage.AllowInsecurePostgresTLS
+	return storage.ValidatePostgresDSN(cfg.Storage.PostgresDSN, requireVerifiedTLS)
+}
+
+// runMigrateCommand implements `gateway migrate [-config path] [-dry-run] [-adopt-baseline]`.
 func runMigrateCommand(args []string) int {
 	fs := flag.NewFlagSet("gateway migrate", flag.ContinueOnError)
 	configPath := fs.String("config", "", "Path to YAML configuration file")
 	dryRun := fs.Bool("dry-run", false, "verify migration checksums and report pending migrations without applying them")
+	adoptBaseline := fs.Bool("adopt-baseline", false, "verify a legacy pre-consolidation schema and atomically adopt the consolidated 0001_initial_schema baseline")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -396,29 +411,49 @@ func runMigrateCommand(args []string) int {
 		return 1
 	}
 	l := logger.Init(logger.Config{
-		Level:     cfg.Logging.Level,
-		Format:    cfg.Logging.Format,
-		AddSource: cfg.Logging.AddSource,
+		Level:       cfg.Logging.Level,
+		Format:      cfg.Logging.Format,
+		Environment: cfg.Server.Environment,
+		AddSource:   cfg.Logging.AddSource,
 	})
-	if cfg.Storage.Mode != "postgres" {
-		l.Error("Migration mode requires storage.mode=postgres")
+	if err := validateMigratePostgresConfig(cfg); err != nil {
+		l.Error("Invalid PostgreSQL migration configuration", slog.String("error", logger.SanitizeError(err)))
 		return 1
+	}
+	if cfg.IsNonDevEnvironment() && cfg.Storage.AllowInsecurePostgresTLS {
+		l.Warn("Non-development PostgreSQL TLS verification requirement has been disabled")
 	}
 	poolOptions, err := postgresPoolOptions(cfg)
 	if err != nil {
-		l.Error("Invalid PostgreSQL configuration", slog.String("error", err.Error()))
+		l.Error("Invalid PostgreSQL configuration", slog.String("error", logger.SanitizeError(err)))
 		return 1
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancel()
 	pool, err := storage.NewPostgresPoolWithOptions(ctx, cfg.Storage.PostgresDSN, poolOptions)
 	if err != nil {
-		l.Error("Failed to connect to PostgreSQL", slog.String("error", err.Error()))
+		l.Error("Failed to connect to PostgreSQL", slog.String("error", logger.SanitizeError(err)))
 		return 1
 	}
 	defer pool.Close()
+	if *adoptBaseline {
+		report, adoptErr := storage.AdoptBaselineDirOrFS(ctx, pool, "migrations", migrations.UpFS, storage.AdoptBaselineOptions{DryRun: *dryRun})
+		if adoptErr != nil {
+			l.Error("Consolidated baseline adoption failed", slog.String("error", logger.SanitizeError(adoptErr)), slog.Bool("dry_run", *dryRun))
+			return 1
+		}
+		l.Info("Consolidated baseline adoption completed successfully",
+			slog.Bool("dry_run", *dryRun),
+			slog.Bool("already_consolidated", report.AlreadyConsolidated),
+			slog.Bool("applied_outbox_shard_delta", report.AppliedOutboxShardDelta),
+			slog.Int("replaced_legacy_rows", report.ReplacedLegacyRows),
+			slog.String("baseline_checksum", report.BaselineChecksum),
+			slog.String("verification_mode", report.VerificationMode),
+		)
+		return 0
+	}
 	if err := storage.RunMigrationsDirOrFSWithOptions(ctx, pool, "migrations", migrations.UpFS, storage.MigrationOptions{DryRun: *dryRun}); err != nil {
-		l.Error("Database migration failed", slog.String("error", err.Error()), slog.Bool("dry_run", *dryRun))
+		l.Error("Database migration failed", slog.String("error", logger.SanitizeError(err)), slog.Bool("dry_run", *dryRun))
 		return 1
 	}
 	l.Info("Database migrations completed successfully", slog.Bool("dry_run", *dryRun))

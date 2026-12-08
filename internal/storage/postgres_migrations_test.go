@@ -72,3 +72,47 @@ func TestEmbeddedMigrationsFS_MatchesDiskUpMigrations(t *testing.T) {
 		t.Fatalf("embedded migrations mismatch disk: disk=%d embed=%d", len(diskUp), len(embedUp))
 	}
 }
+
+func TestAdoptBaseline_ErrorsWithoutPoolOrSource(t *testing.T) {
+	ctx := t.Context()
+
+	if _, err := AdoptBaselineDir(ctx, nil, t.TempDir(), AdoptBaselineOptions{}); err == nil {
+		t.Fatal("expected error when baseline file is missing in dir")
+	}
+	if _, err := AdoptBaselineDir(ctx, nil, filepath.Join(t.TempDir(), "missing"), AdoptBaselineOptions{}); err == nil {
+		t.Fatal("expected error when migrations dir does not exist")
+	}
+	if _, err := AdoptBaselineDir(ctx, nil, filepath.Join("..", "..", "migrations"), AdoptBaselineOptions{}); err == nil {
+		t.Fatal("expected error when pool is nil in AdoptBaselineDir")
+	}
+	if _, err := AdoptBaselineFS(ctx, nil, nil, AdoptBaselineOptions{}); err == nil {
+		t.Fatal("expected error when fsys is nil in AdoptBaselineFS")
+	}
+	if _, err := AdoptBaselineFS(ctx, nil, fstest.MapFS{}, AdoptBaselineOptions{}); err == nil {
+		t.Fatal("expected error when baseline file is missing in fsys")
+	}
+	if _, err := AdoptBaselineFS(ctx, nil, migrations.UpFS, AdoptBaselineOptions{}); err == nil {
+		t.Fatal("expected error when pool is nil in AdoptBaselineFS")
+	}
+	if _, err := AdoptBaselineDirOrFS(ctx, nil, filepath.Join(t.TempDir(), "missing"), nil, AdoptBaselineOptions{}); err == nil {
+		t.Fatal("expected error when migrations dir does not exist and fallback is nil")
+	}
+	if _, err := AdoptBaselineDirOrFS(ctx, nil, filepath.Join(t.TempDir(), "missing"), migrations.UpFS, AdoptBaselineOptions{}); err == nil {
+		t.Fatal("expected pool-nil error after falling back to embedded migrations FS")
+	}
+}
+
+func TestBuildStaticBaselineSnapshot_HasAll51Tables(t *testing.T) {
+	snap := buildStaticBaselineSnapshot()
+	if len(snap.tables) != 51 {
+		t.Fatalf("expected 51 tables in static baseline manifest, got %d", len(snap.tables))
+	}
+	for tbl := range snap.tables {
+		if len(snap.primaryKeys[tbl]) == 0 {
+			t.Fatalf("table %s missing primary key in static manifest", tbl)
+		}
+		if len(snap.columns[tbl]) == 0 {
+			t.Fatalf("table %s missing columns in static manifest", tbl)
+		}
+	}
+}

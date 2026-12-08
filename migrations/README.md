@@ -18,8 +18,13 @@ reversible baseline pair:
 
 If `schema_migrations` already contains pre-consolidation filenames (such as
 `0001_init_schema.up.sql`) without `0001_initial_schema.up.sql`, the migration
-runner fails fast with `storage.ErrLegacyPreConsolidationSchema`. See
-[`docs/nodes/operations/upgrading.md`](../docs/nodes/operations/upgrading.md) for the baseline cutover runbook.
+runner fails fast with `storage.ErrLegacyPreConsolidationSchema`. Cut over a
+`v0.4.0` (`0057`) database with `ai-gateway migrate --adopt-baseline --dry-run`
+followed by `ai-gateway migrate --adopt-baseline`, which atomically bridges the
+16-shard `outbox_capacity_gauges` delta if needed, verifies full schema and seed
+equivalence against `0001_initial_schema.up.sql`, and rewrites `schema_migrations`.
+See [`docs/nodes/operations/upgrading.md`](../docs/nodes/operations/upgrading.md)
+for the complete cutover runbook.
 
 ## Numbering rules
 

@@ -183,6 +183,9 @@ func TestPostgres_LegacyPreConsolidationGuard(t *testing.T) {
 		if !strings.Contains(err.Error(), "docs/nodes/operations/upgrading.md") {
 			t.Fatalf("%s: expected docs/nodes/operations/upgrading.md pointer in error, got %v", tc.name, err)
 		}
+		if !strings.Contains(err.Error(), "gateway migrate --adopt-baseline") {
+			t.Fatalf("%s: expected gateway migrate --adopt-baseline hint in error, got %v", tc.name, err)
+		}
 	}
 
 	var appTables int
@@ -195,6 +198,57 @@ func TestPostgres_LegacyPreConsolidationGuard(t *testing.T) {
 	}
 	if appTables != 0 {
 		t.Fatalf("expected 0 application tables created after legacy guard abort, got %d", appTables)
+	}
+}
+
+func TestPostgres_DryRunOnEmptyAndPreChecksumSchemaMigrations(t *testing.T) {
+	ctx := t.Context()
+	pool := openLivePostgresPoolForMigrationTest(t)
+	resetPublicSchema(t, pool)
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DROP SCHEMA public CASCADE; CREATE SCHEMA public;`)
+	})
+
+	migrationsDir := filepath.Join("..", "..", "migrations")
+
+	// Fresh empty database: dry-run must not create schema_migrations or any app tables.
+	if err := RunMigrationsDirWithOptions(ctx, pool, migrationsDir, MigrationOptions{DryRun: true}); err != nil {
+		t.Fatalf("dry-run on fresh empty database failed: %v", err)
+	}
+	var tableExists bool
+	if err := pool.QueryRow(ctx, `SELECT to_regclass('schema_migrations') IS NOT NULL`).Scan(&tableExists); err != nil {
+		t.Fatalf("check schema_migrations after dry-run: %v", err)
+	}
+	if tableExists {
+		t.Fatal("expected dry-run on fresh empty database not to create schema_migrations")
+	}
+
+	// Pre-checksum schema_migrations table: dry-run must not run ALTER TABLE ADD COLUMN checksum.
+	if _, err := pool.Exec(ctx, `
+		CREATE TABLE schema_migrations (
+			filename TEXT PRIMARY KEY,
+			applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+		)
+	`); err != nil {
+		t.Fatalf("create pre-checksum schema_migrations table: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO schema_migrations (filename) VALUES ($1)`, consolidatedBaselineMigration); err != nil {
+		t.Fatalf("seed pre-checksum schema_migrations row: %v", err)
+	}
+	if err := RunMigrationsDirWithOptions(ctx, pool, migrationsDir, MigrationOptions{DryRun: true}); err != nil {
+		t.Fatalf("dry-run on pre-checksum schema_migrations failed: %v", err)
+	}
+	var hasChecksumCol bool
+	if err := pool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM information_schema.columns
+			WHERE table_schema = 'public' AND table_name = 'schema_migrations' AND column_name = 'checksum'
+		)
+	`).Scan(&hasChecksumCol); err != nil {
+		t.Fatalf("check checksum column after dry-run: %v", err)
+	}
+	if hasChecksumCol {
+		t.Fatal("expected dry-run on pre-checksum schema_migrations not to alter schema_migrations")
 	}
 }
 

@@ -182,7 +182,12 @@ type MigrationOptions struct {
 	DryRun bool
 }
 
-func withMigrationLock(ctx context.Context, pool *pgxpool.Pool, _ bool, fn func(conn *pgxpool.Conn) error) error {
+type migrationTableState struct {
+	exists      bool
+	hasChecksum bool
+}
+
+func withMigrationAdvisoryLock(ctx context.Context, pool *pgxpool.Pool, fn func(conn *pgxpool.Conn) error) error {
 	if pool == nil {
 		return errors.New("postgres pool is nil")
 	}
@@ -201,21 +206,60 @@ func withMigrationLock(ctx context.Context, pool *pgxpool.Pool, _ bool, fn func(
 		_, _ = conn.Exec(unlockCtx, `SELECT pg_advisory_unlock($1)`, schemaMigrationsAdvisoryLockID)
 	}()
 
-	if _, err := conn.Exec(ctx, `
-		CREATE TABLE IF NOT EXISTS schema_migrations (
-			filename TEXT PRIMARY KEY,
-			applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-		)
-	`); err != nil {
-		return fmt.Errorf("ensure schema_migrations table: %w", err)
-	}
-	if _, err := conn.Exec(ctx, `
-		ALTER TABLE schema_migrations ADD COLUMN IF NOT EXISTS checksum TEXT NOT NULL DEFAULT ''
-	`); err != nil {
-		return fmt.Errorf("ensure schema_migrations checksum column: %w", err)
-	}
-
 	return fn(conn)
+}
+
+func inspectSchemaMigrationsTable(ctx context.Context, q interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}) (migrationTableState, error) {
+	var exists bool
+	if err := q.QueryRow(ctx, `SELECT to_regclass('schema_migrations') IS NOT NULL`).Scan(&exists); err != nil {
+		return migrationTableState{}, fmt.Errorf("check schema_migrations table existence: %w", err)
+	}
+	if !exists {
+		return migrationTableState{}, nil
+	}
+	var hasChecksum bool
+	if err := q.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1
+			FROM pg_attribute
+			WHERE attrelid = to_regclass('schema_migrations')
+			  AND attname = 'checksum'
+			  AND NOT attisdropped
+		)
+	`).Scan(&hasChecksum); err != nil {
+		return migrationTableState{}, fmt.Errorf("check schema_migrations checksum column: %w", err)
+	}
+	return migrationTableState{exists: true, hasChecksum: hasChecksum}, nil
+}
+
+func withMigrationLock(ctx context.Context, pool *pgxpool.Pool, dryRun bool, fn func(conn *pgxpool.Conn, state migrationTableState) error) error {
+	return withMigrationAdvisoryLock(ctx, pool, func(conn *pgxpool.Conn) error {
+		if dryRun {
+			state, err := inspectSchemaMigrationsTable(ctx, conn)
+			if err != nil {
+				return err
+			}
+			return fn(conn, state)
+		}
+
+		if _, err := conn.Exec(ctx, `
+			CREATE TABLE IF NOT EXISTS schema_migrations (
+				filename TEXT PRIMARY KEY,
+				applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+			)
+		`); err != nil {
+			return fmt.Errorf("ensure schema_migrations table: %w", err)
+		}
+		if _, err := conn.Exec(ctx, `
+			ALTER TABLE schema_migrations ADD COLUMN IF NOT EXISTS checksum TEXT NOT NULL DEFAULT ''
+		`); err != nil {
+			return fmt.Errorf("ensure schema_migrations checksum column: %w", err)
+		}
+
+		return fn(conn, migrationTableState{exists: true, hasChecksum: true})
+	})
 }
 
 func migrationChecksum(sqlBytes []byte) string {
@@ -223,7 +267,19 @@ func migrationChecksum(sqlBytes []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func applyMigrationSQL(ctx context.Context, conn *pgxpool.Conn, filename string, sqlBytes []byte, options MigrationOptions) error {
+func applyMigrationSQL(ctx context.Context, conn *pgxpool.Conn, state migrationTableState, filename string, sqlBytes []byte, options MigrationOptions) error {
+	if options.DryRun && !state.exists {
+		return nil
+	}
+	if options.DryRun && !state.hasChecksum {
+		var exists int
+		err := conn.QueryRow(ctx, `SELECT 1 FROM schema_migrations WHERE filename = $1`, filename).Scan(&exists)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("check migration %s: %w", filename, err)
+		}
+		return nil
+	}
+
 	checksum := migrationChecksum(sqlBytes)
 	var appliedChecksum string
 	err := conn.QueryRow(ctx, `SELECT checksum FROM schema_migrations WHERE filename = $1`, filename).Scan(&appliedChecksum)
@@ -268,17 +324,20 @@ func applyMigrationSQL(ctx context.Context, conn *pgxpool.Conn, filename string,
 	return nil
 }
 
-func applyMigrationFile(ctx context.Context, conn *pgxpool.Conn, migrationFilePath string, options MigrationOptions) error {
+func applyMigrationFile(ctx context.Context, conn *pgxpool.Conn, state migrationTableState, migrationFilePath string, options MigrationOptions) error {
 	cleanPath := filepath.Clean(migrationFilePath)
 	filename := filepath.Base(cleanPath)
 	sqlBytes, err := fs.ReadFile(os.DirFS(filepath.Dir(cleanPath)), filename)
 	if err != nil {
 		return fmt.Errorf("read migration file %s: %w", migrationFilePath, err)
 	}
-	return applyMigrationSQL(ctx, conn, filename, sqlBytes, options)
+	return applyMigrationSQL(ctx, conn, state, filename, sqlBytes, options)
 }
 
-func checkLegacyPreConsolidationSchema(ctx context.Context, conn *pgxpool.Conn, targetUpFilenames []string) error {
+func checkLegacyPreConsolidationSchema(ctx context.Context, conn *pgxpool.Conn, state migrationTableState, targetUpFilenames []string) error {
+	if !state.exists {
+		return nil
+	}
 	targetSet := make(map[string]struct{}, len(targetUpFilenames))
 	hasBaseline := false
 	for _, name := range targetUpFilenames {
@@ -319,7 +378,7 @@ func checkLegacyPreConsolidationSchema(ctx context.Context, conn *pgxpool.Conn, 
 		return nil
 	}
 	return fmt.Errorf(
-		"%w: found %d unrecognized pre-consolidation row(s) in schema_migrations (first: %s) without %s; see docs/nodes/operations/upgrading.md for baseline cutover instructions",
+		"%w: found %d unrecognized pre-consolidation row(s) in schema_migrations (first: %s) without %s; run `gateway migrate --adopt-baseline` or see docs/nodes/operations/upgrading.md for baseline cutover instructions",
 		ErrLegacyPreConsolidationSchema,
 		len(legacy),
 		legacy[0],
@@ -332,11 +391,11 @@ func checkLegacyPreConsolidationSchema(ctx context.Context, conn *pgxpool.Conn, 
 func RunMigrations(ctx context.Context, pool *pgxpool.Pool, migrationFilePath string) error {
 	cleanPath := filepath.Clean(migrationFilePath)
 	filename := filepath.Base(cleanPath)
-	return withMigrationLock(ctx, pool, false, func(conn *pgxpool.Conn) error {
-		if err := checkLegacyPreConsolidationSchema(ctx, conn, []string{filename}); err != nil {
+	return withMigrationLock(ctx, pool, false, func(conn *pgxpool.Conn, state migrationTableState) error {
+		if err := checkLegacyPreConsolidationSchema(ctx, conn, state, []string{filename}); err != nil {
 			return err
 		}
-		return applyMigrationFile(ctx, conn, migrationFilePath, MigrationOptions{})
+		return applyMigrationFile(ctx, conn, state, migrationFilePath, MigrationOptions{})
 	})
 }
 
@@ -363,12 +422,12 @@ func RunMigrationsDirWithOptions(ctx context.Context, pool *pgxpool.Pool, dir st
 	sort.Strings(upFiles)
 	sort.Strings(upNames)
 
-	return withMigrationLock(ctx, pool, options.DryRun, func(conn *pgxpool.Conn) error {
-		if err := checkLegacyPreConsolidationSchema(ctx, conn, upNames); err != nil {
+	return withMigrationLock(ctx, pool, options.DryRun, func(conn *pgxpool.Conn, state migrationTableState) error {
+		if err := checkLegacyPreConsolidationSchema(ctx, conn, state, upNames); err != nil {
 			return err
 		}
 		for _, file := range upFiles {
-			if err := applyMigrationFile(ctx, conn, file, options); err != nil {
+			if err := applyMigrationFile(ctx, conn, state, file, options); err != nil {
 				return err
 			}
 		}
@@ -399,8 +458,8 @@ func RunMigrationsFSWithOptions(ctx context.Context, pool *pgxpool.Pool, fsys fs
 	}
 	sort.Strings(upFiles)
 
-	return withMigrationLock(ctx, pool, options.DryRun, func(conn *pgxpool.Conn) error {
-		if err := checkLegacyPreConsolidationSchema(ctx, conn, upFiles); err != nil {
+	return withMigrationLock(ctx, pool, options.DryRun, func(conn *pgxpool.Conn, state migrationTableState) error {
+		if err := checkLegacyPreConsolidationSchema(ctx, conn, state, upFiles); err != nil {
 			return err
 		}
 		for _, name := range upFiles {
@@ -408,7 +467,7 @@ func RunMigrationsFSWithOptions(ctx context.Context, pool *pgxpool.Pool, fsys fs
 			if readErr != nil {
 				return fmt.Errorf("read embedded migration %s: %w", name, readErr)
 			}
-			if err := applyMigrationSQL(ctx, conn, name, sqlBytes, options); err != nil {
+			if err := applyMigrationSQL(ctx, conn, state, name, sqlBytes, options); err != nil {
 				return err
 			}
 		}

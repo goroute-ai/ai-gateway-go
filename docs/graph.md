@@ -41,7 +41,7 @@ flowchart TB
 | `docs-root` | `root` | `-` | [docs/README.md](./README.md) | 2696 | 47 | 674 |
 | `finops-and-storage` | `hub` | `-` | [docs/hubs/finops-and-storage.md](./hubs/finops-and-storage.md) | 1996 | 33 | 499 |
 | `finops-microdollar-accounting` | `architecture` | `finops-and-storage` | [docs/nodes/finops/microdollar-accounting.md](./nodes/finops/microdollar-accounting.md) | 5269 | 74 | 1318 |
-| `finops-postgres-schema` | `reference` | `finops-and-storage` | [docs/nodes/finops/postgres-schema.md](./nodes/finops/postgres-schema.md) | 4861 | 71 | 1216 |
+| `finops-postgres-schema` | `reference` | `finops-and-storage` | [docs/nodes/finops/postgres-schema.md](./nodes/finops/postgres-schema.md) | 5822 | 73 | 1456 |
 | `finops-rate-limits-and-quotas` | `architecture` | `finops-and-storage` | [docs/nodes/finops/rate-limits-and-quotas.md](./nodes/finops/rate-limits-and-quotas.md) | 5735 | 73 | 1434 |
 | `finops-redis-keyspace` | `reference` | `finops-and-storage` | [docs/nodes/finops/redis-keyspace.md](./nodes/finops/redis-keyspace.md) | 5602 | 77 | 1401 |
 | `finops-siem-and-batch-outboxes` | `architecture` | `finops-and-storage` | [docs/nodes/finops/siem-and-batch-outboxes.md](./nodes/finops/siem-and-batch-outboxes.md) | 5090 | 78 | 1273 |
@@ -56,7 +56,7 @@ flowchart TB
 | `operations-quickstart` | `guide` | `operations` | [docs/nodes/operations/quickstart.md](./nodes/operations/quickstart.md) | 3484 | 89 | 871 |
 | `operations-telemetry-otlp` | `architecture` | `operations` | [docs/nodes/operations/telemetry-otlp.md](./nodes/operations/telemetry-otlp.md) | 5408 | 64 | 1352 |
 | `operations-testing-tiers` | `guide` | `operations` | [docs/nodes/operations/testing-tiers.md](./nodes/operations/testing-tiers.md) | 5050 | 85 | 1263 |
-| `operations-upgrading` | `operation` | `operations` | [docs/nodes/operations/upgrading.md](./nodes/operations/upgrading.md) | 5348 | 85 | 1337 |
+| `operations-upgrading` | `operation` | `operations` | [docs/nodes/operations/upgrading.md](./nodes/operations/upgrading.md) | 6043 | 87 | 1511 |
 | `operations-verification-chaos-dr` | `operation` | `operations` | [docs/nodes/operations/verification-chaos-dr.md](./nodes/operations/verification-chaos-dr.md) | 5184 | 64 | 1296 |
 | `platform` | `hub` | `-` | [docs/hubs/platform.md](./hubs/platform.md) | 1625 | 31 | 407 |
 | `platform-architecture-status` | `standard` | `platform` | [docs/nodes/platform/architecture-status.md](./nodes/platform/architecture-status.md) | 5546 | 63 | 1387 |

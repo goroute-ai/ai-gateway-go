@@ -197,13 +197,14 @@
       "kind": "reference",
       "hub": "finops-and-storage",
       "summary": "Reversible 0001_initial_schema.{up,down}.sql baseline across 51 application tables, advisory-locked SHA-256 checksum verification, and ErrLegacyPreConsolidationSchema guard.",
-      "bytes": 4861,
-      "lines": 71,
-      "tokens_est": 1216,
+      "bytes": 5822,
+      "lines": 73,
+      "tokens_est": 1456,
       "code_paths": [
         "internal/storage/dsn.go",
         "internal/storage/pg_errors.go",
         "internal/storage/postgres.go",
+        "internal/storage/postgres_adopt_baseline.go",
         "internal/storage/rds_iam.go",
         "internal/storage/repository.go",
         "migrations/0001_initial_schema.down.sql",
@@ -213,6 +214,7 @@
       "tests": [
         "internal/storage/conformance_test.go",
         "internal/storage/migrations_parity_test.go",
+        "internal/storage/postgres_adopt_baseline_live_test.go",
         "internal/storage/postgres_migration_checksum_live_test.go",
         "internal/storage/postgres_migrations_live_test.go",
         "internal/storage/postgres_migrations_test.go",
@@ -895,17 +897,19 @@
       "kind": "operation",
       "hub": "operations",
       "summary": "Zero-downtime upgrade procedures for the consolidated 0001_initial_schema baseline cutover, rolling_24h bucket cold recovery, multi-replica KEK rotation, and production security invariants.",
-      "bytes": 5348,
-      "lines": 85,
-      "tokens_est": 1337,
+      "bytes": 6043,
+      "lines": 87,
+      "tokens_est": 1511,
       "code_paths": [
         "internal/auth/vault/vault.go",
         "internal/ratelimit/limiter.go",
         "internal/storage/postgres.go",
+        "internal/storage/postgres_adopt_baseline.go",
         "migrations/0001_initial_schema.down.sql",
         "migrations/0001_initial_schema.up.sql"
       ],
       "tests": [
+        "internal/storage/postgres_adopt_baseline_live_test.go",
         "internal/storage/postgres_migration_checksum_live_test.go",
         "internal/storage/postgres_migrations_live_test.go",
         "tests/e2e/rolling_budget_recovery_test.go"
@@ -3217,7 +3221,7 @@
     {
       "pkg": "internal/storage",
       "layer": 1,
-      "files": 47,
+      "files": 48,
       "imports": [
         "internal/domain",
         "internal/redaction",

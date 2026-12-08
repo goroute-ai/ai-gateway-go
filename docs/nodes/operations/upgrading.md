@@ -8,10 +8,12 @@ code_paths:
   - migrations/0001_initial_schema.up.sql
   - migrations/0001_initial_schema.down.sql
   - internal/storage/postgres.go
+  - internal/storage/postgres_adopt_baseline.go
   - internal/auth/vault/vault.go
   - internal/ratelimit/limiter.go
 tests:
   - internal/storage/postgres_migrations_live_test.go
+  - internal/storage/postgres_adopt_baseline_live_test.go
   - internal/storage/postgres_migration_checksum_live_test.go
   - tests/e2e/rolling_budget_recovery_test.go
 depends_on:
@@ -47,19 +49,19 @@ Historical pre-consolidation migrations were collapsed into one schema- and seed
 
 ### Cutting Over a Pre-Consolidation Database
 
-1. Apply all pre-consolidation migrations up to the final pre-consolidation release using the previous binary.
+1. Complete all pre-consolidation migrations through `v0.4.0` (`0057_pricing_uniqueness_and_ledger_indexes.up.sql`) using the previous release binary.
 2. Take a verified `pg_dump` or storage snapshot.
-3. Compute the baseline digest: `sha256sum migrations/0001_initial_schema.up.sql`.
-4. Atomically update `schema_migrations` in one transaction:
-   ```sql
-   BEGIN;
-   DELETE FROM schema_migrations WHERE filename <> '0001_initial_schema.up.sql';
-   INSERT INTO schema_migrations (filename, checksum)
-   VALUES ('0001_initial_schema.up.sql', '<sha256-of-0001_initial_schema.up.sql>')
-   ON CONFLICT (filename) DO UPDATE SET checksum = EXCLUDED.checksum;
-   COMMIT;
+3. Run a non-mutating dry-run check with the new binary:
+   ```bash
+   ai-gateway migrate --adopt-baseline --dry-run -config /etc/goroute/config.yaml
    ```
-5. Verify with `ai-gateway migrate --dry-run -config /etc/goroute/config.yaml` before rolling replicas.
+   This verifies the `v0.4.0` prerequisite, simulates the 16-shard `outbox_capacity_gauges` / `gauge_shard` bridge (preserving `pending_count` on `shard_id = 0`), validates full table, column, primary-key, index, and seed equivalence against `0001_initial_schema.up.sql` inside a rolled-back savepoint (falling back to the embedded static manifest if the role lacks `CREATE SCHEMA`), and rolls back with zero persistent writes.
+4. Execute the atomic cutover in one advisory-locked transaction:
+   ```bash
+   ai-gateway migrate --adopt-baseline -config /etc/goroute/config.yaml
+   ```
+   Re-running `--adopt-baseline` after cutover is idempotent (`already_consolidated=true`).
+5. Confirm `ai-gateway migrate --dry-run -config /etc/goroute/config.yaml` exits `0` before rolling replicas. Both `migrate` and `--adopt-baseline` enforce non-dev PostgreSQL TLS verification (`sslmode=verify-full` or `verify-ca`) unless `storage.allow_insecure_postgres_tls: true` is set.
 
 ## 2. Rolling-24h Budget Recovery & Multi-Replica Behavior
 
