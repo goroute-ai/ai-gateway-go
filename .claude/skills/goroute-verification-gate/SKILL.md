@@ -31,10 +31,12 @@ What `verify_tier0.sh` enforces:
 
 Standalone zero-external-service targets:
 ```bash
-make lint-tier-a    # full-repo Tier-A golangci-lint
-make lint           # full golangci-lint v2.15.0
-make security-scan  # gitleaks detect --no-git
-make test-security  # govulncheck (if installed) + TestSecurity
+make lint-tier-a      # full-repo Tier-A golangci-lint
+make lint             # full golangci-lint v2.15.0
+make security-scan    # gitleaks detect --no-git
+make security-pr      # unified CI parity: gitleaks, Semgrep OSS (Docker/native), govulncheck, gosec, npm audit
+make security-pr-full # security-pr + full git-history gitleaks + Trivy container image scan
+make test-security    # govulncheck (if installed) + TestSecurity
 ```
 
 ## Tier 1 Live Stack (PostgreSQL 16 + Redis 8 via Docker)

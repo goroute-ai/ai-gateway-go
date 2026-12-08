@@ -40,7 +40,7 @@ GoRoute enforces progressive verification across fast static/contract checks (Ti
 
 ## Prerequisites
 
-- **Tier 0:** Go `1.26+`, Node.js `22+` (`.nvmrc`), `golangci-lint`, `gitleaks`.
+- **Tier 0:** Go `1.26+`, Node.js `22+` (`.nvmrc`), `golangci-lint`, `gitleaks`, and `semgrep` (or Docker for `make security-pr`).
 - **Tier 1:** Go `1.26+`, Docker Compose (`postgres:16-alpine` on `:15432`, `redis:8-alpine` on `:16379`).
 - **Tier 2:** Go `1.26+`, Node.js `22+`, Playwright Chromium (`tests/ui-e2e/`), live PostgreSQL + Redis.
 
@@ -56,6 +56,7 @@ go run ./cmd/catalog-sync -check
 (cd web && npm run gen:types && git diff --exit-code -- src/types/openapi.gen.ts && npx tsc --noEmit && npm test)
 make ui-check-dist
 make security-scan
+make security-pr
 ```
 
 ## Tier 1 — Unit Race Suites & Strict Live PostgreSQL/Redis E2E
@@ -69,13 +70,14 @@ make security-scan
 ## Tier 2 — Headless Chromium Operator Web UI E2E
 
 `make test-ui-e2e` runs `tests/ui-e2e/run_ui_e2e.sh`, which compiles the real gateway binary, starts a mock OIDC IdP (`mock_idp.mjs`), executes migrations, and drives Playwright Chromium across `operator_ui.spec.mjs`:
-- Strict `/ui/` CSP (zero `'unsafe-inline'`, zero `securitypolicyviolation` or console errors) and `axe-core` WCAG AA checks.
+- **Tier 0 (`web`):** `(cd web && npm test)` includes static form-accessibility hygiene (`web/src/a11y/formControls.test.ts`), enforcing `id`, `name`, and password-in-form invariants across all TSX views and modals.
+- Strict `/ui/` CSP (zero `'unsafe-inline'`, zero `securitypolicyviolation` or console errors), `axe-core` WCAG AA checks, and Playwright DOM assertions confirming zero form controls missing `id`/`name` and zero password inputs outside `<form>`.
 - OIDC-only PKCE login, emergency break-glass key tab, `/ui/cli` device approval, `goroute_session` reload persistence, and `/auth/logout` revocation.
 - Virtual key creation/grace rotation, multi-window `rolling_24h` & `TempBudgetModal`, MCP protocol switching (`2024-11-05`–`2026-07-28`), and cache/playground/FinOps UI flows.
 
-## CI Service Image Pinning
+## CI Service & Security Tool Image Pinning
 
-`.github/workflows/ci.yml` pins `postgres:16-alpine` and `redis:8-alpine` by immutable multi-arch OCI digest (`@sha256:...`). Refresh digests quarterly (or on security advisories) with `bash scripts/refresh-ci-service-images.sh && make release-gate-test`.
+`.github/workflows/ci.yml` pins `postgres:16-alpine` and `redis:8-alpine`, and `scripts/security-tools.env` pins `semgrep/semgrep` and `aquasec/trivy`, by immutable multi-arch OCI digest (`@sha256:...`). Refresh digests quarterly (or on security advisories) with `bash scripts/refresh-ci-service-images.sh && make release-gate-test`.
 
 ## Neighbors
 

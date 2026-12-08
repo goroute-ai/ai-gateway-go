@@ -1,0 +1,126 @@
+# Custom Semgrep OSS rules enforcing GoRoute architectural security invariants.
+# Initial rules start at WARNING (advisory) until baselined and promoted to ERROR.
+rules:
+  - id: goroute-ssrf-outbound-http
+    languages: [go]
+    severity: WARNING
+    message: >-
+      Outbound HTTP calls in gateway packages must route through the SSRF-guarded
+      client/transport in internal/security/network instead of package-level
+      http.* helpers, http.DefaultClient, http.DefaultTransport, or raw http.Client literals.
+    metadata:
+      category: security
+      cwe:
+        - "CWE-918: Server-Side Request Forgery (SSRF)"
+      confidence: MEDIUM
+      likelihood: MEDIUM
+      impact: HIGH
+    pattern-either:
+      - pattern: http.Get(...)
+      - pattern: http.Post(...)
+      - pattern: http.PostForm(...)
+      - pattern: http.Head(...)
+      - pattern: http.DefaultClient
+      - pattern: http.DefaultTransport
+      - pattern: "http.Client{...}"
+    paths:
+      include:
+        - /internal/
+        - /cmd/
+      exclude:
+        - /internal/security/network/
+        - /cmd/goroute/
+        - "**/*_test.go"
+        - /internal/openapi/
+        - /internal/a2a/pb/
+        - "**/*.gen.go"
+        - "**/*.pb.go"
+        - /tests/
+        - /vendor/
+
+  - id: goroute-finops-float64
+    languages: [go]
+    severity: WARNING
+    message: >-
+      Avoid float64 in internal/finops/; GoRoute uses exact int64 micro-dollar
+      accounting ($1.00 = 1,000,000 micro-dollars) with integer pico-dollar
+      intermediates to prevent floating-point drift.
+    metadata:
+      category: correctness
+      confidence: MEDIUM
+      likelihood: LOW
+      impact: HIGH
+    pattern-either:
+      - pattern: float64($X)
+      - pattern: var $X float64
+      - pattern: var $X float64 = $Y
+      - pattern: |
+          type $T struct {
+            ...
+            $F float64
+            ...
+          }
+      - pattern: |
+          func $F(..., $X float64, ...) { ... }
+      - pattern: |
+          func $F(..., $X float64, ...) $RET { ... }
+      - pattern: |
+          func $F(..., $X float64, ...) ($R1, $R2) { ... }
+      - pattern: |
+          func ($R $T) $F(..., $X float64, ...) { ... }
+      - pattern: |
+          func ($R $T) $F(..., $X float64, ...) $RET { ... }
+      - pattern: |
+          func ($R $T) $F(..., $X float64, ...) ($R1, $R2) { ... }
+      - pattern: |
+          func $F(...) float64 { ... }
+      - pattern: |
+          func $F(...) (..., float64, ...) { ... }
+      - pattern: |
+          func ($R $T) $F(...) float64 { ... }
+      - pattern: |
+          func ($R $T) $F(...) (..., float64, ...) { ... }
+    paths:
+      include:
+        - /internal/finops/
+      exclude:
+        - "**/*_test.go"
+        - "**/*.gen.go"
+        - /tests/
+        - /vendor/
+
+  - id: goroute-ui-no-storage-secrets
+    languages: [typescript]
+    severity: WARNING
+    message: >-
+      Avoid persisting Operator Web UI session or credential data in localStorage
+      or sessionStorage; keep admin and virtual keys exclusively in React state
+      (AuthContext).
+    metadata:
+      category: security
+      cwe:
+        - "CWE-922: Insecure Storage of Sensitive Information"
+      confidence: MEDIUM
+      likelihood: MEDIUM
+      impact: HIGH
+    pattern-either:
+      - pattern: localStorage.setItem(...)
+      - pattern: window.localStorage.setItem(...)
+      - pattern: globalThis.localStorage.setItem(...)
+      - pattern: sessionStorage.setItem(...)
+      - pattern: window.sessionStorage.setItem(...)
+      - pattern: globalThis.sessionStorage.setItem(...)
+      - pattern: localStorage[$K] = $V
+      - pattern: window.localStorage[$K] = $V
+      - pattern: globalThis.localStorage[$K] = $V
+      - pattern: sessionStorage[$K] = $V
+      - pattern: window.sessionStorage[$K] = $V
+      - pattern: globalThis.sessionStorage[$K] = $V
+    paths:
+      include:
+        - /web/src/
+      exclude:
+        - "**/*.test.*"
+        - "**/*.spec.*"
+        - /web/src/types/openapi.gen.ts
+        - /web/src/context/ThemeContext.tsx

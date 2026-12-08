@@ -47,6 +47,7 @@ Non-trivial code, schema, contract, UI, or doc changes use one Writer plus one i
 | Check Go formatting | `gofmt -l .` (`gofmt -w <files>` to format) |
 | Static analysis | `go vet ./...` |
 | Full-repo Tier-A lint | `make lint-tier-a` |
+| Pre-PR security scan | `make security-pr` *(Semgrep OSS, gitleaks, govulncheck, gosec, npm audit)* |
 | Contracts, MCP, graph & mirrors | `make specgen` |
 | Graph lookup | `make nav ARGS="--file <path> --hops 0"` |
 | Agent tooling tests | `make test-agent-tools` |

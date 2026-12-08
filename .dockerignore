@@ -4,7 +4,11 @@
 
 .git
 .github
+.githooks
 .agents
+.semgrep.yml
+.semgrepignore
+.gosec-baseline
 .tmp
 .kilo
 .env

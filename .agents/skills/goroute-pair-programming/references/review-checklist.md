@@ -12,7 +12,7 @@ Every Reviewer audit must verify all 10 items against the full `git diff` and li
 6. **Performance & Complexity Bounds**: Router hot paths stay zero-alloc / bounded; functions respect `.golangci.yml` caps (`gocyclo <= 18`, `nestif <= 6`, `funlen <= 140/90`); UI changes stay within `check-budget.mjs` limits.
 7. **Tests & `-race` Verification (`50-testing.md`)**: Focused table-driven tests added/updated, `t.Helper()`/`t.Context()` used, `-race -count=1` passes, no weakened assertions, skipped live suites explicitly reported.
 8. **Docs, Godoc & Generic Comments (`60-documentation.md`)**: Exported symbols have `revive:exported` + `godot` comments, zero PR/audit/task IDs or historical migration chatter in code comments, Knowledge Graph node caps and links valid.
-9. **Secret Hygiene**: Zero real or realistic API keys/tokens/credentials in code, tests, or docs; `gitleaks` (`make security-scan`) reports `0` leaks.
+9. **Secret Hygiene**: Zero real or realistic API keys/tokens/credentials in code, tests, or docs; `make security-pr` (`gitleaks`, Semgrep OSS, `govulncheck`, `gosec`, `npm audit`) reports `0` leaks/blocking issues.
 10. **Independent Verification**: Reviewer independently re-ran the batch's static, lint, test, and build checks and verified exact exit codes and outputs.
 
 ---

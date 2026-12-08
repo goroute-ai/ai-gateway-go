@@ -7,7 +7,7 @@ records each applied filename (along with its SHA-256 checksum) in
 
 ## Consolidated Baseline
 
-Historical migrations `0001` through `0057` have been consolidated into a single
+Historical migrations `0001` through `0058` have been consolidated into a single
 reversible baseline pair:
 
 - `0001_initial_schema.up.sql` — creates all 51 PostgreSQL 16 application tables,

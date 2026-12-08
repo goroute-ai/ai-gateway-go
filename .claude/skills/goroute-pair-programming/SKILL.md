@@ -19,7 +19,7 @@ Follow the pair-programming contract in [`AGENTS.md`](../../../AGENTS.md) and lo
 
 1. Read relevant rules under [`.agents/rules/`](../../rules/) and orient via `goroute-navigate` (`make nav`) before editing.
 2. Implement **only** the assigned batch tasks; avoid drive-by refactors outside scope.
-3. Run targeted checks (`gofmt -l`, `go vet`, `go test -race -count=1`, `make lint-tier-a` / `golangci-lint`, `make specgen`, `make ui-check-dist`, or `make security-scan` as applicable).
+3. Run targeted checks (`gofmt -l`, `go vet`, `go test -race -count=1`, `make lint-tier-a` / `golangci-lint`, `make specgen`, `make ui-check-dist`, or `make security-pr` / `make security-scan` as applicable).
 4. Do **not** run `git commit` or `git push`.
 5. Deliver a structured **Writer Handoff Packet** (template in [references/review-checklist.md](./references/review-checklist.md)) containing files changed, key design choices, exact commands run + outputs, and edge cases or skipped live checks.
 

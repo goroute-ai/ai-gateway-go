@@ -1,0 +1,45 @@
+# Narrow file:rule gosec baseline. Zero package-wide wildcards are permitted:
+# every entry records an explicitly audited rule on a specific file (such as
+# non-secret retry jitter G404, Go 1.24 NewGCMWithRandomNonce G407 false positive,
+# SSRF-validated outbound requests G704, bounded multipart uploads G120, local CLI
+# file arguments G304, or directory chmod 0700 G302). Any new finding in any
+# package fails CI and `make security-pr`.
+#
+# Format: <relative-path>.go:G###[,G###...] (one entry per line, sorted).
+# Enforced by tests/release/release_gate_test.sh.
+cmd/catalog-sync/main.go:G301,G306
+cmd/gateway/main.go:G704
+cmd/goroute/client.go:G304,G703,G704
+cmd/goroute/credentials.go:G117,G304,G703
+cmd/mcpgen/main.go:G301,G304,G306,G703
+cmd/specgen/main.go:G304
+cmd/specgen/nav.go:G304
+internal/a2a/router_service.go:G704
+internal/audit/siem_sink.go:G404
+internal/auth/extractor.go:G101
+internal/auth/upstream/token_cache.go:G101,G117,G407
+internal/auth/upstream/token_exchange.go:G101
+internal/config/config.go:G304
+internal/files/service.go:G302,G703
+internal/finops/budget_policy.go:G118
+internal/health/monitor.go:G404
+internal/mcp/transport_stdio.go:G204
+internal/router/deployment_slots.go:G404
+internal/router/load_balancer.go:G404
+internal/router/prerouter_bandit.go:G118,G404
+internal/router/reliability.go:G404
+internal/security/network/client.go:G115
+internal/server/handlers_a2a.go:G705
+internal/server/handlers_audio.go:G120
+internal/server/handlers_files.go:G120
+internal/server/handlers_images.go:G120
+internal/server/handlers_messages.go:G705
+internal/server/handlers_sso.go:G710
+internal/server/server.go:G115
+internal/storage/postgres.go:G115
+internal/storage/postgres_keys_access.go:G115
+internal/storage/postgres_routing.go:G101
+internal/storage/redis_tls.go:G304
+pkg/gateway/sdk.go:G101
+tests/obs-prod-docker/fixtures/main.go:G706
+tests/prod-docker/fixtures/main.go:G706

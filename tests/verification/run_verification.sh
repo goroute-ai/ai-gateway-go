@@ -309,6 +309,13 @@ phase_baseline() {
   else
     record security-scan SKIP "-" "gitleaks not installed"
   fi
+  if command -v semgrep >/dev/null 2>&1; then
+    run_logged semgrep without_live_env bash -c "cd '$ROOT_DIR' && semgrep scan --config p/golang --config p/typescript --config .semgrep.yml --severity ERROR --error --metrics off --disable-version-check" || ok=1
+  elif command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+    run_logged semgrep without_live_env bash -c "cd '$ROOT_DIR' && source scripts/security-tools.env && docker run --rm -v \"\$PWD:/src:ro\" -w /src -e HOME=/tmp \"\${SEMGREP_IMAGE}\" semgrep scan --config p/golang --config p/typescript --config .semgrep.yml --severity ERROR --error --metrics off --disable-version-check" || ok=1
+  else
+    record semgrep SKIP "-" "semgrep and Docker unavailable"
+  fi
   if command -v govulncheck >/dev/null 2>&1; then
     run_logged govulncheck without_live_env bash -c "cd '$ROOT_DIR' && govulncheck ./..." || ok=1
   else
@@ -318,7 +325,7 @@ phase_baseline() {
   if command -v trivy >/dev/null 2>&1; then
     run_logged trivy bash -c "trivy image --quiet --severity HIGH,CRITICAL --exit-code 0 goroute/ai-gateway:verify" || ok=1
   elif [[ "${VERIFY_TRIVY_DOCKER:-0}" == "1" ]]; then
-    run_logged trivy docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:latest image --quiet --severity HIGH,CRITICAL --exit-code 0 goroute/ai-gateway:verify || ok=1
+    run_logged trivy bash -c "cd '$ROOT_DIR' && source scripts/security-tools.env && docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \"\${TRIVY_IMAGE}\" image --quiet --severity HIGH,CRITICAL --exit-code 0 goroute/ai-gateway:verify" || ok=1
   else
     record trivy SKIP "-" "trivy not installed (set VERIFY_TRIVY_DOCKER=1 for Docker)"
   fi

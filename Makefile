@@ -1,4 +1,4 @@
-.PHONY: all build fmt vet lint lint-tier-a deadcode test test-unit test-guardrails test-agent-tools test-e2e test-live-up test-live-down test-keycloak-up test-keycloak-down test-postgres test-e2e-strict test-ui-e2e test-prod-docker test-cache-prod-docker test-obs-prod-docker test-verify test-verify-live test-verify-functional test-verify-matrix test-verify-load test-verify-chaos test-verify-dr test-verify-slo test-verify-k8s test-verify-ollama test-verify-full test-security specgen nav catalog-sync run docker-build docker-up docker-down clean release-assets release-check release-gate-test ui-install ui-build ui-check-dist ui-dev
+.PHONY: all build fmt vet lint lint-tier-a deadcode test test-unit test-guardrails test-agent-tools test-e2e test-live-up test-live-down test-keycloak-up test-keycloak-down test-postgres test-e2e-strict test-ui-e2e test-prod-docker test-cache-prod-docker test-obs-prod-docker test-verify test-verify-live test-verify-functional test-verify-matrix test-verify-load test-verify-chaos test-verify-dr test-verify-slo test-verify-k8s test-verify-ollama test-verify-full test-security security-scan security-pr security-pr-full security-secrets install-hooks specgen nav catalog-sync run docker-build docker-up docker-down clean release-assets release-check release-gate-test ui-install ui-build ui-check-dist ui-dev
 
 VERSION       ?= v0.5.0
 COMMIT        ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo dev)
@@ -245,6 +245,23 @@ ui-check-dist:
 security-scan:
 	@echo "==> Running full working-tree secret scan (gitleaks --no-git)..."
 	gitleaks detect --source=. --config=.gitleaks.toml --no-git --redact
+
+security-pr:
+	@echo "==> Running unified pre-PR security scan (Gitleaks, Semgrep, Govulncheck, Gosec, npm audit)..."
+	bash scripts/security-scan.sh
+
+security-pr-full:
+	@echo "==> Running full pre-PR security scan (+ git history & Trivy container image)..."
+	bash scripts/security-scan.sh --history --image
+
+security-secrets:
+	@echo "==> Running staged secret scan (gitleaks protect --staged)..."
+	gitleaks protect --staged --config=.gitleaks.toml --redact
+
+install-hooks:
+	@echo "==> Configuring opt-in git hooks path (.githooks)..."
+	git config core.hooksPath .githooks
+	@echo "Installed .githooks (pre-commit runs 'make security-secrets'). To remove: git config --unset core.hooksPath"
 
 ui-dev:
 	@echo "==> Starting Vite local dev server with API proxy..."

@@ -1,0 +1,33 @@
+# Generated Go OpenAPI DTOs, protobufs, and MCP spec schemas
+/internal/openapi/
+/internal/a2a/pb/
+/internal/mcp/spec/v*/
+**/*.gen.go
+**/*.pb.go
+
+# Test harnesses and test fixtures (mirrors gosec/golangci-lint test exclusions)
+**/*_test.go
+/tests/
+**/*.test.ts
+**/*.test.tsx
+**/*.spec.ts
+**/*.spec.tsx
+**/*.spec.mjs
+
+# Compiled/embedded Web UI bundle (tracked in git for //go:embed) and generated TS types
+/internal/ui/dist/
+/web/dist/
+/web/src/types/openapi.gen.ts
+
+# Dependencies, build artifacts, generated indexes, and local scratch
+/.git/
+node_modules/
+/web/node_modules/
+/tests/ui-e2e/node_modules/
+/vendor/
+/bin/
+/dist/
+/docs/graph.json
+/tests/verification/reports/
+/.tmp/
+/.kilo/

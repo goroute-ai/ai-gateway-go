@@ -57,11 +57,6 @@ updates:
       interval: "monthly"
     open-pull-requests-limit: 5
     groups:
-      # All github/codeql-action/{init,autobuild,analyze} steps in codeql.yml
-      # must remain on the exact same release across minor, patch, and major bumps.
-      codeql-action:
-        patterns:
-          - "github/codeql-action*"
       github-actions:
         update-types:
           - "minor"

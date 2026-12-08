@@ -17,7 +17,7 @@ description: "Go and frontend testing discipline: table-driven subtests, race sa
   - Always run Go tests with `-race -count=1` on modified packages before handoff.
   - Ensure every spawned goroutine terminates before the test exits and close all `httptest.Server`, HTTP response bodies, and SQL rows.
 - **Synthetic Non-Secret Fixtures (`.gitleaks.toml`)**:
-  - Never commit realistic API keys, JWTs, PEM blocks, or bearer tokens in test files. Construct synthetic fixtures dynamically at runtime or use clearly non-secret placeholders that pass `make security-scan`.
+  - Never commit realistic API keys, JWTs, PEM blocks, or bearer tokens in test files. Construct synthetic fixtures dynamically at runtime or use clearly non-secret placeholders that pass `make security-pr` (`gitleaks` / `Semgrep`).
 - **Memory & Postgres Conformance Parity**:
   - Any `internal/storage/` `Repository` change must test both Memory and Postgres implementations (run `make test-postgres` when Docker/PostgreSQL is available).
   - Run `./tests/guardrails/...` when touching inference, MCP, A2A, or guardrail logic; run `pkg/gateway` tests (`TestPublicAPISurfaceHasNoInternalTypeLeaks`) when touching SDK code.

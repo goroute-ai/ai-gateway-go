@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Opt-in pre-commit hook installed via `make install-hooks`.
+# Runs only fast staged secret scanning (gitleaks protect --staged) so local
+# commits remain fast and work offline.
+set -euo pipefail
+
+if ! command -v gitleaks >/dev/null 2>&1; then
+  echo "ERROR: gitleaks is required by .githooks/pre-commit (install gitleaks or run 'git config --unset core.hooksPath')." >&2
+  exit 1
+fi
+
+exec make security-secrets
