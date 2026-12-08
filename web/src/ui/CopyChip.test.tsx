@@ -18,12 +18,12 @@ describe('CopyChip', () => {
     const { unmount } = render(
       <CopyChip value="org_1234567890abcdefghij" label="Organization ID" truncateAt={12} />
     );
-    const btn = screen.getByRole('button', { name: 'Copy Organization ID' });
+    const btn = screen.getByRole('button', { name: 'Copy org_12345678… (Organization ID)' });
     expect(btn.textContent).toContain('org_12345678…');
 
     fireEvent.click(btn);
     expect(writeText).toHaveBeenCalledWith('org_1234567890abcdefghij');
-    expect(btn.getAttribute('aria-label')).toBe('Copied Organization ID');
+    expect(btn.getAttribute('aria-label')).toBe('Copied org_12345678… (Organization ID)');
 
     // Rapid second click at 1000ms must extend the timer rather than resetting at 1600ms
     act(() => {
@@ -33,12 +33,12 @@ describe('CopyChip', () => {
     act(() => {
       vi.advanceTimersByTime(800);
     });
-    expect(btn.getAttribute('aria-label')).toBe('Copied Organization ID');
+    expect(btn.getAttribute('aria-label')).toBe('Copied org_12345678… (Organization ID)');
 
     act(() => {
       vi.advanceTimersByTime(800);
     });
-    expect(btn.getAttribute('aria-label')).toBe('Copy Organization ID');
+    expect(btn.getAttribute('aria-label')).toBe('Copy org_12345678… (Organization ID)');
 
     // Clicking then unmounting leaves no pending timers
     fireEvent.click(btn);

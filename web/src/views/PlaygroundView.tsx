@@ -27,7 +27,9 @@ const generateId = (): string => {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 };
 
-export const PlaygroundView: React.FC = () => {
+export const PlaygroundView: React.FC<{ onInspectInFinOps?: (id: string) => void }> = ({
+  onInspectInFinOps,
+}) => {
   const { adminKey, isUnlocked, sessionVersion, activeOrgId, lastIssuedKey } = useAuth();
 
   const [virtualKey, setVirtualKey] = useState<string>('');
@@ -86,6 +88,11 @@ export const PlaygroundView: React.FC = () => {
     enabled: isUnlocked,
     retry: (count, err) => !isPlatformAdminForbidden(err) && count < 2,
   });
+
+  const configuredAliases = useMemo(
+    () => new Set((modelGroupsData?.data || []).map((g) => g.alias).filter(Boolean)),
+    [modelGroupsData]
+  );
 
   const aliasOptions = useMemo(() => {
     const base = [
@@ -434,6 +441,7 @@ export const PlaygroundView: React.FC = () => {
       <div className="w-full lg:w-80 flex flex-col gap-4">
         <ParametersSidebar
           aliasOptions={aliasOptions}
+          configuredAliases={configuredAliases}
           modelSuggestions={modelSuggestions}
           selectedModel={selectedModel}
           customModelInput={customModelInput}
@@ -470,7 +478,11 @@ export const PlaygroundView: React.FC = () => {
           onHintHedgeMsChange={setHintHedgeMs}
         />
 
-        <TelemetryBar metrics={lastRequestMetrics} onCopy={copyToClipboard} />
+        <TelemetryBar
+          metrics={lastRequestMetrics}
+          onCopy={copyToClipboard}
+          onInspectInFinOps={onInspectInFinOps}
+        />
       </div>
 
       <CodeExportModal

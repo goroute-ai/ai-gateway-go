@@ -90,10 +90,15 @@ export const App: React.FC = () => {
           <OverviewView
             onNavigateToPlayground={() => navigateTo('playground')}
             onNavigateToConfig={() => navigateTo('config')}
+            onNavigate={navigateTo}
           />
         );
       case 'playground':
-        return <PlaygroundView />;
+        return (
+          <PlaygroundView
+            onInspectInFinOps={(id) => navigateTo('finops', `tab=spend&q=${encodeURIComponent(id)}`)}
+          />
+        );
       case 'organizations':
         return <OrganizationsView />;
       case 'keys':
@@ -115,6 +120,7 @@ export const App: React.FC = () => {
           <OverviewView
             onNavigateToPlayground={() => navigateTo('playground')}
             onNavigateToConfig={() => navigateTo('config')}
+            onNavigate={navigateTo}
           />
         );
     }

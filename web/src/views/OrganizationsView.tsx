@@ -1,6 +1,7 @@
 import React, { Suspense, lazy, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { adminApi } from '../api/admin';
+import { queryKeys } from '../api/queryKeys';
 import { useAuth } from '../context/AuthContext';
 import { usePermissions } from '../hooks/usePermissions';
 import { useUrlParam } from '../hooks/useUrlState';
@@ -143,9 +144,9 @@ export const OrganizationsView: React.FC = () => {
     <label htmlFor={`org-view-${k}`} className="flex items-center gap-2 text-xs text-brand-body"><input id={`org-view-${k}`} name={k} type="checkbox" checked={!!f[k]} onChange={(e) => set(k, e.target.checked)} />{label}</label>
   );
 
-  const orgsQ = useQuery({ queryKey: ['admin', 'orgs', sessionVersion], queryFn: () => adminApi.listOrgs(adminKey), enabled: isUnlocked && canListOrgs });
-  const teamsQ = useQuery({ queryKey: ['admin', 'teams', sessionVersion, activeOrgId], queryFn: () => adminApi.listTeams(adminKey, activeOrgId), enabled: isUnlocked && !!activeOrgId });
-  const usersQ = useQuery({ queryKey: ['admin', 'users', sessionVersion, activeOrgId], queryFn: () => adminApi.listUsers(adminKey, activeOrgId), enabled: isUnlocked && !!activeOrgId });
+  const orgsQ = useQuery({ queryKey: queryKeys.orgs(sessionVersion), queryFn: () => adminApi.listOrgs(adminKey), enabled: isUnlocked && canListOrgs, staleTime: 60000 });
+  const teamsQ = useQuery({ queryKey: queryKeys.teams(sessionVersion, activeOrgId), queryFn: () => adminApi.listTeams(adminKey, activeOrgId), enabled: isUnlocked && !!activeOrgId });
+  const usersQ = useQuery({ queryKey: queryKeys.users(sessionVersion, activeOrgId), queryFn: () => adminApi.listUsers(adminKey, activeOrgId), enabled: isUnlocked && !!activeOrgId });
   const subsQ = useQuery({ queryKey: ['admin', 'org-subscriptions', sessionVersion, activeOrgId], queryFn: () => adminApi.getOrgSubscriptions(adminKey, activeOrgId), enabled: isUnlocked && !!activeOrgId && tab === 'policies' });
   const polsQ = useQuery({ queryKey: ['admin', 'org-model-policies', sessionVersion, activeOrgId], queryFn: () => adminApi.getOrgModelPolicies(adminKey, activeOrgId), enabled: isUnlocked && !!activeOrgId && tab === 'policies' });
   const membersQ = useQuery({ queryKey: ['admin', 'team-members', sessionVersion, f.membersTeamId], queryFn: () => adminApi.listTeamMembers(adminKey, f.membersTeamId, activeOrgId), enabled: isUnlocked && modal === 'members' && !!f.membersTeamId });

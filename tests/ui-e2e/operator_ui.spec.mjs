@@ -48,23 +48,27 @@ function modalByTitle(page, titleText) {
     .first();
 }
 
-async function assertNoSeriousA11y(page, label) {
+async function assertNoSeriousA11y(page, label, { checkLayout = false } = {}) {
   const results = await new AxeBuilder({ page })
     .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
     .analyze();
   const severe = results.violations.filter(
-    (violation) => violation.impact === 'serious' || violation.impact === 'critical'
+    (violation) =>
+      violation.impact === 'moderate' ||
+      violation.impact === 'serious' ||
+      violation.impact === 'critical'
   );
   assert.deepEqual(
     severe.map((violation) => ({
       id: violation.id,
       impact: violation.impact,
+      help: violation.help,
       nodes: violation.nodes.map((node) => node.target.join(' ')),
     })),
     [],
-    `serious/critical axe violations on ${label}`
+    `moderate/serious/critical axe violations on ${label}`
   );
-  const formIssues = await page.evaluate(() => {
+  const domIssues = await page.evaluate((verifyLayout) => {
     const controls = Array.from(document.querySelectorAll('input, select, textarea'));
     const missingIdOrName = controls
       .filter((el) => !el.getAttribute('id') || !el.getAttribute('name'))
@@ -72,10 +76,40 @@ async function assertNoSeriousA11y(page, label) {
     const pwOutsideForm = controls
       .filter((el) => el.tagName === 'INPUT' && el.getAttribute('type') === 'password' && !el.closest('form'))
       .map((el) => el.outerHTML.slice(0, 120));
-    return { missingIdOrName, pwOutsideForm };
-  });
-  assert.deepEqual(formIssues.missingIdOrName, [], `form controls missing id/name on ${label}`);
-  assert.deepEqual(formIssues.pwOutsideForm, [], `password inputs outside <form> on ${label}`);
+    if (!verifyLayout) {
+      return { missingIdOrName, pwOutsideForm, h1Count: 1, tinyText: [], overflowPx: 0 };
+    }
+    const h1Count = document.querySelectorAll('h1').length;
+    const tinyText = [];
+    for (const el of document.querySelectorAll('*')) {
+      if (!(el instanceof HTMLElement)) continue;
+      if (el.classList.contains('sr-only')) continue;
+      const hasDirectText = Array.from(el.childNodes).some(
+        (n) => n.nodeType === Node.TEXT_NODE && (n.textContent || '').trim().length > 0
+      );
+      if (!hasDirectText) continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) continue;
+      const style = window.getComputedStyle(el);
+      if (style.visibility === 'hidden' || style.display === 'none') continue;
+      const px = parseFloat(style.fontSize);
+      if (Number.isFinite(px) && px < 11.9) {
+        tinyText.push(`${px}px: ${(el.textContent || '').trim().slice(0, 40)}`);
+      }
+    }
+    const overflowPx = Math.max(0, document.documentElement.scrollWidth - window.innerWidth);
+    return { missingIdOrName, pwOutsideForm, h1Count, tinyText: tinyText.slice(0, 5), overflowPx };
+  }, checkLayout);
+  assert.deepEqual(domIssues.missingIdOrName, [], `form controls missing id/name on ${label}`);
+  assert.deepEqual(domIssues.pwOutsideForm, [], `password inputs outside <form> on ${label}`);
+  if (checkLayout) {
+    assert.equal(domIssues.h1Count, 1, `expected exactly 1 <h1> on ${label}, got ${domIssues.h1Count}`);
+    assert.deepEqual(domIssues.tinyText, [], `visible text <12px on ${label}`);
+    assert(
+      domIssues.overflowPx <= 1,
+      `horizontal overflow of ${domIssues.overflowPx}px on ${label}`
+    );
+  }
 }
 
 function sseFrame(payload) {
@@ -260,8 +294,11 @@ async function run() {
 
     const secretModal = modalByTitle(page, 'API Key Secret');
     await secretModal.waitFor({ state: 'visible' });
-    const rawSecretText = await secretModal.locator('pre').innerText();
+    const rawSecretText = await secretModal.locator('pre').first().innerText();
     assert(rawSecretText.startsWith('sk-gw-'), `expected raw sk-gw key secret, got: ${rawSecretText}`);
+    await secretModal.getByRole('button', { name: 'Python', exact: true }).click();
+    const pythonSnippet = await secretModal.locator('pre').nth(1).innerText();
+    assert(pythonSnippet.includes('from openai import OpenAI'), `expected Python quickstart snippet, got: ${pythonSnippet}`);
     await secretModal.getByRole('button', { name: 'Done' }).click();
 
     const keyRow = page.locator('tbody tr', { hasText: 'ui-e2e-llm-key' }).first();
@@ -712,6 +749,86 @@ async function run() {
     assert.equal(cfgCheck.hasTimeout, true, '/admin/v1/config must include otel.timeout');
     assert.equal(cfgCheck.hasLogsMinLevel, true, '/admin/v1/config must include otel.logs.min_level');
     assert.equal(cfgCheck.hasLogsSampleRatio, true, '/admin/v1/config must include otel.logs.sample_ratio');
+
+    // Check 5f: Comprehensive A11y (WCAG AA incl. moderate), typography >=12px, light+dark themes,
+    // Config explorer, FinOps range/user breakdown, A2A tab, keyboard focus, reduced motion, and responsive drawer
+    await page.locator('#config-search').fill('OpenTelemetry');
+    await page.getByRole('heading', { name: 'OpenTelemetry (OTLP)' }).waitFor({ state: 'visible' });
+    await page.locator('#config-search').fill('');
+    await page.getByRole('button', { name: 'Collapse All' }).click();
+    await page.getByRole('button', { name: 'Expand All' }).click();
+
+    const viewsToAudit = [
+      { nav: 'Overview', heading: 'Telemetry & Upstream Health' },
+      { nav: 'Playground', heading: 'Chat Playground' },
+      { nav: 'Orgs & Teams', heading: 'Organizations & Teams' },
+      { nav: 'Virtual Keys', heading: 'Virtual API Keys' },
+      { nav: 'Credentials Vault', heading: 'Provider Credentials Vault' },
+      { nav: 'Models & Routing', heading: 'Model Catalogue & Routing Topologies' },
+      { nav: 'FinOps & Spend', heading: 'FinOps & Spend Governance' },
+      { nav: 'Guardrails', heading: 'Guardrails & Security Policy' },
+      { nav: 'Agentic Hub', heading: 'Agentic Ecosystem (MCP & A2A)' },
+      { nav: 'Gateway Config', heading: 'Gateway Configuration' },
+    ];
+
+    for (const themeLabel of ['dark', 'light']) {
+      if (themeLabel === 'light') {
+        await page.getByRole('button', { name: 'Switch to light theme' }).click();
+        await page.waitForFunction(() => document.documentElement.getAttribute('data-theme') === 'light');
+        await page.evaluate(() =>
+          Promise.all(document.getAnimations().map((a) => a.finished.catch(() => {})))
+        );
+      }
+      for (const v of viewsToAudit) {
+        await page.locator('aside button', { hasText: v.nav }).click();
+        await page.getByRole('heading', { name: v.heading }).waitFor({ state: 'visible' });
+        await assertNoSeriousA11y(page, `${v.nav} (${themeLabel})`, { checkLayout: true });
+        if (v.nav === 'FinOps & Spend' && themeLabel === 'dark') {
+          await page.getByRole('button', { name: '24h', exact: true }).click();
+          await page.getByRole('button', { name: 'All time', exact: true }).click();
+          await page.getByText('Spend by User').waitFor({ state: 'visible' });
+        }
+        if (v.nav === 'Agentic Hub' && themeLabel === 'dark') {
+          await page.getByRole('tab', { name: /A2A Mesh Protocol/i }).click();
+          await assertNoSeriousA11y(page, 'Agentic Hub — A2A Agents (dark)', { checkLayout: true });
+        }
+      }
+    }
+    // Restore dark theme
+    await page.getByRole('button', { name: 'Switch to dark theme' }).click();
+    await page.waitForFunction(() => document.documentElement.getAttribute('data-theme') === 'dark');
+    await page.evaluate(() =>
+      Promise.all(document.getAnimations().map((a) => a.finished.catch(() => {})))
+    );
+
+    // Keyboard focus-visible & prefers-reduced-motion check
+    await page.locator('aside button', { hasText: 'Overview' }).click();
+    await page.getByRole('heading', { name: 'Telemetry & Upstream Health' }).waitFor({ state: 'visible' });
+    await page.evaluate(() => {
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    });
+    await page.keyboard.press('Tab');
+    const focusedHasRing = await page.evaluate(() => {
+      const el = document.activeElement;
+      if (!(el instanceof HTMLElement)) return false;
+      const st = window.getComputedStyle(el);
+      return st.outlineStyle !== 'none' || st.boxShadow !== 'none';
+    });
+    assert.equal(focusedHasRing, true, 'keyboard Tab must produce a visible focus indicator');
+
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await assertNoSeriousA11y(page, 'Overview (reduced-motion)', { checkLayout: true });
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+
+    // Responsive floor: 768px tablet & 390px mobile drawer
+    await page.setViewportSize({ width: 768, height: 1024 });
+    await assertNoSeriousA11y(page, 'Overview (768px)', { checkLayout: true });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await assertNoSeriousA11y(page, 'Overview (390px)', { checkLayout: true });
+    await page.getByRole('button', { name: 'Open navigation' }).click();
+    await page.locator('#primary-nav-sidebar').waitFor({ state: 'visible' });
+    await page.keyboard.press('Escape');
+    await page.setViewportSize({ width: 1280, height: 800 });
 
     // Check 6: Sign Out & Session Revocation
     await page.locator('button[title*="Click to sign out"]').click();

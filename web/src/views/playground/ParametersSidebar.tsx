@@ -4,6 +4,7 @@ import { ChevronDown, Settings, Zap } from 'lucide-react';
 
 interface ParametersSidebarProps {
   aliasOptions: string[];
+  configuredAliases?: ReadonlySet<string>;
   modelSuggestions: string[];
   selectedModel: string;
   customModelInput: string;
@@ -42,6 +43,7 @@ const COMPACT_INPUT_CLS =
 
 export const ParametersSidebar: React.FC<ParametersSidebarProps> = ({
   aliasOptions,
+  configuredAliases,
   modelSuggestions,
   selectedModel,
   customModelInput,
@@ -87,23 +89,35 @@ export const ParametersSidebar: React.FC<ParametersSidebarProps> = ({
       <div className="space-y-1.5">
         <span className="block text-xs text-brand-muted font-mono">Routing Target / Alias:</span>
         <div className="grid grid-cols-2 gap-1.5 max-h-36 overflow-y-auto">
-          {aliasOptions.map((alias) => (
-            <button
-              key={alias}
-              type="button"
-              onClick={() => onSelectAlias(alias)}
-              className={`px-2.5 py-1.5 rounded text-xs font-mono transition text-left flex items-center justify-between ${
-                selectedModel === alias && !customModelInput
-                  ? 'bg-accent-soft text-accent-primary border border-accent-primary/40 font-bold'
-                  : 'bg-surface-elevated text-brand-muted border border-border-subtle hover:text-brand-title'
-              }`}
-            >
-              <span className="truncate">{alias}</span>
-              {selectedModel === alias && !customModelInput && (
-                <Zap className="w-3 h-3 text-accent-primary shrink-0" />
-              )}
-            </button>
-          ))}
+          {aliasOptions.map((alias) => {
+            const isReady = configuredAliases?.has(alias) ?? false;
+            return (
+              <button
+                key={alias}
+                type="button"
+                title={isReady ? `${alias} — configured model group` : `${alias} — built-in preset`}
+                onClick={() => onSelectAlias(alias)}
+                className={`px-2.5 py-1.5 rounded text-xs font-mono transition text-left flex items-center justify-between gap-1 ${
+                  selectedModel === alias && !customModelInput
+                    ? 'bg-accent-soft text-accent-primary border border-accent-primary/40 font-bold'
+                    : 'bg-surface-elevated text-brand-muted border border-border-subtle hover:text-brand-title'
+                }`}
+              >
+                <span className="flex items-center gap-1.5 min-w-0">
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                      isReady ? 'bg-status-success' : 'bg-brand-muted/50'
+                    }`}
+                    aria-hidden="true"
+                  />
+                  <span className="truncate">{alias}</span>
+                </span>
+                {selectedModel === alias && !customModelInput && (
+                  <Zap className="w-3 h-3 text-accent-primary shrink-0" aria-hidden="true" />
+                )}
+              </button>
+            );
+          })}
         </div>
 
         <div className="pt-1.5">

@@ -7,6 +7,7 @@ import { usePermissions } from '../../hooks/usePermissions';
 import { useTheme } from '../../context/ThemeContext';
 import { useQuery } from '@tanstack/react-query';
 import { adminApi } from '../../api/admin';
+import { queryKeys } from '../../api/queryKeys';
 
 interface HeaderProps {
   currentView: NavView;
@@ -38,7 +39,7 @@ export const Header: React.FC<HeaderProps> = ({
   const { theme, toggleTheme } = useTheme();
 
   const { data: orgsData } = useQuery({
-    queryKey: ['admin', 'orgs', sessionVersion, authMode],
+    queryKey: queryKeys.orgs(sessionVersion),
     queryFn: () => adminApi.listOrgs(adminKey),
     enabled: isUnlocked && canListOrgs,
     staleTime: 60000,
@@ -146,7 +147,7 @@ export const Header: React.FC<HeaderProps> = ({
           <button
             type="button"
             onClick={() => void logout()}
-            aria-label={authMode === 'session' ? `Sign out ${identityLabel}` : 'Lock Break-Glass session'}
+            aria-label={authMode === 'session' ? `${identityLabel} · Sign Out` : 'Break-Glass · Lock'}
             className="flex items-center gap-1.5 text-xs text-accent-primary hover:text-status-danger bg-accent-soft hover:bg-status-danger/10 border border-accent-primary/30 hover:border-status-danger/40 px-2.5 py-1 rounded-md transition-colors font-mono whitespace-nowrap shrink-0"
             title={`Signed in as ${identityLabel} (${operator?.role || 'admin'}). Click to sign out.`}
           >

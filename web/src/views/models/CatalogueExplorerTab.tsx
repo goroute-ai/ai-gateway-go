@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useDeferredValue, useMemo } from 'react';
 import { Badge } from '../../components/common/Badge';
 import { THEAD_CLS } from '../../components/common/Modal';
 import { isPlatformAdminForbidden, ScopedRoleNotice } from '../../components/common/ErrorAlert';
@@ -32,17 +32,19 @@ export const CatalogueExplorerTab: React.FC<CatalogueExplorerTabProps> = ({
   onViewHistory,
   onEditPricing,
 }) => {
+  const deferredSearch = useDeferredValue(searchQuery);
   const filteredModels = useMemo(() => {
+    const q = deferredSearch.toLowerCase();
     return models.filter((m) => {
       const matchSearch =
-        !searchQuery ||
-        m.model_name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        m.display_name?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        m.id.toLowerCase().includes(searchQuery.toLowerCase());
+        !q ||
+        m.model_name.toLowerCase().includes(q) ||
+        m.display_name?.toLowerCase().includes(q) ||
+        m.id.toLowerCase().includes(q);
       const matchProv = !providerFilter || m.provider === providerFilter;
       return matchSearch && matchProv;
     });
-  }, [models, searchQuery, providerFilter]);
+  }, [models, deferredSearch, providerFilter]);
 
   if (isError && isPlatformAdminForbidden(error)) {
     return <ScopedRoleNotice subject="the global model catalogue" />;

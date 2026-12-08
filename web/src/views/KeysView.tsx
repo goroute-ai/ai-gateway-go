@@ -51,6 +51,33 @@ const fmtDuration = (sec?: number) => {
 
 const KEY_STATUS_FILTERS = ['', 'active', 'revoked', 'expired'] as const;
 
+type QuickstartLang = 'curl' | 'python' | 'ts' | 'anthropic' | 'env';
+
+const QUICKSTART_TABS: ReadonlyArray<readonly [QuickstartLang, string]> = [
+  ['curl', 'curl'],
+  ['python', 'Python'],
+  ['ts', 'TypeScript'],
+  ['anthropic', 'Anthropic'],
+  ['env', '.env'],
+];
+
+function buildKeyQuickstart(lang: QuickstartLang, origin: string, key: string): string {
+  const base = origin.replace(/\/$/, '');
+  if (lang === 'curl') {
+    return `curl ${base}/v1/chat/completions \\\n  -H "Authorization: Bearer ${key}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"Hello"}]}'`;
+  }
+  if (lang === 'python') {
+    return `from openai import OpenAI\nclient = OpenAI(base_url="${base}/v1", api_key="${key}")\nresp = client.chat.completions.create(\n    model="gpt-4o-mini",\n    messages=[{"role": "user", "content": "Hello"}],\n)`;
+  }
+  if (lang === 'ts') {
+    return `const res = await fetch("${base}/v1/chat/completions", {\n  method: "POST",\n  headers: { Authorization: "Bearer ${key}", "Content-Type": "application/json" },\n  body: JSON.stringify({ model: "gpt-4o-mini", messages: [{ role: "user", content: "Hello" }] }),\n});`;
+  }
+  if (lang === 'anthropic') {
+    return `curl ${base}/v1/messages \\\n  -H "x-api-key: ${key}" \\\n  -H "anthropic-version: 2023-06-01" \\\n  -H "Content-Type: application/json" \\\n  -d '{"model":"claude-sonnet-4-5","max_tokens":256,"messages":[{"role":"user","content":"Hello"}]}'`;
+  }
+  return `OPENAI_BASE_URL=${base}/v1\nOPENAI_API_KEY=${key}\nANTHROPIC_BASE_URL=${base}\nANTHROPIC_API_KEY=${key}`;
+}
+
 export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onNavigateToPlayground }) => {
   const { adminKey, isUnlocked, sessionVersion, activeOrgId, operator, setCapturedVirtualKey } = useAuth();
   const { isPlatformAdmin, canWriteOrg, canWriteTeam } = usePermissions();
@@ -71,8 +98,15 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
   const [localGraceByKeyId, setLocalGraceByKeyId] = useState<Record<string, string>>({});
   const [boostTarget, setBoostTarget] = useState<VirtualKey | null>(null);
   const [searchQuery, setSearchQuery] = useUrlParam('q', '');
+  const [debouncedSearch, setDebouncedSearch] = useState(searchQuery);
   const [statusFilter, setStatusFilter] = useUrlParam('status', '', KEY_STATUS_FILTERS);
+  const [snippetLang, setSnippetLang] = useState<QuickstartLang>('curl');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+
+  useEffect(() => {
+    const id = window.setTimeout(() => setDebouncedSearch(searchQuery), 250);
+    return () => window.clearTimeout(id);
+  }, [searchQuery]);
   const [pendingConfirm, setPendingConfirm] = useState<{
     title: string;
     description: string;
@@ -102,11 +136,11 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
   );
 
   const { data: keysData, isLoading, isError, error, refetch } = useQuery({
-    queryKey: ['admin', 'keys', sessionVersion, activeOrgId, statusFilter, searchQuery],
+    queryKey: ['admin', 'keys', sessionVersion, activeOrgId, statusFilter, debouncedSearch],
     queryFn: () => adminApi.listKeys(adminKey, {
       org_id: activeOrgId,
       ...(statusFilter ? { status: statusFilter } : {}),
-      ...(searchQuery.trim() ? { search: searchQuery.trim() } : {}),
+      ...(debouncedSearch.trim() ? { search: debouncedSearch.trim() } : {}),
     }),
     enabled: isUnlocked,
   });
@@ -666,16 +700,49 @@ export const KeysView: React.FC<{ onNavigateToPlayground: () => void }> = ({ onN
         }}
       />
 
-      <Modal isOpen={!!newKeySecret} onClose={() => setNewKeySecret(null)} title="API Key Secret" description="Shown once." maxWidth="md">
+      <Modal isOpen={!!newKeySecret} onClose={() => setNewKeySecret(null)} title="API Key Secret" description="Shown once." maxWidth="lg">
         <div className="space-y-3">
           <div className="p-2.5 rounded-lg border status-warning flex items-start gap-2 text-xs">
-            <AlertTriangle className="w-4 h-4 shrink-0 text-status-warning mt-0.5" />
+            <AlertTriangle className="w-4 h-4 shrink-0 text-status-warning mt-0.5" aria-hidden="true" />
             <div className="text-xs">Only the SHA-256 hash is stored.{newKeyGraceUntil && ` Grace until ${new Date(newKeyGraceUntil).toLocaleString()}.`}</div>
           </div>
-          {newKeySecret && <CodeBlock code={newKeySecret} language="api-key" />}
+          {newKeySecret && (
+            <>
+              <CodeBlock code={newKeySecret} language="api-key" />
+              <div className="space-y-2 pt-1 border-t border-border-subtle">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-brand-muted">Quickstart snippet</span>
+                  <div className="inline-flex rounded-lg border border-border-subtle bg-surface-elevated p-0.5 text-xs">
+                    {QUICKSTART_TABS.map(([id, label]) => (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => setSnippetLang(id)}
+                        className={`px-2 py-0.5 rounded font-medium ${
+                          snippetLang === id
+                            ? 'bg-accent-primary text-accent-contrast'
+                            : 'text-brand-muted hover:text-brand-title'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <CodeBlock
+                  code={buildKeyQuickstart(
+                    snippetLang,
+                    typeof window !== 'undefined' ? window.location.origin : 'http://localhost:8080',
+                    newKeySecret
+                  )}
+                  language={snippetLang === 'ts' ? 'typescript' : snippetLang === 'env' ? 'dotenv' : snippetLang}
+                />
+              </div>
+            </>
+          )}
           <div className="flex items-center justify-between">
-            <button onClick={() => { setNewKeySecret(null); onNavigateToPlayground(); }} className="flex items-center gap-1 text-xs text-accent-primary"><Zap className="w-3.5 h-3.5" />Playground ↗</button>
-            <button onClick={() => setNewKeySecret(null)} className={BTN_PRIMARY}>Done</button>
+            <button type="button" onClick={() => { setNewKeySecret(null); onNavigateToPlayground(); }} className="flex items-center gap-1 text-xs text-accent-primary"><Zap className="w-3.5 h-3.5" aria-hidden="true" />Playground ↗</button>
+            <button type="button" onClick={() => setNewKeySecret(null)} className={BTN_PRIMARY}>Done</button>
           </div>
         </div>
       </Modal>

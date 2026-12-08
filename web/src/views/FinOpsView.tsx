@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, Suspense, lazy } from 'react';
+import React, { useState, useEffect, useMemo, useDeferredValue, Suspense, lazy } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { adminApi } from '../api/admin';
 import { useAuth } from '../context/AuthContext';
@@ -237,7 +237,8 @@ export const FinOpsView: React.FC = () => {
   const spendLogs = spendLogsData?.data || [];
   const auditLogs = auditLogsData?.data || [];
 
-  const term = searchFilter.trim().toLowerCase();
+  const deferredSearch = useDeferredValue(searchFilter);
+  const term = deferredSearch.trim().toLowerCase();
   const matchTerm = (...vals: (string | undefined)[]) =>
     !term || vals.some((v) => v?.toLowerCase().includes(term));
   const filteredSpendLogs = spendLogs.filter((e) => {
@@ -809,16 +810,16 @@ export const FinOpsView: React.FC = () => {
               </div>
               {!isSpend && (selectedAuditLog?.before_value || selectedAuditLog?.after_value) && (
                 <div>
-                  <label className="text-xs text-brand-muted font-mono block mb-1">
+                  <div className="text-xs text-brand-muted font-mono block mb-1">
                     State Diff (Before vs. After):
-                  </label>
+                  </div>
                   <JsonDiffViewer before={selectedAuditLog.before_value} after={selectedAuditLog.after_value} />
                 </div>
               )}
               <div>
-                <label className="text-xs text-brand-muted font-mono block mb-1">
+                <div className="text-xs text-brand-muted font-mono block mb-1">
                   {isSpend ? 'Raw Ledger Record:' : 'Audit Details / Payload:'}
-                </label>
+                </div>
                 <CodeBlock
                   code={JSON.stringify(isSpend ? selectedSpendEvent : selectedAuditLog!.details || {}, null, 2)}
                   language="json"

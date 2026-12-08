@@ -39,7 +39,12 @@ export const CodeBlock: React.FC<CodeBlockProps> = ({ code, language = 'bash', c
           )}
         </button>
       </div>
-      <pre className="p-3.5 overflow-x-auto text-brand-body leading-relaxed whitespace-pre font-mono">
+      <pre
+        role="region"
+        aria-label={`${language} code snippet`}
+        tabIndex={0}
+        className="p-3.5 overflow-x-auto text-brand-body leading-relaxed whitespace-pre font-mono"
+      >
         <code>{code}</code>
       </pre>
     </div>

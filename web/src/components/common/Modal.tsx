@@ -200,9 +200,14 @@ export const Modal: React.FC<ModalProps> = ({
   };
 
   return (
+    // eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions -- keyboard dismissal is handled via Escape in the dialog effect
     <div
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60"
-      onClick={closeOnBackdrop ? onClose : undefined}
+      onClick={(e) => {
+        if (closeOnBackdrop && e.target === e.currentTarget) {
+          onClose();
+        }
+      }}
     >
       <div
         ref={dialogRef}
@@ -212,7 +217,6 @@ export const Modal: React.FC<ModalProps> = ({
         aria-describedby={description ? descriptionId : undefined}
         tabIndex={-1}
         className={`w-full ${widthClasses[effectiveSize]} bg-surface-base border border-border rounded-xl shadow-lg overflow-hidden focus:outline-none`}
-        onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between px-6 py-4 border-b border-border bg-surface-elevated/60">
           <div>

@@ -27,6 +27,9 @@ vi.mock('../api/admin', () => ({
     listDeploymentHealth: vi.fn(),
     probeHealth: vi.fn(),
     invalidateCache: vi.fn(),
+    listCredentials: vi.fn().mockResolvedValue({ data: [{ id: 'c1' }] }),
+    listModelGroups: vi.fn().mockResolvedValue({ data: [{ id: 'g1' }] }),
+    listKeys: vi.fn().mockResolvedValue({ data: [{ id: 'k1' }] }),
   },
 }));
 

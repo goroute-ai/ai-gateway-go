@@ -9,6 +9,8 @@ import { ErrorAlert, isPlatformAdminForbidden, ScopedRoleNotice } from '../compo
 import { RangeBar } from '../ui/charts/RangeBar';
 import { SegmentedBar } from '../ui/charts/SegmentedBar';
 import { BarList } from '../ui/charts/BarList';
+import { QuickstartCard } from '../components/onboarding/QuickstartCard';
+import type { NavView } from '../components/layout/navMeta';
 import { formatMicrosAsUSD } from '../utils/money';
 import {
   Activity,
@@ -24,7 +26,8 @@ import {
 export const OverviewView: React.FC<{
   onNavigateToPlayground: () => void;
   onNavigateToConfig?: () => void;
-}> = ({ onNavigateToPlayground, onNavigateToConfig }) => {
+  onNavigate?: (view: NavView) => void;
+}> = ({ onNavigateToPlayground, onNavigateToConfig, onNavigate }) => {
   const { adminKey, isUnlocked, sessionVersion, activeOrgId } = useAuth();
   const { isPlatformAdmin, canWriteOrg } = usePermissions();
   const queryClient = useQueryClient();
@@ -171,6 +174,11 @@ export const OverviewView: React.FC<{
       {probeMutation.isError && (
         <ErrorAlert error={probeMutation.error} title="Failed to probe upstream deployments" />
       )}
+
+      <QuickstartCard
+        totalRequests={telemetry?.total_requests ?? 0}
+        onNavigate={onNavigate}
+      />
 
       {/* KPI Stat Cards Grid */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
@@ -488,7 +496,7 @@ export const OverviewView: React.FC<{
               }))}
             />
           </div>
-          <div className="overflow-x-auto">
+          <div className="overflow-x-auto" role="region" aria-label="Provider telemetry table" tabIndex={0}>
             <table className="w-full text-left text-meta tabular-nums">
               <thead className={THEAD_CLS}>
                 <tr>
@@ -575,7 +583,7 @@ export const OverviewView: React.FC<{
               )}
             </div>
 
-            <div className="overflow-x-auto">
+            <div className="overflow-x-auto" role="region" aria-label="Deployment health table" tabIndex={0}>
               <table className="w-full text-left text-meta tabular-nums">
                 <thead className={THEAD_CLS}>
                   <tr>

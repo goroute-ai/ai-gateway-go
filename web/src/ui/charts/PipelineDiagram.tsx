@@ -33,7 +33,7 @@ export const PipelineDiagram: React.FC<{
             <div className={`px-2.5 py-1.5 rounded-lg border ${toneCls(stage.tone)}`}>
               <div className="font-medium leading-tight">{stage.label}</div>
               {stage.detail && (
-                <div className="font-mono text-xs opacity-80 mt-0.5">{stage.detail}</div>
+                <div className="font-mono text-xs mt-0.5">{stage.detail}</div>
               )}
             </div>
             {idx < stages.length - 1 && (

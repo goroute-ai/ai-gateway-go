@@ -46,7 +46,7 @@ export const CopyChip: React.FC<CopyChipProps> = ({
     <button
       type="button"
       onClick={handleCopy}
-      aria-label={copied ? `Copied ${label || value}` : `Copy ${label || value}`}
+      aria-label={copied ? `Copied ${display}${label ? ` (${label})` : ''}` : `Copy ${display}${label ? ` (${label})` : ''}`}
       title={copied ? 'Copied!' : `Copy ${value}`}
       className={`inline-flex items-center gap-1 font-mono text-xs text-brand-muted hover:text-accent-primary bg-surface-elevated/60 hover:bg-accent-soft border border-border-subtle hover:border-accent-primary/30 rounded px-1.5 py-0.5 transition-colors max-w-full ${className}`}
     >

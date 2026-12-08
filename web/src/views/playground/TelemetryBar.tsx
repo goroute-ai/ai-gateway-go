@@ -6,9 +6,14 @@ import type { RequestMetrics } from './types';
 interface TelemetryBarProps {
   metrics: RequestMetrics | null;
   onCopy: (text: string) => void;
+  onInspectInFinOps?: (id: string) => void;
 }
 
-export const TelemetryBar: React.FC<TelemetryBarProps> = ({ metrics, onCopy }) => (
+export const TelemetryBar: React.FC<TelemetryBarProps> = ({
+  metrics,
+  onCopy,
+  onInspectInFinOps,
+}) => (
   <div className={`${CARD_CLS} p-4 space-y-3`}>
     <h2 className="text-xs font-mono uppercase tracking-wider text-brand-title flex items-center gap-1.5">
       <Zap className="w-3.5 h-3.5 text-status-success" aria-hidden="true" />
@@ -18,27 +23,55 @@ export const TelemetryBar: React.FC<TelemetryBarProps> = ({ metrics, onCopy }) =
     {metrics ? (
       <div className="space-y-2 text-xs font-mono">
         {metrics.headers?.requestId && (
-          <div className="flex justify-between items-center text-brand-muted">
+          <div className="flex justify-between items-center gap-2 text-brand-muted">
             <span>Request ID:</span>
-            <span
-              className="text-brand-body text-xs truncate max-w-[150px] cursor-pointer hover:text-accent-primary"
-              title={metrics.headers.requestId}
-              onClick={() => onCopy(metrics.headers!.requestId!)}
-            >
-              {metrics.headers.requestId.slice(0, 14)}...
-            </span>
+            <div className="flex items-center gap-1.5 min-w-0">
+              <button
+                type="button"
+                className="text-brand-body text-xs truncate max-w-[150px] hover:text-accent-primary"
+                title={`Copy ${metrics.headers.requestId}`}
+                onClick={() => onCopy(metrics.headers!.requestId!)}
+              >
+                {metrics.headers.requestId.slice(0, 14)}...
+              </button>
+              {onInspectInFinOps && (
+                <button
+                  type="button"
+                  onClick={() => onInspectInFinOps(metrics.headers!.requestId!)}
+                  aria-label="Inspect request in FinOps"
+                  title="Inspect in FinOps Spend Logs"
+                  className="text-accent-primary hover:underline shrink-0"
+                >
+                  ↗
+                </button>
+              )}
+            </div>
           </div>
         )}
         {metrics.headers?.traceId && (
-          <div className="flex justify-between items-center text-brand-muted">
+          <div className="flex justify-between items-center gap-2 text-brand-muted">
             <span>Trace ID:</span>
-            <span
-              className="text-accent-primary text-xs truncate max-w-[150px] cursor-pointer hover:underline"
-              title={metrics.headers.traceparent || metrics.headers.traceId}
-              onClick={() => onCopy(metrics.headers!.traceId!)}
-            >
-              {metrics.headers.traceId.slice(0, 16)}...
-            </span>
+            <div className="flex items-center gap-1.5 min-w-0">
+              <button
+                type="button"
+                className="text-accent-primary text-xs truncate max-w-[150px] hover:underline"
+                title={`Copy ${metrics.headers.traceparent || metrics.headers.traceId}`}
+                onClick={() => onCopy(metrics.headers!.traceId!)}
+              >
+                {metrics.headers.traceId.slice(0, 16)}...
+              </button>
+              {onInspectInFinOps && (
+                <button
+                  type="button"
+                  onClick={() => onInspectInFinOps(metrics.headers!.traceId!)}
+                  aria-label="Inspect trace in FinOps"
+                  title="Inspect trace in FinOps Spend Logs"
+                  className="text-accent-primary hover:underline shrink-0"
+                >
+                  ↗
+                </button>
+              )}
+            </div>
           </div>
         )}
         {[

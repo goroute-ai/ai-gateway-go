@@ -296,6 +296,7 @@ export const CredentialsView: React.FC = () => {
                     </span>
                   </div>
                   <span
+                    role="img"
                     className="text-status-success p-1"
                     title="Encrypted at rest with envelope encryption"
                     aria-label="Encrypted at rest"

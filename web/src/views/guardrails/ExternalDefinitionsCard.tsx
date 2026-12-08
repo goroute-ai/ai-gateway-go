@@ -107,8 +107,9 @@ export const ExternalDefinitionsCard: React.FC<ExternalDefinitionsCardProps> = (
                       type="button"
                       onClick={() => onToggle(def)}
                       className="rounded"
-                      aria-label={`${def.enabled ? 'Disable' : 'Enable'} guardrail ${def.name}`}
-                      title="Toggle enabled"
+                      aria-pressed={def.enabled}
+                      aria-label={`${def.name}: ${def.enabled ? 'enabled' : 'disabled'}`}
+                      title={def.enabled ? 'Click to disable' : 'Click to enable'}
                     >
                       <Badge variant={def.enabled ? 'success' : 'neutral'}>
                         {def.enabled ? 'enabled' : 'disabled'}
