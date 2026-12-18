@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Go Module `@latest` & `pkg.go.dev` Resolution (`go.mod` Retraction)**: Added `retract` directives for superseded pre-reset `v1.0.0`–`v1.24.1` tags and self-retracting tombstone tag `v1.24.2` so `go get github.com/goroute-ai/ai-gateway-go@latest`, `pkg/gateway@latest`, `pkg/gateway/client@latest`, and `pkg.go.dev` resolve cleanly to the active `v0.x` release line (`v0.6.0+`). Added a fail-closed release-tag retraction guard (`scripts/check-release-tag-not-retracted.sh`) across `.github/workflows/release.yml`, `.github/workflows/docker-publish.yml`, and `tests/release/release_gate_test.sh`.
+
 ---
 
 ## [0.6.0] - 2026-12-08

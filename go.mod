@@ -2,6 +2,11 @@ module github.com/goroute-ai/ai-gateway-go
 
 go 1.26.0
 
+retract (
+	v1.24.2 // Retraction-only version so @latest resolves to the active v0.x release line.
+	[v1.0.0, v1.24.1] // Superseded pre-reset v1.x releases; use the active v0.x release line (v0.6.0+).
+)
+
 require (
 	github.com/alicebob/miniredis/v2 v2.40.0
 	github.com/aws/aws-sdk-go-v2 v1.47.8
