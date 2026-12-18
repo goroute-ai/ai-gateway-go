@@ -16,6 +16,7 @@ import (
 
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
 	"github.com/goroute-ai/ai-gateway-go/internal/auth/upstream"
+	"github.com/goroute-ai/ai-gateway-go/internal/bufpool"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 )
 
@@ -225,7 +226,9 @@ func (t *StdioTransport) RoundTrip(
 		maxOut = 2 * 1024 * 1024
 	}
 	scanner := bufio.NewScanner(io.LimitReader(stdout, t.policy.MaxOutputBytes))
-	scanner.Buffer(make([]byte, 64*1024), maxOut)
+	bufPtr := bufpool.GetScannerBuf()
+	defer bufpool.PutScannerBuf(bufPtr)
+	scanner.Buffer((*bufPtr)[:0], maxOut)
 	var responseLine string
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())

@@ -1,4 +1,4 @@
-.PHONY: all build fmt vet lint lint-tier-a deadcode test test-unit test-guardrails test-agent-tools test-e2e test-live-up test-live-down test-keycloak-up test-keycloak-down test-postgres test-e2e-strict test-ui-e2e test-prod-docker test-cache-prod-docker test-obs-prod-docker test-verify test-verify-live test-verify-functional test-verify-matrix test-verify-load test-verify-chaos test-verify-dr test-verify-slo test-verify-k8s test-verify-ollama test-verify-full test-security security-scan security-pr security-pr-full security-secrets install-hooks specgen nav catalog-sync run docker-build docker-up docker-down clean release-assets release-check release-gate-test ui-install ui-build ui-check-dist ui-dev
+.PHONY: all build fmt vet lint lint-tier-a deadcode bench-mem test test-unit test-guardrails test-agent-tools test-e2e test-live-up test-live-down test-keycloak-up test-keycloak-down test-postgres test-e2e-strict test-ui-e2e test-prod-docker test-cache-prod-docker test-obs-prod-docker test-verify test-verify-live test-verify-functional test-verify-matrix test-verify-load test-verify-chaos test-verify-dr test-verify-slo test-verify-k8s test-verify-ollama test-verify-full test-security security-scan security-pr security-pr-full security-secrets install-hooks specgen nav catalog-sync run docker-build docker-up docker-down clean release-assets release-check release-gate-test ui-install ui-build ui-check-dist ui-dev
 
 VERSION       ?= v0.6.0
 COMMIT        ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo dev)
@@ -90,6 +90,18 @@ catalog-sync:
 test-agent-tools:
 	@echo "==> Running agent tooling tests..."
 	go test -race -count=1 ./cmd/specgen/...
+
+bench-mem:
+	@echo "==> Running allocation benchmarks (-benchmem -count=5)..."
+	go test -run='^$$' -bench=. -benchmem -count=5 \
+		./internal/adapter/sse/... \
+		./internal/cache/... \
+		./internal/adapter/groq/... \
+		./internal/adapter/openrouter/... \
+		./internal/router/... \
+		./internal/auth/... \
+		./internal/server/... \
+		./internal/redaction/...
 
 test:
 	@echo "==> Running full test suite with race detector..."

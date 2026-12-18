@@ -2,11 +2,14 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -128,13 +131,11 @@ func main() {
 				logger.Error("specgen error: MCP YAML schema contains zero definitions", slog.String("version", ver), slog.String("path", mcpSchemaPath))
 				os.Exit(1)
 			}
-			embedSchemaPath := filepath.Join(embedMCPDir, ver, "schema.yaml")
-			embedData, err := os.ReadFile(embedSchemaPath)
-			if err != nil || !bytes.Equal(mcpData, embedData) {
-				logger.Error("specgen error: embedded MCP YAML schema out of sync (run 'make specgen')", slog.String("version", ver), slog.String("docs_path", mcpSchemaPath), slog.String("embed_path", embedSchemaPath), slog.Any("error", err))
+			if err := verifyEmbeddedMCPSchema(embedMCPDir, ver, mcpSchema); err != nil {
+				logger.Error("specgen error: embedded MCP schema out of sync (run 'make specgen')", slog.String("version", ver), slog.String("docs_path", mcpSchemaPath), slog.Any("error", err))
 				os.Exit(1)
 			}
-			logger.Info("Validated MCP Schema (YAML)", slog.String("version", ver), slog.Int("definitions", len(defs)))
+			logger.Info("Validated MCP Schema (gzip JSON)", slog.String("version", ver), slog.Int("definitions", len(defs)))
 		}
 	}
 
@@ -170,6 +171,43 @@ const (
 	a2aPbRelPath     = "internal/a2a/pb/a2a.pb.go"
 	a2aDigestRelPath = "docs/specs/a2a/v1.0/a2a.proto.sha256"
 )
+
+func verifyEmbeddedMCPSchema(embedMCPDir, ver string, mcpSchema map[string]any) error {
+	root, err := os.OpenRoot(embedMCPDir)
+	if err != nil {
+		return fmt.Errorf("open embedded MCP schema dir %s: %w", embedMCPDir, err)
+	}
+	defer func() { _ = root.Close() }()
+
+	for _, legacy := range []string{"schema.yaml", "schema.json"} {
+		legacyRel := ver + "/" + legacy
+		if _, statErr := root.Stat(legacyRel); statErr == nil {
+			return fmt.Errorf("unexpected legacy embedded schema %s (run 'make specgen')", filepath.Join(embedMCPDir, ver, legacy))
+		}
+	}
+	normalized, err := json.Marshal(mcpSchema)
+	if err != nil {
+		return fmt.Errorf("marshal canonical schema JSON: %w", err)
+	}
+	embedRel := ver + "/schema.json.gz"
+	embedData, err := root.ReadFile(embedRel)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", filepath.Join(embedMCPDir, ver, "schema.json.gz"), err)
+	}
+	gr, err := gzip.NewReader(bytes.NewReader(embedData))
+	if err != nil {
+		return fmt.Errorf("open gzip schema %s: %w", embedRel, err)
+	}
+	defer func() { _ = gr.Close() }()
+	decompressed, err := io.ReadAll(gr)
+	if err != nil {
+		return fmt.Errorf("decompress embedded schema %s: %w", embedRel, err)
+	}
+	if !bytes.Equal(decompressed, normalized) {
+		return fmt.Errorf("canonical JSON parity mismatch for %s (got %d bytes, want %d bytes)", embedRel, len(decompressed), len(normalized))
+	}
+	return nil
+}
 
 func verifyA2AProtoDigests(rootDir string) (int64, error) {
 	root, err := os.OpenRoot(rootDir)

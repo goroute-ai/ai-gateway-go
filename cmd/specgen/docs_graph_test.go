@@ -26,8 +26,8 @@ func TestVerifyAndGenerateDocsGraph_RepoParity(t *testing.T) {
 	if stats.Skills != 8 {
 		t.Fatalf("expected 8 agent skills, got %d", stats.Skills)
 	}
-	if stats.GoPackages != 55 {
-		t.Fatalf("expected 55 non-versioned Go packages, got %d", stats.GoPackages)
+	if stats.GoPackages != 57 {
+		t.Fatalf("expected 57 non-versioned Go packages, got %d", stats.GoPackages)
 	}
 	if stats.ADRs != len(requiredADRRelPaths) {
 		t.Fatalf("expected %d verified ADRs, got %d", len(requiredADRRelPaths), stats.ADRs)

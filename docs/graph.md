@@ -2,7 +2,7 @@
 
 # GoRoute AI Gateway — Knowledge Graph Index
 
-Machine-verified index of **6** domain hubs, **42** atomic leaf nodes, **6** rules, **8** skills, **55** Go packages, and **5** ADRs.
+Machine-verified index of **6** domain hubs, **42** atomic leaf nodes, **6** rules, **8** skills, **57** Go packages, and **5** ADRs.
 
 ## Knowledge Graph Hubs
 
@@ -29,7 +29,7 @@ flowchart LR
 flowchart TB
     L3["Layer 3: Composition, Transport & Public SDK (8 pkgs)"]
     L2["Layer 2: Application Services & Engines (16 pkgs)"]
-    L1["Layer 1: Infrastructure, Adapters & Security Leaves (27 pkgs)"]
+    L1["Layer 1: Infrastructure, Adapters & Security Leaves (29 pkgs)"]
     L0["Layer 0: Pure-Stdlib Core Contracts (4 pkgs)"]
     L3 --> L2 --> L1 --> L0
 ```
@@ -60,7 +60,7 @@ flowchart TB
 | `operations-verification-chaos-dr` | `operation` | `operations` | [docs/nodes/operations/verification-chaos-dr.md](./nodes/operations/verification-chaos-dr.md) | 5184 | 64 | 1296 |
 | `platform` | `hub` | `-` | [docs/hubs/platform.md](./hubs/platform.md) | 1625 | 31 | 407 |
 | `platform-architecture-status` | `standard` | `platform` | [docs/nodes/platform/architecture-status.md](./nodes/platform/architecture-status.md) | 5924 | 63 | 1481 |
-| `platform-codebase-map` | `reference` | `platform` | [docs/nodes/platform/codebase-map.md](./nodes/platform/codebase-map.md) | 6022 | 96 | 1506 |
+| `platform-codebase-map` | `reference` | `platform` | [docs/nodes/platform/codebase-map.md](./nodes/platform/codebase-map.md) | 6093 | 98 | 1524 |
 | `platform-error-taxonomy` | `reference` | `platform` | [docs/nodes/platform/error-taxonomy.md](./nodes/platform/error-taxonomy.md) | 4636 | 73 | 1159 |
 | `platform-request-lifecycle` | `architecture` | `platform` | [docs/nodes/platform/request-lifecycle.md](./nodes/platform/request-lifecycle.md) | 5872 | 101 | 1468 |
 | `platform-system-topology` | `architecture` | `platform` | [docs/nodes/platform/system-topology.md](./nodes/platform/system-topology.md) | 4768 | 68 | 1192 |

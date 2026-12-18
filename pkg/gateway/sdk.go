@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/goroute-ai/ai-gateway-go/internal/bufpool"
 	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/logger"
@@ -1429,7 +1430,9 @@ func (c *Client) StreamCompletion(ctx context.Context, req CompletionRequest, on
 
 	acc := &completionStreamAccumulator{}
 	scanner := bufio.NewScanner(resp.Body)
-	scanner.Buffer(make([]byte, 64*1024), 2*1024*1024)
+	bufPtr := bufpool.GetScannerBuf()
+	defer bufpool.PutScannerBuf(bufPtr)
+	scanner.Buffer((*bufPtr)[:0], 2*1024*1024)
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if !strings.HasPrefix(line, "data:") {
@@ -1586,7 +1589,9 @@ func (c *Client) StreamMessages(ctx context.Context, req map[string]any, onDelta
 	var fullText strings.Builder
 
 	scanner := bufio.NewScanner(resp.Body)
-	scanner.Buffer(make([]byte, 64*1024), 2*1024*1024)
+	bufPtr := bufpool.GetScannerBuf()
+	defer bufpool.PutScannerBuf(bufPtr)
+	scanner.Buffer((*bufPtr)[:0], 2*1024*1024)
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if !strings.HasPrefix(line, "data:") {

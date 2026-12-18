@@ -112,7 +112,7 @@ func TestArchitecturalImportBoundaries(t *testing.T) {
 		}
 	})
 
-	for _, leaf := range []string{"internal/requestctx", "internal/redaction", "internal/runtimecfg"} {
+	for _, leaf := range []string{"internal/requestctx", "internal/redaction", "internal/runtimecfg", "internal/bufpool"} {
 		t.Run(leaf+" is pure stdlib leaf", func(t *testing.T) {
 			pkg := mustGetPackage(t, pkgs, leaf)
 			for _, imp := range pkg.Imports {

@@ -2,16 +2,17 @@ package spec
 
 import (
 	"bytes"
+	"compress/gzip"
 	"embed"
 	"encoding/json"
 	"fmt"
+	"io"
 	"sync"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
-	"gopkg.in/yaml.v3"
 )
 
-//go:embed schemas/*/schema.yaml
+//go:embed schemas/*/schema.json.gz
 var embeddedSchemas embed.FS
 
 var (
@@ -19,14 +20,24 @@ var (
 	validatorCache   = make(map[string]*jsonschema.Schema)
 )
 
-// SchemaBytes returns the raw embedded official schema.yaml bytes for version.
+// SchemaBytes returns the decompressed canonical JSON bytes for the official MCP
+// schema version (valid YAML 1.2 as well).
 func SchemaBytes(version string) ([]byte, error) {
 	if !IsSupported(version) {
 		return nil, fmt.Errorf("unsupported mcp schema version %q", version)
 	}
-	raw, err := embeddedSchemas.ReadFile("schemas/" + version + "/schema.yaml")
+	gzData, err := embeddedSchemas.ReadFile("schemas/" + version + "/schema.json.gz")
 	if err != nil {
 		return nil, fmt.Errorf("read embedded schema %s: %w", version, err)
+	}
+	gr, err := gzip.NewReader(bytes.NewReader(gzData))
+	if err != nil {
+		return nil, fmt.Errorf("open gzip schema %s: %w", version, err)
+	}
+	defer func() { _ = gr.Close() }()
+	raw, err := io.ReadAll(gr)
+	if err != nil {
+		return nil, fmt.Errorf("decompress embedded schema %s: %w", version, err)
 	}
 	return raw, nil
 }
@@ -76,18 +87,9 @@ func compiledDefinitionSchema(version, defName string) (*jsonschema.Schema, erro
 	if err != nil {
 		return nil, err
 	}
-
-	var yamlDoc any
-	if err := yaml.Unmarshal(raw, &yamlDoc); err != nil {
-		return nil, fmt.Errorf("unmarshal embedded yaml schema %s: %w", version, err)
-	}
-	normalizedJSON, err := json.Marshal(yamlDoc)
+	doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
 	if err != nil {
-		return nil, fmt.Errorf("normalize embedded yaml schema %s: %w", version, err)
-	}
-	doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(normalizedJSON))
-	if err != nil {
-		return nil, fmt.Errorf("parse normalized schema %s: %w", version, err)
+		return nil, fmt.Errorf("parse embedded schema %s: %w", version, err)
 	}
 
 	baseURI := "https://goroute.internal/mcp/" + version + "/schema.yaml"
