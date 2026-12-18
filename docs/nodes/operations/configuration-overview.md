@@ -67,6 +67,13 @@ When `server.environment` is `staging` or `production`, `Validate()` rejects ins
 - **CORS, gRPC & Egress SSRF:** Rejects `*`, `null`, or `http://` in `server.cors_allowed_origins`; requires TLS cert/key when `server.grpc_port > 0` (`grpc_allow_insecure_dev` forbidden); rejects `allow_private_networks`, `allow_insecure_http`, `allow_loopback_http`, `allowed_loopback_targets`, and overly broad private CIDRs (`< /8` IPv4 or `< /7` IPv6).
 - **Batch Multi-Replica Storage:** Rejects local ephemeral `server.file_storage_dir` under `postgres` mode unless `batch.allow_local_storage_multi_replica: true` is set explicitly for single-replica setups.
 
+## Runtime Memory, Diagnostics & Headless Builds
+
+- **Cgroup `GOMEMLIMIT` (`internal/runtimecfg`):** Defaults to `GOGC=100` and auto-tunes `GOMEMLIMIT` to `85%` of the tightest Linux cgroup v2/v1 limit (32 MiB floor); respects explicit `GOMEMLIMIT` (including `off`).
+- **Local LRU Byte Ceiling:** `cache.max_bytes` (`GATEWAY_CACHE_MAX_BYTES`, default `64 MiB`) caps total in-memory response cache bytes alongside `cache.max_entries` and `cache.max_item_bytes`.
+- **Loopback `pprof`:** Disabled by default; set `GATEWAY_PPROF_ADDR` to a literal loopback IP (e.g., `127.0.0.1:6060` or `[::1]:6060`) to expose `/debug/pprof/*` on a dedicated mux drained during shutdown.
+- **Headless Binary:** Build without embedded React assets via `make build-headless` (`-tags noui`) or Docker `--build-arg BUILD_TAGS=noui`.
+
 ## Neighbors
 
 - **Depends on:** [System Topology](../platform/system-topology.md)

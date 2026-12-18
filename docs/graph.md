@@ -49,7 +49,7 @@ flowchart TB
 | `operations` | `hub` | `-` | [docs/hubs/operations.md](./hubs/operations.md) | 2845 | 43 | 712 |
 | `operations-config-core-reference` | `reference` | `operations` | [docs/nodes/operations/config-core-reference.md](./nodes/operations/config-core-reference.md) | 5971 | 97 | 1493 |
 | `operations-config-runtime-reference` | `reference` | `operations` | [docs/nodes/operations/config-runtime-reference.md](./nodes/operations/config-runtime-reference.md) | 6126 | 84 | 1532 |
-| `operations-configuration-overview` | `guide` | `operations` | [docs/nodes/operations/configuration-overview.md](./nodes/operations/configuration-overview.md) | 4461 | 73 | 1116 |
+| `operations-configuration-overview` | `guide` | `operations` | [docs/nodes/operations/configuration-overview.md](./nodes/operations/configuration-overview.md) | 5272 | 80 | 1318 |
 | `operations-deployment-compose-k8s` | `operation` | `operations` | [docs/nodes/operations/deployment-compose-k8s.md](./nodes/operations/deployment-compose-k8s.md) | 4595 | 63 | 1149 |
 | `operations-development-standards` | `standard` | `operations` | [docs/nodes/operations/development-standards.md](./nodes/operations/development-standards.md) | 4791 | 64 | 1198 |
 | `operations-postgresql-tuning` | `operation` | `operations` | [docs/nodes/operations/postgresql-tuning.md](./nodes/operations/postgresql-tuning.md) | 4658 | 87 | 1165 |
@@ -66,7 +66,7 @@ flowchart TB
 | `platform-system-topology` | `architecture` | `platform` | [docs/nodes/platform/system-topology.md](./nodes/platform/system-topology.md) | 4768 | 68 | 1192 |
 | `protocols-a2a-protocol` | `architecture` | `protocols-and-sdk` | [docs/nodes/protocols/a2a-protocol.md](./nodes/protocols/a2a-protocol.md) | 4774 | 76 | 1194 |
 | `protocols-and-sdk` | `hub` | `-` | [docs/hubs/protocols-and-sdk.md](./hubs/protocols-and-sdk.md) | 2194 | 35 | 549 |
-| `protocols-go-sdk-client` | `guide` | `protocols-and-sdk` | [docs/nodes/protocols/go-sdk-client.md](./nodes/protocols/go-sdk-client.md) | 3277 | 65 | 820 |
+| `protocols-go-sdk-client` | `guide` | `protocols-and-sdk` | [docs/nodes/protocols/go-sdk-client.md](./nodes/protocols/go-sdk-client.md) | 3425 | 66 | 857 |
 | `protocols-go-sdk-embedded` | `guide` | `protocols-and-sdk` | [docs/nodes/protocols/go-sdk-embedded.md](./nodes/protocols/go-sdk-embedded.md) | 4509 | 90 | 1128 |
 | `protocols-http-api-overview` | `reference` | `protocols-and-sdk` | [docs/nodes/protocols/http-api-overview.md](./nodes/protocols/http-api-overview.md) | 5217 | 72 | 1305 |
 | `protocols-mcp-hub` | `architecture` | `protocols-and-sdk` | [docs/nodes/protocols/mcp-hub.md](./nodes/protocols/mcp-hub.md) | 5215 | 77 | 1304 |

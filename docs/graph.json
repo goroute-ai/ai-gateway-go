@@ -578,9 +578,9 @@
       "kind": "guide",
       "hub": "operations",
       "summary": "Memory vs PostgreSQL modes, YAML vs env precedence, os.environ/ secret substitution, -validate-config preflight, and fail-closed staging/production startup gates.",
-      "bytes": 4461,
-      "lines": 73,
-      "tokens_est": 1116,
+      "bytes": 5272,
+      "lines": 80,
+      "tokens_est": 1318,
       "code_paths": [
         "configs/config.example.yaml",
         "internal/config/config.go",
@@ -1324,13 +1324,14 @@
       "title": "Remote Go SDK Client (pkg/gateway/client)",
       "kind": "guide",
       "hub": "protocols-and-sdk",
-      "summary": "Zero-internal-dependency remote HTTP/SSE/WebSocket Go client with bounded response reading, least-privilege key scoping (WithKey), Responses, Tokenize, MCP, Files, and Realtime APIs.",
-      "bytes": 3277,
-      "lines": 65,
-      "tokens_est": 820,
+      "summary": "Standalone nested Go module (pkg/gateway/client/go.mod) with zero internal imports and one external dep (coder/websocket), offering scoped HTTP/SSE/WebSocket APIs.",
+      "bytes": 3425,
+      "lines": 66,
+      "tokens_est": 857,
       "code_paths": [
         "pkg/gateway/client/client.go",
         "pkg/gateway/client/doc.go",
+        "pkg/gateway/client/go.mod",
         "pkg/gateway/client/options.go",
         "pkg/gateway/client/realtime.go",
         "pkg/gateway/client/streaming.go",
@@ -3287,7 +3288,7 @@
     {
       "pkg": "internal/ui",
       "layer": 1,
-      "files": 2,
+      "files": 4,
       "imports": [],
       "doc_nodes": [
         "protocols-operator-web-ui"

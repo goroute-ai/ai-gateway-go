@@ -39,15 +39,18 @@ fmt:
 
 vet:
 	@echo "==> Running go vet..."
-	@go vet ./...
+	@GOWORK=off go vet ./...
+	@(cd pkg/gateway/client && GOWORK=off go vet ./...)
 
 lint: vet
 	@if command -v golangci-lint >/dev/null 2>&1; then \
 		echo "==> Running golangci-lint..."; \
-		golangci-lint run ./...; \
+		GOWORK=off golangci-lint run ./...; \
+		(cd pkg/gateway/client && GOWORK=off golangci-lint run -c ../../../.golangci.yml ./...); \
 	elif [ -x "$$(go env GOPATH)/bin/golangci-lint" ]; then \
 		echo "==> Running golangci-lint from GOPATH/bin..."; \
-		"$$(go env GOPATH)/bin/golangci-lint" run ./...; \
+		GOWORK=off "$$(go env GOPATH)/bin/golangci-lint" run ./...; \
+		(cd pkg/gateway/client && GOWORK=off "$$(go env GOPATH)/bin/golangci-lint" run -c ../../../.golangci.yml ./...); \
 	else \
 		echo "golangci-lint is required for make lint; install the pinned version with: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0"; \
 		exit 1; \
@@ -56,10 +59,12 @@ lint: vet
 lint-tier-a: vet
 	@if command -v golangci-lint >/dev/null 2>&1; then \
 		echo "==> Running full-repo Tier-A golangci-lint..."; \
-		golangci-lint run -c .golangci.tier-a.yml ./...; \
+		GOWORK=off golangci-lint run -c .golangci.tier-a.yml ./...; \
+		(cd pkg/gateway/client && GOWORK=off golangci-lint run -c ../../../.golangci.tier-a.yml ./...); \
 	elif [ -x "$$(go env GOPATH)/bin/golangci-lint" ]; then \
 		echo "==> Running full-repo Tier-A golangci-lint from GOPATH/bin..."; \
-		"$$(go env GOPATH)/bin/golangci-lint" run -c .golangci.tier-a.yml ./...; \
+		GOWORK=off "$$(go env GOPATH)/bin/golangci-lint" run -c .golangci.tier-a.yml ./...; \
+		(cd pkg/gateway/client && GOWORK=off "$$(go env GOPATH)/bin/golangci-lint" run -c ../../../.golangci.tier-a.yml ./...); \
 	else \
 		echo "golangci-lint is required for make lint-tier-a; install the pinned version with: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0"; \
 		exit 1; \
@@ -109,11 +114,13 @@ bench-mem:
 
 test:
 	@echo "==> Running full test suite with race detector..."
-	go test -race -v -count=1 ./...
+	GOWORK=off go test -race -v -count=1 ./...
+	(cd pkg/gateway/client && GOWORK=off go test -race -v -count=1 ./...)
 
 test-unit:
 	@echo "==> Running unit tests with race detector..."
-	go test -race -v -count=1 ./internal/... ./pkg/...
+	GOWORK=off go test -race -v -count=1 ./internal/... ./pkg/...
+	(cd pkg/gateway/client && GOWORK=off go test -race -v -count=1 ./...)
 
 test-guardrails:
 	@echo "==> Running isolated guardrails tests with race detector..."
@@ -327,7 +334,8 @@ release-assets:
 
 release-check: vet specgen ui-check-dist test-unit test-guardrails test-e2e-strict
 	@test -z "$$(gofmt -l .)" || (echo "❌ Unformatted Go files detected; run 'make fmt' or 'gofmt -w ...'" && exit 1)
-	@test -z "$$(go mod tidy -diff)" || (echo "❌ go.mod/go.sum out of sync; run 'go mod tidy'" && exit 1)
+	@test -z "$$(GOWORK=off go mod tidy -diff)" || (echo "❌ go.mod/go.sum out of sync; run 'GOWORK=off go mod tidy'" && exit 1)
+	@(cd pkg/gateway/client && test -z "$$(GOWORK=off go mod tidy -diff)") || (echo "❌ pkg/gateway/client/go.mod/go.sum out of sync; run '(cd pkg/gateway/client && GOWORK=off go mod tidy)'" && exit 1)
 	go run ./cmd/catalog-sync -check
 	@cd web && npx tsc --noEmit && node scripts/check-budget.mjs
 	go test -race -count=1 ./cmd/...

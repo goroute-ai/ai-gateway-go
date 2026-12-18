@@ -203,13 +203,14 @@ run_semgrep() {
 run_govulncheck() {
   echo "==> [security-pr] Go vulnerability scan (govulncheck ${GOVULNCHECK_VERSION})..."
   if [ -n "${GOVULNCHECK_BIN:-}" ] && [ -x "${GOVULNCHECK_BIN}" ]; then
-    if "${GOVULNCHECK_BIN}" ./...; then
+    if GOWORK=off "${GOVULNCHECK_BIN}" ./... && (cd "${ROOT}/pkg/gateway/client" && GOWORK=off "${GOVULNCHECK_BIN}" ./...); then
       record "govulncheck" "PASS" "0 reachable vulnerabilities"
     else
       record "govulncheck" "FAIL" "vulnerabilities detected"
     fi
   elif command -v go >/dev/null 2>&1; then
-    if go run "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}" ./...; then
+    if GOWORK=off go run "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}" ./... && \
+       (cd "${ROOT}/pkg/gateway/client" && GOWORK=off go run "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}" ./...); then
       record "govulncheck" "PASS" "0 reachable vulnerabilities (${GOVULNCHECK_VERSION})"
     else
       record "govulncheck" "FAIL" "vulnerabilities or run error (${GOVULNCHECK_VERSION})"
@@ -230,27 +231,29 @@ run_gosec() {
 
   echo "==> [security-pr] Go static security scan (gosec ${GOSEC_VERSION})..."
   if [ -n "${GOSEC_BIN:-}" ] && [ -x "${GOSEC_BIN}" ]; then
-    if "${GOSEC_BIN}" \
+    if GOWORK=off "${GOSEC_BIN}" \
         -exclude-generated \
         -exclude-dir=internal/openapi \
         -exclude-dir=internal/a2a/pb \
         -exclude-dir=.kilo \
         -exclude-rules="${baseline}" \
         -fmt=text \
-        ./...; then
+        ./... && \
+       (cd "${ROOT}/pkg/gateway/client" && GOWORK=off "${GOSEC_BIN}" -exclude-generated -fmt=text ./...); then
       record "gosec" "PASS" "0 unbaselined findings"
     else
       record "gosec" "FAIL" "new gosec findings detected"
     fi
   elif command -v go >/dev/null 2>&1; then
-    if go run "github.com/securego/gosec/v2/cmd/gosec@${GOSEC_VERSION}" \
+    if GOWORK=off go run "github.com/securego/gosec/v2/cmd/gosec@${GOSEC_VERSION}" \
         -exclude-generated \
         -exclude-dir=internal/openapi \
         -exclude-dir=internal/a2a/pb \
         -exclude-dir=.kilo \
         -exclude-rules="${baseline}" \
         -fmt=text \
-        ./...; then
+        ./... && \
+       (cd "${ROOT}/pkg/gateway/client" && GOWORK=off go run "github.com/securego/gosec/v2/cmd/gosec@${GOSEC_VERSION}" -exclude-generated -fmt=text ./...); then
       record "gosec" "PASS" "0 unbaselined findings (${GOSEC_VERSION})"
     else
       record "gosec" "FAIL" "new gosec findings or run error (${GOSEC_VERSION})"

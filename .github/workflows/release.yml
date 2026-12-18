@@ -85,7 +85,7 @@ jobs:
       - name: Reject Retracted Release Tags
         env:
           TAG: ${{ steps.commit.outputs.tag }}
-        run: bash scripts/check-release-tag-not-retracted.sh "${TAG}"
+        run: bash scripts/check-release-tag-not-retracted.sh --forbid-local-replace "${TAG}"
 
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
@@ -188,6 +188,8 @@ jobs:
           TAG: ${{ needs.build-assets.outputs.tag }}
         run: |
           curl -fsSL "https://proxy.golang.org/github.com/goroute-ai/ai-gateway-go/@v/${TAG}.info" >/dev/null || true
+          curl -fsSL "https://proxy.golang.org/github.com/goroute-ai/ai-gateway-go/pkg/gateway/client/@v/${TAG}.info" >/dev/null || true
+          curl -sS -X POST "https://pkg.go.dev/fetch/github.com/goroute-ai/ai-gateway-go/pkg/gateway/client@${TAG}" >/dev/null || true
           curl -sS -X POST "https://pkg.go.dev/fetch/github.com/goroute-ai/ai-gateway-go/pkg/gateway@${TAG}" >/dev/null || true
           curl -sS -X POST "https://pkg.go.dev/fetch/github.com/goroute-ai/ai-gateway-go@${TAG}" >/dev/null || true
 

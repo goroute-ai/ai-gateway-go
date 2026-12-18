@@ -3,8 +3,9 @@ id: protocols-go-sdk-client
 title: Remote Go SDK Client (pkg/gateway/client)
 kind: guide
 hub: protocols-and-sdk
-summary: Zero-internal-dependency remote HTTP/SSE/WebSocket Go client with bounded response reading, least-privilege key scoping (WithKey), Responses, Tokenize, MCP, Files, and Realtime APIs.
+summary: Standalone nested Go module (pkg/gateway/client/go.mod) with zero internal imports and one external dep (coder/websocket), offering scoped HTTP/SSE/WebSocket APIs.
 code_paths:
+  - pkg/gateway/client/go.mod
   - pkg/gateway/client/doc.go
   - pkg/gateway/client/client.go
   - pkg/gateway/client/options.go
@@ -34,7 +35,7 @@ source_of_truth:
 
 # Remote Go SDK Client (`pkg/gateway/client`)
 
-`pkg/gateway/client` is a minimal remote-only Go client for standalone GoRoute deployments. Architectural guardrail tests enforce **zero** imports of `internal/*`, `pgx`, `go-redis`, or OpenTelemetry SDK packages so downstream Go applications avoid pulling server dependencies into client binaries.
+`pkg/gateway/client` is a standalone nested Go module (`pkg/gateway/client/go.mod`, sole external dep `github.com/coder/websocket`) for remote GoRoute deployments. Guardrail tests run with `GOWORK=off` to enforce **zero** imports of `internal/*`, `pgx`, `go-redis`, or OpenTelemetry SDK packages so downstream binaries stay lean. CI, `Makefile`, `Dockerfile`, and `scripts/security-scan.sh` validate it independently with `GOWORK=off`.
 
 ## Least-Privilege Scoping & Safe HTTP Defaults (`client.go`, `options.go`)
 

@@ -8,6 +8,7 @@ import (
 	"go/token"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
@@ -359,10 +360,11 @@ func TestClientSubpackageDependencyClosure(t *testing.T) {
 	require.True(t, ok, "runtime.Caller failed")
 	repoRoot := filepath.Clean(filepath.Join(filepath.Dir(thisFile), "..", ".."))
 
-	cmd := exec.CommandContext(t.Context(), "go", "list", "-deps", "./pkg/gateway/client")
-	cmd.Dir = repoRoot
+	cmd := exec.CommandContext(t.Context(), "go", "list", "-deps", ".")
+	cmd.Dir = filepath.Join(repoRoot, "pkg", "gateway", "client")
+	cmd.Env = append(os.Environ(), "GOWORK=off")
 	out, err := cmd.CombinedOutput()
-	require.NoError(t, err, "go list -deps ./pkg/gateway/client failed: %s", string(out))
+	require.NoError(t, err, "go list -deps . in pkg/gateway/client failed: %s", string(out))
 
 	forbiddenSubstrings := []string{
 		"internal/server",

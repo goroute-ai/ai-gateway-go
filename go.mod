@@ -13,6 +13,7 @@ require (
 	github.com/getkin/kin-openapi v0.153.0
 	github.com/go-chi/chi/v5 v5.5.0
 	github.com/google/uuid v1.6.0
+	github.com/goroute-ai/ai-gateway-go/pkg/gateway/client v0.0.0
 	github.com/jackc/pgx/v5 v5.12.0
 	github.com/oapi-codegen/runtime v1.9.0
 	github.com/redis/go-redis/v9 v9.23.0
@@ -61,3 +62,7 @@ require (
 	golang.org/x/sys v0.50.0 // indirect
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20261019180522-ce908d29299b // indirect
 )
+
+// Temporary single-PR bootstrap replace; release guard rejects root v* tags
+// until pkg/gateway/client/v0.7.0 is tagged and this replace is removed.
+replace github.com/goroute-ai/ai-gateway-go/pkg/gateway/client => ./pkg/gateway/client

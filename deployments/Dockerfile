@@ -6,9 +6,10 @@
 # reviewed dependency-update PR that resolves the new index digest
 # with `docker buildx imagetools inspect <image>:<tag>`; never float tags.
 FROM --platform=$BUILDPLATFORM golang:1.26-alpine@sha256:4d2cf55d41880773be5cf6ad35fbdd53d3555d44e476a7892594482eac973bbe AS builder
-ENV GOTOOLCHAIN=local CGO_ENABLED=0
+ENV GOTOOLCHAIN=local CGO_ENABLED=0 GOWORK=off
 WORKDIR /src
 COPY go.mod go.sum ./
+COPY pkg/gateway/client/go.mod pkg/gateway/client/go.sum ./pkg/gateway/client/
 RUN go mod download
 COPY . .
 ARG TARGETOS

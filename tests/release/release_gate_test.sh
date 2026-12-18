@@ -172,7 +172,7 @@ forbid_regex "$RELEASE" 'https://[^[:space:]]+@github\.com' "embedded credential
 require_line "$RELEASE" 'http.extraheader="AUTHORIZATION: basic ${AUTH}"' "uses HTTP extraheader auth for Homebrew tap git operations"
 require_line "$RELEASE" 'GH_REPO: ${{ github.repository }}' "sets GH_REPO for checkout-free gh release commands"
 require_line "$RELEASE" "'!v1.24.2'" "excludes self-retracted tombstone tag v1.24.2 from push release triggers"
-require_line "$RELEASE" "scripts/check-release-tag-not-retracted.sh" "rejects retracted release tags in build-assets"
+require_line "$RELEASE" "scripts/check-release-tag-not-retracted.sh --forbid-local-replace" "rejects retracted tags and local replaces in build-assets"
 check_publish_dry_run_default "$RELEASE"
 
 # --- docker-publish.yml ----------------------------------------------------
@@ -185,10 +185,10 @@ require_line "$DOCKER" "cosign sign --yes" "keeps Cosign OIDC keyless signing in
 require_line "$DOCKER" 'git rev-parse HEAD' "derives COMMIT from the checked-out ref"
 # shellcheck disable=SC2016 # literal shell variable in the workflow snippet
 require_line "$DOCKER" 'git rev-list -n 1 "${TAG}"' "resolves the tag commit"
-require_line "$DOCKER" "scripts/check-release-tag-not-retracted.sh" "rejects retracted release tags in container builds"
-DOCKER_RETRACT_GUARD_COUNT="$(grep -Fc "scripts/check-release-tag-not-retracted.sh" "$DOCKER" || true)"
-[ "$DOCKER_RETRACT_GUARD_COUNT" -eq 2 ] || fail "$DOCKER: expected scripts/check-release-tag-not-retracted.sh in both build-dry-run and build-and-push jobs (found ${DOCKER_RETRACT_GUARD_COUNT})"
-pass "$DOCKER: rejects retracted release tags in both build-dry-run and build-and-push jobs"
+require_line "$DOCKER" "scripts/check-release-tag-not-retracted.sh --forbid-local-replace" "rejects retracted tags and local replaces in container builds"
+DOCKER_RETRACT_GUARD_COUNT="$(grep -Fc "scripts/check-release-tag-not-retracted.sh --forbid-local-replace" "$DOCKER" || true)"
+[ "$DOCKER_RETRACT_GUARD_COUNT" -eq 2 ] || fail "$DOCKER: expected scripts/check-release-tag-not-retracted.sh --forbid-local-replace in both build-dry-run and build-and-push jobs (found ${DOCKER_RETRACT_GUARD_COUNT})"
+pass "$DOCKER: rejects retracted release tags and local replaces in both build-dry-run and build-and-push jobs"
 check_publish_dry_run_default "$DOCKER"
 
 # --- Makefile --------------------------------------------------------------
@@ -372,6 +372,51 @@ EOF
 if bash scripts/check-release-tag-not-retracted.sh "v0.6.0" "$TRIVY_TMP/bad-syntax.mod" >/dev/null 2>&1; then
   fail "check-release-tag-not-retracted.sh: expected unrecognized retract syntax to fail closed"
 fi
-pass "scripts/check-release-tag-not-retracted.sh: active, prerelease, retracted range, tombstone, inline/no-space, malformed/inverted/unclosed, invalid-SemVer, and missing-go.mod cases verified"
+# Submodule tags and --forbid-local-replace enforcement.
+bash scripts/check-release-tag-not-retracted.sh --forbid-local-replace "pkg/gateway/client/v0.7.0" >/dev/null \
+  || fail "check-release-tag-not-retracted.sh: expected pkg/gateway/client/v0.7.0 to pass with --forbid-local-replace"
+if bash scripts/check-release-tag-not-retracted.sh --forbid-local-replace "v0.7.0" go.mod >/dev/null 2>&1; then
+  fail "check-release-tag-not-retracted.sh: expected --forbid-local-replace to fail on root go.mod with local bootstrap replace"
+fi
+mkdir -p "$TRIVY_TMP/submod"
+cat > "$TRIVY_TMP/submod/go.mod" <<'EOF'
+module example.com/submod
+go 1.26.0
+retract v0.5.0
+EOF
+if bash scripts/check-release-tag-not-retracted.sh "sub/v0.5.0" "$TRIVY_TMP/submod/go.mod" >/dev/null 2>&1; then
+  fail "check-release-tag-not-retracted.sh: expected retracted submodule tag sub/v0.5.0 to fail"
+fi
+for bad_subtag in "../v0.7.0" "/pkg/v0.7.0" "pkg//client/v0.7.0" "missing/mod/v0.7.0" "pkg/gateway/client/notsemver"; do
+  if bash scripts/check-release-tag-not-retracted.sh "$bad_subtag" >/dev/null 2>&1; then
+    fail "check-release-tag-not-retracted.sh: expected invalid submodule tag '${bad_subtag}' to fail closed"
+  fi
+done
+cat > "$TRIVY_TMP/clean.mod" <<'EOF'
+module example.com/clean
+go 1.26.0
+replace example.com/a => example.com/b v1.2.3
+EOF
+bash scripts/check-release-tag-not-retracted.sh --forbid-local-replace "v0.7.0" "$TRIVY_TMP/clean.mod" >/dev/null \
+  || fail "check-release-tag-not-retracted.sh: expected remote module replace to pass --forbid-local-replace"
+cat > "$TRIVY_TMP/local-single.mod" <<'EOF'
+module example.com/local
+go 1.26.0
+replace example.com/a => ../a
+EOF
+if bash scripts/check-release-tag-not-retracted.sh --forbid-local-replace "v0.7.0" "$TRIVY_TMP/local-single.mod" >/dev/null 2>&1; then
+  fail "check-release-tag-not-retracted.sh: expected single-line local replace to fail --forbid-local-replace"
+fi
+cat > "$TRIVY_TMP/local-block.mod" <<'EOF'
+module example.com/local
+go 1.26.0
+replace (
+	example.com/a => ./a
+)
+EOF
+if bash scripts/check-release-tag-not-retracted.sh --forbid-local-replace "v0.7.0" "$TRIVY_TMP/local-block.mod" >/dev/null 2>&1; then
+  fail "check-release-tag-not-retracted.sh: expected block local replace to fail --forbid-local-replace"
+fi
+pass "scripts/check-release-tag-not-retracted.sh: active, prerelease, retracted range, tombstone, inline/no-space, malformed/inverted/unclosed, invalid-SemVer, missing-go.mod, submodule-tag, and --forbid-local-replace cases verified"
 
 echo "All release gate contract tests passed."
