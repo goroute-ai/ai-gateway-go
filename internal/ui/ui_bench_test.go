@@ -1,3 +1,5 @@
+//go:build !noui
+
 package ui_test
 
 import (

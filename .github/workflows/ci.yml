@@ -165,6 +165,11 @@ jobs:
           go build -trimpath -o /dev/null ./cmd/gateway
           go build -trimpath -o /dev/null ./cmd/goroute
 
+      - name: Verify Headless Build and Tests (-tags noui)
+        run: |
+          CGO_ENABLED=0 go build -trimpath -tags noui -o /dev/null ./cmd/gateway
+          go test -race -count=1 -tags noui ./internal/ui/...
+
   golangci-lint:
     name: Pinned golangci-lint (New Code)
     needs: [changes]

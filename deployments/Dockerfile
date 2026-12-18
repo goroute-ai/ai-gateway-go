@@ -16,7 +16,8 @@ ARG TARGETARCH
 ARG VERSION=v0.6.0
 ARG COMMIT=dev
 ARG BUILD_DATE=unknown
-RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -trimpath \
+ARG BUILD_TAGS=""
+RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -trimpath -tags "${BUILD_TAGS}" \
   -ldflags="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.date=${BUILD_DATE}" \
   -o /out/ai-gateway ./cmd/gateway && \
   mkdir -p /out/files
