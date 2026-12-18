@@ -90,6 +90,14 @@ spec:
               value: "{{ .Values.redisTLS.mountPath | default "/etc/goroute/redis-tls" }}/{{ .Values.redisTLS.keyFile }}"
             {{- end }}
             {{- end }}
+            {{- if and .Values.runtime .Values.runtime.gomemlimit }}
+            - name: GOMEMLIMIT
+              value: {{ .Values.runtime.gomemlimit | quote }}
+            {{- end }}
+            {{- if and .Values.runtime .Values.runtime.gogc }}
+            - name: GOGC
+              value: {{ .Values.runtime.gogc | quote }}
+            {{- end }}
           envFrom:
             - secretRef:
                 name: {{ include "goroute.secretName" . }}

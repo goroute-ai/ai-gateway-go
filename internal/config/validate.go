@@ -365,6 +365,9 @@ func (c *Config) applyCacheDefaults() {
 	if c.Cache.MaxItemBytes <= 0 {
 		c.Cache.MaxItemBytes = 1 << 20
 	}
+	if c.Cache.MaxBytes <= 0 {
+		c.Cache.MaxBytes = 64 << 20
+	}
 	if c.Cache.DefaultTTL <= 0 {
 		c.Cache.DefaultTTL = time.Hour
 	}

@@ -175,7 +175,8 @@ func defaultCacheConfig() CacheConfig {
 		DefaultTTL:        1 * time.Hour,
 		Namespace:         "gw:cache",
 		MaxEntries:        4096,
-		MaxItemBytes:      1 << 20, // 1 MiB
+		MaxItemBytes:      1 << 20,  // 1 MiB
+		MaxBytes:          64 << 20, // 64 MiB
 		ExcludedCallTypes: []string{"embedding"},
 		Semantic: SemanticCacheConfig{
 			SimilarityThreshold: 0.90,

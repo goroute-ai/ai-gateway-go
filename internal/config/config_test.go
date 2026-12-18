@@ -1138,6 +1138,9 @@ func TestCacheConfig_TypesAliasDefaultsAndEnvOverrides(t *testing.T) {
 	if def.Cache.Semantic.VectorAlgorithm != config.VectorAlgorithmHNSW {
 		t.Fatalf("default vector_algorithm = %q, want HNSW", def.Cache.Semantic.VectorAlgorithm)
 	}
+	if def.Cache.MaxBytes != 64<<20 {
+		t.Fatalf("default cache.max_bytes = %d, want %d", def.Cache.MaxBytes, 64<<20)
+	}
 
 	// 2. Deprecated max_l1_entries YAML alias maps silently to max_entries, and excluded_call_types: [] opts in.
 	tmpYAML := t.TempDir() + "/cache_alias.yaml"
@@ -1216,6 +1219,7 @@ cache:
 	t.Setenv("GATEWAY_CACHE_TYPE", "redis-semantic")
 	t.Setenv("GATEWAY_CACHE_DEFAULT_TTL", "15m")
 	t.Setenv("GATEWAY_CACHE_MAX_ENTRIES", "1024")
+	t.Setenv("GATEWAY_CACHE_MAX_BYTES", "33554432")
 	t.Setenv("GATEWAY_CACHE_EXCLUDED_CALL_TYPES", "")
 	t.Setenv("GATEWAY_CACHE_REDIS_TLS", "true")
 	t.Setenv("GATEWAY_CACHE_SEMANTIC_EMBEDDING_MODEL", "gemini-embedding-001")
@@ -1231,7 +1235,7 @@ cache:
 		t.Fatalf("load with cache env overrides: %v", err)
 	}
 	if envCfg.Cache.Type != config.CacheTypeRedisSemantic || envCfg.Cache.DefaultTTL != 15*time.Minute ||
-		envCfg.Cache.MaxEntries != 1024 || len(envCfg.Cache.ExcludedCallTypes) != 0 ||
+		envCfg.Cache.MaxEntries != 1024 || envCfg.Cache.MaxBytes != 33554432 || len(envCfg.Cache.ExcludedCallTypes) != 0 ||
 		!envCfg.Cache.RedisTLS ||
 		envCfg.Cache.Semantic.EmbeddingModel != "gemini-embedding-001" ||
 		envCfg.Cache.Semantic.SimilarityThreshold != 0.88 ||

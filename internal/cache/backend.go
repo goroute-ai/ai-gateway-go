@@ -25,6 +25,8 @@ type EntryMeta struct {
 type BackendStats struct {
 	Entries   int
 	Capacity  int
+	Bytes     int64
+	MaxBytes  int64
 	Evictions uint64
 }
 

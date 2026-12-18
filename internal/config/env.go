@@ -339,6 +339,7 @@ func (c *Config) applyCacheEnvOverrides() {
 	envTrimStr("GATEWAY_CACHE_NAMESPACE", &c.Cache.Namespace)
 	c.envInt("GATEWAY_CACHE_MAX_ENTRIES", &c.Cache.MaxEntries)
 	c.envInt("GATEWAY_CACHE_MAX_ITEM_BYTES", &c.Cache.MaxItemBytes)
+	c.envInt64("GATEWAY_CACHE_MAX_BYTES", &c.Cache.MaxBytes)
 	if v, ok := os.LookupEnv("GATEWAY_CACHE_EXCLUDED_CALL_TYPES"); ok {
 		c.Cache.ExcludedCallTypes = splitTrimCSV(v)
 	}
