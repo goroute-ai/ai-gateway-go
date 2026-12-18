@@ -5,7 +5,7 @@
 # Base images are digest-pinned to multi-arch OCI index digests. Bump them only via a
 # reviewed dependency-update PR that resolves the new index digest
 # with `docker buildx imagetools inspect <image>:<tag>`; never float tags.
-FROM --platform=$BUILDPLATFORM golang:1.26-alpine@sha256:ecb67f987aa1a57794c91d19ade7ae0209f2f0f5496aaef9e6ae85ddf92d02ab AS builder
+FROM --platform=$BUILDPLATFORM golang:1.26-alpine@sha256:4d2cf55d41880773be5cf6ad35fbdd53d3555d44e476a7892594482eac973bbe AS builder
 ENV GOTOOLCHAIN=local CGO_ENABLED=0
 WORKDIR /src
 COPY go.mod go.sum ./

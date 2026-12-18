@@ -2,6 +2,11 @@ module github.com/goroute-ai/ai-gateway-go
 
 go 1.26.0
 
+retract (
+	v1.24.2 // Retraction-only version so @latest resolves to the active v0.x release line.
+	[v1.0.0, v1.24.1] // Superseded pre-reset v1.x releases; use the active v0.x release line (v0.6.0+).
+)
+
 require (
 	github.com/alicebob/miniredis/v2 v2.40.0
 	github.com/aws/aws-sdk-go-v2 v1.47.8
@@ -54,7 +59,7 @@ require (
 	go.uber.org/atomic v1.12.0 // indirect
 	go.yaml.in/yaml/v3 v3.0.5 // indirect
 	go.yaml.in/yaml/v4 v4.0.0 // indirect
-	golang.org/x/net v0.62.0 // indirect
+	golang.org/x/net v0.64.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20261019180522-ce908d29299b // indirect
 )

@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - 'v*'
+      - '!v1.24.2'
   workflow_dispatch:
     inputs:
       tag:
@@ -80,6 +81,11 @@ jobs:
             echo "tag=${TAG}"
             echo "commit=${COMMIT}"
           } >> "$GITHUB_OUTPUT"
+
+      - name: Reject Retracted Release Tags
+        env:
+          TAG: ${{ steps.commit.outputs.tag }}
+        run: bash scripts/check-release-tag-not-retracted.sh "${TAG}"
 
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7

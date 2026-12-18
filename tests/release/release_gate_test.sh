@@ -131,6 +131,7 @@ require_line "$CI" "ci-required:" "declares the aggregate ci-required gate job"
 require_line "$CI" "Semgrep" "runs Semgrep OSS SAST in CI"
 require_line "$CI" "scripts/security-tools.env" "sources pinned security scanner versions"
 require_line "$CI" ".gosec-baseline" "loads narrow gosec baseline from .gosec-baseline"
+require_line "$CI" "scripts/check-release-tag-not-retracted.sh" "triggers CI checks when release tag retraction guard changes"
 forbid_line "$CI" ".github/codeql" "stale .github/codeql path classifier"
 forbid_line "$CI" ".github/dependabot.yml" "stale .github/dependabot.yml path classifier"
 awk '
@@ -170,6 +171,8 @@ require_line "$RELEASE" "github.event_name == 'push' || inputs.publish == true" 
 forbid_regex "$RELEASE" 'https://[^[:space:]]+@github\.com' "embedded credential in GitHub clone URL"
 require_line "$RELEASE" 'http.extraheader="AUTHORIZATION: basic ${AUTH}"' "uses HTTP extraheader auth for Homebrew tap git operations"
 require_line "$RELEASE" 'GH_REPO: ${{ github.repository }}' "sets GH_REPO for checkout-free gh release commands"
+require_line "$RELEASE" "'!v1.24.2'" "excludes self-retracted tombstone tag v1.24.2 from push release triggers"
+require_line "$RELEASE" "scripts/check-release-tag-not-retracted.sh" "rejects retracted release tags in build-assets"
 check_publish_dry_run_default "$RELEASE"
 
 # --- docker-publish.yml ----------------------------------------------------
@@ -182,6 +185,10 @@ require_line "$DOCKER" "cosign sign --yes" "keeps Cosign OIDC keyless signing in
 require_line "$DOCKER" 'git rev-parse HEAD' "derives COMMIT from the checked-out ref"
 # shellcheck disable=SC2016 # literal shell variable in the workflow snippet
 require_line "$DOCKER" 'git rev-list -n 1 "${TAG}"' "resolves the tag commit"
+require_line "$DOCKER" "scripts/check-release-tag-not-retracted.sh" "rejects retracted release tags in container builds"
+DOCKER_RETRACT_GUARD_COUNT="$(grep -Fc "scripts/check-release-tag-not-retracted.sh" "$DOCKER" || true)"
+[ "$DOCKER_RETRACT_GUARD_COUNT" -eq 2 ] || fail "$DOCKER: expected scripts/check-release-tag-not-retracted.sh in both build-dry-run and build-and-push jobs (found ${DOCKER_RETRACT_GUARD_COUNT})"
+pass "$DOCKER: rejects retracted release tags in both build-dry-run and build-and-push jobs"
 check_publish_dry_run_default "$DOCKER"
 
 # --- Makefile --------------------------------------------------------------
@@ -284,5 +291,87 @@ if bash scripts/materialize-trivyignore.sh "$TRIVY_TMP/empty-id.yml" "$TRIVY_TMP
   fail "materialize-trivyignore.sh: expected non-zero exit on empty id"
 fi
 pass "scripts/materialize-trivyignore.sh: empty, active, expired, missing-expires, and empty-id cases verified"
+
+# --- Retracted release tag guard -------------------------------------------
+require_file "scripts/check-release-tag-not-retracted.sh"
+[ -x scripts/check-release-tag-not-retracted.sh ] || fail "scripts/check-release-tag-not-retracted.sh must be executable"
+bash -n scripts/check-release-tag-not-retracted.sh || fail "scripts/check-release-tag-not-retracted.sh syntax error"
+
+for active_tag in v0.6.0 v0.7.0 v0.7.0-rc.1 v1.0.0-rc.1 v1.25.0 v2.0.0; do
+  bash scripts/check-release-tag-not-retracted.sh "$active_tag" go.mod >/dev/null \
+    || fail "check-release-tag-not-retracted.sh: expected active tag ${active_tag} to pass"
+done
+for retracted_tag in v1.0.0 v1.8.0 v1.24.1 v1.24.2; do
+  if bash scripts/check-release-tag-not-retracted.sh "$retracted_tag" go.mod >/dev/null 2>&1; then
+    fail "check-release-tag-not-retracted.sh: expected retracted tag ${retracted_tag} to fail"
+  fi
+done
+for bad_tag in "" "latest" "not-a-tag" "v00.6.0" "v0.6.0-01" "v0.6.0-a..b"; do
+  if bash scripts/check-release-tag-not-retracted.sh "$bad_tag" go.mod >/dev/null 2>&1; then
+    fail "check-release-tag-not-retracted.sh: expected invalid tag '${bad_tag}' to fail"
+  fi
+done
+if bash scripts/check-release-tag-not-retracted.sh "v0.6.0" "${TRIVY_TMP}/missing-go.mod" >/dev/null 2>&1; then
+  fail "check-release-tag-not-retracted.sh: expected missing go.mod to fail closed"
+fi
+cat > "$TRIVY_TMP/inline-retract.mod" <<'EOF'
+module example.com/test
+
+go 1.26.0
+
+retract v1.0.0 // accidental single tag
+retract[v1.1.0, v1.2.0] // no-space interval
+retract (v1.3.0) // single-line parens
+EOF
+if bash scripts/check-release-tag-not-retracted.sh "v1.0.0" "$TRIVY_TMP/inline-retract.mod" >/dev/null 2>&1; then
+  fail "check-release-tag-not-retracted.sh: expected single-line retract v1.0.0 to fail"
+fi
+if bash scripts/check-release-tag-not-retracted.sh "v1.1.5" "$TRIVY_TMP/inline-retract.mod" >/dev/null 2>&1; then
+  fail "check-release-tag-not-retracted.sh: expected no-space retract[v1.1.0, v1.2.0] to reject v1.1.5"
+fi
+if bash scripts/check-release-tag-not-retracted.sh "v1.3.0" "$TRIVY_TMP/inline-retract.mod" >/dev/null 2>&1; then
+  fail "check-release-tag-not-retracted.sh: expected single-line retract (v1.3.0) to fail"
+fi
+bash scripts/check-release-tag-not-retracted.sh "v1.2.1" "$TRIVY_TMP/inline-retract.mod" >/dev/null \
+  || fail "check-release-tag-not-retracted.sh: expected v1.2.1 outside inline retract ranges to pass"
+
+# Malformed/fail-closed parser cases must never pass even when target < lo.
+cat > "$TRIVY_TMP/bad-hi.mod" <<'EOF'
+module example.com/test
+go 1.26.0
+retract [v1.0.0, v1.24.bad]
+EOF
+if bash scripts/check-release-tag-not-retracted.sh "v0.6.0" "$TRIVY_TMP/bad-hi.mod" >/dev/null 2>&1; then
+  fail "check-release-tag-not-retracted.sh: expected malformed upper bound to fail closed"
+fi
+
+cat > "$TRIVY_TMP/inverted.mod" <<'EOF'
+module example.com/test
+go 1.26.0
+retract [v1.24.1, v1.0.0]
+EOF
+if bash scripts/check-release-tag-not-retracted.sh "v1.5.0" "$TRIVY_TMP/inverted.mod" >/dev/null 2>&1; then
+  fail "check-release-tag-not-retracted.sh: expected inverted interval to fail closed"
+fi
+
+cat > "$TRIVY_TMP/unclosed.mod" <<'EOF'
+module example.com/test
+go 1.26.0
+retract (
+	v1.24.2
+EOF
+if bash scripts/check-release-tag-not-retracted.sh "v0.6.0" "$TRIVY_TMP/unclosed.mod" >/dev/null 2>&1; then
+  fail "check-release-tag-not-retracted.sh: expected unclosed retract block to fail closed"
+fi
+
+cat > "$TRIVY_TMP/bad-syntax.mod" <<'EOF'
+module example.com/test
+go 1.26.0
+retract(v1.0.0
+EOF
+if bash scripts/check-release-tag-not-retracted.sh "v0.6.0" "$TRIVY_TMP/bad-syntax.mod" >/dev/null 2>&1; then
+  fail "check-release-tag-not-retracted.sh: expected unrecognized retract syntax to fail closed"
+fi
+pass "scripts/check-release-tag-not-retracted.sh: active, prerelease, retracted range, tombstone, inline/no-space, malformed/inverted/unclosed, invalid-SemVer, and missing-go.mod cases verified"
 
 echo "All release gate contract tests passed."
