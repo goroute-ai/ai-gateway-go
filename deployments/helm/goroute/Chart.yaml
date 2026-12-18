@@ -2,8 +2,8 @@ apiVersion: v2
 name: goroute
 description: Production Helm chart for GoRoute AI Gateway
 type: application
-version: 0.6.0
-appVersion: "0.6.0"
+version: 0.7.0
+appVersion: "0.7.0"
 home: https://github.com/goroute-ai/ai-gateway-go
 icon: https://raw.githubusercontent.com/goroute-ai/ai-gateway-go/main/assets/logo-dark.png
 sources:
@@ -28,14 +28,14 @@ annotations:
       url: https://hub.docker.com/r/qaadir/ai-gateway
   artifacthub.io/images: |
     - name: ai-gateway
-      image: ghcr.io/goroute-ai/ai-gateway-go:0.6.0
+      image: ghcr.io/goroute-ai/ai-gateway-go:0.7.0
   artifacthub.io/changes: |
     - kind: added
-      description: Added automated verified v0.4.0 PostgreSQL baseline cutover (ai-gateway migrate --adopt-baseline [--dry-run]), zero-dependency CSP-safe SVG telemetry/FinOps/guardrail/routing visualizations, guided Quickstart onboarding, searchable 22-section Config Explorer, ESLint 9 + jsx-a11y CI gate, and 10-view dark/light/mobile WCAG 2.1 AA Playwright E2E checks.
-    - kind: fixed
-      description: Hardened data-plane hedged/stream panic isolation, bounded detached spend enqueue contexts, deterministic GatewayServer shutdown draining, CLI PostgreSQL TLS parity, fail-closed 503 org policy errors, exact integer USD-to-microdollar UI input parsing, guardrail edit config preservation, and WCAG 2.1 AA dark/light contrast across all Operator Web UI views.
+      description: Added pure-Go Linux cgroup v2/v1 GOMEMLIMIT auto-tuning (85% default), hard 64 MiB cache.max_bytes ceiling on LocalBackend, opt-in loopback-only pprof (GATEWAY_PPROF_ADDR), -tags noui headless build mode, and standalone nested remote Go SDK module pkg/gateway/client/v0.7.0 (1 external dependency).
     - kind: changed
-      description: Upgraded Operator Web UI navigation into 4 grouped sections with a responsive <1024px drawer, enforced >=12px typography and ConfirmDialog confirmations, and decomposed virtual-key identity resolution under tighter complexity budgets.
+      description: Replaced aws-sdk-go-v2 and smithy-go with pure-stdlib AWS SigV4, eliminated triple JSON encoding in Groq/OpenRouter adapters, introduced anti-pinning internal/bufpool with 0-alloc SSE WriteChunk and 8.1x faster ReadEvents, and compressed all 5 embedded MCP schemas by 85.6%.
+    - kind: fixed
+      description: Retracted legacy pre-reset v1.0.0-v1.24.1 Go tags via v1.24.2 so @latest and pkg.go.dev track v0.7.0+, and upgraded golang.org/x/net to v0.64.0 and Dockerfile builder to Go 1.26.12.
 dependencies:
   - name: postgresql
     version: "16.x.x"

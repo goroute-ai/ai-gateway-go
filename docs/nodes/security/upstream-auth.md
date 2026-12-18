@@ -52,7 +52,7 @@ source_of_truth:
 | `NoAuthStrategy` / `StaticStrategy` | `static.go` | Injects Vault-decrypted static API key, Bearer token, or custom header (`x-api-key`, `x-goog-api-key`, etc.); wipes plaintext buffers after header injection. |
 | `OAuth2Strategy` | `oauth2.go` | OAuth 2.0 `client_credentials` token acquisition over SSRF-protected HTTP with cached refresh. |
 | `JWTStrategy` | `jwt.go` | Signs short-lived upstream JWT assertions for federated backend services. |
-| `SigV4Strategy` | `sigv4.go` | Computes AWS Signature Version 4 canonical request hashes (`x-amz-date`, `x-amz-content-sha256`, `AWS4-HMAC-SHA256`) for AWS-hosted endpoints. |
+| `SigV4Strategy` | `sigv4.go` | Pure Go stdlib (`crypto/hmac`, `crypto/sha256`, zero AWS SDK) AWS Signature Version 4 canonical request signing (`x-amz-date`, `x-amz-content-sha256`, `AWS4-HMAC-SHA256`) for AWS-hosted endpoints. |
 | `TokenExchangeStrategy` | `token_exchange.go` | Executes RFC 8693 OAuth 2.0 token exchange keyed by SHA-256 subject/resource digests for narrow downstream tokens. |
 | `DelegationStrategy` | `delegation.go` | Scoped identity propagation when an upstream MCP/A2A service explicitly requires delegated caller assertions. |
 

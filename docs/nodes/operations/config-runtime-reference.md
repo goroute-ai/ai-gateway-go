@@ -63,7 +63,7 @@ See [configs/config.example.yaml](../../../configs/config.example.yaml) for full
 | `finops.{channel_buffer_size,batch_size,flush_interval,worker_count}` | `16384`, `250`, `500ms`, `4` | Spend outbox capacity & async batch flushing |
 | `finops.{spend_log_retention_days,max_summary_window_days}` | `90`, `90` | Batched pruning (`0` = keep forever) & summary clamp |
 | `finops.{soft_budget_webhook_url,budget_exceeded_throttle_pct,attested_zero_cost_admission}` | `""`, `0.10`, `"allow"` | Soft alerts, probabilistic throttling, `$0` attested models |
-| `cache.{enabled,type,default_ttl,max_entries,max_item_bytes}` | `true`, `"local"` (`redis`/`redis-semantic`), `1h`, `4096`, `1 MiB` | Single-backend cache (`excluded_call_types: ["embedding"]`) |
+| `cache.{enabled,type,default_ttl,max_entries,max_item_bytes,max_bytes}` | `true`, `"local"`, `1h`, `4096`, `1 MiB`, `64 MiB` | Single-backend cache (`excluded_call_types: ["embedding"]`) |
 | `cache.semantic.{embedding_model,similarity_threshold,vector_algorithm,max_messages}` | `0.90`, `"HNSW"`/`"FLAT"`, `4` | RediSearch cosine vector cache (optional `cache.redis_*`) |
 
 ## `guardrails`, `mcp`, `a2a`, `orchestrator`, `realtime`, `batch`, `discovery`

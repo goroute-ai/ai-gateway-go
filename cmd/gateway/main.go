@@ -29,9 +29,9 @@ import (
 )
 
 var (
-	version = "v0.6.0"
+	version = "v0.7.0"
 	commit  = "dev"
-	date    = "2026-12-08T00:00:00Z"
+	date    = "2026-12-19T00:00:00Z"
 )
 
 func main() {
