@@ -375,9 +375,8 @@ fi
 # Submodule tags and --forbid-local-replace enforcement.
 bash scripts/check-release-tag-not-retracted.sh --forbid-local-replace "pkg/gateway/client/v0.7.0" >/dev/null \
   || fail "check-release-tag-not-retracted.sh: expected pkg/gateway/client/v0.7.0 to pass with --forbid-local-replace"
-if bash scripts/check-release-tag-not-retracted.sh --forbid-local-replace "v0.7.0" go.mod >/dev/null 2>&1; then
-  fail "check-release-tag-not-retracted.sh: expected --forbid-local-replace to fail on root go.mod with local bootstrap replace"
-fi
+bash scripts/check-release-tag-not-retracted.sh --forbid-local-replace "v0.7.0" go.mod >/dev/null \
+  || fail "check-release-tag-not-retracted.sh: expected root go.mod without local replace to pass --forbid-local-replace"
 mkdir -p "$TRIVY_TMP/submod"
 cat > "$TRIVY_TMP/submod/go.mod" <<'EOF'
 module example.com/submod

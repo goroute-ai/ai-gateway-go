@@ -45,7 +45,7 @@ GoRoute uses a **single-backend** response cache (`internal/cache/`) chosen by `
 
 | Backend | Implementation | Storage & Invalidation |
 | --- | --- | --- |
-| `local` *(default)* | `LocalBackend` | Process-local bounded LRU (`cache.max_entries`, `cache.max_item_bytes`) with TTL expiration, strict AND-semantics invalidation (`orgID` + `model`), and cross-pod eviction via Redis Pub/Sub (`EntityType: "response_cache"`). |
+| `local` *(default)* | `LocalBackend` | Process-local bounded LRU (`cache.max_entries`, `cache.max_item_bytes`, `cache.max_bytes` `64 MiB` default) with TTL expiration, strict AND-semantics invalidation (`orgID` + `model`), and cross-pod eviction via Redis Pub/Sub (`EntityType: "response_cache"`). |
 | `redis` | `RedisBackend` | Direct Redis KV (`{namespace}:kv:{org_tag}:{sha256}`) using `GET` / `SET EX` and cursor `SCAN` + batched `MGET`/pipeline + `UNLINK` invalidation. |
 | `redis-semantic` | `RedisSemanticBackend` | Redis 8+ RediSearch vector index over Hash documents (`{namespace}:sem:{org_tag}:{sha256}`, atomic `TxPipeline` `HSET` + `EXPIRE`) indexed via `FT.CREATE ... VECTOR HNSW|FLAT FLOAT32 DISTANCE_METRIC COSINE`. |
 
