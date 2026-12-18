@@ -112,6 +112,7 @@ type CacheConfig struct {
 	MaxEntries            int                 `yaml:"max_entries" json:"max_entries"`
 	MaxL1Entries          int                 `yaml:"max_l1_entries,omitempty" json:"-" redact:"omit"` // Silent deprecated YAML alias for MaxEntries
 	MaxItemBytes          int                 `yaml:"max_item_bytes" json:"max_item_bytes"`
+	MaxBytes              int64               `yaml:"max_bytes" json:"max_bytes"`
 	ExcludedCallTypes     []string            `yaml:"excluded_call_types,omitempty" json:"excluded_call_types,omitempty"`
 	RedisAddr             string              `yaml:"redis_addr,omitempty" json:"redis_addr,omitempty" redact:"url"`
 	RedisAddrs            []string            `yaml:"redis_addrs,omitempty" json:"redis_addrs,omitempty" redact:"url"`

@@ -1,4 +1,4 @@
-.PHONY: all build fmt vet lint lint-tier-a deadcode test test-unit test-guardrails test-agent-tools test-e2e test-live-up test-live-down test-keycloak-up test-keycloak-down test-postgres test-e2e-strict test-ui-e2e test-prod-docker test-cache-prod-docker test-obs-prod-docker test-verify test-verify-live test-verify-functional test-verify-matrix test-verify-load test-verify-chaos test-verify-dr test-verify-slo test-verify-k8s test-verify-ollama test-verify-full test-security security-scan security-pr security-pr-full security-secrets install-hooks specgen nav catalog-sync run docker-build docker-up docker-down clean release-assets release-check release-gate-test ui-install ui-build ui-check-dist ui-dev
+.PHONY: all build build-headless fmt vet lint lint-tier-a deadcode bench-mem test test-unit test-guardrails test-agent-tools test-e2e test-live-up test-live-down test-keycloak-up test-keycloak-down test-postgres test-e2e-strict test-ui-e2e test-prod-docker test-cache-prod-docker test-obs-prod-docker test-verify test-verify-live test-verify-functional test-verify-matrix test-verify-load test-verify-chaos test-verify-dr test-verify-slo test-verify-k8s test-verify-ollama test-verify-full test-security security-scan security-pr security-pr-full security-secrets install-hooks specgen nav catalog-sync run docker-build docker-up docker-down clean release-assets release-check release-gate-test ui-install ui-build ui-check-dist ui-dev
 
 VERSION       ?= v0.6.0
 COMMIT        ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo dev)
@@ -18,6 +18,10 @@ build: generate
 	@mkdir -p bin
 	CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.date=$(DATE)" -o bin/ai-gateway ./cmd/gateway
 
+build-headless:
+	@mkdir -p bin
+	CGO_ENABLED=0 go build -trimpath -tags noui -ldflags="-s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.date=$(DATE)" -o bin/ai-gateway-headless ./cmd/gateway
+
 build-cli:
 	@mkdir -p bin
 	CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.date=$(DATE)" -o bin/goroute ./cmd/goroute
@@ -35,15 +39,18 @@ fmt:
 
 vet:
 	@echo "==> Running go vet..."
-	@go vet ./...
+	@GOWORK=off go vet ./...
+	@(cd pkg/gateway/client && GOWORK=off go vet ./...)
 
 lint: vet
 	@if command -v golangci-lint >/dev/null 2>&1; then \
 		echo "==> Running golangci-lint..."; \
-		golangci-lint run ./...; \
+		GOWORK=off golangci-lint run ./...; \
+		(cd pkg/gateway/client && GOWORK=off golangci-lint run -c ../../../.golangci.yml ./...); \
 	elif [ -x "$$(go env GOPATH)/bin/golangci-lint" ]; then \
 		echo "==> Running golangci-lint from GOPATH/bin..."; \
-		"$$(go env GOPATH)/bin/golangci-lint" run ./...; \
+		GOWORK=off "$$(go env GOPATH)/bin/golangci-lint" run ./...; \
+		(cd pkg/gateway/client && GOWORK=off "$$(go env GOPATH)/bin/golangci-lint" run -c ../../../.golangci.yml ./...); \
 	else \
 		echo "golangci-lint is required for make lint; install the pinned version with: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0"; \
 		exit 1; \
@@ -52,10 +59,12 @@ lint: vet
 lint-tier-a: vet
 	@if command -v golangci-lint >/dev/null 2>&1; then \
 		echo "==> Running full-repo Tier-A golangci-lint..."; \
-		golangci-lint run -c .golangci.tier-a.yml ./...; \
+		GOWORK=off golangci-lint run -c .golangci.tier-a.yml ./...; \
+		(cd pkg/gateway/client && GOWORK=off golangci-lint run -c ../../../.golangci.tier-a.yml ./...); \
 	elif [ -x "$$(go env GOPATH)/bin/golangci-lint" ]; then \
 		echo "==> Running full-repo Tier-A golangci-lint from GOPATH/bin..."; \
-		"$$(go env GOPATH)/bin/golangci-lint" run -c .golangci.tier-a.yml ./...; \
+		GOWORK=off "$$(go env GOPATH)/bin/golangci-lint" run -c .golangci.tier-a.yml ./...; \
+		(cd pkg/gateway/client && GOWORK=off "$$(go env GOPATH)/bin/golangci-lint" run -c ../../../.golangci.tier-a.yml ./...); \
 	else \
 		echo "golangci-lint is required for make lint-tier-a; install the pinned version with: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0"; \
 		exit 1; \
@@ -91,13 +100,27 @@ test-agent-tools:
 	@echo "==> Running agent tooling tests..."
 	go test -race -count=1 ./cmd/specgen/...
 
+bench-mem:
+	@echo "==> Running allocation benchmarks (-benchmem -count=5)..."
+	go test -run='^$$' -bench=. -benchmem -count=5 \
+		./internal/adapter/sse/... \
+		./internal/cache/... \
+		./internal/adapter/groq/... \
+		./internal/adapter/openrouter/... \
+		./internal/router/... \
+		./internal/auth/... \
+		./internal/server/... \
+		./internal/redaction/...
+
 test:
 	@echo "==> Running full test suite with race detector..."
-	go test -race -v -count=1 ./...
+	GOWORK=off go test -race -v -count=1 ./...
+	(cd pkg/gateway/client && GOWORK=off go test -race -v -count=1 ./...)
 
 test-unit:
 	@echo "==> Running unit tests with race detector..."
-	go test -race -v -count=1 ./internal/... ./pkg/...
+	GOWORK=off go test -race -v -count=1 ./internal/... ./pkg/...
+	(cd pkg/gateway/client && GOWORK=off go test -race -v -count=1 ./...)
 
 test-guardrails:
 	@echo "==> Running isolated guardrails tests with race detector..."
@@ -311,7 +334,8 @@ release-assets:
 
 release-check: vet specgen ui-check-dist test-unit test-guardrails test-e2e-strict
 	@test -z "$$(gofmt -l .)" || (echo "❌ Unformatted Go files detected; run 'make fmt' or 'gofmt -w ...'" && exit 1)
-	@test -z "$$(go mod tidy -diff)" || (echo "❌ go.mod/go.sum out of sync; run 'go mod tidy'" && exit 1)
+	@test -z "$$(GOWORK=off go mod tidy -diff)" || (echo "❌ go.mod/go.sum out of sync; run 'GOWORK=off go mod tidy'" && exit 1)
+	@(cd pkg/gateway/client && test -z "$$(GOWORK=off go mod tidy -diff)") || (echo "❌ pkg/gateway/client/go.mod/go.sum out of sync; run '(cd pkg/gateway/client && GOWORK=off go mod tidy)'" && exit 1)
 	go run ./cmd/catalog-sync -check
 	@cd web && npx tsc --noEmit && node scripts/check-budget.mjs
 	go test -race -count=1 ./cmd/...

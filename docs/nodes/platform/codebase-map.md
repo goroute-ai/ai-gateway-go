@@ -1,17 +1,19 @@
 ---
 id: platform-codebase-map
-title: Codebase Map (55 Go Packages, Web UI & Tests)
+title: Codebase Map (57 Go Packages, Web UI & Tests)
 kind: reference
 hub: platform
-summary: Authoritative directory and package ownership map covering all 55 Go packages, OpenAPI/protocol contracts, SQL migrations, Operator Web UI, and test suites.
+summary: Authoritative directory and package ownership map covering all 57 Go packages, OpenAPI/protocol contracts, SQL migrations, Operator Web UI, and test suites.
 code_paths:
   - cmd/catalog-sync
   - cmd/gateway
   - cmd/goroute
   - cmd/mcpgen
   - cmd/specgen
+  - internal/bufpool
   - internal/domain
   - internal/requestctx
+  - internal/runtimecfg
   - internal/httpx
   - internal/config
   - internal/logger
@@ -44,9 +46,9 @@ source_of_truth:
   - Makefile
 ---
 
-# Codebase Map (55 Go Packages, Web UI & Tests)
+# Codebase Map (57 Go Packages, Web UI & Tests)
 
-Authoritative package directory for GoRoute AI Gateway. All 55 Go packages (excluding generated versioned MCP leaf profiles `internal/mcp/spec/v20*`) are grouped by domain below.
+Authoritative package directory for GoRoute AI Gateway. All 57 Go packages (excluding generated versioned MCP leaf profiles `internal/mcp/spec/v20*`) are grouped by domain below.
 
 ## Executables & Code Generators (`cmd/` — 5 Packages)
 
@@ -58,11 +60,11 @@ Authoritative package directory for GoRoute AI Gateway. All 55 Go packages (excl
 | `cmd/mcpgen` | Multi-release MCP YAML schema → Go package generator (`docs/specs/mcp/`) |
 | `cmd/catalog-sync` | Embedded model catalog normalizer and drift verifier (`make catalog-sync`) |
 
-## Core, Config, Transport & Services (`internal/` — 22 Packages)
+## Core, Config, Transport & Services (`internal/` — 24 Packages)
 
 | Package(s) | Role |
 | --- | --- |
-| `internal/domain`, `internal/requestctx`, `internal/httpx`, `internal/redaction` | Layer 0 pure-stdlib canonical types, context helpers, HTTP error/rate-limit writers, canonical secret/PII redactor |
+| `internal/domain`, `internal/requestctx`, `internal/httpx`, `internal/redaction`, `internal/bufpool`, `internal/runtimecfg` | Pure-stdlib Layer 0 types, context helpers, HTTP writers, redactor, buffer pools, cgroup memlimit |
 | `internal/config`, `internal/logger`, `internal/observability` | YAML/env config loading & validation, scrubbed `slog` wrapper, pure OTLP/HTTP 3-signal telemetry & UI metrics snapshot |
 | `internal/server` | Thin Chi HTTP/gRPC transport, composition root, strict JSON decoding (`admin_decode.go`), audit redaction (`audit_redaction.go`), security headers |
 | `internal/controlplane`, `internal/admission`, `internal/bootstrap`, `internal/audit` | Extracted application services: admin governance & KEK rotation (`validation.go`, `config_sanitizer.go`), budget/quota admission, startup bootstrap, SIEM sink & retention |

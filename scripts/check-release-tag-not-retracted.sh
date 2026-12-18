@@ -1,16 +1,69 @@
 #!/usr/bin/env bash
-# Fail closed if a candidate release tag falls within any `retract` directive in go.mod.
-# Usage: scripts/check-release-tag-not-retracted.sh <tag> [go.mod]
+# Fail closed if a candidate release tag falls within any `retract` directive in go.mod
+# or (with --forbid-local-replace) if the target module contains a local filesystem replace.
+# Usage: scripts/check-release-tag-not-retracted.sh [--forbid-local-replace] <tag> [go.mod]
 set -euo pipefail
 
 export LC_ALL=C
 
-TAG="${1:-}"
-GOMOD_PATH="${2:-go.mod}"
+FORBID_LOCAL_REPLACE=0
+POSITIONAL=()
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --forbid-local-replace)
+      FORBID_LOCAL_REPLACE=1
+      ;;
+    --)
+      shift
+      while [ "$#" -gt 0 ]; do
+        POSITIONAL+=("$1")
+        shift
+      done
+      break
+      ;;
+    -*)
+      echo "FAIL: unknown option '${1}'" >&2
+      exit 1
+      ;;
+    *)
+      POSITIONAL+=("$1")
+      ;;
+  esac
+  shift
+done
+
+if [ "${#POSITIONAL[@]}" -lt 1 ] || [ "${#POSITIONAL[@]}" -gt 2 ]; then
+  echo "FAIL: expected <tag> [go.mod]" >&2
+  exit 1
+fi
+
+TAG="${POSITIONAL[0]}"
+GOMOD_ARG="${POSITIONAL[1]:-}"
 
 if [ -z "$TAG" ]; then
   echo "FAIL: missing release tag argument" >&2
   exit 1
+fi
+
+SEMVER_PART="$TAG"
+GOMOD_PATH="${GOMOD_ARG:-go.mod}"
+if [[ "$TAG" == */* ]]; then
+  SUBDIR="${TAG%/*}"
+  SEMVER_PART="${TAG##*/}"
+  if [ -z "$SUBDIR" ] || [[ "$SUBDIR" == /* ]] || [[ "$SUBDIR" == */ ]] || [[ "$SUBDIR" == *//* ]] || [[ ! "$SUBDIR" =~ ^[A-Za-z0-9._/-]+$ ]]; then
+    echo "FAIL: invalid submodule tag prefix '${SUBDIR}'" >&2
+    exit 1
+  fi
+  IFS='/' read -r -a SUBDIR_PARTS <<< "$SUBDIR"
+  for part in "${SUBDIR_PARTS[@]}"; do
+    if [ -z "$part" ] || [ "$part" = "." ] || [ "$part" = ".." ]; then
+      echo "FAIL: invalid submodule tag path segment '${part}' in '${TAG}'" >&2
+      exit 1
+    fi
+  done
+  if [ -z "$GOMOD_ARG" ]; then
+    GOMOD_PATH="${SUBDIR}/go.mod"
+  fi
 fi
 
 if [ ! -f "$GOMOD_PATH" ]; then
@@ -19,12 +72,12 @@ if [ ! -f "$GOMOD_PATH" ]; then
 fi
 
 SEMVER_RE='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
-if [[ ! "$TAG" =~ $SEMVER_RE ]]; then
+if [[ ! "$SEMVER_PART" =~ $SEMVER_RE ]]; then
   echo "FAIL: invalid SemVer tag '${TAG}'" >&2
   exit 1
 fi
 
-awk -v target="$TAG" -v gomod="$GOMOD_PATH" '
+awk -v target="$SEMVER_PART" -v display_tag="$TAG" -v gomod="$GOMOD_PATH" -v forbid_local_replace="$FORBID_LOCAL_REPLACE" '
 function split_semver(v, allow_build, out,    core, pre, m, n, parts, re) {
   if (allow_build) {
     re = "^v(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$"
@@ -132,14 +185,27 @@ function check_spec(spec,    lo, hi, comma, slo, shi) {
     return
   }
   if (cmp_parsed(starget, slo) >= 0 && cmp_parsed(starget, shi) <= 0) {
-    printf "FAIL: release tag %s is retracted by %s ([%s, %s]); refusing to publish.\n", target, gomod, lo, hi > "/dev/stderr"
+    printf "FAIL: release tag %s is retracted by %s ([%s, %s]); refusing to publish.\n", display_tag, gomod, lo, hi > "/dev/stderr"
     retracted = 1
+  }
+}
+
+function check_replace_spec(spec,    arrow, rhs) {
+  arrow = index(spec, "=>")
+  if (arrow == 0) return
+  rhs = substr(spec, arrow + 2)
+  rhs = unquote_version(rhs)
+  if (rhs == "." || rhs == ".." || rhs ~ /^\.\// || rhs ~ /^\.\.\// || rhs ~ /^\//) {
+    if (forbid_local_replace == 1) {
+      printf "FAIL: local filesystem replace directive forbidden for release tag %s in %s: %s\n", display_tag, gomod, spec > "/dev/stderr"
+      local_replace = 1
+    }
   }
 }
 
 BEGIN {
   if (!split_semver(target, 1, starget)) {
-    printf "FAIL: invalid SemVer tag %s\n", target > "/dev/stderr"
+    printf "FAIL: invalid SemVer tag %s\n", display_tag > "/dev/stderr"
     parse_err = 1
     exit 2
   }
@@ -150,6 +216,20 @@ BEGIN {
   sub(/\/\/.*$/, "", line)
   gsub(/^[ \t\r]+|[ \t\r]+$/, "", line)
   if (line == "") next
+
+  if (in_replace_block) {
+    if (line == ")") {
+      in_replace_block = 0
+      next
+    }
+    if (index(line, ")") > 0) {
+      printf "FAIL: unexpected closing parenthesis in replace block in %s: %s\n", gomod, line > "/dev/stderr"
+      parse_err = 1
+      next
+    }
+    check_replace_spec(line)
+    next
+  }
 
   if (in_block) {
     if (line == ")") {
@@ -162,6 +242,25 @@ BEGIN {
       next
     }
     check_spec(line)
+    next
+  }
+
+  if (line ~ /^replace[ \t\r]*\($/) {
+    in_replace_block = 1
+    next
+  }
+  if (line ~ /^replace[ \t\r]*\(.*\)$/) {
+    sub(/^replace[ \t\r]*\(/, "", line)
+    sub(/\)$/, "", line)
+    gsub(/^[ \t\r]+|[ \t\r]+$/, "", line)
+    if (line != "") {
+      check_replace_spec(line)
+    }
+    next
+  }
+  if (line ~ /^replace[ \t\r]+/) {
+    sub(/^replace[ \t\r]+/, "", line)
+    check_replace_spec(line)
     next
   }
 
@@ -200,8 +299,12 @@ END {
     printf "FAIL: unclosed retract block in %s\n", gomod > "/dev/stderr"
     exit 2
   }
+  if (in_replace_block) {
+    printf "FAIL: unclosed replace block in %s\n", gomod > "/dev/stderr"
+    exit 2
+  }
   if (parse_err) exit 2
-  if (retracted) exit 1
-  printf "ok: release tag %s is not retracted in %s\n", target, gomod
+  if (retracted || local_replace) exit 1
+  printf "ok: release tag %s is not retracted in %s\n", display_tag, gomod
 }
 ' "$GOMOD_PATH"

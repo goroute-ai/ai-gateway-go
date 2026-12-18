@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -113,4 +114,116 @@ func TestLocalBackend_ConcurrentRaceSafety(t *testing.T) {
 		}(g)
 	}
 	wg.Wait()
+	stats := b.Stats()
+	assert.GreaterOrEqual(t, stats.Bytes, int64(0))
+	assert.LessOrEqual(t, stats.Bytes, stats.MaxBytes)
+	_, err := b.Invalidate(ctx, "", "")
+	require.NoError(t, err)
+	assert.Equal(t, int64(0), b.Stats().Bytes)
+}
+
+func TestLocalBackend_ByteCeilingTrackingAcrossAllMutations(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	sk := localStorageKey("org-1", "k1")
+	val20 := []byte("01234567890123456789")
+	val60 := make([]byte, 60)
+	itemBytes20 := localEntryBytes(sk, val20)
+	itemBytes60 := localEntryBytes(sk, val60)
+	maxBytes := itemBytes20*2 + 10 // Holds two 20-byte entries, not three.
+
+	b := NewLocalBackendWithMaxBytes(100, 1024, maxBytes)
+	b.nowFn = func() time.Time { return now }
+	ctx := t.Context()
+
+	// Insert k1 and k2 within maxBytes.
+	require.NoError(t, b.Set(ctx, "org-1", "k1", val20, EntryMeta{OrgID: "org-1", Model: "m1"}, 10*time.Second))
+	require.NoError(t, b.Set(ctx, "org-1", "k2", val20, EntryMeta{OrgID: "org-1", Model: "m2"}, 30*time.Second))
+	stats := b.Stats()
+	assert.Equal(t, 2, stats.Entries)
+	assert.Equal(t, itemBytes20*2, stats.Bytes)
+	assert.Equal(t, maxBytes, stats.MaxBytes)
+	assert.Equal(t, uint64(0), stats.Evictions)
+
+	// Single entry exceeding maxBytes (including key+overhead) is rejected without evicting k1/k2.
+	oversizedBig := make([]byte, int(maxBytes)-len(localStorageKey("org-1", "big"))-int(localEntryOverheadBytes)+1)
+	require.NoError(t, b.Set(ctx, "org-1", "big", oversizedBig, EntryMeta{OrgID: "org-1", Model: "m1"}, time.Minute))
+	_, hit, _ := b.Get(ctx, "org-1", "big")
+	assert.False(t, hit)
+	assert.Equal(t, 2, b.Stats().Entries)
+	assert.Equal(t, itemBytes20*2, b.Stats().Bytes)
+	assert.Equal(t, uint64(0), b.Stats().Evictions)
+
+	// Overwriting k1 with an entry exceeding maxBytes leaves k1 and k2 untouched.
+	oversizedK1 := make([]byte, int(maxBytes)-len(localStorageKey("org-1", "k1"))-int(localEntryOverheadBytes)+1)
+	require.NoError(t, b.Set(ctx, "org-1", "k1", oversizedK1, EntryMeta{OrgID: "org-1", Model: "m1"}, time.Minute))
+	gotK1, hit, _ := b.Get(ctx, "org-1", "k1")
+	require.True(t, hit)
+	assert.Equal(t, val20, gotK1)
+	assert.Equal(t, itemBytes20*2, b.Stats().Bytes)
+
+	// Inserting k3 evicts LRU (k2, because Get("k1") promoted k1).
+	require.NoError(t, b.Set(ctx, "org-1", "k3", val20, EntryMeta{OrgID: "org-1", Model: "m1"}, 40*time.Second))
+	_, hit, _ = b.Get(ctx, "org-1", "k2")
+	assert.False(t, hit)
+	assert.Equal(t, 2, b.Stats().Entries)
+	assert.Equal(t, itemBytes20*2, b.Stats().Bytes)
+	assert.Equal(t, uint64(1), b.Stats().Evictions)
+
+	// Overwrite k1 with a larger value that forces LRU eviction of k3.
+	require.NoError(t, b.Set(ctx, "org-1", "k1", val60, EntryMeta{OrgID: "org-1", Model: "m1"}, 50*time.Second))
+	_, hit, _ = b.Get(ctx, "org-1", "k3")
+	assert.False(t, hit)
+	assert.Equal(t, 1, b.Stats().Entries)
+	assert.Equal(t, itemBytes60, b.Stats().Bytes)
+	assert.Equal(t, uint64(2), b.Stats().Evictions)
+
+	// Overwrite k1 with a smaller value -> bytes shrink without eviction.
+	require.NoError(t, b.Set(ctx, "org-1", "k1", val20, EntryMeta{OrgID: "org-1", Model: "m1"}, 50*time.Second))
+	assert.Equal(t, itemBytes20, b.Stats().Bytes)
+	assert.Equal(t, uint64(2), b.Stats().Evictions)
+
+	// Tail-prune on insert reclaims expired k1 bytes without counting as eviction.
+	now = now.Add(51 * time.Second)
+	require.NoError(t, b.Set(ctx, "org-1", "k4", val20, EntryMeta{OrgID: "org-1", Model: "m1"}, 10*time.Second))
+	assert.Equal(t, 1, b.Stats().Entries)
+	assert.Equal(t, itemBytes20, b.Stats().Bytes)
+	assert.Equal(t, uint64(2), b.Stats().Evictions)
+
+	// Lazy expiry in Get decrements bytes to zero.
+	now = now.Add(11 * time.Second)
+	_, hit, _ = b.Get(ctx, "org-1", "k4")
+	assert.False(t, hit)
+	assert.Equal(t, 0, b.Stats().Entries)
+	assert.Equal(t, int64(0), b.Stats().Bytes)
+
+	// Scoped and global Invalidate decrement bytes accurately.
+	require.NoError(t, b.Set(ctx, "org-1", "k5", val20, EntryMeta{OrgID: "org-1", Model: "m1"}, time.Minute))
+	require.NoError(t, b.Set(ctx, "org-1", "k6", val20, EntryMeta{OrgID: "org-1", Model: "m2"}, time.Minute))
+	purged, err := b.Invalidate(ctx, "org-1", "m1")
+	require.NoError(t, err)
+	assert.Equal(t, 1, purged)
+	assert.Equal(t, itemBytes20, b.Stats().Bytes)
+	purged, err = b.Invalidate(ctx, "", "")
+	require.NoError(t, err)
+	assert.Equal(t, 1, purged)
+	assert.Equal(t, int64(0), b.Stats().Bytes)
+}
+
+func TestResponseCache_PropagatesMaxBytesAndFallback(t *testing.T) {
+	const customMaxBytes int64 = 1024
+	for _, cacheType := range []string{config.CacheTypeLocal, config.CacheTypeRedis, config.CacheTypeRedisSemantic} {
+		t.Run(cacheType, func(t *testing.T) {
+			cfg := config.Default().Cache
+			cfg.Type = cacheType
+			cfg.MaxBytes = customMaxBytes
+			rc := NewResponseCacheFromConfig(cfg, nil, nil)
+			snap := rc.Metrics()
+			assert.Equal(t, customMaxBytes, snap.MaxBytes)
+			assert.Equal(t, int64(0), snap.Bytes)
+
+			require.NoError(t, rc.backend.Set(t.Context(), "org-1", "k1", []byte("payload"), EntryMeta{OrgID: "org-1", Model: "m1"}, time.Minute))
+			snap = rc.Metrics()
+			assert.Equal(t, localEntryBytes(localStorageKey("org-1", "k1"), []byte("payload")), snap.Bytes)
+		})
+	}
 }

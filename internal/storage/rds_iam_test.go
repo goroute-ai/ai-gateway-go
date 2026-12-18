@@ -14,80 +14,70 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/aws"
-	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	"github.com/goroute-ai/ai-gateway-go/internal/security/network"
 	"github.com/jackc/pgx/v5"
 )
 
 func TestBuildRDSIAMAuthToken_MatchesOfficialSigV4Presign(t *testing.T) {
 	fixedTime := time.Date(2026, 11, 18, 9, 30, 0, 0, time.UTC)
-	cfg := RDSIAMConfig{
-		Host:            "prod-db.cluster-abc123.us-east-1.rds.amazonaws.com",
-		Port:            5432,
-		Region:          "us-east-1",
-		DBUser:          "gateway_iam_user",
-		AccessKeyID:     "AKIAIOSFODNN7EXAMPLE",
-		SecretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
-		SessionToken:    "IQoJb3JpZ2luX2VjECoaCXVzLWVhc3QtMSJG",
-		TokenTTL:        15 * time.Minute,
-		Now:             func() time.Time { return fixedTime },
-	}
 
-	got, err := BuildRDSIAMAuthToken(context.Background(), cfg)
-	if err != nil {
-		t.Fatalf("BuildRDSIAMAuthToken failed: %v", err)
-	}
-	if strings.HasPrefix(got, "https://") || strings.HasPrefix(got, "http://") {
-		t.Fatalf("RDS IAM token must not contain URL scheme, got %q", got)
-	}
-
-	// Cross-verify byte-for-byte against aws-sdk-go-v2 v4.Signer.PresignHTTP.
-	req, err := http.NewRequest(http.MethodGet, "https://"+cfg.Host+":5432/?Action=connect&DBUser="+url.QueryEscape(cfg.DBUser)+"&X-Amz-Expires=900", nil)
-	if err != nil {
-		t.Fatalf("build reference request: %v", err)
-	}
-	q := req.URL.Query()
-	q.Set("X-Amz-Security-Token", cfg.SessionToken)
-	req.URL.RawQuery = q.Encode()
-
-	signer := v4.NewSigner()
-	signedURI, _, err := signer.PresignHTTP(
-		context.Background(),
-		aws.Credentials{
-			AccessKeyID:     cfg.AccessKeyID,
-			SecretAccessKey: cfg.SecretAccessKey,
-			SessionToken:    cfg.SessionToken,
+	tests := []struct {
+		name         string
+		sessionToken string
+		wantSig      string
+	}{
+		{
+			name:         "with session token",
+			sessionToken: "IQoJb3JpZ2luX2VjECoaCXVzLWVhc3QtMSJG",
+			wantSig:      "d9687c9537acbaa6bf83ed7122298af2c7a4a961faf98e0269e05524f187ddcf",
 		},
-		req,
-		emptyPayloadSHA256,
-		"rds-db",
-		cfg.Region,
-		fixedTime,
-	)
-	if err != nil {
-		t.Fatalf("v4 PresignHTTP failed: %v", err)
-	}
-	expected := strings.TrimPrefix(signedURI, "https://")
-
-	gotURL, err := url.Parse("https://" + got)
-	if err != nil {
-		t.Fatalf("parse got token URL: %v", err)
-	}
-	expURL, err := url.Parse("https://" + expected)
-	if err != nil {
-		t.Fatalf("parse expected token URL: %v", err)
+		{
+			name:         "without session token",
+			sessionToken: "",
+			wantSig:      "e6d8f8ce64b236f6bcfdce6f60958a18b40d0ceeb427950aa543a89a13683a0f",
+		},
 	}
 
-	if gotURL.Host != expURL.Host {
-		t.Fatalf("host mismatch: got %q, want %q", gotURL.Host, expURL.Host)
-	}
-	if gotURL.Query().Get("X-Amz-Signature") != expURL.Query().Get("X-Amz-Signature") {
-		t.Fatalf("signature mismatch:\n got: %s\nwant: %s",
-			gotURL.Query().Get("X-Amz-Signature"), expURL.Query().Get("X-Amz-Signature"))
-	}
-	if gotURL.Query().Get("Action") != "connect" || gotURL.Query().Get("DBUser") != cfg.DBUser {
-		t.Fatalf("unexpected query params: %v", gotURL.Query())
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := RDSIAMConfig{
+				Host:            "prod-db.cluster-abc123.us-east-1.rds.amazonaws.com",
+				Port:            5432,
+				Region:          "us-east-1",
+				DBUser:          "gateway_iam_user",
+				AccessKeyID:     "AKIAIOSFODNN7EXAMPLE",
+				SecretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+				SessionToken:    tc.sessionToken,
+				TokenTTL:        15 * time.Minute,
+				Now:             func() time.Time { return fixedTime },
+			}
+
+			got, err := BuildRDSIAMAuthToken(context.Background(), cfg)
+			if err != nil {
+				t.Fatalf("BuildRDSIAMAuthToken failed: %v", err)
+			}
+			if strings.HasPrefix(got, "https://") || strings.HasPrefix(got, "http://") {
+				t.Fatalf("RDS IAM token must not contain URL scheme, got %q", got)
+			}
+
+			gotURL, err := url.Parse("https://" + got)
+			if err != nil {
+				t.Fatalf("parse got token URL: %v", err)
+			}
+			if gotURL.Host != cfg.Host+":5432" {
+				t.Fatalf("host mismatch: got %q, want %q", gotURL.Host, cfg.Host+":5432")
+			}
+			// Golden signature captured from aws-sdk-go-v2 v4.Signer.PresignHTTP.
+			if gotSig := gotURL.Query().Get("X-Amz-Signature"); gotSig != tc.wantSig {
+				t.Fatalf("signature mismatch:\n got: %s\nwant: %s", gotSig, tc.wantSig)
+			}
+			if gotURL.Query().Get("Action") != "connect" || gotURL.Query().Get("DBUser") != cfg.DBUser {
+				t.Fatalf("unexpected query params: %v", gotURL.Query())
+			}
+			if gotURL.Query().Get("X-Amz-Security-Token") != tc.sessionToken {
+				t.Fatalf("security token mismatch: got %q, want %q", gotURL.Query().Get("X-Amz-Security-Token"), tc.sessionToken)
+			}
+		})
 	}
 }
 

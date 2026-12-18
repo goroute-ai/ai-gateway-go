@@ -80,6 +80,14 @@ env:
   # GATEWAY_BATCH_DURABLE_WORKERS="true") when deploying HA batch processing.
   GATEWAY_BATCH_DURABLE_WORKERS: "false"
 
+# Optional Go runtime memory tuning overrides. By default the gateway keeps
+# GOGC=100 and auto-configures GOMEMLIMIT to 85% of the tightest Linux cgroup
+# v2/v1 memory limit (~435MiB at resources.limits.memory=512Mi). Leave empty to
+# use automatic cgroup tuning; values are rendered into env only when non-empty.
+runtime:
+  gomemlimit: ""
+  gogc: ""
+
 # Shared RWX PVC mount for /v1/files and /v1/batches across HA replicas.
 # REQUIRED when replicaCount > 1 and batch.durable_workers=true: batch input and
 # output JSONL files must be visible to whichever replica claims the lease.

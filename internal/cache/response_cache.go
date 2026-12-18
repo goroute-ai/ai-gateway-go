@@ -19,7 +19,10 @@ import (
 	"golang.org/x/sync/singleflight"
 )
 
-const defaultMaxCacheMissFlights = 512
+const (
+	defaultMaxCacheMissFlights = 512
+	callTypeEmbedding          = "embedding"
+)
 
 // RequestCacheOptions captures normalized per-request cache control directives parsed from
 // HTTP Cache-Control, X-Gateway-Cache-Control, and X-Gateway-Cache-Similarity headers.
@@ -106,6 +109,8 @@ type MetricsSnapshot struct {
 	Errors       uint64
 	Entries      int
 	Capacity     int
+	Bytes        int64
+	MaxBytes     int64
 	Evictions    uint64
 }
 
@@ -148,6 +153,10 @@ func NewResponseCacheFromConfig(cfg config.CacheConfig, redisFabric *storage.Red
 	if maxItemBytes <= 0 {
 		maxItemBytes = defaultLocalMaxItemBytes
 	}
+	maxBytes := cfg.MaxBytes
+	if maxBytes <= 0 {
+		maxBytes = defaultLocalMaxBytes
+	}
 	cacheType := strings.ToLower(strings.TrimSpace(cfg.Type))
 	if cacheType == "" {
 		cacheType = config.CacheTypeLocal
@@ -164,7 +173,7 @@ func NewResponseCacheFromConfig(cfg config.CacheConfig, redisFabric *storage.Red
 				slog.String("component", "cache"),
 				slog.String("configured_type", "redis"),
 			)
-			backend = NewLocalBackend(maxEntries, maxItemBytes)
+			backend = NewLocalBackendWithMaxBytes(maxEntries, maxItemBytes, maxBytes)
 		}
 	case config.CacheTypeRedisSemantic:
 		if redisFabric != nil && redisFabric.Client() != nil {
@@ -176,10 +185,10 @@ func NewResponseCacheFromConfig(cfg config.CacheConfig, redisFabric *storage.Red
 				slog.String("component", "cache"),
 				slog.String("configured_type", "redis-semantic"),
 			)
-			backend = NewLocalBackend(maxEntries, maxItemBytes)
+			backend = NewLocalBackendWithMaxBytes(maxEntries, maxItemBytes, maxBytes)
 		}
 	default:
-		backend = NewLocalBackend(maxEntries, maxItemBytes)
+		backend = NewLocalBackendWithMaxBytes(maxEntries, maxItemBytes, maxBytes)
 	}
 
 	excluded := make(map[string]bool, len(cfg.ExcludedCallTypes))
@@ -225,7 +234,7 @@ func NewResponseCacheWithBackend(enabled bool, ttl time.Duration, backend Backen
 
 // NewLocalResponseCache creates an in-memory ResponseCache with default settings.
 func NewLocalResponseCache(enabled bool, ttl time.Duration, maxEntries int) *ResponseCache {
-	return NewResponseCacheWithBackend(enabled, ttl, NewLocalBackend(maxEntries, defaultLocalMaxItemBytes), []string{"embedding"}, 4)
+	return NewResponseCacheWithBackend(enabled, ttl, NewLocalBackendWithMaxBytes(maxEntries, defaultLocalMaxItemBytes, defaultLocalMaxBytes), []string{callTypeEmbedding}, 4)
 }
 
 func normalizeCallType(ct string) string {
@@ -234,8 +243,8 @@ func normalizeCallType(ct string) string {
 		return "chat"
 	case "completion", "text_completion", "legacy_completion":
 		return "completion"
-	case "embedding", "embeddings", "aembedding":
-		return "embedding"
+	case callTypeEmbedding, "embeddings", "aembedding":
+		return callTypeEmbedding
 	default:
 		return strings.ToLower(strings.TrimSpace(ct))
 	}
@@ -891,7 +900,7 @@ func (c *ResponseCache) SetCompletionWithMeta(ctx context.Context, key, orgID st
 // IsEmbeddingCacheable reports whether a `/v1/embeddings` request is cacheable.
 // Embeddings are excluded by default via cache.excluded_call_types=["embedding"] unless opted in.
 func (c *ResponseCache) IsEmbeddingCacheable(req *domain.CanonicalEmbeddingRequest, opts RequestCacheOptions) bool {
-	if c == nil || !c.enabled || req == nil || len(req.Input) == 0 || c.isCallTypeExcluded("embedding") {
+	if c == nil || !c.enabled || req == nil || len(req.Input) == 0 || c.isCallTypeExcluded(callTypeEmbedding) {
 		return false
 	}
 	if opts.Bypass {
@@ -920,7 +929,7 @@ func (c *ResponseCache) ComputeEmbeddingKeyWithScope(orgID, teamID, effectiveMod
 	}
 	h := sha256.New()
 	if err := json.NewEncoder(h).Encode(embeddingKeyPayload{
-		Modality:       "embedding",
+		Modality:       callTypeEmbedding,
 		OrgID:          orgID,
 		TeamID:         teamID,
 		EffectiveModel: effModel,
@@ -942,7 +951,7 @@ func (c *ResponseCache) SetEmbeddingWithMeta(ctx context.Context, key, orgID str
 	if resp == nil {
 		return
 	}
-	setTypedResponseWithMeta(ctx, c, "emb:", "embedding", "Embedding", key, orgID, resp.Model, resp, cloneEmbeddingResponse, requestedModel...)
+	setTypedResponseWithMeta(ctx, c, "emb:", callTypeEmbedding, "Embedding", key, orgID, resp.Model, resp, cloneEmbeddingResponse, requestedModel...)
 }
 
 // Invalidate purges cached entries matching orgID and/or model from the active backend.
@@ -978,6 +987,8 @@ func (c *ResponseCache) Metrics() MetricsSnapshot {
 		Errors:       c.errors.Load(),
 		Entries:      stats.Entries,
 		Capacity:     stats.Capacity,
+		Bytes:        stats.Bytes,
+		MaxBytes:     stats.MaxBytes,
 		Evictions:    stats.Evictions,
 	}
 }

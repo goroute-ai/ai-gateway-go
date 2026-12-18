@@ -63,7 +63,7 @@ jobs:
       - name: Reject Retracted Release Tags
         env:
           TAG: ${{ steps.commit.outputs.tag }}
-        run: bash scripts/check-release-tag-not-retracted.sh "${TAG}"
+        run: bash scripts/check-release-tag-not-retracted.sh --forbid-local-replace "${TAG}"
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
@@ -126,7 +126,7 @@ jobs:
       - name: Reject Retracted Release Tags
         env:
           TAG: ${{ steps.commit.outputs.tag }}
-        run: bash scripts/check-release-tag-not-retracted.sh "${TAG}"
+        run: bash scripts/check-release-tag-not-retracted.sh --forbid-local-replace "${TAG}"
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0

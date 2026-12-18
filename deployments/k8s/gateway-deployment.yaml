@@ -72,6 +72,13 @@ spec:
             # multi-replica durable batch workers (GATEWAY_BATCH_DURABLE_WORKERS=true).
             - name: GATEWAY_BATCH_DURABLE_WORKERS
               value: "false"
+            # Go runtime memory governance baseline: keep GOGC=100 and rely on
+            # automatic Linux cgroup v2/v1 GOMEMLIMIT tuning (85% of limits.memory,
+            # ~435MiB at 512Mi). Uncomment to set explicit overrides:
+            # - name: GOMEMLIMIT
+            #   value: "435MiB"
+            # - name: GOGC
+            #   value: "100"
           envFrom:
             - secretRef:
                 name: gateway-secrets

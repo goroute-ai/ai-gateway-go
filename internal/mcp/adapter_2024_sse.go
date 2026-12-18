@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/goroute-ai/ai-gateway-go/internal/auth/upstream"
+	"github.com/goroute-ai/ai-gateway-go/internal/bufpool"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/security/network"
 )
@@ -210,8 +211,9 @@ func (t *HTTPSSEServer2024Transport) getOrCreateSession(
 		}()
 
 		scanner := bufio.NewScanner(sseResp.Body)
-		buf := make([]byte, 64*1024)
-		scanner.Buffer(buf, 2*1024*1024)
+		bufPtr := bufpool.GetScannerBuf()
+		defer bufpool.PutScannerBuf(bufPtr)
+		scanner.Buffer((*bufPtr)[:0], 2*1024*1024)
 		var currentEvent string
 		var dataBuffer strings.Builder
 

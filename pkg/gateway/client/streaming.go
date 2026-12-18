@@ -13,7 +13,32 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 )
+
+const (
+	clientScannerInitCap   = 64 * 1024
+	clientScannerMaxPooled = 256 * 1024
+)
+
+var clientScannerBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, clientScannerInitCap)
+		return &b
+	},
+}
+
+func getClientScannerBuf() *[]byte {
+	return clientScannerBufPool.Get().(*[]byte)
+}
+
+func putClientScannerBuf(p *[]byte) {
+	if p == nil || cap(*p) > clientScannerMaxPooled {
+		return
+	}
+	*p = (*p)[:cap(*p)]
+	clientScannerBufPool.Put(p)
+}
 
 type streamChunkFrame struct {
 	Model   string `json:"model"`
@@ -75,7 +100,9 @@ func readChatSSEStream(body io.Reader, hdr http.Header, onDelta func(delta strin
 	var usage UsageInfo
 
 	scanner := bufio.NewScanner(body)
-	scanner.Buffer(make([]byte, 64*1024), 2*1024*1024)
+	bufPtr := getClientScannerBuf()
+	defer putClientScannerBuf(bufPtr)
+	scanner.Buffer((*bufPtr)[:0], 2*1024*1024)
 	for scanner.Scan() {
 		payload, ok, done := nextSSEDataPayload(scanner.Text())
 		if done {
@@ -218,7 +245,9 @@ func readResponsesSSEBody(body io.Reader, onDelta func(delta string) error) (jso
 	var rawFinal json.RawMessage
 
 	scanner := bufio.NewScanner(body)
-	scanner.Buffer(make([]byte, 64*1024), 2*1024*1024)
+	bufPtr := getClientScannerBuf()
+	defer putClientScannerBuf(bufPtr)
+	scanner.Buffer((*bufPtr)[:0], 2*1024*1024)
 	for scanner.Scan() {
 		payload, ok, done := nextSSEDataPayload(scanner.Text())
 		if done {

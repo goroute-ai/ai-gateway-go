@@ -12,10 +12,15 @@ if [ -n "$UNFORMATTED" ]; then
   exit 1
 fi
 
-echo "==> [2/10] Running go vet and go mod tidy -diff..."
-go vet ./...
-if [ -n "$(go mod tidy -diff)" ]; then
-  echo "❌ go.mod/go.sum out of sync; run 'go mod tidy'."
+echo "==> [2/10] Running go vet and go mod tidy -diff (GOWORK=off)..."
+GOWORK=off go vet ./...
+(cd pkg/gateway/client && GOWORK=off go vet ./...)
+if [ -n "$(GOWORK=off go mod tidy -diff)" ]; then
+  echo "❌ go.mod/go.sum out of sync; run 'GOWORK=off go mod tidy'."
+  exit 1
+fi
+if [ -n "$(cd pkg/gateway/client && GOWORK=off go mod tidy -diff)" ]; then
+  echo "❌ pkg/gateway/client/go.mod/go.sum out of sync; run '(cd pkg/gateway/client && GOWORK=off go mod tidy)'."
   exit 1
 fi
 
@@ -53,11 +58,12 @@ if [ -d web/node_modules ] && command -v npm >/dev/null 2>&1; then
 fi
 
 echo "==> [7/10] Compiling gateway and goroute CLI binaries (CGO_ENABLED=0)..."
-CGO_ENABLED=0 go build -trimpath -o /dev/null ./cmd/gateway
-CGO_ENABLED=0 go build -trimpath -o /dev/null ./cmd/goroute
+CGO_ENABLED=0 GOWORK=off go build -trimpath -o /dev/null ./cmd/gateway
+CGO_ENABLED=0 GOWORK=off go build -trimpath -o /dev/null ./cmd/goroute
 
 echo "==> [8/10] Running unit & guardrail test suites with -race..."
-go test -race -count=1 ./internal/... ./pkg/... ./cmd/... ./tests/guardrails/...
+GOWORK=off go test -race -count=1 ./internal/... ./pkg/... ./cmd/... ./tests/guardrails/...
+(cd pkg/gateway/client && GOWORK=off go test -race -count=1 ./...)
 
 echo "==> [9/10] Running release workflow, Compose & Helm security gate tests..."
 make release-gate-test

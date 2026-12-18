@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/goroute-ai/ai-gateway-go/internal/bufpool"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 )
 
@@ -28,8 +29,9 @@ type Event struct {
 func ReadEvents(r io.Reader, fn func(ev Event) error) error {
 	scanner := bufio.NewScanner(r)
 	// Allow up to 2MB per SSE line for large tool call JSON or base64 chunks
-	buf := make([]byte, 0, 64*1024)
-	scanner.Buffer(buf, 2*1024*1024)
+	bufPtr := bufpool.GetScannerBuf()
+	defer bufpool.PutScannerBuf(bufPtr)
+	scanner.Buffer((*bufPtr)[:0], 2*1024*1024)
 
 	var curEvent string
 	var dataLines []string
@@ -118,11 +120,14 @@ func (sw *Writer) Started() bool {
 // WriteChunk serializes and flushes a CanonicalStreamChunk as `data: <json>\n\n`.
 func (sw *Writer) WriteChunk(chunk *domain.CanonicalStreamChunk) error {
 	sw.WriteHeaders()
-	b, err := json.Marshal(chunk)
-	if err != nil {
+	buf := bufpool.GetBuffer()
+	defer bufpool.PutBuffer(buf)
+	buf.WriteString("data: ")
+	if err := json.NewEncoder(buf).Encode(chunk); err != nil {
 		return err
 	}
-	if _, err := fmt.Fprintf(sw.w, "data: %s\n\n", b); err != nil {
+	buf.WriteByte('\n')
+	if _, err := sw.w.Write(buf.Bytes()); err != nil {
 		return err
 	}
 	sw.flusher.Flush()
@@ -153,7 +158,7 @@ func (sw *Writer) WriteError(err error) error {
 // WriteDone writes the final `data: [DONE]\n\n` sentinel expected by OpenAI SDKs.
 func (sw *Writer) WriteDone() error {
 	sw.WriteHeaders()
-	if _, err := fmt.Fprint(sw.w, "data: [DONE]\n\n"); err != nil {
+	if _, err := io.WriteString(sw.w, "data: [DONE]\n\n"); err != nil {
 		return err
 	}
 	sw.flusher.Flush()

@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/goroute-ai/ai-gateway-go/internal/auth"
+	"github.com/goroute-ai/ai-gateway-go/internal/bufpool"
 	"github.com/goroute-ai/ai-gateway-go/internal/domain"
 	"github.com/goroute-ai/ai-gateway-go/internal/logger"
 	"github.com/goroute-ai/ai-gateway-go/internal/ratelimit"
@@ -336,7 +337,9 @@ func (s *Service) EstimateBatchInput(ctx context.Context, idCtx *domain.Identity
 	defer func() { _ = diskFile.Close() }()
 
 	scanner := bufio.NewScanner(diskFile)
-	scanner.Buffer(make([]byte, 64*1024), MaxJSONLRecordBytes)
+	bufPtr := bufpool.GetScannerBuf()
+	defer bufpool.PutScannerBuf(bufPtr)
+	scanner.Buffer((*bufPtr)[:0], MaxJSONLRecordBytes)
 
 	var est InputEstimate
 	modelMaxOutCache := make(map[string]int)

@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/pprof"
 	"os"
 	"os/signal"
 	"strconv"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/goroute-ai/ai-gateway-go/internal/config"
 	"github.com/goroute-ai/ai-gateway-go/internal/logger"
+	"github.com/goroute-ai/ai-gateway-go/internal/runtimecfg"
 	"github.com/goroute-ai/ai-gateway-go/internal/security/network"
 	"github.com/goroute-ai/ai-gateway-go/internal/server"
 	"github.com/goroute-ai/ai-gateway-go/internal/storage"
@@ -86,6 +88,13 @@ func run() int {
 		Environment: cfg.Server.Environment,
 		AddSource:   cfg.Logging.AddSource,
 	})
+	memLimit := runtimecfg.ConfigureMemoryLimit(runtimecfg.DefaultMemLimitRatioPercent)
+	l.Info("Configured Go runtime soft memory limit",
+		slog.String("source", memLimit.Source),
+		slog.Int64("limit_bytes", memLimit.LimitBytes),
+		slog.Int64("cgroup_bytes", memLimit.CgroupBytes),
+		slog.Int("ratio_percent", memLimit.RatioPercent),
+	)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -187,7 +196,7 @@ func run() int {
 		MaxHeaderBytes: 1 << 20, // 1 MiB
 	}
 
-	errCh := make(chan error, 2)
+	errCh := make(chan error, 3)
 	go func() {
 		l.Info("GoRoute AI Gateway listening",
 			slog.String("addr", addr),
@@ -200,29 +209,14 @@ func run() int {
 		}
 	}()
 
-	var grpcSrv *grpc.Server
-	if cfg.A2A.Enabled && cfg.Server.GRPCPort > 0 {
-		grpcAddr := fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.GRPCPort)
-		builtGRPC, buildErr := gw.BuildGRPCServer()
-		if buildErr != nil {
-			logger.Error("Failed to configure A2A gRPC server", slog.String("addr", grpcAddr), slog.String("error", buildErr.Error()))
-			return 1
-		}
-		lis, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", grpcAddr)
-		if err != nil {
-			logger.Error("Failed to listen for A2A gRPC server", slog.String("addr", grpcAddr), slog.String("error", err.Error()))
-			return 1
-		}
-		grpcSrv = builtGRPC
-		go func() {
-			l.Info("A2A gRPC server listening",
-				slog.String("addr", grpcAddr),
-				slog.Bool("tls_enabled", cfg.Server.GRPCTLSCertFile != ""),
-			)
-			if err := grpcSrv.Serve(lis); err != nil {
-				errCh <- err
-			}
-		}()
+	grpcSrv, err := startOptionalGRPCServer(l, cfg, gw, errCh)
+	if err != nil {
+		return 1
+	}
+
+	pprofSrv, err := startOptionalPprofServer(ctx, l, errCh)
+	if err != nil {
+		return 1
 	}
 
 	sigCh := make(chan os.Signal, 2)
@@ -253,8 +247,93 @@ func run() int {
 		}
 	}
 
-	exitCode = runCoordinatedShutdown(gw, httpSrv, grpcSrv, cfg.Server.ShutdownTimeout, exitCode)
+	exitCode = runCoordinatedShutdown(gw, httpSrv, grpcSrv, pprofSrv, cfg.Server.ShutdownTimeout, exitCode)
 	return exitCode
+}
+
+func startOptionalGRPCServer(l *slog.Logger, cfg *config.Config, gw *server.GatewayServer, errCh chan<- error) (*grpc.Server, error) {
+	if !cfg.A2A.Enabled || cfg.Server.GRPCPort <= 0 {
+		return nil, nil
+	}
+	grpcAddr := fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.GRPCPort)
+	builtGRPC, buildErr := gw.BuildGRPCServer()
+	if buildErr != nil {
+		logger.Error("Failed to configure A2A gRPC server", slog.String("addr", grpcAddr), slog.String("error", buildErr.Error()))
+		return nil, buildErr
+	}
+	lis, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", grpcAddr)
+	if err != nil {
+		logger.Error("Failed to listen for A2A gRPC server", slog.String("addr", grpcAddr), slog.String("error", err.Error()))
+		return nil, err
+	}
+	go func() {
+		l.Info("A2A gRPC server listening",
+			slog.String("addr", grpcAddr),
+			slog.Bool("tls_enabled", cfg.Server.GRPCTLSCertFile != ""),
+		)
+		if err := builtGRPC.Serve(lis); err != nil {
+			errCh <- err
+		}
+	}()
+	return builtGRPC, nil
+}
+
+func startOptionalPprofServer(ctx context.Context, l *slog.Logger, errCh chan<- error) (*http.Server, error) {
+	pprofAddr := strings.TrimSpace(os.Getenv("GATEWAY_PPROF_ADDR"))
+	if pprofAddr == "" {
+		return nil, nil
+	}
+	srv, pprofErr := newPprofServer(pprofAddr)
+	if pprofErr != nil {
+		logger.Error("Invalid GATEWAY_PPROF_ADDR configuration",
+			slog.String("addr", pprofAddr),
+			slog.String("error", pprofErr.Error()),
+		)
+		return nil, pprofErr
+	}
+	pprofLis, listenErr := (&net.ListenConfig{}).Listen(ctx, "tcp", srv.Addr)
+	if listenErr != nil {
+		logger.Error("Failed to listen for loopback pprof server",
+			slog.String("addr", srv.Addr),
+			slog.String("error", listenErr.Error()),
+		)
+		return nil, listenErr
+	}
+	go func() {
+		l.Info("Loopback pprof server listening", slog.String("addr", pprofLis.Addr().String()))
+		if serveErr := srv.Serve(pprofLis); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+			errCh <- fmt.Errorf("pprof server: %w", serveErr)
+		}
+	}()
+	return srv, nil
+}
+
+// newPprofServer constructs a dedicated-mux pprof HTTP server strictly bound to
+// a literal loopback IP address without referencing http.DefaultServeMux.
+func newPprofServer(addr string) (*http.Server, error) {
+	host, port, err := net.SplitHostPort(strings.TrimSpace(addr))
+	if err != nil {
+		return nil, fmt.Errorf("invalid pprof address %q: %w", addr, err)
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || !ip.IsLoopback() {
+		return nil, fmt.Errorf("pprof address %q must bind a literal loopback IP (e.g., 127.0.0.1:6060 or [::1]:6060)", addr)
+	}
+	portNum, portErr := strconv.Atoi(port)
+	if portErr != nil || portNum < 0 || portNum > 65535 {
+		return nil, fmt.Errorf("invalid pprof port %q", port)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/debug/pprof/", pprof.Index)
+	mux.HandleFunc("/debug/pprof/cmdline", pprof.Cmdline)
+	mux.HandleFunc("/debug/pprof/profile", pprof.Profile)
+	mux.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
+	mux.HandleFunc("/debug/pprof/trace", pprof.Trace)
+	return &http.Server{
+		Addr:              net.JoinHostPort(ip.String(), port),
+		Handler:           mux,
+		ReadHeaderTimeout: 10 * time.Second,
+	}, nil
 }
 
 func waitForGatewayTermination(sigCh <-chan os.Signal, errCh <-chan error) (os.Signal, error) {
@@ -269,7 +348,7 @@ func waitForGatewayTermination(sigCh <-chan os.Signal, errCh <-chan error) (os.S
 // runCoordinatedShutdown partitions the shutdown budget across listener drain and
 // worker/storage drain, aggregates errors, and returns a non-zero exit code when
 // any phase fails.
-func runCoordinatedShutdown(gw *server.GatewayServer, httpSrv *http.Server, grpcSrv *grpc.Server, total time.Duration, exitCode int) int {
+func runCoordinatedShutdown(gw *server.GatewayServer, httpSrv *http.Server, grpcSrv *grpc.Server, pprofSrv *http.Server, total time.Duration, exitCode int) int {
 	if total <= 0 {
 		total = 30 * time.Second
 	}
@@ -301,6 +380,11 @@ func runCoordinatedShutdown(gw *server.GatewayServer, httpSrv *http.Server, grpc
 	}
 	if err := httpSrv.Shutdown(listenerCtx); err != nil {
 		shutdownErrs = append(shutdownErrs, fmt.Errorf("HTTP shutdown: %w", err))
+	}
+	if pprofSrv != nil {
+		if err := pprofSrv.Shutdown(listenerCtx); err != nil {
+			shutdownErrs = append(shutdownErrs, fmt.Errorf("pprof shutdown: %w", err))
+		}
 	}
 
 	workerCtx, workerCancel := context.WithTimeout(context.Background(), workerBudget)

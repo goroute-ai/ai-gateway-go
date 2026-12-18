@@ -7,7 +7,7 @@
     "nodes": 42,
     "rules": 6,
     "skills": 8,
-    "go_packages": 55,
+    "go_packages": 57,
     "adrs": 5,
     "orphan_nodes": 0,
     "uncovered_packages": 0,
@@ -578,9 +578,9 @@
       "kind": "guide",
       "hub": "operations",
       "summary": "Memory vs PostgreSQL modes, YAML vs env precedence, os.environ/ secret substitution, -validate-config preflight, and fail-closed staging/production startup gates.",
-      "bytes": 4461,
-      "lines": 73,
-      "tokens_est": 1116,
+      "bytes": 5272,
+      "lines": 80,
+      "tokens_est": 1318,
       "code_paths": [
         "configs/config.example.yaml",
         "internal/config/config.go",
@@ -1051,13 +1051,13 @@
     {
       "id": "platform-codebase-map",
       "path": "docs/nodes/platform/codebase-map.md",
-      "title": "Codebase Map (55 Go Packages, Web UI & Tests)",
+      "title": "Codebase Map (57 Go Packages, Web UI & Tests)",
       "kind": "reference",
       "hub": "platform",
-      "summary": "Authoritative directory and package ownership map covering all 55 Go packages, OpenAPI/protocol contracts, SQL migrations, Operator Web UI, and test suites.",
-      "bytes": 6022,
-      "lines": 96,
-      "tokens_est": 1506,
+      "summary": "Authoritative directory and package ownership map covering all 57 Go packages, OpenAPI/protocol contracts, SQL migrations, Operator Web UI, and test suites.",
+      "bytes": 6093,
+      "lines": 98,
+      "tokens_est": 1524,
       "code_paths": [
         "cmd/catalog-sync",
         "cmd/gateway",
@@ -1066,6 +1066,7 @@
         "cmd/specgen",
         "internal/admission",
         "internal/bootstrap",
+        "internal/bufpool",
         "internal/config",
         "internal/controlplane",
         "internal/domain",
@@ -1075,6 +1076,7 @@
         "internal/openapi",
         "internal/openapi/providers",
         "internal/requestctx",
+        "internal/runtimecfg",
         "internal/server",
         "internal/validation"
       ],
@@ -1322,13 +1324,14 @@
       "title": "Remote Go SDK Client (pkg/gateway/client)",
       "kind": "guide",
       "hub": "protocols-and-sdk",
-      "summary": "Zero-internal-dependency remote HTTP/SSE/WebSocket Go client with bounded response reading, least-privilege key scoping (WithKey), Responses, Tokenize, MCP, Files, and Realtime APIs.",
-      "bytes": 3277,
-      "lines": 65,
-      "tokens_est": 820,
+      "summary": "Standalone nested Go module (pkg/gateway/client/go.mod) with zero internal imports and one external dep (coder/websocket), offering scoped HTTP/SSE/WebSocket APIs.",
+      "bytes": 3425,
+      "lines": 66,
+      "tokens_est": 857,
       "code_paths": [
         "pkg/gateway/client/client.go",
         "pkg/gateway/client/doc.go",
+        "pkg/gateway/client/go.mod",
         "pkg/gateway/client/options.go",
         "pkg/gateway/client/realtime.go",
         "pkg/gateway/client/streaming.go",
@@ -2465,6 +2468,7 @@
       "imports": [
         "internal/config",
         "internal/logger",
+        "internal/runtimecfg",
         "internal/security/network",
         "internal/server",
         "internal/storage",
@@ -2541,7 +2545,7 @@
     {
       "pkg": "internal/adapter",
       "layer": 1,
-      "files": 7,
+      "files": 8,
       "imports": [
         "internal/domain",
         "internal/security/network"
@@ -2663,6 +2667,7 @@
       "layer": 1,
       "files": 2,
       "imports": [
+        "internal/bufpool",
         "internal/domain"
       ],
       "doc_nodes": [
@@ -2789,6 +2794,7 @@
       "files": 5,
       "imports": [
         "internal/auth",
+        "internal/bufpool",
         "internal/domain",
         "internal/finops",
         "internal/guardrails",
@@ -2817,6 +2823,15 @@
       "doc_nodes": [
         "platform-codebase-map",
         "platform-system-topology"
+      ]
+    },
+    {
+      "pkg": "internal/bufpool",
+      "layer": 1,
+      "files": 2,
+      "imports": [],
+      "doc_nodes": [
+        "platform-codebase-map"
       ]
     },
     {
@@ -2992,6 +3007,7 @@
       "imports": [
         "internal/auth",
         "internal/auth/upstream",
+        "internal/bufpool",
         "internal/config",
         "internal/domain",
         "internal/guardrails",
@@ -3157,6 +3173,15 @@
       ]
     },
     {
+      "pkg": "internal/runtimecfg",
+      "layer": 1,
+      "files": 2,
+      "imports": [],
+      "doc_nodes": [
+        "platform-codebase-map"
+      ]
+    },
+    {
       "pkg": "internal/scim",
       "layer": 2,
       "files": 6,
@@ -3263,7 +3288,7 @@
     {
       "pkg": "internal/ui",
       "layer": 1,
-      "files": 2,
+      "files": 4,
       "imports": [],
       "doc_nodes": [
         "protocols-operator-web-ui"
@@ -3289,6 +3314,7 @@
         "internal/a2a",
         "internal/a2a/pb",
         "internal/auth",
+        "internal/bufpool",
         "internal/config",
         "internal/domain",
         "internal/guardrails",

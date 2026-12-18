@@ -2,14 +2,17 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"go/format"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 	"unicode"
 
 	"gopkg.in/yaml.v3"
@@ -83,14 +86,28 @@ func main() {
 		if err := os.MkdirAll(dstEmbedDir, 0o755); err != nil {
 			fatal("mkdir %s: %v", dstEmbedDir, err)
 		}
-		if err := os.Remove(filepath.Join(dstEmbedDir, "schema.json")); err != nil && !os.IsNotExist(err) {
-			fatal("remove legacy schema.json %s: %v", ver, err)
-		}
-		if err := os.WriteFile(filepath.Join(dstEmbedDir, "schema.yaml"), raw, 0o644); err != nil {
-			fatal("copy embedded schema %s: %v", ver, err)
+		for _, legacy := range []string{"schema.json", "schema.yaml"} {
+			if err := os.Remove(filepath.Join(dstEmbedDir, legacy)); err != nil && !os.IsNotExist(err) {
+				fatal("remove legacy %s %s: %v", legacy, ver, err)
+			}
 		}
 
-		caps, err := processVersion(ver, raw, outBase)
+		normalized, err := normalizeSchemaYAML(raw)
+		if err != nil {
+			fatal("normalize schema %s: %v", ver, err)
+		}
+		outGZPath := filepath.Join(dstEmbedDir, "schema.json.gz")
+		if !existingGzipMatchesJSON(outGZPath, normalized) {
+			gzBytes, err := gzipDeterministic(normalized)
+			if err != nil {
+				fatal("gzip embedded schema %s: %v", ver, err)
+			}
+			if err := os.WriteFile(outGZPath, gzBytes, 0o600); err != nil {
+				fatal("write embedded schema %s: %v", ver, err)
+			}
+		}
+
+		caps, err := processVersion(ver, normalized, outBase)
 		if err != nil {
 			fatal("generate version %s: %v", ver, err)
 		}
@@ -129,15 +146,55 @@ func discoverVersions(dir string) ([]string, error) {
 	return versions, nil
 }
 
-func processVersion(ver string, raw []byte, outBase string) (releaseCapabilities, error) {
+func normalizeSchemaYAML(raw []byte) ([]byte, error) {
 	var yamlTree any
 	if err := yaml.Unmarshal(raw, &yamlTree); err != nil {
-		return releaseCapabilities{}, fmt.Errorf("unmarshal schema.yaml: %w", err)
+		return nil, fmt.Errorf("unmarshal schema.yaml: %w", err)
 	}
 	normalized, err := json.Marshal(yamlTree)
 	if err != nil {
-		return releaseCapabilities{}, fmt.Errorf("normalize schema.yaml: %w", err)
+		return nil, fmt.Errorf("normalize schema.yaml: %w", err)
 	}
+	return normalized, nil
+}
+
+func existingGzipMatchesJSON(gzPath string, wantJSON []byte) bool {
+	existing, err := os.ReadFile(gzPath) //nolint:gosec // path is constructed from validated repo embed dir + schema version
+	if err != nil {
+		return false
+	}
+	gr, err := gzip.NewReader(bytes.NewReader(existing))
+	if err != nil {
+		return false
+	}
+	defer func() { _ = gr.Close() }()
+	got, err := io.ReadAll(gr)
+	if err != nil {
+		return false
+	}
+	return bytes.Equal(got, wantJSON)
+}
+
+func gzipDeterministic(data []byte) ([]byte, error) {
+	var buf bytes.Buffer
+	gw, err := gzip.NewWriterLevel(&buf, gzip.BestCompression)
+	if err != nil {
+		return nil, err
+	}
+	gw.ModTime = time.Time{}
+	gw.OS = 255
+	gw.Name = ""
+	if _, err := gw.Write(data); err != nil {
+		_ = gw.Close()
+		return nil, err
+	}
+	if err := gw.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func processVersion(ver string, normalized []byte, outBase string) (releaseCapabilities, error) {
 	var doc schemaDoc
 	if err := json.Unmarshal(normalized, &doc); err != nil {
 		return releaseCapabilities{}, fmt.Errorf("decode normalized schema: %w", err)
