@@ -288,28 +288,16 @@ func groqDisabledReasoningEffort(model string) string {
 }
 
 func marshalGroqPayload(base any, extra map[string]any) ([]byte, error) {
-	raw, err := json.Marshal(base)
+	raw, err := adapter.MarshalJSONWithExtra(
+		base,
+		extra,
+		"model", "messages", "stream", "stream_options",
+		"logprobs", "top_logprobs", "logit_bias", "service_tier",
+	)
 	if err != nil {
 		return nil, fmt.Errorf("marshal groq request: %w", err)
 	}
-	if len(extra) == 0 {
-		return raw, nil
-	}
-	var payload map[string]any
-	if err := json.Unmarshal(raw, &payload); err != nil {
-		return nil, fmt.Errorf("decode groq payload map: %w", err)
-	}
-	for k, v := range extra {
-		switch k {
-		case "model", "messages", "stream", "stream_options",
-			"logprobs", "top_logprobs", "logit_bias", "service_tier":
-			continue
-		}
-		if _, exists := payload[k]; !exists {
-			payload[k] = v
-		}
-	}
-	return json.Marshal(payload)
+	return raw, nil
 }
 
 func derefStr(p *string) string {
