@@ -497,7 +497,6 @@ func (s *GatewayServer) tryServeCachedChatCompletion(
 	_ = json.NewEncoder(w).Encode(cachedResp)
 	logger.InfoContext(r.Context(), "Inference request served from cache",
 		slog.String("component", "inference"),
-		slog.String("request_id", reqID),
 		slog.String("provider", string(cachedResp.Provider)),
 		slog.String("model", cachedResp.Model),
 		slog.Bool("cache_hit", true),
@@ -838,7 +837,6 @@ func (s *GatewayServer) finalizeChatStreamSuccess(
 	_ = sseWriter.WriteDone()
 	logger.InfoContext(r.Context(), "Streaming inference completed",
 		slog.String("component", "inference"),
-		slog.String("request_id", reqID),
 		slog.String("provider", string(provider)),
 		slog.String("requested_model", chatReq.Model),
 		slog.String("resolved_model", resolvedModel),
@@ -1065,7 +1063,6 @@ func (s *GatewayServer) handleChatCompletionsSync(
 	_ = json.NewEncoder(w).Encode(resp)
 	logger.InfoContext(r.Context(), "Inference completed",
 		slog.String("component", "inference"),
-		slog.String("request_id", reqID),
 		slog.String("provider", string(resp.Provider)),
 		slog.String("requested_model", chatReq.Model),
 		slog.String("resolved_model", resp.Model),
@@ -1384,7 +1381,6 @@ func (s *GatewayServer) handleEmbeddings(w http.ResponseWriter, r *http.Request)
 	_ = json.NewEncoder(w).Encode(resp)
 	logger.InfoContext(r.Context(), "Embeddings request completed",
 		slog.String("component", "inference"),
-		slog.String("request_id", reqID),
 		slog.String("provider", string(resp.Provider)),
 		slog.String("model", resp.Model),
 		slog.Int("prompt_tokens", resp.Usage.PromptTokens),

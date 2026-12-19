@@ -20,6 +20,7 @@ type StreamPublisher struct {
 	redis    *storage.RedisFabric
 	interval time.Duration
 	stopCh   chan struct{}
+	stopOnce sync.Once
 	wg       sync.WaitGroup
 }
 
@@ -36,15 +37,24 @@ func NewStreamPublisher(repo StreamPublisherStore, redis *storage.RedisFabric, i
 	}
 }
 
-// Start launches the background publishing loop.
+// Start launches the background publishing loop when Redis is configured.
 func (p *StreamPublisher) Start(ctx context.Context) {
+	if p == nil || p.redis == nil || p.redis.Client() == nil {
+		logger.DebugContext(ctx, "A2A stream publisher skipped: Redis is not configured")
+		return
+	}
 	p.wg.Add(1)
 	go p.run(ctx)
 }
 
 // Stop cleanly drains and halts the background publishing loop.
 func (p *StreamPublisher) Stop() {
-	close(p.stopCh)
+	if p == nil {
+		return
+	}
+	p.stopOnce.Do(func() {
+		close(p.stopCh)
+	})
 	p.wg.Wait()
 }
 

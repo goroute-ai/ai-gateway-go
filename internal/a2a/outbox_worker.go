@@ -25,6 +25,7 @@ type OutboxWorker struct {
 	maxRetries int
 	interval   time.Duration
 	stopCh     chan struct{}
+	stopOnce   sync.Once
 	wg         sync.WaitGroup
 }
 
@@ -63,13 +64,21 @@ func NewOutboxWorker(
 
 // Start launches the outbox drain background daemon.
 func (w *OutboxWorker) Start(ctx context.Context) {
+	if w == nil {
+		return
+	}
 	w.wg.Add(1)
 	go w.run(ctx)
 }
 
 // Stop cleanly halts the background daemon.
 func (w *OutboxWorker) Stop() {
-	close(w.stopCh)
+	if w == nil {
+		return
+	}
+	w.stopOnce.Do(func() {
+		close(w.stopCh)
+	})
 	w.wg.Wait()
 }
 
