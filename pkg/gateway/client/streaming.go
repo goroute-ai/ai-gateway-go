@@ -40,12 +40,28 @@ func putClientScannerBuf(p *[]byte) {
 	clientScannerBufPool.Put(p)
 }
 
+type streamToolCallDelta struct {
+	Index        *int           `json:"index,omitempty"`
+	ID           string         `json:"id,omitempty"`
+	Type         string         `json:"type,omitempty"`
+	Function     FunctionCall   `json:"function"`
+	ExtraContent map[string]any `json:"extra_content,omitempty"`
+}
+
 type streamChunkFrame struct {
+	ID      string `json:"id,omitempty"`
+	Object  string `json:"object,omitempty"`
+	Created int64  `json:"created,omitempty"`
 	Model   string `json:"model"`
 	Choices []struct {
+		Index int `json:"index"`
 		Delta struct {
-			Content string `json:"content,omitempty"`
+			Role             string                `json:"role,omitempty"`
+			Content          string                `json:"content,omitempty"`
+			ReasoningContent string                `json:"reasoning_content,omitempty"`
+			ToolCalls        []streamToolCallDelta `json:"tool_calls,omitempty"`
 		} `json:"delta"`
+		FinishReason *string `json:"finish_reason,omitempty"`
 	} `json:"choices"`
 	Usage *UsageInfo      `json:"usage,omitempty"`
 	Error json.RawMessage `json:"error"`
@@ -54,23 +70,31 @@ type streamChunkFrame struct {
 // StreamChat executes a streaming SSE chat completion (`stream: true`), invoking onDelta
 // for each text token as it arrives and returning the aggregated ChatResult.
 func (c *Client) StreamChat(ctx context.Context, model, userPrompt string, onDelta func(delta string) error, opts ...RequestOption) (*ChatResult, error) {
-	pubReq := ChatRequest{
-		Model:  model,
-		Stream: true,
+	return c.StreamChatWithMessages(ctx, ChatRequest{
+		Model: model,
 		Messages: []Message{
 			{Role: "user", Content: userPrompt},
 		},
-	}
+	}, onDelta, opts...)
+}
+
+// StreamChatWithMessages executes a multi-turn, tool-enabled streaming SSE chat completion
+// (`stream: true`), invoking onDelta for each text token as it arrives and returning the
+// aggregated ChatResult including reasoning content, merged tool calls, finish reason,
+// usage, and any settled X-Gateway-Cost-Micros HTTP trailer.
+func (c *Client) StreamChatWithMessages(ctx context.Context, req ChatRequest, onDelta func(delta string) error, opts ...RequestOption) (*ChatResult, error) {
+	req.ExtraParams = maps.Clone(req.ExtraParams)
+	req.Metadata = maps.Clone(req.Metadata)
+	req.Messages = slices.Clone(req.Messages)
+	req.Tools = slices.Clone(req.Tools)
+	req.Stream = true
 	for _, opt := range opts {
 		if opt != nil {
-			opt(&pubReq)
+			opt(&req)
 		}
 	}
-	pubReq.ExtraParams = maps.Clone(pubReq.ExtraParams)
-	pubReq.Metadata = maps.Clone(pubReq.Metadata)
-	pubReq.Messages = slices.Clone(pubReq.Messages)
 
-	bodyBytes, err := json.Marshal(buildChatWireRequest(pubReq, true))
+	bodyBytes, err := json.Marshal(buildChatWireRequest(req, true))
 	if err != nil {
 		return nil, err
 	}
@@ -91,13 +115,154 @@ func (c *Client) StreamChat(ctx context.Context, model, userPrompt string, onDel
 		b := ReadErrorBody(resp.Body)
 		return nil, fmt.Errorf("gateway stream error (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(b)))
 	}
-	return readChatSSEStream(resp.Body, resp.Header, onDelta)
+	res, err := readChatSSEStream(resp.Body, resp.Header, onDelta)
+	if err == nil && res != nil && res.CostMicros == 0 && resp.Trailer != nil {
+		if _, announced := resp.Trailer["X-Gateway-Cost-Micros"]; announced {
+			// Drain to EOF so Go's HTTP transport populates resp.Trailer after [DONE].
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		}
+		if v := strings.TrimSpace(resp.Trailer.Get("X-Gateway-Cost-Micros")); v != "" {
+			res.CostMicros = parseHeaderInt64(v)
+		}
+	}
+	return res, err
+}
+
+type chatStreamAccumulator struct {
+	fullText     strings.Builder
+	reasoning    strings.Builder
+	toolCalls    []ToolCall
+	id           string
+	object       string
+	created      int64
+	lastModel    string
+	finishReason string
+	usage        UsageInfo
+}
+
+func (a *chatStreamAccumulator) buildResult(hdr http.Header) *ChatResult {
+	content := a.fullText.String()
+	reasoning := a.reasoning.String()
+	res := &ChatResult{
+		Content:          content,
+		ReasoningContent: reasoning,
+		ToolCalls:        a.toolCalls,
+		FinishReason:     a.finishReason,
+		Model:            a.lastModel,
+		Usage:            a.usage,
+		Raw: ChatResponse{
+			ID:      a.id,
+			Object:  a.object,
+			Created: a.created,
+			Model:   a.lastModel,
+			Usage:   a.usage,
+			Choices: []ChatChoice{
+				{
+					Index: 0,
+					Message: Message{
+						Role:             "assistant",
+						Content:          content,
+						ReasoningContent: reasoning,
+						ToolCalls:        a.toolCalls,
+					},
+					FinishReason: a.finishReason,
+				},
+			},
+		},
+	}
+	PopulateChatResultFromHeaders(res, hdr)
+	if res.Raw.Provider == "" && res.Provider != "" {
+		res.Raw.Provider = res.Provider
+	}
+	return res
+}
+
+func (a *chatStreamAccumulator) mergeToolCallDelta(delta streamToolCallDelta) {
+	slot := a.resolveToolCallSlot(delta)
+	tc := &a.toolCalls[slot]
+	if delta.ID != "" {
+		tc.ID = delta.ID
+	}
+	if delta.Type != "" {
+		tc.Type = delta.Type
+	}
+	if delta.Function.Name != "" && tc.Function.Name == "" {
+		tc.Function.Name = delta.Function.Name
+	}
+	if delta.Function.Arguments != "" {
+		tc.Function.Arguments += delta.Function.Arguments
+	}
+	if len(delta.ExtraContent) > 0 {
+		tc.ExtraContent = mergeJSONMaps(tc.ExtraContent, delta.ExtraContent)
+	}
+}
+
+func (a *chatStreamAccumulator) resolveToolCallSlot(delta streamToolCallDelta) int {
+	if delta.Index != nil && *delta.Index >= 0 {
+		idx := *delta.Index
+		if idx < len(a.toolCalls) {
+			return idx
+		}
+		// Guard against pathological sparse indices from an untrusted upstream.
+		if idx <= len(a.toolCalls)+64 {
+			for len(a.toolCalls) <= idx {
+				a.toolCalls = append(a.toolCalls, ToolCall{})
+			}
+			return idx
+		}
+	}
+	if delta.ID != "" {
+		for i := range a.toolCalls {
+			if a.toolCalls[i].ID == delta.ID {
+				return i
+			}
+		}
+	}
+	a.toolCalls = append(a.toolCalls, ToolCall{})
+	return len(a.toolCalls) - 1
+}
+
+func mergeJSONMaps(dst, src map[string]any) map[string]any {
+	if dst == nil {
+		dst = make(map[string]any, len(src))
+	}
+	for k, v := range src {
+		if srcSub, ok := v.(map[string]any); ok {
+			var dstSub map[string]any
+			if existing, exists := dst[k].(map[string]any); exists {
+				dstSub = existing
+			}
+			dst[k] = mergeJSONMaps(dstSub, srcSub)
+			continue
+		}
+		dst[k] = cloneJSONValue(v)
+	}
+	return dst
+}
+
+func cloneJSONValue(v any) any {
+	switch typed := v.(type) {
+	case map[string]any:
+		if typed == nil {
+			return map[string]any(nil)
+		}
+		return mergeJSONMaps(nil, typed)
+	case []any:
+		if typed == nil {
+			return []any(nil)
+		}
+		cp := make([]any, len(typed))
+		for i, elem := range typed {
+			cp[i] = cloneJSONValue(elem)
+		}
+		return cp
+	default:
+		return v
+	}
 }
 
 func readChatSSEStream(body io.Reader, hdr http.Header, onDelta func(delta string) error) (*ChatResult, error) {
-	var fullText strings.Builder
-	var lastModel string
-	var usage UsageInfo
+	var acc chatStreamAccumulator
 
 	scanner := bufio.NewScanner(body)
 	bufPtr := getClientScannerBuf()
@@ -116,40 +281,50 @@ func readChatSSEStream(body io.Reader, hdr http.Header, onDelta func(delta strin
 			continue
 		}
 		if errCode, errMsg, hasErr := ParseStreamSSEErrorFrame(frame.Error); hasErr {
-			partial := &ChatResult{
-				Content: fullText.String(),
-				Model:   lastModel,
-				Usage:   usage,
-			}
-			PopulateChatResultFromHeaders(partial, hdr)
-			return partial, fmt.Errorf("gateway stream error (%s): %s", errCode, errMsg)
+			return acc.buildResult(hdr), fmt.Errorf("gateway stream error (%s): %s", errCode, errMsg)
 		}
-		if frame.Model != "" {
-			lastModel = frame.Model
-		}
-		if frame.Usage != nil {
-			usage = *frame.Usage
-		}
-		if err := applyStreamChunkDeltas(&frame, &fullText, onDelta); err != nil {
+		acc.recordFrameMeta(&frame)
+		if err := applyStreamChunkDeltas(&frame, &acc, onDelta); err != nil {
 			return nil, err
 		}
 	}
 
-	res := &ChatResult{
-		Content: fullText.String(),
-		Model:   lastModel,
-		Usage:   usage,
-	}
-	PopulateChatResultFromHeaders(res, hdr)
-	return res, scanner.Err()
+	return acc.buildResult(hdr), scanner.Err()
 }
 
-func applyStreamChunkDeltas(frame *streamChunkFrame, fullText *strings.Builder, onDelta func(delta string) error) error {
+func (a *chatStreamAccumulator) recordFrameMeta(frame *streamChunkFrame) {
+	if frame.ID != "" {
+		a.id = frame.ID
+	}
+	if frame.Object != "" {
+		a.object = frame.Object
+	}
+	if frame.Created != 0 {
+		a.created = frame.Created
+	}
+	if frame.Model != "" {
+		a.lastModel = frame.Model
+	}
+	if frame.Usage != nil {
+		a.usage = *frame.Usage
+	}
+}
+
+func applyStreamChunkDeltas(frame *streamChunkFrame, acc *chatStreamAccumulator, onDelta func(delta string) error) error {
 	for _, ch := range frame.Choices {
+		if ch.Delta.ReasoningContent != "" {
+			acc.reasoning.WriteString(ch.Delta.ReasoningContent)
+		}
+		for _, tc := range ch.Delta.ToolCalls {
+			acc.mergeToolCallDelta(tc)
+		}
+		if ch.FinishReason != nil && *ch.FinishReason != "" && ch.Index == 0 {
+			acc.finishReason = *ch.FinishReason
+		}
 		if ch.Delta.Content == "" {
 			continue
 		}
-		fullText.WriteString(ch.Delta.Content)
+		acc.fullText.WriteString(ch.Delta.Content)
 		if onDelta != nil {
 			if err := onDelta(ch.Delta.Content); err != nil {
 				return err

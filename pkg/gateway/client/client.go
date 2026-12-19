@@ -351,6 +351,8 @@ func (c *Client) ChatWithMessages(ctx context.Context, req ChatRequest, opts ...
 	if len(pubRaw.Choices) > 0 {
 		res.Content = pubRaw.Choices[0].Message.Content
 		res.ReasoningContent = pubRaw.Choices[0].Message.ReasoningContent
+		res.ToolCalls = pubRaw.Choices[0].Message.ToolCalls
+		res.FinishReason = pubRaw.Choices[0].FinishReason
 	}
 	PopulateChatResultFromHeaders(res, resp.Header)
 	return res, nil

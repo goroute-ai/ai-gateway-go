@@ -790,3 +790,196 @@ func TestBuildGeminiGenerationConfig_NonThinkingModelsAndBudgetFloor(t *testing.
 	})
 	assertGeminiThinkingBudget(t, "gemini-2.5-pro thinking_budget=64", proSmallCfg, 128, true)
 }
+
+func TestGeminiAdapter_ThoughtSignatureRoundTripAndSentinel(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	var capturedPayloads []map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1beta/models/gemini-3.5-flash-lite:generateContent":
+			raw, _ := io.ReadAll(r.Body)
+			var body map[string]any
+			_ = json.Unmarshal(raw, &body)
+			capturedPayloads = append(capturedPayloads, body)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"responseId":"resp-ts-1",
+				"modelVersion":"gemini-3.5-flash-lite",
+				"candidates":[{
+					"index":0,
+					"content":{"role":"model","parts":[
+						{"functionCall":{"id":"fc_sig_1","name":"get_weather","args":{"city":"Tokyo"}},"thoughtSignature":"sig_sync_abc123"}
+					]},
+					"finishReason":"STOP"
+				}],
+				"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":5,"totalTokenCount":15}
+			}`))
+		case "/v1beta/models/gemini-3.5-flash-lite:streamGenerateContent":
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = fmt.Fprint(w, "data: {\"responseId\":\"resp-ts-s1\",\"modelVersion\":\"gemini-3.5-flash-lite\",\"candidates\":[{\"index\":0,\"content\":{\"role\":\"model\",\"parts\":[{\"functionCall\":{\"id\":\"fc_sig_2\",\"name\":\"get_time\",\"args\":{\"tz\":\"UTC\"}},\"thoughtSignature\":\"sig_stream_xyz789\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":8,\"candidatesTokenCount\":4,\"totalTokenCount\":12}}\n\n")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	adp := NewAdapter(srv.Client())
+	adp.SetSSRFPolicy(testLoopbackPolicy(t))
+	dep := &domain.Deployment{
+		GlobalModel: &domain.GlobalModel{Provider: domain.ProviderGemini, ModelName: "gemini-3.5-flash-lite"},
+		Credential: &domain.ProviderCredential{
+			Provider:        domain.ProviderGemini,
+			BaseURL:         srv.URL,
+			DecryptedAPIKey: "test-gemini-key",
+		},
+	}
+
+	// 1. Sync response extracts thoughtSignature into extra_content.google.thought_signature.
+	syncResp, err := adp.ChatCompletion(ctx, dep, &domain.CanonicalChatRequest{
+		Model:    "gemini-3.5-flash-lite",
+		Messages: []domain.CanonicalMessage{{Role: "user", Content: "weather in Tokyo?"}},
+	})
+	if err != nil {
+		t.Fatalf("ChatCompletion: %v", err)
+	}
+	if len(syncResp.Choices) != 1 || len(syncResp.Choices[0].Message.ToolCalls) != 1 {
+		t.Fatalf("expected 1 tool call, got %+v", syncResp.Choices)
+	}
+	gotSyncSig := extractThoughtSignature(syncResp.Choices[0].Message.ToolCalls[0].ExtraContent)
+	if gotSyncSig != "sig_sync_abc123" {
+		t.Fatalf("sync thought_signature = %q, want sig_sync_abc123 (extra=%+v)", gotSyncSig, syncResp.Choices[0].Message.ToolCalls[0].ExtraContent)
+	}
+
+	// 2. Streaming response extracts thoughtSignature into extra_content.google.thought_signature.
+	var streamedCalls []domain.CanonicalToolCall
+	_, err = adp.StreamChatCompletion(ctx, dep, &domain.CanonicalChatRequest{
+		Model:    "gemini-3.5-flash-lite",
+		Messages: []domain.CanonicalMessage{{Role: "user", Content: "time in UTC?"}},
+	}, func(chunk *domain.CanonicalStreamChunk) error {
+		for _, ch := range chunk.Choices {
+			streamedCalls = append(streamedCalls, ch.Delta.ToolCalls...)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("StreamChatCompletion: %v", err)
+	}
+	if len(streamedCalls) != 1 {
+		t.Fatalf("expected 1 streamed tool call, got %+v", streamedCalls)
+	}
+	gotStreamSig := extractThoughtSignature(streamedCalls[0].ExtraContent)
+	if gotStreamSig != "sig_stream_xyz789" {
+		t.Fatalf("stream thought_signature = %q, want sig_stream_xyz789 (extra=%+v)", gotStreamSig, streamedCalls[0].ExtraContent)
+	}
+
+	// 3. Request translation: verbatim replay (nested + top-level) and sentinel rules.
+	runThoughtSignatureRequestCases(t, ctx, adp)
+	if len(capturedPayloads) == 0 {
+		t.Fatal("expected at least one captured sync payload")
+	}
+}
+
+func runThoughtSignatureRequestCases(t *testing.T, ctx context.Context, adp *Adapter) {
+	t.Helper()
+	assertPartThoughtSig := func(t *testing.T, label string, part providers.GeminiPart, want string) {
+		t.Helper()
+		if want == "" {
+			if part.ThoughtSignature != nil {
+				t.Fatalf("%s: expected nil ThoughtSignature, got %q", label, *part.ThoughtSignature)
+			}
+			return
+		}
+		if part.ThoughtSignature == nil || *part.ThoughtSignature != want {
+			got := "<nil>"
+			if part.ThoughtSignature != nil {
+				got = *part.ThoughtSignature
+			}
+			t.Fatalf("%s: ThoughtSignature = %q, want %q", label, got, want)
+		}
+	}
+
+	reqCases := []struct {
+		name      string
+		model     string
+		toolCalls []domain.CanonicalToolCall
+		wantSigs  []string
+	}{
+		{
+			name:  "gemini3_nested_replay_only_first_needs_sig",
+			model: "gemini-3.5-flash-lite",
+			toolCalls: []domain.CanonicalToolCall{
+				{ID: "c1", Type: "function", Function: domain.CanonicalFunctionCall{Name: "f1", Arguments: "{}"}, ExtraContent: map[string]any{"google": map[string]any{"thought_signature": "sig_nested"}}},
+				{ID: "c2", Type: "function", Function: domain.CanonicalFunctionCall{Name: "f2", Arguments: "{}"}},
+			},
+			wantSigs: []string{"sig_nested", ""},
+		},
+		{
+			name:  "gemini3_top_level_replay",
+			model: "gemini-3.5-flash-lite",
+			toolCalls: []domain.CanonicalToolCall{
+				{ID: "c1", Type: "function", Function: domain.CanonicalFunctionCall{Name: "f1", Arguments: "{}"}, ExtraContent: map[string]any{"thought_signature": "sig_top"}},
+			},
+			wantSigs: []string{"sig_top"},
+		},
+		{
+			name:  "gemini3_sentinel_fallback_first_only",
+			model: "gemini-3.5-flash-lite",
+			toolCalls: []domain.CanonicalToolCall{
+				{ID: "c1", Type: "function", Function: domain.CanonicalFunctionCall{Name: "f1", Arguments: "{}"}},
+				{ID: "c2", Type: "function", Function: domain.CanonicalFunctionCall{Name: "f2", Arguments: "{}"}},
+			},
+			wantSigs: []string{geminiSkipThoughtSignatureSentinel, ""},
+		},
+		{
+			name:  "gemini4_sentinel_fallback",
+			model: "gemini-4-pro",
+			toolCalls: []domain.CanonicalToolCall{
+				{ID: "c1", Type: "function", Function: domain.CanonicalFunctionCall{Name: "f1", Arguments: "{}"}},
+			},
+			wantSigs: []string{geminiSkipThoughtSignatureSentinel},
+		},
+		{
+			name:  "gemini25_omits_sentinel_when_absent",
+			model: "gemini-2.5-flash",
+			toolCalls: []domain.CanonicalToolCall{
+				{ID: "c1", Type: "function", Function: domain.CanonicalFunctionCall{Name: "f1", Arguments: "{}"}},
+			},
+			wantSigs: []string{""},
+		},
+		{
+			name:  "gemini25_replays_when_supplied",
+			model: "gemini-2.5-flash",
+			toolCalls: []domain.CanonicalToolCall{
+				{ID: "c1", Type: "function", Function: domain.CanonicalFunctionCall{Name: "f1", Arguments: "{}"}, ExtraContent: map[string]any{"google": map[string]any{"thought_signature": "sig_25"}}},
+			},
+			wantSigs: []string{"sig_25"},
+		},
+	}
+
+	for _, tc := range reqCases {
+		t.Run(tc.name, func(t *testing.T) {
+			gemReq, err := adp.buildGeminiGenerateContentRequest(ctx, tc.model, &domain.CanonicalChatRequest{
+				Model: tc.model,
+				Messages: []domain.CanonicalMessage{
+					{Role: "user", Content: "call tools"},
+					{Role: "assistant", ToolCalls: tc.toolCalls},
+				},
+			})
+			if err != nil {
+				t.Fatalf("buildGeminiGenerateContentRequest: %v", err)
+			}
+			if len(gemReq.Contents) < 2 {
+				t.Fatalf("expected >= 2 contents, got %+v", gemReq.Contents)
+			}
+			modelTurn := gemReq.Contents[1]
+			if modelTurn.Parts == nil || len(*modelTurn.Parts) != len(tc.wantSigs) {
+				t.Fatalf("expected %d parts, got %+v", len(tc.wantSigs), modelTurn.Parts)
+			}
+			for i, want := range tc.wantSigs {
+				assertPartThoughtSig(t, fmt.Sprintf("%s[%d]", tc.name, i), (*modelTurn.Parts)[i], want)
+			}
+		})
+	}
+}

@@ -40,6 +40,7 @@ const (
 	maxMalformedSSEFrames                    = 5
 	mediaRequestTimeout                      = 15 * time.Second
 	mediaResponseHeaderTimeout               = 10 * time.Second
+	geminiSkipThoughtSignatureSentinel       = "skip_thought_signature_validator"
 )
 
 var cachedContentNamePattern = regexp.MustCompile(`^cachedContents/[A-Za-z0-9_-]{1,128}$`)
@@ -351,6 +352,7 @@ func (a *Adapter) StreamChatCompletion(ctx context.Context, dep *domain.Deployme
 							Name:      p.FunctionCall.Name,
 							Arguments: argsStr,
 						},
+						ExtraContent: geminiThoughtSignatureExtraContent(p.ThoughtSignature),
 					})
 				}
 			}
@@ -775,24 +777,7 @@ func (a *Adapter) buildGeminiGenerateContentRequest(ctx context.Context, model s
 			if err != nil {
 				return nil, err
 			}
-			for _, tc := range msg.ToolCalls {
-				if tc.ID != "" && tc.Function.Name != "" {
-					toolCallNames[tc.ID] = tc.Function.Name
-				}
-				args := parseJSONObjectOrWrap(tc.Function.Arguments, "input")
-				var callID *string
-				if tc.ID != "" {
-					idCopy := tc.ID
-					callID = &idCopy
-				}
-				parts = append(parts, providers.GeminiPart{
-					FunctionCall: &providers.GeminiFunctionCall{
-						Id:   callID,
-						Name: tc.Function.Name,
-						Args: &args,
-					},
-				})
-			}
+			parts = append(parts, translateAssistantToolCalls(model, msg.ToolCalls, toolCallNames)...)
 			if len(parts) > 0 {
 				contents = appendMergedContent(contents, "model", parts)
 			}
@@ -1399,6 +1384,7 @@ func toCanonicalChatResponse(model string, gemResp *providers.GeminiGenerateCont
 								Name:      p.FunctionCall.Name,
 								Arguments: argsStr,
 							},
+							ExtraContent: geminiThoughtSignatureExtraContent(p.ThoughtSignature),
 						})
 					}
 				}
@@ -1646,6 +1632,75 @@ func parseGeminiUpstreamError(resp *http.Response) error {
 	}
 	msg = logger.ScrubSecrets(msg)
 	return domain.ClassifyUpstreamStatus(domain.ProviderGemini, resp.StatusCode, msg, adapter.ParseRetryAfter(resp.Header))
+}
+
+func translateAssistantToolCalls(model string, toolCalls []domain.CanonicalToolCall, toolCallNames map[string]string) []providers.GeminiPart {
+	if len(toolCalls) == 0 {
+		return nil
+	}
+	parts := make([]providers.GeminiPart, 0, len(toolCalls))
+	hasTurnSignature := false
+	for _, tc := range toolCalls {
+		if tc.ID != "" && tc.Function.Name != "" {
+			toolCallNames[tc.ID] = tc.Function.Name
+		}
+		args := parseJSONObjectOrWrap(tc.Function.Arguments, "input")
+		var callID *string
+		if tc.ID != "" {
+			idCopy := tc.ID
+			callID = &idCopy
+		}
+		thoughtSig, hasSig := resolveGeminiToolCallThoughtSignature(model, tc.ExtraContent, hasTurnSignature)
+		if hasSig {
+			hasTurnSignature = true
+		}
+		parts = append(parts, providers.GeminiPart{
+			FunctionCall: &providers.GeminiFunctionCall{
+				Id:   callID,
+				Name: tc.Function.Name,
+				Args: &args,
+			},
+			ThoughtSignature: thoughtSig,
+		})
+	}
+	return parts
+}
+
+func resolveGeminiToolCallThoughtSignature(model string, extra map[string]any, hasTurnSignature bool) (*string, bool) {
+	if sig := extractThoughtSignature(extra); sig != "" {
+		return &sig, true
+	}
+	if !hasTurnSignature && usesGeminiThinkingLevel(model) {
+		sentinel := geminiSkipThoughtSignatureSentinel
+		return &sentinel, true
+	}
+	return nil, false
+}
+
+func geminiThoughtSignatureExtraContent(sig *string) map[string]any {
+	if sig == nil || *sig == "" {
+		return nil
+	}
+	return map[string]any{
+		"google": map[string]any{
+			"thought_signature": *sig,
+		},
+	}
+}
+
+func extractThoughtSignature(extra map[string]any) string {
+	if len(extra) == 0 {
+		return ""
+	}
+	if google, ok := extra["google"].(map[string]any); ok {
+		if sig, ok := google["thought_signature"].(string); ok && sig != "" {
+			return sig
+		}
+	}
+	if sig, ok := extra["thought_signature"].(string); ok && sig != "" {
+		return sig
+	}
+	return ""
 }
 
 func parseDataURI(uri string) (mimeType, b64 string, ok bool) {

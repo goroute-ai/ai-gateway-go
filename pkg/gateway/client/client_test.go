@@ -198,3 +198,149 @@ func TestClient_RealtimeWebSocket(t *testing.T) {
 		t.Fatalf("ReadEvent: ev=%+v err=%v", ev, err)
 	}
 }
+
+func TestClient_StreamChatWithMessages_ToolsReasoningAndCostTrailer(t *testing.T) {
+	t.Parallel()
+
+	var capturedBody map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/chat/completions" {
+			http.NotFound(w, r)
+			return
+		}
+		if err := json.NewDecoder(r.Body).Decode(&capturedBody); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.Header().Add("Trailer", "X-Gateway-Cost-Micros")
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("X-Gateway-Provider", "gemini")
+		w.Header().Set("X-Gateway-Model", "gemini-3.5-flash-lite")
+		w.Header().Set("X-Gateway-Request-Id", "req-stream-tools-1")
+		w.Header().Set("X-Gateway-Pricing-Status", "verified")
+		flusher, _ := w.(http.Flusher)
+
+		_, _ = w.Write([]byte("data: {\"id\":\"chatcmpl-s1\",\"object\":\"chat.completion.chunk\",\"created\":1700000000,\"model\":\"gemini-3.5-flash-lite\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"reasoning_content\":\"thinking \"}}]}\n\n"))
+		_, _ = w.Write([]byte("data: {\"id\":\"chatcmpl-s1\",\"object\":\"chat.completion.chunk\",\"created\":1700000000,\"model\":\"gemini-3.5-flash-lite\",\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"hard\",\"content\":\"Checking \"}}]}\n\n"))
+		_, _ = w.Write([]byte("data: {\"id\":\"chatcmpl-s1\",\"object\":\"chat.completion.chunk\",\"created\":1700000000,\"model\":\"gemini-3.5-flash-lite\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"weather.\",\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"get_weather\",\"arguments\":\"{\\\"city\\\":\"},\"extra_content\":{\"google\":{\"thought_signature\":\"sig_abc\"}}}]}}]}\n\n"))
+		_, _ = w.Write([]byte("data: {\"id\":\"chatcmpl-s1\",\"object\":\"chat.completion.chunk\",\"created\":1700000000,\"model\":\"gemini-3.5-flash-lite\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\\\"Tokyo\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":8,\"total_tokens\":20,\"reasoning_tokens\":3}}\n\n"))
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+		if flusher != nil {
+			flusher.Flush()
+		}
+		w.Header().Set("X-Gateway-Cost-Micros", "1234")
+	}))
+	defer srv.Close()
+
+	c := client.New(srv.URL, "test-client-stream-key", client.WithHTTPClient(srv.Client()))
+	var deltas []string
+	res, err := c.StreamChatWithMessages(
+		t.Context(),
+		client.ChatRequest{
+			Model: "gemini/gemini-3.5-flash-lite",
+			Messages: []client.Message{
+				{Role: "user", Content: "Hi"},
+				{Role: "assistant", Content: "Hello!"},
+				{Role: "user", Content: "Weather in Tokyo?"},
+			},
+			Tools: []client.Tool{
+				{Type: "function", Function: client.ToolFunction{Name: "get_weather", Parameters: map[string]any{"type": "object"}}},
+			},
+		},
+		func(delta string) error {
+			deltas = append(deltas, delta)
+			return nil
+		},
+		client.WithSystem("Be concise."),
+	)
+	if err != nil {
+		t.Fatalf("StreamChatWithMessages: %v", err)
+	}
+
+	if streamVal, _ := capturedBody["stream"].(bool); !streamVal {
+		t.Fatalf("expected stream=true in request, got %+v", capturedBody["stream"])
+	}
+	msgs, _ := capturedBody["messages"].([]any)
+	if len(msgs) != 4 {
+		t.Fatalf("expected 4 messages (system + 3 turns), got %d", len(msgs))
+	}
+	if first, _ := msgs[0].(map[string]any); first["role"] != "system" {
+		t.Fatalf("expected first message role=system, got %+v", first)
+	}
+	if tools, _ := capturedBody["tools"].([]any); len(tools) != 1 {
+		t.Fatalf("expected 1 tool in request, got %+v", capturedBody["tools"])
+	}
+
+	if res.Content != "Checking weather." || strings.Join(deltas, "") != "Checking weather." {
+		t.Fatalf("content=%q deltas=%v", res.Content, deltas)
+	}
+	if res.ReasoningContent != "thinking hard" {
+		t.Fatalf("ReasoningContent = %q, want %q", res.ReasoningContent, "thinking hard")
+	}
+	if res.FinishReason != "tool_calls" || len(res.Raw.Choices) != 1 || res.Raw.Choices[0].FinishReason != "tool_calls" {
+		t.Fatalf("FinishReason=%q raw=%+v", res.FinishReason, res.Raw.Choices)
+	}
+	if res.CostMicros != 1234 {
+		t.Fatalf("CostMicros = %d, want 1234 from HTTP trailer", res.CostMicros)
+	}
+	if res.Usage.TotalTokens != 20 || res.Usage.ReasoningTokens != 3 {
+		t.Fatalf("unexpected usage: %+v", res.Usage)
+	}
+	if len(res.ToolCalls) != 1 || len(res.Raw.Choices[0].Message.ToolCalls) != 1 {
+		t.Fatalf("expected 1 aggregated tool call, got top=%+v raw=%+v", res.ToolCalls, res.Raw.Choices[0].Message.ToolCalls)
+	}
+	tc := res.ToolCalls[0]
+	if tc.ID != "call_1" || tc.Type != "function" || tc.Function.Name != "get_weather" || tc.Function.Arguments != `{"city":"Tokyo"}` {
+		t.Fatalf("unexpected tool call: %+v", tc)
+	}
+	googleMap, _ := tc.ExtraContent["google"].(map[string]any)
+	if googleMap["thought_signature"] != "sig_abc" {
+		t.Fatalf("expected extra_content.google.thought_signature=sig_abc, got %+v", tc.ExtraContent)
+	}
+}
+
+func TestClient_ChatWithMessages_PopulatesTopLevelToolCallsAndFinishReason(t *testing.T) {
+	t.Parallel()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-Gateway-Provider", "gemini")
+		_, _ = w.Write([]byte(`{
+			"id": "chatcmpl_tc_1",
+			"object": "chat.completion",
+			"model": "gemini-3.5-flash-lite",
+			"choices": [{
+				"index": 0,
+				"message": {
+					"role": "assistant",
+					"content": "",
+					"tool_calls": [{
+						"id": "call_sync_1",
+						"type": "function",
+						"function": {"name": "get_weather", "arguments": "{\"city\":\"Paris\"}"},
+						"extra_content": {"google": {"thought_signature": "sig_sync_1"}}
+					}]
+				},
+				"finish_reason": "tool_calls"
+			}],
+			"usage": {"prompt_tokens": 9, "completion_tokens": 4, "total_tokens": 13}
+		}`))
+	}))
+	defer srv.Close()
+
+	c := client.New(srv.URL, "test-client-sync-key", client.WithHTTPClient(srv.Client()))
+	res, err := c.ChatWithMessages(t.Context(), client.ChatRequest{
+		Model:    "gemini/gemini-3.5-flash-lite",
+		Messages: []client.Message{{Role: "user", Content: "Paris weather?"}},
+	})
+	if err != nil {
+		t.Fatalf("ChatWithMessages: %v", err)
+	}
+	if res.FinishReason != "tool_calls" || len(res.ToolCalls) != 1 {
+		t.Fatalf("unexpected ChatResult: finish=%q calls=%+v", res.FinishReason, res.ToolCalls)
+	}
+	googleMap, _ := res.ToolCalls[0].ExtraContent["google"].(map[string]any)
+	if googleMap["thought_signature"] != "sig_sync_1" {
+		t.Fatalf("unexpected extra_content: %+v", res.ToolCalls[0].ExtraContent)
+	}
+}

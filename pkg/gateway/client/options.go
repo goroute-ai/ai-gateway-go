@@ -20,6 +20,8 @@ type FallbackTarget struct {
 type ChatResult struct {
 	Content           string       `json:"content"`
 	ReasoningContent  string       `json:"reasoning_content,omitempty"`
+	ToolCalls         []ToolCall   `json:"tool_calls,omitempty"`
+	FinishReason      string       `json:"finish_reason,omitempty"`
 	Provider          string       `json:"provider"`
 	Model             string       `json:"model"`
 	WinningDeployment string       `json:"winning_deployment,omitempty"`
@@ -82,7 +84,7 @@ func WithMasterKey(masterKey string) Option {
 	}
 }
 
-// RequestOption customizes a Chat, ChatWithMessages, or StreamChat request.
+// RequestOption customizes a Chat, ChatWithMessages, StreamChat, or StreamChatWithMessages request.
 type RequestOption func(*ChatRequest)
 
 // WithSystem prepends a system instruction message to the chat request.

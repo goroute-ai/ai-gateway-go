@@ -2312,6 +2312,9 @@ export interface components {
                 name: string;
                 arguments: string;
             };
+            extra_content?: {
+                [key: string]: unknown;
+            };
         };
         ChatCompletionResponse: {
             id: string;

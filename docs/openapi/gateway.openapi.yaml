@@ -308,6 +308,9 @@ components:
               type: string
             arguments:
               type: string
+        extra_content:
+          type: object
+          additionalProperties: true
     ChatCompletionResponse:
       type: object
       required:

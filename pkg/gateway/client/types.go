@@ -17,9 +17,10 @@ type Message struct {
 
 // ToolCall represents a tool invocation requested by the model.
 type ToolCall struct {
-	ID       string       `json:"id"`
-	Type     string       `json:"type"` // "function"
-	Function FunctionCall `json:"function"`
+	ID           string         `json:"id"`
+	Type         string         `json:"type"` // "function"
+	Function     FunctionCall   `json:"function"`
+	ExtraContent map[string]any `json:"extra_content,omitempty"`
 }
 
 // FunctionCall contains the function name and JSON arguments string.
