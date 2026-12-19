@@ -56,7 +56,6 @@ var legacyComplexityBaseline = map[string]int{
 	"internal/adapter/anthropic/adapter.go:toAnthropicRequestWithMap":                        45,
 	"internal/adapter/gemini/adapter.go:(*Adapter).Embeddings":                               38,
 	"internal/adapter/gemini/adapter.go:(*Adapter).StreamChatCompletion":                     53,
-	"internal/adapter/gemini/adapter.go:(*Adapter).buildGeminiGenerateContentRequest":        39,
 	"internal/auth/impersonation.go:(*Service).ResolveImpersonatedOperator":                  48,
 	"internal/auth/service.go:(*Service).AuthenticateOperatorWithSource":                     44,
 	"internal/auth/service.go:(*Service).AuthenticateSelfServiceUser":                        39,

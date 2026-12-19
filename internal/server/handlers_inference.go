@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -566,6 +568,9 @@ func (s *GatewayServer) handleChatCompletionsStream(
 	defer streamSession.Close()
 
 	w = newProgressDeadlineWriter(w, s.streamWriteTimeout())
+	// Announce the cost trailer before sse.NewWriter commits HTTP headers so clients can
+	// read settled integer micro-dollar streaming cost after EOF without altering SSE frames.
+	w.Header().Add("Trailer", "X-Gateway-Cost-Micros")
 	sseWriter, err := sse.NewWriter(w)
 	if err != nil {
 		httpx.WriteHTTPError(w, err)
@@ -660,7 +665,7 @@ func (s *GatewayServer) handleChatCompletionsStream(
 		}
 	}
 
-	s.finalizeChatStreamSuccess(r, idCtx, prc, chatReq, origRequestedModel, reqID, traceID, estTokens, usage, meta, sseWriter, quotaSettlement, guardrailRedacted)
+	s.finalizeChatStreamSuccess(w, r, idCtx, prc, chatReq, origRequestedModel, reqID, traceID, estTokens, usage, meta, sseWriter, quotaSettlement, guardrailRedacted)
 }
 
 func (s *GatewayServer) handleChatStreamError(
@@ -721,6 +726,7 @@ func (s *GatewayServer) handleChatStreamError(
 }
 
 func (s *GatewayServer) finalizeChatStreamSuccess(
+	w http.ResponseWriter,
 	r *http.Request,
 	idCtx *domain.IdentityContext,
 	_ guardrails.PipelineRequestContext,
@@ -835,6 +841,7 @@ func (s *GatewayServer) finalizeChatStreamSuccess(
 	}
 	_ = s.persistAdditionalBillableAttempts(r.Context(), idCtx, reqID, traceID, "/v1/chat/completions", domain.ModalityChat, origRequestedModel, true, extraAttempts)
 	_ = sseWriter.WriteDone()
+	w.Header().Set("X-Gateway-Cost-Micros", strconv.FormatInt(totalCostMicros, 10))
 	logger.InfoContext(r.Context(), "Streaming inference completed",
 		slog.String("component", "inference"),
 		slog.String("provider", string(provider)),
@@ -1559,6 +1566,9 @@ func cloneSingleStreamChunk(ch domain.CanonicalStreamChunk) domain.CanonicalStre
 						idx := *tc.Index
 						tcs[j].Index = &idx
 					}
+					if tc.ExtraContent != nil {
+						tcs[j].ExtraContent = cloneJSONMap(tc.ExtraContent)
+					}
 				}
 				choices[i].Delta.ToolCalls = tcs
 			}
@@ -1566,6 +1576,39 @@ func cloneSingleStreamChunk(ch domain.CanonicalStreamChunk) domain.CanonicalStre
 		out.Choices = choices
 	}
 	return out
+}
+
+func cloneJSONMap(m map[string]any) map[string]any {
+	if m == nil {
+		return nil
+	}
+	cp := make(map[string]any, len(m))
+	for k, v := range m {
+		cp[k] = cloneJSONValue(v)
+	}
+	return cp
+}
+
+func cloneJSONValue(v any) any {
+	switch typed := v.(type) {
+	case map[string]any:
+		return cloneJSONMap(typed)
+	case []any:
+		if typed == nil {
+			return []any(nil)
+		}
+		cp := make([]any, len(typed))
+		for i, elem := range typed {
+			cp[i] = cloneJSONValue(elem)
+		}
+		return cp
+	case map[string]string:
+		return maps.Clone(typed)
+	case []string:
+		return slices.Clone(typed)
+	default:
+		return v
+	}
 }
 
 func isAllASCIIDigits(s string) bool {

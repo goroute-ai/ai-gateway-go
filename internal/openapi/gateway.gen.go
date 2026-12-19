@@ -3892,7 +3892,8 @@ type ToolType string
 
 // ToolCall defines model for ToolCall.
 type ToolCall struct {
-	Function struct {
+	ExtraContent *map[string]interface{} `json:"extra_content,omitempty"`
+	Function     struct {
 		Arguments string `json:"arguments"`
 		Name      string `json:"name"`
 	} `json:"function"`

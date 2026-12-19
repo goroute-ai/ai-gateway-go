@@ -255,10 +255,11 @@ type CanonicalFunction struct {
 
 // CanonicalToolCall represents a model-emitted invocation of a declared tool.
 type CanonicalToolCall struct {
-	Index    *int                  `json:"index,omitempty"`
-	ID       string                `json:"id"`
-	Type     string                `json:"type"` // "function"
-	Function CanonicalFunctionCall `json:"function"`
+	Index        *int                  `json:"index,omitempty"`
+	ID           string                `json:"id"`
+	Type         string                `json:"type"` // "function"
+	Function     CanonicalFunctionCall `json:"function"`
+	ExtraContent map[string]any        `json:"extra_content,omitempty"`
 }
 
 // CanonicalFunctionCall holds the target function name and JSON-encoded arguments string.
