@@ -55,7 +55,7 @@ res, err := tenantClient.Chat(ctx, "fast", "Summarize this incident.")
 
 | Surface | Files | Capabilities |
 | --- | --- | --- |
-| **Chat & Streaming** | `client.go`, `streaming.go` | `Chat`, `StreamChat` (typed SSE chunks + response header telemetry + mid-stream error propagation) |
+| **Chat & Streaming** | `client.go`, `streaming.go` | `Chat`, `ChatWithMessages`, `StreamChat`, `StreamChatWithMessages` (aggregated `ToolCalls`/`ExtraContent`, `ReasoningContent`, `FinishReason`, post-EOF `X-Gateway-Cost-Micros` HTTP trailer, and mid-stream error propagation) |
 | **Responses & Tokenize** | `client.go`, `types.go` | `CreateResponse`, `Tokenize` (`/v1/tokenize` heuristic count) |
 | **MCP & Files** | `client.go`, `types.go` | Scoped/Hub MCP JSON-RPC calls, tenant file upload/download helpers (streaming large bodies safely) |
 | **Realtime WebSocket** | `realtime.go` | Bidirectional `/v1/realtime` session dialing and event framing |

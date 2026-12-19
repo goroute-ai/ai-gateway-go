@@ -1001,6 +1001,14 @@ func (c *Client) StreamChat(ctx context.Context, model, userPrompt string, onDel
 	return c.remoteClient().StreamChat(ctx, model, userPrompt, onDelta, opts...)
 }
 
+// StreamChatWithMessages executes a multi-turn or tool-enabled streaming SSE chat completion (`stream: true`),
+// invoking `onDelta` for each text token as it arrives and returning the aggregated `ChatResult`
+// (including streamed `ToolCalls`, `ReasoningContent`, `FinishReason`, and exact settled `CostMicros`
+// delivered via HTTP trailer when available).
+func (c *Client) StreamChatWithMessages(ctx context.Context, req ChatRequest, onDelta func(delta string) error, opts ...RequestOption) (*ChatResult, error) {
+	return c.remoteClient().StreamChatWithMessages(ctx, req, onDelta, opts...)
+}
+
 // ListModels returns the IDs of all models visible to the caller's Virtual API Key via `GET /v1/models`.
 func (c *Client) ListModels(ctx context.Context) ([]string, error) {
 	return c.remoteClient().ListModels(ctx)

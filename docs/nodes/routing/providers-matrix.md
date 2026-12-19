@@ -50,7 +50,7 @@ GoRoute integrates upstream LLM vendors through zero-SDK, OpenAPI-first Go adapt
 | --- | --- | --- | :-: | :-: | :-: | :-: | :-: | --- |
 | `openai` | `openai.openapi.yaml` | `Authorization: Bearer` | Yes (+ Responses, Realtime, Files, Batches) | Yes | Yes (+ Stream) | Yes / Yes | Yes / Yes | `GET /v1/models` |
 | `anthropic` | `anthropic.openapi.yaml` | `x-api-key` + `anthropic-version` | Yes (+ Messages, `count_tokens`, thinking, prompt cache) | No | No | No | No | `GET /v1/models` |
-| `gemini` | `gemini.openapi.yaml` | `x-goog-api-key` | Yes (native `v1beta :generateContent` / `:streamGenerateContent?alt=sse`, `thinkingConfig`) | Yes (`:embedContent` / `:batchEmbedContents`) | No | No | No | `GET /v1beta/models` |
+| `gemini` | `gemini.openapi.yaml` | `x-goog-api-key` | Yes (`v1beta`, `thinkingConfig`, `thoughtSignature` round-trip + sentinel fallback) | Yes (`:embedContent` / `:batchEmbedContents`) | No | No | No | `GET /v1beta/models` |
 | `groq` | `groq.openapi.yaml` | `Authorization: Bearer` | Yes (preserves `reasoning` / `reasoning_content`) | No | Yes (+ Stream) | Yes / Yes | No | `GET /v1/models` |
 | `openrouter` | `openrouter.openapi.yaml` | `Authorization: Bearer` + attribution headers | Yes (preserves reasoning deltas) | No | No | No | No | `GET /api/v1/models` |
 | `ollama` | `ollama.openapi.yaml` | Optional `Bearer` | Yes (root or `/v1` base URL normalization, strips `keep_alive`) | Yes | Yes (+ Stream) | No | No | Native `/api/tags` + `/v1/models` fallback |

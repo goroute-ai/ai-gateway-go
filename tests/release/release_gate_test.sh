@@ -297,7 +297,7 @@ require_file "scripts/check-release-tag-not-retracted.sh"
 [ -x scripts/check-release-tag-not-retracted.sh ] || fail "scripts/check-release-tag-not-retracted.sh must be executable"
 bash -n scripts/check-release-tag-not-retracted.sh || fail "scripts/check-release-tag-not-retracted.sh syntax error"
 
-for active_tag in v0.6.0 v0.7.0 v0.7.0-rc.1 v1.0.0-rc.1 v1.25.0 v2.0.0; do
+for active_tag in v0.6.0 v0.7.0 v0.7.1 v0.7.1-rc.1 v1.0.0-rc.1 v1.25.0 v2.0.0; do
   bash scripts/check-release-tag-not-retracted.sh "$active_tag" go.mod >/dev/null \
     || fail "check-release-tag-not-retracted.sh: expected active tag ${active_tag} to pass"
 done
@@ -373,9 +373,9 @@ if bash scripts/check-release-tag-not-retracted.sh "v0.6.0" "$TRIVY_TMP/bad-synt
   fail "check-release-tag-not-retracted.sh: expected unrecognized retract syntax to fail closed"
 fi
 # Submodule tags and --forbid-local-replace enforcement.
-bash scripts/check-release-tag-not-retracted.sh --forbid-local-replace "pkg/gateway/client/v0.7.0" >/dev/null \
-  || fail "check-release-tag-not-retracted.sh: expected pkg/gateway/client/v0.7.0 to pass with --forbid-local-replace"
-bash scripts/check-release-tag-not-retracted.sh --forbid-local-replace "v0.7.0" go.mod >/dev/null \
+bash scripts/check-release-tag-not-retracted.sh --forbid-local-replace "pkg/gateway/client/v0.7.1" >/dev/null \
+  || fail "check-release-tag-not-retracted.sh: expected pkg/gateway/client/v0.7.1 to pass with --forbid-local-replace"
+bash scripts/check-release-tag-not-retracted.sh --forbid-local-replace "v0.7.1" go.mod >/dev/null \
   || fail "check-release-tag-not-retracted.sh: expected root go.mod without local replace to pass --forbid-local-replace"
 mkdir -p "$TRIVY_TMP/submod"
 cat > "$TRIVY_TMP/submod/go.mod" <<'EOF'

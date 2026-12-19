@@ -9,14 +9,14 @@
 //
 // Key Features:
 //   - Unified OpenAI-compatible interface across OpenAI, Anthropic, Google Gemini, Groq, OpenRouter, and Ollama, including consistent reasoning_effort ("none"-"max") and provider extra parameter forwarding (WithExtraParams, WithThinkingBudget).
-//   - In-process or remote Chat completion and Server-Sent Events (SSE) token streaming with pre-stream routing telemetry, cache/guardrail/pricing telemetry on ChatResult, and mid-stream error propagation.
+//   - In-process or remote Chat completion and Server-Sent Events (SSE) token streaming (StreamChat, StreamChatWithMessages) with pre-stream routing telemetry, post-stream X-Gateway-Cost-Micros HTTP trailer settlement, streamed tool/reasoning/finish_reason aggregation, and mid-stream error propagation.
 //   - Declarative model aliasing (e.g. "fast", "reasoning", "auto", "router/*", custom WithPreRouterAlias) with automated heuristic/custom pre-routing, resolved-target RBAC enforcement, and team-scoped exact/semantic caching.
 //   - Least-privilege client scoping via Client.WithKey (clearing inherited admin keys), ephemeral default embedded MasterAdminKey generation, pure public CustomAuthenticator / CustomAuthorizer hooks, and native WithRedis / WithPostgres (with embedded SQL migrations) / WithLocalQuotaFallback options.
 //   - Typed control-plane CRUD methods for organizations, teams, users, virtual keys, durable quota policies, Layer 0 org guardrails, end users, model groups, and deployments.
 //   - Unified GuardrailScanner pipeline applying globally across tenants by default (with optional WithGuardrailOrgID scoping) across sync chat, SSE streaming, and structure-preserving JSON leaf redaction on MCP tool calls and results.
 //   - Enterprise resilience: automatic retries, cross-provider fallbacks, and 3-state circuit breakers.
 //   - Model Context Protocol (MCP 2024-11-05 through 2026-07-28 spec-generated releases) tool invocation, schema validation, and toolset execution.
-//   - Linux Foundation Agent-to-Agent (A2A v1.0) task dispatch, timeline streaming, and emergency kill-switch controls via pure public A2A types.
+//   - Linux Foundation Agent-to-Agent (A2A v1.0) task dispatch, timeline streaming, and emergency kill-switch controls via pure public A2A types (with optional WithA2A(bool) toggle and zero-warning no-Redis embedded startup).
 //
 // Concurrency, Lifecycle, Accounting & Allowlist Semantics:
 //   - Client is safe for concurrent use by multiple goroutines. Callers starting an embedded
