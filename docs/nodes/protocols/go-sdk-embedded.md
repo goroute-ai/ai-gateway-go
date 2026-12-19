@@ -71,7 +71,7 @@ defer gw.Close()
 ```
 
 - **Storage Backends:** Defaults to in-memory storage with ephemeral `MasterAdminKey` generation; configure `WithPostgres` (with pool options and embedded SQL migrations), `WithRedis`, and `WithLocalQuotaFallback` for production durability.
-- **Data-Plane Calls:** `Chat`, `StreamChat` (SSE streaming with pre-stream telemetry and mid-stream error propagation), `CreateEmbedding`, `WithReasoningEffort`, `WithThinkingBudget`, `WithExtraParams`, plus MCP and A2A dispatch (`a2a.go`). Production `pkg/gateway` has zero `testing`/`net/http/httptest` imports (enforced by `TestProductionFilesDoNotImportTestingPackages`).
+- **Data-Plane Calls:** `Chat`, `ChatWithMessages`, `StreamChat`, `StreamChatWithMessages` (SSE multi-turn/tool streaming with `ToolCalls`, `ReasoningContent`, `FinishReason`, `X-Gateway-Cost-Micros` HTTP trailer, and mid-stream error propagation), `CreateEmbedding`, `WithReasoningEffort`, `WithThinkingBudget`, `WithExtraParams`, plus MCP and A2A dispatch (`a2a.go`, opt-out via `WithA2A(false)`; defaults `PublicBaseURL` to its loopback origin when unset so embedded startup emits zero warnings). Production `pkg/gateway` has zero `testing`/`net/http/httptest` imports (enforced by `TestProductionFilesDoNotImportTestingPackages`).
 
 ## Pluggable Enterprise Hooks & Control-Plane CRUD
 

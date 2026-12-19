@@ -56,7 +56,7 @@ flowchart TB
 | `operations-quickstart` | `guide` | `operations` | [docs/nodes/operations/quickstart.md](./nodes/operations/quickstart.md) | 3826 | 89 | 957 |
 | `operations-telemetry-otlp` | `architecture` | `operations` | [docs/nodes/operations/telemetry-otlp.md](./nodes/operations/telemetry-otlp.md) | 5408 | 64 | 1352 |
 | `operations-testing-tiers` | `guide` | `operations` | [docs/nodes/operations/testing-tiers.md](./nodes/operations/testing-tiers.md) | 5828 | 88 | 1457 |
-| `operations-upgrading` | `operation` | `operations` | [docs/nodes/operations/upgrading.md](./nodes/operations/upgrading.md) | 6068 | 88 | 1517 |
+| `operations-upgrading` | `operation` | `operations` | [docs/nodes/operations/upgrading.md](./nodes/operations/upgrading.md) | 5987 | 88 | 1497 |
 | `operations-verification-chaos-dr` | `operation` | `operations` | [docs/nodes/operations/verification-chaos-dr.md](./nodes/operations/verification-chaos-dr.md) | 5184 | 64 | 1296 |
 | `platform` | `hub` | `-` | [docs/hubs/platform.md](./hubs/platform.md) | 1625 | 31 | 407 |
 | `platform-architecture-status` | `standard` | `platform` | [docs/nodes/platform/architecture-status.md](./nodes/platform/architecture-status.md) | 5923 | 63 | 1481 |
@@ -64,10 +64,10 @@ flowchart TB
 | `platform-error-taxonomy` | `reference` | `platform` | [docs/nodes/platform/error-taxonomy.md](./nodes/platform/error-taxonomy.md) | 4636 | 73 | 1159 |
 | `platform-request-lifecycle` | `architecture` | `platform` | [docs/nodes/platform/request-lifecycle.md](./nodes/platform/request-lifecycle.md) | 5872 | 101 | 1468 |
 | `platform-system-topology` | `architecture` | `platform` | [docs/nodes/platform/system-topology.md](./nodes/platform/system-topology.md) | 4768 | 68 | 1192 |
-| `protocols-a2a-protocol` | `architecture` | `protocols-and-sdk` | [docs/nodes/protocols/a2a-protocol.md](./nodes/protocols/a2a-protocol.md) | 4774 | 76 | 1194 |
-| `protocols-and-sdk` | `hub` | `-` | [docs/hubs/protocols-and-sdk.md](./hubs/protocols-and-sdk.md) | 2194 | 35 | 549 |
-| `protocols-go-sdk-client` | `guide` | `protocols-and-sdk` | [docs/nodes/protocols/go-sdk-client.md](./nodes/protocols/go-sdk-client.md) | 3425 | 66 | 857 |
-| `protocols-go-sdk-embedded` | `guide` | `protocols-and-sdk` | [docs/nodes/protocols/go-sdk-embedded.md](./nodes/protocols/go-sdk-embedded.md) | 4509 | 90 | 1128 |
+| `protocols-a2a-protocol` | `architecture` | `protocols-and-sdk` | [docs/nodes/protocols/a2a-protocol.md](./nodes/protocols/a2a-protocol.md) | 4955 | 76 | 1239 |
+| `protocols-and-sdk` | `hub` | `-` | [docs/hubs/protocols-and-sdk.md](./hubs/protocols-and-sdk.md) | 2218 | 35 | 555 |
+| `protocols-go-sdk-client` | `guide` | `protocols-and-sdk` | [docs/nodes/protocols/go-sdk-client.md](./nodes/protocols/go-sdk-client.md) | 3550 | 66 | 888 |
+| `protocols-go-sdk-embedded` | `guide` | `protocols-and-sdk` | [docs/nodes/protocols/go-sdk-embedded.md](./nodes/protocols/go-sdk-embedded.md) | 4767 | 90 | 1192 |
 | `protocols-http-api-overview` | `reference` | `protocols-and-sdk` | [docs/nodes/protocols/http-api-overview.md](./nodes/protocols/http-api-overview.md) | 5217 | 72 | 1305 |
 | `protocols-mcp-hub` | `architecture` | `protocols-and-sdk` | [docs/nodes/protocols/mcp-hub.md](./nodes/protocols/mcp-hub.md) | 5301 | 77 | 1326 |
 | `protocols-operator-web-ui` | `architecture` | `protocols-and-sdk` | [docs/nodes/protocols/operator-web-ui.md](./nodes/protocols/operator-web-ui.md) | 5590 | 68 | 1398 |
@@ -75,7 +75,7 @@ flowchart TB
 | `routing-and-providers` | `hub` | `-` | [docs/hubs/routing-and-providers.md](./hubs/routing-and-providers.md) | 2110 | 33 | 528 |
 | `routing-filters-and-load-balancing` | `architecture` | `routing-and-providers` | [docs/nodes/routing/filters-and-load-balancing.md](./nodes/routing/filters-and-load-balancing.md) | 5727 | 88 | 1432 |
 | `routing-prerouter-and-aliases` | `architecture` | `routing-and-providers` | [docs/nodes/routing/prerouter-and-aliases.md](./nodes/routing/prerouter-and-aliases.md) | 4992 | 77 | 1248 |
-| `routing-providers-matrix` | `reference` | `routing-and-providers` | [docs/nodes/routing/providers-matrix.md](./nodes/routing/providers-matrix.md) | 5074 | 73 | 1269 |
+| `routing-providers-matrix` | `reference` | `routing-and-providers` | [docs/nodes/routing/providers-matrix.md](./nodes/routing/providers-matrix.md) | 5066 | 73 | 1267 |
 | `routing-reasoning-and-sanitization` | `reference` | `routing-and-providers` | [docs/nodes/routing/reasoning-and-sanitization.md](./nodes/routing/reasoning-and-sanitization.md) | 5829 | 76 | 1458 |
 | `routing-reliability-and-fallbacks` | `architecture` | `routing-and-providers` | [docs/nodes/routing/reliability-and-fallbacks.md](./nodes/routing/reliability-and-fallbacks.md) | 5779 | 91 | 1445 |
 | `routing-response-caching` | `architecture` | `routing-and-providers` | [docs/nodes/routing/response-caching.md](./nodes/routing/response-caching.md) | 5145 | 78 | 1287 |

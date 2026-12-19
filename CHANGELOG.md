@@ -9,8 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+---
+
+## [0.7.1] - 2026-12-19
+
+> **Upgrade Notes (from `v0.6.0` / `v0.7.0`):** Drop-in patch upgrade with zero new SQL migrations (`migrations/0001_initial_schema.{up,down}.sql` is unchanged). Remote Go SDK consumers can upgrade standalone `github.com/goroute-ai/ai-gateway-go/pkg/gateway/client@v0.7.1`, and embedded SDK consumers receive `StreamChatWithMessages`, `WithA2A(bool)`, zero-warning no-Redis startup, Gemini 3.x/4.x `thought_signature` tool-calling support, and exact streaming `X-Gateway-Cost-Micros` HTTP trailer settlement.
+
 ### Added
-- **Multi-Turn Streaming, Tool/Reasoning Aggregation & `ToolCall.ExtraContent` (`docs/openapi/gateway.openapi.yaml`, `internal/domain`, `pkg/gateway/client`)**: Added optional `extra_content` (`map[string]any`) to `#/components/schemas/ToolCall`, `domain.CanonicalToolCall`, and `client.ToolCall`; added top-level `ToolCalls` and `FinishReason` to `client.ChatResult` (sync and stream); added `client.StreamChatWithMessages` (delegating `StreamChat` to it) with SSE aggregation for `delta.reasoning_content`, incremental `delta.tool_calls` (including deep-merged `extra_content`), `finish_reason`, and post-EOF `X-Gateway-Cost-Micros` HTTP trailer capture while keeping `pkg/gateway/client` at a single external dependency (`github.com/coder/websocket`).
+- **Multi-Turn Streaming, Tool/Reasoning Aggregation & `ToolCall.ExtraContent` (`docs/openapi/gateway.openapi.yaml`, `internal/domain`, `pkg/gateway/client`, `pkg/gateway`)**: Added optional `extra_content` (`map[string]any`) to `#/components/schemas/ToolCall`, `domain.CanonicalToolCall`, and `client.ToolCall`; added top-level `ToolCalls` and `FinishReason` to `client.ChatResult` (sync and stream); added `StreamChatWithMessages` on both `pkg/gateway/client` (delegating `StreamChat` to it) and root `pkg/gateway.Client`, with SSE aggregation for `delta.reasoning_content`, incremental `delta.tool_calls` (including deep-merged `extra_content`), `finish_reason`, and post-EOF `X-Gateway-Cost-Micros` HTTP trailer capture while keeping `pkg/gateway/client` at a single external dependency (`github.com/coder/websocket`).
 
 ### Fixed
 - **Gemini 3.x `thoughtSignature` Round-Trip & Cross-Provider Failover (`internal/adapter/gemini`)**: Preserved `thoughtSignature` from Gemini `functionCall` parts in `extra_content.google.thought_signature` across both sync and streaming responses, replayed it verbatim (accepting `extra_content.google.thought_signature` or top-level `extra_content.thought_signature`), and injected `skip_thought_signature_validator` on the first unsigned `functionCall` part of an assistant turn for Gemini 3.x/4.x models (omitted on Gemini 2.5 unless supplied).

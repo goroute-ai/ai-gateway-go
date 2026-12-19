@@ -26,7 +26,7 @@ External wire interfaces, agentic protocol engines, Go SDK surfaces, and the emb
 | [A2A Protocol](../nodes/protocols/a2a-protocol.md) | architecture | A2A v1.0 JCS/JWS signed agent cards (`is_public` fail-closed), gRPC server, SSE proxy/subscriber, `a2a/{slug}` |
 | [Tool Orchestrator](../nodes/protocols/tool-orchestrator.md) | architecture | Server-side autonomous MCP tool loop, iteration caps, and `max_spend_micros` enforcement |
 | [Embedded Go SDK](../nodes/protocols/go-sdk-embedded.md) | guide | Pure-public `pkg/gateway` embeddable library (`WithPostgres`, `WithRedis`, auth/routing/guardrail hooks) |
-| [Remote Go SDK Client](../nodes/protocols/go-sdk-client.md) | guide | Thin remote `pkg/gateway/client` (zero `internal/` deps, Chat, StreamChat, Responses, Tokenize, MCP, Realtime) |
+| [Remote Go SDK Client](../nodes/protocols/go-sdk-client.md) | guide | Thin remote `pkg/gateway/client` (zero `internal/` deps, Chat, StreamChat, StreamChatWithMessages, Responses, Tokenize, MCP, Realtime) |
 | [Operator Web UI](../nodes/protocols/operator-web-ui.md) | architecture | Embedded React 18 + Vite + Tailwind SPA, WCAG 2.1 AA dark/light themes, CSP-safe SVG charts, Quickstart, Config explorer, `gen:types` & bundle budgets |
 
 ## Cross-Hub Links
