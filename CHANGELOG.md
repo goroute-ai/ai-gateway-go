@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Embedded Go SDK A2A Warning Loop, Startup Noise & Duplicate `request_id` Logs (`internal/a2a`, `internal/server`, `pkg/gateway`)**: Gated `a2a.StreamPublisher` construction/startup on `a2a.enabled` and configured Redis (with a nil/no-Redis guard in `StreamPublisher.Start` and idempotent `sync.Once` `Stop()` on `StreamPublisher` and `OutboxWorker`, eliminating 50 ms `"A2A stream publication failed: A2A stream publisher requires Redis"` log spam in memory/no-Redis mode), gated `a2a.OutboxWorker` on `a2a.enabled`, defaulted embedded SDK `server.public_base_url` to its bound loopback listener origin when unset (eliminating the canonical-origin startup warning while keeping embedded A2A callers compatible), added `gateway.WithA2A(bool)`, and removed duplicate `request_id` attributes on inference completion logs in `internal/server/handlers_inference.go`.
+
 ---
 
 ## [0.7.0] - 2026-12-19

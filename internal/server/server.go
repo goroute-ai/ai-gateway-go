@@ -1611,22 +1611,28 @@ func buildMCPAndA2ASubsystem(
 	a2aRouter.SetGuardrails(guardrailsEng)
 	a2aStreamSub := a2a.NewStreamSubscriber(repo, redisFabric)
 	a2aStreamSub.SetBufferCapacity(cfg.A2A.StreamBufferCapacity)
-	a2aPublisher := a2a.NewStreamPublisher(repo, redisFabric, cfg.A2A.StreamPublishInterval)
-	a2aPushPolicy, err := network.NewPolicy(config.OutboundSSRFConfig{
-		AllowPrivateNetworks: false,
-		AllowLoopbackHTTP:    false,
-		AllowInsecureHTTP:    false,
-		AllowedSchemes:       []string{"https"},
-		BlockedIPs:           append([]string(nil), cfg.Security.Network.OutboundSSRF.BlockedIPs...),
-		DialTimeout:          cfg.Security.Network.OutboundSSRF.DialTimeout,
-		MaxRedirects:         0,
-		EgressProxyURL:       cfg.Security.Network.OutboundSSRF.EgressProxyURL,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("invalid outbound a2a push security policy: %w", err)
+	var a2aPublisher *a2a.StreamPublisher
+	if cfg.A2A.Enabled && redisFabric != nil && redisFabric.Client() != nil {
+		a2aPublisher = a2a.NewStreamPublisher(repo, redisFabric, cfg.A2A.StreamPublishInterval)
 	}
-	a2aOutboxWorker := a2a.NewOutboxWorker(repo, a2aPushPolicy, cfg.A2A.MaxPushRetries, 200*time.Millisecond)
-	a2aOutboxWorker.SetVault(vault)
+	var a2aOutboxWorker *a2a.OutboxWorker
+	if cfg.A2A.Enabled {
+		a2aPushPolicy, err := network.NewPolicy(config.OutboundSSRFConfig{
+			AllowPrivateNetworks: false,
+			AllowLoopbackHTTP:    false,
+			AllowInsecureHTTP:    false,
+			AllowedSchemes:       []string{"https"},
+			BlockedIPs:           append([]string(nil), cfg.Security.Network.OutboundSSRF.BlockedIPs...),
+			DialTimeout:          cfg.Security.Network.OutboundSSRF.DialTimeout,
+			MaxRedirects:         0,
+			EgressProxyURL:       cfg.Security.Network.OutboundSSRF.EgressProxyURL,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("invalid outbound a2a push security policy: %w", err)
+		}
+		a2aOutboxWorker = a2a.NewOutboxWorker(repo, a2aPushPolicy, cfg.A2A.MaxPushRetries, 200*time.Millisecond)
+		a2aOutboxWorker.SetVault(vault)
+	}
 	a2aBridge := a2a.NewOpenAIBridge(a2aRouter, a2aStreamSub, repo, rbac)
 	toolOrchestrator := orchestrator.NewToolLoopOrchestrator(relMgr, mcpHub, orchestratorBudgetPolicy(cfg))
 
@@ -2385,10 +2391,10 @@ func (s *GatewayServer) StartWorkers(ctx context.Context) {
 			b.Start(ctx)
 		}
 	}
-	if s.a2aPublisher != nil {
+	if s.cfg.A2A.Enabled && s.a2aPublisher != nil {
 		s.a2aPublisher.Start(ctx)
 	}
-	if s.a2aOutboxWorker != nil {
+	if s.cfg.A2A.Enabled && s.a2aOutboxWorker != nil {
 		s.a2aOutboxWorker.Start(ctx)
 	}
 	if s.batchesSvc != nil {

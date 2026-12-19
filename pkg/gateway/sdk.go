@@ -106,6 +106,7 @@ type clientConfig struct {
 	redisAddr             string
 	postgresDSN           string
 	localQuotaFallback    *bool
+	a2aEnabled            *bool
 	remoteURL             string
 	apiKey                string
 	masterAdminKey        string
@@ -130,6 +131,14 @@ type clientConfig struct {
 func WithKeyRotationSecretSink(sink KeySecretSink) Option {
 	return func(c *clientConfig) {
 		c.keyRotationSecretSink = sink
+	}
+}
+
+// WithA2A explicitly enables or disables the embedded A2A subsystem and its background workers.
+func WithA2A(enabled bool) Option {
+	return func(c *clientConfig) {
+		v := enabled
+		c.a2aEnabled = &v
 	}
 }
 
@@ -331,18 +340,25 @@ func New(opts ...Option) (*Client, error) {
 		closeFns = append(closeFns, redisCloser)
 	}
 
+	ln, baseURL, err := listenEmbeddedLoopback()
+	if err != nil {
+		cleanupOnErr()
+		return nil, err
+	}
+	if strings.TrimSpace(cfg.Server.PublicBaseURL) == "" &&
+		len(cfg.Server.AllowedHosts) == 0 &&
+		len(cfg.Auth.SSOProviders) == 0 {
+		cfg.Server.PublicBaseURL = baseURL
+	}
+
 	gw, err := startEmbeddedGateway(cfg, cc, mode, repo, redisFabric)
 	if err != nil {
+		_ = ln.Close()
 		cleanupOnErr()
 		return nil, err
 	}
 
-	baseURL, httpSrv, err := startEmbeddedLoopbackServer(gw.Handler())
-	if err != nil {
-		_ = gw.Shutdown(context.Background())
-		cleanupOnErr()
-		return nil, err
-	}
+	httpSrv := serveEmbeddedLoopback(ln, gw.Handler())
 	apiKey := cfg.Auth.DefaultVirtualKey
 	if apiKey == "" {
 		apiKey = cfg.Auth.MasterAdminKey
@@ -411,6 +427,7 @@ func validateRemoteClientOptions(cc *clientConfig, mode CustomAuthMode) error {
 		{cc.redisAddr != "", "WithRedis requires an embedded gateway and cannot be combined with WithRemote"},
 		{cc.postgresDSN != "", "WithPostgres requires an embedded gateway and cannot be combined with WithRemote"},
 		{cc.localQuotaFallback != nil, "WithLocalQuotaFallback requires an embedded gateway and cannot be combined with WithRemote"},
+		{cc.a2aEnabled != nil, "WithA2A requires an embedded gateway and cannot be combined with WithRemote"},
 		{len(cc.guardrailScanners) > 0, "WithGuardrailScanner requires an embedded gateway and cannot be combined with WithRemote"},
 		{len(cc.routingPlugins) > 0, "WithRoutingPlugin requires an embedded gateway and cannot be combined with WithRemote"},
 		{len(cc.preRouters) > 0 || len(cc.preRouterAliases) > 0, "WithPreRouter requires an embedded gateway and cannot be combined with WithRemote"},
@@ -455,6 +472,9 @@ func loadEmbeddedConfig(cc *clientConfig) (*config.Config, error) {
 		cfg.Security.Network.OutboundSSRF.AllowPrivateNetworks = true
 		cfg.Security.Network.OutboundSSRF.AllowInsecureHTTP = true
 	}
+	if cc.a2aEnabled != nil {
+		cfg.A2A.Enabled = *cc.a2aEnabled
+	}
 	return cfg, nil
 }
 
@@ -495,12 +515,16 @@ func applyEmbeddedAuthKeys(cfg *config.Config, cc *clientConfig) error {
 	return nil
 }
 
-func startEmbeddedLoopbackServer(handler http.Handler) (string, *http.Server, error) {
+func listenEmbeddedLoopback() (net.Listener, string, error) {
 	var lc net.ListenConfig
 	ln, err := lc.Listen(context.Background(), "tcp", "127.0.0.1:0")
 	if err != nil {
-		return "", nil, fmt.Errorf("sdk: listen embedded loopback server: %w", err)
+		return nil, "", fmt.Errorf("sdk: listen embedded loopback server: %w", err)
 	}
+	return ln, "http://" + ln.Addr().String(), nil
+}
+
+func serveEmbeddedLoopback(ln net.Listener, handler http.Handler) *http.Server {
 	srv := &http.Server{
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
@@ -508,7 +532,7 @@ func startEmbeddedLoopbackServer(handler http.Handler) (string, *http.Server, er
 	go func() {
 		_ = srv.Serve(ln)
 	}()
-	return "http://" + ln.Addr().String(), srv, nil
+	return srv
 }
 
 func setupEmbeddedModelList(cfg *config.Config, cc *clientConfig) {
